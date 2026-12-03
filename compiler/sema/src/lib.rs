@@ -1,1 +1,14 @@
 //! Names, types, generics and the typed HIR.
+
+pub mod checker;
+pub mod diagnostic;
+pub mod hir;
+pub mod types;
+
+pub use checker::{CheckResult, check, check_ast};
+pub use diagnostic::{SemaError, render_error, render_errors};
+pub use hir::HirModule;
+pub use types::{ConstId, FnId, IntKind, LocalId, StructId, Type};
+
+#[cfg(test)]
+mod tests;
