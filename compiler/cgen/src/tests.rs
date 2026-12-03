@@ -88,22 +88,22 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     #include <stdio.h>
     #include <stdlib.h>
 
-    static void proto_trap(const char *file, int32_t line, const char *msg) {
+    static void proto_rt_trap(const char *file, int32_t line, const char *msg) {
         fprintf(stderr, "%s:%d: trap: %s\n", file, (int)line, msg);
         exit(1);
     }
 
-    static inline int32_t proto_add_int(int32_t a, int32_t b, const char *file, int32_t line) {
+    static inline int32_t proto_rt_add_int(int32_t a, int32_t b, const char *file, int32_t line) {
         int32_t out = 0;
-        if (__builtin_add_overflow(a, b, &out)) { proto_trap(file, line, "integer overflow"); }
+        if (__builtin_add_overflow(a, b, &out)) { proto_rt_trap(file, line, "integer overflow"); }
         return out;
     }
 
-    typedef struct { uint8_t _unused; } proto_Env;
+    typedef struct { uint8_t _unused; } proto_rt_Env;
 
-    static void proto_main(proto_Env p_env);
+    static void proto_fn_main(proto_rt_Env p_env);
 
-    static void proto_main(proto_Env p_env) {
+    static void proto_fn_main(proto_rt_Env p_env) {
         (void)p_env;
         int32_t v_total_1;
         int32_t v_i_2;
@@ -116,8 +116,8 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         _t1 = (v_i_2 < _t0);
         if (_t1) { goto bb2; } else { goto bb4; }
     bb2:
-        v_total_1 = proto_add_int(v_total_1, v_i_2, "sum.pk", 4);
-        v_i_2 = proto_add_int(v_i_2, 1, "sum.pk", 3);
+        v_total_1 = proto_rt_add_int(v_total_1, v_i_2, "sum.pk", 4);
+        v_i_2 = proto_rt_add_int(v_i_2, 1, "sum.pk", 3);
         goto bb1;
     bb4:
         printf("sum is %" PRId32 "\n", v_total_1);
@@ -125,8 +125,8 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     }
 
     int main(void) {
-        proto_Env env = {0};
-        proto_main(env);
+        proto_rt_Env env = {0};
+        proto_fn_main(env);
         return 0;
     }
     "#);
@@ -403,4 +403,38 @@ fn main(env: Env) {
         String::from_utf8_lossy(&out.stdout),
         "a=144 b=2147483648 c=254 d=-2147483648 e=1073741824\n"
     );
+}
+
+#[test]
+fn end_to_end_user_functions_do_not_collide_with_runtime_helpers() {
+    let src = "\
+fn add_int(a: int, b: int) -> int {
+    return a + b
+}
+
+fn shl_int(a: int, n: int) -> int {
+    return a << n
+}
+
+fn trap(x: int) -> int {
+    return x + 1
+}
+
+fn main(env: Env) {
+    a := add_int(20, 22)
+    b := shl_int(3, 4)
+    c := trap(99)
+    env.out.print(\"a={a} b={b} c={c}\")
+}
+";
+    let c = compile_to_c("no_collision.pk", src);
+    let Some(out) = build_and_run_c("no-collision", &c) else {
+        return;
+    };
+    assert!(
+        out.status.success(),
+        "program failed:\nstderr: {}\nC:\n{c}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "a=42 b=48 c=100\n");
 }

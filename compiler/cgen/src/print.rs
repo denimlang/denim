@@ -33,7 +33,7 @@ pub fn print_c_file(file: &CFile) -> String {
     // Runtime trap & checked helpers (emitted only when used)
     if file.needs_trap {
         out.push_str(
-            "\nstatic void proto_trap(const char *file, int32_t line, const char *msg) {\n\
+            "\nstatic void proto_rt_trap(const char *file, int32_t line, const char *msg) {\n\
              \x20\x20\x20\x20fprintf(stderr, \"%s:%d: trap: %s\\n\", file, (int)line, msg);\n\
              \x20\x20\x20\x20exit(1);\n\
              }\n",
@@ -284,7 +284,7 @@ fn print_stmt(out: &mut String, stmt: &CStmt) {
             line,
             message,
         } => {
-            out.push_str("    proto_trap(");
+            out.push_str("    proto_rt_trap(");
             print_c_string(out, file);
             let _ = write!(out, ", {line}, ");
             print_c_string(out, message);
@@ -422,7 +422,7 @@ fn print_expr(out: &mut String, expr: &CExpr) {
             file,
             line,
         } => {
-            let _ = write!(out, "proto_neg_{}(", c_type_suffix(*kind));
+            let _ = write!(out, "proto_rt_neg_{}(", c_type_suffix(*kind));
             print_expr(out, inner);
             out.push_str(", ");
             print_c_string(out, file);
@@ -437,11 +437,11 @@ fn print_expr(out: &mut String, expr: &CExpr) {
             line,
         } => {
             let fn_prefix = match op {
-                CArithOp::Add => "proto_add",
-                CArithOp::Sub => "proto_sub",
-                CArithOp::Mul => "proto_mul",
-                CArithOp::Div => "proto_div",
-                CArithOp::Rem => "proto_rem",
+                CArithOp::Add => "proto_rt_add",
+                CArithOp::Sub => "proto_rt_sub",
+                CArithOp::Mul => "proto_rt_mul",
+                CArithOp::Div => "proto_rt_div",
+                CArithOp::Rem => "proto_rt_rem",
             };
             let _ = write!(out, "{fn_prefix}_{}(", c_type_suffix(*kind));
             print_expr(out, lhs);
@@ -481,8 +481,8 @@ fn print_expr(out: &mut String, expr: &CExpr) {
             line,
         } => {
             let fn_prefix = match op {
-                CShiftOp::Shl => "proto_shl",
-                CShiftOp::Shr => "proto_shr",
+                CShiftOp::Shl => "proto_rt_shl",
+                CShiftOp::Shr => "proto_rt_shr",
             };
             let _ = write!(out, "{fn_prefix}_{}(", c_type_suffix(*kind));
             print_expr(out, lhs);
@@ -517,7 +517,7 @@ fn print_expr(out: &mut String, expr: &CExpr) {
         } => {
             let _ = write!(
                 out,
-                "proto_conv_{}_{}(",
+                "proto_rt_conv_{}_{}(",
                 c_type_suffix(*from),
                 c_type_suffix(*to)
             );
@@ -534,7 +534,7 @@ fn print_expr(out: &mut String, expr: &CExpr) {
             line,
         } => {
             print_expr(out, arr);
-            out.push_str("[proto_bounds(");
+            out.push_str("[proto_rt_bounds(");
             print_expr(out, index);
             out.push_str(", ");
             print_expr(out, len);
@@ -611,13 +611,13 @@ fn print_expr(out: &mut String, expr: &CExpr) {
             print_type(out, view_ty);
             out.push_str("){ .data = (");
             print_expr(out, data_ptr);
-            out.push_str(") + proto_slice_start(");
+            out.push_str(") + proto_rt_slice_start(");
             print_expr(out, start);
             out.push_str(", ");
             print_expr(out, container_len);
             out.push_str(", ");
             print_c_string(out, file);
-            let _ = write!(out, ", {line}), .len = proto_slice_len(");
+            let _ = write!(out, ", {line}), .len = proto_rt_slice_len(");
             print_expr(out, start);
             out.push_str(", ");
             print_expr(out, end);
@@ -683,9 +683,9 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             let suf = c_type_suffix(k);
             let _ = write!(
                 out,
-                "static inline {ty} proto_add_{suf}({ty} a, {ty} b, const char *file, int32_t line) {{\n\
+                "static inline {ty} proto_rt_add_{suf}({ty} a, {ty} b, const char *file, int32_t line) {{\n\
                  \x20\x20\x20\x20{ty} out = 0;\n\
-                 \x20\x20\x20\x20if (__builtin_add_overflow(a, b, &out)) {{ proto_trap(file, line, \"integer overflow\"); }}\n\
+                 \x20\x20\x20\x20if (__builtin_add_overflow(a, b, &out)) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
                  \x20\x20\x20\x20return out;\n\
                  }}\n"
             );
@@ -695,9 +695,9 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             let suf = c_type_suffix(k);
             let _ = write!(
                 out,
-                "static inline {ty} proto_sub_{suf}({ty} a, {ty} b, const char *file, int32_t line) {{\n\
+                "static inline {ty} proto_rt_sub_{suf}({ty} a, {ty} b, const char *file, int32_t line) {{\n\
                  \x20\x20\x20\x20{ty} out = 0;\n\
-                 \x20\x20\x20\x20if (__builtin_sub_overflow(a, b, &out)) {{ proto_trap(file, line, \"integer overflow\"); }}\n\
+                 \x20\x20\x20\x20if (__builtin_sub_overflow(a, b, &out)) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
                  \x20\x20\x20\x20return out;\n\
                  }}\n"
             );
@@ -707,9 +707,9 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             let suf = c_type_suffix(k);
             let _ = write!(
                 out,
-                "static inline {ty} proto_mul_{suf}({ty} a, {ty} b, const char *file, int32_t line) {{\n\
+                "static inline {ty} proto_rt_mul_{suf}({ty} a, {ty} b, const char *file, int32_t line) {{\n\
                  \x20\x20\x20\x20{ty} out = 0;\n\
-                 \x20\x20\x20\x20if (__builtin_mul_overflow(a, b, &out)) {{ proto_trap(file, line, \"integer overflow\"); }}\n\
+                 \x20\x20\x20\x20if (__builtin_mul_overflow(a, b, &out)) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
                  \x20\x20\x20\x20return out;\n\
                  }}\n"
             );
@@ -719,9 +719,9 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             let suf = c_type_suffix(k);
             let _ = write!(
                 out,
-                "static inline {ty} proto_neg_{suf}({ty} a, const char *file, int32_t line) {{\n\
+                "static inline {ty} proto_rt_neg_{suf}({ty} a, const char *file, int32_t line) {{\n\
                  \x20\x20\x20\x20{ty} out = 0;\n\
-                 \x20\x20\x20\x20if (__builtin_sub_overflow(({ty})0, a, &out)) {{ proto_trap(file, line, \"integer overflow\"); }}\n\
+                 \x20\x20\x20\x20if (__builtin_sub_overflow(({ty})0, a, &out)) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
                  \x20\x20\x20\x20return out;\n\
                  }}\n"
             );
@@ -731,13 +731,13 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             let suf = c_type_suffix(k);
             let min_check = signed_min_expr(k).map_or_else(String::new, |min_s| {
                 format!(
-                    "    if (a == {min_s} && b == ({ty})-1) {{ proto_trap(file, line, \"integer overflow\"); }}\n"
+                    "    if (a == {min_s} && b == ({ty})-1) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n"
                 )
             });
             let _ = write!(
                 out,
-                "static inline {ty} proto_div_{suf}({ty} a, {ty} b, const char *file, int32_t line) {{\n\
-                 \x20\x20\x20\x20if (b == 0) {{ proto_trap(file, line, \"division by zero\"); }}\n\
+                "static inline {ty} proto_rt_div_{suf}({ty} a, {ty} b, const char *file, int32_t line) {{\n\
+                 \x20\x20\x20\x20if (b == 0) {{ proto_rt_trap(file, line, \"division by zero\"); }}\n\
                  {min_check}\
                  \x20\x20\x20\x20return ({ty})(a / b);\n\
                  }}\n"
@@ -748,13 +748,13 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             let suf = c_type_suffix(k);
             let min_check = signed_min_expr(k).map_or_else(String::new, |min_s| {
                 format!(
-                    "    if (a == {min_s} && b == ({ty})-1) {{ proto_trap(file, line, \"integer overflow\"); }}\n"
+                    "    if (a == {min_s} && b == ({ty})-1) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n"
                 )
             });
             let _ = write!(
                 out,
-                "static inline {ty} proto_rem_{suf}({ty} a, {ty} b, const char *file, int32_t line) {{\n\
-                 \x20\x20\x20\x20if (b == 0) {{ proto_trap(file, line, \"remainder by zero\"); }}\n\
+                "static inline {ty} proto_rt_rem_{suf}({ty} a, {ty} b, const char *file, int32_t line) {{\n\
+                 \x20\x20\x20\x20if (b == 0) {{ proto_rt_trap(file, line, \"remainder by zero\"); }}\n\
                  {min_check}\
                  \x20\x20\x20\x20return ({ty})(a % b);\n\
                  }}\n"
@@ -769,18 +769,18 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             if k.is_wrapping() {
                 let _ = write!(
                     out,
-                    "static inline {ty} proto_shl_{suf}({ty} a, int64_t b, const char *file, int32_t line) {{\n\
-                     \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ proto_trap(file, line, \"shift count out of range\"); }}\n\
+                    "static inline {ty} proto_rt_shl_{suf}({ty} a, int64_t b, const char *file, int32_t line) {{\n\
+                     \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ proto_rt_trap(file, line, \"shift count out of range\"); }}\n\
                      \x20\x20\x20\x20return ({ty})(({promo})a << (unsigned)b);\n\
                      }}\n"
                 );
             } else if k.is_unsigned() {
                 let _ = write!(
                     out,
-                    "static inline {ty} proto_shl_{suf}({ty} a, int64_t b, const char *file, int32_t line) {{\n\
-                     \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ proto_trap(file, line, \"shift count out of range\"); }}\n\
+                    "static inline {ty} proto_rt_shl_{suf}({ty} a, int64_t b, const char *file, int32_t line) {{\n\
+                     \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ proto_rt_trap(file, line, \"shift count out of range\"); }}\n\
                      \x20\x20\x20\x20{ty} res = ({ty})(({promo})a << (unsigned)b);\n\
-                     \x20\x20\x20\x20if (({ty})(res >> (unsigned)b) != a) {{ proto_trap(file, line, \"integer overflow\"); }}\n\
+                     \x20\x20\x20\x20if (({ty})(res >> (unsigned)b) != a) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
                      \x20\x20\x20\x20return res;\n\
                      }}\n"
                 );
@@ -798,15 +798,15 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
                 };
                 let _ = write!(
                     out,
-                    "static inline {ty} proto_shl_{suf}({ty} a, int64_t b, const char *file, int32_t line) {{\n\
-                     \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ proto_trap(file, line, \"shift count out of range\"); }}\n\
+                    "static inline {ty} proto_rt_shl_{suf}({ty} a, int64_t b, const char *file, int32_t line) {{\n\
+                     \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ proto_rt_trap(file, line, \"shift count out of range\"); }}\n\
                      \x20\x20\x20\x20{promo} ua = {ua_init};\n\
                      \x20\x20\x20\x20{promo} limit = ({promo})1 << ({max_shift}U - (unsigned)b);\n\
                      \x20\x20\x20\x20if (a >= 0) {{\n\
-                     \x20\x20\x20\x20\x20\x20\x20\x20if (ua >= limit) {{ proto_trap(file, line, \"integer overflow\"); }}\n\
+                     \x20\x20\x20\x20\x20\x20\x20\x20if (ua >= limit) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
                      \x20\x20\x20\x20}} else {{\n\
                      \x20\x20\x20\x20\x20\x20\x20\x20{promo} mag = {mag_init};\n\
-                     \x20\x20\x20\x20\x20\x20\x20\x20if (mag > limit) {{ proto_trap(file, line, \"integer overflow\"); }}\n\
+                     \x20\x20\x20\x20\x20\x20\x20\x20if (mag > limit) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
                      \x20\x20\x20\x20}}\n\
                      \x20\x20\x20\x20return ({ty})(ua << (unsigned)b);\n\
                      }}\n"
@@ -819,8 +819,8 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             let width = k.bit_width();
             let _ = write!(
                 out,
-                "static inline {ty} proto_shr_{suf}({ty} a, int64_t b, const char *file, int32_t line) {{\n\
-                 \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ proto_trap(file, line, \"shift count out of range\"); }}\n\
+                "static inline {ty} proto_rt_shr_{suf}({ty} a, int64_t b, const char *file, int32_t line) {{\n\
+                 \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ proto_rt_trap(file, line, \"shift count out of range\"); }}\n\
                  \x20\x20\x20\x20return ({ty})(a >> (unsigned)b);\n\
                  }}\n"
             );
@@ -837,7 +837,7 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
                     print_int_lit(&mut min_lit, to.min_value(), from);
                     let _ = writeln!(
                         checks,
-                        "    if (v < {min_lit}) {{ proto_trap(file, line, \"integer conversion out of range\"); }}"
+                        "    if (v < {min_lit}) {{ proto_rt_trap(file, line, \"integer conversion out of range\"); }}"
                     );
                 }
                 if from.max_value() > to.max_value() {
@@ -845,7 +845,7 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
                     print_int_lit(&mut max_lit, to.max_value(), from);
                     let _ = writeln!(
                         checks,
-                        "    if (v > {max_lit}) {{ proto_trap(file, line, \"integer conversion out of range\"); }}"
+                        "    if (v > {max_lit}) {{ proto_rt_trap(file, line, \"integer conversion out of range\"); }}"
                     );
                 }
             }
@@ -856,7 +856,7 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             };
             let _ = write!(
                 out,
-                "static inline {to_ty} proto_conv_{from_s}_{to_s}({from_ty} v, const char *file, int32_t line) {{\n\
+                "static inline {to_ty} proto_rt_conv_{from_s}_{to_s}({from_ty} v, const char *file, int32_t line) {{\n\
                  {unused_loc}{checks}\
                  \x20\x20\x20\x20return ({to_ty})v;\n\
                  }}\n"
@@ -864,26 +864,26 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
         }
         RuntimeHelper::Bounds => {
             out.push_str(
-                "static inline int32_t proto_bounds(int32_t idx, int32_t len, const char *file, int32_t line) {\n\
-                 \x20\x20\x20\x20if (idx < 0 || idx >= len) { proto_trap(file, line, \"array index out of bounds\"); }\n\
+                "static inline int32_t proto_rt_bounds(int32_t idx, int32_t len, const char *file, int32_t line) {\n\
+                 \x20\x20\x20\x20if (idx < 0 || idx >= len) { proto_rt_trap(file, line, \"array index out of bounds\"); }\n\
                  \x20\x20\x20\x20return idx;\n\
                  }\n",
             );
         }
         RuntimeHelper::SliceCheck => {
             out.push_str(
-                "static inline int32_t proto_slice_start(int32_t start, int32_t len, const char *file, int32_t line) {\n\
-                 \x20\x20\x20\x20if (start < 0 || start > len) { proto_trap(file, line, \"slice bounds out of range\"); }\n\
+                "static inline int32_t proto_rt_slice_start(int32_t start, int32_t len, const char *file, int32_t line) {\n\
+                 \x20\x20\x20\x20if (start < 0 || start > len) { proto_rt_trap(file, line, \"slice bounds out of range\"); }\n\
                  \x20\x20\x20\x20return start;\n\
                  }\n\
                  \n\
-                 static inline int32_t proto_slice_len(int32_t start, int32_t end, int32_t len, bool inclusive, const char *file, int32_t line) {\n\
+                 static inline int32_t proto_rt_slice_len(int32_t start, int32_t end, int32_t len, bool inclusive, const char *file, int32_t line) {\n\
                  \x20\x20\x20\x20int32_t hi = end;\n\
                  \x20\x20\x20\x20if (inclusive) {\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20if (end < 0 || end >= len) { proto_trap(file, line, \"slice bounds out of range\"); }\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20if (end < 0 || end >= len) { proto_rt_trap(file, line, \"slice bounds out of range\"); }\n\
                  \x20\x20\x20\x20\x20\x20\x20\x20hi = end + 1;\n\
                  \x20\x20\x20\x20}\n\
-                 \x20\x20\x20\x20if (start < 0 || hi < start || hi > len) { proto_trap(file, line, \"slice bounds out of range\"); }\n\
+                 \x20\x20\x20\x20if (start < 0 || hi < start || hi > len) { proto_rt_trap(file, line, \"slice bounds out of range\"); }\n\
                  \x20\x20\x20\x20return hi - start;\n\
                  }\n",
             );

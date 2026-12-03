@@ -39,8 +39,8 @@ impl<'a> Emitter<'a> {
             .functions
             .iter()
             .map(|f| match f.owner {
-                Some(sid) => format!("proto_m_{}_{}", mir.structs[sid.0].name, f.name),
-                None => format!("proto_{}", f.name),
+                Some(sid) => format!("proto_fn_{}_{}", mir.structs[sid.0].name, f.name),
+                None => format!("proto_fn_{}", f.name),
             })
             .collect();
         let const_c_names = mir
@@ -133,7 +133,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn ensure_struct_declared(&mut self, sid: StructId) {
-        let name = format!("proto_T_{}", self.mir.structs[sid.0].name);
+        let name = format!("proto_ty_{}", self.mir.structs[sid.0].name);
         if self.declared_types.contains(&name) {
             return;
         }
@@ -170,7 +170,7 @@ impl<'a> Emitter<'a> {
             MirType::Void => "void".to_string(),
             MirType::Array { len, elem } => format!("arr_{len}_{}", self.type_mangle(elem)),
             MirType::View { elem } => format!("view_{}", self.type_mangle(elem)),
-            MirType::Struct(sid) => format!("T_{}", self.mir.structs[sid.0].name),
+            MirType::Struct(sid) => format!("ty_{}", self.mir.structs[sid.0].name),
             MirType::Ptr(inner) => format!("ptr_{}", self.type_mangle(inner)),
             MirType::Env => "Env".to_string(),
             MirType::Out => "Out".to_string(),
@@ -185,11 +185,11 @@ impl<'a> Emitter<'a> {
             MirType::String => CType::ConstCharPtr,
             MirType::Struct(sid) => {
                 self.ensure_struct_declared(*sid);
-                CType::Named(format!("proto_T_{}", self.mir.structs[sid.0].name))
+                CType::Named(format!("proto_ty_{}", self.mir.structs[sid.0].name))
             }
             MirType::Array { len, elem } => {
                 let elem_c = self.lower_type(elem);
-                let name = format!("proto_{}", self.type_mangle(ty));
+                let name = format!("proto_rt_{}", self.type_mangle(ty));
                 if self.declared_types.insert(name.clone()) {
                     self.typedefs.push(CTypedef {
                         name: name.clone(),
@@ -203,7 +203,7 @@ impl<'a> Emitter<'a> {
             }
             MirType::View { elem } => {
                 let elem_c = self.lower_type(elem);
-                let name = format!("proto_{}", self.type_mangle(ty));
+                let name = format!("proto_rt_{}", self.type_mangle(ty));
                 if self.declared_types.insert(name.clone()) {
                     self.typedefs.push(CTypedef {
                         name: name.clone(),
@@ -214,12 +214,12 @@ impl<'a> Emitter<'a> {
             }
             MirType::Ptr(inner) => CType::Ptr(Box::new(self.lower_type(inner))),
             MirType::Env => {
-                self.ensure_marker_type("proto_Env");
-                CType::Named("proto_Env".to_string())
+                self.ensure_marker_type("proto_rt_Env");
+                CType::Named("proto_rt_Env".to_string())
             }
             MirType::Out => {
-                self.ensure_marker_type("proto_Out");
-                CType::Named("proto_Out".to_string())
+                self.ensure_marker_type("proto_rt_Out");
+                CType::Named("proto_rt_Out".to_string())
             }
         }
     }

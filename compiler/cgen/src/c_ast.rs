@@ -250,7 +250,7 @@ pub enum CExpr {
         file: String,
         line: u32,
     },
-    /// Always prints as `arr[proto_bounds(index, len, file, line)]`.
+    /// Always prints as `arr[proto_rt_bounds(index, len, file, line)]`.
     BoundsIndex {
         arr: Box<CExpr>,
         index: Box<CExpr>,
@@ -279,7 +279,7 @@ pub enum CExpr {
         else_expr: Box<CExpr>,
     },
     StrLen(Box<CExpr>),
-    /// Computes checked slice view `(proto_view_T){ .data = ptr + lo, .len = hi - lo }`.
+    /// Computes checked slice view `(proto_rt_view_T){ .data = ptr + lo, .len = hi - lo }`.
     SliceConstruct {
         view_ty: CType,
         data_ptr: Box<CExpr>,
