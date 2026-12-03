@@ -1,0 +1,28 @@
+# proto-lang: stage-0 compiler (working name). See ../plan.md.
+[workspace]
+resolver = "3"
+members = ["compiler/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+# Internal crates, in pipeline order:
+# source -> syntax -> sema -> mir -> check -> lower -> cgen -> C compiler
+[workspace.dependencies]
+proto-syntax = { path = "compiler/syntax" }
+proto-sema = { path = "compiler/sema" }
+proto-mir = { path = "compiler/mir" }
+proto-check = { path = "compiler/check" }
+proto-lower = { path = "compiler/lower" }
+proto-cgen = { path = "compiler/cgen" }
+
+# plan.md section 2: no unsafe code in the compiler, Clippy warnings are errors.
+# No external dependency is added without a maintainer's approval.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
