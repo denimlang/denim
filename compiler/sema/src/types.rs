@@ -4,6 +4,17 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StructId(pub usize);
 
+/// Identifier of a user-defined enum within a module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EnumId(pub usize);
+
+/// Owner of an `impl` method (`struct` or `enum`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TypeOwner {
+    Struct(StructId),
+    Enum(EnumId),
+}
+
 /// Identifier of a function or method within a module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FnId(pub usize);
@@ -270,16 +281,21 @@ impl IntKind {
     }
 }
 
-/// Resolved types in M1.
+/// Resolved types in M1/M2.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
     Int(IntKind),
     Bool,
     String,
     Void,
+    /// Diverging type produced by `panic(...)` and diverging blocks; coerces to any type.
+    Never,
     Array { len: usize, elem: Box<Type> },
     View(Box<Type>),
     Struct(StructId),
+    Enum(EnumId),
+    Option(Box<Type>),
+    Result { ok: Box<Type>, err: Box<Type> },
     /// Built-in program capability bundle passed to `main(env: Env)`.
     Env,
     /// Built-in output capability (`env.out`).
@@ -292,6 +308,11 @@ impl Type {
     #[must_use]
     pub const fn is_error(&self) -> bool {
         matches!(self, Self::Error)
+    }
+
+    #[must_use]
+    pub const fn is_never(&self) -> bool {
+        matches!(self, Self::Never)
     }
 
     #[must_use]
@@ -312,20 +333,33 @@ impl Type {
         }
     }
 
-    /// Formats this type using struct names from `struct_names`.
+    /// Formats this type using struct and enum names.
     #[must_use]
-    pub fn display(&self, struct_names: &[String]) -> String {
+    pub fn display(&self, struct_names: &[String], enum_names: &[String]) -> String {
         match self {
             Self::Int(k) => k.name().to_string(),
             Self::Bool => "bool".to_string(),
             Self::String => "string".to_string(),
             Self::Void => "void".to_string(),
-            Self::Array { len, elem } => format!("[{len}]{}", elem.display(struct_names)),
-            Self::View(elem) => format!("[]{}", elem.display(struct_names)),
+            Self::Never => "never".to_string(),
+            Self::Array { len, elem } => {
+                format!("[{len}]{}", elem.display(struct_names, enum_names))
+            }
+            Self::View(elem) => format!("[]{}", elem.display(struct_names, enum_names)),
             Self::Struct(id) => struct_names
                 .get(id.0)
                 .cloned()
                 .unwrap_or_else(|| format!("<struct #{}>", id.0)),
+            Self::Enum(id) => enum_names
+                .get(id.0)
+                .cloned()
+                .unwrap_or_else(|| format!("<enum #{}>", id.0)),
+            Self::Option(inner) => format!("Option[{}]", inner.display(struct_names, enum_names)),
+            Self::Result { ok, err } => format!(
+                "Result[{}, {}]",
+                ok.display(struct_names, enum_names),
+                err.display(struct_names, enum_names)
+            ),
             Self::Env => "Env".to_string(),
             Self::Out => "Out".to_string(),
             Self::Error => "<error>".to_string(),

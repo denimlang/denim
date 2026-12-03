@@ -1091,3 +1091,583 @@ fn main(env: Env) {
 ",
     );
 }
+
+// ===========================================================================
+// M2 accept & reject tests: enum, match, Option, Result, ?, or, panic
+// ===========================================================================
+
+#[test]
+fn accepts_all_m2_constructs() {
+    let src = "\
+enum Shape {
+    Point
+    Circle(r: int)
+    Rect(w: int, h: int)
+}
+
+impl Shape {
+    fn area(self) -> int {
+        return match self {
+            Shape.Point { 0 }
+            Shape.Circle(r) { r * r * 3 }
+            Shape.Rect(w, h) { w * h }
+        }
+    }
+}
+
+enum ParseErr {
+    Empty
+    Bad(code: int)
+}
+
+fn find(xs: []int, target: int) -> Option[int] {
+    for i in 0..xs.len {
+        if xs[i] == target {
+            return Some(i)
+        }
+    }
+    return None
+}
+
+fn find_doubled(xs: []int, target: int) -> Option[int] {
+    idx := find(xs, target)?
+    return Some(idx * 2)
+}
+
+fn check_positive(x: int) -> Result[void, ParseErr] {
+    if x <= 0 {
+        return Err(ParseErr.Bad(x))
+    }
+    return Ok()
+}
+
+fn parse_and_check(x: int) -> Result[int, ParseErr] {
+    check_positive(x)?
+    return Ok(x + 1)
+}
+
+fn main(env: Env) {
+    s := Shape.Rect(3, 4)
+    a := s.area()
+    arr := [10, 20, 30]
+    p := find_doubled(arr, 20) or 99
+    q := find(arr, 99) or {
+        env.out.print(\"not found\")
+        return
+    }
+    mut count := 0
+    for i in -1..2 {
+        v := parse_and_check(i) or e {
+            match e {
+                ParseErr.Empty { break }
+                ParseErr.Bad(_) { continue }
+            }
+        }
+        count += v
+    }
+    _ := check_positive(-5)
+    check_positive(1) or {
+        panic(\"unreachable\")
+    }
+    env.out.print(\"a={a} p={p} q={q} count={count}\")
+}
+";
+    let module = check_ok(src);
+    assert_eq!(module.enums.len(), 2);
+}
+
+#[test]
+fn rejects_non_exhaustive_match_naming_missing_cases() {
+    let err_enum = check_single_error(
+        "\
+enum Shape {
+    Point
+    Circle(r: int)
+    Rect(w: int, h: int)
+}
+fn f(s: Shape) -> int {
+    return match s {
+        Shape.Circle(r) { r }
+    }
+}
+",
+    );
+    assert!(
+        err_enum.contains("non-exhaustive `match`: missing cases `Shape.Point`, `Shape.Rect`"),
+        "unexpected error:\n{err_enum}"
+    );
+    assert!(err_enum.contains("fix:"), "missing fix:\n{err_enum}");
+
+    let err_opt = check_single_error(
+        "\
+fn f(x: Option[int]) -> int {
+    return match x {
+        Some(v) { v }
+    }
+}
+",
+    );
+    assert!(
+        err_opt.contains("non-exhaustive `match`: missing case `None`"),
+        "unexpected error:\n{err_opt}"
+    );
+
+    let err_res = check_single_error(
+        "\
+fn f(r: Result[int, string]) -> int {
+    return match r {
+        Ok(v) { v }
+    }
+}
+",
+    );
+    assert!(
+        err_res.contains("non-exhaustive `match`: missing case `Err`"),
+        "unexpected error:\n{err_res}"
+    );
+}
+
+#[test]
+fn rejects_invalid_try_operator_and_suggests_or_conversion() {
+    let err_diff_e = check_single_error(
+        "\
+enum ErrA { A }
+enum ErrB { B }
+
+fn inner() -> Result[int, ErrA] {
+    return Err(ErrA.A)
+}
+
+fn outer() -> Result[int, ErrB] {
+    x := inner()?
+    return Ok(x)
+}
+",
+    );
+    assert!(
+        err_diff_e.contains("`?` cannot convert error type `ErrA` to `ErrB`"),
+        "unexpected error:\n{err_diff_e}"
+    );
+    assert!(
+        err_diff_e.contains("or e { return Err(...) }"),
+        "missing conversion fix:\n{err_diff_e}"
+    );
+
+    let err_opt_in_res = check_single_error(
+        "\
+fn maybe() -> Option[int] {
+    return None
+}
+
+fn caller() -> Result[int, string] {
+    x := maybe()?
+    return Ok(x)
+}
+",
+    );
+    assert!(
+        err_opt_in_res.contains("`?` on `Option` requires the enclosing function to return `Option[...]`"),
+        "unexpected error:\n{err_opt_in_res}"
+    );
+
+    let err_non_try = check_single_error(
+        "\
+fn caller() -> Option[int] {
+    x := 42?
+    return Some(x)
+}
+",
+    );
+    assert!(
+        err_non_try.contains("`?` can only be used on `Option` or `Result`"),
+        "unexpected error:\n{err_non_try}"
+    );
+}
+
+#[test]
+fn rejects_invalid_or_blocks_and_or_misuses() {
+    let err_no_leave = check_single_error(
+        "\
+fn f(opt: Option[int]) -> int {
+    mut y := 0
+    x := opt or {
+        y = 1
+    }
+    return x + y
+}
+",
+    );
+    assert!(
+        err_no_leave.contains("`or` block must leave with `return`, `break`, `continue`, or `panic`"),
+        "unexpected error:\n{err_no_leave}"
+    );
+
+    let err_no_leave_e = check_single_error(
+        "\
+fn f(res: Result[int, string]) -> int {
+    mut y := 0
+    x := res or e {
+        _ := e
+        y = 1
+    }
+    return x + y
+}
+",
+    );
+    assert!(
+        err_no_leave_e.contains("`or` block must leave"),
+        "unexpected error:\n{err_no_leave_e}"
+    );
+
+    let err_opt_binding = check_single_error(
+        "\
+fn f(opt: Option[int]) -> int {
+    x := opt or e {
+        return 0
+    }
+    return x
+}
+",
+    );
+    assert!(
+        err_opt_binding.contains("`Option` has no error value to bind to `e`"),
+        "unexpected error:\n{err_opt_binding}"
+    );
+
+    let err_bool_or = check_single_error(
+        "\
+fn f(a: bool, b: bool) -> bool {
+    return a or b
+}
+",
+    );
+    assert!(
+        err_bool_or.contains("for booleans write `||`"),
+        "unexpected error:\n{err_bool_or}"
+    );
+
+    let err_void_default = check_single_error(
+        "\
+fn step() -> Result[void, string] {
+    return Ok()
+}
+fn main() {
+    step() or 0
+}
+",
+    );
+    assert!(
+        err_void_default.contains("cannot supply a default value for `Result[void, E]`"),
+        "unexpected error:\n{err_void_default}"
+    );
+}
+
+#[test]
+fn rejects_unused_result_and_allows_discard_with_underscore() {
+    let err_unused_val = check_single_error(
+        "\
+fn parse() -> Result[int, string] {
+    return Ok(1)
+}
+fn main() {
+    parse()
+}
+",
+    );
+    assert!(
+        err_unused_val.contains("unused `Result` value must be handled"),
+        "unexpected error:\n{err_unused_val}"
+    );
+    assert!(
+        err_unused_val.contains("_ := parse()"),
+        "missing `_ :=` fix:\n{err_unused_val}"
+    );
+
+    let err_unused_void = check_single_error(
+        "\
+fn step() -> Result[void, string] {
+    return Ok()
+}
+fn main() {
+    step()
+}
+",
+    );
+    assert!(
+        err_unused_void.contains("unused `Result` value must be handled"),
+        "unexpected error:\n{err_unused_void}"
+    );
+
+    let err_mut_discard = check_single_error(
+        "\
+fn step() -> Result[void, string] {
+    return Ok()
+}
+fn main() {
+    mut _ := step()
+}
+",
+    );
+    assert!(
+        err_mut_discard.contains("cannot mark discard `_` as `mut`"),
+        "unexpected error:\n{err_mut_discard}"
+    );
+
+    // `_ :=` discards both `Result[int, E]` and `Result[void, E]`.
+    let _ = check_ok(
+        "\
+fn parse() -> Result[int, string] {
+    return Ok(1)
+}
+fn step() -> Result[void, string] {
+    return Ok()
+}
+fn main() {
+    _ := parse()
+    _ := step()
+}
+",
+    );
+}
+
+#[test]
+fn rejects_enum_and_prelude_type_errors() {
+    assert!(
+        check_single_error(
+            "\
+fn step() -> Result[void, string] {
+    return Ok(1)
+}
+"
+        )
+        .contains("`Ok()` for `Result[void, string]` takes no arguments")
+    );
+    assert!(
+        check_single_error("fn main() {\n    _ := None\n}\n")
+            .contains("cannot infer type parameter `T` for `None`")
+    );
+    assert!(
+        check_single_error("fn main() {\n    _ := Ok(1)\n}\n")
+            .contains("cannot infer error type `E` for `Ok`")
+    );
+    assert!(
+        check_single_error("fn main() {\n    _ := Err(\"x\")\n}\n")
+            .contains("cannot infer success type `T` for `Err`")
+    );
+    assert!(
+        check_single_error("enum E {\n    SelfRef(next: E)\n}\n")
+            .contains("recursive enum `E` has infinite size")
+    );
+    assert!(
+        check_single_error("enum Color {\n    Red\n}\nfn main() {\n    _ := Color{}\n}\n")
+            .contains("cannot zero-initialize enum `Color`")
+    );
+}
+
+#[test]
+fn accepts_and_checks_nested_patterns() {
+    let _ = check_ok(
+        "\
+enum Shape {
+    Point
+    Circle(r: int)
+    Rect(w: int, h: int)
+}
+
+enum E {
+    Empty
+    Bad(code: int)
+}
+
+fn describe_opt(x: Option[Shape]) -> int {
+    return match x {
+        Some(Shape.Point) { 0 }
+        Some(Shape.Circle(r)) { r }
+        Some(Shape.Rect(w, h)) { w * h }
+        None { -1 }
+    }
+}
+
+fn describe_res(r: Result[int, E]) -> int {
+    return match r {
+        Ok(v) { v }
+        Err(E.Empty) { 0 }
+        Err(E.Bad(c)) { c }
+    }
+}
+",
+    );
+
+    // Non-exhaustive nested match names the exact missing nested cases.
+    let err_nested_res = check_single_error(
+        "\
+enum E {
+    Empty
+    Bad(code: int)
+}
+fn f(r: Result[int, E]) -> int {
+    return match r {
+        Ok(v) { v }
+        Err(E.Bad(c)) { c }
+    }
+}
+",
+    );
+    assert!(
+        err_nested_res.contains("non-exhaustive `match`: missing case `Err(E.Empty)`"),
+        "unexpected error:\n{err_nested_res}"
+    );
+
+    let err_nested_opt = check_single_error(
+        "\
+enum Shape {
+    Point
+    Circle(r: int)
+    Rect(w: int, h: int)
+}
+fn f(x: Option[Shape]) -> int {
+    return match x {
+        Some(Shape.Circle(r)) { r }
+        None { 0 }
+    }
+}
+",
+    );
+    assert!(
+        err_nested_opt.contains("Some(Shape.Point)")
+            && err_nested_opt.contains("Some(Shape.Rect)"),
+        "unexpected error:\n{err_nested_opt}"
+    );
+}
+
+#[test]
+fn rejects_duplicate_arms_and_arms_after_wildcard() {
+    let err_after_wild = check_single_error(
+        "\
+fn f(x: Option[int]) -> int {
+    return match x {
+        _ { 0 }
+        None { 1 }
+    }
+}
+",
+    );
+    assert!(
+        err_after_wild.contains("unreachable match arm"),
+        "unexpected error:\n{err_after_wild}"
+    );
+    assert!(
+        err_after_wild.contains("wildcard `_`"),
+        "missing wildcard note:\n{err_after_wild}"
+    );
+
+    let err_dup = check_single_error(
+        "\
+enum Color {
+    Red
+    Blue
+}
+fn f(c: Color) -> int {
+    return match c {
+        Color.Red { 1 }
+        Color.Red { 2 }
+        Color.Blue { 3 }
+    }
+}
+",
+    );
+    assert!(
+        err_dup.contains("unreachable match arm"),
+        "unexpected error:\n{err_dup}"
+    );
+
+    let err_nested_dup = check_single_error(
+        "\
+enum E {
+    Empty
+    Bad(c: int)
+}
+fn f(r: Result[int, E]) -> int {
+    return match r {
+        Ok(v) { v }
+        Err(_) { 0 }
+        Err(E.Bad(c)) { c }
+    }
+}
+",
+    );
+    assert!(
+        err_nested_dup.contains("unreachable match arm"),
+        "unexpected error:\n{err_nested_dup}"
+    );
+}
+
+#[test]
+fn rejects_unused_locals_match_bindings_and_or_bindings() {
+    let err_local = check_single_error(
+        "\
+fn main() {
+    x := 42
+}
+",
+    );
+    assert!(
+        err_local.contains("unused local variable `x`"),
+        "unexpected error:\n{err_local}"
+    );
+    assert!(
+        err_local.contains("fix: name it `_`"),
+        "missing fix:\n{err_local}"
+    );
+
+    let err_write_only = check_single_error(
+        "\
+fn main() {
+    mut x := 1
+    x = 2
+}
+",
+    );
+    assert!(
+        err_write_only.contains("unused local variable `x`"),
+        "unexpected error:\n{err_write_only}"
+    );
+
+    let err_match_bind = check_single_error(
+        "\
+fn f(x: Option[int]) -> int {
+    return match x {
+        Some(h) { 1 }
+        None { 0 }
+    }
+}
+",
+    );
+    assert!(
+        err_match_bind.contains("unused local variable `h`"),
+        "unexpected error:\n{err_match_bind}"
+    );
+    assert!(
+        err_match_bind.contains("fix: name it `_`"),
+        "missing fix:\n{err_match_bind}"
+    );
+
+    let err_or_bind = check_single_error(
+        "\
+fn f(r: Result[int, string]) -> int {
+    v := r or e {
+        return 0
+    }
+    return v
+}
+",
+    );
+    assert!(
+        err_or_bind.contains("unused local variable `e`"),
+        "unexpected error:\n{err_or_bind}"
+    );
+    assert!(
+        err_or_bind.contains("fix: name it `_`"),
+        "missing fix:\n{err_or_bind}"
+    );
+}

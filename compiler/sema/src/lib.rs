@@ -10,7 +10,7 @@ pub use diagnostic::{SemaError, render_error, render_errors};
 pub use hir::HirModule;
 pub use proto_syntax::Span;
 pub use proto_syntax::ast::{AssignOp, BinaryOp, UnaryOp};
-pub use types::{ConstId, FnId, IntKind, LocalId, StructId, Type};
+pub use types::{ConstId, EnumId, FnId, IntKind, LocalId, StructId, Type, TypeOwner};
 
 #[cfg(test)]
 mod tests;

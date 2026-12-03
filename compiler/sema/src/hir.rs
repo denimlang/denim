@@ -3,12 +3,13 @@
 use proto_syntax::Span;
 use proto_syntax::ast::{AssignOp, BinaryOp, Receiver, UnaryOp, Visibility};
 
-use crate::types::{ConstId, FnId, IntKind, LocalId, StructId, Type};
+use crate::types::{ConstId, EnumId, FnId, IntKind, LocalId, StructId, Type, TypeOwner};
 
 /// A fully resolved and type-checked module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirModule {
     pub structs: Vec<HirStruct>,
+    pub enums: Vec<HirEnum>,
     pub consts: Vec<HirConst>,
     pub functions: Vec<HirFn>,
 }
@@ -27,6 +28,32 @@ pub struct HirStruct {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirFieldDef {
     pub vis: Visibility,
+    pub name: String,
+    pub ty: Type,
+    pub span: Span,
+}
+
+/// A resolved enum declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirEnum {
+    pub id: EnumId,
+    pub vis: Visibility,
+    pub name: String,
+    pub variants: Vec<HirEnumVariant>,
+    pub span: Span,
+}
+
+/// One variant of a resolved enum.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirEnumVariant {
+    pub name: String,
+    pub fields: Vec<HirEnumField>,
+    pub span: Span,
+}
+
+/// One named payload field in an enum variant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirEnumField {
     pub name: String,
     pub ty: Type,
     pub span: Span,
@@ -57,7 +84,7 @@ pub struct HirConst {
 pub struct HirFn {
     pub id: FnId,
     pub vis: Visibility,
-    pub owner: Option<StructId>,
+    pub owner: Option<TypeOwner>,
     pub name: String,
     pub receiver: Option<Receiver>,
     pub params: Vec<HirParam>,
@@ -122,10 +149,67 @@ pub enum HirStmtKind {
         kind: HirForKind,
         body: HirBlock,
     },
+    Match(Box<HirMatch>),
     Return(Option<HirExpr>),
     Break,
     Continue,
     Expr(HirExpr),
+}
+
+/// A typed `match` statement or expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirMatch {
+    pub scrutinee: HirExpr,
+    pub arms: Vec<HirMatchArm>,
+    pub result_ty: Type,
+    pub span: Span,
+}
+
+/// One typed arm of a `match`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirMatchArm {
+    pub pattern: HirPattern,
+    pub body: HirBlock,
+    /// Trailing value expression when `match` is used in expression position and the arm does not diverge.
+    pub value: Option<HirExpr>,
+    pub span: Span,
+}
+
+/// A resolved (possibly nested) pattern in a `match` arm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HirPattern {
+    Wildcard,
+    /// Binds the matched value at this position to `LocalId`.
+    Binding(LocalId),
+    BoolLit(bool),
+    EnumVariant {
+        enum_id: EnumId,
+        variant_idx: usize,
+        /// Sub-patterns for each variant field.
+        args: Vec<HirPattern>,
+    },
+    OptionSome(Box<HirPattern>),
+    OptionNone,
+    /// `Some(pat)` for non-void `Result[T, E]`, `None` for `Result[void, E]`.
+    ResultOk(Option<Box<HirPattern>>),
+    ResultErr(Box<HirPattern>),
+}
+
+/// Kind of `?` propagation in typed HIR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HirTryKind {
+    Option,
+    Result { err_ty: Type },
+}
+
+/// Fallback branch of an `or` expression in typed HIR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HirOrFallback {
+    Default(HirExpr),
+    Block {
+        err_local: Option<LocalId>,
+        body: HirBlock,
+    },
 }
 
 /// One typed `if` or `else if` branch.
@@ -228,6 +312,36 @@ pub enum HirExprKind {
     ArrayZero {
         len: usize,
         elem: Type,
+    },
+    /// User enum variant construction (`Shape.Point`, `Shape.Circle(5)`).
+    EnumVariant {
+        enum_id: EnumId,
+        variant_idx: usize,
+        args: Vec<HirExpr>,
+    },
+    /// Prelude `Some(val)`.
+    OptionSome(Box<HirExpr>),
+    /// Prelude `None`.
+    OptionNone,
+    /// Prelude `Ok(val)` or `Ok()` (when `None`, for `Result[void, E]`).
+    ResultOk(Option<Box<HirExpr>>),
+    /// Prelude `Err(val)`.
+    ResultErr(Box<HirExpr>),
+    /// `match` used as an expression.
+    Match(Box<HirMatch>),
+    /// Postfix `?` propagation.
+    Try {
+        expr: Box<HirExpr>,
+        kind: HirTryKind,
+    },
+    /// `expr or default`, `expr or { ... }`, or `expr or e { ... }`.
+    Or {
+        expr: Box<HirExpr>,
+        fallback: Box<HirOrFallback>,
+    },
+    /// Built-in `panic("...")` diverging expression.
+    Panic {
+        parts: Vec<HirStringPart>,
     },
     /// Placeholder produced after a type error.
     Error,

@@ -76,3 +76,33 @@ fn all_checks(xs: []int, i: int, d: int, sh: int, big: i64) -> u8 {
     assert!(checks.iter().any(|(k, desc)| *k == CheckKind::ConvRange && desc == "big in u8"));
     assert!(checks.iter().any(|(k, desc)| *k == CheckKind::Overflow && desc.contains("<<")));
 }
+
+#[test]
+fn lowers_panic_as_check_of_kind_panic() {
+    let src = "\
+fn boom(x: int) -> int {
+    if x < 0 {
+        panic(\"negative: {x}\")
+    }
+    return x
+}
+";
+    let sema = check(src);
+    assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
+    let mir = lower("panic.pk", src, &sema.module);
+    let f = &mir.functions[0];
+    let has_panic_check = f.blocks.iter().any(|bb| {
+        bb.stmts.iter().any(|s| {
+            matches!(
+                s,
+                MirStmt::Check {
+                    kind: CheckKind::Panic,
+                    line: 3,
+                    fact,
+                    ..
+                } if matches!(fact.as_ref(), CheckFact::Panic { parts } if parts.len() == 2)
+            )
+        })
+    });
+    assert!(has_panic_check, "expected CheckKind::Panic in MIR");
+}

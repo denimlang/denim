@@ -38,6 +38,7 @@ pub enum Visibility {
 pub enum Item {
     Fn(FnDecl),
     Struct(StructDecl),
+    Enum(EnumDecl),
     Impl(ImplBlock),
     Const(ConstDecl),
 }
@@ -88,6 +89,31 @@ pub struct StructField {
     pub span: Span,
 }
 
+/// An enum declaration (`[pub] enum Name { Variant, Variant(f: T, ...), ... }`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumDecl {
+    pub vis: Visibility,
+    pub name: Ident,
+    pub variants: Vec<EnumVariant>,
+    pub span: Span,
+}
+
+/// One variant (plain or with data fields) in an `enum` declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumVariant {
+    pub name: Ident,
+    pub fields: Vec<EnumVariantField>,
+    pub span: Span,
+}
+
+/// One named payload field in an enum variant (`r: int`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumVariantField {
+    pub name: Ident,
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
 /// An `impl TypeName { ... }` block holding methods.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImplBlock {
@@ -113,11 +139,13 @@ pub struct TypeExpr {
     pub span: Span,
 }
 
-/// Kinds of M1 type expressions.
+/// Kinds of type expressions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeKind {
-    /// A named type (`int`, `u8`, `w32`, `bool`, `string`, `Env`, `Point`, ...).
+    /// A named type (`int`, `u8`, `w32`, `bool`, `string`, `void`, `Env`, `Point`, ...).
     Named(Ident),
+    /// A parameterized type (`Option[int]`, `Result[int, ParseError]`, `Result[void, string]`).
+    Generic(Box<GenericType>),
     /// A fixed-size array type (`[4]int`, `[MAX_BITS + 1]u16`).
     Array {
         len: Box<Expr>,
@@ -125,6 +153,13 @@ pub enum TypeKind {
     },
     /// A borrowed slice/view type (`[]int`, `[]u8`).
     View { elem: Box<TypeExpr> },
+}
+
+/// A generic type instantiation (`Option[T]`, `Result[T, E]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenericType {
+    pub name: Ident,
+    pub args: Vec<TypeExpr>,
 }
 
 /// A brace-delimited block of statements.
@@ -160,6 +195,8 @@ pub enum StmtKind {
     If(IfStmt),
     /// Loop statement in one of the three forms of `for`.
     For(ForStmt),
+    /// `match expr { Pattern { ... } ... }`
+    Match(Box<MatchExpr>),
     /// `return [expr]`
     Return(Option<Expr>),
     /// `break`
@@ -225,6 +262,55 @@ pub enum ForKind {
     },
 }
 
+/// A `match` statement or expression (`match expr { Arm ... }`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchExpr {
+    pub scrutinee: Box<Expr>,
+    pub arms: Vec<MatchArm>,
+    pub span: Span,
+}
+
+/// One arm of a `match`: `Pattern { ... }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Block,
+    pub span: Span,
+}
+
+/// A pattern in a `match` arm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+/// Kinds of `match` patterns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatternKind {
+    /// Wildcard `_`.
+    Wildcard,
+    /// Boolean literal `true` or `false`.
+    BoolLit(bool),
+    /// Variant or binding pattern:
+    /// `None`, `Some(h)`, `Ok()`, `Shape.Circle(r)`, `Err(E.Bad(c))`, `Some(Shape.Rect(w, h))`.
+    Variant {
+        qualifier: Option<Ident>,
+        name: Ident,
+        /// `Some(args)` when `(...)` was written, `None` for bare names (`None`, `Point`, `h`).
+        args: Option<Vec<Pattern>>,
+    },
+}
+
+/// The right-hand side of an `or` expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OrFallback {
+    /// `expr or default_expr`
+    Default(Box<Expr>),
+    /// `expr or { ... }` or `expr or e { ... }`
+    Block { binding: Option<Ident>, body: Block },
+}
+
 /// A spanned expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Expr {
@@ -278,6 +364,15 @@ pub enum ExprKind {
     StructLit {
         ty: TypeExpr,
         fields: Vec<FieldInit>,
+    },
+    /// `match expr { Pattern { ... } ... }` used as an expression.
+    Match(Box<MatchExpr>),
+    /// Postfix `?` error/option propagation (`expr?`).
+    Try(Box<Expr>),
+    /// `expr or default`, `expr or { ... }`, or `expr or e { ... }`.
+    Or {
+        expr: Box<Expr>,
+        fallback: Box<OrFallback>,
     },
 }
 

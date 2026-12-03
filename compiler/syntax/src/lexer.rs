@@ -449,6 +449,7 @@ impl<'a> Lexer<'a> {
                 kind,
                 TokenKind::Fn
                     | TokenKind::Struct
+                    | TokenKind::Enum
                     | TokenKind::Impl
                     | TokenKind::Const
                     | TokenKind::Pub

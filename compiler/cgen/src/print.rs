@@ -19,11 +19,14 @@ pub fn print_c_file(file: &CFile) -> String {
         out.push_str("#include <inttypes.h>\n");
     }
     out.push_str("#include <stdbool.h>\n");
+    if file.needs_stddef_h {
+        out.push_str("#include <stddef.h>\n");
+    }
     out.push_str("#include <stdint.h>\n");
     if file.needs_stdio_h {
         out.push_str("#include <stdio.h>\n");
     }
-    if file.needs_trap {
+    if file.needs_stdlib_h {
         out.push_str("#include <stdlib.h>\n");
     }
     if file.needs_string_h {
@@ -33,7 +36,7 @@ pub fn print_c_file(file: &CFile) -> String {
     // Runtime trap & checked helpers (emitted only when used)
     if file.needs_trap {
         out.push_str(
-            "\nstatic void proto_rt_trap(const char *file, int32_t line, const char *msg) {\n\
+            "\nstatic _Noreturn void proto_rt_trap(const char *file, int32_t line, const char *msg) {\n\
              \x20\x20\x20\x20fprintf(stderr, \"%s:%d: trap: %s\\n\", file, (int)line, msg);\n\
              \x20\x20\x20\x20exit(1);\n\
              }\n",
@@ -49,6 +52,12 @@ pub fn print_c_file(file: &CFile) -> String {
     for td in &file.typedefs {
         out.push('\n');
         print_typedef(&mut out, td);
+    }
+
+    // On-demand equality helpers for tagged unions
+    for eq_fn in &file.eq_helpers {
+        out.push('\n');
+        print_fn(&mut out, eq_fn);
     }
 
     // Globals (`const`)
@@ -138,6 +147,15 @@ fn print_decl(out: &mut String, name: &str, ty: &CType) {
     out.push_str(name);
 }
 
+fn print_zero_init(out: &mut String, ty: &CType) {
+    match ty {
+        CType::Bool => out.push_str("false"),
+        CType::Int(_) | CType::CInt | CType::Void => out.push('0'),
+        CType::ConstCharPtr | CType::Ptr(_) => out.push_str("NULL"),
+        CType::Named(_) => out.push_str("{0}"),
+    }
+}
+
 fn print_typedef(out: &mut String, td: &CTypedef) {
     match &td.kind {
         CTypedefKind::EmptyMarker => {
@@ -169,6 +187,22 @@ fn print_typedef(out: &mut String, td: &CTypedef) {
                 out.push_str("    ");
                 print_decl(out, fname, fty);
                 out.push_str(";\n");
+            }
+            let _ = writeln!(out, "}} {};", td.name);
+        }
+        CTypedefKind::TaggedUnion(variants) => {
+            out.push_str("typedef struct {\n    int32_t tag;\n");
+            if !variants.is_empty() {
+                out.push_str("    union {\n");
+                for (vname, fields) in variants {
+                    out.push_str("        struct { ");
+                    for (fname, fty) in fields {
+                        print_decl(out, fname, fty);
+                        out.push_str("; ");
+                    }
+                    let _ = writeln!(out, "}} {vname};");
+                }
+                out.push_str("    } data;\n");
             }
             let _ = writeln!(out, "}} {};", td.name);
         }
@@ -224,6 +258,8 @@ fn print_fn(out: &mut String, func: &CFn) {
     for (lname, lty) in &func.locals {
         out.push_str("    ");
         print_decl(out, lname, lty);
+        out.push_str(" = ");
+        print_zero_init(out, lty);
         out.push_str(";\n");
     }
     for stmt in &func.body {
@@ -264,7 +300,11 @@ fn print_stmt(out: &mut String, stmt: &CStmt) {
             else_label,
         } => {
             out.push_str("    if (");
-            print_expr(out, cond);
+            if let CExpr::Cmp { op, lhs, rhs } = cond {
+                print_cmp_inner(out, *op, lhs, rhs);
+            } else {
+                print_expr(out, cond);
+            }
             let _ = writeln!(out, ") {{ goto {then_label}; }} else {{ goto {else_label}; }}");
         }
         CStmt::Return(None) => {
@@ -294,6 +334,23 @@ fn print_stmt(out: &mut String, stmt: &CStmt) {
             let _ = write!(out, ", {line}, ");
             print_c_string(out, message);
             out.push_str(");\n");
+        }
+        CStmt::TrapFmt {
+            file,
+            line,
+            fmt_parts,
+            args,
+        } => {
+            out.push_str("    fprintf(stderr, \"%s:%d: trap: \" ");
+            print_fmt_parts(out, fmt_parts);
+            out.push_str(" \"\\n\", ");
+            print_c_string(out, file);
+            let _ = write!(out, ", (int){line}");
+            for arg in args {
+                out.push_str(", ");
+                print_expr(out, arg);
+            }
+            out.push_str(");\n    exit(1);\n");
         }
         CStmt::VarDecl { name, ty, init } => {
             out.push_str("    ");
@@ -378,18 +435,8 @@ fn print_expr(out: &mut String, expr: &CExpr) {
         CExpr::BoolLit(b) => out.push_str(if *b { "true" } else { "false" }),
         CExpr::StringLit(s) => print_c_string(out, s),
         CExpr::Cmp { op, lhs, rhs } => {
-            let op_s = match op {
-                CCmpOp::Eq => "==",
-                CCmpOp::NotEq => "!=",
-                CCmpOp::Lt => "<",
-                CCmpOp::LtEq => "<=",
-                CCmpOp::Gt => ">",
-                CCmpOp::GtEq => ">=",
-            };
             out.push('(');
-            print_expr(out, lhs);
-            let _ = write!(out, " {op_s} ");
-            print_expr(out, rhs);
+            print_cmp_inner(out, *op, lhs, rhs);
             out.push(')');
         }
         CExpr::BoolNot(inner) => {
@@ -614,6 +661,20 @@ fn escape_c_str_body(out: &mut String, s: &str) {
             c => out.push(c),
         }
     }
+}
+
+fn print_cmp_inner(out: &mut String, op: CCmpOp, lhs: &CExpr, rhs: &CExpr) {
+    let op_s = match op {
+        CCmpOp::Eq => "==",
+        CCmpOp::NotEq => "!=",
+        CCmpOp::Lt => "<",
+        CCmpOp::LtEq => "<=",
+        CCmpOp::Gt => ">",
+        CCmpOp::GtEq => ">=",
+    };
+    print_expr(out, lhs);
+    let _ = write!(out, " {op_s} ");
+    print_expr(out, rhs);
 }
 
 fn print_unsigned_promo(out: &mut String, expr: &CExpr, kind: IntKind) {

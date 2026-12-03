@@ -10,12 +10,15 @@ use proto_sema::IntKind;
 /// A complete C11 translation unit ready to be printed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CFile {
+    pub needs_stddef_h: bool,
     pub needs_string_h: bool,
     pub needs_inttypes_h: bool,
     pub needs_stdio_h: bool,
+    pub needs_stdlib_h: bool,
     pub needs_trap: bool,
     pub helpers: BTreeSet<RuntimeHelper>,
     pub typedefs: Vec<CTypedef>,
+    pub eq_helpers: Vec<CFn>,
     pub globals: Vec<CGlobal>,
     pub prototypes: Vec<CFnProto>,
     pub functions: Vec<CFn>,
@@ -47,6 +50,8 @@ pub struct CTypedef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CTypedefKind {
     Struct(Vec<(String, CType)>),
+    /// Tagged union (`int32_t tag;` plus optional `union { struct { ... } v; ... } data;`).
+    TaggedUnion(Vec<(String, Vec<(String, CType)>)>),
     FixedArray { elem: CType, len: usize },
     View { elem: CType },
     EmptyMarker,
@@ -120,6 +125,13 @@ pub enum CStmt {
         file: String,
         line: u32,
         message: String,
+    },
+    /// Formatted runtime trap (used for interpolated `panic("...{x}...")`).
+    TrapFmt {
+        file: String,
+        line: u32,
+        fmt_parts: Vec<CFmtPart>,
+        args: Vec<CExpr>,
     },
     /// Declares and initializes a local variable inline (used in `main` wrapper).
     VarDecl {

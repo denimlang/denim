@@ -4,17 +4,19 @@ use std::collections::{HashMap, HashSet};
 
 use proto_syntax::Span;
 use proto_syntax::ast::{
-    AssignOp, BinaryOp, Block, ConstDecl, Expr, ExprKind, FnDecl, ForKind, IfStmt, Item, Receiver,
-    SourceFile, Stmt, StmtKind, StringPart, StructDecl, TypeExpr, TypeKind, UnaryOp, Visibility,
+    AssignOp, BinaryOp, Block, ConstDecl, EnumDecl, Expr, ExprKind, FnDecl, ForKind, IfStmt, Item,
+    MatchExpr, OrFallback, Pattern, PatternKind, Receiver, SourceFile, Stmt, StmtKind, StringPart,
+    StructDecl, TypeExpr, TypeKind, UnaryOp, Visibility,
 };
 
 use crate::diagnostic::SemaError;
 use crate::hir::{
-    ConstValue, HirBlock, HirCallArg, HirConst, HirExpr, HirExprKind, HirField, HirFieldDef, HirFn,
-    HirForKind, HirIfBranch, HirLocal, HirMethod, HirModule, HirParam, HirStmt, HirStmtKind,
-    HirStringPart, HirStruct,
+    ConstValue, HirBlock, HirCallArg, HirConst, HirEnum, HirEnumField, HirEnumVariant, HirExpr,
+    HirExprKind, HirField, HirFieldDef, HirFn, HirForKind, HirIfBranch, HirLocal, HirMatch,
+    HirMatchArm, HirMethod, HirModule, HirOrFallback, HirParam, HirPattern, HirStmt, HirStmtKind,
+    HirStringPart, HirStruct, HirTryKind,
 };
-use crate::types::{ConstId, FnId, IntKind, LocalId, StructId, Type};
+use crate::types::{ConstId, EnumId, FnId, IntKind, LocalId, StructId, Type, TypeOwner};
 
 /// Output of semantic analysis on a source file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +35,7 @@ pub fn check(source: &str) -> CheckResult {
         return CheckResult {
             module: HirModule {
                 structs: Vec::new(),
+                enums: Vec::new(),
                 consts: Vec::new(),
                 functions: Vec::new(),
             },
@@ -57,7 +60,7 @@ pub fn check_ast(source: &str, file: &SourceFile) -> CheckResult {
 #[derive(Debug, Clone)]
 struct FnSigInfo {
     vis: Visibility,
-    owner: Option<StructId>,
+    owner: Option<TypeOwner>,
     name: String,
     receiver: Option<Receiver>,
     params: Vec<ParamSig>,
@@ -90,22 +93,33 @@ enum EvalState {
     Done,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalOrigin {
+    Param,
+    ForMut,
+    Other,
+}
+
 struct FnContext {
-    owner: Option<StructId>,
+    owner: Option<TypeOwner>,
     receiver: Option<Receiver>,
     return_type: Type,
     locals: Vec<HirLocal>,
+    local_origins: Vec<LocalOrigin>,
+    local_used: Vec<bool>,
     scopes: Vec<HashMap<String, LocalId>>,
     loop_depth: usize,
 }
 
 impl FnContext {
-    fn new(owner: Option<StructId>, receiver: Option<Receiver>, return_type: Type) -> Self {
+    fn new(owner: Option<TypeOwner>, receiver: Option<Receiver>, return_type: Type) -> Self {
         Self {
             owner,
             receiver,
             return_type,
             locals: Vec::new(),
+            local_origins: Vec::new(),
+            local_used: Vec::new(),
             scopes: vec![HashMap::new()],
             loop_depth: 0,
         }
@@ -133,6 +147,17 @@ impl FnContext {
     }
 
     fn declare(&mut self, name: String, mutable: bool, ty: Type, span: Span) -> LocalId {
+        self.declare_with_origin(name, mutable, ty, span, LocalOrigin::Other)
+    }
+
+    fn declare_with_origin(
+        &mut self,
+        name: String,
+        mutable: bool,
+        ty: Type,
+        span: Span,
+        origin: LocalOrigin,
+    ) -> LocalId {
         let id = LocalId(self.locals.len());
         let is_discard = name == "_";
         self.locals.push(HirLocal {
@@ -142,10 +167,18 @@ impl FnContext {
             ty,
             span,
         });
+        self.local_origins.push(origin);
+        self.local_used.push(is_discard);
         if !is_discard && let Some(scope) = self.scopes.last_mut() {
             scope.insert(name, id);
         }
         id
+    }
+
+    fn mark_used(&mut self, id: LocalId) {
+        if let Some(slot) = self.local_used.get_mut(id.0) {
+            *slot = true;
+        }
     }
 }
 
@@ -158,11 +191,15 @@ struct Checker<'a> {
     struct_names: Vec<String>,
     struct_defs: Vec<HirStruct>,
 
+    enum_map: HashMap<String, EnumId>,
+    enum_names: Vec<String>,
+    enum_defs: Vec<HirEnum>,
+
     const_map: HashMap<String, ConstId>,
     const_infos: Vec<ConstInfo>,
 
     fn_map: HashMap<String, FnId>,
-    method_map: HashMap<(StructId, String), FnId>,
+    method_map: HashMap<(TypeOwner, String), FnId>,
     fn_sigs: Vec<FnSigInfo>,
 }
 
@@ -174,6 +211,9 @@ impl<'a> Checker<'a> {
             struct_map: HashMap::new(),
             struct_names: Vec::new(),
             struct_defs: Vec::new(),
+            enum_map: HashMap::new(),
+            enum_names: Vec::new(),
+            enum_defs: Vec::new(),
             const_map: HashMap::new(),
             const_infos: Vec::new(),
             fn_map: HashMap::new(),
@@ -187,12 +227,20 @@ impl<'a> Checker<'a> {
     }
 
     fn type_name(&self, ty: &Type) -> String {
-        ty.display(&self.struct_names)
+        ty.display(&self.struct_names, &self.enum_names)
+    }
+
+    fn owner_type(owner: TypeOwner) -> Type {
+        match owner {
+            TypeOwner::Struct(sid) => Type::Struct(sid),
+            TypeOwner::Enum(eid) => Type::Enum(eid),
+        }
     }
 
     fn check_file(&mut self, file: &SourceFile) -> HirModule {
-        // Pass 1: Collect top-level struct, const, and free-fn names.
+        // Pass 1: Collect top-level struct, enum, const, and free-fn names.
         let mut struct_ast: Vec<(StructId, &StructDecl)> = Vec::new();
+        let mut enum_ast: Vec<(EnumId, &EnumDecl)> = Vec::new();
         let mut const_ast: Vec<(ConstId, &ConstDecl)> = Vec::new();
         let mut free_fn_ast: Vec<(FnId, &FnDecl)> = Vec::new();
 
@@ -208,6 +256,16 @@ impl<'a> Checker<'a> {
                             )
                             .with_secondary(prev_span, "first defined here")
                             .with_fix("rename or remove the duplicate struct"),
+                        );
+                    } else if let Some(&prev_eid) = self.enum_map.get(&s.name.name) {
+                        let prev_span = self.enum_defs[prev_eid.0].span;
+                        self.errors.push(
+                            SemaError::new(
+                                format!("struct `{}` conflicts with enum `{}`", s.name.name, s.name.name),
+                                s.name.span,
+                            )
+                            .with_secondary(prev_span, "enum defined here")
+                            .with_fix("choose a different name"),
                         );
                     } else if is_builtin_type_name(&s.name.name) {
                         self.errors.push(
@@ -229,6 +287,49 @@ impl<'a> Checker<'a> {
                             span: s.name.span,
                         });
                         struct_ast.push((id, s));
+                    }
+                }
+                Item::Enum(e) => {
+                    if let Some(&prev_id) = self.enum_map.get(&e.name.name) {
+                        let prev_span = self.enum_defs[prev_id.0].span;
+                        self.errors.push(
+                            SemaError::new(
+                                format!("duplicate enum `{}`", e.name.name),
+                                e.name.span,
+                            )
+                            .with_secondary(prev_span, "first defined here")
+                            .with_fix("rename or remove the duplicate enum"),
+                        );
+                    } else if let Some(&prev_sid) = self.struct_map.get(&e.name.name) {
+                        let prev_span = self.struct_defs[prev_sid.0].span;
+                        self.errors.push(
+                            SemaError::new(
+                                format!("enum `{}` conflicts with struct `{}`", e.name.name, e.name.name),
+                                e.name.span,
+                            )
+                            .with_secondary(prev_span, "struct defined here")
+                            .with_fix("choose a different name"),
+                        );
+                    } else if is_builtin_type_name(&e.name.name) {
+                        self.errors.push(
+                            SemaError::new(
+                                format!("cannot redefine built-in type `{}`", e.name.name),
+                                e.name.span,
+                            )
+                            .with_fix("choose a different enum name"),
+                        );
+                    } else {
+                        let id = EnumId(self.enum_defs.len());
+                        self.enum_map.insert(e.name.name.clone(), id);
+                        self.enum_names.push(e.name.name.clone());
+                        self.enum_defs.push(HirEnum {
+                            id,
+                            vis: e.vis,
+                            name: e.name.name.clone(),
+                            variants: Vec::new(),
+                            span: e.name.span,
+                        });
+                        enum_ast.push((id, e));
                     }
                 }
                 Item::Const(c) => {
@@ -311,11 +412,14 @@ impl<'a> Checker<'a> {
             self.eval_const_decl_int(idx, &const_ast, &mut const_eval_state);
         }
 
-        // Pass 2b: Resolve struct fields and check for infinite-size recursive structs.
+        // Pass 2b: Resolve struct fields and enum variants, and check for infinite-size recursive types.
         for &(sid, decl) in &struct_ast {
             self.resolve_struct_fields(sid, decl);
         }
-        self.check_recursive_structs();
+        for &(eid, decl) in &enum_ast {
+            self.resolve_enum_variants(eid, decl);
+        }
+        self.check_recursive_types();
 
         // Pass 2c: Pre-populate declared / integer const types so forward references
         // between constants resolve in any order, then check every const initializer.
@@ -347,40 +451,70 @@ impl<'a> Checker<'a> {
         let mut method_ast: Vec<(FnId, &FnDecl)> = Vec::new();
         for item in &file.items {
             if let Item::Impl(imp) = item {
-                let Some(&owner_id) = self.struct_map.get(&imp.target.name) else {
+                let owner = if let Some(&sid) = self.struct_map.get(&imp.target.name) {
+                    TypeOwner::Struct(sid)
+                } else if let Some(&eid) = self.enum_map.get(&imp.target.name) {
+                    TypeOwner::Enum(eid)
+                } else {
                     self.errors.push(
                         SemaError::new(
                             format!("cannot implement methods on unknown type `{}`", imp.target.name),
                             imp.target.span,
                         )
-                        .with_fix(format!("define `struct {} {{ ... }}` first", imp.target.name)),
+                        .with_fix(format!(
+                            "define `struct {} {{ ... }}` or `enum {} {{ ... }}` first",
+                            imp.target.name, imp.target.name
+                        )),
                     );
                     continue;
                 };
 
                 for method in &imp.methods {
-                    // Reject method colliding with a field on the same struct.
-                    if let Some(field) = self.struct_defs[owner_id.0]
-                        .fields
-                        .iter()
-                        .find(|f| f.name == method.name.name)
-                    {
-                        self.errors.push(
-                            SemaError::new(
-                                format!(
-                                    "method `{}` conflicts with field `{}` on `{}`",
-                                    method.name.name, field.name, imp.target.name
-                                ),
-                                method.name.span,
-                            )
-                            .with_secondary(field.span, "field defined here")
-                            .with_fix("choose a different name for the method or field"),
-                        );
-                        continue;
+                    // Reject method colliding with a field on the same struct or variant on the same enum.
+                    match owner {
+                        TypeOwner::Struct(owner_id) => {
+                            if let Some(field) = self.struct_defs[owner_id.0]
+                                .fields
+                                .iter()
+                                .find(|f| f.name == method.name.name)
+                            {
+                                self.errors.push(
+                                    SemaError::new(
+                                        format!(
+                                            "method `{}` conflicts with field `{}` on `{}`",
+                                            method.name.name, field.name, imp.target.name
+                                        ),
+                                        method.name.span,
+                                    )
+                                    .with_secondary(field.span, "field defined here")
+                                    .with_fix("choose a different name for the method or field"),
+                                );
+                                continue;
+                            }
+                        }
+                        TypeOwner::Enum(owner_id) => {
+                            if let Some(variant) = self.enum_defs[owner_id.0]
+                                .variants
+                                .iter()
+                                .find(|v| v.name == method.name.name)
+                            {
+                                self.errors.push(
+                                    SemaError::new(
+                                        format!(
+                                            "method `{}` conflicts with variant `{}` on `{}`",
+                                            method.name.name, variant.name, imp.target.name
+                                        ),
+                                        method.name.span,
+                                    )
+                                    .with_secondary(variant.span, "variant defined here")
+                                    .with_fix("choose a different name for the method or variant"),
+                                );
+                                continue;
+                            }
+                        }
                     }
 
-                    if let Some(&prev_fid) =
-                        self.method_map.get(&(owner_id, method.name.name.clone()))
+                    if let Some(&prev_fid) = self.method_map.get(&(owner, method.name.name.clone()))
                     {
                         let prev_span = self.fn_sigs[prev_fid.0].span;
                         self.errors.push(
@@ -399,10 +533,10 @@ impl<'a> Checker<'a> {
 
                     let fid = FnId(self.fn_sigs.len());
                     self.method_map
-                        .insert((owner_id, method.name.name.clone()), fid);
+                        .insert((owner, method.name.name.clone()), fid);
                     self.fn_sigs.push(FnSigInfo {
                         vis: method.vis,
-                        owner: Some(owner_id),
+                        owner: Some(owner),
                         name: method.name.name.clone(),
                         receiver: method.receiver,
                         params: Vec::new(),
@@ -424,6 +558,7 @@ impl<'a> Checker<'a> {
 
         HirModule {
             structs: self.struct_defs.clone(),
+            enums: self.enum_defs.clone(),
             consts: hir_consts,
             functions: hir_functions,
         }
@@ -533,6 +668,10 @@ impl<'a> Checker<'a> {
     }
 
     fn resolve_type(&mut self, ty_expr: &TypeExpr) -> Type {
+        self.resolve_type_inner(ty_expr, false)
+    }
+
+    fn resolve_type_inner(&mut self, ty_expr: &TypeExpr, allow_void: bool) -> Type {
         match &ty_expr.kind {
             TypeKind::Named(ident) => {
                 if let Some(int_k) = IntKind::from_name(&ident.name) {
@@ -543,9 +682,39 @@ impl<'a> Checker<'a> {
                         "string" => Type::String,
                         "Env" => Type::Env,
                         "Out" => Type::Out,
+                        "void" => {
+                            if allow_void {
+                                Type::Void
+                            } else {
+                                self.errors.push(
+                                    SemaError::new(
+                                        "`void` is only allowed as the success type of `Result[void, E]`",
+                                        ident.span,
+                                    )
+                                    .with_fix("omit the return type on functions that return nothing, or use `Result[void, E]`"),
+                                );
+                                Type::Error
+                            }
+                        }
+                        "Option" => {
+                            self.errors.push(
+                                SemaError::new("`Option` requires 1 type argument", ident.span)
+                                    .with_fix("write `Option[T]`"),
+                            );
+                            Type::Error
+                        }
+                        "Result" => {
+                            self.errors.push(
+                                SemaError::new("`Result` requires 2 type arguments", ident.span)
+                                    .with_fix("write `Result[T, E]`"),
+                            );
+                            Type::Error
+                        }
                         other => {
                             if let Some(&sid) = self.struct_map.get(other) {
                                 Type::Struct(sid)
+                            } else if let Some(&eid) = self.enum_map.get(other) {
+                                Type::Enum(eid)
                             } else {
                                 self.errors.push(
                                     SemaError::new(
@@ -553,7 +722,7 @@ impl<'a> Checker<'a> {
                                         ident.span,
                                     )
                                     .with_fix(format!(
-                                        "define `struct {other} {{ ... }}` or check the spelling"
+                                        "define `struct {other} {{ ... }}` or `enum {other} {{ ... }}`, or check the spelling"
                                     )),
                                 );
                                 Type::Error
@@ -562,8 +731,66 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            TypeKind::Generic(gty) => match gty.name.name.as_str() {
+                "Option" => {
+                    if gty.args.len() != 1 {
+                        self.errors.push(
+                            SemaError::new(
+                                format!(
+                                    "`Option` expects 1 type argument, found {}",
+                                    gty.args.len()
+                                ),
+                                ty_expr.span,
+                            )
+                            .with_fix("write `Option[T]`"),
+                        );
+                        return Type::Error;
+                    }
+                    let inner = self.resolve_type_inner(&gty.args[0], false);
+                    if inner.is_error() {
+                        Type::Error
+                    } else {
+                        Type::Option(Box::new(inner))
+                    }
+                }
+                "Result" => {
+                    if gty.args.len() != 2 {
+                        self.errors.push(
+                            SemaError::new(
+                                format!(
+                                    "`Result` expects 2 type arguments, found {}",
+                                    gty.args.len()
+                                ),
+                                ty_expr.span,
+                            )
+                            .with_fix("write `Result[T, E]`"),
+                        );
+                        return Type::Error;
+                    }
+                    let ok = self.resolve_type_inner(&gty.args[0], true);
+                    let err = self.resolve_type_inner(&gty.args[1], false);
+                    if ok.is_error() || err.is_error() {
+                        Type::Error
+                    } else {
+                        Type::Result {
+                            ok: Box::new(ok),
+                            err: Box::new(err),
+                        }
+                    }
+                }
+                other => {
+                    self.errors.push(
+                        SemaError::new(
+                            format!("`{other}` does not take type arguments"),
+                            ty_expr.span,
+                        )
+                        .with_fix("only `Option[T]` and `Result[T, E]` take type arguments"),
+                    );
+                    Type::Error
+                }
+            },
             TypeKind::View { elem } => {
-                let inner = self.resolve_type(elem);
+                let inner = self.resolve_type_inner(elem, false);
                 if inner.is_error() {
                     Type::Error
                 } else {
@@ -571,7 +798,7 @@ impl<'a> Checker<'a> {
                 }
             }
             TypeKind::Array { len, elem } => {
-                let elem_ty = self.resolve_type(elem);
+                let elem_ty = self.resolve_type_inner(elem, false);
                 let Some(n) = self.try_eval_const_int(len, None) else {
                     self.errors.push(
                         SemaError::new(
@@ -643,44 +870,148 @@ impl<'a> Checker<'a> {
         self.struct_defs[sid.0].fields = fields;
     }
 
-    fn check_recursive_structs(&mut self) {
-        let count = self.struct_defs.len();
-        let mut state = vec![EvalState::Unvisited; count];
+    fn resolve_enum_variants(&mut self, eid: EnumId, decl: &EnumDecl) {
+        let mut seen_variants: HashMap<String, Span> = HashMap::new();
+        let mut variants = Vec::with_capacity(decl.variants.len());
+
+        for variant in &decl.variants {
+            if let Some(&prev_span) = seen_variants.get(&variant.name.name) {
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "duplicate variant `{}` in enum `{}`",
+                            variant.name.name, decl.name.name
+                        ),
+                        variant.name.span,
+                    )
+                    .with_secondary(prev_span, "first defined here")
+                    .with_fix("rename or remove the duplicate variant"),
+                );
+                continue;
+            }
+            seen_variants.insert(variant.name.name.clone(), variant.name.span);
+
+            let mut seen_fields: HashMap<String, Span> = HashMap::new();
+            let mut fields = Vec::with_capacity(variant.fields.len());
+            for field in &variant.fields {
+                if let Some(&prev_span) = seen_fields.get(&field.name.name) {
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "duplicate field `{}` in variant `{}.{}`",
+                                field.name.name, decl.name.name, variant.name.name
+                            ),
+                            field.name.span,
+                        )
+                        .with_secondary(prev_span, "first defined here")
+                        .with_fix("rename one of the variant fields"),
+                    );
+                    continue;
+                }
+                seen_fields.insert(field.name.name.clone(), field.name.span);
+                let ty = self.resolve_type(&field.ty);
+                fields.push(HirEnumField {
+                    name: field.name.name.clone(),
+                    ty,
+                    span: field.span,
+                });
+            }
+
+            variants.push(HirEnumVariant {
+                name: variant.name.name.clone(),
+                fields,
+                span: variant.span,
+            });
+        }
+
+        self.enum_defs[eid.0].variants = variants;
+    }
+
+    fn check_recursive_types(&mut self) {
+        let s_count = self.struct_defs.len();
+        let e_count = self.enum_defs.len();
+        let mut s_state = vec![EvalState::Unvisited; s_count];
+        let mut e_state = vec![EvalState::Unvisited; e_count];
         let mut reported = HashSet::new();
 
-        for i in 0..count {
-            if state[i] == EvalState::Unvisited {
-                self.visit_struct_for_cycles(StructId(i), &mut state, &mut reported);
+        for i in 0..s_count {
+            if s_state[i] == EvalState::Unvisited {
+                self.visit_type_owner_for_cycles(
+                    TypeOwner::Struct(StructId(i)),
+                    &mut s_state,
+                    &mut e_state,
+                    &mut reported,
+                );
+            }
+        }
+        for i in 0..e_count {
+            if e_state[i] == EvalState::Unvisited {
+                self.visit_type_owner_for_cycles(
+                    TypeOwner::Enum(EnumId(i)),
+                    &mut s_state,
+                    &mut e_state,
+                    &mut reported,
+                );
             }
         }
     }
 
-    fn visit_struct_for_cycles(
-        &mut self,
-        sid: StructId,
-        state: &mut [EvalState],
-        reported: &mut HashSet<StructId>,
-    ) {
-        state[sid.0] = EvalState::Visiting;
-        let field_types: Vec<(Span, Type)> = self.struct_defs[sid.0]
-            .fields
-            .iter()
-            .map(|f| (f.span, f.ty.clone()))
-            .collect();
-
-        for (span, ty) in field_types {
-            let mut cur = &ty;
-            while let Type::Array { elem, .. } = cur {
-                cur = elem;
+    fn collect_value_deps(ty: &Type, out: &mut Vec<TypeOwner>) {
+        match ty {
+            Type::Struct(sid) => out.push(TypeOwner::Struct(*sid)),
+            Type::Enum(eid) => out.push(TypeOwner::Enum(*eid)),
+            Type::Array { elem, .. } | Type::Option(elem) => Self::collect_value_deps(elem, out),
+            Type::Result { ok, err } => {
+                Self::collect_value_deps(ok, out);
+                Self::collect_value_deps(err, out);
             }
-            if let Type::Struct(dep) = *cur {
-                match state[dep.0] {
+            _ => {}
+        }
+    }
+
+    fn visit_type_owner_for_cycles(
+        &mut self,
+        owner: TypeOwner,
+        s_state: &mut [EvalState],
+        e_state: &mut [EvalState],
+        reported: &mut HashSet<TypeOwner>,
+    ) {
+        match owner {
+            TypeOwner::Struct(sid) => s_state[sid.0] = EvalState::Visiting,
+            TypeOwner::Enum(eid) => e_state[eid.0] = EvalState::Visiting,
+        }
+
+        let member_types: Vec<(Span, Type)> = match owner {
+            TypeOwner::Struct(sid) => self.struct_defs[sid.0]
+                .fields
+                .iter()
+                .map(|f| (f.span, f.ty.clone()))
+                .collect(),
+            TypeOwner::Enum(eid) => self.enum_defs[eid.0]
+                .variants
+                .iter()
+                .flat_map(|v| v.fields.iter().map(|f| (f.span, f.ty.clone())))
+                .collect(),
+        };
+
+        for (span, ty) in member_types {
+            let mut deps = Vec::new();
+            Self::collect_value_deps(&ty, &mut deps);
+            for dep in deps {
+                let dep_state = match dep {
+                    TypeOwner::Struct(sid) => s_state[sid.0],
+                    TypeOwner::Enum(eid) => e_state[eid.0],
+                };
+                match dep_state {
                     EvalState::Visiting => {
-                        if reported.insert(sid) {
-                            let name = self.struct_names[sid.0].clone();
+                        if reported.insert(owner) {
+                            let (kind_str, name) = match owner {
+                                TypeOwner::Struct(sid) => ("struct", self.struct_names[sid.0].clone()),
+                                TypeOwner::Enum(eid) => ("enum", self.enum_names[eid.0].clone()),
+                            };
                             self.errors.push(
                                 SemaError::new(
-                                    format!("recursive struct `{name}` has infinite size"),
+                                    format!("recursive {kind_str} `{name}` has infinite size"),
                                     span,
                                 )
                                 .with_fix("break the value cycle (e.g. use a `[]T` view instead of embedding by value)"),
@@ -688,14 +1019,17 @@ impl<'a> Checker<'a> {
                         }
                     }
                     EvalState::Unvisited => {
-                        self.visit_struct_for_cycles(dep, state, reported);
+                        self.visit_type_owner_for_cycles(dep, s_state, e_state, reported);
                     }
                     EvalState::Done => {}
                 }
             }
         }
 
-        state[sid.0] = EvalState::Done;
+        match owner {
+            TypeOwner::Struct(sid) => s_state[sid.0] = EvalState::Done,
+            TypeOwner::Enum(eid) => e_state[eid.0] = EvalState::Done,
+        }
     }
 
     fn check_const_decl(
@@ -849,7 +1183,13 @@ impl<'a> Checker<'a> {
 
         let mut hir_params = Vec::with_capacity(sig.params.len());
         for p in &sig.params {
-            let local_id = ctx.declare(p.name.clone(), p.mutable, p.ty.clone(), p.span);
+            let local_id = ctx.declare_with_origin(
+                p.name.clone(),
+                p.mutable,
+                p.ty.clone(),
+                p.span,
+                LocalOrigin::Param,
+            );
             hir_params.push(HirParam {
                 local_id,
                 mutable: p.mutable,
@@ -860,6 +1200,22 @@ impl<'a> Checker<'a> {
         }
 
         let body = self.check_block(&decl.body, &mut ctx, false);
+
+        for (idx, local) in ctx.locals.iter().enumerate() {
+            if !ctx.local_used[idx]
+                && ctx.local_origins[idx] != LocalOrigin::Param
+                && local.name != "_"
+                && !local.ty.is_error()
+            {
+                self.errors.push(
+                    SemaError::new(
+                        format!("unused local variable `{}`", local.name),
+                        local.span,
+                    )
+                    .with_fix("name it `_`"),
+                );
+            }
+        }
 
         if !matches!(sig.return_type, Type::Void | Type::Error) && !block_always_returns(&body) {
             let ret_name = self.type_name(&sig.return_type);
@@ -913,9 +1269,17 @@ impl<'a> Checker<'a> {
                 name,
                 value,
             } => {
-                if name.name != "_"
+                let mut dup_decl = false;
+                if name.name == "_" && *mutable {
+                    self.errors.push(
+                        SemaError::new("cannot mark discard `_` as `mut`", name.span)
+                            .with_fix("write `_ := ...` without `mut`"),
+                    );
+                } else if name.name != "_"
                     && let Some(prev_id) = ctx.lookup_current_scope(&name.name)
                 {
+                    dup_decl = true;
+                    ctx.mark_used(prev_id);
                     let prev_span = ctx.locals[prev_id.0].span;
                     self.errors.push(
                         SemaError::new(
@@ -947,6 +1311,9 @@ impl<'a> Checker<'a> {
                 };
 
                 let local = ctx.declare(name.name.clone(), *mutable, ty, name.span);
+                if dup_decl {
+                    ctx.mark_used(local);
+                }
                 HirStmtKind::LocalDecl {
                     local,
                     mutable: *mutable,
@@ -954,10 +1321,26 @@ impl<'a> Checker<'a> {
                 }
             }
             StmtKind::Assign { target, op, value } => {
+                // Plain assignment `x = v` does not count as reading `x` (unless `x` is a `for mut` binding).
+                let saved_used = if *op == AssignOp::Assign
+                    && let ExprKind::Ident(id) = &target.kind
+                    && let Some(lid) = ctx.lookup(&id.name)
+                    && ctx.local_origins[lid.0] != LocalOrigin::ForMut
+                {
+                    Some((lid, ctx.local_used[lid.0]))
+                } else {
+                    None
+                };
                 let hir_target = self.check_expr(target, None, ctx);
+                if let Some((lid, was_used)) = saved_used {
+                    ctx.local_used[lid.0] = was_used;
+                }
                 if !hir_target.ty.is_error()
                     && let Err(err) = self.check_place_mutability(&hir_target, ctx)
                 {
+                    if let HirExprKind::Local(lid) = hir_target.kind {
+                        ctx.mark_used(lid);
+                    }
                     self.errors.push(*err);
                 }
 
@@ -1039,6 +1422,7 @@ impl<'a> Checker<'a> {
             }
             StmtKind::If(if_stmt) => self.check_if_stmt(if_stmt, ctx),
             StmtKind::For(for_stmt) => self.check_for_stmt(for_stmt, ctx),
+            StmtKind::Match(m) => HirStmtKind::Match(Box::new(self.check_match(m, None, false, ctx))),
             StmtKind::Return(opt_expr) => {
                 let expected_ret = ctx.return_type.clone();
                 match (opt_expr, &expected_ret) {
@@ -1098,20 +1482,34 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Expr(expr) => {
                 let hir_e = self.check_expr(expr, None, ctx);
-                if !matches!(
-                    hir_e.kind,
-                    HirExprKind::Call { .. }
-                        | HirExprKind::MethodCall { .. }
-                        | HirExprKind::Error
-                ) {
-                    let expr_text = self.slice(expr.span).to_string();
+                let expr_text = self.slice(expr.span).to_string();
+                if matches!(hir_e.ty, Type::Result { .. }) {
                     self.errors.push(
-                        SemaError::new(
-                            "unused expression value; only calls and assignments may stand alone",
-                            expr.span,
-                        )
-                        .with_fix(format!("bind it with `_ := {expr_text}` or remove it")),
+                        SemaError::new("unused `Result` value must be handled", expr.span).with_fix(
+                            format!(
+                                "handle it with `?`, `or`, or `match`, or discard it with `_ := {expr_text}`"
+                            ),
+                        ),
                     );
+                } else {
+                    let allowed_stmt = matches!(
+                        hir_e.kind,
+                        HirExprKind::Call { .. }
+                            | HirExprKind::MethodCall { .. }
+                            | HirExprKind::Panic { .. }
+                            | HirExprKind::Match(_)
+                            | HirExprKind::Error
+                    ) || (matches!(hir_e.kind, HirExprKind::Try { .. } | HirExprKind::Or { .. })
+                        && matches!(hir_e.ty, Type::Void | Type::Never | Type::Error));
+                    if !allowed_stmt {
+                        self.errors.push(
+                            SemaError::new(
+                                "unused expression value; only calls and assignments may stand alone",
+                                expr.span,
+                            )
+                            .with_fix(format!("bind it with `_ := {expr_text}` or remove it")),
+                        );
+                    }
                 }
                 HirStmtKind::Expr(hir_e)
             }
@@ -1239,6 +1637,9 @@ impl<'a> Checker<'a> {
                         self.check_int_pair(start_e, end_e, None, "range", ctx);
                     ctx.push_scope();
                     let local = ctx.declare(binding.name.clone(), false, elem_ty, binding.span);
+                    if *mutable {
+                        ctx.mark_used(local);
+                    }
                     ctx.loop_depth += 1;
                     let body = self.check_block(&for_stmt.body, ctx, false);
                     ctx.loop_depth -= 1;
@@ -1278,8 +1679,18 @@ impl<'a> Checker<'a> {
                     }
 
                     ctx.push_scope();
-                    let local =
-                        ctx.declare(binding.name.clone(), *mutable, elem_ty, binding.span);
+                    let origin = if *mutable {
+                        LocalOrigin::ForMut
+                    } else {
+                        LocalOrigin::Other
+                    };
+                    let local = ctx.declare_with_origin(
+                        binding.name.clone(),
+                        *mutable,
+                        elem_ty,
+                        binding.span,
+                        origin,
+                    );
                     ctx.loop_depth += 1;
                     let body = self.check_block(&for_stmt.body, ctx, false);
                     ctx.loop_depth -= 1;
@@ -1344,12 +1755,12 @@ impl<'a> Checker<'a> {
                     span: expr.span,
                 }
             }
-            ExprKind::Ident(ident) => self.check_ident_expr(ident, ctx),
+            ExprKind::Ident(ident) => self.check_ident_expr(ident, expected, ctx),
             ExprKind::SelfExpr => {
                 if let (Some(owner), Some(_)) = (ctx.owner, ctx.receiver) {
                     HirExpr {
                         kind: HirExprKind::SelfRef,
-                        ty: Type::Struct(owner),
+                        ty: Self::owner_type(owner),
                         span: expr.span,
                     }
                 } else {
@@ -1493,7 +1904,9 @@ impl<'a> Checker<'a> {
                 );
                 hir_error(expr.span)
             }
-            ExprKind::Call { callee, args } => self.check_call_expr(callee, args, expr.span, ctx),
+            ExprKind::Call { callee, args } => {
+                self.check_call_expr(callee, args, expr.span, expected, ctx)
+            }
             ExprKind::MethodCall {
                 receiver,
                 method,
@@ -1508,6 +1921,19 @@ impl<'a> Checker<'a> {
             ExprKind::ArrayLit(elems) => self.check_array_lit(elems, expr.span, expected, ctx),
             ExprKind::StructLit { ty, fields } => {
                 self.check_struct_or_array_zero_lit(ty, fields, expr.span, ctx)
+            }
+            ExprKind::Match(m) => {
+                let hir_m = self.check_match(m, expected, true, ctx);
+                let ty = hir_m.result_ty.clone();
+                HirExpr {
+                    kind: HirExprKind::Match(Box::new(hir_m)),
+                    ty,
+                    span: expr.span,
+                }
+            }
+            ExprKind::Try(inner) => self.check_try_expr(inner, expr.span, ctx),
+            ExprKind::Or { expr: inner, fallback } => {
+                self.check_or_expr(inner, fallback, expr.span, expected, ctx)
             }
         }
     }
@@ -1592,6 +2018,7 @@ impl<'a> Checker<'a> {
     fn check_ident_expr(
         &mut self,
         ident: &proto_syntax::ast::Ident,
+        expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
         if ident.name == "_" {
@@ -1602,6 +2029,7 @@ impl<'a> Checker<'a> {
             return hir_error(ident.span);
         }
         if let Some(lid) = ctx.lookup(&ident.name) {
+            ctx.mark_used(lid);
             let ty = ctx.locals[lid.0].ty.clone();
             return HirExpr {
                 kind: HirExprKind::Local(lid),
@@ -1617,13 +2045,52 @@ impl<'a> Checker<'a> {
                 span: ident.span,
             };
         }
-        if self.fn_map.contains_key(&ident.name) {
+        if ident.name == "None" {
+            if let Some(Type::Option(inner)) = expected {
+                return HirExpr {
+                    kind: HirExprKind::OptionNone,
+                    ty: Type::Option(inner.clone()),
+                    span: ident.span,
+                };
+            }
+            self.errors.push(
+                SemaError::new("cannot infer type parameter `T` for `None`", ident.span)
+                    .with_fix("use `None` where an `Option[T]` is expected (e.g. a function returning `-> Option[T]`)"),
+            );
+            return hir_error(ident.span);
+        }
+        if matches!(ident.name.as_str(), "Some" | "Ok" | "Err") {
+            let fix = if ident.name == "Ok" {
+                "write `Ok(value)` or `Ok()`".to_string()
+            } else {
+                format!("write `{}(value)`", ident.name)
+            };
+            self.errors.push(
+                SemaError::new(
+                    format!("`{}` is a variant constructor and must be called", ident.name),
+                    ident.span,
+                )
+                .with_fix(fix),
+            );
+            return hir_error(ident.span);
+        }
+        if self.fn_map.contains_key(&ident.name) || ident.name == "panic" {
             self.errors.push(
                 SemaError::new(
                     format!("`{}` is a function, not a value", ident.name),
                     ident.span,
                 )
                 .with_fix(format!("call it with `{}(...)`", ident.name)),
+            );
+            return hir_error(ident.span);
+        }
+        if self.enum_map.contains_key(&ident.name) {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{}` is an enum type, not a value", ident.name),
+                    ident.span,
+                )
+                .with_fix(format!("construct a variant with `{}.Variant`", ident.name)),
             );
             return hir_error(ident.span);
         }
@@ -1842,25 +2309,33 @@ impl<'a> Checker<'a> {
                 }
             }
             BinaryOp::Eq | BinaryOp::NotEq => {
-                let lhs_untyped = is_untyped_int_expr(lhs);
-                let rhs_untyped = is_untyped_int_expr(rhs);
+                let lhs_needs_hint = is_untyped_int_expr(lhs) || needs_expected_type_hint(lhs);
+                let rhs_needs_hint = is_untyped_int_expr(rhs) || needs_expected_type_hint(rhs);
 
-                let (mut h_lhs, mut h_rhs) = if lhs_untyped && !rhs_untyped {
+                let (mut h_lhs, mut h_rhs) = if lhs_needs_hint && !rhs_needs_hint {
                     let r = self.check_expr(rhs, None, ctx);
-                    let l = if let Some(k) = r.ty.as_int()
-                        && literal_fits_kind(lhs, k)
-                    {
-                        self.check_expr(lhs, Some(&Type::Int(k)), ctx)
+                    let l = if let Some(k) = r.ty.as_int() {
+                        if literal_fits_kind(lhs, k) {
+                            self.check_expr(lhs, Some(&Type::Int(k)), ctx)
+                        } else {
+                            self.check_expr(lhs, None, ctx)
+                        }
+                    } else if needs_expected_type_hint(lhs) {
+                        self.check_expr(lhs, Some(&r.ty), ctx)
                     } else {
                         self.check_expr(lhs, None, ctx)
                     };
                     (l, r)
-                } else if rhs_untyped && !lhs_untyped {
+                } else if rhs_needs_hint && !lhs_needs_hint {
                     let l = self.check_expr(lhs, None, ctx);
-                    let r = if let Some(k) = l.ty.as_int()
-                        && literal_fits_kind(rhs, k)
-                    {
-                        self.check_expr(rhs, Some(&Type::Int(k)), ctx)
+                    let r = if let Some(k) = l.ty.as_int() {
+                        if literal_fits_kind(rhs, k) {
+                            self.check_expr(rhs, Some(&Type::Int(k)), ctx)
+                        } else {
+                            self.check_expr(rhs, None, ctx)
+                        }
+                    } else if needs_expected_type_hint(rhs) {
+                        self.check_expr(rhs, Some(&l.ty), ctx)
                     } else {
                         self.check_expr(rhs, None, ctx)
                     };
@@ -2028,6 +2503,7 @@ impl<'a> Checker<'a> {
         callee: &Expr,
         args: &[proto_syntax::ast::CallArg],
         span: Span,
+        expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
         let ExprKind::Ident(ident) = &callee.kind else {
@@ -2041,6 +2517,15 @@ impl<'a> Checker<'a> {
         // Explicit checked/wrapping integer conversion: `u16(x)`, `w32(x)`, `int(x)`, ...
         if let Some(target_k) = IntKind::from_name(&ident.name) {
             return self.check_int_conversion(target_k, args, span, ctx);
+        }
+
+        // Prelude constructors and built-in `panic`
+        match ident.name.as_str() {
+            "Some" => return self.check_prelude_some(args, span, expected, ctx),
+            "Ok" => return self.check_prelude_ok(args, span, expected, ctx),
+            "Err" => return self.check_prelude_err(args, span, expected, ctx),
+            "panic" => return self.check_panic_call(args, span, ctx),
+            _ => {}
         }
 
         let Some(&fid) = self.fn_map.get(&ident.name) else {
@@ -2243,45 +2728,107 @@ impl<'a> Checker<'a> {
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        // Static / associated method call on a struct type name: `Counter.zero()`
+        // Static / associated method call on a struct or enum type name, or enum data variant constructor:
+        // `Counter.zero()`, `Shape.Circle(5)`, `Shape.Rect(3, 4)`
         if let ExprKind::Ident(type_ident) = &receiver.kind
             && ctx.lookup(&type_ident.name).is_none()
             && !self.const_map.contains_key(&type_ident.name)
-            && let Some(&sid) = self.struct_map.get(&type_ident.name)
         {
-            let Some(&fid) = self.method_map.get(&(sid, method.name.clone())) else {
-                self.errors.push(SemaError::new(
-                    format!(
-                        "no associated function `{}` on `{}`",
-                        method.name, type_ident.name
-                    ),
-                    method.span,
-                ));
-                return hir_error(span);
-            };
-            let sig = self.fn_sigs[fid.0].clone();
-            if sig.receiver.is_some() {
+            if let Some(&eid) = self.enum_map.get(&type_ident.name) {
+                if let Some(v_idx) = self.enum_defs[eid.0]
+                    .variants
+                    .iter()
+                    .position(|v| v.name == method.name)
+                {
+                    return self.check_enum_variant_ctor(eid, v_idx, args, span, ctx);
+                }
+                if let Some(&fid) = self
+                    .method_map
+                    .get(&(TypeOwner::Enum(eid), method.name.clone()))
+                {
+                    let sig = self.fn_sigs[fid.0].clone();
+                    if sig.receiver.is_some() {
+                        self.errors.push(
+                            SemaError::new(
+                                format!(
+                                    "`{}.{}` takes `self` and must be called on a value",
+                                    type_ident.name, method.name
+                                ),
+                                method.span,
+                            )
+                            .with_fix(format!(
+                                "call `{}(...)` on an instance of `{}`",
+                                method.name, type_ident.name
+                            )),
+                        );
+                        return hir_error(span);
+                    }
+                    let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
+                    return HirExpr {
+                        kind: HirExprKind::Call {
+                            callee: fid,
+                            args: hir_args,
+                        },
+                        ty: sig.return_type,
+                        span,
+                    };
+                }
                 self.errors.push(
                     SemaError::new(
                         format!(
-                            "`{}.{}` takes `self` and must be called on a value",
-                            type_ident.name, method.name
+                            "no variant or associated function `{}` on enum `{}`",
+                            method.name, type_ident.name
                         ),
                         method.span,
                     )
-                    .with_fix(format!("call `{}(...)` on an instance of `{}`", method.name, type_ident.name)),
+                    .with_fix(format!(
+                        "check the variant names defined in `enum {}`",
+                        type_ident.name
+                    )),
                 );
                 return hir_error(span);
             }
-            let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
-            return HirExpr {
-                kind: HirExprKind::Call {
-                    callee: fid,
-                    args: hir_args,
-                },
-                ty: sig.return_type,
-                span,
-            };
+            if let Some(&sid) = self.struct_map.get(&type_ident.name) {
+                let Some(&fid) = self
+                    .method_map
+                    .get(&(TypeOwner::Struct(sid), method.name.clone()))
+                else {
+                    self.errors.push(SemaError::new(
+                        format!(
+                            "no associated function `{}` on `{}`",
+                            method.name, type_ident.name
+                        ),
+                        method.span,
+                    ));
+                    return hir_error(span);
+                };
+                let sig = self.fn_sigs[fid.0].clone();
+                if sig.receiver.is_some() {
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "`{}.{}` takes `self` and must be called on a value",
+                                type_ident.name, method.name
+                            ),
+                            method.span,
+                        )
+                        .with_fix(format!(
+                            "call `{}(...)` on an instance of `{}`",
+                            method.name, type_ident.name
+                        )),
+                    );
+                    return hir_error(span);
+                }
+                let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
+                return HirExpr {
+                    kind: HirExprKind::Call {
+                        callee: fid,
+                        args: hir_args,
+                    },
+                    ty: sig.return_type,
+                    span,
+                };
+            }
         }
 
         let hir_recv = self.check_expr(receiver, None, ctx);
@@ -2320,49 +2867,14 @@ impl<'a> Checker<'a> {
                 }
             }
             Type::Struct(sid) => {
-                let sid = *sid;
-                if let Some(&fid) = self.method_map.get(&(sid, method.name.clone())) {
-                    let sig = self.fn_sigs[fid.0].clone();
-                    let Some(recv) = sig.receiver else {
-                        let sname = self.struct_names[sid.0].clone();
-                        self.errors.push(
-                            SemaError::new(
-                                format!(
-                                    "`{sname}.{}` has no `self` parameter and cannot be called on a value",
-                                    method.name
-                                ),
-                                method.span,
-                            )
-                            .with_fix(format!("write `{sname}.{}(...)`", method.name)),
-                        );
-                        return hir_error(span);
-                    };
-
-                    if recv.mutable
-                        && let Err(err) = self.check_place_mutability(&hir_recv, ctx)
-                    {
-                        self.errors.push(
-                            (*err).with_note(format!(
-                                "method `{}` requires `mut self`",
-                                method.name
-                            )),
-                        );
-                    }
-
-                    let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
-                    HirExpr {
-                        kind: HirExprKind::MethodCall {
-                            receiver: Box::new(hir_recv),
-                            method: HirMethod::User(fid),
-                            args: hir_args,
-                        },
-                        ty: sig.return_type,
-                        span,
-                    }
-                } else {
-                    self.report_missing_method(&hir_recv, receiver.span, method, args);
-                    hir_error(span)
-                }
+                let owner = TypeOwner::Struct(*sid);
+                let sname = self.struct_names[sid.0].clone();
+                self.check_owner_method_call(owner, &sname, hir_recv, receiver.span, method, args, ctx)
+            }
+            Type::Enum(eid) => {
+                let owner = TypeOwner::Enum(*eid);
+                let ename = self.enum_names[eid.0].clone();
+                self.check_owner_method_call(owner, &ename, hir_recv, receiver.span, method, args, ctx)
             }
             _ => {
                 self.report_missing_method(&hir_recv, receiver.span, method, args);
@@ -2411,6 +2923,60 @@ impl<'a> Checker<'a> {
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
+        // Plain enum variant construction: `Color.Red`, `Shape.Point`.
+        if let ExprKind::Ident(type_ident) = &object.kind
+            && ctx.lookup(&type_ident.name).is_none()
+            && !self.const_map.contains_key(&type_ident.name)
+            && let Some(&eid) = self.enum_map.get(&type_ident.name)
+        {
+            if let Some(v_idx) = self.enum_defs[eid.0]
+                .variants
+                .iter()
+                .position(|v| v.name == field.name)
+            {
+                let vdef = &self.enum_defs[eid.0].variants[v_idx];
+                if !vdef.fields.is_empty() {
+                    let count = vdef.fields.len();
+                    let arg_s = if count == 1 {
+                        "1 argument".to_string()
+                    } else {
+                        format!("{count} arguments")
+                    };
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "enum variant `{}.{}` requires {arg_s}",
+                                type_ident.name, field.name
+                            ),
+                            span,
+                        )
+                        .with_fix(format!("write `{}.{}(...)`", type_ident.name, field.name)),
+                    );
+                    return hir_error(span);
+                }
+                return HirExpr {
+                    kind: HirExprKind::EnumVariant {
+                        enum_id: eid,
+                        variant_idx: v_idx,
+                        args: Vec::new(),
+                    },
+                    ty: Type::Enum(eid),
+                    span,
+                };
+            }
+            self.errors.push(
+                SemaError::new(
+                    format!("no variant `{}` on enum `{}`", field.name, type_ident.name),
+                    field.span,
+                )
+                .with_fix(format!(
+                    "check the variant names defined in `enum {}`",
+                    type_ident.name
+                )),
+            );
+            return hir_error(span);
+        }
+
         let hir_obj = self.check_expr(object, None, ctx);
         if hir_obj.ty.is_error() {
             return hir_error(span);
@@ -2811,6 +3377,17 @@ impl<'a> Checker<'a> {
                     span,
                 }
             }
+            Type::Enum(eid) => {
+                let name = self.enum_names[eid.0].clone();
+                self.errors.push(
+                    SemaError::new(
+                        format!("cannot zero-initialize enum `{name}` with `{name}{{}}`"),
+                        span,
+                    )
+                    .with_fix(format!("construct a specific variant, e.g. `{name}.Variant`")),
+                );
+                hir_error(span)
+            }
             other => {
                 let name = self.type_name(&other);
                 self.errors.push(
@@ -2823,6 +3400,1332 @@ impl<'a> Checker<'a> {
                 hir_error(span)
             }
         }
+    }
+
+    // ---- M2: enums, prelude constructors, match, ?, or, panic -------------
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_owner_method_call(
+        &mut self,
+        owner: TypeOwner,
+        owner_name: &str,
+        hir_recv: HirExpr,
+        recv_span: Span,
+        method: &proto_syntax::ast::Ident,
+        args: &[proto_syntax::ast::CallArg],
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let span = recv_span.merge(method.span);
+        if let Some(&fid) = self.method_map.get(&(owner, method.name.clone())) {
+            let sig = self.fn_sigs[fid.0].clone();
+            let Some(recv) = sig.receiver else {
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`{owner_name}.{}` has no `self` parameter and cannot be called on a value",
+                            method.name
+                        ),
+                        method.span,
+                    )
+                    .with_fix(format!("write `{owner_name}.{}(...)`", method.name)),
+                );
+                return hir_error(span);
+            };
+
+            if recv.mutable
+                && let Err(err) = self.check_place_mutability(&hir_recv, ctx)
+            {
+                self.errors.push(
+                    (*err).with_note(format!(
+                        "method `{}` requires `mut self`",
+                        method.name
+                    )),
+                );
+            }
+
+            let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
+            HirExpr {
+                kind: HirExprKind::MethodCall {
+                    receiver: Box::new(hir_recv),
+                    method: HirMethod::User(fid),
+                    args: hir_args,
+                },
+                ty: sig.return_type,
+                span,
+            }
+        } else {
+            self.report_missing_method(&hir_recv, recv_span, method, args);
+            hir_error(span)
+        }
+    }
+
+    fn check_enum_variant_ctor(
+        &mut self,
+        eid: EnumId,
+        v_idx: usize,
+        args: &[proto_syntax::ast::CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let ename = self.enum_names[eid.0].clone();
+        let vdef = self.enum_defs[eid.0].variants[v_idx].clone();
+        if vdef.fields.is_empty() {
+            if !args.is_empty() {
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "enum variant `{ename}.{}` takes no arguments, found {}",
+                            vdef.name,
+                            args.len()
+                        ),
+                        span,
+                    )
+                    .with_fix(format!("write `{ename}.{}`", vdef.name)),
+                );
+                return hir_error(span);
+            }
+            return HirExpr {
+                kind: HirExprKind::EnumVariant {
+                    enum_id: eid,
+                    variant_idx: v_idx,
+                    args: Vec::new(),
+                },
+                ty: Type::Enum(eid),
+                span,
+            };
+        }
+
+        if args.len() != vdef.fields.len() {
+            let expected_s = if vdef.fields.len() == 1 {
+                "1 argument".to_string()
+            } else {
+                format!("{} arguments", vdef.fields.len())
+            };
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`{ename}.{}` expects {expected_s}, found {}",
+                        vdef.name,
+                        args.len()
+                    ),
+                    span,
+                )
+                .with_fix(format!("pass {expected_s} to `{ename}.{}`", vdef.name)),
+            );
+            return hir_error(span);
+        }
+
+        let mut hir_args = Vec::with_capacity(args.len());
+        for (arg, field) in args.iter().zip(vdef.fields.iter()) {
+            if arg.mutable {
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "enum variant `{ename}.{}` does not take a `mut` argument",
+                            vdef.name
+                        ),
+                        arg.span,
+                    )
+                    .with_fix(format!(
+                        "write `{}` without `mut`",
+                        self.slice(arg.value.span)
+                    )),
+                );
+            }
+            let raw = self.check_expr(&arg.value, Some(&field.ty), ctx);
+            let coerced = self.coerce_or_error(raw, &field.ty);
+            hir_args.push(coerced);
+        }
+
+        HirExpr {
+            kind: HirExprKind::EnumVariant {
+                enum_id: eid,
+                variant_idx: v_idx,
+                args: hir_args,
+            },
+            ty: Type::Enum(eid),
+            span,
+        }
+    }
+
+    fn check_prelude_some(
+        &mut self,
+        args: &[proto_syntax::ast::CallArg],
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if args.len() != 1 {
+            self.errors.push(
+                SemaError::new(
+                    format!("`Some` expects 1 argument, found {}", args.len()),
+                    span,
+                )
+                .with_fix("write `Some(value)`"),
+            );
+            return hir_error(span);
+        }
+        let arg = &args[0];
+        if arg.mutable {
+            self.errors.push(
+                SemaError::new("`Some` does not take a `mut` argument", arg.span)
+                    .with_fix(format!("write `Some({})`", self.slice(arg.value.span))),
+            );
+        }
+        let exp_inner = match expected {
+            Some(Type::Option(inner)) => Some(inner.as_ref()),
+            _ => None,
+        };
+        let raw = self.check_expr(&arg.value, exp_inner, ctx);
+        if raw.ty.is_error() {
+            return hir_error(span);
+        }
+        let val = if let Some(target) = exp_inner {
+            self.coerce_or_error(raw, target)
+        } else {
+            if raw.ty == Type::Void {
+                self.errors.push(
+                    SemaError::new("cannot wrap a `void` expression in `Some(...)`", arg.span)
+                        .with_fix("pass a non-void value to `Some(...)`"),
+                );
+                return hir_error(span);
+            }
+            raw
+        };
+        let inner_ty = val.ty.clone();
+        HirExpr {
+            kind: HirExprKind::OptionSome(Box::new(val)),
+            ty: Type::Option(Box::new(inner_ty)),
+            span,
+        }
+    }
+
+    fn check_prelude_ok(
+        &mut self,
+        args: &[proto_syntax::ast::CallArg],
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let Some(Type::Result { ok, err }) = expected else {
+            self.errors.push(
+                SemaError::new("cannot infer error type `E` for `Ok`", span).with_fix(
+                    "use `Ok(...)` where a `Result[T, E]` is expected (e.g. a function returning `-> Result[T, E]`)",
+                ),
+            );
+            return hir_error(span);
+        };
+
+        if **ok == Type::Void {
+            if !args.is_empty() {
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`Ok()` for `Result[void, {}]` takes no arguments, found {}",
+                            self.type_name(err),
+                            args.len()
+                        ),
+                        span,
+                    )
+                    .with_fix("write `Ok()`"),
+                );
+                return hir_error(span);
+            }
+            return HirExpr {
+                kind: HirExprKind::ResultOk(None),
+                ty: Type::Result {
+                    ok: ok.clone(),
+                    err: err.clone(),
+                },
+                span,
+            };
+        }
+
+        if args.len() != 1 {
+            self.errors.push(
+                SemaError::new(
+                    format!("`Ok` expects 1 argument, found {}", args.len()),
+                    span,
+                )
+                .with_fix(format!("write `Ok(<{}>)`", self.type_name(ok))),
+            );
+            return hir_error(span);
+        }
+        let arg = &args[0];
+        if arg.mutable {
+            self.errors.push(
+                SemaError::new("`Ok` does not take a `mut` argument", arg.span)
+                    .with_fix(format!("write `Ok({})`", self.slice(arg.value.span))),
+            );
+        }
+        let raw = self.check_expr(&arg.value, Some(ok), ctx);
+        let val = self.coerce_or_error(raw, ok);
+        HirExpr {
+            kind: HirExprKind::ResultOk(Some(Box::new(val))),
+            ty: Type::Result {
+                ok: ok.clone(),
+                err: err.clone(),
+            },
+            span,
+        }
+    }
+
+    fn check_prelude_err(
+        &mut self,
+        args: &[proto_syntax::ast::CallArg],
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let Some(Type::Result { ok, err }) = expected else {
+            self.errors.push(
+                SemaError::new("cannot infer success type `T` for `Err`", span).with_fix(
+                    "use `Err(...)` where a `Result[T, E]` is expected (e.g. a function returning `-> Result[T, E]`)",
+                ),
+            );
+            return hir_error(span);
+        };
+
+        if args.len() != 1 {
+            self.errors.push(
+                SemaError::new(
+                    format!("`Err` expects 1 argument, found {}", args.len()),
+                    span,
+                )
+                .with_fix(format!("write `Err(<{}>)`", self.type_name(err))),
+            );
+            return hir_error(span);
+        }
+        let arg = &args[0];
+        if arg.mutable {
+            self.errors.push(
+                SemaError::new("`Err` does not take a `mut` argument", arg.span)
+                    .with_fix(format!("write `Err({})`", self.slice(arg.value.span))),
+            );
+        }
+        let raw = self.check_expr(&arg.value, Some(err), ctx);
+        let val = self.coerce_or_error(raw, err);
+        HirExpr {
+            kind: HirExprKind::ResultErr(Box::new(val)),
+            ty: Type::Result {
+                ok: ok.clone(),
+                err: err.clone(),
+            },
+            span,
+        }
+    }
+
+    fn check_panic_call(
+        &mut self,
+        args: &[proto_syntax::ast::CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if args.len() != 1 {
+            self.errors.push(
+                SemaError::new(
+                    format!("`panic` expects 1 string argument, found {}", args.len()),
+                    span,
+                )
+                .with_fix("write `panic(\"message\")`"),
+            );
+            return HirExpr {
+                kind: HirExprKind::Panic { parts: Vec::new() },
+                ty: Type::Never,
+                span,
+            };
+        }
+        let arg = &args[0];
+        if arg.mutable {
+            self.errors.push(
+                SemaError::new("`panic` does not take a `mut` argument", arg.span)
+                    .with_fix(format!("write `panic({})`", self.slice(arg.value.span))),
+            );
+        }
+        let checked = self.check_expr(&arg.value, Some(&Type::String), ctx);
+        let coerced = self.coerce_or_error(checked, &Type::String);
+        let parts = match coerced.kind {
+            HirExprKind::StringLit(s) => vec![HirStringPart::Literal(s)],
+            HirExprKind::StringInterp(ps) => ps,
+            HirExprKind::Error => Vec::new(),
+            _ => vec![HirStringPart::Expr(coerced)],
+        };
+        HirExpr {
+            kind: HirExprKind::Panic { parts },
+            ty: Type::Never,
+            span,
+        }
+    }
+
+    fn check_try_expr(&mut self, inner: &Expr, span: Span, ctx: &mut FnContext) -> HirExpr {
+        let hir_inner = self.check_expr(inner, None, ctx);
+        if hir_inner.ty.is_error() {
+            return hir_error(span);
+        }
+
+        let fn_ret = ctx.return_type.clone();
+        match &hir_inner.ty {
+            Type::Option(ok_ty) => {
+                if !matches!(fn_ret, Type::Option(_) | Type::Error) {
+                    let ret_name = self.type_name(&fn_ret);
+                    let inner_text = self.slice(inner.span);
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "`?` on `Option` requires the enclosing function to return `Option[...]`, but it returns `{ret_name}`"
+                            ),
+                            span,
+                        )
+                        .with_fix(format!(
+                            "handle `None` with `{inner_text} or {{ return ... }}` or return `Option[...]`"
+                        )),
+                    );
+                    return hir_error(span);
+                }
+                let ty = (**ok_ty).clone();
+                HirExpr {
+                    kind: HirExprKind::Try {
+                        expr: Box::new(hir_inner),
+                        kind: HirTryKind::Option,
+                    },
+                    ty,
+                    span,
+                }
+            }
+            Type::Result { ok, err } => match &fn_ret {
+                Type::Result { err: fn_err, .. } if fn_err == err => {
+                    let ty = (**ok).clone();
+                    let err_ty = (**err).clone();
+                    HirExpr {
+                        kind: HirExprKind::Try {
+                            expr: Box::new(hir_inner),
+                            kind: HirTryKind::Result { err_ty },
+                        },
+                        ty,
+                        span,
+                    }
+                }
+                Type::Result { err: fn_err, .. } => {
+                    let from_name = self.type_name(err);
+                    let to_name = self.type_name(fn_err);
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "`?` cannot convert error type `{from_name}` to `{to_name}`"
+                            ),
+                            span,
+                        )
+                        .with_note("`?` passes an error up unchanged and never converts error types")
+                        .with_fix("convert it explicitly with `or e { return Err(...) }`"),
+                    );
+                    hir_error(span)
+                }
+                Type::Error => hir_error(span),
+                _ => {
+                    let err_name = self.type_name(err);
+                    let ret_name = self.type_name(&fn_ret);
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "`?` on `Result` requires the enclosing function to return `Result[..., {err_name}]`, but it returns `{ret_name}`"
+                            ),
+                            span,
+                        )
+                        .with_fix("handle the error with `or e { return Err(...) }` or change the function's return type"),
+                    );
+                    hir_error(span)
+                }
+            },
+            other => {
+                let found = self.type_name(other);
+                self.errors.push(
+                    SemaError::new(
+                        format!("`?` can only be used on `Option` or `Result`, found `{found}`"),
+                        span,
+                    )
+                    .with_fix("remove `?`"),
+                );
+                hir_error(span)
+            }
+        }
+    }
+
+    fn check_or_expr(
+        &mut self,
+        inner: &Expr,
+        fallback: &OrFallback,
+        span: Span,
+        _expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let hir_inner = self.check_expr(inner, None, ctx);
+        if hir_inner.ty.is_error() {
+            return hir_error(span);
+        }
+
+        if hir_inner.ty == Type::Bool {
+            let lhs_text = self.slice(inner.span);
+            let fix = match fallback {
+                OrFallback::Default(rhs) => format!("write `{lhs_text} || {}`", self.slice(rhs.span)),
+                OrFallback::Block { .. } => "for booleans write `||` or `if`".to_string(),
+            };
+            self.errors.push(
+                SemaError::new(
+                    "`or` gives a default for a `Result` or `Option`; for booleans write `||`",
+                    span,
+                )
+                .with_fix(fix),
+            );
+            return hir_error(span);
+        }
+
+        let (ok_ty, opt_err_ty) = match &hir_inner.ty {
+            Type::Option(t) => ((**t).clone(), None),
+            Type::Result { ok, err } => ((**ok).clone(), Some((**err).clone())),
+            other => {
+                let found = self.type_name(other);
+                self.errors.push(
+                    SemaError::new(
+                        format!("`or` requires an `Option` or `Result`, found `{found}`"),
+                        inner.span,
+                    )
+                    .with_fix("use `or` only on an `Option` or `Result` expression"),
+                );
+                return hir_error(span);
+            }
+        };
+
+        match fallback {
+            OrFallback::Default(def_expr) => {
+                if ok_ty == Type::Void {
+                    self.errors.push(
+                        SemaError::new(
+                            "cannot supply a default value for `Result[void, E]`",
+                            def_expr.span,
+                        )
+                        .with_fix("use `or { return ... }` or `or e { return ... }` instead"),
+                    );
+                    return hir_error(span);
+                }
+                let raw = self.check_expr(def_expr, Some(&ok_ty), ctx);
+                let coerced = self.coerce_or_error(raw, &ok_ty);
+                HirExpr {
+                    kind: HirExprKind::Or {
+                        expr: Box::new(hir_inner),
+                        fallback: Box::new(HirOrFallback::Default(coerced)),
+                    },
+                    ty: ok_ty,
+                    span,
+                }
+            }
+            OrFallback::Block { binding, body } => {
+                let mut err_local = None;
+                ctx.push_scope();
+                if let Some(bind_ident) = binding {
+                    if let Some(err_ty) = opt_err_ty {
+                        if bind_ident.name != "_" {
+                            let lid = ctx.declare(
+                                bind_ident.name.clone(),
+                                false,
+                                err_ty,
+                                bind_ident.span,
+                            );
+                            err_local = Some(lid);
+                        }
+                    } else {
+                        self.errors.push(
+                            SemaError::new(
+                                format!(
+                                    "`Option` has no error value to bind to `{}`",
+                                    bind_ident.name
+                                ),
+                                bind_ident.span,
+                            )
+                            .with_fix("write `or { ... }` without an error name"),
+                        );
+                    }
+                }
+                let hir_body = self.check_block(body, ctx, false);
+                ctx.pop_scope();
+
+                if !block_always_leaves(&hir_body) {
+                    self.errors.push(
+                        SemaError::new(
+                            "`or` block must leave with `return`, `break`, `continue`, or `panic`",
+                            body.span,
+                        )
+                        .with_fix(
+                            "add `return`, `break`, `continue`, or `panic(...)` at the end of the `or` block",
+                        ),
+                    );
+                }
+
+                HirExpr {
+                    kind: HirExprKind::Or {
+                        expr: Box::new(hir_inner),
+                        fallback: Box::new(HirOrFallback::Block {
+                            err_local,
+                            body: hir_body,
+                        }),
+                    },
+                    ty: ok_ty,
+                    span,
+                }
+            }
+        }
+    }
+
+    fn check_match(
+        &mut self,
+        m: &MatchExpr,
+        expected: Option<&Type>,
+        as_expr: bool,
+        ctx: &mut FnContext,
+    ) -> HirMatch {
+        let scrutinee = self.check_expr(&m.scrutinee, None, ctx);
+        let scrut_ty = scrutinee.ty.clone();
+
+        let matchable = matches!(
+            scrut_ty,
+            Type::Enum(_) | Type::Option(_) | Type::Result { .. } | Type::Bool
+        );
+        if !matchable && !scrut_ty.is_error() {
+            let name = self.type_name(&scrut_ty);
+            self.errors.push(
+                SemaError::new(
+                    format!("cannot `match` on value of type `{name}`"),
+                    m.scrutinee.span,
+                )
+                .with_fix("`match` works on enums, `Option`, `Result`, and `bool`"),
+            );
+        }
+
+        let mut inferred_res_ty: Option<Type> = if as_expr {
+            expected.cloned()
+        } else {
+            Some(Type::Void)
+        };
+        let mut hir_arms = Vec::with_capacity(m.arms.len());
+        let mut matrix: Vec<Vec<CheckPat>> = Vec::new();
+        let mut first_wildcard_span: Option<Span> = None;
+
+        for arm in &m.arms {
+            ctx.push_scope();
+            let err_before = self.errors.len();
+            let hir_pat = if matchable {
+                self.check_pattern(&arm.pattern, &scrut_ty, false, ctx)
+            } else {
+                HirPattern::Wildcard
+            };
+            let pat_had_error = self.errors.len() > err_before;
+
+            if matchable && !pat_had_error {
+                let cpat = hir_to_check_pat(&hir_pat);
+                if !self.pat_is_useful(&matrix, std::slice::from_ref(&cpat), std::slice::from_ref(&scrut_ty)) {
+                    if let Some(wc_span) = first_wildcard_span {
+                        self.errors.push(
+                            SemaError::new("unreachable match arm", arm.pattern.span)
+                                .with_secondary(wc_span, "wildcard `_` here matches all remaining cases")
+                                .with_fix("remove this unreachable arm"),
+                        );
+                    } else {
+                        self.errors.push(
+                            SemaError::new("unreachable match arm", arm.pattern.span)
+                                .with_note("all cases matched by this pattern are already covered by earlier arms")
+                                .with_fix("remove this duplicate arm"),
+                        );
+                    }
+                }
+                if matches!(arm.pattern.kind, PatternKind::Wildcard) && first_wildcard_span.is_none() {
+                    first_wildcard_span = Some(arm.pattern.span);
+                }
+                matrix.push(vec![cpat]);
+            }
+
+            let (hir_body, arm_val) = if as_expr {
+                self.check_match_expr_arm_body(&arm.body, &mut inferred_res_ty, ctx)
+            } else {
+                (self.check_block(&arm.body, ctx, false), None)
+            };
+            ctx.pop_scope();
+
+            hir_arms.push(HirMatchArm {
+                pattern: hir_pat,
+                body: hir_body,
+                value: arm_val,
+                span: arm.span,
+            });
+        }
+
+        // Exhaustiveness check using pattern-matrix missing witnesses.
+        if matchable {
+            let missing_witnesses =
+                self.find_missing_witnesses(&matrix, std::slice::from_ref(&scrut_ty), 8);
+            if !missing_witnesses.is_empty() {
+                let missing: Vec<String> = missing_witnesses
+                    .iter()
+                    .filter_map(|row| row.first().map(|w| self.format_witness(w)))
+                    .collect();
+                let list = missing
+                    .iter()
+                    .map(|c| format!("`{c}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let msg = if missing.len() == 1 {
+                    format!("non-exhaustive `match`: missing case {list}")
+                } else {
+                    format!("non-exhaustive `match`: missing cases {list}")
+                };
+                self.errors.push(
+                    SemaError::new(msg, m.span)
+                        .with_fix(format!("add arm(s) for {list} or a wildcard `_ {{ ... }}` arm")),
+                );
+            }
+        }
+
+        let result_ty = if as_expr {
+            inferred_res_ty.unwrap_or(Type::Never)
+        } else {
+            Type::Void
+        };
+
+        HirMatch {
+            scrutinee,
+            arms: hir_arms,
+            result_ty,
+            span: m.span,
+        }
+    }
+
+    fn declare_pattern_binding(
+        &mut self,
+        ident: &proto_syntax::ast::Ident,
+        ty: Type,
+        ctx: &mut FnContext,
+    ) -> HirPattern {
+        if ident.name == "_" {
+            return HirPattern::Wildcard;
+        }
+        if let Some(prev_id) = ctx.lookup_current_scope(&ident.name) {
+            let prev_span = ctx.locals[prev_id.0].span;
+            self.errors.push(
+                SemaError::new(
+                    format!("duplicate binding `{}` in pattern", ident.name),
+                    ident.span,
+                )
+                .with_secondary(prev_span, "first bound here")
+                .with_fix("choose a different binding name or use `_`"),
+            );
+            return HirPattern::Wildcard;
+        }
+        let lid = ctx.declare(ident.name.clone(), false, ty, ident.span);
+        HirPattern::Binding(lid)
+    }
+
+    fn check_pattern(
+        &mut self,
+        pat: &Pattern,
+        ty: &Type,
+        allow_bare_binding: bool,
+        ctx: &mut FnContext,
+    ) -> HirPattern {
+        if ty.is_error() {
+            return HirPattern::Wildcard;
+        }
+        match &pat.kind {
+            PatternKind::Wildcard => HirPattern::Wildcard,
+            PatternKind::BoolLit(b) => {
+                if *ty == Type::Bool {
+                    HirPattern::BoolLit(*b)
+                } else {
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "boolean pattern `{b}` does not match type `{}`",
+                                self.type_name(ty)
+                            ),
+                            pat.span,
+                        )
+                        .with_fix("use a matching pattern or `_`"),
+                    );
+                    HirPattern::Wildcard
+                }
+            }
+            PatternKind::Variant {
+                qualifier,
+                name,
+                args,
+            } => {
+                // Bare identifier in sub-pattern position (`Some(h)`, `Err(e)`, `Rect(w, h)`):
+                // bind unless it names a unit variant of the matched type (`None`, `Ok`, `Empty`).
+                if allow_bare_binding && qualifier.is_none() && args.is_none() {
+                    match ty {
+                        Type::Option(_) if name.name == "None" => return HirPattern::OptionNone,
+                        Type::Result { ok, .. } if name.name == "Ok" && **ok == Type::Void => {
+                            return HirPattern::ResultOk(None);
+                        }
+                        Type::Enum(eid) => {
+                            if let Some(v_idx) = self.enum_defs[eid.0]
+                                .variants
+                                .iter()
+                                .position(|v| v.name == name.name)
+                            {
+                                let fields = self.enum_defs[eid.0].variants[v_idx].fields.clone();
+                                if fields.is_empty() {
+                                    return HirPattern::EnumVariant {
+                                        enum_id: *eid,
+                                        variant_idx: v_idx,
+                                        args: Vec::new(),
+                                    };
+                                }
+                                let ename = self.enum_names[eid.0].clone();
+                                self.errors.push(
+                                    SemaError::new(
+                                        format!(
+                                            "variant `{ename}.{}` has {} field(s) and needs sub-patterns",
+                                            name.name,
+                                            fields.len()
+                                        ),
+                                        pat.span,
+                                    )
+                                    .with_fix(format!("write `{ename}.{}(...)`", name.name)),
+                                );
+                                return HirPattern::Wildcard;
+                            }
+                            return self.declare_pattern_binding(name, ty.clone(), ctx);
+                        }
+                        _ => return self.declare_pattern_binding(name, ty.clone(), ctx),
+                    }
+                }
+
+                match ty {
+                    Type::Option(inner) => {
+                        if let Some(q) = qualifier
+                            && q.name != "Option"
+                        {
+                            self.errors.push(
+                                SemaError::new(
+                                    format!("pattern qualifier `{}` does not match `Option`", q.name),
+                                    q.span,
+                                )
+                                .with_fix(format!("write `{}`", name.name)),
+                            );
+                        }
+                        match name.name.as_str() {
+                            "Some" => {
+                                let sub = match args {
+                                    Some(ps) if ps.len() == 1 => {
+                                        self.check_pattern(&ps[0], inner, true, ctx)
+                                    }
+                                    Some(ps) => {
+                                        self.errors.push(
+                                            SemaError::new(
+                                                format!(
+                                                    "`Some` pattern expects 1 sub-pattern, found {}",
+                                                    ps.len()
+                                                ),
+                                                pat.span,
+                                            )
+                                            .with_fix("write `Some(x)` or `Some(_)`"),
+                                        );
+                                        HirPattern::Wildcard
+                                    }
+                                    None => {
+                                        self.errors.push(
+                                            SemaError::new(
+                                                "`Some` pattern requires a sub-pattern",
+                                                pat.span,
+                                            )
+                                            .with_fix("write `Some(x)` or `Some(_)`"),
+                                        );
+                                        HirPattern::Wildcard
+                                    }
+                                };
+                                HirPattern::OptionSome(Box::new(sub))
+                            }
+                            "None" => {
+                                if let Some(ps) = args
+                                    && !ps.is_empty()
+                                {
+                                    self.errors.push(
+                                        SemaError::new("`None` takes no sub-patterns", pat.span)
+                                            .with_fix("write `None`"),
+                                    );
+                                }
+                                HirPattern::OptionNone
+                            }
+                            other => {
+                                self.errors.push(
+                                    SemaError::new(
+                                        format!("unknown `Option` pattern `{other}`"),
+                                        name.span,
+                                    )
+                                    .with_fix("use `Some(x)`, `None`, or `_`"),
+                                );
+                                HirPattern::Wildcard
+                            }
+                        }
+                    }
+                    Type::Result { ok, err } => {
+                        if let Some(q) = qualifier
+                            && q.name != "Result"
+                        {
+                            self.errors.push(
+                                SemaError::new(
+                                    format!("pattern qualifier `{}` does not match `Result`", q.name),
+                                    q.span,
+                                )
+                                .with_fix(format!("write `{}`", name.name)),
+                            );
+                        }
+                        match name.name.as_str() {
+                            "Ok" => {
+                                if **ok == Type::Void {
+                                    if let Some(ps) = args
+                                        && !ps.is_empty()
+                                    {
+                                        self.errors.push(
+                                            SemaError::new(
+                                                "`Ok` on `Result[void, E]` has no payload",
+                                                pat.span,
+                                            )
+                                            .with_fix("write `Ok()` or `Ok`"),
+                                        );
+                                    }
+                                    HirPattern::ResultOk(None)
+                                } else {
+                                    let sub = match args {
+                                        Some(ps) if ps.len() == 1 => {
+                                            self.check_pattern(&ps[0], ok, true, ctx)
+                                        }
+                                        Some(ps) => {
+                                            self.errors.push(
+                                                SemaError::new(
+                                                    format!(
+                                                        "`Ok` pattern expects 1 sub-pattern, found {}",
+                                                        ps.len()
+                                                    ),
+                                                    pat.span,
+                                                )
+                                                .with_fix("write `Ok(v)` or `Ok(_)`"),
+                                            );
+                                            HirPattern::Wildcard
+                                        }
+                                        None => {
+                                            self.errors.push(
+                                                SemaError::new(
+                                                    "`Ok` pattern requires a sub-pattern",
+                                                    pat.span,
+                                                )
+                                                .with_fix("write `Ok(v)` or `Ok(_)`"),
+                                            );
+                                            HirPattern::Wildcard
+                                        }
+                                    };
+                                    HirPattern::ResultOk(Some(Box::new(sub)))
+                                }
+                            }
+                            "Err" => {
+                                let sub = match args {
+                                    Some(ps) if ps.len() == 1 => {
+                                        self.check_pattern(&ps[0], err, true, ctx)
+                                    }
+                                    Some(ps) => {
+                                        self.errors.push(
+                                            SemaError::new(
+                                                format!(
+                                                    "`Err` pattern expects 1 sub-pattern, found {}",
+                                                    ps.len()
+                                                ),
+                                                pat.span,
+                                            )
+                                            .with_fix("write `Err(e)` or `Err(_)`"),
+                                        );
+                                        HirPattern::Wildcard
+                                    }
+                                    None => {
+                                        self.errors.push(
+                                            SemaError::new(
+                                                "`Err` pattern requires a sub-pattern",
+                                                pat.span,
+                                            )
+                                            .with_fix("write `Err(e)` or `Err(_)`"),
+                                        );
+                                        HirPattern::Wildcard
+                                    }
+                                };
+                                HirPattern::ResultErr(Box::new(sub))
+                            }
+                            other => {
+                                self.errors.push(
+                                    SemaError::new(
+                                        format!("unknown `Result` pattern `{other}`"),
+                                        name.span,
+                                    )
+                                    .with_fix("use `Ok(v)`, `Err(e)`, or `_`"),
+                                );
+                                HirPattern::Wildcard
+                            }
+                        }
+                    }
+                    Type::Enum(eid) => {
+                        let eid = *eid;
+                        let ename = self.enum_names[eid.0].clone();
+                        if let Some(q) = qualifier
+                            && q.name != ename
+                        {
+                            self.errors.push(
+                                SemaError::new(
+                                    format!(
+                                        "pattern qualifier `{}` does not match enum `{ename}`",
+                                        q.name
+                                    ),
+                                    q.span,
+                                )
+                                .with_fix(format!("write `{ename}.{}`", name.name)),
+                            );
+                        }
+                        if let Some(v_idx) = self.enum_defs[eid.0]
+                            .variants
+                            .iter()
+                            .position(|v| v.name == name.name)
+                        {
+                            let fields = self.enum_defs[eid.0].variants[v_idx].fields.clone();
+                            let mut sub_pats = Vec::with_capacity(fields.len());
+                            if fields.is_empty() {
+                                if let Some(ps) = args
+                                    && !ps.is_empty()
+                                {
+                                    self.errors.push(
+                                        SemaError::new(
+                                            format!(
+                                                "variant `{ename}.{}` has no fields",
+                                                name.name
+                                            ),
+                                            pat.span,
+                                        )
+                                        .with_fix(format!("write `{ename}.{}`", name.name)),
+                                    );
+                                }
+                            } else {
+                                let ps = args.as_deref().unwrap_or(&[]);
+                                if ps.len() != fields.len() {
+                                    self.errors.push(
+                                        SemaError::new(
+                                            format!(
+                                                "variant `{ename}.{}` has {} field(s), found {} pattern(s)",
+                                                name.name,
+                                                fields.len(),
+                                                ps.len()
+                                            ),
+                                            pat.span,
+                                        )
+                                        .with_fix(format!(
+                                            "match all {} field(s) of `{ename}.{}`",
+                                            fields.len(),
+                                            name.name
+                                        )),
+                                    );
+                                    for _ in 0..fields.len() {
+                                        sub_pats.push(HirPattern::Wildcard);
+                                    }
+                                } else {
+                                    for (sub_p, fdef) in ps.iter().zip(fields.iter()) {
+                                        sub_pats.push(self.check_pattern(sub_p, &fdef.ty, true, ctx));
+                                    }
+                                }
+                            }
+                            HirPattern::EnumVariant {
+                                enum_id: eid,
+                                variant_idx: v_idx,
+                                args: sub_pats,
+                            }
+                        } else {
+                            self.errors.push(
+                                SemaError::new(
+                                    format!("no variant `{}` on enum `{ename}`", name.name),
+                                    name.span,
+                                )
+                                .with_fix(format!("use one of the variants of `{ename}` or `_`")),
+                            );
+                            HirPattern::Wildcard
+                        }
+                    }
+                    other => {
+                        let ty_name = self.type_name(other);
+                        self.errors.push(
+                            SemaError::new(
+                                format!("variant pattern `{}` does not match type `{ty_name}`", name.name),
+                                pat.span,
+                            )
+                            .with_fix("use a variable binding or `_`"),
+                        );
+                        HirPattern::Wildcard
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Pattern-matrix usefulness & exhaustiveness (Maranget) ------------
+
+    fn all_ctors_for_type(&self, ty: &Type) -> Option<Vec<PatCtor>> {
+        match ty {
+            Type::Bool => Some(vec![PatCtor::Bool(true), PatCtor::Bool(false)]),
+            Type::Option(_) => Some(vec![PatCtor::OptionSome, PatCtor::OptionNone]),
+            Type::Result { .. } => Some(vec![PatCtor::ResultOk, PatCtor::ResultErr]),
+            Type::Enum(eid) => Some(
+                (0..self.enum_defs[eid.0].variants.len())
+                    .map(|idx| PatCtor::EnumVariant(*eid, idx))
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    fn ctor_field_types(&self, ctor: PatCtor, ty: &Type) -> Vec<Type> {
+        match (ctor, ty) {
+            (PatCtor::Bool(_) | PatCtor::OptionNone, _) => Vec::new(),
+            (PatCtor::OptionSome, Type::Option(inner)) => vec![(**inner).clone()],
+            (PatCtor::ResultOk, Type::Result { ok, .. }) => {
+                if **ok == Type::Void {
+                    Vec::new()
+                } else {
+                    vec![(**ok).clone()]
+                }
+            }
+            (PatCtor::ResultErr, Type::Result { err, .. }) => vec![(**err).clone()],
+            (PatCtor::EnumVariant(eid, v_idx), _) => self.enum_defs[eid.0].variants[v_idx]
+                .fields
+                .iter()
+                .map(|f| f.ty.clone())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn pat_is_useful(&self, matrix: &[Vec<CheckPat>], row: &[CheckPat], tys: &[Type]) -> bool {
+        if row.is_empty() {
+            return matrix.is_empty();
+        }
+        match &row[0] {
+            CheckPat::Ctor(ctor, sub) => {
+                let field_tys = self.ctor_field_types(*ctor, &tys[0]);
+                let arity = field_tys.len();
+                let spec_matrix = specialize_matrix(matrix, *ctor, arity);
+                let mut spec_row = sub.clone();
+                spec_row.extend_from_slice(&row[1..]);
+                let mut spec_tys = field_tys;
+                spec_tys.extend_from_slice(&tys[1..]);
+                self.pat_is_useful(&spec_matrix, &spec_row, &spec_tys)
+            }
+            CheckPat::Wild => {
+                if let Some(all_ctors) = self.all_ctors_for_type(&tys[0]) {
+                    let mentioned: HashSet<PatCtor> = matrix
+                        .iter()
+                        .filter_map(|r| match r.first() {
+                            Some(CheckPat::Ctor(c, _)) => Some(*c),
+                            _ => None,
+                        })
+                        .collect();
+                    let is_complete = all_ctors.iter().all(|c| mentioned.contains(c));
+                    if is_complete {
+                        return all_ctors.iter().any(|&c| {
+                            let field_tys = self.ctor_field_types(c, &tys[0]);
+                            let arity = field_tys.len();
+                            let spec_matrix = specialize_matrix(matrix, c, arity);
+                            let mut spec_row = vec![CheckPat::Wild; arity];
+                            spec_row.extend_from_slice(&row[1..]);
+                            let mut spec_tys = field_tys;
+                            spec_tys.extend_from_slice(&tys[1..]);
+                            self.pat_is_useful(&spec_matrix, &spec_row, &spec_tys)
+                        });
+                    }
+                }
+                let def_matrix = default_matrix(matrix);
+                self.pat_is_useful(&def_matrix, &row[1..], &tys[1..])
+            }
+        }
+    }
+
+    fn find_missing_witnesses(
+        &self,
+        matrix: &[Vec<CheckPat>],
+        tys: &[Type],
+        limit: usize,
+    ) -> Vec<Vec<PatWitness>> {
+        if tys.is_empty() {
+            return if matrix.is_empty() {
+                vec![Vec::new()]
+            } else {
+                Vec::new()
+            };
+        }
+        let Some(all_ctors) = self.all_ctors_for_type(&tys[0]) else {
+            let def_matrix = default_matrix(matrix);
+            return self
+                .find_missing_witnesses(&def_matrix, &tys[1..], limit)
+                .into_iter()
+                .map(|mut rest| {
+                    rest.insert(0, PatWitness::Wild);
+                    rest
+                })
+                .collect();
+        };
+
+        let mut out = Vec::new();
+        for ctor in all_ctors {
+            if out.len() >= limit {
+                break;
+            }
+            let field_tys = self.ctor_field_types(ctor, &tys[0]);
+            let arity = field_tys.len();
+            let spec_matrix = specialize_matrix(matrix, ctor, arity);
+            if spec_matrix.is_empty() {
+                let mut row = vec![PatWitness::Ctor(ctor, vec![PatWitness::Wild; arity])];
+                row.extend(std::iter::repeat_n(PatWitness::Wild, tys.len() - 1));
+                out.push(row);
+            } else {
+                let mut spec_tys = field_tys;
+                spec_tys.extend_from_slice(&tys[1..]);
+                let sub_missing =
+                    self.find_missing_witnesses(&spec_matrix, &spec_tys, limit - out.len());
+                for mut sub_row in sub_missing {
+                    let tail = sub_row.split_off(arity);
+                    let mut full = vec![PatWitness::Ctor(ctor, sub_row)];
+                    full.extend(tail);
+                    out.push(full);
+                }
+            }
+        }
+        out
+    }
+
+    fn format_witness(&self, w: &PatWitness) -> String {
+        match w {
+            PatWitness::Wild => "_".to_string(),
+            PatWitness::Ctor(ctor, args) => {
+                let head = match *ctor {
+                    PatCtor::Bool(true) => "true".to_string(),
+                    PatCtor::Bool(false) => "false".to_string(),
+                    PatCtor::OptionSome => "Some".to_string(),
+                    PatCtor::OptionNone => "None".to_string(),
+                    PatCtor::ResultOk => "Ok".to_string(),
+                    PatCtor::ResultErr => "Err".to_string(),
+                    PatCtor::EnumVariant(eid, v_idx) => {
+                        format!(
+                            "{}.{}",
+                            self.enum_names[eid.0], self.enum_defs[eid.0].variants[v_idx].name
+                        )
+                    }
+                };
+                if args.is_empty() || args.iter().all(|a| matches!(a, PatWitness::Wild)) {
+                    head
+                } else {
+                    let inner = args
+                        .iter()
+                        .map(|a| self.format_witness(a))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("{head}({inner})")
+                }
+            }
+        }
+    }
+
+    fn check_match_expr_arm_body(
+        &mut self,
+        body: &Block,
+        inferred_ty: &mut Option<Type>,
+        ctx: &mut FnContext,
+    ) -> (HirBlock, Option<HirExpr>) {
+        if let Some((last, prefix)) = body.stmts.split_last() {
+            let tail_opt = match &last.kind {
+                StmtKind::Expr(tail_expr) => Some(self.check_expr_after_prefix(
+                    prefix,
+                    |this, ctx, exp| this.check_expr(tail_expr, exp, ctx),
+                    inferred_ty,
+                    ctx,
+                )),
+                StmtKind::Match(tail_match) => Some(self.check_expr_after_prefix(
+                    prefix,
+                    |this, ctx, exp| {
+                        let hm = this.check_match(tail_match, exp, true, ctx);
+                        let ty = hm.result_ty.clone();
+                        HirExpr {
+                            kind: HirExprKind::Match(Box::new(hm)),
+                            ty,
+                            span: tail_match.span,
+                        }
+                    },
+                    inferred_ty,
+                    ctx,
+                )),
+                _ => None,
+            };
+
+            if let Some((mut stmts, checked)) = tail_opt {
+                if checked.ty.is_never() {
+                    stmts.push(HirStmt {
+                        kind: HirStmtKind::Expr(checked),
+                        span: last.span,
+                    });
+                    return (
+                        HirBlock {
+                            stmts,
+                            span: body.span,
+                        },
+                        None,
+                    );
+                }
+                let val = match inferred_ty {
+                    Some(target) if !target.is_error() => self.coerce_or_error(checked, target),
+                    _ => {
+                        if !checked.ty.is_error() {
+                            *inferred_ty = Some(checked.ty.clone());
+                        }
+                        checked
+                    }
+                };
+                return (
+                    HirBlock {
+                        stmts,
+                        span: body.span,
+                    },
+                    Some(val),
+                );
+            }
+        }
+
+        let hir_body = self.check_block(body, ctx, false);
+        if !block_always_leaves(&hir_body) {
+            self.errors.push(
+                SemaError::new(
+                    "match arm must produce a value or leave with `return`, `break`, `continue`, or `panic`",
+                    body.span,
+                )
+                .with_fix("add a trailing value expression or a leaving statement to this arm"),
+            );
+        }
+        (hir_body, None)
+    }
+
+    fn check_expr_after_prefix<F>(
+        &mut self,
+        prefix: &[Stmt],
+        check_tail: F,
+        inferred_ty: &Option<Type>,
+        ctx: &mut FnContext,
+    ) -> (Vec<HirStmt>, HirExpr)
+    where
+        F: FnOnce(&mut Self, &mut FnContext, Option<&Type>) -> HirExpr,
+    {
+        let mut stmts = Vec::with_capacity(prefix.len());
+        for s in prefix {
+            stmts.push(self.check_stmt(s, ctx));
+        }
+        let checked = check_tail(self, ctx, inferred_ty.as_ref());
+        (stmts, checked)
     }
 
     // ---- Compile-time constant folding & checks ---------------------------
@@ -3040,7 +4943,7 @@ impl<'a> Checker<'a> {
     // ---- Coercion & place mutability helpers ------------------------------
 
     fn coerce_or_error(&mut self, expr: HirExpr, expected: &Type) -> HirExpr {
-        if expr.ty.is_error() || expected.is_error() || expr.ty == *expected {
+        if expr.ty.is_error() || expected.is_error() || expr.ty.is_never() || expr.ty == *expected {
             return expr;
         }
 
@@ -3199,9 +5102,24 @@ fn is_builtin_type_name(name: &str) -> bool {
             | "w64"
             | "bool"
             | "string"
+            | "void"
+            | "Option"
+            | "Result"
             | "Env"
             | "Out"
     )
+}
+
+fn needs_expected_type_hint(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Ident(id) => id.name == "None",
+        ExprKind::Call { callee, .. } => matches!(
+            &callee.kind,
+            ExprKind::Ident(id) if matches!(id.name.as_str(), "Some" | "Ok" | "Err")
+        ),
+        ExprKind::Group(inner) => needs_expected_type_hint(inner),
+        _ => false,
+    }
 }
 
 fn hir_error(span: Span) -> HirExpr {
@@ -3315,11 +5233,51 @@ fn block_always_returns(block: &HirBlock) -> bool {
 fn stmt_always_returns(stmt: &HirStmt) -> bool {
     match &stmt.kind {
         HirStmtKind::Return(_) => true,
+        HirStmtKind::Expr(e) => e.ty.is_never(),
         HirStmtKind::If {
             branches,
             else_block: Some(eb),
         } => {
             branches.iter().all(|b| block_always_returns(&b.body)) && block_always_returns(eb)
+        }
+        HirStmtKind::Match(m) => {
+            !m.arms.is_empty()
+                && m.arms
+                    .iter()
+                    .all(|a| block_always_returns(&a.body) || a.value.as_ref().is_some_and(|v| v.ty.is_never()))
+        }
+        HirStmtKind::For {
+            kind: HirForKind::Infinite,
+            body,
+        } => !block_has_break(body),
+        _ => false,
+    }
+}
+
+fn block_always_leaves(block: &HirBlock) -> bool {
+    for stmt in &block.stmts {
+        if stmt_always_leaves(stmt) {
+            return true;
+        }
+    }
+    false
+}
+
+fn stmt_always_leaves(stmt: &HirStmt) -> bool {
+    match &stmt.kind {
+        HirStmtKind::Return(_) | HirStmtKind::Break | HirStmtKind::Continue => true,
+        HirStmtKind::Expr(e) => e.ty.is_never(),
+        HirStmtKind::If {
+            branches,
+            else_block: Some(eb),
+        } => {
+            branches.iter().all(|b| block_always_leaves(&b.body)) && block_always_leaves(eb)
+        }
+        HirStmtKind::Match(m) => {
+            !m.arms.is_empty()
+                && m.arms
+                    .iter()
+                    .all(|a| block_always_leaves(&a.body) || a.value.as_ref().is_some_and(|v| v.ty.is_never()))
         }
         HirStmtKind::For {
             kind: HirForKind::Infinite,
@@ -3341,9 +5299,115 @@ fn block_has_break(block: &HirBlock) -> bool {
             {
                 return true;
             }
+            HirStmtKind::Match(m) if m.arms.iter().any(|a| block_has_break(&a.body)) => {
+                return true;
+            }
+            HirStmtKind::LocalDecl { value, .. } | HirStmtKind::Assign { value, .. } => {
+                if expr_has_break(value) {
+                    return true;
+                }
+            }
+            HirStmtKind::Expr(e) if expr_has_break(e) => return true,
             // Do not descend into nested loops; their `break` targets the inner loop.
             _ => {}
         }
     }
     false
+}
+
+fn expr_has_break(expr: &HirExpr) -> bool {
+    match &expr.kind {
+        HirExprKind::Or { expr: inner, fallback } => {
+            expr_has_break(inner)
+                || match fallback.as_ref() {
+                    HirOrFallback::Default(d) => expr_has_break(d),
+                    HirOrFallback::Block { body, .. } => block_has_break(body),
+                }
+        }
+        HirExprKind::Match(m) => {
+            expr_has_break(&m.scrutinee)
+                || m.arms.iter().any(|a| {
+                    block_has_break(&a.body) || a.value.as_ref().is_some_and(expr_has_break)
+                })
+        }
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PatCtor {
+    Bool(bool),
+    OptionSome,
+    OptionNone,
+    ResultOk,
+    ResultErr,
+    EnumVariant(EnumId, usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CheckPat {
+    Wild,
+    Ctor(PatCtor, Vec<CheckPat>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PatWitness {
+    Wild,
+    Ctor(PatCtor, Vec<PatWitness>),
+}
+
+fn hir_to_check_pat(pat: &HirPattern) -> CheckPat {
+    match pat {
+        HirPattern::Wildcard | HirPattern::Binding(_) => CheckPat::Wild,
+        HirPattern::BoolLit(b) => CheckPat::Ctor(PatCtor::Bool(*b), Vec::new()),
+        HirPattern::OptionNone => CheckPat::Ctor(PatCtor::OptionNone, Vec::new()),
+        HirPattern::OptionSome(inner) => {
+            CheckPat::Ctor(PatCtor::OptionSome, vec![hir_to_check_pat(inner)])
+        }
+        HirPattern::ResultOk(opt) => CheckPat::Ctor(
+            PatCtor::ResultOk,
+            opt.as_deref().map(hir_to_check_pat).into_iter().collect(),
+        ),
+        HirPattern::ResultErr(inner) => {
+            CheckPat::Ctor(PatCtor::ResultErr, vec![hir_to_check_pat(inner)])
+        }
+        HirPattern::EnumVariant {
+            enum_id,
+            variant_idx,
+            args,
+        } => CheckPat::Ctor(
+            PatCtor::EnumVariant(*enum_id, *variant_idx),
+            args.iter().map(hir_to_check_pat).collect(),
+        ),
+    }
+}
+
+fn specialize_matrix(matrix: &[Vec<CheckPat>], ctor: PatCtor, arity: usize) -> Vec<Vec<CheckPat>> {
+    let mut out = Vec::new();
+    for row in matrix {
+        match row.first() {
+            Some(CheckPat::Ctor(c, sub)) if *c == ctor => {
+                let mut next = sub.clone();
+                next.extend_from_slice(&row[1..]);
+                out.push(next);
+            }
+            Some(CheckPat::Wild) => {
+                let mut next = vec![CheckPat::Wild; arity];
+                next.extend_from_slice(&row[1..]);
+                out.push(next);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn default_matrix(matrix: &[Vec<CheckPat>]) -> Vec<Vec<CheckPat>> {
+    let mut out = Vec::new();
+    for row in matrix {
+        if matches!(row.first(), Some(CheckPat::Wild)) {
+            out.push(row[1..].to_vec());
+        }
+    }
+    out
 }

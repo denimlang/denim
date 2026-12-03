@@ -3,15 +3,18 @@
 use std::collections::HashMap;
 
 use proto_sema::hir::{
-    HirBlock, HirConst, HirExpr, HirExprKind, HirField, HirFn, HirForKind, HirMethod, HirModule,
-    HirStmt, HirStmtKind, HirStringPart,
+    HirBlock, HirConst, HirExpr, HirExprKind, HirField, HirFn, HirForKind, HirMatch, HirMethod,
+    HirModule, HirOrFallback, HirPattern, HirStmt, HirStmtKind, HirStringPart, HirTryKind,
 };
-use proto_sema::{AssignOp, BinaryOp, FnId, IntKind, LocalId, Span, StructId, Type, UnaryOp};
+use proto_sema::{
+    AssignOp, BinaryOp, FnId, IntKind, LocalId, Span, StructId, Type, TypeOwner, UnaryOp,
+};
 
 use crate::ir::{
     BasicBlock, BlockId, CheckFact, CheckKind, IndexContainer, LenContainer, MirConst,
-    MirConstInit, MirField, MirFn, MirLocal, MirLocalId, MirModule, MirPrintPart, MirStmt,
-    MirStruct, MirType, Operand, Place, Projection, Rvalue, Terminator,
+    MirConstInit, MirEnum, MirEnumVariant, MirField, MirFn, MirLocal, MirLocalId, MirModule,
+    MirPrintPart, MirStmt, MirStruct, MirType, Operand, PayloadKind, Place, Projection, Rvalue,
+    Terminator,
 };
 
 /// Lowers a type-checked `HirModule` into `MirModule`.
@@ -32,6 +35,30 @@ pub fn lower(file_name: impl Into<String>, source: &str, hir: &HirModule) -> Mir
                 .map(|f| MirField {
                     name: f.name.clone(),
                     ty: lower_type(&f.ty),
+                })
+                .collect(),
+        })
+        .collect();
+
+    let enums: Vec<MirEnum> = hir
+        .enums
+        .iter()
+        .map(|e| MirEnum {
+            id: e.id,
+            name: e.name.clone(),
+            variants: e
+                .variants
+                .iter()
+                .map(|v| MirEnumVariant {
+                    name: v.name.clone(),
+                    fields: v
+                        .fields
+                        .iter()
+                        .map(|f| MirField {
+                            name: f.name.clone(),
+                            ty: lower_type(&f.ty),
+                        })
+                        .collect(),
                 })
                 .collect(),
         })
@@ -60,6 +87,7 @@ pub fn lower(file_name: impl Into<String>, source: &str, hir: &HirModule) -> Mir
             let builder = FnBuilder::new(
                 f,
                 &structs,
+                &enums,
                 &line_index,
                 &fn_param_mut,
                 &fn_receiver_mut,
@@ -71,6 +99,7 @@ pub fn lower(file_name: impl Into<String>, source: &str, hir: &HirModule) -> Mir
     MirModule {
         file_name,
         structs,
+        enums,
         consts,
         functions,
         entry_fn,
@@ -104,7 +133,7 @@ fn lower_type(ty: &Type) -> MirType {
         Type::Int(k) => MirType::Int(*k),
         Type::Bool => MirType::Bool,
         Type::String => MirType::String,
-        Type::Void | Type::Error => MirType::Void,
+        Type::Void | Type::Never | Type::Error => MirType::Void,
         Type::Array { len, elem } => MirType::Array {
             len: *len,
             elem: Box::new(lower_type(elem)),
@@ -113,6 +142,12 @@ fn lower_type(ty: &Type) -> MirType {
             elem: Box::new(lower_type(elem)),
         },
         Type::Struct(id) => MirType::Struct(*id),
+        Type::Enum(id) => MirType::Enum(*id),
+        Type::Option(inner) => MirType::Option(Box::new(lower_type(inner))),
+        Type::Result { ok, err } => MirType::Result {
+            ok: Box::new(lower_type(ok)),
+            err: Box::new(lower_type(err)),
+        },
         Type::Env => MirType::Env,
         Type::Out => MirType::Out,
     }
@@ -173,6 +208,21 @@ fn lower_const_expr(expr: &HirExpr, ty: &MirType) -> MirConstInit {
                 fields: lowered,
             }
         }
+        HirExprKind::EnumVariant {
+            enum_id,
+            variant_idx,
+            args,
+        } => {
+            let lowered = args
+                .iter()
+                .map(|a| lower_const_expr(a, &lower_type(&a.ty)))
+                .collect();
+            MirConstInit::EnumVariant {
+                enum_id: *enum_id,
+                variant_idx: *variant_idx,
+                args: lowered,
+            }
+        }
         _ => MirConstInit::Int(0, IntKind::Int),
     }
 }
@@ -184,6 +234,7 @@ struct LoopTargets {
 
 struct FnBuilder<'a> {
     structs: &'a [MirStruct],
+    enums: &'a [MirEnum],
     line_index: &'a LineIndex,
     fn_param_mut: &'a HashMap<FnId, Vec<bool>>,
     fn_receiver_mut: &'a HashMap<FnId, bool>,
@@ -205,12 +256,14 @@ impl<'a> FnBuilder<'a> {
     fn new(
         hir_fn: &HirFn,
         structs: &'a [MirStruct],
+        enums: &'a [MirEnum],
         line_index: &'a LineIndex,
         fn_param_mut: &'a HashMap<FnId, Vec<bool>>,
         fn_receiver_mut: &'a HashMap<FnId, bool>,
     ) -> Self {
         let mut builder = Self {
             structs,
+            enums,
             line_index,
             fn_param_mut,
             fn_receiver_mut,
@@ -231,15 +284,18 @@ impl<'a> FnBuilder<'a> {
 
         // Add `self` / `mut self` as the first parameter for methods.
         if let (Some(owner), Some(recv)) = (hir_fn.owner, hir_fn.receiver) {
-            let struct_ty = MirType::Struct(owner);
+            let owner_ty = match owner {
+                TypeOwner::Struct(sid) => MirType::Struct(sid),
+                TypeOwner::Enum(eid) => MirType::Enum(eid),
+            };
             let param_ty = if recv.mutable {
-                MirType::Ptr(Box::new(struct_ty.clone()))
+                MirType::Ptr(Box::new(owner_ty.clone()))
             } else {
-                struct_ty.clone()
+                owner_ty.clone()
             };
             let id = builder.alloc_local("self".to_string(), param_ty, true, false);
             builder.params.push(id);
-            builder.self_local = Some((id, recv.mutable, struct_ty));
+            builder.self_local = Some((id, recv.mutable, owner_ty));
         }
 
         // Add explicit parameters.
@@ -473,7 +529,7 @@ impl<'a> FnBuilder<'a> {
                 let info = &hir_fn.locals[local.0];
                 let ty = lower_type(&info.ty);
                 if info.name == "_" {
-                    let _ = self.lower_expr_operand(value, hir_fn);
+                    self.lower_expr_stmt(value, hir_fn);
                     return;
                 }
                 let mir_id = self.alloc_local(info.name.clone(), ty.clone(), false, false);
@@ -727,13 +783,19 @@ impl<'a> FnBuilder<'a> {
                     );
 
                     let info = &hir_fn.locals[binding.0];
+                    let is_discard = info.name == "_";
                     let bind_ty = if *mutable {
                         MirType::Ptr(Box::new(elem_ty.clone()))
                     } else {
                         elem_ty.clone()
                     };
-                    let bind_id = self.alloc_local(info.name.clone(), bind_ty.clone(), false, false);
-                    self.hir_local_map.insert(*binding, (bind_id, *mutable));
+                    let bind_id = if is_discard {
+                        None
+                    } else {
+                        let id = self.alloc_local(info.name.clone(), bind_ty.clone(), false, false);
+                        self.hir_local_map.insert(*binding, (id, *mutable));
+                        Some(id)
+                    };
 
                     let header_bb = self.new_block();
                     let body_bb = self.new_block();
@@ -760,32 +822,34 @@ impl<'a> FnBuilder<'a> {
                     });
 
                     self.switch_to(body_bb);
-                    let idx_op = Operand::Copy(Place::local(idx_id, int_ty.clone()));
-                    let len_op = Operand::Copy(Place::local(len_id, int_ty.clone()));
-                    self.emit_check(
-                        CheckKind::Bounds,
-                        stmt.span,
-                        CheckFact::InBounds {
-                            index: idx_op.clone(),
-                            len: len_op,
-                        },
-                    );
-                    let mut elem_place = iter_place;
-                    elem_place.projections.push(Projection::Index {
-                        index: idx_op,
-                        elem_ty: elem_ty.clone(),
-                        container,
-                    });
-                    elem_place.ty = elem_ty;
-                    let elem_op = if *mutable {
-                        Operand::AddrOf(elem_place)
-                    } else {
-                        Operand::Copy(elem_place)
-                    };
-                    self.emit_assign(
-                        Place::local(bind_id, bind_ty),
-                        Rvalue::Use(elem_op),
-                    );
+                    if let Some(bid) = bind_id {
+                        let idx_op = Operand::Copy(Place::local(idx_id, int_ty.clone()));
+                        let len_op = Operand::Copy(Place::local(len_id, int_ty.clone()));
+                        self.emit_check(
+                            CheckKind::Bounds,
+                            stmt.span,
+                            CheckFact::InBounds {
+                                index: idx_op.clone(),
+                                len: len_op,
+                            },
+                        );
+                        let mut elem_place = iter_place;
+                        elem_place.projections.push(Projection::Index {
+                            index: idx_op,
+                            elem_ty: elem_ty.clone(),
+                            container,
+                        });
+                        elem_place.ty = elem_ty;
+                        let elem_op = if *mutable {
+                            Operand::AddrOf(elem_place)
+                        } else {
+                            Operand::Copy(elem_place)
+                        };
+                        self.emit_assign(
+                            Place::local(bid, bind_ty),
+                            Rvalue::Use(elem_op),
+                        );
+                    }
 
                     self.loop_stack.push(LoopTargets {
                         break_bb: exit_bb,
@@ -811,6 +875,9 @@ impl<'a> FnBuilder<'a> {
                     self.switch_to(exit_bb);
                 }
             },
+            HirStmtKind::Match(m) => {
+                self.lower_match(m, None, hir_fn);
+            }
             HirStmtKind::Return(opt_expr) => {
                 let op = opt_expr
                     .as_ref()
@@ -1322,8 +1389,511 @@ impl<'a> FnBuilder<'a> {
                     },
                 );
             }
+            HirExprKind::EnumVariant {
+                enum_id,
+                variant_idx,
+                args,
+            } => {
+                let lowered = args
+                    .iter()
+                    .map(|a| self.lower_expr_operand(a, hir_fn))
+                    .collect();
+                self.emit_assign(
+                    dest,
+                    Rvalue::EnumLit {
+                        enum_id: *enum_id,
+                        variant_idx: *variant_idx,
+                        args: lowered,
+                    },
+                );
+            }
+            HirExprKind::OptionSome(inner) => {
+                let val = self.lower_expr_operand(inner, hir_fn);
+                self.emit_assign(dest, Rvalue::OptionSome(val));
+            }
+            HirExprKind::OptionNone => {
+                self.emit_assign(dest, Rvalue::OptionNone);
+            }
+            HirExprKind::ResultOk(opt_inner) => {
+                let val = opt_inner
+                    .as_deref()
+                    .map(|e| self.lower_expr_operand(e, hir_fn));
+                self.emit_assign(dest, Rvalue::ResultOk(val));
+            }
+            HirExprKind::ResultErr(inner) => {
+                let val = self.lower_expr_operand(inner, hir_fn);
+                self.emit_assign(dest, Rvalue::ResultErr(val));
+            }
+            HirExprKind::Match(m) => {
+                let opt_dest = if dest.ty == MirType::Void {
+                    None
+                } else {
+                    Some(dest)
+                };
+                self.lower_match(m, opt_dest, hir_fn);
+            }
+            HirExprKind::Try { expr: inner, kind } => {
+                let src_place = self.lower_as_addressable_place(inner, hir_fn);
+                let int_ty = MirType::Int(IntKind::Int);
+                let tag_id = self.alloc_temp(int_ty.clone());
+                self.emit_assign(
+                    Place::local(tag_id, int_ty.clone()),
+                    Rvalue::ReadTag(src_place.clone()),
+                );
+                let ok_tag = match kind {
+                    HirTryKind::Option => 1,
+                    HirTryKind::Result { .. } => 0,
+                };
+                let is_ok_id = self.alloc_temp(MirType::Bool);
+                self.emit_assign(
+                    Place::local(is_ok_id, MirType::Bool),
+                    Rvalue::Binary {
+                        op: BinaryOp::Eq,
+                        lhs: Operand::Copy(Place::local(tag_id, int_ty.clone())),
+                        rhs: Operand::ConstInt(ok_tag, IntKind::Int),
+                        operand_ty: int_ty,
+                        result_ty: MirType::Bool,
+                    },
+                );
+
+                let ok_bb = self.new_block();
+                let fail_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: Operand::Copy(Place::local(is_ok_id, MirType::Bool)),
+                    then_bb: ok_bb,
+                    else_bb: fail_bb,
+                });
+
+                // Failure path: propagate None or Err(e) directly out of the enclosing function.
+                self.switch_to(fail_bb);
+                let ret_ty = self.return_type.clone();
+                let ret_tmp = self.alloc_temp(ret_ty.clone());
+                match kind {
+                    HirTryKind::Option => {
+                        self.emit_assign(Place::local(ret_tmp, ret_ty.clone()), Rvalue::OptionNone);
+                    }
+                    HirTryKind::Result { err_ty } => {
+                        let mir_err_ty = lower_type(err_ty);
+                        let err_tmp = self.alloc_temp(mir_err_ty.clone());
+                        self.emit_assign(
+                            Place::local(err_tmp, mir_err_ty.clone()),
+                            Rvalue::ReadPayload {
+                                place: src_place.clone(),
+                                kind: PayloadKind::ResultErr,
+                                field_idx: 0,
+                            },
+                        );
+                        self.emit_assign(
+                            Place::local(ret_tmp, ret_ty.clone()),
+                            Rvalue::ResultErr(Operand::Copy(Place::local(err_tmp, mir_err_ty))),
+                        );
+                    }
+                }
+                self.terminate(Terminator::Return(Some(Operand::Copy(Place::local(
+                    ret_tmp, ret_ty,
+                )))));
+
+                // Success path: unwrap payload into `dest` (if non-void).
+                self.switch_to(ok_bb);
+                if dest.ty != MirType::Void {
+                    let payload_kind = match kind {
+                        HirTryKind::Option => PayloadKind::OptionSome,
+                        HirTryKind::Result { .. } => PayloadKind::ResultOk,
+                    };
+                    self.emit_assign(
+                        dest,
+                        Rvalue::ReadPayload {
+                            place: src_place,
+                            kind: payload_kind,
+                            field_idx: 0,
+                        },
+                    );
+                }
+            }
+            HirExprKind::Or {
+                expr: inner,
+                fallback,
+            } => {
+                let src_place = self.lower_as_addressable_place(inner, hir_fn);
+                let is_option = matches!(src_place.ty, MirType::Option(_));
+                let int_ty = MirType::Int(IntKind::Int);
+                let tag_id = self.alloc_temp(int_ty.clone());
+                self.emit_assign(
+                    Place::local(tag_id, int_ty.clone()),
+                    Rvalue::ReadTag(src_place.clone()),
+                );
+                let ok_tag = if is_option { 1 } else { 0 };
+                let is_ok_id = self.alloc_temp(MirType::Bool);
+                self.emit_assign(
+                    Place::local(is_ok_id, MirType::Bool),
+                    Rvalue::Binary {
+                        op: BinaryOp::Eq,
+                        lhs: Operand::Copy(Place::local(tag_id, int_ty.clone())),
+                        rhs: Operand::ConstInt(ok_tag, IntKind::Int),
+                        operand_ty: int_ty,
+                        result_ty: MirType::Bool,
+                    },
+                );
+
+                let ok_bb = self.new_block();
+                let fail_bb = self.new_block();
+                let join_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: Operand::Copy(Place::local(is_ok_id, MirType::Bool)),
+                    then_bb: ok_bb,
+                    else_bb: fail_bb,
+                });
+
+                self.switch_to(ok_bb);
+                if dest.ty != MirType::Void {
+                    let payload_kind = if is_option {
+                        PayloadKind::OptionSome
+                    } else {
+                        PayloadKind::ResultOk
+                    };
+                    self.emit_assign(
+                        dest.clone(),
+                        Rvalue::ReadPayload {
+                            place: src_place.clone(),
+                            kind: payload_kind,
+                            field_idx: 0,
+                        },
+                    );
+                }
+                self.terminate(Terminator::Goto(join_bb));
+
+                self.switch_to(fail_bb);
+                match fallback.as_ref() {
+                    HirOrFallback::Default(def_expr) => {
+                        self.lower_expr_into(def_expr, dest, hir_fn);
+                        if !self.terminated {
+                            self.terminate(Terminator::Goto(join_bb));
+                        }
+                    }
+                    HirOrFallback::Block { err_local, body } => {
+                        if let Some(lid) = err_local {
+                            let info = &hir_fn.locals[lid.0];
+                            let err_ty = lower_type(&info.ty);
+                            let mir_id =
+                                self.alloc_local(info.name.clone(), err_ty.clone(), false, false);
+                            self.hir_local_map.insert(*lid, (mir_id, false));
+                            self.emit_assign(
+                                Place::local(mir_id, err_ty),
+                                Rvalue::ReadPayload {
+                                    place: src_place,
+                                    kind: PayloadKind::ResultErr,
+                                    field_idx: 0,
+                                },
+                            );
+                        }
+                        self.lower_block(body, hir_fn);
+                        if !self.terminated {
+                            self.terminate(Terminator::Goto(join_bb));
+                        }
+                    }
+                }
+
+                self.switch_to(join_bb);
+            }
+            HirExprKind::Panic { parts } => {
+                let mut mir_parts = Vec::with_capacity(parts.len());
+                for part in parts {
+                    match part {
+                        HirStringPart::Literal(s) => {
+                            mir_parts.push(MirPrintPart::Literal(s.clone()));
+                        }
+                        HirStringPart::Expr(e) => {
+                            let op = self.lower_expr_operand(e, hir_fn);
+                            mir_parts.push(MirPrintPart::Value {
+                                operand: op,
+                                ty: lower_type(&e.ty),
+                            });
+                        }
+                    }
+                }
+                self.emit_check(
+                    CheckKind::Panic,
+                    expr.span,
+                    CheckFact::Panic { parts: mir_parts },
+                );
+                self.terminate(Terminator::Unreachable);
+            }
             HirExprKind::StringInterp(_) | HirExprKind::Error => {}
         }
+    }
+
+    fn lower_match(&mut self, m: &HirMatch, dest: Option<Place>, hir_fn: &HirFn) {
+        let scrut_place = self.lower_as_addressable_place(&m.scrutinee, hir_fn);
+        let join_bb = self.new_block();
+        let mut any_reaches_join = false;
+
+        for (idx, arm) in m.arms.iter().enumerate() {
+            let is_last = idx + 1 == m.arms.len();
+            let unconditional = is_last || !pat_needs_test(&arm.pattern);
+            let next_bb = if unconditional {
+                None
+            } else {
+                let nbb = self.new_block();
+                self.lower_pattern_test(&scrut_place, &arm.pattern, nbb);
+                Some(nbb)
+            };
+
+            self.lower_pattern_bind(&scrut_place, &arm.pattern, hir_fn);
+            self.lower_block(&arm.body, hir_fn);
+            if !self.terminated {
+                if let (Some(d), Some(val)) = (&dest, &arm.value) {
+                    self.lower_expr_into(val, d.clone(), hir_fn);
+                }
+                if !self.terminated {
+                    any_reaches_join = true;
+                    self.terminate(Terminator::Goto(join_bb));
+                }
+            }
+
+            if let Some(nbb) = next_bb {
+                self.switch_to(nbb);
+            } else {
+                break;
+            }
+        }
+
+        self.switch_to(join_bb);
+        if !any_reaches_join {
+            self.terminated = true;
+        }
+    }
+
+    fn payload_type(&self, place_ty: &MirType, kind: PayloadKind, field_idx: usize) -> MirType {
+        match (kind, place_ty) {
+            (PayloadKind::Enum { enum_id, variant_idx }, _) => {
+                self.enums[enum_id.0].variants[variant_idx].fields[field_idx]
+                    .ty
+                    .clone()
+            }
+            (PayloadKind::OptionSome, MirType::Option(inner)) => (**inner).clone(),
+            (PayloadKind::ResultOk, MirType::Result { ok, .. }) => (**ok).clone(),
+            (PayloadKind::ResultErr, MirType::Result { err, .. }) => (**err).clone(),
+            _ => MirType::Void,
+        }
+    }
+
+    /// Tests whether `place` matches `pat`; branches to `fail_bb` on mismatch and
+    /// leaves `self.current_bb` at the continuation block on match.
+    fn lower_pattern_test(&mut self, place: &Place, pat: &HirPattern, fail_bb: BlockId) {
+        match pat {
+            HirPattern::Wildcard | HirPattern::Binding(_) => {}
+            HirPattern::BoolLit(b) => {
+                let cond_id = self.alloc_temp(MirType::Bool);
+                self.emit_assign(
+                    Place::local(cond_id, MirType::Bool),
+                    Rvalue::Binary {
+                        op: BinaryOp::Eq,
+                        lhs: Operand::Copy(place.clone()),
+                        rhs: Operand::ConstBool(*b),
+                        operand_ty: MirType::Bool,
+                        result_ty: MirType::Bool,
+                    },
+                );
+                let ok_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: Operand::Copy(Place::local(cond_id, MirType::Bool)),
+                    then_bb: ok_bb,
+                    else_bb: fail_bb,
+                });
+                self.switch_to(ok_bb);
+            }
+            HirPattern::OptionNone => {
+                self.emit_tag_test(place, 0, fail_bb);
+            }
+            HirPattern::OptionSome(sub) => {
+                self.emit_tag_test(place, 1, fail_bb);
+                if pat_needs_test(sub) {
+                    let sub_ty = self.payload_type(&place.ty, PayloadKind::OptionSome, 0);
+                    let sub_tmp = self.alloc_temp(sub_ty.clone());
+                    let sub_place = Place::local(sub_tmp, sub_ty);
+                    self.emit_assign(
+                        sub_place.clone(),
+                        Rvalue::ReadPayload {
+                            place: place.clone(),
+                            kind: PayloadKind::OptionSome,
+                            field_idx: 0,
+                        },
+                    );
+                    self.lower_pattern_test(&sub_place, sub, fail_bb);
+                }
+            }
+            HirPattern::ResultOk(opt_sub) => {
+                self.emit_tag_test(place, 0, fail_bb);
+                if let Some(sub) = opt_sub
+                    && pat_needs_test(sub)
+                {
+                    let sub_ty = self.payload_type(&place.ty, PayloadKind::ResultOk, 0);
+                    let sub_tmp = self.alloc_temp(sub_ty.clone());
+                    let sub_place = Place::local(sub_tmp, sub_ty);
+                    self.emit_assign(
+                        sub_place.clone(),
+                        Rvalue::ReadPayload {
+                            place: place.clone(),
+                            kind: PayloadKind::ResultOk,
+                            field_idx: 0,
+                        },
+                    );
+                    self.lower_pattern_test(&sub_place, sub, fail_bb);
+                }
+            }
+            HirPattern::ResultErr(sub) => {
+                self.emit_tag_test(place, 1, fail_bb);
+                if pat_needs_test(sub) {
+                    let sub_ty = self.payload_type(&place.ty, PayloadKind::ResultErr, 0);
+                    let sub_tmp = self.alloc_temp(sub_ty.clone());
+                    let sub_place = Place::local(sub_tmp, sub_ty);
+                    self.emit_assign(
+                        sub_place.clone(),
+                        Rvalue::ReadPayload {
+                            place: place.clone(),
+                            kind: PayloadKind::ResultErr,
+                            field_idx: 0,
+                        },
+                    );
+                    self.lower_pattern_test(&sub_place, sub, fail_bb);
+                }
+            }
+            HirPattern::EnumVariant {
+                enum_id,
+                variant_idx,
+                args,
+            } => {
+                let tag = i128::try_from(*variant_idx).unwrap_or(0);
+                self.emit_tag_test(place, tag, fail_bb);
+                for (field_idx, sub) in args.iter().enumerate() {
+                    if pat_needs_test(sub) {
+                        let kind = PayloadKind::Enum {
+                            enum_id: *enum_id,
+                            variant_idx: *variant_idx,
+                        };
+                        let sub_ty = self.payload_type(&place.ty, kind, field_idx);
+                        let sub_tmp = self.alloc_temp(sub_ty.clone());
+                        let sub_place = Place::local(sub_tmp, sub_ty);
+                        self.emit_assign(
+                            sub_place.clone(),
+                            Rvalue::ReadPayload {
+                                place: place.clone(),
+                                kind,
+                                field_idx,
+                            },
+                        );
+                        self.lower_pattern_test(&sub_place, sub, fail_bb);
+                    }
+                }
+            }
+        }
+    }
+
+    fn emit_tag_test(&mut self, place: &Place, expected_tag: i128, fail_bb: BlockId) {
+        let int_ty = MirType::Int(IntKind::Int);
+        let tag_id = self.alloc_temp(int_ty.clone());
+        self.emit_assign(
+            Place::local(tag_id, int_ty.clone()),
+            Rvalue::ReadTag(place.clone()),
+        );
+        let cond_id = self.alloc_temp(MirType::Bool);
+        self.emit_assign(
+            Place::local(cond_id, MirType::Bool),
+            Rvalue::Binary {
+                op: BinaryOp::Eq,
+                lhs: Operand::Copy(Place::local(tag_id, int_ty.clone())),
+                rhs: Operand::ConstInt(expected_tag, IntKind::Int),
+                operand_ty: int_ty,
+                result_ty: MirType::Bool,
+            },
+        );
+        let ok_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+            cond: Operand::Copy(Place::local(cond_id, MirType::Bool)),
+            then_bb: ok_bb,
+            else_bb: fail_bb,
+        });
+        self.switch_to(ok_bb);
+    }
+
+    /// Binds all `HirPattern::Binding` leaves in `pat` from `place`.
+    fn lower_pattern_bind(&mut self, place: &Place, pat: &HirPattern, hir_fn: &HirFn) {
+        match pat {
+            HirPattern::Wildcard | HirPattern::BoolLit(_) | HirPattern::OptionNone => {}
+            HirPattern::Binding(lid) => {
+                let info = &hir_fn.locals[lid.0];
+                let ty = lower_type(&info.ty);
+                let mir_id = self.alloc_local(info.name.clone(), ty.clone(), false, false);
+                self.hir_local_map.insert(*lid, (mir_id, false));
+                self.emit_assign(
+                    Place::local(mir_id, ty),
+                    Rvalue::Use(Operand::Copy(place.clone())),
+                );
+            }
+            HirPattern::OptionSome(sub) => {
+                self.lower_payload_sub_bind(place, PayloadKind::OptionSome, 0, sub, hir_fn);
+            }
+            HirPattern::ResultOk(Some(sub)) => {
+                self.lower_payload_sub_bind(place, PayloadKind::ResultOk, 0, sub, hir_fn);
+            }
+            HirPattern::ResultOk(None) => {}
+            HirPattern::ResultErr(sub) => {
+                self.lower_payload_sub_bind(place, PayloadKind::ResultErr, 0, sub, hir_fn);
+            }
+            HirPattern::EnumVariant {
+                enum_id,
+                variant_idx,
+                args,
+            } => {
+                let kind = PayloadKind::Enum {
+                    enum_id: *enum_id,
+                    variant_idx: *variant_idx,
+                };
+                for (field_idx, sub) in args.iter().enumerate() {
+                    self.lower_payload_sub_bind(place, kind, field_idx, sub, hir_fn);
+                }
+            }
+        }
+    }
+
+    fn lower_payload_sub_bind(
+        &mut self,
+        place: &Place,
+        kind: PayloadKind,
+        field_idx: usize,
+        sub: &HirPattern,
+        hir_fn: &HirFn,
+    ) {
+        if !pat_has_bindings(sub) {
+            return;
+        }
+        if let HirPattern::Binding(lid) = sub {
+            let info = &hir_fn.locals[lid.0];
+            let ty = lower_type(&info.ty);
+            let mir_id = self.alloc_local(info.name.clone(), ty.clone(), false, false);
+            self.hir_local_map.insert(*lid, (mir_id, false));
+            self.emit_assign(
+                Place::local(mir_id, ty),
+                Rvalue::ReadPayload {
+                    place: place.clone(),
+                    kind,
+                    field_idx,
+                },
+            );
+            return;
+        }
+        let sub_ty = self.payload_type(&place.ty, kind, field_idx);
+        let sub_tmp = self.alloc_temp(sub_ty.clone());
+        let sub_place = Place::local(sub_tmp, sub_ty);
+        self.emit_assign(
+            sub_place.clone(),
+            Rvalue::ReadPayload {
+                place: place.clone(),
+                kind,
+                field_idx,
+            },
+        );
+        self.lower_pattern_bind(&sub_place, sub, hir_fn);
     }
 
     fn lower_method_receiver(&mut self, fid: FnId, receiver: &HirExpr, hir_fn: &HirFn) -> Operand {
@@ -1373,5 +1943,19 @@ const fn assign_to_binary(op: AssignOp) -> BinaryOp {
         AssignOp::ShlAssign => BinaryOp::Shl,
         AssignOp::ShrAssign => BinaryOp::Shr,
         AssignOp::Assign => BinaryOp::Add,
+    }
+}
+
+fn pat_needs_test(pat: &HirPattern) -> bool {
+    !matches!(pat, HirPattern::Wildcard | HirPattern::Binding(_))
+}
+
+fn pat_has_bindings(pat: &HirPattern) -> bool {
+    match pat {
+        HirPattern::Wildcard | HirPattern::BoolLit(_) | HirPattern::OptionNone => false,
+        HirPattern::Binding(_) => true,
+        HirPattern::OptionSome(sub) | HirPattern::ResultErr(sub) => pat_has_bindings(sub),
+        HirPattern::ResultOk(opt) => opt.as_deref().is_some_and(pat_has_bindings),
+        HirPattern::EnumVariant { args, .. } => args.iter().any(pat_has_bindings),
     }
 }

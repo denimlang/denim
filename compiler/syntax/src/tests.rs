@@ -1800,3 +1800,119 @@ fn snapshot_error_nesting_too_deep() {
         = fix: simplify or split this expression or block
     ");
 }
+
+#[test]
+fn parses_m2_enums_generics_match_try_and_or() {
+    let src = "\
+pub enum Shape {
+    Point
+    Circle(r: int)
+    Rect(w: int, h: int)
+}
+
+fn check(opt: Option[int], res: Result[void, string]) -> Result[int, string] {
+    res?
+    a := opt or 42
+    b := opt or { return Err(\"missing\") }
+    c := parse() or e {
+        return Err(e)
+    }
+    p := opt or Point{x: 1}
+    q := opt or Point{}
+    v := match opt {
+        Some(h) { h }
+        None { return Ok(a + b + c) }
+    }
+    match Shape.Circle(v) {
+        Shape.Point { return Ok(0) }
+        Shape.Circle(r) { return Ok(r) }
+        _ { return Ok(1) }
+    }
+}
+";
+    let file = parse_ok(src);
+    assert_eq!(file.items.len(), 2);
+    let Item::Enum(en) = &file.items[0] else {
+        panic!("expected enum");
+    };
+    assert_eq!(en.vis, Visibility::Pub);
+    assert_eq!(en.name.name, "Shape");
+    assert_eq!(en.variants.len(), 3);
+    assert!(en.variants[0].fields.is_empty());
+    assert_eq!(en.variants[1].fields.len(), 1);
+    assert_eq!(en.variants[2].fields.len(), 2);
+
+    let Item::Fn(f) = &file.items[1] else {
+        panic!("expected fn");
+    };
+    assert_eq!(f.body.stmts.len(), 8);
+    assert!(matches!(
+        &f.body.stmts[0].kind,
+        StmtKind::Expr(Expr { kind: ExprKind::Try(_), .. })
+    ));
+    assert!(matches!(
+        &f.body.stmts[1].kind,
+        StmtKind::LocalDecl {
+            value: Expr { kind: ExprKind::Or { fallback, .. }, .. },
+            ..
+        } if matches!(fallback.as_ref(), crate::ast::OrFallback::Default(_))
+    ));
+    assert!(matches!(
+        &f.body.stmts[2].kind,
+        StmtKind::LocalDecl {
+            value: Expr { kind: ExprKind::Or { fallback, .. }, .. },
+            ..
+        } if matches!(fallback.as_ref(), crate::ast::OrFallback::Block { binding: None, .. })
+    ));
+    assert!(matches!(
+        &f.body.stmts[3].kind,
+        StmtKind::LocalDecl {
+            value: Expr { kind: ExprKind::Or { fallback, .. }, .. },
+            ..
+        } if matches!(fallback.as_ref(), crate::ast::OrFallback::Block { binding: Some(_), .. })
+    ));
+    // `or Point{x: 1}` and `or Point{}` must parse as Default(StructLit), not Block!
+    assert!(matches!(
+        &f.body.stmts[4].kind,
+        StmtKind::LocalDecl {
+            value: Expr { kind: ExprKind::Or { fallback, .. }, .. },
+            ..
+        } if matches!(fallback.as_ref(), crate::ast::OrFallback::Default(d) if matches!(d.kind, ExprKind::StructLit { .. }))
+    ));
+    assert!(matches!(
+        &f.body.stmts[5].kind,
+        StmtKind::LocalDecl {
+            value: Expr { kind: ExprKind::Or { fallback, .. }, .. },
+            ..
+        } if matches!(fallback.as_ref(), crate::ast::OrFallback::Default(d) if matches!(d.kind, ExprKind::StructLit { .. }))
+    ));
+    assert!(matches!(
+        &f.body.stmts[6].kind,
+        StmtKind::LocalDecl {
+            value: Expr { kind: ExprKind::Match(_), .. },
+            ..
+        }
+    ));
+    assert!(matches!(&f.body.stmts[7].kind, StmtKind::Match(_)));
+}
+
+#[test]
+fn parses_nested_match_patterns() {
+    let src = "\
+fn f(x: Option[Shape], r: Result[int, ErrKind]) -> int {
+    match r {
+        Ok(v) { return v }
+        Err(ErrKind.Bad(c)) { return c }
+        Err(ErrKind.Empty) { return 0 }
+    }
+    match x {
+        Some(Shape.Rect(w, h)) { return w * h }
+        Some(Shape.Circle(_)) { return 1 }
+        Some(_) { return 0 }
+        None { return -1 }
+    }
+}
+";
+    let file = parse_ok(src);
+    assert_eq!(file.items.len(), 1);
+}

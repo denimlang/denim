@@ -20,9 +20,10 @@ impl Token {
 /// All token kinds recognized by the lexer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenKind {
-    // Active M1 keywords
+    // Active M1/M2 keywords
     Fn,
     Struct,
+    Enum,
     Impl,
     Const,
     Pub,
@@ -31,6 +32,8 @@ pub enum TokenKind {
     Else,
     For,
     In,
+    Match,
+    Or,
     Return,
     Break,
     Continue,
@@ -39,14 +42,11 @@ pub enum TokenKind {
     SelfKw,
 
     // Reserved keywords from principles.md (for later milestones)
-    Match,
-    Or,
     Own,
     Use,
     With,
     Defer,
     Unsafe,
-    Enum,
     Type,
 
     // Identifiers and literals
@@ -143,6 +143,7 @@ impl TokenKind {
                 | Self::Break
                 | Self::Continue
                 | Self::PlusPlus
+                | Self::Question
                 | Self::RParen
                 | Self::RBracket
                 | Self::RBrace

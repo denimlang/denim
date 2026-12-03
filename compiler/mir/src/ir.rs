@@ -1,7 +1,7 @@
 //! Mid-level IR (MIR) data structures for M1.
 
 use proto_sema::hir::ConstValue;
-use proto_sema::{BinaryOp, ConstId, FnId, IntKind, Span, StructId, UnaryOp};
+use proto_sema::{BinaryOp, ConstId, EnumId, FnId, IntKind, Span, StructId, TypeOwner, UnaryOp};
 
 /// Identifier of a basic block within a MIR function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -16,9 +16,25 @@ pub struct MirLocalId(pub usize);
 pub struct MirModule {
     pub file_name: String,
     pub structs: Vec<MirStruct>,
+    pub enums: Vec<MirEnum>,
     pub consts: Vec<MirConst>,
     pub functions: Vec<MirFn>,
     pub entry_fn: Option<FnId>,
+}
+
+/// A lowered enum layout (tagged union).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirEnum {
+    pub id: EnumId,
+    pub name: String,
+    pub variants: Vec<MirEnumVariant>,
+}
+
+/// One variant of a lowered MIR enum.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirEnumVariant {
+    pub name: String,
+    pub fields: Vec<MirField>,
 }
 
 /// A lowered struct layout.
@@ -63,6 +79,11 @@ pub enum MirConstInit {
         struct_id: StructId,
         fields: Vec<(usize, MirConstInit)>,
     },
+    EnumVariant {
+        enum_id: EnumId,
+        variant_idx: usize,
+        args: Vec<MirConstInit>,
+    },
 }
 
 impl MirConstInit {
@@ -87,6 +108,9 @@ pub enum MirType {
     Array { len: usize, elem: Box<MirType> },
     View { elem: Box<MirType> },
     Struct(StructId),
+    Enum(EnumId),
+    Option(Box<MirType>),
+    Result { ok: Box<MirType>, err: Box<MirType> },
     /// Mutable borrow pointer used for `mut` parameters, `mut self`, and `for mut` bindings.
     Ptr(Box<MirType>),
     Env,
@@ -108,7 +132,7 @@ impl MirType {
 pub struct MirFn {
     pub id: FnId,
     pub name: String,
-    pub owner: Option<StructId>,
+    pub owner: Option<TypeOwner>,
     pub params: Vec<MirLocalId>,
     pub return_type: MirType,
     pub locals: Vec<MirLocal>,
@@ -268,6 +292,37 @@ pub enum Rvalue {
         struct_id: StructId,
         fields: Vec<(usize, Operand)>,
     },
+    /// Construct a user enum variant (`tag = variant_idx`).
+    EnumLit {
+        enum_id: EnumId,
+        variant_idx: usize,
+        args: Vec<Operand>,
+    },
+    /// Construct `Option.Some(val)` (`tag = 1`).
+    OptionSome(Operand),
+    /// Construct `Option.None` (`tag = 0`).
+    OptionNone,
+    /// Construct `Result.Ok(val)` or `Result.Ok()` (`tag = 0`).
+    ResultOk(Option<Operand>),
+    /// Construct `Result.Err(val)` (`tag = 1`).
+    ResultErr(Operand),
+    /// Read the integer discriminant tag of an `Enum`, `Option`, or `Result`.
+    ReadTag(Place),
+    /// Read a payload field from a tagged union variant.
+    ReadPayload {
+        place: Place,
+        kind: PayloadKind,
+        field_idx: usize,
+    },
+}
+
+/// Identifies which variant payload `Rvalue::ReadPayload` extracts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayloadKind {
+    Enum { enum_id: EnumId, variant_idx: usize },
+    OptionSome,
+    ResultOk,
+    ResultErr,
 }
 
 /// Kind of proof obligation / runtime check in MIR (`plan.md` §4.1).
@@ -278,6 +333,7 @@ pub enum CheckKind {
     DivZero,
     ShiftRange,
     ConvRange,
+    Panic,
 }
 
 /// Structured safety fact that a `MirStmt::Check` requires to hold.
@@ -336,6 +392,10 @@ pub enum CheckFact {
         from: IntKind,
         to: IntKind,
     },
+    /// Unreachable / explicit `panic("...")` obligation.
+    Panic {
+        parts: Vec<MirPrintPart>,
+    },
 }
 
 impl CheckFact {
@@ -391,6 +451,7 @@ impl CheckFact {
             Self::InIntRange { value, to, .. } => {
                 format!("{} in {}", fmt_operand(f, value), to.name())
             }
+            Self::Panic { .. } => "unreachable (panic)".to_string(),
         }
     }
 }

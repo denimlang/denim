@@ -3,9 +3,9 @@
 use std::collections::{BTreeSet, HashSet};
 
 use proto_mir::{
-    BinaryOp, BlockId, CheckFact, IndexContainer, LenContainer, MirConstInit, MirFn, MirLocalId,
-    MirModule, MirPrintPart, MirStmt, MirType, Operand, Place, PlaceBase, Projection, Rvalue,
-    Terminator, UnaryOp,
+    BinaryOp, BlockId, CheckFact, EnumId, IndexContainer, LenContainer, MirConstInit, MirFn,
+    MirLocalId, MirModule, MirPrintPart, MirStmt, MirType, Operand, PayloadKind, Place, PlaceBase,
+    Projection, Rvalue, Terminator, TypeOwner, UnaryOp,
 };
 use proto_sema::{FnId, IntKind, StructId};
 
@@ -24,11 +24,15 @@ struct Emitter<'a> {
     mir: &'a MirModule,
     helpers: BTreeSet<RuntimeHelper>,
     needs_trap: bool,
+    needs_stdlib_h: bool,
+    needs_stddef_h: bool,
     needs_stdio_h: bool,
     needs_inttypes_h: bool,
     needs_string_h: bool,
     typedefs: Vec<CTypedef>,
     declared_types: HashSet<String>,
+    eq_helpers: Vec<CFn>,
+    declared_eq_helpers: HashSet<String>,
     fn_c_names: Vec<String>,
     const_c_names: Vec<String>,
 }
@@ -39,7 +43,12 @@ impl<'a> Emitter<'a> {
             .functions
             .iter()
             .map(|f| match f.owner {
-                Some(sid) => format!("proto_fn_{}_{}", mir.structs[sid.0].name, f.name),
+                Some(TypeOwner::Struct(sid)) => {
+                    format!("proto_fn_{}_{}", mir.structs[sid.0].name, f.name)
+                }
+                Some(TypeOwner::Enum(eid)) => {
+                    format!("proto_fn_{}_{}", mir.enums[eid.0].name, f.name)
+                }
                 None => format!("proto_fn_{}", f.name),
             })
             .collect();
@@ -52,21 +61,29 @@ impl<'a> Emitter<'a> {
             mir,
             helpers: BTreeSet::new(),
             needs_trap: false,
+            needs_stdlib_h: false,
+            needs_stddef_h: false,
             needs_stdio_h: false,
             needs_inttypes_h: false,
             needs_string_h: false,
             typedefs: Vec::new(),
             declared_types: HashSet::new(),
+            eq_helpers: Vec::new(),
+            declared_eq_helpers: HashSet::new(),
             fn_c_names,
             const_c_names,
         }
     }
 
     fn emit_module(mut self) -> CFile {
-        // Ensure all structs are declared in dependency order.
+        // Ensure all structs and enums are declared in dependency order.
         for idx in 0..self.mir.structs.len() {
             let sid = StructId(idx);
             self.ensure_struct_declared(sid);
+        }
+        for idx in 0..self.mir.enums.len() {
+            let eid = EnumId(idx);
+            self.ensure_enum_declared(eid);
         }
 
         // Emit top-level constants.
@@ -117,15 +134,19 @@ impl<'a> Emitter<'a> {
         }
         if self.needs_trap {
             self.needs_stdio_h = true;
+            self.needs_stdlib_h = true;
         }
 
         CFile {
+            needs_stddef_h: self.needs_stddef_h,
             needs_string_h: self.needs_string_h,
             needs_inttypes_h: self.needs_inttypes_h,
             needs_stdio_h: self.needs_stdio_h,
+            needs_stdlib_h: self.needs_stdlib_h,
             needs_trap: self.needs_trap,
             helpers: self.helpers,
             typedefs: self.typedefs,
+            eq_helpers: self.eq_helpers,
             globals,
             prototypes,
             functions,
@@ -153,6 +174,31 @@ impl<'a> Emitter<'a> {
         self.typedefs.push(CTypedef { name, kind });
     }
 
+    fn ensure_enum_declared(&mut self, eid: EnumId) {
+        let name = format!("proto_ty_{}", self.mir.enums[eid.0].name);
+        if self.declared_types.contains(&name) {
+            return;
+        }
+        self.declared_types.insert(name.clone());
+        let variants_mir = self.mir.enums[eid.0].variants.clone();
+        let mut union_members = Vec::new();
+        for (v_idx, v) in variants_mir.iter().enumerate() {
+            if v.fields.is_empty() {
+                continue;
+            }
+            let mut fields = Vec::with_capacity(v.fields.len());
+            for f in &v.fields {
+                let c_ty = self.lower_type(&f.ty);
+                fields.push((format!("f_{}", f.name), c_ty));
+            }
+            union_members.push((format!("v_{v_idx}"), fields));
+        }
+        self.typedefs.push(CTypedef {
+            name,
+            kind: CTypedefKind::TaggedUnion(union_members),
+        });
+    }
+
     fn ensure_marker_type(&mut self, name: &str) {
         if self.declared_types.insert(name.to_string()) {
             self.typedefs.push(CTypedef {
@@ -171,6 +217,11 @@ impl<'a> Emitter<'a> {
             MirType::Array { len, elem } => format!("arr_{len}_{}", self.type_mangle(elem)),
             MirType::View { elem } => format!("view_{}", self.type_mangle(elem)),
             MirType::Struct(sid) => format!("ty_{}", self.mir.structs[sid.0].name),
+            MirType::Enum(eid) => format!("en_{}", self.mir.enums[eid.0].name),
+            MirType::Option(inner) => format!("opt_{}", self.type_mangle(inner)),
+            MirType::Result { ok, err } => {
+                format!("res_{}_{}", self.type_mangle(ok), self.type_mangle(err))
+            }
             MirType::Ptr(inner) => format!("ptr_{}", self.type_mangle(inner)),
             MirType::Env => "Env".to_string(),
             MirType::Out => "Out".to_string(),
@@ -186,6 +237,45 @@ impl<'a> Emitter<'a> {
             MirType::Struct(sid) => {
                 self.ensure_struct_declared(*sid);
                 CType::Named(format!("proto_ty_{}", self.mir.structs[sid.0].name))
+            }
+            MirType::Enum(eid) => {
+                self.ensure_enum_declared(*eid);
+                CType::Named(format!("proto_ty_{}", self.mir.enums[eid.0].name))
+            }
+            MirType::Option(inner) => {
+                let inner_c = self.lower_type(inner);
+                let name = format!("proto_rt_{}", self.type_mangle(ty));
+                if self.declared_types.insert(name.clone()) {
+                    let members = if **inner == MirType::Void {
+                        Vec::new()
+                    } else {
+                        vec![("some".to_string(), vec![("f_0".to_string(), inner_c)])]
+                    };
+                    self.typedefs.push(CTypedef {
+                        name: name.clone(),
+                        kind: CTypedefKind::TaggedUnion(members),
+                    });
+                }
+                CType::Named(name)
+            }
+            MirType::Result { ok, err } => {
+                let ok_c = self.lower_type(ok);
+                let err_c = self.lower_type(err);
+                let name = format!("proto_rt_{}", self.type_mangle(ty));
+                if self.declared_types.insert(name.clone()) {
+                    let mut members = Vec::new();
+                    if **ok != MirType::Void {
+                        members.push(("ok".to_string(), vec![("f_0".to_string(), ok_c)]));
+                    }
+                    if **err != MirType::Void {
+                        members.push(("err".to_string(), vec![("f_0".to_string(), err_c)]));
+                    }
+                    self.typedefs.push(CTypedef {
+                        name: name.clone(),
+                        kind: CTypedefKind::TaggedUnion(members),
+                    });
+                }
+                CType::Named(name)
             }
             MirType::Array { len, elem } => {
                 let elem_c = self.lower_type(elem);
@@ -252,6 +342,35 @@ impl<'a> Emitter<'a> {
                         .collect();
                     CInit::StructFields(inits)
                 }
+            }
+            MirConstInit::EnumVariant {
+                enum_id,
+                variant_idx,
+                args,
+            } => {
+                let mut fields = vec![(
+                    "tag".to_string(),
+                    CInit::Expr(CExpr::IntLit(
+                        i128::try_from(*variant_idx).unwrap_or(0),
+                        IntKind::Int,
+                    )),
+                )];
+                if !args.is_empty() {
+                    let vdef = &self.mir.enums[enum_id.0].variants[*variant_idx];
+                    let v_fields: Vec<(String, CInit)> = args
+                        .iter()
+                        .enumerate()
+                        .map(|(i, a)| (format!("f_{}", vdef.fields[i].name), self.lower_const_init(a)))
+                        .collect();
+                    fields.push((
+                        "data".to_string(),
+                        CInit::StructFields(vec![(
+                            format!("v_{variant_idx}"),
+                            CInit::StructFields(v_fields),
+                        )]),
+                    ));
+                }
+                CInit::StructFields(fields)
             }
         }
     }
@@ -327,18 +446,23 @@ impl<'a> Emitter<'a> {
             }
         }
 
-        // Track referenced locals to avoid `-Wunused-parameter` and `-Wunused-variable`.
-        let referenced_locals = collect_referenced_locals(f);
+        // Compute live (actually read) locals via fixed point so write-only temps
+        // are never declared or assigned, eliminating `-Wunused-but-set-variable`.
+        let live_locals = collect_live_locals(f);
 
         let mut locals = Vec::new();
         let mut unused_params = Vec::new();
         for loc in &f.locals {
             if loc.is_param {
-                if !referenced_locals.contains(&loc.id) {
+                if !live_locals.contains(&loc.id) {
                     unused_params.push(local_c_name(loc));
                 }
-            } else if referenced_locals.contains(&loc.id) && loc.ty != MirType::Void {
-                locals.push((local_c_name(loc), self.lower_type(&loc.ty)));
+            } else if live_locals.contains(&loc.id) && loc.ty != MirType::Void {
+                let c_ty = self.lower_type(&loc.ty);
+                if matches!(c_ty, CType::ConstCharPtr | CType::Ptr(_)) {
+                    self.needs_stddef_h = true;
+                }
+                locals.push((local_c_name(loc), c_ty));
             }
         }
 
@@ -353,7 +477,7 @@ impl<'a> Emitter<'a> {
             }
 
             for stmt in &bb.stmts {
-                self.emit_stmt(f, stmt, &mut body);
+                self.emit_stmt(f, stmt, &live_locals, &mut body);
             }
 
             let next_bb = BlockId(idx + 1);
@@ -380,7 +504,12 @@ impl<'a> Emitter<'a> {
                     body.push(CStmt::Return(expr));
                 }
                 Terminator::Unreachable => {
-                    if referenced_blocks.contains(&bb.id) {
+                    if referenced_blocks.contains(&bb.id)
+                        && !matches!(
+                            body.last(),
+                            Some(CStmt::Trap { .. } | CStmt::TrapFmt { .. })
+                        )
+                    {
                         self.needs_trap = true;
                         body.push(CStmt::Trap {
                             file: self.mir.file_name.clone(),
@@ -403,10 +532,22 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn emit_stmt(&mut self, f: &MirFn, stmt: &MirStmt, out: &mut Vec<CStmt>) {
+    fn emit_stmt(
+        &mut self,
+        f: &MirFn,
+        stmt: &MirStmt,
+        live_locals: &HashSet<MirLocalId>,
+        out: &mut Vec<CStmt>,
+    ) {
         match stmt {
             MirStmt::Assign { place, rvalue } => {
                 if place.ty == MirType::Void {
+                    return;
+                }
+                if place.projections.is_empty()
+                    && let PlaceBase::Local(id) = place.base
+                    && !live_locals.contains(&id)
+                {
                     return;
                 }
                 let lhs = self.emit_place(f, place);
@@ -414,8 +555,31 @@ impl<'a> Emitter<'a> {
                 out.push(CStmt::Assign { lhs, rhs });
             }
             MirStmt::Check { line, fact, .. } => {
-                let check = self.emit_check(f, *line, fact);
-                out.push(CStmt::Check(Box::new(check)));
+                if let CheckFact::Panic { parts } = fact.as_ref() {
+                    self.needs_stdio_h = true;
+                    self.needs_stdlib_h = true;
+                    if parts.len() == 1
+                        && let MirPrintPart::Literal(msg) = &parts[0]
+                    {
+                        self.needs_trap = true;
+                        out.push(CStmt::Trap {
+                            file: self.mir.file_name.clone(),
+                            line: *line,
+                            message: msg.clone(),
+                        });
+                    } else {
+                        let (fmt_parts, args) = self.build_fmt_parts(f, parts, false);
+                        out.push(CStmt::TrapFmt {
+                            file: self.mir.file_name.clone(),
+                            line: *line,
+                            fmt_parts,
+                            args,
+                        });
+                    }
+                } else {
+                    let check = self.emit_check(f, *line, fact);
+                    out.push(CStmt::Check(Box::new(check)));
+                }
             }
             MirStmt::Call { dest, callee, args } => {
                 let c_args = args.iter().map(|a| self.emit_operand(f, a)).collect();
@@ -423,9 +587,12 @@ impl<'a> Emitter<'a> {
                     callee: self.fn_c_names[callee.0].clone(),
                     args: c_args,
                 };
-                if let Some(d) = dest
-                    && d.ty != MirType::Void
-                {
+                let write_dest = dest.as_ref().is_some_and(|d| {
+                    d.ty != MirType::Void
+                        && !(d.projections.is_empty()
+                            && matches!(d.base, PlaceBase::Local(id) if !live_locals.contains(&id)))
+                });
+                if write_dest && let Some(d) = dest {
                     let lhs = self.emit_place(f, d);
                     out.push(CStmt::Assign { lhs, rhs: call });
                 } else {
@@ -434,80 +601,92 @@ impl<'a> Emitter<'a> {
             }
             MirStmt::Print { parts } => {
                 self.needs_stdio_h = true;
-                let mut fmt_parts = Vec::new();
-                let mut args = Vec::new();
-
-                for part in parts {
-                    match part {
-                        MirPrintPart::Literal(s) => {
-                            let escaped = s.replace('%', "%%");
-                            fmt_parts.push(CFmtPart::Literal(escaped));
-                        }
-                        MirPrintPart::Value { operand, ty } => {
-                            let expr = self.emit_operand(f, operand);
-                            match ty {
-                                MirType::Int(k) => {
-                                    self.needs_inttypes_h = true;
-                                    match k {
-                                        IntKind::I8 | IntKind::I16 => {
-                                            fmt_parts.push(CFmtPart::Literal("%".to_string()));
-                                            fmt_parts.push(CFmtPart::Macro("PRId32"));
-                                            args.push(CExpr::IntCast {
-                                                expr: Box::new(expr),
-                                                to: IntKind::I32,
-                                            });
-                                        }
-                                        IntKind::I32 | IntKind::Int => {
-                                            fmt_parts.push(CFmtPart::Literal("%".to_string()));
-                                            fmt_parts.push(CFmtPart::Macro("PRId32"));
-                                            args.push(expr);
-                                        }
-                                        IntKind::I64 => {
-                                            fmt_parts.push(CFmtPart::Literal("%".to_string()));
-                                            fmt_parts.push(CFmtPart::Macro("PRId64"));
-                                            args.push(expr);
-                                        }
-                                        IntKind::U8 | IntKind::U16 | IntKind::W8 | IntKind::W16 => {
-                                            fmt_parts.push(CFmtPart::Literal("%".to_string()));
-                                            fmt_parts.push(CFmtPart::Macro("PRIu32"));
-                                            args.push(CExpr::IntCast {
-                                                expr: Box::new(expr),
-                                                to: IntKind::U32,
-                                            });
-                                        }
-                                        IntKind::U32 | IntKind::W32 => {
-                                            fmt_parts.push(CFmtPart::Literal("%".to_string()));
-                                            fmt_parts.push(CFmtPart::Macro("PRIu32"));
-                                            args.push(expr);
-                                        }
-                                        IntKind::U64 | IntKind::W64 => {
-                                            fmt_parts.push(CFmtPart::Literal("%".to_string()));
-                                            fmt_parts.push(CFmtPart::Macro("PRIu64"));
-                                            args.push(expr);
-                                        }
-                                    }
-                                }
-                                MirType::Bool => {
-                                    fmt_parts.push(CFmtPart::Literal("%s".to_string()));
-                                    args.push(CExpr::Ternary {
-                                        cond: Box::new(expr),
-                                        then_expr: Box::new(CExpr::StringLit("true".to_string())),
-                                        else_expr: Box::new(CExpr::StringLit("false".to_string())),
-                                    });
-                                }
-                                MirType::String => {
-                                    fmt_parts.push(CFmtPart::Literal("%s".to_string()));
-                                    args.push(expr);
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-                fmt_parts.push(CFmtPart::Literal("\n".to_string()));
+                let (fmt_parts, args) = self.build_fmt_parts(f, parts, true);
                 out.push(CStmt::Printf { fmt_parts, args });
             }
         }
+    }
+
+    fn build_fmt_parts(
+        &mut self,
+        f: &MirFn,
+        parts: &[MirPrintPart],
+        trailing_newline: bool,
+    ) -> (Vec<CFmtPart>, Vec<CExpr>) {
+        let mut fmt_parts = Vec::new();
+        let mut args = Vec::new();
+
+        for part in parts {
+            match part {
+                MirPrintPart::Literal(s) => {
+                    let escaped = s.replace('%', "%%");
+                    fmt_parts.push(CFmtPart::Literal(escaped));
+                }
+                MirPrintPart::Value { operand, ty } => {
+                    let expr = self.emit_operand(f, operand);
+                    match ty {
+                        MirType::Int(k) => {
+                            self.needs_inttypes_h = true;
+                            match k {
+                                IntKind::I8 | IntKind::I16 => {
+                                    fmt_parts.push(CFmtPart::Literal("%".to_string()));
+                                    fmt_parts.push(CFmtPart::Macro("PRId32"));
+                                    args.push(CExpr::IntCast {
+                                        expr: Box::new(expr),
+                                        to: IntKind::I32,
+                                    });
+                                }
+                                IntKind::I32 | IntKind::Int => {
+                                    fmt_parts.push(CFmtPart::Literal("%".to_string()));
+                                    fmt_parts.push(CFmtPart::Macro("PRId32"));
+                                    args.push(expr);
+                                }
+                                IntKind::I64 => {
+                                    fmt_parts.push(CFmtPart::Literal("%".to_string()));
+                                    fmt_parts.push(CFmtPart::Macro("PRId64"));
+                                    args.push(expr);
+                                }
+                                IntKind::U8 | IntKind::U16 | IntKind::W8 | IntKind::W16 => {
+                                    fmt_parts.push(CFmtPart::Literal("%".to_string()));
+                                    fmt_parts.push(CFmtPart::Macro("PRIu32"));
+                                    args.push(CExpr::IntCast {
+                                        expr: Box::new(expr),
+                                        to: IntKind::U32,
+                                    });
+                                }
+                                IntKind::U32 | IntKind::W32 => {
+                                    fmt_parts.push(CFmtPart::Literal("%".to_string()));
+                                    fmt_parts.push(CFmtPart::Macro("PRIu32"));
+                                    args.push(expr);
+                                }
+                                IntKind::U64 | IntKind::W64 => {
+                                    fmt_parts.push(CFmtPart::Literal("%".to_string()));
+                                    fmt_parts.push(CFmtPart::Macro("PRIu64"));
+                                    args.push(expr);
+                                }
+                            }
+                        }
+                        MirType::Bool => {
+                            fmt_parts.push(CFmtPart::Literal("%s".to_string()));
+                            args.push(CExpr::Ternary {
+                                cond: Box::new(expr),
+                                then_expr: Box::new(CExpr::StringLit("true".to_string())),
+                                else_expr: Box::new(CExpr::StringLit("false".to_string())),
+                            });
+                        }
+                        MirType::String => {
+                            fmt_parts.push(CFmtPart::Literal("%s".to_string()));
+                            args.push(expr);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if trailing_newline {
+            fmt_parts.push(CFmtPart::Literal("\n".to_string()));
+        }
+        (fmt_parts, args)
     }
 
     fn emit_check(&mut self, f: &MirFn, line: u32, fact: &CheckFact) -> CCheck {
@@ -633,6 +812,7 @@ impl<'a> Emitter<'a> {
                     line,
                 }
             }
+            CheckFact::Panic { .. } => unreachable!("Panic handled directly in emit_stmt"),
         }
     }
 
@@ -773,6 +953,11 @@ impl<'a> Emitter<'a> {
                             }
                         } else if let MirType::Struct(sid) = operand_ty {
                             self.emit_struct_eq(*sid, lhs_c, rhs_c, *op == BinaryOp::NotEq)
+                        } else if matches!(
+                            operand_ty,
+                            MirType::Enum(_) | MirType::Option(_) | MirType::Result { .. }
+                        ) {
+                            self.emit_tagged_eq(operand_ty, lhs_c, rhs_c, *op == BinaryOp::NotEq)
                         } else {
                             CExpr::Cmp {
                                 op: cmp,
@@ -892,6 +1077,7 @@ impl<'a> Emitter<'a> {
                     },
                 };
                 let data_init = if *len == 0 {
+                    self.needs_stddef_h = true;
                     CInit::Expr(CExpr::Ident("NULL".to_string()))
                 } else {
                     CInit::Expr(data_field)
@@ -1012,6 +1198,371 @@ impl<'a> Emitter<'a> {
                     init: Box::new(init),
                 }
             }
+            Rvalue::EnumLit {
+                enum_id,
+                variant_idx,
+                args,
+            } => {
+                let enum_ty = self.lower_type(dest_ty);
+                let mut fields = vec![(
+                    "tag".to_string(),
+                    CInit::Expr(CExpr::IntLit(
+                        i128::try_from(*variant_idx).unwrap_or(0),
+                        IntKind::Int,
+                    )),
+                )];
+                if !args.is_empty() {
+                    let vdef = &self.mir.enums[enum_id.0].variants[*variant_idx];
+                    let v_fields: Vec<(String, CInit)> = args
+                        .iter()
+                        .enumerate()
+                        .map(|(i, a)| {
+                            (
+                                format!("f_{}", vdef.fields[i].name),
+                                CInit::Expr(self.emit_operand(f, a)),
+                            )
+                        })
+                        .collect();
+                    fields.push((
+                        "data".to_string(),
+                        CInit::StructFields(vec![(
+                            format!("v_{variant_idx}"),
+                            CInit::StructFields(v_fields),
+                        )]),
+                    ));
+                }
+                CExpr::CompoundLit {
+                    ty: enum_ty,
+                    init: Box::new(CInit::StructFields(fields)),
+                }
+            }
+            Rvalue::OptionSome(val) => {
+                let opt_ty = self.lower_type(dest_ty);
+                let val_c = self.emit_operand(f, val);
+                CExpr::CompoundLit {
+                    ty: opt_ty,
+                    init: Box::new(CInit::StructFields(vec![
+                        ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::Int))),
+                        (
+                            "data".to_string(),
+                            CInit::StructFields(vec![(
+                                "some".to_string(),
+                                CInit::StructFields(vec![("f_0".to_string(), CInit::Expr(val_c))]),
+                            )]),
+                        ),
+                    ])),
+                }
+            }
+            Rvalue::OptionNone => {
+                let opt_ty = self.lower_type(dest_ty);
+                CExpr::CompoundLit {
+                    ty: opt_ty,
+                    init: Box::new(CInit::StructFields(vec![(
+                        "tag".to_string(),
+                        CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
+                    )])),
+                }
+            }
+            Rvalue::ResultOk(opt_val) => {
+                let res_ty = self.lower_type(dest_ty);
+                let mut fields = vec![(
+                    "tag".to_string(),
+                    CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
+                )];
+                if let Some(val) = opt_val {
+                    let val_c = self.emit_operand(f, val);
+                    fields.push((
+                        "data".to_string(),
+                        CInit::StructFields(vec![(
+                            "ok".to_string(),
+                            CInit::StructFields(vec![("f_0".to_string(), CInit::Expr(val_c))]),
+                        )]),
+                    ));
+                }
+                CExpr::CompoundLit {
+                    ty: res_ty,
+                    init: Box::new(CInit::StructFields(fields)),
+                }
+            }
+            Rvalue::ResultErr(val) => {
+                let res_ty = self.lower_type(dest_ty);
+                let val_c = self.emit_operand(f, val);
+                CExpr::CompoundLit {
+                    ty: res_ty,
+                    init: Box::new(CInit::StructFields(vec![
+                        ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::Int))),
+                        (
+                            "data".to_string(),
+                            CInit::StructFields(vec![(
+                                "err".to_string(),
+                                CInit::StructFields(vec![("f_0".to_string(), CInit::Expr(val_c))]),
+                            )]),
+                        ),
+                    ])),
+                }
+            }
+            Rvalue::ReadTag(place) => {
+                let base = self.emit_place(f, place);
+                field_access(base, "tag")
+            }
+            Rvalue::ReadPayload {
+                place,
+                kind,
+                field_idx,
+            } => {
+                let base = self.emit_place(f, place);
+                let data = field_access(base, "data");
+                match kind {
+                    PayloadKind::Enum {
+                        enum_id,
+                        variant_idx,
+                    } => {
+                        let v_member = field_access(data, &format!("v_{variant_idx}"));
+                        let fname = format!(
+                            "f_{}",
+                            self.mir.enums[enum_id.0].variants[*variant_idx].fields[*field_idx]
+                                .name
+                        );
+                        field_access(v_member, &fname)
+                    }
+                    PayloadKind::OptionSome => {
+                        let v_member = field_access(data, "some");
+                        field_access(v_member, "f_0")
+                    }
+                    PayloadKind::ResultOk => {
+                        let v_member = field_access(data, "ok");
+                        field_access(v_member, "f_0")
+                    }
+                    PayloadKind::ResultErr => {
+                        let v_member = field_access(data, "err");
+                        field_access(v_member, "f_0")
+                    }
+                }
+            }
+        }
+    }
+
+    fn emit_tagged_eq(
+        &mut self,
+        ty: &MirType,
+        lhs: CExpr,
+        rhs: CExpr,
+        negate: bool,
+    ) -> CExpr {
+        // Fast path for plain enums (no payload fields on any variant): compare `.tag` directly.
+        if let MirType::Enum(eid) = ty
+            && self.mir.enums[eid.0]
+                .variants
+                .iter()
+                .all(|v| v.fields.is_empty())
+        {
+            return CExpr::Cmp {
+                op: if negate { CCmpOp::NotEq } else { CCmpOp::Eq },
+                lhs: Box::new(field_access(lhs, "tag")),
+                rhs: Box::new(field_access(rhs, "tag")),
+            };
+        }
+
+        let helper_name = self.ensure_tagged_eq_helper(ty);
+        let call = CExpr::Call {
+            callee: helper_name,
+            args: vec![lhs, rhs],
+        };
+        if negate {
+            CExpr::BoolNot(Box::new(call))
+        } else {
+            call
+        }
+    }
+
+    fn ensure_tagged_eq_helper(&mut self, ty: &MirType) -> String {
+        let mangle = self.type_mangle(ty);
+        let fn_name = format!("proto_rt_eq_{mangle}");
+        if self.declared_eq_helpers.contains(&fn_name) {
+            return fn_name;
+        }
+        self.declared_eq_helpers.insert(fn_name.clone());
+
+        let c_ty = self.lower_type(ty);
+        let a_expr = CExpr::Ident("a".to_string());
+        let b_expr = CExpr::Ident("b".to_string());
+
+        let mut body = Vec::new();
+        // if (a.tag != b.tag) { goto fail; } else { goto check; }
+        body.push(CStmt::IfGoto {
+            cond: CExpr::Cmp {
+                op: CCmpOp::NotEq,
+                lhs: Box::new(field_access(a_expr.clone(), "tag")),
+                rhs: Box::new(field_access(b_expr.clone(), "tag")),
+            },
+            then_label: "ne".to_string(),
+            else_label: "v0".to_string(),
+        });
+
+        struct EqVariant {
+            tag: i128,
+            member: String,
+            fields: Vec<(String, MirType)>,
+        }
+
+        let variants: Vec<EqVariant> = match ty {
+            MirType::Enum(eid) => self.mir.enums[eid.0]
+                .variants
+                .iter()
+                .enumerate()
+                .map(|(idx, v)| EqVariant {
+                    tag: i128::try_from(idx).unwrap_or(0),
+                    member: format!("v_{idx}"),
+                    fields: v
+                        .fields
+                        .iter()
+                        .map(|f| (format!("f_{}", f.name), f.ty.clone()))
+                        .collect(),
+                })
+                .collect(),
+            MirType::Option(inner) => {
+                let mut vs = vec![EqVariant {
+                    tag: 0,
+                    member: String::new(),
+                    fields: Vec::new(),
+                }];
+                if **inner != MirType::Void {
+                    vs.push(EqVariant {
+                        tag: 1,
+                        member: "some".to_string(),
+                        fields: vec![("f_0".to_string(), (**inner).clone())],
+                    });
+                }
+                vs
+            }
+            MirType::Result { ok, err } => {
+                let mut vs = Vec::new();
+                if **ok != MirType::Void {
+                    vs.push(EqVariant {
+                        tag: 0,
+                        member: "ok".to_string(),
+                        fields: vec![("f_0".to_string(), (**ok).clone())],
+                    });
+                } else {
+                    vs.push(EqVariant {
+                        tag: 0,
+                        member: String::new(),
+                        fields: Vec::new(),
+                    });
+                }
+                if **err != MirType::Void {
+                    vs.push(EqVariant {
+                        tag: 1,
+                        member: "err".to_string(),
+                        fields: vec![("f_0".to_string(), (**err).clone())],
+                    });
+                } else {
+                    vs.push(EqVariant {
+                        tag: 1,
+                        member: String::new(),
+                        fields: Vec::new(),
+                    });
+                }
+                vs
+            }
+            _ => Vec::new(),
+        };
+
+        for (i, v) in variants.iter().enumerate() {
+            let tag = v.tag;
+            let member = &v.member;
+            let fields = &v.fields;
+            body.push(CStmt::Label(format!("v{i}")));
+            let next_label = if i + 1 < variants.len() {
+                format!("v{}", i + 1)
+            } else {
+                "ok".to_string()
+            };
+            if fields.is_empty() {
+                body.push(CStmt::IfGoto {
+                    cond: CExpr::Cmp {
+                        op: CCmpOp::Eq,
+                        lhs: Box::new(field_access(a_expr.clone(), "tag")),
+                        rhs: Box::new(CExpr::IntLit(tag, IntKind::Int)),
+                    },
+                    then_label: "ok".to_string(),
+                    else_label: next_label,
+                });
+            } else {
+                let body_label = format!("c{i}");
+                body.push(CStmt::IfGoto {
+                    cond: CExpr::Cmp {
+                        op: CCmpOp::Eq,
+                        lhs: Box::new(field_access(a_expr.clone(), "tag")),
+                        rhs: Box::new(CExpr::IntLit(tag, IntKind::Int)),
+                    },
+                    then_label: body_label.clone(),
+                    else_label: next_label,
+                });
+                body.push(CStmt::Label(body_label));
+                let a_v = field_access(field_access(a_expr.clone(), "data"), member);
+                let b_v = field_access(field_access(b_expr.clone(), "data"), member);
+                for (fi, (fname, fty)) in fields.iter().enumerate() {
+                    let fa = field_access(a_v.clone(), fname);
+                    let fb = field_access(b_v.clone(), fname);
+                    let eq_expr = self.emit_value_eq(fty, fa, fb);
+                    let cont_label = if fi + 1 < fields.len() {
+                        format!("c{i}_f{}", fi + 1)
+                    } else {
+                        "ok".to_string()
+                    };
+                    body.push(CStmt::IfGoto {
+                        cond: eq_expr,
+                        then_label: cont_label.clone(),
+                        else_label: "ne".to_string(),
+                    });
+                    if fi + 1 < fields.len() {
+                        body.push(CStmt::Label(cont_label));
+                    }
+                }
+            }
+        }
+
+        body.push(CStmt::Label("ok".to_string()));
+        body.push(CStmt::Return(Some(CExpr::BoolLit(true))));
+        body.push(CStmt::Label("ne".to_string()));
+        body.push(CStmt::Return(Some(CExpr::BoolLit(false))));
+
+        self.eq_helpers.push(CFn {
+            is_static: true,
+            name: fn_name.clone(),
+            params: vec![("a".to_string(), c_ty.clone()), ("b".to_string(), c_ty)],
+            ret: CType::Bool,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    fn emit_value_eq(&mut self, ty: &MirType, lhs: CExpr, rhs: CExpr) -> CExpr {
+        match ty {
+            MirType::String => {
+                self.needs_string_h = true;
+                let strcmp = CExpr::Call {
+                    callee: "strcmp".to_string(),
+                    args: vec![lhs, rhs],
+                };
+                CExpr::Cmp {
+                    op: CCmpOp::Eq,
+                    lhs: Box::new(strcmp),
+                    rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
+                }
+            }
+            MirType::Struct(sid) => self.emit_struct_eq(*sid, lhs, rhs, false),
+            MirType::Enum(_) | MirType::Option(_) | MirType::Result { .. } => {
+                self.emit_tagged_eq(ty, lhs, rhs, false)
+            }
+            _ => CExpr::Cmp {
+                op: CCmpOp::Eq,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
         }
     }
 
@@ -1064,40 +1615,71 @@ fn operand_int_kind(f: &MirFn, op: &Operand) -> Option<IntKind> {
     }
 }
 
-fn collect_referenced_locals(f: &MirFn) -> HashSet<MirLocalId> {
-    let mut set = HashSet::new();
+fn collect_live_locals(f: &MirFn) -> HashSet<MirLocalId> {
+    let mut live = HashSet::new();
+
+    // Seed with all locals read by root side effects (calls, checks, prints, terminators,
+    // and writes through pointers or projections).
     for bb in &f.blocks {
         for stmt in &bb.stmts {
             match stmt {
                 MirStmt::Assign { place, rvalue } => {
-                    visit_place(place, &mut set);
-                    visit_rvalue(rvalue, &mut set);
+                    let is_root_write = match place.base {
+                        PlaceBase::Deref(_) => true,
+                        PlaceBase::Local(_) => !place.projections.is_empty(),
+                    };
+                    if is_root_write {
+                        visit_place(place, &mut live);
+                        visit_rvalue(rvalue, &mut live);
+                    }
                 }
-                MirStmt::Check { fact, .. } => visit_check_fact(fact, &mut set),
+                MirStmt::Check { fact, .. } => visit_check_fact(fact, &mut live),
                 MirStmt::Call { dest, args, .. } => {
-                    if let Some(d) = dest {
-                        visit_place(d, &mut set);
+                    if let Some(d) = dest
+                        && (matches!(d.base, PlaceBase::Deref(_)) || !d.projections.is_empty())
+                    {
+                        visit_place(d, &mut live);
                     }
                     for a in args {
-                        visit_operand(a, &mut set);
+                        visit_operand(a, &mut live);
                     }
                 }
                 MirStmt::Print { parts } => {
                     for part in parts {
                         if let MirPrintPart::Value { operand, .. } = part {
-                            visit_operand(operand, &mut set);
+                            visit_operand(operand, &mut live);
                         }
                     }
                 }
             }
         }
         match &bb.terminator {
-            Terminator::Branch { cond, .. } => visit_operand(cond, &mut set),
-            Terminator::Return(Some(op)) => visit_operand(op, &mut set),
+            Terminator::Branch { cond, .. } => visit_operand(cond, &mut live),
+            Terminator::Return(Some(op)) => visit_operand(op, &mut live),
             Terminator::Goto(_) | Terminator::Return(None) | Terminator::Unreachable => {}
         }
     }
-    set
+
+    // Propagate liveness backward through plain local assignments.
+    loop {
+        let before = live.len();
+        for bb in &f.blocks {
+            for stmt in &bb.stmts {
+                if let MirStmt::Assign { place, rvalue } = stmt
+                    && place.projections.is_empty()
+                    && let PlaceBase::Local(id) = place.base
+                    && live.contains(&id)
+                {
+                    visit_rvalue(rvalue, &mut live);
+                }
+            }
+        }
+        if live.len() == before {
+            break;
+        }
+    }
+
+    live
 }
 
 fn visit_place(place: &Place, set: &mut HashSet<MirLocalId>) {
@@ -1151,7 +1733,34 @@ fn visit_rvalue(rv: &Rvalue, set: &mut HashSet<MirLocalId>) {
                 visit_operand(op, set);
             }
         }
-        Rvalue::ArrayZero { .. } => {}
+        Rvalue::ArrayZero { .. } | Rvalue::OptionNone => {}
+        Rvalue::EnumLit { args, .. } => {
+            for a in args {
+                visit_operand(a, set);
+            }
+        }
+        Rvalue::OptionSome(op) | Rvalue::ResultErr(op) => visit_operand(op, set),
+        Rvalue::ResultOk(opt_op) => {
+            if let Some(op) = opt_op {
+                visit_operand(op, set);
+            }
+        }
+        Rvalue::ReadTag(place) | Rvalue::ReadPayload { place, .. } => visit_place(place, set),
+    }
+}
+
+fn field_access(base: CExpr, name: &str) -> CExpr {
+    match base {
+        CExpr::Deref(inner) => CExpr::Field {
+            base: inner,
+            name: name.to_string(),
+            via_ptr: true,
+        },
+        other => CExpr::Field {
+            base: Box::new(other),
+            name: name.to_string(),
+            via_ptr: false,
+        },
     }
 }
 
@@ -1178,5 +1787,12 @@ fn visit_check_fact(fact: &CheckFact, set: &mut HashSet<MirLocalId>) {
             visit_operand(len, set);
         }
         CheckFact::InIntRange { value, .. } => visit_operand(value, set),
+        CheckFact::Panic { parts } => {
+            for part in parts {
+                if let MirPrintPart::Value { operand, .. } = part {
+                    visit_operand(operand, set);
+                }
+            }
+        }
     }
 }
