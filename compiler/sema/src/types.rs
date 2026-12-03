@@ -17,7 +17,7 @@ pub struct ConstId(pub usize);
 pub struct LocalId(pub usize);
 
 /// All integer types supported in M1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IntKind {
     Int,
     I8,

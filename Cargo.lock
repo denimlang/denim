@@ -112,7 +112,9 @@ dependencies = [
 name = "proto-cgen"
 version = "0.0.0"
 dependencies = [
+ "insta",
  "proto-mir",
+ "proto-sema",
 ]
 
 [[package]]
