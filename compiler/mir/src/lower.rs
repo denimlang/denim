@@ -1233,10 +1233,7 @@ impl<'a> FnBuilder<'a> {
                 to,
             } => {
                 let operand = self.lower_expr_operand(inner, hir_fn);
-                if from != to
-                    && !to.is_wrapping()
-                    && (from.min_value() < to.min_value() || from.max_value() > to.max_value())
-                {
+                if from.needs_runtime_conv_check(*to) {
                     self.emit_check(
                         CheckKind::ConvRange,
                         expr.span,

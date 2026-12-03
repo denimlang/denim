@@ -213,6 +213,49 @@ impl IntKind {
         }
     }
 
+    /// Widest minimum value this type may hold across 32-bit and 64-bit targets (`int` may be 64-bit).
+    #[must_use]
+    pub const fn possible_min_value(self) -> i128 {
+        match self {
+            Self::Int => i64::MIN as i128,
+            other => other.min_value(),
+        }
+    }
+
+    /// Widest maximum value this type may hold across 32-bit and 64-bit targets (`int` may be 64-bit).
+    #[must_use]
+    pub const fn possible_max_value(self) -> i128 {
+        match self {
+            Self::Int => i64::MAX as i128,
+            other => other.max_value(),
+        }
+    }
+
+    /// Whether converting `self` to `dst` requires a runtime range check on some 32-bit or 64-bit target.
+    #[must_use]
+    pub const fn needs_runtime_conv_check(self, dst: Self) -> bool {
+        if matches!(
+            (self, dst),
+            (Self::Int, Self::Int)
+                | (Self::I8, Self::I8)
+                | (Self::I16, Self::I16)
+                | (Self::I32, Self::I32)
+                | (Self::I64, Self::I64)
+                | (Self::U8, Self::U8)
+                | (Self::U16, Self::U16)
+                | (Self::U32, Self::U32)
+                | (Self::U64, Self::U64)
+                | (Self::W8, Self::W8)
+                | (Self::W16, Self::W16)
+                | (Self::W32, Self::W32)
+                | (Self::W64, Self::W64)
+        ) || dst.is_wrapping()
+        {
+            return false;
+        }
+        self.possible_min_value() < dst.min_value() || self.possible_max_value() > dst.max_value()
+    }
+
     /// Returns whether `val` lies within this type's portable `[min_value, max_value]` range.
     #[must_use]
     pub const fn fits_i128(self, val: i128) -> bool {

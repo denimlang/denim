@@ -7,7 +7,7 @@ use proto_mir::{
     MirLocalId, MirModule, MirPrintPart, MirStmt, MirType, Operand, PayloadKind, Place, PlaceBase,
     Projection, Rvalue, Terminator, TypeOwner, UnaryOp,
 };
-use proto_sema::{FnId, IntKind, StructId};
+use proto_sema::{ConstId, FnId, IntKind, StructId};
 
 use crate::c_ast::{
     CBitOp, CCheck, CCmpOp, CDivOp, CExpr, CFile, CFmtPart, CFn, CFnProto, CGlobal, CInit,
@@ -35,6 +35,7 @@ struct Emitter<'a> {
     declared_eq_helpers: HashSet<String>,
     fn_c_names: Vec<String>,
     const_c_names: Vec<String>,
+    referenced_consts: HashSet<ConstId>,
 }
 
 impl<'a> Emitter<'a> {
@@ -72,6 +73,7 @@ impl<'a> Emitter<'a> {
             declared_eq_helpers: HashSet::new(),
             fn_c_names,
             const_c_names,
+            referenced_consts: HashSet::new(),
         }
     }
 
@@ -86,21 +88,21 @@ impl<'a> Emitter<'a> {
             self.ensure_enum_declared(eid);
         }
 
-        // Emit top-level constants.
-        let mut globals = Vec::with_capacity(self.mir.consts.len());
-        for c in &self.mir.consts {
-            let ty = self.lower_type(&c.ty);
-            let init = self.lower_const_init(&c.init);
-            globals.push(CGlobal {
-                name: self.const_c_names[c.id.0].clone(),
-                ty,
-                init,
-            });
-        }
+        // When an entry point exists, emit only functions reachable from `main`
+        // so unused functions never trigger `-Wunused-function`.
+        let reachable_fns = self
+            .mir
+            .entry_fn
+            .map(|entry| collect_reachable_fns(self.mir, entry));
 
-        // Collect prototypes for all user functions.
+        // Collect prototypes for emitted user functions.
         let mut prototypes = Vec::with_capacity(self.mir.functions.len());
         for f in &self.mir.functions {
+            if let Some(ref reachable) = reachable_fns
+                && !reachable.contains(&f.id)
+            {
+                continue;
+            }
             let params = f
                 .params
                 .iter()
@@ -118,15 +120,35 @@ impl<'a> Emitter<'a> {
             });
         }
 
-        // Emit all user functions.
-        let mut functions = Vec::with_capacity(self.mir.functions.len() + 1);
+        // Emit reachable user functions.
+        let mut functions = Vec::with_capacity(prototypes.len() + 1);
         for f in &self.mir.functions {
+            if let Some(ref reachable) = reachable_fns
+                && !reachable.contains(&f.id)
+            {
+                continue;
+            }
             functions.push(self.emit_fn(f));
         }
 
         // Emit C entry-point `int main(void)` if the module defines `fn main`.
         if let Some(entry_id) = self.mir.entry_fn {
             functions.push(self.emit_c_main_wrapper(entry_id));
+        }
+
+        // Emit top-level constants (only those referenced by emitted functions when `entry_fn` exists).
+        let mut globals = Vec::with_capacity(self.mir.consts.len());
+        for c in &self.mir.consts {
+            if reachable_fns.is_some() && !self.referenced_consts.contains(&c.id) {
+                continue;
+            }
+            let ty = self.lower_type(&c.ty);
+            let init = self.lower_const_init(&c.init);
+            globals.push(CGlobal {
+                name: self.const_c_names[c.id.0].clone(),
+                ty,
+                init,
+            });
         }
 
         if !self.helpers.is_empty() {
@@ -636,9 +658,14 @@ impl<'a> Emitter<'a> {
                                         to: IntKind::I32,
                                     });
                                 }
-                                IntKind::I32 | IntKind::Int => {
+                                IntKind::I32 => {
                                     fmt_parts.push(CFmtPart::Literal("%".to_string()));
                                     fmt_parts.push(CFmtPart::Macro("PRId32"));
+                                    args.push(expr);
+                                }
+                                IntKind::Int => {
+                                    fmt_parts.push(CFmtPart::Literal("%".to_string()));
+                                    fmt_parts.push(CFmtPart::Macro("PRIdPTR"));
                                     args.push(expr);
                                 }
                                 IntKind::I64 => {
@@ -893,7 +920,10 @@ impl<'a> Emitter<'a> {
             Operand::ConstInt(v, k) => CExpr::IntLit(*v, *k),
             Operand::ConstBool(b) => CExpr::BoolLit(*b),
             Operand::ConstString(s) => CExpr::StringLit(s.clone()),
-            Operand::ConstRef(cid) => CExpr::Ident(self.const_c_names[cid.0].clone()),
+            Operand::ConstRef(cid) => {
+                self.referenced_consts.insert(*cid);
+                CExpr::Ident(self.const_c_names[cid.0].clone())
+            }
             Operand::AddrOf(place) => {
                 if place.projections.is_empty()
                     && let PlaceBase::Deref(id) = place.base
@@ -1613,6 +1643,27 @@ fn operand_int_kind(f: &MirFn, op: &Operand) -> Option<IntKind> {
             None
         }
     }
+}
+
+fn collect_reachable_fns(mir: &MirModule, entry: FnId) -> HashSet<FnId> {
+    let mut reachable = HashSet::new();
+    let mut stack = vec![entry];
+    while let Some(fid) = stack.pop() {
+        if !reachable.insert(fid) {
+            continue;
+        }
+        let f = &mir.functions[fid.0];
+        for bb in &f.blocks {
+            for stmt in &bb.stmts {
+                if let MirStmt::Call { callee, .. } = stmt
+                    && !reachable.contains(callee)
+                {
+                    stack.push(*callee);
+                }
+            }
+        }
+    }
+    reachable
 }
 
 fn collect_live_locals(f: &MirFn) -> HashSet<MirLocalId> {

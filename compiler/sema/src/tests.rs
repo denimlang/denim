@@ -1671,3 +1671,49 @@ fn f(r: Result[int, string]) -> int {
         "missing fix:\n{err_or_bind}"
     );
 }
+
+#[test]
+fn skips_match_exhaustiveness_when_arm_pattern_has_error() {
+    let err_arity = check_single_error(
+        "\
+enum Shape {
+    Point
+    Circle(r: int)
+    Rect(w: int, h: int)
+}
+
+fn area(s: Shape) -> int {
+    return match s {
+        Shape.Point { 0 }
+        Shape.Circle(r) { r }
+        Shape.Rect(w) { w }
+    }
+}
+",
+    );
+    assert!(
+        err_arity.contains("variant `Shape.Rect` has 2 field(s), found 1 pattern(s)"),
+        "unexpected error:\n{err_arity}"
+    );
+    assert!(
+        !err_arity.contains("non-exhaustive"),
+        "should not cascade non-exhaustive error:\n{err_arity}"
+    );
+
+    // Unused functions are still checked by sema.
+    let err_unused_fn = check_single_error(
+        "\
+fn dead_helper() -> int {
+    return true
+}
+
+fn main(env: Env) {
+    env.out.print(\"ok\")
+}
+",
+    );
+    assert!(
+        err_unused_fn.contains("mismatched types: expected `int`, found `bool`"),
+        "expected sema to check unused functions:\n{err_unused_fn}"
+    );
+}

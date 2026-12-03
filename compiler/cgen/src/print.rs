@@ -86,7 +86,8 @@ pub fn print_c_file(file: &CFile) -> String {
 
 fn c_int_type(k: IntKind) -> &'static str {
     match k {
-        IntKind::Int | IntKind::I32 => "int32_t",
+        IntKind::Int => "intptr_t",
+        IntKind::I32 => "int32_t",
         IntKind::I8 => "int8_t",
         IntKind::I16 => "int16_t",
         IntKind::I64 => "int64_t",
@@ -98,6 +99,9 @@ fn c_int_type(k: IntKind) -> &'static str {
 }
 
 fn c_unsigned_for(k: IntKind) -> &'static str {
+    if k == IntKind::Int {
+        return "uintptr_t";
+    }
     match k.bit_width() {
         8 => "uint8_t",
         16 => "uint16_t",
@@ -179,7 +183,7 @@ fn print_typedef(out: &mut String, td: &CTypedef) {
             if !matches!(elem, CType::ConstCharPtr | CType::Ptr(_)) {
                 out.push(' ');
             }
-            let _ = writeln!(out, "*data; int32_t len; }} {};", td.name);
+            let _ = writeln!(out, "*data; intptr_t len; }} {};", td.name);
         }
         CTypedefKind::Struct(fields) => {
             out.push_str("typedef struct {\n");
@@ -581,7 +585,7 @@ fn print_expr(out: &mut String, expr: &CExpr) {
             out.push(')');
         }
         CExpr::StrLen(inner) => {
-            out.push_str("(int32_t)strlen(");
+            out.push_str("(intptr_t)strlen(");
             print_expr(out, inner);
             out.push(')');
         }
@@ -931,53 +935,78 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
         }
         RuntimeHelper::CheckShiftRange(k) => {
             let suf = c_type_suffix(k);
-            let width = k.bit_width();
-            let _ = write!(
-                out,
-                "static inline void proto_rt_check_shift_range_{suf}(int64_t b, const char *file, int32_t line) {{\n\
-                 \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ proto_rt_trap(file, line, \"shift count out of range\"); }}\n\
-                 }}\n"
-            );
+            if k == IntKind::Int {
+                let _ = write!(
+                    out,
+                    "static inline void proto_rt_check_shift_range_{suf}(int64_t b, const char *file, int32_t line) {{\n\
+                     \x20\x20\x20\x20if (b < 0 || b >= (int64_t)(sizeof(intptr_t) * 8)) {{ proto_rt_trap(file, line, \"shift count out of range\"); }}\n\
+                     }}\n"
+                );
+            } else {
+                let width = k.bit_width();
+                let _ = write!(
+                    out,
+                    "static inline void proto_rt_check_shift_range_{suf}(int64_t b, const char *file, int32_t line) {{\n\
+                     \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ proto_rt_trap(file, line, \"shift count out of range\"); }}\n\
+                     }}\n"
+                );
+            }
         }
         RuntimeHelper::CheckShlOverflow(k) => {
             let ty = c_int_type(k);
             let uty = c_unsigned_for(k);
             let suf = c_type_suffix(k);
-            let width = k.bit_width();
-            let promo = if width < 32 { "uint32_t" } else { uty };
-            if k.is_unsigned() {
+            if k == IntKind::Int {
                 let _ = write!(
                     out,
-                    "static inline void proto_rt_check_shl_overflow_{suf}({ty} a, int64_t b, const char *file, int32_t line) {{\n\
-                     \x20\x20\x20\x20{ty} res = ({ty})(({promo})a << (unsigned)b);\n\
-                     \x20\x20\x20\x20if (({ty})(res >> (unsigned)b) != a) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
-                     }}\n"
-                );
-            } else {
-                let max_shift = width - 1;
-                let ua_init = if width < 32 {
-                    format!("({promo})({uty})a")
-                } else {
-                    format!("({uty})a")
-                };
-                let mag_init = if width < 32 {
-                    format!("({promo})({uty})(({promo})0 - ua)")
-                } else {
-                    format!("({uty})0 - ua")
-                };
-                let _ = write!(
-                    out,
-                    "static inline void proto_rt_check_shl_overflow_{suf}({ty} a, int64_t b, const char *file, int32_t line) {{\n\
-                     \x20\x20\x20\x20{promo} ua = {ua_init};\n\
-                     \x20\x20\x20\x20{promo} limit = ({promo})1 << ({max_shift}U - (unsigned)b);\n\
+                    "static inline void proto_rt_check_shl_overflow_{suf}(intptr_t a, int64_t b, const char *file, int32_t line) {{\n\
+                     \x20\x20\x20\x20uintptr_t ua = (uintptr_t)a;\n\
+                     \x20\x20\x20\x20uintptr_t limit = (uintptr_t)1 << ((unsigned)(sizeof(intptr_t) * 8 - 1) - (unsigned)b);\n\
                      \x20\x20\x20\x20if (a >= 0) {{\n\
                      \x20\x20\x20\x20\x20\x20\x20\x20if (ua >= limit) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
                      \x20\x20\x20\x20}} else {{\n\
-                     \x20\x20\x20\x20\x20\x20\x20\x20{promo} mag = {mag_init};\n\
+                     \x20\x20\x20\x20\x20\x20\x20\x20uintptr_t mag = (uintptr_t)0 - ua;\n\
                      \x20\x20\x20\x20\x20\x20\x20\x20if (mag > limit) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
                      \x20\x20\x20\x20}}\n\
                      }}\n"
                 );
+            } else {
+                let width = k.bit_width();
+                let promo = if width < 32 { "uint32_t" } else { uty };
+                if k.is_unsigned() {
+                    let _ = write!(
+                        out,
+                        "static inline void proto_rt_check_shl_overflow_{suf}({ty} a, int64_t b, const char *file, int32_t line) {{\n\
+                         \x20\x20\x20\x20{ty} res = ({ty})(({promo})a << (unsigned)b);\n\
+                         \x20\x20\x20\x20if (({ty})(res >> (unsigned)b) != a) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
+                         }}\n"
+                    );
+                } else {
+                    let max_shift = width - 1;
+                    let ua_init = if width < 32 {
+                        format!("({promo})({uty})a")
+                    } else {
+                        format!("({uty})a")
+                    };
+                    let mag_init = if width < 32 {
+                        format!("({promo})({uty})(({promo})0 - ua)")
+                    } else {
+                        format!("({uty})0 - ua")
+                    };
+                    let _ = write!(
+                        out,
+                        "static inline void proto_rt_check_shl_overflow_{suf}({ty} a, int64_t b, const char *file, int32_t line) {{\n\
+                         \x20\x20\x20\x20{promo} ua = {ua_init};\n\
+                         \x20\x20\x20\x20{promo} limit = ({promo})1 << ({max_shift}U - (unsigned)b);\n\
+                         \x20\x20\x20\x20if (a >= 0) {{\n\
+                         \x20\x20\x20\x20\x20\x20\x20\x20if (ua >= limit) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
+                         \x20\x20\x20\x20}} else {{\n\
+                         \x20\x20\x20\x20\x20\x20\x20\x20{promo} mag = {mag_init};\n\
+                         \x20\x20\x20\x20\x20\x20\x20\x20if (mag > limit) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
+                         \x20\x20\x20\x20}}\n\
+                         }}\n"
+                    );
+                }
             }
         }
         RuntimeHelper::CheckConvert { from, to } => {
@@ -985,21 +1014,53 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             let from_s = c_type_suffix(from);
             let to_s = c_type_suffix(to);
             let mut checks = String::new();
-            if from.min_value() < to.min_value() {
-                let mut min_lit = String::new();
-                print_int_lit(&mut min_lit, to.min_value(), from);
-                let _ = writeln!(
-                    checks,
-                    "    if (v < {min_lit}) {{ proto_rt_trap(file, line, \"integer conversion out of range\"); }}"
-                );
-            }
-            if from.max_value() > to.max_value() {
-                let mut max_lit = String::new();
-                print_int_lit(&mut max_lit, to.max_value(), from);
-                let _ = writeln!(
-                    checks,
-                    "    if (v > {max_lit}) {{ proto_rt_trap(file, line, \"integer conversion out of range\"); }}"
-                );
+            if from == IntKind::Int {
+                if to.is_unsigned() {
+                    checks.push_str("    if (v < 0) { proto_rt_trap(file, line, \"integer conversion out of range\"); }\n");
+                } else if to.min_value() > i64::MIN as i128 {
+                    let mut min_lit = String::new();
+                    print_int_lit(&mut min_lit, to.min_value(), IntKind::I64);
+                    let _ = writeln!(
+                        checks,
+                        "    if ((int64_t)v < {min_lit}) {{ proto_rt_trap(file, line, \"integer conversion out of range\"); }}"
+                    );
+                }
+                if to.max_value() < i64::MAX as i128 {
+                    let mut max_lit = String::new();
+                    print_int_lit(&mut max_lit, to.max_value(), IntKind::I64);
+                    let _ = writeln!(
+                        checks,
+                        "    if ((int64_t)v > {max_lit}) {{ proto_rt_trap(file, line, \"integer conversion out of range\"); }}"
+                    );
+                }
+            } else if to == IntKind::Int {
+                if from.is_signed() {
+                    if from.possible_min_value() < to.min_value() {
+                        checks.push_str("    if ((int64_t)v < (int64_t)INTPTR_MIN) { proto_rt_trap(file, line, \"integer conversion out of range\"); }\n");
+                    }
+                    if from.possible_max_value() > to.max_value() {
+                        checks.push_str("    if ((int64_t)v > (int64_t)INTPTR_MAX) { proto_rt_trap(file, line, \"integer conversion out of range\"); }\n");
+                    }
+                } else if from.possible_max_value() > to.max_value() {
+                    checks.push_str("    if ((uint64_t)v > (uint64_t)INTPTR_MAX) { proto_rt_trap(file, line, \"integer conversion out of range\"); }\n");
+                }
+            } else {
+                if from.min_value() < to.min_value() {
+                    let mut min_lit = String::new();
+                    print_int_lit(&mut min_lit, to.min_value(), from);
+                    let _ = writeln!(
+                        checks,
+                        "    if (v < {min_lit}) {{ proto_rt_trap(file, line, \"integer conversion out of range\"); }}"
+                    );
+                }
+                if from.max_value() > to.max_value() {
+                    let mut max_lit = String::new();
+                    print_int_lit(&mut max_lit, to.max_value(), from);
+                    let _ = writeln!(
+                        checks,
+                        "    if (v > {max_lit}) {{ proto_rt_trap(file, line, \"integer conversion out of range\"); }}"
+                    );
+                }
             }
             let _ = write!(
                 out,
@@ -1010,15 +1071,15 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
         }
         RuntimeHelper::CheckBounds => {
             out.push_str(
-                "static inline void proto_rt_check_bounds(int32_t idx, int32_t len, const char *file, int32_t line) {\n\
+                "static inline void proto_rt_check_bounds(intptr_t idx, intptr_t len, const char *file, int32_t line) {\n\
                  \x20\x20\x20\x20if (idx < 0 || idx >= len) { proto_rt_trap(file, line, \"array index out of bounds\"); }\n\
                  }\n",
             );
         }
         RuntimeHelper::CheckSlice => {
             out.push_str(
-                "static inline void proto_rt_check_slice(int32_t start, int32_t end, int32_t len, bool inclusive, const char *file, int32_t line) {\n\
-                 \x20\x20\x20\x20int32_t hi = end;\n\
+                "static inline void proto_rt_check_slice(intptr_t start, intptr_t end, intptr_t len, bool inclusive, const char *file, int32_t line) {\n\
+                 \x20\x20\x20\x20intptr_t hi = end;\n\
                  \x20\x20\x20\x20if (inclusive) {\n\
                  \x20\x20\x20\x20\x20\x20\x20\x20if (end < 0 || end >= len) { proto_rt_trap(file, line, \"slice bounds out of range\"); }\n\
                  \x20\x20\x20\x20\x20\x20\x20\x20hi = end + 1;\n\
@@ -1034,7 +1095,8 @@ fn signed_min_expr(k: IntKind) -> Option<&'static str> {
     match k {
         IntKind::I8 => Some("INT8_MIN"),
         IntKind::I16 => Some("INT16_MIN"),
-        IntKind::I32 | IntKind::Int => Some("INT32_MIN"),
+        IntKind::I32 => Some("INT32_MIN"),
+        IntKind::Int => Some("INTPTR_MIN"),
         IntKind::I64 => Some("INT64_MIN"),
         _ => None,
     }

@@ -4008,6 +4008,7 @@ impl<'a> Checker<'a> {
         let mut hir_arms = Vec::with_capacity(m.arms.len());
         let mut matrix: Vec<Vec<CheckPat>> = Vec::new();
         let mut first_wildcard_span: Option<Span> = None;
+        let mut any_arm_pat_error = false;
 
         for arm in &m.arms {
             ctx.push_scope();
@@ -4018,6 +4019,10 @@ impl<'a> Checker<'a> {
                 HirPattern::Wildcard
             };
             let pat_had_error = self.errors.len() > err_before;
+            if pat_had_error {
+                any_arm_pat_error = true;
+                Self::bind_error_pattern_vars(&arm.pattern, false, ctx);
+            }
 
             if matchable && !pat_had_error {
                 let cpat = hir_to_check_pat(&hir_pat);
@@ -4058,7 +4063,8 @@ impl<'a> Checker<'a> {
         }
 
         // Exhaustiveness check using pattern-matrix missing witnesses.
-        if matchable {
+        // Skip if any arm pattern had an error so one mistake gives one error.
+        if matchable && !any_arm_pat_error {
             let missing_witnesses =
                 self.find_missing_witnesses(&matrix, std::slice::from_ref(&scrut_ty), 8);
             if !missing_witnesses.is_empty() {
@@ -4120,6 +4126,28 @@ impl<'a> Checker<'a> {
         }
         let lid = ctx.declare(ident.name.clone(), false, ty, ident.span);
         HirPattern::Binding(lid)
+    }
+
+    fn bind_error_pattern_vars(pat: &Pattern, nested: bool, ctx: &mut FnContext) {
+        if let PatternKind::Variant {
+            qualifier,
+            name,
+            args,
+        } = &pat.kind
+        {
+            if let Some(sub_pats) = args {
+                for sub_p in sub_pats {
+                    Self::bind_error_pattern_vars(sub_p, true, ctx);
+                }
+            } else if nested
+                && qualifier.is_none()
+                && name.name != "None"
+                && ctx.lookup_current_scope(&name.name).is_none()
+            {
+                let lid = ctx.declare(name.name.clone(), false, Type::Error, name.span);
+                ctx.mark_used(lid);
+            }
+        }
     }
 
     fn check_pattern(

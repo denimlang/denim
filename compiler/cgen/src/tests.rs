@@ -95,8 +95,8 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         exit(1);
     }
 
-    static inline void proto_rt_check_add_int(int32_t a, int32_t b, const char *file, int32_t line) {
-        int32_t out = 0;
+    static inline void proto_rt_check_add_int(intptr_t a, intptr_t b, const char *file, int32_t line) {
+        intptr_t out = 0;
         if (__builtin_add_overflow(a, b, &out)) { proto_rt_trap(file, line, "integer overflow"); }
     }
 
@@ -106,9 +106,9 @@ fn snapshot_emitted_c_for_m1_sum_program() {
 
     static void proto_fn_main(proto_rt_Env p_env) {
         (void)p_env;
-        int32_t v_total_1 = 0;
-        int32_t v_i_2 = 0;
-        int32_t _t0 = 0;
+        intptr_t v_total_1 = 0;
+        intptr_t v_i_2 = 0;
+        intptr_t _t0 = 0;
         bool _t1 = false;
         v_total_1 = 0;
         v_i_2 = 0;
@@ -118,12 +118,12 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         if (_t1) { goto bb2; } else { goto bb4; }
     bb2:
         proto_rt_check_add_int(v_total_1, v_i_2, "sum.pk", 4);
-        v_total_1 = (int32_t)((uint32_t)v_total_1 + (uint32_t)v_i_2);
+        v_total_1 = (intptr_t)((uintptr_t)v_total_1 + (uintptr_t)v_i_2);
         proto_rt_check_add_int(v_i_2, 1, "sum.pk", 3);
-        v_i_2 = (int32_t)((uint32_t)v_i_2 + (uint32_t)1);
+        v_i_2 = (intptr_t)((uintptr_t)v_i_2 + (uintptr_t)1);
         goto bb1;
     bb4:
-        printf("sum is %" PRId32 "\n", v_total_1);
+        printf("sum is %" PRIdPTR "\n", v_total_1);
         return;
     }
 
@@ -246,7 +246,54 @@ fn main(env: Env) {
 
 #[test]
 fn end_to_end_runtime_trap_overflow_reports_file_and_line() {
-    let src = "\
+    // Fixed-width i32 overflows at 32 bits on every target.
+    let src_i32 = "\
+fn add(a: i32, b: i32) -> i32 {
+    return a + b
+}
+
+fn main(env: Env) {
+    res := add(i32(2147483647), i32(1))
+    env.out.print(\"{res}\")
+}
+";
+    let c_i32 = compile_to_c("overflow_i32.pk", src_i32);
+    if let Some(out) = build_and_run_c("trap-overflow-i32", &c_i32) {
+        assert!(!out.status.success(), "expected runtime i32 overflow trap");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("overflow_i32.pk:2: trap: integer overflow"),
+            "unexpected stderr: {stderr}"
+        );
+    }
+
+    // Pointer-sized `int` overflows at the real target `intptr_t` width.
+    let src_int = "\
+fn double(x: int) -> int {
+    return x + x
+}
+
+fn main(env: Env) {
+    mut v := 1
+    for _ in 0..70 {
+        v = double(v)
+    }
+    env.out.print(\"{v}\")
+}
+";
+    let c_int = compile_to_c("overflow_int.pk", src_int);
+    if let Some(out) = build_and_run_c("trap-overflow-int", &c_int) {
+        assert!(!out.status.success(), "expected runtime int overflow trap");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("overflow_int.pk:2: trap: integer overflow"),
+            "unexpected stderr: {stderr}"
+        );
+    }
+
+    if cfg!(target_pointer_width = "64") {
+        // On 64-bit targets, `int` is 64-bit `intptr_t` so 2147483647 + 1 succeeds.
+        let src_64 = "\
 fn add(a: int, b: int) -> int {
     return a + b
 }
@@ -256,16 +303,16 @@ fn main(env: Env) {
     env.out.print(\"{res}\")
 }
 ";
-    let c = compile_to_c("overflow.pk", src);
-    let Some(out) = build_and_run_c("trap-overflow", &c) else {
-        return;
-    };
-    assert!(!out.status.success(), "expected runtime overflow trap");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("overflow.pk:2: trap: integer overflow"),
-        "unexpected stderr: {stderr}"
-    );
+        let c_64 = compile_to_c("int_64bit.pk", src_64);
+        if let Some(out) = build_and_run_c("int-64bit", &c_64) {
+            assert!(
+                out.status.success(),
+                "expected 64-bit int add to succeed, stderr: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "2147483648\n");
+        }
+    }
 }
 
 #[test]
@@ -343,26 +390,49 @@ fn main(env: Env) {
 
 #[test]
 fn end_to_end_runtime_trap_shl_signed_overflow() {
-    let src = "\
+    let src_i32 = "\
+fn shift_i32(a: i32, n: int) -> i32 {
+    return a << n
+}
+
+fn main(env: Env) {
+    res := shift_i32(i32(1), 31)
+    env.out.print(\"{res}\")
+}
+";
+    let c_i32 = compile_to_c("shl_i32.pk", src_i32);
+    if let Some(out) = build_and_run_c("trap-shl-i32", &c_i32) {
+        assert!(!out.status.success(), "expected runtime i32 shift overflow trap");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("shl_i32.pk:2: trap: integer overflow"),
+            "unexpected stderr: {stderr}"
+        );
+    }
+
+    // Pointer-sized `int` traps `<<` overflow at the real `intptr_t` width.
+    let src_int = "\
 fn shift_int(a: int, n: int) -> int {
     return a << n
 }
 
 fn main(env: Env) {
-    res := shift_int(1, 31)
-    env.out.print(\"{res}\")
+    mut last := 0
+    for n in 0..70 {
+        last = shift_int(1, n)
+    }
+    env.out.print(\"{last}\")
 }
 ";
-    let c = compile_to_c("shl_int.pk", src);
-    let Some(out) = build_and_run_c("trap-shl-int", &c) else {
-        return;
-    };
-    assert!(!out.status.success(), "expected runtime int shift overflow trap");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("shl_int.pk:2: trap: integer overflow"),
-        "unexpected stderr: {stderr}"
-    );
+    let c_int = compile_to_c("shl_int.pk", src_int);
+    if let Some(out) = build_and_run_c("trap-shl-int", &c_int) {
+        assert!(!out.status.success(), "expected runtime int shift overflow trap");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("shl_int.pk:2: trap: integer overflow"),
+            "unexpected stderr: {stderr}"
+        );
+    }
 }
 
 #[test]
@@ -876,4 +946,116 @@ fn main(env: Env) {
         String::from_utf8_lossy(&out.stdout),
         "r=10,-1,-7 s=24,27,1,0\n"
     );
+}
+
+#[test]
+fn end_to_end_unused_functions_and_consts_are_omitted_from_c() {
+    let src = "\
+const UNUSED_CONST = 999
+const USED_CONST = 40
+
+struct Boxed {
+    v: int
+}
+
+impl Boxed {
+    fn unused_method(self) -> int {
+        return self.v + UNUSED_CONST
+    }
+
+    fn value(self) -> int {
+        return self.v
+    }
+}
+
+fn never_called(x: int) -> int {
+    return x + UNUSED_CONST
+}
+
+fn helper(x: int) -> int {
+    return x + USED_CONST
+}
+
+fn main(env: Env) {
+    b := Boxed{ v: 2 }
+    res := helper(b.value())
+    env.out.print(\"res={res}\")
+}
+";
+    let c = compile_to_c("unused_fn.pk", src);
+    assert!(
+        !c.contains("proto_fn_never_called"),
+        "unused function should not be emitted:\n{c}"
+    );
+    assert!(
+        !c.contains("proto_fn_Boxed_unused_method"),
+        "unused method should not be emitted:\n{c}"
+    );
+    assert!(
+        !c.contains("proto_c_UNUSED_CONST"),
+        "unused const should not be emitted:\n{c}"
+    );
+    let Some(out) = build_and_run_c("unused-fn", &c) else {
+        return;
+    };
+    assert!(
+        out.status.success(),
+        "program failed:\nstderr: {}\nC:\n{c}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "res=42\n");
+}
+
+#[test]
+fn end_to_end_int_conversions_check_real_intptr_size() {
+    let src = "\
+fn roundtrip(a: int, b: i64, c: u32) -> int {
+    x := i32(a)
+    y := u32(a)
+    z := int(b) + int(c)
+    return int(x) + int(y) + z
+}
+
+fn main(env: Env) {
+    r := roundtrip(10, i64(20), u32(30))
+    env.out.print(\"r={r}\")
+}
+";
+    let c = compile_to_c("int_conv.pk", src);
+    if let Some(out) = build_and_run_c("int-conv-ok", &c) {
+        assert!(
+            out.status.success(),
+            "program failed:\nstderr: {}\nC:\n{c}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "r=70\n");
+    }
+
+    if cfg!(target_pointer_width = "64") {
+        // On 64-bit targets, `int` can exceed `i32::MAX` and `i32(x)` must trap.
+        let trap_src = "\
+fn narrow(x: int) -> i32 {
+    return i32(x)
+}
+
+fn add(a: int, b: int) -> int {
+    return a + b
+}
+
+fn main(env: Env) {
+    big := add(2147483647, 10)
+    v := narrow(big)
+    env.out.print(\"{v}\")
+}
+";
+        let c_trap = compile_to_c("int_to_i32_trap.pk", trap_src);
+        if let Some(out) = build_and_run_c("int-to-i32-trap", &c_trap) {
+            assert!(!out.status.success(), "expected int->i32 conversion trap");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains("int_to_i32_trap.pk:2: trap: integer conversion out of range"),
+                "unexpected stderr: {stderr}"
+            );
+        }
+    }
 }
