@@ -6,12 +6,12 @@ use proto_sema::hir::{
     HirBlock, HirConst, HirExpr, HirExprKind, HirField, HirFn, HirForKind, HirMethod, HirModule,
     HirStmt, HirStmtKind, HirStringPart,
 };
-use proto_sema::{AssignOp, BinaryOp, FnId, IntKind, LocalId, StructId, Type};
+use proto_sema::{AssignOp, BinaryOp, FnId, IntKind, LocalId, Span, StructId, Type, UnaryOp};
 
 use crate::ir::{
-    BasicBlock, BlockId, IndexContainer, LenContainer, MirConst, MirConstInit, MirField, MirFn,
-    MirLocal, MirLocalId, MirModule, MirPrintPart, MirStmt, MirStruct, MirType, Operand, Place,
-    Projection, Rvalue, Terminator,
+    BasicBlock, BlockId, CheckFact, CheckKind, IndexContainer, LenContainer, MirConst,
+    MirConstInit, MirField, MirFn, MirLocal, MirLocalId, MirModule, MirPrintPart, MirStmt,
+    MirStruct, MirType, Operand, Place, Projection, Rvalue, Terminator,
 };
 
 /// Lowers a type-checked `HirModule` into `MirModule`.
@@ -301,6 +301,129 @@ impl<'a> FnBuilder<'a> {
         });
     }
 
+    fn emit_check(&mut self, kind: CheckKind, span: Span, fact: CheckFact) {
+        let line = self.line_index.line_of(span.start);
+        self.emit(MirStmt::Check {
+            kind,
+            span,
+            line,
+            fact: Box::new(fact),
+        });
+    }
+
+    fn emit_checked_binary(
+        &mut self,
+        dest: Place,
+        op: BinaryOp,
+        lhs: Operand,
+        rhs: Operand,
+        operand_ty: MirType,
+        span: Span,
+    ) {
+        let result_ty = dest.ty.clone();
+        if let Some(k) = result_ty.as_int() {
+            match op {
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul if !k.is_wrapping() => {
+                    self.emit_check(
+                        CheckKind::Overflow,
+                        span,
+                        CheckFact::ArithNoOverflow {
+                            op,
+                            kind: k,
+                            lhs: lhs.clone(),
+                            rhs: rhs.clone(),
+                        },
+                    );
+                }
+                BinaryOp::Div | BinaryOp::Rem => {
+                    self.emit_check(
+                        CheckKind::DivZero,
+                        span,
+                        CheckFact::NonZero {
+                            kind: k,
+                            divisor: rhs.clone(),
+                            is_rem: op == BinaryOp::Rem,
+                        },
+                    );
+                    if k.is_signed() {
+                        self.emit_check(
+                            CheckKind::Overflow,
+                            span,
+                            CheckFact::DivNoOverflow {
+                                kind: k,
+                                lhs: lhs.clone(),
+                                rhs: rhs.clone(),
+                            },
+                        );
+                    }
+                }
+                BinaryOp::Shl => {
+                    self.emit_check(
+                        CheckKind::ShiftRange,
+                        span,
+                        CheckFact::ShiftInRange {
+                            kind: k,
+                            shift: rhs.clone(),
+                        },
+                    );
+                    if !k.is_wrapping() {
+                        self.emit_check(
+                            CheckKind::Overflow,
+                            span,
+                            CheckFact::ShlNoOverflow {
+                                kind: k,
+                                lhs: lhs.clone(),
+                                rhs: rhs.clone(),
+                            },
+                        );
+                    }
+                }
+                BinaryOp::Shr => {
+                    self.emit_check(
+                        CheckKind::ShiftRange,
+                        span,
+                        CheckFact::ShiftInRange {
+                            kind: k,
+                            shift: rhs.clone(),
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+        self.emit_assign(
+            dest,
+            Rvalue::Binary {
+                op,
+                lhs,
+                rhs,
+                operand_ty,
+                result_ty,
+            },
+        );
+    }
+
+    fn container_len_operand(&mut self, place: &Place, container: IndexContainer) -> Operand {
+        match container {
+            IndexContainer::FixedArray(len) => {
+                Operand::ConstInt(i128::try_from(len).unwrap_or(0), IntKind::Int)
+            }
+            IndexContainer::View => {
+                let int_ty = MirType::Int(IntKind::Int);
+                let len_id = self.alloc_temp(int_ty.clone());
+                let len_place = Place::local(len_id, int_ty);
+                self.emit_assign(
+                    len_place.clone(),
+                    Rvalue::Len {
+                        place: place.clone(),
+                        container: LenContainer::View,
+                    },
+                );
+                Operand::Copy(len_place)
+            }
+        }
+    }
+
     fn emit(&mut self, stmt: MirStmt) {
         if !self.terminated {
             self.blocks[self.current_bb.0].stmts.push(stmt);
@@ -345,7 +468,6 @@ impl<'a> FnBuilder<'a> {
     }
 
     fn lower_stmt(&mut self, stmt: &HirStmt, hir_fn: &HirFn) {
-        let line = self.line_index.line_of(stmt.span.start);
         match &stmt.kind {
             HirStmtKind::LocalDecl { local, value, .. } => {
                 let info = &hir_fn.locals[local.0];
@@ -368,15 +490,7 @@ impl<'a> FnBuilder<'a> {
                     let rhs = self.lower_expr_operand(value, hir_fn);
                     let lhs = Operand::Copy(place.clone());
                     let ty = place.ty.clone();
-                    let rvalue = Rvalue::Binary {
-                        op: bin_op,
-                        lhs,
-                        rhs,
-                        operand_ty: ty.clone(),
-                        result_ty: ty,
-                        line,
-                    };
-                    self.emit_assign(place, rvalue);
+                    self.emit_checked_binary(place, bin_op, lhs, rhs, ty, stmt.span);
                 }
             }
             HirStmtKind::If {
@@ -520,7 +634,6 @@ impl<'a> FnBuilder<'a> {
                             rhs: Operand::Copy(Place::local(end_id, elem_ty.clone())),
                             operand_ty: elem_ty.clone(),
                             result_ty: MirType::Bool,
-                            line,
                         },
                     );
                     self.terminate(Terminator::Branch {
@@ -552,7 +665,6 @@ impl<'a> FnBuilder<'a> {
                                 rhs: Operand::Copy(Place::local(end_id, elem_ty.clone())),
                                 operand_ty: elem_ty.clone(),
                                 result_ty: MirType::Bool,
-                                line,
                             },
                         );
                         let inc_bb = self.new_block();
@@ -563,16 +675,13 @@ impl<'a> FnBuilder<'a> {
                         });
                         self.switch_to(inc_bb);
                     }
-                    self.emit_assign(
+                    self.emit_checked_binary(
                         Place::local(bind_id, elem_ty.clone()),
-                        Rvalue::Binary {
-                            op: BinaryOp::Add,
-                            lhs: Operand::Copy(Place::local(bind_id, elem_ty.clone())),
-                            rhs: Operand::ConstInt(1, elem_k),
-                            operand_ty: elem_ty.clone(),
-                            result_ty: elem_ty,
-                            line,
-                        },
+                        BinaryOp::Add,
+                        Operand::Copy(Place::local(bind_id, elem_ty.clone())),
+                        Operand::ConstInt(1, elem_k),
+                        elem_ty,
+                        stmt.span,
                     );
                     self.terminate(Terminator::Goto(header_bb));
 
@@ -642,7 +751,6 @@ impl<'a> FnBuilder<'a> {
                             rhs: Operand::Copy(Place::local(len_id, int_ty.clone())),
                             operand_ty: int_ty.clone(),
                             result_ty: MirType::Bool,
-                            line,
                         },
                     );
                     self.terminate(Terminator::Branch {
@@ -652,12 +760,21 @@ impl<'a> FnBuilder<'a> {
                     });
 
                     self.switch_to(body_bb);
+                    let idx_op = Operand::Copy(Place::local(idx_id, int_ty.clone()));
+                    let len_op = Operand::Copy(Place::local(len_id, int_ty.clone()));
+                    self.emit_check(
+                        CheckKind::Bounds,
+                        stmt.span,
+                        CheckFact::InBounds {
+                            index: idx_op.clone(),
+                            len: len_op,
+                        },
+                    );
                     let mut elem_place = iter_place;
                     elem_place.projections.push(Projection::Index {
-                        index: Operand::Copy(Place::local(idx_id, int_ty.clone())),
+                        index: idx_op,
                         elem_ty: elem_ty.clone(),
                         container,
-                        line,
                     });
                     elem_place.ty = elem_ty;
                     let elem_op = if *mutable {
@@ -681,16 +798,13 @@ impl<'a> FnBuilder<'a> {
                     }
 
                     self.switch_to(step_bb);
-                    self.emit_assign(
+                    self.emit_checked_binary(
                         Place::local(idx_id, int_ty.clone()),
-                        Rvalue::Binary {
-                            op: BinaryOp::Add,
-                            lhs: Operand::Copy(Place::local(idx_id, int_ty.clone())),
-                            rhs: Operand::ConstInt(1, IntKind::Int),
-                            operand_ty: int_ty.clone(),
-                            result_ty: int_ty,
-                            line,
-                        },
+                        BinaryOp::Add,
+                        Operand::Copy(Place::local(idx_id, int_ty.clone())),
+                        Operand::ConstInt(1, IntKind::Int),
+                        int_ty,
+                        stmt.span,
                     );
                     self.terminate(Terminator::Goto(header_bb));
 
@@ -794,7 +908,6 @@ impl<'a> FnBuilder<'a> {
     }
 
     fn lower_place(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Place {
-        let line = self.line_index.line_of(expr.span.start);
         match &expr.kind {
             HirExprKind::Local(lid) => {
                 let (mir_id, is_deref) = self.hir_local_map[lid];
@@ -844,11 +957,19 @@ impl<'a> FnBuilder<'a> {
                     MirType::View { elem } => (IndexContainer::View, (**elem).clone()),
                     _ => (IndexContainer::View, lower_type(&expr.ty)),
                 };
+                let len_op = self.container_len_operand(&base, container);
+                self.emit_check(
+                    CheckKind::Bounds,
+                    expr.span,
+                    CheckFact::InBounds {
+                        index: idx_op.clone(),
+                        len: len_op,
+                    },
+                );
                 base.projections.push(Projection::Index {
                     index: idx_op,
                     elem_ty: elem_ty.clone(),
                     container,
-                    line,
                 });
                 base.ty = elem_ty;
                 base
@@ -899,7 +1020,6 @@ impl<'a> FnBuilder<'a> {
     }
 
     fn lower_expr_into(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
-        let line = self.line_index.line_of(expr.span.start);
         match &expr.kind {
             HirExprKind::IntLit(v) => {
                 let k = expr.ty.as_int().unwrap_or(IntKind::Int);
@@ -945,13 +1065,25 @@ impl<'a> FnBuilder<'a> {
             HirExprKind::Unary { op, expr: inner } => {
                 let operand = self.lower_expr_operand(inner, hir_fn);
                 let ty = lower_type(&expr.ty);
+                if *op == UnaryOp::Neg
+                    && let Some(k) = ty.as_int()
+                    && !k.is_wrapping()
+                {
+                    self.emit_check(
+                        CheckKind::Overflow,
+                        expr.span,
+                        CheckFact::NegNoOverflow {
+                            kind: k,
+                            operand: operand.clone(),
+                        },
+                    );
+                }
                 self.emit_assign(
                     dest,
                     Rvalue::Unary {
                         op: *op,
                         operand,
                         ty,
-                        line,
                     },
                 );
             }
@@ -1011,18 +1143,7 @@ impl<'a> FnBuilder<'a> {
                 let lhs_op = self.lower_expr_operand(lhs, hir_fn);
                 let rhs_op = self.lower_expr_operand(rhs, hir_fn);
                 let operand_ty = lower_type(&lhs.ty);
-                let result_ty = lower_type(&expr.ty);
-                self.emit_assign(
-                    dest,
-                    Rvalue::Binary {
-                        op: *op,
-                        lhs: lhs_op,
-                        rhs: rhs_op,
-                        operand_ty,
-                        result_ty,
-                        line,
-                    },
-                );
+                self.emit_checked_binary(dest, *op, lhs_op, rhs_op, operand_ty, expr.span);
             }
             HirExprKind::Widen {
                 expr: inner,
@@ -1045,13 +1166,26 @@ impl<'a> FnBuilder<'a> {
                 to,
             } => {
                 let operand = self.lower_expr_operand(inner, hir_fn);
+                if from != to
+                    && !to.is_wrapping()
+                    && (from.min_value() < to.min_value() || from.max_value() > to.max_value())
+                {
+                    self.emit_check(
+                        CheckKind::ConvRange,
+                        expr.span,
+                        CheckFact::InIntRange {
+                            value: operand.clone(),
+                            from: *from,
+                            to: *to,
+                        },
+                    );
+                }
                 self.emit_assign(
                     dest,
                     Rvalue::Convert {
                         operand,
                         from: *from,
                         to: *to,
-                        line,
                     },
                 );
             }
@@ -1084,10 +1218,24 @@ impl<'a> FnBuilder<'a> {
                     MirType::View { elem } => (IndexContainer::View, (**elem).clone()),
                     _ => (IndexContainer::View, MirType::Int(IntKind::Int)),
                 };
-                let start_op = start
+                let len_op = self.container_len_operand(&place, container);
+                let start_op = start.as_deref().map_or_else(
+                    || Operand::ConstInt(0, IntKind::Int),
+                    |s| self.lower_expr_operand(s, hir_fn),
+                );
+                let end_op = end
                     .as_deref()
-                    .map(|s| self.lower_expr_operand(s, hir_fn));
-                let end_op = end.as_deref().map(|e| self.lower_expr_operand(e, hir_fn));
+                    .map_or_else(|| len_op.clone(), |e| self.lower_expr_operand(e, hir_fn));
+                self.emit_check(
+                    CheckKind::Bounds,
+                    expr.span,
+                    CheckFact::SliceInBounds {
+                        start: start_op.clone(),
+                        end: end_op.clone(),
+                        len: len_op,
+                        inclusive: *inclusive,
+                    },
+                );
                 self.emit_assign(
                     dest,
                     Rvalue::Slice {
@@ -1097,7 +1245,6 @@ impl<'a> FnBuilder<'a> {
                         start: start_op,
                         end: end_op,
                         inclusive: *inclusive,
-                        line,
                     },
                 );
             }

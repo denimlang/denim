@@ -1,6 +1,6 @@
 use proto_sema::check;
 
-use crate::{MirStmt, Terminator, lower};
+use crate::{CheckFact, CheckKind, MirStmt, Terminator, lower};
 
 #[test]
 fn lowers_m1_sum_program_to_cfg_mir() {
@@ -26,6 +26,17 @@ fn main(env: Env) {
     // Entry + header + body + step + exit = 5 basic blocks
     assert_eq!(main_fn.blocks.len(), 5);
     assert!(matches!(main_fn.blocks[1].terminator, Terminator::Branch { .. }));
+    // Body has an explicit Overflow check before `total += i`.
+    assert!(matches!(
+        &main_fn.blocks[2].stmts[0],
+        MirStmt::Check {
+            kind: CheckKind::Overflow,
+            line: 4,
+            fact,
+            ..
+        } if matches!(fact.as_ref(), CheckFact::ArithNoOverflow { .. })
+    ));
+    assert!(matches!(main_fn.blocks[2].stmts[1], MirStmt::Assign { .. }));
     assert!(
         main_fn.blocks[4]
             .stmts
@@ -33,4 +44,35 @@ fn main(env: Env) {
             .any(|s| matches!(s, MirStmt::Print { parts } if parts.len() == 2))
     );
     assert!(matches!(main_fn.blocks[4].terminator, Terminator::Return(None)));
+}
+
+#[test]
+fn emits_explicit_check_statements_for_all_five_check_kinds() {
+    let src = "\
+fn all_checks(xs: []int, i: int, d: int, sh: int, big: i64) -> u8 {
+    x := xs[i]
+    q := x / d
+    s := q << sh
+    return u8(big) + u8(s)
+}
+";
+    let sema = check(src);
+    assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
+    let mir = lower("checks.pk", src, &sema.module);
+    let f = &mir.functions[0];
+
+    let checks: Vec<(CheckKind, String)> = f.blocks[0]
+        .stmts
+        .iter()
+        .filter_map(|s| match s {
+            MirStmt::Check { kind, fact, .. } => Some((*kind, fact.describe(f))),
+            _ => None,
+        })
+        .collect();
+
+    assert!(checks.iter().any(|(k, desc)| *k == CheckKind::Bounds && desc.contains("i <")));
+    assert!(checks.iter().any(|(k, desc)| *k == CheckKind::DivZero && desc == "d != 0"));
+    assert!(checks.iter().any(|(k, desc)| *k == CheckKind::ShiftRange && desc == "0 <= sh < 32"));
+    assert!(checks.iter().any(|(k, desc)| *k == CheckKind::ConvRange && desc == "big in u8"));
+    assert!(checks.iter().any(|(k, desc)| *k == CheckKind::Overflow && desc.contains("<<")));
 }

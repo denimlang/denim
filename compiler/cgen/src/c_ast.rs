@@ -21,20 +21,20 @@ pub struct CFile {
     pub functions: Vec<CFn>,
 }
 
-/// On-demand `static inline` runtime helpers emitted only when referenced.
+/// On-demand `static inline void` runtime check helpers emitted only when referenced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RuntimeHelper {
-    Add(IntKind),
-    Sub(IntKind),
-    Mul(IntKind),
-    Div(IntKind),
-    Rem(IntKind),
-    Neg(IntKind),
-    Shl(IntKind),
-    Shr(IntKind),
-    Convert { from: IntKind, to: IntKind },
-    Bounds,
-    SliceCheck,
+    CheckAdd(IntKind),
+    CheckSub(IntKind),
+    CheckMul(IntKind),
+    CheckNeg(IntKind),
+    CheckDivZero { kind: IntKind, is_rem: bool },
+    CheckDivOverflow(IntKind),
+    CheckShiftRange(IntKind),
+    CheckShlOverflow(IntKind),
+    CheckConvert { from: IntKind, to: IntKind },
+    CheckBounds,
+    CheckSlice,
 }
 
 /// A C11 `typedef struct { ... } Name;` declaration.
@@ -102,6 +102,8 @@ pub enum CStmt {
         lhs: CExpr,
         rhs: CExpr,
     },
+    /// Runtime trap check lowered directly from `MirStmt::Check`.
+    Check(Box<CCheck>),
     Expr(CExpr),
     Goto(String),
     IfGoto {
@@ -127,6 +129,75 @@ pub enum CStmt {
     },
 }
 
+/// One runtime check statement emitted before an unchecked op.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CCheck {
+    ArithOverflow {
+        op: CWrapOp,
+        kind: IntKind,
+        lhs: CExpr,
+        rhs: CExpr,
+        file: String,
+        line: u32,
+    },
+    NegOverflow {
+        kind: IntKind,
+        expr: CExpr,
+        file: String,
+        line: u32,
+    },
+    DivZero {
+        kind: IntKind,
+        divisor: CExpr,
+        is_rem: bool,
+        file: String,
+        line: u32,
+    },
+    DivOverflow {
+        kind: IntKind,
+        lhs: CExpr,
+        rhs: CExpr,
+        file: String,
+        line: u32,
+    },
+    ShiftRange {
+        kind: IntKind,
+        shift: CExpr,
+        shift_unsigned64: bool,
+        file: String,
+        line: u32,
+    },
+    ShlOverflow {
+        kind: IntKind,
+        lhs: CExpr,
+        rhs: CExpr,
+        rhs_unsigned64: bool,
+        file: String,
+        line: u32,
+    },
+    ConvRange {
+        expr: CExpr,
+        from: IntKind,
+        to: IntKind,
+        file: String,
+        line: u32,
+    },
+    Bounds {
+        index: CExpr,
+        len: CExpr,
+        file: String,
+        line: u32,
+    },
+    SliceBounds {
+        start: CExpr,
+        end: CExpr,
+        len: CExpr,
+        inclusive: bool,
+        file: String,
+        line: u32,
+    },
+}
+
 /// One piece of a `printf` format string (literal text or `<inttypes.h>` macro).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CFmtPart {
@@ -143,17 +214,14 @@ pub enum CInit {
     ArrayElems(Vec<CInit>),
 }
 
-/// Checked arithmetic operators (always emitted through overflow-checking helpers).
+/// Division/remainder operators (always preceded by `CStmt::Check` in MIR).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CArithOp {
-    Add,
-    Sub,
-    Mul,
+pub enum CDivOp {
     Div,
     Rem,
 }
 
-/// Wrapping arithmetic operators (strictly for `w8`..`w64`).
+/// Unsigned-modular arithmetic operators (`+`, `-`, `*`) — never trigger C signed-overflow UB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CWrapOp {
     Add,
@@ -161,7 +229,7 @@ pub enum CWrapOp {
     Mul,
 }
 
-/// Checked shift operators (always emitted through shift-range-checking helpers).
+/// Shift operators (preceded by `CStmt::Check` in MIR; `Shl` uses unsigned shift in C).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CShiftOp {
     Shl,
@@ -210,53 +278,41 @@ pub enum CExpr {
         rhs: Box<CExpr>,
         kind: IntKind,
     },
-    CheckedNeg {
+    /// Unsigned two's-complement negation (never triggers C signed-overflow UB).
+    WrapNeg {
         kind: IntKind,
         expr: Box<CExpr>,
-        file: String,
-        line: u32,
     },
-    CheckedArith {
-        op: CArithOp,
-        kind: IntKind,
-        lhs: Box<CExpr>,
-        rhs: Box<CExpr>,
-        file: String,
-        line: u32,
-    },
+    /// Unsigned two's-complement `+`, `-`, `*` (never triggers C signed-overflow UB).
     WrapArith {
         op: CWrapOp,
         kind: IntKind,
         lhs: Box<CExpr>,
         rhs: Box<CExpr>,
     },
-    CheckedShift {
+    /// Unchecked division/remainder (preceded by `CStmt::Check` in MIR).
+    DivRem {
+        op: CDivOp,
+        kind: IntKind,
+        lhs: Box<CExpr>,
+        rhs: Box<CExpr>,
+    },
+    /// Unchecked shift (preceded by `CStmt::Check` in MIR; `Shl` uses unsigned shift).
+    Shift {
         op: CShiftOp,
         kind: IntKind,
         lhs: Box<CExpr>,
         rhs: Box<CExpr>,
-        rhs_unsigned64: bool,
-        file: String,
-        line: u32,
     },
-    Widen {
+    /// Integer cast (widening or post-check narrowing).
+    IntCast {
         expr: Box<CExpr>,
         to: IntKind,
     },
-    CheckedConvert {
-        expr: Box<CExpr>,
-        from: IntKind,
-        to: IntKind,
-        file: String,
-        line: u32,
-    },
-    /// Always prints as `arr[proto_rt_bounds(index, len, file, line)]`.
-    BoundsIndex {
+    /// Unchecked array/pointer indexing (preceded by `CStmt::Check(Bounds)` in MIR).
+    Index {
         arr: Box<CExpr>,
         index: Box<CExpr>,
-        len: Box<CExpr>,
-        file: String,
-        line: u32,
     },
     Field {
         base: Box<CExpr>,
@@ -279,15 +335,13 @@ pub enum CExpr {
         else_expr: Box<CExpr>,
     },
     StrLen(Box<CExpr>),
-    /// Computes checked slice view `(proto_rt_view_T){ .data = ptr + lo, .len = hi - lo }`.
+    /// Computes slice view `(proto_rt_view_T){ .data = ptr + start, .len = hi - start }`
+    /// (preceded by `CStmt::Check(SliceBounds)` in MIR).
     SliceConstruct {
         view_ty: CType,
         data_ptr: Box<CExpr>,
-        container_len: Box<CExpr>,
         start: Box<CExpr>,
         end: Box<CExpr>,
         inclusive: bool,
-        file: String,
-        line: u32,
     },
 }

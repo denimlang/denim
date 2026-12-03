@@ -93,10 +93,9 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         exit(1);
     }
 
-    static inline int32_t proto_rt_add_int(int32_t a, int32_t b, const char *file, int32_t line) {
+    static inline void proto_rt_check_add_int(int32_t a, int32_t b, const char *file, int32_t line) {
         int32_t out = 0;
         if (__builtin_add_overflow(a, b, &out)) { proto_rt_trap(file, line, "integer overflow"); }
-        return out;
     }
 
     typedef struct { uint8_t _unused; } proto_rt_Env;
@@ -116,8 +115,10 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         _t1 = (v_i_2 < _t0);
         if (_t1) { goto bb2; } else { goto bb4; }
     bb2:
-        v_total_1 = proto_rt_add_int(v_total_1, v_i_2, "sum.pk", 4);
-        v_i_2 = proto_rt_add_int(v_i_2, 1, "sum.pk", 3);
+        proto_rt_check_add_int(v_total_1, v_i_2, "sum.pk", 4);
+        v_total_1 = (int32_t)((uint32_t)v_total_1 + (uint32_t)v_i_2);
+        proto_rt_check_add_int(v_i_2, 1, "sum.pk", 3);
+        v_i_2 = (int32_t)((uint32_t)v_i_2 + (uint32_t)1);
         goto bb1;
     bb4:
         printf("sum is %" PRId32 "\n", v_total_1);

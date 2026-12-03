@@ -1,7 +1,7 @@
 //! Mid-level IR (MIR) data structures for M1.
 
 use proto_sema::hir::ConstValue;
-use proto_sema::{BinaryOp, ConstId, FnId, IntKind, StructId, UnaryOp};
+use proto_sema::{BinaryOp, ConstId, FnId, IntKind, Span, StructId, UnaryOp};
 
 /// Identifier of a basic block within a MIR function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -196,7 +196,6 @@ pub enum Projection {
         index: Operand,
         elem_ty: MirType,
         container: IndexContainer,
-        line: u32,
     },
 }
 
@@ -212,6 +211,9 @@ pub enum Operand {
 }
 
 /// A right-hand side computation assigned to a `Place`.
+///
+/// Operations here are unchecked: any safety obligation is emitted beforehand as
+/// a `MirStmt::Check` so later proof passes can discharge and delete checks cleanly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rvalue {
     Use(Operand),
@@ -219,7 +221,6 @@ pub enum Rvalue {
         op: UnaryOp,
         operand: Operand,
         ty: MirType,
-        line: u32,
     },
     Binary {
         op: BinaryOp,
@@ -227,7 +228,6 @@ pub enum Rvalue {
         rhs: Operand,
         operand_ty: MirType,
         result_ty: MirType,
-        line: u32,
     },
     Widen {
         operand: Operand,
@@ -238,7 +238,6 @@ pub enum Rvalue {
         operand: Operand,
         from: IntKind,
         to: IntKind,
-        line: u32,
     },
     ArrayToView {
         place: Place,
@@ -249,10 +248,9 @@ pub enum Rvalue {
         place: Place,
         container: IndexContainer,
         elem_ty: MirType,
-        start: Option<Operand>,
-        end: Option<Operand>,
+        start: Operand,
+        end: Operand,
         inclusive: bool,
-        line: u32,
     },
     Len {
         place: Place,
@@ -272,6 +270,160 @@ pub enum Rvalue {
     },
 }
 
+/// Kind of proof obligation / runtime check in MIR (`plan.md` §4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CheckKind {
+    Overflow,
+    Bounds,
+    DivZero,
+    ShiftRange,
+    ConvRange,
+}
+
+/// Structured safety fact that a `MirStmt::Check` requires to hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckFact {
+    /// `lhs <op> rhs` fits in `kind` (for non-wrapping `+`, `-`, `*`).
+    ArithNoOverflow {
+        op: BinaryOp,
+        kind: IntKind,
+        lhs: Operand,
+        rhs: Operand,
+    },
+    /// `-operand` fits in `kind` (`operand != MIN`).
+    NegNoOverflow {
+        kind: IntKind,
+        operand: Operand,
+    },
+    /// `!(lhs == MIN && rhs == -1)` for signed `/` or `%`.
+    DivNoOverflow {
+        kind: IntKind,
+        lhs: Operand,
+        rhs: Operand,
+    },
+    /// `lhs << rhs` fits in `kind` (for non-wrapping left shift, given `0 <= rhs < width`).
+    ShlNoOverflow {
+        kind: IntKind,
+        lhs: Operand,
+        rhs: Operand,
+    },
+    /// `divisor != 0` (`is_rem` distinguishes remainder from division).
+    NonZero {
+        kind: IntKind,
+        divisor: Operand,
+        is_rem: bool,
+    },
+    /// `0 <= shift && shift < kind.bit_width()`.
+    ShiftInRange {
+        kind: IntKind,
+        shift: Operand,
+    },
+    /// `0 <= index && index < len`.
+    InBounds {
+        index: Operand,
+        len: Operand,
+    },
+    /// Slice bounds within `0..=len` (`0 <= start <= hi <= len`).
+    SliceInBounds {
+        start: Operand,
+        end: Operand,
+        len: Operand,
+        inclusive: bool,
+    },
+    /// `to.min() <= value && value <= to.max()`.
+    InIntRange {
+        value: Operand,
+        from: IntKind,
+        to: IntKind,
+    },
+}
+
+impl CheckFact {
+    /// Formats this fact in readable form (e.g. `0 <= i && i < len`, `b != 0`).
+    #[must_use]
+    pub fn describe(&self, f: &MirFn) -> String {
+        match self {
+            Self::ArithNoOverflow { op, kind, lhs, rhs } => format!(
+                "{} {} {} in {}",
+                fmt_operand(f, lhs),
+                op.as_str(),
+                fmt_operand(f, rhs),
+                kind.name()
+            ),
+            Self::NegNoOverflow { kind, operand } => {
+                format!("-{} in {}", fmt_operand(f, operand), kind.name())
+            }
+            Self::DivNoOverflow { kind, lhs, rhs } => format!(
+                "{} / {} in {}",
+                fmt_operand(f, lhs),
+                fmt_operand(f, rhs),
+                kind.name()
+            ),
+            Self::ShlNoOverflow { kind, lhs, rhs } => format!(
+                "{} << {} in {}",
+                fmt_operand(f, lhs),
+                fmt_operand(f, rhs),
+                kind.name()
+            ),
+            Self::NonZero { divisor, .. } => format!("{} != 0", fmt_operand(f, divisor)),
+            Self::ShiftInRange { kind, shift } => {
+                format!("0 <= {} < {}", fmt_operand(f, shift), kind.bit_width())
+            }
+            Self::InBounds { index, len } => {
+                let i = fmt_operand(f, index);
+                format!("0 <= {i} && {i} < {}", fmt_operand(f, len))
+            }
+            Self::SliceInBounds {
+                start,
+                end,
+                len,
+                inclusive,
+            } => {
+                let s = fmt_operand(f, start);
+                let e = fmt_operand(f, end);
+                let l = fmt_operand(f, len);
+                if *inclusive {
+                    format!("0 <= {s} && {s} <= {e} && {e} < {l}")
+                } else {
+                    format!("0 <= {s} && {s} <= {e} && {e} <= {l}")
+                }
+            }
+            Self::InIntRange { value, to, .. } => {
+                format!("{} in {}", fmt_operand(f, value), to.name())
+            }
+        }
+    }
+}
+
+fn fmt_operand(f: &MirFn, op: &Operand) -> String {
+    match op {
+        Operand::Copy(p) => fmt_place(f, p),
+        Operand::ConstInt(v, _) => v.to_string(),
+        Operand::ConstBool(b) => b.to_string(),
+        Operand::ConstString(s) => format!("{s:?}"),
+        Operand::ConstRef(cid) => format!("const#{}", cid.0),
+        Operand::AddrOf(p) => format!("&{}", fmt_place(f, p)),
+    }
+}
+
+fn fmt_place(f: &MirFn, p: &Place) -> String {
+    let mut s = match p.base {
+        PlaceBase::Local(id) => f.locals[id.0].name.clone(),
+        PlaceBase::Deref(id) => format!("*{}", f.locals[id.0].name),
+    };
+    for proj in &p.projections {
+        match proj {
+            Projection::Field { field_idx, .. } => {
+                s.push_str(&format!(".{field_idx}"));
+            }
+            Projection::Index { index, .. } => {
+                s.push_str(&format!("[{}]", fmt_operand(f, index)));
+            }
+        }
+    }
+    s
+}
+
 /// One piece of a `Print` statement (`env.out.print(...)`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MirPrintPart {
@@ -285,6 +437,13 @@ pub enum MirStmt {
     Assign {
         place: Place,
         rvalue: Box<Rvalue>,
+    },
+    /// Named proof obligation / runtime check placed before an unchecked op.
+    Check {
+        kind: CheckKind,
+        span: Span,
+        line: u32,
+        fact: Box<CheckFact>,
     },
     Call {
         dest: Option<Place>,

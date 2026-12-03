@@ -3,15 +3,15 @@
 use std::collections::{BTreeSet, HashSet};
 
 use proto_mir::{
-    BinaryOp, BlockId, IndexContainer, LenContainer, MirConstInit, MirFn, MirLocalId, MirModule,
-    MirPrintPart, MirStmt, MirType, Operand, Place, PlaceBase, Projection, Rvalue, Terminator,
-    UnaryOp,
+    BinaryOp, BlockId, CheckFact, IndexContainer, LenContainer, MirConstInit, MirFn, MirLocalId,
+    MirModule, MirPrintPart, MirStmt, MirType, Operand, Place, PlaceBase, Projection, Rvalue,
+    Terminator, UnaryOp,
 };
 use proto_sema::{FnId, IntKind, StructId};
 
 use crate::c_ast::{
-    CArithOp, CBitOp, CCmpOp, CExpr, CFile, CFmtPart, CFn, CFnProto, CGlobal, CInit, CShiftOp,
-    CStmt, CType, CTypedef, CTypedefKind, CWrapOp, RuntimeHelper,
+    CBitOp, CCheck, CCmpOp, CDivOp, CExpr, CFile, CFmtPart, CFn, CFnProto, CGlobal, CInit,
+    CShiftOp, CStmt, CType, CTypedef, CTypedefKind, CWrapOp, RuntimeHelper,
 };
 
 /// Builds a safe C11 AST (`CFile`) from a `MirModule`.
@@ -413,6 +413,10 @@ impl<'a> Emitter<'a> {
                 let rhs = self.emit_rvalue(f, rvalue, &place.ty);
                 out.push(CStmt::Assign { lhs, rhs });
             }
+            MirStmt::Check { line, fact, .. } => {
+                let check = self.emit_check(f, *line, fact);
+                out.push(CStmt::Check(Box::new(check)));
+            }
             MirStmt::Call { dest, callee, args } => {
                 let c_args = args.iter().map(|a| self.emit_operand(f, a)).collect();
                 let call = CExpr::Call {
@@ -448,7 +452,7 @@ impl<'a> Emitter<'a> {
                                         IntKind::I8 | IntKind::I16 => {
                                             fmt_parts.push(CFmtPart::Literal("%".to_string()));
                                             fmt_parts.push(CFmtPart::Macro("PRId32"));
-                                            args.push(CExpr::Widen {
+                                            args.push(CExpr::IntCast {
                                                 expr: Box::new(expr),
                                                 to: IntKind::I32,
                                             });
@@ -466,7 +470,7 @@ impl<'a> Emitter<'a> {
                                         IntKind::U8 | IntKind::U16 | IntKind::W8 | IntKind::W16 => {
                                             fmt_parts.push(CFmtPart::Literal("%".to_string()));
                                             fmt_parts.push(CFmtPart::Macro("PRIu32"));
-                                            args.push(CExpr::Widen {
+                                            args.push(CExpr::IntCast {
                                                 expr: Box::new(expr),
                                                 to: IntKind::U32,
                                             });
@@ -502,6 +506,132 @@ impl<'a> Emitter<'a> {
                 }
                 fmt_parts.push(CFmtPart::Literal("\n".to_string()));
                 out.push(CStmt::Printf { fmt_parts, args });
+            }
+        }
+    }
+
+    fn emit_check(&mut self, f: &MirFn, line: u32, fact: &CheckFact) -> CCheck {
+        let file = self.mir.file_name.clone();
+        match fact {
+            CheckFact::ArithNoOverflow { op, kind, lhs, rhs } => {
+                let (wop, helper) = match op {
+                    BinaryOp::Add => (CWrapOp::Add, RuntimeHelper::CheckAdd(*kind)),
+                    BinaryOp::Sub => (CWrapOp::Sub, RuntimeHelper::CheckSub(*kind)),
+                    BinaryOp::Mul => (CWrapOp::Mul, RuntimeHelper::CheckMul(*kind)),
+                    _ => unreachable!(),
+                };
+                self.helpers.insert(helper);
+                CCheck::ArithOverflow {
+                    op: wop,
+                    kind: *kind,
+                    lhs: self.emit_operand(f, lhs),
+                    rhs: self.emit_operand(f, rhs),
+                    file,
+                    line,
+                }
+            }
+            CheckFact::NegNoOverflow { kind, operand } => {
+                self.helpers.insert(RuntimeHelper::CheckNeg(*kind));
+                CCheck::NegOverflow {
+                    kind: *kind,
+                    expr: self.emit_operand(f, operand),
+                    file,
+                    line,
+                }
+            }
+            CheckFact::DivNoOverflow { kind, lhs, rhs } => {
+                self.helpers.insert(RuntimeHelper::CheckDivOverflow(*kind));
+                CCheck::DivOverflow {
+                    kind: *kind,
+                    lhs: self.emit_operand(f, lhs),
+                    rhs: self.emit_operand(f, rhs),
+                    file,
+                    line,
+                }
+            }
+            CheckFact::ShlNoOverflow { kind, lhs, rhs } => {
+                self.helpers.insert(RuntimeHelper::CheckShlOverflow(*kind));
+                let rhs_unsigned64 = matches!(
+                    operand_int_kind(f, rhs),
+                    Some(IntKind::U64 | IntKind::W64)
+                );
+                CCheck::ShlOverflow {
+                    kind: *kind,
+                    lhs: self.emit_operand(f, lhs),
+                    rhs: self.emit_operand(f, rhs),
+                    rhs_unsigned64,
+                    file,
+                    line,
+                }
+            }
+            CheckFact::NonZero {
+                kind,
+                divisor,
+                is_rem,
+            } => {
+                self.helpers.insert(RuntimeHelper::CheckDivZero {
+                    kind: *kind,
+                    is_rem: *is_rem,
+                });
+                CCheck::DivZero {
+                    kind: *kind,
+                    divisor: self.emit_operand(f, divisor),
+                    is_rem: *is_rem,
+                    file,
+                    line,
+                }
+            }
+            CheckFact::ShiftInRange { kind, shift } => {
+                self.helpers.insert(RuntimeHelper::CheckShiftRange(*kind));
+                let shift_unsigned64 = matches!(
+                    operand_int_kind(f, shift),
+                    Some(IntKind::U64 | IntKind::W64)
+                );
+                CCheck::ShiftRange {
+                    kind: *kind,
+                    shift: self.emit_operand(f, shift),
+                    shift_unsigned64,
+                    file,
+                    line,
+                }
+            }
+            CheckFact::InBounds { index, len } => {
+                self.helpers.insert(RuntimeHelper::CheckBounds);
+                CCheck::Bounds {
+                    index: self.emit_operand(f, index),
+                    len: self.emit_operand(f, len),
+                    file,
+                    line,
+                }
+            }
+            CheckFact::SliceInBounds {
+                start,
+                end,
+                len,
+                inclusive,
+            } => {
+                self.helpers.insert(RuntimeHelper::CheckSlice);
+                CCheck::SliceBounds {
+                    start: self.emit_operand(f, start),
+                    end: self.emit_operand(f, end),
+                    len: self.emit_operand(f, len),
+                    inclusive: *inclusive,
+                    file,
+                    line,
+                }
+            }
+            CheckFact::InIntRange { value, from, to } => {
+                self.helpers.insert(RuntimeHelper::CheckConvert {
+                    from: *from,
+                    to: *to,
+                });
+                CCheck::ConvRange {
+                    expr: self.emit_operand(f, value),
+                    from: *from,
+                    to: *to,
+                    file,
+                    line,
+                }
             }
         }
     }
@@ -544,50 +674,31 @@ impl<'a> Emitter<'a> {
                 Projection::Index {
                     index,
                     container,
-                    line,
                     ..
                 } => {
-                    self.helpers.insert(RuntimeHelper::Bounds);
                     let idx_c = self.emit_operand(f, index);
-                    let (data_expr, len_expr) = match container {
-                        IndexContainer::FixedArray(len) => {
-                            let arr_data = match cur {
-                                CExpr::Deref(inner) => CExpr::Field {
-                                    base: inner,
-                                    name: "data".to_string(),
-                                    via_ptr: true,
-                                },
-                                other => CExpr::Field {
-                                    base: Box::new(other),
-                                    name: "data".to_string(),
-                                    via_ptr: false,
-                                },
-                            };
-                            (
-                                arr_data,
-                                CExpr::IntLit(i128::try_from(*len).unwrap_or(0), IntKind::Int),
-                            )
-                        }
-                        IndexContainer::View => {
-                            let view_data = CExpr::Field {
-                                base: Box::new(cur.clone()),
+                    let data_expr = match container {
+                        IndexContainer::FixedArray(_) => match cur {
+                            CExpr::Deref(inner) => CExpr::Field {
+                                base: inner,
+                                name: "data".to_string(),
+                                via_ptr: true,
+                            },
+                            other => CExpr::Field {
+                                base: Box::new(other),
                                 name: "data".to_string(),
                                 via_ptr: false,
-                            };
-                            let view_len = CExpr::Field {
-                                base: Box::new(cur),
-                                name: "len".to_string(),
-                                via_ptr: false,
-                            };
-                            (view_data, view_len)
-                        }
+                            },
+                        },
+                        IndexContainer::View => CExpr::Field {
+                            base: Box::new(cur),
+                            name: "data".to_string(),
+                            via_ptr: false,
+                        },
                     };
-                    cur = CExpr::BoundsIndex {
+                    cur = CExpr::Index {
                         arr: Box::new(data_expr),
                         index: Box::new(idx_c),
-                        len: Box::new(len_expr),
-                        file: self.mir.file_name.clone(),
-                        line: *line,
                     };
                 }
             }
@@ -619,12 +730,7 @@ impl<'a> Emitter<'a> {
     fn emit_rvalue(&mut self, f: &MirFn, rv: &Rvalue, dest_ty: &MirType) -> CExpr {
         match rv {
             Rvalue::Use(op) => self.emit_operand(f, op),
-            Rvalue::Unary {
-                op,
-                operand,
-                ty,
-                line,
-            } => {
+            Rvalue::Unary { op, operand, ty } => {
                 let inner = self.emit_operand(f, operand);
                 match op {
                     UnaryOp::Not => CExpr::BoolNot(Box::new(inner)),
@@ -632,16 +738,10 @@ impl<'a> Emitter<'a> {
                         expr: Box::new(inner),
                         kind: ty.as_int().unwrap_or(IntKind::Int),
                     },
-                    UnaryOp::Neg => {
-                        let k = ty.as_int().unwrap_or(IntKind::Int);
-                        self.helpers.insert(RuntimeHelper::Neg(k));
-                        CExpr::CheckedNeg {
-                            kind: k,
-                            expr: Box::new(inner),
-                            file: self.mir.file_name.clone(),
-                            line: *line,
-                        }
-                    }
+                    UnaryOp::Neg => CExpr::WrapNeg {
+                        kind: ty.as_int().unwrap_or(IntKind::Int),
+                        expr: Box::new(inner),
+                    },
                 }
             }
             Rvalue::Binary {
@@ -650,7 +750,6 @@ impl<'a> Emitter<'a> {
                 rhs,
                 operand_ty,
                 result_ty,
-                line,
             } => {
                 let lhs_c = self.emit_operand(f, lhs);
                 let rhs_c = self.emit_operand(f, rhs);
@@ -713,65 +812,44 @@ impl<'a> Emitter<'a> {
                     BinaryOp::Shl | BinaryOp::Shr => {
                         let k = result_ty.as_int().unwrap_or(IntKind::Int);
                         let sop = if *op == BinaryOp::Shl {
-                            self.helpers.insert(RuntimeHelper::Shl(k));
                             CShiftOp::Shl
                         } else {
-                            self.helpers.insert(RuntimeHelper::Shr(k));
                             CShiftOp::Shr
                         };
-                        let rhs_unsigned64 = matches!(
-                            operand_int_kind(f, rhs),
-                            Some(IntKind::U64 | IntKind::W64)
-                        );
-                        CExpr::CheckedShift {
+                        CExpr::Shift {
                             op: sop,
                             kind: k,
                             lhs: Box::new(lhs_c),
                             rhs: Box::new(rhs_c),
-                            rhs_unsigned64,
-                            file: self.mir.file_name.clone(),
-                            line: *line,
                         }
                     }
-                    BinaryOp::Add
-                    | BinaryOp::Sub
-                    | BinaryOp::Mul
-                    | BinaryOp::Div
-                    | BinaryOp::Rem => {
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
                         let k = result_ty.as_int().unwrap_or(IntKind::Int);
-                        if k.is_wrapping()
-                            && matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul)
-                        {
-                            let wop = match op {
-                                BinaryOp::Add => CWrapOp::Add,
-                                BinaryOp::Sub => CWrapOp::Sub,
-                                BinaryOp::Mul => CWrapOp::Mul,
-                                _ => unreachable!(),
-                            };
-                            CExpr::WrapArith {
-                                op: wop,
-                                kind: k,
-                                lhs: Box::new(lhs_c),
-                                rhs: Box::new(rhs_c),
-                            }
+                        let wop = match op {
+                            BinaryOp::Add => CWrapOp::Add,
+                            BinaryOp::Sub => CWrapOp::Sub,
+                            BinaryOp::Mul => CWrapOp::Mul,
+                            _ => unreachable!(),
+                        };
+                        CExpr::WrapArith {
+                            op: wop,
+                            kind: k,
+                            lhs: Box::new(lhs_c),
+                            rhs: Box::new(rhs_c),
+                        }
+                    }
+                    BinaryOp::Div | BinaryOp::Rem => {
+                        let k = result_ty.as_int().unwrap_or(IntKind::Int);
+                        let dop = if *op == BinaryOp::Div {
+                            CDivOp::Div
                         } else {
-                            let (aop, helper) = match op {
-                                BinaryOp::Add => (CArithOp::Add, RuntimeHelper::Add(k)),
-                                BinaryOp::Sub => (CArithOp::Sub, RuntimeHelper::Sub(k)),
-                                BinaryOp::Mul => (CArithOp::Mul, RuntimeHelper::Mul(k)),
-                                BinaryOp::Div => (CArithOp::Div, RuntimeHelper::Div(k)),
-                                BinaryOp::Rem => (CArithOp::Rem, RuntimeHelper::Rem(k)),
-                                _ => unreachable!(),
-                            };
-                            self.helpers.insert(helper);
-                            CExpr::CheckedArith {
-                                op: aop,
-                                kind: k,
-                                lhs: Box::new(lhs_c),
-                                rhs: Box::new(rhs_c),
-                                file: self.mir.file_name.clone(),
-                                line: *line,
-                            }
+                            CDivOp::Rem
+                        };
+                        CExpr::DivRem {
+                            op: dop,
+                            kind: k,
+                            lhs: Box::new(lhs_c),
+                            rhs: Box::new(rhs_c),
                         }
                     }
                     BinaryOp::And | BinaryOp::Or => {
@@ -782,29 +860,19 @@ impl<'a> Emitter<'a> {
             }
             Rvalue::Widen { operand, to, .. } => {
                 let inner = self.emit_operand(f, operand);
-                CExpr::Widen {
+                CExpr::IntCast {
                     expr: Box::new(inner),
                     to: *to,
                 }
             }
-            Rvalue::Convert {
-                operand,
-                from,
-                to,
-                line,
-            } => {
+            Rvalue::Convert { operand, from, to } => {
                 let inner = self.emit_operand(f, operand);
                 if from == to {
                     inner
                 } else {
-                    self.helpers
-                        .insert(RuntimeHelper::Convert { from: *from, to: *to });
-                    CExpr::CheckedConvert {
+                    CExpr::IntCast {
                         expr: Box::new(inner),
-                        from: *from,
                         to: *to,
-                        file: self.mir.file_name.clone(),
-                        line: *line,
                     }
                 }
             }
@@ -848,62 +916,39 @@ impl<'a> Emitter<'a> {
                 start,
                 end,
                 inclusive,
-                line,
                 ..
             } => {
-                self.helpers.insert(RuntimeHelper::SliceCheck);
                 let view_ty = self.lower_type(dest_ty);
                 let base_expr = self.emit_place(f, place);
-                let (data_ptr, container_len) = match container {
-                    IndexContainer::FixedArray(len) => {
-                        let data = match base_expr {
-                            CExpr::Deref(inner) => CExpr::Field {
-                                base: inner,
-                                name: "data".to_string(),
-                                via_ptr: true,
-                            },
-                            other => CExpr::Field {
-                                base: Box::new(other),
-                                name: "data".to_string(),
-                                via_ptr: false,
-                            },
-                        };
-                        (
-                            data,
-                            CExpr::IntLit(i128::try_from(*len).unwrap_or(0), IntKind::Int),
-                        )
-                    }
-                    IndexContainer::View => (
-                        CExpr::Field {
-                            base: Box::new(base_expr.clone()),
+                let data_ptr = match container {
+                    IndexContainer::FixedArray(_) => match base_expr {
+                        CExpr::Deref(inner) => CExpr::Field {
+                            base: inner,
+                            name: "data".to_string(),
+                            via_ptr: true,
+                        },
+                        other => CExpr::Field {
+                            base: Box::new(other),
                             name: "data".to_string(),
                             via_ptr: false,
                         },
-                        CExpr::Field {
-                            base: Box::new(base_expr),
-                            name: "len".to_string(),
-                            via_ptr: false,
-                        },
-                    ),
+                    },
+                    IndexContainer::View => CExpr::Field {
+                        base: Box::new(base_expr),
+                        name: "data".to_string(),
+                        via_ptr: false,
+                    },
                 };
 
-                let start_c = start.as_ref().map_or_else(
-                    || CExpr::IntLit(0, IntKind::Int),
-                    |s| self.emit_operand(f, s),
-                );
-                let end_c = end
-                    .as_ref()
-                    .map_or_else(|| container_len.clone(), |e| self.emit_operand(f, e));
+                let start_c = self.emit_operand(f, start);
+                let end_c = self.emit_operand(f, end);
 
                 CExpr::SliceConstruct {
                     view_ty,
                     data_ptr: Box::new(data_ptr),
-                    container_len: Box::new(container_len),
                     start: Box::new(start_c),
                     end: Box::new(end_c),
                     inclusive: *inclusive,
-                    file: self.mir.file_name.clone(),
-                    line: *line,
                 }
             }
             Rvalue::Len { place, container } => match container {
@@ -1028,6 +1073,7 @@ fn collect_referenced_locals(f: &MirFn) -> HashSet<MirLocalId> {
                     visit_place(place, &mut set);
                     visit_rvalue(rvalue, &mut set);
                 }
+                MirStmt::Check { fact, .. } => visit_check_fact(fact, &mut set),
                 MirStmt::Call { dest, args, .. } => {
                     if let Some(d) = dest {
                         visit_place(d, &mut set);
@@ -1092,12 +1138,8 @@ fn visit_rvalue(rv: &Rvalue, set: &mut HashSet<MirLocalId>) {
             place, start, end, ..
         } => {
             visit_place(place, set);
-            if let Some(s) = start {
-                visit_operand(s, set);
-            }
-            if let Some(e) = end {
-                visit_operand(e, set);
-            }
+            visit_operand(start, set);
+            visit_operand(end, set);
         }
         Rvalue::ArrayLit { elems, .. } => {
             for e in elems {
@@ -1110,5 +1152,31 @@ fn visit_rvalue(rv: &Rvalue, set: &mut HashSet<MirLocalId>) {
             }
         }
         Rvalue::ArrayZero { .. } => {}
+    }
+}
+
+fn visit_check_fact(fact: &CheckFact, set: &mut HashSet<MirLocalId>) {
+    match fact {
+        CheckFact::ArithNoOverflow { lhs, rhs, .. }
+        | CheckFact::DivNoOverflow { lhs, rhs, .. }
+        | CheckFact::ShlNoOverflow { lhs, rhs, .. } => {
+            visit_operand(lhs, set);
+            visit_operand(rhs, set);
+        }
+        CheckFact::NegNoOverflow { operand, .. } => visit_operand(operand, set),
+        CheckFact::NonZero { divisor, .. } => visit_operand(divisor, set),
+        CheckFact::ShiftInRange { shift, .. } => visit_operand(shift, set),
+        CheckFact::InBounds { index, len } => {
+            visit_operand(index, set);
+            visit_operand(len, set);
+        }
+        CheckFact::SliceInBounds {
+            start, end, len, ..
+        } => {
+            visit_operand(start, set);
+            visit_operand(end, set);
+            visit_operand(len, set);
+        }
+        CheckFact::InIntRange { value, .. } => visit_operand(value, set),
     }
 }
