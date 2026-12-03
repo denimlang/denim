@@ -1,0 +1,184 @@
+//! Token definitions for M1 syntax (with all `principles.md` keywords reserved).
+
+use crate::span::Span;
+
+/// A single lexical token with its source span.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+}
+
+impl Token {
+    /// Creates a token with the given kind and span.
+    #[must_use]
+    pub const fn new(kind: TokenKind, span: Span) -> Self {
+        Self { kind, span }
+    }
+}
+
+/// All token kinds recognized by the lexer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenKind {
+    // Active M1 keywords
+    Fn,
+    Struct,
+    Impl,
+    Const,
+    Pub,
+    Mut,
+    If,
+    Else,
+    For,
+    In,
+    Return,
+    Break,
+    Continue,
+    True,
+    False,
+    SelfKw,
+
+    // Reserved keywords from principles.md (for later milestones)
+    Match,
+    Or,
+    Own,
+    Use,
+    With,
+    Defer,
+    Unsafe,
+    Enum,
+    Type,
+
+    // Identifiers and literals
+    Ident(String),
+    IntLit(u128),
+    StringLit(String),
+    /// Opening segment of an interpolated string, from `"` up to the first `{`.
+    InterpStart(String),
+    /// Middle segment of an interpolated string, from `}` up to the next `{`.
+    InterpMid(String),
+    /// Closing segment of an interpolated string, from `}` up to `"`.
+    InterpEnd(String),
+
+    // Arithmetic operators
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    /// `++` recognized so the parser can give a helpful `fix: write i += 1` error.
+    PlusPlus,
+
+    // Bitwise operators
+    Amp,
+    Pipe,
+    Caret,
+    Tilde,
+    Shl,
+    Shr,
+
+    // Boolean operators
+    AmpAmp,
+    PipePipe,
+    Bang,
+
+    // Comparison operators
+    EqEq,
+    BangEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+
+    // Declaration and assignment operators
+    ColonEq,
+    Eq,
+    PlusEq,
+    MinusEq,
+    StarEq,
+    SlashEq,
+    PercentEq,
+    AmpEq,
+    PipeEq,
+    CaretEq,
+    ShlEq,
+    ShrEq,
+
+    // Range operators
+    DotDot,
+    DotDotEq,
+
+    // Punctuation and delimiters
+    Arrow,
+    Dot,
+    Comma,
+    Colon,
+    Question,
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    LBrace,
+    RBrace,
+
+    // Statement terminator (Go's newline rule) and end of input
+    Newline,
+    Eof,
+}
+
+impl TokenKind {
+    /// Returns whether a line break after this token ends a statement (Go's rule).
+    #[must_use]
+    pub const fn can_end_statement(&self) -> bool {
+        matches!(
+            self,
+            Self::Ident(_)
+                | Self::IntLit(_)
+                | Self::StringLit(_)
+                | Self::InterpEnd(_)
+                | Self::True
+                | Self::False
+                | Self::SelfKw
+                | Self::Return
+                | Self::Break
+                | Self::Continue
+                | Self::PlusPlus
+                | Self::RParen
+                | Self::RBracket
+                | Self::RBrace
+        )
+    }
+
+    /// Maps an identifier string to a keyword token kind, if it is one.
+    #[must_use]
+    pub fn keyword_from_str(s: &str) -> Option<Self> {
+        match s {
+            "fn" => Some(Self::Fn),
+            "struct" => Some(Self::Struct),
+            "impl" => Some(Self::Impl),
+            "const" => Some(Self::Const),
+            "pub" => Some(Self::Pub),
+            "mut" => Some(Self::Mut),
+            "if" => Some(Self::If),
+            "else" => Some(Self::Else),
+            "for" => Some(Self::For),
+            "in" => Some(Self::In),
+            "return" => Some(Self::Return),
+            "break" => Some(Self::Break),
+            "continue" => Some(Self::Continue),
+            "true" => Some(Self::True),
+            "false" => Some(Self::False),
+            "self" => Some(Self::SelfKw),
+            "match" => Some(Self::Match),
+            "or" => Some(Self::Or),
+            "own" => Some(Self::Own),
+            "use" => Some(Self::Use),
+            "with" => Some(Self::With),
+            "defer" => Some(Self::Defer),
+            "unsafe" => Some(Self::Unsafe),
+            "enum" => Some(Self::Enum),
+            "type" => Some(Self::Type),
+            _ => None,
+        }
+    }
+}

@@ -18,6 +18,8 @@ proto-mir = { path = "compiler/mir" }
 proto-check = { path = "compiler/check" }
 proto-lower = { path = "compiler/lower" }
 proto-cgen = { path = "compiler/cgen" }
+codespan-reporting = "0.13"
+insta = "1"
 
 # plan.md section 2: no unsafe code in the compiler, Clippy warnings are errors.
 # No external dependency is added without a maintainer's approval.
