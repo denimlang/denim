@@ -1,0 +1,24 @@
+// expect: while=15 inf=25
+fn main(env: Env) {
+    mut n := 5
+    mut while_sum := 0
+    for n > 0 {
+        while_sum += n
+        n -= 1
+    }
+
+    mut k := 0
+    mut inf_sum := 0
+    for {
+        k += 1
+        if k > 10 {
+            break
+        }
+        if (k % 2) == 0 {
+            continue
+        }
+        inf_sum += k
+    }
+
+    env.out.print("while={while_sum} inf={inf_sum}")
+}

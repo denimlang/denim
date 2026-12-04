@@ -1,0 +1,8 @@
+// error-line: 5
+// error-contains: unused local variable `h`
+fn f(x: Option[int]) -> int {
+    return match x {
+        Some(h) { 1 }
+        None { 0 }
+    }
+}

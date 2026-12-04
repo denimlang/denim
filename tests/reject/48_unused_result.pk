@@ -1,0 +1,9 @@
+// error-line: 8
+// error-contains: this `Result` is ignored
+fn parse() -> Result[int, string] {
+    return Ok(1)
+}
+
+fn main() {
+    parse()
+}

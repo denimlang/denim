@@ -1,0 +1,36 @@
+// expect: true true true true false
+// expect: 42 3 42
+// expect: 42 0 7 9 ok
+const A: bool = true
+const B: bool = A
+const C: bool = 1 == 1
+const D: bool = !false
+const F: bool = !A || (2 > 3)
+
+const N: int = 42
+struct P { x: int }
+const S1: P = P{ x: N }
+const ARR: [2]int = [1 + 2, N]
+
+const O1: Option[int] = Some(42)
+const O2: Option[int] = None
+const R1: Result[int, int] = Ok(7)
+const R2: Result[int, int] = Err(9)
+const R3: Result[void, int] = Ok()
+
+fn main(env: Env) {
+    env.out.print("{A} {B} {C} {D} {F}")
+    env.out.print("{S1.x} {ARR[0]} {ARR[1]}")
+    v1 := O1 or 0
+    v2 := O2 or 0
+    r1 := R1 or 0
+    r2 := match R2 {
+        Ok(x) { x }
+        Err(e) { e }
+    }
+    r3 := match R3 {
+        Ok() { "ok" }
+        Err(_) { "err" }
+    }
+    env.out.print("{v1} {v2} {r1} {r2} {r3}")
+}

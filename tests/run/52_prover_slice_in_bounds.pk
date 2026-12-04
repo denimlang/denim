@@ -1,0 +1,19 @@
+// expect: s1=90 s2=0
+fn slice_sum(buf: []int, lo: int, hi: int) -> int {
+    if lo >= 0 && lo <= hi && hi <= buf.len {
+        sub := buf[lo..hi]
+        mut acc := 0
+        for i in 0..sub.len {
+            acc += sub[i]
+        }
+        return acc
+    }
+    return 0
+}
+
+fn main(env: Env) {
+    arr := [10, 20, 30, 40, 50]
+    s1 := slice_sum(arr, 1, 4)
+    s2 := slice_sum(arr, 4, 2)
+    env.out.print("s1={s1} s2={s2}")
+}

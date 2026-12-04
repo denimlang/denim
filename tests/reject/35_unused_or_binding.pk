@@ -1,0 +1,8 @@
+// error-line: 4
+// error-contains: unused local variable `e`
+fn f(r: Result[int, string]) -> int {
+    v := r or e {
+        return 0
+    }
+    return v
+}

@@ -1,0 +1,9 @@
+// error-line: 5
+// error-contains: `or` block must leave
+fn f(opt: Option[int]) -> int {
+    mut y := 0
+    x := opt or {
+        y = 1
+    }
+    return x + y
+}

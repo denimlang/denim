@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: immutable
+fn main() {
+    x := 1
+    x = 2
+}

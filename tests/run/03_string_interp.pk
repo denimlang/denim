@@ -1,0 +1,11 @@
+// expect: n=42 ok=true name=proto sum=7
+// expect: {literal} 100% "quoted" \slash
+fn main(env: Env) {
+    n := 42
+    ok := true
+    name := "proto"
+    a := 3
+    b := 4
+    env.out.print("n={n} ok={ok} name={name} sum={a + b}")
+    env.out.print("\{literal\} 100% \"quoted\" \\slash")
+}

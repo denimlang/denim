@@ -1,0 +1,10 @@
+// error-line: 9
+// error-contains: not `mut`
+fn read(x: int) -> int {
+    return x
+}
+
+fn main() {
+    mut n := 0
+    _ := read(mut n)
+}

@@ -1,5 +1,7 @@
 //! Hand-written recursive-descent and Pratt parser for M1 syntax.
 
+use std::borrow::Cow;
+
 use crate::ast::{
     AssignOp, BinaryOp, Block, CallArg, ConstDecl, EnumDecl, EnumVariant, EnumVariantField, Expr,
     ExprKind, FieldInit, FnDecl, ForKind, ForStmt, GenericType, Ident, IfBranch, IfStmt, ImplBlock,
@@ -182,12 +184,17 @@ impl<'a> Parser<'a> {
     ) {
         let cur = self.current().clone();
         self.aborted_by_unclosed = true;
+        let label = if matches!(cur.kind, TokenKind::Eof) {
+            format!("file ended before {closer_desc} was found")
+        } else {
+            format!(
+                "expected {closer_desc} here, found {}",
+                describe_token(&cur.kind)
+            )
+        };
         self.push_error(
             SyntaxError::new(format!("unclosed {opener_desc}"), cur.span)
-                .with_label(format!(
-                    "expected {closer_desc} here, found {}",
-                    describe_token(&cur.kind)
-                ))
+                .with_label(label)
                 .with_secondary(open_span, open_label)
                 .with_fix(format!("add a closing {closer_desc}")),
         );
@@ -237,22 +244,26 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     fn err_ternary(&mut self, full_span: Span) {
         self.push_error(
-            SyntaxError::new("there is no ternary `? :` operator", full_span).with_fix("use `if`"),
+            SyntaxError::new("there is no ternary `? :` operator", full_span)
+                .with_fix("write `if cond { ... } else { ... }`"),
         );
     }
 
     #[cold]
     #[inline(never)]
     fn err_chained_range(&mut self, span: Span) {
-        self.push_error(SyntaxError::new("range expressions cannot be chained", span));
+        self.push_error(
+            SyntaxError::new("ranges cannot be chained", span)
+                .with_fix("use a single range like `a..b` or `a..=b`"),
+        );
     }
 
     #[cold]
     #[inline(never)]
     fn err_open_inclusive_range(&mut self, span: Span) {
         self.push_error(
-            SyntaxError::new("inclusive range `..=` requires an upper bound", span)
-                .with_fix("write an upper bound after `..=`, or use `..`"),
+            SyntaxError::new("inclusive range `..=` needs an end value", span)
+                .with_fix("write an end value like `0..=n`, or use `..` for an open end"),
         );
     }
 
@@ -324,19 +335,36 @@ impl<'a> Parser<'a> {
     }
 
     fn sync_to_statement_end(&mut self) {
-        while !matches!(
-            self.peek_kind(),
-            TokenKind::Newline
-                | TokenKind::RBrace
-                | TokenKind::Eof
-                | TokenKind::Pub
+        let mut brace_depth = 0usize;
+        while !self.at_eof() {
+            match self.peek_kind() {
+                TokenKind::LBrace => {
+                    brace_depth += 1;
+                    self.pos += 1;
+                }
+                TokenKind::RBrace => {
+                    if brace_depth == 0 {
+                        break;
+                    }
+                    brace_depth -= 1;
+                    self.pos += 1;
+                    if brace_depth == 0 {
+                        break;
+                    }
+                }
+                TokenKind::Newline if brace_depth == 0 => break,
+                TokenKind::Pub
                 | TokenKind::Fn
                 | TokenKind::Struct
                 | TokenKind::Enum
                 | TokenKind::Impl
                 | TokenKind::Const
-        ) {
-            self.pos += 1;
+                    if brace_depth == 0 =>
+                {
+                    break;
+                }
+                _ => self.pos += 1,
+            }
         }
     }
 
@@ -410,12 +438,12 @@ impl<'a> Parser<'a> {
             self.push_error(
                 SyntaxError::new(
                     format!(
-                        "expected end of line after item, found {}",
+                        "expected end of line after declaration, found {}",
                         describe_token(&cur.kind)
                     ),
                     cur.span,
                 )
-                .with_fix("put each item on its own line"),
+                .with_fix("put each declaration on its own line"),
             );
             self.sync_to_statement_end();
             self.skip_newlines();
@@ -445,7 +473,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Const => self.parse_const_decl(vis, vis_span).map(Item::Const),
             _ => {
-                self.err_expected("`fn`, `struct`, `enum`, `impl`, or `const`");
+                self.err_expected("a top-level declaration (`fn`, `struct`, `enum`, `impl`, or `const`)");
                 None
             }
         }
@@ -459,10 +487,13 @@ impl<'a> Parser<'a> {
     ) -> Option<FnDecl> {
         let fn_span = self.expect(&TokenKind::Fn, "`fn`")?;
         let start = vis_span.map_or(fn_span.start, |s| s.start);
-        let name = self.expect_ident("function name")?;
+        let name = self.expect_ident("a function name")?;
 
-        let lparen = self.expect(&TokenKind::LParen, "`(`")?;
-        let (receiver, params) = self.parse_param_list(allow_receiver);
+        let lparen = self.expect(&TokenKind::LParen, "`(` after function name")?;
+        let (receiver, params, param_err) = self.parse_param_list(allow_receiver);
+        if param_err && !self.at(&TokenKind::RParen) {
+            return None;
+        }
         self.expect_closing(
             &TokenKind::RParen,
             "`(`",
@@ -500,10 +531,11 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_param_list(&mut self, allow_receiver: bool) -> (Option<Receiver>, Vec<Param>) {
+    fn parse_param_list(&mut self, allow_receiver: bool) -> (Option<Receiver>, Vec<Param>, bool) {
         let mut receiver = None;
         let mut params = Vec::new();
         let mut first = true;
+        let mut had_error = false;
 
         while !self.at(&TokenKind::RParen) && !self.at_eof() && !self.at_item_start() {
             let is_mut_self =
@@ -518,14 +550,14 @@ impl<'a> Parser<'a> {
                 if !allow_receiver {
                     self.push_error(
                         SyntaxError::new(
-                            "receiver `self` is only allowed on methods inside an `impl` block",
+                            "`self` is only allowed in methods inside an `impl` block",
                             recv_span,
                         )
-                        .with_fix("move this function into an `impl` block or use a named parameter"),
+                        .with_fix("move this function into an `impl` block or give the parameter a name"),
                     );
                 } else if !first {
                     self.push_error(
-                        SyntaxError::new("receiver `self` must be the first parameter", recv_span)
+                        SyntaxError::new("`self` must be the first parameter", recv_span)
                             .with_fix("move `self` to the start of the parameter list"),
                     );
                 } else {
@@ -537,13 +569,16 @@ impl<'a> Parser<'a> {
             } else {
                 let start = self.current().span.start;
                 let mutable = self.eat_span(&TokenKind::Mut).is_some();
-                let Some(name) = self.expect_ident("parameter name") else {
+                let Some(name) = self.expect_ident("a parameter name") else {
+                    had_error = true;
                     break;
                 };
-                if self.expect(&TokenKind::Colon, "`:`").is_none() {
+                if self.expect(&TokenKind::Colon, "`:` before parameter type").is_none() {
+                    had_error = true;
                     break;
                 }
                 let Some(ty) = self.parse_type() else {
+                    had_error = true;
                     break;
                 };
                 let span = Span::new(start, ty.span.end);
@@ -561,7 +596,17 @@ impl<'a> Parser<'a> {
             }
         }
 
-        (receiver, params)
+        if had_error {
+            while !matches!(
+                self.peek_kind(),
+                TokenKind::RParen | TokenKind::LBrace | TokenKind::Newline | TokenKind::Eof
+            ) && !self.at_item_start()
+            {
+                self.pos += 1;
+            }
+        }
+
+        (receiver, params, had_error)
     }
 
     fn parse_struct_decl(
@@ -571,8 +616,8 @@ impl<'a> Parser<'a> {
     ) -> Option<StructDecl> {
         let kw = self.expect(&TokenKind::Struct, "`struct`")?;
         let start = vis_span.map_or(kw.start, |s| s.start);
-        let name = self.expect_ident("struct name")?;
-        let lbrace = self.expect(&TokenKind::LBrace, "`{`")?;
+        let name = self.expect_ident("a struct name")?;
+        let lbrace = self.expect(&TokenKind::LBrace, "`{` to start struct body")?;
         self.skip_newlines();
 
         let mut fields = Vec::new();
@@ -593,12 +638,12 @@ impl<'a> Parser<'a> {
             } else {
                 Visibility::Private
             };
-            let Some(field_name) = self.expect_ident("field name") else {
+            let Some(field_name) = self.expect_ident("a field name") else {
                 self.sync_to_statement_end();
                 self.skip_newlines();
                 continue;
             };
-            if self.expect(&TokenKind::Colon, "`:`").is_none() {
+            if self.expect(&TokenKind::Colon, "`:` before field type").is_none() {
                 self.sync_to_statement_end();
                 self.skip_newlines();
                 continue;
@@ -657,8 +702,8 @@ impl<'a> Parser<'a> {
     ) -> Option<EnumDecl> {
         let kw = self.expect(&TokenKind::Enum, "`enum`")?;
         let start = vis_span.map_or(kw.start, |s| s.start);
-        let name = self.expect_ident("enum name")?;
-        let lbrace = self.expect(&TokenKind::LBrace, "`{`")?;
+        let name = self.expect_ident("an enum name")?;
+        let lbrace = self.expect(&TokenKind::LBrace, "`{` to start enum body")?;
         self.skip_newlines();
 
         let mut variants = Vec::new();
@@ -673,7 +718,7 @@ impl<'a> Parser<'a> {
             ) {
                 break;
             }
-            let Some(vname) = self.expect_ident("enum variant name") else {
+            let Some(vname) = self.expect_ident("a variant name") else {
                 self.sync_to_statement_end();
                 self.skip_newlines();
                 continue;
@@ -682,18 +727,22 @@ impl<'a> Parser<'a> {
             let mut vend = vname.span.end;
             let mut fields = Vec::new();
             if let Some(lparen) = self.eat_span(&TokenKind::LParen) {
+                let mut payload_err = false;
                 while !self.at(&TokenKind::RParen)
                     && !self.at_eof()
                     && !self.at_item_start()
                     && !self.depth_exceeded
                 {
-                    let Some(fname) = self.expect_ident("variant field name") else {
+                    let Some(fname) = self.expect_ident("a field name") else {
+                        payload_err = true;
                         break;
                     };
-                    if self.expect(&TokenKind::Colon, "`:`").is_none() {
+                    if self.expect(&TokenKind::Colon, "`:` before field type").is_none() {
+                        payload_err = true;
                         break;
                     }
                     let Some(fty) = self.parse_type() else {
+                        payload_err = true;
                         break;
                     };
                     let fspan = Span::new(fname.span.start, fty.span.end);
@@ -705,6 +754,18 @@ impl<'a> Parser<'a> {
                     if self.eat_span(&TokenKind::Comma).is_none() {
                         break;
                     }
+                }
+                if payload_err {
+                    while !matches!(
+                        self.peek_kind(),
+                        TokenKind::RParen | TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
+                    ) && !self.at_item_start()
+                    {
+                        self.pos += 1;
+                    }
+                    let _ = self.eat_span(&TokenKind::RParen);
+                    self.skip_newlines();
+                    continue;
                 }
                 let Some(rparen) = self.expect_closing(
                     &TokenKind::RParen,
@@ -763,8 +824,8 @@ impl<'a> Parser<'a> {
 
     fn parse_impl_block(&mut self) -> Option<ImplBlock> {
         let kw = self.expect(&TokenKind::Impl, "`impl`")?;
-        let target = self.expect_ident("type name after `impl`")?;
-        let lbrace = self.expect(&TokenKind::LBrace, "`{`")?;
+        let target = self.expect_ident("a type name after `impl`")?;
+        let lbrace = self.expect(&TokenKind::LBrace, "`{` to start `impl` block")?;
         self.skip_newlines();
 
         let mut methods = Vec::new();
@@ -834,7 +895,7 @@ impl<'a> Parser<'a> {
     ) -> Option<ConstDecl> {
         let kw = self.expect(&TokenKind::Const, "`const`")?;
         let start = vis_span.map_or(kw.start, |s| s.start);
-        let name = self.expect_ident("constant name")?;
+        let name = self.expect_ident("a constant name")?;
 
         let ty = if self.eat_span(&TokenKind::Colon).is_some() {
             Some(self.parse_type()?)
@@ -842,7 +903,7 @@ impl<'a> Parser<'a> {
             None
         };
 
-        self.expect(&TokenKind::Eq, "`=`")?;
+        self.expect(&TokenKind::Eq, "`=` before constant value")?;
         let value = self.parse_expr_checked(true)?;
         let span = Span::new(start, value.span.end);
         Some(ConstDecl {
@@ -902,7 +963,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Ident(_) => self.parse_named_or_generic_type(),
             _ => {
-                self.err_expected("type");
+                self.err_expected("a type");
                 None
             }
         };
@@ -913,21 +974,38 @@ impl<'a> Parser<'a> {
 
     #[inline(never)]
     fn parse_named_or_generic_type(&mut self) -> Option<TypeExpr> {
-        let ident = self.expect_ident("type name")?;
+        let ident = self.expect_ident("a type name")?;
         if let Some(lbracket) = self.eat_span(&TokenKind::LBracket) {
             let mut args = Vec::new();
+            let mut arg_err = false;
             while !self.at(&TokenKind::RBracket)
                 && !self.at_eof()
                 && !self.at_item_start()
                 && !self.depth_exceeded
             {
                 let Some(arg) = self.parse_type() else {
+                    arg_err = true;
                     break;
                 };
                 args.push(arg);
                 if self.eat_span(&TokenKind::Comma).is_none() {
                     break;
                 }
+            }
+            if arg_err {
+                while !matches!(
+                    self.peek_kind(),
+                    TokenKind::RBracket
+                        | TokenKind::RParen
+                        | TokenKind::LBrace
+                        | TokenKind::Newline
+                        | TokenKind::Eof
+                ) && !self.at_item_start()
+                {
+                    self.pos += 1;
+                }
+                let _ = self.eat_span(&TokenKind::RBracket);
+                return None;
             }
             let rbracket = self.expect_closing(
                 &TokenKind::RBracket,
@@ -953,7 +1031,7 @@ impl<'a> Parser<'a> {
     // ---- Blocks and statements --------------------------------------------
 
     fn parse_block(&mut self) -> Option<Block> {
-        let lbrace = self.expect(&TokenKind::LBrace, "`{`")?;
+        let lbrace = self.expect(&TokenKind::LBrace, "`{` to start block")?;
         if !self.enter_nesting(lbrace) {
             return None;
         }
@@ -1090,7 +1168,7 @@ impl<'a> Parser<'a> {
                 None
             }
             TokenKind::Ident(_) if matches!(self.peek_kind_at(1), TokenKind::ColonEq) => {
-                let name = self.expect_ident("variable name")?;
+                let name = self.expect_ident("a variable name")?;
                 self.advance_span(); // `:=`
                 let value = self.parse_expr_checked(true)?;
                 let span = Span::new(name.span.start, value.span.end);
@@ -1138,7 +1216,7 @@ impl<'a> Parser<'a> {
         let kw = self.advance_span();
         self.push_error(
             SyntaxError::new("`else` goes on the same line as `}`", kw)
-                .with_fix("move `else` onto the same line as the closing `}`"),
+                .with_fix("write `} else {` on one line"),
         );
         if self.at(&TokenKind::If) {
             let _ = self.parse_if_stmt();
@@ -1161,10 +1239,13 @@ impl<'a> Parser<'a> {
                 .with_fix("choose a different variable name"),
             );
         } else {
-            self.push_error(SyntaxError::new(
-                format!("{desc} is a reserved keyword and is not supported here"),
-                kw.span,
-            ));
+            self.push_error(
+                SyntaxError::new(
+                    format!("{desc} is a reserved keyword and cannot be used here"),
+                    kw.span,
+                )
+                .with_fix(format!("remove or replace {desc}")),
+            );
         }
         self.sync_to_statement_end();
     }
@@ -1172,14 +1253,14 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     fn parse_mut_local_decl(&mut self) -> Option<Stmt> {
         let kw = self.advance_span();
-        let name = self.expect_ident("variable name after `mut`")?;
+        let name = self.expect_ident("a variable name after `mut`")?;
         if self.at(&TokenKind::Eq) {
             let eq_span = self.advance_span();
             let value = self.parse_expr_checked(true)?;
             let val_text = self.slice(value.span).to_string();
             let full_span = Span::new(kw.start, value.span.end);
             self.push_error(
-                SyntaxError::new("use `:=` to declare a mutable local variable", eq_span)
+                SyntaxError::new("use `:=` to declare a new variable", eq_span)
                     .with_fix(format!("write `mut {} := {val_text}`", name.name)),
             );
             return Some(Stmt {
@@ -1285,16 +1366,21 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     fn report_while_loop(&mut self) {
         let kw_span = self.advance_span();
-        self.push_error(
-            SyntaxError::new("`while` is not a keyword", kw_span)
-                .with_fix("write `for cond { }`"),
-        );
+        let cond_start = self.current().span.start;
+        let mut cond_end = cond_start;
         while !matches!(
             self.peek_kind(),
             TokenKind::LBrace | TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
         ) {
-            self.pos += 1;
+            cond_end = self.advance_span().end;
         }
+        let cond_text = self.slice(Span::new(cond_start, cond_end)).trim();
+        let fix = if cond_text.is_empty() {
+            "write `for cond { ... }`".to_string()
+        } else {
+            format!("write `for {cond_text} {{ ... }}`")
+        };
+        self.push_error(SyntaxError::new("`while` is not a keyword", kw_span).with_fix(fix));
         if self.at(&TokenKind::LBrace) {
             self.skip_balanced_braces();
         }
@@ -1347,7 +1433,7 @@ impl<'a> Parser<'a> {
             ForKind::Infinite
         } else if self.at(&TokenKind::Mut) {
             self.advance_span();
-            let binding = self.expect_ident("loop variable name after `mut`")?;
+            let binding = self.expect_ident("a loop variable name after `mut`")?;
             self.expect(&TokenKind::In, "`in`")?;
             let iter = self.parse_expr_checked(false)?;
             ForKind::ForIn {
@@ -1358,7 +1444,7 @@ impl<'a> Parser<'a> {
         } else if matches!(self.peek_kind(), TokenKind::Ident(_))
             && matches!(self.peek_kind_at(1), TokenKind::In)
         {
-            let binding = self.expect_ident("loop variable name")?;
+            let binding = self.expect_ident("a loop variable name")?;
             self.advance_span(); // `in`
             let iter = self.parse_expr_checked(false)?;
             ForKind::ForIn {
@@ -1390,7 +1476,7 @@ impl<'a> Parser<'a> {
     fn parse_match_expr(&mut self) -> Option<MatchExpr> {
         let kw = self.expect(&TokenKind::Match, "`match`")?;
         let scrutinee = self.parse_expr_checked(false)?;
-        let lbrace = self.expect(&TokenKind::LBrace, "`{`")?;
+        let lbrace = self.expect(&TokenKind::LBrace, "`{` to start `match` body")?;
         if !self.enter_nesting(lbrace) {
             return None;
         }
@@ -1487,10 +1573,10 @@ impl<'a> Parser<'a> {
                 })
             }
             TokenKind::Ident(_) => {
-                let first = self.expect_ident("pattern")?;
+                let first = self.expect_ident("a match pattern")?;
                 let start = first.span.start;
                 let (qualifier, name) = if self.eat_span(&TokenKind::Dot).is_some() {
-                    let variant = self.expect_ident("variant name after `.`")?;
+                    let variant = self.expect_ident("a variant name after `.`")?;
                     (Some(first), variant)
                 } else {
                     (None, first)
@@ -1531,7 +1617,7 @@ impl<'a> Parser<'a> {
                 })
             }
             _ => {
-                self.err_expected("match pattern");
+                self.err_expected("a match pattern");
                 None
             }
         }
@@ -1639,6 +1725,7 @@ impl<'a> Parser<'a> {
             }
         };
 
+        let mut chain_depth = 0usize;
         loop {
             if self.depth_exceeded {
                 return None;
@@ -1648,6 +1735,12 @@ impl<'a> Parser<'a> {
                 if OR_LEFT_BP < min_bp {
                     break;
                 }
+                if self.depth + chain_depth >= MAX_NESTING_DEPTH {
+                    let span = self.current().span;
+                    self.err_nesting_too_deep(span);
+                    return None;
+                }
+                chain_depth += 1;
                 lhs = self.parse_or_rhs(lhs, OR_LEFT_BP, allow_struct_lit)?;
                 continue;
             }
@@ -1708,7 +1801,12 @@ impl<'a> Parser<'a> {
             if left_bp < min_bp {
                 break;
             }
-            self.advance_span();
+            let op_span = self.advance_span();
+            if self.depth + chain_depth >= MAX_NESTING_DEPTH {
+                self.err_nesting_too_deep(op_span);
+                return None;
+            }
+            chain_depth += 1;
             let rhs = self.parse_expr_bp(right_bp, allow_struct_lit)?;
             let span = Span::new(lhs.span.start, rhs.span.end);
             lhs = Expr {
@@ -1734,7 +1832,7 @@ impl<'a> Parser<'a> {
                 body,
             }
         } else if self.looks_like_or_binding_block() {
-            let binding = self.expect_ident("error binding name after `or`")?;
+            let binding = self.expect_ident("an error name after `or`")?;
             let body = self.parse_block()?;
             OrFallback::Block {
                 binding: Some(binding),
@@ -1851,9 +1949,21 @@ impl<'a> Parser<'a> {
 
     #[inline(never)]
     fn parse_postfix(&mut self, mut expr: Expr) -> Option<Expr> {
+        let mut chain_depth = 0usize;
         loop {
             if self.depth_exceeded {
                 return None;
+            }
+            if matches!(
+                self.peek_kind(),
+                TokenKind::Question | TokenKind::Dot | TokenKind::LParen | TokenKind::LBracket
+            ) {
+                if self.depth + chain_depth >= MAX_NESTING_DEPTH {
+                    let span = self.current().span;
+                    self.err_nesting_too_deep(span);
+                    return None;
+                }
+                chain_depth += 1;
             }
             match self.peek_kind() {
                 TokenKind::PlusPlus => {
@@ -1873,7 +1983,7 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Dot => {
                     self.advance_span();
-                    let field = self.expect_ident("field or method name after `.`")?;
+                    let field = self.expect_ident("a field or method name after `.`")?;
                     if self.at(&TokenKind::LParen) {
                         let (args, end) = self.parse_call_args()?;
                         let span = Span::new(expr.span.start, end);
@@ -2025,7 +2135,7 @@ impl<'a> Parser<'a> {
                 })
             }
             TokenKind::Ident(_) => {
-                let ident = self.expect_ident("identifier")?;
+                let ident = self.expect_ident("a name")?;
                 if self.at(&TokenKind::LBrace) {
                     if allow_struct_lit {
                         let ty = TypeExpr {
@@ -2059,7 +2169,7 @@ impl<'a> Parser<'a> {
                 }
             }),
             _ => {
-                self.err_expected("expression");
+                self.err_expected("an expression");
                 None
             }
         }
@@ -2113,11 +2223,8 @@ impl<'a> Parser<'a> {
             ) {
                 let span = self.current().span;
                 self.push_error(
-                    SyntaxError::new(
-                        "expected expression inside string interpolation `{...}`",
-                        span,
-                    )
-                    .with_fix("write an expression inside `{...}`, or escape braces as `\\{\\}`"),
+                    SyntaxError::new("empty `{}` in string interpolation", span)
+                        .with_fix("put a value inside `{value}`, or write `\\{\\}` for literal braces"),
                 );
             } else {
                 let Some(expr) = self.parse_expr_bp(0, true) else {
@@ -2278,8 +2385,8 @@ impl<'a> Parser<'a> {
             && !self.at_item_start()
             && !self.depth_exceeded
         {
-            let field_name = self.expect_ident("field name")?;
-            self.expect(&TokenKind::Colon, "`:`")?;
+            let field_name = self.expect_ident("a field name")?;
+            self.expect(&TokenKind::Colon, "`:` after field name")?;
             let value = self.parse_expr_bp(0, true)?;
             let field_span = Span::new(field_name.span.start, value.span.end);
             fields.push(FieldInit {
@@ -2331,76 +2438,79 @@ impl<'a> Parser<'a> {
 
     // ---- Bitwise parenthesization validation ------------------------------
 
-    fn check_bitwise_parens(&mut self, expr: &Expr) {
-        match &expr.kind {
-            ExprKind::Binary { op, lhs, rhs } => {
-                if self.report_binary_bit_mix(expr.span, *op, lhs, rhs) {
-                    return;
+    fn check_bitwise_parens(&mut self, root: &Expr) {
+        let mut stack = vec![root];
+        while let Some(expr) = stack.pop() {
+            match &expr.kind {
+                ExprKind::Binary { op, lhs, rhs } => {
+                    if self.report_binary_bit_mix(expr.span, *op, lhs, rhs) {
+                        continue;
+                    }
+                    stack.push(rhs);
+                    stack.push(lhs);
                 }
-                self.check_bitwise_parens(lhs);
-                self.check_bitwise_parens(rhs);
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Group(inner)
-            | ExprKind::Try(inner) => {
-                self.check_bitwise_parens(inner);
-            }
-            ExprKind::Or { expr: inner, fallback } => {
-                self.check_bitwise_parens(inner);
-                if let OrFallback::Default(def) = fallback.as_ref() {
-                    self.check_bitwise_parens(def);
+                ExprKind::Unary { expr: inner, .. }
+                | ExprKind::Group(inner)
+                | ExprKind::Try(inner) => {
+                    stack.push(inner);
                 }
-            }
-            ExprKind::Match(m) => {
-                self.check_bitwise_parens(&m.scrutinee);
-            }
-            ExprKind::Range { start, end, .. } => {
-                if let Some(s) = start {
-                    self.check_bitwise_parens(s);
+                ExprKind::Or { expr: inner, fallback } => {
+                    if let OrFallback::Default(def) = fallback.as_ref() {
+                        stack.push(def);
+                    }
+                    stack.push(inner);
                 }
-                if let Some(e) = end {
-                    self.check_bitwise_parens(e);
+                ExprKind::Match(m) => {
+                    stack.push(&m.scrutinee);
                 }
-            }
-            ExprKind::Call { callee, args } => {
-                self.check_bitwise_parens(callee);
-                for arg in args {
-                    self.check_bitwise_parens(&arg.value);
-                }
-            }
-            ExprKind::MethodCall { receiver, args, .. } => {
-                self.check_bitwise_parens(receiver);
-                for arg in args {
-                    self.check_bitwise_parens(&arg.value);
-                }
-            }
-            ExprKind::Field { object, .. } => self.check_bitwise_parens(object),
-            ExprKind::Index { object, index } => {
-                self.check_bitwise_parens(object);
-                self.check_bitwise_parens(index);
-            }
-            ExprKind::ArrayLit(elems) => {
-                for elem in elems {
-                    self.check_bitwise_parens(elem);
-                }
-            }
-            ExprKind::StructLit { fields, .. } => {
-                for f in fields {
-                    self.check_bitwise_parens(&f.value);
-                }
-            }
-            ExprKind::StringInterp(parts) => {
-                for part in parts {
-                    if let StringPart::Expr(e) = part {
-                        self.check_bitwise_parens(e);
+                ExprKind::Range { start, end, .. } => {
+                    if let Some(e) = end {
+                        stack.push(e);
+                    }
+                    if let Some(s) = start {
+                        stack.push(s);
                     }
                 }
+                ExprKind::Call { callee, args } => {
+                    for arg in args.iter().rev() {
+                        stack.push(&arg.value);
+                    }
+                    stack.push(callee);
+                }
+                ExprKind::MethodCall { receiver, args, .. } => {
+                    for arg in args.iter().rev() {
+                        stack.push(&arg.value);
+                    }
+                    stack.push(receiver);
+                }
+                ExprKind::Field { object, .. } => stack.push(object),
+                ExprKind::Index { object, index } => {
+                    stack.push(index);
+                    stack.push(object);
+                }
+                ExprKind::ArrayLit(elems) => {
+                    for elem in elems.iter().rev() {
+                        stack.push(elem);
+                    }
+                }
+                ExprKind::StructLit { fields, .. } => {
+                    for f in fields.iter().rev() {
+                        stack.push(&f.value);
+                    }
+                }
+                ExprKind::StringInterp(parts) => {
+                    for part in parts.iter().rev() {
+                        if let StringPart::Expr(e) = part {
+                            stack.push(e);
+                        }
+                    }
+                }
+                ExprKind::IntLit(_)
+                | ExprKind::BoolLit(_)
+                | ExprKind::StringLit(_)
+                | ExprKind::Ident(_)
+                | ExprKind::SelfExpr => {}
             }
-            ExprKind::IntLit(_)
-            | ExprKind::BoolLit(_)
-            | ExprKind::StringLit(_)
-            | ExprKind::Ident(_)
-            | ExprKind::SelfExpr => {}
         }
     }
 
@@ -2559,85 +2669,84 @@ const fn can_start_expr(kind: &TokenKind) -> bool {
     )
 }
 
-fn describe_token(kind: &TokenKind) -> &'static str {
+fn describe_token(kind: &TokenKind) -> Cow<'static, str> {
     match kind {
-        TokenKind::Fn => "`fn`",
-        TokenKind::Struct => "`struct`",
-        TokenKind::Impl => "`impl`",
-        TokenKind::Const => "`const`",
-        TokenKind::Pub => "`pub`",
-        TokenKind::Mut => "`mut`",
-        TokenKind::If => "`if`",
-        TokenKind::Else => "`else`",
-        TokenKind::For => "`for`",
-        TokenKind::In => "`in`",
-        TokenKind::Return => "`return`",
-        TokenKind::Break => "`break`",
-        TokenKind::Continue => "`continue`",
-        TokenKind::True => "`true`",
-        TokenKind::False => "`false`",
-        TokenKind::SelfKw => "`self`",
-        TokenKind::Match => "`match`",
-        TokenKind::Or => "`or`",
-        TokenKind::Own => "`own`",
-        TokenKind::Use => "`use`",
-        TokenKind::With => "`with`",
-        TokenKind::Defer => "`defer`",
-        TokenKind::Unsafe => "`unsafe`",
-        TokenKind::Enum => "`enum`",
-        TokenKind::Type => "`type`",
-        TokenKind::Ident(_) => "identifier",
-        TokenKind::IntLit(_) => "integer literal",
-        TokenKind::StringLit(_) => "string literal",
-        TokenKind::InterpStart(_) => "interpolated string",
-        TokenKind::InterpMid(_) | TokenKind::InterpEnd(_) => "`}`",
-        TokenKind::Plus => "`+`",
-        TokenKind::Minus => "`-`",
-        TokenKind::Star => "`*`",
-        TokenKind::Slash => "`/`",
-        TokenKind::Percent => "`%`",
-        TokenKind::PlusPlus => "`++`",
-        TokenKind::Amp => "`&`",
-        TokenKind::Pipe => "`|`",
-        TokenKind::Caret => "`^`",
-        TokenKind::Tilde => "`~`",
-        TokenKind::Shl => "`<<`",
-        TokenKind::Shr => "`>>`",
-        TokenKind::AmpAmp => "`&&`",
-        TokenKind::PipePipe => "`||`",
-        TokenKind::Bang => "`!`",
-        TokenKind::EqEq => "`==`",
-        TokenKind::BangEq => "`!=`",
-        TokenKind::Lt => "`<`",
-        TokenKind::LtEq => "`<=`",
-        TokenKind::Gt => "`>`",
-        TokenKind::GtEq => "`>=`",
-        TokenKind::ColonEq => "`:=`",
-        TokenKind::Eq => "`=`",
-        TokenKind::PlusEq => "`+=`",
-        TokenKind::MinusEq => "`-=`",
-        TokenKind::StarEq => "`*=`",
-        TokenKind::SlashEq => "`/=`",
-        TokenKind::PercentEq => "`%=`",
-        TokenKind::AmpEq => "`&=`",
-        TokenKind::PipeEq => "`|=`",
-        TokenKind::CaretEq => "`^=`",
-        TokenKind::ShlEq => "`<<=`",
-        TokenKind::ShrEq => "`>>=`",
-        TokenKind::DotDot => "`..`",
-        TokenKind::DotDotEq => "`..=`",
-        TokenKind::Arrow => "`->`",
-        TokenKind::Dot => "`.`",
-        TokenKind::Comma => "`,`",
-        TokenKind::Colon => "`:`",
-        TokenKind::Question => "`?`",
-        TokenKind::LParen => "`(`",
-        TokenKind::RParen => "`)`",
-        TokenKind::LBracket => "`[`",
-        TokenKind::RBracket => "`]`",
-        TokenKind::LBrace => "`{`",
-        TokenKind::RBrace => "`}`",
-        TokenKind::Newline => "end of line",
-        TokenKind::Eof => "end of file",
+        TokenKind::Fn => Cow::Borrowed("`fn`"),
+        TokenKind::Struct => Cow::Borrowed("`struct`"),
+        TokenKind::Impl => Cow::Borrowed("`impl`"),
+        TokenKind::Const => Cow::Borrowed("`const`"),
+        TokenKind::Pub => Cow::Borrowed("`pub`"),
+        TokenKind::Mut => Cow::Borrowed("`mut`"),
+        TokenKind::If => Cow::Borrowed("`if`"),
+        TokenKind::Else => Cow::Borrowed("`else`"),
+        TokenKind::For => Cow::Borrowed("`for`"),
+        TokenKind::In => Cow::Borrowed("`in`"),
+        TokenKind::Return => Cow::Borrowed("`return`"),
+        TokenKind::Break => Cow::Borrowed("`break`"),
+        TokenKind::Continue => Cow::Borrowed("`continue`"),
+        TokenKind::True => Cow::Borrowed("`true`"),
+        TokenKind::False => Cow::Borrowed("`false`"),
+        TokenKind::SelfKw => Cow::Borrowed("`self`"),
+        TokenKind::Match => Cow::Borrowed("`match`"),
+        TokenKind::Or => Cow::Borrowed("`or`"),
+        TokenKind::Own => Cow::Borrowed("`own`"),
+        TokenKind::Use => Cow::Borrowed("`use`"),
+        TokenKind::With => Cow::Borrowed("`with`"),
+        TokenKind::Defer => Cow::Borrowed("`defer`"),
+        TokenKind::Unsafe => Cow::Borrowed("`unsafe`"),
+        TokenKind::Enum => Cow::Borrowed("`enum`"),
+        TokenKind::Type => Cow::Borrowed("`type`"),
+        TokenKind::Ident(name) => Cow::Owned(format!("`{name}`")),
+        TokenKind::IntLit(v) => Cow::Owned(format!("`{v}`")),
+        TokenKind::StringLit(_) | TokenKind::InterpStart(_) => Cow::Borrowed("a string"),
+        TokenKind::InterpMid(_) | TokenKind::InterpEnd(_) => Cow::Borrowed("`}`"),
+        TokenKind::Plus => Cow::Borrowed("`+`"),
+        TokenKind::Minus => Cow::Borrowed("`-`"),
+        TokenKind::Star => Cow::Borrowed("`*`"),
+        TokenKind::Slash => Cow::Borrowed("`/`"),
+        TokenKind::Percent => Cow::Borrowed("`%`"),
+        TokenKind::PlusPlus => Cow::Borrowed("`++`"),
+        TokenKind::Amp => Cow::Borrowed("`&`"),
+        TokenKind::Pipe => Cow::Borrowed("`|`"),
+        TokenKind::Caret => Cow::Borrowed("`^`"),
+        TokenKind::Tilde => Cow::Borrowed("`~`"),
+        TokenKind::Shl => Cow::Borrowed("`<<`"),
+        TokenKind::Shr => Cow::Borrowed("`>>`"),
+        TokenKind::AmpAmp => Cow::Borrowed("`&&`"),
+        TokenKind::PipePipe => Cow::Borrowed("`||`"),
+        TokenKind::Bang => Cow::Borrowed("`!`"),
+        TokenKind::EqEq => Cow::Borrowed("`==`"),
+        TokenKind::BangEq => Cow::Borrowed("`!=`"),
+        TokenKind::Lt => Cow::Borrowed("`<`"),
+        TokenKind::LtEq => Cow::Borrowed("`<=`"),
+        TokenKind::Gt => Cow::Borrowed("`>`"),
+        TokenKind::GtEq => Cow::Borrowed("`>=`"),
+        TokenKind::ColonEq => Cow::Borrowed("`:=`"),
+        TokenKind::Eq => Cow::Borrowed("`=`"),
+        TokenKind::PlusEq => Cow::Borrowed("`+=`"),
+        TokenKind::MinusEq => Cow::Borrowed("`-=`"),
+        TokenKind::StarEq => Cow::Borrowed("`*=`"),
+        TokenKind::SlashEq => Cow::Borrowed("`/=`"),
+        TokenKind::PercentEq => Cow::Borrowed("`%=`"),
+        TokenKind::AmpEq => Cow::Borrowed("`&=`"),
+        TokenKind::PipeEq => Cow::Borrowed("`|=`"),
+        TokenKind::CaretEq => Cow::Borrowed("`^=`"),
+        TokenKind::ShlEq => Cow::Borrowed("`<<=`"),
+        TokenKind::ShrEq => Cow::Borrowed("`>>=`"),
+        TokenKind::DotDot => Cow::Borrowed("`..`"),
+        TokenKind::DotDotEq => Cow::Borrowed("`..=`"),
+        TokenKind::Arrow => Cow::Borrowed("`->`"),
+        TokenKind::Dot => Cow::Borrowed("`.`"),
+        TokenKind::Comma => Cow::Borrowed("`,`"),
+        TokenKind::Colon => Cow::Borrowed("`:`"),
+        TokenKind::Question => Cow::Borrowed("`?`"),
+        TokenKind::LParen => Cow::Borrowed("`(`"),
+        TokenKind::RParen => Cow::Borrowed("`)`"),
+        TokenKind::LBracket => Cow::Borrowed("`[`"),
+        TokenKind::RBracket => Cow::Borrowed("`]`"),
+        TokenKind::LBrace => Cow::Borrowed("`{`"),
+        TokenKind::RBrace => Cow::Borrowed("`}`"),
+        TokenKind::Newline => Cow::Borrowed("end of line"),
+        TokenKind::Eof => Cow::Borrowed("end of file"),
     }
 }

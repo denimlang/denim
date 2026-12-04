@@ -1,0 +1,27 @@
+// expect: sum=15 stopped=2
+enum Cmd {
+    Add(n: int)
+    Skip(ignored: int)
+    Stop
+}
+
+fn main(env: Env) {
+    cmds := [Cmd.Add(4), Cmd.Skip(99), Cmd.Add(11), Cmd.Stop, Cmd.Add(100)]
+    mut sum := 0
+    mut stopped := 0
+    for c in cmds {
+        match c {
+            Cmd.Add(n) {
+                sum += n
+            }
+            Cmd.Skip(_) {
+                continue
+            }
+            Cmd.Stop {
+                stopped = 2
+                break
+            }
+        }
+    }
+    env.out.print("sum={sum} stopped={stopped}")
+}

@@ -1,0 +1,24 @@
+// expect: d1=5 d2=0 m1=2 m2=-1
+fn safe_div(a: int, b: int) -> int {
+    if b != 0 {
+        if !(a == -2147483648 && b == -1) {
+            return a / b
+        }
+    }
+    return 0
+}
+
+fn safe_mod_pos(a: int, b: int) -> int {
+    if b > 0 {
+        return a % b
+    }
+    return -1
+}
+
+fn main(env: Env) {
+    d1 := safe_div(25, 5)
+    d2 := safe_div(25, 0)
+    m1 := safe_mod_pos(17, 5)
+    m2 := safe_mod_pos(17, 0)
+    env.out.print("d1={d1} d2={d2} m1={m1} m2={m2}")
+}

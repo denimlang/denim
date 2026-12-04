@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: `Ok` takes 1 argument, but got 0
+fn step() -> Result[int, string] {
+    return Ok()
+}

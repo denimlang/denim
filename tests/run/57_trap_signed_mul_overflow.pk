@@ -1,0 +1,10 @@
+// trap: 57_trap_signed_mul_overflow.pk:4
+// trap-contains: integer overflow
+fn mul_i32(a: i32, b: i32) -> i32 {
+    return a * b
+}
+
+fn main(env: Env) {
+    res := mul_i32(i32(100000), i32(100000))
+    env.out.print("{res}")
+}

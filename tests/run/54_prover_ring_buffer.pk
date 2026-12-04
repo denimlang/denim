@@ -1,0 +1,51 @@
+// expect: out=10,20,30,40 len=0
+struct Ring {
+    data: [4]int
+    head: int
+    count: int
+}
+
+impl Ring {
+    fn new() -> Ring {
+        return Ring{}
+    }
+
+    fn push(mut self, val: int) -> bool {
+        if self.count >= 4 {
+            return false
+        }
+        idx := (self.head + self.count) % 4
+        if idx >= 0 && idx < 4 {
+            self.data[idx] = val
+            self.count += 1
+            return true
+        }
+        return false
+    }
+
+    fn pop(mut self) -> Option[int] {
+        if self.count <= 0 {
+            return None
+        }
+        if self.head >= 0 && self.head < 4 {
+            val := self.data[self.head]
+            self.head = (self.head + 1) % 4
+            self.count -= 1
+            return Some(val)
+        }
+        return None
+    }
+}
+
+fn main(env: Env) {
+    mut r := Ring.new()
+    _ := r.push(10)
+    _ := r.push(20)
+    _ := r.push(30)
+    a := r.pop() or -1
+    _ := r.push(40)
+    b := r.pop() or -1
+    c := r.pop() or -1
+    d := r.pop() or -1
+    env.out.print("out={a},{b},{c},{d} len={r.count}")
+}

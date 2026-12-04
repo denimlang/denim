@@ -1,0 +1,25 @@
+// expect: size=16 max=2147483647 min=-2147483648 flag=true tbl=6
+pub const SIZE = MAX_BITS + 1
+const MAX_BITS = 15
+pub const MAX_INT = 2147483647
+const MIN_INT = -2147483648
+const ENABLED = true
+const TABLE: [3]u8 = [1, 2, 3]
+
+pub struct Pair {
+    pub first: int
+    second: int
+}
+
+pub fn sum_table(xs: []u8) -> int {
+    mut s := 0
+    for x in xs {
+        s += x
+    }
+    return s
+}
+
+fn main(env: Env) {
+    p := Pair{first: SIZE, second: sum_table(TABLE)}
+    env.out.print("size={p.first} max={MAX_INT} min={MIN_INT} flag={ENABLED} tbl={p.second}")
+}

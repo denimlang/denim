@@ -223,6 +223,26 @@ pub enum AssignOp {
     ShrAssign,
 }
 
+impl AssignOp {
+    /// Returns the source-level operator spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Assign => "=",
+            Self::AddAssign => "+=",
+            Self::SubAssign => "-=",
+            Self::MulAssign => "*=",
+            Self::DivAssign => "/=",
+            Self::RemAssign => "%=",
+            Self::BitAndAssign => "&=",
+            Self::BitOrAssign => "|=",
+            Self::BitXorAssign => "^=",
+            Self::ShlAssign => "<<=",
+            Self::ShrAssign => ">>=",
+        }
+    }
+}
+
 /// One `if` or `else if` branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IfBranch {

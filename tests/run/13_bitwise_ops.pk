@@ -1,0 +1,15 @@
+// expect: or=7 and=4 xor=6 not=240 sh=32,8 cmp=true
+fn main(env: Env) {
+    a := u8(1)
+    b := u8(2)
+    c := u8(4)
+    or_all := a | b | c
+    and_v := (or_all & u8(0x0C))
+    xor_v := (or_all ^ u8(1))
+    not_v := ~u8(0x0F)
+    mut sh := u32(2)
+    sh <<= 4
+    shr_v := sh >> 2
+    cmp := (sh & u32(32)) != u32(0)
+    env.out.print("or={or_all} and={and_v} xor={xor_v} not={not_v} sh={sh},{shr_v} cmp={cmp}")
+}

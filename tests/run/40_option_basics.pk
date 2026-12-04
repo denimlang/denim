@@ -1,0 +1,31 @@
+// expect: found=20 missing=-1 pair=30
+struct Entry {
+    key: int
+    val: int
+}
+
+fn lookup(entries: []Entry, key: int) -> Option[Entry] {
+    for e in entries {
+        if e.key == key {
+            return Some(e)
+        }
+    }
+    return None
+}
+
+fn main(env: Env) {
+    tbl := [Entry{key: 1, val: 10}, Entry{key: 2, val: 20}, Entry{key: 3, val: 30}]
+    a := match lookup(tbl, 2) {
+        Some(e) { e.val }
+        None { -1 }
+    }
+    b := match lookup(tbl, 9) {
+        Some(e) { e.val }
+        None { -1 }
+    }
+    c := match lookup(tbl, 3) {
+        Some(e) { e.val }
+        None { 0 }
+    }
+    env.out.print("found={a} missing={b} pair={c}")
+}

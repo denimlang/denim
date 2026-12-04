@@ -1,0 +1,10 @@
+// error-line: 9
+// error-contains: so mark it `mut` here
+fn inc(mut x: int) {
+    x += 1
+}
+
+fn main() {
+    mut n := 0
+    inc(n)
+}

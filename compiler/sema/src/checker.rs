@@ -201,6 +201,7 @@ struct Checker<'a> {
     fn_map: HashMap<String, FnId>,
     method_map: HashMap<(TypeOwner, String), FnId>,
     fn_sigs: Vec<FnSigInfo>,
+    allow_string_interp: bool,
 }
 
 impl<'a> Checker<'a> {
@@ -219,6 +220,7 @@ impl<'a> Checker<'a> {
             fn_map: HashMap::new(),
             method_map: HashMap::new(),
             fn_sigs: Vec::new(),
+            allow_string_interp: false,
         }
     }
 
@@ -251,17 +253,17 @@ impl<'a> Checker<'a> {
                         let prev_span = self.struct_defs[prev_id.0].span;
                         self.errors.push(
                             SemaError::new(
-                                format!("duplicate struct `{}`", s.name.name),
+                                format!("`{}` is already defined as a struct", s.name.name),
                                 s.name.span,
                             )
                             .with_secondary(prev_span, "first defined here")
-                            .with_fix("rename or remove the duplicate struct"),
+                            .with_fix("rename or remove one of the definitions"),
                         );
                     } else if let Some(&prev_eid) = self.enum_map.get(&s.name.name) {
                         let prev_span = self.enum_defs[prev_eid.0].span;
                         self.errors.push(
                             SemaError::new(
-                                format!("struct `{}` conflicts with enum `{}`", s.name.name, s.name.name),
+                                format!("`{}` is already defined as an enum", s.name.name),
                                 s.name.span,
                             )
                             .with_secondary(prev_span, "enum defined here")
@@ -270,7 +272,7 @@ impl<'a> Checker<'a> {
                     } else if is_builtin_type_name(&s.name.name) {
                         self.errors.push(
                             SemaError::new(
-                                format!("cannot redefine built-in type `{}`", s.name.name),
+                                format!("`{}` is a built-in type and cannot be redefined", s.name.name),
                                 s.name.span,
                             )
                             .with_fix("choose a different struct name"),
@@ -294,17 +296,17 @@ impl<'a> Checker<'a> {
                         let prev_span = self.enum_defs[prev_id.0].span;
                         self.errors.push(
                             SemaError::new(
-                                format!("duplicate enum `{}`", e.name.name),
+                                format!("`{}` is already defined as an enum", e.name.name),
                                 e.name.span,
                             )
                             .with_secondary(prev_span, "first defined here")
-                            .with_fix("rename or remove the duplicate enum"),
+                            .with_fix("rename or remove one of the definitions"),
                         );
                     } else if let Some(&prev_sid) = self.struct_map.get(&e.name.name) {
                         let prev_span = self.struct_defs[prev_sid.0].span;
                         self.errors.push(
                             SemaError::new(
-                                format!("enum `{}` conflicts with struct `{}`", e.name.name, e.name.name),
+                                format!("`{}` is already defined as a struct", e.name.name),
                                 e.name.span,
                             )
                             .with_secondary(prev_span, "struct defined here")
@@ -313,7 +315,7 @@ impl<'a> Checker<'a> {
                     } else if is_builtin_type_name(&e.name.name) {
                         self.errors.push(
                             SemaError::new(
-                                format!("cannot redefine built-in type `{}`", e.name.name),
+                                format!("`{}` is a built-in type and cannot be redefined", e.name.name),
                                 e.name.span,
                             )
                             .with_fix("choose a different enum name"),
@@ -337,17 +339,17 @@ impl<'a> Checker<'a> {
                         let prev_span = self.const_infos[prev_id.0].span;
                         self.errors.push(
                             SemaError::new(
-                                format!("duplicate constant `{}`", c.name.name),
+                                format!("`{}` is already defined as a constant", c.name.name),
                                 c.name.span,
                             )
                             .with_secondary(prev_span, "first defined here")
-                            .with_fix("rename or remove the duplicate constant"),
+                            .with_fix("rename or remove one of the definitions"),
                         );
                     } else if let Some(&prev_fn) = self.fn_map.get(&c.name.name) {
                         let prev_span = self.fn_sigs[prev_fn.0].span;
                         self.errors.push(
                             SemaError::new(
-                                format!("constant `{}` conflicts with function `{}`", c.name.name, c.name.name),
+                                format!("`{}` is already defined as a function", c.name.name),
                                 c.name.span,
                             )
                             .with_secondary(prev_span, "function defined here")
@@ -370,17 +372,17 @@ impl<'a> Checker<'a> {
                         let prev_span = self.fn_sigs[prev_id.0].span;
                         self.errors.push(
                             SemaError::new(
-                                format!("duplicate function `{}`", f.name.name),
+                                format!("`{}` is already defined as a function", f.name.name),
                                 f.name.span,
                             )
                             .with_secondary(prev_span, "first defined here")
-                            .with_fix("rename or remove the duplicate function"),
+                            .with_fix("rename or remove one of the definitions"),
                         );
                     } else if let Some(&prev_c) = self.const_map.get(&f.name.name) {
                         let prev_span = self.const_infos[prev_c.0].span;
                         self.errors.push(
                             SemaError::new(
-                                format!("function `{}` conflicts with constant `{}`", f.name.name, f.name.name),
+                                format!("`{}` is already defined as a constant", f.name.name),
                                 f.name.span,
                             )
                             .with_secondary(prev_span, "constant defined here")
@@ -422,7 +424,7 @@ impl<'a> Checker<'a> {
         self.check_recursive_types();
 
         // Pass 2c: Pre-populate declared / integer const types so forward references
-        // between constants resolve in any order, then check every const initializer.
+        // between constants resolve in any order.
         let mut declared_const_tys: Vec<Option<Type>> = Vec::with_capacity(const_ast.len());
         for &(cid, decl) in &const_ast {
             let dt = decl.ty.as_ref().map(|t| self.resolve_type(t));
@@ -434,13 +436,9 @@ impl<'a> Checker<'a> {
             declared_const_tys.push(dt);
         }
 
-        let mut hir_consts = Vec::with_capacity(const_ast.len());
-        for (idx, &(cid, decl)) in const_ast.iter().enumerate() {
-            let hc = self.check_const_decl(cid, decl, declared_const_tys[idx].clone());
-            hir_consts.push(hc);
-        }
-
-        // Pass 2d: Resolve free function signatures and collect + resolve `impl` methods.
+        // Pass 2d: Resolve free function signatures and collect + resolve `impl` methods
+        // BEFORE checking `const` initializers so a non-const function call inside a `const`
+        // sees the real function signature instead of a placeholder `void`.
         for &(fid, decl) in &free_fn_ast {
             self.resolve_fn_signature(fid, decl);
             if decl.name.name == "main" {
@@ -458,7 +456,7 @@ impl<'a> Checker<'a> {
                 } else {
                     self.errors.push(
                         SemaError::new(
-                            format!("cannot implement methods on unknown type `{}`", imp.target.name),
+                            format!("cannot add methods to unknown type `{}`", imp.target.name),
                             imp.target.span,
                         )
                         .with_fix(format!(
@@ -481,13 +479,13 @@ impl<'a> Checker<'a> {
                                 self.errors.push(
                                     SemaError::new(
                                         format!(
-                                            "method `{}` conflicts with field `{}` on `{}`",
+                                            "method `{}` has the same name as field `{}` on `{}`",
                                             method.name.name, field.name, imp.target.name
                                         ),
                                         method.name.span,
                                     )
                                     .with_secondary(field.span, "field defined here")
-                                    .with_fix("choose a different name for the method or field"),
+                                    .with_fix("rename the method or the field"),
                                 );
                                 continue;
                             }
@@ -501,13 +499,13 @@ impl<'a> Checker<'a> {
                                 self.errors.push(
                                     SemaError::new(
                                         format!(
-                                            "method `{}` conflicts with variant `{}` on `{}`",
+                                            "method `{}` has the same name as variant `{}` on `{}`",
                                             method.name.name, variant.name, imp.target.name
                                         ),
                                         method.name.span,
                                     )
                                     .with_secondary(variant.span, "variant defined here")
-                                    .with_fix("choose a different name for the method or variant"),
+                                    .with_fix("rename the method or the variant"),
                                 );
                                 continue;
                             }
@@ -520,13 +518,13 @@ impl<'a> Checker<'a> {
                         self.errors.push(
                             SemaError::new(
                                 format!(
-                                    "duplicate method `{}` on `{}`",
+                                    "method `{}` is already defined on `{}`",
                                     method.name.name, imp.target.name
                                 ),
                                 method.name.span,
                             )
                             .with_secondary(prev_span, "first defined here")
-                            .with_fix("rename or remove the duplicate method"),
+                            .with_fix("rename or remove one of the methods"),
                         );
                         continue;
                     }
@@ -549,6 +547,31 @@ impl<'a> Checker<'a> {
             }
         }
 
+        // Pass 2e: Check every `const` initializer in dependency order (with cycle detection)
+        // so forward references between bool/string/struct/enum constants evaluate accurately.
+        let mut const_hir_slots: Vec<Option<HirConst>> = vec![None; const_ast.len()];
+        let mut const_check_state = vec![EvalState::Unvisited; const_ast.len()];
+        let mut const_deps: Vec<Vec<usize>> = Vec::with_capacity(const_ast.len());
+        for &(_, decl) in &const_ast {
+            let mut deps = Vec::new();
+            self.collect_const_deps(&decl.value, &mut deps);
+            const_deps.push(deps);
+        }
+        for idx in 0..const_ast.len() {
+            self.check_const_in_order(
+                idx,
+                &const_ast,
+                &declared_const_tys,
+                &const_deps,
+                &mut const_check_state,
+                &mut const_hir_slots,
+            );
+        }
+        let hir_consts: Vec<HirConst> = const_hir_slots
+            .into_iter()
+            .map(|c| c.expect("every const declaration was checked"))
+            .collect();
+
         // Pass 3: Type-check all function and method bodies into typed HIR.
         let mut hir_functions = Vec::with_capacity(free_fn_ast.len() + method_ast.len());
         for (fid, decl) in free_fn_ast.into_iter().chain(method_ast) {
@@ -566,6 +589,13 @@ impl<'a> Checker<'a> {
 
     // ---- Pass 2 helpers: constants, types, structs, signatures ------------
 
+    fn declared_int_kind(ty: Option<&TypeExpr>) -> Option<IntKind> {
+        match ty.map(|t| &t.kind) {
+            Some(TypeKind::Named(id)) => IntKind::from_name(&id.name),
+            _ => None,
+        }
+    }
+
     fn eval_const_decl_int(
         &mut self,
         idx: usize,
@@ -581,16 +611,22 @@ impl<'a> Checker<'a> {
             EvalState::Visiting => {
                 self.errors.push(
                     SemaError::new(
-                        format!("cyclic constant definition involving `{}`", decl.name.name),
+                        format!("constant `{}` refers to itself in a cycle", decl.name.name),
                         decl.name.span,
                     )
-                    .with_fix("break the cycle between constants"),
+                    .with_fix(format!(
+                        "define `{}` without depending on itself",
+                        decl.name.name
+                    )),
                 );
                 None
             }
             EvalState::Unvisited => {
                 state[idx] = EvalState::Visiting;
-                let val = self.try_eval_const_int(&decl.value, Some((const_ast, state)));
+                let expected_kind = Self::declared_int_kind(decl.ty.as_ref());
+                let val = self
+                    .try_eval_const_int_typed(&decl.value, expected_kind, Some((const_ast, state)))
+                    .map(|(v, _)| v);
                 if let Some(v) = val {
                     self.const_infos[cid.0].const_val = Some(ConstValue::Int(v));
                 }
@@ -605,63 +641,154 @@ impl<'a> Checker<'a> {
         expr: &Expr,
         pending_consts: Option<PendingConsts<'_, '_>>,
     ) -> Option<i128> {
+        self.try_eval_const_int_typed(expr, None, pending_consts)
+            .map(|(v, _)| v)
+    }
+
+    fn try_eval_const_int_typed(
+        &mut self,
+        expr: &Expr,
+        expected_kind: Option<IntKind>,
+        pending_consts: Option<PendingConsts<'_, '_>>,
+    ) -> Option<(i128, Option<IntKind>)> {
         match &expr.kind {
-            ExprKind::IntLit(v) => i128::try_from(*v).ok(),
-            ExprKind::Group(inner) => self.try_eval_const_int(inner, pending_consts),
+            ExprKind::IntLit(v) => Some((i128::try_from(*v).ok()?, expected_kind)),
+            ExprKind::Group(inner) => {
+                self.try_eval_const_int_typed(inner, expected_kind, pending_consts)
+            }
             ExprKind::Ident(id) => {
                 let cid = *self.const_map.get(&id.name)?;
-                if let Some((const_ast, state)) = pending_consts {
-                    self.eval_const_decl_int(cid.0, const_ast, state)
+                let c_kind = if let Some((const_ast, _)) = pending_consts {
+                    Self::declared_int_kind(const_ast[cid.0].1.ty.as_ref())
+                } else {
+                    self.const_infos[cid.0].ty.as_int()
+                };
+                let v = if let Some((const_ast, state)) = pending_consts {
+                    self.eval_const_decl_int(cid.0, const_ast, state)?
                 } else {
                     match &self.const_infos[cid.0].const_val {
-                        Some(ConstValue::Int(v)) => Some(*v),
-                        _ => None,
+                        Some(ConstValue::Int(v)) => *v,
+                        _ => return None,
                     }
-                }
+                };
+                Some((v, c_kind.or(expected_kind)))
+            }
+            ExprKind::Call { callee, args } if args.len() == 1 => {
+                let ExprKind::Ident(id) = &callee.kind else {
+                    return None;
+                };
+                let target_k = IntKind::from_name(&id.name)?;
+                let (v, _) = self.try_eval_const_int_typed(
+                    &args[0].value,
+                    Some(target_k),
+                    pending_consts,
+                )?;
+                let conv = if target_k.is_wrapping() {
+                    target_k.wrap_value(v)
+                } else if target_k.fits_i128(v) {
+                    v
+                } else {
+                    return None;
+                };
+                Some((conv, Some(target_k)))
             }
             ExprKind::Unary { op, expr: inner } => {
-                let v = self.try_eval_const_int(inner, pending_consts)?;
-                match op {
-                    UnaryOp::Neg => v.checked_neg(),
-                    UnaryOp::BitNot => Some(!v),
-                    UnaryOp::Not => None,
-                }
+                let (v, inner_k) =
+                    self.try_eval_const_int_typed(inner, expected_kind, pending_consts)?;
+                let k = inner_k.or(expected_kind);
+                let out = match op {
+                    UnaryOp::Neg => v.checked_neg()?,
+                    UnaryOp::BitNot => match k {
+                        Some(ik) if !ik.is_signed() => ik.wrap_value(!v),
+                        _ => !v,
+                    },
+                    UnaryOp::Not => return None,
+                };
+                Some((out, k))
             }
             ExprKind::Binary { op, lhs, rhs } => {
-                let (a, b) = if let Some((const_ast, state)) = pending_consts {
-                    let a = self.try_eval_const_int(lhs, Some((const_ast, state)))?;
-                    let b = self.try_eval_const_int(rhs, Some((const_ast, state)))?;
-                    (a, b)
+                let ((a, lk), (b, rk)) = if let Some((const_ast, state)) = pending_consts {
+                    let l = self.try_eval_const_int_typed(
+                        lhs,
+                        expected_kind,
+                        Some((const_ast, state)),
+                    )?;
+                    let r = self.try_eval_const_int_typed(
+                        rhs,
+                        expected_kind,
+                        Some((const_ast, state)),
+                    )?;
+                    (l, r)
                 } else {
-                    let a = self.try_eval_const_int(lhs, None)?;
-                    let b = self.try_eval_const_int(rhs, None)?;
-                    (a, b)
+                    let l = self.try_eval_const_int_typed(lhs, expected_kind, None)?;
+                    let r = self.try_eval_const_int_typed(rhs, expected_kind, None)?;
+                    (l, r)
                 };
-                match op {
-                    BinaryOp::Add => a.checked_add(b),
-                    BinaryOp::Sub => a.checked_sub(b),
-                    BinaryOp::Mul => a.checked_mul(b),
+                let k = match (lk, rk, expected_kind) {
+                    (Some(a_k), Some(b_k), _) => IntKind::common_widened(a_k, b_k).or(expected_kind),
+                    (Some(k), None, _) | (None, Some(k), _) => Some(k),
+                    (None, None, ek) => ek,
+                };
+                if let Some(wk) = k
+                    && wk.is_wrapping()
+                {
+                    let res = eval_wrapping_binary_int(*op, wk, a, b)?;
+                    return Some((res, Some(wk)));
+                }
+                let out = match op {
+                    BinaryOp::Add => a.checked_add(b)?,
+                    BinaryOp::Sub => a.checked_sub(b)?,
+                    BinaryOp::Mul => a.checked_mul(b)?,
                     BinaryOp::Div => {
                         if b == 0 {
-                            None
-                        } else {
-                            a.checked_div(b)
+                            return None;
                         }
+                        if let Some(ik) = k
+                            && ik.is_signed()
+                            && a == ik.min_value()
+                            && b == -1
+                        {
+                            return None;
+                        }
+                        a.checked_div(b)?
                     }
                     BinaryOp::Rem => {
                         if b == 0 {
-                            None
-                        } else {
-                            a.checked_rem(b)
+                            return None;
                         }
+                        if let Some(ik) = k
+                            && ik.is_signed()
+                            && a == ik.min_value()
+                            && b == -1
+                        {
+                            return None;
+                        }
+                        a.checked_rem(b)?
                     }
-                    BinaryOp::BitAnd => Some(a & b),
-                    BinaryOp::BitOr => Some(a | b),
-                    BinaryOp::BitXor => Some(a ^ b),
-                    BinaryOp::Shl => u32::try_from(b).ok().and_then(|s| a.checked_shl(s)),
-                    BinaryOp::Shr => u32::try_from(b).ok().and_then(|s| a.checked_shr(s)),
-                    _ => None,
-                }
+                    BinaryOp::BitAnd => a & b,
+                    BinaryOp::BitOr => a | b,
+                    BinaryOp::BitXor => a ^ b,
+                    BinaryOp::Shl => {
+                        let sh = u32::try_from(b).ok()?;
+                        if let Some(ik) = k
+                            && sh >= ik.bit_width()
+                        {
+                            return None;
+                        }
+                        a.checked_shl(sh)?
+                    }
+                    BinaryOp::Shr => {
+                        let sh = u32::try_from(b).ok()?;
+                        if let Some(ik) = k
+                            && sh >= ik.bit_width()
+                        {
+                            return None;
+                        }
+                        a.checked_shr(sh)?
+                    }
+                    _ => return None,
+                };
+                Some((out, k))
             }
             _ => None,
         }
@@ -688,24 +815,24 @@ impl<'a> Checker<'a> {
                             } else {
                                 self.errors.push(
                                     SemaError::new(
-                                        "`void` is only allowed as the success type of `Result[void, E]`",
+                                        "`void` can only be used as the success type in `Result[void, E]`",
                                         ident.span,
                                     )
-                                    .with_fix("omit the return type on functions that return nothing, or use `Result[void, E]`"),
+                                    .with_fix("omit the return type if the function returns nothing, or use `Result[void, E]`"),
                                 );
                                 Type::Error
                             }
                         }
                         "Option" => {
                             self.errors.push(
-                                SemaError::new("`Option` requires 1 type argument", ident.span)
+                                SemaError::new("`Option` needs a type argument", ident.span)
                                     .with_fix("write `Option[T]`"),
                             );
                             Type::Error
                         }
                         "Result" => {
                             self.errors.push(
-                                SemaError::new("`Result` requires 2 type arguments", ident.span)
+                                SemaError::new("`Result` needs two type arguments", ident.span)
                                     .with_fix("write `Result[T, E]`"),
                             );
                             Type::Error
@@ -737,7 +864,7 @@ impl<'a> Checker<'a> {
                         self.errors.push(
                             SemaError::new(
                                 format!(
-                                    "`Option` expects 1 type argument, found {}",
+                                    "`Option` takes 1 type argument, but got {}",
                                     gty.args.len()
                                 ),
                                 ty_expr.span,
@@ -758,7 +885,7 @@ impl<'a> Checker<'a> {
                         self.errors.push(
                             SemaError::new(
                                 format!(
-                                    "`Result` expects 2 type arguments, found {}",
+                                    "`Result` takes 2 type arguments, but got {}",
                                     gty.args.len()
                                 ),
                                 ty_expr.span,
@@ -784,7 +911,9 @@ impl<'a> Checker<'a> {
                             format!("`{other}` does not take type arguments"),
                             ty_expr.span,
                         )
-                        .with_fix("only `Option[T]` and `Result[T, E]` take type arguments"),
+                        .with_fix(format!(
+                            "write `{other}` without `[...]`; only `Option[T]` and `Result[T, E]` take type arguments"
+                        )),
                     );
                     Type::Error
                 }
@@ -802,10 +931,10 @@ impl<'a> Checker<'a> {
                 let Some(n) = self.try_eval_const_int(len, None) else {
                     self.errors.push(
                         SemaError::new(
-                            "array length must be a compile-time integer constant",
+                            "array length must be known at compile time",
                             len.span,
                         )
-                        .with_fix("use an integer literal or `const` expression"),
+                        .with_fix("use a number or `const` expression"),
                     );
                     return Type::Error;
                 };
@@ -815,15 +944,15 @@ impl<'a> Checker<'a> {
                             format!("array length cannot be negative (`{n}`)"),
                             len.span,
                         )
-                        .with_fix("use a non-negative integer length"),
+                        .with_fix("use `0` or a positive integer"),
                     );
                     return Type::Error;
                 }
                 let Ok(len_usize) = usize::try_from(n) else {
-                    self.errors.push(SemaError::new(
-                        format!("array length `{n}` is too large"),
-                        len.span,
-                    ));
+                    self.errors.push(
+                        SemaError::new(format!("array length `{n}` is too large"), len.span)
+                            .with_fix("use a smaller array length"),
+                    );
                     return Type::Error;
                 };
                 if elem_ty.is_error() {
@@ -847,7 +976,7 @@ impl<'a> Checker<'a> {
                 self.errors.push(
                     SemaError::new(
                         format!(
-                            "duplicate field `{}` in struct `{}`",
+                            "field `{}` is already defined on struct `{}`",
                             field.name.name, decl.name.name
                         ),
                         field.name.span,
@@ -871,6 +1000,19 @@ impl<'a> Checker<'a> {
     }
 
     fn resolve_enum_variants(&mut self, eid: EnumId, decl: &EnumDecl) {
+        if decl.variants.is_empty() {
+            self.errors.push(
+                SemaError::new(
+                    format!("enum `{}` must have at least one case", decl.name.name),
+                    decl.name.span,
+                )
+                .with_fix(format!(
+                    "add at least one case inside `enum {} {{ ... }}`",
+                    decl.name.name
+                )),
+            );
+            return;
+        }
         let mut seen_variants: HashMap<String, Span> = HashMap::new();
         let mut variants = Vec::with_capacity(decl.variants.len());
 
@@ -879,7 +1021,7 @@ impl<'a> Checker<'a> {
                 self.errors.push(
                     SemaError::new(
                         format!(
-                            "duplicate variant `{}` in enum `{}`",
+                            "variant `{}` is already defined on enum `{}`",
                             variant.name.name, decl.name.name
                         ),
                         variant.name.span,
@@ -898,13 +1040,13 @@ impl<'a> Checker<'a> {
                     self.errors.push(
                         SemaError::new(
                             format!(
-                                "duplicate field `{}` in variant `{}.{}`",
+                                "field `{}` is already defined on `{}.{}`",
                                 field.name.name, decl.name.name, variant.name.name
                             ),
                             field.name.span,
                         )
                         .with_secondary(prev_span, "first defined here")
-                        .with_fix("rename one of the variant fields"),
+                        .with_fix("rename one of the fields"),
                     );
                     continue;
                 }
@@ -1011,10 +1153,14 @@ impl<'a> Checker<'a> {
                             };
                             self.errors.push(
                                 SemaError::new(
-                                    format!("recursive {kind_str} `{name}` has infinite size"),
+                                    format!(
+                                        "{kind_str} `{name}` contains itself directly and would have infinite size"
+                                    ),
                                     span,
                                 )
-                                .with_fix("break the value cycle (e.g. use a `[]T` view instead of embedding by value)"),
+                                .with_fix(format!(
+                                    "use a view `[]{name}` instead of embedding `{name}` directly"
+                                )),
                             );
                         }
                     }
@@ -1032,6 +1178,116 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn collect_const_deps(&self, expr: &Expr, deps: &mut Vec<usize>) {
+        let mut stack = vec![expr];
+        while let Some(e) = stack.pop() {
+            match &e.kind {
+                ExprKind::Ident(id) => {
+                    if let Some(&cid) = self.const_map.get(&id.name)
+                        && !deps.contains(&cid.0)
+                    {
+                        deps.push(cid.0);
+                    }
+                }
+                ExprKind::Group(inner)
+                | ExprKind::Unary { expr: inner, .. }
+                | ExprKind::Try(inner) => stack.push(inner),
+                ExprKind::Binary { lhs, rhs, .. } => {
+                    stack.push(rhs);
+                    stack.push(lhs);
+                }
+                ExprKind::Call { callee, args } => {
+                    for arg in args.iter().rev() {
+                        stack.push(&arg.value);
+                    }
+                    stack.push(callee);
+                }
+                ExprKind::MethodCall { receiver, args, .. } => {
+                    for arg in args.iter().rev() {
+                        stack.push(&arg.value);
+                    }
+                    stack.push(receiver);
+                }
+                ExprKind::Field { object, .. } => stack.push(object),
+                ExprKind::Index { object, index } => {
+                    stack.push(index);
+                    stack.push(object);
+                }
+                ExprKind::ArrayLit(elems) => {
+                    for elem in elems.iter().rev() {
+                        stack.push(elem);
+                    }
+                }
+                ExprKind::StructLit { fields, .. } => {
+                    for f in fields.iter().rev() {
+                        stack.push(&f.value);
+                    }
+                }
+                ExprKind::StringInterp(parts) => {
+                    for p in parts.iter().rev() {
+                        if let StringPart::Expr(inner) = p {
+                            stack.push(inner);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn check_const_in_order(
+        &mut self,
+        idx: usize,
+        const_ast: &[(ConstId, &ConstDecl)],
+        declared_const_tys: &[Option<Type>],
+        const_deps: &[Vec<usize>],
+        state: &mut [EvalState],
+        slots: &mut [Option<HirConst>],
+    ) {
+        match state[idx] {
+            EvalState::Done => return,
+            EvalState::Visiting => {
+                let (cid, decl) = const_ast[idx];
+                // Avoid duplicate cycle error if Pass 2a already emitted one for this const.
+                let already_reported = self
+                    .errors
+                    .iter()
+                    .any(|e| e.span == decl.name.span && e.message.contains("cycle"));
+                if !already_reported {
+                    self.errors.push(
+                        SemaError::new(
+                            format!("constant `{}` refers to itself in a cycle", decl.name.name),
+                            decl.name.span,
+                        )
+                        .with_fix(format!(
+                            "define `{}` without depending on itself",
+                            decl.name.name
+                        )),
+                    );
+                }
+                self.const_infos[cid.0].ty = Type::Error;
+                return;
+            }
+            EvalState::Unvisited => {}
+        }
+
+        state[idx] = EvalState::Visiting;
+        for &dep in &const_deps[idx] {
+            self.check_const_in_order(
+                dep,
+                const_ast,
+                declared_const_tys,
+                const_deps,
+                state,
+                slots,
+            );
+        }
+        let (cid, decl) = const_ast[idx];
+        let hc = self.check_const_decl(cid, decl, declared_const_tys[idx].clone());
+        slots[idx] = Some(hc);
+        state[idx] = EvalState::Done;
+    }
+
     fn check_const_decl(
         &mut self,
         cid: ConstId,
@@ -1039,17 +1295,15 @@ impl<'a> Checker<'a> {
         declared_ty: Option<Type>,
     ) -> HirConst {
         if let Some(ref ty) = declared_ty
-            && ty.is_capability()
+            && contains_capability(ty, &self.struct_defs, &self.enum_defs)
         {
             self.errors.push(
                 SemaError::new(
-                    format!(
-                        "capability type `{}` cannot be stored in a `const`",
-                        self.type_name(ty)
-                    ),
+                    format!("`{}` cannot be stored in a `const`", self.type_name(ty)),
                     decl.name.span,
                 )
-                .with_fix("pass capabilities as function parameters from `main(env: Env)`"),
+                .with_note("capabilities like `Env` and `Out` are passed at runtime")
+                .with_fix("pass it as a parameter from `main(env: Env)`"),
             );
         }
 
@@ -1067,28 +1321,22 @@ impl<'a> Checker<'a> {
         };
 
         let ty = final_ty.ty.clone();
-        if ty.is_capability() && decl.ty.is_none() {
+        if contains_capability(&ty, &self.struct_defs, &self.enum_defs) && decl.ty.is_none() {
             self.errors.push(
                 SemaError::new(
-                    format!(
-                        "capability type `{}` cannot be stored in a `const`",
-                        self.type_name(&ty)
-                    ),
+                    format!("`{}` cannot be stored in a `const`", self.type_name(&ty)),
                     decl.name.span,
                 )
-                .with_fix("pass capabilities as function parameters from `main(env: Env)`"),
+                .with_note("capabilities like `Env` and `Out` are passed at runtime")
+                .with_fix("pass it as a parameter from `main(env: Env)`"),
             );
         }
 
-        let const_val = match &final_ty.kind {
-            HirExprKind::IntLit(v) => Some(ConstValue::Int(*v)),
-            HirExprKind::BoolLit(b) => Some(ConstValue::Bool(*b)),
-            HirExprKind::StringLit(s) => Some(ConstValue::String(s.clone())),
-            HirExprKind::Error => None,
-            _ => self
-                .eval_hir_const_int(&final_ty)
-                .map(ConstValue::Int)
-                .or_else(|| self.const_infos[cid.0].const_val.clone()),
+        let is_valid_const = self.validate_const_expr(&final_ty, &decl.name.name);
+        let const_val = if is_valid_const {
+            self.eval_hir_const_value(&final_ty)
+        } else {
+            None
         };
 
         self.const_infos[cid.0].ty = ty.clone();
@@ -1105,6 +1353,133 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn validate_const_expr(&mut self, expr: &HirExpr, const_name: &str) -> bool {
+        if expr.ty.is_error() {
+            return false;
+        }
+        match &expr.kind {
+            HirExprKind::IntLit(_)
+            | HirExprKind::BoolLit(_)
+            | HirExprKind::StringLit(_)
+            | HirExprKind::Const(_)
+            | HirExprKind::ArrayZero { .. }
+            | HirExprKind::OptionNone => true,
+            HirExprKind::Error => false,
+            HirExprKind::Widen { expr: inner, .. }
+            | HirExprKind::Convert { expr: inner, .. }
+            | HirExprKind::Unary { expr: inner, .. }
+            | HirExprKind::OptionSome(inner)
+            | HirExprKind::ResultErr(inner) => self.validate_const_expr(inner, const_name),
+            HirExprKind::ResultOk(inner) => inner
+                .as_deref()
+                .is_none_or(|e| self.validate_const_expr(e, const_name)),
+            HirExprKind::Binary { lhs, rhs, .. } => {
+                let l = self.validate_const_expr(lhs, const_name);
+                let r = self.validate_const_expr(rhs, const_name);
+                if l && r && expr.ty == Type::Bool && self.eval_hir_const_value(expr).is_none() {
+                    self.errors.push(
+                        SemaError::new(
+                            format!("constant `{const_name}` cannot be evaluated at compile time"),
+                            expr.span,
+                        )
+                        .with_fix("use only scalar literals, constants, and constant operations"),
+                    );
+                    return false;
+                }
+                l && r
+            }
+            HirExprKind::ArrayLit(elems) => {
+                let mut ok = true;
+                for e in elems {
+                    if !self.validate_const_expr(e, const_name) {
+                        ok = false;
+                    }
+                }
+                ok
+            }
+            HirExprKind::StructLit { fields, .. } => {
+                let mut ok = true;
+                for (_, e) in fields {
+                    if !self.validate_const_expr(e, const_name) {
+                        ok = false;
+                    }
+                }
+                ok
+            }
+            HirExprKind::EnumVariant { args, .. } => {
+                let mut ok = true;
+                for a in args {
+                    if !self.validate_const_expr(a, const_name) {
+                        ok = false;
+                    }
+                }
+                ok
+            }
+            _ => {
+                self.errors.push(
+                    SemaError::new(
+                        format!("constant `{const_name}` must be known at compile time"),
+                        expr.span,
+                    )
+                    .with_fix("use literals, other constants, or constant expressions"),
+                );
+                false
+            }
+        }
+    }
+
+    fn eval_hir_const_value(&self, expr: &HirExpr) -> Option<ConstValue> {
+        match &expr.kind {
+            HirExprKind::IntLit(v) => Some(ConstValue::Int(*v)),
+            HirExprKind::BoolLit(b) => Some(ConstValue::Bool(*b)),
+            HirExprKind::StringLit(s) => Some(ConstValue::String(s.clone())),
+            HirExprKind::Const(cid) => self.const_infos[cid.0].const_val.clone(),
+            HirExprKind::Unary {
+                op: UnaryOp::Not,
+                expr: inner,
+            } => match self.eval_hir_const_value(inner)? {
+                ConstValue::Bool(b) => Some(ConstValue::Bool(!b)),
+                _ => None,
+            },
+            HirExprKind::Binary { op, lhs, rhs } => match op {
+                BinaryOp::And => match (
+                    self.eval_hir_const_value(lhs)?,
+                    self.eval_hir_const_value(rhs)?,
+                ) {
+                    (ConstValue::Bool(a), ConstValue::Bool(b)) => Some(ConstValue::Bool(a && b)),
+                    _ => None,
+                },
+                BinaryOp::Or => match (
+                    self.eval_hir_const_value(lhs)?,
+                    self.eval_hir_const_value(rhs)?,
+                ) {
+                    (ConstValue::Bool(a), ConstValue::Bool(b)) => Some(ConstValue::Bool(a || b)),
+                    _ => None,
+                },
+                BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
+                    let a = self.eval_hir_const_int(lhs)?;
+                    let b = self.eval_hir_const_int(rhs)?;
+                    let res = match op {
+                        BinaryOp::Lt => a < b,
+                        BinaryOp::LtEq => a <= b,
+                        BinaryOp::Gt => a > b,
+                        BinaryOp::GtEq => a >= b,
+                        _ => unreachable!(),
+                    };
+                    Some(ConstValue::Bool(res))
+                }
+                BinaryOp::Eq | BinaryOp::NotEq => {
+                    let a = self.eval_hir_const_value(lhs)?;
+                    let b = self.eval_hir_const_value(rhs)?;
+                    let eq = a == b;
+                    Some(ConstValue::Bool(if *op == BinaryOp::Eq { eq } else { !eq }))
+                }
+                _ => self.eval_hir_const_int(expr).map(ConstValue::Int),
+            },
+            _ => self.eval_hir_const_int(expr).map(ConstValue::Int),
+        }
+    }
+
     fn resolve_fn_signature(&mut self, fid: FnId, decl: &FnDecl) {
         let mut seen: HashMap<String, Span> = HashMap::new();
         let mut params = Vec::with_capacity(decl.params.len());
@@ -1114,7 +1489,7 @@ impl<'a> Checker<'a> {
                 if let Some(&prev_span) = seen.get(&p.name.name) {
                     self.errors.push(
                         SemaError::new(
-                            format!("duplicate parameter `{}`", p.name.name),
+                            format!("parameter `{}` is already declared", p.name.name),
                             p.name.span,
                         )
                         .with_secondary(prev_span, "first declared here")
@@ -1151,8 +1526,11 @@ impl<'a> Checker<'a> {
 
         if !valid_params {
             self.errors.push(
-                SemaError::new("invalid parameters for `main`", decl.name.span)
-                    .with_fix("write `fn main(env: Env)` or `fn main()`"),
+                SemaError::new(
+                    "`main` can only take no parameters or `env: Env`",
+                    decl.name.span,
+                )
+                .with_fix("write `fn main(env: Env)` or `fn main()`"),
             );
         }
 
@@ -1170,7 +1548,7 @@ impl<'a> Checker<'a> {
                         .as_ref()
                         .map_or(decl.name.span, |t| t.span),
                 )
-                .with_fix("remove the return type or return `int`"),
+                .with_fix("remove the return type, or return `int`"),
             );
         }
     }
@@ -1222,12 +1600,12 @@ impl<'a> Checker<'a> {
             self.errors.push(
                 SemaError::new(
                     format!(
-                        "not all paths in `{}` return a value of type `{ret_name}`",
+                        "`{}` can reach the end without returning a `{ret_name}`",
                         sig.name
                     ),
                     decl.name.span,
                 )
-                .with_fix(format!("add a `return` statement returning `{ret_name}`")),
+                .with_fix(format!("add `return ...` returning `{ret_name}` on every path")),
             );
         }
 
@@ -1272,7 +1650,7 @@ impl<'a> Checker<'a> {
                 let mut dup_decl = false;
                 if name.name == "_" && *mutable {
                     self.errors.push(
-                        SemaError::new("cannot mark discard `_` as `mut`", name.span)
+                        SemaError::new("cannot mark `_` as `mut`", name.span)
                             .with_fix("write `_ := ...` without `mut`"),
                     );
                 } else if name.name != "_"
@@ -1283,12 +1661,12 @@ impl<'a> Checker<'a> {
                     let prev_span = ctx.locals[prev_id.0].span;
                     self.errors.push(
                         SemaError::new(
-                            format!("variable `{}` is already declared in this scope", name.name),
+                            format!("`{}` is already declared in this scope", name.name),
                             name.span,
                         )
                         .with_secondary(prev_span, "first declared here")
                         .with_fix(format!(
-                            "reassign with `{} = ...` or choose a different name",
+                            "reassign it with `{} = ...` or choose a different name",
                             name.name
                         )),
                     );
@@ -1297,12 +1675,16 @@ impl<'a> Checker<'a> {
                 let hir_val = self.check_expr(value, None, ctx);
                 let ty = if hir_val.ty == Type::Void {
                     if name.name != "_" {
+                        let val_text = self.slice(value.span).to_string();
                         self.errors.push(
                             SemaError::new(
-                                format!("cannot assign void expression to `{}`", name.name),
+                                format!(
+                                    "cannot store the result of a function that returns nothing in `{}`",
+                                    name.name
+                                ),
                                 value.span,
                             )
-                            .with_fix("call the function as a statement without `:=`"),
+                            .with_fix(format!("call `{val_text}` on its own line without `:=`")),
                         );
                     }
                     Type::Error
@@ -1354,7 +1736,8 @@ impl<'a> Checker<'a> {
                         if !target_ty.is_error() && target_ty.as_int().is_none() {
                             self.errors.push(SemaError::new(
                                 format!(
-                                    "compound shift assignment requires an integer target, found `{}`",
+                                    "`{}` only works on integers, got `{}`",
+                                    op.as_str(),
                                     self.type_name(&target_ty)
                                 ),
                                 target.span,
@@ -1365,7 +1748,7 @@ impl<'a> Checker<'a> {
                             if rhs.ty.as_int().is_none() {
                                 self.errors.push(SemaError::new(
                                     format!(
-                                        "shift amount must be an integer, found `{}`",
+                                        "shift count must be an integer, got `{}`",
                                         self.type_name(&rhs.ty)
                                     ),
                                     value.span,
@@ -1387,7 +1770,8 @@ impl<'a> Checker<'a> {
                         if !target_ty.is_error() && target_ty.as_int().is_none() {
                             self.errors.push(SemaError::new(
                                 format!(
-                                    "compound assignment requires an integer target, found `{}`",
+                                    "`{}` only works on integers, got `{}`",
+                                    op.as_str(),
                                     self.type_name(&target_ty)
                                 ),
                                 target.span,
@@ -1406,7 +1790,7 @@ impl<'a> Checker<'a> {
                                 };
                                 self.errors.push(
                                     SemaError::new(msg, value.span)
-                                        .with_fix("ensure the divisor is non-zero"),
+                                        .with_fix("use a non-zero divisor"),
                                 );
                             }
                             coerced
@@ -1431,25 +1815,27 @@ impl<'a> Checker<'a> {
                         let ty_name = self.type_name(&expected_ret);
                         self.errors.push(
                             SemaError::new(
-                                format!("missing return value of type `{ty_name}`"),
+                                format!("`return` needs a `{ty_name}` value"),
                                 stmt.span,
                             )
-                            .with_fix(format!("write `return <expr>` of type `{ty_name}`")),
+                            .with_fix(format!("write `return <value>` of type `{ty_name}`")),
                         );
                         HirStmtKind::Return(None)
                     }
                     (Some(expr), Type::Void) => {
                         let hir_e = self.check_expr(expr, None, ctx);
-                        let found_name = self.type_name(&hir_e.ty);
-                        self.errors.push(
-                            SemaError::new(
-                                "cannot return a value from a function with no return type",
-                                expr.span,
-                            )
-                            .with_fix(format!(
-                                "remove the return value or add `-> {found_name}` to the function signature"
-                            )),
-                        );
+                        if !hir_e.ty.is_error() {
+                            let found_name = self.type_name(&hir_e.ty);
+                            self.errors.push(
+                                SemaError::new(
+                                    "this function does not return a value",
+                                    expr.span,
+                                )
+                                .with_fix(format!(
+                                    "write `return` alone, or add `-> {found_name}` to the function signature"
+                                )),
+                            );
+                        }
                         HirStmtKind::Return(Some(hir_e))
                     }
                     (Some(expr), _) => {
@@ -1481,34 +1867,39 @@ impl<'a> Checker<'a> {
                 HirStmtKind::Continue
             }
             StmtKind::Expr(expr) => {
+                let errs_before = self.errors.len();
                 let hir_e = self.check_expr(expr, None, ctx);
-                let expr_text = self.slice(expr.span).to_string();
-                if matches!(hir_e.ty, Type::Result { .. }) {
-                    self.errors.push(
-                        SemaError::new("unused `Result` value must be handled", expr.span).with_fix(
-                            format!(
-                                "handle it with `?`, `or`, or `match`, or discard it with `_ := {expr_text}`"
-                            ),
-                        ),
-                    );
-                } else {
-                    let allowed_stmt = matches!(
-                        hir_e.kind,
-                        HirExprKind::Call { .. }
-                            | HirExprKind::MethodCall { .. }
-                            | HirExprKind::Panic { .. }
-                            | HirExprKind::Match(_)
-                            | HirExprKind::Error
-                    ) || (matches!(hir_e.kind, HirExprKind::Try { .. } | HirExprKind::Or { .. })
-                        && matches!(hir_e.ty, Type::Void | Type::Never | Type::Error));
-                    if !allowed_stmt {
+                if self.errors.len() == errs_before && !hir_e.ty.is_error() {
+                    let expr_text = self.slice(expr.span).to_string();
+                    if matches!(hir_e.ty, Type::Result { .. }) {
                         self.errors.push(
                             SemaError::new(
-                                "unused expression value; only calls and assignments may stand alone",
+                                "this `Result` is ignored and its error would be lost",
                                 expr.span,
                             )
-                            .with_fix(format!("bind it with `_ := {expr_text}` or remove it")),
+                            .with_fix(format!(
+                                "handle it with `?`, `or`, or `match`, or discard it with `_ := {expr_text}`"
+                            )),
                         );
+                    } else {
+                        let allowed_stmt = matches!(
+                            hir_e.kind,
+                            HirExprKind::Call { .. }
+                                | HirExprKind::MethodCall { .. }
+                                | HirExprKind::Panic { .. }
+                                | HirExprKind::Match(_)
+                                | HirExprKind::Error
+                        ) || (matches!(hir_e.kind, HirExprKind::Try { .. } | HirExprKind::Or { .. })
+                            && matches!(hir_e.ty, Type::Void | Type::Never | Type::Error));
+                        if !allowed_stmt {
+                            self.errors.push(
+                                SemaError::new(
+                                    "this value is computed and never used",
+                                    expr.span,
+                                )
+                                .with_fix(format!("bind it with `_ := {expr_text}` or remove it")),
+                            );
+                        }
                     }
                 }
                 HirStmtKind::Expr(hir_e)
@@ -1544,7 +1935,7 @@ impl<'a> Checker<'a> {
 
     fn check_bool_condition(&mut self, cond: &Expr, kw: &str, ctx: &mut FnContext) -> HirExpr {
         let hir_cond = self.check_expr(cond, Some(&Type::Bool), ctx);
-        if !hir_cond.ty.is_error() && hir_cond.ty != Type::Bool {
+        if !hir_cond.ty.is_error() && !hir_cond.ty.is_never() && hir_cond.ty != Type::Bool {
             let cond_text = self.slice(cond.span).to_string();
             let found = self.type_name(&hir_cond.ty);
             let fix = if hir_cond.ty.as_int().is_some() {
@@ -1554,7 +1945,7 @@ impl<'a> Checker<'a> {
             };
             self.errors.push(
                 SemaError::new(
-                    format!("`{kw}` condition must be `bool`, found `{found}`"),
+                    format!("`{kw}` condition must be `bool`, got `{found}`"),
                     cond.span,
                 )
                 .with_fix(fix),
@@ -1602,7 +1993,7 @@ impl<'a> Checker<'a> {
                     if *mutable {
                         self.errors.push(
                             SemaError::new(
-                                "cannot use `mut` on a range loop variable",
+                                format!("cannot mark range loop variable `{}` as `mut`", binding.name),
                                 binding.span,
                             )
                             .with_fix(format!("write `for {} in ...`", binding.name)),
@@ -1611,10 +2002,10 @@ impl<'a> Checker<'a> {
                     let (Some(start_e), Some(end_e)) = (start.as_deref(), end.as_deref()) else {
                         self.errors.push(
                             SemaError::new(
-                                "range in `for` loop must have both a start and an end",
+                                "`for` range needs both a start and an end",
                                 iter.span,
                             )
-                            .with_fix("write `start..end` or `start..=end`"),
+                            .with_fix("write `for i in start..end` or `for i in start..=end`"),
                         );
                         ctx.push_scope();
                         let local = ctx.declare(binding.name.clone(), false, Type::Error, binding.span);
@@ -1662,19 +2053,21 @@ impl<'a> Checker<'a> {
                             let ty_name = self.type_name(other);
                             self.errors.push(
                                 SemaError::new(
-                                    format!("cannot iterate over value of type `{ty_name}`"),
+                                    format!("cannot loop over `{ty_name}`"),
                                     iter.span,
                                 )
-                                .with_fix("iterate over a range `a..b`, array `[N]T`, or view `[]T`"),
+                                .with_fix("loop over a range `a..b`, an array `[N]T`, or a view `[]T`"),
                             );
                             Type::Error
                         }
                     };
 
+                    let mut mut_err = false;
                     if *mutable
-                        && !hir_iter.ty.is_error()
+                        && !elem_ty.is_error()
                         && let Err(err) = self.check_place_mutability(&hir_iter, ctx)
                     {
+                        mut_err = true;
                         self.errors.push(*err);
                     }
 
@@ -1691,6 +2084,9 @@ impl<'a> Checker<'a> {
                         binding.span,
                         origin,
                     );
+                    if mut_err {
+                        ctx.mark_used(local);
+                    }
                     ctx.loop_depth += 1;
                     let body = self.check_block(&for_stmt.body, ctx, false);
                     ctx.loop_depth -= 1;
@@ -1729,17 +2125,22 @@ impl<'a> Checker<'a> {
                 span: expr.span,
             },
             ExprKind::StringInterp(parts) => {
+                let allowed = self.allow_string_interp;
+                self.allow_string_interp = false;
                 let mut hir_parts = Vec::with_capacity(parts.len());
                 for part in parts {
                     match part {
                         StringPart::Literal(s) => hir_parts.push(HirStringPart::Literal(s.clone())),
                         StringPart::Expr(inner) => {
                             let hir_e = self.check_expr(inner, None, ctx);
-                            if !hir_e.ty.is_error() && !hir_e.ty.is_printable() {
+                            if !hir_e.ty.is_error()
+                                && !hir_e.ty.is_never()
+                                && !hir_e.ty.is_printable()
+                            {
                                 let ty_name = self.type_name(&hir_e.ty);
                                 self.errors.push(
                                     SemaError::new(
-                                        format!("cannot interpolate value of type `{ty_name}` in string"),
+                                        format!("cannot format `{ty_name}` inside a string"),
                                         inner.span,
                                     )
                                     .with_fix("interpolate an integer, `bool`, or `string` value"),
@@ -1748,6 +2149,18 @@ impl<'a> Checker<'a> {
                             hir_parts.push(HirStringPart::Expr(hir_e));
                         }
                     }
+                }
+                if !allowed {
+                    self.errors.push(
+                        SemaError::new(
+                            "string interpolation is only supported inside `env.out.print(...)` and `panic(...)`",
+                            expr.span,
+                        )
+                        .with_fix(
+                            "pass this interpolated string directly to `env.out.print(...)` or `panic(...)`",
+                        ),
+                    );
+                    return hir_error(expr.span);
                 }
                 HirExpr {
                     kind: HirExprKind::StringInterp(hir_parts),
@@ -1766,10 +2179,10 @@ impl<'a> Checker<'a> {
                 } else {
                     self.errors.push(
                         SemaError::new(
-                            "`self` is only available inside methods with a `self` receiver",
+                            "`self` is only available in methods with a `self` parameter",
                             expr.span,
                         )
-                        .with_fix("add `self` or `mut self` as the first parameter of this method"),
+                        .with_fix("add `self` or `mut self` as the first parameter"),
                     );
                     hir_error(expr.span)
                 }
@@ -1793,6 +2206,9 @@ impl<'a> Checker<'a> {
                 if hir_inner.ty.is_error() {
                     return hir_error(expr.span);
                 }
+                if hir_inner.ty.is_never() {
+                    return hir_inner;
+                }
 
                 match op {
                     UnaryOp::Neg => match hir_inner.ty.as_int() {
@@ -1813,21 +2229,24 @@ impl<'a> Checker<'a> {
                             }
                         }
                         Some(k) => {
+                            let inner_text = self.slice(inner.span);
                             self.errors.push(
                                 SemaError::new(
-                                    format!("cannot negate unsigned integer type `{}`", k.name()),
+                                    format!("cannot negate unsigned `{}`", k.name()),
                                     expr.span,
                                 )
-                                .with_fix("convert to a signed integer type first, e.g. `int(...)`"),
+                                .with_fix(format!(
+                                    "convert to a signed integer first, e.g. `int({inner_text})`"
+                                )),
                             );
                             hir_error(expr.span)
                         }
                         None => {
                             let found = self.type_name(&hir_inner.ty);
-                            self.errors.push(SemaError::new(
-                                format!("cannot apply unary `-` to `{found}`"),
-                                expr.span,
-                            ));
+                            self.errors.push(
+                                SemaError::new(format!("cannot negate `{found}`"), expr.span)
+                                    .with_fix("unary `-` only works on signed integers"),
+                            );
                             hir_error(expr.span)
                         }
                     },
@@ -1846,14 +2265,14 @@ impl<'a> Checker<'a> {
                             let found = self.type_name(&hir_inner.ty);
                             let fix = if hir_inner.ty.as_int().is_some() {
                                 format!(
-                                    "write `{inner_text} == 0` for boolean check, or `~{inner_text}` for bitwise NOT"
+                                    "write `{inner_text} == 0` for a boolean check, or `~{inner_text}` to flip bits"
                                 )
                             } else {
-                                "unary `!` requires a `bool` operand".to_string()
+                                "use a `bool` value with `!`".to_string()
                             };
                             self.errors.push(
                                 SemaError::new(
-                                    format!("unary `!` requires `bool`, found `{found}`"),
+                                    format!("`!` expects `bool`, got `{found}`"),
                                     expr.span,
                                 )
                                 .with_fix(fix),
@@ -1877,11 +2296,11 @@ impl<'a> Checker<'a> {
                             let fix = if hir_inner.ty == Type::Bool {
                                 format!("write `!{inner_text}` for boolean NOT")
                             } else {
-                                "bitwise `~` requires an integer operand".to_string()
+                                "use an integer value with `~`".to_string()
                             };
                             self.errors.push(
                                 SemaError::new(
-                                    format!("bitwise `~` requires an integer, found `{found}`"),
+                                    format!("`~` expects an integer, got `{found}`"),
                                     expr.span,
                                 )
                                 .with_fix(fix),
@@ -1897,10 +2316,10 @@ impl<'a> Checker<'a> {
             ExprKind::Range { .. } => {
                 self.errors.push(
                     SemaError::new(
-                        "ranges can only be used in `for ... in` loops or slice indexing `a[lo..hi]`",
+                        "ranges can only be used in `for` loops or slices",
                         expr.span,
                     )
-                    .with_fix("use this range inside `for i in ...` or `arr[...]`"),
+                    .with_fix("use this range in `for i in ...` or `arr[...]`"),
                 );
                 hir_error(expr.span)
             }
@@ -1952,19 +2371,19 @@ impl<'a> Checker<'a> {
                 self.errors.push(
                     SemaError::new(
                         format!(
-                            "cannot use negative literal `-{mag}` with unsigned type `{}`",
+                            "negative number `-{mag}` cannot be `{}`",
                             target.name()
                         ),
                         span,
                     )
-                    .with_fix("use a signed integer type or a non-negative value"),
+                    .with_fix("use a signed integer type or a non-negative number"),
                 );
                 return hir_error(span);
             }
             if !target.fits_negative(mag) {
                 let mut err = SemaError::new(
                     format!(
-                        "integer literal `-{mag}` does not fit in `{}` ({})",
+                        "`-{mag}` does not fit in `{}` ({})",
                         target.name(),
                         target.range_desc()
                     ),
@@ -1973,7 +2392,7 @@ impl<'a> Checker<'a> {
                 if target == IntKind::Int {
                     err = err
                         .with_note("`int` is only guaranteed to be 32 bits")
-                        .with_fix(format!("use `i64`, e.g. `i64(-{mag})`"));
+                        .with_fix(format!("write `i64(-{mag})`"));
                 } else {
                     err = err.with_fix("use a wider signed integer type");
                 }
@@ -1990,7 +2409,7 @@ impl<'a> Checker<'a> {
             if !target.fits_non_negative(mag) {
                 let mut err = SemaError::new(
                     format!(
-                        "integer literal `{mag}` does not fit in `{}` ({})",
+                        "`{mag}` does not fit in `{}` ({})",
                         target.name(),
                         target.range_desc()
                     ),
@@ -1999,7 +2418,7 @@ impl<'a> Checker<'a> {
                 if target == IntKind::Int {
                     err = err
                         .with_note("`int` is only guaranteed to be 32 bits")
-                        .with_fix(format!("use `i64`, e.g. `i64({mag})`"));
+                        .with_fix(format!("write `i64({mag})`"));
                 } else {
                     err = err.with_fix("use a wider integer type");
                 }
@@ -2023,7 +2442,7 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         if ident.name == "_" {
             self.errors.push(
-                SemaError::new("`_` is a discard binding and cannot be read", ident.span)
+                SemaError::new("`_` discards a value and cannot be read", ident.span)
                     .with_fix("give the variable a name instead of `_`"),
             );
             return hir_error(ident.span);
@@ -2054,8 +2473,8 @@ impl<'a> Checker<'a> {
                 };
             }
             self.errors.push(
-                SemaError::new("cannot infer type parameter `T` for `None`", ident.span)
-                    .with_fix("use `None` where an `Option[T]` is expected (e.g. a function returning `-> Option[T]`)"),
+                SemaError::new("cannot tell what `Option` type `None` has here", ident.span)
+                    .with_fix("use `None` where an `Option[T]` is expected, such as a function returning `-> Option[T]`"),
             );
             return hir_error(ident.span);
         }
@@ -2067,7 +2486,7 @@ impl<'a> Checker<'a> {
             };
             self.errors.push(
                 SemaError::new(
-                    format!("`{}` is a variant constructor and must be called", ident.name),
+                    format!("`{}` must be called with parentheses", ident.name),
                     ident.span,
                 )
                 .with_fix(fix),
@@ -2090,24 +2509,32 @@ impl<'a> Checker<'a> {
                     format!("`{}` is an enum type, not a value", ident.name),
                     ident.span,
                 )
-                .with_fix(format!("construct a variant with `{}.Variant`", ident.name)),
+                .with_fix(format!("pick a variant like `{}.Variant`", ident.name)),
             );
             return hir_error(ident.span);
         }
         if self.struct_map.contains_key(&ident.name) || is_builtin_type_name(&ident.name) {
+            let fix = if IntKind::from_name(&ident.name).is_some() {
+                format!("convert a value with `{}(...)`", ident.name)
+            } else {
+                format!("create a value with `{}{{...}}`", ident.name)
+            };
             self.errors.push(
                 SemaError::new(
                     format!("`{}` is a type, not a value", ident.name),
                     ident.span,
                 )
-                .with_fix(format!("construct a value with `{}{{...}}`", ident.name)),
+                .with_fix(fix),
             );
             return hir_error(ident.span);
         }
 
         self.errors.push(
-            SemaError::new(format!("undefined variable `{}`", ident.name), ident.span)
-                .with_fix(format!("declare `{}` with `{} := ...`", ident.name, ident.name)),
+            SemaError::new(format!("unknown variable `{}`", ident.name), ident.span)
+                .with_fix(format!(
+                    "declare it with `{} := ...` or check the spelling",
+                    ident.name
+                )),
         );
         hir_error(ident.span)
     }
@@ -2125,33 +2552,44 @@ impl<'a> Checker<'a> {
             BinaryOp::And | BinaryOp::Or => {
                 let h_lhs = self.check_expr(lhs, Some(&Type::Bool), ctx);
                 let h_rhs = self.check_expr(rhs, Some(&Type::Bool), ctx);
-                if !h_lhs.ty.is_error() && h_lhs.ty != Type::Bool {
+                let mut had_err = h_lhs.ty.is_error() || h_rhs.ty.is_error();
+                if !h_lhs.ty.is_error() && !h_lhs.ty.is_never() && h_lhs.ty != Type::Bool {
+                    had_err = true;
                     let found = self.type_name(&h_lhs.ty);
                     self.errors.push(
                         SemaError::new(
-                            format!("operator `{}` requires `bool`, found `{found}`", op.as_str()),
+                            format!("`{}` expects `bool`, got `{found}`", op.as_str()),
                             lhs.span,
                         )
                         .with_fix("use a `bool` expression"),
                     );
                 }
-                if !h_rhs.ty.is_error() && h_rhs.ty != Type::Bool {
+                if !h_rhs.ty.is_error() && !h_rhs.ty.is_never() && h_rhs.ty != Type::Bool {
+                    had_err = true;
                     let found = self.type_name(&h_rhs.ty);
                     self.errors.push(
                         SemaError::new(
-                            format!("operator `{}` requires `bool`, found `{found}`", op.as_str()),
+                            format!("`{}` expects `bool`, got `{found}`", op.as_str()),
                             rhs.span,
                         )
                         .with_fix("use a `bool` expression"),
                     );
                 }
+                if had_err {
+                    return hir_error(span);
+                }
+                let res_ty = if h_lhs.ty.is_never() {
+                    Type::Never
+                } else {
+                    Type::Bool
+                };
                 HirExpr {
                     kind: HirExprKind::Binary {
                         op,
                         lhs: Box::new(h_lhs),
                         rhs: Box::new(h_rhs),
                     },
-                    ty: Type::Bool,
+                    ty: res_ty,
                     span,
                 }
             }
@@ -2163,11 +2601,22 @@ impl<'a> Checker<'a> {
                 if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
                     return hir_error(span);
                 }
+                if h_lhs.ty.is_never() || h_rhs.ty.is_never() {
+                    return HirExpr {
+                        kind: HirExprKind::Binary {
+                            op,
+                            lhs: Box::new(h_lhs),
+                            rhs: Box::new(h_rhs),
+                        },
+                        ty: Type::Never,
+                        span,
+                    };
+                }
                 let Some(lhs_k) = h_lhs.ty.as_int() else {
                     let found = self.type_name(&h_lhs.ty);
                     self.errors.push(SemaError::new(
                         format!(
-                            "shift operator `{}` requires an integer left operand, found `{found}`",
+                            "`{}` expects an integer on the left, got `{found}`",
                             op.as_str()
                         ),
                         lhs.span,
@@ -2177,9 +2626,7 @@ impl<'a> Checker<'a> {
                 if h_rhs.ty.as_int().is_none() {
                     let found = self.type_name(&h_rhs.ty);
                     self.errors.push(SemaError::new(
-                        format!(
-                            "shift amount must be an integer, found `{found}`"
-                        ),
+                        format!("shift count must be an integer, got `{found}`"),
                         rhs.span,
                     ));
                     return hir_error(span);
@@ -2247,8 +2694,7 @@ impl<'a> Checker<'a> {
                         "remainder by zero"
                     };
                     self.errors.push(
-                        SemaError::new(msg, rhs.span)
-                            .with_fix("ensure the divisor is non-zero"),
+                        SemaError::new(msg, rhs.span).with_fix("use a non-zero divisor"),
                     );
                     return hir_error(span);
                 }
@@ -2272,8 +2718,20 @@ impl<'a> Checker<'a> {
                         BinaryOp::Add => a.checked_add(b),
                         BinaryOp::Sub => a.checked_sub(b),
                         BinaryOp::Mul => a.checked_mul(b),
-                        BinaryOp::Div => a.checked_div(b),
-                        BinaryOp::Rem => a.checked_rem(b),
+                        BinaryOp::Div => {
+                            if res_k.is_signed() && a == res_k.min_value() && b == -1 {
+                                None
+                            } else {
+                                a.checked_div(b)
+                            }
+                        }
+                        BinaryOp::Rem => {
+                            if res_k.is_signed() && a == res_k.min_value() && b == -1 {
+                                None
+                            } else {
+                                a.checked_rem(b)
+                            }
+                        }
                         _ => None,
                     };
                     if !folded.is_some_and(|v| res_k.fits_i128(v)) {
@@ -2350,6 +2808,17 @@ impl<'a> Checker<'a> {
                 if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
                     return hir_error(span);
                 }
+                if h_lhs.ty.is_never() || h_rhs.ty.is_never() {
+                    return HirExpr {
+                        kind: HirExprKind::Binary {
+                            op,
+                            lhs: Box::new(h_lhs),
+                            rhs: Box::new(h_rhs),
+                        },
+                        ty: Type::Never,
+                        span,
+                    };
+                }
 
                 if let (Some(lk), Some(rk)) = (h_lhs.ty.as_int(), h_rhs.ty.as_int()) {
                     if let Some(common) = IntKind::common_widened(lk, rk) {
@@ -2360,18 +2829,18 @@ impl<'a> Checker<'a> {
                             h_rhs = wrap_widen(h_rhs, rk, common);
                         }
                     } else {
+                        let rhs_text = self.slice(rhs.span);
                         self.errors.push(
                             SemaError::new(
                                 format!(
-                                    "cannot compare `{}` and `{}` with `{}`",
+                                    "cannot compare `{}` and `{}` directly",
                                     lk.name(),
-                                    rk.name(),
-                                    op.as_str()
+                                    rk.name()
                                 ),
                                 span,
                             )
                             .with_fix(format!(
-                                "convert one side explicitly, e.g. `{}(...)`",
+                                "convert one side first, e.g. `{}({rhs_text})`",
                                 lk.name()
                             )),
                         );
@@ -2381,14 +2850,14 @@ impl<'a> Checker<'a> {
                     let lt = self.type_name(&h_lhs.ty);
                     let rt = self.type_name(&h_rhs.ty);
                     self.errors.push(SemaError::new(
-                        format!("cannot compare `{lt}` and `{rt}` with `{}`", op.as_str()),
+                        format!("cannot compare `{lt}` and `{rt}`"),
                         span,
                     ));
                     return hir_error(span);
                 } else if h_lhs.ty.is_capability() || h_lhs.ty == Type::Void {
                     let lt = self.type_name(&h_lhs.ty);
                     self.errors.push(SemaError::new(
-                        format!("cannot compare values of type `{lt}`"),
+                        format!("values of type `{lt}` cannot be compared"),
                         span,
                     ));
                     return hir_error(span);
@@ -2444,11 +2913,14 @@ impl<'a> Checker<'a> {
         if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
             return (h_lhs, h_rhs, Type::Error);
         }
+        if h_lhs.ty.is_never() || h_rhs.ty.is_never() {
+            return (h_lhs, h_rhs, Type::Never);
+        }
 
         let Some(lk) = h_lhs.ty.as_int() else {
             let found = self.type_name(&h_lhs.ty);
             self.errors.push(SemaError::new(
-                format!("`{op_desc}` requires integer operands, found `{found}`"),
+                format!("`{op_desc}` expects integers, got `{found}`"),
                 lhs.span,
             ));
             return (h_lhs, h_rhs, Type::Error);
@@ -2456,7 +2928,7 @@ impl<'a> Checker<'a> {
         let Some(rk) = h_rhs.ty.as_int() else {
             let found = self.type_name(&h_rhs.ty);
             self.errors.push(SemaError::new(
-                format!("`{op_desc}` requires integer operands, found `{found}`"),
+                format!("`{op_desc}` expects integers, got `{found}`"),
                 rhs.span,
             ));
             return (h_lhs, h_rhs, Type::Error);
@@ -2471,17 +2943,18 @@ impl<'a> Checker<'a> {
         } else if let Some(common) = IntKind::common_widened(lk, rk) {
             common
         } else {
+            let rhs_text = self.slice(rhs.span);
             self.errors.push(
                 SemaError::new(
                     format!(
-                        "cannot combine `{}` and `{}` with `{op_desc}`",
+                        "cannot mix `{}` and `{}` with `{op_desc}`",
                         lk.name(),
                         rk.name()
                     ),
                     lhs.span.merge(rhs.span),
                 )
                 .with_fix(format!(
-                    "convert one operand explicitly, e.g. `{}(...)`",
+                    "convert one side first, e.g. `{}({rhs_text})`",
                     lk.name()
                 )),
             );
@@ -2508,7 +2981,7 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         let ExprKind::Ident(ident) = &callee.kind else {
             self.errors.push(SemaError::new(
-                "call target must be a function or integer type name",
+                "cannot call this expression; only functions and integer conversions can be called",
                 callee.span,
             ));
             return hir_error(span);
@@ -2530,8 +3003,11 @@ impl<'a> Checker<'a> {
 
         let Some(&fid) = self.fn_map.get(&ident.name) else {
             self.errors.push(
-                SemaError::new(format!("undefined function `{}`", ident.name), ident.span)
-                    .with_fix(format!("define `fn {}(...) {{ ... }}`", ident.name)),
+                SemaError::new(format!("unknown function `{}`", ident.name), ident.span)
+                    .with_fix(format!(
+                        "define `fn {}(...) {{ ... }}` or check the spelling",
+                        ident.name
+                    )),
             );
             return hir_error(span);
         };
@@ -2559,7 +3035,7 @@ impl<'a> Checker<'a> {
             self.errors.push(
                 SemaError::new(
                     format!(
-                        "conversion `{}(...)` expects 1 argument, found {}",
+                        "`{}` takes 1 argument, but got {}",
                         target.name(),
                         args.len()
                     ),
@@ -2573,7 +3049,10 @@ impl<'a> Checker<'a> {
         if arg.mutable {
             self.errors.push(
                 SemaError::new(
-                    format!("conversion `{}` does not take a `mut` argument", target.name()),
+                    format!(
+                        "`{}` does not change its argument, so do not write `mut`",
+                        target.name()
+                    ),
                     arg.span,
                 )
                 .with_fix(format!("write `{}({})`", target.name(), self.slice(arg.value.span))),
@@ -2590,10 +3069,13 @@ impl<'a> Checker<'a> {
         }
         let Some(from) = hir_arg.ty.as_int() else {
             let found = self.type_name(&hir_arg.ty);
-            self.errors.push(SemaError::new(
-                format!("cannot convert `{found}` to `{}`", target.name()),
-                arg.span,
-            ));
+            self.errors.push(
+                SemaError::new(
+                    format!("cannot convert `{found}` to `{}`", target.name()),
+                    arg.span,
+                )
+                .with_fix("only integer types can be converted this way"),
+            );
             return hir_error(span);
         };
 
@@ -2606,7 +3088,7 @@ impl<'a> Checker<'a> {
         {
             let mut err = SemaError::new(
                 format!(
-                    "constant `{v}` does not fit in `{}` ({})",
+                    "`{v}` does not fit in `{}` ({})",
                     target.name(),
                     target.range_desc()
                 ),
@@ -2650,14 +3132,14 @@ impl<'a> Checker<'a> {
             self.errors.push(
                 SemaError::new(
                     format!(
-                        "`{callee_name}` expects {expected_s}, found {}",
+                        "`{callee_name}` takes {expected_s}, but got {}",
                         args.len()
                     ),
                     call_span,
                 )
                 .with_fix(format!("pass {expected_s} to `{callee_name}`")),
             );
-            // Still check each argument expression without cascading arity errors.
+            // Still check each argument expression without cascading argument-count errors.
             return args
                 .iter()
                 .map(|a| HirCallArg {
@@ -2675,7 +3157,7 @@ impl<'a> Checker<'a> {
                 self.errors.push(
                     SemaError::new(
                         format!(
-                            "parameter `{}` of `{callee_name}` is `mut`; mark it at the call site",
+                            "`{callee_name}` changes its argument `{}`, so mark it `mut` here",
                             param.name
                         ),
                         arg.span,
@@ -2687,13 +3169,13 @@ impl<'a> Checker<'a> {
                 self.errors.push(
                     SemaError::new(
                         format!(
-                            "parameter `{}` of `{callee_name}` is not `mut`",
+                            "`{callee_name}` does not change `{}`, so remove `mut` here",
                             param.name
                         ),
                         arg.span,
                     )
-                    .with_secondary(param.span, "parameter declared immutable here")
-                    .with_fix(format!("write `{arg_text}` without `mut`")),
+                    .with_secondary(param.span, "parameter is not `mut` here")
+                    .with_fix(format!("write `{arg_text}`")),
                 );
             }
 
@@ -2751,13 +3233,13 @@ impl<'a> Checker<'a> {
                         self.errors.push(
                             SemaError::new(
                                 format!(
-                                    "`{}.{}` takes `self` and must be called on a value",
-                                    type_ident.name, method.name
+                                    "`{}.{}` needs a `{}` value to run on",
+                                    type_ident.name, method.name, type_ident.name
                                 ),
                                 method.span,
                             )
                             .with_fix(format!(
-                                "call `{}(...)` on an instance of `{}`",
+                                "call `value.{}(...)` on a `{}` value",
                                 method.name, type_ident.name
                             )),
                         );
@@ -2776,13 +3258,13 @@ impl<'a> Checker<'a> {
                 self.errors.push(
                     SemaError::new(
                         format!(
-                            "no variant or associated function `{}` on enum `{}`",
-                            method.name, type_ident.name
+                            "enum `{}` has no variant or function named `{}`",
+                            type_ident.name, method.name
                         ),
                         method.span,
                     )
                     .with_fix(format!(
-                        "check the variant names defined in `enum {}`",
+                        "check the variants and `impl {}` methods",
                         type_ident.name
                     )),
                 );
@@ -2793,13 +3275,16 @@ impl<'a> Checker<'a> {
                     .method_map
                     .get(&(TypeOwner::Struct(sid), method.name.clone()))
                 else {
-                    self.errors.push(SemaError::new(
-                        format!(
-                            "no associated function `{}` on `{}`",
+                    self.errors.push(
+                        SemaError::new(
+                            format!("`{}` has no function named `{}`", type_ident.name, method.name),
+                            method.span,
+                        )
+                        .with_fix(format!(
+                            "define `fn {}(...)` inside `impl {}`",
                             method.name, type_ident.name
-                        ),
-                        method.span,
-                    ));
+                        )),
+                    );
                     return hir_error(span);
                 };
                 let sig = self.fn_sigs[fid.0].clone();
@@ -2807,13 +3292,13 @@ impl<'a> Checker<'a> {
                     self.errors.push(
                         SemaError::new(
                             format!(
-                                "`{}.{}` takes `self` and must be called on a value",
-                                type_ident.name, method.name
+                                "`{}.{}` needs a `{}` value to run on",
+                                type_ident.name, method.name, type_ident.name
                             ),
                             method.span,
                         )
                         .with_fix(format!(
-                            "call `{}(...)` on an instance of `{}`",
+                            "call `value.{}(...)` on a `{}` value",
                             method.name, type_ident.name
                         )),
                     );
@@ -2839,13 +3324,35 @@ impl<'a> Checker<'a> {
         match &hir_recv.ty {
             Type::Out => {
                 if method.name == "print" {
-                    let print_params = [ParamSig {
-                        mutable: false,
-                        name: "msg".to_string(),
-                        ty: Type::String,
-                        span: method.span,
-                    }];
-                    let hir_args = self.check_call_args("print", &print_params, args, span, ctx);
+                    let hir_args = if args.len() == 1 {
+                        let arg = &args[0];
+                        if arg.mutable {
+                            self.errors.push(
+                                SemaError::new(
+                                    "`print` does not change its argument `msg`, so remove `mut` here",
+                                    arg.span,
+                                )
+                                .with_fix(format!("write `{}`", self.slice(arg.value.span))),
+                            );
+                        }
+                        self.allow_string_interp = true;
+                        let checked = self.check_expr(&arg.value, Some(&Type::String), ctx);
+                        self.allow_string_interp = false;
+                        let coerced = self.coerce_or_error(checked, &Type::String);
+                        vec![HirCallArg {
+                            mutable: false,
+                            value: coerced,
+                            span: arg.span,
+                        }]
+                    } else {
+                        let print_params = [ParamSig {
+                            mutable: false,
+                            name: "msg".to_string(),
+                            ty: Type::String,
+                            span: method.span,
+                        }];
+                        self.check_call_args("print", &print_params, args, span, ctx)
+                    };
                     HirExpr {
                         kind: HirExprKind::MethodCall {
                             receiver: Box::new(hir_recv),
@@ -2858,7 +3365,7 @@ impl<'a> Checker<'a> {
                 } else {
                     self.errors.push(
                         SemaError::new(
-                            format!("no method `{}` on `Out`", method.name),
+                            format!("`Out` has no method `{}`", method.name),
                             method.span,
                         )
                         .with_fix("write `env.out.print(...)`"),
@@ -2901,8 +3408,8 @@ impl<'a> Checker<'a> {
             self.errors.push(
                 SemaError::new(
                     format!(
-                        "no method `{}` on `{ty_name}` (UFCS is not supported)",
-                        method.name
+                        "`{ty_name}` has no method `{}`, but a function `{}(...)` exists",
+                        method.name, method.name
                     ),
                     method.span,
                 )
@@ -2910,7 +3417,7 @@ impl<'a> Checker<'a> {
             );
         } else {
             self.errors.push(SemaError::new(
-                format!("no method `{}` on type `{ty_name}`", method.name),
+                format!("`{ty_name}` has no method `{}`", method.name),
                 method.span,
             ));
         }
@@ -2945,7 +3452,7 @@ impl<'a> Checker<'a> {
                     self.errors.push(
                         SemaError::new(
                             format!(
-                                "enum variant `{}.{}` requires {arg_s}",
+                                "`{}.{}` needs {arg_s}",
                                 type_ident.name, field.name
                             ),
                             span,
@@ -2966,11 +3473,11 @@ impl<'a> Checker<'a> {
             }
             self.errors.push(
                 SemaError::new(
-                    format!("no variant `{}` on enum `{}`", field.name, type_ident.name),
+                    format!("enum `{}` has no variant `{}`", type_ident.name, field.name),
                     field.span,
                 )
                 .with_fix(format!(
-                    "check the variant names defined in `enum {}`",
+                    "check the variants defined in `enum {}`",
                     type_ident.name
                 )),
             );
@@ -2996,10 +3503,10 @@ impl<'a> Checker<'a> {
                 } else {
                     self.errors.push(
                         SemaError::new(
-                            format!("unknown field `{}` on `Env`", field.name),
+                            format!("`Env` has no field `{}`", field.name),
                             field.span,
                         )
-                        .with_fix("in M1, `Env` provides `env.out`"),
+                        .with_fix("use `env.out`"),
                     );
                     hir_error(span)
                 }
@@ -3018,7 +3525,7 @@ impl<'a> Checker<'a> {
                     let ty_name = self.type_name(&hir_obj.ty);
                     self.errors.push(
                         SemaError::new(
-                            format!("no field `{}` on `{ty_name}`", field.name),
+                            format!("`{ty_name}` has no field `{}`", field.name),
                             field.span,
                         )
                         .with_fix("only `.len` is available on arrays, views, and strings"),
@@ -3046,7 +3553,7 @@ impl<'a> Checker<'a> {
                 } else {
                     let sname = sdef.name.clone();
                     self.errors.push(SemaError::new(
-                        format!("no field `{}` on struct `{sname}`", field.name),
+                        format!("struct `{sname}` has no field `{}`", field.name),
                         field.span,
                     ));
                     hir_error(span)
@@ -3055,7 +3562,7 @@ impl<'a> Checker<'a> {
             other => {
                 let ty_name = self.type_name(other);
                 self.errors.push(SemaError::new(
-                    format!("type `{ty_name}` has no field `{}`", field.name),
+                    format!("`{ty_name}` has no field `{}`", field.name),
                     field.span,
                 ));
                 hir_error(span)
@@ -3080,10 +3587,10 @@ impl<'a> Checker<'a> {
             Type::View(elem) => (None, (**elem).clone()),
             other => {
                 let ty_name = self.type_name(other);
-                self.errors.push(SemaError::new(
-                    format!("cannot index into value of type `{ty_name}`"),
-                    object.span,
-                ));
+                self.errors.push(
+                    SemaError::new(format!("cannot index into `{ty_name}`"), object.span)
+                        .with_fix("only arrays `[N]T` and views `[]T` can be indexed"),
+                );
                 return hir_error(span);
             }
         };
@@ -3135,19 +3642,18 @@ impl<'a> Checker<'a> {
         {
             let len_i128 = i128::try_from(arr_len).unwrap_or(i128::MAX);
             if idx_val < 0 || idx_val >= len_i128 {
+                let msg = if idx_val < 0 {
+                    format!("index `{idx_val}` cannot be negative")
+                } else {
+                    format!("index `{idx_val}` is past the end of this array (length {arr_len})")
+                };
                 let fix = if arr_len == 0 {
-                    "cannot index into an empty array".to_string()
+                    "this array is empty and has no elements".to_string()
                 } else {
                     format!("use an index in `0..{arr_len}`")
                 };
                 self.errors.push(
-                    SemaError::new(
-                        format!(
-                            "index `{idx_val}` is out of bounds for array of length {arr_len}"
-                        ),
-                        index.span,
-                    )
-                    .with_fix(fix),
+                    SemaError::new(msg, index.span).with_fix(fix),
                 );
             }
         }
@@ -3182,7 +3688,7 @@ impl<'a> Checker<'a> {
                 {
                     self.errors.push(
                         SemaError::new(
-                            format!("expected array of length {exp_len}, found empty array `[]`"),
+                            format!("expected {exp_len} elements, got empty array `[]`"),
                             span,
                         )
                         .with_fix(format!(
@@ -3202,8 +3708,8 @@ impl<'a> Checker<'a> {
                 };
             }
             self.errors.push(
-                SemaError::new("cannot infer element type of empty array literal `[]`", span)
-                    .with_fix("provide a type, e.g. `[0]int{}`"),
+                SemaError::new("cannot tell the element type of empty array `[]`", span)
+                    .with_fix("write `[0]int{}` with an explicit type"),
             );
             return hir_error(span);
         }
@@ -3213,10 +3719,7 @@ impl<'a> Checker<'a> {
         {
             self.errors.push(
                 SemaError::new(
-                    format!(
-                        "array literal has {} elements, expected {exp_len}",
-                        elems.len()
-                    ),
+                    format!("expected {exp_len} elements, got {}", elems.len()),
                     span,
                 )
                 .with_fix(format!("provide {exp_len} elements or change the array length")),
@@ -3271,12 +3774,9 @@ impl<'a> Checker<'a> {
             Type::Env | Type::Out => {
                 let name = self.type_name(&resolved_ty);
                 self.errors.push(
-                    SemaError::new(
-                        format!("cannot construct capability type `{name}` directly"),
-                        span,
-                    )
-                    .with_note("code can only affect capabilities it was handed")
-                    .with_fix("pass capabilities down from `main(env: Env)`"),
+                    SemaError::new(format!("cannot create `{name}` directly"), span)
+                        .with_note("code can only use capabilities it was handed")
+                        .with_fix("pass capabilities down from `main(env: Env)`"),
                 );
                 hir_error(span)
             }
@@ -3284,17 +3784,17 @@ impl<'a> Checker<'a> {
                 if !fields.is_empty() {
                     self.errors.push(
                         SemaError::new(
-                            "array zero-value literal cannot have named fields",
+                            "array zero-value literal cannot have fields",
                             fields[0].span,
                         )
                         .with_fix(format!("write `[{len}]{}{{}}`", self.type_name(&elem))),
                     );
                     return hir_error(span);
                 }
-                if contains_capability(&elem, &self.struct_defs) {
+                if contains_capability(&elem, &self.struct_defs, &self.enum_defs) {
                     self.errors.push(
                         SemaError::new(
-                            "cannot zero-initialize an array containing a capability type",
+                            "cannot zero-initialize an array containing a capability",
                             span,
                         )
                         .with_fix("pass capabilities explicitly instead of zero-initializing them"),
@@ -3320,13 +3820,13 @@ impl<'a> Checker<'a> {
                         self.errors.push(
                             SemaError::new(
                                 format!(
-                                    "field `{}` specified more than once in `{}` literal",
+                                    "field `{}` is set more than once in `{}`",
                                     f_init.name.name, sdef.name
                                 ),
                                 f_init.name.span,
                             )
-                            .with_secondary(prev_span, "first initialized here")
-                            .with_fix("remove the duplicate field initializer"),
+                            .with_secondary(prev_span, "first set here")
+                            .with_fix("remove the duplicate field"),
                         );
                         continue;
                     }
@@ -3339,7 +3839,7 @@ impl<'a> Checker<'a> {
                         .find(|(_, f)| f.name == f_init.name.name)
                     else {
                         self.errors.push(SemaError::new(
-                            format!("no field `{}` on struct `{}`", f_init.name.name, sdef.name),
+                            format!("struct `{}` has no field `{}`", sdef.name, f_init.name.name),
                             f_init.name.span,
                         ));
                         continue;
@@ -3353,17 +3853,17 @@ impl<'a> Checker<'a> {
                 // Any omitted field that holds a capability cannot be zero-initialized.
                 for fdef in &sdef.fields {
                     if !seen.contains_key(&fdef.name)
-                        && contains_capability(&fdef.ty, &self.struct_defs)
+                        && contains_capability(&fdef.ty, &self.struct_defs, &self.enum_defs)
                     {
                         self.errors.push(
                             SemaError::new(
                                 format!(
-                                    "field `{}` of `{}` holds a capability and cannot be zero-initialized",
+                                    "field `{}` of `{}` holds a capability and must be set explicitly",
                                     fdef.name, sdef.name
                                 ),
                                 span,
                             )
-                            .with_fix(format!("initialize `{}` explicitly", fdef.name)),
+                            .with_fix(format!("add `{}: ...` to `{}{{...}}`", fdef.name, sdef.name)),
                         );
                     }
                 }
@@ -3379,12 +3879,16 @@ impl<'a> Checker<'a> {
             }
             Type::Enum(eid) => {
                 let name = self.enum_names[eid.0].clone();
+                let example = self.enum_defs[eid.0]
+                    .variants
+                    .first()
+                    .map_or_else(|| format!("{name}.Variant"), |v| format!("{name}.{}", v.name));
                 self.errors.push(
                     SemaError::new(
-                        format!("cannot zero-initialize enum `{name}` with `{name}{{}}`"),
+                        format!("cannot create enum `{name}` with `{name}{{}}`"),
                         span,
                     )
-                    .with_fix(format!("construct a specific variant, e.g. `{name}.Variant`")),
+                    .with_fix(format!("pick a variant, e.g. `{example}`")),
                 );
                 hir_error(span)
             }
@@ -3392,10 +3896,10 @@ impl<'a> Checker<'a> {
                 let name = self.type_name(&other);
                 self.errors.push(
                     SemaError::new(
-                        format!("cannot use `{{...}}` literal with type `{name}`"),
+                        format!("cannot create `{name}` with `{{...}}`"),
                         span,
                     )
-                    .with_fix("use `T{...}` with a struct or fixed-array type `[N]T{}`"),
+                    .with_fix("use `T{...}` with a struct or `[N]T{}` for a zero-filled array"),
                 );
                 hir_error(span)
             }
@@ -3422,7 +3926,7 @@ impl<'a> Checker<'a> {
                 self.errors.push(
                     SemaError::new(
                         format!(
-                            "`{owner_name}.{}` has no `self` parameter and cannot be called on a value",
+                            "`{owner_name}.{}` does not take `self`, so call it on the type",
                             method.name
                         ),
                         method.span,
@@ -3437,7 +3941,7 @@ impl<'a> Checker<'a> {
             {
                 self.errors.push(
                     (*err).with_note(format!(
-                        "method `{}` requires `mut self`",
+                        "method `{}` changes `self` and needs `mut self`",
                         method.name
                     )),
                 );
@@ -3474,7 +3978,7 @@ impl<'a> Checker<'a> {
                 self.errors.push(
                     SemaError::new(
                         format!(
-                            "enum variant `{ename}.{}` takes no arguments, found {}",
+                            "`{ename}.{}` takes no arguments, but got {}",
                             vdef.name,
                             args.len()
                         ),
@@ -3504,7 +4008,7 @@ impl<'a> Checker<'a> {
             self.errors.push(
                 SemaError::new(
                     format!(
-                        "`{ename}.{}` expects {expected_s}, found {}",
+                        "`{ename}.{}` takes {expected_s}, but got {}",
                         vdef.name,
                         args.len()
                     ),
@@ -3521,15 +4025,12 @@ impl<'a> Checker<'a> {
                 self.errors.push(
                     SemaError::new(
                         format!(
-                            "enum variant `{ename}.{}` does not take a `mut` argument",
+                            "`{ename}.{}` does not take a `mut` argument",
                             vdef.name
                         ),
                         arg.span,
                     )
-                    .with_fix(format!(
-                        "write `{}` without `mut`",
-                        self.slice(arg.value.span)
-                    )),
+                    .with_fix(format!("write `{}`", self.slice(arg.value.span))),
                 );
             }
             let raw = self.check_expr(&arg.value, Some(&field.ty), ctx);
@@ -3558,7 +4059,7 @@ impl<'a> Checker<'a> {
         if args.len() != 1 {
             self.errors.push(
                 SemaError::new(
-                    format!("`Some` expects 1 argument, found {}", args.len()),
+                    format!("`Some` takes 1 argument, but got {}", args.len()),
                     span,
                 )
                 .with_fix("write `Some(value)`"),
@@ -3585,8 +4086,11 @@ impl<'a> Checker<'a> {
         } else {
             if raw.ty == Type::Void {
                 self.errors.push(
-                    SemaError::new("cannot wrap a `void` expression in `Some(...)`", arg.span)
-                        .with_fix("pass a non-void value to `Some(...)`"),
+                    SemaError::new(
+                        "cannot put a function that returns nothing inside `Some(...)`",
+                        arg.span,
+                    )
+                    .with_fix("pass a value to `Some(...)`"),
                 );
                 return hir_error(span);
             }
@@ -3609,8 +4113,8 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         let Some(Type::Result { ok, err }) = expected else {
             self.errors.push(
-                SemaError::new("cannot infer error type `E` for `Ok`", span).with_fix(
-                    "use `Ok(...)` where a `Result[T, E]` is expected (e.g. a function returning `-> Result[T, E]`)",
+                SemaError::new("cannot tell the error type for `Ok` here", span).with_fix(
+                    "use `Ok(...)` where a `Result[T, E]` is expected, such as a function returning `-> Result[T, E]`",
                 ),
             );
             return hir_error(span);
@@ -3621,7 +4125,7 @@ impl<'a> Checker<'a> {
                 self.errors.push(
                     SemaError::new(
                         format!(
-                            "`Ok()` for `Result[void, {}]` takes no arguments, found {}",
+                            "`Ok()` takes no arguments for `Result[void, {}]`, but got {}",
                             self.type_name(err),
                             args.len()
                         ),
@@ -3644,7 +4148,7 @@ impl<'a> Checker<'a> {
         if args.len() != 1 {
             self.errors.push(
                 SemaError::new(
-                    format!("`Ok` expects 1 argument, found {}", args.len()),
+                    format!("`Ok` takes 1 argument, but got {}", args.len()),
                     span,
                 )
                 .with_fix(format!("write `Ok(<{}>)`", self.type_name(ok))),
@@ -3679,8 +4183,8 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         let Some(Type::Result { ok, err }) = expected else {
             self.errors.push(
-                SemaError::new("cannot infer success type `T` for `Err`", span).with_fix(
-                    "use `Err(...)` where a `Result[T, E]` is expected (e.g. a function returning `-> Result[T, E]`)",
+                SemaError::new("cannot tell the success type for `Err` here", span).with_fix(
+                    "use `Err(...)` where a `Result[T, E]` is expected, such as a function returning `-> Result[T, E]`",
                 ),
             );
             return hir_error(span);
@@ -3689,7 +4193,7 @@ impl<'a> Checker<'a> {
         if args.len() != 1 {
             self.errors.push(
                 SemaError::new(
-                    format!("`Err` expects 1 argument, found {}", args.len()),
+                    format!("`Err` takes 1 argument, but got {}", args.len()),
                     span,
                 )
                 .with_fix(format!("write `Err(<{}>)`", self.type_name(err))),
@@ -3724,7 +4228,7 @@ impl<'a> Checker<'a> {
         if args.len() != 1 {
             self.errors.push(
                 SemaError::new(
-                    format!("`panic` expects 1 string argument, found {}", args.len()),
+                    format!("`panic` takes 1 message string, but got {}", args.len()),
                     span,
                 )
                 .with_fix("write `panic(\"message\")`"),
@@ -3742,7 +4246,9 @@ impl<'a> Checker<'a> {
                     .with_fix(format!("write `panic({})`", self.slice(arg.value.span))),
             );
         }
+        self.allow_string_interp = true;
         let checked = self.check_expr(&arg.value, Some(&Type::String), ctx);
+        self.allow_string_interp = false;
         let coerced = self.coerce_or_error(checked, &Type::String);
         let parts = match coerced.kind {
             HirExprKind::StringLit(s) => vec![HirStringPart::Literal(s)],
@@ -3764,20 +4270,20 @@ impl<'a> Checker<'a> {
         }
 
         let fn_ret = ctx.return_type.clone();
+        let inner_text = self.slice(inner.span);
         match &hir_inner.ty {
             Type::Option(ok_ty) => {
                 if !matches!(fn_ret, Type::Option(_) | Type::Error) {
                     let ret_name = self.type_name(&fn_ret);
-                    let inner_text = self.slice(inner.span);
                     self.errors.push(
                         SemaError::new(
                             format!(
-                                "`?` on `Option` requires the enclosing function to return `Option[...]`, but it returns `{ret_name}`"
+                                "`?` on `Option` requires this function to return `Option[...]`, but it returns `{ret_name}`"
                             ),
                             span,
                         )
                         .with_fix(format!(
-                            "handle `None` with `{inner_text} or {{ return ... }}` or return `Option[...]`"
+                            "handle `None` with `{inner_text} or {{ return ... }}` or change the return type to `Option[...]`"
                         )),
                     );
                     return hir_error(span);
@@ -3811,12 +4317,12 @@ impl<'a> Checker<'a> {
                     self.errors.push(
                         SemaError::new(
                             format!(
-                                "`?` cannot convert error type `{from_name}` to `{to_name}`"
+                                "`?` cannot return error `{from_name}` from a function returning `{to_name}`"
                             ),
                             span,
                         )
-                        .with_note("`?` passes an error up unchanged and never converts error types")
-                        .with_fix("convert it explicitly with `or e { return Err(...) }`"),
+                        .with_note("`?` passes errors up unchanged and does not convert them")
+                        .with_fix(format!("write `{inner_text} or e {{ return Err(...) }}`")),
                     );
                     hir_error(span)
                 }
@@ -3827,11 +4333,13 @@ impl<'a> Checker<'a> {
                     self.errors.push(
                         SemaError::new(
                             format!(
-                                "`?` on `Result` requires the enclosing function to return `Result[..., {err_name}]`, but it returns `{ret_name}`"
+                                "`?` on `Result` requires this function to return `Result[..., {err_name}]`, but it returns `{ret_name}`"
                             ),
                             span,
                         )
-                        .with_fix("handle the error with `or e { return Err(...) }` or change the function's return type"),
+                        .with_fix(format!(
+                            "write `{inner_text} or e {{ return Err(...) }}` or change the return type"
+                        )),
                     );
                     hir_error(span)
                 }
@@ -3840,7 +4348,7 @@ impl<'a> Checker<'a> {
                 let found = self.type_name(other);
                 self.errors.push(
                     SemaError::new(
-                        format!("`?` can only be used on `Option` or `Result`, found `{found}`"),
+                        format!("`?` only works on `Option` or `Result`, got `{found}`"),
                         span,
                     )
                     .with_fix("remove `?`"),
@@ -3871,7 +4379,7 @@ impl<'a> Checker<'a> {
             };
             self.errors.push(
                 SemaError::new(
-                    "`or` gives a default for a `Result` or `Option`; for booleans write `||`",
+                    "`or` handles an `Option` or `Result`; for booleans write `||`",
                     span,
                 )
                 .with_fix(fix),
@@ -3886,10 +4394,10 @@ impl<'a> Checker<'a> {
                 let found = self.type_name(other);
                 self.errors.push(
                     SemaError::new(
-                        format!("`or` requires an `Option` or `Result`, found `{found}`"),
+                        format!("`or` only works on `Option` or `Result`, got `{found}`"),
                         inner.span,
                     )
-                    .with_fix("use `or` only on an `Option` or `Result` expression"),
+                    .with_fix("use `or` only on an `Option` or `Result`"),
                 );
                 return hir_error(span);
             }
@@ -3900,10 +4408,10 @@ impl<'a> Checker<'a> {
                 if ok_ty == Type::Void {
                     self.errors.push(
                         SemaError::new(
-                            "cannot supply a default value for `Result[void, E]`",
+                            "`Result[void, E]` has no success value for a default",
                             def_expr.span,
                         )
-                        .with_fix("use `or { return ... }` or `or e { return ... }` instead"),
+                        .with_fix("use `or { return ... }` or `or e { return ... }`"),
                     );
                     return hir_error(span);
                 }
@@ -3943,19 +4451,29 @@ impl<'a> Checker<'a> {
                             )
                             .with_fix("write `or { ... }` without an error name"),
                         );
+                        if bind_ident.name != "_" {
+                            let lid = ctx.declare(
+                                bind_ident.name.clone(),
+                                false,
+                                Type::Error,
+                                bind_ident.span,
+                            );
+                            ctx.mark_used(lid);
+                        }
                     }
                 }
+                let body_errs_before = self.errors.len();
                 let hir_body = self.check_block(body, ctx, false);
                 ctx.pop_scope();
 
-                if !block_always_leaves(&hir_body) {
+                if self.errors.len() == body_errs_before && !block_always_leaves(&hir_body) {
                     self.errors.push(
                         SemaError::new(
                             "`or` block must leave with `return`, `break`, `continue`, or `panic`",
                             body.span,
                         )
                         .with_fix(
-                            "add `return`, `break`, `continue`, or `panic(...)` at the end of the `or` block",
+                            "end the block with `return`, `break`, `continue`, or `panic(...)`",
                         ),
                     );
                 }
@@ -3992,11 +4510,8 @@ impl<'a> Checker<'a> {
         if !matchable && !scrut_ty.is_error() {
             let name = self.type_name(&scrut_ty);
             self.errors.push(
-                SemaError::new(
-                    format!("cannot `match` on value of type `{name}`"),
-                    m.scrutinee.span,
-                )
-                .with_fix("`match` works on enums, `Option`, `Result`, and `bool`"),
+                SemaError::new(format!("cannot `match` on `{name}`"), m.scrutinee.span)
+                    .with_fix("only enums, `Option`, `Result`, and `bool` can be matched"),
             );
         }
 
@@ -4016,6 +4531,7 @@ impl<'a> Checker<'a> {
             let hir_pat = if matchable {
                 self.check_pattern(&arm.pattern, &scrut_ty, false, ctx)
             } else {
+                Self::bind_error_pattern_vars(&arm.pattern, false, ctx);
                 HirPattern::Wildcard
             };
             let pat_had_error = self.errors.len() > err_before;
@@ -4030,14 +4546,17 @@ impl<'a> Checker<'a> {
                     if let Some(wc_span) = first_wildcard_span {
                         self.errors.push(
                             SemaError::new("unreachable match arm", arm.pattern.span)
-                                .with_secondary(wc_span, "wildcard `_` here matches all remaining cases")
-                                .with_fix("remove this unreachable arm"),
+                                .with_secondary(
+                                    wc_span,
+                                    "wildcard `_` here already covers all remaining cases",
+                                )
+                                .with_fix("remove this arm"),
                         );
                     } else {
                         self.errors.push(
                             SemaError::new("unreachable match arm", arm.pattern.span)
-                                .with_note("all cases matched by this pattern are already covered by earlier arms")
-                                .with_fix("remove this duplicate arm"),
+                                .with_note("earlier arms already cover every case in this pattern")
+                                .with_fix("remove this arm"),
                         );
                     }
                 }
@@ -4077,19 +4596,22 @@ impl<'a> Checker<'a> {
                     .map(|c| format!("`{c}`"))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let msg = if missing.len() == 1 {
-                    format!("non-exhaustive `match`: missing case {list}")
-                } else {
-                    format!("non-exhaustive `match`: missing cases {list}")
-                };
+                let stubs = missing
+                    .iter()
+                    .map(|c| format!("`{c} {{ ... }}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let msg = format!("`match` does not cover all cases: missing {list}");
                 self.errors.push(
                     SemaError::new(msg, m.span)
-                        .with_fix(format!("add arm(s) for {list} or a wildcard `_ {{ ... }}` arm")),
+                        .with_fix(format!("add {stubs}, or `_ {{ ... }}`")),
                 );
             }
         }
 
-        let result_ty = if as_expr {
+        let result_ty = if !matchable || scrut_ty.is_error() {
+            Type::Error
+        } else if as_expr {
             inferred_res_ty.unwrap_or(Type::Never)
         } else {
             Type::Void
@@ -4116,11 +4638,11 @@ impl<'a> Checker<'a> {
             let prev_span = ctx.locals[prev_id.0].span;
             self.errors.push(
                 SemaError::new(
-                    format!("duplicate binding `{}` in pattern", ident.name),
+                    format!("`{}` is bound more than once in this pattern", ident.name),
                     ident.span,
                 )
                 .with_secondary(prev_span, "first bound here")
-                .with_fix("choose a different binding name or use `_`"),
+                .with_fix("choose a different name or use `_`"),
             );
             return HirPattern::Wildcard;
         }
@@ -4169,12 +4691,12 @@ impl<'a> Checker<'a> {
                     self.errors.push(
                         SemaError::new(
                             format!(
-                                "boolean pattern `{b}` does not match type `{}`",
+                                "`{b}` is a boolean pattern and does not match `{}`",
                                 self.type_name(ty)
                             ),
                             pat.span,
                         )
-                        .with_fix("use a matching pattern or `_`"),
+                        .with_fix(format!("use a pattern matching `{}` or `_`", self.type_name(ty))),
                     );
                     HirPattern::Wildcard
                 }
@@ -4207,16 +4729,17 @@ impl<'a> Checker<'a> {
                                     };
                                 }
                                 let ename = self.enum_names[eid.0].clone();
+                                let wilds = vec!["_"; fields.len()].join(", ");
                                 self.errors.push(
                                     SemaError::new(
                                         format!(
-                                            "variant `{ename}.{}` has {} field(s) and needs sub-patterns",
+                                            "`{ename}.{}` has {} field(s) and needs patterns inside `(...)`",
                                             name.name,
                                             fields.len()
                                         ),
                                         pat.span,
                                     )
-                                    .with_fix(format!("write `{ename}.{}(...)`", name.name)),
+                                    .with_fix(format!("write `{ename}.{}({wilds})`", name.name)),
                                 );
                                 return HirPattern::Wildcard;
                             }
@@ -4233,7 +4756,7 @@ impl<'a> Checker<'a> {
                         {
                             self.errors.push(
                                 SemaError::new(
-                                    format!("pattern qualifier `{}` does not match `Option`", q.name),
+                                    format!("`{}` does not match `Option`", q.name),
                                     q.span,
                                 )
                                 .with_fix(format!("write `{}`", name.name)),
@@ -4249,7 +4772,7 @@ impl<'a> Checker<'a> {
                                         self.errors.push(
                                             SemaError::new(
                                                 format!(
-                                                    "`Some` pattern expects 1 sub-pattern, found {}",
+                                                    "`Some` takes 1 pattern, but got {}",
                                                     ps.len()
                                                 ),
                                                 pat.span,
@@ -4261,7 +4784,7 @@ impl<'a> Checker<'a> {
                                     None => {
                                         self.errors.push(
                                             SemaError::new(
-                                                "`Some` pattern requires a sub-pattern",
+                                                "`Some` needs a pattern inside `(...)`",
                                                 pat.span,
                                             )
                                             .with_fix("write `Some(x)` or `Some(_)`"),
@@ -4276,7 +4799,7 @@ impl<'a> Checker<'a> {
                                     && !ps.is_empty()
                                 {
                                     self.errors.push(
-                                        SemaError::new("`None` takes no sub-patterns", pat.span)
+                                        SemaError::new("`None` takes no inner patterns", pat.span)
                                             .with_fix("write `None`"),
                                     );
                                 }
@@ -4285,7 +4808,7 @@ impl<'a> Checker<'a> {
                             other => {
                                 self.errors.push(
                                     SemaError::new(
-                                        format!("unknown `Option` pattern `{other}`"),
+                                        format!("`{other}` is not a valid `Option` pattern"),
                                         name.span,
                                     )
                                     .with_fix("use `Some(x)`, `None`, or `_`"),
@@ -4300,7 +4823,7 @@ impl<'a> Checker<'a> {
                         {
                             self.errors.push(
                                 SemaError::new(
-                                    format!("pattern qualifier `{}` does not match `Result`", q.name),
+                                    format!("`{}` does not match `Result`", q.name),
                                     q.span,
                                 )
                                 .with_fix(format!("write `{}`", name.name)),
@@ -4314,7 +4837,7 @@ impl<'a> Checker<'a> {
                                     {
                                         self.errors.push(
                                             SemaError::new(
-                                                "`Ok` on `Result[void, E]` has no payload",
+                                                "`Ok` in `Result[void, E]` carries no value",
                                                 pat.span,
                                             )
                                             .with_fix("write `Ok()` or `Ok`"),
@@ -4330,7 +4853,7 @@ impl<'a> Checker<'a> {
                                             self.errors.push(
                                                 SemaError::new(
                                                     format!(
-                                                        "`Ok` pattern expects 1 sub-pattern, found {}",
+                                                        "`Ok` takes 1 pattern, but got {}",
                                                         ps.len()
                                                     ),
                                                     pat.span,
@@ -4342,7 +4865,7 @@ impl<'a> Checker<'a> {
                                         None => {
                                             self.errors.push(
                                                 SemaError::new(
-                                                    "`Ok` pattern requires a sub-pattern",
+                                                    "`Ok` needs a pattern inside `(...)`",
                                                     pat.span,
                                                 )
                                                 .with_fix("write `Ok(v)` or `Ok(_)`"),
@@ -4362,7 +4885,7 @@ impl<'a> Checker<'a> {
                                         self.errors.push(
                                             SemaError::new(
                                                 format!(
-                                                    "`Err` pattern expects 1 sub-pattern, found {}",
+                                                    "`Err` takes 1 pattern, but got {}",
                                                     ps.len()
                                                 ),
                                                 pat.span,
@@ -4374,7 +4897,7 @@ impl<'a> Checker<'a> {
                                     None => {
                                         self.errors.push(
                                             SemaError::new(
-                                                "`Err` pattern requires a sub-pattern",
+                                                "`Err` needs a pattern inside `(...)`",
                                                 pat.span,
                                             )
                                             .with_fix("write `Err(e)` or `Err(_)`"),
@@ -4387,7 +4910,7 @@ impl<'a> Checker<'a> {
                             other => {
                                 self.errors.push(
                                     SemaError::new(
-                                        format!("unknown `Result` pattern `{other}`"),
+                                        format!("`{other}` is not a valid `Result` pattern"),
                                         name.span,
                                     )
                                     .with_fix("use `Ok(v)`, `Err(e)`, or `_`"),
@@ -4404,10 +4927,7 @@ impl<'a> Checker<'a> {
                         {
                             self.errors.push(
                                 SemaError::new(
-                                    format!(
-                                        "pattern qualifier `{}` does not match enum `{ename}`",
-                                        q.name
-                                    ),
+                                    format!("`{}` does not match enum `{ename}`", q.name),
                                     q.span,
                                 )
                                 .with_fix(format!("write `{ename}.{}`", name.name)),
@@ -4426,10 +4946,7 @@ impl<'a> Checker<'a> {
                                 {
                                     self.errors.push(
                                         SemaError::new(
-                                            format!(
-                                                "variant `{ename}.{}` has no fields",
-                                                name.name
-                                            ),
+                                            format!("`{ename}.{}` has no fields", name.name),
                                             pat.span,
                                         )
                                         .with_fix(format!("write `{ename}.{}`", name.name)),
@@ -4438,21 +4955,18 @@ impl<'a> Checker<'a> {
                             } else {
                                 let ps = args.as_deref().unwrap_or(&[]);
                                 if ps.len() != fields.len() {
+                                    let wilds = vec!["_"; fields.len()].join(", ");
                                     self.errors.push(
                                         SemaError::new(
                                             format!(
-                                                "variant `{ename}.{}` has {} field(s), found {} pattern(s)",
+                                                "`{ename}.{}` has {} field(s), but got {}",
                                                 name.name,
                                                 fields.len(),
                                                 ps.len()
                                             ),
                                             pat.span,
                                         )
-                                        .with_fix(format!(
-                                            "match all {} field(s) of `{ename}.{}`",
-                                            fields.len(),
-                                            name.name
-                                        )),
+                                        .with_fix(format!("write `{ename}.{}({wilds})`", name.name)),
                                     );
                                     for _ in 0..fields.len() {
                                         sub_pats.push(HirPattern::Wildcard);
@@ -4471,10 +4985,10 @@ impl<'a> Checker<'a> {
                         } else {
                             self.errors.push(
                                 SemaError::new(
-                                    format!("no variant `{}` on enum `{ename}`", name.name),
+                                    format!("enum `{ename}` has no variant `{}`", name.name),
                                     name.span,
                                 )
-                                .with_fix(format!("use one of the variants of `{ename}` or `_`")),
+                                .with_fix(format!("use a variant of `{ename}` or `_`")),
                             );
                             HirPattern::Wildcard
                         }
@@ -4483,10 +4997,10 @@ impl<'a> Checker<'a> {
                         let ty_name = self.type_name(other);
                         self.errors.push(
                             SemaError::new(
-                                format!("variant pattern `{}` does not match type `{ty_name}`", name.name),
+                                format!("`{}` cannot match a value of type `{ty_name}`", name.name),
                                 pat.span,
                             )
-                            .with_fix("use a variable binding or `_`"),
+                            .with_fix("use a variable name or `_`"),
                         );
                         HirPattern::Wildcard
                     }
@@ -4647,8 +5161,12 @@ impl<'a> Checker<'a> {
                         )
                     }
                 };
-                if args.is_empty() || args.iter().all(|a| matches!(a, PatWitness::Wild)) {
-                    head
+                if args.is_empty() {
+                    if matches!(ctor, PatCtor::ResultOk) {
+                        format!("{head}()")
+                    } else {
+                        head
+                    }
                 } else {
                     let inner = args
                         .iter()
@@ -4725,14 +5243,15 @@ impl<'a> Checker<'a> {
             }
         }
 
+        let arm_errs_before = self.errors.len();
         let hir_body = self.check_block(body, ctx, false);
-        if !block_always_leaves(&hir_body) {
+        if self.errors.len() == arm_errs_before && !block_always_leaves(&hir_body) {
             self.errors.push(
                 SemaError::new(
                     "match arm must produce a value or leave with `return`, `break`, `continue`, or `panic`",
                     body.span,
                 )
-                .with_fix("add a trailing value expression or a leaving statement to this arm"),
+                .with_fix("end this arm with a value, or with `return`, `break`, `continue`, or `panic(...)`"),
             );
         }
         (hir_body, None)
@@ -4797,18 +5316,21 @@ impl<'a> Checker<'a> {
                 let a = self.eval_hir_const_int(lhs)?;
                 let b = self.eval_hir_const_int(rhs)?;
                 let k = expr.ty.as_int()?;
+                if k.is_wrapping() {
+                    return eval_wrapping_binary_int(*op, k, a, b);
+                }
                 let raw = match op {
                     BinaryOp::Add => a.checked_add(b)?,
                     BinaryOp::Sub => a.checked_sub(b)?,
                     BinaryOp::Mul => a.checked_mul(b)?,
                     BinaryOp::Div => {
-                        if b == 0 {
+                        if b == 0 || (k.is_signed() && a == k.min_value() && b == -1) {
                             return None;
                         }
                         a.checked_div(b)?
                     }
                     BinaryOp::Rem => {
-                        if b == 0 {
+                        if b == 0 || (k.is_signed() && a == k.min_value() && b == -1) {
                             return None;
                         }
                         a.checked_rem(b)?
@@ -4821,9 +5343,6 @@ impl<'a> Checker<'a> {
                         if sh >= k.bit_width() {
                             return None;
                         }
-                        if k.is_wrapping() {
-                            return Some(k.wrap_value(a.wrapping_shl(sh)));
-                        }
                         a.checked_shl(sh)?
                     }
                     BinaryOp::Shr => {
@@ -4835,11 +5354,7 @@ impl<'a> Checker<'a> {
                     }
                     _ => return None,
                 };
-                if k.is_wrapping() {
-                    Some(k.wrap_value(raw))
-                } else {
-                    Some(raw)
-                }
+                Some(raw)
             }
             _ => None,
         }
@@ -4848,7 +5363,7 @@ impl<'a> Checker<'a> {
     fn report_const_overflow(&mut self, kind: IntKind, span: Span) {
         let mut err = SemaError::new(
             format!(
-                "constant expression overflows `{}` ({})",
+                "constant overflows `{}` ({})",
                 kind.name(),
                 kind.range_desc()
             ),
@@ -4859,7 +5374,7 @@ impl<'a> Checker<'a> {
                 .with_note("`int` is only guaranteed to be 32 bits")
                 .with_fix("use `i64`");
         } else if matches!(kind, IntKind::I64 | IntKind::U64) {
-            err = err.with_fix("reduce the value or use a wrapping type (`w64`)");
+            err = err.with_fix("reduce the value or use `w64`");
         } else {
             err = err.with_fix("use a wider integer type");
         }
@@ -4874,7 +5389,7 @@ impl<'a> Checker<'a> {
         let width = lhs_kind.bit_width();
         if shift < 0 {
             self.errors.push(
-                SemaError::new(format!("negative shift count `{shift}`"), rhs.span)
+                SemaError::new(format!("shift count `{shift}` cannot be negative"), rhs.span)
                     .with_fix(format!("use a shift count in `0..{width}`")),
             );
             return false;
@@ -4883,13 +5398,13 @@ impl<'a> Checker<'a> {
             let fix = if lhs_kind == IntKind::Int {
                 "use a shift count in `0..32`, or use `i64`".to_string()
             } else if width < 64 {
-                format!("use a shift count in `0..{width}` or widen the left operand")
+                format!("use a shift count in `0..{width}` or widen the left value")
             } else {
                 "use a shift count in `0..64`".to_string()
             };
             let mut err = SemaError::new(
                 format!(
-                    "shift count `{shift}` is out of range for `{}` (width is {width} bits)",
+                    "shift count `{shift}` is too large for `{}` ({width} bits)",
                     lhs_kind.name()
                 ),
                 rhs.span,
@@ -4918,12 +5433,14 @@ impl<'a> Checker<'a> {
         if let (Some(s_expr), Some(v)) = (start, lo)
             && (v < 0 || v > len_i128)
         {
+            let msg = if v < 0 {
+                format!("slice start `{v}` cannot be negative")
+            } else {
+                format!("slice start `{v}` is past the end of this array (length {arr_len})")
+            };
             self.errors.push(
-                SemaError::new(
-                    format!("slice start `{v}` is out of bounds for array of length {arr_len}"),
-                    s_expr.span,
-                )
-                .with_fix(format!("use a start index in `0..={arr_len}`")),
+                SemaError::new(msg, s_expr.span)
+                    .with_fix(format!("use a start index in `0..={arr_len}`")),
             );
             return;
         }
@@ -4935,9 +5452,14 @@ impl<'a> Checker<'a> {
                 v < 0 || v > len_i128
             };
             if oob {
+                let msg = if v < 0 {
+                    format!("slice end `{v}` cannot be negative")
+                } else {
+                    format!("slice end `{v}` is past the end of this array (length {arr_len})")
+                };
                 let fix = if inclusive {
                     if arr_len == 0 {
-                        "cannot slice an empty array with `..=`".to_string()
+                        "this array is empty and cannot be sliced with `..=`".to_string()
                     } else {
                         format!("use an end index in `0..{arr_len}`")
                     }
@@ -4945,11 +5467,7 @@ impl<'a> Checker<'a> {
                     format!("use an end index in `0..={arr_len}`")
                 };
                 self.errors.push(
-                    SemaError::new(
-                        format!("slice end `{v}` is out of bounds for array of length {arr_len}"),
-                        e_expr.span,
-                    )
-                    .with_fix(fix),
+                    SemaError::new(msg, e_expr.span).with_fix(fix),
                 );
                 return;
             }
@@ -4960,10 +5478,10 @@ impl<'a> Checker<'a> {
         {
             self.errors.push(
                 SemaError::new(
-                    format!("slice start `{l}` is greater than slice end `{h}`"),
+                    format!("slice start `{l}` is after slice end `{h}`"),
                     range_span,
                 )
-                .with_fix("ensure the start index is less than or equal to the end index"),
+                .with_fix("make sure the start index is less than or equal to the end index"),
             );
         }
     }
@@ -4998,16 +5516,21 @@ impl<'a> Checker<'a> {
         let exp_name = self.type_name(expected);
         let expr_text = self.slice(expr.span).to_string();
         let fix = if let (Type::Int(_), Type::Int(to)) = (&expr.ty, expected) {
-            format!("write `{}({expr_text})` for a checked conversion", to.name())
+            if to.is_wrapping() {
+                format!("write `{}({expr_text})` for a wrapping conversion", to.name())
+            } else {
+                format!("write `{}({expr_text})` for a checked conversion", to.name())
+            }
         } else {
-            format!("provide a value of type `{exp_name}`")
+            format!("provide a `{exp_name}` value")
         };
 
         self.errors.push(
             SemaError::new(
-                format!("mismatched types: expected `{exp_name}`, found `{found_name}`"),
+                format!("expected `{exp_name}`, got `{found_name}`"),
                 expr.span,
             )
+            .with_label(format!("expected `{exp_name}` here"))
             .with_fix(fix),
         );
         hir_error(expr.span)
@@ -5035,12 +5558,11 @@ impl<'a> Checker<'a> {
         let exp_name = self.type_name(expected);
         self.errors.push(
             SemaError::new(
-                format!(
-                    "mismatched types for `mut` argument: expected `{exp_name}`, found `{found_name}`"
-                ),
+                format!("`mut` argument expects exact type `{exp_name}`, got `{found_name}`"),
                 expr.span,
             )
-            .with_fix(format!("pass a `mut` place of exact type `{exp_name}`")),
+            .with_note("a `mut` argument is changed in place, so its type must match exactly")
+            .with_fix(format!("pass a `mut` variable of type `{exp_name}`")),
         );
         hir_error(expr.span)
     }
@@ -5057,13 +5579,23 @@ impl<'a> Checker<'a> {
                 if local.mutable {
                     Ok(())
                 } else {
+                    let fix = match ctx.local_origins[lid.0] {
+                        LocalOrigin::Param => format!(
+                            "mark the parameter `mut {}: {}`",
+                            local.name,
+                            self.type_name(&local.ty)
+                        ),
+                        LocalOrigin::ForMut | LocalOrigin::Other => {
+                            format!("declare it with `mut {} := ...`", local.name)
+                        }
+                    };
                     Err(Box::new(
                         SemaError::new(
-                            format!("cannot mutate immutable variable `{}`", local.name),
+                            format!("`{}` is fixed and cannot be changed", local.name),
                             expr.span,
                         )
-                        .with_secondary(local.span, "declared immutable here")
-                        .with_fix(format!("declare `{}` with `mut`", local.name)),
+                        .with_secondary(local.span, "declared without `mut` here")
+                        .with_fix(fix),
                     ))
                 }
             }
@@ -5073,9 +5605,9 @@ impl<'a> Checker<'a> {
                 } else {
                     let recv_span = ctx.receiver.map_or(expr.span, |r| r.span);
                     Err(Box::new(
-                        SemaError::new("cannot mutate through immutable `self`", expr.span)
-                            .with_secondary(recv_span, "receiver is immutable here")
-                            .with_fix("change the receiver to `mut self`"),
+                        SemaError::new("`self` is fixed and cannot be changed", expr.span)
+                            .with_secondary(recv_span, "declared as `self` without `mut` here")
+                            .with_fix("change the parameter to `mut self`"),
                     ))
                 }
             }
@@ -5083,28 +5615,30 @@ impl<'a> Checker<'a> {
                 let info = &self.const_infos[cid.0];
                 Err(Box::new(
                     SemaError::new(
-                        format!("cannot mutate constant `{}`", info.name),
+                        format!("constant `{}` cannot be changed", info.name),
                         expr.span,
                     )
-                    .with_secondary(info.span, "constant defined here")
-                    .with_fix("copy it into a `mut` local variable first"),
+                    .with_secondary(info.span, "defined as `const` here")
+                    .with_fix(format!("copy it into a `mut` variable first: `mut x := {}`", info.name)),
                 ))
             }
             HirExprKind::Field { object, field } => match field {
                 HirField::Len => Err(Box::new(
-                    SemaError::new("cannot assign to `.len`", expr.span)
-                        .with_fix("`.len` is read-only"),
+                    SemaError::new("`.len` is read-only and cannot be changed", expr.span),
                 )),
                 HirField::EnvOut => Err(Box::new(SemaError::new(
-                    "cannot reassign `env.out`",
+                    "`env.out` cannot be reassigned",
                     expr.span,
                 ))),
                 HirField::StructField(_) => self.check_place_mutability(object, ctx),
             },
             HirExprKind::Index { object, .. } => self.check_place_mutability(object, ctx),
             _ => Err(Box::new(
-                SemaError::new("cannot mutate a temporary expression", expr.span)
-                    .with_fix("mutate a `mut` variable, field, or array element"),
+                SemaError::new(
+                    "cannot assign to this expression; only a `mut` variable, field, or array element can be changed",
+                    expr.span,
+                )
+                .with_fix("assign to a `mut` variable, struct field, or array element"),
             )),
         }
     }
@@ -5220,29 +5754,101 @@ fn choose_literal_target(
     hint
 }
 
-fn contains_capability(ty: &Type, structs: &[HirStruct]) -> bool {
-    let mut visited = HashSet::new();
-    contains_capability_inner(ty, structs, &mut visited)
+fn eval_wrapping_binary_int(op: BinaryOp, k: IntKind, a: i128, b: i128) -> Option<i128> {
+    let ua = u64::try_from(k.wrap_value(a)).ok()?;
+    let ub = u64::try_from(k.wrap_value(b)).ok()?;
+    let raw: u64 = match op {
+        BinaryOp::Add => ua.wrapping_add(ub),
+        BinaryOp::Sub => ua.wrapping_sub(ub),
+        BinaryOp::Mul => ua.wrapping_mul(ub),
+        BinaryOp::Div => {
+            if ub == 0 {
+                return None;
+            }
+            ua / ub
+        }
+        BinaryOp::Rem => {
+            if ub == 0 {
+                return None;
+            }
+            ua % ub
+        }
+        BinaryOp::BitAnd => ua & ub,
+        BinaryOp::BitOr => ua | ub,
+        BinaryOp::BitXor => ua ^ ub,
+        BinaryOp::Shl => {
+            let sh = u32::try_from(b).ok()?;
+            if sh >= k.bit_width() {
+                return None;
+            }
+            ua.wrapping_shl(sh)
+        }
+        BinaryOp::Shr => {
+            let sh = u32::try_from(b).ok()?;
+            if sh >= k.bit_width() {
+                return None;
+            }
+            ua >> sh
+        }
+        _ => return None,
+    };
+    Some(k.wrap_value(i128::from(raw)))
+}
+
+fn contains_capability(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool {
+    let mut visited_structs = HashSet::new();
+    let mut visited_enums = HashSet::new();
+    contains_capability_inner(ty, structs, enums, &mut visited_structs, &mut visited_enums)
 }
 
 fn contains_capability_inner(
     ty: &Type,
     structs: &[HirStruct],
-    visited: &mut HashSet<StructId>,
+    enums: &[HirEnum],
+    visited_structs: &mut HashSet<StructId>,
+    visited_enums: &mut HashSet<EnumId>,
 ) -> bool {
     match ty {
         Type::Env | Type::Out => true,
-        Type::Array { elem, .. } | Type::View(elem) => {
-            contains_capability_inner(elem, structs, visited)
+        Type::Array { elem, .. } | Type::View(elem) | Type::Option(elem) => {
+            contains_capability_inner(elem, structs, enums, visited_structs, visited_enums)
+        }
+        Type::Result { ok, err } => {
+            contains_capability_inner(ok, structs, enums, visited_structs, visited_enums)
+                || contains_capability_inner(err, structs, enums, visited_structs, visited_enums)
         }
         Type::Struct(sid) => {
-            if !visited.insert(*sid) {
+            if !visited_structs.insert(*sid) {
                 return false;
             }
             structs.get(sid.0).is_some_and(|s| {
-                s.fields
-                    .iter()
-                    .any(|f| contains_capability_inner(&f.ty, structs, visited))
+                s.fields.iter().any(|f| {
+                    contains_capability_inner(
+                        &f.ty,
+                        structs,
+                        enums,
+                        visited_structs,
+                        visited_enums,
+                    )
+                })
+            })
+        }
+        Type::Enum(eid) => {
+            if !visited_enums.insert(*eid) {
+                return false;
+            }
+            enums.get(eid.0).is_some_and(|e| {
+                e.variants.iter().any(|v| {
+                    v.fields.iter().any(|f| {
+                        contains_capability_inner(
+                            &f.ty,
+                            structs,
+                            enums,
+                            visited_structs,
+                            visited_enums,
+                        )
+                    })
+                })
             })
         }
         _ => false,

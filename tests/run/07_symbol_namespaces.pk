@@ -1,0 +1,26 @@
+// expect: a=42 b=48 c=100 d=7
+const TRAP = 7
+
+struct OutBox {
+    x: int
+}
+
+fn add_int(a: int, b: int) -> int {
+    return a + b
+}
+
+fn shl_int(a: int, n: int) -> int {
+    return a << n
+}
+
+fn trap(x: int) -> int {
+    return x + 1
+}
+
+fn main(env: Env) {
+    a := add_int(20, 22)
+    b := shl_int(3, 4)
+    c := trap(99)
+    o := OutBox{x: TRAP}
+    env.out.print("a={a} b={b} c={c} d={o.x}")
+}

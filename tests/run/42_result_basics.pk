@@ -1,0 +1,30 @@
+// expect: ok=5 zero=-1 neg=-8
+enum MathErr {
+    DivZero
+    Negative(v: int)
+}
+
+fn safe_div(a: int, b: int) -> Result[int, MathErr] {
+    if a < 0 {
+        return Err(MathErr.Negative(a))
+    }
+    if b == 0 {
+        return Err(MathErr.DivZero)
+    }
+    return Ok(a / b)
+}
+
+fn unpack(r: Result[int, MathErr]) -> int {
+    return match r {
+        Ok(v) { v }
+        Err(MathErr.DivZero) { -1 }
+        Err(MathErr.Negative(v)) { v }
+    }
+}
+
+fn main(env: Env) {
+    r1 := unpack(safe_div(20, 4))
+    r2 := unpack(safe_div(20, 0))
+    r3 := unpack(safe_div(-8, 2))
+    env.out.print("ok={r1} zero={r2} neg={r3}")
+}

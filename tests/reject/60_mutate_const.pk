@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: constant `N` cannot be changed
+const N = 1
+fn main() {
+    N = 2
+}

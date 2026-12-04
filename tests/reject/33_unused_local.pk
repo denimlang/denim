@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: unused local variable `x`
+fn main() {
+    x := 42
+}

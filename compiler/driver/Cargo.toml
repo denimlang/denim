@@ -11,6 +11,7 @@ proto-syntax.workspace = true
 proto-sema.workspace = true
 proto-mir.workspace = true
 proto-check.workspace = true
+proto-prove.workspace = true
 proto-lower.workspace = true
 proto-cgen.workspace = true
 

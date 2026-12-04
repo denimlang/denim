@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: let
+fn main() {
+    let x = 1
+}

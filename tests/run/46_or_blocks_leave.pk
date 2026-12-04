@@ -1,0 +1,68 @@
+// expect: e1=8 e2=-42 sum=30 errs=2 broke=10 conv=-103
+enum InnerErr {
+    Bad(n: int)
+}
+
+enum OuterErr {
+    Wrapped(code: int)
+}
+
+fn maybe(flag: bool) -> Option[int] {
+    if flag {
+        return Some(7)
+    }
+    return None
+}
+
+fn parse_pos(x: int) -> Result[int, InnerErr] {
+    if x <= 0 {
+        return Err(InnerErr.Bad(x))
+    }
+    return Ok(x * 10)
+}
+
+fn convert_err(x: int) -> Result[int, OuterErr] {
+    v := parse_pos(x) or e {
+        match e {
+            InnerErr.Bad(n) { return Err(OuterErr.Wrapped(n - 100)) }
+        }
+    }
+    return Ok(v)
+}
+
+fn early_opt(flag: bool) -> int {
+    v := maybe(flag) or {
+        return -42
+    }
+    return v + 1
+}
+
+fn main(env: Env) {
+    e1 := early_opt(true)
+    e2 := early_opt(false)
+
+    mut sum := 0
+    mut errs := 0
+    for i in -1..=2 {
+        val := parse_pos(i) or _ {
+            errs += 1
+            continue
+        }
+        sum += val
+    }
+
+    mut broke := 0
+    for i in [1, 0, 2] {
+        val := parse_pos(i) or {
+            break
+        }
+        broke += val
+    }
+
+    conv := match convert_err(-3) {
+        Ok(v) { v }
+        Err(OuterErr.Wrapped(c)) { c }
+    }
+
+    env.out.print("e1={e1} e2={e2} sum={sum} errs={errs} broke={broke} conv={conv}")
+}

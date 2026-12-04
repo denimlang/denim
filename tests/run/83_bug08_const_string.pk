@@ -1,0 +1,7 @@
+// expect: hello 5 true
+const GREETING: string = "hello"
+const ALIAS = GREETING
+
+fn main(env: Env) {
+    env.out.print("{GREETING} {ALIAS.len} {GREETING == ALIAS}")
+}

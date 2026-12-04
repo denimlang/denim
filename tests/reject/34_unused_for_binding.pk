@@ -1,0 +1,6 @@
+// error-line: 4
+// error-contains: unused local variable `i`
+fn main() {
+    for i in 0..5 {
+    }
+}

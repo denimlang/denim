@@ -1,0 +1,10 @@
+// trap: 74_trap_narrow_i32_to_u8.pk:4
+// trap-contains: integer conversion out of range
+fn to_u8(x: i32) -> u8 {
+    return u8(x)
+}
+
+fn main(env: Env) {
+    res := to_u8(i32(300))
+    env.out.print("{res}")
+}

@@ -1,0 +1,5 @@
+// error-line: 5
+// error-contains: unclosed
+fn main() {
+    _ := (1 + 2
+}

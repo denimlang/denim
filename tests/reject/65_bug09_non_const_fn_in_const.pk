@@ -1,0 +1,4 @@
+// error-line: 4
+// error-contains: must be known at compile time
+fn f() -> int { return 42 }
+const X = f()

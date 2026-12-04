@@ -1,0 +1,10 @@
+// error-line: 9
+// error-contains: Purple
+enum Color {
+    Red
+    Blue
+}
+
+fn main() {
+    _ := Color.Purple
+}

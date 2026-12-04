@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: division by zero
+fn f(x: int) -> int {
+    return x / 0
+}

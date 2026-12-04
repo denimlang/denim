@@ -1,0 +1,7 @@
+// error-line: 4
+// error-contains: missing `None`
+fn f(x: Option[int]) -> int {
+    return match x {
+        Some(v) { v }
+    }
+}

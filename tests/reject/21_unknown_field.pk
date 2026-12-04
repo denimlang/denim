@@ -1,0 +1,7 @@
+// error-line: 6
+// error-contains: no field `z`
+struct Point { x: int }
+
+fn f(p: Point) -> int {
+    return p.z
+}

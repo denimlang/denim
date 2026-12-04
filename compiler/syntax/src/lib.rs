@@ -8,7 +8,7 @@ pub mod token;
 
 pub use lexer::{LexResult, lex};
 pub use parser::{MAX_NESTING_DEPTH, ParseResult, parse};
-pub use span::{Span, SyntaxError, render_error, render_errors};
+pub use span::{DiagnosticKind, Span, SyntaxError, render_error, render_errors};
 pub use token::{Token, TokenKind};
 
 #[cfg(test)]

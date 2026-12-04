@@ -1,0 +1,3 @@
+// error-line: 3
+// error-contains: constant overflows `i8`
+const C: i8 = i8(-128) % i8(-1)

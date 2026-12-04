@@ -1,0 +1,38 @@
+// expect: p=0 c=48 r=15 scaled=60
+enum Shape {
+    Point
+    Circle(r: int)
+    Rect(w: int, h: int)
+}
+
+impl Shape {
+    fn rect(w: int, h: int) -> Shape {
+        return Shape.Rect(w, h)
+    }
+
+    fn area(self) -> int {
+        return match self {
+            Shape.Point { 0 }
+            Shape.Circle(r) { r * r * 3 }
+            Shape.Rect(w, h) { w * h }
+        }
+    }
+
+    fn double(mut self) {
+        self = match self {
+            Shape.Point { Shape.Point }
+            Shape.Circle(r) { Shape.Circle(r * 2) }
+            Shape.Rect(w, h) { Shape.Rect(w * 2, h * 2) }
+        }
+    }
+}
+
+fn main(env: Env) {
+    p := Shape.Point
+    c := Shape.Circle(4)
+    mut r := Shape.rect(3, 5)
+    a1 := r.area()
+    r.double()
+    a2 := r.area()
+    env.out.print("p={p.area()} c={c.area()} r={a1} scaled={a2}")
+}

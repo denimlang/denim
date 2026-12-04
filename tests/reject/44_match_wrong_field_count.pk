@@ -1,0 +1,15 @@
+// error-line: 13
+// error-contains: 2 field(s)
+enum Shape {
+    Point
+    Circle(r: int)
+    Rect(w: int, h: int)
+}
+
+fn area(s: Shape) -> int {
+    return match s {
+        Shape.Point { 0 }
+        Shape.Circle(r) { r }
+        Shape.Rect(w) { w }
+    }
+}

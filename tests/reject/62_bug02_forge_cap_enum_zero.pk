@@ -1,0 +1,9 @@
+// error-line: 7
+// error-contains: holds a capability
+enum Holder { Has(o: Out) }
+struct Forge { h: Holder }
+
+fn bad() {
+    f := Forge{}
+    _ := f
+}

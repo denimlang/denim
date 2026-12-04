@@ -12,6 +12,7 @@ proto-sema.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+proto-prove.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,38 @@
+// expect: s=true,true str=true,true e=true,true o=true,true r=true,true
+struct Pair {
+    a: int
+    b: int
+}
+
+enum Val {
+    Empty
+    Num(n: int)
+}
+
+fn mk_opt(x: int) -> Option[int] {
+    if x < 0 {
+        return None
+    }
+    return Some(x)
+}
+
+fn mk_res(ok: bool) -> Result[int, Val] {
+    if ok {
+        return Ok(7)
+    }
+    return Err(Val.Num(9))
+}
+
+fn main(env: Env) {
+    s1 := Pair{a: 1, b: 2} == Pair{a: 1, b: 2}
+    s2 := Pair{a: 1, b: 2} != Pair{a: 1, b: 3}
+    t1 := "abc" == "abc"
+    t2 := "abc" != "xyz"
+    e1 := Val.Num(5) == Val.Num(5)
+    e2 := Val.Num(5) != Val.Empty
+    o1 := mk_opt(3) == mk_opt(3)
+    o2 := mk_opt(3) != mk_opt(-1)
+    r1 := mk_res(true) == mk_res(true)
+    r2 := mk_res(true) != mk_res(false)
+    env.out.print("s={s1},{s2} str={t1},{t2} e={e1},{e2} o={o1},{o2} r={r1},{r2}")
+}

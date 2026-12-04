@@ -37,9 +37,32 @@ impl Span {
     }
 }
 
-/// A lexing or parsing error with source spans, optional context notes, and a suggested fix.
+/// The only two message kinds in proto-lang (`contracts.md` §5).
+///
+/// Warnings do not exist: a message is either an [`Error`](Self::Error) (the program cannot
+/// be built) or a [`Hint`](Self::Hint) (an optional invitation that never stops a build).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DiagnosticKind {
+    #[default]
+    Error,
+    Hint,
+}
+
+impl DiagnosticKind {
+    /// Returns the lowercase prefix printed before the message (`"error"` or `"hint"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Hint => "hint",
+        }
+    }
+}
+
+/// A lexing or parsing diagnostic with source spans, optional context notes, and a suggested fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxError {
+    pub kind: DiagnosticKind,
     pub message: String,
     pub span: Span,
     pub label: Option<String>,
@@ -53,6 +76,7 @@ impl SyntaxError {
     #[must_use]
     pub fn new(message: impl Into<String>, span: Span) -> Self {
         Self {
+            kind: DiagnosticKind::Error,
             message: message.into(),
             span,
             label: None,
@@ -60,6 +84,32 @@ impl SyntaxError {
             notes: Vec::new(),
             fix: None,
         }
+    }
+
+    /// Creates a non-blocking hint diagnostic at `span`.
+    #[must_use]
+    pub fn hint(message: impl Into<String>, span: Span) -> Self {
+        Self {
+            kind: DiagnosticKind::Hint,
+            message: message.into(),
+            span,
+            label: None,
+            secondary: None,
+            notes: Vec::new(),
+            fix: None,
+        }
+    }
+
+    /// Returns `true` if this diagnostic is an error (stops the build).
+    #[must_use]
+    pub const fn is_error(&self) -> bool {
+        matches!(self.kind, DiagnosticKind::Error)
+    }
+
+    /// Returns `true` if this diagnostic is a hint (never stops the build).
+    #[must_use]
+    pub const fn is_hint(&self) -> bool {
+        matches!(self.kind, DiagnosticKind::Hint)
     }
 
     /// Attaches a primary label message displayed under the caret.
@@ -83,14 +133,31 @@ impl SyntaxError {
         self
     }
 
-    /// Attaches a `fix:` suggestion line.
+    /// Appends a `known:` fact line (`contracts.md` §5).
+    #[must_use]
+    pub fn with_known(mut self, known: impl Into<String>) -> Self {
+        self.notes.push(format!("known: {}", known.into()));
+        self
+    }
+
+    /// Appends a `missing:` fact line (`contracts.md` §5).
+    #[must_use]
+    pub fn with_missing(mut self, missing: impl Into<String>) -> Self {
+        self.notes.push(format!("missing: {}", missing.into()));
+        self
+    }
+
+    /// Attaches a `fix:` suggestion line containing concrete code.
     #[must_use]
     pub fn with_fix(mut self, fix: impl Into<String>) -> Self {
         self.fix = Some(fix.into());
         self
     }
 
-    /// Converts this error into a `codespan-reporting` diagnostic.
+    /// Converts this diagnostic into a `codespan-reporting` diagnostic.
+    ///
+    /// Note: `DiagnosticKind::Hint` maps onto `Diagnostic::help()` internally and is
+    /// prefixed with `hint:` during rendering in [`render_errors`].
     #[must_use]
     pub fn to_diagnostic(&self, file_id: ()) -> Diagnostic<()> {
         let mut primary = Label::primary(file_id, self.span.start..self.span.end);
@@ -110,8 +177,12 @@ impl SyntaxError {
             notes.push(format!("fix: {fix}"));
         }
 
-        Diagnostic::error()
-            .with_message(&self.message)
+        let diag = match self.kind {
+            DiagnosticKind::Error => Diagnostic::error(),
+            DiagnosticKind::Hint => Diagnostic::help(),
+        };
+
+        diag.with_message(&self.message)
             .with_labels(labels)
             .with_notes(notes)
     }
@@ -119,7 +190,7 @@ impl SyntaxError {
 
 impl fmt::Display for SyntaxError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "error: {}", self.message)?;
+        write!(f, "{}: {}", self.kind.as_str(), self.message)?;
         for note in &self.notes {
             write!(f, "\n  {note}")?;
         }
@@ -132,13 +203,13 @@ impl fmt::Display for SyntaxError {
 
 impl std::error::Error for SyntaxError {}
 
-/// Renders a single syntax error with `file:line:col`, source line, carets, and `fix:`.
+/// Renders a single syntax diagnostic with `file:line:col`, source line, carets, and `fix:`.
 #[must_use]
 pub fn render_error(file_name: &str, source: &str, error: &SyntaxError) -> String {
     render_errors(file_name, source, std::slice::from_ref(error))
 }
 
-/// Renders all syntax errors in source order using `codespan-reporting` (plain text, no ANSI colors).
+/// Renders all syntax diagnostics in source order using `codespan-reporting` (plain text, no ANSI colors).
 #[must_use]
 pub fn render_errors(file_name: &str, source: &str, errors: &[SyntaxError]) -> String {
     let mut sorted: Vec<&SyntaxError> = errors.iter().collect();
@@ -149,7 +220,21 @@ pub fn render_errors(file_name: &str, source: &str, errors: &[SyntaxError]) -> S
     let mut out = String::new();
     for error in sorted {
         let diag = error.to_diagnostic(());
-        let _ = term::emit_to_string(&mut out, &config, &file, &diag);
+        match error.kind {
+            DiagnosticKind::Error => {
+                let _ = term::emit_to_string(&mut out, &config, &file, &diag);
+            }
+            DiagnosticKind::Hint => {
+                let mut buf = String::new();
+                let _ = term::emit_to_string(&mut buf, &config, &file, &diag);
+                if let Some(rest) = buf.strip_prefix("help") {
+                    out.push_str("hint");
+                    out.push_str(rest);
+                } else {
+                    out.push_str(&buf);
+                }
+            }
+        }
     }
     out
 }

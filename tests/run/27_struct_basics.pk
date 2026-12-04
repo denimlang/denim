@@ -1,0 +1,13 @@
+// expect: z=0,0 p=5,0 q=3,14
+struct Point {
+    x: int
+    y: int
+}
+
+fn main(env: Env) {
+    z := Point{}
+    p := Point{x: 5}
+    mut q := Point{x: 3, y: 4}
+    q.y += 10
+    env.out.print("z={z.x},{z.y} p={p.x},{p.y} q={q.x},{q.y}")
+}

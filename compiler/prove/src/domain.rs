@@ -1,0 +1,1433 @@
+//! Abstract domain for the Layer 1 prover:
+//! - Target-independent integer intervals (`i128`, unbounded for `int`)
+//! - Closed sparse difference-bound constraints (`x - y <= c`)
+//! - Explicit disequalities (`x != c`, `x != y`)
+//! - Lightweight affine expression definitions (e.g., `hi - lo`, `(hi - lo) / 2`)
+//! - Per-boolean branch fact tables (`BoolFacts`) for short-circuit `&&`, `||`, `!`
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use proto_mir::{
+    MirFn, MirLocalId, MirModule, MirType, Place, PlaceBase, Projection,
+};
+use proto_sema::IntKind;
+
+/// Maximum number of new transitive difference edges per `CoreState` to guarantee
+/// linear-ish compile time even on huge synthetic functions.
+/// Dropping transitive edges is always sound (enlarges the over-approximation).
+const MAX_DIFFS: usize = 2048;
+
+/// Closed integer interval `[lo, hi]` over mathematical integers `Z`.
+/// `None` for `lo` represents `-∞`; `None` for `hi` represents `+∞`.
+/// A valid `Interval` always satisfies `lo <= hi` whenever both are finite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Interval {
+    pub lo: Option<i128>,
+    pub hi: Option<i128>,
+}
+
+impl Interval {
+    pub const TOP: Self = Self { lo: None, hi: None };
+
+    #[must_use]
+    pub const fn exact(v: i128) -> Self {
+        Self {
+            lo: Some(v),
+            hi: Some(v),
+        }
+    }
+
+    #[must_use]
+    pub const fn range(lo: i128, hi: i128) -> Self {
+        Self {
+            lo: Some(lo),
+            hi: Some(hi),
+        }
+    }
+
+    #[must_use]
+    pub const fn at_least(lo: i128) -> Self {
+        Self {
+            lo: Some(lo),
+            hi: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn at_most(hi: i128) -> Self {
+        Self {
+            lo: None,
+            hi: Some(hi),
+        }
+    }
+
+    /// Sound runtime value bounds for an integer type across **every** target with
+    /// `int` >= 32 bits.
+    ///
+    /// CRITICAL SOUNDNESS INVARIANT:
+    /// `IntKind::Int` is unbounded (`TOP`) because on 64-bit (or wider) targets an
+    /// unconstrained `int` parameter can exceed `i32::MAX` or be below `i32::MIN`.
+    /// Fixed-width types have exact target-independent bounds.
+    #[must_use]
+    pub const fn from_int_kind(k: IntKind) -> Self {
+        match k {
+            IntKind::Int => Self::TOP,
+            other => Self::range(other.min_value(), other.max_value()),
+        }
+    }
+
+    #[must_use]
+    pub const fn from_mir_type(ty: &MirType) -> Self {
+        match ty {
+            MirType::Int(k) => Self::from_int_kind(*k),
+            _ => Self::TOP,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_exact(self) -> Option<i128> {
+        match (self.lo, self.hi) {
+            (Some(a), Some(b)) if a == b => Some(a),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn contains(self, v: i128) -> bool {
+        let lo_ok = match self.lo {
+            Some(a) => v >= a,
+            None => true,
+        };
+        let hi_ok = match self.hi {
+            Some(b) => v <= b,
+            None => true,
+        };
+        lo_ok && hi_ok
+    }
+
+    /// Intersects two intervals; returns `None` if the intersection is empty.
+    #[must_use]
+    pub fn intersect(self, other: Self) -> Option<Self> {
+        let lo = match (self.lo, other.lo) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+        let hi = match (self.hi, other.hi) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+        if let (Some(a), Some(b)) = (lo, hi)
+            && a > b
+        {
+            return None;
+        }
+        Some(Self { lo, hi })
+    }
+
+    /// Least upper bound (convex hull) of two intervals.
+    #[must_use]
+    pub fn join(self, other: Self) -> Self {
+        let lo = match (self.lo, other.lo) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            _ => None,
+        };
+        let hi = match (self.hi, other.hi) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            _ => None,
+        };
+        Self { lo, hi }
+    }
+
+    /// Widening operator `self ∇ next` (assuming `self ⊑ next`), clamped by `bounds`.
+    #[must_use]
+    pub fn widen(self, next: Self, bounds: Self) -> Self {
+        let lo = if lt_lo(next.lo, self.lo) {
+            bounds.lo
+        } else {
+            self.lo
+        };
+        let hi = if gt_hi(next.hi, self.hi) {
+            bounds.hi
+        } else {
+            self.hi
+        };
+        Self { lo, hi }
+    }
+
+    /// Returns true iff `self ⊆ other`.
+    #[must_use]
+    pub const fn is_subset_of(self, other: Self) -> bool {
+        let lo_ok = match (self.lo, other.lo) {
+            (_, None) => true,
+            (None, Some(_)) => false,
+            (Some(a), Some(b)) => a >= b,
+        };
+        let hi_ok = match (self.hi, other.hi) {
+            (_, None) => true,
+            (None, Some(_)) => false,
+            (Some(a), Some(b)) => a <= b,
+        };
+        lo_ok && hi_ok
+    }
+
+    #[must_use]
+    pub fn add(self, rhs: Self) -> Self {
+        let lo = match (self.lo, rhs.lo) {
+            (Some(a), Some(b)) => a.checked_add(b),
+            _ => None,
+        };
+        let hi = match (self.hi, rhs.hi) {
+            (Some(a), Some(b)) => a.checked_add(b),
+            _ => None,
+        };
+        Self { lo, hi }
+    }
+
+    #[must_use]
+    pub fn sub(self, rhs: Self) -> Self {
+        let lo = match (self.lo, rhs.hi) {
+            (Some(a), Some(b)) => a.checked_sub(b),
+            _ => None,
+        };
+        let hi = match (self.hi, rhs.lo) {
+            (Some(a), Some(b)) => a.checked_sub(b),
+            _ => None,
+        };
+        Self { lo, hi }
+    }
+
+    #[must_use]
+    pub fn neg(self) -> Self {
+        let lo = self.hi.and_then(i128::checked_neg);
+        let hi = self.lo.and_then(i128::checked_neg);
+        Self { lo, hi }
+    }
+
+    #[must_use]
+    pub fn mul(self, rhs: Self) -> Self {
+        if self.as_exact() == Some(0) || rhs.as_exact() == Some(0) {
+            return Self::exact(0);
+        }
+        if let Some(c) = rhs.as_exact() {
+            return self.mul_const(c);
+        }
+        if let Some(c) = self.as_exact() {
+            return rhs.mul_const(c);
+        }
+        match (self.lo, self.hi, rhs.lo, rhs.hi) {
+            (Some(a0), Some(a1), Some(b0), Some(b1)) => {
+                let p0 = a0.checked_mul(b0);
+                let p1 = a0.checked_mul(b1);
+                let p2 = a1.checked_mul(b0);
+                let p3 = a1.checked_mul(b1);
+                if let (Some(v0), Some(v1), Some(v2), Some(v3)) = (p0, p1, p2, p3) {
+                    let lo = v0.min(v1).min(v2).min(v3);
+                    let hi = v0.max(v1).max(v2).max(v3);
+                    return Self::range(lo, hi);
+                }
+                Self::TOP
+            }
+            _ => {
+                // Non-negative * non-negative is at least a_lo * b_lo >= 0.
+                if self.lo.is_some_and(|a| a >= 0) && rhs.lo.is_some_and(|b| b >= 0) {
+                    let lo = self
+                        .lo
+                        .zip(rhs.lo)
+                        .and_then(|(a, b)| a.checked_mul(b))
+                        .unwrap_or(0);
+                    return Self::at_least(lo);
+                }
+                Self::TOP
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn mul_const(self, c: i128) -> Self {
+        if c == 0 {
+            return Self::exact(0);
+        }
+        if c > 0 {
+            Self {
+                lo: self.lo.and_then(|a| a.checked_mul(c)),
+                hi: self.hi.and_then(|b| b.checked_mul(c)),
+            }
+        } else {
+            Self {
+                lo: self.hi.and_then(|b| b.checked_mul(c)),
+                hi: self.lo.and_then(|a| a.checked_mul(c)),
+            }
+        }
+    }
+
+    /// Truncating integer division `self / rhs` (assuming `rhs != 0`).
+    #[must_use]
+    pub fn div_trunc(self, rhs: Self) -> Self {
+        if let (Some(a), Some(b)) = (self.as_exact(), rhs.as_exact())
+            && b != 0
+            && let Some(q) = a.checked_div(b)
+        {
+            return Self::exact(q);
+        }
+        if let Some(b_lo) = rhs.lo
+            && b_lo >= 1
+        {
+            let lo = match self.lo {
+                Some(a_lo) if a_lo <= 0 => Some(a_lo / b_lo),
+                Some(a_lo) => Some(rhs.hi.map_or(0, |b_hi| a_lo / b_hi)),
+                None => None,
+            };
+            let hi = match self.hi {
+                Some(a_hi) if a_hi >= 0 => Some(a_hi / b_lo),
+                Some(a_hi) => Some(rhs.hi.map_or(0, |b_hi| a_hi / b_hi)),
+                None => None,
+            };
+            return Self { lo, hi };
+        }
+        if let Some(b_hi) = rhs.hi
+            && b_hi <= -1
+        {
+            let neg_rhs = rhs.neg();
+            return self.div_trunc(neg_rhs).neg();
+        }
+        Self::TOP
+    }
+
+    /// Truncating remainder `self % rhs` (sign follows `self`, assuming `rhs != 0`).
+    #[must_use]
+    pub fn rem_trunc(self, rhs: Self) -> Self {
+        if let (Some(a), Some(b)) = (self.as_exact(), rhs.as_exact())
+            && b != 0
+            && let Some(r) = a.checked_rem(b)
+        {
+            return Self::exact(r);
+        }
+        let max_mag = match (rhs.lo, rhs.hi) {
+            (Some(b0), Some(b1)) => b0
+                .checked_abs()
+                .zip(b1.checked_abs())
+                .map(|(m0, m1)| m0.max(m1))
+                .and_then(|m| m.checked_sub(1)),
+            _ => None,
+        };
+        if self.lo.is_some_and(|a| a >= 0) {
+            let hi = match (max_mag, self.hi) {
+                (Some(m), Some(a_hi)) => Some(m.min(a_hi)),
+                (Some(m), None) | (None, Some(m)) => Some(m),
+                (None, None) => None,
+            };
+            return Self { lo: Some(0), hi };
+        }
+        if let Some(m) = max_mag {
+            if self.hi.is_some_and(|a| a <= 0) {
+                return Self::range(-m, 0);
+            }
+            return Self::range(-m, m);
+        }
+        Self::TOP
+    }
+
+    /// Formats this interval in concise programmer notation (e.g. `0..=10`, `>= 0`, `<= 5`).
+    #[must_use]
+    pub fn display_for(self, name: &str) -> Option<String> {
+        match (self.lo, self.hi) {
+            (Some(a), Some(b)) if a == b => Some(format!("{name} == {a}")),
+            (Some(a), Some(b)) => Some(format!("{name} in {a}..={b}")),
+            (Some(a), None) => Some(format!("{name} >= {a}")),
+            (None, Some(b)) => Some(format!("{name} <= {b}")),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Compares lower bounds where `None` is `-∞`.
+const fn lt_lo(a: Option<i128>, b: Option<i128>) -> bool {
+    match (a, b) {
+        (None, Some(_)) => true,
+        (Some(x), Some(y)) => x < y,
+        _ => false,
+    }
+}
+
+/// Compares upper bounds where `None` is `+∞`.
+const fn gt_hi(a: Option<i128>, b: Option<i128>) -> bool {
+    match (a, b) {
+        (None, Some(_)) => true,
+        (Some(x), Some(y)) => x > y,
+        _ => false,
+    }
+}
+
+/// Canonical root of an addressable place without dynamic index projections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PlaceBaseKey {
+    Local(usize),
+    Deref(usize),
+}
+
+/// Canonical key for a local, dereferenced pointer parameter, or struct field chain.
+/// Places containing dynamic `Projection::Index` return `None` so array elements are
+/// never unsafely conflated.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PlaceKey {
+    pub base: PlaceBaseKey,
+    pub fields: Vec<usize>,
+}
+
+impl PlaceKey {
+    #[must_use]
+    pub fn from_place(place: &Place) -> Option<Self> {
+        let base = match place.base {
+            PlaceBase::Local(id) => PlaceBaseKey::Local(id.0),
+            PlaceBase::Deref(id) => PlaceBaseKey::Deref(id.0),
+        };
+        let mut fields = Vec::new();
+        for proj in &place.projections {
+            match proj {
+                Projection::Field { field_idx, .. } => fields.push(*field_idx),
+                Projection::Index { .. } => return None,
+            }
+        }
+        Some(Self { base, fields })
+    }
+
+    #[must_use]
+    pub const fn base_local_id(&self) -> MirLocalId {
+        match self.base {
+            PlaceBaseKey::Local(id) | PlaceBaseKey::Deref(id) => MirLocalId(id),
+        }
+    }
+
+    /// True if writing to `written` may overwrite `self`.
+    #[must_use]
+    pub fn overlaps_write(&self, written: &Self) -> bool {
+        if self.base != written.base {
+            return false;
+        }
+        let min_len = self.fields.len().min(written.fields.len());
+        self.fields[..min_len] == written.fields[..min_len]
+    }
+}
+
+/// A tracked mathematical integer symbol in `CoreState`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Sym {
+    /// Integer value stored in a place (`local`, `*ptr`, `s.field`, ...).
+    Place(PlaceKey),
+    /// Non-negative length `.len` of a view, string, or fixed array place.
+    Len(PlaceKey),
+    /// Variant discriminant tag of an enum, `Option`, or `Result` place.
+    Tag(PlaceKey),
+}
+
+impl Sym {
+    #[must_use]
+    pub const fn place_key(&self) -> &PlaceKey {
+        match self {
+            Self::Place(pk) | Self::Len(pk) | Self::Tag(pk) => pk,
+        }
+    }
+
+    #[must_use]
+    pub const fn base_local_id(&self) -> MirLocalId {
+        self.place_key().base_local_id()
+    }
+}
+
+/// Lightweight exact affine/division definition tracked for patterns such as
+/// binary search midpoint `lo + (hi - lo) / 2`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExprDef {
+    /// `sym == a - b` (exact mathematical difference).
+    Sub(Sym, Sym),
+    /// `sym == a / k` (exact truncating division by constant `k >= 2`).
+    DivConst(Sym, i128),
+}
+
+impl ExprDef {
+    #[must_use]
+    pub fn mentions(&self, pred: &impl Fn(&Sym) -> bool) -> bool {
+        match self {
+            Self::Sub(a, b) => pred(a) || pred(b),
+            Self::DivConst(a, _) => pred(a),
+        }
+    }
+}
+
+/// Static function-level context used by domain operations.
+pub struct FnEnv<'a> {
+    pub module: &'a MirModule,
+    pub func: &'a MirFn,
+    /// Locals whose address is ever taken via `Operand::AddrOf(PlaceBase::Local(id))`.
+    pub addr_taken_locals: HashSet<MirLocalId>,
+    /// Number of locals with `MirType::Ptr(_)` in this function.
+    pub ptr_local_count: usize,
+    /// Human-readable alias for temps holding `Rvalue::Len { place }` (e.g. `a.len`).
+    pub temp_len_names: BTreeMap<MirLocalId, String>,
+}
+
+impl<'a> FnEnv<'a> {
+    /// Resolves the `MirType` of a `PlaceKey`.
+    #[must_use]
+    pub fn place_type(&self, pk: &PlaceKey) -> Option<&'a MirType> {
+        let loc = self.func.locals.get(pk.base_local_id().0)?;
+        let mut cur: &'a MirType = match pk.base {
+            PlaceBaseKey::Local(_) => &loc.ty,
+            PlaceBaseKey::Deref(_) => match &loc.ty {
+                MirType::Ptr(inner) => inner.as_ref(),
+                other => other,
+            },
+        };
+        for &fidx in &pk.fields {
+            match cur {
+                MirType::Struct(sid) => {
+                    cur = &self.module.structs.get(sid.0)?.fields.get(fidx)?.ty;
+                }
+                _ => return None,
+            }
+        }
+        Some(cur)
+    }
+
+    /// Returns the static type-level value interval for `sym`.
+    #[must_use]
+    pub fn sym_type_bounds(&self, sym: &Sym) -> Interval {
+        match sym {
+            Sym::Place(pk) => self
+                .place_type(pk)
+                .map_or(Interval::TOP, Interval::from_mir_type),
+            Sym::Len(pk) => match self.place_type(pk) {
+                Some(MirType::Array { len, .. }) => {
+                    Interval::exact(i128::try_from(*len).unwrap_or(0))
+                }
+                _ => Interval::at_least(0),
+            },
+            Sym::Tag(_) => Interval::at_least(0),
+        }
+    }
+
+    /// Returns the `IntKind` of `sym` if it represents a runtime integer value.
+    #[must_use]
+    pub fn sym_int_kind(&self, sym: &Sym) -> Option<IntKind> {
+        match sym {
+            Sym::Place(pk) => self.place_type(pk)?.as_int(),
+            Sym::Len(_) | Sym::Tag(_) => Some(IntKind::Int),
+        }
+    }
+
+    /// Returns whether every runtime value of `sym` is guaranteed to lie inside
+    /// `[MIN_T, MAX_T]` of `target` on every target width `W >= 32`.
+    #[must_use]
+    pub fn is_target_valid_for(&self, sym: &Sym, target: IntKind) -> bool {
+        self.sym_int_kind(sym)
+            .is_some_and(|k| k.can_widen_to(target))
+    }
+
+    /// Formats a `PlaceKey` in readable programmer syntax (e.g. `self.pos`, `a`).
+    #[must_use]
+    pub fn format_place_key(&self, pk: &PlaceKey) -> String {
+        let loc = &self.func.locals[pk.base_local_id().0];
+        let mut s = if loc.is_temp
+            && pk.fields.is_empty()
+            && let Some(alias) = self.temp_len_names.get(&loc.id)
+        {
+            return alias.clone();
+        } else {
+            loc.name.clone()
+        };
+        let mut cur_ty: Option<&MirType> = Some(match pk.base {
+            PlaceBaseKey::Local(_) => &loc.ty,
+            PlaceBaseKey::Deref(_) => match &loc.ty {
+                MirType::Ptr(inner) => inner.as_ref(),
+                other => other,
+            },
+        });
+        for &fidx in &pk.fields {
+            if let Some(MirType::Struct(sid)) = cur_ty
+                && let Some(st) = self.module.structs.get(sid.0)
+                && let Some(field) = st.fields.get(fidx)
+            {
+                s.push('.');
+                s.push_str(&field.name);
+                cur_ty = Some(&field.ty);
+            } else {
+                s.push_str(&format!(".{fidx}"));
+                cur_ty = None;
+            }
+        }
+        s
+    }
+}
+
+/// Core relational numeric abstract state (always represents a non-empty set of states;
+/// unreachability / Bottom is represented by `Option<CoreState>::None`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CoreState {
+    /// Tightened intervals per symbol (only stored when tighter than `sym_type_bounds`).
+    pub intervals: BTreeMap<Sym, Interval>,
+    /// Closed upper bounds `x - y <= c` (i.e., `x <= y + c`) for `x != y`.
+    pub diffs: BTreeMap<(Sym, Sym), i128>,
+    /// Known disequalities `x != c`.
+    pub diseqs_const: BTreeSet<(Sym, i128)>,
+    /// Known disequalities `x != y` (stored canonically with `x < y`).
+    pub diseqs_sym: BTreeSet<(Sym, Sym)>,
+    /// Lightweight symbolic expression definitions for midpoint/difference reasoning.
+    pub expr_defs: BTreeMap<Sym, ExprDef>,
+}
+
+fn ordered_pair(a: Sym, b: Sym) -> (Sym, Sym) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+impl CoreState {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn interval_of(&self, sym: &Sym, env: &FnEnv<'_>) -> Interval {
+        self.intervals
+            .get(sym)
+            .copied()
+            .unwrap_or_else(|| env.sym_type_bounds(sym))
+    }
+
+    /// Returns an upper bound `c` such that `x - y <= c` holds in `self`, using both
+    /// explicit `diffs` and interval endpoints.
+    #[must_use]
+    pub fn diff_bound(&self, x: &Sym, y: &Sym, env: &FnEnv<'_>) -> Option<i128> {
+        if x == y {
+            return Some(0);
+        }
+        let explicit = self.diffs.get(&(x.clone(), y.clone())).copied();
+        let ix = self.interval_of(x, env);
+        let iy = self.interval_of(y, env);
+        let from_iv = ix
+            .hi
+            .zip(iy.lo)
+            .and_then(|(xh, yl)| xh.checked_sub(yl));
+        match (explicit, from_iv) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        }
+    }
+
+    /// Returns true iff `self` proves `x != c`.
+    #[must_use]
+    pub fn knows_neq_const(&self, x: &Sym, c: i128, env: &FnEnv<'_>) -> bool {
+        if !self.interval_of(x, env).contains(c) {
+            return true;
+        }
+        self.diseqs_const.contains(&(x.clone(), c))
+    }
+
+    /// Returns true iff `self` proves `x != y`.
+    #[must_use]
+    pub fn knows_neq_sym(&self, x: &Sym, y: &Sym, env: &FnEnv<'_>) -> bool {
+        if x == y {
+            return false;
+        }
+        if self.diff_bound(x, y, env).is_some_and(|c| c <= -1)
+            || self.diff_bound(y, x, env).is_some_and(|c| c <= -1)
+        {
+            return true;
+        }
+        self.diseqs_sym.contains(&ordered_pair(x.clone(), y.clone()))
+    }
+
+    /// Checks whether `self ⊑ other` (every constraint in `other` holds in `self`).
+    #[must_use]
+    pub fn is_subset_of(&self, other: &Self, env: &FnEnv<'_>) -> bool {
+        for (sym, &other_iv) in &other.intervals {
+            if !self.interval_of(sym, env).is_subset_of(other_iv) {
+                return false;
+            }
+        }
+        for ((x, y), &c_other) in &other.diffs {
+            if !self.diff_bound(x, y, env).is_some_and(|c| c <= c_other) {
+                return false;
+            }
+        }
+        for (s, c) in &other.diseqs_const {
+            if !self.knows_neq_const(s, *c, env) {
+                return false;
+            }
+        }
+        for (x, y) in &other.diseqs_sym {
+            if !self.knows_neq_sym(x, y, env) {
+                return false;
+            }
+        }
+        for (s, def) in &other.expr_defs {
+            if self.expr_defs.get(s) != Some(def) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Tightens `sym`'s interval by intersecting with `iv`, propagating along `diffs`.
+    /// Returns `false` if the state becomes contradictory (`Bottom`).
+    pub fn tighten_interval(&mut self, sym: &Sym, iv: Interval, env: &FnEnv<'_>) -> bool {
+        let mut worklist = vec![(sym.clone(), iv)];
+        let max_steps = self.diffs.len().saturating_mul(2) + 32;
+        let mut steps = 0usize;
+
+        while let Some((cur_sym, req_iv)) = worklist.pop() {
+            steps += 1;
+            if steps > max_steps {
+                break;
+            }
+            let type_b = env.sym_type_bounds(&cur_sym);
+            let old = self.interval_of(&cur_sym, env);
+            let Some(mut next) = old.intersect(req_iv).and_then(|v| v.intersect(type_b)) else {
+                return false;
+            };
+
+            // Apply known constant disequalities at interval endpoints.
+            loop {
+                let mut tightened_end = false;
+                if let Some(lo) = next.lo
+                    && self.diseqs_const.contains(&(cur_sym.clone(), lo))
+                {
+                    let Some(new_lo) = lo.checked_add(1) else {
+                        return false;
+                    };
+                    let Some(n) = next.intersect(Interval::at_least(new_lo)) else {
+                        return false;
+                    };
+                    next = n;
+                    tightened_end = true;
+                }
+                if let Some(hi) = next.hi
+                    && self.diseqs_const.contains(&(cur_sym.clone(), hi))
+                {
+                    let Some(new_hi) = hi.checked_sub(1) else {
+                        return false;
+                    };
+                    let Some(n) = next.intersect(Interval::at_most(new_hi)) else {
+                        return false;
+                    };
+                    next = n;
+                    tightened_end = true;
+                }
+                if !tightened_end {
+                    break;
+                }
+            }
+
+            if next == old {
+                continue;
+            }
+            if next == type_b {
+                self.intervals.remove(&cur_sym);
+            } else {
+                self.intervals.insert(cur_sym.clone(), next);
+            }
+
+            // Propagate interval bounds through `diffs`:
+            // (cur_sym, v) <= c  =>  v >= cur_sym - c >= next.lo - c
+            // (u, cur_sym) <= c  =>  u <= cur_sym + c <= next.hi + c
+            let mut prop = Vec::new();
+            for ((u, v), &c) in &self.diffs {
+                if u == &cur_sym
+                    && let Some(lo) = next.lo
+                    && let Some(v_lo) = lo.checked_sub(c)
+                {
+                    prop.push((v.clone(), Interval::at_least(v_lo)));
+                }
+                if v == &cur_sym
+                    && let Some(hi) = next.hi
+                    && let Some(u_hi) = hi.checked_add(c)
+                {
+                    prop.push((u.clone(), Interval::at_most(u_hi)));
+                }
+            }
+            worklist.extend(prop);
+        }
+        true
+    }
+
+    /// Adds the constraint `x - y <= c` (i.e., `x <= y + c`) and maintains transitive closure.
+    /// Returns `false` if the state becomes contradictory (`Bottom`).
+    pub fn add_diff(&mut self, x: Sym, y: Sym, mut c: i128, env: &FnEnv<'_>) -> bool {
+        if x == y {
+            return c >= 0;
+        }
+        if c == 0 && self.diseqs_sym.contains(&ordered_pair(x.clone(), y.clone())) {
+            c = -1;
+        }
+        if let Some(&old) = self.diffs.get(&(x.clone(), y.clone()))
+            && old <= c
+        {
+            return true;
+        }
+        if let Some(&rev) = self.diffs.get(&(y.clone(), x.clone())) {
+            if c.checked_add(rev).is_some_and(|sum| sum < 0) {
+                return false;
+            }
+            if c == 0 && rev == 0 && self.diseqs_sym.contains(&ordered_pair(x.clone(), y.clone())) {
+                return false;
+            }
+        }
+
+        // Collect neighbors before inserting so we compute exact 1-edge incremental closure.
+        let mut incoming: Vec<(Sym, i128)> = Vec::new();
+        let mut outgoing: Vec<(Sym, i128)> = Vec::new();
+        for ((u, v), &w) in &self.diffs {
+            if v == &x && u != &y {
+                incoming.push((u.clone(), w));
+            }
+            if u == &y && v != &x {
+                outgoing.push((v.clone(), w));
+            }
+        }
+
+        let mut new_edges: Vec<(Sym, Sym, i128)> = Vec::with_capacity(
+            1 + incoming.len() + outgoing.len() + incoming.len().saturating_mul(outgoing.len()).min(64),
+        );
+        new_edges.push((x.clone(), y.clone(), c));
+        for &(ref u, c1) in &incoming {
+            if let Some(w) = c1.checked_add(c) {
+                new_edges.push((u.clone(), y.clone(), w));
+            }
+        }
+        for &(ref v, c2) in &outgoing {
+            if let Some(w) = c.checked_add(c2) {
+                new_edges.push((x.clone(), v.clone(), w));
+            }
+        }
+        for &(ref u, c1) in &incoming {
+            for &(ref v, c2) in &outgoing {
+                if let Some(w) = c1.checked_add(c).and_then(|s| s.checked_add(c2)) {
+                    if u == v {
+                        if w < 0 {
+                            return false;
+                        }
+                    } else {
+                        new_edges.push((u.clone(), v.clone(), w));
+                    }
+                }
+            }
+        }
+
+        let mut interval_updates: Vec<(Sym, Interval)> = Vec::new();
+        for (u, v, mut w) in new_edges {
+            if u == v {
+                if w < 0 {
+                    return false;
+                }
+                continue;
+            }
+            if w == 0 && self.diseqs_sym.contains(&ordered_pair(u.clone(), v.clone())) {
+                w = -1;
+            }
+            if let Some(&rev) = self.diffs.get(&(v.clone(), u.clone())) {
+                if w.checked_add(rev).is_some_and(|sum| sum < 0) {
+                    return false;
+                }
+                if w == 0
+                    && rev == 0
+                    && self.diseqs_sym.contains(&ordered_pair(u.clone(), v.clone()))
+                {
+                    return false;
+                }
+            }
+            let key = (u.clone(), v.clone());
+            let should_insert = match self.diffs.get(&key) {
+                Some(&old) => w < old,
+                None => self.diffs.len() < MAX_DIFFS || (u == x && v == y),
+            };
+            if should_insert {
+                self.diffs.insert(key, w);
+                let iu = self.interval_of(&u, env);
+                let iv = self.interval_of(&v, env);
+                if let Some(v_hi) = iv.hi
+                    && let Some(u_hi) = v_hi.checked_add(w)
+                {
+                    interval_updates.push((u.clone(), Interval::at_most(u_hi)));
+                }
+                if let Some(u_lo) = iu.lo
+                    && let Some(v_lo) = u_lo.checked_sub(w)
+                {
+                    interval_updates.push((v.clone(), Interval::at_least(v_lo)));
+                }
+            }
+        }
+
+        for (sym, iv) in interval_updates {
+            if !self.tighten_interval(&sym, iv, env) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Adds `x == y + c` (i.e., `x - y <= c` and `y - x <= -c`).
+    pub fn add_eq_offset(&mut self, x: Sym, y: Sym, c: i128, env: &FnEnv<'_>) -> bool {
+        if !self.add_diff(x.clone(), y.clone(), c, env) {
+            return false;
+        }
+        if let Some(neg_c) = c.checked_neg()
+            && !self.add_diff(y, x, neg_c, env)
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Adds `sym != c`. Returns `false` if contradictory.
+    pub fn add_neq_const(&mut self, sym: Sym, c: i128, env: &FnEnv<'_>) -> bool {
+        let iv = self.interval_of(&sym, env);
+        if iv.as_exact() == Some(c) {
+            return false;
+        }
+        if !iv.contains(c) {
+            return true;
+        }
+        self.diseqs_const.insert((sym.clone(), c));
+        if iv.lo == Some(c) {
+            let Some(new_lo) = c.checked_add(1) else {
+                return false;
+            };
+            if !self.tighten_interval(&sym, Interval::at_least(new_lo), env) {
+                return false;
+            }
+        }
+        if iv.hi == Some(c) {
+            let Some(new_hi) = c.checked_sub(1) else {
+                return false;
+            };
+            if !self.tighten_interval(&sym, Interval::at_most(new_hi), env) {
+                return false;
+            }
+        }
+        // Also propagate to symbols known equal to `sym` (`u == sym`).
+        let equals: Vec<Sym> = self
+            .diffs
+            .iter()
+            .filter_map(|((u, v), &w)| {
+                if v == &sym && w == 0 && self.diffs.get(&(sym.clone(), u.clone())) == Some(&0) {
+                    Some(u.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for u in equals {
+            if self.diseqs_const.insert((u.clone(), c)) {
+                let uiv = self.interval_of(&u, env);
+                if uiv.as_exact() == Some(c) {
+                    return false;
+                }
+                if uiv.lo == Some(c)
+                    && let Some(new_lo) = c.checked_add(1)
+                    && !self.tighten_interval(&u, Interval::at_least(new_lo), env)
+                {
+                    return false;
+                }
+                if uiv.hi == Some(c)
+                    && let Some(new_hi) = c.checked_sub(1)
+                    && !self.tighten_interval(&u, Interval::at_most(new_hi), env)
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Adds `x != y`. Returns `false` if contradictory.
+    pub fn add_neq_sym(&mut self, x: Sym, y: Sym, env: &FnEnv<'_>) -> bool {
+        if x == y {
+            return false;
+        }
+        let xy_le = self.diff_bound(&x, &y, env).is_some_and(|c| c <= 0);
+        let yx_le = self.diff_bound(&y, &x, env).is_some_and(|c| c <= 0);
+        if xy_le && yx_le {
+            return false;
+        }
+        self.diseqs_sym.insert(ordered_pair(x.clone(), y.clone()));
+        if xy_le {
+            return self.add_diff(x, y, -1, env);
+        }
+        if yx_le {
+            return self.add_diff(y, x, -1, env);
+        }
+        if let Some(c) = self.interval_of(&y, env).as_exact() {
+            return self.add_neq_const(x, c, env);
+        }
+        if let Some(c) = self.interval_of(&x, env).as_exact() {
+            return self.add_neq_const(y, c, env);
+        }
+        true
+    }
+
+    /// Shifts a symbol in place: `sym := sym + delta` (for provably non-wrapping arithmetic).
+    pub fn shift_sym_in_place(&mut self, sym: &Sym, delta: i128, env: &FnEnv<'_>) {
+        // Drop any expr_defs mentioning `sym` (the old symbolic definition is stale).
+        self.expr_defs
+            .retain(|k, def| k != sym && !def.mentions(&|s| s == sym));
+
+        let type_b = env.sym_type_bounds(sym);
+        let old_iv = self.interval_of(sym, env);
+        let shifted = old_iv.add(Interval::exact(delta));
+        if let Some(clamped) = shifted.intersect(type_b) {
+            if clamped == type_b {
+                self.intervals.remove(sym);
+            } else {
+                self.intervals.insert(sym.clone(), clamped);
+            }
+        } else {
+            self.intervals.remove(sym);
+        }
+
+        // Transform difference bounds:
+        // (sym, v) <= d  =>  (sym + delta) - v <= d + delta
+        // (u, sym) <= d  =>  u - (sym + delta) <= d - delta
+        let old_diffs = std::mem::take(&mut self.diffs);
+        for ((u, v), d) in old_diffs {
+            if &u == sym {
+                if let Some(nd) = d.checked_add(delta) {
+                    self.diffs.insert((u, v), nd);
+                }
+            } else if &v == sym {
+                if let Some(nd) = d.checked_sub(delta) {
+                    self.diffs.insert((u, v), nd);
+                }
+            } else {
+                self.diffs.insert((u, v), d);
+            }
+        }
+
+        // Transform constant disequalities: `sym != c` => `sym_new != c + delta`.
+        let old_dc = std::mem::take(&mut self.diseqs_const);
+        for (s, c) in old_dc {
+            if &s == sym {
+                if let Some(nc) = c.checked_add(delta) {
+                    self.diseqs_const.insert((s, nc));
+                }
+            } else {
+                self.diseqs_const.insert((s, c));
+            }
+        }
+
+        // Drop symbolic disequalities mentioning `sym` (shifting may make them equal).
+        self.diseqs_sym.retain(|(a, b)| a != sym && b != sym);
+    }
+
+    /// Forgets all facts mentioning any symbol matching `pred`.
+    /// Because `diffs` is kept transitively closed, forgetting a temporary preserves
+    /// all derived relations between surviving symbols.
+    pub fn forget_matching(&mut self, pred: impl Fn(&Sym) -> bool) {
+        self.intervals.retain(|s, _| !pred(s));
+        self.diffs.retain(|(u, v), _| !pred(u) && !pred(v));
+        self.diseqs_const.retain(|(s, _)| !pred(s));
+        self.diseqs_sym.retain(|(a, b)| !pred(a) && !pred(b));
+        self.expr_defs
+            .retain(|k, def| !pred(k) && !def.mentions(&pred));
+    }
+
+    /// Least upper bound of two non-bottom `CoreState`s.
+    #[must_use]
+    pub fn join(&self, other: &Self, env: &FnEnv<'_>) -> Self {
+        let mut out = Self::new();
+
+        // Intervals: a key missing from either map means `sym_type_bounds(s)`,
+        // so only keys present in both can remain tighter than `sym_type_bounds(s)`.
+        for (s, &ia) in &self.intervals {
+            if let Some(&ib) = other.intervals.get(s) {
+                let joined = ia.join(ib);
+                if joined != env.sym_type_bounds(s) {
+                    out.intervals.insert(s.clone(), joined);
+                }
+            }
+        }
+
+        // Differences: keep `(x, y)` if bounded in both states (via explicit diff or intervals),
+        // and discover new relational invariants (such as `count <= i` for loop counters) when
+        // both branches satisfy a tighter difference bound than their joined intervals imply.
+        let mut diff_keys: BTreeSet<(Sym, Sym)> = self.diffs.keys().cloned().collect();
+        diff_keys.extend(other.diffs.keys().cloned());
+        for (x, y) in diff_keys {
+            if let (Some(ca), Some(cb)) = (self.diff_bound(&x, &y, env), other.diff_bound(&x, &y, env)) {
+                out.diffs.insert((x, y), ca.max(cb));
+            }
+        }
+        let shared_syms: Vec<&Sym> = out.intervals.keys().collect();
+        if shared_syms.len() <= 24 {
+            for (ix, &x) in shared_syms.iter().enumerate() {
+                let x_iv = out.intervals[x];
+                for (iy, &y) in shared_syms.iter().enumerate() {
+                    if ix == iy || out.diffs.len() >= MAX_DIFFS {
+                        continue;
+                    }
+                    if out.diffs.contains_key(&(x.clone(), y.clone())) {
+                        continue;
+                    }
+                    if let (Some(ca), Some(cb)) =
+                        (self.diff_bound(x, y, env), other.diff_bound(x, y, env))
+                    {
+                        let c = ca.max(cb);
+                        let y_iv = out.intervals[y];
+                        let iv_implied = x_iv
+                            .hi
+                            .and_then(|xh| y_iv.lo.and_then(|yl| xh.checked_sub(yl)));
+                        if iv_implied.is_none_or(|imp| c < imp) {
+                            out.diffs.insert((x.clone(), y.clone()), c);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Constant disequalities: keep any `(s, c)` that holds in both states,
+        // plus preserve `s != 0` and `s != -1` when excluded by both branches' intervals
+        // (e.g. `if flag { d = 2 } else { d = -3 }`).
+        let mut dc_candidates: BTreeSet<(Sym, i128)> = self.diseqs_const.clone();
+        dc_candidates.extend(other.diseqs_const.iter().cloned());
+        for s in self.intervals.keys() {
+            if other.intervals.contains_key(s) {
+                dc_candidates.insert((s.clone(), 0));
+                dc_candidates.insert((s.clone(), -1));
+            }
+        }
+        for (s, c) in dc_candidates {
+            if self.knows_neq_const(&s, c, env)
+                && other.knows_neq_const(&s, c, env)
+                && out.interval_of(&s, env).contains(c)
+            {
+                out.diseqs_const.insert((s, c));
+            }
+        }
+
+        // Symbolic disequalities.
+        let mut ds_candidates: BTreeSet<(Sym, Sym)> = self.diseqs_sym.clone();
+        ds_candidates.extend(other.diseqs_sym.iter().cloned());
+        for (x, y) in ds_candidates {
+            if self.knows_neq_sym(&x, &y, env) && other.knows_neq_sym(&x, &y, env) {
+                out.diseqs_sym.insert((x, y));
+            }
+        }
+
+        // Expression definitions: keep only definitions identical on both branches.
+        for (s, def) in &self.expr_defs {
+            if other.expr_defs.get(s) == Some(def) {
+                out.expr_defs.insert(s.clone(), def.clone());
+            }
+        }
+
+        out
+    }
+
+    /// Widening operator `self ∇ next` (assuming `self ⊑ next`).
+    /// Strictly drops unstable bounds so fixpoint iteration terminates rapidly.
+    #[must_use]
+    pub fn widen(&self, next: &Self, env: &FnEnv<'_>) -> Self {
+        let mut out = Self::new();
+
+        for (s, &ia) in &self.intervals {
+            if let Some(&ib) = next.intervals.get(s) {
+                let bounds = env.sym_type_bounds(s);
+                let widened = ia.widen(ib, bounds);
+                if widened != bounds {
+                    out.intervals.insert(s.clone(), widened);
+                }
+            }
+        }
+
+        for ((x, y), &ca) in &self.diffs {
+            if let Some(&cb) = next.diffs.get(&(x.clone(), y.clone()))
+                && cb <= ca
+            {
+                out.diffs.insert((x.clone(), y.clone()), ca);
+            }
+        }
+
+        for pair in &self.diseqs_const {
+            if next.diseqs_const.contains(pair) {
+                out.diseqs_const.insert(pair.clone());
+            }
+        }
+
+        for pair in &self.diseqs_sym {
+            if next.diseqs_sym.contains(pair) {
+                out.diseqs_sym.insert(pair.clone());
+            }
+        }
+
+        for (s, def) in &self.expr_defs {
+            if next.expr_defs.get(s) == Some(def) {
+                out.expr_defs.insert(s.clone(), def.clone());
+            }
+        }
+
+        out
+    }
+
+    /// Intersects `self` with all constraints from `other`. Returns `false` if contradictory.
+    pub fn meet_with(&mut self, other: &Self, env: &FnEnv<'_>) -> bool {
+        for (s, &iv) in &other.intervals {
+            if !self.tighten_interval(s, iv, env) {
+                return false;
+            }
+        }
+        for ((x, y), &c) in &other.diffs {
+            if !self.add_diff(x.clone(), y.clone(), c, env) {
+                return false;
+            }
+        }
+        for (s, c) in &other.diseqs_const {
+            if !self.add_neq_const(s.clone(), *c, env) {
+                return false;
+            }
+        }
+        for (x, y) in &other.diseqs_sym {
+            if !self.add_neq_sym(x.clone(), y.clone(), env) {
+                return false;
+            }
+        }
+        for (s, def) in &other.expr_defs {
+            self.expr_defs.entry(s.clone()).or_insert_with(|| def.clone());
+        }
+        true
+    }
+}
+
+/// Facts guaranteed to hold when a boolean local is `true` vs `false`.
+/// `None` means that truth value is unreachable on every path reaching this point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoolFacts {
+    pub if_true: Option<CoreState>,
+    pub if_false: Option<CoreState>,
+}
+
+impl BoolFacts {
+    #[must_use]
+    pub fn from_const(b: bool, cur: &CoreState) -> Self {
+        if b {
+            Self {
+                if_true: Some(cur.clone()),
+                if_false: None,
+            }
+        } else {
+            Self {
+                if_true: None,
+                if_false: Some(cur.clone()),
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn negated(&self) -> Self {
+        Self {
+            if_true: self.if_false.clone(),
+            if_false: self.if_true.clone(),
+        }
+    }
+
+    pub fn forget_matching(&mut self, pred: &impl Fn(&Sym) -> bool) {
+        if let Some(st) = &mut self.if_true {
+            st.forget_matching(pred);
+        }
+        if let Some(st) = &mut self.if_false {
+            st.forget_matching(pred);
+        }
+    }
+
+    #[must_use]
+    pub fn join(&self, other: &Self, env: &FnEnv<'_>) -> Self {
+        Self {
+            if_true: join_opt_core(&self.if_true, &other.if_true, env),
+            if_false: join_opt_core(&self.if_false, &other.if_false, env),
+        }
+    }
+
+    #[must_use]
+    pub fn widen(&self, next: &Self, env: &FnEnv<'_>) -> Self {
+        Self {
+            if_true: widen_opt_core(&self.if_true, &next.if_true, env),
+            if_false: widen_opt_core(&self.if_false, &next.if_false, env),
+        }
+    }
+
+    #[must_use]
+    pub fn is_subset_of(&self, other: &Self, env: &FnEnv<'_>) -> bool {
+        opt_core_subset(&self.if_true, &other.if_true, env)
+            && opt_core_subset(&self.if_false, &other.if_false, env)
+    }
+}
+
+fn join_opt_core(a: &Option<CoreState>, b: &Option<CoreState>, env: &FnEnv<'_>) -> Option<CoreState> {
+    match (a, b) {
+        (None, x) | (x, None) => x.clone(),
+        (Some(sa), Some(sb)) => Some(sa.join(sb, env)),
+    }
+}
+
+fn widen_opt_core(
+    a: &Option<CoreState>,
+    b: &Option<CoreState>,
+    env: &FnEnv<'_>,
+) -> Option<CoreState> {
+    match (a, b) {
+        (None, x) | (x, None) => x.clone(),
+        (Some(sa), Some(sb)) => Some(sa.widen(sb, env)),
+    }
+}
+
+fn opt_core_subset(a: &Option<CoreState>, b: &Option<CoreState>, env: &FnEnv<'_>) -> bool {
+    match (a, b) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(sa), Some(sb)) => sa.is_subset_of(sb, env),
+    }
+}
+
+/// Complete abstract state at a program point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AbsState {
+    /// Provably unreachable program point (empty set of concrete states).
+    Bottom,
+    /// Reachable state with relational numeric facts and live boolean branch facts.
+    Live {
+        core: CoreState,
+        bools: BTreeMap<MirLocalId, BoolFacts>,
+    },
+}
+
+impl AbsState {
+    #[must_use]
+    pub fn top() -> Self {
+        Self::Live {
+            core: CoreState::new(),
+            bools: BTreeMap::new(),
+        }
+    }
+
+    #[must_use]
+    pub const fn is_bottom(&self) -> bool {
+        matches!(self, Self::Bottom)
+    }
+
+    /// Invalidates all facts (both in `core` and in every `bools` entry) for symbols
+    /// matching `pred`.
+    pub fn forget_matching(&mut self, pred: impl Fn(&Sym) -> bool) {
+        if let Self::Live { core, bools } = self {
+            core.forget_matching(&pred);
+            for bf in bools.values_mut() {
+                bf.forget_matching(&pred);
+            }
+        }
+    }
+
+    /// Projects out dead temporary locals before traversing a CFG edge to keep states compact.
+    pub fn prune_dead_temps(
+        &mut self,
+        live_locals: &HashSet<MirLocalId>,
+        live_bools: &HashSet<MirLocalId>,
+        env: &FnEnv<'_>,
+    ) {
+        if let Self::Live { core, bools } = self {
+            bools.retain(|id, _| live_bools.contains(id));
+            let is_dead_temp = |s: &Sym| {
+                let lid = s.base_local_id();
+                let loc = &env.func.locals[lid.0];
+                loc.is_temp
+                    && !live_locals.contains(&lid)
+                    && !env.addr_taken_locals.contains(&lid)
+            };
+            core.forget_matching(is_dead_temp);
+            for bf in bools.values_mut() {
+                bf.forget_matching(&is_dead_temp);
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn join(&self, other: &Self, env: &FnEnv<'_>) -> Self {
+        match (self, other) {
+            (Self::Bottom, x) | (x, Self::Bottom) => x.clone(),
+            (
+                Self::Live {
+                    core: ca,
+                    bools: ba,
+                },
+                Self::Live {
+                    core: cb,
+                    bools: bb,
+                },
+            ) => {
+                let core = ca.join(cb, env);
+                let mut bools = BTreeMap::new();
+                for (id, bfa) in ba {
+                    if let Some(bfb) = bb.get(id) {
+                        bools.insert(*id, bfa.join(bfb, env));
+                    }
+                }
+                Self::Live { core, bools }
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn widen(&self, next: &Self, env: &FnEnv<'_>) -> Self {
+        match (self, next) {
+            (Self::Bottom, x) | (x, Self::Bottom) => x.clone(),
+            (
+                Self::Live {
+                    core: ca,
+                    bools: ba,
+                },
+                Self::Live {
+                    core: cb,
+                    bools: bb,
+                },
+            ) => {
+                let core = ca.widen(cb, env);
+                let mut bools = BTreeMap::new();
+                for (id, bfa) in ba {
+                    if let Some(bfb) = bb.get(id) {
+                        bools.insert(*id, bfa.widen(bfb, env));
+                    }
+                }
+                Self::Live { core, bools }
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn is_subset_of(&self, other: &Self, env: &FnEnv<'_>) -> bool {
+        match (self, other) {
+            (Self::Bottom, _) => true,
+            (Self::Live { .. }, Self::Bottom) => false,
+            (
+                Self::Live {
+                    core: ca,
+                    bools: ba,
+                },
+                Self::Live {
+                    core: cb,
+                    bools: bb,
+                },
+            ) => {
+                if !ca.is_subset_of(cb, env) {
+                    return false;
+                }
+                for (id, bfb) in bb {
+                    let Some(bfa) = ba.get(id) else {
+                        return false;
+                    };
+                    if !bfa.is_subset_of(bfb, env) {
+                        return false;
+                    }
+                }
+                true
+            }
+        }
+    }
+}

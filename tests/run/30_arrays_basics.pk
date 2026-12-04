@@ -1,0 +1,10 @@
+// expect: len=4 first=10 diag=6 zero=0
+fn main(env: Env) {
+    a := [10, 20, 30, 40]
+    mut grid := [3][3]int{}
+    grid[0][0] = 1
+    grid[1][1] = 2
+    grid[2][2] = 3
+    diag := grid[0][0] + grid[1][1] + grid[2][2]
+    env.out.print("len={a.len} first={a[0]} diag={diag} zero={grid[0][2]}")
+}

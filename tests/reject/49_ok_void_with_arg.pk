@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: takes no arguments
+fn step() -> Result[void, string] {
+    return Ok(1)
+}

@@ -1,0 +1,8 @@
+// error-line: 6
+// error-contains: unreachable match arm
+fn f(x: Option[int]) -> int {
+    return match x {
+        _ { 0 }
+        None { 1 }
+    }
+}

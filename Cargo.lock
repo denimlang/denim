@@ -114,6 +114,7 @@ version = "0.0.0"
 dependencies = [
  "insta",
  "proto-mir",
+ "proto-prove",
  "proto-sema",
 ]
 
@@ -132,6 +133,7 @@ dependencies = [
  "proto-check",
  "proto-lower",
  "proto-mir",
+ "proto-prove",
  "proto-sema",
  "proto-syntax",
 ]
@@ -147,6 +149,14 @@ dependencies = [
 name = "proto-mir"
 version = "0.0.0"
 dependencies = [
+ "proto-sema",
+]
+
+[[package]]
+name = "proto-prove"
+version = "0.0.0"
+dependencies = [
+ "proto-mir",
  "proto-sema",
 ]
 

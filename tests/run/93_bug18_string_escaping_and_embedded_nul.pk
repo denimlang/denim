@@ -1,0 +1,11 @@
+// expect: ??/ 3
+// expect: 2 false true
+fn main(env: Env) {
+    tri := "??/"
+    env.out.print("{tri} {tri.len}")
+    a := "\01"
+    b := "\0a"
+    c := "\0b"
+    d := "\0a"
+    env.out.print("{a.len} {b == c} {b == d}")
+}

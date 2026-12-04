@@ -1,0 +1,3 @@
+// expect-empty
+fn main() {
+}

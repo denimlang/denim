@@ -1,0 +1,9 @@
+// trap: 90_bug15_trap_zero_len_array_index.pk:7
+fn id(x: int) -> int { return x }
+
+fn main(env: Env) {
+    a := [0]int{}
+    _ := env
+    x := a[id(0)]
+    _ := x
+}

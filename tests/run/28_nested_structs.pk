@@ -1,0 +1,23 @@
+// expect: area=30 sum=9
+struct Vec2 {
+    x: int
+    y: int
+}
+
+struct Rect {
+    origin: Vec2
+    size: Vec2
+    tags: [3]int
+}
+
+fn main(env: Env) {
+    mut r := Rect{
+        origin: Vec2{x: 1, y: 2},
+        size: Vec2{x: 5, y: 6},
+        tags: [2, 3, 4],
+    }
+    r.origin.x += 10
+    area := r.size.x * r.size.y
+    sum := r.tags[0] + r.tags[1] + r.tags[2]
+    env.out.print("area={area} sum={sum}")
+}

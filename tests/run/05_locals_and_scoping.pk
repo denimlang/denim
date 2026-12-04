@@ -1,0 +1,15 @@
+// expect: inner=200 outer=10 acc=15
+fn compute(x: int) -> int {
+    return x * 2
+}
+
+fn main(env: Env) {
+    x := 10
+    mut acc := 0
+    if x > 0 {
+        x := 200
+        acc += 10
+        env.out.print("inner={x} outer={acc} acc={acc + 5}")
+    }
+    _ := compute(x + acc)
+}

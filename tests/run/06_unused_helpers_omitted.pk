@@ -1,0 +1,41 @@
+// expect: res=42
+const UNUSED_CONST = 999
+const USED_CONST = 40
+
+struct UnusedStruct {
+    a: int
+    b: bool
+}
+
+enum UnusedEnum {
+    Alpha
+    Beta(x: int)
+}
+
+struct Boxed {
+    v: int
+}
+
+impl Boxed {
+    fn unused_method(self) -> int {
+        return self.v + UNUSED_CONST
+    }
+
+    fn value(self) -> int {
+        return self.v
+    }
+}
+
+fn never_called(x: int) -> int {
+    return x + UNUSED_CONST
+}
+
+fn helper(x: int) -> int {
+    return x + USED_CONST
+}
+
+fn main(env: Env) {
+    b := Boxed{v: 2}
+    res := helper(b.value())
+    env.out.print("res={res}")
+}

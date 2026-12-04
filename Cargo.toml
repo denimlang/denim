@@ -10,12 +10,13 @@ rust-version = "1.99"
 publish = false
 
 # Internal crates, in pipeline order:
-# source -> syntax -> sema -> mir -> check -> lower -> cgen -> C compiler
+# source -> syntax -> sema -> mir -> check -> prove -> lower -> cgen -> C compiler
 [workspace.dependencies]
 proto-syntax = { path = "compiler/syntax" }
 proto-sema = { path = "compiler/sema" }
 proto-mir = { path = "compiler/mir" }
 proto-check = { path = "compiler/check" }
+proto-prove = { path = "compiler/prove" }
 proto-lower = { path = "compiler/lower" }
 proto-cgen = { path = "compiler/cgen" }
 codespan-reporting = "0.13"

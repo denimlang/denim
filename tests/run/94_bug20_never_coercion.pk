@@ -1,0 +1,22 @@
+// expect: false true 7
+fn short_and(b: bool) -> bool {
+    return b && panic("boom")
+}
+
+fn short_or(b: bool) -> bool {
+    return b || panic("boom")
+}
+
+fn guarded(ok: bool) -> int {
+    if ok {
+        return 7
+    }
+    if panic("never cond") {
+        return 1 + panic("never add")
+    }
+    return 0
+}
+
+fn main(env: Env) {
+    env.out.print("{short_and(false)} {short_or(true)} {guarded(true)}")
+}

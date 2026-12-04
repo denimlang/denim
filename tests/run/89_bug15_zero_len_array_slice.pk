@@ -1,0 +1,6 @@
+// expect: 0
+fn main(env: Env) {
+    a := [0]int{}
+    v := a[0..0]
+    env.out.print("{v.len}")
+}

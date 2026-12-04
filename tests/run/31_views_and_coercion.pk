@@ -1,0 +1,22 @@
+// expect: len=5 sum=15 after=25
+fn sum(xs: []int) -> int {
+    mut acc := 0
+    for i in 0..xs.len {
+        acc += xs[i]
+    }
+    return acc
+}
+
+fn add_two_each(mut xs: []int) {
+    for i in 0..xs.len {
+        xs[i] += 2
+    }
+}
+
+fn main(env: Env) {
+    mut arr := [1, 2, 3, 4, 5]
+    s1 := sum(arr)
+    add_two_each(mut arr)
+    s2 := sum(arr)
+    env.out.print("len={arr.len} sum={s1} after={s2}")
+}

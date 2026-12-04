@@ -1,0 +1,25 @@
+// expect: r=1 g=2 b=3 other=9 eq=true
+enum Color {
+    Red
+    Green
+    Blue
+    Yellow
+}
+
+fn code(c: Color) -> int {
+    return match c {
+        Color.Red { 1 }
+        Color.Green { 2 }
+        Color.Blue { 3 }
+        _ { 9 }
+    }
+}
+
+fn main(env: Env) {
+    r := code(Color.Red)
+    g := code(Color.Green)
+    b := code(Color.Blue)
+    y := code(Color.Yellow)
+    eq := Color.Blue == Color.Blue
+    env.out.print("r={r} g={g} b={b} other={y} eq={eq}")
+}

@@ -1,0 +1,7 @@
+// error-line: 5
+// error-contains: string interpolation is only supported
+fn main() {
+    x := 42
+    s := "val={x}"
+    _ := s
+}

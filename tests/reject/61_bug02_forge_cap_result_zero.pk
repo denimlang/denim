@@ -1,0 +1,8 @@
+// error-line: 6
+// error-contains: holds a capability
+struct Forge { r: Result[Out, int] }
+
+fn bad() {
+    f := Forge{}
+    _ := f
+}

@@ -1,0 +1,6 @@
+// error-line: 4
+// error-contains: `if` condition must be `bool`
+fn f(x: int) {
+    if x {
+    }
+}

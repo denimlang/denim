@@ -1,0 +1,10 @@
+// trap: 67_trap_shift_neg.pk:4
+// trap-contains: shift count out of range
+fn shift_i32(a: i32, n: int) -> i32 {
+    return a << n
+}
+
+fn main(env: Env) {
+    res := shift_i32(i32(1), -1)
+    env.out.print("{res}")
+}

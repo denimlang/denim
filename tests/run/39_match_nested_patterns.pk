@@ -1,0 +1,51 @@
+// expect: r=10,-1,-7 s=24,27,1,0 n=42,0,-5
+enum E {
+    Empty
+    Bad(code: int)
+}
+
+enum Shape {
+    Point
+    Circle(r: int)
+    Rect(w: int, h: int)
+}
+
+fn score_result(r: Result[int, E]) -> int {
+    return match r {
+        Ok(v) { v }
+        Err(E.Empty) { -1 }
+        Err(E.Bad(c)) { -c }
+    }
+}
+
+fn shape_area(o: Option[Shape]) -> int {
+    match o {
+        Some(Shape.Rect(w, h)) { return w * h }
+        Some(Shape.Circle(r)) { return r * r * 3 }
+        Some(Shape.Point) { return 1 }
+        None { return 0 }
+    }
+}
+
+fn nested_res_opt(r: Result[Option[int], E]) -> int {
+    return match r {
+        Ok(Some(v)) { v }
+        Ok(None) { 0 }
+        Err(E.Empty) { -1 }
+        Err(E.Bad(c)) { -c }
+    }
+}
+
+fn main(env: Env) {
+    r1 := score_result(Ok(10))
+    r2 := score_result(Err(E.Empty))
+    r3 := score_result(Err(E.Bad(7)))
+    s1 := shape_area(Some(Shape.Rect(4, 6)))
+    s2 := shape_area(Some(Shape.Circle(3)))
+    s3 := shape_area(Some(Shape.Point))
+    s4 := shape_area(None)
+    n1 := nested_res_opt(Ok(Some(42)))
+    n2 := nested_res_opt(Ok(None))
+    n3 := nested_res_opt(Err(E.Bad(5)))
+    env.out.print("r={r1},{r2},{r3} s={s1},{s2},{s3},{s4} n={n1},{n2},{n3}")
+}

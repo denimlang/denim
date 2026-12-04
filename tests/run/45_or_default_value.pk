@@ -1,0 +1,22 @@
+// expect: o1=7 o2=99 r1=40 r2=-1
+fn maybe(flag: bool) -> Option[int] {
+    if flag {
+        return Some(7)
+    }
+    return None
+}
+
+fn fallible(x: int) -> Result[int, string] {
+    if x <= 0 {
+        return Err("non-positive")
+    }
+    return Ok(x * 10)
+}
+
+fn main(env: Env) {
+    o1 := maybe(true) or 99
+    o2 := maybe(false) or 99
+    r1 := fallible(4) or -1
+    r2 := fallible(0) or -1
+    env.out.print("o1={o1} o2={o2} r1={r1} r2={r2}")
+}

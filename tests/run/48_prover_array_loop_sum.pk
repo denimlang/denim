@@ -1,0 +1,26 @@
+// expect: sum=150 max=50
+fn sum_and_max(xs: []int) -> int {
+    mut sum := 0
+    for i in 0..xs.len {
+        sum += xs[i]
+    }
+    return sum
+}
+
+fn max_in(xs: []int) -> int {
+    if xs.len == 0 {
+        return 0
+    }
+    mut best := xs[0]
+    for i in 1..xs.len {
+        if xs[i] > best {
+            best = xs[i]
+        }
+    }
+    return best
+}
+
+fn main(env: Env) {
+    a := [10, 20, 30, 40, 50]
+    env.out.print("sum={sum_and_max(a)} max={max_in(a)}")
+}

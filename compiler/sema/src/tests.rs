@@ -1,7 +1,7 @@
 use crate::hir::{
     HirExprKind, HirField, HirForKind, HirMethod, HirModule, HirStmtKind, HirStringPart,
 };
-use crate::{IntKind, Type, check, render_errors};
+use crate::{DiagnosticKind, IntKind, SemaError, Span, Type, check, render_error, render_errors};
 
 fn check_ok(src: &str) -> HirModule {
     let res = check(src);
@@ -366,15 +366,15 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-error: cannot mutate immutable variable `x`
+error: `x` is fixed and cannot be changed
   ┌─ test.nk:3:5
   │
 2 │     x := 1
-  │     - declared immutable here
+  │     - declared without `mut` here
 3 │     x = 2
   │     ^
   │
-  = fix: declare `x` with `mut`
+  = fix: declare it with `mut x := ...`
 "
     );
 }
@@ -394,15 +394,15 @@ impl Counter {
     assert_eq!(
         rendered,
         "\
-error: cannot mutate through immutable `self`
+error: `self` is fixed and cannot be changed
   ┌─ test.nk:5:9
   │
 4 │     fn bad(self) {
-  │            ---- receiver is immutable here
+  │            ---- declared as `self` without `mut` here
 5 │         self.n += 1
   │         ^^^^
   │
-  = fix: change the receiver to `mut self`
+  = fix: change the parameter to `mut self`
 "
     );
 }
@@ -422,9 +422,9 @@ fn main() {
 }
 ";
     let rendered = check_single_error(src);
-    assert!(rendered.contains("cannot mutate immutable variable `c`"));
-    assert!(rendered.contains("method `inc` requires `mut self`"));
-    assert!(rendered.contains("fix: declare `c` with `mut`"));
+    assert!(rendered.contains("`c` is fixed and cannot be changed"));
+    assert!(rendered.contains("method `inc` changes `self` and needs `mut self`"));
+    assert!(rendered.contains("fix: declare it with `mut c := ...`"));
 }
 
 #[test]
@@ -443,7 +443,7 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-error: parameter `x` of `inc` is `mut`; mark it at the call site
+error: `inc` changes its argument `x`, so mark it `mut` here
   ┌─ test.nk:6:9
   │
 1 │ fn inc(mut x: int) {
@@ -467,8 +467,8 @@ fn main() {
 }
 ";
     let rendered_extra = check_single_error(extra_mut);
-    assert!(rendered_extra.contains("parameter `x` of `read` is not `mut`"));
-    assert!(rendered_extra.contains("fix: write `n` without `mut`"));
+    assert!(rendered_extra.contains("`read` does not change `x`, so remove `mut` here"));
+    assert!(rendered_extra.contains("fix: write `n`"));
 
     // Passing immutable variable as `mut`
     let imm_mut = "\
@@ -481,7 +481,7 @@ fn main() {
 }
 ";
     let rendered_imm = check_single_error(imm_mut);
-    assert!(rendered_imm.contains("cannot mutate immutable variable `n`"));
+    assert!(rendered_imm.contains("`n` is fixed and cannot be changed"));
 
     // Passing temporary as `mut`
     let temp_mut = "\
@@ -493,7 +493,7 @@ fn main() {
 }
 ";
     let rendered_temp = check_single_error(temp_mut);
-    assert!(rendered_temp.contains("cannot mutate a temporary expression"));
+    assert!(rendered_temp.contains("cannot assign to this expression; only a `mut` variable, field, or array element can be changed"));
 
     // Widening rejected for `mut` argument
     let widen_mut = "\
@@ -506,14 +506,22 @@ fn main() {
 }
 ";
     let rendered_widen = check_single_error(widen_mut);
-    assert!(rendered_widen.contains("mismatched types for `mut` argument"));
+    assert!(rendered_widen.contains("`mut` argument expects exact type `int`, got `u8`"));
 }
 
 #[test]
 fn rejects_mutating_const_len_or_immutable_view() {
-    assert!(check_single_error("const N = 1\nfn main() {\n    N = 2\n}\n").contains("cannot mutate constant `N`"));
-    assert!(check_single_error("fn f(xs: []int) {\n    xs.len = 0\n}\n").contains("cannot assign to `.len`"));
-    assert!(check_single_error("fn f(xs: []u8) {\n    xs[0] = 1\n}\n").contains("cannot mutate immutable variable `xs`"));
+    assert!(
+        check_single_error("const N = 1\nfn main() {\n    N = 2\n}\n")
+            .contains("constant `N` cannot be changed")
+    );
+    assert!(
+        check_single_error("fn f(xs: []int) {\n    xs.len = 0\n}\n")
+            .contains("`.len` is read-only and cannot be changed")
+    );
+    let param_err = check_single_error("fn f(xs: []u8) {\n    xs[0] = 1\n}\n");
+    assert!(param_err.contains("`xs` is fixed and cannot be changed"));
+    assert!(param_err.contains("fix: mark the parameter `mut xs: []u8`"));
 }
 
 // ===========================================================================
@@ -532,11 +540,11 @@ fn f(x: i64) -> i32 {
     assert_eq!(
         rendered,
         "\
-error: mismatched types: expected `i32`, found `i64`
+error: expected `i32`, got `i64`
   ┌─ test.nk:2:12
   │
 2 │     return x
-  │            ^
+  │            ^ expected `i32` here
   │
   = fix: write `i32(x)` for a checked conversion
 "
@@ -563,27 +571,27 @@ error: mismatched types: expected `i32`, found `i64`
     // Incompatible mixed integers without a wider destination
     assert!(
         check_single_error("fn f(a: u32, b: i32) {\n    _ := a + b\n}\n")
-            .contains("cannot combine `u32` and `i32`")
+            .contains("cannot mix `u32` and `i32`")
     );
 
     // Literal out of range
     assert!(
         check_single_error("fn main() {\n    _ := u8(256)\n}\n")
-            .contains("does not fit in `u8`")
+            .contains("`256` does not fit in `u8`")
     );
     assert!(
         check_single_error("fn main() {\n    _ := i8(-129)\n}\n")
-            .contains("does not fit in `i8`")
+            .contains("`-129` does not fit in `i8`")
     );
     assert!(
         check_single_error("fn main() {\n    _ := u32(-1)\n}\n")
-            .contains("cannot use negative literal `-1` with unsigned type `u32`")
+            .contains("negative number `-1` cannot be `u32`")
     );
 
     // Negating unsigned variable
     assert!(
         check_single_error("fn f(x: u32) -> u32 {\n    return -x\n}\n")
-            .contains("cannot negate unsigned integer type `u32`")
+            .contains("cannot negate unsigned `u32`")
     );
 
     // Converting non-integer
@@ -603,7 +611,7 @@ fn rejects_non_bool_conditions_and_wrong_not_operators() {
     assert_eq!(
         rendered,
         "\
-error: `if` condition must be `bool`, found `int`
+error: `if` condition must be `bool`, got `int`
   ┌─ test.nk:2:8
   │
 2 │     if x {
@@ -619,7 +627,7 @@ error: `if` condition must be `bool`, found `int`
     );
     assert!(
         check_single_error("fn f(x: int) {\n    _ := !x\n}\n")
-            .contains("unary `!` requires `bool`, found `int`")
+            .contains("`!` expects `bool`, got `int`")
     );
     assert!(
         check_single_error("fn f(b: bool) {\n    _ := ~b\n}\n")
@@ -647,7 +655,7 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-error: no method `double` on `Point` (UFCS is not supported)
+error: `Point` has no method `double`, but a function `double(...)` exists
   ┌─ test.nk:7:12
   │
 7 │     _ := p.double()
@@ -670,13 +678,13 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-error: cannot construct capability type `Env` directly
+error: cannot create `Env` directly
   ┌─ test.nk:2:10
   │
 2 │     e := Env{}
   │          ^^^^^
   │
-  = code can only affect capabilities it was handed
+  = code can only use capabilities it was handed
   = fix: pass capabilities down from `main(env: Env)`
 "
     );
@@ -684,7 +692,7 @@ error: cannot construct capability type `Env` directly
     // Struct with omitted capability field cannot zero-init
     assert!(
         check_single_error("struct Holder { o: Out }\nfn main() {\n    _ := Holder{}\n}\n")
-            .contains("holds a capability and cannot be zero-initialized")
+            .contains("holds a capability and must be set explicitly")
     );
 
     // Invalid `main` signature
@@ -700,7 +708,7 @@ error: cannot construct capability type `Env` directly
     // Unknown field on Env / unknown method on Out
     assert!(
         check_single_error("fn main(env: Env) {\n    _ := env.fs\n}\n")
-            .contains("unknown field `fs` on `Env`")
+            .contains("`Env` has no field `fs`")
     );
     assert!(
         check_single_error("fn main(env: Env) {\n    env.out.write(\"hi\")\n}\n")
@@ -720,27 +728,27 @@ fn rejects_control_flow_and_return_errors() {
     );
     assert!(
         check_single_error("fn f(x: int) -> int {\n    if x > 0 {\n        return 1\n    }\n}\n")
-            .contains("not all paths in `f` return a value of type `int`")
+            .contains("`f` can reach the end without returning a `int`")
     );
     assert!(
         check_single_error("fn f() {\n    return 1\n}\n")
-            .contains("cannot return a value from a function with no return type")
+            .contains("this function does not return a value")
     );
     assert!(
         check_single_error("fn f() -> int {\n    return\n}\n")
-            .contains("missing return value of type `int`")
+            .contains("`return` needs a `int` value")
     );
     assert!(
         check_single_error("fn main() {\n    for mut i in 0..10 {\n    }\n}\n")
-            .contains("cannot use `mut` on a range loop variable")
+            .contains("cannot mark range loop variable `i` as `mut`")
     );
     assert!(
         check_single_error("fn main() {\n    for i in 0.. {\n    }\n}\n")
-            .contains("range in `for` loop must have both a start and an end")
+            .contains("`for` range needs both a start and an end")
     );
     assert!(
         check_single_error("fn main() {\n    for x in 42 {\n    }\n}\n")
-            .contains("cannot iterate over value of type `int`")
+            .contains("cannot loop over `int`")
     );
 }
 
@@ -749,37 +757,37 @@ fn rejects_struct_array_const_and_interpolation_errors() {
     // Recursive infinite-size struct
     assert!(
         check_single_error("struct Node {\n    next: Node\n}\n")
-            .contains("recursive struct `Node` has infinite size")
+            .contains("struct `Node` contains itself directly and would have infinite size")
     );
 
     // Duplicate declarations
     assert!(
         check_single_error("struct A { x: int }\nstruct A { y: int }\n")
-            .contains("duplicate struct `A`")
+            .contains("`A` is already defined as a struct")
     );
     assert!(
         check_single_error("struct A {\n    x: int\n    x: int\n}\n")
-            .contains("duplicate field `x` in struct `A`")
+            .contains("field `x` is already defined on struct `A`")
     );
     assert!(
         check_single_error("fn f() {\n    x := 1\n    x := 2\n}\n")
-            .contains("variable `x` is already declared in this scope")
+            .contains("`x` is already declared in this scope")
     );
 
     // Unknown impl target & field/method collision
     assert!(
         check_single_error("impl Missing {}\n")
-            .contains("cannot implement methods on unknown type `Missing`")
+            .contains("cannot add methods to unknown type `Missing`")
     );
     assert!(
         check_single_error("struct S { x: int }\nimpl S {\n    fn x(self) {}\n}\n")
-            .contains("method `x` conflicts with field `x` on `S`")
+            .contains("method `x` has the same name as field `x` on `S`")
     );
 
     // Array & const errors
     assert!(
         check_single_error("const A = B\nconst B = A\n")
-            .contains("cyclic constant definition")
+            .contains("refers to itself in a cycle")
     );
     assert!(
         check_single_error("fn f(x: [-1]int) {}\n")
@@ -787,31 +795,31 @@ fn rejects_struct_array_const_and_interpolation_errors() {
     );
     assert!(
         check_single_error("const A: [3]int = [1, 2]\n")
-            .contains("array literal has 2 elements, expected 3")
+            .contains("expected 3 elements, got 2")
     );
     assert!(
         check_single_error("fn main() {\n    _ := []\n}\n")
-            .contains("cannot infer element type of empty array literal")
+            .contains("cannot tell the element type of empty array `[]`")
     );
     assert!(
         check_single_error("fn main() {\n    _ := [4]int{x: 1}\n}\n")
-            .contains("array zero-value literal cannot have named fields")
+            .contains("array zero-value literal cannot have fields")
     );
     assert!(
         check_single_error("fn main() {\n    a := [1, 2]\n    _ := a[true]\n}\n")
-            .contains("mismatched types: expected `int`, found `bool`")
+            .contains("expected `int`, got `bool`")
     );
 
     // Non-printable type in string interpolation
     assert!(
         check_single_error("struct P { x: int }\nfn main(env: Env) {\n    p := P{}\n    env.out.print(\"{p}\")\n}\n")
-            .contains("cannot interpolate value of type `P` in string")
+            .contains("cannot format `P` inside a string")
     );
 
     // Undefined variable inside interpolation produces 1 error, no cascade
     assert!(
         check_single_error("fn main(env: Env) {\n    env.out.print(\"val={missing}\")\n}\n")
-            .contains("undefined variable `missing`")
+            .contains("unknown variable `missing`")
     );
 }
 
@@ -843,14 +851,14 @@ fn rejects_constant_overflow_and_int_above_32_bits() {
     assert_eq!(
         rendered,
         "\
-error: integer literal `2147483648` does not fit in `int` (-2147483648..=2147483647)
+error: `2147483648` does not fit in `int` (-2147483648..=2147483647)
   ┌─ test.nk:2:10
   │
 2 │     x := 2147483648
   │          ^^^^^^^^^^
   │
   = `int` is only guaranteed to be 32 bits
-  = fix: use `i64`, e.g. `i64(2147483648)`
+  = fix: write `i64(2147483648)`
 "
     );
 
@@ -859,7 +867,7 @@ error: integer literal `2147483648` does not fit in `int` (-2147483648..=2147483
     assert_eq!(
         sum_overflow,
         "\
-error: constant expression overflows `int` (-2147483648..=2147483647)
+error: constant overflows `int` (-2147483648..=2147483647)
   ┌─ test.nk:1:13
   │
 1 │ const BIG = 2000000000 + 2000000000
@@ -873,15 +881,15 @@ error: constant expression overflows `int` (-2147483648..=2147483647)
     // Constant overflow on fixed-width `u8`, unary `-` on `i8::MIN`, constant conversion, and `1 << 31` on `int`
     assert!(
         check_single_error("const BAD: u8 = 200 + 100\n")
-            .contains("constant expression overflows `u8`")
+            .contains("constant overflows `u8`")
     );
     assert!(
         check_single_error("const MIN: i8 = -128\nfn f() -> i8 {\n    return -MIN\n}\n")
-            .contains("constant expression overflows `i8`")
+            .contains("constant overflows `i8`")
     );
     assert!(
         check_single_error("const BIG = 300\nfn f() -> u8 {\n    return u8(BIG)\n}\n")
-            .contains("constant `300` does not fit in `u8`")
+            .contains("`300` does not fit in `u8`")
     );
     assert!(
         check_single_error("fn f() -> int {\n    return 1 << 31\n}\n")
@@ -913,7 +921,7 @@ fn rejects_constant_shift_counts_out_of_range() {
     assert_eq!(
         rendered,
         "\
-error: shift count `32` is out of range for `int` (width is 32 bits)
+error: shift count `32` is too large for `int` (32 bits)
   ┌─ test.nk:2:17
   │
 2 │     return x << 32
@@ -926,19 +934,19 @@ error: shift count `32` is out of range for `int` (width is 32 bits)
 
     assert!(
         check_single_error("fn f(b: u8) -> u8 {\n    return b << 8\n}\n")
-            .contains("shift count `8` is out of range for `u8` (width is 8 bits)")
+            .contains("shift count `8` is too large for `u8` (8 bits)")
     );
     assert!(
         check_single_error("fn f(x: i64) -> i64 {\n    return x >> 64\n}\n")
-            .contains("shift count `64` is out of range for `i64` (width is 64 bits)")
+            .contains("shift count `64` is too large for `i64` (64 bits)")
     );
     assert!(
         check_single_error("fn f(x: int) -> int {\n    return x << -1\n}\n")
-            .contains("negative shift count `-1`")
+            .contains("shift count `-1` cannot be negative")
     );
     assert!(
         check_single_error("fn f(mut x: u16) {\n    x <<= 16\n}\n")
-            .contains("shift count `16` is out of range for `u16` (width is 16 bits)")
+            .contains("shift count `16` is too large for `u16` (16 bits)")
     );
 
     // Valid shifts at `width - 1`
@@ -965,7 +973,7 @@ error: division by zero
 2 │     return x / 0
   │                ^
   │
-  = fix: ensure the divisor is non-zero
+  = fix: use a non-zero divisor
 "
     );
 
@@ -997,7 +1005,7 @@ fn rejects_constant_index_and_slice_out_of_fixed_array_bounds() {
     assert_eq!(
         rendered,
         "\
-error: index `3` is out of bounds for array of length 3
+error: index `3` is past the end of this array (length 3)
   ┌─ test.nk:3:14
   │
 3 │     return a[3]
@@ -1009,23 +1017,23 @@ error: index `3` is out of bounds for array of length 3
 
     assert!(
         check_single_error("fn f() -> int {\n    a := [10, 20, 30]\n    return a[-1]\n}\n")
-            .contains("index `-1` is out of bounds for array of length 3")
+            .contains("index `-1` cannot be negative")
     );
     assert!(
         check_single_error("const IDX = 4\nfn f() -> int {\n    a := [4]int{}\n    return a[IDX]\n}\n")
-            .contains("index `4` is out of bounds for array of length 4")
+            .contains("index `4` is past the end of this array (length 4)")
     );
     assert!(
         check_single_error("fn f() {\n    a := [10, 20, 30]\n    _ := a[0..4]\n}\n")
-            .contains("slice end `4` is out of bounds for array of length 3")
+            .contains("slice end `4` is past the end of this array (length 3)")
     );
     assert!(
         check_single_error("fn f() {\n    a := [10, 20, 30]\n    _ := a[0..=3]\n}\n")
-            .contains("slice end `3` is out of bounds for array of length 3")
+            .contains("slice end `3` is past the end of this array (length 3)")
     );
     assert!(
         check_single_error("fn f() {\n    a := [10, 20, 30]\n    _ := a[2..1]\n}\n")
-            .contains("slice start `2` is greater than slice end `1`")
+            .contains("slice start `2` is after slice end `1`")
     );
 
     // Valid edge indices & slices
@@ -1049,7 +1057,7 @@ fn rejects_unused_expression_statements() {
     assert_eq!(
         rendered,
         "\
-error: unused expression value; only calls and assignments may stand alone
+error: this value is computed and never used
   ┌─ test.nk:2:5
   │
 2 │     1 + 2
@@ -1061,19 +1069,19 @@ error: unused expression value; only calls and assignments may stand alone
 
     assert!(
         check_single_error("fn main() {\n    x := 1\n    x\n}\n")
-            .contains("unused expression value")
+            .contains("this value is computed and never used")
     );
     assert!(
         check_single_error("fn main() {\n    x := 1\n    u16(x)\n}\n")
-            .contains("unused expression value")
+            .contains("this value is computed and never used")
     );
     assert!(
         check_single_error("struct P { x: int }\nfn main() {\n    P{}\n}\n")
-            .contains("unused expression value")
+            .contains("this value is computed and never used")
     );
     assert!(
         check_single_error("fn main() {\n    a := [1, 2]\n    a[0]\n}\n")
-            .contains("unused expression value")
+            .contains("this value is computed and never used")
     );
 
     // Calls (free & method) and assignments may stand alone.
@@ -1193,10 +1201,13 @@ fn f(s: Shape) -> int {
 ",
     );
     assert!(
-        err_enum.contains("non-exhaustive `match`: missing cases `Shape.Point`, `Shape.Rect`"),
+        err_enum.contains("`match` does not cover all cases: missing `Shape.Point`, `Shape.Rect(_, _)`"),
         "unexpected error:\n{err_enum}"
     );
-    assert!(err_enum.contains("fix:"), "missing fix:\n{err_enum}");
+    assert!(
+        err_enum.contains("fix: add `Shape.Point { ... }`, `Shape.Rect(_, _) { ... }`, or `_ { ... }`"),
+        "missing concrete arm stubs:\n{err_enum}"
+    );
 
     let err_opt = check_single_error(
         "\
@@ -1208,7 +1219,7 @@ fn f(x: Option[int]) -> int {
 ",
     );
     assert!(
-        err_opt.contains("non-exhaustive `match`: missing case `None`"),
+        err_opt.contains("`match` does not cover all cases: missing `None`"),
         "unexpected error:\n{err_opt}"
     );
 
@@ -1222,8 +1233,12 @@ fn f(r: Result[int, string]) -> int {
 ",
     );
     assert!(
-        err_res.contains("non-exhaustive `match`: missing case `Err`"),
+        err_res.contains("`match` does not cover all cases: missing `Err(_)`"),
         "unexpected error:\n{err_res}"
+    );
+    assert!(
+        err_res.contains("fix: add `Err(_) { ... }`, or `_ { ... }`"),
+        "missing concrete arm stub:\n{err_res}"
     );
 }
 
@@ -1245,11 +1260,11 @@ fn outer() -> Result[int, ErrB] {
 ",
     );
     assert!(
-        err_diff_e.contains("`?` cannot convert error type `ErrA` to `ErrB`"),
+        err_diff_e.contains("`?` cannot return error `ErrA` from a function returning `ErrB`"),
         "unexpected error:\n{err_diff_e}"
     );
     assert!(
-        err_diff_e.contains("or e { return Err(...) }"),
+        err_diff_e.contains("inner() or e { return Err(...) }"),
         "missing conversion fix:\n{err_diff_e}"
     );
 
@@ -1266,7 +1281,7 @@ fn caller() -> Result[int, string] {
 ",
     );
     assert!(
-        err_opt_in_res.contains("`?` on `Option` requires the enclosing function to return `Option[...]`"),
+        err_opt_in_res.contains("`?` on `Option` requires this function to return `Option[...]`"),
         "unexpected error:\n{err_opt_in_res}"
     );
 
@@ -1279,7 +1294,7 @@ fn caller() -> Option[int] {
 ",
     );
     assert!(
-        err_non_try.contains("`?` can only be used on `Option` or `Result`"),
+        err_non_try.contains("`?` only works on `Option` or `Result`, got `int`"),
         "unexpected error:\n{err_non_try}"
     );
 }
@@ -1357,7 +1372,7 @@ fn main() {
 ",
     );
     assert!(
-        err_void_default.contains("cannot supply a default value for `Result[void, E]`"),
+        err_void_default.contains("`Result[void, E]` has no success value for a default"),
         "unexpected error:\n{err_void_default}"
     );
 }
@@ -1375,7 +1390,7 @@ fn main() {
 ",
     );
     assert!(
-        err_unused_val.contains("unused `Result` value must be handled"),
+        err_unused_val.contains("this `Result` is ignored and its error would be lost"),
         "unexpected error:\n{err_unused_val}"
     );
     assert!(
@@ -1394,7 +1409,7 @@ fn main() {
 ",
     );
     assert!(
-        err_unused_void.contains("unused `Result` value must be handled"),
+        err_unused_void.contains("this `Result` is ignored and its error would be lost"),
         "unexpected error:\n{err_unused_void}"
     );
 
@@ -1409,7 +1424,7 @@ fn main() {
 ",
     );
     assert!(
-        err_mut_discard.contains("cannot mark discard `_` as `mut`"),
+        err_mut_discard.contains("cannot mark `_` as `mut`"),
         "unexpected error:\n{err_mut_discard}"
     );
 
@@ -1440,28 +1455,28 @@ fn step() -> Result[void, string] {
 }
 "
         )
-        .contains("`Ok()` for `Result[void, string]` takes no arguments")
+        .contains("`Ok()` takes no arguments for `Result[void, string]`, but got 1")
     );
     assert!(
         check_single_error("fn main() {\n    _ := None\n}\n")
-            .contains("cannot infer type parameter `T` for `None`")
+            .contains("cannot tell what `Option` type `None` has here")
     );
     assert!(
         check_single_error("fn main() {\n    _ := Ok(1)\n}\n")
-            .contains("cannot infer error type `E` for `Ok`")
+            .contains("cannot tell the error type for `Ok` here")
     );
     assert!(
         check_single_error("fn main() {\n    _ := Err(\"x\")\n}\n")
-            .contains("cannot infer success type `T` for `Err`")
+            .contains("cannot tell the success type for `Err` here")
     );
     assert!(
         check_single_error("enum E {\n    SelfRef(next: E)\n}\n")
-            .contains("recursive enum `E` has infinite size")
+            .contains("enum `E` contains itself directly and would have infinite size")
     );
-    assert!(
-        check_single_error("enum Color {\n    Red\n}\nfn main() {\n    _ := Color{}\n}\n")
-            .contains("cannot zero-initialize enum `Color`")
-    );
+    let err_enum_zero =
+        check_single_error("enum Color {\n    Red\n}\nfn main() {\n    _ := Color{}\n}\n");
+    assert!(err_enum_zero.contains("cannot create enum `Color` with `Color{}`"));
+    assert!(err_enum_zero.contains("fix: pick a variant, e.g. `Color.Red`"));
 }
 
 #[test]
@@ -1514,7 +1529,7 @@ fn f(r: Result[int, E]) -> int {
 ",
     );
     assert!(
-        err_nested_res.contains("non-exhaustive `match`: missing case `Err(E.Empty)`"),
+        err_nested_res.contains("`match` does not cover all cases: missing `Err(E.Empty)`"),
         "unexpected error:\n{err_nested_res}"
     );
 
@@ -1535,7 +1550,7 @@ fn f(x: Option[Shape]) -> int {
     );
     assert!(
         err_nested_opt.contains("Some(Shape.Point)")
-            && err_nested_opt.contains("Some(Shape.Rect)"),
+            && err_nested_opt.contains("Some(Shape.Rect(_, _))"),
         "unexpected error:\n{err_nested_opt}"
     );
 }
@@ -1692,12 +1707,16 @@ fn area(s: Shape) -> int {
 ",
     );
     assert!(
-        err_arity.contains("variant `Shape.Rect` has 2 field(s), found 1 pattern(s)"),
+        err_arity.contains("`Shape.Rect` has 2 field(s), but got 1"),
         "unexpected error:\n{err_arity}"
     );
     assert!(
-        !err_arity.contains("non-exhaustive"),
-        "should not cascade non-exhaustive error:\n{err_arity}"
+        err_arity.contains("fix: write `Shape.Rect(_, _)`"),
+        "missing real-code fix:\n{err_arity}"
+    );
+    assert!(
+        !err_arity.contains("does not cover all cases"),
+        "should not cascade missing-case error:\n{err_arity}"
     );
 
     // Unused functions are still checked by sema.
@@ -1713,7 +1732,77 @@ fn main(env: Env) {
 ",
     );
     assert!(
-        err_unused_fn.contains("mismatched types: expected `int`, found `bool`"),
+        err_unused_fn.contains("expected `int`, got `bool`"),
         "expected sema to check unused functions:\n{err_unused_fn}"
     );
+}
+
+#[test]
+fn sema_hints_render_as_hint_and_never_warning() {
+    let src = "fn count_lines(t: []u8) -> int {\n    return t.len\n}\n";
+    let hint = SemaError::hint(
+        "`count_lines` always returns a value in `0..=t.len` (proved)",
+        Span::new(0, 30),
+    )
+    .with_fix("write `-> int in 0..=t.len` so callers can use it");
+    assert_eq!(hint.kind, DiagnosticKind::Hint);
+    assert!(hint.is_hint());
+    assert!(!hint.is_error());
+    assert!(hint.to_string().starts_with("hint: "));
+
+    let rendered = render_error("test.pk", src, &hint);
+    assert!(
+        rendered.starts_with("hint: `count_lines` always returns a value in `0..=t.len`"),
+        "expected `hint:` prefix:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("warning:") && !rendered.contains("help:"),
+        "must never emit `warning:` or `help:`:\n{rendered}"
+    );
+    assert!(rendered.contains("= fix: write `-> int in 0..=t.len` so callers can use it"));
+}
+
+#[test]
+fn single_sema_mistakes_do_not_cascade() {
+    // Returning an unknown name from a void function -> 1 error (no `<error>` return fix cascade)
+    let err_ret = check_single_error("fn f() {\n    return missing\n}\n");
+    assert!(err_ret.contains("unknown variable `missing`"));
+    assert!(!err_ret.contains("<error>"));
+
+    // Calling a Result-returning function with wrong args as a statement -> 1 error (no ignored Result cascade)
+    let err_res_call = check_single_error(
+        "fn parse() -> Result[int, string] {\n    return Ok(1)\n}\nfn main() {\n    parse(1, 2)\n}\n",
+    );
+    assert!(err_res_call.contains("`parse` takes 0 arguments, but got 2"));
+
+    // Errored boolean expression as a statement -> 1 error (no unused expression cascade)
+    let err_bool_stmt = check_single_error("fn main() {\n    true && missing\n}\n");
+    assert!(err_bool_stmt.contains("unknown variable `missing`"));
+
+    // `Option` with `or e` that reads `e` -> 1 error (no unknown `e` cascade)
+    let err_opt_or_e = check_single_error(
+        "fn f(opt: Option[int]) -> int {\n    x := opt or e {\n        _ := e\n        return 0\n    }\n    return x\n}\n",
+    );
+    assert!(err_opt_or_e.contains("`Option` has no error value to bind to `e`"));
+
+    // Matching on an unmatchable type with bound pattern vars -> 1 error (no unknown `v` cascade)
+    let err_match_int = check_single_error(
+        "fn f(x: int) -> int {\n    match x {\n        Some(v) { return v }\n    }\n}\n",
+    );
+    assert!(err_match_int.contains("cannot `match` on `int`"));
+
+    // `for mut` over non-iterable -> 1 error (no secondary mutability cascade)
+    let err_for_mut = check_single_error("fn main() {\n    for mut x in 42 {\n    }\n}\n");
+    assert!(err_for_mut.contains("cannot loop over `int`"));
+
+    // `match` expression on unknown scrutinee assigned to local -> 1 error (no unused local / unknown binding cascade)
+    let err_match_unknown = check_single_error(
+        "fn main() {\n    x := match missing {\n        Some(v) { v }\n        None { 0 }\n    }\n}\n",
+    );
+    assert!(err_match_unknown.contains("unknown variable `missing`"));
+
+    // Unknown parameter type used in return -> 1 error (no type mismatch cascade)
+    let err_unknown_param_ty =
+        check_single_error("fn f(x: Missing) -> int {\n    return x\n}\n");
+    assert!(err_unknown_param_ty.contains("unknown type `Missing`"));
 }

@@ -196,8 +196,8 @@ impl<'a> Lexer<'a> {
 
         if depth > 0 {
             self.errors.push(
-                SyntaxError::new("unterminated block comment", Span::new(start, start + 2))
-                    .with_label("block comment opened here")
+                SyntaxError::new("unclosed block comment", Span::new(start, start + 2))
+                    .with_label("block comment starts here")
                     .with_fix("add a closing `*/`"),
             );
         } else if saw_newline {
@@ -229,7 +229,7 @@ impl<'a> Lexer<'a> {
             b';' => {
                 self.errors.push(
                     SyntaxError::new(
-                        "unexpected `;`: statements end at the end of the line",
+                        "semicolons are not used; statements end at the end of the line",
                         Span::new(start, self.pos),
                     )
                     .with_fix("remove `;`"),
@@ -418,10 +418,20 @@ impl<'a> Lexer<'a> {
                 let rest = &self.source[start..];
                 let ch = rest.chars().next().unwrap_or('\u{FFFD}');
                 self.pos = start + ch.len_utf8();
-                self.errors.push(SyntaxError::new(
-                    format!("unexpected character `{ch}`"),
-                    Span::new(start, self.pos),
-                ));
+                let err = if ch == '\'' {
+                    SyntaxError::new(
+                        "single quotes are not used for strings or characters",
+                        Span::new(start, self.pos),
+                    )
+                    .with_fix("use double quotes `\"...\"` for strings")
+                } else {
+                    SyntaxError::new(
+                        format!("unrecognized character `{ch}`"),
+                        Span::new(start, self.pos),
+                    )
+                    .with_fix(format!("remove `{ch}`"))
+                };
+                self.errors.push(err);
             }
         }
     }
@@ -504,8 +514,16 @@ impl<'a> Lexer<'a> {
         let span = Span::new(start, self.pos);
 
         if digits_str.is_empty() || digits_str.bytes().all(|b| b == b'_') {
-            self.errors
-                .push(SyntaxError::new("expected digits in integer literal", span));
+            let prefix = &self.source[start..digits_start];
+            let fix = match radix {
+                16 => "write hex digits after `0x`, e.g. `0xFF`",
+                2 => "write binary digits after `0b`, e.g. `0b1010`",
+                8 => "write octal digits after `0o`, e.g. `0o755`",
+                _ => "write digits for the number",
+            };
+            self.errors.push(
+                SyntaxError::new(format!("missing digits after `{prefix}`"), span).with_fix(fix),
+            );
             self.at_line_start = false;
             self.tokens.push(Token::new(TokenKind::IntLit(0), span));
             return;
@@ -539,13 +557,30 @@ impl<'a> Lexer<'a> {
         }
 
         if let Some(ch) = bad_digit {
-            self.errors.push(SyntaxError::new(
-                format!("invalid digit `{ch}` in base-{radix} integer literal"),
-                span,
-            ));
+            let (msg, fix) = match radix {
+                2 => (
+                    format!("`{ch}` is not a binary digit"),
+                    "use only `0` and `1` after `0b`",
+                ),
+                8 => (
+                    format!("`{ch}` is not an octal digit"),
+                    "use only digits `0`–`7` after `0o`",
+                ),
+                16 => (
+                    format!("`{ch}` is not a hex digit"),
+                    "use digits `0`–`9` or `a`–`f` after `0x`",
+                ),
+                _ => (
+                    format!("`{ch}` is not a decimal digit"),
+                    "use only digits `0`–`9` (or add a space or operator after the number)",
+                ),
+            };
+            self.errors.push(SyntaxError::new(msg, span).with_fix(fix));
         } else if overflowed {
-            self.errors
-                .push(SyntaxError::new("integer literal is too large", span));
+            self.errors.push(
+                SyntaxError::new("number is too large", span)
+                    .with_fix("use a smaller number (the largest integer type is `u64`)"),
+            );
         } else if radix == 10 && digits_str.starts_with('0') && digits_str.len() > 1 {
             let after_zero = digits_str[1..].trim_start_matches('_');
             let dec_trimmed = digits_str.trim_start_matches(['0', '_']);
@@ -558,12 +593,12 @@ impl<'a> Lexer<'a> {
                 && !dec_trimmed.is_empty()
                 && after_zero.chars().all(|c| matches!(c, '0'..='7' | '_'));
             let fix = if is_valid_octal {
-                format!("write 0o{after_zero} for octal, or {dec}")
+                format!("write `0o{after_zero}` for octal, or `{dec}`")
             } else {
-                format!("write {dec}")
+                format!("write `{dec}`")
             };
             self.errors.push(
-                SyntaxError::new("leading zero in integer literal", span)
+                SyntaxError::new("leading zero in number", span)
                     .with_note("C reads a leading zero as octal, so it is not allowed here")
                     .with_fix(fix),
             );
@@ -611,17 +646,15 @@ impl<'a> Lexer<'a> {
                 '}' => {
                     self.pos += 1;
                     self.errors.push(
-                        SyntaxError::new(
-                            "unescaped `}` in string literal",
-                            Span::new(cur, self.pos),
-                        )
-                        .with_fix("write `\\}` for a literal brace"),
+                        SyntaxError::new("unescaped `}` in string", Span::new(cur, self.pos))
+                            .with_fix("write `\\}` for a literal `}`"),
                     );
                     content.push('}');
                 }
                 '\n' | '\r' => {
                     self.errors.push(
-                        SyntaxError::new("unterminated string literal", Span::new(start, cur))
+                        SyntaxError::new("unclosed string", Span::new(start, cur))
+                            .with_note("strings cannot span multiple lines")
                             .with_fix("add a closing `\"`"),
                     );
                     let kind = if continuing_interp {
@@ -637,10 +670,15 @@ impl<'a> Lexer<'a> {
                 '\\' => {
                     self.pos += 1;
                     let Some(esc_ch) = self.source[self.pos..].chars().next() else {
-                        self.errors.push(SyntaxError::new(
-                            "unterminated escape sequence in string literal",
-                            Span::new(cur, self.pos),
-                        ));
+                        self.errors.push(
+                            SyntaxError::new(
+                                "incomplete escape sequence at end of string",
+                                Span::new(cur, self.pos),
+                            )
+                            .with_fix(
+                                "finish the escape (such as `\\n` or `\\\\`) and close the string with `\"`",
+                            ),
+                        );
                         break;
                     };
                     self.pos += esc_ch.len_utf8();
@@ -654,10 +692,15 @@ impl<'a> Lexer<'a> {
                         '{' => content.push('{'),
                         '}' => content.push('}'),
                         other => {
-                            self.errors.push(SyntaxError::new(
-                                format!("unknown escape sequence `\\{other}` in string literal"),
-                                Span::new(cur, self.pos),
-                            ));
+                            self.errors.push(
+                                SyntaxError::new(
+                                    format!("unknown escape `\\{other}` in string"),
+                                    Span::new(cur, self.pos),
+                                )
+                                .with_fix(format!(
+                                    "use a valid escape (`\\n`, `\\r`, `\\t`, `\\\\`, `\\\"`, `\\0`, `\\{{`, `\\}}`) or write `\\\\{other}` for a literal backslash"
+                                )),
+                            );
                         }
                     }
                 }
@@ -669,7 +712,7 @@ impl<'a> Lexer<'a> {
         }
 
         self.errors.push(
-            SyntaxError::new("unterminated string literal", Span::new(start, self.pos))
+            SyntaxError::new("unclosed string", Span::new(start, self.pos))
                 .with_fix("add a closing `\"`"),
         );
         let kind = if continuing_interp {

@@ -1,0 +1,10 @@
+// trap: 64_trap_rem_zero.pk:4
+// trap-contains: remainder by zero
+fn modulo(a: int, b: int) -> int {
+    return a % b
+}
+
+fn main(env: Env) {
+    res := modulo(42, 0)
+    env.out.print("{res}")
+}

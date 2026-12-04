@@ -1,0 +1,13 @@
+// expect: 3 3 0
+fn view_len(v: []int) -> int { return v.len }
+
+fn main(env: Env) {
+    a := [1, 2, 3]
+    b := [10, 20, 30]
+    mut count := 0
+    for _ in b {
+        count += 1
+    }
+    z := [0]int{}
+    env.out.print("{a.len} {count} {view_len(z)}")
+}

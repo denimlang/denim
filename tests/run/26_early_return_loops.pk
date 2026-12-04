@@ -1,0 +1,23 @@
+// expect: found=3 missing=-1
+fn binary_search(xs: []int, target: int) -> int {
+    mut lo := 0
+    mut hi := xs.len
+    for lo < hi {
+        mid := lo + ((hi - lo) / 2)
+        if xs[mid] == target {
+            return mid
+        } else if xs[mid] < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return -1
+}
+
+fn main(env: Env) {
+    arr := [2, 5, 8, 12, 16, 23, 38]
+    a := binary_search(arr, 12)
+    b := binary_search(arr, 13)
+    env.out.print("found={a} missing={b}")
+}

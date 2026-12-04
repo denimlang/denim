@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: does not fit in `int`
+fn main() {
+    _ := 2147483648
+}

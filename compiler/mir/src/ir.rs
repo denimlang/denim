@@ -4,11 +4,11 @@ use proto_sema::hir::ConstValue;
 use proto_sema::{BinaryOp, ConstId, EnumId, FnId, IntKind, Span, StructId, TypeOwner, UnaryOp};
 
 /// Identifier of a basic block within a MIR function.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockId(pub usize);
 
 /// Identifier of a local variable, parameter, or temporary within a MIR function.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MirLocalId(pub usize);
 
 /// A lowered MIR module ready for checking, lowering, or C code generation.
@@ -84,6 +84,10 @@ pub enum MirConstInit {
         variant_idx: usize,
         args: Vec<MirConstInit>,
     },
+    OptionSome(Box<MirConstInit>),
+    OptionNone,
+    ResultOk(Option<Box<MirConstInit>>),
+    ResultErr(Box<MirConstInit>),
 }
 
 impl MirConstInit {
@@ -505,6 +509,7 @@ pub enum MirStmt {
         span: Span,
         line: u32,
         fact: Box<CheckFact>,
+        proved: bool,
     },
     Call {
         dest: Option<Place>,

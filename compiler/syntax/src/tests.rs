@@ -2,7 +2,7 @@ use crate::ast::{
     AssignOp, BinaryOp, Expr, ExprKind, ForKind, Item, Stmt, StmtKind, StringPart, TypeExpr,
     TypeKind, UnaryOp, Visibility,
 };
-use crate::{TokenKind, lex, parse, render_errors};
+use crate::{DiagnosticKind, Span, SyntaxError, TokenKind, lex, parse, render_error, render_errors};
 
 fn lex_kinds(src: &str) -> Vec<TokenKind> {
     let res = lex(src);
@@ -813,16 +813,16 @@ fn main() {
       │
       = fix: write `x := 1`
 
-    error: leading zero in integer literal
+    error: leading zero in number
       ┌─ test.nk:3:13
       │
     3 │     mode := 0755
       │             ^^^^
       │
       = C reads a leading zero as octal, so it is not allowed here
-      = fix: write 0o755 for octal, or 755
+      = fix: write `0o755` for octal, or `755`
 
-    error: use `:=` to declare a mutable local variable
+    error: use `:=` to declare a new variable
       ┌─ test.nk:4:11
       │
     4 │     mut y = 2
@@ -830,7 +830,7 @@ fn main() {
       │
       = fix: write `mut y := 2`
 
-    error: unexpected `;`: statements end at the end of the line
+    error: semicolons are not used; statements end at the end of the line
       ┌─ test.nk:5:11
       │
     5 │     z := 3;
@@ -1310,14 +1310,14 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: leading zero in integer literal
+    error: leading zero in number
       ┌─ test.nk:2:13
       │
     2 │     mode := 0755
       │             ^^^^
       │
       = C reads a leading zero as octal, so it is not allowed here
-      = fix: write 0o755 for octal, or 755
+      = fix: write `0o755` for octal, or `755`
     ");
 }
 
@@ -1462,7 +1462,7 @@ fn main() {
       │           - block opened here
       ·
     5 │ 
-      │ ^ expected `}` here, found end of file
+      │ ^ file ended before `}` was found
       │
       = fix: add a closing `}`
     ");
@@ -1488,7 +1488,7 @@ fn main() {
     5 │     else {
       │     ^^^^
       │
-      = fix: move `else` onto the same line as the closing `}`
+      = fix: write `} else {` on one line
     ");
 }
 
@@ -1609,7 +1609,7 @@ fn main() {
     2 │     while x < 10 {
       │     ^^^^^
       │
-      = fix: write `for cond { }`
+      = fix: write `for x < 10 { ... }`
     ");
 }
 
@@ -1647,7 +1647,7 @@ fn main() {
     2 │     x := a ? b : c
       │          ^^^^^^^^^
       │
-      = fix: use `if`
+      = fix: write `if cond { ... } else { ... }`
     ");
 }
 
@@ -1679,7 +1679,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: use `:=` to declare a mutable local variable
+    error: use `:=` to declare a new variable
       ┌─ test.nk:2:11
       │
     2 │     mut x = 1
@@ -1717,7 +1717,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: unexpected `;`: statements end at the end of the line
+    error: semicolons are not used; statements end at the end of the line
       ┌─ test.nk:2:11
       │
     2 │     x := 1;
@@ -1915,4 +1915,85 @@ fn f(x: Option[Shape], r: Result[int, ErrKind]) -> int {
 ";
     let file = parse_ok(src);
     assert_eq!(file.items.len(), 1);
+}
+
+#[test]
+fn diagnostic_kinds_render_only_error_and_hint_never_warning() {
+    let src = "fn count_lines(t: []u8) -> int {\n    return t.len\n}\n";
+    let hint = SyntaxError::hint(
+        "`count_lines` always returns a value in `0..=t.len` (proved)",
+        Span::new(0, 30),
+    )
+    .with_fix("write `-> int in 0..=t.len` so callers can use it");
+    assert_eq!(hint.kind, DiagnosticKind::Hint);
+    assert!(hint.is_hint());
+    assert!(!hint.is_error());
+    assert!(hint.to_string().starts_with("hint: "));
+
+    let rendered_hint = render_error("test.pk", src, &hint);
+    assert!(
+        rendered_hint.starts_with("hint: `count_lines` always returns a value in `0..=t.len`"),
+        "expected `hint:` prefix:\n{rendered_hint}"
+    );
+    assert!(
+        !rendered_hint.contains("warning:") && !rendered_hint.contains("help:"),
+        "must never emit `warning:` or `help:`:\n{rendered_hint}"
+    );
+    assert!(rendered_hint.contains("fix: write `-> int in 0..=t.len` so callers can use it"));
+
+    let err = SyntaxError::new("`read` may read past the end of `buf`", Span::new(0, 14))
+        .with_known("pos < buf.len (line 9)")
+        .with_missing("pos + n < buf.len")
+        .with_fix("if pos + n >= buf.len { return Err(ParseError.Short) }");
+    assert!(err.is_error());
+    assert!(!err.is_hint());
+    let rendered_err = render_error("test.pk", src, &err);
+    assert!(rendered_err.starts_with("error: "));
+    assert!(rendered_err.contains("= known: pos < buf.len (line 9)"));
+    assert!(rendered_err.contains("= missing: pos + n < buf.len"));
+    assert!(rendered_err.contains("= fix: if pos + n >= buf.len { return Err(ParseError.Short) }"));
+}
+
+#[test]
+fn single_syntax_mistakes_do_not_cascade() {
+    // Missing `:` in parameter list
+    let err_param = parse_single_error_rendered("fn f(x int) {\n    _ := x\n}\n");
+    assert!(
+        err_param.contains("expected `:` before parameter type, found `int`"),
+        "unexpected:\n{err_param}"
+    );
+
+    // Invalid type inside generic brackets
+    let err_generic = parse_single_error_rendered("fn f(x: Option[123]) {}\n");
+    assert!(
+        err_generic.contains("expected a type, found `123`"),
+        "unexpected:\n{err_generic}"
+    );
+
+    // Missing `:` in enum variant payload
+    let err_enum_field = parse_single_error_rendered("enum E {\n    Bad(code int)\n}\n");
+    assert!(
+        err_enum_field.contains("expected `:` before field type, found `int`"),
+        "unexpected:\n{err_enum_field}"
+    );
+
+    // Bad pattern in match arm followed by arm block
+    let err_match_pat = parse_single_error_rendered(
+        "fn f(x: Option[int]) {\n    match x {\n        123 { return }\n    }\n}\n",
+    );
+    assert!(
+        err_match_pat.contains("expected a match pattern, found `123`"),
+        "unexpected:\n{err_match_pat}"
+    );
+
+    // Single quotes give a plain helpful fix
+    let err_sq = parse_single_error_rendered("fn f() {\n    x := 'a\n}\n");
+    assert!(
+        err_sq.contains("single quotes are not used"),
+        "unexpected:\n{err_sq}"
+    );
+    assert!(
+        err_sq.contains("double quotes"),
+        "missing fix:\n{err_sq}"
+    );
 }

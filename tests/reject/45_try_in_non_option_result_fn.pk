@@ -1,0 +1,10 @@
+// error-line: 8
+// error-contains: `?`
+fn maybe() -> Option[int] {
+    return None
+}
+
+fn caller() -> int {
+    x := maybe()?
+    return x
+}

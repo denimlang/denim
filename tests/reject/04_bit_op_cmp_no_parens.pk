@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: parentheses required
+const MASK: u32 = 0xFF
+fn check(flags: u32) -> bool {
+    return flags & MASK != 0
+}

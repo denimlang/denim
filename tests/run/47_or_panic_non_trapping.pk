@@ -1,0 +1,27 @@
+// expect: a=42 b=7 c=9
+fn parse_pos(x: int) -> Result[int, int] {
+    if x < 0 {
+        return Err(x)
+    }
+    return Ok(x)
+}
+
+fn maybe_nine(ok: bool) -> Option[int] {
+    if ok {
+        return Some(9)
+    }
+    return None
+}
+
+fn main(env: Env) {
+    a := parse_pos(42) or e {
+        panic("bad: {e}")
+    }
+    b := parse_pos(7) or _ {
+        panic("negative")
+    }
+    c := maybe_nine(true) or {
+        panic("missing")
+    }
+    env.out.print("a={a} b={b} c={c}")
+}

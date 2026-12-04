@@ -1,0 +1,10 @@
+// trap: 56_trap_signed_sub_overflow.pk:4
+// trap-contains: integer overflow
+fn sub_i32(a: i32, b: i32) -> i32 {
+    return a - b
+}
+
+fn main(env: Env) {
+    res := sub_i32(i32(-2147483648), i32(1))
+    env.out.print("{res}")
+}

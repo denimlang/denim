@@ -988,7 +988,7 @@ fn main(env: Env) {
         "unused function should not be emitted:\n{c}"
     );
     assert!(
-        !c.contains("proto_fn_Boxed_unused_method"),
+        !c.contains("unused_method"),
         "unused method should not be emitted:\n{c}"
     );
     assert!(
@@ -1056,6 +1056,245 @@ fn main(env: Env) {
                 stderr.contains("int_to_i32_trap.pk:2: trap: integer conversion out of range"),
                 "unexpected stderr: {stderr}"
             );
+        }
+    }
+}
+
+fn compile_to_c_proved(file_name: &str, src: &str) -> (String, proto_prove::ProofSummary) {
+    let checked = check(src);
+    assert!(
+        checked.errors.is_empty(),
+        "unexpected sema errors:\n{}",
+        render_errors(file_name, src, &checked.errors)
+    );
+    let mut mir = lower(file_name, src, &checked.module);
+    let summary = proto_prove::prove_module(&mut mir);
+    (emit_c(&mir), summary)
+}
+
+#[test]
+fn end_to_end_proved_checks_disappear_from_emitted_c_and_run_cleanly() {
+    let src = "\
+fn bsearch(a: []int, target: int) -> int {
+    mut lo := 0
+    mut hi := a.len
+    for lo < hi {
+        mid := lo + (hi - lo) / 2
+        v := a[mid]
+        if v == target {
+            return mid
+        } else if v < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return -1
+}
+
+fn sum_bytes(xs: []u8) -> w64 {
+    mut total := w64(0)
+    for i in 0..xs.len {
+        total += xs[i]
+    }
+    return total
+}
+
+fn main(env: Env) {
+    arr := [10, 20, 30, 40, 50]
+    idx := bsearch(arr, 40)
+    miss := bsearch(arr, 25)
+    bytes := [u8(5), u8(10), u8(15)]
+    tot := sum_bytes(bytes)
+    env.out.print(\"idx={idx} miss={miss} tot={tot}\")
+}
+";
+    let unproved_c = compile_to_c("proved_clean.pk", src);
+    let (proved_c, summary) = compile_to_c_proved("proved_clean.pk", src);
+
+    assert!(summary.total_checks >= 6);
+    assert_eq!(
+        summary.runtime_checks, 0,
+        "expected every check proved: {:#?}",
+        summary.entries
+    );
+    // Unproved C has trap and check helpers; proved C has NONE of them!
+    assert!(unproved_c.contains("proto_rt_check_bounds"));
+    assert!(unproved_c.contains("proto_rt_trap"));
+    assert!(
+        !proved_c.contains("proto_rt_check_"),
+        "proved C should contain no runtime check helpers:\n{proved_c}"
+    );
+    assert!(
+        !proved_c.contains("proto_rt_trap"),
+        "proved C with 0 runtime checks should omit proto_rt_trap:\n{proved_c}"
+    );
+    assert!(
+        !proved_c.contains("#include <stdlib.h>"),
+        "proved C with no traps should omit <stdlib.h>:\n{proved_c}"
+    );
+
+    if let (Some(out_u), Some(out_p)) = (
+        build_and_run_c("proved-clean-off", &unproved_c),
+        build_and_run_c("proved-clean-on", &proved_c),
+    ) {
+        assert!(out_u.status.success());
+        assert!(out_p.status.success());
+        assert_eq!(out_u.stdout, out_p.stdout);
+        assert_eq!(
+            String::from_utf8_lossy(&out_p.stdout),
+            "idx=3 miss=-1 tot=30\n"
+        );
+    }
+}
+
+#[test]
+fn end_to_end_prover_on_vs_off_differential_soundness_and_traps() {
+    // 1. Successful program mixing proved checks, unproved checks, and unreachable panic.
+    let ok_src = "\
+fn dead_panic_demo(x: int) -> int {
+    if x >= 0 {
+        if x < 0 {
+            panic(\"impossible: {x}\")
+        }
+        return x
+    }
+    return 0
+}
+
+fn countdown_sum(a: []int) -> int {
+    mut i := a.len
+    mut acc := 0
+    for i > 0 {
+        i -= 1
+        acc += a[i]
+    }
+    return acc
+}
+
+fn main(env: Env) {
+    arr := [1, 2, 3, 4]
+    s := countdown_sum(arr)
+    d := dead_panic_demo(s)
+    env.out.print(\"s={s} d={d}\")
+}
+";
+    let c_off = compile_to_c("diff_ok.pk", ok_src);
+    let (c_on, summary) = compile_to_c_proved("diff_ok.pk", ok_src);
+    assert!(summary.proved_checks >= 3);
+    assert!(
+        !c_on.contains("impossible:"),
+        "proved unreachable panic format string should not be emitted:\n{c_on}"
+    );
+    if let (Some(out_off), Some(out_on)) = (
+        build_and_run_c("diff-ok-off", &c_off),
+        build_and_run_c("diff-ok-on", &c_on),
+    ) {
+        assert!(out_off.status.success());
+        assert!(out_on.status.success());
+        assert_eq!(out_off.stdout, out_on.stdout);
+        assert_eq!(String::from_utf8_lossy(&out_on.stdout), "s=10 d=10\n");
+    }
+
+    // 2. Adversarial trap cases: prover ON must trap identically to prover OFF!
+    let trap_cases: &[(&str, &str, &str)] = &[
+        (
+            "wrap_panic.pk",
+            "\
+fn main(env: Env) {
+    mut x := w8(250)
+    for _ in 0..10 {
+        x += w8(1)
+    }
+    if x < w8(200) {
+        panic(\"wrapped\")
+    }
+    env.out.print(\"{x}\")
+}
+",
+            "trap: wrapped",
+        ),
+        (
+            "alias_div0.pk",
+            "\
+fn main(env: Env) {
+    mut arr := [1, 2, 3]
+    mut out := 0
+    for mut x in arr {
+        if x > 0 {
+            arr[0] = 0
+            out = 10 / x
+        }
+    }
+    env.out.print(\"{out}\")
+}
+",
+            "trap: division by zero",
+        ),
+        (
+            "inc_slice_oob.pk",
+            "\
+fn bad(a: []int, n: int) -> int {
+    if n >= 0 && n <= a.len {
+        sub := a[0..=n]
+        return sub.len
+    }
+    return 0
+}
+
+fn main(env: Env) {
+    arr := [1, 2, 3]
+    env.out.print(\"{bad(arr, 3)}\")
+}
+",
+            "trap: slice bounds out of range",
+        ),
+    ];
+
+    for (idx, (fname, src, expected_trap)) in trap_cases.iter().enumerate() {
+        let c_off = compile_to_c(fname, src);
+        let (c_on, _) = compile_to_c_proved(fname, src);
+        if let (Some(out_off), Some(out_on)) = (
+            build_and_run_c(&format!("diff-trap-{idx}-off"), &c_off),
+            build_and_run_c(&format!("diff-trap-{idx}-on"), &c_on),
+        ) {
+            assert!(!out_off.status.success(), "{fname} off should trap");
+            assert!(!out_on.status.success(), "{fname} on should trap");
+            assert_eq!(out_off.stderr, out_on.stderr, "trap mismatch for {fname}");
+            let stderr = String::from_utf8_lossy(&out_on.stderr);
+            assert!(
+                stderr.contains(expected_trap),
+                "{fname}: expected `{expected_trap}` in `{stderr}`"
+            );
+        }
+    }
+
+    if cfg!(target_pointer_width = "64") {
+        // 64-bit `int` -> `i32` trap MUST remain under prover ON!
+        let trap_64 = "\
+fn narrow(x: int) -> i32 {
+    return i32(x)
+}
+
+fn add(a: int, b: int) -> int {
+    return a + b
+}
+
+fn main(env: Env) {
+    big := add(2147483647, 10)
+    v := narrow(big)
+    env.out.print(\"{v}\")
+}
+";
+        let c_off = compile_to_c("diff_int64.pk", trap_64);
+        let (c_on, _) = compile_to_c_proved("diff_int64.pk", trap_64);
+        if let (Some(out_off), Some(out_on)) = (
+            build_and_run_c("diff-int64-off", &c_off),
+            build_and_run_c("diff-int64-on", &c_on),
+        ) {
+            assert!(!out_off.status.success());
+            assert!(!out_on.status.success());
+            assert_eq!(out_off.stderr, out_on.stderr);
         }
     }
 }

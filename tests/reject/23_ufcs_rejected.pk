@@ -1,0 +1,12 @@
+// error-line: 11
+// error-contains: has no method `double`, but a function `double(...)` exists
+struct Point { x: int }
+
+fn double(p: Point) -> int {
+    return p.x * 2
+}
+
+fn main() {
+    p := Point{x: 3}
+    _ := p.double()
+}

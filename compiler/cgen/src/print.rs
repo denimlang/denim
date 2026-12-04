@@ -214,8 +214,13 @@ fn print_typedef(out: &mut String, td: &CTypedef) {
 }
 
 fn print_global(out: &mut String, g: &CGlobal) {
-    out.push_str("static const ");
-    print_decl(out, &g.name, &g.ty);
+    if matches!(g.ty, CType::ConstCharPtr) {
+        out.push_str("static const char *const ");
+        out.push_str(&g.name);
+    } else {
+        out.push_str("static const ");
+        print_decl(out, &g.name, &g.ty);
+    }
     out.push_str(" = ");
     print_init(out, &g.init);
     out.push_str(";\n");
@@ -584,8 +589,13 @@ fn print_expr(out: &mut String, expr: &CExpr) {
             print_expr(out, else_expr);
             out.push(')');
         }
-        CExpr::StrLen(inner) => {
-            out.push_str("(intptr_t)strlen(");
+        CExpr::CastToCInt(inner) => {
+            out.push_str("(int)(");
+            print_expr(out, inner);
+            out.push(')');
+        }
+        CExpr::CastToSize(inner) => {
+            out.push_str("(size_t)(");
             print_expr(out, inner);
             out.push(')');
         }
@@ -598,11 +608,17 @@ fn print_expr(out: &mut String, expr: &CExpr) {
         } => {
             out.push('(');
             print_type(out, view_ty);
-            out.push_str("){ .data = (");
-            print_expr(out, data_ptr);
-            out.push_str(") + (");
-            print_expr(out, start);
-            out.push_str("), .len = ");
+            if matches!(data_ptr.as_ref(), CExpr::Ident(name) if name == "NULL") {
+                out.push_str("){ .data = NULL, .len = ");
+            } else {
+                out.push_str("){ .data = ((");
+                print_expr(out, data_ptr);
+                out.push_str(") != NULL ? (");
+                print_expr(out, data_ptr);
+                out.push_str(") + (");
+                print_expr(out, start);
+                out.push_str(") : NULL), .len = ");
+            }
             if *inclusive {
                 out.push_str("((");
                 print_expr(out, end);
@@ -651,6 +667,7 @@ fn print_c_string(out: &mut String, s: &str) {
 }
 
 fn escape_c_str_body(out: &mut String, s: &str) {
+    let mut prev_q = false;
     for ch in s.chars() {
         match ch {
             '\\' => out.push_str("\\\\"),
@@ -658,12 +675,18 @@ fn escape_c_str_body(out: &mut String, s: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            '\0' => out.push_str("\\0"),
-            c if c.is_control() => {
-                let _ = write!(out, "\\x{:02x}", c as u32);
+            '?' if prev_q => out.push_str("\\?"),
+            c if c == '\0' || c.is_control() => {
+                // 3-digit octal escapes stop after 3 octal digits, so following
+                // digits or hex characters are never absorbed into the escape.
+                let mut buf = [0u8; 4];
+                for &b in c.encode_utf8(&mut buf).as_bytes() {
+                    let _ = write!(out, "\\{b:03o}");
+                }
             }
             c => out.push(c),
         }
+        prev_q = ch == '?';
     }
 }
 
@@ -1079,12 +1102,11 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
         RuntimeHelper::CheckSlice => {
             out.push_str(
                 "static inline void proto_rt_check_slice(intptr_t start, intptr_t end, intptr_t len, bool inclusive, const char *file, int32_t line) {\n\
-                 \x20\x20\x20\x20intptr_t hi = end;\n\
                  \x20\x20\x20\x20if (inclusive) {\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20if (end < 0 || end >= len) { proto_rt_trap(file, line, \"slice bounds out of range\"); }\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20hi = end + 1;\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end >= len) { proto_rt_trap(file, line, \"slice bounds out of range\"); }\n\
+                 \x20\x20\x20\x20} else {\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end > len) { proto_rt_trap(file, line, \"slice bounds out of range\"); }\n\
                  \x20\x20\x20\x20}\n\
-                 \x20\x20\x20\x20if (start < 0 || hi < start || hi > len) { proto_rt_trap(file, line, \"slice bounds out of range\"); }\n\
                  }\n",
             );
         }

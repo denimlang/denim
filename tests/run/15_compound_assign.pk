@@ -1,0 +1,23 @@
+// expect: x=11 f=18 arr=30
+struct Acc {
+    val: int
+}
+
+fn main(env: Env) {
+    mut x := 10
+    x += 5
+    x -= 3
+    x *= 4
+    x /= 4
+    x %= 7
+    x += 6
+
+    mut a := Acc{val: 6}
+    a.val *= 3
+
+    mut arr := [10, 20, 30]
+    arr[0] += 5
+    arr[0] *= 2
+
+    env.out.print("x={x} f={a.val} arr={arr[0]}")
+}

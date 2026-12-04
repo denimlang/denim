@@ -346,8 +346,11 @@ pub enum CExpr {
         then_expr: Box<CExpr>,
         else_expr: Box<CExpr>,
     },
-    StrLen(Box<CExpr>),
-    /// Computes slice view `(proto_rt_view_T){ .data = ptr + start, .len = hi - start }`
+    /// Casts a non-negative `intptr_t` length to `int` for `printf("%.*s", ...)`.
+    CastToCInt(Box<CExpr>),
+    /// Casts a non-negative `intptr_t` length to `size_t` for `memcmp`.
+    CastToSize(Box<CExpr>),
+    /// Computes slice view `(proto_rt_view_T){ .data = ptr ? ptr + start : NULL, .len = hi - start }`
     /// (preceded by `CStmt::Check(SliceBounds)` in MIR).
     SliceConstruct {
         view_ty: CType,

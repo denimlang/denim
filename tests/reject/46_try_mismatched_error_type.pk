@@ -1,0 +1,13 @@
+// error-line: 11
+// error-contains: `?` cannot return error `ErrA` from a function returning `ErrB`
+enum ErrA { A }
+enum ErrB { B }
+
+fn inner() -> Result[int, ErrA] {
+    return Err(ErrA.A)
+}
+
+fn outer() -> Result[int, ErrB] {
+    x := inner()?
+    return Ok(x)
+}

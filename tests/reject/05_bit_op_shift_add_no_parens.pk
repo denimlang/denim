@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: parentheses required
+fn size(n: int) -> int {
+    return 1 << n + 1
+}

@@ -1,0 +1,20 @@
+// expect: sum=1020 hi=18 lo=52
+fn sum_four_bytes(buf: [4]u8) -> int {
+    mut acc := 0
+    for i in 0..4 {
+        acc += buf[i]
+    }
+    return acc
+}
+
+fn split_u16(v: u16) -> [2]u8 {
+    hi := u8((v >> 8) & u16(0xFF))
+    lo := u8(v & u16(0xFF))
+    return [hi, lo]
+}
+
+fn main(env: Env) {
+    s := sum_four_bytes([u8(255), u8(255), u8(255), u8(255)])
+    parts := split_u16(u16(0x1234))
+    env.out.print("sum={s} hi={parts[0]} lo={parts[1]}")
+}

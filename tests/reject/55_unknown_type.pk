@@ -1,0 +1,5 @@
+// error-line: 3
+// error-contains: MissingType
+fn f(x: MissingType) {
+    _ := x
+}

@@ -1,0 +1,16 @@
+// expect: len=5 empty=0 eq=true neq=true greet=world
+fn pick(flag: bool) -> string {
+    if flag {
+        return "world"
+    }
+    return "other"
+}
+
+fn main(env: Env) {
+    s := "hello"
+    e := ""
+    g := pick(true)
+    eq := s == "hello"
+    neq := s != g
+    env.out.print("len={s.len} empty={e.len} eq={eq} neq={neq} greet={g}")
+}

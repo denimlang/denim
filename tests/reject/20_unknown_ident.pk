@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: unknown variable
+fn main() {
+    _ := does_not_exist
+}

@@ -1,0 +1,43 @@
+// expect: r1=10 r2=-5 v1=true v2=false
+enum CheckErr {
+    TooSmall(v: int)
+}
+
+fn require_pos(x: int) -> Result[void, CheckErr] {
+    if x <= 0 {
+        return Err(CheckErr.TooSmall(x))
+    }
+    return Ok()
+}
+
+fn check_both(a: int, b: int) -> Result[void, CheckErr] {
+    require_pos(a)?
+    require_pos(b)?
+    return Ok()
+}
+
+fn add_checked(a: int, b: int) -> Result[int, CheckErr] {
+    check_both(a, b)?
+    return Ok(a + b)
+}
+
+fn main(env: Env) {
+    r1 := match add_checked(4, 6) {
+        Ok(v) { v }
+        Err(CheckErr.TooSmall(v)) { v }
+    }
+    r2 := match add_checked(4, -5) {
+        Ok(v) { v }
+        Err(CheckErr.TooSmall(v)) { v }
+    }
+    v1 := match check_both(1, 2) {
+        Ok() { true }
+        Err(_) { false }
+    }
+    v2 := match check_both(0, 2) {
+        Ok() { true }
+        Err(_) { false }
+    }
+    _ := require_pos(-99)
+    env.out.print("r1={r1} r2={r2} v1={v1} v2={v2}")
+}

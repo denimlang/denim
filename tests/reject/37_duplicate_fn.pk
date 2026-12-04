@@ -1,0 +1,4 @@
+// error-line: 4
+// error-contains: is already defined as a function
+fn dup() {}
+fn dup() {}

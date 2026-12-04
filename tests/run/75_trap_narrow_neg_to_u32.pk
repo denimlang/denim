@@ -1,0 +1,10 @@
+// trap: 75_trap_narrow_neg_to_u32.pk:4
+// trap-contains: integer conversion out of range
+fn to_u32(x: i32) -> u32 {
+    return u32(x)
+}
+
+fn main(env: Env) {
+    res := to_u32(i32(-1))
+    env.out.print("{res}")
+}

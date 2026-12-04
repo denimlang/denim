@@ -1,0 +1,574 @@
+//! File-based test corpus harness for `proto-lang/tests/run/*.pk` and `proto-lang/tests/reject/*.pk`.
+//!
+//! Directive conventions:
+//! - `tests/run/*.pk`:
+//!   - `// expect: <line>` (one per expected stdout line; exit code must be 0)
+//!   - `// expect-empty` (expects empty stdout and exit code 0)
+//!   - `// trap: <filename.pk>:<line>` (expects non-zero exit, stderr contains `<filename.pk>:<line>`,
+//!     and stderr has no ASan/UBSan findings)
+//!   - `// trap-contains: <substring>` (optional extra substring check on trap stderr)
+//! - `tests/reject/*.pk`:
+//!   - `// error-line: <1-based line>` (line of the first diagnostic, lowest `span.start`)
+//!   - `// error-contains: <substring>` (substring expected in the rendered first diagnostic)
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const MIN_RUN_TESTS: usize = 60;
+const MIN_REJECT_TESTS: usize = 40;
+
+const CLANG_FLAGS: &[&str] = &[
+    "-std=c11",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-pedantic",
+    "-fno-strict-aliasing",
+    "-fsanitize=undefined,address",
+    "-fno-omit-frame-pointer",
+];
+
+const SANITIZER_MARKERS: &[&str] = &[
+    "AddressSanitizer",
+    "UndefinedBehaviorSanitizer",
+    "runtime error:",
+];
+
+static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Debug, Clone)]
+enum RunExpectation {
+    Output(String),
+    Trap {
+        location: String,
+        contains: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct RunCase {
+    path: PathBuf,
+    file_name: String,
+    source: String,
+    expectation: RunExpectation,
+}
+
+#[derive(Debug, Clone)]
+struct RejectCase {
+    path: PathBuf,
+    file_name: String,
+    source: String,
+    error_line: usize,
+    error_contains: Vec<String>,
+}
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Result<Self, String> {
+        let pid = std::process::id();
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let sanitized: String = tag
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let path = std::env::temp_dir().join(format!("proto-corpus-{sanitized}-{pid}-{seq}"));
+        fs::create_dir_all(&path)
+            .map_err(|e| format!("failed to create temp dir `{}`: {e}", path.display()))?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn corpus_dir(subdir: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests")
+        .join(subdir)
+}
+
+fn collect_pk_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("failed to read corpus directory `{}`: {e}", dir.display()))?;
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("failed to read dir entry: {e}"))?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("pk") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn clang_available() -> bool {
+    Command::new("clang")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn byte_offset_to_line(source: &str, byte_offset: usize) -> usize {
+    let clamped = byte_offset.min(source.len());
+    source.as_bytes()[..clamped]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+        + 1
+}
+
+fn parse_run_case(path: PathBuf) -> Result<RunCase, String> {
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("invalid UTF-8 file name: `{}`", path.display()))?
+        .to_string();
+    let source = fs::read_to_string(&path)
+        .map_err(|e| format!("failed to read `{}`: {e}", path.display()))?;
+
+    let mut expect_lines: Vec<String> = Vec::new();
+    let mut expect_empty = false;
+    let mut trap_location: Option<String> = None;
+    let mut trap_contains: Vec<String> = Vec::new();
+
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with("//") {
+            break;
+        }
+        if let Some(rest) = trimmed.strip_prefix("// expect:") {
+            let val = rest.strip_prefix(' ').unwrap_or(rest);
+            expect_lines.push(val.to_string());
+        } else if trimmed == "// expect-empty" || trimmed.starts_with("// expect-empty ") {
+            expect_empty = true;
+        } else if let Some(rest) = trimmed.strip_prefix("// trap:") {
+            if trap_location.is_some() {
+                return Err(format!("{file_name}: duplicate `// trap:` directive"));
+            }
+            let loc = rest.trim();
+            if loc.is_empty() {
+                return Err(format!("{file_name}: empty `// trap:` directive"));
+            }
+            trap_location = Some(loc.to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("// trap-contains:") {
+            let sub = rest.strip_prefix(' ').unwrap_or(rest);
+            trap_contains.push(sub.to_string());
+        }
+    }
+
+    let has_expect = !expect_lines.is_empty() || expect_empty;
+    let expectation = match (has_expect, trap_location) {
+        (true, Some(_)) => {
+            return Err(format!(
+                "{file_name}: cannot combine `// expect` and `// trap` directives"
+            ));
+        }
+        (false, None) => {
+            return Err(format!(
+                "{file_name}: missing `// expect:`, `// expect-empty`, or `// trap:` directive"
+            ));
+        }
+        (true, None) => {
+            if expect_empty && !expect_lines.is_empty() {
+                return Err(format!(
+                    "{file_name}: cannot combine `// expect-empty` with `// expect:`"
+                ));
+            }
+            if !trap_contains.is_empty() {
+                return Err(format!(
+                    "{file_name}: `// trap-contains:` requires `// trap:`"
+                ));
+            }
+            let expected = if expect_empty {
+                String::new()
+            } else {
+                let mut out = expect_lines.join("\n");
+                out.push('\n');
+                out
+            };
+            RunExpectation::Output(expected)
+        }
+        (false, Some(location)) => RunExpectation::Trap {
+            location,
+            contains: trap_contains,
+        },
+    };
+
+    Ok(RunCase {
+        path,
+        file_name,
+        source,
+        expectation,
+    })
+}
+
+fn parse_reject_case(path: PathBuf) -> Result<RejectCase, String> {
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("invalid UTF-8 file name: `{}`", path.display()))?
+        .to_string();
+    let source = fs::read_to_string(&path)
+        .map_err(|e| format!("failed to read `{}`: {e}", path.display()))?;
+
+    let mut error_line: Option<usize> = None;
+    let mut error_contains: Vec<String> = Vec::new();
+
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with("//") {
+            break;
+        }
+        if let Some(rest) = trimmed.strip_prefix("// error-line:") {
+            let parsed = rest.trim().parse::<usize>().map_err(|e| {
+                format!(
+                    "{file_name}: invalid `// error-line:` value `{}`: {e}",
+                    rest.trim()
+                )
+            })?;
+            if parsed == 0 {
+                return Err(format!("{file_name}: `// error-line:` must be >= 1"));
+            }
+            error_line = Some(parsed);
+        } else if let Some(rest) = trimmed.strip_prefix("// error-contains:") {
+            let sub = rest.strip_prefix(' ').unwrap_or(rest);
+            if sub.is_empty() {
+                return Err(format!("{file_name}: empty `// error-contains:` directive"));
+            }
+            error_contains.push(sub.to_string());
+        }
+    }
+
+    let error_line = error_line
+        .ok_or_else(|| format!("{file_name}: missing `// error-line:` directive"))?;
+    if error_contains.is_empty() {
+        return Err(format!(
+            "{file_name}: missing `// error-contains:` directive"
+        ));
+    }
+
+    Ok(RejectCase {
+        path,
+        file_name,
+        source,
+        error_line,
+        error_contains,
+    })
+}
+
+/// Compiles a `.pk` source through sema -> MIR -> C11 emission, returning
+/// `(unproved_c, proved_c, reachable_proof_counts)`.
+fn compile_to_c_pair(
+    file_name: &str,
+    source: &str,
+) -> Result<(String, String, proto_prove::ProofCounts), String> {
+    let checked = proto_sema::check(source);
+    if !checked.errors.is_empty() {
+        return Err(format!(
+            "sema failed for `{file_name}`:\n{}",
+            proto_sema::render_errors(file_name, source, &checked.errors)
+        ));
+    }
+    let mut mir = proto_mir::lower(file_name, source, &checked.module);
+    let c_unproved = proto_cgen::emit_c(&mir);
+    let summary = proto_prove::prove_module(&mut mir);
+    let counts = summary.reachable_counts(&mir);
+    let c_proved = proto_cgen::emit_c(&mir);
+    Ok((c_unproved, c_proved, counts))
+}
+
+/// Compiles emitted C11 source with clang + ASan/UBSan in an isolated temp dir and executes it.
+fn compile_and_run_c(tag: &str, c_source: &str) -> Result<Output, String> {
+    let tmp = TempDir::new(tag)?;
+    let c_path = tmp.path().join("prog.c");
+    let bin_path = tmp.path().join("prog");
+
+    fs::write(&c_path, c_source)
+        .map_err(|e| format!("failed to write C file `{}`: {e}", c_path.display()))?;
+
+    let compile = Command::new("clang")
+        .args(CLANG_FLAGS)
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .map_err(|e| format!("failed to invoke clang: {e}"))?;
+
+    if !compile.status.success() {
+        return Err(format!(
+            "clang failed with status {:?}:\nstderr:\n{}\n--- emitted C ---\n{c_source}",
+            compile.status.code(),
+            String::from_utf8_lossy(&compile.stderr)
+        ));
+    }
+
+    Command::new(&bin_path)
+        .output()
+        .map_err(|e| format!("failed to run compiled binary `{}`: {e}", bin_path.display()))
+}
+
+fn check_no_sanitizer_errors(file_name: &str, stderr: &str) -> Result<(), String> {
+    for marker in SANITIZER_MARKERS {
+        if stderr.contains(marker) {
+            return Err(format!(
+                "{file_name}: sanitizer alarm (`{marker}`) detected in stderr:\n{stderr}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Compiles and runs a single `tests/run/*.pk` case against the provided C source and checks its expectation.
+fn run_single_case(case: &RunCase, tag_suffix: &str, c_source: &str) -> Result<Output, String> {
+    let tag = format!("{}-{tag_suffix}", case.file_name);
+    let output = compile_and_run_c(&tag, c_source)
+        .map_err(|e| format!("{} [{tag_suffix}] ({}): {e}", case.file_name, case.path.display()))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    check_no_sanitizer_errors(&case.file_name, &stderr)?;
+
+    match &case.expectation {
+        RunExpectation::Output(expected) => {
+            if !output.status.success() {
+                return Err(format!(
+                    "{} [{tag_suffix}]: expected exit 0, got {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                    case.file_name,
+                    output.status.code()
+                ));
+            }
+            if stdout != *expected {
+                return Err(format!(
+                    "{} [{tag_suffix}]: stdout mismatch\nexpected:\n{expected:?}\nactual:\n{stdout:?}\nstderr:\n{stderr}",
+                    case.file_name
+                ));
+            }
+            Ok(output)
+        }
+        RunExpectation::Trap { location, contains } => {
+            if output.status.success() {
+                return Err(format!(
+                    "{} [{tag_suffix}]: expected non-zero trap exit (`{location}`), but exited 0\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                    case.file_name
+                ));
+            }
+            if !stderr.contains(location.as_str()) {
+                return Err(format!(
+                    "{} [{tag_suffix}]: expected trap stderr to contain `{location}`\nactual stderr:\n{stderr}",
+                    case.file_name
+                ));
+            }
+            for needle in contains {
+                if !stderr.contains(needle.as_str()) {
+                    return Err(format!(
+                        "{} [{tag_suffix}]: expected trap stderr to contain `{needle}`\nactual stderr:\n{stderr}",
+                        case.file_name
+                    ));
+                }
+            }
+            Ok(output)
+        }
+    }
+}
+
+/// Soundness gate: runs a test case with the Layer 1 prover OFF and ON and verifies identical behavior.
+fn run_soundness_gate(case: &RunCase) -> Result<proto_prove::ProofCounts, String> {
+    let (c_unproved, c_proved, counts) = compile_to_c_pair(&case.file_name, &case.source)?;
+    let out_off = run_single_case(case, "prover-off", &c_unproved)?;
+    if c_proved != c_unproved {
+        let out_on = run_single_case(case, "prover-on", &c_proved)?;
+        if out_off.status.success() != out_on.status.success() {
+            return Err(format!(
+                "{}: SOUNDNESS VIOLATION: prover-off exit {:?} != prover-on exit {:?}",
+                case.file_name,
+                out_off.status.code(),
+                out_on.status.code()
+            ));
+        }
+        if out_off.stdout != out_on.stdout {
+            return Err(format!(
+                "{}: SOUNDNESS VIOLATION: prover-off stdout != prover-on stdout\noff: {:?}\non:  {:?}",
+                case.file_name,
+                String::from_utf8_lossy(&out_off.stdout),
+                String::from_utf8_lossy(&out_on.stdout)
+            ));
+        }
+        if !out_off.status.success() && out_off.stderr != out_on.stderr {
+            return Err(format!(
+                "{}: SOUNDNESS VIOLATION: trap stderr differed between prover-off and prover-on\noff: {}\non:  {}",
+                case.file_name,
+                String::from_utf8_lossy(&out_off.stderr),
+                String::from_utf8_lossy(&out_on.stderr)
+            ));
+        }
+    }
+    Ok(counts)
+}
+
+/// Verifies a single `tests/reject/*.pk` case fails compilation at the expected first-error line and phrase.
+fn check_single_reject_case(case: &RejectCase) -> Result<(), String> {
+    let checked = proto_sema::check(&case.source);
+    if checked.errors.is_empty() {
+        return Err(format!(
+            "{} ({}): expected compilation error on line {}, but succeeded",
+            case.file_name,
+            case.path.display(),
+            case.error_line
+        ));
+    }
+
+    let first_err = checked
+        .errors
+        .iter()
+        .min_by_key(|e| e.span.start)
+        .expect("errors is non-empty");
+    let actual_line = byte_offset_to_line(&case.source, first_err.span.start);
+    let rendered_first = proto_sema::render_error(&case.file_name, &case.source, first_err);
+
+    if actual_line != case.error_line {
+        return Err(format!(
+            "{}: expected first error on line {}, got line {}\nfirst error:\n{rendered_first}",
+            case.file_name, case.error_line, actual_line
+        ));
+    }
+
+    for needle in &case.error_contains {
+        if !rendered_first.contains(needle.as_str()) {
+            return Err(format!(
+                "{}: first error did not contain `{needle}`\nfirst error:\n{rendered_first}",
+                case.file_name
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn corpus_run_tests() {
+    let dir = corpus_dir("run");
+    let files = collect_pk_files(&dir).expect("collect tests/run/*.pk");
+    assert!(
+        files.len() >= MIN_RUN_TESTS,
+        "expected at least {MIN_RUN_TESTS} run tests in `{}`, found {}",
+        dir.display(),
+        files.len()
+    );
+
+    let cases: Vec<RunCase> = files
+        .into_iter()
+        .map(|p| parse_run_case(p).expect("parse run test directives"))
+        .collect();
+
+    if !clang_available() {
+        eprintln!("skipping corpus_run_tests execution: clang not found");
+        return;
+    }
+
+    let worker_count = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .min(cases.len().max(1));
+    let next_idx = AtomicUsize::new(0);
+    let total_checks = AtomicUsize::new(0);
+    let proved_checks = AtomicUsize::new(0);
+    let failures: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    std::thread::scope(|s| {
+        for _ in 0..worker_count {
+            s.spawn(|| {
+                loop {
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    let Some(case) = cases.get(idx) else {
+                        break;
+                    };
+                    match run_soundness_gate(case) {
+                        Ok(counts) => {
+                            total_checks.fetch_add(counts.total_checks, Ordering::Relaxed);
+                            proved_checks.fetch_add(counts.proved_checks, Ordering::Relaxed);
+                        }
+                        Err(err) => {
+                            failures.lock().expect("lock failures").push(err);
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let mut failures = failures.into_inner().expect("unwrap failures");
+    failures.sort();
+    assert!(
+        failures.is_empty(),
+        "{} of {} run corpus tests failed:\n\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n\n")
+    );
+    let tot = total_checks.load(Ordering::Relaxed);
+    let prv = proved_checks.load(Ordering::Relaxed);
+    let pct = if tot == 0 {
+        100.0
+    } else {
+        (prv as f64) * 100.0 / (tot as f64)
+    };
+    eprintln!(
+        "corpus soundness gate passed: {} run tests, {tot} checks, {prv} proved ({pct:.1}%), {} runtime",
+        cases.len(),
+        tot - prv
+    );
+}
+
+#[test]
+fn corpus_reject_tests() {
+    let dir = corpus_dir("reject");
+    let files = collect_pk_files(&dir).expect("collect tests/reject/*.pk");
+    assert!(
+        files.len() >= MIN_REJECT_TESTS,
+        "expected at least {MIN_REJECT_TESTS} reject tests in `{}`, found {}",
+        dir.display(),
+        files.len()
+    );
+
+    let mut failures = Vec::new();
+    for path in &files {
+        let case = match parse_reject_case(path.clone()) {
+            Ok(c) => c,
+            Err(e) => {
+                failures.push(e);
+                continue;
+            }
+        };
+        if let Err(e) = check_single_reject_case(&case) {
+            failures.push(e);
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "{} of {} reject corpus tests failed:\n\n{}",
+        failures.len(),
+        files.len(),
+        failures.join("\n\n")
+    );
+}

@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: ||
+fn f(a: bool, b: bool) -> bool {
+    return a or b
+}

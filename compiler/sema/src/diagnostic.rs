@@ -2,11 +2,14 @@
 
 use std::fmt;
 
-use proto_syntax::{Span, SyntaxError};
+use proto_syntax::{DiagnosticKind, Span, SyntaxError};
 
-/// A name-resolution or type-checking error with `codespan-reporting` metadata and a `fix:` line.
+/// A name-resolution or type-checking diagnostic with `codespan-reporting` metadata and a `fix:` line.
+///
+/// Only two kinds exist (`contracts.md` §5): [`DiagnosticKind::Error`] and [`DiagnosticKind::Hint`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemaError {
+    pub kind: DiagnosticKind,
     pub message: String,
     pub span: Span,
     pub label: Option<String>,
@@ -20,6 +23,7 @@ impl SemaError {
     #[must_use]
     pub fn new(message: impl Into<String>, span: Span) -> Self {
         Self {
+            kind: DiagnosticKind::Error,
             message: message.into(),
             span,
             label: None,
@@ -27,6 +31,32 @@ impl SemaError {
             notes: Vec::new(),
             fix: None,
         }
+    }
+
+    /// Creates a non-blocking hint diagnostic at `span`.
+    #[must_use]
+    pub fn hint(message: impl Into<String>, span: Span) -> Self {
+        Self {
+            kind: DiagnosticKind::Hint,
+            message: message.into(),
+            span,
+            label: None,
+            secondary: None,
+            notes: Vec::new(),
+            fix: None,
+        }
+    }
+
+    /// Returns `true` if this diagnostic is an error (stops the build).
+    #[must_use]
+    pub const fn is_error(&self) -> bool {
+        matches!(self.kind, DiagnosticKind::Error)
+    }
+
+    /// Returns `true` if this diagnostic is a hint (never stops the build).
+    #[must_use]
+    pub const fn is_hint(&self) -> bool {
+        matches!(self.kind, DiagnosticKind::Hint)
     }
 
     #[must_use]
@@ -47,6 +77,20 @@ impl SemaError {
         self
     }
 
+    /// Appends a `known:` fact line (`contracts.md` §5).
+    #[must_use]
+    pub fn with_known(mut self, known: impl Into<String>) -> Self {
+        self.notes.push(format!("known: {}", known.into()));
+        self
+    }
+
+    /// Appends a `missing:` fact line (`contracts.md` §5).
+    #[must_use]
+    pub fn with_missing(mut self, missing: impl Into<String>) -> Self {
+        self.notes.push(format!("missing: {}", missing.into()));
+        self
+    }
+
     #[must_use]
     pub fn with_fix(mut self, fix: impl Into<String>) -> Self {
         self.fix = Some(fix.into());
@@ -57,6 +101,7 @@ impl SemaError {
     #[must_use]
     pub fn to_syntax_error(&self) -> SyntaxError {
         SyntaxError {
+            kind: self.kind,
             message: self.message.clone(),
             span: self.span,
             label: self.label.clone(),
@@ -70,6 +115,7 @@ impl SemaError {
 impl From<SyntaxError> for SemaError {
     fn from(err: SyntaxError) -> Self {
         Self {
+            kind: err.kind,
             message: err.message,
             span: err.span,
             label: err.label,
@@ -82,7 +128,7 @@ impl From<SyntaxError> for SemaError {
 
 impl fmt::Display for SemaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "error: {}", self.message)?;
+        write!(f, "{}: {}", self.kind.as_str(), self.message)?;
         for note in &self.notes {
             write!(f, "\n  {note}")?;
         }

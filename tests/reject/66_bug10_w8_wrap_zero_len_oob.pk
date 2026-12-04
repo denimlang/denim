@@ -1,0 +1,10 @@
+// error-line: 9
+// error-contains: past the end of this array
+const A: w8 = 255
+const B: w8 = A + 1
+struct S { arr: [B]int }
+
+fn main() {
+    s := S{}
+    _ := s.arr[0]
+}

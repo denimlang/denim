@@ -1,0 +1,4 @@
+// error-line: 3
+// error-contains: {
+fn main()
+    _ := 1

@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: expected `int`, got `bool`
+fn main() {
+    _ := [1, true]
+}

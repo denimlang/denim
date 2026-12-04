@@ -26,13 +26,14 @@ fn main(env: Env) {
     // Entry + header + body + step + exit = 5 basic blocks
     assert_eq!(main_fn.blocks.len(), 5);
     assert!(matches!(main_fn.blocks[1].terminator, Terminator::Branch { .. }));
-    // Body has an explicit Overflow check before `total += i`.
+    // Body has an explicit unproved Overflow check before `total += i`.
     assert!(matches!(
         &main_fn.blocks[2].stmts[0],
         MirStmt::Check {
             kind: CheckKind::Overflow,
             line: 4,
             fact,
+            proved: false,
             ..
         } if matches!(fact.as_ref(), CheckFact::ArithNoOverflow { .. })
     ));

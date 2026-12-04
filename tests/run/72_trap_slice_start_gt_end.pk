@@ -1,0 +1,12 @@
+// trap: 72_trap_slice_start_gt_end.pk:4
+// trap-contains: slice bounds out of range
+fn take_slice(xs: []int, lo: int, hi: int) -> int {
+    sub := xs[lo..hi]
+    return sub.len
+}
+
+fn main(env: Env) {
+    arr := [10, 20, 30]
+    res := take_slice(arr, 2, 1)
+    env.out.print("{res}")
+}

@@ -1,0 +1,25 @@
+// expect: sum=300 hold=4660 wide=2147483747 narrow=200
+fn sum_bytes(a: u8, b: u8) -> int {
+    return a + b
+}
+
+fn shift_into_u32(hi: u8, lo: u8) -> u32 {
+    mut hold := u32(0)
+    hold |= lo << 0
+    hold |= hi << 8
+    return hold
+}
+
+fn mix_i64(a: i32, b: u32) -> i64 {
+    return a + b
+}
+
+fn main(env: Env) {
+    s := sum_bytes(u8(200), u8(100))
+    h := shift_into_u32(u8(0x12), u8(0x34))
+    w := mix_i64(i32(2147483647), u32(100))
+    n := u8((int(h) >> 0) & 0xFF)
+    _ := n
+    narrow := u8(200)
+    env.out.print("sum={s} hold={h} wide={w} narrow={narrow}")
+}

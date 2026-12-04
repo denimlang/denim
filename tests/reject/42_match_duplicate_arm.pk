@@ -1,0 +1,14 @@
+// error-line: 11
+// error-contains: unreachable match arm
+enum Color {
+    Red
+    Blue
+}
+
+fn f(c: Color) -> int {
+    return match c {
+        Color.Red { 1 }
+        Color.Red { 2 }
+        Color.Blue { 3 }
+    }
+}

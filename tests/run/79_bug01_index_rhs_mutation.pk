@@ -1,0 +1,21 @@
+// expect: 42 10000
+// expect: 52 10000
+fn bump(mut i: int) -> int {
+    i = 10000
+    return 42
+}
+
+fn bump_add(mut i: int) -> int {
+    i = 10000
+    return 10
+}
+
+fn main(env: Env) {
+    mut a := [1, 2, 3]
+    mut i := 0
+    a[i] = bump(mut i)
+    env.out.print("{a[0]} {i}")
+    i = 0
+    a[i] += bump_add(mut i)
+    env.out.print("{a[0]} {i}")
+}

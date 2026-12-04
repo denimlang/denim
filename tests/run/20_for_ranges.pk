@@ -1,0 +1,32 @@
+// expect: excl=45 incl=55 empty=0 neg=0 ticks=4
+fn main(env: Env) {
+    mut excl := 0
+    for i in 0..10 {
+        excl += i
+    }
+
+    mut incl := 0
+    for i in 0..=10 {
+        incl += i
+    }
+
+    mut empty := 0
+    for i in 5..5 {
+        empty += i
+    }
+    for i in 5..3 {
+        empty += i
+    }
+
+    mut neg := 0
+    for i in -3..=3 {
+        neg += i
+    }
+
+    mut ticks := 0
+    for _ in 0..4 {
+        ticks += 1
+    }
+
+    env.out.print("excl={excl} incl={incl} empty={empty} neg={neg} ticks={ticks}")
+}

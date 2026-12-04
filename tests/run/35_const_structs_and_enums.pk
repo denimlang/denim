@@ -1,0 +1,29 @@
+// expect: origin=3,4 dir=2 zeros=0,0
+struct Pt {
+    x: int
+    y: int
+}
+
+enum Dir {
+    North
+    South
+    East
+    West
+}
+
+const ORIGIN: Pt = Pt{x: 3, y: 4}
+const START_DIR: Dir = Dir.East
+const ZEROS: [2]int = [2]int{}
+
+fn dir_id(d: Dir) -> int {
+    return match d {
+        Dir.North { 0 }
+        Dir.South { 1 }
+        Dir.East { 2 }
+        Dir.West { 3 }
+    }
+}
+
+fn main(env: Env) {
+    env.out.print("origin={ORIGIN.x},{ORIGIN.y} dir={dir_id(START_DIR)} zeros={ZEROS[0]},{ZEROS[1]}")
+}

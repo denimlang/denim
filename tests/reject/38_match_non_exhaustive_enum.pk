@@ -1,0 +1,13 @@
+// error-line: 10
+// error-contains: `match` does not cover all cases
+enum Shape {
+    Point
+    Circle(r: int)
+    Rect(w: int, h: int)
+}
+
+fn f(s: Shape) -> int {
+    return match s {
+        Shape.Circle(r) { r }
+    }
+}

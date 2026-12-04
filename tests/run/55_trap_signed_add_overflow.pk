@@ -1,0 +1,10 @@
+// trap: 55_trap_signed_add_overflow.pk:4
+// trap-contains: integer overflow
+fn add_i32(a: i32, b: i32) -> i32 {
+    return a + b
+}
+
+fn main(env: Env) {
+    res := add_i32(i32(2147483647), i32(1))
+    env.out.print("{res}")
+}
