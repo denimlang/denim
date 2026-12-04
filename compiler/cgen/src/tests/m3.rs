@@ -1,0 +1,200 @@
+use std::fs;
+use std::path::PathBuf;
+
+use proto_mir::lower;
+use proto_sema::{check, render_errors};
+
+use crate::emit_c;
+
+use super::{build_and_run_c_mode, clang_available, compile_m3_to_c};
+
+#[test]
+fn end_to_end_test_assert_erased_in_release_and_traps_in_test_build() {
+    let src = "\
+fn check_it(x: int) -> int {
+    snap := x
+    test assert(snap > 0)
+    return x
+}
+
+fn main(env: Env) {
+    v := check_it(-5)
+    env.out.print(\"{v}\")
+}
+";
+    // Non-test build: `test assert` and ghost `snap` are erased, so it runs and prints `-5`.
+    let c_release = compile_m3_to_c("test_assert_mode.pk", src, false);
+    if let Some(out) = build_and_run_c_mode("test-assert-release", &c_release, true) {
+        assert!(
+            out.status.success(),
+            "non-test build should erase test assert:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "-5\n");
+    }
+
+    // Test build: `test assert` and ghost `snap` remain active, so `-5` traps!
+    let c_test = compile_m3_to_c("test_assert_mode.pk", src, true);
+    if let Some(out) = build_and_run_c_mode("test-assert-testbuild", &c_test, true) {
+        assert!(!out.status.success(), "test build should trap on failing test assert");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("test_assert_mode.pk:3: trap: assertion failed"),
+            "unexpected stderr:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn end_to_end_m3_corpus_130_to_159_pass_with_asan_ubsan_and_leak_checks() {
+    if !clang_available() {
+        return;
+    }
+    let run_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/run");
+    let mut entries: Vec<PathBuf> = fs::read_dir(&run_dir)
+        .expect("read tests/run")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.extension().and_then(|s| s.to_str()) == Some("pk")
+                && p.file_name()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.split('_').next())
+                    .and_then(|n| n.parse::<u32>().ok())
+                    .is_some_and(|n| (130..=159).contains(&n))
+        })
+        .collect();
+    entries.sort();
+    assert!(
+        !entries.is_empty(),
+        "expected M3 corpus tests 130_*.pk..159_*.pk in {}",
+        run_dir.display()
+    );
+
+    for path in entries {
+        run_m3_corpus_case(&path);
+    }
+}
+
+fn run_m3_corpus_case(path: &std::path::Path) {
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .expect("file name")
+        .to_string();
+    let src = fs::read_to_string(path).expect("read .pk file");
+
+    let mut expected_lines: Vec<String> = Vec::new();
+    let mut trap_loc: Option<String> = None;
+    let mut trap_contains: Vec<String> = Vec::new();
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("// expect: ") {
+            expected_lines.push(rest.to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("// trap: ") {
+            trap_loc = Some(rest.trim().to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("// trap-contains: ") {
+            trap_contains.push(rest.trim().to_string());
+        }
+    }
+
+    let c = compile_m3_to_c(&file_name, &src, false);
+    let tag = file_name.trim_end_matches(".pk");
+    let out = build_and_run_c_mode(tag, &c, true).expect("clang");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    for marker in ["AddressSanitizer", "UndefinedBehaviorSanitizer", "runtime error:"] {
+        assert!(
+            !stderr.contains(marker),
+            "sanitizer error `{marker}` in `{file_name}`:\nstderr:\n{stderr}\nC:\n{c}"
+        );
+    }
+
+    if let Some(loc) = trap_loc {
+        assert!(
+            !out.status.success(),
+            "expected trap in `{file_name}`, but exited 0\nstdout:\n{stdout}\nC:\n{c}"
+        );
+        assert!(
+            stderr.contains(&loc),
+            "trap stderr for `{file_name}` did not contain `{loc}`:\n{stderr}"
+        );
+        for sub in &trap_contains {
+            assert!(
+                stderr.contains(sub),
+                "trap stderr for `{file_name}` did not contain `{sub}`:\n{stderr}"
+            );
+        }
+    } else {
+        assert!(
+            out.status.success(),
+            "`{file_name}` failed with {:?}\nstderr:\n{stderr}\nC:\n{c}",
+            out.status.code()
+        );
+        let mut expected = expected_lines.join("\n");
+        if !expected.is_empty() {
+            expected.push('\n');
+        }
+        assert_eq!(
+            stdout, expected,
+            "stdout mismatch in `{file_name}`\nC:\n{c}"
+        );
+    }
+}
+
+#[test]
+fn end_to_end_m3_for_mut_with_mut_and_mutating_closure_codegen_zero_leaks() {
+    // Exercises `for mut` on `[..]int`, `with mut` on `[..]int`, and mutating-capture borrowing
+    // closures directly through `sema -> mir -> prove -> lower -> cgen` with `-DPROTO_CHECK_LEAKS`.
+    let src = "\
+fn run_each(xs: []int, f: mut fn(int)) {
+    for x in xs {
+        f(x)
+    }
+}
+
+fn main(env: Env) {
+    mut xs := [..]int{}
+    xs.push(1)
+    xs.push(2)
+    xs.push(3)
+
+    for mut v in xs {
+        v *= 10
+    }
+
+    with mut m := xs {
+        m[0] += 5
+    }
+
+    mut total := 0
+    run_each(xs, mut x => {
+        total += x
+    })
+
+    env.out.print(\"xs={xs[0]},{xs[1]},{xs[2]} total={total}\")
+}
+";
+    let checked = check(src);
+    assert!(
+        checked.errors.is_empty(),
+        "unexpected sema errors:\n{}",
+        render_errors("mut_loans.pk", src, &checked.errors)
+    );
+    let mut mir = lower("mut_loans.pk", src, &checked.module);
+    let _ = proto_prove::prove_module(&mut mir);
+    proto_lower::lower_module(&mut mir, proto_lower::LowerOptions { is_test_build: false });
+    let c = emit_c(&mir);
+    let Some(out) = build_and_run_c_mode("m3-mut-loans", &c, true) else {
+        return;
+    };
+    assert!(
+        out.status.success(),
+        "program failed:\nstderr: {}\nC:\n{c}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "xs=15,20,30 total=65\n"
+    );
+}

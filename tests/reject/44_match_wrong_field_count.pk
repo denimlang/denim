@@ -8,8 +8,8 @@ enum Shape {
 
 fn area(s: Shape) -> int {
     return switch s {
-    case Shape.Point: 0
-    case Shape.Circle(r): r
-    case Shape.Rect(w): w
+        case Shape.Point: 0
+        case Shape.Circle(r): r
+        case Shape.Rect(w): w
     }
 }

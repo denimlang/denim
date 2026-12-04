@@ -11,13 +11,13 @@ fn main(env: Env) {
     mut stopped := 0
     for c in cmds {
         switch c {
-        case Cmd.Add(n):
-            sum += n
-        case Cmd.Skip(_):
-            continue
-        case Cmd.Stop:
-            stopped = 2
-            break
+            case Cmd.Add(n):
+                sum += n
+            case Cmd.Skip(_):
+                continue
+            case Cmd.Stop:
+                stopped = 2
+                break
         }
     }
     env.out.print("sum={sum} stopped={stopped}")

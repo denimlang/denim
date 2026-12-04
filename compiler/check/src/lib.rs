@@ -177,5 +177,18 @@ pub(crate) fn line_of_offset(source: &str, byte_offset: usize) -> u32 {
     line
 }
 
+/// Pushes `err` only if `(line, key)` has not already been reported.
+pub(crate) fn push_unique(
+    errors: &mut Vec<CheckError>,
+    reported: &mut std::collections::HashSet<(u32, String)>,
+    line: u32,
+    key: String,
+    err: CheckError,
+) {
+    if reported.insert((line, key)) {
+        errors.push(err);
+    }
+}
+
 #[cfg(test)]
 mod tests;

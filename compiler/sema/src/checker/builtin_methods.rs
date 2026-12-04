@@ -1,0 +1,478 @@
+//! Built-in container and concurrency method checking: `[..]T`, `ref`, `weak`, `Atomic`, `Lock`.
+
+use proto_syntax::Span;
+use proto_syntax::ast::{CallArg, Ident, ParamMode};
+
+use crate::diagnostic::SemaError;
+use crate::hir::{HirExpr, HirExprKind, HirMethod, is_copy_type};
+use crate::types::{IntKind, Type, TypeOwner};
+
+use super::Checker;
+use super::context::{FnContext, ParamSig};
+use super::expr::hir_error;
+
+impl<'a> Checker<'a> {
+    pub(super) fn check_list_method_call(
+        &mut self,
+        hir_recv: HirExpr,
+        elem_ty: Type,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        match method.name.as_str() {
+            "clone" => self.check_list_clone_method(hir_recv, elem_ty, false, args, span, ctx),
+            "try_clone" => self.check_list_clone_method(hir_recv, elem_ty, true, args, span, ctx),
+            "push" | "try_push" | "pop" | "clear" | "truncate" | "reserve" | "try_reserve" => {
+                self.check_list_mut_method(hir_recv, elem_ty, method, args, span, ctx)
+            }
+            _ => {
+                self.report_missing_method(&hir_recv, hir_recv.span, method, args);
+                hir_error(span)
+            }
+        }
+    }
+
+    fn check_list_mut_method(
+        &mut self,
+        hir_recv: HirExpr,
+        elem_ty: Type,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if let Err(err) = self.check_place_mutability(&hir_recv, ctx) {
+            self.errors.push(*err);
+        }
+        self.mark_capture_mutated(&hir_recv, ctx);
+
+        let int_ty = Type::Int(IntKind::Int);
+        let (hir_method, params, ret_ty) = match method.name.as_str() {
+            "push" => (
+                HirMethod::ListPush,
+                vec![ParamSig {
+                    mutable: false,
+                    mode: ParamMode::Own,
+                    name: "value".to_string(),
+                    ty: elem_ty,
+                    span: method.span,
+                }],
+                Type::Void,
+            ),
+            "try_push" => {
+                let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
+                (
+                    HirMethod::ListTryPush,
+                    vec![ParamSig {
+                        mutable: false,
+                        mode: ParamMode::Own,
+                        name: "value".to_string(),
+                        ty: elem_ty,
+                        span: method.span,
+                    }],
+                    Type::Result {
+                        ok: Box::new(Type::Void),
+                        err: Box::new(alloc_err),
+                    },
+                )
+            }
+            "pop" => (
+                HirMethod::ListPop,
+                Vec::new(),
+                Type::Option(Box::new(elem_ty)),
+            ),
+            "clear" => (HirMethod::ListClear, Vec::new(), Type::Void),
+            "truncate" => (
+                HirMethod::ListTruncate,
+                vec![ParamSig {
+                    mutable: false,
+                    mode: ParamMode::Read,
+                    name: "new_len".to_string(),
+                    ty: int_ty,
+                    span: method.span,
+                }],
+                Type::Void,
+            ),
+            "reserve" => (
+                HirMethod::ListReserve,
+                vec![ParamSig {
+                    mutable: false,
+                    mode: ParamMode::Read,
+                    name: "cap".to_string(),
+                    ty: int_ty,
+                    span: method.span,
+                }],
+                Type::Void,
+            ),
+            "try_reserve" => {
+                let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
+                (
+                    HirMethod::ListTryReserve,
+                    vec![ParamSig {
+                        mutable: false,
+                        mode: ParamMode::Read,
+                        name: "cap".to_string(),
+                        ty: int_ty,
+                        span: method.span,
+                    }],
+                    Type::Result {
+                        ok: Box::new(Type::Void),
+                        err: Box::new(alloc_err),
+                    },
+                )
+            }
+            _ => unreachable!(),
+        };
+
+        let hir_args = self.check_call_args(&method.name, &params, args, span, ctx);
+        HirExpr {
+            kind: HirExprKind::MethodCall {
+                receiver: Box::new(hir_recv),
+                method: hir_method,
+                args: hir_args,
+            },
+            ty: ret_ty,
+            span,
+        }
+    }
+
+    fn check_list_clone_method(
+        &mut self,
+        hir_recv: HirExpr,
+        elem_ty: Type,
+        fallible: bool,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let name = if fallible { "try_clone" } else { "clone" };
+        let hir_args = self.check_call_args(name, &[], args, span, ctx);
+        if self.type_contains_unboxed_fn(&elem_ty) {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "cannot clone `[..]{}` because `fn(...)` values cannot be cloned",
+                        self.type_name(&elem_ty)
+                    ),
+                    span,
+                )
+                .with_note("an `own` closure uniquely owns its captured environment")
+                .with_fix("wrap the closure in `ref` or avoid cloning the list"),
+            );
+        }
+        let (method, ty) = if fallible {
+            let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
+            (
+                HirMethod::ListTryClone,
+                Type::Result {
+                    ok: Box::new(Type::List(Box::new(elem_ty))),
+                    err: Box::new(alloc_err),
+                },
+            )
+        } else {
+            (HirMethod::ListClone, Type::List(Box::new(elem_ty)))
+        };
+        HirExpr {
+            kind: HirExprKind::MethodCall {
+                receiver: Box::new(hir_recv),
+                method,
+                args: hir_args,
+            },
+            ty,
+            span,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_ref_method_call(
+        &mut self,
+        hir_recv: HirExpr,
+        inner_ty: Type,
+        recv_span: Span,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if method.name == "clone" {
+            let hir_args = self.check_call_args("clone", &[], args, span, ctx);
+            return HirExpr {
+                kind: HirExprKind::MethodCall {
+                    receiver: Box::new(hir_recv),
+                    method: HirMethod::RefClone,
+                    args: hir_args,
+                },
+                ty: Type::Ref(Box::new(inner_ty)),
+                span,
+            };
+        }
+        if let Type::Struct(sid) = inner_ty
+            && self
+                .method_map
+                .contains_key(&(TypeOwner::Struct(sid), method.name.clone()))
+        {
+            let sname = self.struct_names[sid.0].clone();
+            let deref = HirExpr {
+                kind: HirExprKind::RefDeref(Box::new(hir_recv)),
+                ty: Type::Struct(sid),
+                span: recv_span,
+            };
+            return self.check_owner_method_call(
+                TypeOwner::Struct(sid),
+                &sname,
+                deref,
+                recv_span,
+                method,
+                args,
+                span,
+                ctx,
+            );
+        }
+        if let Type::Enum(eid) = inner_ty
+            && self
+                .method_map
+                .contains_key(&(TypeOwner::Enum(eid), method.name.clone()))
+        {
+            let ename = self.enum_names[eid.0].clone();
+            let deref = HirExpr {
+                kind: HirExprKind::RefDeref(Box::new(hir_recv)),
+                ty: Type::Enum(eid),
+                span: recv_span,
+            };
+            return self.check_owner_method_call(
+                TypeOwner::Enum(eid),
+                &ename,
+                deref,
+                recv_span,
+                method,
+                args,
+                span,
+                ctx,
+            );
+        }
+        if method.name == "get" {
+            let hir_args = self.check_call_args("get", &[], args, span, ctx);
+            if !is_copy_type(&inner_ty, &self.struct_defs, &self.enum_defs) {
+                let name = self.type_name(&inner_ty);
+                self.errors.push(
+                    SemaError::new(
+                        format!("cannot copy `{name}` out of `ref` with `.get()`"),
+                        method.span,
+                    )
+                    .with_fix("access fields directly or call `.clone()` on the `ref`"),
+                );
+                return hir_error(span);
+            }
+            return HirExpr {
+                kind: HirExprKind::MethodCall {
+                    receiver: Box::new(hir_recv),
+                    method: HirMethod::RefGet,
+                    args: hir_args,
+                },
+                ty: inner_ty,
+                span,
+            };
+        }
+        self.report_missing_method(&hir_recv, recv_span, method, args);
+        hir_error(span)
+    }
+
+    pub(super) fn check_weak_method_call(
+        &mut self,
+        hir_recv: HirExpr,
+        inner_ty: Type,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        match method.name.as_str() {
+            "upgrade" => {
+                let hir_args = self.check_call_args("upgrade", &[], args, span, ctx);
+                HirExpr {
+                    kind: HirExprKind::MethodCall {
+                        receiver: Box::new(hir_recv),
+                        method: HirMethod::WeakUpgrade,
+                        args: hir_args,
+                    },
+                    ty: Type::Option(Box::new(Type::Ref(Box::new(inner_ty)))),
+                    span,
+                }
+            }
+            "clone" => {
+                let hir_args = self.check_call_args("clone", &[], args, span, ctx);
+                HirExpr {
+                    kind: HirExprKind::MethodCall {
+                        receiver: Box::new(hir_recv),
+                        method: HirMethod::WeakClone,
+                        args: hir_args,
+                    },
+                    ty: Type::Weak(Box::new(inner_ty)),
+                    span,
+                }
+            }
+            _ => {
+                self.report_missing_method(&hir_recv, hir_recv.span, method, args);
+                hir_error(span)
+            }
+        }
+    }
+
+    pub(super) fn check_atomic_method_call(
+        &mut self,
+        hir_recv: HirExpr,
+        inner_ty: Type,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        match method.name.as_str() {
+            "load" => {
+                let hir_args = self.check_call_args("load", &[], args, span, ctx);
+                HirExpr {
+                    kind: HirExprKind::MethodCall {
+                        receiver: Box::new(hir_recv),
+                        method: HirMethod::AtomicLoad,
+                        args: hir_args,
+                    },
+                    ty: inner_ty,
+                    span,
+                }
+            }
+            "store" => {
+                let params = [ParamSig {
+                    mutable: false,
+                    mode: ParamMode::Read,
+                    name: "value".to_string(),
+                    ty: inner_ty,
+                    span: method.span,
+                }];
+                let hir_args = self.check_call_args("store", &params, args, span, ctx);
+                HirExpr {
+                    kind: HirExprKind::MethodCall {
+                        receiver: Box::new(hir_recv),
+                        method: HirMethod::AtomicStore,
+                        args: hir_args,
+                    },
+                    ty: Type::Void,
+                    span,
+                }
+            }
+            "add" => {
+                if inner_ty.as_int().is_none() {
+                    let name = self.type_name(&inner_ty);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("`Atomic[{name}].add` only works on integer atomics"),
+                            method.span,
+                        )
+                        .with_fix("use `.store(...)` on `Atomic[bool]`"),
+                    );
+                    return hir_error(span);
+                }
+                let params = [ParamSig {
+                    mutable: false,
+                    mode: ParamMode::Read,
+                    name: "delta".to_string(),
+                    ty: inner_ty.clone(),
+                    span: method.span,
+                }];
+                let hir_args = self.check_call_args("add", &params, args, span, ctx);
+                HirExpr {
+                    kind: HirExprKind::MethodCall {
+                        receiver: Box::new(hir_recv),
+                        method: HirMethod::AtomicAdd,
+                        args: hir_args,
+                    },
+                    ty: inner_ty,
+                    span,
+                }
+            }
+            _ => {
+                self.report_missing_method(&hir_recv, hir_recv.span, method, args);
+                hir_error(span)
+            }
+        }
+    }
+
+    pub(super) fn check_lock_method_call(
+        &mut self,
+        hir_recv: HirExpr,
+        inner_ty: Type,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        match method.name.as_str() {
+            "get" => {
+                let hir_args = self.check_call_args("get", &[], args, span, ctx);
+                if !is_copy_type(&inner_ty, &self.struct_defs, &self.enum_defs) {
+                    let name = self.type_name(&inner_ty);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("cannot copy `{name}` out of `Lock` with `.get()`"),
+                            method.span,
+                        )
+                        .with_fix("use `.replace(...)` for non-copy values"),
+                    );
+                    return hir_error(span);
+                }
+                HirExpr {
+                    kind: HirExprKind::MethodCall {
+                        receiver: Box::new(hir_recv),
+                        method: HirMethod::LockGet,
+                        args: hir_args,
+                    },
+                    ty: inner_ty,
+                    span,
+                }
+            }
+            "set" => {
+                let params = [ParamSig {
+                    mutable: false,
+                    mode: ParamMode::Own,
+                    name: "value".to_string(),
+                    ty: inner_ty,
+                    span: method.span,
+                }];
+                let hir_args = self.check_call_args("set", &params, args, span, ctx);
+                HirExpr {
+                    kind: HirExprKind::MethodCall {
+                        receiver: Box::new(hir_recv),
+                        method: HirMethod::LockSet,
+                        args: hir_args,
+                    },
+                    ty: Type::Void,
+                    span,
+                }
+            }
+            "replace" => {
+                let params = [ParamSig {
+                    mutable: false,
+                    mode: ParamMode::Own,
+                    name: "value".to_string(),
+                    ty: inner_ty.clone(),
+                    span: method.span,
+                }];
+                let hir_args = self.check_call_args("replace", &params, args, span, ctx);
+                HirExpr {
+                    kind: HirExprKind::MethodCall {
+                        receiver: Box::new(hir_recv),
+                        method: HirMethod::LockReplace,
+                        args: hir_args,
+                    },
+                    ty: inner_ty,
+                    span,
+                }
+            }
+            _ => {
+                self.report_missing_method(&hir_recv, hir_recv.span, method, args);
+                hir_error(span)
+            }
+        }
+    }
+}

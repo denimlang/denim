@@ -1,0 +1,728 @@
+//! Block and statement parsing (`if`, `for`, `defer`, `with`, `assert`, locals, assignments).
+
+use crate::ast::{AssignOp, Block, ForKind, ForStmt, IfBranch, IfStmt, Stmt, StmtKind, WithStmt};
+use crate::span::{Span, SyntaxError};
+use crate::token::TokenKind;
+
+use super::{Parser, describe_token, is_reserved_keyword};
+
+impl Parser<'_> {
+    pub(super) fn parse_block(&mut self) -> Option<Block> {
+        let lbrace = self.expect(&TokenKind::LBrace, "`{` to start block")?;
+        if !self.enter_nesting(lbrace) {
+            return None;
+        }
+        self.skip_newlines();
+
+        let mut stmts = Vec::new();
+        while !self.at(&TokenKind::RBrace)
+            && !self.at_eof()
+            && !self.at_item_start()
+            && !self.depth_exceeded
+        {
+            let before = self.pos;
+            if let Some(stmt) = self.parse_stmt_in_block() {
+                stmts.push(stmt);
+                if !self.depth_exceeded {
+                    self.expect_stmt_end(false);
+                }
+            } else {
+                if self.pos == before {
+                    self.advance_span();
+                }
+                self.sync_to_statement_end();
+                self.skip_newlines();
+            }
+        }
+
+        self.leave_nesting();
+
+        if self.depth_exceeded {
+            return None;
+        }
+        if !self.at(&TokenKind::RBrace) && self.aborted_by_unclosed {
+            return None;
+        }
+
+        let rbrace = self.expect_closing(
+            &TokenKind::RBrace,
+            "`{`",
+            "`}`",
+            lbrace,
+            "block opened here",
+        )?;
+        Some(Block {
+            stmts,
+            span: Span::new(lbrace.start, rbrace.end),
+        })
+    }
+
+    pub(super) fn parse_stmt_in_block(&mut self) -> Option<Stmt> {
+        match self.peek_kind() {
+            TokenKind::If => self.parse_if_stmt().map(|if_stmt| {
+                let span = if_stmt.span;
+                Stmt {
+                    kind: StmtKind::If(if_stmt),
+                    span,
+                }
+            }),
+            TokenKind::For => self.parse_for_stmt().map(|for_stmt| {
+                let span = for_stmt.span;
+                Stmt {
+                    kind: StmtKind::For(for_stmt),
+                    span,
+                }
+            }),
+            TokenKind::Switch => self.parse_switch_stmt(),
+            TokenKind::Defer => self.parse_defer_stmt(),
+            TokenKind::With => self.parse_with_stmt(),
+            TokenKind::Ident(s)
+                if s == "assert" && matches!(self.peek_kind_at(1), TokenKind::LParen) =>
+            {
+                self.parse_assert_stmt(false)
+            }
+            TokenKind::Ident(s)
+                if s == "test"
+                    && matches!(self.peek_kind_at(1), TokenKind::Ident(a) if a == "assert")
+                    && matches!(self.peek_kind_at(2), TokenKind::LParen) =>
+            {
+                self.parse_assert_stmt(true)
+            }
+            TokenKind::Ident(s) if s == "match" && self.looks_like_match() => {
+                self.report_match_replaced();
+                None
+            }
+            _ => self.parse_simple_stmt(),
+        }
+    }
+
+    pub(super) fn expect_stmt_end(&mut self, in_switch_case: bool) {
+        if self.at(&TokenKind::Newline) {
+            self.skip_newlines();
+        } else if self.at(&TokenKind::RBrace)
+            || self.at_eof()
+            || self.at_item_start()
+            || (in_switch_case && matches!(self.peek_kind(), TokenKind::Case | TokenKind::Default))
+        {
+            // Closing brace, next switch case, EOF, or next item ends the last statement.
+        } else {
+            self.err_stmt_end();
+            self.sync_to_statement_end();
+            self.skip_newlines();
+        }
+    }
+
+    #[inline(never)]
+    fn parse_simple_stmt(&mut self) -> Option<Stmt> {
+        match self.peek_kind() {
+            TokenKind::Else => {
+                self.report_dangling_else();
+                None
+            }
+            TokenKind::Case | TokenKind::Default => {
+                let tok = self.advance();
+                let desc = describe_token(&tok.kind);
+                self.push_error(
+                    SyntaxError::new(format!("{desc} can only be used inside `switch`"), tok.span)
+                        .with_fix("move this inside a `switch` block or remove it"),
+                );
+                None
+            }
+            TokenKind::Return => self.parse_return_stmt(),
+            TokenKind::Break => {
+                let kw = self.advance_span();
+                Some(Stmt {
+                    kind: StmtKind::Break,
+                    span: kw,
+                })
+            }
+            TokenKind::Continue => {
+                let kw = self.advance_span();
+                Some(Stmt {
+                    kind: StmtKind::Continue,
+                    span: kw,
+                })
+            }
+            TokenKind::Mut => self.parse_mut_local_decl(),
+            TokenKind::Ident(s)
+                if matches!(s.as_str(), "let" | "var" | "auto")
+                    && matches!(self.peek_kind_at(1), TokenKind::Ident(_) | TokenKind::Mut) =>
+            {
+                self.report_foreign_var_decl();
+                None
+            }
+            TokenKind::Ident(s) if s == "while" && self.looks_like_while_loop() => {
+                self.report_while_loop();
+                None
+            }
+            TokenKind::Ident(_) if matches!(self.peek_kind_at(1), TokenKind::ColonEq) => {
+                let name = self.expect_ident("a variable name")?;
+                self.advance_span(); // `:=`
+                let value = self.parse_expr_checked(true)?;
+                let span = Span::new(name.span.start, value.span.end);
+                Some(Stmt {
+                    kind: StmtKind::LocalDecl {
+                        mutable: false,
+                        name,
+                        value,
+                    },
+                    span,
+                })
+            }
+            TokenKind::Ident(_) if matches!(self.peek_kind_at(1), TokenKind::Colon) => {
+                self.report_typed_local_decl(None, false);
+                None
+            }
+            kind if is_reserved_keyword(kind)
+                && !matches!(kind, TokenKind::Own if self.looks_like_own_closure()) =>
+            {
+                self.report_reserved_keyword_stmt();
+                None
+            }
+            _ => self.parse_expr_or_assign_stmt(),
+        }
+    }
+
+    #[inline(never)]
+    fn parse_return_stmt(&mut self) -> Option<Stmt> {
+        let kw = self.advance_span();
+        if matches!(
+            self.peek_kind(),
+            TokenKind::Newline
+                | TokenKind::RBrace
+                | TokenKind::Case
+                | TokenKind::Default
+                | TokenKind::Eof
+        ) {
+            Some(Stmt {
+                kind: StmtKind::Return(None),
+                span: kw,
+            })
+        } else {
+            let expr = self.parse_expr_checked(true)?;
+            let span = Span::new(kw.start, expr.span.end);
+            Some(Stmt {
+                kind: StmtKind::Return(Some(expr)),
+                span,
+            })
+        }
+    }
+
+    #[inline(never)]
+    fn parse_expr_or_assign_stmt(&mut self) -> Option<Stmt> {
+        let lhs = self.parse_expr_checked(true)?;
+        if let Some(op) = assign_op_from_token(self.peek_kind()) {
+            self.advance_span();
+            let rhs = self.parse_expr_checked(true)?;
+            let span = Span::new(lhs.span.start, rhs.span.end);
+            Some(Stmt {
+                kind: StmtKind::Assign {
+                    target: lhs,
+                    op,
+                    value: rhs,
+                },
+                span,
+            })
+        } else {
+            let span = lhs.span;
+            Some(Stmt {
+                kind: StmtKind::Expr(lhs),
+                span,
+            })
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_dangling_else(&mut self) {
+        let kw = self.advance_span();
+        self.push_error(
+            SyntaxError::new("`else` goes on the same line as `}`", kw)
+                .with_fix("write `} else {` on one line"),
+        );
+        if self.at(&TokenKind::If) {
+            let _ = self.parse_if_stmt();
+        } else if self.at(&TokenKind::LBrace) {
+            self.skip_balanced_braces();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_reserved_keyword_stmt(&mut self) {
+        let kw = self.advance();
+        let desc = describe_token(&kw.kind);
+        if matches!(self.peek_kind(), TokenKind::ColonEq | TokenKind::Eq) {
+            self.push_error(
+                SyntaxError::new(
+                    format!("{desc} is a reserved keyword and cannot be used as a variable name"),
+                    kw.span,
+                )
+                .with_fix("choose a different variable name"),
+            );
+        } else {
+            self.push_error(
+                SyntaxError::new(
+                    format!("{desc} is a reserved keyword and cannot be used here"),
+                    kw.span,
+                )
+                .with_fix(format!("remove or replace {desc}")),
+            );
+        }
+        self.sync_to_statement_end();
+    }
+
+    #[inline(never)]
+    fn parse_mut_local_decl(&mut self) -> Option<Stmt> {
+        let kw = self.advance_span();
+        if matches!(self.peek_kind(), TokenKind::Ident(_))
+            && matches!(self.peek_kind_at(1), TokenKind::Colon)
+        {
+            self.report_typed_local_decl(Some(kw), true);
+            return None;
+        }
+        let name = self.expect_ident("a variable name after `mut`")?;
+        if self.at(&TokenKind::Eq) {
+            let eq_span = self.advance_span();
+            let value = self.parse_expr_checked(true)?;
+            let val_text = self.slice(value.span).to_string();
+            let full_span = Span::new(kw.start, value.span.end);
+            self.push_error(
+                SyntaxError::new("use `:=` to declare a new variable", eq_span)
+                    .with_fix(format!("write `mut {} := {val_text}`", name.name)),
+            );
+            return Some(Stmt {
+                kind: StmtKind::LocalDecl {
+                    mutable: true,
+                    name,
+                    value,
+                },
+                span: full_span,
+            });
+        }
+        self.expect(&TokenKind::ColonEq, "`:=`")?;
+        let value = self.parse_expr_checked(true)?;
+        let span = Span::new(kw.start, value.span.end);
+        Some(Stmt {
+            kind: StmtKind::LocalDecl {
+                mutable: true,
+                name,
+                value,
+            },
+            span,
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_typed_local_decl(&mut self, mut_span: Option<Span>, is_mut: bool) {
+        let name_span = self.advance_span();
+        let name_text = self.slice(name_span).to_string();
+        let start = mut_span.map_or(name_span.start, |s| s.start);
+        let _ = self.eat_span(&TokenKind::Colon);
+        let err_before = self.errors.len();
+        let ty_end = self.parse_type().map_or(name_span.end, |t| t.span.end);
+        self.errors.truncate(err_before);
+        let mut full_end = ty_end;
+        let val_text = if self.eat_span(&TokenKind::Eq).is_some()
+            || self.eat_span(&TokenKind::ColonEq).is_some()
+        {
+            let val_start = self.current().span.start;
+            let mut val_end = val_start;
+            let mut paren = 0usize;
+            let mut bracket = 0usize;
+            let mut brace = 0usize;
+            while !self.at_eof() {
+                match self.peek_kind() {
+                    TokenKind::LParen => paren += 1,
+                    TokenKind::RParen => paren = paren.saturating_sub(1),
+                    TokenKind::LBracket => bracket += 1,
+                    TokenKind::RBracket => bracket = bracket.saturating_sub(1),
+                    TokenKind::LBrace => brace += 1,
+                    TokenKind::RBrace if brace == 0 && paren == 0 && bracket == 0 => break,
+                    TokenKind::RBrace => brace = brace.saturating_sub(1),
+                    TokenKind::Newline if brace == 0 && paren == 0 && bracket == 0 => break,
+                    _ => {}
+                }
+                val_end = self.advance_span().end;
+            }
+            full_end = val_end.max(ty_end);
+            let s = self.slice(Span::new(val_start, val_end)).trim();
+            if s.is_empty() {
+                "value".to_string()
+            } else {
+                s.to_string()
+            }
+        } else {
+            self.sync_to_statement_end();
+            "value".to_string()
+        };
+
+        let fix = if is_mut {
+            format!("write `mut {name_text} := {val_text}`")
+        } else {
+            format!("write `{name_text} := {val_text}`")
+        };
+        self.push_error(
+            SyntaxError::new(
+                "local variables do not take a type; the type comes from the value",
+                Span::new(start, full_end),
+            )
+            .with_label("this declaration form does not exist")
+            .with_fix(fix),
+        );
+    }
+
+    #[inline(never)]
+    fn parse_defer_stmt(&mut self) -> Option<Stmt> {
+        let kw = self.expect(&TokenKind::Defer, "`defer`")?;
+        if matches!(self.peek_kind(), TokenKind::ColonEq | TokenKind::Eq) {
+            self.push_error(
+                SyntaxError::new(
+                    "`defer` is a keyword and cannot be used as a variable name",
+                    kw,
+                )
+                .with_fix("choose a different variable name"),
+            );
+            self.sync_to_statement_end();
+            return None;
+        }
+        if matches!(
+            self.peek_kind(),
+            TokenKind::Newline
+                | TokenKind::RBrace
+                | TokenKind::Case
+                | TokenKind::Default
+                | TokenKind::Eof
+        ) {
+            self.push_error(
+                SyntaxError::new("expected a statement or `{ ... }` after `defer`", kw)
+                    .with_fix("write `defer cleanup()` or `defer { ... }`"),
+            );
+            return None;
+        }
+        let body = if self.at(&TokenKind::LBrace) {
+            self.parse_block()?
+        } else {
+            let stmt = self.parse_stmt_in_block()?;
+            let stmt_span = stmt.span;
+            Block {
+                stmts: vec![stmt],
+                span: stmt_span,
+            }
+        };
+        let span = Span::new(kw.start, body.span.end);
+        Some(Stmt {
+            kind: StmtKind::Defer(Box::new(body)),
+            span,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_with_stmt(&mut self) -> Option<Stmt> {
+        let kw = self.expect(&TokenKind::With, "`with`")?;
+        if matches!(self.peek_kind(), TokenKind::ColonEq | TokenKind::Eq) {
+            self.push_error(
+                SyntaxError::new(
+                    "`with` is a reserved keyword and cannot be used as a variable name",
+                    kw,
+                )
+                .with_fix("choose a different variable name"),
+            );
+            self.sync_to_statement_end();
+            return None;
+        }
+        let mutable = self.eat_span(&TokenKind::Mut).is_some();
+        let name = self.expect_ident("a loan variable name in `with`")?;
+        self.expect(&TokenKind::ColonEq, "`:=` in `with`")?;
+        let allow_struct_lit = self.looks_like_with_struct_lit();
+        let value = self.parse_expr_checked(allow_struct_lit)?;
+        let body = self.parse_block()?;
+        let span = Span::new(kw.start, body.span.end);
+        Some(Stmt {
+            kind: StmtKind::With(Box::new(WithStmt {
+                mutable,
+                name,
+                value,
+                body,
+                span,
+            })),
+            span,
+        })
+    }
+
+    fn looks_like_with_struct_lit(&self) -> bool {
+        if !matches!(self.peek_kind(), TokenKind::Ident(_)) {
+            return false;
+        }
+        let mut idx = 1;
+        // Skip optional generic args `[...]`
+        if matches!(self.peek_kind_at(idx), TokenKind::LBracket) {
+            let mut bdepth = 0usize;
+            while let Some(tok) = self.tokens.get(self.pos + idx) {
+                match tok.kind {
+                    TokenKind::LBracket => bdepth += 1,
+                    TokenKind::RBracket => {
+                        bdepth -= 1;
+                        idx += 1;
+                        if bdepth == 0 {
+                            break;
+                        }
+                        continue;
+                    }
+                    TokenKind::Newline | TokenKind::Eof => return false,
+                    _ => {}
+                }
+                idx += 1;
+            }
+        }
+        if !matches!(self.peek_kind_at(idx), TokenKind::LBrace) {
+            return false;
+        }
+        let mut inner = idx + 1;
+        while matches!(self.peek_kind_at(inner), TokenKind::Newline) {
+            inner += 1;
+        }
+        if matches!(self.peek_kind_at(inner), TokenKind::Ident(_))
+            && matches!(self.peek_kind_at(inner + 1), TokenKind::Colon)
+        {
+            return true;
+        }
+        // Check if matching `{ ... }` is followed by `{` (the `with` block body).
+        let mut depth = 0usize;
+        while let Some(tok) = self.tokens.get(self.pos + idx) {
+            match tok.kind {
+                TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return matches!(self.peek_kind_at(idx + 1), TokenKind::LBrace);
+                    }
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            idx += 1;
+        }
+        false
+    }
+
+    #[inline(never)]
+    fn parse_assert_stmt(&mut self, is_test: bool) -> Option<Stmt> {
+        let start = self.advance_span().start;
+        if is_test {
+            // consume `assert` after `test`
+            self.advance_span();
+        }
+        let lparen = self.expect(&TokenKind::LParen, "`(` after `assert`")?;
+        let cond = self.parse_expr_checked(true)?;
+        let rparen = self.expect_closing(
+            &TokenKind::RParen,
+            "`(`",
+            "`)`",
+            lparen,
+            "`assert` opened here",
+        )?;
+        Some(Stmt {
+            kind: StmtKind::Assert {
+                is_test,
+                cond: Box::new(cond),
+            },
+            span: Span::new(start, rparen.end),
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_foreign_var_decl(&mut self) {
+        let kw_span = self.advance_span();
+        let kw = self.slice(kw_span).to_string();
+        let is_mut = self.eat_span(&TokenKind::Mut).is_some();
+        let name_text = match self.peek_kind() {
+            TokenKind::Ident(_) => {
+                let s = self.advance_span();
+                self.slice(s).to_string()
+            }
+            _ => "x".to_string(),
+        };
+
+        if self.eat_span(&TokenKind::Colon).is_some() {
+            let _ = self.parse_type();
+        }
+
+        let val_text = if self.eat_span(&TokenKind::Eq).is_some()
+            || self.eat_span(&TokenKind::ColonEq).is_some()
+        {
+            let val_start = self.current().span.start;
+            let mut val_end = val_start;
+            while !matches!(
+                self.peek_kind(),
+                TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
+            ) {
+                val_end = self.advance_span().end;
+            }
+            let s = self.slice(Span::new(val_start, val_end)).trim();
+            if s.is_empty() {
+                "value".to_string()
+            } else {
+                s.to_string()
+            }
+        } else {
+            self.sync_to_statement_end();
+            "value".to_string()
+        };
+
+        let fix = if is_mut {
+            format!("write `mut {name_text} := {val_text}`")
+        } else {
+            format!("write `{name_text} := {val_text}`")
+        };
+
+        self.push_error(
+            SyntaxError::new(format!("`{kw}` is not a keyword"), kw_span).with_fix(fix),
+        );
+    }
+
+    fn looks_like_while_loop(&self) -> bool {
+        if matches!(
+            self.peek_kind_at(1),
+            TokenKind::ColonEq
+                | TokenKind::Eq
+                | TokenKind::PlusEq
+                | TokenKind::MinusEq
+                | TokenKind::Dot
+                | TokenKind::LBracket
+                | TokenKind::Newline
+                | TokenKind::RBrace
+                | TokenKind::Eof
+        ) {
+            return false;
+        }
+        let mut i = 1;
+        while let Some(tok) = self.tokens.get(self.pos + i) {
+            match tok.kind {
+                TokenKind::LBrace => return true,
+                TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof => return false,
+                _ => i += 1,
+            }
+        }
+        false
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_while_loop(&mut self) {
+        let kw_span = self.advance_span();
+        let cond_start = self.current().span.start;
+        let mut cond_end = cond_start;
+        while !matches!(
+            self.peek_kind(),
+            TokenKind::LBrace | TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
+        ) {
+            cond_end = self.advance_span().end;
+        }
+        let cond_text = self.slice(Span::new(cond_start, cond_end)).trim();
+        let fix = if cond_text.is_empty() {
+            "write `for cond { ... }`".to_string()
+        } else {
+            format!("write `for {cond_text} {{ ... }}`")
+        };
+        self.push_error(SyntaxError::new("`while` is not a keyword", kw_span).with_fix(fix));
+        if self.at(&TokenKind::LBrace) {
+            self.skip_balanced_braces();
+        }
+    }
+
+    /// Parses `if ... { ... } else if ... { ... } else { ... }` iteratively in a loop
+    /// so thousands of chained `else if` branches never overflow the call stack.
+    fn parse_if_stmt(&mut self) -> Option<IfStmt> {
+        let first_kw = self.expect(&TokenKind::If, "`if`")?;
+        let cond = self.parse_expr_checked(false)?;
+        let body = self.parse_block()?;
+        let first_span = Span::new(first_kw.start, body.span.end);
+        let mut end = body.span.end;
+
+        let mut branches = vec![IfBranch {
+            cond,
+            body,
+            span: first_span,
+        }];
+        let mut else_block = None;
+
+        while self.eat_span(&TokenKind::Else).is_some() {
+            if let Some(if_kw) = self.eat_span(&TokenKind::If) {
+                let branch_cond = self.parse_expr_checked(false)?;
+                let branch_body = self.parse_block()?;
+                end = branch_body.span.end;
+                branches.push(IfBranch {
+                    cond: branch_cond,
+                    body: branch_body,
+                    span: Span::new(if_kw.start, end),
+                });
+            } else {
+                let blk = self.parse_block()?;
+                end = blk.span.end;
+                else_block = Some(blk);
+                break;
+            }
+        }
+
+        Some(IfStmt {
+            branches,
+            else_block,
+            span: Span::new(first_kw.start, end),
+        })
+    }
+
+    fn parse_for_stmt(&mut self) -> Option<ForStmt> {
+        let kw = self.expect(&TokenKind::For, "`for`")?;
+        let kind = if self.at(&TokenKind::LBrace) {
+            ForKind::Infinite
+        } else if self.at(&TokenKind::Mut) {
+            self.advance_span();
+            let binding = self.expect_ident("a loop variable name after `mut`")?;
+            self.expect(&TokenKind::In, "`in`")?;
+            let iter = self.parse_expr_checked(false)?;
+            ForKind::ForIn {
+                mutable: true,
+                binding,
+                iter,
+            }
+        } else if matches!(self.peek_kind(), TokenKind::Ident(_))
+            && matches!(self.peek_kind_at(1), TokenKind::In)
+        {
+            let binding = self.expect_ident("a loop variable name")?;
+            self.advance_span(); // `in`
+            let iter = self.parse_expr_checked(false)?;
+            ForKind::ForIn {
+                mutable: false,
+                binding,
+                iter,
+            }
+        } else {
+            let cond = self.parse_expr_checked(false)?;
+            ForKind::While(cond)
+        };
+
+        let body = self.parse_block()?;
+        let span = Span::new(kw.start, body.span.end);
+        Some(ForStmt { kind, body, span })
+    }
+}
+
+fn assign_op_from_token(kind: &TokenKind) -> Option<AssignOp> {
+    match kind {
+        TokenKind::Eq => Some(AssignOp::Assign),
+        TokenKind::PlusEq => Some(AssignOp::AddAssign),
+        TokenKind::MinusEq => Some(AssignOp::SubAssign),
+        TokenKind::StarEq => Some(AssignOp::MulAssign),
+        TokenKind::SlashEq => Some(AssignOp::DivAssign),
+        TokenKind::PercentEq => Some(AssignOp::RemAssign),
+        TokenKind::AmpEq => Some(AssignOp::BitAndAssign),
+        TokenKind::PipeEq => Some(AssignOp::BitOrAssign),
+        TokenKind::CaretEq => Some(AssignOp::BitXorAssign),
+        TokenKind::ShlEq => Some(AssignOp::ShlAssign),
+        TokenKind::ShrEq => Some(AssignOp::ShrAssign),
+        _ => None,
+    }
+}

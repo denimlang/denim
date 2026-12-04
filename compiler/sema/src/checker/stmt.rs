@@ -1,0 +1,683 @@
+//! Statement type-checking and control-flow reachability analysis.
+
+use proto_syntax::Span;
+use proto_syntax::ast::{
+    AssignOp, Block, Expr, ExprKind, ForKind, ForStmt, Ident, IfStmt, Stmt, StmtKind, WithStmt,
+};
+
+use crate::diagnostic::SemaError;
+use crate::hir::{
+    HirBlock, HirExpr, HirExprKind, HirForKind, HirIfBranch, HirStmt, HirStmtKind,
+};
+use crate::types::Type;
+
+use super::Checker;
+use super::context::{FnContext, LocalOrigin};
+use super::expr::hir_error;
+
+impl<'a> Checker<'a> {
+    pub(super) fn check_block(
+        &mut self,
+        block: &Block,
+        ctx: &mut FnContext,
+        new_scope: bool,
+    ) -> HirBlock {
+        if new_scope {
+            ctx.push_scope();
+        }
+        let mut stmts = Vec::with_capacity(block.stmts.len());
+        for stmt in &block.stmts {
+            stmts.push(self.check_stmt(stmt, ctx));
+        }
+        if new_scope {
+            ctx.pop_scope();
+        }
+        HirBlock {
+            stmts,
+            span: block.span,
+        }
+    }
+
+    fn check_stmt(&mut self, stmt: &Stmt, ctx: &mut FnContext) -> HirStmt {
+        let kind = match &stmt.kind {
+            StmtKind::LocalDecl {
+                mutable,
+                name,
+                value,
+            } => self.check_local_decl_stmt(*mutable, name, value, stmt.span, ctx),
+            StmtKind::Assign { target, op, value } => {
+                self.check_assign_stmt(target, *op, value, ctx)
+            }
+            StmtKind::If(if_stmt) => self.check_if_stmt(if_stmt, ctx),
+            StmtKind::For(for_stmt) => self.check_for_stmt(for_stmt, ctx),
+            StmtKind::Switch(sw) => {
+                HirStmtKind::Switch(Box::new(self.check_switch(sw, None, false, ctx)))
+            }
+            StmtKind::Defer(blk) => {
+                let saved_loop = ctx.loop_depth;
+                ctx.loop_depth = 0;
+                ctx.defer_depth += 1;
+                let hir_blk = self.check_block(blk, ctx, true);
+                ctx.defer_depth -= 1;
+                ctx.loop_depth = saved_loop;
+                HirStmtKind::Defer(hir_blk)
+            }
+            StmtKind::With(w) => self.check_with_stmt(w, ctx),
+            StmtKind::Assert { is_test, cond } => {
+                let hir_cond = self.check_bool_condition(cond, "assert", ctx);
+                self.check_assert_purity(&hir_cond);
+                HirStmtKind::Assert {
+                    is_test: *is_test,
+                    cond: hir_cond,
+                }
+            }
+            StmtKind::Return(opt_expr) => self.check_return_stmt(opt_expr.as_ref(), stmt.span, ctx),
+            StmtKind::Break => self.check_loop_jump_stmt("break", HirStmtKind::Break, stmt.span, ctx),
+            StmtKind::Continue => {
+                self.check_loop_jump_stmt("continue", HirStmtKind::Continue, stmt.span, ctx)
+            }
+            StmtKind::Expr(expr) => self.check_expr_stmt(expr, ctx),
+        };
+
+        HirStmt {
+            kind,
+            span: stmt.span,
+        }
+    }
+
+    fn check_local_decl_stmt(
+        &mut self,
+        mutable: bool,
+        name: &Ident,
+        value: &Expr,
+        stmt_span: Span,
+        ctx: &mut FnContext,
+    ) -> HirStmtKind {
+        let mut dup_decl = false;
+        if name.name == "_" && mutable {
+            self.errors.push(
+                SemaError::new("cannot mark `_` as `mut`", name.span)
+                    .with_fix("write `_ := ...` without `mut`"),
+            );
+        } else if name.name != "_"
+            && let Some(prev_id) = ctx.lookup_current_scope(&name.name)
+        {
+            dup_decl = true;
+            ctx.mark_used(prev_id);
+            let prev_span = ctx.locals[prev_id.0].span;
+            self.errors.push(
+                SemaError::new(
+                    format!("`{}` is already declared in this scope", name.name),
+                    name.span,
+                )
+                .with_secondary(prev_span, "first declared here")
+                .with_fix(format!(
+                    "reassign it with `{} = ...` or choose a different name",
+                    name.name
+                )),
+            );
+        }
+
+        let hir_val = self.check_expr(value, None, ctx);
+        let ty = if hir_val.ty == Type::Void {
+            if name.name != "_" {
+                let val_text = self.slice(value.span).to_string();
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "cannot store the result of a function that returns nothing in `{}`",
+                            name.name
+                        ),
+                        value.span,
+                    )
+                    .with_fix(format!("call `{val_text}` on its own line without `:=`")),
+                );
+            }
+            Type::Error
+        } else {
+            hir_val.ty.clone()
+        };
+
+        if mutable
+            && Self::type_is_or_opt_view(&ty)
+            && !self.expr_is_writable_view_source(&hir_val, ctx)
+        {
+            self.errors.push(
+                SemaError::new(format!("cannot bind read-only view to `mut {}`", name.name), stmt_span)
+                    .with_note("writable `mut` views require a `mut` source buffer; returned views are always read-only")
+                    .with_fix(format!(
+                        "declare `{}` without `mut`, or slice a `mut` variable",
+                        name.name
+                    )),
+            );
+        }
+
+        let local = ctx.declare(name.name.clone(), mutable, ty, name.span);
+        if mutable {
+            ctx.set_decl_span(local, Span::new(stmt_span.start, name.span.end));
+        }
+        if dup_decl {
+            ctx.mark_used(local);
+        }
+        HirStmtKind::LocalDecl {
+            local,
+            mutable,
+            value: hir_val,
+        }
+    }
+
+    fn check_assign_stmt(
+        &mut self,
+        target: &Expr,
+        op: AssignOp,
+        value: &Expr,
+        ctx: &mut FnContext,
+    ) -> HirStmtKind {
+        // Plain assignment `x = v` does not count as reading `x` (unless `x` is a `for mut` binding).
+        let saved_used = if op == AssignOp::Assign
+            && let ExprKind::Ident(id) = &target.kind
+            && let Some(lid) = ctx.lookup(&id.name)
+            && ctx.local_origins[lid.0] != LocalOrigin::ForMut
+        {
+            Some((lid, ctx.local_used[lid.0]))
+        } else {
+            None
+        };
+        let hir_target = self.check_expr(target, None, ctx);
+        if let Some((lid, was_used)) = saved_used {
+            ctx.local_used[lid.0] = was_used;
+            ctx.mark_written(lid);
+        }
+        if !hir_target.ty.is_error()
+            && let Err(err) = self.check_place_mutability(&hir_target, ctx)
+        {
+            if let HirExprKind::Local(lid) = hir_target.kind {
+                ctx.mark_used(lid);
+            }
+            self.errors.push(*err);
+        }
+        self.mark_capture_mutated(&hir_target, ctx);
+
+        let target_ty = hir_target.ty.clone();
+        let hir_val = self.check_assign_rhs(target.span, &target_ty, op, value, ctx);
+        HirStmtKind::Assign {
+            target: hir_target,
+            op,
+            value: hir_val,
+        }
+    }
+
+    fn check_assign_rhs(
+        &mut self,
+        target_span: Span,
+        target_ty: &Type,
+        op: AssignOp,
+        value: &Expr,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        match op {
+            AssignOp::Assign => {
+                let v = self.check_expr(value, Some(target_ty), ctx);
+                let coerced = self.coerce_or_error(v, target_ty);
+                if Self::type_is_or_opt_view(target_ty)
+                    && !self.expr_is_writable_view_source(&coerced, ctx)
+                {
+                    self.errors.push(
+                        SemaError::new(
+                            "cannot assign a read-only view to a `mut` view variable",
+                            value.span,
+                        )
+                        .with_note("writable `mut` views require a `mut` source buffer; returned views are always read-only")
+                        .with_fix("assign a slice of a `mut` buffer, or use a read-only binding"),
+                    );
+                }
+                coerced
+            }
+            AssignOp::ShlAssign | AssignOp::ShrAssign => {
+                if !target_ty.is_error() && target_ty.as_int().is_none() {
+                    self.errors.push(SemaError::new(
+                        format!(
+                            "`{}` only works on integers, got `{}`",
+                            op.as_str(),
+                            self.type_name(target_ty)
+                        ),
+                        target_span,
+                    ));
+                }
+                let rhs = self.check_expr(value, None, ctx);
+                if !rhs.ty.is_error() {
+                    if rhs.ty.as_int().is_none() {
+                        self.errors.push(SemaError::new(
+                            format!(
+                                "shift count must be an integer, got `{}`",
+                                self.type_name(&rhs.ty)
+                            ),
+                            value.span,
+                        ));
+                    } else if let Some(target_k) = target_ty.as_int() {
+                        self.check_const_shift_count(target_k, &rhs);
+                    }
+                }
+                rhs
+            }
+            AssignOp::AddAssign
+            | AssignOp::SubAssign
+            | AssignOp::MulAssign
+            | AssignOp::DivAssign
+            | AssignOp::RemAssign
+            | AssignOp::BitAndAssign
+            | AssignOp::BitOrAssign
+            | AssignOp::BitXorAssign => {
+                if !target_ty.is_error() && target_ty.as_int().is_none() {
+                    self.errors.push(SemaError::new(
+                        format!(
+                            "`{}` only works on integers, got `{}`",
+                            op.as_str(),
+                            self.type_name(target_ty)
+                        ),
+                        target_span,
+                    ));
+                    self.check_expr(value, None, ctx)
+                } else {
+                    let v = self.check_expr(value, Some(target_ty), ctx);
+                    let coerced = self.coerce_or_error(v, target_ty);
+                    if matches!(op, AssignOp::DivAssign | AssignOp::RemAssign)
+                        && self.eval_hir_const_int(&coerced) == Some(0)
+                    {
+                        let msg = if matches!(op, AssignOp::DivAssign) {
+                            "division by zero"
+                        } else {
+                            "remainder by zero"
+                        };
+                        self.errors.push(
+                            SemaError::new(msg, value.span).with_fix("use a non-zero divisor"),
+                        );
+                    }
+                    coerced
+                }
+            }
+        }
+    }
+
+    fn check_with_stmt(&mut self, w: &WithStmt, ctx: &mut FnContext) -> HirStmtKind {
+        let hir_val = self.check_expr(&w.value, None, ctx);
+        if w.mutable
+            && !hir_val.ty.is_error()
+            && !matches!(hir_val.kind, HirExprKind::StructLit { .. })
+            && let Err(err) = self.check_place_mutability(&hir_val, ctx)
+        {
+            self.errors.push(*err);
+        }
+        if w.mutable {
+            self.mark_capture_mutated(&hir_val, ctx);
+        }
+        ctx.push_scope();
+        let origin = if w.mutable {
+            LocalOrigin::ForMut
+        } else {
+            LocalOrigin::Other
+        };
+        let local = ctx.declare_with_origin(
+            w.name.name.clone(),
+            w.mutable,
+            hir_val.ty.clone(),
+            w.name.span,
+            origin,
+        );
+        let body = self.check_block(&w.body, ctx, false);
+        ctx.pop_scope();
+        HirStmtKind::With {
+            local,
+            mutable: w.mutable,
+            value: hir_val,
+            body,
+        }
+    }
+
+    fn check_return_stmt(
+        &mut self,
+        opt_expr: Option<&Expr>,
+        stmt_span: Span,
+        ctx: &mut FnContext,
+    ) -> HirStmtKind {
+        if ctx.defer_depth > 0 {
+            self.errors.push(
+                SemaError::new("`return` is not allowed inside `defer`", stmt_span)
+                    .with_fix("remove `return` from the deferred block"),
+            );
+            if let Some(expr) = opt_expr {
+                let _ = self.check_expr(expr, None, ctx);
+            }
+            return HirStmtKind::Return(None);
+        }
+
+        let expected_ret = ctx.return_type.clone();
+        match (opt_expr, &expected_ret) {
+            (None, Type::Void | Type::Error) => HirStmtKind::Return(None),
+            (None, _) => {
+                let ty_name = self.type_name(&expected_ret);
+                self.errors.push(
+                    SemaError::new(format!("`return` needs a `{ty_name}` value"), stmt_span)
+                        .with_fix(format!("write `return <value>` of type `{ty_name}`")),
+                );
+                HirStmtKind::Return(None)
+            }
+            (Some(expr), Type::Void) => {
+                let hir_e = self.check_expr(expr, None, ctx);
+                if !hir_e.ty.is_error() {
+                    let found_name = self.type_name(&hir_e.ty);
+                    self.errors.push(
+                        SemaError::new("this function does not return a value", expr.span)
+                            .with_fix(format!(
+                                "write `return` alone, or add `-> {found_name}` to the function signature"
+                            )),
+                    );
+                }
+                HirStmtKind::Return(Some(hir_e))
+            }
+            (Some(expr), _) => {
+                let hir_e = self.check_expr(expr, Some(&expected_ret), ctx);
+                let coerced = self.coerce_or_error(hir_e, &expected_ret);
+                HirStmtKind::Return(Some(coerced))
+            }
+        }
+    }
+
+    fn check_loop_jump_stmt(
+        &mut self,
+        kw: &str,
+        kind: HirStmtKind,
+        span: Span,
+        ctx: &FnContext,
+    ) -> HirStmtKind {
+        if ctx.loop_depth == 0 {
+            if ctx.defer_depth > 0 {
+                self.errors.push(
+                    SemaError::new(format!("`{kw}` is not allowed inside `defer`"), span)
+                        .with_fix(format!("remove `{kw}` from the deferred block")),
+                );
+            } else {
+                self.errors.push(
+                    SemaError::new(format!("`{kw}` can only be used inside a `for` loop"), span)
+                        .with_fix(format!("remove `{kw}` or move it inside a `for` loop")),
+                );
+            }
+        }
+        kind
+    }
+
+    fn check_expr_stmt(&mut self, expr: &Expr, ctx: &mut FnContext) -> HirStmtKind {
+        let errs_before = self.errors.len();
+        let hir_e = self.check_expr(expr, None, ctx);
+        if self.errors.len() == errs_before && !hir_e.ty.is_error() {
+            let expr_text = self.slice(expr.span).to_string();
+            if matches!(hir_e.ty, Type::Result { .. }) {
+                self.errors.push(
+                    SemaError::new(
+                        "this `Result` is ignored and its error would be lost",
+                        expr.span,
+                    )
+                    .with_fix(format!(
+                        "handle it with `?`, `or`, or `switch`, or discard it with `_ := {expr_text}`"
+                    )),
+                );
+            } else {
+                let allowed_stmt = matches!(
+                    hir_e.kind,
+                    HirExprKind::Call { .. }
+                        | HirExprKind::CallIndirect { .. }
+                        | HirExprKind::MethodCall { .. }
+                        | HirExprKind::Panic { .. }
+                        | HirExprKind::Switch(_)
+                        | HirExprKind::Error
+                ) || (matches!(
+                    hir_e.kind,
+                    HirExprKind::Try { .. } | HirExprKind::Or { .. }
+                ) && matches!(hir_e.ty, Type::Void | Type::Never | Type::Error));
+                if !allowed_stmt {
+                    let looks_like_return = !matches!(ctx.return_type, Type::Void | Type::Error)
+                        && !hir_e.ty.is_error()
+                        && !hir_e.ty.is_never()
+                        && self.can_assign_or_widen(&hir_e.ty, &ctx.return_type);
+                    if looks_like_return {
+                        if !ctx.reported_implicit_return {
+                            ctx.reported_implicit_return = true;
+                            self.errors.push(
+                                SemaError::new(
+                                    format!("`{expr_text}` is computed but not returned"),
+                                    expr.span,
+                                )
+                                .with_fix(format!("write `return {expr_text}`")),
+                            );
+                        }
+                    } else if !ctx.reported_implicit_return {
+                        self.errors.push(
+                            SemaError::new("this value is computed and never used", expr.span)
+                                .with_fix(format!(
+                                    "bind it with `_ := {expr_text}` or remove it"
+                                )),
+                        );
+                    }
+                }
+            }
+        }
+        HirStmtKind::Expr(hir_e)
+    }
+
+    fn check_if_stmt(&mut self, if_stmt: &IfStmt, ctx: &mut FnContext) -> HirStmtKind {
+        let mut branches = Vec::with_capacity(if_stmt.branches.len());
+        for br in &if_stmt.branches {
+            let cond = self.check_bool_condition(&br.cond, "if", ctx);
+            let body = self.check_block(&br.body, ctx, true);
+            branches.push(HirIfBranch {
+                cond,
+                body,
+                span: br.span,
+            });
+        }
+        let else_block = if_stmt
+            .else_block
+            .as_ref()
+            .map(|b| self.check_block(b, ctx, true));
+        HirStmtKind::If {
+            branches,
+            else_block,
+        }
+    }
+
+    pub(super) fn check_bool_condition(
+        &mut self,
+        cond: &Expr,
+        kw: &str,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let hir_cond = self.check_expr(cond, Some(&Type::Bool), ctx);
+        if !hir_cond.ty.is_error() && !hir_cond.ty.is_never() && hir_cond.ty != Type::Bool {
+            let cond_text = self.slice(cond.span).to_string();
+            let found = self.type_name(&hir_cond.ty);
+            let fix = if hir_cond.ty.as_int().is_some() {
+                format!("write `{kw} {cond_text} != 0`")
+            } else {
+                format!("use a `bool` expression as the `{kw}` condition")
+            };
+            self.errors.push(
+                SemaError::new(
+                    format!("`{kw}` condition must be `bool`, got `{found}`"),
+                    cond.span,
+                )
+                .with_fix(fix),
+            );
+        }
+        hir_cond
+    }
+
+    fn check_for_stmt(&mut self, for_stmt: &ForStmt, ctx: &mut FnContext) -> HirStmtKind {
+        match &for_stmt.kind {
+            ForKind::Infinite => {
+                ctx.loop_depth += 1;
+                let body = self.check_block(&for_stmt.body, ctx, true);
+                ctx.loop_depth -= 1;
+                HirStmtKind::For {
+                    kind: HirForKind::Infinite,
+                    body,
+                }
+            }
+            ForKind::While(cond) => {
+                let hir_cond = self.check_bool_condition(cond, "for", ctx);
+                ctx.loop_depth += 1;
+                let body = self.check_block(&for_stmt.body, ctx, true);
+                ctx.loop_depth -= 1;
+                HirStmtKind::For {
+                    kind: HirForKind::While(hir_cond),
+                    body,
+                }
+            }
+            ForKind::ForIn {
+                mutable,
+                binding,
+                iter,
+            } => {
+                if let ExprKind::Range {
+                    start,
+                    end,
+                    inclusive,
+                } = &iter.kind
+                {
+                    self.check_for_range_stmt(
+                        *mutable,
+                        binding,
+                        start.as_deref(),
+                        end.as_deref(),
+                        *inclusive,
+                        iter.span,
+                        &for_stmt.body,
+                        ctx,
+                    )
+                } else {
+                    self.check_for_each_stmt(*mutable, binding, iter, &for_stmt.body, ctx)
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_for_range_stmt(
+        &mut self,
+        mutable: bool,
+        binding: &Ident,
+        start: Option<&Expr>,
+        end: Option<&Expr>,
+        inclusive: bool,
+        iter_span: Span,
+        body_ast: &Block,
+        ctx: &mut FnContext,
+    ) -> HirStmtKind {
+        if mutable {
+            self.errors.push(
+                SemaError::new(
+                    format!("cannot mark range loop variable `{}` as `mut`", binding.name),
+                    binding.span,
+                )
+                .with_fix(format!("write `for {} in ...`", binding.name)),
+            );
+        }
+        let (Some(start_e), Some(end_e)) = (start, end) else {
+            self.errors.push(
+                SemaError::new("`for` range needs both a start and an end", iter_span)
+                    .with_fix("write `for i in start..end` or `for i in start..=end`"),
+            );
+            ctx.push_scope();
+            let local = ctx.declare(binding.name.clone(), false, Type::Error, binding.span);
+            ctx.loop_depth += 1;
+            let body = self.check_block(body_ast, ctx, false);
+            ctx.loop_depth -= 1;
+            ctx.pop_scope();
+            return HirStmtKind::For {
+                kind: HirForKind::ForRange {
+                    binding: local,
+                    start: hir_error(iter_span),
+                    end: hir_error(iter_span),
+                    inclusive,
+                },
+                body,
+            };
+        };
+
+        let (hir_start, hir_end, elem_ty) = self.check_int_pair(start_e, end_e, None, "range", ctx);
+        ctx.push_scope();
+        let local = ctx.declare(binding.name.clone(), false, elem_ty, binding.span);
+        if mutable {
+            ctx.mark_used(local);
+        }
+        ctx.loop_depth += 1;
+        let body = self.check_block(body_ast, ctx, false);
+        ctx.loop_depth -= 1;
+        ctx.pop_scope();
+        HirStmtKind::For {
+            kind: HirForKind::ForRange {
+                binding: local,
+                start: hir_start,
+                end: hir_end,
+                inclusive,
+            },
+            body,
+        }
+    }
+
+    fn check_for_each_stmt(
+        &mut self,
+        mutable: bool,
+        binding: &Ident,
+        iter: &Expr,
+        body_ast: &Block,
+        ctx: &mut FnContext,
+    ) -> HirStmtKind {
+        let hir_iter = self.check_expr(iter, None, ctx);
+        let elem_ty = match &hir_iter.ty {
+            Type::Array { elem, .. } | Type::View(elem) | Type::List(elem) => (**elem).clone(),
+            Type::Error => Type::Error,
+            other => {
+                let ty_name = self.type_name(other);
+                self.errors.push(
+                    SemaError::new(format!("cannot loop over `{ty_name}`"), iter.span).with_fix(
+                        "loop over a range `a..b`, an array `[N]T`, a list `[..]T`, or a view `[]T`",
+                    ),
+                );
+                Type::Error
+            }
+        };
+
+        let mut mut_err = false;
+        if mutable
+            && !elem_ty.is_error()
+            && let Err(err) = self.check_place_mutability(&hir_iter, ctx)
+        {
+            mut_err = true;
+            self.errors.push(*err);
+        }
+
+        ctx.push_scope();
+        let origin = if mutable {
+            LocalOrigin::ForMut
+        } else {
+            LocalOrigin::Other
+        };
+        let local =
+            ctx.declare_with_origin(binding.name.clone(), mutable, elem_ty, binding.span, origin);
+        if mut_err {
+            ctx.mark_used(local);
+        }
+        ctx.loop_depth += 1;
+        let body = self.check_block(body_ast, ctx, false);
+        ctx.loop_depth -= 1;
+        ctx.pop_scope();
+        HirStmtKind::For {
+            kind: HirForKind::ForEach {
+                binding: local,
+                mutable,
+                iter: hir_iter,
+            },
+            body,
+        }
+    }
+}

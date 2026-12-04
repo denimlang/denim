@@ -1,0 +1,422 @@
+//! Method call dispatch on user types, static associated calls, and `Out.print`.
+
+use proto_syntax::Span;
+use proto_syntax::ast::{CallArg, Expr, ExprKind, Ident, ParamMode};
+
+use crate::diagnostic::SemaError;
+use crate::hir::{HirCallArg, HirExpr, HirExprKind, HirField, HirMethod};
+use crate::types::{FnId, Type, TypeOwner};
+
+use super::Checker;
+use super::context::{FnContext, ParamSig};
+use super::expr::hir_error;
+
+impl<'a> Checker<'a> {
+    pub(super) fn check_method_call(
+        &mut self,
+        receiver: &Expr,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if let Some(static_res) =
+            self.try_check_static_method_call(receiver, method, args, span, ctx)
+        {
+            return static_res;
+        }
+
+        let hir_recv = self.check_expr(receiver, None, ctx);
+        if hir_recv.ty.is_error() {
+            return hir_error(span);
+        }
+
+        match &hir_recv.ty {
+            Type::Out => self.check_out_method_call(hir_recv, method, args, span, ctx),
+            Type::List(elem) => {
+                let elem_ty = (**elem).clone();
+                self.check_list_method_call(hir_recv, elem_ty, method, args, span, ctx)
+            }
+            Type::Ref(inner) => {
+                let inner_ty = (**inner).clone();
+                self.check_ref_method_call(
+                    hir_recv,
+                    inner_ty,
+                    receiver.span,
+                    method,
+                    args,
+                    span,
+                    ctx,
+                )
+            }
+            Type::Weak(inner) => {
+                let inner_ty = (**inner).clone();
+                self.check_weak_method_call(hir_recv, inner_ty, method, args, span, ctx)
+            }
+            Type::Atomic(inner) => {
+                let inner_ty = (**inner).clone();
+                self.check_atomic_method_call(hir_recv, inner_ty, method, args, span, ctx)
+            }
+            Type::Lock(inner) => {
+                let inner_ty = (**inner).clone();
+                self.check_lock_method_call(hir_recv, inner_ty, method, args, span, ctx)
+            }
+            Type::Struct(sid) => {
+                let owner = TypeOwner::Struct(*sid);
+                let sname = self.struct_names[sid.0].clone();
+                self.check_owner_method_call(
+                    owner,
+                    &sname,
+                    hir_recv,
+                    receiver.span,
+                    method,
+                    args,
+                    span,
+                    ctx,
+                )
+            }
+            Type::Enum(eid) => {
+                let owner = TypeOwner::Enum(*eid);
+                let ename = self.enum_names[eid.0].clone();
+                self.check_owner_method_call(
+                    owner,
+                    &ename,
+                    hir_recv,
+                    receiver.span,
+                    method,
+                    args,
+                    span,
+                    ctx,
+                )
+            }
+            _ => {
+                self.report_missing_method(&hir_recv, receiver.span, method, args);
+                hir_error(span)
+            }
+        }
+    }
+
+    fn try_check_static_method_call(
+        &mut self,
+        receiver: &Expr,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> Option<HirExpr> {
+        let ExprKind::Ident(type_ident) = &receiver.kind else {
+            return None;
+        };
+        if ctx.lookup(&type_ident.name).is_some()
+            || ctx.outer_locals.contains_key(&type_ident.name)
+            || self.const_map.contains_key(&type_ident.name)
+            || self.global_map.contains_key(&type_ident.name)
+        {
+            return None;
+        }
+
+        if type_ident.name == "ref" && method.name == "same" {
+            return Some(self.check_ref_same_call(args, span, ctx));
+        }
+        if type_ident.name == "Atomic" && method.name == "new" {
+            return Some(self.check_atomic_new_call(args, span, ctx));
+        }
+        if type_ident.name == "Lock" && method.name == "new" {
+            return Some(self.check_lock_new_call(args, span, ctx));
+        }
+        if let Some(&eid) = self.enum_map.get(&type_ident.name) {
+            if let Some(v_idx) = self.enum_defs[eid.0]
+                .variants
+                .iter()
+                .position(|v| v.name == method.name)
+            {
+                return Some(self.check_enum_variant_ctor(eid, v_idx, args, span, ctx));
+            }
+            if let Some(&fid) = self
+                .method_map
+                .get(&(TypeOwner::Enum(eid), method.name.clone()))
+            {
+                return Some(self.check_associated_fn_call(
+                    &type_ident.name,
+                    method,
+                    fid,
+                    args,
+                    span,
+                    ctx,
+                ));
+            }
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "enum `{}` has no variant or function named `{}`",
+                        type_ident.name, method.name
+                    ),
+                    method.span,
+                )
+                .with_fix(format!(
+                    "check the variants and `impl {}` methods",
+                    type_ident.name
+                )),
+            );
+            return Some(hir_error(span));
+        }
+        if let Some(&sid) = self.struct_map.get(&type_ident.name) {
+            let Some(&fid) = self
+                .method_map
+                .get(&(TypeOwner::Struct(sid), method.name.clone()))
+            else {
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{}` has no function named `{}`", type_ident.name, method.name),
+                        method.span,
+                    )
+                    .with_fix(format!(
+                        "define `fn {}(...)` inside `impl {}`",
+                        method.name, type_ident.name
+                    )),
+                );
+                return Some(hir_error(span));
+            };
+            return Some(self.check_associated_fn_call(
+                &type_ident.name,
+                method,
+                fid,
+                args,
+                span,
+                ctx,
+            ));
+        }
+        None
+    }
+
+    fn check_associated_fn_call(
+        &mut self,
+        type_name: &str,
+        method: &Ident,
+        fid: FnId,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let sig = self.fn_sigs[fid.0].clone();
+        if sig.receiver.is_some() {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`{type_name}.{}` needs a `{type_name}` value to run on",
+                        method.name
+                    ),
+                    method.span,
+                )
+                .with_fix(format!(
+                    "call `value.{}(...)` on a `{type_name}` value",
+                    method.name
+                )),
+            );
+            return hir_error(span);
+        }
+        let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
+        HirExpr {
+            kind: HirExprKind::Call {
+                callee: fid,
+                args: hir_args,
+            },
+            ty: sig.return_type,
+            span,
+        }
+    }
+
+    fn check_out_method_call(
+        &mut self,
+        hir_recv: HirExpr,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if method.name != "print" {
+            self.errors.push(
+                SemaError::new(format!("`Out` has no method `{}`", method.name), method.span)
+                    .with_fix("write `env.out.print(...)`"),
+            );
+            return hir_error(span);
+        }
+        let hir_args = if args.len() == 1 {
+            let arg = &args[0];
+            if arg.mutable {
+                self.errors.push(
+                    SemaError::new(
+                        "`print` does not change its argument `msg`, so remove `mut` here",
+                        arg.span,
+                    )
+                    .with_fix(format!("write `{}`", self.slice(arg.value.span))),
+                );
+            }
+            self.allow_string_interp = true;
+            let checked = self.check_expr(&arg.value, Some(&Type::String), ctx);
+            self.allow_string_interp = false;
+            let coerced = self.coerce_or_error(checked, &Type::String);
+            vec![HirCallArg {
+                mutable: false,
+                mode: ParamMode::Read,
+                value: coerced,
+                span: arg.span,
+            }]
+        } else {
+            let print_params = [ParamSig {
+                mutable: false,
+                mode: ParamMode::Read,
+                name: "msg".to_string(),
+                ty: Type::String,
+                span: method.span,
+            }];
+            self.check_call_args("print", &print_params, args, span, ctx)
+        };
+        HirExpr {
+            kind: HirExprKind::MethodCall {
+                receiver: Box::new(hir_recv),
+                method: HirMethod::OutPrint,
+                args: hir_args,
+            },
+            ty: Type::Void,
+            span,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_owner_method_call(
+        &mut self,
+        owner: TypeOwner,
+        owner_name: &str,
+        hir_recv: HirExpr,
+        recv_span: Span,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if let Some(&fid) = self.method_map.get(&(owner, method.name.clone())) {
+            let sig = self.fn_sigs[fid.0].clone();
+            let Some(recv) = sig.receiver else {
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`{owner_name}.{}` does not take `self`, so call it on the type",
+                            method.name
+                        ),
+                        method.span,
+                    )
+                    .with_fix(format!("write `{owner_name}.{}(...)`", method.name)),
+                );
+                return hir_error(span);
+            };
+
+            if recv.mutable
+                && let Err(err) = self.check_place_mutability(&hir_recv, ctx)
+            {
+                self.errors.push(
+                    (*err).with_note(format!(
+                        "method `{}` changes `self` and needs `mut self`",
+                        method.name
+                    )),
+                );
+            }
+            if recv.mutable {
+                self.mark_capture_mutated(&hir_recv, ctx);
+            }
+
+            let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
+            HirExpr {
+                kind: HirExprKind::MethodCall {
+                    receiver: Box::new(hir_recv),
+                    method: HirMethod::User(fid),
+                    args: hir_args,
+                },
+                ty: sig.return_type,
+                span,
+            }
+        } else if let TypeOwner::Struct(sid) = owner
+            && let Some((field_idx, field_ty)) = self.struct_defs[sid.0]
+                .fields
+                .iter()
+                .enumerate()
+                .find(|(_, f)| f.name == method.name)
+                .map(|(i, f)| (i, f.ty.clone()))
+            && let Type::Fn {
+                is_mut,
+                params,
+                ret,
+            } = field_ty.clone()
+        {
+            let field_span = recv_span.merge(method.span);
+            let h_callee = HirExpr {
+                kind: HirExprKind::Field {
+                    object: Box::new(hir_recv),
+                    field: HirField::StructField(field_idx),
+                },
+                ty: field_ty,
+                span: field_span,
+            };
+            if is_mut {
+                self.check_mut_fn_binding(&h_callee, field_span, true, ctx);
+            }
+            let param_sigs: Vec<ParamSig> = params
+                .iter()
+                .enumerate()
+                .map(|(i, p)| ParamSig {
+                    mutable: p.mode.is_mut(),
+                    mode: p.mode,
+                    name: format!("arg{i}"),
+                    ty: p.ty.clone(),
+                    span: field_span,
+                })
+                .collect();
+            let callee_desc = self.slice(field_span).to_string();
+            let hir_args = self.check_call_args(&callee_desc, &param_sigs, args, span, ctx);
+            HirExpr {
+                kind: HirExprKind::CallIndirect {
+                    callee: Box::new(h_callee),
+                    args: hir_args,
+                },
+                ty: *ret,
+                span,
+            }
+        } else {
+            self.report_missing_method(&hir_recv, recv_span, method, args);
+            hir_error(span)
+        }
+    }
+
+    pub(super) fn report_missing_method(
+        &mut self,
+        hir_recv: &HirExpr,
+        recv_span: Span,
+        method: &Ident,
+        args: &[CallArg],
+    ) {
+        let ty_name = self.type_name(&hir_recv.ty);
+        if self.fn_map.contains_key(&method.name) {
+            let recv_text = self.slice(recv_span);
+            let call_fix = if args.is_empty() {
+                format!("write `{}({recv_text})`", method.name)
+            } else {
+                format!("write `{}({recv_text}, ...)`", method.name)
+            };
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`{ty_name}` has no method `{}`, but a function `{}(...)` exists",
+                        method.name, method.name
+                    ),
+                    method.span,
+                )
+                .with_fix(call_fix),
+            );
+        } else {
+            self.errors.push(SemaError::new(
+                format!("`{ty_name}` has no method `{}`", method.name),
+                method.span,
+            ));
+        }
+    }
+}

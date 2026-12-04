@@ -10,23 +10,23 @@ fn main(env: Env) {
     mut a := 0
     mut b := 0
     switch make_ok_some() {
-    case Ok(Some(xs)):
-        a = xs[0]
-        b = xs[1]
-    case Ok(None):
-        a = -1
-    case Err(_):
-        a = -2
+        case Ok(Some(xs)):
+            a = xs[0]
+            b = xs[1]
+        case Ok(None):
+            a = -1
+        case Err(_):
+            a = -2
     }
 
     mut wild_ok := false
     switch make_ok_some() {
-    case Ok(Some(_)):
-        wild_ok = true
-    case Ok(None):
-        wild_ok = false
-    case Err(_):
-        wild_ok = false
+        case Ok(Some(_)):
+            wild_ok = true
+        case Ok(None):
+            wild_ok = false
+        case Err(_):
+            wild_ok = false
     }
 
     env.out.print("bound={a},{b} wildcard_ok={wild_ok}")

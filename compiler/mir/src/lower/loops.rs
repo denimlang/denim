@@ -1,0 +1,471 @@
+//! Loop lowering (`for`, `for cond`, `for i in a..b`, `for [mut] x in xs`).
+
+use proto_sema::hir::{HirBlock, HirExpr, HirFn, HirForKind};
+use proto_sema::{BinaryOp, IntKind, LocalId, ParamMode, Span};
+
+use crate::ir::{
+    BlockId, CheckFact, CheckKind, IndexContainer, LenContainer, LoanKind, MirLocalId, MirStmt,
+    MirType, Operand, Place, PlaceBase, Projection, Rvalue, Terminator,
+};
+
+use super::{FnBuilder, LoopTargets, lower_type};
+
+impl FnBuilder<'_, '_> {
+    pub(super) fn lower_for_stmt(
+        &mut self,
+        kind: &HirForKind,
+        body: &HirBlock,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        match kind {
+            HirForKind::Infinite => self.lower_infinite_loop(body, hir_fn),
+            HirForKind::While(cond_expr) => self.lower_while_loop(cond_expr, body, hir_fn),
+            HirForKind::ForRange {
+                binding,
+                start,
+                end,
+                inclusive,
+            } => self.lower_for_range(*binding, start, end, *inclusive, body, span, hir_fn),
+            HirForKind::ForEach {
+                binding,
+                mutable,
+                iter,
+            } => self.lower_for_each(*binding, *mutable, iter, body, span, hir_fn),
+        }
+    }
+
+    fn lower_infinite_loop(&mut self, body: &HirBlock, hir_fn: &HirFn) {
+        let header_bb = self.new_block();
+        let exit_bb = self.new_block();
+        self.terminate(Terminator::Goto(header_bb));
+
+        self.switch_to(header_bb);
+        self.loop_stack.push(LoopTargets {
+            break_bb: exit_bb,
+            continue_bb: header_bb,
+            defer_scope_depth: self.defer_scopes.len(),
+        });
+        self.lower_block(body, hir_fn);
+        self.loop_stack.pop();
+        if !self.terminated {
+            self.terminate(Terminator::Goto(header_bb));
+        }
+
+        self.switch_to(exit_bb);
+    }
+
+    fn lower_while_loop(&mut self, cond_expr: &HirExpr, body: &HirBlock, hir_fn: &HirFn) {
+        let header_bb = self.new_block();
+        let body_bb = self.new_block();
+        let exit_bb = self.new_block();
+        self.terminate(Terminator::Goto(header_bb));
+
+        self.switch_to(header_bb);
+        self.current_line = self.line_index.line_of(cond_expr.span.start);
+        let cond = self.lower_expr_operand(cond_expr, hir_fn);
+        if !self.terminated {
+            self.terminate_branch(cond, body_bb, exit_bb);
+        }
+
+        self.switch_to(body_bb);
+        self.loop_stack.push(LoopTargets {
+            break_bb: exit_bb,
+            continue_bb: header_bb,
+            defer_scope_depth: self.defer_scopes.len(),
+        });
+        self.lower_block(body, hir_fn);
+        self.loop_stack.pop();
+        if !self.terminated {
+            self.terminate(Terminator::Goto(header_bb));
+        }
+
+        self.switch_to(exit_bb);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_for_range(
+        &mut self,
+        binding: LocalId,
+        start: &HirExpr,
+        end: &HirExpr,
+        inclusive: bool,
+        body: &HirBlock,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        let info = &hir_fn.locals[binding.0];
+        let elem_ty = lower_type(&info.ty);
+        let elem_k = elem_ty.as_int().unwrap_or(IntKind::Int);
+        let bind_id = self.alloc_local(info.name.clone(), elem_ty.clone(), false, false);
+        self.hir_local_map.insert(binding, (bind_id, false));
+        let end_name = self.source_expr_for_span(end.span);
+        let end_id = self.alloc_temp_named(elem_ty.clone(), end_name);
+
+        let start_op = self.lower_expr_operand(start, hir_fn);
+        self.emit_assign(Place::local(bind_id, elem_ty.clone()), Rvalue::Use(start_op));
+        let end_op = self.lower_expr_operand(end, hir_fn);
+        self.emit_assign(Place::local(end_id, elem_ty.clone()), Rvalue::Use(end_op));
+
+        let header_bb = self.new_block();
+        let body_bb = self.new_block();
+        let step_bb = self.new_block();
+        let exit_bb = self.new_block();
+        self.terminate(Terminator::Goto(header_bb));
+
+        self.switch_to(header_bb);
+        let cond_id = self.alloc_temp(MirType::Bool);
+        let cmp_op = if inclusive { BinaryOp::LtEq } else { BinaryOp::Lt };
+        self.emit_assign(
+            Place::local(cond_id, MirType::Bool),
+            Rvalue::Binary {
+                op: cmp_op,
+                lhs: Operand::Copy(Place::local(bind_id, elem_ty.clone())),
+                rhs: Operand::Copy(Place::local(end_id, elem_ty.clone())),
+                operand_ty: elem_ty.clone(),
+                result_ty: MirType::Bool,
+            },
+        );
+        self.terminate_branch(
+            Operand::Copy(Place::local(cond_id, MirType::Bool)),
+            body_bb,
+            exit_bb,
+        );
+
+        self.switch_to(body_bb);
+        self.loop_stack.push(LoopTargets {
+            break_bb: exit_bb,
+            continue_bb: step_bb,
+            defer_scope_depth: self.defer_scopes.len(),
+        });
+        self.lower_block(body, hir_fn);
+        self.loop_stack.pop();
+        if !self.terminated {
+            self.terminate(Terminator::Goto(step_bb));
+        }
+
+        self.emit_for_range_step(
+            step_bb,
+            header_bb,
+            exit_bb,
+            bind_id,
+            end_id,
+            &elem_ty,
+            elem_k,
+            inclusive,
+            span,
+        );
+        self.switch_to(exit_bb);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_for_range_step(
+        &mut self,
+        step_bb: BlockId,
+        header_bb: BlockId,
+        exit_bb: BlockId,
+        bind_id: MirLocalId,
+        end_id: MirLocalId,
+        elem_ty: &MirType,
+        elem_k: IntKind,
+        inclusive: bool,
+        span: Span,
+    ) {
+        self.switch_to(step_bb);
+        self.current_line = self.line_index.line_of(span.start);
+        if inclusive {
+            // Guard against overflowing `MAX` on the final inclusive iteration.
+            let done_id = self.alloc_temp(MirType::Bool);
+            self.emit_assign(
+                Place::local(done_id, MirType::Bool),
+                Rvalue::Binary {
+                    op: BinaryOp::Eq,
+                    lhs: Operand::Copy(Place::local(bind_id, elem_ty.clone())),
+                    rhs: Operand::Copy(Place::local(end_id, elem_ty.clone())),
+                    operand_ty: elem_ty.clone(),
+                    result_ty: MirType::Bool,
+                },
+            );
+            let inc_bb = self.new_block();
+            self.terminate_branch(
+                Operand::Copy(Place::local(done_id, MirType::Bool)),
+                exit_bb,
+                inc_bb,
+            );
+            self.switch_to(inc_bb);
+        }
+        self.emit_checked_binary(
+            Place::local(bind_id, elem_ty.clone()),
+            BinaryOp::Add,
+            Operand::Copy(Place::local(bind_id, elem_ty.clone())),
+            Operand::ConstInt(1, elem_k),
+            elem_ty.clone(),
+            span,
+        );
+        self.terminate(Terminator::Goto(header_bb));
+    }
+
+    fn lower_for_each(
+        &mut self,
+        binding: LocalId,
+        mutable: bool,
+        iter: &HirExpr,
+        body: &HirBlock,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        let iter_place = self.lower_as_addressable_place(iter, hir_fn);
+        if mutable {
+            self.emit_ref_cow_if_needed(&iter_place);
+        }
+        let extra_view_targets = if matches!(iter_place.base, PlaceBase::Local(id) if self.locals[id.0].is_temp)
+            || matches!(iter_place.ty, MirType::View { .. })
+        {
+            self.extract_view_borrow_places(iter, hir_fn)
+        } else {
+            Vec::new()
+        };
+        let (container, len_container, elem_ty) = for_each_container_info(&iter_place.ty);
+
+        let int_ty = MirType::Int(IntKind::Int);
+        let len_name = self.place_source_name(&iter_place).map(|p| format!("{p}.len"));
+        let len_id = self.alloc_temp_named(int_ty.clone(), len_name);
+        self.emit_assign(
+            Place::local(len_id, int_ty.clone()),
+            Rvalue::Len {
+                place: iter_place.clone(),
+                container: len_container,
+            },
+        );
+        let idx_id = self.alloc_temp(int_ty.clone());
+        self.emit_assign(
+            Place::local(idx_id, int_ty.clone()),
+            Rvalue::Use(Operand::ConstInt(0, IntKind::Int)),
+        );
+
+        let bind_ty = if mutable {
+            MirType::Ptr(Box::new(elem_ty.clone()))
+        } else {
+            elem_ty.clone()
+        };
+        let bind_id = self.alloc_for_each_binding(binding, mutable, &bind_ty, hir_fn);
+        let (for_loan_id, extra_for_loans) = self.start_for_each_loans(
+            bind_id.unwrap_or(len_id),
+            &iter_place,
+            extra_view_targets,
+            mutable,
+            span,
+        );
+
+        let header_bb = self.new_block();
+        let body_bb = self.new_block();
+        let step_bb = self.new_block();
+        let exit_bb = self.new_block();
+        self.terminate(Terminator::Goto(header_bb));
+
+        self.switch_to(header_bb);
+        let cond_id = self.alloc_temp(MirType::Bool);
+        self.emit_assign(
+            Place::local(cond_id, MirType::Bool),
+            Rvalue::Binary {
+                op: BinaryOp::Lt,
+                lhs: Operand::Copy(Place::local(idx_id, int_ty.clone())),
+                rhs: Operand::Copy(Place::local(len_id, int_ty.clone())),
+                operand_ty: int_ty.clone(),
+                result_ty: MirType::Bool,
+            },
+        );
+        self.terminate_branch(
+            Operand::Copy(Place::local(cond_id, MirType::Bool)),
+            body_bb,
+            exit_bb,
+        );
+
+        self.switch_to(body_bb);
+        if let Some(bid) = bind_id {
+            self.emit_for_each_elem_bind(
+                bid,
+                bind_ty,
+                iter_place,
+                idx_id,
+                len_id,
+                elem_ty,
+                container,
+                mutable,
+                span,
+            );
+        }
+
+        self.loop_stack.push(LoopTargets {
+            break_bb: exit_bb,
+            continue_bb: step_bb,
+            defer_scope_depth: self.defer_scopes.len(),
+        });
+        self.lower_block(body, hir_fn);
+        self.loop_stack.pop();
+        if !self.terminated {
+            self.terminate(Terminator::Goto(step_bb));
+        }
+
+        self.emit_for_each_step_and_exit(
+            step_bb,
+            header_bb,
+            exit_bb,
+            idx_id,
+            for_loan_id,
+            extra_for_loans,
+            span,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_for_each_step_and_exit(
+        &mut self,
+        step_bb: BlockId,
+        header_bb: BlockId,
+        exit_bb: BlockId,
+        idx_id: MirLocalId,
+        for_loan_id: u32,
+        extra_for_loans: Vec<u32>,
+        span: Span,
+    ) {
+        let int_ty = MirType::Int(IntKind::Int);
+        self.switch_to(step_bb);
+        self.emit_checked_binary(
+            Place::local(idx_id, int_ty.clone()),
+            BinaryOp::Add,
+            Operand::Copy(Place::local(idx_id, int_ty.clone())),
+            Operand::ConstInt(1, IntKind::Int),
+            int_ty,
+            span,
+        );
+        self.terminate(Terminator::Goto(header_bb));
+
+        self.switch_to(exit_bb);
+        for lid in extra_for_loans.into_iter().rev() {
+            self.emit(MirStmt::LoanEnd(lid));
+        }
+        self.emit(MirStmt::LoanEnd(for_loan_id));
+    }
+
+    fn alloc_for_each_binding(
+        &mut self,
+        binding: LocalId,
+        mutable: bool,
+        bind_ty: &MirType,
+        hir_fn: &HirFn,
+    ) -> Option<MirLocalId> {
+        let info = &hir_fn.locals[binding.0];
+        if info.name == "_" {
+            return None;
+        }
+        let id = self.alloc_local_full(
+            info.name.clone(),
+            bind_ty.clone(),
+            false,
+            false,
+            mutable,
+            if mutable { ParamMode::Mut } else { ParamMode::Read },
+            false,
+            None,
+            info.span,
+        );
+        if !mutable {
+            self.locals[id.0].is_borrowed = true;
+        }
+        self.hir_local_map.insert(binding, (id, mutable));
+        Some(id)
+    }
+
+    fn start_for_each_loans(
+        &mut self,
+        holder_id: MirLocalId,
+        iter_place: &Place,
+        extra_view_targets: Vec<Place>,
+        mutable: bool,
+        span: Span,
+    ) -> (u32, Vec<u32>) {
+        let for_loan_id = self.fresh_loan_id();
+        self.emit(MirStmt::LoanStart {
+            loan_id: for_loan_id,
+            holder: holder_id,
+            target: iter_place.clone(),
+            mutable,
+            kind: LoanKind::For,
+            span,
+            line: self.current_line,
+        });
+        let mut extra_for_loans = Vec::new();
+        for target in extra_view_targets {
+            if target != *iter_place {
+                let lid = self.fresh_loan_id();
+                self.emit(MirStmt::LoanStart {
+                    loan_id: lid,
+                    holder: holder_id,
+                    target,
+                    mutable,
+                    kind: LoanKind::For,
+                    span,
+                    line: self.current_line,
+                });
+                extra_for_loans.push(lid);
+            }
+        }
+        (for_loan_id, extra_for_loans)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_for_each_elem_bind(
+        &mut self,
+        bid: MirLocalId,
+        bind_ty: MirType,
+        mut elem_place: Place,
+        idx_id: MirLocalId,
+        len_id: MirLocalId,
+        elem_ty: MirType,
+        container: IndexContainer,
+        mutable: bool,
+        span: Span,
+    ) {
+        let int_ty = MirType::Int(IntKind::Int);
+        let idx_op = Operand::Copy(Place::local(idx_id, int_ty.clone()));
+        let len_op = Operand::Copy(Place::local(len_id, int_ty));
+        self.emit_check(
+            CheckKind::Bounds,
+            span,
+            CheckFact::InBounds {
+                index: idx_op.clone(),
+                len: len_op,
+            },
+        );
+        elem_place.projections.push(Projection::Index {
+            index: idx_op,
+            elem_ty: elem_ty.clone(),
+            container,
+        });
+        elem_place.ty = elem_ty;
+        let elem_op = if mutable {
+            Operand::AddrOf(elem_place)
+        } else {
+            Operand::Copy(elem_place)
+        };
+        self.emit_assign(Place::local(bid, bind_ty), Rvalue::Use(elem_op));
+    }
+}
+
+fn for_each_container_info(ty: &MirType) -> (IndexContainer, LenContainer, MirType) {
+    match ty {
+        MirType::Array { len, elem } => (
+            IndexContainer::FixedArray(*len),
+            LenContainer::FixedArray(*len),
+            (**elem).clone(),
+        ),
+        MirType::View { elem } => (IndexContainer::View, LenContainer::View, (**elem).clone()),
+        MirType::List { elem } => (IndexContainer::List, LenContainer::List, (**elem).clone()),
+        _ => (
+            IndexContainer::View,
+            LenContainer::View,
+            MirType::Int(IntKind::Int),
+        ),
+    }
+}

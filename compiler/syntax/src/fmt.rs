@@ -246,37 +246,18 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
         }
         ExprKind::Call { callee, args } => {
             collect_expr_edits(source, callee, edits);
-            for arg in args {
-                collect_expr_edits(source, &arg.value, edits);
-            }
-            if let Some(last) = args.last()
-                && let Some(edit) =
-                    ensure_multiline_trailing_comma(source, last.span.end, expr.span.end)
-            {
-                edits.push(edit);
-            }
+            collect_call_arg_edits(source, args, expr.span.end, edits);
         }
         ExprKind::MethodCall { receiver, args, .. } => {
             collect_expr_edits(source, receiver, edits);
-            for arg in args {
-                collect_expr_edits(source, &arg.value, edits);
-            }
-            if let Some(last) = args.last()
-                && let Some(edit) =
-                    ensure_multiline_trailing_comma(source, last.span.end, expr.span.end)
-            {
-                edits.push(edit);
-            }
+            collect_call_arg_edits(source, args, expr.span.end, edits);
         }
         ExprKind::ArrayLit(elems) => {
             for elem in elems {
                 collect_expr_edits(source, elem, edits);
             }
-            if let Some(last) = elems.last()
-                && let Some(edit) =
-                    ensure_multiline_trailing_comma(source, last.span.end, expr.span.end)
-            {
-                edits.push(edit);
+            if let Some(last) = elems.last() {
+                push_multiline_trailing_comma(source, last.span.end, expr.span.end, edits);
             }
         }
         ExprKind::StructLit { ty, fields } => {
@@ -284,11 +265,8 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
             for field in fields {
                 collect_expr_edits(source, &field.value, edits);
             }
-            if let Some(last) = fields.last()
-                && let Some(edit) =
-                    ensure_multiline_trailing_comma(source, last.span.end, expr.span.end)
-            {
-                edits.push(edit);
+            if let Some(last) = fields.last() {
+                push_multiline_trailing_comma(source, last.span.end, expr.span.end, edits);
             }
         }
         ExprKind::If(ie) => {
@@ -314,6 +292,31 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
                 OrFallback::Block { body, .. } => collect_block_edits(source, body, edits),
             }
         }
+    }
+}
+
+fn collect_call_arg_edits(
+    source: &str,
+    args: &[crate::ast::CallArg],
+    container_end: usize,
+    edits: &mut Vec<Edit>,
+) {
+    for arg in args {
+        collect_expr_edits(source, &arg.value, edits);
+    }
+    if let Some(last) = args.last() {
+        push_multiline_trailing_comma(source, last.span.end, container_end, edits);
+    }
+}
+
+fn push_multiline_trailing_comma(
+    source: &str,
+    last_end: usize,
+    container_end: usize,
+    edits: &mut Vec<Edit>,
+) {
+    if let Some(edit) = ensure_multiline_trailing_comma(source, last_end, container_end) {
+        edits.push(edit);
     }
 }
 

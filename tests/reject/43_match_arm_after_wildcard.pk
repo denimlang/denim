@@ -2,7 +2,7 @@
 // error-contains: unreachable switch case
 fn f(x: Option[int]) -> int {
     return switch x {
-    default: 0
-    case None: 1
+        default: 0
+        case None: 1
     }
 }

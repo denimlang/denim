@@ -1,0 +1,737 @@
+//! General expression checking: literals, identifiers, unary ops, `ref`/`weak`, and `if` expressions.
+
+use std::collections::HashSet;
+
+use proto_syntax::Span;
+use proto_syntax::ast::{Expr, ExprKind, Ident, IfExpr, StringPart, UnaryOp};
+
+use crate::diagnostic::SemaError;
+use crate::hir::{
+    HirExpr, HirExprKind, HirIfExpr, HirIfExprBranch, HirStringPart, is_view_type,
+};
+use crate::types::{FnParamType, IntKind, Type};
+
+use super::Checker;
+use super::context::FnContext;
+use super::types::{contains_capability, is_builtin_type_name};
+
+impl<'a> Checker<'a> {
+    pub(super) fn check_expr(
+        &mut self,
+        expr: &Expr,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        match &expr.kind {
+            ExprKind::IntLit(v) => self.check_int_lit(*v, false, expr.span, expected),
+            ExprKind::BoolLit(b) => HirExpr {
+                kind: HirExprKind::BoolLit(*b),
+                ty: Type::Bool,
+                span: expr.span,
+            },
+            ExprKind::StringLit(s) => HirExpr {
+                kind: HirExprKind::StringLit(s.clone()),
+                ty: Type::String,
+                span: expr.span,
+            },
+            ExprKind::StringInterp(parts) => self.check_string_interp_expr(parts, expr.span, ctx),
+            ExprKind::Ident(ident) => self.check_ident_expr(ident, expected, ctx),
+            ExprKind::SelfExpr => self.check_self_expr(expr.span, ctx),
+            ExprKind::Group(inner) => self.check_expr(inner, expected, ctx),
+            ExprKind::Unary { op, expr: inner } => {
+                self.check_unary_expr(*op, inner, expr.span, expected, ctx)
+            }
+            ExprKind::Binary { op, lhs, rhs } => {
+                self.check_binary_expr(*op, lhs, rhs, expr.span, expected, ctx)
+            }
+            ExprKind::Range { .. } => {
+                self.errors.push(
+                    SemaError::new(
+                        "ranges can only be used in `for` loops or slices",
+                        expr.span,
+                    )
+                    .with_fix("use this range in `for i in ...` or `arr[...]`"),
+                );
+                hir_error(expr.span)
+            }
+            ExprKind::Call { callee, args } => {
+                self.check_call_expr(callee, args, expr.span, expected, ctx)
+            }
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+            } => self.check_method_call(receiver, method, args, expr.span, ctx),
+            ExprKind::Field { object, field } => {
+                self.check_field_expr(object, field, expr.span, ctx)
+            }
+            ExprKind::Index { object, index } => {
+                self.check_index_or_slice_expr(object, index, expr.span, ctx)
+            }
+            ExprKind::ArrayLit(elems) => self.check_array_lit(elems, expr.span, expected, ctx),
+            ExprKind::StructLit { ty, fields } => {
+                self.check_struct_or_array_zero_lit(ty, fields, expr.span, ctx)
+            }
+            ExprKind::If(ie) => self.check_if_expr(ie, expected, ctx),
+            ExprKind::Switch(sw) => {
+                let hir_sw = self.check_switch(sw, expected, true, ctx);
+                let ty = hir_sw.result_ty.clone();
+                HirExpr {
+                    kind: HirExprKind::Switch(Box::new(hir_sw)),
+                    ty,
+                    span: expr.span,
+                }
+            }
+            ExprKind::Try(inner) => self.check_try_expr(inner, expr.span, ctx),
+            ExprKind::Or {
+                expr: inner,
+                fallback,
+            } => self.check_or_expr(inner, fallback, expr.span, expected, ctx),
+            ExprKind::Ref(inner) => self.check_ref_expr(inner, expr.span, expected, ctx),
+            ExprKind::Weak(inner) => self.check_weak_expr(inner, expr.span, expected, ctx),
+            ExprKind::Closure(closure) => self.check_closure_expr(closure, expected, ctx),
+        }
+    }
+
+    fn check_string_interp_expr(
+        &mut self,
+        parts: &[StringPart],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let allowed = self.allow_string_interp;
+        self.allow_string_interp = false;
+        let mut hir_parts = Vec::with_capacity(parts.len());
+        for part in parts {
+            match part {
+                StringPart::Literal(s) => hir_parts.push(HirStringPart::Literal(s.clone())),
+                StringPart::Expr(inner) => {
+                    let hir_e = self.check_expr(inner, None, ctx);
+                    if !hir_e.ty.is_error() && !hir_e.ty.is_never() && !hir_e.ty.is_printable() {
+                        let ty_name = self.type_name(&hir_e.ty);
+                        self.errors.push(
+                            SemaError::new(
+                                format!("cannot format `{ty_name}` inside a string"),
+                                inner.span,
+                            )
+                            .with_fix("interpolate an integer, `bool`, or `string` value"),
+                        );
+                    }
+                    hir_parts.push(HirStringPart::Expr(hir_e));
+                }
+            }
+        }
+        if !allowed {
+            let text = self.slice(span);
+            self.errors.push(
+                SemaError::new(
+                    "`{...}` inside text only works in `env.out.print` and `panic` for now",
+                    span,
+                )
+                .with_label("cannot build formatted text into a value yet")
+                .with_fix(format!(
+                    "pass it directly to `env.out.print({text})` or `panic({text})`"
+                )),
+            );
+            return hir_error(span);
+        }
+        HirExpr {
+            kind: HirExprKind::StringInterp(hir_parts),
+            ty: Type::String,
+            span,
+        }
+    }
+
+    fn check_self_expr(&mut self, span: Span, ctx: &FnContext) -> HirExpr {
+        if let (Some(owner), Some(_)) = (ctx.owner, ctx.receiver) {
+            HirExpr {
+                kind: HirExprKind::SelfRef,
+                ty: Self::owner_type(owner),
+                span,
+            }
+        } else {
+            self.errors.push(
+                SemaError::new(
+                    "`self` is only available in methods with a `self` parameter",
+                    span,
+                )
+                .with_fix("add `self` or `mut self` as the first parameter"),
+            );
+            hir_error(span)
+        }
+    }
+
+    fn check_unary_expr(
+        &mut self,
+        op: UnaryOp,
+        inner: &Expr,
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        // Handle negated integer literals directly so `-128` fits in `i8`
+        // and `-9223372036854775808` fits in `i64`/`int`.
+        if op == UnaryOp::Neg
+            && let ExprKind::IntLit(mag) = inner.kind
+        {
+            return self.check_int_lit(mag, true, span, expected);
+        }
+
+        let hir_inner = match op {
+            UnaryOp::Neg | UnaryOp::BitNot => self.check_expr(inner, expected, ctx),
+            UnaryOp::Not => self.check_expr(inner, Some(&Type::Bool), ctx),
+        };
+
+        if hir_inner.ty.is_error() {
+            return hir_error(span);
+        }
+        if hir_inner.ty.is_never() {
+            return hir_inner;
+        }
+
+        match op {
+            UnaryOp::Neg => self.check_unary_neg(hir_inner, inner.span, span),
+            UnaryOp::Not => {
+                if hir_inner.ty == Type::Bool {
+                    HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: UnaryOp::Not,
+                            expr: Box::new(hir_inner),
+                        },
+                        ty: Type::Bool,
+                        span,
+                    }
+                } else {
+                    let inner_text = self.slice(inner.span).to_string();
+                    let found = self.type_name(&hir_inner.ty);
+                    let fix = if hir_inner.ty.as_int().is_some() {
+                        format!(
+                            "write `{inner_text} == 0` for a boolean check, or `~{inner_text}` to flip bits"
+                        )
+                    } else {
+                        "use a `bool` value with `!`".to_string()
+                    };
+                    self.errors.push(
+                        SemaError::new(format!("`!` expects `bool`, got `{found}`"), span)
+                            .with_fix(fix),
+                    );
+                    hir_error(span)
+                }
+            }
+            UnaryOp::BitNot => {
+                if let Some(k) = hir_inner.ty.as_int() {
+                    HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: UnaryOp::BitNot,
+                            expr: Box::new(hir_inner),
+                        },
+                        ty: Type::Int(k),
+                        span,
+                    }
+                } else {
+                    let inner_text = self.slice(inner.span).to_string();
+                    let found = self.type_name(&hir_inner.ty);
+                    let fix = if hir_inner.ty == Type::Bool {
+                        format!("write `!{inner_text}` for boolean NOT")
+                    } else {
+                        "use an integer value with `~`".to_string()
+                    };
+                    self.errors.push(
+                        SemaError::new(format!("`~` expects an integer, got `{found}`"), span)
+                            .with_fix(fix),
+                    );
+                    hir_error(span)
+                }
+            }
+        }
+    }
+
+    fn check_unary_neg(&mut self, hir_inner: HirExpr, inner_span: Span, span: Span) -> HirExpr {
+        match hir_inner.ty.as_int() {
+            Some(k) if k.is_signed() => {
+                if let Some(v) = self.eval_hir_const_int(&hir_inner)
+                    && !v.checked_neg().is_some_and(|n| k.fits_i128(n))
+                {
+                    self.report_const_overflow(k, span);
+                    return hir_error(span);
+                }
+                HirExpr {
+                    ty: Type::Int(k),
+                    kind: HirExprKind::Unary {
+                        op: UnaryOp::Neg,
+                        expr: Box::new(hir_inner),
+                    },
+                    span,
+                }
+            }
+            Some(k) => {
+                let inner_text = self.slice(inner_span);
+                self.errors.push(
+                    SemaError::new(format!("cannot negate unsigned `{}`", k.name()), span).with_fix(
+                        format!("convert to a signed integer first, e.g. `int({inner_text})`"),
+                    ),
+                );
+                hir_error(span)
+            }
+            None => {
+                let found = self.type_name(&hir_inner.ty);
+                self.errors.push(
+                    SemaError::new(format!("cannot negate `{found}`"), span)
+                        .with_fix("unary `-` only works on signed integers"),
+                );
+                hir_error(span)
+            }
+        }
+    }
+
+    fn check_ref_expr(
+        &mut self,
+        inner: &Expr,
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let exp_inner = match expected {
+            Some(Type::Ref(t)) => Some(t.as_ref()),
+            _ => None,
+        };
+        let h_inner = self.check_expr(inner, exp_inner, ctx);
+        if h_inner.ty.is_error() {
+            return hir_error(span);
+        }
+        if is_view_type(&h_inner.ty, &self.struct_defs, &self.enum_defs) {
+            let name = self.type_name(&h_inner.ty);
+            self.errors.push(
+                SemaError::new(format!("cannot store view `{name}` inside `ref`"), span)
+                    .with_fix("use an owned type such as `[..]T` instead of a view"),
+            );
+            return hir_error(span);
+        }
+        if contains_capability(&h_inner.ty, &self.struct_defs, &self.enum_defs) {
+            self.errors.push(
+                SemaError::new("cannot store a capability inside `ref`", span)
+                    .with_fix("pass capabilities explicitly as parameters"),
+            );
+            return hir_error(span);
+        }
+        if self.type_can_reach_mut_fn(&h_inner.ty, false, &mut HashSet::new()) {
+            let name = self.type_name(&h_inner.ty);
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`ref {name}` can form a reference cycle through `Lock` and a closure (`fn(...)`) that would leak memory"
+                    ),
+                    span,
+                )
+                .with_note(
+                    "an `own` closure inside a `Lock` can capture this `ref` and keep it alive forever",
+                )
+                .with_fix("break the cycle with `weak` or store nodes in a `Pool`"),
+            );
+            return hir_error(span);
+        }
+        let inner_ty = h_inner.ty.clone();
+        HirExpr {
+            kind: HirExprKind::Ref(Box::new(h_inner)),
+            ty: Type::Ref(Box::new(inner_ty)),
+            span,
+        }
+    }
+
+    fn check_weak_expr(
+        &mut self,
+        inner: &Expr,
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let exp_ref = match expected {
+            Some(Type::Weak(t)) => Some(Type::Ref(t.clone())),
+            _ => None,
+        };
+        let h_inner = self.check_expr(inner, exp_ref.as_ref(), ctx);
+        if h_inner.ty.is_error() {
+            return hir_error(span);
+        }
+        if let Type::Ref(inner_ty) = h_inner.ty.clone() {
+            HirExpr {
+                kind: HirExprKind::Weak(Box::new(h_inner)),
+                ty: Type::Weak(inner_ty),
+                span,
+            }
+        } else {
+            let found = self.type_name(&h_inner.ty);
+            self.errors.push(
+                SemaError::new(format!("`weak` expects a `ref T` value, got `{found}`"), span)
+                    .with_fix("create a `ref` first with `ref value`"),
+            );
+            hir_error(span)
+        }
+    }
+
+    fn check_int_lit(
+        &mut self,
+        mag: u128,
+        negative: bool,
+        span: Span,
+        expected: Option<&Type>,
+    ) -> HirExpr {
+        let target = expected.and_then(Type::as_int).unwrap_or(IntKind::Int);
+
+        if negative {
+            if !target.is_signed() {
+                self.errors.push(
+                    SemaError::new(
+                        format!("negative number `-{mag}` cannot be `{}`", target.name()),
+                        span,
+                    )
+                    .with_fix("use a signed integer type or a non-negative number"),
+                );
+                return hir_error(span);
+            }
+            if !target.fits_negative(mag) {
+                let mut err = SemaError::new(
+                    format!(
+                        "`-{mag}` does not fit in `{}` ({})",
+                        target.name(),
+                        target.range_desc()
+                    ),
+                    span,
+                );
+                if target == IntKind::Int {
+                    err = err
+                        .with_note("`int` is only guaranteed to be 32 bits")
+                        .with_fix(format!("write `i64(-{mag})`"));
+                } else {
+                    err = err.with_fix("use a wider signed integer type");
+                }
+                self.errors.push(err);
+                return hir_error(span);
+            }
+            let signed_val = -(i128::try_from(mag).unwrap_or(0));
+            HirExpr {
+                kind: HirExprKind::IntLit(signed_val),
+                ty: Type::Int(target),
+                span,
+            }
+        } else {
+            if !target.fits_non_negative(mag) {
+                let mut err = SemaError::new(
+                    format!(
+                        "`{mag}` does not fit in `{}` ({})",
+                        target.name(),
+                        target.range_desc()
+                    ),
+                    span,
+                );
+                if target == IntKind::Int {
+                    err = err
+                        .with_note("`int` is only guaranteed to be 32 bits")
+                        .with_fix(format!("write `i64({mag})`"));
+                } else {
+                    err = err.with_fix("use a wider integer type");
+                }
+                self.errors.push(err);
+                return hir_error(span);
+            }
+            let val = i128::try_from(mag).unwrap_or(0);
+            HirExpr {
+                kind: HirExprKind::IntLit(val),
+                ty: Type::Int(target),
+                span,
+            }
+        }
+    }
+
+    fn check_ident_expr(
+        &mut self,
+        ident: &Ident,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if ident.name == "_" {
+            self.errors.push(
+                SemaError::new("`_` discards a value and cannot be read", ident.span)
+                    .with_fix("give the variable a name instead of `_`"),
+            );
+            return hir_error(ident.span);
+        }
+        if let Some(lid) = ctx.lookup(&ident.name) {
+            ctx.mark_used(lid);
+            let ty = ctx.locals[lid.0].ty.clone();
+            return HirExpr {
+                kind: HirExprKind::Local(lid),
+                ty,
+                span: ident.span,
+            };
+        }
+        if let Some(inner_lid) = ctx.capture_outer(&ident.name, ident.span) {
+            let ty = ctx.locals[inner_lid.0].ty.clone();
+            return HirExpr {
+                kind: HirExprKind::Local(inner_lid),
+                ty,
+                span: ident.span,
+            };
+        }
+        if let Some(&cid) = self.const_map.get(&ident.name) {
+            let ty = self.const_infos[cid.0].ty.clone();
+            return HirExpr {
+                kind: HirExprKind::Const(cid),
+                ty,
+                span: ident.span,
+            };
+        }
+        if let Some(&gid) = self.global_map.get(&ident.name) {
+            let ty = self.global_infos[gid.0].ty.clone();
+            return HirExpr {
+                kind: HirExprKind::Global(gid),
+                ty,
+                span: ident.span,
+            };
+        }
+        if ident.name == "None" {
+            if let Some(Type::Option(inner)) = expected {
+                return HirExpr {
+                    kind: HirExprKind::OptionNone,
+                    ty: Type::Option(inner.clone()),
+                    span: ident.span,
+                };
+            }
+            self.errors.push(
+                SemaError::new("cannot tell what `Option` type `None` has here", ident.span)
+                    .with_fix("use `None` where an `Option[T]` is expected, such as a function returning `-> Option[T]`"),
+            );
+            return hir_error(ident.span);
+        }
+        if let Some(&fid) = self.fn_map.get(&ident.name) {
+            let sig = &self.fn_sigs[fid.0];
+            let fn_ty = Type::Fn {
+                is_mut: false,
+                params: sig
+                    .params
+                    .iter()
+                    .map(|p| FnParamType {
+                        mode: p.mode,
+                        ty: p.ty.clone(),
+                    })
+                    .collect(),
+                ret: Box::new(sig.return_type.clone()),
+            };
+            return HirExpr {
+                kind: HirExprKind::FnRef(fid),
+                ty: fn_ty,
+                span: ident.span,
+            };
+        }
+        self.report_non_value_ident(ident)
+    }
+
+    fn report_non_value_ident(&mut self, ident: &Ident) -> HirExpr {
+        if matches!(ident.name.as_str(), "Some" | "Ok" | "Err") {
+            let fix = if ident.name == "Ok" {
+                "write `Ok(value)` or `Ok()`".to_string()
+            } else {
+                format!("write `{}(value)`", ident.name)
+            };
+            self.errors.push(
+                SemaError::new(
+                    format!("`{}` must be called with parentheses", ident.name),
+                    ident.span,
+                )
+                .with_fix(fix),
+            );
+            return hir_error(ident.span);
+        }
+        if ident.name == "panic" {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{}` is a function, not a value", ident.name),
+                    ident.span,
+                )
+                .with_fix(format!("call it with `{}(...)`", ident.name)),
+            );
+            return hir_error(ident.span);
+        }
+        if self.enum_map.contains_key(&ident.name) {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{}` is an enum type, not a value", ident.name),
+                    ident.span,
+                )
+                .with_fix(format!("pick a variant like `{}.Variant`", ident.name)),
+            );
+            return hir_error(ident.span);
+        }
+        if self.struct_map.contains_key(&ident.name) || is_builtin_type_name(&ident.name) {
+            let fix = if IntKind::from_name(&ident.name).is_some() {
+                format!("convert a value with `{}(...)`", ident.name)
+            } else {
+                format!("create a value with `{}{{...}}`", ident.name)
+            };
+            self.errors.push(
+                SemaError::new(format!("`{}` is a type, not a value", ident.name), ident.span)
+                    .with_fix(fix),
+            );
+            return hir_error(ident.span);
+        }
+
+        self.errors.push(
+            SemaError::new(format!("unknown variable `{}`", ident.name), ident.span)
+                .with_fix(format!(
+                    "declare it with `{} := ...` or check the spelling",
+                    ident.name
+                )),
+        );
+        hir_error(ident.span)
+    }
+
+    fn check_if_expr(
+        &mut self,
+        ie: &IfExpr,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let mut inferred_ty: Option<Type> = expected.cloned();
+        let mut had_error = false;
+        let mut hir_branches = Vec::with_capacity(ie.branches.len());
+
+        for br in &ie.branches {
+            let cond = self.check_bool_condition(&br.cond, "if", ctx);
+            let raw_val = self.check_expr(&br.value, inferred_ty.as_ref(), ctx);
+            let value = if raw_val.ty.is_error() {
+                had_error = true;
+                raw_val
+            } else if raw_val.ty.is_never() {
+                raw_val
+            } else if let Some(target) = &inferred_ty {
+                if target.is_error() {
+                    raw_val
+                } else {
+                    self.coerce_or_error(raw_val, target)
+                }
+            } else {
+                inferred_ty = Some(raw_val.ty.clone());
+                raw_val
+            };
+            hir_branches.push(HirIfExprBranch {
+                cond,
+                value,
+                span: br.span,
+            });
+        }
+
+        let raw_else = self.check_expr(&ie.else_expr, inferred_ty.as_ref(), ctx);
+        let else_expr = if raw_else.ty.is_error() {
+            had_error = true;
+            raw_else
+        } else if raw_else.ty.is_never() {
+            raw_else
+        } else if let Some(target) = &inferred_ty {
+            if target.is_error() {
+                raw_else
+            } else {
+                self.coerce_or_error(raw_else, target)
+            }
+        } else {
+            inferred_ty = Some(raw_else.ty.clone());
+            raw_else
+        };
+
+        let result_ty = match inferred_ty {
+            Some(t) => t,
+            None if had_error => Type::Error,
+            None => Type::Never,
+        };
+
+        HirExpr {
+            kind: HirExprKind::If(Box::new(HirIfExpr {
+                branches: hir_branches,
+                else_expr,
+            })),
+            ty: result_ty,
+            span: ie.span,
+        }
+    }
+}
+
+pub(super) fn needs_expected_type_hint(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Ident(id) => id.name == "None",
+        ExprKind::Call { callee, .. } => matches!(
+            &callee.kind,
+            ExprKind::Ident(id) if matches!(id.name.as_str(), "Some" | "Ok" | "Err")
+        ),
+        ExprKind::Group(inner) => needs_expected_type_hint(inner),
+        _ => false,
+    }
+}
+
+pub(super) fn hir_error(span: Span) -> HirExpr {
+    HirExpr {
+        kind: HirExprKind::Error,
+        ty: Type::Error,
+        span,
+    }
+}
+
+pub(super) fn wrap_widen(expr: HirExpr, from: IntKind, to: IntKind) -> HirExpr {
+    let span = expr.span;
+    HirExpr {
+        kind: HirExprKind::Widen {
+            expr: Box::new(expr),
+            from,
+            to,
+        },
+        ty: Type::Int(to),
+        span,
+    }
+}
+
+pub(super) fn is_untyped_int_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::IntLit(_) => true,
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => matches!(inner.kind, ExprKind::IntLit(_)),
+        ExprKind::Group(inner) => is_untyped_int_expr(inner),
+        _ => false,
+    }
+}
+
+pub(super) fn literal_fits_kind(expr: &Expr, kind: IntKind) -> bool {
+    match &expr.kind {
+        ExprKind::IntLit(v) => kind.fits_non_negative(*v),
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => {
+            if let ExprKind::IntLit(mag) = inner.kind {
+                kind.fits_negative(mag)
+            } else {
+                false
+            }
+        }
+        ExprKind::Group(inner) => literal_fits_kind(inner, kind),
+        _ => false,
+    }
+}
+
+pub(super) fn choose_literal_target(
+    lit_expr: &Expr,
+    other_kind: Option<IntKind>,
+    hint: Option<IntKind>,
+) -> Option<IntKind> {
+    if let Some(dst) = hint
+        && other_kind.is_none_or(|ok| ok.can_widen_to(dst))
+        && literal_fits_kind(lit_expr, dst)
+    {
+        return Some(dst);
+    }
+    if let Some(ok) = other_kind
+        && literal_fits_kind(lit_expr, ok)
+    {
+        return Some(ok);
+    }
+    hint
+}

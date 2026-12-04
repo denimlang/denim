@@ -1,0 +1,691 @@
+//! Lowering of MIR statements, runtime checks, places, and operands to C11 AST.
+
+use std::collections::HashSet;
+
+use proto_mir::{
+    BinaryOp, CheckFact, IndexContainer, MirFn, MirLocalId, MirPrintPart, MirStmt, MirType,
+    Operand, Place, PlaceBase, Projection, Rvalue,
+};
+use proto_sema::IntKind;
+
+use crate::c_ast::{CCheck, CExpr, CFmtPart, CInit, CStmt, CType, CWrapOp, RuntimeHelper};
+
+use super::liveness::{
+    place_indexes_zero_array, rvalue_has_side_effect, rvalue_indexes_zero_array,
+};
+use super::{Emitter, field_access, local_c_name, operand_int_kind};
+
+impl Emitter<'_> {
+    pub(super) fn emit_stmt(
+        &mut self,
+        f: &MirFn,
+        stmt: &MirStmt,
+        cur_line: u32,
+        live_locals: &HashSet<MirLocalId>,
+        out: &mut Vec<CStmt>,
+    ) {
+        match stmt {
+            MirStmt::Assign {
+                place,
+                rvalue,
+                line,
+                ..
+            } => {
+                let effective_line = if *line > 0 { *line } else { cur_line };
+                self.emit_assign_stmt(f, place, rvalue, effective_line, live_locals, out);
+            }
+            MirStmt::Check {
+                line,
+                fact,
+                proved,
+                ..
+            } => {
+                if !*proved {
+                    self.emit_check_stmt(f, *line, fact, out);
+                }
+            }
+            MirStmt::Call {
+                dest, callee, args, ..
+            } => {
+                let c_args = args.iter().map(|a| self.emit_operand(f, a)).collect();
+                let call = CExpr::Call {
+                    callee: self.fn_c_names[callee.0].clone(),
+                    args: c_args,
+                };
+                self.emit_call_result(f, dest.as_ref(), call, live_locals, out);
+            }
+            MirStmt::CallIndirect {
+                dest,
+                callee,
+                args,
+                ..
+            } => self.emit_call_indirect_stmt(f, dest.as_ref(), callee, args, live_locals, out),
+            MirStmt::ListPush { .. }
+            | MirStmt::ListClear { .. }
+            | MirStmt::ListTruncate { .. }
+            | MirStmt::ListReserve { .. } => self.emit_list_stmt(f, stmt, cur_line, out),
+            MirStmt::AtomicStore { place, value, .. } => {
+                let p_expr = self.emit_place(f, place);
+                let v_expr = self.emit_operand(f, value);
+                out.push(CStmt::Assign {
+                    lhs: field_access(p_expr, "val"),
+                    rhs: v_expr,
+                });
+            }
+            MirStmt::LockSet {
+                place,
+                inner_ty,
+                value,
+                ..
+            } => {
+                let helper = self.ensure_lock_set_helper(inner_ty);
+                let p_expr = self.emit_place(f, place);
+                let v_expr = self.emit_operand(f, value);
+                out.push(CStmt::Expr(CExpr::Call {
+                    callee: helper,
+                    args: vec![CExpr::AddrOf(Box::new(p_expr)), v_expr],
+                }));
+            }
+            MirStmt::RefCow { place, inner_ty } => {
+                let helper = self.ensure_ref_cow_helper(inner_ty);
+                let p_expr = self.emit_place(f, place);
+                out.push(CStmt::Expr(CExpr::Call {
+                    callee: helper,
+                    args: vec![
+                        CExpr::AddrOf(Box::new(p_expr)),
+                        CExpr::StringLit(self.mir.file_name.clone()),
+                        CExpr::IntLit(i128::from(cur_line), IntKind::I32),
+                    ],
+                }));
+            }
+            MirStmt::Drop { place, ty } => {
+                if !self.mir.needs_drop(ty) {
+                    return;
+                }
+                let drop_fn = self.ensure_drop_helper(ty);
+                let p_expr = self.emit_place(f, place);
+                out.push(CStmt::Expr(CExpr::Call {
+                    callee: drop_fn,
+                    args: vec![CExpr::AddrOf(Box::new(p_expr))],
+                }));
+            }
+            MirStmt::LoanStart { .. } | MirStmt::LoanEnd(_) | MirStmt::LiveEnd { .. } => {
+                // Stripped by `proto-lower` (no-op if emitted directly without `proto-lower`).
+            }
+            MirStmt::Print { parts } => {
+                self.needs_stdio_h = true;
+                let (fmt_parts, args) = self.build_fmt_parts(f, parts, true);
+                out.push(CStmt::Printf { fmt_parts, args });
+            }
+        }
+    }
+
+    fn is_dead_plain_local(&self, place: &Place, live_locals: &HashSet<MirLocalId>) -> bool {
+        place.ty == MirType::Void
+            || (place.projections.is_empty()
+                && matches!(place.base, PlaceBase::Local(id) if !live_locals.contains(&id) && !self.cur_captures.contains_key(&id)))
+    }
+
+    fn emit_assign_stmt(
+        &mut self,
+        f: &MirFn,
+        place: &Place,
+        rvalue: &Rvalue,
+        effective_line: u32,
+        live_locals: &HashSet<MirLocalId>,
+        out: &mut Vec<CStmt>,
+    ) {
+        if self.is_dead_plain_local(place, live_locals) {
+            if rvalue_has_side_effect(rvalue) {
+                let rhs = self.emit_rvalue(f, rvalue, &place.ty, effective_line);
+                out.push(CStmt::Expr(rhs));
+            }
+            return;
+        }
+        if place_indexes_zero_array(place) || rvalue_indexes_zero_array(rvalue) {
+            self.needs_trap = true;
+            self.needs_stdio_h = true;
+            self.needs_stdlib_h = true;
+            out.push(CStmt::Trap {
+                file: self.mir.file_name.clone(),
+                line: effective_line,
+                message: "array index out of bounds".to_string(),
+            });
+            return;
+        }
+        let lhs = self.emit_place(f, place);
+        let rhs = self.emit_rvalue(f, rvalue, &place.ty, effective_line);
+        out.push(CStmt::Assign { lhs, rhs });
+    }
+
+    fn emit_check_stmt(&mut self, f: &MirFn, line: u32, fact: &CheckFact, out: &mut Vec<CStmt>) {
+        if let CheckFact::Panic { parts } = fact {
+            self.needs_stdio_h = true;
+            self.needs_stdlib_h = true;
+            if parts.len() == 1
+                && let MirPrintPart::Literal(msg) = &parts[0]
+            {
+                self.needs_trap = true;
+                out.push(CStmt::Trap {
+                    file: self.mir.file_name.clone(),
+                    line,
+                    message: msg.clone(),
+                });
+            } else {
+                let (fmt_parts, args) = self.build_fmt_parts(f, parts, false);
+                out.push(CStmt::TrapFmt {
+                    file: self.mir.file_name.clone(),
+                    line,
+                    fmt_parts,
+                    args,
+                });
+            }
+        } else {
+            let check = self.emit_check(f, line, fact);
+            out.push(CStmt::Check(Box::new(check)));
+        }
+    }
+
+    fn emit_call_indirect_stmt(
+        &mut self,
+        f: &MirFn,
+        dest: Option<&Place>,
+        callee: &Operand,
+        args: &[Operand],
+        live_locals: &HashSet<MirLocalId>,
+        out: &mut Vec<CStmt>,
+    ) {
+        let callee_c = self.emit_operand(f, callee);
+        let fn_ptr = field_access(callee_c.clone(), "fn");
+        let env_ptr = field_access(callee_c, "env");
+        let mut c_args = Vec::with_capacity(args.len() + 1);
+        c_args.push(env_ptr);
+        for a in args {
+            c_args.push(self.emit_operand(f, a));
+        }
+        let call = CExpr::CallIndirect {
+            fn_expr: Box::new(fn_ptr),
+            args: c_args,
+        };
+        self.emit_call_result(f, dest, call, live_locals, out);
+    }
+
+    fn emit_call_result(
+        &mut self,
+        f: &MirFn,
+        dest: Option<&Place>,
+        call: CExpr,
+        live_locals: &HashSet<MirLocalId>,
+        out: &mut Vec<CStmt>,
+    ) {
+        if let Some(d) = dest
+            && !self.is_dead_plain_local(d, live_locals)
+        {
+            let lhs = self.emit_place(f, d);
+            out.push(CStmt::Assign { lhs, rhs: call });
+        } else {
+            out.push(CStmt::Expr(call));
+        }
+    }
+
+    fn emit_list_stmt(&mut self, f: &MirFn, stmt: &MirStmt, cur_line: u32, out: &mut Vec<CStmt>) {
+        match stmt {
+            MirStmt::ListPush {
+                place,
+                elem_ty,
+                value,
+                line,
+                ..
+            } => {
+                let effective_line = if *line > 0 { *line } else { cur_line };
+                let helper = self.ensure_list_push_helper(elem_ty);
+                let p_expr = self.emit_place(f, place);
+                let v_expr = self.emit_operand(f, value);
+                out.push(CStmt::Expr(CExpr::Call {
+                    callee: helper,
+                    args: vec![
+                        CExpr::AddrOf(Box::new(p_expr)),
+                        v_expr,
+                        CExpr::StringLit(self.mir.file_name.clone()),
+                        CExpr::IntLit(i128::from(effective_line), IntKind::I32),
+                    ],
+                }));
+            }
+            MirStmt::ListClear { place, elem_ty, .. } => {
+                let helper = self.ensure_list_clear_helper(elem_ty);
+                let p_expr = self.emit_place(f, place);
+                out.push(CStmt::Expr(CExpr::Call {
+                    callee: helper,
+                    args: vec![CExpr::AddrOf(Box::new(p_expr))],
+                }));
+            }
+            MirStmt::ListTruncate {
+                place,
+                elem_ty,
+                new_len,
+                line,
+                ..
+            } => {
+                let effective_line = if *line > 0 { *line } else { cur_line };
+                let helper = self.ensure_list_truncate_helper(elem_ty);
+                let p_expr = self.emit_place(f, place);
+                let len_expr = self.emit_operand(f, new_len);
+                out.push(CStmt::Expr(CExpr::Call {
+                    callee: helper,
+                    args: vec![
+                        CExpr::AddrOf(Box::new(p_expr)),
+                        len_expr,
+                        CExpr::StringLit(self.mir.file_name.clone()),
+                        CExpr::IntLit(i128::from(effective_line), IntKind::I32),
+                    ],
+                }));
+            }
+            MirStmt::ListReserve {
+                place,
+                elem_ty,
+                cap,
+                line,
+                ..
+            } => {
+                let effective_line = if *line > 0 { *line } else { cur_line };
+                let helper = self.ensure_list_reserve_helper(elem_ty);
+                let p_expr = self.emit_place(f, place);
+                let cap_expr = self.emit_operand(f, cap);
+                out.push(CStmt::Expr(CExpr::Call {
+                    callee: helper,
+                    args: vec![
+                        CExpr::AddrOf(Box::new(p_expr)),
+                        cap_expr,
+                        CExpr::StringLit(self.mir.file_name.clone()),
+                        CExpr::IntLit(i128::from(effective_line), IntKind::I32),
+                    ],
+                }));
+            }
+            _ => unreachable!("only list statements dispatched here"),
+        }
+    }
+
+    fn build_fmt_parts(
+        &mut self,
+        f: &MirFn,
+        parts: &[MirPrintPart],
+        trailing_newline: bool,
+    ) -> (Vec<CFmtPart>, Vec<CExpr>) {
+        let mut fmt_parts = Vec::new();
+        let mut args = Vec::new();
+
+        for part in parts {
+            match part {
+                MirPrintPart::Literal(s) => {
+                    let escaped = s.replace('%', "%%");
+                    fmt_parts.push(CFmtPart::Literal(escaped));
+                }
+                MirPrintPart::Value { operand, ty } => {
+                    let expr = self.emit_operand(f, operand);
+                    match ty {
+                        MirType::Int(k) => {
+                            self.needs_inttypes_h = true;
+                            push_int_fmt_part(*k, expr, &mut fmt_parts, &mut args);
+                        }
+                        MirType::Bool => {
+                            fmt_parts.push(CFmtPart::Literal("%s".to_string()));
+                            args.push(CExpr::Ternary {
+                                cond: Box::new(expr),
+                                then_expr: Box::new(CExpr::StringLit("true".to_string())),
+                                else_expr: Box::new(CExpr::StringLit("false".to_string())),
+                            });
+                        }
+                        MirType::String => {
+                            fmt_parts.push(CFmtPart::Literal("%.*s".to_string()));
+                            if let Operand::ConstString(lit) = operand {
+                                args.push(CExpr::CastToCInt(Box::new(CExpr::IntLit(
+                                    i128::try_from(lit.len()).unwrap_or(0),
+                                    IntKind::Int,
+                                ))));
+                                args.push(CExpr::StringLit(lit.clone()));
+                            } else {
+                                let data_fn = self.ensure_str_data_helper();
+                                args.push(CExpr::CastToCInt(Box::new(field_access(
+                                    expr.clone(),
+                                    "len",
+                                ))));
+                                args.push(CExpr::Call {
+                                    callee: data_fn,
+                                    args: vec![expr],
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if trailing_newline {
+            fmt_parts.push(CFmtPart::Literal("\n".to_string()));
+        }
+        (fmt_parts, args)
+    }
+
+    fn emit_check(&mut self, f: &MirFn, line: u32, fact: &CheckFact) -> CCheck {
+        let file = self.mir.file_name.clone();
+        match fact {
+            CheckFact::ArithNoOverflow { op, kind, lhs, rhs } => {
+                let (wop, helper) = match op {
+                    BinaryOp::Add => (CWrapOp::Add, RuntimeHelper::CheckAdd(*kind)),
+                    BinaryOp::Sub => (CWrapOp::Sub, RuntimeHelper::CheckSub(*kind)),
+                    BinaryOp::Mul => (CWrapOp::Mul, RuntimeHelper::CheckMul(*kind)),
+                    _ => unreachable!(),
+                };
+                self.helpers.insert(helper);
+                CCheck::ArithOverflow {
+                    op: wop,
+                    kind: *kind,
+                    lhs: self.emit_operand(f, lhs),
+                    rhs: self.emit_operand(f, rhs),
+                    file,
+                    line,
+                }
+            }
+            CheckFact::NegNoOverflow { kind, operand } => {
+                self.helpers.insert(RuntimeHelper::CheckNeg(*kind));
+                CCheck::NegOverflow {
+                    kind: *kind,
+                    expr: self.emit_operand(f, operand),
+                    file,
+                    line,
+                }
+            }
+            CheckFact::DivNoOverflow { kind, lhs, rhs } => {
+                self.helpers.insert(RuntimeHelper::CheckDivOverflow(*kind));
+                CCheck::DivOverflow {
+                    kind: *kind,
+                    lhs: self.emit_operand(f, lhs),
+                    rhs: self.emit_operand(f, rhs),
+                    file,
+                    line,
+                }
+            }
+            CheckFact::ShlNoOverflow { kind, lhs, rhs } => {
+                self.helpers.insert(RuntimeHelper::CheckShlOverflow(*kind));
+                let rhs_unsigned64 = matches!(
+                    operand_int_kind(f, rhs),
+                    Some(IntKind::U64 | IntKind::W64)
+                );
+                CCheck::ShlOverflow {
+                    kind: *kind,
+                    lhs: self.emit_operand(f, lhs),
+                    rhs: self.emit_operand(f, rhs),
+                    rhs_unsigned64,
+                    file,
+                    line,
+                }
+            }
+            CheckFact::NonZero {
+                kind,
+                divisor,
+                is_rem,
+            } => {
+                self.helpers.insert(RuntimeHelper::CheckDivZero {
+                    kind: *kind,
+                    is_rem: *is_rem,
+                });
+                CCheck::DivZero {
+                    kind: *kind,
+                    divisor: self.emit_operand(f, divisor),
+                    is_rem: *is_rem,
+                    file,
+                    line,
+                }
+            }
+            CheckFact::ShiftInRange { kind, shift } => {
+                self.helpers.insert(RuntimeHelper::CheckShiftRange(*kind));
+                let shift_unsigned64 = matches!(
+                    operand_int_kind(f, shift),
+                    Some(IntKind::U64 | IntKind::W64)
+                );
+                CCheck::ShiftRange {
+                    kind: *kind,
+                    shift: self.emit_operand(f, shift),
+                    shift_unsigned64,
+                    file,
+                    line,
+                }
+            }
+            CheckFact::InBounds { .. }
+            | CheckFact::SliceInBounds { .. }
+            | CheckFact::InIntRange { .. }
+            | CheckFact::Assert { .. }
+            | CheckFact::NotEqual { .. } => self.emit_bounds_or_conv_check(f, line, fact, file),
+            CheckFact::Panic { .. } => unreachable!("Panic handled directly in emit_stmt"),
+        }
+    }
+
+    fn emit_bounds_or_conv_check(
+        &mut self,
+        f: &MirFn,
+        line: u32,
+        fact: &CheckFact,
+        file: String,
+    ) -> CCheck {
+        match fact {
+            CheckFact::InBounds { index, len } => {
+                self.helpers.insert(RuntimeHelper::CheckBounds);
+                CCheck::Bounds {
+                    index: self.emit_operand(f, index),
+                    len: self.emit_operand(f, len),
+                    file,
+                    line,
+                }
+            }
+            CheckFact::SliceInBounds {
+                start,
+                end,
+                len,
+                inclusive,
+            } => {
+                self.helpers.insert(RuntimeHelper::CheckSlice);
+                CCheck::SliceBounds {
+                    start: self.emit_operand(f, start),
+                    end: self.emit_operand(f, end),
+                    len: self.emit_operand(f, len),
+                    inclusive: *inclusive,
+                    file,
+                    line,
+                }
+            }
+            CheckFact::InIntRange { value, from, to } => {
+                self.helpers.insert(RuntimeHelper::CheckConvert {
+                    from: *from,
+                    to: *to,
+                });
+                CCheck::ConvRange {
+                    expr: self.emit_operand(f, value),
+                    from: *from,
+                    to: *to,
+                    file,
+                    line,
+                }
+            }
+            CheckFact::Assert { cond, .. } => {
+                self.helpers.insert(RuntimeHelper::CheckAssert);
+                CCheck::Assert {
+                    cond: self.emit_operand(f, cond),
+                    file,
+                    line,
+                }
+            }
+            CheckFact::NotEqual { lhs, rhs } => {
+                self.helpers.insert(RuntimeHelper::CheckBorrowDistinct);
+                CCheck::BorrowDistinct {
+                    lhs: self.emit_operand(f, lhs),
+                    rhs: self.emit_operand(f, rhs),
+                    file,
+                    line,
+                }
+            }
+            _ => unreachable!("only bounds/conv/assert/borrow checks dispatched here"),
+        }
+    }
+
+    pub(super) fn emit_local_base(&self, f: &MirFn, id: MirLocalId) -> CExpr {
+        if let Some(&cap_idx) = self.cur_captures.get(&id) {
+            return CExpr::Field {
+                base: Box::new(CExpr::Ident("proto_e".to_string())),
+                name: format!("cap_{cap_idx}"),
+                via_ptr: true,
+            };
+        }
+        CExpr::Ident(local_c_name(&f.locals[id.0]))
+    }
+
+    pub(super) fn emit_place(&mut self, f: &MirFn, place: &Place) -> CExpr {
+        let mut cur = match place.base {
+            PlaceBase::Local(id) => self.emit_local_base(f, id),
+            PlaceBase::Deref(id) => CExpr::Deref(Box::new(self.emit_local_base(f, id))),
+            PlaceBase::Global(gid) => CExpr::Ident(self.global_c_names[gid.0].clone()),
+        };
+
+        for proj in &place.projections {
+            match proj {
+                Projection::Field {
+                    struct_id,
+                    field_idx,
+                    ..
+                } => {
+                    let fname =
+                        format!("f_{}", self.mir.structs[struct_id.0].fields[*field_idx].name);
+                    cur = field_access(cur, &fname);
+                }
+                Projection::Index {
+                    index, container, ..
+                } => {
+                    let idx_c = self.emit_operand(f, index);
+                    let data_expr = match container {
+                        IndexContainer::FixedArray(_)
+                        | IndexContainer::View
+                        | IndexContainer::List => field_access(cur, "data"),
+                    };
+                    cur = CExpr::Index {
+                        arr: Box::new(data_expr),
+                        index: Box::new(idx_c),
+                    };
+                }
+                Projection::RefDeref { .. } => {
+                    cur = CExpr::Field {
+                        base: Box::new(cur),
+                        name: "val".to_string(),
+                        via_ptr: true,
+                    };
+                }
+            }
+        }
+
+        cur
+    }
+
+    pub(super) fn emit_operand(&mut self, f: &MirFn, op: &Operand) -> CExpr {
+        match op {
+            Operand::Copy(place) => self.emit_place(f, place),
+            Operand::Move(place) => {
+                let p_expr = self.emit_place(f, place);
+                if self.mir.needs_drop(&place.ty) {
+                    let move_fn = self.ensure_move_helper(&place.ty);
+                    CExpr::Call {
+                        callee: move_fn,
+                        args: vec![CExpr::AddrOf(Box::new(p_expr))],
+                    }
+                } else {
+                    p_expr
+                }
+            }
+            Operand::ConstInt(v, k) => CExpr::IntLit(*v, *k),
+            Operand::ConstBool(b) => CExpr::BoolLit(*b),
+            Operand::ConstString(s) => {
+                let init = self.str_lit_init(s);
+                CExpr::CompoundLit {
+                    ty: CType::Named("proto_rt_str".to_string()),
+                    init: Box::new(init),
+                }
+            }
+            Operand::ConstRef(cid) => {
+                self.referenced_consts.insert(*cid);
+                CExpr::Ident(self.const_c_names[cid.0].clone())
+            }
+            Operand::AddrOf(place) => {
+                if place.projections.is_empty()
+                    && let PlaceBase::Deref(id) = place.base
+                {
+                    // `&(*p)` simplifies directly to `p`.
+                    return self.emit_local_base(f, id);
+                }
+                let p = self.emit_place(f, place);
+                CExpr::AddrOf(Box::new(p))
+            }
+            Operand::FnRef(fid) => {
+                let fn_ty = self.fn_type_of_mir_fn(*fid);
+                let c_fn_ty = self.lower_type(&fn_ty);
+                let thunk_name = self.ensure_fn_thunk(*fid);
+                self.needs_stddef_h = true;
+                CExpr::CompoundLit {
+                    ty: c_fn_ty,
+                    init: Box::new(CInit::StructFields(vec![
+                        ("fn".to_string(), CInit::Expr(CExpr::Ident(thunk_name))),
+                        ("env".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+                        ("drop".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+                    ])),
+                }
+            }
+        }
+    }
+}
+
+fn push_int_fmt_part(
+    k: IntKind,
+    expr: CExpr,
+    fmt_parts: &mut Vec<CFmtPart>,
+    args: &mut Vec<CExpr>,
+) {
+    match k {
+        IntKind::I8 | IntKind::I16 => {
+            fmt_parts.push(CFmtPart::Literal("%".to_string()));
+            fmt_parts.push(CFmtPart::Macro("PRId32"));
+            args.push(CExpr::IntCast {
+                expr: Box::new(expr),
+                to: IntKind::I32,
+            });
+        }
+        IntKind::I32 => {
+            fmt_parts.push(CFmtPart::Literal("%".to_string()));
+            fmt_parts.push(CFmtPart::Macro("PRId32"));
+            args.push(expr);
+        }
+        IntKind::Int => {
+            fmt_parts.push(CFmtPart::Literal("%".to_string()));
+            fmt_parts.push(CFmtPart::Macro("PRIdPTR"));
+            args.push(expr);
+        }
+        IntKind::I64 => {
+            fmt_parts.push(CFmtPart::Literal("%".to_string()));
+            fmt_parts.push(CFmtPart::Macro("PRId64"));
+            args.push(expr);
+        }
+        IntKind::U8 | IntKind::U16 | IntKind::W8 | IntKind::W16 => {
+            fmt_parts.push(CFmtPart::Literal("%".to_string()));
+            fmt_parts.push(CFmtPart::Macro("PRIu32"));
+            args.push(CExpr::IntCast {
+                expr: Box::new(expr),
+                to: IntKind::U32,
+            });
+        }
+        IntKind::U32 | IntKind::W32 => {
+            fmt_parts.push(CFmtPart::Literal("%".to_string()));
+            fmt_parts.push(CFmtPart::Macro("PRIu32"));
+            args.push(expr);
+        }
+        IntKind::U64 | IntKind::W64 => {
+            fmt_parts.push(CFmtPart::Literal("%".to_string()));
+            fmt_parts.push(CFmtPart::Macro("PRIu64"));
+            args.push(expr);
+        }
+    }
+}

@@ -4,35 +4,35 @@ const MID: u8 = 128
 
 fn parse_digit(c: u8) -> u8 {
     switch c {
-    case '0'..='9':
-        return c - '0'
-    default:
-        return 0
+        case '0'..='9':
+            return c - '0'
+        default:
+            return 0
     }
 }
 
 fn classify_u8(c: u8) -> int {
     return switch c {
-    case 0..10: 1
-    case 10..128: 2
-    case MID..=255: 3
+        case 0..10: 1
+        case 10..128: 2
+        case MID..=255: 3
     }
 }
 
 fn sign_i8(x: i8) -> int {
     return switch x {
-    case -128..0: -1
-    case 0: 0
-    case 1..=127: 1
+        case -128..0: -1
+        case 0: 0
+        case 1..=127: 1
     }
 }
 
 fn classify_int(n: int) -> int {
     return switch n {
-    case -TEN: 10
-    case 0, 1: 20
-    case 2..=5: 30
-    default: 99
+        case -TEN: 10
+        case 0, 1: 20
+        case 2..=5: 30
+        default: 99
     }
 }
 
@@ -40,9 +40,9 @@ const QUIT = "quit"
 
 fn cmd(s: string) -> int {
     return switch s {
-    case "help", "h": 1
-    case QUIT: 2
-    default: 0
+        case "help", "h": 1
+        case QUIT: 2
+        default: 0
     }
 }
 

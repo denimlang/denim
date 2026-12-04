@@ -2,9 +2,9 @@
 // error-contains: can only have one expression
 fn f(x: Option[int]) -> int {
     v := switch x {
-    case Some(n): n
-        n + 1
-    case None: 0
+        case Some(n): n
+            n + 1
+        case None: 0
     }
     return v
 }

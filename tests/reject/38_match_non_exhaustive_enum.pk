@@ -8,6 +8,6 @@ enum Shape {
 
 fn f(s: Shape) -> int {
     return switch s {
-    case Shape.Circle(r): r
+        case Shape.Circle(r): r
     }
 }

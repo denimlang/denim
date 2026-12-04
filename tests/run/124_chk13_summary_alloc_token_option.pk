@@ -54,11 +54,11 @@ fn main(env: Env) {
     p.pos = 5
     mut c := -1
     switch p.alloc_token(mut tokens) {
-    case Some(i):
-        tokens[i].start = p.pos
-        c = tokens[i].start
-    case None:
-        c = -1
+        case Some(i):
+            tokens[i].start = p.pos
+            c = tokens[i].start
+        case None:
+            c = -1
     }
     env.out.print("ok={a},{b},{c} next={p.toknext}")
 }

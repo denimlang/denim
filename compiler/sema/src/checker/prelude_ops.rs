@@ -1,0 +1,587 @@
+//! Enum constructors, prelude `Some`/`Ok`/`Err`, `panic`, `?`, and `or` expressions.
+
+use proto_syntax::Span;
+use proto_syntax::ast::{Block, CallArg, Expr, Ident, OrFallback};
+
+use crate::diagnostic::SemaError;
+use crate::hir::{HirExpr, HirExprKind, HirOrFallback, HirStringPart, HirTryKind};
+use crate::types::{EnumId, Type};
+
+use super::Checker;
+use super::context::FnContext;
+use super::expr::hir_error;
+use super::control_flow::block_always_leaves;
+
+impl<'a> Checker<'a> {
+    pub(super) fn check_enum_variant_ctor(
+        &mut self,
+        eid: EnumId,
+        v_idx: usize,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let ename = self.enum_names[eid.0].clone();
+        let vdef = self.enum_defs[eid.0].variants[v_idx].clone();
+        if vdef.fields.is_empty() {
+            if !args.is_empty() {
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`{ename}.{}` takes no arguments, but got {}",
+                            vdef.name,
+                            args.len()
+                        ),
+                        span,
+                    )
+                    .with_fix(format!("write `{ename}.{}`", vdef.name)),
+                );
+                return hir_error(span);
+            }
+            return HirExpr {
+                kind: HirExprKind::EnumVariant {
+                    enum_id: eid,
+                    variant_idx: v_idx,
+                    args: Vec::new(),
+                },
+                ty: Type::Enum(eid),
+                span,
+            };
+        }
+
+        if args.len() != vdef.fields.len() {
+            let expected_s = if vdef.fields.len() == 1 {
+                "1 argument".to_string()
+            } else {
+                format!("{} arguments", vdef.fields.len())
+            };
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`{ename}.{}` takes {expected_s}, but got {}",
+                        vdef.name,
+                        args.len()
+                    ),
+                    span,
+                )
+                .with_fix(format!("pass {expected_s} to `{ename}.{}`", vdef.name)),
+            );
+            return hir_error(span);
+        }
+
+        let mut hir_args = Vec::with_capacity(args.len());
+        for (arg, field) in args.iter().zip(vdef.fields.iter()) {
+            if arg.mutable {
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`{ename}.{}` does not take a `mut` argument",
+                            vdef.name
+                        ),
+                        arg.span,
+                    )
+                    .with_fix(format!("write `{}`", self.slice(arg.value.span))),
+                );
+            }
+            let raw = self.check_expr(&arg.value, Some(&field.ty), ctx);
+            let coerced = self.coerce_or_error(raw, &field.ty);
+            hir_args.push(coerced);
+        }
+
+        HirExpr {
+            kind: HirExprKind::EnumVariant {
+                enum_id: eid,
+                variant_idx: v_idx,
+                args: hir_args,
+            },
+            ty: Type::Enum(eid),
+            span,
+        }
+    }
+
+    pub(super) fn check_prelude_some(
+        &mut self,
+        args: &[CallArg],
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if args.len() != 1 {
+            self.errors.push(
+                SemaError::new(
+                    format!("`Some` takes 1 argument, but got {}", args.len()),
+                    span,
+                )
+                .with_fix("write `Some(value)`"),
+            );
+            return hir_error(span);
+        }
+        let arg = &args[0];
+        if arg.mutable {
+            self.errors.push(
+                SemaError::new("`Some` does not take a `mut` argument", arg.span)
+                    .with_fix(format!("write `Some({})`", self.slice(arg.value.span))),
+            );
+        }
+        let exp_inner = match expected {
+            Some(Type::Option(inner)) => Some(inner.as_ref()),
+            _ => None,
+        };
+        let raw = self.check_expr(&arg.value, exp_inner, ctx);
+        if raw.ty.is_error() {
+            return hir_error(span);
+        }
+        let val = if let Some(target) = exp_inner {
+            self.coerce_or_error(raw, target)
+        } else {
+            if raw.ty == Type::Void {
+                self.errors.push(
+                    SemaError::new(
+                        "cannot put a function that returns nothing inside `Some(...)`",
+                        arg.span,
+                    )
+                    .with_fix("pass a value to `Some(...)`"),
+                );
+                return hir_error(span);
+            }
+            raw
+        };
+        let inner_ty = val.ty.clone();
+        HirExpr {
+            kind: HirExprKind::OptionSome(Box::new(val)),
+            ty: Type::Option(Box::new(inner_ty)),
+            span,
+        }
+    }
+
+    pub(super) fn check_prelude_ok(
+        &mut self,
+        args: &[CallArg],
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let Some(Type::Result { ok, err }) = expected else {
+            self.errors.push(
+                SemaError::new("cannot tell the error type for `Ok` here", span).with_fix(
+                    "use `Ok(...)` where a `Result[T, E]` is expected, such as a function returning `-> Result[T, E]`",
+                ),
+            );
+            return hir_error(span);
+        };
+
+        if **ok == Type::Void {
+            if !args.is_empty() {
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`Ok()` takes no arguments for `Result[void, {}]`, but got {}",
+                            self.type_name(err),
+                            args.len()
+                        ),
+                        span,
+                    )
+                    .with_fix("write `Ok()`"),
+                );
+                return hir_error(span);
+            }
+            return HirExpr {
+                kind: HirExprKind::ResultOk(None),
+                ty: Type::Result {
+                    ok: ok.clone(),
+                    err: err.clone(),
+                },
+                span,
+            };
+        }
+
+        if args.len() != 1 {
+            self.errors.push(
+                SemaError::new(
+                    format!("`Ok` takes 1 argument, but got {}", args.len()),
+                    span,
+                )
+                .with_fix(format!("write `Ok(<{}>)`", self.type_name(ok))),
+            );
+            return hir_error(span);
+        }
+        let arg = &args[0];
+        if arg.mutable {
+            self.errors.push(
+                SemaError::new("`Ok` does not take a `mut` argument", arg.span)
+                    .with_fix(format!("write `Ok({})`", self.slice(arg.value.span))),
+            );
+        }
+        let raw = self.check_expr(&arg.value, Some(ok), ctx);
+        let val = self.coerce_or_error(raw, ok);
+        HirExpr {
+            kind: HirExprKind::ResultOk(Some(Box::new(val))),
+            ty: Type::Result {
+                ok: ok.clone(),
+                err: err.clone(),
+            },
+            span,
+        }
+    }
+
+    pub(super) fn check_prelude_err(
+        &mut self,
+        args: &[CallArg],
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let Some(Type::Result { ok, err }) = expected else {
+            self.errors.push(
+                SemaError::new("cannot tell the success type for `Err` here", span).with_fix(
+                    "use `Err(...)` where a `Result[T, E]` is expected, such as a function returning `-> Result[T, E]`",
+                ),
+            );
+            return hir_error(span);
+        };
+
+        if args.len() != 1 {
+            self.errors.push(
+                SemaError::new(
+                    format!("`Err` takes 1 argument, but got {}", args.len()),
+                    span,
+                )
+                .with_fix(format!("write `Err(<{}>)`", self.type_name(err))),
+            );
+            return hir_error(span);
+        }
+        let arg = &args[0];
+        if arg.mutable {
+            self.errors.push(
+                SemaError::new("`Err` does not take a `mut` argument", arg.span)
+                    .with_fix(format!("write `Err({})`", self.slice(arg.value.span))),
+            );
+        }
+        let raw = self.check_expr(&arg.value, Some(err), ctx);
+        let val = self.coerce_or_error(raw, err);
+        HirExpr {
+            kind: HirExprKind::ResultErr(Box::new(val)),
+            ty: Type::Result {
+                ok: ok.clone(),
+                err: err.clone(),
+            },
+            span,
+        }
+    }
+
+    pub(super) fn check_panic_call(
+        &mut self,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if args.len() != 1 {
+            self.errors.push(
+                SemaError::new(
+                    format!("`panic` takes 1 message string, but got {}", args.len()),
+                    span,
+                )
+                .with_fix("write `panic(\"message\")`"),
+            );
+            return HirExpr {
+                kind: HirExprKind::Panic { parts: Vec::new() },
+                ty: Type::Never,
+                span,
+            };
+        }
+        let arg = &args[0];
+        if arg.mutable {
+            self.errors.push(
+                SemaError::new("`panic` does not take a `mut` argument", arg.span)
+                    .with_fix(format!("write `panic({})`", self.slice(arg.value.span))),
+            );
+        }
+        self.allow_string_interp = true;
+        let checked = self.check_expr(&arg.value, Some(&Type::String), ctx);
+        self.allow_string_interp = false;
+        let coerced = self.coerce_or_error(checked, &Type::String);
+        let parts = match coerced.kind {
+            HirExprKind::StringLit(s) => vec![HirStringPart::Literal(s)],
+            HirExprKind::StringInterp(ps) => ps,
+            HirExprKind::Error => Vec::new(),
+            _ => vec![HirStringPart::Expr(coerced)],
+        };
+        HirExpr {
+            kind: HirExprKind::Panic { parts },
+            ty: Type::Never,
+            span,
+        }
+    }
+
+    pub(super) fn check_try_expr(&mut self, inner: &Expr, span: Span, ctx: &mut FnContext) -> HirExpr {
+        let hir_inner = self.check_expr(inner, None, ctx);
+        if ctx.defer_depth > 0 {
+            self.errors.push(
+                SemaError::new("`?` is not allowed inside `defer`", span).with_fix(
+                    "handle the error inside `defer` with `or` or `switch` instead of `?`",
+                ),
+            );
+            return hir_error(span);
+        }
+        if hir_inner.ty.is_error() {
+            return hir_error(span);
+        }
+
+        let fn_ret = ctx.return_type.clone();
+        let inner_text = self.slice(inner.span);
+        match &hir_inner.ty {
+            Type::Option(ok_ty) => {
+                if !matches!(fn_ret, Type::Option(_) | Type::Error) {
+                    let ret_name = self.type_name(&fn_ret);
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "`?` on `Option` requires this function to return `Option[...]`, but it returns `{ret_name}`"
+                            ),
+                            span,
+                        )
+                        .with_fix(format!(
+                            "handle `None` with `{inner_text} or {{ return ... }}` or change the return type to `Option[...]`"
+                        )),
+                    );
+                    return hir_error(span);
+                }
+                let ty = (**ok_ty).clone();
+                HirExpr {
+                    kind: HirExprKind::Try {
+                        expr: Box::new(hir_inner),
+                        kind: HirTryKind::Option,
+                    },
+                    ty,
+                    span,
+                }
+            }
+            Type::Result { ok, err } => {
+                let ok_ty = (**ok).clone();
+                let err_ty = (**err).clone();
+                self.check_try_result(hir_inner, ok_ty, err_ty, &fn_ret, inner_text, span)
+            }
+            other => {
+                let found = self.type_name(other);
+                self.errors.push(
+                    SemaError::new(
+                        format!("`?` only works on `Option` or `Result`, got `{found}`"),
+                        span,
+                    )
+                    .with_fix("remove `?`"),
+                );
+                hir_error(span)
+            }
+        }
+    }
+
+    fn check_try_result(
+        &mut self,
+        hir_inner: HirExpr,
+        ok_ty: Type,
+        err_ty: Type,
+        fn_ret: &Type,
+        inner_text: &str,
+        span: Span,
+    ) -> HirExpr {
+        match fn_ret {
+            Type::Result { err: fn_err, .. } if **fn_err == err_ty => HirExpr {
+                kind: HirExprKind::Try {
+                    expr: Box::new(hir_inner),
+                    kind: HirTryKind::Result { err_ty },
+                },
+                ty: ok_ty,
+                span,
+            },
+            Type::Result { err: fn_err, .. } => {
+                let from_name = self.type_name(&err_ty);
+                let to_name = self.type_name(fn_err);
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`?` cannot return error `{from_name}` from a function returning `{to_name}`"
+                        ),
+                        span,
+                    )
+                    .with_note("`?` passes errors up unchanged and does not convert them")
+                    .with_fix(format!("write `{inner_text} or e {{ return Err(...) }}`")),
+                );
+                hir_error(span)
+            }
+            Type::Error => hir_error(span),
+            _ => {
+                let err_name = self.type_name(&err_ty);
+                let ret_name = self.type_name(fn_ret);
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`?` on `Result` requires this function to return `Result[..., {err_name}]`, but it returns `{ret_name}`"
+                        ),
+                        span,
+                    )
+                    .with_fix(format!(
+                        "write `{inner_text} or e {{ return Err(...) }}` or change the return type"
+                    )),
+                );
+                hir_error(span)
+            }
+        }
+    }
+
+    pub(super) fn check_or_expr(
+        &mut self,
+        inner: &Expr,
+        fallback: &OrFallback,
+        span: Span,
+        _expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let hir_inner = self.check_expr(inner, None, ctx);
+        if hir_inner.ty.is_error() {
+            return hir_error(span);
+        }
+
+        if hir_inner.ty == Type::Bool {
+            let lhs_text = self.slice(inner.span);
+            let fix = match fallback {
+                OrFallback::Default(rhs) => {
+                    format!("write `{lhs_text} || {}`", self.slice(rhs.span))
+                }
+                OrFallback::Block { .. } => "for booleans write `||` or `if`".to_string(),
+            };
+            self.errors.push(
+                SemaError::new(
+                    "`or` handles an `Option` or `Result`; for booleans write `||`",
+                    span,
+                )
+                .with_fix(fix),
+            );
+            return hir_error(span);
+        }
+
+        let (ok_ty, opt_err_ty) = match &hir_inner.ty {
+            Type::Option(t) => ((**t).clone(), None),
+            Type::Result { ok, err } => ((**ok).clone(), Some((**err).clone())),
+            other => {
+                let found = self.type_name(other);
+                self.errors.push(
+                    SemaError::new(
+                        format!("`or` only works on `Option` or `Result`, got `{found}`"),
+                        inner.span,
+                    )
+                    .with_fix("use `or` only on an `Option` or `Result`"),
+                );
+                return hir_error(span);
+            }
+        };
+
+        match fallback {
+            OrFallback::Default(def_expr) => {
+                if ok_ty == Type::Void {
+                    self.errors.push(
+                        SemaError::new(
+                            "`Result[void, E]` has no success value for a default",
+                            def_expr.span,
+                        )
+                        .with_fix("use `or { return ... }` or `or e { return ... }`"),
+                    );
+                    return hir_error(span);
+                }
+                let raw = self.check_expr(def_expr, Some(&ok_ty), ctx);
+                let coerced = self.coerce_or_error(raw, &ok_ty);
+                HirExpr {
+                    kind: HirExprKind::Or {
+                        expr: Box::new(hir_inner),
+                        fallback: Box::new(HirOrFallback::Default(coerced)),
+                    },
+                    ty: ok_ty,
+                    span,
+                }
+            }
+            OrFallback::Block { binding, body } => self.check_or_block_fallback(
+                hir_inner,
+                ok_ty,
+                opt_err_ty,
+                binding.as_ref(),
+                body,
+                span,
+                ctx,
+            ),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_or_block_fallback(
+        &mut self,
+        hir_inner: HirExpr,
+        ok_ty: Type,
+        opt_err_ty: Option<Type>,
+        binding: Option<&Ident>,
+        body: &Block,
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let mut err_local = None;
+        ctx.push_scope();
+        if let Some(bind_ident) = binding {
+            if let Some(err_ty) = opt_err_ty {
+                if bind_ident.name != "_" {
+                    let lid = ctx.declare(
+                        bind_ident.name.clone(),
+                        false,
+                        err_ty,
+                        bind_ident.span,
+                    );
+                    err_local = Some(lid);
+                }
+            } else {
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`Option` has no error value to bind to `{}`",
+                            bind_ident.name
+                        ),
+                        bind_ident.span,
+                    )
+                    .with_fix("write `or { ... }` without an error name"),
+                );
+                if bind_ident.name != "_" {
+                    let lid = ctx.declare(
+                        bind_ident.name.clone(),
+                        false,
+                        Type::Error,
+                        bind_ident.span,
+                    );
+                    ctx.mark_used(lid);
+                }
+            }
+        }
+        let body_errs_before = self.errors.len();
+        let hir_body = self.check_block(body, ctx, false);
+        ctx.pop_scope();
+
+        if self.errors.len() == body_errs_before && !block_always_leaves(&hir_body) {
+            self.errors.push(
+                SemaError::new(
+                    "`or` block must leave with `return`, `break`, `continue`, or `panic`",
+                    body.span,
+                )
+                .with_fix(
+                    "end the block with `return`, `break`, `continue`, or `panic(...)`",
+                ),
+            );
+        }
+
+        HirExpr {
+            kind: HirExprKind::Or {
+                expr: Box::new(hir_inner),
+                fallback: Box::new(HirOrFallback::Block {
+                    err_local,
+                    body: hir_body,
+                }),
+            },
+            ty: ok_ty,
+            span,
+        }
+    }
+}

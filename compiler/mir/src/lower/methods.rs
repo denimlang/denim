@@ -1,0 +1,350 @@
+//! Lowering built-in methods on lists, ARC refs/weaks, atomics, locks, and `env.out`.
+
+use proto_sema::hir::{HirCallArg, HirExpr, HirFn, HirMethod};
+use proto_sema::{EnumId, Span};
+
+use crate::ir::{MirStmt, MirType, Place, Rvalue};
+
+use super::FnBuilder;
+
+impl FnBuilder<'_, '_> {
+    /// Lowers a void-returning built-in method (`push`, `clear`, `truncate`, `reserve`, `store`, `set`).
+    /// Returns `true` if handled.
+    pub(super) fn lower_builtin_void_method(
+        &mut self,
+        receiver: &HirExpr,
+        method: HirMethod,
+        args: &[HirCallArg],
+        span: Span,
+        hir_fn: &HirFn,
+    ) -> bool {
+        match method {
+            HirMethod::ListPush => {
+                let place = self.lower_place(receiver, hir_fn);
+                self.emit_ref_cow_if_needed(&place);
+                let elem_ty = list_elem_ty(&place.ty);
+                let val = self.lower_expr_move(&args[0].value, hir_fn);
+                if !self.terminated {
+                    self.emit(MirStmt::ListPush {
+                        place,
+                        elem_ty,
+                        value: val,
+                        span,
+                        line: self.current_line,
+                    });
+                }
+                true
+            }
+            HirMethod::ListClear => {
+                let place = self.lower_place(receiver, hir_fn);
+                self.emit_ref_cow_if_needed(&place);
+                let elem_ty = list_elem_ty(&place.ty);
+                self.emit(MirStmt::ListClear {
+                    place,
+                    elem_ty,
+                    span,
+                    line: self.current_line,
+                });
+                true
+            }
+            HirMethod::ListTruncate => {
+                let place = self.lower_place(receiver, hir_fn);
+                self.emit_ref_cow_if_needed(&place);
+                let elem_ty = list_elem_ty(&place.ty);
+                let new_len = self.lower_expr_operand(&args[0].value, hir_fn);
+                if !self.terminated {
+                    self.emit(MirStmt::ListTruncate {
+                        place,
+                        elem_ty,
+                        new_len,
+                        span,
+                        line: self.current_line,
+                    });
+                }
+                true
+            }
+            HirMethod::ListReserve => {
+                let place = self.lower_place(receiver, hir_fn);
+                self.emit_ref_cow_if_needed(&place);
+                let elem_ty = list_elem_ty(&place.ty);
+                let cap = self.lower_expr_operand(&args[0].value, hir_fn);
+                if !self.terminated {
+                    self.emit(MirStmt::ListReserve {
+                        place,
+                        elem_ty,
+                        cap,
+                        span,
+                        line: self.current_line,
+                    });
+                }
+                true
+            }
+            HirMethod::AtomicStore => {
+                let place = self.lower_place(receiver, hir_fn);
+                let inner_ty = atomic_inner_ty(&place.ty);
+                let value = self.lower_expr_operand(&args[0].value, hir_fn);
+                if !self.terminated {
+                    self.emit(MirStmt::AtomicStore {
+                        place,
+                        inner_ty,
+                        value,
+                        span,
+                        line: self.current_line,
+                    });
+                }
+                true
+            }
+            HirMethod::LockSet => {
+                let place = self.lower_place(receiver, hir_fn);
+                let inner_ty = lock_inner_ty(&place.ty);
+                let value = self.lower_expr_move(&args[0].value, hir_fn);
+                if !self.terminated {
+                    self.emit(MirStmt::LockSet {
+                        place,
+                        inner_ty,
+                        value,
+                        span,
+                        line: self.current_line,
+                    });
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn lower_method_call_into(
+        &mut self,
+        dest: Place,
+        receiver: &HirExpr,
+        method: HirMethod,
+        args: &[HirCallArg],
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        match method {
+            HirMethod::ListTryPush
+            | HirMethod::ListPop
+            | HirMethod::ListTryReserve
+            | HirMethod::ListClone
+            | HirMethod::ListTryClone => {
+                self.lower_list_value_method(dest, receiver, method, args, hir_fn);
+            }
+            HirMethod::RefClone
+            | HirMethod::RefGet
+            | HirMethod::WeakUpgrade
+            | HirMethod::WeakClone
+            | HirMethod::AtomicLoad
+            | HirMethod::AtomicAdd
+            | HirMethod::LockGet
+            | HirMethod::LockReplace => {
+                self.lower_handle_value_method(dest, receiver, method, args, hir_fn);
+            }
+            HirMethod::ListPush
+            | HirMethod::ListClear
+            | HirMethod::ListTruncate
+            | HirMethod::ListReserve
+            | HirMethod::AtomicStore
+            | HirMethod::LockSet => {
+                let _ = self.lower_builtin_void_method(receiver, method, args, span, hir_fn);
+            }
+            HirMethod::User(fid) => {
+                self.lower_user_method_expr(dest, receiver, fid, args, span, hir_fn);
+            }
+            HirMethod::OutPrint => {
+                self.lower_print_call(args, hir_fn, true);
+            }
+        }
+    }
+
+    fn lower_list_value_method(
+        &mut self,
+        dest: Place,
+        receiver: &HirExpr,
+        method: HirMethod,
+        args: &[HirCallArg],
+        hir_fn: &HirFn,
+    ) {
+        match method {
+            HirMethod::ListTryPush => {
+                let place = self.lower_place(receiver, hir_fn);
+                self.emit_ref_cow_if_needed(&place);
+                let elem_ty = list_elem_ty(&place.ty);
+                let err_enum = result_err_enum(&dest.ty);
+                let value = self.lower_expr_move(&args[0].value, hir_fn);
+                if !self.terminated {
+                    self.emit_assign(
+                        dest,
+                        Rvalue::ListTryPush {
+                            place,
+                            elem_ty,
+                            value,
+                            err_enum,
+                        },
+                    );
+                }
+            }
+            HirMethod::ListPop => {
+                let place = self.lower_place(receiver, hir_fn);
+                self.emit_ref_cow_if_needed(&place);
+                let elem_ty = list_elem_ty(&place.ty);
+                self.emit_assign(dest, Rvalue::ListPop { place, elem_ty });
+            }
+            HirMethod::ListTryReserve => {
+                let place = self.lower_place(receiver, hir_fn);
+                self.emit_ref_cow_if_needed(&place);
+                let elem_ty = list_elem_ty(&place.ty);
+                let err_enum = result_err_enum(&dest.ty);
+                let cap = self.lower_expr_operand(&args[0].value, hir_fn);
+                if !self.terminated {
+                    self.emit_assign(
+                        dest,
+                        Rvalue::ListTryReserve {
+                            place,
+                            elem_ty,
+                            cap,
+                            err_enum,
+                        },
+                    );
+                }
+            }
+            HirMethod::ListClone => {
+                let place = self.lower_as_addressable_place(receiver, hir_fn);
+                let elem_ty = list_elem_ty(&place.ty);
+                self.emit_assign(dest, Rvalue::ListClone { place, elem_ty });
+            }
+            HirMethod::ListTryClone => {
+                let place = self.lower_as_addressable_place(receiver, hir_fn);
+                let elem_ty = list_elem_ty(&place.ty);
+                let err_enum = result_err_enum(&dest.ty);
+                self.emit_assign(
+                    dest,
+                    Rvalue::ListTryClone {
+                        place,
+                        elem_ty,
+                        err_enum,
+                    },
+                );
+            }
+            _ => unreachable!("non-list method passed to lower_list_value_method"),
+        }
+    }
+
+    fn lower_handle_value_method(
+        &mut self,
+        dest: Place,
+        receiver: &HirExpr,
+        method: HirMethod,
+        args: &[HirCallArg],
+        hir_fn: &HirFn,
+    ) {
+        match method {
+            HirMethod::RefClone => {
+                let place = self.lower_as_addressable_place(receiver, hir_fn);
+                let inner_ty = ref_inner_ty(&place.ty);
+                self.emit_assign(dest, Rvalue::RefClone { place, inner_ty });
+            }
+            HirMethod::RefGet => {
+                let place = self.lower_as_addressable_place(receiver, hir_fn);
+                let inner_ty = ref_inner_ty(&place.ty);
+                self.emit_assign(dest, Rvalue::RefGet { place, inner_ty });
+            }
+            HirMethod::WeakUpgrade => {
+                let place = self.lower_as_addressable_place(receiver, hir_fn);
+                let inner_ty = weak_inner_ty(&place.ty);
+                self.emit_assign(dest, Rvalue::WeakUpgrade { place, inner_ty });
+            }
+            HirMethod::WeakClone => {
+                let place = self.lower_as_addressable_place(receiver, hir_fn);
+                let inner_ty = weak_inner_ty(&place.ty);
+                self.emit_assign(dest, Rvalue::WeakClone { place, inner_ty });
+            }
+            HirMethod::AtomicLoad => {
+                let place = self.lower_as_addressable_place(receiver, hir_fn);
+                let inner_ty = atomic_inner_ty(&place.ty);
+                self.emit_assign(dest, Rvalue::AtomicLoad { place, inner_ty });
+            }
+            HirMethod::AtomicAdd => {
+                let place = self.lower_place(receiver, hir_fn);
+                let inner_ty = atomic_inner_ty(&place.ty);
+                let delta = self.lower_expr_operand(&args[0].value, hir_fn);
+                if !self.terminated {
+                    self.emit_assign(
+                        dest,
+                        Rvalue::AtomicAdd {
+                            place,
+                            inner_ty,
+                            delta,
+                        },
+                    );
+                }
+            }
+            HirMethod::LockGet => {
+                let place = self.lower_as_addressable_place(receiver, hir_fn);
+                let inner_ty = lock_inner_ty(&place.ty);
+                self.emit_assign(dest, Rvalue::LockGet { place, inner_ty });
+            }
+            HirMethod::LockReplace => {
+                let place = self.lower_place(receiver, hir_fn);
+                let inner_ty = lock_inner_ty(&place.ty);
+                let value = self.lower_expr_move(&args[0].value, hir_fn);
+                if !self.terminated {
+                    self.emit_assign(
+                        dest,
+                        Rvalue::LockReplace {
+                            place,
+                            inner_ty,
+                            value,
+                        },
+                    );
+                }
+            }
+            _ => unreachable!("non-handle method passed to lower_handle_value_method"),
+        }
+    }
+}
+
+fn list_elem_ty(ty: &MirType) -> MirType {
+    match ty {
+        MirType::List { elem } => (**elem).clone(),
+        _ => MirType::Void,
+    }
+}
+
+fn ref_inner_ty(ty: &MirType) -> MirType {
+    match ty {
+        MirType::Ref { inner } => (**inner).clone(),
+        _ => MirType::Void,
+    }
+}
+
+fn weak_inner_ty(ty: &MirType) -> MirType {
+    match ty {
+        MirType::Weak { inner } => (**inner).clone(),
+        _ => MirType::Void,
+    }
+}
+
+fn atomic_inner_ty(ty: &MirType) -> MirType {
+    match ty {
+        MirType::Atomic { inner } => (**inner).clone(),
+        _ => MirType::Void,
+    }
+}
+
+fn lock_inner_ty(ty: &MirType) -> MirType {
+    match ty {
+        MirType::Lock { inner } => (**inner).clone(),
+        _ => MirType::Void,
+    }
+}
+
+fn result_err_enum(ty: &MirType) -> EnumId {
+    match ty {
+        MirType::Result { err, .. } => match err.as_ref() {
+            MirType::Enum(eid) => *eid,
+            _ => EnumId(0),
+        },
+        _ => EnumId(0),
+    }
+}

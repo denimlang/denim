@@ -2,6 +2,6 @@
 // error-contains: same variables
 fn f(x: Option[int]) -> int {
     return switch x {
-    case Some(v), None: v
+        case Some(v), None: v
     }
 }

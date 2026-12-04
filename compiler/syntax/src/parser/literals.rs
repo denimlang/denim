@@ -1,0 +1,585 @@
+//! String interpolation, closure, array/list/zero-value, and struct literal parsing.
+
+use crate::ast::{
+    ClosureBody, ClosureExpr, ClosureParam, Expr, ExprKind, FieldInit, ParamMode, StringPart,
+    TypeExpr, TypeKind,
+};
+use crate::span::{Span, SyntaxError};
+use crate::token::TokenKind;
+
+use super::{Parser, can_start_expr, can_start_type};
+
+impl Parser<'_> {
+    pub(super) fn parse_string_interp(&mut self) -> Option<Expr> {
+        let start_tok = self.advance();
+        if !self.enter_nesting(start_tok.span) {
+            return None;
+        }
+        let start = start_tok.span.start;
+        let mut open_brace_span = Span::new(
+            start_tok.span.end.saturating_sub(1),
+            start_tok.span.end,
+        );
+        let TokenKind::InterpStart(first_lit) = start_tok.kind else {
+            unreachable!()
+        };
+
+        let mut parts = Vec::new();
+        if !first_lit.is_empty() {
+            parts.push(StringPart::Literal(first_lit));
+        }
+
+        loop {
+            if matches!(
+                self.peek_kind(),
+                TokenKind::InterpMid(_) | TokenKind::InterpEnd(_)
+            ) {
+                let span = self.current().span;
+                self.push_error(
+                    SyntaxError::new("empty `{}` in string interpolation", span).with_fix(
+                        "put a value inside `{value}`, or write `\\{\\}` for literal braces",
+                    ),
+                );
+            } else {
+                let Some(expr) = self.parse_expr_bp(0, true) else {
+                    self.leave_nesting();
+                    return None;
+                };
+                parts.push(StringPart::Expr(expr));
+            }
+
+            match self.peek_kind() {
+                TokenKind::InterpMid(_) => {
+                    let tok = self.advance();
+                    open_brace_span = Span::new(tok.span.end.saturating_sub(1), tok.span.end);
+                    let TokenKind::InterpMid(mid) = tok.kind else {
+                        unreachable!()
+                    };
+                    if !mid.is_empty() {
+                        parts.push(StringPart::Literal(mid));
+                    }
+                }
+                TokenKind::InterpEnd(_) => {
+                    let tok = self.advance();
+                    let end = tok.span.end;
+                    let TokenKind::InterpEnd(tail) = tok.kind else {
+                        unreachable!()
+                    };
+                    if !tail.is_empty() {
+                        parts.push(StringPart::Literal(tail));
+                    }
+                    self.leave_nesting();
+                    return Some(Expr {
+                        kind: ExprKind::StringInterp(parts),
+                        span: Span::new(start, end),
+                    });
+                }
+                _ => {
+                    self.err_unclosed(
+                        "`{` in string interpolation",
+                        "`}`",
+                        open_brace_span,
+                        "interpolation opened here",
+                    );
+                    self.leave_nesting();
+                    return None;
+                }
+            }
+        }
+    }
+
+    fn looks_like_closure_at(&self, offset: usize) -> bool {
+        match self.peek_kind_at(offset) {
+            TokenKind::LParen => self.looks_like_paren_closure(offset),
+            TokenKind::Ident(_) => matches!(self.peek_kind_at(offset + 1), TokenKind::FatArrow),
+            _ => false,
+        }
+    }
+
+    pub(super) fn looks_like_mut_closure(&self) -> bool {
+        if !self.at(&TokenKind::Mut) {
+            return false;
+        }
+        if matches!(self.peek_kind_at(1), TokenKind::Own) {
+            return self.looks_like_closure_at(2);
+        }
+        self.looks_like_closure_at(1)
+    }
+
+    pub(super) fn looks_like_own_closure(&self) -> bool {
+        if !self.at(&TokenKind::Own) {
+            return false;
+        }
+        if matches!(self.peek_kind_at(1), TokenKind::Mut) {
+            return self.looks_like_closure_at(2);
+        }
+        self.looks_like_closure_at(1)
+    }
+
+    pub(super) fn looks_like_paren_closure(&self, offset: usize) -> bool {
+        if !matches!(self.peek_kind_at(offset), TokenKind::LParen) {
+            return false;
+        }
+        let mut idx = offset + 1;
+        let mut depth = 1usize;
+        while let Some(tok) = self.tokens.get(self.pos + idx) {
+            match tok.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let next = self.peek_kind_at(idx + 1);
+                        if matches!(next, TokenKind::FatArrow) {
+                            return true;
+                        }
+                        // Also allow `(x: int) -> bool => ...`
+                        if matches!(next, TokenKind::Arrow) {
+                            let mut scan = idx + 2;
+                            while let Some(t) = self.tokens.get(self.pos + scan) {
+                                match t.kind {
+                                    TokenKind::FatArrow => return true,
+                                    TokenKind::Newline
+                                    | TokenKind::LBrace
+                                    | TokenKind::RBrace
+                                    | TokenKind::Eof => return false,
+                                    _ => scan += 1,
+                                }
+                            }
+                        }
+                        return false;
+                    }
+                }
+                TokenKind::Newline | TokenKind::Eof => return false,
+                _ => {}
+            }
+            idx += 1;
+        }
+        false
+    }
+
+    #[inline(never)]
+    pub(super) fn parse_closure_expr(
+        &mut self,
+        is_mut: bool,
+        is_own: bool,
+        allow_struct_lit: bool,
+    ) -> Option<Expr> {
+        let start = self.current().span.start;
+        if !self.enter_nesting(self.current().span) {
+            return None;
+        }
+        let res = self.parse_closure_expr_inner(start, is_mut, is_own, allow_struct_lit);
+        self.leave_nesting();
+        res
+    }
+
+    fn parse_closure_expr_inner(
+        &mut self,
+        start: usize,
+        mut is_mut: bool,
+        mut is_own: bool,
+        allow_struct_lit: bool,
+    ) -> Option<Expr> {
+        if is_mut {
+            self.advance_span(); // `mut`
+            if self.eat_span(&TokenKind::Own).is_some() {
+                is_own = true;
+            }
+        } else if is_own {
+            let own_span = self.advance_span(); // `own`
+            if let Some(mut_span) = self.eat_span(&TokenKind::Mut) {
+                is_mut = true;
+                let pair = Span::new(own_span.start, mut_span.end);
+                self.push_error(
+                    SyntaxError::new("write `mut own`, not `own mut`", pair)
+                        .with_fix("write `mut own (...) => ...`")
+                        .with_safe_fix(pair, "mut own", "reordered `own mut` to `mut own`"),
+                );
+            }
+        }
+
+        let params = self.parse_closure_params()?;
+        let return_type = if self.eat_span(&TokenKind::Arrow).is_some() {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+
+        self.expect(&TokenKind::FatArrow, "`=>` in closure")?;
+        let (body, end) = if self.at(&TokenKind::LBrace) {
+            let blk = self.parse_block()?;
+            let e = blk.span.end;
+            (ClosureBody::Block(blk), e)
+        } else {
+            let expr = self.parse_expr_bp(0, allow_struct_lit)?;
+            let e = expr.span.end;
+            (ClosureBody::Expr(Box::new(expr)), e)
+        };
+        let span = Span::new(start, end);
+        Some(Expr {
+            kind: ExprKind::Closure(Box::new(ClosureExpr {
+                is_mut,
+                is_own,
+                params,
+                return_type,
+                body,
+                span,
+            })),
+            span,
+        })
+    }
+
+    fn parse_closure_params(&mut self) -> Option<Vec<ClosureParam>> {
+        let mut params = Vec::new();
+        if let Some(lparen) = self.eat_span(&TokenKind::LParen) {
+            while !self.at(&TokenKind::RParen)
+                && !self.at_eof()
+                && !self.at_item_start()
+                && !self.depth_exceeded
+            {
+                let pstart = self.current().span.start;
+                let mode = if self.eat_span(&TokenKind::Mut).is_some() {
+                    ParamMode::Mut
+                } else if self.eat_span(&TokenKind::Own).is_some() {
+                    ParamMode::Own
+                } else {
+                    ParamMode::Read
+                };
+                let name = self.expect_ident("a closure parameter name")?;
+                let (ty, pend) = if self.eat_span(&TokenKind::Colon).is_some() {
+                    let t = self.parse_type()?;
+                    let e = t.span.end;
+                    (Some(t), e)
+                } else {
+                    (None, name.span.end)
+                };
+                params.push(ClosureParam {
+                    mode,
+                    name,
+                    ty,
+                    span: Span::new(pstart, pend),
+                });
+                if self.eat_span(&TokenKind::Comma).is_none() {
+                    break;
+                }
+            }
+            self.expect_closing(
+                &TokenKind::RParen,
+                "`(`",
+                "`)`",
+                lparen,
+                "closure parameters opened here",
+            )?;
+        } else {
+            let name = self.expect_ident("a closure parameter name")?;
+            let pspan = name.span;
+            params.push(ClosureParam {
+                mode: ParamMode::Read,
+                name,
+                ty: None,
+                span: pspan,
+            });
+        }
+        Some(params)
+    }
+
+    pub(super) fn parse_array_or_zero_lit(&mut self) -> Option<Expr> {
+        let lbracket = self.advance_span();
+        if !self.enter_nesting(lbracket) {
+            return None;
+        }
+        let result = self.parse_array_or_zero_lit_inner(lbracket);
+        self.leave_nesting();
+        result
+    }
+
+    fn parse_array_or_zero_lit_inner(&mut self, lbracket: Span) -> Option<Expr> {
+        if let Some(rbracket) = self.eat_span(&TokenKind::RBracket) {
+            return self.parse_empty_bracket_lit(lbracket, rbracket);
+        }
+
+        // `[..]T{}` growable list zero-literal (`TYP-10`).
+        if self.at(&TokenKind::DotDot) && matches!(self.peek_kind_at(1), TokenKind::RBracket) {
+            return self.parse_list_zero_lit(lbracket);
+        }
+
+        let first = self.parse_expr_bp(0, true)?;
+        let missing_first_comma = !self.at(&TokenKind::Comma)
+            && !self.at(&TokenKind::RBracket)
+            && !self.at_eof()
+            && !self.at_item_start()
+            && can_start_expr(self.peek_kind());
+        if self.eat_span(&TokenKind::Comma).is_some() || missing_first_comma {
+            return self.parse_array_elems_after_first(lbracket, first, missing_first_comma);
+        }
+
+        let rbracket = self.expect_closing(
+            &TokenKind::RBracket,
+            "`[`",
+            "`]`",
+            lbracket,
+            "array literal opened here",
+        )?;
+
+        self.try_parse_array_zero_lit(lbracket, first, rbracket)
+    }
+
+    #[inline(never)]
+    fn parse_empty_bracket_lit(&mut self, lbracket: Span, rbracket: Span) -> Option<Expr> {
+        // Catch `[]T{}` (view type used as a list literal) with a single clear error.
+        if can_start_type(self.peek_kind()) {
+            let saved_pos = self.pos;
+            let saved_err_len = self.errors.len();
+            let saved_depth_exceeded = self.depth_exceeded;
+            let saved_aborted = self.aborted_by_unclosed;
+            if let Some(elem_ty) = self.parse_type()
+                && self.at(&TokenKind::LBrace)
+            {
+                let elem_text = self.slice(elem_ty.span).to_string();
+                let ty_span = Span::new(lbracket.start, elem_ty.span.end);
+                let list_ty = TypeExpr {
+                    kind: TypeKind::List {
+                        elem: Box::new(elem_ty),
+                    },
+                    span: ty_span,
+                };
+                let body = self.parse_struct_lit_body(list_ty);
+                let err_span = body.as_ref().map_or(ty_span, |e| e.span);
+                let what = if matches!(
+                    elem_text.as_str(),
+                    "int"
+                        | "i8"
+                        | "i16"
+                        | "i32"
+                        | "i64"
+                        | "u8"
+                        | "u16"
+                        | "u32"
+                        | "u64"
+                        | "w8"
+                        | "w16"
+                        | "w32"
+                        | "w64"
+                ) {
+                    "numbers"
+                } else {
+                    "elements"
+                };
+                self.push_error(
+                    SyntaxError::new(
+                        format!("`[]{elem_text}` is a view and can't hold its own {what}"),
+                        err_span,
+                    )
+                    .with_fix(format!("use `[..]{elem_text}{{}}`")),
+                );
+                return body;
+            }
+            self.pos = saved_pos;
+            self.errors.truncate(saved_err_len);
+            self.depth_exceeded = saved_depth_exceeded;
+            self.aborted_by_unclosed = saved_aborted;
+        }
+        Some(Expr {
+            kind: ExprKind::ArrayLit(Vec::new()),
+            span: Span::new(lbracket.start, rbracket.end),
+        })
+    }
+
+    #[inline(never)]
+    fn parse_list_zero_lit(&mut self, lbracket: Span) -> Option<Expr> {
+        self.advance_span(); // `..`
+        self.advance_span(); // `]`
+        let elem_ty = self.parse_type()?;
+        let ty_span = Span::new(lbracket.start, elem_ty.span.end);
+        let list_ty = TypeExpr {
+            kind: TypeKind::List {
+                elem: Box::new(elem_ty),
+            },
+            span: ty_span,
+        };
+        self.parse_struct_lit_body(list_ty)
+    }
+
+    #[inline(never)]
+    fn parse_array_elems_after_first(
+        &mut self,
+        lbracket: Span,
+        first: Expr,
+        missing_first_comma: bool,
+    ) -> Option<Expr> {
+        if missing_first_comma {
+            self.report_missing_array_comma(first.span);
+        }
+        let mut elems = vec![first];
+        while !self.at(&TokenKind::RBracket)
+            && !self.at_eof()
+            && !self.at_item_start()
+            && !self.depth_exceeded
+        {
+            let elem = self.parse_expr_bp(0, true)?;
+            let elem_span = elem.span;
+            elems.push(elem);
+            if self.eat_span(&TokenKind::Comma).is_none() {
+                if !self.at(&TokenKind::RBracket)
+                    && !self.at_eof()
+                    && !self.at_item_start()
+                    && can_start_expr(self.peek_kind())
+                {
+                    self.report_missing_array_comma(elem_span);
+                    continue;
+                }
+                break;
+            }
+        }
+        if self.depth_exceeded {
+            return None;
+        }
+        let rbracket = self.expect_closing(
+            &TokenKind::RBracket,
+            "`[`",
+            "`]`",
+            lbracket,
+            "array literal opened here",
+        )?;
+        Some(Expr {
+            kind: ExprKind::ArrayLit(elems),
+            span: Span::new(lbracket.start, rbracket.end),
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_missing_array_comma(&mut self, prev_span: Span) {
+        let cur = self.current().clone();
+        let prev_text = self.slice(prev_span).to_string();
+        self.push_error(
+            SyntaxError::new("missing `,` between array elements", cur.span)
+                .with_label("expected `,` before this element")
+                .with_fix(format!("add `,` after `{prev_text}`"))
+                .with_safe_fix(Span::new(prev_span.end, prev_span.end), ",", "added \",\""),
+        );
+    }
+
+    #[inline(never)]
+    fn try_parse_array_zero_lit(
+        &mut self,
+        lbracket: Span,
+        first: Expr,
+        rbracket: Span,
+    ) -> Option<Expr> {
+        if matches!(self.peek_kind(), TokenKind::Ident(_) | TokenKind::LBracket) {
+            let saved_pos = self.pos;
+            let saved_err_len = self.errors.len();
+            let saved_depth_exceeded = self.depth_exceeded;
+            let saved_aborted = self.aborted_by_unclosed;
+            if let Some(elem_ty) = self.parse_type()
+                && self.at(&TokenKind::LBrace)
+            {
+                let ty_span = Span::new(lbracket.start, elem_ty.span.end);
+                let arr_ty = TypeExpr {
+                    kind: TypeKind::Array {
+                        len: Box::new(first),
+                        elem: Box::new(elem_ty),
+                    },
+                    span: ty_span,
+                };
+                return self.parse_struct_lit_body(arr_ty);
+            }
+            self.pos = saved_pos;
+            self.errors.truncate(saved_err_len);
+            self.depth_exceeded = saved_depth_exceeded;
+            self.aborted_by_unclosed = saved_aborted;
+        }
+
+        Some(Expr {
+            kind: ExprKind::ArrayLit(vec![first]),
+            span: Span::new(lbracket.start, rbracket.end),
+        })
+    }
+
+    pub(super) fn parse_struct_lit_body(&mut self, ty: TypeExpr) -> Option<Expr> {
+        let start = ty.span.start;
+        let lbrace = self.expect(&TokenKind::LBrace, "`{`")?;
+        if !self.enter_nesting(lbrace) {
+            return None;
+        }
+        let result = self.parse_struct_lit_fields(start, ty, lbrace);
+        self.leave_nesting();
+        result
+    }
+
+    fn parse_struct_lit_fields(
+        &mut self,
+        start: usize,
+        ty: TypeExpr,
+        lbrace: Span,
+    ) -> Option<Expr> {
+        self.skip_newlines();
+
+        let mut fields = Vec::new();
+        while !self.at(&TokenKind::RBrace)
+            && !self.at_eof()
+            && !self.at_item_start()
+            && !self.depth_exceeded
+        {
+            let field_name = self.expect_ident("a field name")?;
+            self.expect(&TokenKind::Colon, "`:` after field name")?;
+            let value = self.parse_expr_bp(0, true)?;
+            let field_span = Span::new(field_name.span.start, value.span.end);
+            fields.push(FieldInit {
+                name: field_name,
+                value,
+                span: field_span,
+            });
+
+            if self.eat_span(&TokenKind::Comma).is_some() {
+                self.skip_newlines();
+            } else {
+                self.skip_newlines();
+                if !self.at(&TokenKind::RBrace) && !self.at_eof() && !self.at_item_start() {
+                    let cur = self.current().clone();
+                    let field_text = self.slice(field_span).to_string();
+                    self.push_error(
+                        SyntaxError::new(
+                            "struct literal fields must be separated by `,`",
+                            cur.span,
+                        )
+                        .with_label("expected `,` before this field")
+                        .with_fix(format!("add `,` after `{field_text}`"))
+                        .with_safe_fix(
+                            Span::new(field_span.end, field_span.end),
+                            ",",
+                            "added \",\"",
+                        ),
+                    );
+                    if matches!(self.peek_kind(), TokenKind::Ident(_))
+                        && matches!(self.peek_kind_at(1), TokenKind::Colon)
+                    {
+                        continue;
+                    }
+                    while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof)
+                        && !self.at_item_start()
+                    {
+                        self.pos += 1;
+                    }
+                    break;
+                }
+            }
+        }
+
+        if self.depth_exceeded {
+            return None;
+        }
+        let rbrace = self.expect_closing(
+            &TokenKind::RBrace,
+            "`{`",
+            "`}`",
+            lbrace,
+            "struct literal opened here",
+        )?;
+        Some(Expr {
+            kind: ExprKind::StructLit { ty, fields },
+            span: Span::new(start, rbrace.end),
+        })
+    }
+}

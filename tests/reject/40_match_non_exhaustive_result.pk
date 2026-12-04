@@ -2,6 +2,6 @@
 // error-contains: missing `Err(_)`
 fn f(r: Result[int, string]) -> int {
     return switch r {
-    case Ok(v): v
+        case Ok(v): v
     }
 }

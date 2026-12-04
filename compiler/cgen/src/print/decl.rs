@@ -1,0 +1,267 @@
+//! Pretty-printing for C11 types, typedefs, globals, prototypes, and function headers.
+
+use std::fmt::Write as _;
+
+use proto_sema::IntKind;
+
+use crate::c_ast::{CFn, CFnProto, CGlobal, CType, CTypedef, CTypedefKind};
+
+use super::expr::print_init;
+use super::stmt::print_stmt;
+
+pub(super) fn c_int_type(k: IntKind) -> &'static str {
+    match k {
+        IntKind::Int => "intptr_t",
+        IntKind::I32 => "int32_t",
+        IntKind::I8 => "int8_t",
+        IntKind::I16 => "int16_t",
+        IntKind::I64 => "int64_t",
+        IntKind::U8 | IntKind::W8 => "uint8_t",
+        IntKind::U16 | IntKind::W16 => "uint16_t",
+        IntKind::U32 | IntKind::W32 => "uint32_t",
+        IntKind::U64 | IntKind::W64 => "uint64_t",
+    }
+}
+
+pub(super) fn c_unsigned_for(k: IntKind) -> &'static str {
+    if k == IntKind::Int {
+        return "uintptr_t";
+    }
+    match k.bit_width() {
+        8 => "uint8_t",
+        16 => "uint16_t",
+        32 => "uint32_t",
+        _ => "uint64_t",
+    }
+}
+
+pub(super) fn c_type_suffix(k: IntKind) -> &'static str {
+    match k {
+        IntKind::Int => "int",
+        IntKind::I8 => "i8",
+        IntKind::I16 => "i16",
+        IntKind::I32 => "i32",
+        IntKind::I64 => "i64",
+        IntKind::U8 => "u8",
+        IntKind::U16 => "u16",
+        IntKind::U32 => "u32",
+        IntKind::U64 => "u64",
+        IntKind::W8 => "w8",
+        IntKind::W16 => "w16",
+        IntKind::W32 => "w32",
+        IntKind::W64 => "w64",
+    }
+}
+
+pub(super) fn print_type(out: &mut String, ty: &CType) {
+    match ty {
+        CType::Void => out.push_str("void"),
+        CType::CInt => out.push_str("int"),
+        CType::Bool => out.push_str("bool"),
+        CType::Int(k) => out.push_str(c_int_type(*k)),
+        CType::Size => out.push_str("size_t"),
+        CType::ConstCharPtr => out.push_str("const char *"),
+        CType::VoidPtr => out.push_str("void *"),
+        CType::DropFnPtr => out.push_str("void (*)(void *)"),
+        CType::Named(name) => out.push_str(name),
+        CType::Ptr(inner) => {
+            print_type(out, inner);
+            if !ends_with_ptr(inner) {
+                out.push(' ');
+            }
+            out.push('*');
+        }
+    }
+}
+
+pub(super) fn ends_with_ptr(ty: &CType) -> bool {
+    matches!(ty, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_))
+}
+
+pub(super) fn print_decl(out: &mut String, name: &str, ty: &CType) {
+    if matches!(ty, CType::DropFnPtr) {
+        let _ = write!(out, "void (*{name})(void *)");
+        return;
+    }
+    print_type(out, ty);
+    if !ends_with_ptr(ty) {
+        out.push(' ');
+    }
+    out.push_str(name);
+}
+
+pub(super) fn print_zero_init(out: &mut String, ty: &CType) {
+    match ty {
+        CType::Bool => out.push_str("false"),
+        CType::Int(_) | CType::CInt | CType::Void | CType::Size => out.push('0'),
+        CType::ConstCharPtr | CType::VoidPtr | CType::DropFnPtr | CType::Ptr(_) => {
+            out.push_str("NULL");
+        }
+        CType::Named(_) => out.push_str("{0}"),
+    }
+}
+
+fn print_struct_fields(out: &mut String, fields: &[(String, CType)]) {
+    for (fname, fty) in fields {
+        out.push_str("    ");
+        print_decl(out, fname, fty);
+        out.push_str(";\n");
+    }
+}
+
+fn print_tagged_union_body(out: &mut String, variants: &[(String, Vec<(String, CType)>)]) {
+    if variants.is_empty() {
+        return;
+    }
+    out.push_str("    union {\n");
+    for (vname, fields) in variants {
+        out.push_str("        struct { ");
+        for (fname, fty) in fields {
+            print_decl(out, fname, fty);
+            out.push_str("; ");
+        }
+        let _ = writeln!(out, "}} {vname};");
+    }
+    out.push_str("    } data;\n");
+}
+
+pub(super) fn print_typedef(out: &mut String, td: &CTypedef) {
+    match &td.kind {
+        CTypedefKind::EmptyMarker => {
+            let _ = writeln!(out, "typedef struct {{ uint8_t _unused; }} {};", td.name);
+        }
+        CTypedefKind::ForwardEmptyMarker => {
+            let _ = writeln!(out, "struct {} {{ uint8_t _unused; }};", td.name);
+        }
+        CTypedefKind::FixedArray { elem, len } => {
+            if *len == 0 {
+                let _ = writeln!(out, "typedef struct {{ uint8_t _empty; }} {};", td.name);
+            } else {
+                out.push_str("typedef struct { ");
+                print_type(out, elem);
+                if !ends_with_ptr(elem) {
+                    out.push(' ');
+                }
+                let _ = writeln!(out, "data[{len}]; }} {};", td.name);
+            }
+        }
+        CTypedefKind::View { elem } => {
+            out.push_str("typedef struct { ");
+            print_type(out, elem);
+            if !ends_with_ptr(elem) {
+                out.push(' ');
+            }
+            let _ = writeln!(out, "*data; intptr_t len; }} {};", td.name);
+        }
+        CTypedefKind::List { elem } => {
+            out.push_str("typedef struct { ");
+            print_type(out, elem);
+            if !ends_with_ptr(elem) {
+                out.push(' ');
+            }
+            let _ = writeln!(out, "*data; intptr_t len; intptr_t cap; }} {};", td.name);
+        }
+        CTypedefKind::FnStruct { params, ret } => {
+            out.push_str("typedef struct { ");
+            print_type(out, ret);
+            if !ends_with_ptr(ret) {
+                out.push(' ');
+            }
+            out.push_str("(*fn)(void *");
+            for pty in params {
+                out.push_str(", ");
+                print_type(out, pty);
+            }
+            let _ = writeln!(out, "); void *env; void (*drop)(void *); }} {};", td.name);
+        }
+        CTypedefKind::Struct(fields) => {
+            out.push_str("typedef struct {\n");
+            print_struct_fields(out, fields);
+            let _ = writeln!(out, "}} {};", td.name);
+        }
+        CTypedefKind::ForwardStruct(fields) => {
+            let _ = writeln!(out, "struct {} {{", td.name);
+            print_struct_fields(out, fields);
+            out.push_str("};\n");
+        }
+        CTypedefKind::TaggedUnion(variants) => {
+            out.push_str("typedef struct {\n    int32_t tag;\n");
+            print_tagged_union_body(out, variants);
+            let _ = writeln!(out, "}} {};", td.name);
+        }
+        CTypedefKind::ForwardTaggedUnion(variants) => {
+            let _ = writeln!(out, "struct {} {{\n    int32_t tag;", td.name);
+            print_tagged_union_body(out, variants);
+            out.push_str("};\n");
+        }
+    }
+}
+
+pub(super) fn print_global(out: &mut String, g: &CGlobal) {
+    if matches!(g.ty, CType::ConstCharPtr) {
+        out.push_str("static const char *const ");
+        out.push_str(&g.name);
+    } else {
+        out.push_str("static const ");
+        print_decl(out, &g.name, &g.ty);
+    }
+    out.push_str(" = ");
+    print_init(out, &g.init);
+    out.push_str(";\n");
+}
+
+pub(super) fn print_proto(out: &mut String, p: &CFnProto) {
+    if p.is_static {
+        out.push_str("static ");
+    }
+    if p.is_inline {
+        out.push_str("inline ");
+    }
+    print_type(out, &p.ret);
+    if !ends_with_ptr(&p.ret) {
+        out.push(' ');
+    }
+    out.push_str(&p.name);
+    out.push('(');
+    if p.params.is_empty() {
+        out.push_str("void");
+    } else {
+        for (i, (pname, pty)) in p.params.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            print_decl(out, pname, pty);
+        }
+    }
+    out.push(')');
+}
+
+pub(super) fn print_fn(out: &mut String, func: &CFn) {
+    print_proto(
+        out,
+        &CFnProto {
+            is_static: func.is_static,
+            is_inline: func.is_inline,
+            name: func.name.clone(),
+            params: func.params.clone(),
+            ret: func.ret.clone(),
+        },
+    );
+    out.push_str(" {\n");
+
+    for unused in &func.unused_params {
+        let _ = writeln!(out, "    (void){unused};");
+    }
+    for (lname, lty) in &func.locals {
+        out.push_str("    ");
+        print_decl(out, lname, lty);
+        out.push_str(" = ");
+        print_zero_init(out, lty);
+        out.push_str(";\n");
+    }
+    for stmt in &func.body {
+        print_stmt(out, stmt, 4);
+    }
+
+    out.push_str("}\n");
+}

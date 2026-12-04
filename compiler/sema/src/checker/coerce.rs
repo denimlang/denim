@@ -1,0 +1,326 @@
+//! Value/view/function coercion, writable-view source checks, and place mutability.
+
+use crate::diagnostic::SemaError;
+use crate::hir::{HirExpr, HirExprKind, HirField};
+use crate::types::Type;
+
+use super::Checker;
+use super::context::{FnContext, LocalOrigin};
+use super::expr::{hir_error, wrap_widen};
+
+enum CoerceOutcome {
+    Handled(HirExpr),
+    Unchanged(HirExpr),
+}
+
+impl<'a> Checker<'a> {
+    pub(super) fn type_is_or_opt_view(ty: &Type) -> bool {
+        match ty {
+            Type::View(_) => true,
+            Type::Option(inner) => matches!(inner.as_ref(), Type::View(_)),
+            _ => false,
+        }
+    }
+
+    /// Returns true if `expr` yields a writable view source (`mut` local/param/field/slice,
+    /// `None`, or `Some` of a writable source). Returned views from calls are always read-only (`TYP-09`).
+    pub(super) fn expr_is_writable_view_source(&self, expr: &HirExpr, ctx: &FnContext) -> bool {
+        match &expr.kind {
+            HirExprKind::Error | HirExprKind::OptionNone => true,
+            HirExprKind::Local(lid) => ctx.locals[lid.0].mutable,
+            HirExprKind::SelfRef => ctx.receiver.is_some_and(|r| r.mutable),
+            HirExprKind::Field { object, .. }
+            | HirExprKind::Index { object, .. }
+            | HirExprKind::Slice { object, .. }
+            | HirExprKind::ArrayToView(object)
+            | HirExprKind::ListToView(object)
+            | HirExprKind::RefDeref(object)
+            | HirExprKind::OptionSome(object) => self.expr_is_writable_view_source(object, ctx),
+            HirExprKind::If(ie) => {
+                ie.branches
+                    .iter()
+                    .all(|b| self.expr_is_writable_view_source(&b.value, ctx))
+                    && self.expr_is_writable_view_source(&ie.else_expr, ctx)
+            }
+            HirExprKind::Switch(sw) => sw.cases.iter().all(|arm| match &arm.value {
+                Some(v) => self.expr_is_writable_view_source(v, ctx),
+                None => true,
+            }),
+            // Returned views (`Call`, `MethodCall`, `CallIndirect`), constants, literals: read-only!
+            _ => false,
+        }
+    }
+
+    pub(super) fn can_assign_or_widen(&self, from: &Type, to: &Type) -> bool {
+        if from == to {
+            return true;
+        }
+        if let (Some(a), Some(b)) = (from.as_int(), to.as_int()) {
+            return a.can_widen_to(b);
+        }
+        if let (Type::Array { elem: a, .. } | Type::List(a), Type::View(b)) = (from, to) {
+            return a == b;
+        }
+        matches!(
+            (from, to),
+            (
+                Type::Fn {
+                    is_mut: false,
+                    params: a,
+                    ret: ra,
+                },
+                Type::Fn {
+                    is_mut: true,
+                    params: b,
+                    ret: rb,
+                },
+            ) if a == b && ra == rb
+        )
+    }
+
+    /// Attempts view (`[N]T`/`[..]T` -> `[]T`) or function (`fn` -> `mut fn`) coercion.
+    fn try_coerce_view_or_fn(&mut self, expr: HirExpr, expected: &Type) -> CoerceOutcome {
+        if let (Type::Array { elem: from_el, .. }, Type::View(to_el)) = (&expr.ty, expected)
+            && from_el == to_el
+        {
+            let span = expr.span;
+            return CoerceOutcome::Handled(HirExpr {
+                kind: HirExprKind::ArrayToView(Box::new(expr)),
+                ty: expected.clone(),
+                span,
+            });
+        }
+        if let (Type::List(from_el), Type::View(to_el)) = (&expr.ty, expected)
+            && from_el == to_el
+        {
+            let span = expr.span;
+            return CoerceOutcome::Handled(HirExpr {
+                kind: HirExprKind::ListToView(Box::new(expr)),
+                ty: expected.clone(),
+                span,
+            });
+        }
+
+        // Plain `fn(...)` widens safely to `mut fn(...)` (`EXP-14`).
+        if let (
+            Type::Fn {
+                is_mut: false,
+                params: from_p,
+                ret: from_r,
+            },
+            Type::Fn {
+                is_mut: true,
+                params: to_p,
+                ret: to_r,
+            },
+        ) = (&expr.ty, expected)
+            && from_p == to_p
+            && from_r == to_r
+        {
+            let mut widened = expr;
+            widened.ty = expected.clone();
+            return CoerceOutcome::Handled(widened);
+        }
+
+        if let (
+            Type::Fn {
+                is_mut: true,
+                params: from_p,
+                ret: from_r,
+            },
+            Type::Fn {
+                is_mut: false,
+                params: to_p,
+                ret: to_r,
+            },
+        ) = (&expr.ty, expected)
+            && from_p == to_p
+            && from_r == to_r
+        {
+            let exp_name = self.type_name(expected);
+            self.errors.push(
+                SemaError::new(
+                    format!("cannot use a `mut fn` closure where plain `{exp_name}` is expected"),
+                    expr.span,
+                )
+                .with_fix(format!("change the type to `mut {exp_name}`")),
+            );
+            return CoerceOutcome::Handled(hir_error(expr.span));
+        }
+
+        CoerceOutcome::Unchanged(expr)
+    }
+
+    pub(super) fn coerce_or_error(&mut self, expr: HirExpr, expected: &Type) -> HirExpr {
+        if expr.ty.is_error() || expected.is_error() || expr.ty.is_never() || expr.ty == *expected {
+            return expr;
+        }
+
+        // Lossless automatic integer widening.
+        if let (Some(from), Some(to)) = (expr.ty.as_int(), expected.as_int())
+            && from.can_widen_to(to)
+        {
+            return wrap_widen(expr, from, to);
+        }
+
+        let expr = match self.try_coerce_view_or_fn(expr, expected) {
+            CoerceOutcome::Handled(coerced) => return coerced,
+            CoerceOutcome::Unchanged(orig) => orig,
+        };
+
+        let found_name = self.type_name(&expr.ty);
+        let exp_name = self.type_name(expected);
+        let expr_text = self.slice(expr.span).to_string();
+        let fix = if let (Type::Int(_), Type::Int(to)) = (&expr.ty, expected) {
+            if to.is_wrapping() {
+                format!("write `{}({expr_text})` for a wrapping conversion", to.name())
+            } else {
+                format!("write `{}({expr_text})` for a checked conversion", to.name())
+            }
+        } else {
+            format!("provide a `{exp_name}` value")
+        };
+
+        self.errors.push(
+            SemaError::new(
+                format!("expected `{exp_name}`, got `{found_name}`"),
+                expr.span,
+            )
+            .with_label(format!("expected `{exp_name}` here"))
+            .with_fix(fix),
+        );
+        hir_error(expr.span)
+    }
+
+    /// Coercion rules for `mut` call-site arguments: exact type match or `[N]T` -> `[]T`
+    /// (never widens an integer in place because mutations write back to the caller's slot).
+    pub(super) fn coerce_mut_arg_or_error(&mut self, expr: HirExpr, expected: &Type) -> HirExpr {
+        if expr.ty.is_error() || expected.is_error() || expr.ty == *expected {
+            return expr;
+        }
+
+        let expr = match self.try_coerce_view_or_fn(expr, expected) {
+            CoerceOutcome::Handled(coerced) => return coerced,
+            CoerceOutcome::Unchanged(orig) => orig,
+        };
+
+        let found_name = self.type_name(&expr.ty);
+        let exp_name = self.type_name(expected);
+        self.errors.push(
+            SemaError::new(
+                format!("`mut` argument expects exact type `{exp_name}`, got `{found_name}`"),
+                expr.span,
+            )
+            .with_note("a `mut` argument is changed in place, so its type must match exactly")
+            .with_fix(format!("pass a `mut` variable of type `{exp_name}`")),
+        );
+        hir_error(expr.span)
+    }
+
+    pub(super) fn check_place_mutability(
+        &self,
+        expr: &HirExpr,
+        ctx: &FnContext,
+    ) -> Result<(), Box<SemaError>> {
+        match &expr.kind {
+            HirExprKind::Error => Ok(()),
+            HirExprKind::Local(lid) => {
+                let local = &ctx.locals[lid.0];
+                if local.mutable {
+                    return Ok(());
+                }
+                let fix = match ctx.local_origins[lid.0] {
+                    LocalOrigin::Param => format!(
+                        "mark the parameter `mut {}: {}`",
+                        local.name,
+                        self.type_name(&local.ty)
+                    ),
+                    LocalOrigin::ForMut | LocalOrigin::Other => {
+                        format!("declare it with `mut {} := ...`", local.name)
+                    }
+                };
+                Err(Box::new(
+                    SemaError::new(
+                        format!("`{}` is fixed and cannot be changed", local.name),
+                        expr.span,
+                    )
+                    .with_secondary(local.span, "declared without `mut` here")
+                    .with_fix(fix),
+                ))
+            }
+            HirExprKind::SelfRef => {
+                if ctx.receiver.is_some_and(|r| r.mutable) {
+                    return Ok(());
+                }
+                let recv_span = ctx.receiver.map_or(expr.span, |r| r.span);
+                Err(Box::new(
+                    SemaError::new("`self` is fixed and cannot be changed", expr.span)
+                        .with_secondary(recv_span, "declared as `self` without `mut` here")
+                        .with_fix("change the parameter to `mut self`"),
+                ))
+            }
+            HirExprKind::Const(cid) => {
+                let info = &self.const_infos[cid.0];
+                Err(Box::new(
+                    SemaError::new(
+                        format!("constant `{}` cannot be changed", info.name),
+                        expr.span,
+                    )
+                    .with_secondary(info.span, "defined as `const` here")
+                    .with_fix(format!(
+                        "copy it into a `mut` variable first: `mut x := {}`",
+                        info.name
+                    )),
+                ))
+            }
+            HirExprKind::Field { object, field } => match field {
+                HirField::Len => Err(Box::new(SemaError::new(
+                    "`.len` is read-only and cannot be changed",
+                    expr.span,
+                ))),
+                HirField::EnvOut => Err(Box::new(SemaError::new(
+                    "`env.out` cannot be reassigned",
+                    expr.span,
+                ))),
+                HirField::StructField(_) => self.check_place_mutability(object, ctx),
+            },
+            HirExprKind::Index { object, .. } => self.check_place_mutability(object, ctx),
+            HirExprKind::RefDeref(object) => {
+                if self.type_contains_unboxed_fn(&expr.ty) {
+                    return Err(Box::new(
+                        SemaError::new(
+                            format!(
+                                "cannot mutate through `ref {}` because it contains a `fn(...)` value that cannot be cloned for copy-on-write",
+                                self.type_name(&expr.ty)
+                            ),
+                            expr.span,
+                        )
+                        .with_note("an `own` closure uniquely owns its captured environment")
+                        .with_fix("avoid mutating a `ref` containing a closure, or wrap the closure in its own `ref`"),
+                    ));
+                }
+                self.check_place_mutability(object, ctx)
+            }
+            HirExprKind::Global(gid) => {
+                let info = &self.global_infos[gid.0];
+                Err(Box::new(
+                    SemaError::new(
+                        format!("global `{}` cannot be reassigned directly", info.name),
+                        expr.span,
+                    )
+                    .with_fix(format!(
+                        "use `{}.store(...)`, `{}.add(...)`, or `{}.set(...)` to update it safely",
+                        info.name, info.name, info.name
+                    )),
+                ))
+            }
+            _ => Err(Box::new(
+                SemaError::new(
+                    "cannot assign to this expression; only a `mut` variable, field, or array element can be changed",
+                    expr.span,
+                )
+                .with_fix("assign to a `mut` variable, struct field, or array element"),
+            )),
+        }
+    }
+}

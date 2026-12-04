@@ -1,0 +1,298 @@
+//! Field access, enum unit variant paths, indexing, and slicing.
+
+use proto_syntax::Span;
+use proto_syntax::ast::{Expr, ExprKind, Ident};
+
+use crate::diagnostic::SemaError;
+use crate::hir::{HirExpr, HirExprKind, HirField};
+use crate::types::{IntKind, StructId, Type};
+
+use super::Checker;
+use super::context::FnContext;
+use super::expr::hir_error;
+
+impl<'a> Checker<'a> {
+    pub(super) fn check_field_expr(
+        &mut self,
+        object: &Expr,
+        field: &Ident,
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if let Some(variant_expr) = self.try_check_enum_unit_variant(object, field, span, ctx) {
+            return variant_expr;
+        }
+
+        let hir_obj = self.check_expr(object, None, ctx);
+        if hir_obj.ty.is_error() {
+            return hir_error(span);
+        }
+
+        match &hir_obj.ty {
+            Type::Env => {
+                if field.name == "out" {
+                    HirExpr {
+                        kind: HirExprKind::Field {
+                            object: Box::new(hir_obj),
+                            field: HirField::EnvOut,
+                        },
+                        ty: Type::Out,
+                        span,
+                    }
+                } else {
+                    self.errors.push(
+                        SemaError::new(format!("`Env` has no field `{}`", field.name), field.span)
+                            .with_fix("use `env.out`"),
+                    );
+                    hir_error(span)
+                }
+            }
+            Type::Array { .. } | Type::View(_) | Type::List(_) | Type::String => {
+                if field.name == "len" {
+                    HirExpr {
+                        kind: HirExprKind::Field {
+                            object: Box::new(hir_obj),
+                            field: HirField::Len,
+                        },
+                        ty: Type::Int(IntKind::Int),
+                        span,
+                    }
+                } else {
+                    let ty_name = self.type_name(&hir_obj.ty);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("`{ty_name}` has no field `{}`", field.name),
+                            field.span,
+                        )
+                        .with_fix("only `.len` is available on arrays, lists, views, and strings"),
+                    );
+                    hir_error(span)
+                }
+            }
+            Type::Ref(inner) => match **inner {
+                Type::Struct(sid) => self.check_struct_field_access(hir_obj, sid, true, field, span),
+                _ => {
+                    let ty_name = self.type_name(&hir_obj.ty);
+                    self.errors.push(SemaError::new(
+                        format!("`{ty_name}` has no field `{}`", field.name),
+                        field.span,
+                    ));
+                    hir_error(span)
+                }
+            },
+            Type::Struct(sid) => {
+                let sid = *sid;
+                self.check_struct_field_access(hir_obj, sid, false, field, span)
+            }
+            other => {
+                let ty_name = self.type_name(other);
+                self.errors.push(SemaError::new(
+                    format!("`{ty_name}` has no field `{}`", field.name),
+                    field.span,
+                ));
+                hir_error(span)
+            }
+        }
+    }
+
+    /// Plain enum variant construction: `Color.Red`, `Shape.Point`.
+    fn try_check_enum_unit_variant(
+        &mut self,
+        object: &Expr,
+        field: &Ident,
+        span: Span,
+        ctx: &FnContext,
+    ) -> Option<HirExpr> {
+        let ExprKind::Ident(type_ident) = &object.kind else {
+            return None;
+        };
+        if ctx.lookup(&type_ident.name).is_some() || self.const_map.contains_key(&type_ident.name) {
+            return None;
+        }
+        let &eid = self.enum_map.get(&type_ident.name)?;
+
+        if let Some(v_idx) = self.enum_defs[eid.0]
+            .variants
+            .iter()
+            .position(|v| v.name == field.name)
+        {
+            let vdef = &self.enum_defs[eid.0].variants[v_idx];
+            if !vdef.fields.is_empty() {
+                let count = vdef.fields.len();
+                let arg_s = if count == 1 {
+                    "1 argument".to_string()
+                } else {
+                    format!("{count} arguments")
+                };
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{}.{}` needs {arg_s}", type_ident.name, field.name),
+                        span,
+                    )
+                    .with_fix(format!("write `{}.{}(...)`", type_ident.name, field.name)),
+                );
+                return Some(hir_error(span));
+            }
+            return Some(HirExpr {
+                kind: HirExprKind::EnumVariant {
+                    enum_id: eid,
+                    variant_idx: v_idx,
+                    args: Vec::new(),
+                },
+                ty: Type::Enum(eid),
+                span,
+            });
+        }
+        self.errors.push(
+            SemaError::new(
+                format!("enum `{}` has no variant `{}`", type_ident.name, field.name),
+                field.span,
+            )
+            .with_fix(format!(
+                "check the variants defined in `enum {}`",
+                type_ident.name
+            )),
+        );
+        Some(hir_error(span))
+    }
+
+    fn check_struct_field_access(
+        &mut self,
+        hir_obj: HirExpr,
+        sid: StructId,
+        through_ref: bool,
+        field: &Ident,
+        span: Span,
+    ) -> HirExpr {
+        let sdef = &self.struct_defs[sid.0];
+        if let Some((idx, fdef)) = sdef
+            .fields
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.name == field.name)
+        {
+            let ty = fdef.ty.clone();
+            let base = if through_ref {
+                let deref_span = hir_obj.span;
+                HirExpr {
+                    kind: HirExprKind::RefDeref(Box::new(hir_obj)),
+                    ty: Type::Struct(sid),
+                    span: deref_span,
+                }
+            } else {
+                hir_obj
+            };
+            HirExpr {
+                kind: HirExprKind::Field {
+                    object: Box::new(base),
+                    field: HirField::StructField(idx),
+                },
+                ty,
+                span,
+            }
+        } else {
+            let sname = sdef.name.clone();
+            self.errors.push(SemaError::new(
+                format!("struct `{sname}` has no field `{}`", field.name),
+                field.span,
+            ));
+            hir_error(span)
+        }
+    }
+
+    pub(super) fn check_index_or_slice_expr(
+        &mut self,
+        object: &Expr,
+        index: &Expr,
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let hir_obj = self.check_expr(object, None, ctx);
+        if hir_obj.ty.is_error() {
+            return hir_error(span);
+        }
+
+        let (fixed_len, elem_ty) = match &hir_obj.ty {
+            Type::Array { len, elem } => (Some(*len), (**elem).clone()),
+            Type::View(elem) | Type::List(elem) => (None, (**elem).clone()),
+            other => {
+                let ty_name = self.type_name(other);
+                self.errors.push(
+                    SemaError::new(format!("cannot index into `{ty_name}`"), object.span)
+                        .with_fix("only arrays `[N]T`, lists `[..]T`, and views `[]T` can be indexed"),
+                );
+                return hir_error(span);
+            }
+        };
+
+        if let ExprKind::Range {
+            start,
+            end,
+            inclusive,
+        } = &index.kind
+        {
+            let int_ty = Type::Int(IntKind::Int);
+            let h_start = start.as_deref().map(|s| {
+                let e = self.check_expr(s, Some(&int_ty), ctx);
+                Box::new(self.coerce_or_error(e, &int_ty))
+            });
+            let h_end = end.as_deref().map(|e_ast| {
+                let e = self.check_expr(e_ast, Some(&int_ty), ctx);
+                Box::new(self.coerce_or_error(e, &int_ty))
+            });
+
+            if let Some(arr_len) = fixed_len {
+                self.check_const_slice_bounds(
+                    arr_len,
+                    h_start.as_deref(),
+                    h_end.as_deref(),
+                    *inclusive,
+                    index.span,
+                );
+            }
+
+            return HirExpr {
+                kind: HirExprKind::Slice {
+                    object: Box::new(hir_obj),
+                    start: h_start,
+                    end: h_end,
+                    inclusive: *inclusive,
+                },
+                ty: Type::View(Box::new(elem_ty)),
+                span,
+            };
+        }
+
+        let int_ty = Type::Int(IntKind::Int);
+        let h_idx = self.check_expr(index, Some(&int_ty), ctx);
+        let coerced_idx = self.coerce_or_error(h_idx, &int_ty);
+
+        if let Some(arr_len) = fixed_len
+            && let Some(idx_val) = self.eval_hir_const_int(&coerced_idx)
+        {
+            let len_i128 = i128::try_from(arr_len).unwrap_or(i128::MAX);
+            if idx_val < 0 || idx_val >= len_i128 {
+                let msg = if idx_val < 0 {
+                    format!("index `{idx_val}` cannot be negative")
+                } else {
+                    format!("index `{idx_val}` is past the end of this array (length {arr_len})")
+                };
+                let fix = if arr_len == 0 {
+                    "this array is empty and has no elements".to_string()
+                } else {
+                    format!("use an index in `0..{arr_len}`")
+                };
+                self.errors.push(SemaError::new(msg, index.span).with_fix(fix));
+            }
+        }
+
+        HirExpr {
+            kind: HirExprKind::Index {
+                object: Box::new(hir_obj),
+                index: Box::new(coerced_idx),
+            },
+            ty: elem_ty,
+            span,
+        }
+    }
+}

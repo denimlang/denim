@@ -44,8 +44,8 @@ fn try_owning() -> Option[int] {
 fn main(env: Env) {
     e := early_exit(env, true)
     t := switch try_owning() {
-    case Some(_): true
-    case None: false
+        case Some(_): true
+        case None: false
     }
     mut fallback := [..]int{}
     fallback.push(99)

@@ -7,7 +7,7 @@ enum Color {
 
 fn f(c: Color) -> int {
     return switch c {
-    case Color.Red, Color.Red: 1
-    case Color.Blue: 2
+        case Color.Red, Color.Red: 1
+        case Color.Blue: 2
     }
 }

@@ -38,16 +38,16 @@ fn main(env: Env) {
     mut arr := [10, 20, 30]
     mut opt := Some(arr[0..3])
     switch opt {
-    case Some(t):
-        t[1] = 77
-    case None:
+        case Some(t):
+            t[1] = 77
+        case None:
     }
     ro_opt := some_view(arr)
     mut opt_ro := 0
     switch ro_opt {
-    case Some(t):
-        opt_ro = t[1]
-    case None:
+        case Some(t):
+            opt_ro = t[1]
+        case None:
     }
     env.out.print("with_ro={ro_sum} view_struct={vs_sum} opt_mut={arr[1]} opt_ro={opt_ro}")
 }

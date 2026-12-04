@@ -16,16 +16,16 @@ fn lookup(entries: []Entry, key: int) -> Option[Entry] {
 fn main(env: Env) {
     tbl := [Entry{key: 1, val: 10}, Entry{key: 2, val: 20}, Entry{key: 3, val: 30}]
     a := switch lookup(tbl, 2) {
-    case Some(e): e.val
-    case None: -1
+        case Some(e): e.val
+        case None: -1
     }
     b := switch lookup(tbl, 9) {
-    case Some(e): e.val
-    case None: -1
+        case Some(e): e.val
+        case None: -1
     }
     c := switch lookup(tbl, 3) {
-    case Some(e): e.val
-    case None: 0
+        case Some(e): e.val
+        case None: 0
     }
     env.out.print("found={a} missing={b} pair={c}")
 }

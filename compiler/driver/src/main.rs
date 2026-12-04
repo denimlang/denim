@@ -294,40 +294,7 @@ fn cmd_report(args: &[String]) -> ExitCode {
     }
 
     if short_mode {
-        println!("{display_name}: {}", format_counts(proved.counts));
-        if !unproved.is_empty() {
-            // Group unproved checks by function in order of first appearance.
-            type LocatedCheck<'a> = (&'a CheckReportEntry, u32, u32);
-            let mut groups: Vec<(&str, Vec<LocatedCheck<'_>>)> = Vec::new();
-            for item in &unproved {
-                if let Some((_, list)) = groups.iter_mut().find(|(name, _)| *name == item.0.fn_name) {
-                    list.push(*item);
-                } else {
-                    groups.push((item.0.fn_name.as_str(), vec![*item]));
-                }
-            }
-            for (fn_name, items) in &groups {
-                println!("\n  fn {fn_name}");
-                let max_loc = items
-                    .iter()
-                    .map(|(_, l, c)| format!("{l}:{c}").len())
-                    .max()
-                    .unwrap_or(0);
-                let max_snip = items
-                    .iter()
-                    .map(|(e, _, _)| check_snippet(&source, e).len())
-                    .max()
-                    .unwrap_or(0);
-                for (entry, line, col) in items {
-                    let loc = format!("{line}:{col}");
-                    let snip = check_snippet(&source, entry);
-                    let reason = entry.reason.as_deref().unwrap_or("");
-                    println!("    {loc:<max_loc$}  {snip:<max_snip$}   {reason}");
-                }
-            }
-            let (_, first_line, first_col) = unproved[0];
-            println!("\ndetails: proto report {display_name}:{first_line}:{first_col}");
-        }
+        print_short_report(&display_name, &source, proved.counts, &unproved);
         return ExitCode::SUCCESS;
     }
 
@@ -340,6 +307,48 @@ fn cmd_report(args: &[String]) -> ExitCode {
     }
     println!("{display_name}: {}", format_counts(proved.counts));
     ExitCode::SUCCESS
+}
+
+fn print_short_report(
+    display_name: &str,
+    source: &str,
+    counts: proto_prove::ProofCounts,
+    unproved: &[(&CheckReportEntry, u32, u32)],
+) {
+    println!("{display_name}: {}", format_counts(counts));
+    if unproved.is_empty() {
+        return;
+    }
+    type LocatedCheck<'a> = (&'a CheckReportEntry, u32, u32);
+    let mut groups: Vec<(&str, Vec<LocatedCheck<'_>>)> = Vec::new();
+    for item in unproved {
+        if let Some((_, list)) = groups.iter_mut().find(|(name, _)| *name == item.0.fn_name) {
+            list.push(*item);
+        } else {
+            groups.push((item.0.fn_name.as_str(), vec![*item]));
+        }
+    }
+    for (fn_name, items) in &groups {
+        println!("\n  fn {fn_name}");
+        let max_loc = items
+            .iter()
+            .map(|(_, l, c)| format!("{l}:{c}").len())
+            .max()
+            .unwrap_or(0);
+        let max_snip = items
+            .iter()
+            .map(|(e, _, _)| check_snippet(source, e).len())
+            .max()
+            .unwrap_or(0);
+        for (entry, line, col) in items {
+            let loc = format!("{line}:{col}");
+            let snip = check_snippet(source, entry);
+            let reason = entry.reason.as_deref().unwrap_or("");
+            println!("    {loc:<max_loc$}  {snip:<max_snip$}   {reason}");
+        }
+    }
+    let (_, first_line, first_col) = unproved[0];
+    println!("\ndetails: proto report {display_name}:{first_line}:{first_col}");
 }
 
 fn cmd_build(args: &[String]) -> ExitCode {

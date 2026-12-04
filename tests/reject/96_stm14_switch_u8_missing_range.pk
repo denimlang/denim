@@ -2,6 +2,6 @@
 // error-contains: missing `101..=255`
 fn f(c: u8) -> int {
     return switch c {
-    case 0..=100: 1
+        case 0..=100: 1
     }
 }

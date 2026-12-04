@@ -1,0 +1,385 @@
+//! Per-function CFG forward abstract interpretation with RPO worklist,
+//! bounded widening, certified narrowing, and check discharging.
+
+mod aggregate;
+mod branch;
+mod env;
+mod int_assign;
+mod transfer;
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use proto_mir::{BlockId, MirFn, MirLocalId, MirModule, MirStmt, Terminator};
+
+use crate::CheckReportEntry;
+use crate::check::{build_unproved_report, check_fact, describe_fact};
+use crate::domain::{AbsState, FnEnv};
+use crate::summary::{
+    FnSummary, ParamNeed, build_entry_state, collect_param_needs_for_check, extract_fn_summary,
+    find_mutated_value_params,
+};
+
+pub use transfer::{
+    invalidate_all_derefs_and_addr_taken, invalidate_place_key, invalidate_write, transfer_stmt,
+};
+
+use branch::transfer_terminator;
+use env::{build_fn_env, compute_liveness};
+
+/// Number of visits to a loop header before back-edge widening engages.
+/// 4 visits allow exact joins so loop relations and counters (`count <= i`) settle
+/// before widening, while keeping analysis linear-ish and fast.
+const WIDEN_THRESHOLD: u32 = 4;
+
+/// Hard safety cap on visits per block to guarantee fast termination in every case.
+const MAX_VISITS_PER_BLOCK: u32 = 16;
+
+struct BlockLiveness {
+    locals_in: Vec<HashSet<MirLocalId>>,
+    bools_in: Vec<HashSet<MirLocalId>>,
+}
+
+/// Runs Layer 1 abstract interpretation on `func` using already-computed callee `summaries`,
+/// returning the post-fixpoint block entry states and the extracted `FnSummary` for `func`.
+pub fn analyze_fn(
+    module: &MirModule,
+    func: &MirFn,
+    summaries: &BTreeMap<usize, FnSummary>,
+) -> (Vec<AbsState>, FnSummary) {
+    if func.blocks.is_empty() {
+        return (Vec::new(), FnSummary::Bottom);
+    }
+
+    let env = build_fn_env(module, func);
+    let (rpo_blocks, rpo_idx, loop_headers) = compute_rpo_and_headers(func);
+    let (locals_in, bools_in) = compute_liveness(func);
+    let live = BlockLiveness { locals_in, bools_in };
+    let entry_state = build_entry_state(func, &env);
+
+    let mut in_states = run_ascending_fixpoint(
+        func,
+        &entry_state,
+        &rpo_blocks,
+        &rpo_idx,
+        &live,
+        &env,
+        summaries,
+    );
+
+    if !loop_headers.is_empty() {
+        in_states = run_certified_narrowing(func, &entry_state, in_states, &live, &env, summaries);
+    }
+
+    let needs = collect_unproved_param_needs(func, &in_states, &env, summaries);
+    let fn_summary = extract_fn_summary(func, &in_states, &env, summaries, needs);
+    (in_states, fn_summary)
+}
+
+fn run_ascending_fixpoint(
+    func: &MirFn,
+    entry_state: &AbsState,
+    rpo_blocks: &[BlockId],
+    rpo_idx: &BTreeMap<BlockId, usize>,
+    live: &BlockLiveness,
+    env: &FnEnv<'_>,
+    summaries: &BTreeMap<usize, FnSummary>,
+) -> Vec<AbsState> {
+    let num_blocks = func.blocks.len();
+    let mut in_states: Vec<AbsState> = vec![AbsState::Bottom; num_blocks];
+    in_states[0] = entry_state.clone();
+
+    let mut visits: Vec<u32> = vec![0; num_blocks];
+    let mut worklist: BTreeSet<usize> = BTreeSet::new();
+    if let Some(&entry_rpo) = rpo_idx.get(&BlockId(0)) {
+        worklist.insert(entry_rpo);
+    }
+
+    while let Some(rpo_pos) = worklist.pop_first() {
+        let bb_id = rpo_blocks[rpo_pos];
+        let mut state = in_states[bb_id.0].clone();
+        if state.is_bottom() {
+            continue;
+        }
+        visits[bb_id.0] = visits[bb_id.0].saturating_add(1);
+
+        let bb = &func.blocks[bb_id.0];
+        for stmt in &bb.stmts {
+            transfer_stmt(&mut state, stmt, env, summaries);
+            if state.is_bottom() {
+                break;
+            }
+        }
+
+        for (succ, mut edge_state) in transfer_terminator(state, &bb.terminator, env) {
+            if edge_state.is_bottom() {
+                continue;
+            }
+            edge_state.prune_dead_temps(&live.locals_in[succ.0], &live.bools_in[succ.0], env);
+            let is_back_edge = rpo_idx.get(&succ).is_some_and(|&s_rpo| s_rpo <= rpo_pos);
+            if merge_edge_state(
+                &mut in_states[succ.0],
+                edge_state,
+                visits[succ.0],
+                is_back_edge,
+                env,
+            ) && let Some(&succ_rpo) = rpo_idx.get(&succ)
+            {
+                worklist.insert(succ_rpo);
+            }
+        }
+    }
+    in_states
+}
+
+fn merge_edge_state(
+    slot: &mut AbsState,
+    edge_state: AbsState,
+    succ_visits: u32,
+    is_back_edge: bool,
+    env: &FnEnv<'_>,
+) -> bool {
+    if slot.is_bottom() {
+        *slot = edge_state;
+        return true;
+    }
+    let joined = slot.join(&edge_state, env);
+    if joined.is_subset_of(slot, env) {
+        return false;
+    }
+    if succ_visits >= MAX_VISITS_PER_BLOCK {
+        let top = AbsState::top();
+        if *slot == top {
+            return false;
+        }
+        *slot = top;
+        return true;
+    }
+    if is_back_edge && succ_visits >= WIDEN_THRESHOLD {
+        let widened = slot.widen(&joined, env);
+        if widened == *slot {
+            return false;
+        }
+        *slot = widened;
+        return true;
+    }
+    *slot = joined;
+    true
+}
+
+/// Phase 2: Certified narrowing (2 synchronous passes), accepted ONLY if verified
+/// as a sound post-fixpoint (`F(X') ⊑ X'`).
+fn run_certified_narrowing(
+    func: &MirFn,
+    entry_state: &AbsState,
+    in_states: Vec<AbsState>,
+    live: &BlockLiveness,
+    env: &FnEnv<'_>,
+    summaries: &BTreeMap<usize, FnSummary>,
+) -> Vec<AbsState> {
+    let mut candidate = in_states.clone();
+    for _ in 0..2 {
+        candidate = step_synchronous(func, entry_state, &candidate, live, env, summaries);
+    }
+    let verified = step_synchronous(func, entry_state, &candidate, live, env, summaries);
+    let is_post_fixpoint = (0..func.blocks.len())
+        .all(|i| verified[i].is_subset_of(&candidate[i], env));
+    if is_post_fixpoint {
+        candidate
+    } else {
+        in_states
+    }
+}
+
+fn collect_unproved_param_needs(
+    func: &MirFn,
+    in_states: &[AbsState],
+    env: &FnEnv<'_>,
+    summaries: &BTreeMap<usize, FnSummary>,
+) -> BTreeSet<ParamNeed> {
+    let mutated_val_params = find_mutated_value_params(func, env);
+    let mut needs: BTreeSet<ParamNeed> = BTreeSet::new();
+    for (bb_idx, bb) in func.blocks.iter().enumerate() {
+        let mut state = in_states[bb_idx].clone();
+        for stmt in &bb.stmts {
+            if let MirStmt::Check { fact, .. } = stmt
+                && !check_fact(&state, fact, env)
+                && let AbsState::Live { core, .. } = &state
+            {
+                collect_param_needs_for_check(fact, core, env, &mutated_val_params, &mut needs);
+            }
+            transfer_stmt(&mut state, stmt, env, summaries);
+        }
+    }
+    needs
+}
+
+/// Discharges `MirStmt::Check` statements in `func` using verified post-fixpoint `in_states`
+/// and callee `summaries`, marking proved checks in place and returning report entries.
+pub fn discharge_fn(
+    module: &MirModule,
+    fn_name: String,
+    func: &mut MirFn,
+    in_states: &[AbsState],
+    summaries: &BTreeMap<usize, FnSummary>,
+) -> Vec<CheckReportEntry> {
+    if func.blocks.is_empty() {
+        return Vec::new();
+    }
+
+    let env = build_fn_env(module, func);
+
+    // Phase 3: Discharge checks and collect report entries.
+    let mut decisions: Vec<(usize, usize, bool, CheckReportEntry)> = Vec::new();
+    for (bb_idx, bb) in func.blocks.iter().enumerate() {
+        let mut state = in_states[bb_idx].clone();
+        for (stmt_idx, stmt) in bb.stmts.iter().enumerate() {
+            if let MirStmt::Check {
+                kind,
+                span,
+                line,
+                fact,
+                ..
+            } = stmt
+            {
+                let proved = check_fact(&state, fact, &env);
+                let fact_desc = describe_fact(fact, &env);
+                let (reason, known, missing, fixes) = if proved {
+                    (None, Vec::new(), None, Vec::new())
+                } else {
+                    let rep = build_unproved_report(&state, fact, &env);
+                    (Some(rep.reason), rep.known, rep.missing, rep.fixes)
+                };
+                decisions.push((
+                    bb_idx,
+                    stmt_idx,
+                    proved,
+                    CheckReportEntry {
+                        fn_id: func.id,
+                        fn_name: fn_name.clone(),
+                        line: *line,
+                        span: *span,
+                        kind: *kind,
+                        proved,
+                        fact_desc,
+                        reason,
+                        known,
+                        missing,
+                        fixes,
+                    },
+                ));
+            }
+            transfer_stmt(&mut state, stmt, &env, summaries);
+        }
+    }
+
+    drop(env);
+
+    let mut entries = Vec::with_capacity(decisions.len());
+    for (bb_idx, stmt_idx, is_proved, entry) in decisions {
+        if let MirStmt::Check { proved, .. } = &mut func.blocks[bb_idx].stmts[stmt_idx] {
+            *proved = is_proved;
+        }
+        entries.push(entry);
+    }
+    entries
+}
+
+fn step_synchronous(
+    func: &MirFn,
+    entry_state: &AbsState,
+    cur: &[AbsState],
+    live: &BlockLiveness,
+    env: &FnEnv<'_>,
+    summaries: &BTreeMap<usize, FnSummary>,
+) -> Vec<AbsState> {
+    let mut next: Vec<AbsState> = vec![AbsState::Bottom; func.blocks.len()];
+    next[0] = entry_state.clone();
+
+    for (bb_idx, bb) in func.blocks.iter().enumerate() {
+        let mut state = cur[bb_idx].clone();
+        if state.is_bottom() {
+            continue;
+        }
+        for stmt in &bb.stmts {
+            transfer_stmt(&mut state, stmt, env, summaries);
+            if state.is_bottom() {
+                break;
+            }
+        }
+        for (succ, mut edge_state) in transfer_terminator(state, &bb.terminator, env) {
+            if edge_state.is_bottom() {
+                continue;
+            }
+            edge_state.prune_dead_temps(&live.locals_in[succ.0], &live.bools_in[succ.0], env);
+            next[succ.0] = next[succ.0].join(&edge_state, env);
+        }
+    }
+    next
+}
+
+fn compute_rpo_and_headers(
+    func: &MirFn,
+) -> (Vec<BlockId>, BTreeMap<BlockId, usize>, HashSet<BlockId>) {
+    let mut visited = vec![false; func.blocks.len()];
+    let mut postorder = Vec::with_capacity(func.blocks.len());
+
+    // Iterative DFS to avoid stack overflow on very large CFGs.
+    let mut stack: Vec<(BlockId, bool)> = vec![(BlockId(0), false)];
+    while let Some((bb, expanded)) = stack.pop() {
+        if expanded {
+            postorder.push(bb);
+            continue;
+        }
+        if visited[bb.0] {
+            continue;
+        }
+        visited[bb.0] = true;
+        stack.push((bb, true));
+        match func.blocks[bb.0].terminator {
+            Terminator::Goto(t) => {
+                if !visited[t.0] {
+                    stack.push((t, false));
+                }
+            }
+            Terminator::Branch {
+                then_bb, else_bb, ..
+            } => {
+                if !visited[else_bb.0] {
+                    stack.push((else_bb, false));
+                }
+                if !visited[then_bb.0] {
+                    stack.push((then_bb, false));
+                }
+            }
+            Terminator::Return(_) | Terminator::Unreachable => {}
+        }
+    }
+
+    postorder.reverse();
+    let rpo_idx: BTreeMap<BlockId, usize> = postorder
+        .iter()
+        .enumerate()
+        .map(|(i, &b)| (b, i))
+        .collect();
+
+    let mut loop_headers = HashSet::new();
+    for &bb in &postorder {
+        let u_pos = rpo_idx[&bb];
+        let succs: Vec<BlockId> = match func.blocks[bb.0].terminator {
+            Terminator::Goto(t) => vec![t],
+            Terminator::Branch {
+                then_bb, else_bb, ..
+            } => vec![then_bb, else_bb],
+            Terminator::Return(_) | Terminator::Unreachable => Vec::new(),
+        };
+        for s in succs {
+            if let Some(&s_pos) = rpo_idx.get(&s)
+                && s_pos <= u_pos
+            {
+                loop_headers.insert(s);
+            }
+        }
+    }
+
+    (postorder, rpo_idx, loop_headers)
+}

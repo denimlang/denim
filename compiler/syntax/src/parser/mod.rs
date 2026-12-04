@@ -1,0 +1,430 @@
+//! Hand-written recursive-descent and Pratt parser for M1 syntax.
+
+mod bitwise;
+mod errors;
+mod expr;
+mod items;
+mod literals;
+mod patterns;
+mod stmts;
+mod switch;
+mod types;
+
+use std::borrow::Cow;
+
+use crate::ast::{Ident, SourceFile};
+use crate::lexer::lex;
+use crate::span::{Span, SyntaxError};
+use crate::token::{Token, TokenKind};
+
+/// Maximum nesting depth for expressions, types, and blocks to prevent stack overflow.
+/// C requires at least 127 nested blocks; 256 leaves ample headroom while staying safe in debug builds.
+pub const MAX_NESTING_DEPTH: usize = 256;
+
+/// Output of parsing a source file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseResult {
+    pub file: SourceFile,
+    pub errors: Vec<SyntaxError>,
+}
+
+/// Lexes and parses `source` into an AST, returning all errors sorted by source position.
+#[must_use]
+pub fn parse(source: &str) -> ParseResult {
+    let lexed = lex(source);
+    let mut parser = Parser::new(source, lexed.tokens, lexed.errors);
+    let file = parser.parse_source_file();
+    parser.errors.sort_by_key(|e| (e.span.start, e.span.end));
+    ParseResult {
+        file,
+        errors: parser.errors,
+    }
+}
+
+struct Parser<'a> {
+    source: &'a str,
+    tokens: Vec<Token>,
+    pos: usize,
+    errors: Vec<SyntaxError>,
+    depth: usize,
+    depth_exceeded: bool,
+    aborted_by_unclosed: bool,
+}
+
+impl<'a> Parser<'a> {
+    fn new(source: &'a str, tokens: Vec<Token>, errors: Vec<SyntaxError>) -> Self {
+        Self {
+            source,
+            tokens,
+            pos: 0,
+            errors,
+            depth: 0,
+            depth_exceeded: false,
+            aborted_by_unclosed: false,
+        }
+    }
+
+    fn slice(&self, span: Span) -> &'a str {
+        self.source.get(span.start..span.end).unwrap_or("")
+    }
+
+    fn has_newline_between(&self, prev_end: usize, next_start: usize) -> bool {
+        if prev_end > next_start || next_start > self.source.len() {
+            return false;
+        }
+        self.source[prev_end..next_start].contains(['\n', '\r'])
+    }
+
+    fn current(&self) -> &Token {
+        self.tokens
+            .get(self.pos)
+            .unwrap_or_else(|| self.tokens.last().expect("token stream always ends in Eof"))
+    }
+
+    fn peek_kind(&self) -> &TokenKind {
+        &self.current().kind
+    }
+
+    fn peek_kind_at(&self, offset: usize) -> &TokenKind {
+        self.tokens
+            .get(self.pos + offset)
+            .map_or(&TokenKind::Eof, |t| &t.kind)
+    }
+
+    fn at(&self, kind: &TokenKind) -> bool {
+        self.peek_kind() == kind
+    }
+
+    fn at_eof(&self) -> bool {
+        matches!(self.peek_kind(), TokenKind::Eof)
+    }
+
+    fn at_item_start(&self) -> bool {
+        matches!(
+            self.peek_kind(),
+            TokenKind::Pub
+                | TokenKind::Fn
+                | TokenKind::Struct
+                | TokenKind::Enum
+                | TokenKind::Impl
+                | TokenKind::Const
+        ) && !matches!(self.peek_kind_at(1), TokenKind::ColonEq | TokenKind::Eq)
+    }
+
+    fn advance(&mut self) -> Token {
+        let tok = self.current().clone();
+        if !matches!(tok.kind, TokenKind::Eof) {
+            self.pos += 1;
+        }
+        tok
+    }
+
+    fn advance_span(&mut self) -> Span {
+        let span = self.current().span;
+        if !self.at_eof() {
+            self.pos += 1;
+        }
+        span
+    }
+
+    fn eat_span(&mut self, kind: &TokenKind) -> Option<Span> {
+        if self.at(kind) {
+            Some(self.advance_span())
+        } else {
+            None
+        }
+    }
+
+    fn push_error(&mut self, err: SyntaxError) {
+        if !self.depth_exceeded {
+            self.errors.push(err);
+        }
+    }
+
+    fn enter_nesting(&mut self, span: Span) -> bool {
+        if self.depth_exceeded {
+            return false;
+        }
+        if self.depth >= MAX_NESTING_DEPTH {
+            self.err_nesting_too_deep(span);
+            return false;
+        }
+        self.depth += 1;
+        true
+    }
+
+    fn leave_nesting(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    fn expect(&mut self, kind: &TokenKind, expected_desc: &str) -> Option<Span> {
+        if self.at(kind) {
+            Some(self.advance_span())
+        } else {
+            self.err_expected(expected_desc);
+            None
+        }
+    }
+
+    fn expect_closing(
+        &mut self,
+        kind: &TokenKind,
+        opener_desc: &str,
+        closer_desc: &str,
+        open_span: Span,
+        open_label: &str,
+    ) -> Option<Span> {
+        if self.at(kind) {
+            Some(self.advance_span())
+        } else {
+            self.err_unclosed(opener_desc, closer_desc, open_span, open_label);
+            None
+        }
+    }
+
+    fn expect_ident(&mut self, context: &str) -> Option<Ident> {
+        match self.peek_kind() {
+            TokenKind::Ident(_) => {
+                let tok = self.advance();
+                if let TokenKind::Ident(name) = tok.kind {
+                    Some(Ident::new(name, tok.span))
+                } else {
+                    unreachable!()
+                }
+            }
+            kind if is_reserved_keyword(kind) => {
+                self.err_reserved_ident(context);
+                None
+            }
+            _ => {
+                self.err_expected(context);
+                None
+            }
+        }
+    }
+
+    fn skip_newlines(&mut self) {
+        while self.at(&TokenKind::Newline) {
+            self.pos += 1;
+        }
+    }
+
+    fn sync_to_statement_end(&mut self) {
+        let mut brace_depth = 0usize;
+        while !self.at_eof() {
+            match self.peek_kind() {
+                TokenKind::LBrace => {
+                    brace_depth += 1;
+                    self.pos += 1;
+                }
+                TokenKind::RBrace => {
+                    if brace_depth == 0 {
+                        break;
+                    }
+                    brace_depth -= 1;
+                    self.pos += 1;
+                    if brace_depth == 0 {
+                        break;
+                    }
+                }
+                TokenKind::Newline if brace_depth == 0 => break,
+                TokenKind::Pub
+                | TokenKind::Fn
+                | TokenKind::Struct
+                | TokenKind::Enum
+                | TokenKind::Impl
+                | TokenKind::Const
+                    if brace_depth == 0 =>
+                {
+                    break;
+                }
+                _ => self.pos += 1,
+            }
+        }
+    }
+
+    fn sync_to_switch_case(&mut self) {
+        let mut brace_depth = 0usize;
+        while !self.at_eof() {
+            match self.peek_kind() {
+                TokenKind::LBrace => {
+                    brace_depth += 1;
+                    self.pos += 1;
+                }
+                TokenKind::RBrace => {
+                    if brace_depth == 0 {
+                        break;
+                    }
+                    brace_depth -= 1;
+                    self.pos += 1;
+                }
+                TokenKind::Case | TokenKind::Default if brace_depth == 0 => break,
+                _ if brace_depth == 0 && self.at_item_start() => break,
+                _ => self.pos += 1,
+            }
+        }
+    }
+
+    fn sync_to_item(&mut self) {
+        while !self.at_item_start() && !self.at_eof() {
+            self.pos += 1;
+        }
+    }
+
+    fn skip_balanced_braces(&mut self) {
+        if !self.at(&TokenKind::LBrace) {
+            return;
+        }
+        let mut depth = 0usize;
+        while !self.at_eof() {
+            match self.peek_kind() {
+                TokenKind::LBrace => {
+                    depth += 1;
+                    self.pos += 1;
+                }
+                TokenKind::RBrace => {
+                    self.pos += 1;
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {
+                    self.pos += 1;
+                }
+            }
+        }
+    }
+}
+
+const fn is_reserved_keyword(kind: &TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Or
+            | TokenKind::Own
+            | TokenKind::Use
+            | TokenKind::With
+            | TokenKind::Unsafe
+            | TokenKind::Enum
+            | TokenKind::Type
+    )
+}
+
+const fn can_start_type(kind: &TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Ident(_) | TokenKind::LBracket | TokenKind::Fn
+    )
+}
+
+const fn can_start_expr(kind: &TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::IntLit(_)
+            | TokenKind::CharLit(_)
+            | TokenKind::True
+            | TokenKind::False
+            | TokenKind::StringLit(_)
+            | TokenKind::InterpStart(_)
+            | TokenKind::Ident(_)
+            | TokenKind::SelfKw
+            | TokenKind::LParen
+            | TokenKind::LBracket
+            | TokenKind::Minus
+            | TokenKind::Bang
+            | TokenKind::Tilde
+            | TokenKind::PlusPlus
+            | TokenKind::DotDot
+            | TokenKind::DotDotEq
+            | TokenKind::If
+            | TokenKind::Switch
+            | TokenKind::Own
+    )
+}
+
+fn describe_token(kind: &TokenKind) -> Cow<'static, str> {
+    match kind {
+        TokenKind::Fn => Cow::Borrowed("`fn`"),
+        TokenKind::Struct => Cow::Borrowed("`struct`"),
+        TokenKind::Impl => Cow::Borrowed("`impl`"),
+        TokenKind::Const => Cow::Borrowed("`const`"),
+        TokenKind::Pub => Cow::Borrowed("`pub`"),
+        TokenKind::Mut => Cow::Borrowed("`mut`"),
+        TokenKind::If => Cow::Borrowed("`if`"),
+        TokenKind::Then => Cow::Borrowed("`then`"),
+        TokenKind::Else => Cow::Borrowed("`else`"),
+        TokenKind::For => Cow::Borrowed("`for`"),
+        TokenKind::In => Cow::Borrowed("`in`"),
+        TokenKind::Return => Cow::Borrowed("`return`"),
+        TokenKind::Break => Cow::Borrowed("`break`"),
+        TokenKind::Continue => Cow::Borrowed("`continue`"),
+        TokenKind::True => Cow::Borrowed("`true`"),
+        TokenKind::False => Cow::Borrowed("`false`"),
+        TokenKind::SelfKw => Cow::Borrowed("`self`"),
+        TokenKind::Switch => Cow::Borrowed("`switch`"),
+        TokenKind::Case => Cow::Borrowed("`case`"),
+        TokenKind::Default => Cow::Borrowed("`default`"),
+        TokenKind::Or => Cow::Borrowed("`or`"),
+        TokenKind::Own => Cow::Borrowed("`own`"),
+        TokenKind::Use => Cow::Borrowed("`use`"),
+        TokenKind::With => Cow::Borrowed("`with`"),
+        TokenKind::Defer => Cow::Borrowed("`defer`"),
+        TokenKind::Unsafe => Cow::Borrowed("`unsafe`"),
+        TokenKind::Enum => Cow::Borrowed("`enum`"),
+        TokenKind::Type => Cow::Borrowed("`type`"),
+        TokenKind::Ident(name) => Cow::Owned(format!("`{name}`")),
+        TokenKind::IntLit(v) => Cow::Owned(format!("`{v}`")),
+        TokenKind::CharLit(b) => Cow::Owned(format!("character literal ({b})")),
+        TokenKind::StringLit(_) | TokenKind::InterpStart(_) => Cow::Borrowed("a string"),
+        TokenKind::InterpMid(_) | TokenKind::InterpEnd(_) => Cow::Borrowed("`}`"),
+        TokenKind::Plus => Cow::Borrowed("`+`"),
+        TokenKind::Minus => Cow::Borrowed("`-`"),
+        TokenKind::Star => Cow::Borrowed("`*`"),
+        TokenKind::Slash => Cow::Borrowed("`/`"),
+        TokenKind::Percent => Cow::Borrowed("`%`"),
+        TokenKind::PlusPlus => Cow::Borrowed("`++`"),
+        TokenKind::Amp => Cow::Borrowed("`&`"),
+        TokenKind::Pipe => Cow::Borrowed("`|`"),
+        TokenKind::Caret => Cow::Borrowed("`^`"),
+        TokenKind::Tilde => Cow::Borrowed("`~`"),
+        TokenKind::Shl => Cow::Borrowed("`<<`"),
+        TokenKind::Shr => Cow::Borrowed("`>>`"),
+        TokenKind::AmpAmp => Cow::Borrowed("`&&`"),
+        TokenKind::PipePipe => Cow::Borrowed("`||`"),
+        TokenKind::Bang => Cow::Borrowed("`!`"),
+        TokenKind::EqEq => Cow::Borrowed("`==`"),
+        TokenKind::BangEq => Cow::Borrowed("`!=`"),
+        TokenKind::Lt => Cow::Borrowed("`<`"),
+        TokenKind::LtEq => Cow::Borrowed("`<=`"),
+        TokenKind::Gt => Cow::Borrowed("`>`"),
+        TokenKind::GtEq => Cow::Borrowed("`>=`"),
+        TokenKind::ColonEq => Cow::Borrowed("`:=`"),
+        TokenKind::Eq => Cow::Borrowed("`=`"),
+        TokenKind::PlusEq => Cow::Borrowed("`+=`"),
+        TokenKind::MinusEq => Cow::Borrowed("`-=`"),
+        TokenKind::StarEq => Cow::Borrowed("`*=`"),
+        TokenKind::SlashEq => Cow::Borrowed("`/=`"),
+        TokenKind::PercentEq => Cow::Borrowed("`%=`"),
+        TokenKind::AmpEq => Cow::Borrowed("`&=`"),
+        TokenKind::PipeEq => Cow::Borrowed("`|=`"),
+        TokenKind::CaretEq => Cow::Borrowed("`^=`"),
+        TokenKind::ShlEq => Cow::Borrowed("`<<=`"),
+        TokenKind::ShrEq => Cow::Borrowed("`>>=`"),
+        TokenKind::DotDot => Cow::Borrowed("`..`"),
+        TokenKind::DotDotEq => Cow::Borrowed("`..=`"),
+        TokenKind::Arrow => Cow::Borrowed("`->`"),
+        TokenKind::FatArrow => Cow::Borrowed("`=>`"),
+        TokenKind::Dot => Cow::Borrowed("`.`"),
+        TokenKind::Comma => Cow::Borrowed("`,`"),
+        TokenKind::Colon => Cow::Borrowed("`:`"),
+        TokenKind::Question => Cow::Borrowed("`?`"),
+        TokenKind::LParen => Cow::Borrowed("`(`"),
+        TokenKind::RParen => Cow::Borrowed("`)`"),
+        TokenKind::LBracket => Cow::Borrowed("`[`"),
+        TokenKind::RBracket => Cow::Borrowed("`]`"),
+        TokenKind::LBrace => Cow::Borrowed("`{`"),
+        TokenKind::RBrace => Cow::Borrowed("`}`"),
+        TokenKind::Newline => Cow::Borrowed("end of line"),
+        TokenKind::Eof => Cow::Borrowed("end of file"),
+    }
+}

@@ -1,0 +1,374 @@
+//! Place lowering, view-borrow extraction, operand snapshots, and mutation analysis.
+
+use proto_sema::hir::{HirExpr, HirExprKind, HirField, HirFn, HirStringPart};
+use proto_sema::{AssignOp, BinaryOp, StructId, Type};
+
+use crate::ir::{
+    CheckFact, CheckKind, IndexContainer, MirStmt, MirType, Operand, Place, PlaceBase, Projection,
+    Rvalue,
+};
+
+use super::{FnBuilder, lower_type};
+
+impl FnBuilder<'_, '_> {
+    pub(super) fn lower_place(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Place {
+        match &expr.kind {
+            HirExprKind::Local(lid) => {
+                let (mir_id, is_deref) = self.hir_local_map[lid];
+                let ty = lower_type(&expr.ty);
+                if is_deref {
+                    Place::deref(mir_id, ty)
+                } else {
+                    Place::local(mir_id, ty)
+                }
+            }
+            HirExprKind::Global(gid) => Place {
+                base: PlaceBase::Global(*gid),
+                projections: Vec::new(),
+                ty: lower_type(&expr.ty),
+            },
+            HirExprKind::RefDeref(inner) => {
+                let mut base = self.lower_as_addressable_place(inner, hir_fn);
+                let inner_ty = lower_type(&expr.ty);
+                base.projections.push(Projection::RefDeref {
+                    inner_ty: inner_ty.clone(),
+                });
+                base.ty = inner_ty;
+                base
+            }
+            HirExprKind::SelfRef => {
+                let (mir_id, is_mut, ty) = self
+                    .self_local
+                    .clone()
+                    .expect("SelfRef only valid in method with receiver");
+                if is_mut {
+                    Place::deref(mir_id, ty)
+                } else {
+                    Place::local(mir_id, ty)
+                }
+            }
+            HirExprKind::Field {
+                object,
+                field: HirField::StructField(idx),
+            } => {
+                let mut base = self.lower_as_addressable_place(object, hir_fn);
+                let struct_id = match base.ty {
+                    MirType::Struct(sid) => sid,
+                    _ => StructId(0),
+                };
+                let field_ty = self.structs[struct_id.0].fields[*idx].ty.clone();
+                base.projections.push(Projection::Field {
+                    struct_id,
+                    field_idx: *idx,
+                    field_ty: field_ty.clone(),
+                });
+                base.ty = field_ty;
+                base
+            }
+            HirExprKind::Index { object, index } => {
+                let mut base = self.lower_as_addressable_place(object, hir_fn);
+                let raw_idx = self.lower_expr_operand(index, hir_fn);
+                // Always snapshot non-constant index operands into a fresh temp local so
+                // subsequent RHS evaluation (e.g. `a[i] = bump(mut i)`) cannot mutate the
+                // index after the bounds check has already run.
+                let idx_op = self.snapshot_operand_if_mutable_place(raw_idx);
+                let (container, elem_ty) = match &base.ty {
+                    MirType::Array { len, elem } => {
+                        (IndexContainer::FixedArray(*len), (**elem).clone())
+                    }
+                    MirType::View { elem } => (IndexContainer::View, (**elem).clone()),
+                    MirType::List { elem } => (IndexContainer::List, (**elem).clone()),
+                    _ => (IndexContainer::View, lower_type(&expr.ty)),
+                };
+                let len_op = self.container_len_operand(&base, container);
+                self.emit_check(
+                    CheckKind::Bounds,
+                    expr.span,
+                    CheckFact::InBounds {
+                        index: idx_op.clone(),
+                        len: len_op,
+                    },
+                );
+                base.projections.push(Projection::Index {
+                    index: idx_op,
+                    elem_ty: elem_ty.clone(),
+                    container,
+                });
+                base.ty = elem_ty;
+                base
+            }
+            _ => self.lower_as_addressable_place(expr, hir_fn),
+        }
+    }
+
+    pub(super) fn lower_as_addressable_place(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Place {
+        match &expr.kind {
+            HirExprKind::Local(_)
+            | HirExprKind::Global(_)
+            | HirExprKind::SelfRef
+            | HirExprKind::RefDeref(_)
+            | HirExprKind::Field {
+                field: HirField::StructField(_),
+                ..
+            }
+            | HirExprKind::Index { .. } => self.lower_place(expr, hir_fn),
+            _ => {
+                let ty = lower_type(&expr.ty);
+                let src_name = self.source_expr_for_span(expr.span);
+                let temp = self.alloc_temp_named(ty.clone(), src_name);
+                let place = Place::local(temp, ty);
+                self.lower_expr_into(expr, place.clone(), hir_fn);
+                place
+            }
+        }
+    }
+
+    pub(super) fn emit_ref_cow_if_needed(&mut self, place: &Place) {
+        for (idx, proj) in place.projections.iter().enumerate() {
+            if let Projection::RefDeref { inner_ty } = proj {
+                let ref_place = Place {
+                    base: place.base,
+                    projections: place.projections[..idx].to_vec(),
+                    ty: MirType::Ref {
+                        inner: Box::new(inner_ty.clone()),
+                    },
+                };
+                self.emit(MirStmt::RefCow {
+                    place: ref_place,
+                    inner_ty: inner_ty.clone(),
+                });
+            }
+        }
+    }
+
+    pub(super) fn is_view_or_opt_view(&self, ty: &MirType) -> bool {
+        match ty {
+            MirType::View { .. } => true,
+            MirType::Option(inner) => matches!(inner.as_ref(), MirType::View { .. }),
+            MirType::Struct(sid) => self.structs[sid.0]
+                .fields
+                .iter()
+                .any(|f| self.is_view_or_opt_view(&f.ty)),
+            _ => false,
+        }
+    }
+
+    /// Recursively extracts all underlying source buffer places borrowed by a view-producing
+    /// expression (`C-08`: slices, coercions, view-returning calls, `Some`, `if`, `switch`,
+    /// view structs) without re-evaluating side effects.
+    pub(super) fn extract_view_borrow_places(&self, expr: &HirExpr, hir_fn: &HirFn) -> Vec<Place> {
+        let mut out = Vec::new();
+        self.collect_view_borrow_places(expr, hir_fn, &mut out);
+        out
+    }
+
+    fn collect_view_borrow_places(&self, expr: &HirExpr, hir_fn: &HirFn, out: &mut Vec<Place>) {
+        match &expr.kind {
+            HirExprKind::ArrayToView(inner)
+            | HirExprKind::ListToView(inner)
+            | HirExprKind::OptionSome(inner)
+            | HirExprKind::RefDeref(inner) => {
+                self.collect_view_borrow_places(inner, hir_fn, out);
+            }
+            HirExprKind::Slice { object, .. } => {
+                self.collect_view_borrow_places(object, hir_fn, out);
+            }
+            HirExprKind::Local(lid) => {
+                if let Some(&(mir_id, is_deref)) = self.hir_local_map.get(lid) {
+                    let base_ty = lower_type(&hir_fn.locals[lid.0].ty);
+                    let p = if is_deref {
+                        Place::deref(mir_id, base_ty)
+                    } else {
+                        Place::local(mir_id, base_ty)
+                    };
+                    if !out.contains(&p) {
+                        out.push(p);
+                    }
+                }
+            }
+            HirExprKind::SelfRef => {
+                if let Some((sid, is_mut, ref owner_ty)) = self.self_local {
+                    let p = if is_mut {
+                        Place::deref(sid, owner_ty.clone())
+                    } else {
+                        Place::local(sid, owner_ty.clone())
+                    };
+                    if !out.contains(&p) {
+                        out.push(p);
+                    }
+                }
+            }
+            HirExprKind::Field {
+                object,
+                field: HirField::StructField(_),
+            }
+            | HirExprKind::Index { object, .. } => {
+                self.collect_view_borrow_places(object, hir_fn, out);
+            }
+            HirExprKind::Call { args, .. } | HirExprKind::CallIndirect { args, .. } => {
+                for a in args {
+                    if self.expr_could_be_view_source(&a.value.ty) {
+                        self.collect_view_borrow_places(&a.value, hir_fn, out);
+                    }
+                }
+            }
+            HirExprKind::MethodCall { receiver, args, .. } => {
+                if self.expr_could_be_view_source(&receiver.ty) {
+                    self.collect_view_borrow_places(receiver, hir_fn, out);
+                }
+                for a in args {
+                    if self.expr_could_be_view_source(&a.value.ty) {
+                        self.collect_view_borrow_places(&a.value, hir_fn, out);
+                    }
+                }
+            }
+            HirExprKind::StructLit { fields, .. } => {
+                for (_, fe) in fields {
+                    if self.expr_could_be_view_source(&fe.ty) {
+                        self.collect_view_borrow_places(fe, hir_fn, out);
+                    }
+                }
+            }
+            HirExprKind::If(ie) => {
+                for b in &ie.branches {
+                    self.collect_view_borrow_places(&b.value, hir_fn, out);
+                }
+                self.collect_view_borrow_places(&ie.else_expr, hir_fn, out);
+            }
+            HirExprKind::Switch(sw) => {
+                for c in &sw.cases {
+                    if let Some(v) = &c.value {
+                        self.collect_view_borrow_places(v, hir_fn, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn expr_could_be_view_source(&self, ty: &Type) -> bool {
+        match ty {
+            Type::View(_) | Type::Array { .. } | Type::List(_) => true,
+            Type::Option(inner) | Type::Ref(inner) => self.expr_could_be_view_source(inner),
+            Type::Struct(sid) => self.structs[sid.0].fields.iter().any(|f| {
+                self.is_view_or_opt_view(&f.ty)
+                    || matches!(f.ty, MirType::Array { .. } | MirType::List { .. })
+            }),
+            _ => false,
+        }
+    }
+
+    pub(super) fn operand_for_move(&self, place: Place) -> Operand {
+        if self.is_copy_type(&place.ty) {
+            Operand::Copy(place)
+        } else {
+            Operand::Move(place)
+        }
+    }
+
+    pub(super) fn snapshot_place_to_temp(&mut self, place: Place) -> Operand {
+        let ty = place.ty.clone();
+        let src_name = self.place_source_name(&place);
+        let tmp = self.alloc_temp_named(ty.clone(), src_name);
+        let dest = Place::local(tmp, ty);
+        self.emit_assign(dest.clone(), Rvalue::Use(Operand::Copy(place)));
+        Operand::Copy(dest)
+    }
+
+    pub(super) fn snapshot_operand_if_mutable_place(&mut self, op: Operand) -> Operand {
+        match op {
+            Operand::Copy(place) => {
+                let is_immutable_local = matches!(
+                    place.base,
+                    PlaceBase::Local(id)
+                        if self.locals[id.0].is_temp || self.immutable_locals.contains(&id)
+                ) && place.projections.is_empty();
+                if is_immutable_local {
+                    Operand::Copy(place)
+                } else {
+                    self.snapshot_place_to_temp(place)
+                }
+            }
+            other => other,
+        }
+    }
+}
+
+/// Returns `true` if evaluating `expr` could mutate a local (via a call, `or` block, or `match`).
+pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
+    match &expr.kind {
+        HirExprKind::Call { .. }
+        | HirExprKind::CallIndirect { .. }
+        | HirExprKind::MethodCall { .. }
+        | HirExprKind::Switch(_)
+        | HirExprKind::Or { .. }
+        | HirExprKind::Try { .. }
+        | HirExprKind::Panic { .. } => true,
+        HirExprKind::If(ie) => {
+            ie.branches
+                .iter()
+                .any(|b| expr_may_mutate(&b.cond) || expr_may_mutate(&b.value))
+                || expr_may_mutate(&ie.else_expr)
+        }
+        HirExprKind::Unary { expr: inner, .. }
+        | HirExprKind::Widen { expr: inner, .. }
+        | HirExprKind::Convert { expr: inner, .. }
+        | HirExprKind::ArrayToView(inner)
+        | HirExprKind::ListToView(inner)
+        | HirExprKind::Ref(inner)
+        | HirExprKind::Weak(inner)
+        | HirExprKind::RefDeref(inner)
+        | HirExprKind::AtomicNew(inner)
+        | HirExprKind::LockNew(inner)
+        | HirExprKind::Field { object: inner, .. }
+        | HirExprKind::OptionSome(inner)
+        | HirExprKind::ResultErr(inner) => expr_may_mutate(inner),
+        HirExprKind::RefSame { lhs, rhs } => expr_may_mutate(lhs) || expr_may_mutate(rhs),
+        HirExprKind::ResultOk(opt) => opt.as_deref().is_some_and(expr_may_mutate),
+        HirExprKind::Binary { lhs, rhs, .. } => expr_may_mutate(lhs) || expr_may_mutate(rhs),
+        HirExprKind::Index { object, index } => expr_may_mutate(object) || expr_may_mutate(index),
+        HirExprKind::Slice {
+            object, start, end, ..
+        } => {
+            expr_may_mutate(object)
+                || start.as_deref().is_some_and(expr_may_mutate)
+                || end.as_deref().is_some_and(expr_may_mutate)
+        }
+        HirExprKind::ArrayLit(elems) | HirExprKind::EnumVariant { args: elems, .. } => {
+            elems.iter().any(expr_may_mutate)
+        }
+        HirExprKind::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_may_mutate(e)),
+        HirExprKind::StringInterp(parts) => parts
+            .iter()
+            .any(|p| matches!(p, HirStringPart::Expr(e) if expr_may_mutate(e))),
+        HirExprKind::IntLit(_)
+        | HirExprKind::BoolLit(_)
+        | HirExprKind::StringLit(_)
+        | HirExprKind::Local(_)
+        | HirExprKind::Const(_)
+        | HirExprKind::Global(_)
+        | HirExprKind::SelfRef
+        | HirExprKind::FnRef(_)
+        | HirExprKind::Closure(_)
+        | HirExprKind::ArrayZero { .. }
+        | HirExprKind::ListZero { .. }
+        | HirExprKind::OptionNone
+        | HirExprKind::Error => false,
+    }
+}
+
+pub(super) const fn assign_to_binary(op: AssignOp) -> BinaryOp {
+    match op {
+        AssignOp::AddAssign => BinaryOp::Add,
+        AssignOp::SubAssign => BinaryOp::Sub,
+        AssignOp::MulAssign => BinaryOp::Mul,
+        AssignOp::DivAssign => BinaryOp::Div,
+        AssignOp::RemAssign => BinaryOp::Rem,
+        AssignOp::BitAndAssign => BinaryOp::BitAnd,
+        AssignOp::BitOrAssign => BinaryOp::BitOr,
+        AssignOp::BitXorAssign => BinaryOp::BitXor,
+        AssignOp::ShlAssign => BinaryOp::Shl,
+        AssignOp::ShrAssign => BinaryOp::Shr,
+        AssignOp::Assign => BinaryOp::Add,
+    }
+}

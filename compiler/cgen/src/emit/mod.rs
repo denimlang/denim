@@ -1,0 +1,624 @@
+//! Lowers `MirModule` into the safe C11 AST (`CFile`).
+
+mod clone;
+mod closure;
+mod const_init;
+mod drops;
+mod eq;
+mod list_helpers;
+mod liveness;
+mod rc_sync;
+mod rvalue;
+mod stmt;
+mod types;
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use proto_mir::{
+    BlockId, EnumId, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, Terminator, TypeOwner,
+};
+use proto_sema::{ConstId, FnId, IntKind, StructId};
+
+use crate::c_ast::{
+    CExpr, CFile, CFn, CFnProto, CGlobal, CInit, CStmt, CType, CTypedef, RuntimeHelper,
+};
+
+use self::liveness::{collect_live_locals, collect_reachable_fns};
+
+/// Builds a safe C11 AST (`CFile`) from a `MirModule`.
+#[must_use]
+pub fn build_c_file(mir: &MirModule) -> CFile {
+    Emitter::new(mir).emit_module()
+}
+
+pub(super) struct Emitter<'a> {
+    pub(super) mir: &'a MirModule,
+    pub(super) helpers: BTreeSet<RuntimeHelper>,
+    pub(super) needs_trap: bool,
+    pub(super) needs_alloc_fn: bool,
+    pub(super) needs_realloc_fn: bool,
+    pub(super) needs_free_fn: bool,
+    pub(super) needs_stdlib_h: bool,
+    pub(super) needs_stddef_h: bool,
+    pub(super) needs_stdio_h: bool,
+    pub(super) needs_inttypes_h: bool,
+    pub(super) needs_string_h: bool,
+    pub(super) forward_decls: Vec<String>,
+    pub(super) declared_forward_decls: HashSet<String>,
+    pub(super) typedefs: Vec<CTypedef>,
+    pub(super) rc_typedefs: Vec<CTypedef>,
+    pub(super) declared_types: HashSet<String>,
+    pub(super) declared_rc_types: HashSet<String>,
+    pub(super) rt_prototypes: Vec<CFnProto>,
+    pub(super) eq_helpers: Vec<CFn>,
+    pub(super) declared_rt_helpers: HashSet<String>,
+    pub(super) fn_c_names: Vec<String>,
+    pub(super) const_c_names: Vec<String>,
+    pub(super) global_c_names: Vec<String>,
+    pub(super) referenced_consts: HashSet<ConstId>,
+    /// Active closure context while emitting a closure function body.
+    pub(super) cur_is_own_closure: bool,
+    pub(super) cur_captures: HashMap<MirLocalId, usize>,
+}
+
+impl<'a> Emitter<'a> {
+    fn new(mir: &'a MirModule) -> Self {
+        let fn_c_names = mir
+            .functions
+            .iter()
+            .map(|f| match f.owner {
+                Some(TypeOwner::Struct(sid)) => {
+                    let tname = &mir.structs[sid.0].name;
+                    format!("proto_fn_{}{tname}_{}{}", tname.len(), f.name.len(), f.name)
+                }
+                Some(TypeOwner::Enum(eid)) => {
+                    let tname = &mir.enums[eid.0].name;
+                    format!("proto_fn_{}{tname}_{}{}", tname.len(), f.name.len(), f.name)
+                }
+                None => format!("proto_fn_{}", f.name),
+            })
+            .collect();
+        let const_c_names = mir
+            .consts
+            .iter()
+            .map(|c| format!("proto_c_{}", c.name))
+            .collect();
+        let global_c_names = mir
+            .globals
+            .iter()
+            .map(|g| format!("proto_g_{}", g.name))
+            .collect();
+        Self {
+            mir,
+            helpers: BTreeSet::new(),
+            needs_trap: false,
+            needs_alloc_fn: false,
+            needs_realloc_fn: false,
+            needs_free_fn: false,
+            needs_stdlib_h: false,
+            needs_stddef_h: false,
+            needs_stdio_h: false,
+            needs_inttypes_h: false,
+            needs_string_h: false,
+            forward_decls: Vec::new(),
+            declared_forward_decls: HashSet::new(),
+            typedefs: Vec::new(),
+            rc_typedefs: Vec::new(),
+            declared_types: HashSet::new(),
+            declared_rc_types: HashSet::new(),
+            rt_prototypes: Vec::new(),
+            eq_helpers: Vec::new(),
+            declared_rt_helpers: HashSet::new(),
+            fn_c_names,
+            const_c_names,
+            global_c_names,
+            referenced_consts: HashSet::new(),
+            cur_is_own_closure: false,
+            cur_captures: HashMap::new(),
+        }
+    }
+
+    fn emit_module(mut self) -> CFile {
+        // Ensure all structs and enums are declared in dependency order (with forward decls
+        // so recursive types via `ref`, `weak`, `[..]T`, `[]T`, or `fn` compile cleanly in C11).
+        for idx in 0..self.mir.structs.len() {
+            self.ensure_struct_declared(StructId(idx));
+        }
+        for idx in 0..self.mir.enums.len() {
+            self.ensure_enum_declared(EnumId(idx));
+        }
+
+        // Emit top-level mutable synchronized globals (`Atomic[T]` / `Lock[T]`).
+        let mut mut_globals = Vec::with_capacity(self.mir.globals.len());
+        for g in &self.mir.globals {
+            let ty = self.lower_type(&g.ty);
+            if matches!(ty, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_)) {
+                self.needs_stddef_h = true;
+            }
+            mut_globals.push((self.global_c_names[g.id.0].clone(), ty));
+        }
+
+        // When an entry point exists, emit only functions reachable from `main` (and global
+        // initializers, closures, and `FnRef`s) so unused functions never trigger `-Wunused-function`.
+        let reachable_fns = self
+            .mir
+            .entry_fn
+            .map(|entry| collect_reachable_fns(self.mir, entry));
+
+        let prototypes = self.collect_fn_prototypes(reachable_fns.as_ref());
+
+        // Emit reachable user functions.
+        let mut functions = Vec::with_capacity(prototypes.len() + 1);
+        for f in &self.mir.functions {
+            if let Some(ref reachable) = reachable_fns
+                && !reachable.contains(&f.id)
+            {
+                continue;
+            }
+            functions.push(self.emit_fn(f));
+        }
+
+        // Emit C entry-point `int main(void)` if the module defines `fn main`.
+        if let Some(entry_id) = self.mir.entry_fn {
+            functions.push(self.emit_c_main_wrapper(entry_id));
+        }
+
+        let globals = self.emit_used_consts(reachable_fns.is_some());
+
+        if !self.helpers.is_empty() {
+            self.needs_trap = true;
+        }
+        if self.needs_trap {
+            self.needs_stdio_h = true;
+            self.needs_stdlib_h = true;
+        }
+        if self.needs_alloc_fn || self.needs_realloc_fn || self.needs_free_fn {
+            self.needs_stdlib_h = true;
+            self.needs_stddef_h = true;
+        }
+
+        CFile {
+            needs_stddef_h: self.needs_stddef_h,
+            needs_string_h: self.needs_string_h,
+            needs_inttypes_h: self.needs_inttypes_h,
+            needs_stdio_h: self.needs_stdio_h,
+            needs_stdlib_h: self.needs_stdlib_h,
+            needs_trap: self.needs_trap,
+            needs_alloc_fn: self.needs_alloc_fn,
+            needs_realloc_fn: self.needs_realloc_fn,
+            needs_free_fn: self.needs_free_fn,
+            helpers: self.helpers,
+            forward_decls: self.forward_decls,
+            typedefs: self.typedefs,
+            rc_typedefs: self.rc_typedefs,
+            globals,
+            mut_globals,
+            rt_prototypes: self.rt_prototypes,
+            eq_helpers: self.eq_helpers,
+            prototypes,
+            functions,
+        }
+    }
+
+    fn collect_fn_prototypes(&mut self, reachable_fns: Option<&HashSet<FnId>>) -> Vec<CFnProto> {
+        let mut prototypes = Vec::with_capacity(self.mir.functions.len());
+        for f in &self.mir.functions {
+            if let Some(reachable) = reachable_fns
+                && !reachable.contains(&f.id)
+            {
+                continue;
+            }
+            let mut params = Vec::with_capacity(f.params.len() + usize::from(f.is_closure));
+            if f.is_closure {
+                params.push(("proto_env".to_string(), CType::VoidPtr));
+            }
+            for &pid in &f.params {
+                let loc = &f.locals[pid.0];
+                params.push((local_c_name(loc), self.lower_type(&loc.ty)));
+            }
+            let ret = self.lower_type(&f.return_type);
+            prototypes.push(CFnProto {
+                is_static: true,
+                is_inline: false,
+                name: self.fn_c_names[f.id.0].clone(),
+                params,
+                ret,
+            });
+        }
+        prototypes
+    }
+
+    fn emit_used_consts(&mut self, has_entry: bool) -> Vec<CGlobal> {
+        let mut globals = Vec::with_capacity(self.mir.consts.len());
+        for c in &self.mir.consts {
+            if has_entry && !self.referenced_consts.contains(&c.id) {
+                continue;
+            }
+            let ty = self.lower_type(&c.ty);
+            let init = self.lower_const_init(&c.init);
+            globals.push(CGlobal {
+                name: self.const_c_names[c.id.0].clone(),
+                ty,
+                init,
+            });
+        }
+        globals
+    }
+
+    pub(super) fn ensure_forward_decl(&mut self, name: &str) {
+        if self.declared_forward_decls.insert(name.to_string()) {
+            self.forward_decls.push(name.to_string());
+        }
+    }
+
+    pub(super) fn push_rt_helper(&mut self, func: CFn) {
+        self.rt_prototypes.push(CFnProto {
+            is_static: func.is_static,
+            is_inline: func.is_inline,
+            name: func.name.clone(),
+            params: func.params.clone(),
+            ret: func.ret.clone(),
+        });
+        self.eq_helpers.push(func);
+    }
+
+    fn emit_c_main_wrapper(&mut self, entry_id: FnId) -> CFn {
+        let entry = &self.mir.functions[entry_id.0];
+        let entry_name = self.fn_c_names[entry_id.0].clone();
+        let entry_is_void = entry.return_type == MirType::Void;
+        let entry_has_env = !entry.params.is_empty();
+        let mut body = Vec::new();
+
+        // 1. Initialize top-level synchronized globals in declaration order.
+        for g in &self.mir.globals {
+            let gname = self.global_c_names[g.id.0].clone();
+            let init_fn_name = self.fn_c_names[g.init_fn.0].clone();
+            body.push(CStmt::Assign {
+                lhs: CExpr::Ident(gname),
+                rhs: CExpr::Call {
+                    callee: init_fn_name,
+                    args: Vec::new(),
+                },
+            });
+        }
+
+        // 2. Call user `main`.
+        let args = if !entry_has_env {
+            Vec::new()
+        } else {
+            let env_ty = self.lower_type(&MirType::Env);
+            body.push(CStmt::VarDecl {
+                name: "env".to_string(),
+                ty: env_ty,
+                init: CInit::Zero,
+            });
+            vec![CExpr::Ident("env".to_string())]
+        };
+
+        let call = CExpr::Call {
+            callee: entry_name,
+            args,
+        };
+
+        // Check whether any global needs dropping (collect in reverse declaration order).
+        let global_drops: Vec<(String, MirType)> = self
+            .mir
+            .globals
+            .iter()
+            .rev()
+            .filter(|g| self.mir.needs_drop(&g.ty))
+            .map(|g| (self.global_c_names[g.id.0].clone(), g.ty.clone()))
+            .collect();
+
+        let any_alloc = self.needs_alloc_fn || self.needs_realloc_fn || self.needs_free_fn;
+        let has_post_work = !global_drops.is_empty() || any_alloc;
+
+        if entry_is_void {
+            body.push(CStmt::Expr(call));
+        } else if has_post_work {
+            body.push(CStmt::VarDecl {
+                name: "proto_exit".to_string(),
+                ty: CType::CInt,
+                init: CInit::Expr(CExpr::CastToCInt(Box::new(call))),
+            });
+        } else {
+            body.push(CStmt::Return(Some(call)));
+            return main_c_fn(body);
+        }
+
+        // 3. Drop top-level globals in reverse order BEFORE the leak check.
+        for (gname, gty) in global_drops {
+            let drop_fn = self.ensure_drop_helper(&gty);
+            body.push(CStmt::Expr(CExpr::Call {
+                callee: drop_fn,
+                args: vec![CExpr::AddrOf(Box::new(CExpr::Ident(gname)))],
+            }));
+        }
+
+        // 4. Emit `#ifdef PROTO_CHECK_LEAKS` exit check when runtime heap allocs exist.
+        if self.needs_alloc_fn || self.needs_realloc_fn || self.needs_free_fn {
+            body.push(CStmt::LeakCheckExit);
+        }
+
+        if entry_is_void {
+            body.push(CStmt::Return(Some(CExpr::IntLit(0, IntKind::Int))));
+        } else {
+            body.push(CStmt::Return(Some(CExpr::Ident("proto_exit".to_string()))));
+        }
+
+        main_c_fn(body)
+    }
+
+    fn emit_fn(&mut self, f: &MirFn) -> CFn {
+        let mut params = Vec::with_capacity(f.params.len() + usize::from(f.is_closure));
+        if f.is_closure {
+            params.push(("proto_env".to_string(), CType::VoidPtr));
+        }
+        for &pid in &f.params {
+            let loc = &f.locals[pid.0];
+            params.push((local_c_name(loc), self.lower_type(&loc.ty)));
+        }
+        let ret = self.lower_type(&f.return_type);
+
+        let referenced_blocks = collect_referenced_blocks(f);
+        let live_locals = collect_live_locals(f);
+
+        let mut capture_map = HashMap::new();
+        for (idx, cap) in f.closure_captures.iter().enumerate() {
+            capture_map.insert(cap.local, idx);
+        }
+        let uses_env = f.is_closure
+            && f.closure_captures
+                .iter()
+                .any(|c| live_locals.contains(&c.local));
+
+        let mut locals = Vec::new();
+        let mut unused_params = Vec::new();
+        if f.is_closure && !uses_env {
+            unused_params.push("proto_env".to_string());
+        }
+        for loc in &f.locals {
+            if capture_map.contains_key(&loc.id) {
+                continue;
+            }
+            if loc.is_param {
+                if !live_locals.contains(&loc.id) {
+                    unused_params.push(local_c_name(loc));
+                }
+            } else if live_locals.contains(&loc.id) && loc.ty != MirType::Void {
+                let c_ty = self.lower_type(&loc.ty);
+                if matches!(c_ty, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_)) {
+                    self.needs_stddef_h = true;
+                }
+                locals.push((local_c_name(loc), c_ty));
+            }
+        }
+
+        self.cur_is_own_closure = f.is_own_closure;
+        self.cur_captures = capture_map;
+
+        let mut body = Vec::new();
+        if uses_env {
+            let env_ty_name = self.ensure_closure_env_type(f.id);
+            let env_ptr_ty = CType::Ptr(Box::new(CType::Named(env_ty_name)));
+            body.push(CStmt::VarDecl {
+                name: "proto_e".to_string(),
+                ty: env_ptr_ty.clone(),
+                init: CInit::Expr(CExpr::Cast {
+                    ty: env_ptr_ty,
+                    expr: Box::new(CExpr::Ident("proto_env".to_string())),
+                }),
+            });
+        }
+        self.emit_fn_blocks(f, &referenced_blocks, &live_locals, &mut body);
+
+        self.cur_is_own_closure = false;
+        self.cur_captures.clear();
+
+        CFn {
+            is_static: true,
+            is_inline: false,
+            name: self.fn_c_names[f.id.0].clone(),
+            params,
+            ret,
+            locals,
+            unused_params,
+            body,
+        }
+    }
+
+    fn emit_fn_blocks(
+        &mut self,
+        f: &MirFn,
+        referenced_blocks: &HashSet<BlockId>,
+        live_locals: &HashSet<MirLocalId>,
+        body: &mut Vec<CStmt>,
+    ) {
+        let mut cur_line: u32 = 0;
+        for (idx, bb) in f.blocks.iter().enumerate() {
+            let is_reachable =
+                idx == 0 || referenced_blocks.contains(&bb.id) || !bb.stmts.is_empty();
+            if !is_reachable && matches!(bb.terminator, Terminator::Unreachable) {
+                continue;
+            }
+            if referenced_blocks.contains(&bb.id) {
+                body.push(CStmt::Label(format!("bb{}", bb.id.0)));
+            }
+
+            for stmt in &bb.stmts {
+                match stmt {
+                    MirStmt::Assign { line, .. } | MirStmt::Check { line, .. } if *line > 0 => {
+                        cur_line = *line;
+                    }
+                    _ => {}
+                }
+                self.emit_stmt(f, stmt, cur_line, live_locals, body);
+            }
+
+            let next_bb = BlockId(idx + 1);
+            match &bb.terminator {
+                Terminator::Goto(target) => {
+                    if *target != next_bb {
+                        body.push(CStmt::Goto(format!("bb{}", target.0)));
+                    }
+                }
+                Terminator::Branch {
+                    cond,
+                    then_bb,
+                    else_bb,
+                    ..
+                } => {
+                    let cond_c = self.emit_operand(f, cond);
+                    body.push(CStmt::IfGoto {
+                        cond: cond_c,
+                        then_label: format!("bb{}", then_bb.0),
+                        else_label: format!("bb{}", else_bb.0),
+                    });
+                }
+                Terminator::Return(opt_op) => {
+                    let expr = opt_op.as_ref().map(|op| self.emit_operand(f, op));
+                    body.push(CStmt::Return(expr));
+                }
+                Terminator::Unreachable => {
+                    if referenced_blocks.contains(&bb.id)
+                        && !matches!(
+                            body.last(),
+                            Some(CStmt::Trap { .. } | CStmt::TrapFmt { .. })
+                        )
+                    {
+                        self.needs_trap = true;
+                        body.push(CStmt::Trap {
+                            file: self.mir.file_name.clone(),
+                            line: cur_line,
+                            message: "reached unreachable code".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn main_c_fn(body: Vec<CStmt>) -> CFn {
+    CFn {
+        is_static: false,
+        is_inline: false,
+        name: "main".to_string(),
+        params: Vec::new(),
+        ret: CType::CInt,
+        locals: Vec::new(),
+        unused_params: Vec::new(),
+        body,
+    }
+}
+
+fn collect_referenced_blocks(f: &MirFn) -> HashSet<BlockId> {
+    let mut referenced_blocks: HashSet<BlockId> = HashSet::new();
+    for (idx, bb) in f.blocks.iter().enumerate() {
+        let next_bb = BlockId(idx + 1);
+        match &bb.terminator {
+            Terminator::Goto(target) => {
+                if *target != next_bb {
+                    referenced_blocks.insert(*target);
+                }
+            }
+            Terminator::Branch {
+                then_bb, else_bb, ..
+            } => {
+                referenced_blocks.insert(*then_bb);
+                referenced_blocks.insert(*else_bb);
+            }
+            Terminator::Return(_) | Terminator::Unreachable => {}
+        }
+    }
+    referenced_blocks
+}
+
+pub(super) fn zero_expr_for_type(ty: &CType) -> CExpr {
+    match ty {
+        CType::Bool => CExpr::BoolLit(false),
+        CType::Int(k) => CExpr::IntLit(0, *k),
+        CType::CInt | CType::Void | CType::Size => CExpr::IntLit(0, IntKind::Int),
+        CType::ConstCharPtr | CType::VoidPtr | CType::DropFnPtr | CType::Ptr(_) => {
+            CExpr::Ident("NULL".to_string())
+        }
+        CType::Named(_) => CExpr::CompoundLit {
+            ty: ty.clone(),
+            init: Box::new(CInit::Zero),
+        },
+    }
+}
+
+pub(super) fn alloc_err_expr(res_c_ty: CType) -> CExpr {
+    CExpr::CompoundLit {
+        ty: res_c_ty,
+        init: Box::new(CInit::StructFields(vec![
+            ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::I32))),
+            (
+                "data".to_string(),
+                CInit::StructFields(vec![(
+                    "err".to_string(),
+                    CInit::StructFields(vec![(
+                        "f_0".to_string(),
+                        CInit::StructFields(vec![(
+                            "tag".to_string(),
+                            CInit::Expr(CExpr::IntLit(0, IntKind::I32)),
+                        )]),
+                    )]),
+                )]),
+            ),
+        ])),
+    }
+}
+
+pub(super) fn local_c_name(loc: &proto_mir::MirLocal) -> String {
+    if loc.is_temp {
+        loc.name.clone()
+    } else if loc.is_param {
+        if loc.name == "_" {
+            format!("p___{}", loc.id.0)
+        } else {
+            format!("p_{}", loc.name)
+        }
+    } else {
+        format!("v_{}_{}", loc.name, loc.id.0)
+    }
+}
+
+pub(super) fn operand_int_kind(f: &MirFn, op: &Operand) -> Option<IntKind> {
+    match op {
+        Operand::ConstInt(_, k) => Some(*k),
+        Operand::Copy(p) | Operand::Move(p) => p.ty.as_int(),
+        Operand::ConstRef(_)
+        | Operand::ConstBool(_)
+        | Operand::ConstString(_)
+        | Operand::AddrOf(_)
+        | Operand::FnRef(_) => {
+            let _ = f;
+            None
+        }
+    }
+}
+
+pub(super) fn field_access(base: CExpr, name: &str) -> CExpr {
+    match base {
+        CExpr::Deref(inner) => CExpr::Field {
+            base: inner,
+            name: name.to_string(),
+            via_ptr: true,
+        },
+        other => CExpr::Field {
+            base: Box::new(other),
+            name: name.to_string(),
+            via_ptr: false,
+        },
+    }
+}
+
+pub(super) fn field_access_ptr(base: CExpr, name: &str) -> CExpr {
+    CExpr::Field {
+        base: Box::new(base),
+        name: name.to_string(),
+        via_ptr: true,
+    }
+}

@@ -6,8 +6,8 @@ fn none_fn() -> Option[fn() -> int] {
 fn main(env: Env) {
     o := none_fn()
     is_none := switch o {
-    case Some(_): false
-    case None: true
+        case Some(_): false
+        case None: true
     }
 
     base := 10

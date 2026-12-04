@@ -1,0 +1,301 @@
+//! Boolean fact computation, comparison refinement, and branch splitting.
+
+use std::collections::BTreeMap;
+
+use proto_mir::{
+    BinaryOp, BlockId, MirConstInit, MirLocalId, MirType, Operand, PlaceBase, Rvalue, Terminator,
+    UnaryOp,
+};
+
+use crate::check::{OperandVal, eval_operand};
+use crate::domain::{AbsState, BoolFacts, CoreState, FnEnv, Interval};
+
+pub(super) fn compute_bool_facts(
+    core: &CoreState,
+    bools: &BTreeMap<MirLocalId, BoolFacts>,
+    rvalue: &Rvalue,
+    env: &FnEnv<'_>,
+) -> Option<BoolFacts> {
+    match rvalue {
+        Rvalue::Use(Operand::ConstBool(b)) => Some(BoolFacts::from_const(*b, core)),
+        Rvalue::Use(Operand::ConstRef(cid)) => {
+            if let Some(c) = env.module.consts.get(cid.0)
+                && let MirConstInit::Bool(b) = c.init
+            {
+                return Some(BoolFacts::from_const(b, core));
+            }
+            None
+        }
+        Rvalue::Use(Operand::Copy(p))
+            if p.projections.is_empty()
+                && let PlaceBase::Local(src_id) = p.base =>
+        {
+            bools.get(&src_id).cloned()
+        }
+        Rvalue::Unary {
+            op: UnaryOp::Not,
+            operand,
+            ..
+        } => match operand {
+            Operand::ConstBool(b) => Some(BoolFacts::from_const(!b, core)),
+            Operand::Copy(p)
+                if p.projections.is_empty()
+                    && let PlaceBase::Local(src_id) = p.base =>
+            {
+                bools.get(&src_id).map(BoolFacts::negated)
+            }
+            _ => None,
+        },
+        Rvalue::Binary {
+            op,
+            lhs,
+            rhs,
+            operand_ty,
+            ..
+        } => match operand_ty {
+            MirType::Int(_)
+                if matches!(
+                    op,
+                    BinaryOp::Eq
+                        | BinaryOp::NotEq
+                        | BinaryOp::Lt
+                        | BinaryOp::LtEq
+                        | BinaryOp::Gt
+                        | BinaryOp::GtEq
+                ) =>
+            {
+                let if_true = refine_int_cmp(core, *op, lhs, rhs, env);
+                let if_false = refine_int_cmp(core, negate_cmp(*op), lhs, rhs, env);
+                Some(BoolFacts { if_true, if_false })
+            }
+            MirType::Bool if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) => {
+                let is_eq = *op == BinaryOp::Eq;
+                match (lhs, rhs) {
+                    (Operand::Copy(p), Operand::ConstBool(b))
+                    | (Operand::ConstBool(b), Operand::Copy(p))
+                        if p.projections.is_empty()
+                            && let PlaceBase::Local(src_id) = p.base =>
+                    {
+                        let bf = bools.get(&src_id)?;
+                        if is_eq == *b {
+                            Some(bf.clone())
+                        } else {
+                            Some(bf.negated())
+                        }
+                    }
+                    (Operand::ConstBool(a), Operand::ConstBool(b)) => {
+                        Some(BoolFacts::from_const((a == b) == is_eq, core))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+const fn negate_cmp(op: BinaryOp) -> BinaryOp {
+    match op {
+        BinaryOp::Eq => BinaryOp::NotEq,
+        BinaryOp::NotEq => BinaryOp::Eq,
+        BinaryOp::Lt => BinaryOp::GtEq,
+        BinaryOp::LtEq => BinaryOp::Gt,
+        BinaryOp::Gt => BinaryOp::LtEq,
+        BinaryOp::GtEq => BinaryOp::Lt,
+        other => other,
+    }
+}
+
+/// Refines a clone of `core` assuming integer comparison `lhs <op> rhs` is true.
+/// Returns `None` if the comparison is provably impossible (`Bottom`).
+fn refine_int_cmp(
+    core: &CoreState,
+    op: BinaryOp,
+    lhs: &Operand,
+    rhs: &Operand,
+    env: &FnEnv<'_>,
+) -> Option<CoreState> {
+    let mut next = core.clone();
+    let a = eval_operand(&next, lhs, env);
+    let b = eval_operand(&next, rhs, env);
+
+    let ok = match op {
+        BinaryOp::Eq => {
+            let inter = a.iv.intersect(b.iv)?;
+            let mut ok = true;
+            if let Some(sa) = &a.sym {
+                ok &= next.tighten_interval(sa, inter, env);
+            }
+            if ok && let Some(sb) = &b.sym {
+                ok &= next.tighten_interval(sb, inter, env);
+            }
+            if ok
+                && let (Some(sa), Some(sb)) = (&a.sym, &b.sym)
+                && sa != sb
+            {
+                ok &= next.add_eq_offset(sa.clone(), sb.clone(), 0, env);
+            }
+            ok
+        }
+        BinaryOp::NotEq => {
+            if let (Some(x), Some(y)) = (a.iv.as_exact(), b.iv.as_exact()) {
+                x != y
+            } else if let (Some(sa), Some(sb)) = (&a.sym, &b.sym) {
+                next.add_neq_sym(sa.clone(), sb.clone(), env)
+            } else if let (Some(sa), Some(c)) = (&a.sym, b.iv.as_exact()) {
+                next.add_neq_const(sa.clone(), c, env)
+            } else if let (Some(sb), Some(c)) = (&b.sym, a.iv.as_exact()) {
+                next.add_neq_const(sb.clone(), c, env)
+            } else {
+                true
+            }
+        }
+        BinaryOp::Lt => refine_le(&mut next, &a, &b, -1, env),
+        BinaryOp::LtEq => refine_le(&mut next, &a, &b, 0, env),
+        BinaryOp::Gt => refine_le(&mut next, &b, &a, -1, env),
+        BinaryOp::GtEq => refine_le(&mut next, &b, &a, 0, env),
+        _ => true,
+    };
+
+    if ok { Some(next) } else { None }
+}
+
+/// Refines `core` assuming `a <= b + offset` (`offset` is `0` for `<=` and `-1` for `<`).
+fn refine_le(
+    core: &mut CoreState,
+    a: &OperandVal,
+    b: &OperandVal,
+    offset: i128,
+    env: &FnEnv<'_>,
+) -> bool {
+    if let (Some(al), Some(bh)) = (a.iv.lo, b.iv.hi)
+        && let Some(rhs_hi) = bh.checked_add(offset)
+        && al > rhs_hi
+    {
+        return false;
+    }
+    let mut ok = true;
+    if let (Some(sa), Some(bh)) = (&a.sym, b.iv.hi)
+        && let Some(max_a) = bh.checked_add(offset)
+    {
+        ok &= core.tighten_interval(sa, Interval::at_most(max_a), env);
+    }
+    if ok
+        && let (Some(sb), Some(al)) = (&b.sym, a.iv.lo)
+        && let Some(min_b) = al.checked_sub(offset)
+    {
+        ok &= core.tighten_interval(sb, Interval::at_least(min_b), env);
+    }
+    if ok && let (Some(sa), Some(sb)) = (&a.sym, &b.sym) {
+        ok &= core.add_diff(sa.clone(), sb.clone(), offset, env);
+    }
+    ok
+}
+
+pub(super) fn transfer_terminator(
+    state: AbsState,
+    term: &Terminator,
+    env: &FnEnv<'_>,
+) -> Vec<(BlockId, AbsState)> {
+    if state.is_bottom() {
+        return Vec::new();
+    }
+    match term {
+        Terminator::Goto(target) => vec![(*target, state)],
+        Terminator::Branch {
+            cond,
+            then_bb,
+            else_bb,
+            line,
+        } => {
+            let (then_st, else_st) = split_branch(state, cond, *line, env);
+            vec![(*then_bb, then_st), (*else_bb, else_st)]
+        }
+        Terminator::Return(_) | Terminator::Unreachable => Vec::new(),
+    }
+}
+
+pub(super) fn split_branch(
+    state: AbsState,
+    cond: &Operand,
+    branch_line: u32,
+    env: &FnEnv<'_>,
+) -> (AbsState, AbsState) {
+    let AbsState::Live {
+        core,
+        bools,
+        variants,
+    } = state
+    else {
+        return (AbsState::Bottom, AbsState::Bottom);
+    };
+
+    let const_bool = match cond {
+        Operand::ConstBool(b) => Some(*b),
+        Operand::ConstRef(cid) => env.module.consts.get(cid.0).and_then(|c| match c.init {
+            MirConstInit::Bool(b) => Some(b),
+            _ => None,
+        }),
+        _ => None,
+    };
+    if let Some(b) = const_bool {
+        let live = AbsState::Live {
+            core,
+            bools,
+            variants,
+        };
+        return if b {
+            (live, AbsState::Bottom)
+        } else {
+            (AbsState::Bottom, live)
+        };
+    }
+
+    if let Operand::Copy(p) = cond
+        && p.projections.is_empty()
+        && let PlaceBase::Local(cond_id) = p.base
+        && let Some(bf) = bools.get(&cond_id).cloned()
+    {
+        let then_st = match &bf.if_true {
+            None => AbsState::Bottom,
+            Some(tc) => {
+                let mut c = core.clone();
+                c.prov.cur_line = branch_line;
+                if c.meet_with(tc, env) {
+                    AbsState::Live {
+                        core: c,
+                        bools: bools.clone(),
+                        variants: variants.clone(),
+                    }
+                } else {
+                    AbsState::Bottom
+                }
+            }
+        };
+        let else_st = match &bf.if_false {
+            None => AbsState::Bottom,
+            Some(fc) => {
+                let mut c = core;
+                c.prov.cur_line = branch_line;
+                if c.meet_with(fc, env) {
+                    AbsState::Live {
+                        core: c,
+                        bools,
+                        variants,
+                    }
+                } else {
+                    AbsState::Bottom
+                }
+            }
+        };
+        return (then_st, else_st);
+    }
+
+    let live = AbsState::Live {
+        core,
+        bools,
+        variants,
+    };
+    (live.clone(), live)
+}

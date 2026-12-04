@@ -39,8 +39,8 @@ fn main(env: Env) {
         4,
     )
     area := switch s {
-    case Shape.Unit: 0
-    case Shape.Rect(w, h): w * h
+        case Shape.Unit: 0
+        case Shape.Rect(w, h): w * h
     }
     xs := [
         1,

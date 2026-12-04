@@ -1,0 +1,558 @@
+//! MIR places, operands, rvalues, checks, statements, and terminators.
+
+use proto_sema::{
+    BinaryOp, ConstId, EnumId, FnId, GlobalId, IntKind, ParamMode, Span, StructId, UnaryOp,
+};
+
+use super::types::{BlockId, MirLocalId, MirType};
+
+/// An addressable memory location.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub base: PlaceBase,
+    pub projections: Vec<Projection>,
+    pub ty: MirType,
+}
+
+impl Place {
+    #[must_use]
+    pub const fn local(id: MirLocalId, ty: MirType) -> Self {
+        Self {
+            base: PlaceBase::Local(id),
+            projections: Vec::new(),
+            ty,
+        }
+    }
+
+    #[must_use]
+    pub const fn deref(id: MirLocalId, pointee_ty: MirType) -> Self {
+        Self {
+            base: PlaceBase::Deref(id),
+            projections: Vec::new(),
+            ty: pointee_ty,
+        }
+    }
+}
+
+/// Root of a `Place`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PlaceBase {
+    Local(MirLocalId),
+    /// Dereference of a `MirType::Ptr` local (`mut` parameter, `mut self`, or `for mut` binding).
+    Deref(MirLocalId),
+    /// Top-level synchronized global (`Atomic[T]` / `Lock[T]`, `STM-13`).
+    Global(GlobalId),
+}
+
+/// Kind of indexable container for bounds checking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexContainer {
+    FixedArray(usize),
+    View,
+    List,
+}
+
+/// Kind of container that exposes `.len`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LenContainer {
+    FixedArray(usize),
+    View,
+    List,
+    String,
+}
+
+/// One step projecting into a `Place`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Projection {
+    Field {
+        struct_id: StructId,
+        field_idx: usize,
+        field_ty: MirType,
+    },
+    Index {
+        index: Operand,
+        elem_ty: MirType,
+        container: IndexContainer,
+    },
+    /// Dereference of a `ref T` handle to access inner fields/value (`TYP-19`).
+    RefDeref {
+        inner_ty: MirType,
+    },
+}
+
+/// A value operand used by MIR statements and terminators.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Operand {
+    Copy(Place),
+    /// Ownership-transferring move of a non-copy place (`TYP-18`, `TYP-22`).
+    Move(Place),
+    ConstInt(i128, IntKind),
+    ConstBool(bool),
+    ConstString(String),
+    ConstRef(ConstId),
+    AddrOf(Place),
+    /// Reference to a top-level function as a `fn(...) -> R` value.
+    FnRef(FnId),
+}
+
+/// A right-hand side computation assigned to a `Place`.
+///
+/// Operations here are unchecked: any safety obligation is emitted beforehand as
+/// a `MirStmt::Check` so later proof passes can discharge and delete checks cleanly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rvalue {
+    Use(Operand),
+    Unary {
+        op: UnaryOp,
+        operand: Operand,
+        ty: MirType,
+    },
+    Binary {
+        op: BinaryOp,
+        lhs: Operand,
+        rhs: Operand,
+        operand_ty: MirType,
+        result_ty: MirType,
+    },
+    Widen {
+        operand: Operand,
+        from: IntKind,
+        to: IntKind,
+    },
+    Convert {
+        operand: Operand,
+        from: IntKind,
+        to: IntKind,
+    },
+    ArrayToView {
+        place: Place,
+        len: usize,
+        elem_ty: MirType,
+    },
+    Slice {
+        place: Place,
+        container: IndexContainer,
+        elem_ty: MirType,
+        start: Operand,
+        end: Operand,
+        inclusive: bool,
+    },
+    Len {
+        place: Place,
+        container: LenContainer,
+    },
+    ArrayLit {
+        elem_ty: MirType,
+        elems: Vec<Operand>,
+    },
+    ArrayZero {
+        len: usize,
+        elem_ty: MirType,
+    },
+    StructLit {
+        struct_id: StructId,
+        fields: Vec<(usize, Operand)>,
+    },
+    /// Construct a user enum variant (`tag = variant_idx`).
+    EnumLit {
+        enum_id: EnumId,
+        variant_idx: usize,
+        args: Vec<Operand>,
+    },
+    /// Construct `Option.Some(val)` (`tag = 1`).
+    OptionSome(Operand),
+    /// Construct `Option.None` (`tag = 0`).
+    OptionNone,
+    /// Construct `Result.Ok(val)` or `Result.Ok()` (`tag = 0`).
+    ResultOk(Option<Operand>),
+    /// Construct `Result.Err(val)` (`tag = 1`).
+    ResultErr(Operand),
+    /// Read the integer discriminant tag of an `Enum`, `Option`, or `Result`.
+    ReadTag(Place),
+    /// Read a payload field from a tagged union variant.
+    /// When `move_out` is true, ownership transfers out of `place` and the source slot is zeroed.
+    ReadPayload {
+        place: Place,
+        kind: PayloadKind,
+        field_idx: usize,
+        move_out: bool,
+    },
+    /// Take the address (`MirType::Ptr`) of a tagged union variant's payload field in place
+    /// (used for `mut` `switch`/`case` bindings on mutable scrutinees, `STM-14`).
+    AddrOfPayload {
+        place: Place,
+        kind: PayloadKind,
+        field_idx: usize,
+    },
+    /// Zero-copy coercion from `[..]T` to `[]T`.
+    ListToView {
+        place: Place,
+        elem_ty: MirType,
+    },
+    /// Empty growable list literal `[..]T{}`.
+    ListZero {
+        elem_ty: MirType,
+    },
+    /// `xs.pop()` -> `Option[T]`.
+    ListPop {
+        place: Place,
+        elem_ty: MirType,
+    },
+    /// `xs.clone()` -> `[..]T` (traps on OOM).
+    ListClone {
+        place: Place,
+        elem_ty: MirType,
+    },
+    /// `xs.try_clone()` -> `Result[[..]T, AllocError]`.
+    ListTryClone {
+        place: Place,
+        elem_ty: MirType,
+        err_enum: EnumId,
+    },
+    /// `xs.try_push(val)` -> `Result[void, AllocError]`.
+    ListTryPush {
+        place: Place,
+        elem_ty: MirType,
+        value: Operand,
+        err_enum: EnumId,
+    },
+    /// `xs.try_reserve(cap)` -> `Result[void, AllocError]`.
+    ListTryReserve {
+        place: Place,
+        elem_ty: MirType,
+        cap: Operand,
+        err_enum: EnumId,
+    },
+    /// Allocate an ARC control block (`ref val`, `TYP-19`).
+    RefNew {
+        inner_ty: MirType,
+        value: Operand,
+    },
+    /// Increment strong refcount (`r.clone()`).
+    RefClone {
+        place: Place,
+        inner_ty: MirType,
+    },
+    /// Copy inner value out of `ref T` (`r.get()`).
+    RefGet {
+        place: Place,
+        inner_ty: MirType,
+    },
+    /// Identity comparison on two `ref T` handles (`ref.same(a, b)`, `TYP-23`).
+    RefSame {
+        lhs: Operand,
+        rhs: Operand,
+        inner_ty: MirType,
+    },
+    /// Create a weak handle from `ref T` (`weak r`, `TYP-19`).
+    WeakNew {
+        place: Place,
+        inner_ty: MirType,
+    },
+    /// Upgrade `weak T` to `Option[ref T]` (`w.upgrade()`).
+    WeakUpgrade {
+        place: Place,
+        inner_ty: MirType,
+    },
+    /// Clone `weak T` (`w.clone()`).
+    WeakClone {
+        place: Place,
+        inner_ty: MirType,
+    },
+    /// `Atomic.new(val)`.
+    AtomicNew {
+        inner_ty: MirType,
+        value: Operand,
+    },
+    /// `a.load()`.
+    AtomicLoad {
+        place: Place,
+        inner_ty: MirType,
+    },
+    /// `a.add(delta)`.
+    AtomicAdd {
+        place: Place,
+        inner_ty: MirType,
+        delta: Operand,
+    },
+    /// `Lock.new(val)`.
+    LockNew {
+        inner_ty: MirType,
+        value: Operand,
+    },
+    /// `l.get()`.
+    LockGet {
+        place: Place,
+        inner_ty: MirType,
+    },
+    /// `l.replace(val)`.
+    LockReplace {
+        place: Place,
+        inner_ty: MirType,
+        value: Operand,
+    },
+    /// Construct an arrow closure (`EXP-14`).
+    MakeClosure {
+        fn_id: FnId,
+        is_own: bool,
+        mutates_capture: bool,
+        captures: Vec<MirCaptureInit>,
+        fn_ty: MirType,
+    },
+}
+
+/// One captured value initializer inside `Rvalue::MakeClosure`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirCaptureInit {
+    pub operand: Operand,
+    pub outer_place: Place,
+    pub ty: MirType,
+    pub mutable: bool,
+    pub mutated: bool,
+    pub by_move: bool,
+    pub span: Span,
+}
+
+/// Identifies which variant payload `Rvalue::ReadPayload` extracts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayloadKind {
+    Enum { enum_id: EnumId, variant_idx: usize },
+    OptionSome,
+    ResultOk,
+    ResultErr,
+}
+
+/// Kind of proof obligation / runtime check in MIR (`plan.md` §4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CheckKind {
+    Overflow,
+    Bounds,
+    DivZero,
+    ShiftRange,
+    ConvRange,
+    Panic,
+    /// `assert(cond)` or `defer assert(cond)` (always-checked proof obligation; prover may assume `cond`).
+    Assert,
+    /// `test assert(cond)` (compiled only under `proto test`; prover NEVER assumes `cond`).
+    TestAssert,
+    /// `CHK-08`: two simultaneous indexed accesses to the same container with a writer require `i != j`.
+    BorrowDistinct,
+}
+
+/// Structured safety fact that a `MirStmt::Check` requires to hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckFact {
+    /// `lhs <op> rhs` fits in `kind` (for non-wrapping `+`, `-`, `*`).
+    ArithNoOverflow {
+        op: BinaryOp,
+        kind: IntKind,
+        lhs: Operand,
+        rhs: Operand,
+    },
+    /// `-operand` fits in `kind` (`operand != MIN`).
+    NegNoOverflow {
+        kind: IntKind,
+        operand: Operand,
+    },
+    /// `!(lhs == MIN && rhs == -1)` for signed `/` or `%`.
+    DivNoOverflow {
+        kind: IntKind,
+        lhs: Operand,
+        rhs: Operand,
+    },
+    /// `lhs << rhs` fits in `kind` (for non-wrapping left shift, given `0 <= rhs < width`).
+    ShlNoOverflow {
+        kind: IntKind,
+        lhs: Operand,
+        rhs: Operand,
+    },
+    /// `divisor != 0` (`is_rem` distinguishes remainder from division).
+    NonZero {
+        kind: IntKind,
+        divisor: Operand,
+        is_rem: bool,
+    },
+    /// `0 <= shift && shift < kind.bit_width()`.
+    ShiftInRange {
+        kind: IntKind,
+        shift: Operand,
+    },
+    /// `0 <= index && index < len`.
+    InBounds {
+        index: Operand,
+        len: Operand,
+    },
+    /// Slice bounds within `0..=len` (`0 <= start <= hi <= len`).
+    SliceInBounds {
+        start: Operand,
+        end: Operand,
+        len: Operand,
+        inclusive: bool,
+    },
+    /// `to.min() <= value && value <= to.max()`.
+    InIntRange {
+        value: Operand,
+        from: IntKind,
+        to: IntKind,
+    },
+    /// Unreachable / explicit `panic("...")` obligation.
+    Panic {
+        parts: Vec<MirPrintPart>,
+    },
+    /// `assert(cond)` or `test assert(cond)` obligation.
+    Assert {
+        cond: Operand,
+        is_test: bool,
+    },
+    /// `CHK-08`: two index expressions must be distinct (`lhs != rhs`).
+    NotEqual {
+        lhs: Operand,
+        rhs: Operand,
+    },
+}
+
+/// One piece of a `Print` statement (`env.out.print(...)`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MirPrintPart {
+    Literal(String),
+    Value { operand: Operand, ty: MirType },
+}
+
+/// Origin of a scoped loan for accurate diagnostics and NLL view-loan expiry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoanKind {
+    With,
+    For,
+    Switch,
+    View,
+    Closure,
+}
+
+/// A single straight-line MIR statement inside a `BasicBlock`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MirStmt {
+    Assign {
+        place: Place,
+        rvalue: Box<Rvalue>,
+        span: Span,
+        line: u32,
+    },
+    /// Named proof obligation / runtime check placed before an unchecked op.
+    Check {
+        kind: CheckKind,
+        span: Span,
+        line: u32,
+        fact: Box<CheckFact>,
+        proved: bool,
+    },
+    Call {
+        dest: Option<Place>,
+        callee: FnId,
+        args: Vec<Operand>,
+        arg_spans: Vec<Span>,
+        span: Span,
+        line: u32,
+    },
+    /// Indirect call through a `fn(...) -> R` value or closure (`EXP-14`).
+    CallIndirect {
+        dest: Option<Place>,
+        callee: Operand,
+        args: Vec<Operand>,
+        arg_spans: Vec<Span>,
+        arg_modes: Vec<ParamMode>,
+        ret_ty: MirType,
+        span: Span,
+        line: u32,
+    },
+    /// `xs.push(val)` (traps on OOM).
+    ListPush {
+        place: Place,
+        elem_ty: MirType,
+        value: Operand,
+        span: Span,
+        line: u32,
+    },
+    /// `xs.clear()`.
+    ListClear {
+        place: Place,
+        elem_ty: MirType,
+        span: Span,
+        line: u32,
+    },
+    /// `xs.truncate(new_len)`.
+    ListTruncate {
+        place: Place,
+        elem_ty: MirType,
+        new_len: Operand,
+        span: Span,
+        line: u32,
+    },
+    /// `xs.reserve(cap)` (traps on OOM).
+    ListReserve {
+        place: Place,
+        elem_ty: MirType,
+        cap: Operand,
+        span: Span,
+        line: u32,
+    },
+    /// `a.store(val)`.
+    AtomicStore {
+        place: Place,
+        inner_ty: MirType,
+        value: Operand,
+        span: Span,
+        line: u32,
+    },
+    /// `l.set(val)` (drops previous inner value).
+    LockSet {
+        place: Place,
+        inner_ty: MirType,
+        value: Operand,
+        span: Span,
+        line: u32,
+    },
+    /// Copy-on-write check before mutating through `mut r: ref T` (`TYP-19`).
+    RefCow {
+        place: Place,
+        inner_ty: MirType,
+    },
+    /// Marks the start of a scoped loan (`with`, `for`, `switch`, view local, borrowing closure).
+    LoanStart {
+        loan_id: u32,
+        holder: MirLocalId,
+        target: Place,
+        mutable: bool,
+        kind: LoanKind,
+        span: Span,
+        line: u32,
+    },
+    /// Marks the end of a scoped loan.
+    LoanEnd(u32),
+    /// Marks the exact LIFO end-of-lifetime point for a local (interleaved with `defer`).
+    /// `proto-lower` converts this into `MirStmt::Drop` for owning types.
+    LiveEnd {
+        local: MirLocalId,
+    },
+    /// Destructor inserted by `proto-lower` (runs idempotent null-safe cleanup + zeroes slot).
+    Drop {
+        place: Place,
+        ty: MirType,
+    },
+    Print {
+        parts: Vec<MirPrintPart>,
+    },
+}
+
+/// Control-flow terminator at the end of a `BasicBlock`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Terminator {
+    Goto(BlockId),
+    Branch {
+        cond: Operand,
+        then_bb: BlockId,
+        else_bb: BlockId,
+        line: u32,
+    },
+    Return(Option<Operand>),
+    Unreachable,
+}

@@ -1,0 +1,620 @@
+//! Top-level item parsing (`fn`, `struct`, `enum`, `impl`, `const`, `mut` globals).
+
+use crate::ast::{
+    ConstDecl, EnumDecl, EnumVariant, EnumVariantField, FnDecl, GlobalDecl, ImplBlock, Item, Param,
+    ParamMode, Receiver, SourceFile, StructDecl, StructField, Visibility,
+};
+use crate::span::{Span, SyntaxError};
+use crate::token::TokenKind;
+
+use super::{Parser, describe_token};
+
+enum VariantPayload {
+    Fields(Vec<EnumVariantField>, usize),
+    SkipVariant,
+    AbortEnum,
+}
+
+impl Parser<'_> {
+    pub(super) fn parse_source_file(&mut self) -> SourceFile {
+        let start = self.current().span.start;
+        let mut items = Vec::new();
+        self.skip_newlines();
+
+        while !self.at_eof() && !self.depth_exceeded {
+            self.aborted_by_unclosed = false;
+            let before = self.pos;
+            if let Some(item) = self.parse_item() {
+                items.push(item);
+                if !self.depth_exceeded {
+                    self.expect_item_end();
+                }
+            } else {
+                if self.pos == before {
+                    self.advance_span();
+                }
+                self.sync_to_item();
+            }
+            self.skip_newlines();
+        }
+
+        let end = self.current().span.end;
+        SourceFile {
+            items,
+            span: Span::new(start, end),
+        }
+    }
+
+    fn expect_item_end(&mut self) {
+        if self.at(&TokenKind::Newline) || self.at_eof() {
+            self.skip_newlines();
+        } else {
+            let cur = self.current().clone();
+            self.push_error(
+                SyntaxError::new(
+                    format!(
+                        "expected end of line after declaration, found {}",
+                        describe_token(&cur.kind)
+                    ),
+                    cur.span,
+                )
+                .with_fix("put each declaration on its own line"),
+            );
+            self.sync_to_statement_end();
+            self.skip_newlines();
+        }
+    }
+
+    fn parse_item(&mut self) -> Option<Item> {
+        let vis_span = self.eat_span(&TokenKind::Pub);
+        let vis = if vis_span.is_some() {
+            Visibility::Pub
+        } else {
+            Visibility::Private
+        };
+
+        match self.peek_kind() {
+            TokenKind::Fn => self.parse_fn_decl(vis, vis_span, false).map(Item::Fn),
+            TokenKind::Struct => self.parse_struct_decl(vis, vis_span).map(Item::Struct),
+            TokenKind::Enum => self.parse_enum_decl(vis, vis_span).map(Item::Enum),
+            TokenKind::Impl => {
+                if let Some(ps) = vis_span {
+                    self.push_error(
+                        SyntaxError::new("`impl` blocks cannot be marked `pub`", ps)
+                            .with_fix("remove `pub` from `impl` and mark individual methods `pub`"),
+                    );
+                }
+                self.parse_impl_block().map(Item::Impl)
+            }
+            TokenKind::Const => self.parse_const_decl(vis, vis_span).map(Item::Const),
+            TokenKind::Mut => self.parse_global_decl(vis, vis_span).map(Item::Global),
+            _ => {
+                self.err_expected(
+                    "a top-level declaration (`fn`, `struct`, `enum`, `impl`, `const`, or `mut`)",
+                );
+                None
+            }
+        }
+    }
+
+    fn parse_fn_decl(
+        &mut self,
+        vis: Visibility,
+        vis_span: Option<Span>,
+        allow_receiver: bool,
+    ) -> Option<FnDecl> {
+        let fn_span = self.expect(&TokenKind::Fn, "`fn`")?;
+        let start = vis_span.map_or(fn_span.start, |s| s.start);
+        let name = self.expect_ident("a function name")?;
+
+        let lparen = self.expect(&TokenKind::LParen, "`(` after function name")?;
+        let (receiver, params, param_err) = self.parse_param_list(allow_receiver);
+        if param_err && !self.at(&TokenKind::RParen) {
+            return None;
+        }
+        self.expect_closing(
+            &TokenKind::RParen,
+            "`(`",
+            "`)`",
+            lparen,
+            "parameter list opened here",
+        )?;
+
+        let return_type = if self.eat_span(&TokenKind::Arrow).is_some() {
+            Some(self.parse_type()?)
+        } else if !self.at(&TokenKind::LBrace)
+            && matches!(
+                self.peek_kind(),
+                TokenKind::Ident(_) | TokenKind::LBracket | TokenKind::Fn
+            )
+        {
+            let ret_ty = self.parse_type()?;
+            let ty_text = self.slice(ret_ty.span).to_string();
+            self.push_error(
+                SyntaxError::new("missing `->` before return type", ret_ty.span)
+                    .with_fix(format!("write `-> {ty_text}`")),
+            );
+            Some(ret_ty)
+        } else {
+            None
+        };
+
+        let body = self.parse_block()?;
+        let span = Span::new(start, body.span.end);
+        Some(FnDecl {
+            vis,
+            name,
+            receiver,
+            params,
+            return_type,
+            body,
+            span,
+        })
+    }
+
+    fn parse_param_list(&mut self, allow_receiver: bool) -> (Option<Receiver>, Vec<Param>, bool) {
+        let mut receiver = None;
+        let mut params = Vec::new();
+        let mut first = true;
+        let mut had_error = false;
+
+        while !self.at(&TokenKind::RParen) && !self.at_eof() && !self.at_item_start() {
+            let is_mut_self =
+                self.at(&TokenKind::Mut) && matches!(self.peek_kind_at(1), TokenKind::SelfKw);
+            let is_own_self =
+                self.at(&TokenKind::Own) && matches!(self.peek_kind_at(1), TokenKind::SelfKw);
+            let is_self = self.at(&TokenKind::SelfKw);
+
+            let item_end = if is_self || is_mut_self || is_own_self {
+                let (recv, end) = self.parse_receiver_param(allow_receiver, first);
+                if recv.is_some() {
+                    receiver = recv;
+                }
+                end
+            } else if let Some(param) = self.parse_regular_param() {
+                let end = param.span.end;
+                params.push(param);
+                end
+            } else {
+                had_error = true;
+                break;
+            };
+
+            first = false;
+            if self.eat_span(&TokenKind::Comma).is_some() {
+                continue;
+            }
+            if !self.at(&TokenKind::RParen)
+                && self.has_newline_between(item_end, self.current().span.start)
+            {
+                continue;
+            }
+            break;
+        }
+
+        if had_error {
+            while !matches!(
+                self.peek_kind(),
+                TokenKind::RParen | TokenKind::LBrace | TokenKind::Newline | TokenKind::Eof
+            ) && !self.at_item_start()
+            {
+                self.pos += 1;
+            }
+        }
+
+        (receiver, params, had_error)
+    }
+
+    fn parse_receiver_param(&mut self, allow_receiver: bool, first: bool) -> (Option<Receiver>, usize) {
+        let start = self.current().span.start;
+        let mode = self.eat_param_mode();
+        let self_span = self.advance_span();
+        let recv_span = Span::new(start, self_span.end);
+        let receiver = if !allow_receiver {
+            self.push_error(
+                SyntaxError::new(
+                    "`self` is only allowed in methods inside an `impl` block",
+                    recv_span,
+                )
+                .with_fix("move this function into an `impl` block or give the parameter a name"),
+            );
+            None
+        } else if !first {
+            self.push_error(
+                SyntaxError::new("`self` must be the first parameter", recv_span)
+                    .with_fix("move `self` to the start of the parameter list"),
+            );
+            None
+        } else {
+            Some(Receiver {
+                mutable: mode.is_mut(),
+                mode,
+                span: recv_span,
+            })
+        };
+        (receiver, recv_span.end)
+    }
+
+    fn parse_regular_param(&mut self) -> Option<Param> {
+        let start = self.current().span.start;
+        let mode = self.eat_param_mode();
+        let name = self.expect_ident("a parameter name")?;
+        self.expect(&TokenKind::Colon, "`:` before parameter type")?;
+        let ty = self.parse_type()?;
+        let span = Span::new(start, ty.span.end);
+        Some(Param {
+            mutable: mode.is_mut(),
+            mode,
+            name,
+            ty,
+            span,
+        })
+    }
+
+    fn eat_param_mode(&mut self) -> ParamMode {
+        if self.eat_span(&TokenKind::Mut).is_some() {
+            ParamMode::Mut
+        } else if self.eat_span(&TokenKind::Own).is_some() {
+            ParamMode::Own
+        } else {
+            ParamMode::Read
+        }
+    }
+
+    fn parse_struct_decl(
+        &mut self,
+        vis: Visibility,
+        vis_span: Option<Span>,
+    ) -> Option<StructDecl> {
+        let kw = self.expect(&TokenKind::Struct, "`struct`")?;
+        let start = vis_span.map_or(kw.start, |s| s.start);
+        let name = self.expect_ident("a struct name")?;
+        let lbrace = self.expect(&TokenKind::LBrace, "`{` to start struct body")?;
+        self.skip_newlines();
+
+        let mut fields = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() && !self.depth_exceeded {
+            if matches!(
+                self.peek_kind(),
+                TokenKind::Fn
+                    | TokenKind::Struct
+                    | TokenKind::Enum
+                    | TokenKind::Impl
+                    | TokenKind::Const
+            ) {
+                break;
+            }
+            let field_start = self.current().span.start;
+            let field_vis = if self.eat_span(&TokenKind::Pub).is_some() {
+                Visibility::Pub
+            } else {
+                Visibility::Private
+            };
+            let Some(field_name) = self.expect_ident("a field name") else {
+                self.sync_to_statement_end();
+                self.skip_newlines();
+                continue;
+            };
+            if self.expect(&TokenKind::Colon, "`:` before field type").is_none() {
+                self.sync_to_statement_end();
+                self.skip_newlines();
+                continue;
+            }
+            let Some(field_ty) = self.parse_type() else {
+                self.sync_to_statement_end();
+                self.skip_newlines();
+                continue;
+            };
+            let span = Span::new(field_start, field_ty.span.end);
+            fields.push(StructField {
+                vis: field_vis,
+                name: field_name,
+                ty: field_ty,
+                span,
+            });
+
+            if self.eat_span(&TokenKind::Comma).is_some() || self.at(&TokenKind::Newline) {
+                self.skip_newlines();
+            } else if !self.at(&TokenKind::RBrace) {
+                let cur = self.current().clone();
+                self.push_error(
+                    SyntaxError::new(
+                        format!(
+                            "expected `,`, newline, or `}}` after struct field, found {}",
+                            describe_token(&cur.kind)
+                        ),
+                        cur.span,
+                    )
+                    .with_fix("separate fields with a newline or `,`"),
+                );
+                self.sync_to_statement_end();
+                self.skip_newlines();
+            }
+        }
+
+        let rbrace = self.expect_closing(
+            &TokenKind::RBrace,
+            "`{`",
+            "`}`",
+            lbrace,
+            "struct opened here",
+        )?;
+        Some(StructDecl {
+            vis,
+            name,
+            fields,
+            span: Span::new(start, rbrace.end),
+        })
+    }
+
+    fn parse_enum_decl(
+        &mut self,
+        vis: Visibility,
+        vis_span: Option<Span>,
+    ) -> Option<EnumDecl> {
+        let kw = self.expect(&TokenKind::Enum, "`enum`")?;
+        let start = vis_span.map_or(kw.start, |s| s.start);
+        let name = self.expect_ident("an enum name")?;
+        let lbrace = self.expect(&TokenKind::LBrace, "`{` to start enum body")?;
+        self.skip_newlines();
+
+        let mut variants = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() && !self.depth_exceeded {
+            if matches!(
+                self.peek_kind(),
+                TokenKind::Fn
+                    | TokenKind::Struct
+                    | TokenKind::Enum
+                    | TokenKind::Impl
+                    | TokenKind::Const
+            ) {
+                break;
+            }
+            let Some(vname) = self.expect_ident("a variant name") else {
+                self.sync_to_statement_end();
+                self.skip_newlines();
+                continue;
+            };
+            let vstart = vname.span.start;
+            let mut vend = vname.span.end;
+            let mut fields = Vec::new();
+            if let Some(lparen) = self.eat_span(&TokenKind::LParen) {
+                match self.parse_enum_variant_payload(lparen) {
+                    VariantPayload::Fields(parsed_fields, end) => {
+                        fields = parsed_fields;
+                        vend = end;
+                    }
+                    VariantPayload::SkipVariant => continue,
+                    VariantPayload::AbortEnum => break,
+                }
+            }
+
+            variants.push(EnumVariant {
+                name: vname,
+                fields,
+                span: Span::new(vstart, vend),
+            });
+            self.expect_enum_variant_separator();
+        }
+
+        if self.aborted_by_unclosed && !self.at(&TokenKind::RBrace) {
+            return None;
+        }
+        let rbrace = self.expect_closing(
+            &TokenKind::RBrace,
+            "`{`",
+            "`}`",
+            lbrace,
+            "enum opened here",
+        )?;
+        Some(EnumDecl {
+            vis,
+            name,
+            variants,
+            span: Span::new(start, rbrace.end),
+        })
+    }
+
+    fn parse_enum_variant_payload(&mut self, lparen: Span) -> VariantPayload {
+        let mut fields = Vec::new();
+        let mut payload_err = false;
+        while !self.at(&TokenKind::RParen)
+            && !self.at_eof()
+            && !self.at_item_start()
+            && !self.depth_exceeded
+        {
+            let Some(fname) = self.expect_ident("a field name") else {
+                payload_err = true;
+                break;
+            };
+            if self.expect(&TokenKind::Colon, "`:` before field type").is_none() {
+                payload_err = true;
+                break;
+            }
+            let Some(fty) = self.parse_type() else {
+                payload_err = true;
+                break;
+            };
+            let fspan = Span::new(fname.span.start, fty.span.end);
+            fields.push(EnumVariantField {
+                name: fname,
+                ty: fty,
+                span: fspan,
+            });
+            if self.eat_span(&TokenKind::Comma).is_some() {
+                continue;
+            }
+            if !self.at(&TokenKind::RParen)
+                && self.has_newline_between(fspan.end, self.current().span.start)
+            {
+                continue;
+            }
+            break;
+        }
+        if payload_err {
+            while !matches!(
+                self.peek_kind(),
+                TokenKind::RParen | TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
+            ) && !self.at_item_start()
+            {
+                self.pos += 1;
+            }
+            let _ = self.eat_span(&TokenKind::RParen);
+            self.skip_newlines();
+            return VariantPayload::SkipVariant;
+        }
+        let Some(rparen) = self.expect_closing(
+            &TokenKind::RParen,
+            "`(`",
+            "`)`",
+            lparen,
+            "enum variant payload opened here",
+        ) else {
+            return VariantPayload::AbortEnum;
+        };
+        VariantPayload::Fields(fields, rparen.end)
+    }
+
+    fn expect_enum_variant_separator(&mut self) {
+        if self.eat_span(&TokenKind::Comma).is_some() || self.at(&TokenKind::Newline) {
+            self.skip_newlines();
+        } else if !self.at(&TokenKind::RBrace) {
+            let cur = self.current().clone();
+            self.push_error(
+                SyntaxError::new(
+                    format!(
+                        "expected `,`, newline, or `}}` after enum variant, found {}",
+                        describe_token(&cur.kind)
+                    ),
+                    cur.span,
+                )
+                .with_fix("separate variants with a newline or `,`"),
+            );
+            self.sync_to_statement_end();
+            self.skip_newlines();
+        }
+    }
+
+    fn parse_impl_block(&mut self) -> Option<ImplBlock> {
+        let kw = self.expect(&TokenKind::Impl, "`impl`")?;
+        let target = self.expect_ident("a type name after `impl`")?;
+        let lbrace = self.expect(&TokenKind::LBrace, "`{` to start `impl` block")?;
+        self.skip_newlines();
+
+        let mut methods = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() && !self.depth_exceeded {
+            if matches!(
+                self.peek_kind(),
+                TokenKind::Struct | TokenKind::Enum | TokenKind::Impl | TokenKind::Const
+            ) {
+                break;
+            }
+            let vis_span = self.eat_span(&TokenKind::Pub);
+            let vis = if vis_span.is_some() {
+                Visibility::Pub
+            } else {
+                Visibility::Private
+            };
+
+            if let Some(method) = self.parse_fn_decl(vis, vis_span, true) {
+                methods.push(method);
+                if self.at(&TokenKind::Newline) {
+                    self.skip_newlines();
+                } else if !self.at(&TokenKind::RBrace) && !self.at_eof() {
+                    let cur = self.current().clone();
+                    self.push_error(
+                        SyntaxError::new(
+                            format!(
+                                "expected end of line or `}}` after method, found {}",
+                                describe_token(&cur.kind)
+                            ),
+                            cur.span,
+                        )
+                        .with_fix("put each method on its own line"),
+                    );
+                    self.sync_to_statement_end();
+                    self.skip_newlines();
+                }
+            } else {
+                if self.aborted_by_unclosed {
+                    break;
+                }
+                self.sync_to_statement_end();
+                self.skip_newlines();
+            }
+        }
+
+        if self.aborted_by_unclosed && !self.at(&TokenKind::RBrace) {
+            return None;
+        }
+        let rbrace = self.expect_closing(
+            &TokenKind::RBrace,
+            "`{`",
+            "`}`",
+            lbrace,
+            "impl block opened here",
+        )?;
+        Some(ImplBlock {
+            target,
+            methods,
+            span: Span::new(kw.start, rbrace.end),
+        })
+    }
+
+    fn parse_const_decl(
+        &mut self,
+        vis: Visibility,
+        vis_span: Option<Span>,
+    ) -> Option<ConstDecl> {
+        let kw = self.expect(&TokenKind::Const, "`const`")?;
+        let start = vis_span.map_or(kw.start, |s| s.start);
+        let name = self.expect_ident("a constant name")?;
+
+        let ty = if self.eat_span(&TokenKind::Colon).is_some() {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+
+        self.expect(&TokenKind::Eq, "`=` before constant value")?;
+        let value = self.parse_expr_checked(true)?;
+        let span = Span::new(start, value.span.end);
+        Some(ConstDecl {
+            vis,
+            name,
+            ty,
+            value,
+            span,
+        })
+    }
+
+    fn parse_global_decl(
+        &mut self,
+        vis: Visibility,
+        vis_span: Option<Span>,
+    ) -> Option<GlobalDecl> {
+        let kw = self.expect(&TokenKind::Mut, "`mut`")?;
+        let start = vis_span.map_or(kw.start, |s| s.start);
+        let name = self.expect_ident("a global name")?;
+
+        let ty = if self.eat_span(&TokenKind::Colon).is_some() {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+
+        if self.eat_span(&TokenKind::Eq).is_none() && self.eat_span(&TokenKind::ColonEq).is_none() {
+            self.err_expected("`=` before global initializer");
+            return None;
+        }
+        let value = self.parse_expr_checked(true)?;
+        let span = Span::new(start, value.span.end);
+        Some(GlobalDecl {
+            vis,
+            name,
+            ty,
+            value,
+            span,
+        })
+    }
+}

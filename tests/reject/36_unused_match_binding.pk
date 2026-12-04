@@ -2,7 +2,7 @@
 // error-contains: unused local variable `h`
 fn f(x: Option[int]) -> int {
     return switch x {
-    case Some(h): 1
-    case None: 0
+        case Some(h): 1
+        case None: 0
     }
 }

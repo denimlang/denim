@@ -24,8 +24,8 @@ fn parse_pos(x: int) -> Result[int, InnerErr] {
 fn convert_err(x: int) -> Result[int, OuterErr] {
     v := parse_pos(x) or e {
         switch e {
-        case InnerErr.Bad(n):
-            return Err(OuterErr.Wrapped(n - 100))
+            case InnerErr.Bad(n):
+                return Err(OuterErr.Wrapped(n - 100))
         }
     }
     return Ok(v)
@@ -61,8 +61,8 @@ fn main(env: Env) {
     }
 
     conv := switch convert_err(-3) {
-    case Ok(v): v
-    case Err(OuterErr.Wrapped(c)): c
+        case Ok(v): v
+        case Err(OuterErr.Wrapped(c)): c
     }
 
     env.out.print("e1={e1} e2={e2} sum={sum} errs={errs} broke={broke} conv={conv}")

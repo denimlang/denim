@@ -1,0 +1,36 @@
+mod const_checks;
+mod m1_accept;
+mod m1_errors;
+mod m1_mut_and_ints;
+mod m2;
+mod m3_and_diagnostics;
+mod switch_and_patterns;
+
+use crate::hir::HirModule;
+use crate::{check, render_errors};
+
+fn check_ok(src: &str) -> HirModule {
+    let res = check(src);
+    assert!(
+        res.errors.is_empty(),
+        "expected no errors for:\n{src}\ngot:\n{}",
+        render_errors("test.nk", src, &res.errors)
+    );
+    res.module
+}
+
+fn check_single_error(src: &str) -> String {
+    let res = check(src);
+    let rendered = render_errors("test.nk", src, &res.errors);
+    assert_eq!(
+        res.errors.len(),
+        1,
+        "expected exactly 1 error for:\n{src}\ngot {}:\n{rendered}",
+        res.errors.len()
+    );
+    assert!(
+        rendered.contains("test.nk:"),
+        "expected file:line:col in:\n{rendered}"
+    );
+    rendered.trim_end().to_string() + "\n"
+}

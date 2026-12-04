@@ -4,28 +4,28 @@ fn main(env: Env) {
     xs.push(1)
     mut opt := Some(xs)
     switch opt {
-    case Some(v):
-        for i in 0..32 {
-            v.push(i)
-        }
-    case None:
+        case Some(v):
+            for i in 0..32 {
+                v.push(i)
+            }
+        case None:
     }
     mut len := 0
     mut v0 := 0
     mut v32 := 0
     switch opt {
-    case Some(v2):
-        len = v2.len
-        v0 = v2[0]
-        v32 = v2[32]
-    case None:
+        case Some(v2):
+            len = v2.len
+            v0 = v2[0]
+            v32 = v2[32]
+        case None:
     }
 
     mut sopt := Some(10)
     switch sopt {
-    case Some(v):
-        v = 99
-    case None:
+        case Some(v):
+            v = 99
+        case None:
     }
     env.out.print("len={len} v0={v0} v32={v32} scalar={sopt or -1}")
 }

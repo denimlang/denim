@@ -1,0 +1,712 @@
+//! Pattern type checking and compile-time integer/string pattern constant resolution.
+
+use proto_syntax::Span;
+use proto_syntax::ast::{Ident, Pattern, PatternKind};
+
+use crate::diagnostic::SemaError;
+use crate::hir::{ConstValue, HirPattern};
+use crate::types::{EnumId, IntKind, Type};
+
+use super::Checker;
+use super::context::FnContext;
+
+impl<'a> Checker<'a> {
+    pub(super) fn check_pattern(
+        &mut self,
+        pat: &Pattern,
+        ty: &Type,
+        allow_bare_binding: bool,
+        ctx: &mut FnContext,
+    ) -> HirPattern {
+        if ty.is_error() {
+            return HirPattern::Wildcard;
+        }
+        match &pat.kind {
+            PatternKind::Wildcard => HirPattern::Wildcard,
+            PatternKind::BoolLit(b) => {
+                if *ty == Type::Bool {
+                    HirPattern::BoolLit(*b)
+                } else {
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "`{b}` is a boolean pattern and does not match `{}`",
+                                self.type_name(ty)
+                            ),
+                            pat.span,
+                        )
+                        .with_fix(format!(
+                            "use a pattern matching `{}` or `_`",
+                            self.type_name(ty)
+                        )),
+                    );
+                    HirPattern::Wildcard
+                }
+            }
+            PatternKind::IntLit { .. } | PatternKind::NegConst(_) => {
+                if let Type::Int(k) = *ty {
+                    if let Some(val) = self.resolve_pattern_int_const(pat, k) {
+                        HirPattern::IntRange { lo: val, hi: val }
+                    } else {
+                        HirPattern::Wildcard
+                    }
+                } else {
+                    let ty_name = self.type_name(ty);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("integer pattern does not match `{ty_name}`"),
+                            pat.span,
+                        )
+                        .with_fix(format!("use a pattern matching `{ty_name}`")),
+                    );
+                    HirPattern::Wildcard
+                }
+            }
+            PatternKind::StringLit(s) => {
+                if *ty == Type::String {
+                    HirPattern::StringLit(s.clone())
+                } else {
+                    let ty_name = self.type_name(ty);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("string pattern does not match `{ty_name}`"),
+                            pat.span,
+                        )
+                        .with_fix(format!("use a pattern matching `{ty_name}`")),
+                    );
+                    HirPattern::Wildcard
+                }
+            }
+            PatternKind::Range {
+                start,
+                end,
+                inclusive,
+            } => self.check_range_pattern(start, end, *inclusive, pat.span, ty),
+            PatternKind::Variant {
+                qualifier,
+                name,
+                args,
+            } => self.check_variant_pattern(
+                pat,
+                qualifier.as_ref(),
+                name,
+                args.as_deref(),
+                ty,
+                allow_bare_binding,
+                ctx,
+            ),
+        }
+    }
+
+    fn check_range_pattern(
+        &mut self,
+        start: &Pattern,
+        end: &Pattern,
+        inclusive: bool,
+        span: Span,
+        ty: &Type,
+    ) -> HirPattern {
+        let Type::Int(k) = *ty else {
+            let ty_name = self.type_name(ty);
+            self.errors.push(
+                SemaError::new(format!("range pattern does not match `{ty_name}`"), span)
+                    .with_fix("range patterns can only be used on integer types"),
+            );
+            return HirPattern::Wildcard;
+        };
+        let lo_opt = self.resolve_pattern_int_const(start, k);
+        let hi_opt = self.resolve_pattern_int_const(end, k);
+        let (Some(lo), Some(raw_hi)) = (lo_opt, hi_opt) else {
+            return HirPattern::Wildcard;
+        };
+        let hi = if inclusive {
+            if raw_hi < lo {
+                self.errors.push(
+                    SemaError::new(
+                        format!("range start `{lo}` is greater than end `{raw_hi}`"),
+                        span,
+                    )
+                    .with_fix(format!("write `{raw_hi}..={lo}`")),
+                );
+                return HirPattern::Wildcard;
+            }
+            raw_hi
+        } else {
+            if raw_hi <= lo {
+                self.errors.push(
+                    SemaError::new(format!("empty range pattern `{lo}..{raw_hi}`"), span)
+                        .with_fix(format!("write `{lo}..={raw_hi}` or make the end larger")),
+                );
+                return HirPattern::Wildcard;
+            }
+            raw_hi - 1
+        };
+        HirPattern::IntRange { lo, hi }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_variant_pattern(
+        &mut self,
+        pat: &Pattern,
+        qualifier: Option<&Ident>,
+        name: &Ident,
+        args: Option<&[Pattern]>,
+        ty: &Type,
+        allow_bare_binding: bool,
+        ctx: &mut FnContext,
+    ) -> HirPattern {
+        // Bare identifier in sub-pattern position (`Some(h)`, `Err(e)`, `Rect(w, h)`):
+        // bind unless it names a unit variant of the matched type (`None`, `Ok`, `Empty`).
+        if allow_bare_binding && qualifier.is_none() && args.is_none() {
+            return self.check_bare_sub_pattern(name, pat.span, ty, ctx);
+        }
+
+        match ty {
+            Type::Option(inner) => {
+                self.check_option_pattern(qualifier, name, args, pat.span, inner, ctx)
+            }
+            Type::Result { ok, err } => {
+                self.check_result_pattern(qualifier, name, args, pat.span, ok, err, ctx)
+            }
+            Type::Enum(eid) => {
+                self.check_enum_variant_pattern(*eid, qualifier, name, args, pat.span, ctx)
+            }
+            Type::Int(k) => {
+                if qualifier.is_some() || args.is_some() {
+                    let ty_name = k.name();
+                    self.errors.push(
+                        SemaError::new(
+                            format!("`{}` cannot match a value of type `{ty_name}`", name.name),
+                            pat.span,
+                        )
+                        .with_fix(
+                            "use an integer literal, character literal, constant name, or range",
+                        ),
+                    );
+                    return HirPattern::Wildcard;
+                }
+                if let Some(v) = self.resolve_pattern_int_const(pat, *k) {
+                    HirPattern::IntRange { lo: v, hi: v }
+                } else {
+                    HirPattern::Wildcard
+                }
+            }
+            Type::String => self.check_string_const_pattern(qualifier, name, args, pat.span),
+            other => {
+                let ty_name = self.type_name(other);
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{}` cannot match a value of type `{ty_name}`", name.name),
+                        pat.span,
+                    )
+                    .with_fix("use a variable name or `_`"),
+                );
+                HirPattern::Wildcard
+            }
+        }
+    }
+
+    fn check_bare_sub_pattern(
+        &mut self,
+        name: &Ident,
+        span: Span,
+        ty: &Type,
+        ctx: &mut FnContext,
+    ) -> HirPattern {
+        match ty {
+            Type::Option(_) if name.name == "None" => HirPattern::OptionNone,
+            Type::Result { ok, .. } if name.name == "Ok" && **ok == Type::Void => {
+                HirPattern::ResultOk(None)
+            }
+            Type::Enum(eid) => {
+                if let Some(v_idx) = self.enum_defs[eid.0]
+                    .variants
+                    .iter()
+                    .position(|v| v.name == name.name)
+                {
+                    let fields = self.enum_defs[eid.0].variants[v_idx].fields.clone();
+                    if fields.is_empty() {
+                        return HirPattern::EnumVariant {
+                            enum_id: *eid,
+                            variant_idx: v_idx,
+                            args: Vec::new(),
+                        };
+                    }
+                    let ename = self.enum_names[eid.0].clone();
+                    let wilds = vec!["_"; fields.len()].join(", ");
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "`{ename}.{}` has {} field(s) and needs patterns inside `(...)`",
+                                name.name,
+                                fields.len()
+                            ),
+                            span,
+                        )
+                        .with_fix(format!("write `{ename}.{}({wilds})`", name.name)),
+                    );
+                    return HirPattern::Wildcard;
+                }
+                self.declare_pattern_binding(name, ty.clone(), ctx)
+            }
+            _ => self.declare_pattern_binding(name, ty.clone(), ctx),
+        }
+    }
+
+    fn check_option_pattern(
+        &mut self,
+        qualifier: Option<&Ident>,
+        name: &Ident,
+        args: Option<&[Pattern]>,
+        span: Span,
+        inner: &Type,
+        ctx: &mut FnContext,
+    ) -> HirPattern {
+        if let Some(q) = qualifier
+            && q.name != "Option"
+        {
+            self.errors.push(
+                SemaError::new(format!("`{}` does not match `Option`", q.name), q.span)
+                    .with_fix(format!("write `{}`", name.name)),
+            );
+        }
+        match name.name.as_str() {
+            "Some" => {
+                let sub = match args {
+                    Some(ps) if ps.len() == 1 => self.check_pattern(&ps[0], inner, true, ctx),
+                    Some(ps) => {
+                        self.errors.push(
+                            SemaError::new(
+                                format!("`Some` takes 1 pattern, but got {}", ps.len()),
+                                span,
+                            )
+                            .with_fix("write `Some(x)` or `Some(_)`"),
+                        );
+                        HirPattern::Wildcard
+                    }
+                    None => {
+                        self.errors.push(
+                            SemaError::new("`Some` needs a pattern inside `(...)`", span)
+                                .with_fix("write `Some(x)` or `Some(_)`"),
+                        );
+                        HirPattern::Wildcard
+                    }
+                };
+                HirPattern::OptionSome(Box::new(sub))
+            }
+            "None" => {
+                if let Some(ps) = args
+                    && !ps.is_empty()
+                {
+                    self.errors.push(
+                        SemaError::new("`None` takes no inner patterns", span)
+                            .with_fix("write `None`"),
+                    );
+                }
+                HirPattern::OptionNone
+            }
+            other => {
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{other}` is not a valid `Option` pattern"),
+                        name.span,
+                    )
+                    .with_fix("use `Some(x)`, `None`, or `_`"),
+                );
+                HirPattern::Wildcard
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_result_pattern(
+        &mut self,
+        qualifier: Option<&Ident>,
+        name: &Ident,
+        args: Option<&[Pattern]>,
+        span: Span,
+        ok: &Type,
+        err: &Type,
+        ctx: &mut FnContext,
+    ) -> HirPattern {
+        if let Some(q) = qualifier
+            && q.name != "Result"
+        {
+            self.errors.push(
+                SemaError::new(format!("`{}` does not match `Result`", q.name), q.span)
+                    .with_fix(format!("write `{}`", name.name)),
+            );
+        }
+        match name.name.as_str() {
+            "Ok" => {
+                if *ok == Type::Void {
+                    if let Some(ps) = args
+                        && !ps.is_empty()
+                    {
+                        self.errors.push(
+                            SemaError::new("`Ok` in `Result[void, E]` carries no value", span)
+                                .with_fix("write `Ok()` or `Ok`"),
+                        );
+                    }
+                    HirPattern::ResultOk(None)
+                } else {
+                    let sub = self.check_single_wrapper_subpat("Ok", "Ok(v)", args, span, ok, ctx);
+                    HirPattern::ResultOk(Some(Box::new(sub)))
+                }
+            }
+            "Err" => {
+                let sub = self.check_single_wrapper_subpat("Err", "Err(e)", args, span, err, ctx);
+                HirPattern::ResultErr(Box::new(sub))
+            }
+            other => {
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{other}` is not a valid `Result` pattern"),
+                        name.span,
+                    )
+                    .with_fix("use `Ok(v)`, `Err(e)`, or `_`"),
+                );
+                HirPattern::Wildcard
+            }
+        }
+    }
+
+    fn check_single_wrapper_subpat(
+        &mut self,
+        ctor_name: &str,
+        example: &str,
+        args: Option<&[Pattern]>,
+        span: Span,
+        inner_ty: &Type,
+        ctx: &mut FnContext,
+    ) -> HirPattern {
+        match args {
+            Some(ps) if ps.len() == 1 => self.check_pattern(&ps[0], inner_ty, true, ctx),
+            Some(ps) => {
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{ctor_name}` takes 1 pattern, but got {}", ps.len()),
+                        span,
+                    )
+                    .with_fix(format!("write `{example}` or `{ctor_name}(_)`")),
+                );
+                HirPattern::Wildcard
+            }
+            None => {
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{ctor_name}` needs a pattern inside `(...)`"),
+                        span,
+                    )
+                    .with_fix(format!("write `{example}` or `{ctor_name}(_)`")),
+                );
+                HirPattern::Wildcard
+            }
+        }
+    }
+
+    fn check_enum_variant_pattern(
+        &mut self,
+        eid: EnumId,
+        qualifier: Option<&Ident>,
+        name: &Ident,
+        args: Option<&[Pattern]>,
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirPattern {
+        let ename = self.enum_names[eid.0].clone();
+        if let Some(q) = qualifier
+            && q.name != ename
+        {
+            self.errors.push(
+                SemaError::new(format!("`{}` does not match enum `{ename}`", q.name), q.span)
+                    .with_fix(format!("write `{ename}.{}`", name.name)),
+            );
+        }
+        let Some(v_idx) = self.enum_defs[eid.0]
+            .variants
+            .iter()
+            .position(|v| v.name == name.name)
+        else {
+            self.errors.push(
+                SemaError::new(
+                    format!("enum `{ename}` has no variant `{}`", name.name),
+                    name.span,
+                )
+                .with_fix(format!("use a variant of `{ename}` or `_`")),
+            );
+            return HirPattern::Wildcard;
+        };
+
+        let fields = self.enum_defs[eid.0].variants[v_idx].fields.clone();
+        let mut sub_pats = Vec::with_capacity(fields.len());
+        if fields.is_empty() {
+            if let Some(ps) = args
+                && !ps.is_empty()
+            {
+                self.errors.push(
+                    SemaError::new(format!("`{ename}.{}` has no fields", name.name), span)
+                        .with_fix(format!("write `{ename}.{}`", name.name)),
+                );
+            }
+        } else {
+            let ps = args.unwrap_or(&[]);
+            if ps.len() != fields.len() {
+                let wilds = vec!["_"; fields.len()].join(", ");
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`{ename}.{}` has {} field(s), but got {}",
+                            name.name,
+                            fields.len(),
+                            ps.len()
+                        ),
+                        span,
+                    )
+                    .with_fix(format!("write `{ename}.{}({wilds})`", name.name)),
+                );
+                for _ in 0..fields.len() {
+                    sub_pats.push(HirPattern::Wildcard);
+                }
+            } else {
+                for (sub_p, fdef) in ps.iter().zip(fields.iter()) {
+                    sub_pats.push(self.check_pattern(sub_p, &fdef.ty, true, ctx));
+                }
+            }
+        }
+        HirPattern::EnumVariant {
+            enum_id: eid,
+            variant_idx: v_idx,
+            args: sub_pats,
+        }
+    }
+
+    fn check_string_const_pattern(
+        &mut self,
+        qualifier: Option<&Ident>,
+        name: &Ident,
+        args: Option<&[Pattern]>,
+        span: Span,
+    ) -> HirPattern {
+        if qualifier.is_some() || args.is_some() {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{}` cannot match a value of type `string`", name.name),
+                    span,
+                )
+                .with_fix("use a string literal or a `string` constant name"),
+            );
+            return HirPattern::Wildcard;
+        }
+        if let Some(&cid) = self.const_map.get(&name.name) {
+            let cinfo = &self.const_infos[cid.0];
+            if let Some(ConstValue::String(s)) = &cinfo.const_val {
+                HirPattern::StringLit(s.clone())
+            } else {
+                let cty = self.type_name(&cinfo.ty);
+                self.errors.push(
+                    SemaError::new(
+                        format!("constant `{}` has type `{cty}`, expected `string`", name.name),
+                        span,
+                    )
+                    .with_fix("use a `string` literal or `string` constant"),
+                );
+                HirPattern::Wildcard
+            }
+        } else {
+            self.errors.push(
+                SemaError::new(format!("unknown constant `{}` in `case`", name.name), span)
+                    .with_fix(format!(
+                        "use a string literal `\"{}\"` or define `const {} = \"...\"`",
+                        name.name, name.name
+                    )),
+            );
+            HirPattern::Wildcard
+        }
+    }
+
+    fn resolve_pattern_int_const(&mut self, pat: &Pattern, kind: IntKind) -> Option<i128> {
+        let val = match &pat.kind {
+            PatternKind::IntLit { negative, value } => {
+                self.resolve_pattern_int_lit(*negative, *value, pat.span, kind)?
+            }
+            PatternKind::NegConst(ident) => {
+                self.resolve_pattern_named_int_const(ident, true, pat.span, kind)?
+            }
+            PatternKind::Variant {
+                qualifier: None,
+                name,
+                args: None,
+            } => self.resolve_pattern_named_int_const(name, false, pat.span, kind)?,
+            _ => {
+                self.errors.push(
+                    SemaError::new(
+                        format!("expected a constant `{}` value in `case`", kind.name()),
+                        pat.span,
+                    )
+                    .with_fix("use an integer literal, character literal, or constant name"),
+                );
+                return None;
+            }
+        };
+
+        if !kind.fits_i128(val) {
+            let mut err = SemaError::new(
+                format!(
+                    "`{val}` is out of range for `{}` ({})",
+                    kind.name(),
+                    kind.range_desc()
+                ),
+                pat.span,
+            );
+            if kind == IntKind::Int {
+                err = err
+                    .with_note("`int` is only guaranteed to be 32 bits")
+                    .with_fix("use `i64` or a 32-bit value");
+            } else {
+                err = err.with_fix(format!("use a value in `{}`", kind.range_desc()));
+            }
+            self.errors.push(err);
+            return None;
+        }
+        Some(val)
+    }
+
+    fn resolve_pattern_int_lit(
+        &mut self,
+        negative: bool,
+        value: u128,
+        span: Span,
+        kind: IntKind,
+    ) -> Option<i128> {
+        if negative {
+            if !kind.is_signed() {
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "negative value `-{value}` cannot match unsigned `{}`",
+                            kind.name()
+                        ),
+                        span,
+                    )
+                    .with_fix(format!("use a non-negative `{}` value", kind.name())),
+                );
+                return None;
+            }
+            if value == (i128::MAX as u128) + 1 {
+                Some(i128::MIN)
+            } else if let Ok(pos) = i128::try_from(value) {
+                Some(-pos)
+            } else {
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`-{value}` is out of range for `{}` ({})",
+                            kind.name(),
+                            kind.range_desc()
+                        ),
+                        span,
+                    )
+                    .with_fix(format!("use a value in `{}`", kind.range_desc())),
+                );
+                None
+            }
+        } else if let Ok(pos) = i128::try_from(value) {
+            Some(pos)
+        } else {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`{value}` is out of range for `{}` ({})",
+                        kind.name(),
+                        kind.range_desc()
+                    ),
+                    span,
+                )
+                .with_fix(format!("use a value in `{}`", kind.range_desc())),
+            );
+            None
+        }
+    }
+
+    fn resolve_pattern_named_int_const(
+        &mut self,
+        ident: &Ident,
+        negated: bool,
+        pat_span: Span,
+        kind: IntKind,
+    ) -> Option<i128> {
+        let Some(&cid) = self.const_map.get(&ident.name) else {
+            self.errors.push(
+                SemaError::new(
+                    format!("unknown constant `{}` in `case`", ident.name),
+                    ident.span,
+                )
+                .with_fix(format!("define `const {} = ...` or use a literal", ident.name)),
+            );
+            return None;
+        };
+        if negated && !kind.is_signed() {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "cannot negate constant `{}` for unsigned `{}`",
+                        ident.name,
+                        kind.name()
+                    ),
+                    pat_span,
+                )
+                .with_fix(format!("use a non-negative `{}` value", kind.name())),
+            );
+            return None;
+        }
+        let cinfo = self.const_infos[cid.0].clone();
+        let Some(ConstValue::Int(raw)) = cinfo.const_val else {
+            let cty = self.type_name(&cinfo.ty);
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "constant `{}` has type `{cty}`, expected `{}`",
+                        ident.name,
+                        kind.name()
+                    ),
+                    pat_span,
+                )
+                .with_fix(format!("use an integer constant of type `{}`", kind.name())),
+            );
+            return None;
+        };
+        if let Type::Int(ck) = cinfo.ty
+            && ck != kind
+            && !ck.can_widen_to(kind)
+        {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "constant `{}` has type `{}`, expected `{}`",
+                        ident.name,
+                        ck.name(),
+                        kind.name()
+                    ),
+                    pat_span,
+                )
+                .with_fix(format!("give `{}` type `{}`", ident.name, kind.name())),
+            );
+            return None;
+        }
+        if !negated {
+            return Some(raw);
+        }
+        let Some(neg) = raw.checked_neg() else {
+            self.errors.push(
+                SemaError::new(
+                    format!("negating `{}` overflows `{}`", ident.name, kind.name()),
+                    pat_span,
+                )
+                .with_fix(format!("use a value in `{}`", kind.range_desc())),
+            );
+            return None;
+        };
+        Some(neg)
+    }
+}

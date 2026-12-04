@@ -50,8 +50,8 @@ fn main(env: Env) {
     mut acc := 10
     val := ret_order(env, mut acc)
     got := switch try_defer(env) {
-    case Some(_): true
-    case None: false
+        case Some(_): true
+        case None: false
     }
     env.out.print("val={val} mut={acc} try={got}")
 }

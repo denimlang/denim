@@ -2,6 +2,6 @@
 // error-contains: does not cover all cases
 fn f(x: int) -> int {
     return switch x {
-    case 0: 1
+        case 0: 1
     }
 }

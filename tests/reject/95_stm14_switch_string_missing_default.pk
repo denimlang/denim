@@ -2,6 +2,6 @@
 // error-contains: does not cover all cases
 fn f(s: string) -> int {
     return switch s {
-    case "help": 1
+        case "help": 1
     }
 }

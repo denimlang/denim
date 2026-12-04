@@ -1,0 +1,656 @@
+//! On-demand structural equality and string data runtime helpers.
+
+use proto_mir::MirType;
+use proto_sema::{IntKind, StructId};
+
+use crate::c_ast::{CCmpOp, CExpr, CFn, CStmt, CType, CWrapOp};
+
+use super::{Emitter, field_access, field_access_ptr};
+
+struct EqVariant {
+    tag: i128,
+    member: String,
+    fields: Vec<(String, MirType)>,
+}
+
+impl Emitter<'_> {
+    fn emit_tagged_eq(
+        &mut self,
+        ty: &MirType,
+        lhs: CExpr,
+        rhs: CExpr,
+        negate: bool,
+    ) -> CExpr {
+        if let MirType::Enum(eid) = ty
+            && self.mir.enums[eid.0]
+                .variants
+                .iter()
+                .all(|v| v.fields.is_empty())
+        {
+            return CExpr::Cmp {
+                op: if negate { CCmpOp::NotEq } else { CCmpOp::Eq },
+                lhs: Box::new(field_access(lhs, "tag")),
+                rhs: Box::new(field_access(rhs, "tag")),
+            };
+        }
+
+        let helper_name = self.ensure_tagged_eq_helper(ty);
+        let call = CExpr::Call {
+            callee: helper_name,
+            args: vec![lhs, rhs],
+        };
+        if negate {
+            CExpr::BoolNot(Box::new(call))
+        } else {
+            call
+        }
+    }
+
+    fn collect_tagged_eq_variants(&self, ty: &MirType) -> Vec<EqVariant> {
+        match ty {
+            MirType::Enum(eid) => self.mir.enums[eid.0]
+                .variants
+                .iter()
+                .enumerate()
+                .map(|(idx, v)| EqVariant {
+                    tag: i128::try_from(idx).unwrap_or(0),
+                    member: format!("v_{idx}"),
+                    fields: v
+                        .fields
+                        .iter()
+                        .map(|f| (format!("f_{}", f.name), f.ty.clone()))
+                        .collect(),
+                })
+                .collect(),
+            MirType::Option(inner) => {
+                let mut vs = vec![EqVariant {
+                    tag: 0,
+                    member: String::new(),
+                    fields: Vec::new(),
+                }];
+                if **inner != MirType::Void {
+                    vs.push(EqVariant {
+                        tag: 1,
+                        member: "some".to_string(),
+                        fields: vec![("f_0".to_string(), (**inner).clone())],
+                    });
+                }
+                vs
+            }
+            MirType::Result { ok, err } => {
+                let mut vs = Vec::new();
+                if **ok != MirType::Void {
+                    vs.push(EqVariant {
+                        tag: 0,
+                        member: "ok".to_string(),
+                        fields: vec![("f_0".to_string(), (**ok).clone())],
+                    });
+                } else {
+                    vs.push(EqVariant {
+                        tag: 0,
+                        member: String::new(),
+                        fields: Vec::new(),
+                    });
+                }
+                if **err != MirType::Void {
+                    vs.push(EqVariant {
+                        tag: 1,
+                        member: "err".to_string(),
+                        fields: vec![("f_0".to_string(), (**err).clone())],
+                    });
+                } else {
+                    vs.push(EqVariant {
+                        tag: 1,
+                        member: String::new(),
+                        fields: Vec::new(),
+                    });
+                }
+                vs
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn ensure_tagged_eq_helper(&mut self, ty: &MirType) -> String {
+        let mangle = self.type_mangle(ty);
+        let fn_name = format!("proto_rt_eq_{mangle}");
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+
+        let c_ty = self.lower_type(ty);
+        let a_expr = CExpr::Ident("a".to_string());
+        let b_expr = CExpr::Ident("b".to_string());
+
+        let mut body = vec![CStmt::IfGoto {
+            cond: CExpr::Cmp {
+                op: CCmpOp::NotEq,
+                lhs: Box::new(field_access(a_expr.clone(), "tag")),
+                rhs: Box::new(field_access(b_expr.clone(), "tag")),
+            },
+            then_label: "ne".to_string(),
+            else_label: "v0".to_string(),
+        }];
+
+        let variants = self.collect_tagged_eq_variants(ty);
+        for (i, v) in variants.iter().enumerate() {
+            let next_label = if i + 1 < variants.len() {
+                format!("v{}", i + 1)
+            } else {
+                "ok".to_string()
+            };
+            self.emit_tagged_eq_variant_check(i, v, next_label, &a_expr, &b_expr, &mut body);
+        }
+
+        body.push(CStmt::Label("ok".to_string()));
+        body.push(CStmt::Return(Some(CExpr::BoolLit(true))));
+        body.push(CStmt::Label("ne".to_string()));
+        body.push(CStmt::Return(Some(CExpr::BoolLit(false))));
+
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![("a".to_string(), c_ty.clone()), ("b".to_string(), c_ty)],
+            ret: CType::Bool,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    fn emit_tagged_eq_variant_check(
+        &mut self,
+        i: usize,
+        v: &EqVariant,
+        next_label: String,
+        a_expr: &CExpr,
+        b_expr: &CExpr,
+        body: &mut Vec<CStmt>,
+    ) {
+        body.push(CStmt::Label(format!("v{i}")));
+        if v.fields.is_empty() {
+            body.push(CStmt::IfGoto {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Eq,
+                    lhs: Box::new(field_access(a_expr.clone(), "tag")),
+                    rhs: Box::new(CExpr::IntLit(v.tag, IntKind::Int)),
+                },
+                then_label: "ok".to_string(),
+                else_label: next_label,
+            });
+            return;
+        }
+        let body_label = format!("c{i}");
+        body.push(CStmt::IfGoto {
+            cond: CExpr::Cmp {
+                op: CCmpOp::Eq,
+                lhs: Box::new(field_access(a_expr.clone(), "tag")),
+                rhs: Box::new(CExpr::IntLit(v.tag, IntKind::Int)),
+            },
+            then_label: body_label.clone(),
+            else_label: next_label,
+        });
+        body.push(CStmt::Label(body_label));
+        let a_v = field_access(field_access(a_expr.clone(), "data"), &v.member);
+        let b_v = field_access(field_access(b_expr.clone(), "data"), &v.member);
+        for (fi, (fname, fty)) in v.fields.iter().enumerate() {
+            let fa = field_access(a_v.clone(), fname);
+            let fb = field_access(b_v.clone(), fname);
+            let eq_expr = self.emit_value_eq(fty, fa, fb);
+            let cont_label = if fi + 1 < v.fields.len() {
+                format!("c{i}_f{}", fi + 1)
+            } else {
+                "ok".to_string()
+            };
+            body.push(CStmt::IfGoto {
+                cond: eq_expr,
+                then_label: cont_label.clone(),
+                else_label: "ne".to_string(),
+            });
+            if fi + 1 < v.fields.len() {
+                body.push(CStmt::Label(cont_label));
+            }
+        }
+    }
+
+    pub(super) fn ensure_str_data_helper(&mut self) -> String {
+        let fn_name = "proto_rt_str_data".to_string();
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        self.ensure_str_type();
+        self.needs_stddef_h = true;
+        let str_ty = CType::Named("proto_rt_str".to_string());
+        let s_expr = CExpr::Ident("s".to_string());
+        let data_expr = field_access(s_expr, "data");
+        let body = vec![CStmt::Return(Some(CExpr::Ternary {
+            cond: Box::new(CExpr::Cmp {
+                op: CCmpOp::NotEq,
+                lhs: Box::new(data_expr.clone()),
+                rhs: Box::new(CExpr::Ident("NULL".to_string())),
+            }),
+            then_expr: Box::new(data_expr),
+            else_expr: Box::new(CExpr::StringLit(String::new())),
+        }))];
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![("s".to_string(), str_ty)],
+            ret: CType::ConstCharPtr,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    fn ensure_str_eq_helper(&mut self) -> String {
+        let fn_name = "proto_rt_str_eq".to_string();
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        self.ensure_str_type();
+        self.needs_string_h = true;
+        let str_ty = CType::Named("proto_rt_str".to_string());
+        let a = CExpr::Ident("a".to_string());
+        let b = CExpr::Ident("b".to_string());
+        let a_len = field_access(a.clone(), "len");
+        let b_len = field_access(b.clone(), "len");
+        let memcmp = CExpr::Call {
+            callee: "memcmp".to_string(),
+            args: vec![
+                field_access(a, "data"),
+                field_access(b, "data"),
+                CExpr::CastToSize(Box::new(a_len.clone())),
+            ],
+        };
+        let body = vec![
+            CStmt::IfGoto {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::NotEq,
+                    lhs: Box::new(a_len.clone()),
+                    rhs: Box::new(b_len),
+                },
+                then_label: "ne".to_string(),
+                else_label: "len_ok".to_string(),
+            },
+            CStmt::Label("len_ok".to_string()),
+            CStmt::IfGoto {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Eq,
+                    lhs: Box::new(a_len),
+                    rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
+                },
+                then_label: "ok".to_string(),
+                else_label: "cmp".to_string(),
+            },
+            CStmt::Label("cmp".to_string()),
+            CStmt::Return(Some(CExpr::Cmp {
+                op: CCmpOp::Eq,
+                lhs: Box::new(memcmp),
+                rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
+            })),
+            CStmt::Label("ok".to_string()),
+            CStmt::Return(Some(CExpr::BoolLit(true))),
+            CStmt::Label("ne".to_string()),
+            CStmt::Return(Some(CExpr::BoolLit(false))),
+        ];
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![("a".to_string(), str_ty.clone()), ("b".to_string(), str_ty)],
+            ret: CType::Bool,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    pub(super) fn emit_value_eq(&mut self, ty: &MirType, lhs: CExpr, rhs: CExpr) -> CExpr {
+        match ty {
+            MirType::String => {
+                let fn_name = self.ensure_str_eq_helper();
+                CExpr::Call {
+                    callee: fn_name,
+                    args: vec![lhs, rhs],
+                }
+            }
+            MirType::Struct(sid) => self.emit_struct_eq(*sid, lhs, rhs, false),
+            MirType::Array { len, elem } => self.emit_array_eq(*len, elem, lhs, rhs, false),
+            MirType::View { elem } => self.emit_view_eq(elem, lhs, rhs, false),
+            MirType::List { elem } => self.emit_list_eq(elem, lhs, rhs),
+            MirType::Ref { inner } => self.emit_ref_eq(inner, lhs, rhs),
+            MirType::Enum(_) | MirType::Option(_) | MirType::Result { .. } => {
+                self.emit_tagged_eq(ty, lhs, rhs, false)
+            }
+            _ => CExpr::Cmp {
+                op: CCmpOp::Eq,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+        }
+    }
+
+    fn emit_ref_eq(&mut self, inner: &MirType, lhs: CExpr, rhs: CExpr) -> CExpr {
+        let mir_ty = MirType::Ref {
+            inner: Box::new(inner.clone()),
+        };
+        let fn_name = self.ensure_ref_eq_helper(inner, &mir_ty);
+        CExpr::Call {
+            callee: fn_name,
+            args: vec![lhs, rhs],
+        }
+    }
+
+    fn ensure_ref_eq_helper(&mut self, inner: &MirType, mir_ty: &MirType) -> String {
+        let fn_name = format!("proto_rt_eq_{}", self.type_mangle(mir_ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        self.needs_stddef_h = true;
+        let c_ty = self.lower_type(mir_ty);
+        let a_id = CExpr::Ident("a".to_string());
+        let b_id = CExpr::Ident("b".to_string());
+        let val_eq = self.emit_value_eq(
+            inner,
+            field_access_ptr(a_id.clone(), "val"),
+            field_access_ptr(b_id.clone(), "val"),
+        );
+        let body = vec![
+            CStmt::If {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Eq,
+                    lhs: Box::new(a_id.clone()),
+                    rhs: Box::new(b_id.clone()),
+                },
+                then_body: vec![CStmt::Return(Some(CExpr::BoolLit(true)))],
+                else_body: Vec::new(),
+            },
+            CStmt::If {
+                cond: CExpr::LogicalOr(
+                    Box::new(CExpr::Cmp {
+                        op: CCmpOp::Eq,
+                        lhs: Box::new(a_id),
+                        rhs: Box::new(CExpr::Ident("NULL".to_string())),
+                    }),
+                    Box::new(CExpr::Cmp {
+                        op: CCmpOp::Eq,
+                        lhs: Box::new(b_id),
+                        rhs: Box::new(CExpr::Ident("NULL".to_string())),
+                    }),
+                ),
+                then_body: vec![CStmt::Return(Some(CExpr::BoolLit(false)))],
+                else_body: Vec::new(),
+            },
+            CStmt::Return(Some(val_eq)),
+        ];
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![("a".to_string(), c_ty.clone()), ("b".to_string(), c_ty)],
+            ret: CType::Bool,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    fn emit_list_eq(&mut self, elem: &MirType, lhs: CExpr, rhs: CExpr) -> CExpr {
+        let mir_ty = MirType::List {
+            elem: Box::new(elem.clone()),
+        };
+        let fn_name = self.ensure_view_or_list_eq_helper(elem, &mir_ty);
+        CExpr::Call {
+            callee: fn_name,
+            args: vec![lhs, rhs],
+        }
+    }
+
+    fn emit_struct_eq(
+        &mut self,
+        sid: StructId,
+        lhs: CExpr,
+        rhs: CExpr,
+        negate: bool,
+    ) -> CExpr {
+        let mir_ty = MirType::Struct(sid);
+        let fn_name = self.ensure_struct_eq_helper(sid, &mir_ty);
+        let call = CExpr::Call {
+            callee: fn_name,
+            args: vec![lhs, rhs],
+        };
+        if negate {
+            CExpr::BoolNot(Box::new(call))
+        } else {
+            call
+        }
+    }
+
+    fn ensure_struct_eq_helper(&mut self, sid: StructId, mir_ty: &MirType) -> String {
+        let fn_name = format!("proto_rt_eq_{}", self.type_mangle(mir_ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let c_ty = self.lower_type(mir_ty);
+        let fields = self.mir.structs[sid.0].fields.clone();
+        let a_expr = CExpr::Ident("a".to_string());
+        let b_expr = CExpr::Ident("b".to_string());
+
+        let (body, unused_params) = if fields.is_empty() {
+            (
+                vec![CStmt::Return(Some(CExpr::BoolLit(true)))],
+                vec!["a".to_string(), "b".to_string()],
+            )
+        } else {
+            let mut stmts = Vec::new();
+            for (fi, fdef) in fields.iter().enumerate() {
+                let fname = format!("f_{}", fdef.name);
+                let fa = field_access(a_expr.clone(), &fname);
+                let fb = field_access(b_expr.clone(), &fname);
+                let eq_expr = self.emit_value_eq(&fdef.ty, fa, fb);
+                let next_label = if fi + 1 < fields.len() {
+                    format!("f{}", fi + 1)
+                } else {
+                    "ok".to_string()
+                };
+                stmts.push(CStmt::IfGoto {
+                    cond: eq_expr,
+                    then_label: next_label.clone(),
+                    else_label: "ne".to_string(),
+                });
+                if fi + 1 < fields.len() {
+                    stmts.push(CStmt::Label(next_label));
+                }
+            }
+            stmts.push(CStmt::Label("ok".to_string()));
+            stmts.push(CStmt::Return(Some(CExpr::BoolLit(true))));
+            stmts.push(CStmt::Label("ne".to_string()));
+            stmts.push(CStmt::Return(Some(CExpr::BoolLit(false))));
+            (stmts, Vec::new())
+        };
+
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![("a".to_string(), c_ty.clone()), ("b".to_string(), c_ty)],
+            ret: CType::Bool,
+            locals: Vec::new(),
+            unused_params,
+            body,
+        });
+        fn_name
+    }
+
+    fn emit_array_eq(
+        &mut self,
+        len: usize,
+        elem: &MirType,
+        lhs: CExpr,
+        rhs: CExpr,
+        negate: bool,
+    ) -> CExpr {
+        let mir_ty = MirType::Array {
+            len,
+            elem: Box::new(elem.clone()),
+        };
+        let fn_name = self.ensure_array_eq_helper(len, elem, &mir_ty);
+        let call = CExpr::Call {
+            callee: fn_name,
+            args: vec![lhs, rhs],
+        };
+        if negate {
+            CExpr::BoolNot(Box::new(call))
+        } else {
+            call
+        }
+    }
+
+    fn build_indexed_eq_loop(&mut self, elem: &MirType, len_expr: CExpr) -> Vec<CStmt> {
+        let i_expr = CExpr::Ident("i".to_string());
+        let a_elem = CExpr::Index {
+            arr: Box::new(field_access(CExpr::Ident("a".to_string()), "data")),
+            index: Box::new(i_expr.clone()),
+        };
+        let b_elem = CExpr::Index {
+            arr: Box::new(field_access(CExpr::Ident("b".to_string()), "data")),
+            index: Box::new(i_expr.clone()),
+        };
+        let eq_expr = self.emit_value_eq(elem, a_elem, b_elem);
+        vec![
+            CStmt::Label("loop".to_string()),
+            CStmt::IfGoto {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Lt,
+                    lhs: Box::new(i_expr.clone()),
+                    rhs: Box::new(len_expr),
+                },
+                then_label: "body".to_string(),
+                else_label: "ok".to_string(),
+            },
+            CStmt::Label("body".to_string()),
+            CStmt::IfGoto {
+                cond: eq_expr,
+                then_label: "step".to_string(),
+                else_label: "ne".to_string(),
+            },
+            CStmt::Label("step".to_string()),
+            CStmt::Assign {
+                lhs: i_expr.clone(),
+                rhs: CExpr::WrapArith {
+                    op: CWrapOp::Add,
+                    kind: IntKind::Int,
+                    lhs: Box::new(i_expr),
+                    rhs: Box::new(CExpr::IntLit(1, IntKind::Int)),
+                },
+            },
+            CStmt::Goto("loop".to_string()),
+            CStmt::Label("ok".to_string()),
+            CStmt::Return(Some(CExpr::BoolLit(true))),
+            CStmt::Label("ne".to_string()),
+            CStmt::Return(Some(CExpr::BoolLit(false))),
+        ]
+    }
+
+    fn ensure_array_eq_helper(
+        &mut self,
+        len: usize,
+        elem: &MirType,
+        mir_ty: &MirType,
+    ) -> String {
+        let fn_name = format!("proto_rt_eq_{}", self.type_mangle(mir_ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let c_ty = self.lower_type(mir_ty);
+        if len == 0 {
+            self.push_rt_helper(CFn {
+                is_static: true,
+                is_inline: false,
+                name: fn_name.clone(),
+                params: vec![("a".to_string(), c_ty.clone()), ("b".to_string(), c_ty)],
+                ret: CType::Bool,
+                locals: Vec::new(),
+                unused_params: vec!["a".to_string(), "b".to_string()],
+                body: vec![CStmt::Return(Some(CExpr::BoolLit(true)))],
+            });
+            return fn_name;
+        }
+
+        let body = self.build_indexed_eq_loop(
+            elem,
+            CExpr::IntLit(i128::try_from(len).unwrap_or(0), IntKind::Int),
+        );
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![("a".to_string(), c_ty.clone()), ("b".to_string(), c_ty)],
+            ret: CType::Bool,
+            locals: vec![("i".to_string(), CType::Int(IntKind::Int))],
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    fn emit_view_eq(
+        &mut self,
+        elem: &MirType,
+        lhs: CExpr,
+        rhs: CExpr,
+        negate: bool,
+    ) -> CExpr {
+        let mir_ty = MirType::View {
+            elem: Box::new(elem.clone()),
+        };
+        let fn_name = self.ensure_view_or_list_eq_helper(elem, &mir_ty);
+        let call = CExpr::Call {
+            callee: fn_name,
+            args: vec![lhs, rhs],
+        };
+        if negate {
+            CExpr::BoolNot(Box::new(call))
+        } else {
+            call
+        }
+    }
+
+    fn ensure_view_or_list_eq_helper(&mut self, elem: &MirType, mir_ty: &MirType) -> String {
+        let fn_name = format!("proto_rt_eq_{}", self.type_mangle(mir_ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let c_ty = self.lower_type(mir_ty);
+        let a_len = field_access(CExpr::Ident("a".to_string()), "len");
+        let b_len = field_access(CExpr::Ident("b".to_string()), "len");
+        let mut body = vec![CStmt::IfGoto {
+            cond: CExpr::Cmp {
+                op: CCmpOp::NotEq,
+                lhs: Box::new(a_len.clone()),
+                rhs: Box::new(b_len),
+            },
+            then_label: "ne".to_string(),
+            else_label: "loop".to_string(),
+        }];
+        body.extend(self.build_indexed_eq_loop(elem, a_len));
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![("a".to_string(), c_ty.clone()), ("b".to_string(), c_ty)],
+            ret: CType::Bool,
+            locals: vec![("i".to_string(), CType::Int(IntKind::Int))],
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+}

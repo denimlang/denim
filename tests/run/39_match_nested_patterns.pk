@@ -20,24 +20,24 @@ fn score_result(r: Result[int, E]) -> int {
 
 fn shape_area(o: Option[Shape]) -> int {
     switch o {
-    case Some(Shape.Rect(w, h)):
-        return w * h
-    case Some(Shape.Circle(r)):
-        return r * r * 3
-    case Some(Shape.Point):
-        return 1
-    case None:
-        return 0
+        case Some(Shape.Rect(w, h)):
+            return w * h
+        case Some(Shape.Circle(r)):
+            return r * r * 3
+        case Some(Shape.Point):
+            return 1
+        case None:
+            return 0
     }
 }
 
 
 fn nested_res_opt(r: Result[Option[int], E]) -> int {
     return switch r {
-    case Ok(Some(v)): v
-    case Ok(None): 0
-    case Err(E.Empty): -1
-    case Err(E.Bad(c)): -c
+        case Ok(Some(v)): v
+        case Ok(None): 0
+        case Err(E.Empty): -1
+        case Err(E.Bad(c)): -c
     }
 }
 

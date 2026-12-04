@@ -169,10 +169,24 @@ pub(crate) fn compute_view_holder_liveness(func: &MirFn) -> Vec<Vec<HashSet<MirL
 }
 
 fn add_term_uses(term: &Terminator, tracked: &HashSet<MirLocalId>, live: &mut HashSet<MirLocalId>) {
+    let mut reads = HashSet::new();
     match term {
-        Terminator::Branch { cond, .. } => add_op_uses(cond, tracked, live),
-        Terminator::Return(Some(op)) => add_op_uses(op, tracked, live),
+        Terminator::Branch { cond, .. } => collect_operand_locals(cond, &mut reads),
+        Terminator::Return(Some(op)) => collect_operand_locals(op, &mut reads),
         Terminator::Goto(_) | Terminator::Return(None) | Terminator::Unreachable => {}
+    }
+    extend_tracked(reads, tracked, live);
+}
+
+fn extend_tracked(
+    reads: HashSet<MirLocalId>,
+    tracked: &HashSet<MirLocalId>,
+    live: &mut HashSet<MirLocalId>,
+) {
+    for id in reads {
+        if tracked.contains(&id) {
+            live.insert(id);
+        }
     }
 }
 
@@ -182,6 +196,7 @@ fn step_stmt_liveness_backward(
     switch_targets: &HashMap<u32, MirLocalId>,
     live: &mut HashSet<MirLocalId>,
 ) {
+    let mut reads = HashSet::new();
     match stmt {
         MirStmt::Assign { place, rvalue, .. } => {
             if place.projections.is_empty()
@@ -189,9 +204,9 @@ fn step_stmt_liveness_backward(
             {
                 live.remove(&id);
             } else {
-                add_place_uses(place, tracked, live);
+                collect_place_locals(place, &mut reads);
             }
-            add_rvalue_uses(rvalue, tracked, live);
+            collect_rvalue_locals(rvalue, &mut reads);
         }
         MirStmt::Call { dest, args, .. } => {
             if let Some(d) = dest {
@@ -200,11 +215,11 @@ fn step_stmt_liveness_backward(
                 {
                     live.remove(&id);
                 } else {
-                    add_place_uses(d, tracked, live);
+                    collect_place_locals(d, &mut reads);
                 }
             }
             for a in args {
-                add_op_uses(a, tracked, live);
+                collect_operand_locals(a, &mut reads);
             }
         }
         MirStmt::CallIndirect {
@@ -216,103 +231,69 @@ fn step_stmt_liveness_backward(
             {
                 live.remove(&id);
             }
-            add_op_uses(callee, tracked, live);
+            collect_operand_locals(callee, &mut reads);
             for a in args {
-                add_op_uses(a, tracked, live);
+                collect_operand_locals(a, &mut reads);
             }
         }
         MirStmt::ListPush { place, value, .. }
         | MirStmt::AtomicStore { place, value, .. }
         | MirStmt::LockSet { place, value, .. } => {
-            add_place_uses(place, tracked, live);
-            add_op_uses(value, tracked, live);
+            collect_place_locals(place, &mut reads);
+            collect_operand_locals(value, &mut reads);
         }
         MirStmt::ListClear { place, .. } | MirStmt::RefCow { place, .. } => {
-            add_place_uses(place, tracked, live);
+            collect_place_locals(place, &mut reads);
         }
         MirStmt::ListTruncate { place, new_len, .. } => {
-            add_place_uses(place, tracked, live);
-            add_op_uses(new_len, tracked, live);
+            collect_place_locals(place, &mut reads);
+            collect_operand_locals(new_len, &mut reads);
         }
         MirStmt::ListReserve { place, cap, .. } => {
-            add_place_uses(place, tracked, live);
-            add_op_uses(cap, tracked, live);
+            collect_place_locals(place, &mut reads);
+            collect_operand_locals(cap, &mut reads);
         }
         MirStmt::Print { parts } => {
             for p in parts {
                 if let MirPrintPart::Value { operand, .. } = p {
-                    add_op_uses(operand, tracked, live);
+                    collect_operand_locals(operand, &mut reads);
                 }
             }
         }
-        MirStmt::Check { fact, .. } => match fact.as_ref() {
-            CheckFact::ArithNoOverflow { lhs, rhs, .. }
-            | CheckFact::DivNoOverflow { lhs, rhs, .. }
-            | CheckFact::ShlNoOverflow { lhs, rhs, .. }
-            | CheckFact::NotEqual { lhs, rhs } => {
-                add_op_uses(lhs, tracked, live);
-                add_op_uses(rhs, tracked, live);
-            }
-            CheckFact::NegNoOverflow { operand, .. }
-            | CheckFact::NonZero { divisor: operand, .. }
-            | CheckFact::ShiftInRange { shift: operand, .. }
-            | CheckFact::InIntRange { value: operand, .. }
-            | CheckFact::Assert { cond: operand, .. } => add_op_uses(operand, tracked, live),
-            CheckFact::InBounds { index, len } => {
-                add_op_uses(index, tracked, live);
-                add_op_uses(len, tracked, live);
-            }
-            CheckFact::SliceInBounds {
-                start, end, len, ..
-            } => {
-                add_op_uses(start, tracked, live);
-                add_op_uses(end, tracked, live);
-                add_op_uses(len, tracked, live);
-            }
-            CheckFact::Panic { parts } => {
-                for p in parts {
-                    if let MirPrintPart::Value { operand, .. } = p {
-                        add_op_uses(operand, tracked, live);
-                    }
-                }
-            }
-        },
+        MirStmt::Check { fact, .. } => collect_fact_locals(fact, &mut reads),
         MirStmt::LoanEnd(id) => {
-            if let Some(&tid) = switch_targets.get(id)
-                && tracked.contains(&tid)
-            {
-                live.insert(tid);
+            if let Some(&tid) = switch_targets.get(id) {
+                reads.insert(tid);
             }
         }
         MirStmt::LoanStart { target, kind, .. } => {
             if *kind != LoanKind::View {
-                add_place_uses(target, tracked, live);
+                collect_place_locals(target, &mut reads);
             }
         }
         MirStmt::LiveEnd { .. } | MirStmt::Drop { .. } => {}
     }
+    extend_tracked(reads, tracked, live);
 }
 
-fn add_place_uses(p: &Place, tracked: &HashSet<MirLocalId>, live: &mut HashSet<MirLocalId>) {
-    if let PlaceBase::Local(id) | PlaceBase::Deref(id) = p.base
-        && tracked.contains(&id)
-    {
-        live.insert(id);
+pub(crate) fn collect_place_locals(p: &Place, out: &mut HashSet<MirLocalId>) {
+    if let PlaceBase::Local(id) | PlaceBase::Deref(id) = p.base {
+        out.insert(id);
     }
     for proj in &p.projections {
         if let Projection::Index { index, .. } = proj {
-            add_op_uses(index, tracked, live);
+            collect_operand_locals(index, out);
         }
     }
 }
 
-fn add_op_uses(op: &Operand, tracked: &HashSet<MirLocalId>, live: &mut HashSet<MirLocalId>) {
+pub(crate) fn collect_operand_locals(op: &Operand, out: &mut HashSet<MirLocalId>) {
     if let Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) = op {
-        add_place_uses(p, tracked, live);
+        collect_place_locals(p, out);
     }
 }
 
-fn add_rvalue_uses(rv: &Rvalue, tracked: &HashSet<MirLocalId>, live: &mut HashSet<MirLocalId>) {
+pub(crate) fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
     match rv {
         Rvalue::Use(op)
         | Rvalue::Unary { operand: op, .. }
@@ -322,11 +303,11 @@ fn add_rvalue_uses(rv: &Rvalue, tracked: &HashSet<MirLocalId>, live: &mut HashSe
         | Rvalue::ResultErr(op)
         | Rvalue::RefNew { value: op, .. }
         | Rvalue::AtomicNew { value: op, .. }
-        | Rvalue::LockNew { value: op, .. } => add_op_uses(op, tracked, live),
-        Rvalue::ResultOk(Some(op)) => add_op_uses(op, tracked, live),
+        | Rvalue::LockNew { value: op, .. }
+        | Rvalue::ResultOk(Some(op)) => collect_operand_locals(op, out),
         Rvalue::Binary { lhs, rhs, .. } | Rvalue::RefSame { lhs, rhs, .. } => {
-            add_op_uses(lhs, tracked, live);
-            add_op_uses(rhs, tracked, live);
+            collect_operand_locals(lhs, out);
+            collect_operand_locals(rhs, out);
         }
         Rvalue::ArrayToView { place, .. }
         | Rvalue::ListToView { place, .. }
@@ -343,45 +324,79 @@ fn add_rvalue_uses(rv: &Rvalue, tracked: &HashSet<MirLocalId>, live: &mut HashSe
         | Rvalue::WeakUpgrade { place, .. }
         | Rvalue::WeakClone { place, .. }
         | Rvalue::AtomicLoad { place, .. }
-        | Rvalue::LockGet { place, .. } => add_place_uses(place, tracked, live),
-        Rvalue::ListTryPush { place, value, .. }
-        | Rvalue::LockReplace { place, value, .. } => {
-            add_place_uses(place, tracked, live);
-            add_op_uses(value, tracked, live);
+        | Rvalue::LockGet { place, .. } => collect_place_locals(place, out),
+        Rvalue::ListTryPush { place, value, .. } | Rvalue::LockReplace { place, value, .. } => {
+            collect_place_locals(place, out);
+            collect_operand_locals(value, out);
         }
         Rvalue::ListTryReserve { place, cap, .. } => {
-            add_place_uses(place, tracked, live);
-            add_op_uses(cap, tracked, live);
+            collect_place_locals(place, out);
+            collect_operand_locals(cap, out);
         }
         Rvalue::AtomicAdd { place, delta, .. } => {
-            add_place_uses(place, tracked, live);
-            add_op_uses(delta, tracked, live);
+            collect_place_locals(place, out);
+            collect_operand_locals(delta, out);
         }
         Rvalue::Slice {
             place, start, end, ..
         } => {
-            add_place_uses(place, tracked, live);
-            add_op_uses(start, tracked, live);
-            add_op_uses(end, tracked, live);
+            collect_place_locals(place, out);
+            collect_operand_locals(start, out);
+            collect_operand_locals(end, out);
         }
         Rvalue::ArrayLit { elems, .. } | Rvalue::EnumLit { args: elems, .. } => {
             for e in elems {
-                add_op_uses(e, tracked, live);
+                collect_operand_locals(e, out);
             }
         }
         Rvalue::StructLit { fields, .. } => {
             for (_, op) in fields {
-                add_op_uses(op, tracked, live);
+                collect_operand_locals(op, out);
             }
         }
         Rvalue::MakeClosure { captures, .. } => {
             for c in captures {
-                add_op_uses(&c.operand, tracked, live);
+                collect_operand_locals(&c.operand, out);
             }
         }
         Rvalue::ArrayZero { .. }
         | Rvalue::ListZero { .. }
         | Rvalue::OptionNone
         | Rvalue::ResultOk(None) => {}
+    }
+}
+
+pub(crate) fn collect_fact_locals(fact: &CheckFact, out: &mut HashSet<MirLocalId>) {
+    match fact {
+        CheckFact::ArithNoOverflow { lhs, rhs, .. }
+        | CheckFact::DivNoOverflow { lhs, rhs, .. }
+        | CheckFact::ShlNoOverflow { lhs, rhs, .. }
+        | CheckFact::NotEqual { lhs, rhs } => {
+            collect_operand_locals(lhs, out);
+            collect_operand_locals(rhs, out);
+        }
+        CheckFact::NegNoOverflow { operand, .. }
+        | CheckFact::NonZero { divisor: operand, .. }
+        | CheckFact::ShiftInRange { shift: operand, .. }
+        | CheckFact::InIntRange { value: operand, .. }
+        | CheckFact::Assert { cond: operand, .. } => collect_operand_locals(operand, out),
+        CheckFact::InBounds { index, len } => {
+            collect_operand_locals(index, out);
+            collect_operand_locals(len, out);
+        }
+        CheckFact::SliceInBounds {
+            start, end, len, ..
+        } => {
+            collect_operand_locals(start, out);
+            collect_operand_locals(end, out);
+            collect_operand_locals(len, out);
+        }
+        CheckFact::Panic { parts } => {
+            for p in parts {
+                if let MirPrintPart::Value { operand, .. } = p {
+                    collect_operand_locals(operand, out);
+                }
+            }
+        }
     }
 }

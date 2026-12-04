@@ -8,10 +8,10 @@ enum Color {
 
 fn code(c: Color) -> int {
     return switch c {
-    case Color.Red: 1
-    case Color.Green: 2
-    case Color.Blue: 3
-    default: 9
+        case Color.Red: 1
+        case Color.Green: 2
+        case Color.Blue: 3
+        default: 9
     }
 }
 

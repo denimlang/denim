@@ -2,10 +2,10 @@
 // error-contains: expected `:` after `case` pattern
 fn f(x: Option[int]) {
     switch x {
-    case Some(_) {
-        return
-    }
-    default:
-        return
+        case Some(_) {
+            return
+        }
+        default:
+            return
     }
 }

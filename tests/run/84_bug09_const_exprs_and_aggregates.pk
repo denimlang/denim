@@ -25,12 +25,12 @@ fn main(env: Env) {
     v2 := O2 or 0
     r1 := R1 or 0
     r2 := switch R2 {
-    case Ok(x): x
-    case Err(e): e
+        case Ok(x): x
+        case Err(e): e
     }
     r3 := switch R3 {
-    case Ok(): "ok"
-    case Err(_): "err"
+        case Ok(): "ok"
+        case Err(_): "err"
     }
     env.out.print("{v1} {v2} {r1} {r2} {r3}")
 }

@@ -1,0 +1,211 @@
+//! On-demand closure environment drop, closure maker, and function-reference thunk helpers.
+
+use proto_mir::MirType;
+use proto_sema::{FnId, IntKind};
+
+use crate::c_ast::{CCmpOp, CExpr, CFn, CInit, CStmt, CType};
+
+use super::{Emitter, field_access_ptr};
+
+impl Emitter<'_> {
+    pub(super) fn ensure_closure_env_drop(&mut self, fid: FnId) -> String {
+        let fn_name = format!("proto_rt_drop_env_{}", fid.0);
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        self.needs_free_fn = true;
+        let is_own = self.mir.functions[fid.0].is_own_closure;
+        let caps: Vec<MirType> = self.mir.functions[fid.0]
+            .closure_captures
+            .iter()
+            .map(|c| c.ty.clone())
+            .collect();
+        let any_cap_needs_drop = is_own && caps.iter().any(|t| self.mir.needs_drop(t));
+        let mut body = Vec::new();
+        if any_cap_needs_drop {
+            let env_name = self.ensure_closure_env_type(fid);
+            let env_ptr_ty = CType::Ptr(Box::new(CType::Named(env_name)));
+            body.push(CStmt::VarDecl {
+                name: "e".to_string(),
+                ty: env_ptr_ty.clone(),
+                init: CInit::Expr(CExpr::Cast {
+                    ty: env_ptr_ty,
+                    expr: Box::new(CExpr::Ident("raw_env".to_string())),
+                }),
+            });
+            for (i, cty) in caps.iter().enumerate().rev() {
+                if self.mir.needs_drop(cty) {
+                    let cdrop = self.ensure_drop_helper(cty);
+                    body.push(CStmt::Expr(CExpr::Call {
+                        callee: cdrop,
+                        args: vec![CExpr::AddrOf(Box::new(field_access_ptr(
+                            CExpr::Ident("e".to_string()),
+                            &format!("cap_{i}"),
+                        )))],
+                    }));
+                }
+            }
+            body.push(CStmt::Expr(CExpr::Call {
+                callee: "proto_rt_free".to_string(),
+                args: vec![CExpr::Ident("e".to_string())],
+            }));
+        } else {
+            body.push(CStmt::Expr(CExpr::Call {
+                callee: "proto_rt_free".to_string(),
+                args: vec![CExpr::Ident("raw_env".to_string())],
+            }));
+        }
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![("raw_env".to_string(), CType::VoidPtr)],
+            ret: CType::Void,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    pub(super) fn ensure_closure_maker(&mut self, fid: FnId, fn_ty: &MirType) -> String {
+        let fn_name = format!("proto_rt_mk_closure_{}", fid.0);
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        self.needs_alloc_fn = true;
+        self.needs_trap = true;
+        self.needs_stddef_h = true;
+        let c_fn_ty = self.lower_type(fn_ty);
+        let env_name = self.ensure_closure_env_type(fid);
+        let env_ty = CType::Named(env_name);
+        let env_ptr_ty = CType::Ptr(Box::new(env_ty.clone()));
+        let drop_fn = self.ensure_closure_env_drop(fid);
+
+        let is_own = self.mir.functions[fid.0].is_own_closure;
+        let caps: Vec<MirType> = self.mir.functions[fid.0]
+            .closure_captures
+            .iter()
+            .map(|c| c.ty.clone())
+            .collect();
+        let mut params = Vec::with_capacity(caps.len() + 2);
+        for (i, cty) in caps.iter().enumerate() {
+            let arg_ty = if is_own {
+                self.lower_type(cty)
+            } else {
+                CType::Ptr(Box::new(self.lower_type(cty)))
+            };
+            params.push((format!("c_{i}"), arg_ty));
+        }
+        params.push(("file".to_string(), CType::ConstCharPtr));
+        params.push(("line".to_string(), CType::Int(IntKind::I32)));
+
+        let e_id = CExpr::Ident("e".to_string());
+        let mut body = vec![
+            CStmt::VarDecl {
+                name: "e".to_string(),
+                ty: env_ptr_ty.clone(),
+                init: CInit::Expr(CExpr::Cast {
+                    ty: env_ptr_ty,
+                    expr: Box::new(CExpr::Call {
+                        callee: "proto_rt_alloc".to_string(),
+                        args: vec![CExpr::SizeOf(env_ty)],
+                    }),
+                }),
+            },
+            CStmt::If {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Eq,
+                    lhs: Box::new(e_id.clone()),
+                    rhs: Box::new(CExpr::Ident("NULL".to_string())),
+                },
+                then_body: vec![CStmt::Expr(CExpr::Call {
+                    callee: "proto_rt_trap".to_string(),
+                    args: vec![
+                        CExpr::Ident("file".to_string()),
+                        CExpr::Ident("line".to_string()),
+                        CExpr::StringLit("out of memory".to_string()),
+                    ],
+                })],
+                else_body: Vec::new(),
+            },
+        ];
+        for i in 0..caps.len() {
+            body.push(CStmt::Assign {
+                lhs: field_access_ptr(e_id.clone(), &format!("cap_{i}")),
+                rhs: CExpr::Ident(format!("c_{i}")),
+            });
+        }
+        body.push(CStmt::Return(Some(CExpr::CompoundLit {
+            ty: c_fn_ty.clone(),
+            init: Box::new(CInit::StructFields(vec![
+                (
+                    "fn".to_string(),
+                    CInit::Expr(CExpr::Ident(self.fn_c_names[fid.0].clone())),
+                ),
+                (
+                    "env".to_string(),
+                    CInit::Expr(CExpr::Cast {
+                        ty: CType::VoidPtr,
+                        expr: Box::new(e_id),
+                    }),
+                ),
+                ("drop".to_string(), CInit::Expr(CExpr::Ident(drop_fn))),
+            ])),
+        })));
+
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params,
+            ret: c_fn_ty,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    pub(super) fn ensure_fn_thunk(&mut self, fid: FnId) -> String {
+        let fn_name = format!("proto_rt_thunk_{}", fid.0);
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let target_name = self.fn_c_names[fid.0].clone();
+        let ret_mir = self.mir.functions[fid.0].return_type.clone();
+        let param_mir_tys: Vec<MirType> = self.mir.functions[fid.0]
+            .params
+            .iter()
+            .map(|&pid| self.mir.functions[fid.0].locals[pid.0].ty.clone())
+            .collect();
+        let ret_c = self.lower_type(&ret_mir);
+        let mut params = vec![("proto_env".to_string(), CType::VoidPtr)];
+        let mut call_args = Vec::with_capacity(param_mir_tys.len());
+        for (i, pty) in param_mir_tys.iter().enumerate() {
+            let pname = format!("a_{i}");
+            params.push((pname.clone(), self.lower_type(pty)));
+            call_args.push(CExpr::Ident(pname));
+        }
+        let call = CExpr::Call {
+            callee: target_name,
+            args: call_args,
+        };
+        let body = if ret_mir == MirType::Void {
+            vec![CStmt::Expr(call)]
+        } else {
+            vec![CStmt::Return(Some(call))]
+        };
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params,
+            ret: ret_c,
+            locals: Vec::new(),
+            unused_params: vec!["proto_env".to_string()],
+            body,
+        });
+        fn_name
+    }
+}

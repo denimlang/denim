@@ -2,11 +2,11 @@
 fn lookup_digit(c: u8) -> int {
     table := [0, 10, 20, 30, 40, 50, 60, 70, 80, 90]
     switch c {
-    case '0'..='9':
-        idx := int(c - '0')
-        return table[idx]
-    default:
-        return 0
+        case '0'..='9':
+            idx := int(c - '0')
+            return table[idx]
+        default:
+            return 0
     }
 }
 

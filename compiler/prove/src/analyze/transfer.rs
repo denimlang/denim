@@ -1,0 +1,394 @@
+//! Statement transfer functions and alias-aware write invalidation.
+
+use std::collections::BTreeMap;
+
+use proto_mir::{
+    CheckFact, MirLocalId, MirStmt, MirType, Operand, ParamMode, Place, PlaceBase, Projection,
+    Rvalue,
+};
+
+use crate::check::assume_check_fact;
+use crate::domain::{
+    AbsState, FnEnv, PlaceBaseKey, PlaceKey, Sym, type_may_contain_len, type_may_contain_tag,
+    types_may_overlap,
+};
+use crate::summary::{FnSummary, apply_call_summary};
+
+use super::branch::split_branch;
+use super::env::mir_type_contains_mut_fn;
+use super::int_assign::transfer_assign;
+
+pub fn transfer_stmt(
+    state: &mut AbsState,
+    stmt: &MirStmt,
+    env: &FnEnv<'_>,
+    summaries: &BTreeMap<usize, FnSummary>,
+) {
+    if state.is_bottom() {
+        return;
+    }
+    match stmt {
+        MirStmt::Assign {
+            place,
+            rvalue,
+            line,
+            ..
+        } => {
+            if let AbsState::Live { core, .. } = state {
+                core.prov.cur_line = *line;
+            }
+            // Invalidate list len when mutating a list via `ListPop`/`ListTryPush`.
+            match rvalue.as_ref() {
+                Rvalue::ListPop { place: lp, .. } | Rvalue::ListTryPush { place: lp, .. } => {
+                    invalidate_write(state, lp, env);
+                }
+                _ => {}
+            }
+            transfer_assign(state, place, rvalue, env);
+        }
+        MirStmt::Check { fact, line, .. } => {
+            if let AbsState::Live { core, .. } = state {
+                core.prov.cur_line = *line;
+            }
+            // Plain `assert(cond)` is always checked, so refine `state` assuming `cond` holds.
+            // `test assert(cond)` is NEVER assumed as a fact (soundness rule).
+            if let CheckFact::Assert { cond, is_test } = fact.as_ref() {
+                if !*is_test {
+                    let prev = std::mem::replace(state, AbsState::Bottom);
+                    *state = split_branch(prev, cond, *line, env).0;
+                }
+                return;
+            }
+            assume_check_fact(state, fact, env);
+        }
+        MirStmt::Call {
+            dest, callee, args, ..
+        } => {
+            apply_call_summary(state, dest.as_ref(), *callee, args, env, summaries);
+            // `EXP-14`: plain `fn(...)` arguments cannot change caller locals, so keep all
+            // caller facts; for `mut fn(...)` arguments, forget only their captured places.
+            for arg in args {
+                invalidate_mut_fn_operand(state, arg, env);
+            }
+        }
+        MirStmt::CallIndirect {
+            dest,
+            callee,
+            args,
+            arg_modes,
+            ..
+        } => {
+            for (idx, arg) in args.iter().enumerate() {
+                let is_mut_param = arg_modes.get(idx).copied() == Some(ParamMode::Mut);
+                match arg {
+                    Operand::AddrOf(p) => invalidate_write(state, p, env),
+                    Operand::Copy(p) | Operand::Move(p)
+                        if is_mut_param || matches!(p.ty, MirType::Ptr(_)) =>
+                    {
+                        if let (MirType::Ptr(inner), PlaceBase::Local(id)) = (&p.ty, p.base) {
+                            let deref = Place::deref(id, (**inner).clone());
+                            invalidate_write(state, &deref, env);
+                        } else {
+                            invalidate_write(state, p, env);
+                        }
+                    }
+                    _ => {}
+                }
+                invalidate_mut_fn_operand(state, arg, env);
+            }
+            invalidate_mut_fn_operand(state, callee, env);
+            if let Some(d) = dest {
+                invalidate_write(state, d, env);
+            }
+        }
+        MirStmt::ListPush { place, .. }
+        | MirStmt::ListClear { place, .. }
+        | MirStmt::ListTruncate { place, .. } => {
+            invalidate_write(state, place, env);
+        }
+        MirStmt::Print { .. }
+        | MirStmt::ListReserve { .. }
+        | MirStmt::AtomicStore { .. }
+        | MirStmt::LockSet { .. }
+        | MirStmt::RefCow { .. }
+        | MirStmt::LoanStart { .. }
+        | MirStmt::LoanEnd(_)
+        | MirStmt::LiveEnd { .. }
+        | MirStmt::Drop { .. } => {}
+    }
+}
+
+fn invalidate_mut_fn_operand(state: &mut AbsState, op: &Operand, env: &FnEnv<'_>) {
+    let p = match op {
+        Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => p,
+        _ => return,
+    };
+    if p.projections.is_empty()
+        && let PlaceBase::Local(id) = p.base
+        && matches!(p.ty, MirType::Fn { is_mut: true, .. })
+    {
+        if let Some(Some(places)) = env.closure_mut_targets.get(&id) {
+            for target in places {
+                invalidate_write(state, target, env);
+            }
+        } else {
+            invalidate_all_derefs_and_addr_taken(state, env);
+        }
+    } else if mir_type_contains_mut_fn(env.module, &p.ty) {
+        invalidate_all_derefs_and_addr_taken(state, env);
+    }
+}
+
+pub fn invalidate_all_derefs_and_addr_taken(state: &mut AbsState, env: &FnEnv<'_>) {
+    state.forget_matching(|s| {
+        let Some(pk) = s.place_key() else {
+            return false;
+        };
+        match pk.base {
+            PlaceBaseKey::Deref(_) => true,
+            PlaceBaseKey::Local(id) => env.addr_taken_locals.contains(&MirLocalId(id)),
+        }
+    });
+}
+
+fn deref_root_type<'a>(id: usize, env: &FnEnv<'a>) -> Option<&'a MirType> {
+    let loc = env.func.locals.get(id)?;
+    match &loc.ty {
+        MirType::Ptr(inner) => Some(inner.as_ref()),
+        other => Some(other),
+    }
+}
+
+fn sym_may_alias_typed_write(
+    sym: &Sym,
+    spk: &PlaceKey,
+    written_root_ty: Option<&MirType>,
+    written_ty: Option<&MirType>,
+    may_len: bool,
+    may_tag: bool,
+    env: &FnEnv<'_>,
+) -> bool {
+    match sym {
+        Sym::Len(_) => may_len,
+        Sym::Tag(_) | Sym::Payload { .. } => may_tag,
+        Sym::Place(_) => {
+            if let (Some(wt_root), PlaceBaseKey::Deref(other_id)) = (written_root_ty, spk.base)
+                && let Some(other_root) = deref_root_type(other_id, env)
+                && !types_may_overlap(wt_root, other_root, env.module)
+            {
+                return false;
+            }
+            match (written_ty, env.place_type(spk)) {
+                (Some(wt), Some(st)) => types_may_overlap(wt, st, env.module),
+                _ => true,
+            }
+        }
+        Sym::EntryParam { .. } | Sym::CallPre { .. } => false,
+    }
+}
+
+/// Invalidates all facts potentially modified by writing to `place`.
+pub fn invalidate_write(state: &mut AbsState, place: &Place, env: &FnEnv<'_>) {
+    let may_len = type_may_contain_len(&place.ty, env.module);
+    let may_tag = type_may_contain_tag(&place.ty, env.module);
+
+    if let Some(pk) = PlaceKey::from_place(place) {
+        invalidate_place_write(state, &pk, Some(&place.ty), may_len, may_tag, env);
+    } else if env.ptr_local_count > 0 {
+        invalidate_indexed_write(state, place, may_len, may_tag, env);
+    }
+}
+
+/// Invalidates all facts potentially modified by writing to the place key `pk`.
+pub fn invalidate_place_key(state: &mut AbsState, pk: &PlaceKey, env: &FnEnv<'_>) {
+    let written_ty = env.place_type(pk);
+    let may_len = written_ty.is_none_or(|t| type_may_contain_len(t, env.module));
+    let may_tag = written_ty.is_none_or(|t| type_may_contain_tag(t, env.module));
+    invalidate_place_write(state, pk, written_ty, may_len, may_tag, env);
+}
+
+fn invalidate_place_write(
+    state: &mut AbsState,
+    pk: &PlaceKey,
+    written_ty: Option<&MirType>,
+    may_len: bool,
+    may_tag: bool,
+    env: &FnEnv<'_>,
+) {
+    if pk.fields.is_empty()
+        && let PlaceBaseKey::Local(id) = pk.base
+        && let AbsState::Live { bools, .. } = state
+    {
+        bools.remove(&MirLocalId(id));
+    }
+    match pk.base {
+        PlaceBaseKey::Local(id) => {
+            let is_addr_taken = env.addr_taken_locals.contains(&MirLocalId(id));
+            let local_root_ty = env.func.locals.get(id).map(|l| &l.ty);
+            state.forget_matching(|s| {
+                let Some(spk) = s.place_key() else {
+                    return false;
+                };
+                if spk.overlaps_write(pk) {
+                    return true;
+                }
+                is_addr_taken
+                    && matches!(spk.base, PlaceBaseKey::Deref(_))
+                    && sym_may_alias_typed_write(
+                        s,
+                        spk,
+                        local_root_ty,
+                        written_ty,
+                        may_len,
+                        may_tag,
+                        env,
+                    )
+            });
+        }
+        PlaceBaseKey::Deref(id) => {
+            let may_alias = env.ptr_local_count > 1 || !env.addr_taken_locals.is_empty();
+            let written_root_ty = deref_root_type(id, env);
+            state.forget_matching(|s| {
+                let Some(spk) = s.place_key() else {
+                    return false;
+                };
+                if spk.overlaps_write(pk) {
+                    return true;
+                }
+                if !may_alias {
+                    return false;
+                }
+                let may_be_aliased_base = match spk.base {
+                    PlaceBaseKey::Deref(other) => other != id,
+                    PlaceBaseKey::Local(lid) => env.addr_taken_locals.contains(&MirLocalId(lid)),
+                };
+                may_be_aliased_base
+                    && sym_may_alias_typed_write(
+                        s,
+                        spk,
+                        written_root_ty,
+                        written_ty,
+                        may_len,
+                        may_tag,
+                        env,
+                    )
+            });
+        }
+    }
+}
+
+/// Invalidates facts when writing through an indexed element (`arr[i] = x`, `self.data[i] = x`):
+/// - Cannot modify `Sym::Len(_)` unless the written element itself may contain a `View`/`String`.
+/// - Cannot modify `Sym::Tag(_)` unless the written element itself may contain an enum/Option/Result.
+/// - Cannot alias a `Deref(other)` whose root pointee type cannot overlap the indexed element type.
+/// - When `self` is the sole pointer and we write `(*self).field_k[i]`, other struct fields of `*self`
+///   cannot alias.
+fn invalidate_indexed_write(
+    state: &mut AbsState,
+    place: &Place,
+    may_len: bool,
+    may_tag: bool,
+    env: &FnEnv<'_>,
+) {
+    let indexed_elem_ty = place.projections.iter().find_map(|proj| match proj {
+        Projection::Index { elem_ty, .. } => Some(elem_ty),
+        Projection::Field { .. } | Projection::RefDeref { .. } => None,
+    });
+    let sole_deref_field = if env.ptr_local_count == 1
+        && env.addr_taken_locals.is_empty()
+        && let PlaceBase::Deref(pid) = place.base
+        && let Some(Projection::Field { field_idx, .. }) = place.projections.first()
+    {
+        Some((pid.0, *field_idx))
+    } else {
+        None
+    };
+    state.forget_matching(|s| {
+        let Some(spk) = s.place_key() else {
+            return false;
+        };
+        if !matches!(spk.base, PlaceBaseKey::Deref(_)) {
+            return false;
+        }
+        if matches!(s, Sym::Len(_)) && !may_len {
+            return false;
+        }
+        if matches!(s, Sym::Tag(_) | Sym::Payload { .. }) && !may_tag {
+            return false;
+        }
+        if let Some((pid, fidx)) = sole_deref_field
+            && spk.base == PlaceBaseKey::Deref(pid)
+            && let Some(&sym_first_field) = spk.fields.first()
+            && sym_first_field != fidx
+        {
+            return false;
+        }
+        if let Some(elem_ty) = indexed_elem_ty
+            && let PlaceBaseKey::Deref(other_id) = spk.base
+            && let Some(other_root) = deref_root_type(other_id, env)
+            && !types_may_overlap(elem_ty, other_root, env.module)
+        {
+            return false;
+        }
+        true
+    });
+}
+
+/// Invalidates any symbols *other* than `pk` that could alias a write to `pk`,
+/// plus clears `pk` from `bools` and `variants` (used before an in-place shift `x = x + c`).
+pub(super) fn invalidate_aliases_only(state: &mut AbsState, pk: &PlaceKey, env: &FnEnv<'_>) {
+    let AbsState::Live {
+        core,
+        bools,
+        variants,
+    } = state
+    else {
+        return;
+    };
+    let target_sym = Sym::Place(pk.clone());
+    for bf in bools.values_mut() {
+        bf.forget_matching(&|s| s == &target_sym);
+    }
+    for vf in variants.values_mut() {
+        vf.forget_matching(&|s| s == &target_sym);
+    }
+    variants.retain(|_, vf| !vf.is_empty());
+
+    let written_ty = env.place_type(pk);
+    let may_len = written_ty.is_none_or(|t| type_may_contain_len(t, env.module));
+    let may_tag = written_ty.is_none_or(|t| type_may_contain_tag(t, env.module));
+
+    let may_alias_other = |s: &Sym| {
+        let Some(spk) = s.place_key() else {
+            return false;
+        };
+        let (is_other_base, root_ty) = match pk.base {
+            PlaceBaseKey::Local(id) => (
+                env.addr_taken_locals.contains(&MirLocalId(id))
+                    && matches!(spk.base, PlaceBaseKey::Deref(_)),
+                env.func.locals.get(id).map(|l| &l.ty),
+            ),
+            PlaceBaseKey::Deref(id) => {
+                let any_alias = env.ptr_local_count > 1 || !env.addr_taken_locals.is_empty();
+                let other_base = match spk.base {
+                    PlaceBaseKey::Deref(other) => other != id,
+                    PlaceBaseKey::Local(lid) => env.addr_taken_locals.contains(&MirLocalId(lid)),
+                };
+                (any_alias && other_base, deref_root_type(id, env))
+            }
+        };
+        if !is_other_base {
+            return false;
+        }
+        sym_may_alias_typed_write(s, spk, root_ty, written_ty, may_len, may_tag, env)
+    };
+
+    core.forget_matching(may_alias_other);
+    for bf in bools.values_mut() {
+        bf.forget_matching(&may_alias_other);
+    }
+    for vf in variants.values_mut() {
+        vf.forget_matching(&may_alias_other);
+    }
+    variants.retain(|_, vf| !vf.is_empty());
+}

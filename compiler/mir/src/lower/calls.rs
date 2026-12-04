@@ -1,0 +1,296 @@
+//! Direct calls, indirect calls, user method calls, call argument lowering, and print formatting.
+
+use proto_sema::hir::{HirCallArg, HirExpr, HirExprKind, HirField, HirFn, HirStringPart};
+use proto_sema::{FnId, ParamMode, Span};
+
+use crate::ir::{MirPrintPart, MirStmt, MirType, Operand, Place};
+
+use super::places::expr_may_mutate;
+use super::{FnBuilder, lower_type};
+
+impl FnBuilder<'_, '_> {
+    pub(super) fn lower_direct_call(
+        &mut self,
+        dest: Option<Place>,
+        callee: FnId,
+        args: &[HirCallArg],
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        self.call_temp_loans.push(Vec::new());
+        let arg_spans: Vec<Span> = args.iter().map(|a| a.span).collect();
+        let lowered_args = self.lower_call_args(callee, args, hir_fn);
+        let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
+        self.emit(MirStmt::Call {
+            dest,
+            callee,
+            args: lowered_args,
+            arg_spans,
+            span,
+            line: self.current_line,
+        });
+        for loan_id in temp_loans.into_iter().rev() {
+            self.emit(MirStmt::LoanEnd(loan_id));
+        }
+    }
+
+    pub(super) fn lower_indirect_call(
+        &mut self,
+        dest: Option<Place>,
+        callee: &HirExpr,
+        args: &[HirCallArg],
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        self.call_temp_loans.push(Vec::new());
+        let arg_spans: Vec<Span> = args.iter().map(|a| a.span).collect();
+        let callee_op = self.lower_callee_operand(callee, hir_fn);
+        let (param_modes, ret_ty) = match lower_type(&callee.ty) {
+            MirType::Fn { params, ret, .. } => (
+                params.into_iter().map(|p| p.mode).collect::<Vec<_>>(),
+                *ret,
+            ),
+            _ => (Vec::new(), MirType::Void),
+        };
+        let lowered_args = self.lower_indirect_call_args(&param_modes, args, hir_fn);
+        let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
+        if !self.terminated {
+            self.emit(MirStmt::CallIndirect {
+                dest,
+                callee: callee_op,
+                args: lowered_args,
+                arg_spans,
+                arg_modes: param_modes,
+                ret_ty,
+                span,
+                line: self.current_line,
+            });
+            for loan_id in temp_loans.into_iter().rev() {
+                self.emit(MirStmt::LoanEnd(loan_id));
+            }
+        }
+    }
+
+    pub(super) fn lower_user_method_stmt(
+        &mut self,
+        receiver: &HirExpr,
+        fid: FnId,
+        args: &[HirCallArg],
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        self.call_temp_loans.push(Vec::new());
+        let recv_op = self.lower_method_receiver(fid, receiver, hir_fn);
+        let mut arg_spans = Vec::with_capacity(args.len() + 1);
+        arg_spans.push(receiver.span);
+        arg_spans.extend(args.iter().map(|a| a.span));
+        let mut lowered_args = Vec::with_capacity(args.len() + 1);
+        lowered_args.push(recv_op);
+        lowered_args.extend(self.lower_call_args(fid, args, hir_fn));
+        let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
+        self.emit(MirStmt::Call {
+            dest: None,
+            callee: fid,
+            args: lowered_args,
+            arg_spans,
+            span,
+            line: self.current_line,
+        });
+        for loan_id in temp_loans.into_iter().rev() {
+            self.emit(MirStmt::LoanEnd(loan_id));
+        }
+    }
+
+    pub(super) fn lower_user_method_expr(
+        &mut self,
+        dest: Place,
+        receiver: &HirExpr,
+        fid: FnId,
+        args: &[HirCallArg],
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        self.call_temp_loans.push(Vec::new());
+        let raw_recv = self.lower_method_receiver(fid, receiver, hir_fn);
+        if self.terminated {
+            let _ = self.call_temp_loans.pop();
+            return;
+        }
+        let recv_op = if !self.fn_sigs.receiver_mut.get(&fid).copied().unwrap_or(false)
+            && args.iter().any(|a| expr_may_mutate(&a.value))
+        {
+            self.snapshot_operand_if_mutable_place(raw_recv)
+        } else {
+            raw_recv
+        };
+        let mut arg_spans = Vec::with_capacity(args.len() + 1);
+        arg_spans.push(receiver.span);
+        arg_spans.extend(args.iter().map(|a| a.span));
+        let mut lowered_args = Vec::with_capacity(args.len() + 1);
+        lowered_args.push(recv_op);
+        lowered_args.extend(self.lower_call_args(fid, args, hir_fn));
+        let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
+        if self.terminated {
+            return;
+        }
+        self.emit(MirStmt::Call {
+            dest: Some(dest),
+            callee: fid,
+            args: lowered_args,
+            arg_spans,
+            span,
+            line: self.current_line,
+        });
+        for loan_id in temp_loans.into_iter().rev() {
+            self.emit(MirStmt::LoanEnd(loan_id));
+        }
+    }
+
+    /// Lowers the callee of a `CallIndirect` (`f(...)`, `cbs[0](...)`, `s.cb(...)`).
+    /// Calling a stored closure borrows it in place (`Operand::Copy`) rather than moving out (`H-05`).
+    pub(super) fn lower_callee_operand(&mut self, callee: &HirExpr, hir_fn: &HirFn) -> Operand {
+        match &callee.kind {
+            HirExprKind::Local(_)
+            | HirExprKind::Field {
+                field: HirField::StructField(_),
+                ..
+            }
+            | HirExprKind::Index { .. }
+            | HirExprKind::RefDeref(_) => {
+                let place = self.lower_place(callee, hir_fn);
+                Operand::Copy(place)
+            }
+            _ => self.lower_expr_operand(callee, hir_fn),
+        }
+    }
+
+    fn lower_method_receiver(&mut self, fid: FnId, receiver: &HirExpr, hir_fn: &HirFn) -> Operand {
+        let mode = self
+            .fn_sigs
+            .receiver_mode
+            .get(&fid)
+            .copied()
+            .unwrap_or(ParamMode::Read);
+        match mode {
+            ParamMode::Mut => {
+                let place = self.lower_place(receiver, hir_fn);
+                self.emit_ref_cow_if_needed(&place);
+                Operand::AddrOf(place)
+            }
+            ParamMode::Own => self.lower_expr_move(receiver, hir_fn),
+            ParamMode::Read => self.lower_expr_operand(receiver, hir_fn),
+        }
+    }
+
+    fn lower_call_args(&mut self, fid: FnId, args: &[HirCallArg], hir_fn: &HirFn) -> Vec<Operand> {
+        let modes = self.fn_sigs.param_modes.get(&fid).cloned();
+        let mut out = Vec::with_capacity(args.len());
+        for (idx, arg) in args.iter().enumerate() {
+            let mode = modes
+                .as_ref()
+                .and_then(|v| v.get(idx))
+                .copied()
+                .unwrap_or(arg.mode);
+            let op = self.lower_one_call_arg(mode, arg, &args[idx + 1..], hir_fn);
+            if self.terminated {
+                break;
+            }
+            out.push(op);
+        }
+        out
+    }
+
+    fn lower_indirect_call_args(
+        &mut self,
+        modes: &[ParamMode],
+        args: &[HirCallArg],
+        hir_fn: &HirFn,
+    ) -> Vec<Operand> {
+        let mut out = Vec::with_capacity(args.len());
+        for (idx, arg) in args.iter().enumerate() {
+            let mode = modes.get(idx).copied().unwrap_or(arg.mode);
+            let op = self.lower_one_call_arg(mode, arg, &args[idx + 1..], hir_fn);
+            if self.terminated {
+                break;
+            }
+            out.push(op);
+        }
+        out
+    }
+
+    fn lower_one_call_arg(
+        &mut self,
+        mode: ParamMode,
+        arg: &HirCallArg,
+        later_args: &[HirCallArg],
+        hir_fn: &HirFn,
+    ) -> Operand {
+        match mode {
+            ParamMode::Mut => {
+                let place = self.lower_as_addressable_place(&arg.value, hir_fn);
+                self.emit_ref_cow_if_needed(&place);
+                Operand::AddrOf(place)
+            }
+            ParamMode::Own => self.lower_expr_move(&arg.value, hir_fn),
+            ParamMode::Read => {
+                let raw = self.lower_expr_operand(&arg.value, hir_fn);
+                if later_args.iter().any(|a| expr_may_mutate(&a.value)) {
+                    self.snapshot_operand_if_mutable_place(raw)
+                } else {
+                    raw
+                }
+            }
+        }
+    }
+
+    pub(super) fn lower_print_call(&mut self, args: &[HirCallArg], hir_fn: &HirFn, check_term: bool) {
+        let parts = if let Some(arg) = args.first() {
+            self.lower_print_arg(&arg.value, hir_fn)
+        } else {
+            Vec::new()
+        };
+        if !check_term || !self.terminated {
+            self.emit(MirStmt::Print { parts });
+        }
+    }
+
+    fn lower_print_arg(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Vec<MirPrintPart> {
+        match &expr.kind {
+            HirExprKind::StringLit(s) => vec![MirPrintPart::Literal(s.clone())],
+            HirExprKind::StringInterp(parts) => {
+                let mut out = Vec::with_capacity(parts.len());
+                for (i, part) in parts.iter().enumerate() {
+                    match part {
+                        HirStringPart::Literal(s) => out.push(MirPrintPart::Literal(s.clone())),
+                        HirStringPart::Expr(e) => {
+                            let op = self.lower_expr_operand(e, hir_fn);
+                            if self.terminated {
+                                return out;
+                            }
+                            let later_mut = parts[i + 1..].iter().any(|p| {
+                                matches!(p, HirStringPart::Expr(ne) if expr_may_mutate(ne))
+                            });
+                            let op = if later_mut {
+                                self.snapshot_operand_if_mutable_place(op)
+                            } else {
+                                op
+                            };
+                            out.push(MirPrintPart::Value {
+                                operand: op,
+                                ty: lower_type(&e.ty),
+                            });
+                        }
+                    }
+                }
+                out
+            }
+            _ => {
+                let op = self.lower_expr_operand(expr, hir_fn);
+                vec![MirPrintPart::Value {
+                    operand: op,
+                    ty: lower_type(&expr.ty),
+                }]
+            }
+        }
+    }
+}

@@ -1,0 +1,280 @@
+//! Per-function lexical scope, local tracking, and checker metadata records.
+
+use std::collections::{HashMap, HashSet};
+
+use proto_syntax::Span;
+use proto_syntax::ast::{ConstDecl, ParamMode, Receiver, Visibility};
+
+use crate::hir::{ConstValue, HirCapture, HirLocal};
+use crate::types::{ConstId, LocalId, Type, TypeOwner};
+
+#[derive(Debug, Clone)]
+pub(super) struct FnSigInfo {
+    pub(super) vis: Visibility,
+    pub(super) owner: Option<TypeOwner>,
+    pub(super) name: String,
+    pub(super) receiver: Option<Receiver>,
+    pub(super) params: Vec<ParamSig>,
+    pub(super) return_type: Type,
+    pub(super) span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ParamSig {
+    pub(super) mutable: bool,
+    pub(super) mode: ParamMode,
+    pub(super) name: String,
+    pub(super) ty: Type,
+    pub(super) span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ConstInfo {
+    pub(super) name: String,
+    pub(super) ty: Type,
+    pub(super) const_val: Option<ConstValue>,
+    pub(super) span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct GlobalInfo {
+    pub(super) name: String,
+    pub(super) ty: Type,
+    pub(super) span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct OuterLocalInfo {
+    pub(super) outer_local: LocalId,
+    pub(super) ty: Type,
+    pub(super) mutable: bool,
+    pub(super) span: Span,
+}
+
+pub(super) type PendingConsts<'a, 'b> = (&'b [(ConstId, &'a ConstDecl)], &'b mut [EvalState]);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EvalState {
+    Unvisited,
+    Visiting,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LocalOrigin {
+    Param,
+    ForMut,
+    Other,
+}
+
+pub(super) struct FnContext {
+    pub(super) owner: Option<TypeOwner>,
+    pub(super) receiver: Option<Receiver>,
+    pub(super) return_type: Type,
+    pub(super) locals: Vec<HirLocal>,
+    pub(super) local_origins: Vec<LocalOrigin>,
+    pub(super) local_used: Vec<bool>,
+    pub(super) local_written: Vec<bool>,
+    pub(super) local_decl_spans: Vec<Span>,
+    pub(super) scopes: Vec<HashMap<String, LocalId>>,
+    pub(super) loop_depth: usize,
+    pub(super) defer_depth: usize,
+    /// When checking a closure body: outer locals visible for capture.
+    pub(super) outer_locals: HashMap<String, OuterLocalInfo>,
+    pub(super) is_own_closure: bool,
+    pub(super) captures: Vec<HirCapture>,
+    pub(super) capture_by_outer: HashMap<LocalId, usize>,
+    pub(super) mutated_captures: HashSet<LocalId>,
+    pub(super) reported_implicit_return: bool,
+}
+
+impl FnContext {
+    pub(super) fn new(
+        owner: Option<TypeOwner>,
+        receiver: Option<Receiver>,
+        return_type: Type,
+    ) -> Self {
+        Self {
+            owner,
+            receiver,
+            return_type,
+            locals: Vec::new(),
+            local_origins: Vec::new(),
+            local_used: Vec::new(),
+            local_written: Vec::new(),
+            local_decl_spans: Vec::new(),
+            scopes: vec![HashMap::new()],
+            loop_depth: 0,
+            defer_depth: 0,
+            outer_locals: HashMap::new(),
+            is_own_closure: false,
+            captures: Vec::new(),
+            capture_by_outer: HashMap::new(),
+            mutated_captures: HashSet::new(),
+            reported_implicit_return: false,
+        }
+    }
+
+    pub(super) fn snapshot_outer_locals(&self) -> HashMap<String, OuterLocalInfo> {
+        let mut out = self.outer_locals.clone();
+        for scope in &self.scopes {
+            for (name, &lid) in scope {
+                let loc = &self.locals[lid.0];
+                out.insert(
+                    name.clone(),
+                    OuterLocalInfo {
+                        outer_local: lid,
+                        ty: loc.ty.clone(),
+                        mutable: loc.mutable,
+                        span: loc.span,
+                    },
+                );
+            }
+        }
+        out
+    }
+
+    pub(super) fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    pub(super) fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    pub(super) fn lookup(&self, name: &str) -> Option<LocalId> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(&id) = scope.get(name) {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    pub(super) fn lookup_current_scope(&self, name: &str) -> Option<LocalId> {
+        self.scopes.last().and_then(|s| s.get(name).copied())
+    }
+
+    pub(super) fn declare(
+        &mut self,
+        name: String,
+        mutable: bool,
+        ty: Type,
+        span: Span,
+    ) -> LocalId {
+        self.declare_with_mode(
+            name,
+            mutable,
+            if mutable { ParamMode::Mut } else { ParamMode::Read },
+            ty,
+            span,
+            LocalOrigin::Other,
+        )
+    }
+
+    pub(super) fn declare_with_origin(
+        &mut self,
+        name: String,
+        mutable: bool,
+        ty: Type,
+        span: Span,
+        origin: LocalOrigin,
+    ) -> LocalId {
+        self.declare_with_mode(
+            name,
+            mutable,
+            if mutable { ParamMode::Mut } else { ParamMode::Read },
+            ty,
+            span,
+            origin,
+        )
+    }
+
+    pub(super) fn declare_with_mode(
+        &mut self,
+        name: String,
+        mutable: bool,
+        mode: ParamMode,
+        ty: Type,
+        span: Span,
+        origin: LocalOrigin,
+    ) -> LocalId {
+        let id = LocalId(self.locals.len());
+        let is_discard = name == "_";
+        self.locals.push(HirLocal {
+            id,
+            name: name.clone(),
+            mutable,
+            mode,
+            ty,
+            span,
+        });
+        self.local_origins.push(origin);
+        self.local_used.push(is_discard);
+        self.local_written.push(false);
+        self.local_decl_spans.push(span);
+        if !is_discard && let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name, id);
+        }
+        id
+    }
+
+    pub(super) fn capture_outer(&mut self, name: &str, use_span: Span) -> Option<LocalId> {
+        let info = self.outer_locals.get(name)?.clone();
+        if let Some(&cap_idx) = self.capture_by_outer.get(&info.outer_local) {
+            return Some(self.captures[cap_idx].inner_local);
+        }
+        let inner_id = LocalId(self.locals.len());
+        self.locals.push(HirLocal {
+            id: inner_id,
+            name: name.to_string(),
+            mutable: info.mutable,
+            mode: if info.mutable {
+                ParamMode::Mut
+            } else {
+                ParamMode::Read
+            },
+            ty: info.ty.clone(),
+            span: info.span,
+        });
+        self.local_origins.push(LocalOrigin::Param);
+        self.local_used.push(true);
+        self.local_written.push(false);
+        self.local_decl_spans.push(info.span);
+        let cap_idx = self.captures.len();
+        self.captures.push(HirCapture {
+            outer_local: info.outer_local,
+            inner_local: inner_id,
+            name: name.to_string(),
+            ty: info.ty,
+            mutable: info.mutable,
+            mutated: false,
+            by_move: self.is_own_closure,
+            span: use_span,
+        });
+        self.capture_by_outer.insert(info.outer_local, cap_idx);
+        Some(inner_id)
+    }
+
+    pub(super) fn is_captured_local(&self, lid: LocalId) -> bool {
+        self.captures.iter().any(|c| c.inner_local == lid)
+    }
+
+    pub(super) fn set_decl_span(&mut self, id: LocalId, span: Span) {
+        if let Some(slot) = self.local_decl_spans.get_mut(id.0) {
+            *slot = span;
+        }
+    }
+
+    pub(super) fn mark_written(&mut self, id: LocalId) {
+        if let Some(slot) = self.local_written.get_mut(id.0) {
+            *slot = true;
+        }
+    }
+
+    pub(super) fn mark_used(&mut self, id: LocalId) {
+        if let Some(slot) = self.local_used.get_mut(id.0) {
+            *slot = true;
+        }
+    }
+}

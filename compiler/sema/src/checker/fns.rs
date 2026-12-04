@@ -1,0 +1,177 @@
+//! Function signature resolution, `main` validation, body checking, and unused-local reporting.
+
+use std::collections::HashMap;
+
+use proto_syntax::Span;
+use proto_syntax::ast::FnDecl;
+
+use crate::diagnostic::SemaError;
+use crate::hir::{HirFn, HirParam};
+use crate::types::{FnId, IntKind, Type};
+
+use super::Checker;
+use super::context::{FnContext, LocalOrigin, ParamSig};
+use super::control_flow::block_always_returns;
+
+impl<'a> Checker<'a> {
+    pub(super) fn resolve_fn_signature(&mut self, fid: FnId, decl: &FnDecl) {
+        let mut seen: HashMap<String, Span> = HashMap::new();
+        let mut params = Vec::with_capacity(decl.params.len());
+
+        for p in &decl.params {
+            if p.name.name != "_" {
+                if let Some(&prev_span) = seen.get(&p.name.name) {
+                    self.errors.push(
+                        SemaError::new(
+                            format!("parameter `{}` is already declared", p.name.name),
+                            p.name.span,
+                        )
+                        .with_secondary(prev_span, "first declared here")
+                        .with_fix("rename one of the parameters"),
+                    );
+                } else {
+                    seen.insert(p.name.name.clone(), p.name.span);
+                }
+            }
+            let ty = self.resolve_type(&p.ty);
+            params.push(ParamSig {
+                mutable: p.mutable,
+                mode: p.mode,
+                name: p.name.name.clone(),
+                ty,
+                span: p.span,
+            });
+        }
+
+        let return_type = match &decl.return_type {
+            Some(rt) => self.resolve_type(rt),
+            None => Type::Void,
+        };
+
+        self.fn_sigs[fid.0].params = params;
+        self.fn_sigs[fid.0].return_type = return_type;
+    }
+
+    pub(super) fn check_main_signature(&mut self, fid: FnId, decl: &FnDecl) {
+        let sig = self.fn_sigs[fid.0].clone();
+        let valid_params = sig.params.is_empty()
+            || (sig.params.len() == 1
+                && !sig.params[0].mutable
+                && (sig.params[0].ty == Type::Env || sig.params[0].ty.is_error()));
+
+        if !valid_params {
+            self.errors.push(
+                SemaError::new(
+                    "`main` can only take no parameters or `env: Env`",
+                    decl.name.span,
+                )
+                .with_fix("write `fn main(env: Env)` or `fn main()`"),
+            );
+        }
+
+        if !matches!(
+            sig.return_type,
+            Type::Void | Type::Int(IntKind::Int) | Type::Error
+        ) {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`main` cannot return `{}`",
+                        self.type_name(&sig.return_type)
+                    ),
+                    decl.return_type
+                        .as_ref()
+                        .map_or(decl.name.span, |t| t.span),
+                )
+                .with_fix("remove the return type, or return `int`"),
+            );
+        }
+    }
+
+    pub(super) fn check_fn_body(&mut self, fid: FnId, decl: &FnDecl) -> HirFn {
+        let sig = self.fn_sigs[fid.0].clone();
+        let mut ctx = FnContext::new(sig.owner, sig.receiver, sig.return_type.clone());
+
+        let mut hir_params = Vec::with_capacity(sig.params.len());
+        for p in &sig.params {
+            let local_id = ctx.declare_with_mode(
+                p.name.clone(),
+                p.mutable,
+                p.mode,
+                p.ty.clone(),
+                p.span,
+                LocalOrigin::Param,
+            );
+            hir_params.push(HirParam {
+                local_id,
+                mutable: p.mutable,
+                mode: p.mode,
+                name: p.name.clone(),
+                ty: p.ty.clone(),
+                span: p.span,
+            });
+        }
+
+        let body = self.check_block(&decl.body, &mut ctx, false);
+
+        if !ctx.reported_implicit_return {
+            self.report_unused_locals(&ctx);
+            if !matches!(sig.return_type, Type::Void | Type::Error) && !block_always_returns(&body)
+            {
+                let ret_name = self.type_name(&sig.return_type);
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`{}` can reach the end without returning a `{ret_name}`",
+                            sig.name
+                        ),
+                        decl.name.span,
+                    )
+                    .with_fix(format!(
+                        "add `return ...` returning `{ret_name}` on every path"
+                    )),
+                );
+            }
+        }
+
+        HirFn {
+            id: fid,
+            vis: sig.vis,
+            owner: sig.owner,
+            name: sig.name,
+            receiver: sig.receiver,
+            params: hir_params,
+            return_type: sig.return_type,
+            locals: ctx.locals,
+            body,
+            span: decl.span,
+        }
+    }
+
+    pub(super) fn report_unused_locals(&mut self, ctx: &FnContext) {
+        for (idx, local) in ctx.locals.iter().enumerate() {
+            if !ctx.local_used[idx]
+                && ctx.local_origins[idx] != LocalOrigin::Param
+                && local.name != "_"
+                && !local.ty.is_error()
+            {
+                let mut err = SemaError::new(
+                    format!("unused local variable `{}`", local.name),
+                    local.span,
+                )
+                .with_fix("name it `_`");
+                if local.name.starts_with('_') {
+                    err = err.with_note("only `_` discards; a leading `_` is part of the name");
+                }
+                if !ctx.local_written[idx] && ctx.local_origins[idx] != LocalOrigin::ForMut {
+                    err = err.with_safe_fix(
+                        ctx.local_decl_spans[idx],
+                        "_",
+                        format!("renamed `{}` to `_`", local.name),
+                    );
+                }
+                self.errors.push(err);
+            }
+        }
+    }
+}

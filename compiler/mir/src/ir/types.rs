@@ -1,0 +1,408 @@
+//! Core MIR types, module/function definitions, and type queries.
+
+use std::collections::HashSet;
+
+use proto_sema::hir::ConstValue;
+use proto_sema::{
+    ConstId, EnumId, FnId, GlobalId, IntKind, ParamMode, Span, StructId, TypeOwner,
+};
+
+use super::stmt::{MirStmt, Terminator};
+
+/// Identifier of a basic block within a MIR function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BlockId(pub usize);
+
+/// Identifier of a local variable, parameter, or temporary within a MIR function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MirLocalId(pub usize);
+
+/// A lowered MIR module ready for checking, lowering, or C code generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirModule {
+    pub file_name: String,
+    pub structs: Vec<MirStruct>,
+    pub enums: Vec<MirEnum>,
+    pub consts: Vec<MirConst>,
+    pub globals: Vec<MirGlobal>,
+    pub functions: Vec<MirFn>,
+    pub entry_fn: Option<FnId>,
+}
+
+/// A lowered top-level mutable global (`Atomic[T]` or `Lock[T]`, `STM-13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirGlobal {
+    pub id: GlobalId,
+    pub name: String,
+    pub ty: MirType,
+    /// Synthesized zero-arg function that evaluates the global's initial value.
+    pub init_fn: FnId,
+}
+
+impl MirModule {
+    /// Returns `true` if `ty` owns nothing and copies freely (`TYP-22`).
+    #[must_use]
+    pub fn is_copy_type(&self, ty: &MirType) -> bool {
+        let mut vs = HashSet::new();
+        let mut ve = HashSet::new();
+        self.is_copy_type_inner(ty, &mut vs, &mut ve)
+    }
+
+    fn is_copy_type_inner(
+        &self,
+        ty: &MirType,
+        vs: &mut HashSet<StructId>,
+        ve: &mut HashSet<EnumId>,
+    ) -> bool {
+        match ty {
+            MirType::Int(_)
+            | MirType::Bool
+            | MirType::String
+            | MirType::Void
+            | MirType::View { .. }
+            | MirType::Ptr(_)
+            | MirType::Env
+            | MirType::Out => true,
+            MirType::List { .. }
+            | MirType::Ref { .. }
+            | MirType::Weak { .. }
+            | MirType::Atomic { .. }
+            | MirType::Lock { .. }
+            | MirType::Fn { .. } => false,
+            MirType::Array { elem, .. } | MirType::Option(elem) => {
+                self.is_copy_type_inner(elem, vs, ve)
+            }
+            MirType::Result { ok, err } => {
+                self.is_copy_type_inner(ok, vs, ve) && self.is_copy_type_inner(err, vs, ve)
+            }
+            MirType::Struct(sid) => {
+                if !vs.insert(*sid) {
+                    return true;
+                }
+                self.structs
+                    .get(sid.0)
+                    .is_none_or(|s| s.fields.iter().all(|f| self.is_copy_type_inner(&f.ty, vs, ve)))
+            }
+            MirType::Enum(eid) => {
+                if !ve.insert(*eid) {
+                    return true;
+                }
+                self.enums.get(eid.0).is_none_or(|e| {
+                    e.variants
+                        .iter()
+                        .all(|v| v.fields.iter().all(|f| self.is_copy_type_inner(&f.ty, vs, ve)))
+                })
+            }
+        }
+    }
+
+    /// Returns `true` if `ty` owns resources that need cleanup on drop (`TYP-18`).
+    #[must_use]
+    pub fn needs_drop(&self, ty: &MirType) -> bool {
+        let mut vs = HashSet::new();
+        let mut ve = HashSet::new();
+        self.needs_drop_inner(ty, &mut vs, &mut ve)
+    }
+
+    fn needs_drop_inner(
+        &self,
+        ty: &MirType,
+        vs: &mut HashSet<StructId>,
+        ve: &mut HashSet<EnumId>,
+    ) -> bool {
+        match ty {
+            MirType::List { .. }
+            | MirType::Ref { .. }
+            | MirType::Weak { .. }
+            | MirType::Fn { .. } => true,
+            MirType::Lock { inner } => self.needs_drop_inner(inner, vs, ve),
+            MirType::Array { elem, .. } | MirType::Option(elem) => {
+                self.needs_drop_inner(elem, vs, ve)
+            }
+            MirType::Result { ok, err } => {
+                self.needs_drop_inner(ok, vs, ve) || self.needs_drop_inner(err, vs, ve)
+            }
+            MirType::Struct(sid) => {
+                if !vs.insert(*sid) {
+                    return false;
+                }
+                self.structs
+                    .get(sid.0)
+                    .is_some_and(|s| s.fields.iter().any(|f| self.needs_drop_inner(&f.ty, vs, ve)))
+            }
+            MirType::Enum(eid) => {
+                if !ve.insert(*eid) {
+                    return false;
+                }
+                self.enums.get(eid.0).is_some_and(|e| {
+                    e.variants
+                        .iter()
+                        .any(|v| v.fields.iter().any(|f| self.needs_drop_inner(&f.ty, vs, ve)))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns `true` if `ty` is a view `[]T` or contains any view transitively (`TYP-09`).
+    #[must_use]
+    pub fn is_view_type(&self, ty: &MirType) -> bool {
+        let mut vs = HashSet::new();
+        let mut ve = HashSet::new();
+        self.is_view_type_inner(ty, &mut vs, &mut ve)
+    }
+
+    fn is_view_type_inner(
+        &self,
+        ty: &MirType,
+        vs: &mut HashSet<StructId>,
+        ve: &mut HashSet<EnumId>,
+    ) -> bool {
+        match ty {
+            MirType::View { .. } => true,
+            MirType::Ptr(inner)
+            | MirType::Array { elem: inner, .. }
+            | MirType::Option(inner)
+            | MirType::List { elem: inner }
+            | MirType::Ref { inner }
+            | MirType::Weak { inner }
+            | MirType::Lock { inner }
+            | MirType::Atomic { inner } => self.is_view_type_inner(inner, vs, ve),
+            MirType::Result { ok, err } => {
+                self.is_view_type_inner(ok, vs, ve) || self.is_view_type_inner(err, vs, ve)
+            }
+            MirType::Struct(sid) => {
+                if !vs.insert(*sid) {
+                    return false;
+                }
+                self.structs
+                    .get(sid.0)
+                    .is_some_and(|s| s.fields.iter().any(|f| self.is_view_type_inner(&f.ty, vs, ve)))
+            }
+            MirType::Enum(eid) => {
+                if !ve.insert(*eid) {
+                    return false;
+                }
+                self.enums.get(eid.0).is_some_and(|e| {
+                    e.variants
+                        .iter()
+                        .any(|v| v.fields.iter().any(|f| self.is_view_type_inner(&f.ty, vs, ve)))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns `true` if struct `sid` is a view struct (`TYP-09`).
+    #[must_use]
+    pub fn is_view_struct(&self, sid: StructId) -> bool {
+        self.is_view_type(&MirType::Struct(sid))
+    }
+}
+
+/// A lowered enum layout (tagged union).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirEnum {
+    pub id: EnumId,
+    pub name: String,
+    pub variants: Vec<MirEnumVariant>,
+}
+
+/// One variant of a lowered MIR enum.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirEnumVariant {
+    pub name: String,
+    pub fields: Vec<MirField>,
+}
+
+/// A lowered struct layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirStruct {
+    pub id: StructId,
+    pub name: String,
+    pub fields: Vec<MirField>,
+}
+
+/// One field of a MIR struct.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirField {
+    pub name: String,
+    pub ty: MirType,
+}
+
+/// A lowered top-level constant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirConst {
+    pub id: ConstId,
+    pub name: String,
+    pub ty: MirType,
+    pub init: MirConstInit,
+}
+
+/// Compile-time constant initializer representable directly in C11.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MirConstInit {
+    Int(i128, IntKind),
+    Bool(bool),
+    String(String),
+    Array {
+        elem_ty: MirType,
+        elems: Vec<MirConstInit>,
+    },
+    ArrayZero {
+        len: usize,
+        elem_ty: MirType,
+    },
+    Struct {
+        struct_id: StructId,
+        fields: Vec<(usize, MirConstInit)>,
+    },
+    EnumVariant {
+        enum_id: EnumId,
+        variant_idx: usize,
+        args: Vec<MirConstInit>,
+    },
+    OptionSome(Box<MirConstInit>),
+    OptionNone,
+    ResultOk(Option<Box<MirConstInit>>),
+    ResultErr(Box<MirConstInit>),
+}
+
+impl MirConstInit {
+    #[must_use]
+    pub fn from_const_value(val: &ConstValue, ty: &MirType) -> Option<Self> {
+        match (val, ty) {
+            (ConstValue::Int(v), MirType::Int(k)) => Some(Self::Int(*v, *k)),
+            (ConstValue::Bool(b), MirType::Bool) => Some(Self::Bool(*b)),
+            (ConstValue::String(s), MirType::String) => Some(Self::String(s.clone())),
+            _ => None,
+        }
+    }
+}
+
+/// One parameter type inside a `MirType::Fn`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MirFnParamType {
+    pub mode: ParamMode,
+    pub ty: MirType,
+}
+
+/// Concrete types in MIR.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum MirType {
+    Int(IntKind),
+    Bool,
+    String,
+    Void,
+    Array { len: usize, elem: Box<MirType> },
+    View { elem: Box<MirType> },
+    /// Growable owned heap list (`[..]T`, `TYP-10`).
+    List { elem: Box<MirType> },
+    /// ARC-managed shared reference (`ref T`, `TYP-19`).
+    Ref { inner: Box<MirType> },
+    /// Non-owning weak reference (`weak T`, `TYP-19`).
+    Weak { inner: Box<MirType> },
+    /// Atomic scalar cell (`Atomic[T]`, `STM-13`).
+    Atomic { inner: Box<MirType> },
+    /// Mutex-guarded interior cell (`Lock[T]`, `STM-13` / `TYP-19`).
+    Lock { inner: Box<MirType> },
+    /// Function or closure value (`fn(...) -> R` or `mut fn(...) -> R`, `EXP-14`).
+    Fn {
+        is_mut: bool,
+        params: Vec<MirFnParamType>,
+        ret: Box<MirType>,
+    },
+    Struct(StructId),
+    Enum(EnumId),
+    Option(Box<MirType>),
+    Result { ok: Box<MirType>, err: Box<MirType> },
+    /// Mutable borrow pointer used for `mut` parameters, `mut self`, and `for mut` bindings.
+    Ptr(Box<MirType>),
+    Env,
+    Out,
+}
+
+impl MirType {
+    #[must_use]
+    pub const fn as_int(&self) -> Option<IntKind> {
+        match self {
+            Self::Int(k) => Some(*k),
+            _ => None,
+        }
+    }
+}
+
+/// Metadata for one captured variable in a synthesized closure function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirClosureCapture {
+    pub local: MirLocalId,
+    pub name: String,
+    pub ty: MirType,
+    pub mutable: bool,
+    pub by_move: bool,
+}
+
+/// A MIR function represented as a control-flow graph of basic blocks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirFn {
+    pub id: FnId,
+    pub name: String,
+    pub owner: Option<TypeOwner>,
+    pub params: Vec<MirLocalId>,
+    /// Passing mode for each entry in `params` (`Read`, `Mut`, or `Own`).
+    pub param_modes: Vec<ParamMode>,
+    pub return_type: MirType,
+    pub locals: Vec<MirLocal>,
+    pub blocks: Vec<BasicBlock>,
+    /// True if synthesized from an arrow closure (`EXP-14`).
+    pub is_closure: bool,
+    /// True if synthesized from an `own (...) => ...` closure.
+    pub is_own_closure: bool,
+    /// Captures passed via the closure environment pointer (empty for normal fns).
+    pub closure_captures: Vec<MirClosureCapture>,
+    /// True if synthesized as a top-level global initializer (`STM-13`).
+    pub is_global_init: bool,
+    /// `(entry_bb, after_bb)` regions for `test assert(...)` statements so `proto-lower`
+    /// can bypass the entire condition evaluation and its checks in non-test builds (`CNT-07`).
+    pub test_assert_regions: Vec<(BlockId, BlockId)>,
+    pub span: Span,
+}
+
+/// A local slot (parameter, user local, or compiler temporary).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirLocal {
+    pub id: MirLocalId,
+    pub name: String,
+    pub ty: MirType,
+    pub is_param: bool,
+    pub is_temp: bool,
+    pub is_mut: bool,
+    pub mode: ParamMode,
+    /// True if `proto-check` classifies this local as ghost (`CNT-05`).
+    pub is_ghost: bool,
+    /// True if this local was bound by `with [mut] name := ...` (`STM-09`).
+    pub is_with_loan: bool,
+    /// True if this local is a read-only borrowed alias (`for`, read-only `with`, non-temp `switch`)
+    /// that does not own its value and cannot be moved out of (`TYP-18`).
+    pub is_borrowed: bool,
+    /// Lexical block depth at declaration (`defer_scopes.len()`); used to prevent inner
+    /// borrowing closures from escaping into outer `mut` locals (`EXP-14`, `TYP-09`).
+    pub scope_depth: u32,
+    /// Original source expression text for compiler temporaries (used in proof reports
+    /// so compiler-made names like `_t6` never leak into user-facing diagnostics).
+    pub source_expr: Option<String>,
+    pub decl_span: Span,
+    pub decl_line: u32,
+}
+
+/// One basic block in a MIR function's CFG.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BasicBlock {
+    pub id: BlockId,
+    pub stmts: Vec<MirStmt>,
+    pub terminator: Terminator,
+    /// 1-based source line of `terminator` (0 if synthetic).
+    pub term_line: u32,
+    /// Exact source span of `terminator` (e.g. `return v`).
+    pub term_span: Span,
+}

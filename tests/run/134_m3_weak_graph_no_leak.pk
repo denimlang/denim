@@ -29,11 +29,11 @@ fn main(env: Env) {
 
         // Verify weak back-pointer upgrades while root is alive.
         back_val := switch child.back.replace(None) {
-        case Some(w): switch w.upgrade() {
-            case Some(r): r.val
-            case None: -1
-        }
-        case None: -2
+            case Some(w): switch w.upgrade() {
+                case Some(r): r.val
+                case None: -1
+            }
+            case None: -2
         }
         // Re-install back-pointer so destructor must tear down the cycle cleanly.
         child.back.set(Some(weak root))
@@ -41,11 +41,11 @@ fn main(env: Env) {
     }
     // Outside the block, all strong refs are dropped; weak upgrade must return None.
     still_alive := switch w_check {
-    case Some(w): switch w.upgrade() {
-        case Some(_): true
-        case None: false
-    }
-    case None: true
+        case Some(w): switch w.upgrade() {
+            case Some(_): true
+            case None: false
+        }
+        case None: true
     }
     assert(!still_alive)
 }

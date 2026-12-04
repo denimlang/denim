@@ -7,7 +7,7 @@ enum E {
 
 fn f(r: Result[int, E]) -> int {
     return switch r {
-    case Ok(v): v
-    case Err(E.Bad(c)): c
+        case Ok(v): v
+        case Err(E.Bad(c)): c
     }
 }

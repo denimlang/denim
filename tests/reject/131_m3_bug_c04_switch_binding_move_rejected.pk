@@ -6,8 +6,8 @@ fn main() {
     xs.push(42)
     opt := Some(xs)
     switch opt {
-    case Some(v):
-        drop_list(own v)
-    case None:
+        case Some(v):
+            drop_list(own v)
+        case None:
     }
 }

@@ -5,8 +5,8 @@ fn main() {
     arr := [1, 2, 3]
     mut opt := some_view(arr)
     switch opt {
-    case Some(t):
-        t[0] = 99
-    case None:
+        case Some(t):
+            t[0] = 99
+        case None:
     }
 }

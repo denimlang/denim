@@ -17,10 +17,10 @@ const ZEROS: [2]int = [2]int{}
 
 fn dir_id(d: Dir) -> int {
     return switch d {
-    case Dir.North: 0
-    case Dir.South: 1
-    case Dir.East: 2
-    case Dir.West: 3
+        case Dir.North: 0
+        case Dir.South: 1
+        case Dir.East: 2
+        case Dir.West: 3
     }
 }
 

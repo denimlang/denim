@@ -148,11 +148,14 @@ fn main(env: Env) {
 }
 
 #[test]
-fn golden_report_full_short_and_single_location() {
-    let dir = std::env::temp_dir().join(format!("proto-driver-report-golden-{}", std::process::id()));
+fn golden_report_s13_full_short_and_single_location() {
+    let dir = std::env::temp_dir().join(format!(
+        "proto-driver-report-golden-s13-{}",
+        std::process::id()
+    ));
     fs::create_dir_all(&dir).expect("create temp dir");
 
-    // 1. Canonical s13.pk example from contracts.md §5 point 6.
+    // Canonical s13.pk example from contracts.md §5 point 6.
     let s13_path = dir.join("s13.pk");
     let s13_src = "\
 fn get(xs: []int, i: int) -> int {
@@ -168,7 +171,6 @@ fn main() {
 ";
     fs::write(&s13_path, s13_src).expect("write s13.pk");
 
-    // Full report
     let full = Command::new(env!("CARGO_BIN_EXE_proto"))
         .current_dir(&dir)
         .args(["report", "s13.pk"])
@@ -193,7 +195,6 @@ s13.pk: 1 check, 0 proved, 1 runs at runtime
 "
     );
 
-    // `--short` report
     let short = Command::new(env!("CARGO_BIN_EXE_proto"))
         .current_dir(&dir)
         .args(["report", "--short", "s13.pk"])
@@ -212,7 +213,6 @@ details: proto report s13.pk:3:16
 "
     );
 
-    // Single-check `file.pk:line:col`
     let single = Command::new(env!("CARGO_BIN_EXE_proto"))
         .current_dir(&dir)
         .args(["report", "s13.pk:3:16"])
@@ -236,8 +236,19 @@ check: `xs[i]` runs at runtime
 "
     );
 
-    // 2. Multi-check file: plurals (`2 checks`, `2 run at runtime`), multi-fn `--short` grouping,
-    //    and omitting `fix:` when no obvious single fix exists (unbounded `a + b` overflow).
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn golden_report_multi_check_plurals_and_omitted_fix() {
+    let dir = std::env::temp_dir().join(format!(
+        "proto-driver-report-golden-multi-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("create temp dir");
+
+    // Multi-check file: plurals (`3 checks`, `3 run at runtime`), multi-fn `--short` grouping,
+    // and omitting `fix:` when no obvious single fix exists (unbounded `a + b` overflow).
     let multi_path = dir.join("multi.pk");
     let multi_src = "\
 fn add(a: int, b: int) -> int {

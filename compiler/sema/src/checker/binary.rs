@@ -1,0 +1,505 @@
+//! Binary expression type-checking, integer pair widening, and equality checks.
+
+use proto_syntax::Span;
+use proto_syntax::ast::{BinaryOp, Expr};
+
+use crate::diagnostic::SemaError;
+use crate::hir::{HirExpr, HirExprKind, contains_fn_or_sync_type};
+use crate::types::{IntKind, Type};
+
+use super::Checker;
+use super::context::FnContext;
+use super::expr::{
+    choose_literal_target, hir_error, is_untyped_int_expr, literal_fits_kind,
+    needs_expected_type_hint, wrap_widen,
+};
+
+impl<'a> Checker<'a> {
+    pub(super) fn check_binary_expr(
+        &mut self,
+        op: BinaryOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        match op {
+            BinaryOp::And | BinaryOp::Or => self.check_logical_binary(op, lhs, rhs, span, ctx),
+            BinaryOp::Shl | BinaryOp::Shr => {
+                self.check_shift_binary(op, lhs, rhs, span, expected, ctx)
+            }
+            BinaryOp::Add
+            | BinaryOp::Sub
+            | BinaryOp::Mul
+            | BinaryOp::Div
+            | BinaryOp::Rem
+            | BinaryOp::BitAnd
+            | BinaryOp::BitOr
+            | BinaryOp::BitXor => self.check_arith_binary(op, lhs, rhs, span, expected, ctx),
+            BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
+                let (h_lhs, h_rhs, res_ty) = self.check_int_pair(lhs, rhs, None, op.as_str(), ctx);
+                if res_ty.is_error() {
+                    return hir_error(span);
+                }
+                HirExpr {
+                    kind: HirExprKind::Binary {
+                        op,
+                        lhs: Box::new(h_lhs),
+                        rhs: Box::new(h_rhs),
+                    },
+                    ty: Type::Bool,
+                    span,
+                }
+            }
+            BinaryOp::Eq | BinaryOp::NotEq => self.check_equality_binary(op, lhs, rhs, span, ctx),
+        }
+    }
+
+    fn check_logical_binary(
+        &mut self,
+        op: BinaryOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let h_lhs = self.check_expr(lhs, Some(&Type::Bool), ctx);
+        let h_rhs = self.check_expr(rhs, Some(&Type::Bool), ctx);
+        let mut had_err = h_lhs.ty.is_error() || h_rhs.ty.is_error();
+        if !h_lhs.ty.is_error() && !h_lhs.ty.is_never() && h_lhs.ty != Type::Bool {
+            had_err = true;
+            let found = self.type_name(&h_lhs.ty);
+            self.errors.push(
+                SemaError::new(
+                    format!("`{}` expects `bool`, got `{found}`", op.as_str()),
+                    lhs.span,
+                )
+                .with_fix("use a `bool` expression"),
+            );
+        }
+        if !h_rhs.ty.is_error() && !h_rhs.ty.is_never() && h_rhs.ty != Type::Bool {
+            had_err = true;
+            let found = self.type_name(&h_rhs.ty);
+            self.errors.push(
+                SemaError::new(
+                    format!("`{}` expects `bool`, got `{found}`", op.as_str()),
+                    rhs.span,
+                )
+                .with_fix("use a `bool` expression"),
+            );
+        }
+        if had_err {
+            return hir_error(span);
+        }
+        let res_ty = if h_lhs.ty.is_never() {
+            Type::Never
+        } else {
+            Type::Bool
+        };
+        HirExpr {
+            kind: HirExprKind::Binary {
+                op,
+                lhs: Box::new(h_lhs),
+                rhs: Box::new(h_rhs),
+            },
+            ty: res_ty,
+            span,
+        }
+    }
+
+    fn check_shift_binary(
+        &mut self,
+        op: BinaryOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let hint = expected.and_then(Type::as_int);
+        let mut h_lhs = self.check_expr(lhs, hint.map(Type::Int).as_ref(), ctx);
+        let h_rhs = self.check_expr(rhs, None, ctx);
+
+        if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
+            return hir_error(span);
+        }
+        if h_lhs.ty.is_never() || h_rhs.ty.is_never() {
+            return HirExpr {
+                kind: HirExprKind::Binary {
+                    op,
+                    lhs: Box::new(h_lhs),
+                    rhs: Box::new(h_rhs),
+                },
+                ty: Type::Never,
+                span,
+            };
+        }
+        let Some(lhs_k) = h_lhs.ty.as_int() else {
+            let found = self.type_name(&h_lhs.ty);
+            self.errors.push(SemaError::new(
+                format!(
+                    "`{}` expects an integer on the left, got `{found}`",
+                    op.as_str()
+                ),
+                lhs.span,
+            ));
+            return hir_error(span);
+        };
+        if h_rhs.ty.as_int().is_none() {
+            let found = self.type_name(&h_rhs.ty);
+            self.errors.push(SemaError::new(
+                format!("shift count must be an integer, got `{found}`"),
+                rhs.span,
+            ));
+            return hir_error(span);
+        }
+
+        // Destination-directed widening before shifting:
+        // e.g. `self.hold |= input[pos] << count` widens `u8` to `u32` before `<<`.
+        let result_k = if let Some(dst) = hint
+            && lhs_k != dst
+            && lhs_k.can_widen_to(dst)
+        {
+            h_lhs = wrap_widen(h_lhs, lhs_k, dst);
+            dst
+        } else {
+            lhs_k
+        };
+
+        if !self.check_const_shift_count(result_k, &h_rhs) {
+            return hir_error(span);
+        }
+        if op == BinaryOp::Shl
+            && !result_k.is_wrapping()
+            && let (Some(a), Some(shift)) = (
+                self.eval_hir_const_int(&h_lhs),
+                self.eval_hir_const_int(&h_rhs),
+            )
+            && let Ok(sh) = u32::try_from(shift)
+            && !a.checked_shl(sh).is_some_and(|v| result_k.fits_i128(v))
+        {
+            self.report_const_overflow(result_k, span);
+            return hir_error(span);
+        }
+
+        HirExpr {
+            kind: HirExprKind::Binary {
+                op,
+                lhs: Box::new(h_lhs),
+                rhs: Box::new(h_rhs),
+            },
+            ty: Type::Int(result_k),
+            span,
+        }
+    }
+
+    fn check_arith_binary(
+        &mut self,
+        op: BinaryOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let hint = expected.and_then(Type::as_int);
+        let (h_lhs, h_rhs, res_ty) = self.check_int_pair(lhs, rhs, hint, op.as_str(), ctx);
+        if res_ty.is_error() {
+            return hir_error(span);
+        }
+
+        if matches!(op, BinaryOp::Div | BinaryOp::Rem)
+            && self.eval_hir_const_int(&h_rhs) == Some(0)
+        {
+            let msg = if op == BinaryOp::Div {
+                "division by zero"
+            } else {
+                "remainder by zero"
+            };
+            self.errors
+                .push(SemaError::new(msg, rhs.span).with_fix("use a non-zero divisor"));
+            return hir_error(span);
+        }
+
+        if let Some(res_k) = res_ty.as_int()
+            && !res_k.is_wrapping()
+            && matches!(
+                op,
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem
+            )
+            && let (Some(a), Some(b)) = (
+                self.eval_hir_const_int(&h_lhs),
+                self.eval_hir_const_int(&h_rhs),
+            )
+        {
+            let folded = match op {
+                BinaryOp::Add => a.checked_add(b),
+                BinaryOp::Sub => a.checked_sub(b),
+                BinaryOp::Mul => a.checked_mul(b),
+                BinaryOp::Div => {
+                    if res_k.is_signed() && a == res_k.min_value() && b == -1 {
+                        None
+                    } else {
+                        a.checked_div(b)
+                    }
+                }
+                BinaryOp::Rem => {
+                    if res_k.is_signed() && a == res_k.min_value() && b == -1 {
+                        None
+                    } else {
+                        a.checked_rem(b)
+                    }
+                }
+                _ => None,
+            };
+            if !folded.is_some_and(|v| res_k.fits_i128(v)) {
+                self.report_const_overflow(res_k, span);
+                return hir_error(span);
+            }
+        }
+
+        HirExpr {
+            kind: HirExprKind::Binary {
+                op,
+                lhs: Box::new(h_lhs),
+                rhs: Box::new(h_rhs),
+            },
+            ty: res_ty,
+            span,
+        }
+    }
+
+    fn check_equality_binary(
+        &mut self,
+        op: BinaryOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let (mut h_lhs, mut h_rhs) = self.check_equality_operands(lhs, rhs, ctx);
+
+        if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
+            return hir_error(span);
+        }
+        if h_lhs.ty.is_never() || h_rhs.ty.is_never() {
+            return HirExpr {
+                kind: HirExprKind::Binary {
+                    op,
+                    lhs: Box::new(h_lhs),
+                    rhs: Box::new(h_rhs),
+                },
+                ty: Type::Never,
+                span,
+            };
+        }
+
+        if let (Some(lk), Some(rk)) = (h_lhs.ty.as_int(), h_rhs.ty.as_int()) {
+            if let Some(common) = IntKind::common_widened(lk, rk) {
+                if lk != common {
+                    h_lhs = wrap_widen(h_lhs, lk, common);
+                }
+                if rk != common {
+                    h_rhs = wrap_widen(h_rhs, rk, common);
+                }
+            } else {
+                let rhs_text = self.slice(rhs.span);
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "cannot compare `{}` and `{}` directly",
+                            lk.name(),
+                            rk.name()
+                        ),
+                        span,
+                    )
+                    .with_fix(format!(
+                        "convert one side first, e.g. `{}({rhs_text})`",
+                        lk.name()
+                    )),
+                );
+                return hir_error(span);
+            }
+        } else if h_lhs.ty != h_rhs.ty {
+            let lt = self.type_name(&h_lhs.ty);
+            let rt = self.type_name(&h_rhs.ty);
+            self.errors
+                .push(SemaError::new(format!("cannot compare `{lt}` and `{rt}`"), span));
+            return hir_error(span);
+        } else if h_lhs.ty.is_capability() || h_lhs.ty == Type::Void {
+            let lt = self.type_name(&h_lhs.ty);
+            self.errors.push(SemaError::new(
+                format!("values of type `{lt}` cannot be compared"),
+                span,
+            ));
+            return hir_error(span);
+        } else if let Some(kind_desc) =
+            contains_fn_or_sync_type(&h_lhs.ty, &self.struct_defs, &self.enum_defs)
+        {
+            let fix = if kind_desc == "function or closure" {
+                "remove the equality comparison on functions or closures"
+            } else {
+                "compare the inner values using `.get()` or `.load()`"
+            };
+            self.errors.push(
+                SemaError::new(
+                    format!("values of {kind_desc} type cannot be compared with `==` or `!=`"),
+                    span,
+                )
+                .with_fix(fix),
+            );
+            return hir_error(span);
+        }
+
+        HirExpr {
+            kind: HirExprKind::Binary {
+                op,
+                lhs: Box::new(h_lhs),
+                rhs: Box::new(h_rhs),
+            },
+            ty: Type::Bool,
+            span,
+        }
+    }
+
+    fn check_equality_operands(
+        &mut self,
+        lhs: &Expr,
+        rhs: &Expr,
+        ctx: &mut FnContext,
+    ) -> (HirExpr, HirExpr) {
+        let lhs_needs_hint = is_untyped_int_expr(lhs) || needs_expected_type_hint(lhs);
+        let rhs_needs_hint = is_untyped_int_expr(rhs) || needs_expected_type_hint(rhs);
+
+        if lhs_needs_hint && !rhs_needs_hint {
+            let r = self.check_expr(rhs, None, ctx);
+            let l = if let Some(k) = r.ty.as_int() {
+                if literal_fits_kind(lhs, k) {
+                    self.check_expr(lhs, Some(&Type::Int(k)), ctx)
+                } else {
+                    self.check_expr(lhs, None, ctx)
+                }
+            } else if needs_expected_type_hint(lhs) {
+                self.check_expr(lhs, Some(&r.ty), ctx)
+            } else {
+                self.check_expr(lhs, None, ctx)
+            };
+            (l, r)
+        } else if rhs_needs_hint && !lhs_needs_hint {
+            let l = self.check_expr(lhs, None, ctx);
+            let r = if let Some(k) = l.ty.as_int() {
+                if literal_fits_kind(rhs, k) {
+                    self.check_expr(rhs, Some(&Type::Int(k)), ctx)
+                } else {
+                    self.check_expr(rhs, None, ctx)
+                }
+            } else if needs_expected_type_hint(rhs) {
+                self.check_expr(rhs, Some(&l.ty), ctx)
+            } else {
+                self.check_expr(rhs, None, ctx)
+            };
+            (l, r)
+        } else {
+            (
+                self.check_expr(lhs, None, ctx),
+                self.check_expr(rhs, None, ctx),
+            )
+        }
+    }
+
+    /// Type-checks two integer operands, applying untyped literal adoption and
+    /// destination-directed widening when `hint` is provided.
+    pub(super) fn check_int_pair(
+        &mut self,
+        lhs: &Expr,
+        rhs: &Expr,
+        hint: Option<IntKind>,
+        op_desc: &str,
+        ctx: &mut FnContext,
+    ) -> (HirExpr, HirExpr, Type) {
+        let lhs_untyped = is_untyped_int_expr(lhs);
+        let rhs_untyped = is_untyped_int_expr(rhs);
+        let hint_ty = hint.map(Type::Int);
+
+        let (mut h_lhs, mut h_rhs) = if lhs_untyped && rhs_untyped {
+            let l = self.check_expr(lhs, hint_ty.as_ref(), ctx);
+            let r = self.check_expr(rhs, hint_ty.as_ref(), ctx);
+            (l, r)
+        } else if lhs_untyped {
+            let r = self.check_expr(rhs, hint_ty.as_ref(), ctx);
+            let target_k = choose_literal_target(lhs, r.ty.as_int(), hint);
+            let l = self.check_expr(lhs, target_k.map(Type::Int).as_ref(), ctx);
+            (l, r)
+        } else if rhs_untyped {
+            let l = self.check_expr(lhs, hint_ty.as_ref(), ctx);
+            let target_k = choose_literal_target(rhs, l.ty.as_int(), hint);
+            let r = self.check_expr(rhs, target_k.map(Type::Int).as_ref(), ctx);
+            (l, r)
+        } else {
+            let l = self.check_expr(lhs, hint_ty.as_ref(), ctx);
+            let r = self.check_expr(rhs, hint_ty.as_ref(), ctx);
+            (l, r)
+        };
+
+        if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
+            return (h_lhs, h_rhs, Type::Error);
+        }
+        if h_lhs.ty.is_never() || h_rhs.ty.is_never() {
+            return (h_lhs, h_rhs, Type::Never);
+        }
+
+        let Some(lk) = h_lhs.ty.as_int() else {
+            let found = self.type_name(&h_lhs.ty);
+            self.errors.push(SemaError::new(
+                format!("`{op_desc}` expects integers, got `{found}`"),
+                lhs.span,
+            ));
+            return (h_lhs, h_rhs, Type::Error);
+        };
+        let Some(rk) = h_rhs.ty.as_int() else {
+            let found = self.type_name(&h_rhs.ty);
+            self.errors.push(SemaError::new(
+                format!("`{op_desc}` expects integers, got `{found}`"),
+                rhs.span,
+            ));
+            return (h_lhs, h_rhs, Type::Error);
+        };
+
+        // Destination-directed widening: if both sides widen losslessly into `hint`, widen both.
+        let target = if let Some(dst) = hint
+            && lk.can_widen_to(dst)
+            && rk.can_widen_to(dst)
+        {
+            dst
+        } else if let Some(common) = IntKind::common_widened(lk, rk) {
+            common
+        } else {
+            let rhs_text = self.slice(rhs.span);
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "cannot mix `{}` and `{}` with `{op_desc}`",
+                        lk.name(),
+                        rk.name()
+                    ),
+                    lhs.span.merge(rhs.span),
+                )
+                .with_fix(format!(
+                    "convert one side first, e.g. `{}({rhs_text})`",
+                    lk.name()
+                )),
+            );
+            return (h_lhs, h_rhs, Type::Error);
+        };
+
+        if lk != target {
+            h_lhs = wrap_widen(h_lhs, lk, target);
+        }
+        if rk != target {
+            h_rhs = wrap_widen(h_rhs, rk, target);
+        }
+
+        (h_lhs, h_rhs, Type::Int(target))
+    }
+}

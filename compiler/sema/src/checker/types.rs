@@ -1,0 +1,587 @@
+//! Type expression resolution and container/capability validity rules.
+
+use std::collections::HashSet;
+
+use proto_syntax::Span;
+use proto_syntax::ast::{Expr, FnType, GenericType, Ident, TypeExpr, TypeKind};
+
+use crate::diagnostic::SemaError;
+use crate::hir::{HirEnum, HirStruct, is_view_type};
+use crate::types::{EnumId, FnParamType, IntKind, StructId, Type, TypeOwner};
+
+use super::Checker;
+
+impl<'a> Checker<'a> {
+    pub(super) fn resolve_type(&mut self, ty_expr: &TypeExpr) -> Type {
+        self.resolve_type_inner(ty_expr, false)
+    }
+
+    pub(super) fn resolve_type_inner(&mut self, ty_expr: &TypeExpr, allow_void: bool) -> Type {
+        match &ty_expr.kind {
+            TypeKind::Named(ident) => self.resolve_named_type(ident, allow_void),
+            TypeKind::Generic(gty) => self.resolve_generic_type(gty, ty_expr.span),
+            TypeKind::View { elem } => self.wrap_resolved_type(elem, Type::View),
+            TypeKind::List { elem } => self.wrap_resolved_type(elem, Type::List),
+            TypeKind::Ref { inner } => self.wrap_resolved_type(inner, Type::Ref),
+            TypeKind::Weak { inner } => self.wrap_resolved_type(inner, Type::Weak),
+            TypeKind::Fn(ft) => self.resolve_fn_type(ft),
+            TypeKind::Array { len, elem } => self.resolve_array_type(len, elem),
+        }
+    }
+
+    fn wrap_resolved_type(&mut self, inner: &TypeExpr, wrap: fn(Box<Type>) -> Type) -> Type {
+        let resolved = self.resolve_type_inner(inner, false);
+        if resolved.is_error() {
+            Type::Error
+        } else {
+            wrap(Box::new(resolved))
+        }
+    }
+
+    fn resolve_named_type(&mut self, ident: &Ident, allow_void: bool) -> Type {
+        if let Some(int_k) = IntKind::from_name(&ident.name) {
+            return Type::Int(int_k);
+        }
+        match ident.name.as_str() {
+            "bool" => Type::Bool,
+            "string" => Type::String,
+            "Env" => Type::Env,
+            "Out" => Type::Out,
+            "void" => {
+                if allow_void {
+                    Type::Void
+                } else {
+                    self.errors.push(
+                        SemaError::new(
+                            "`void` can only be used as the success type in `Result[void, E]`",
+                            ident.span,
+                        )
+                        .with_fix("omit the return type if the function returns nothing, or use `Result[void, E]`"),
+                    );
+                    Type::Error
+                }
+            }
+            "Option" => {
+                self.errors.push(
+                    SemaError::new("`Option` needs a type argument", ident.span)
+                        .with_fix("write `Option[T]`"),
+                );
+                Type::Error
+            }
+            "Result" => {
+                self.errors.push(
+                    SemaError::new("`Result` needs two type arguments", ident.span)
+                        .with_fix("write `Result[T, E]`"),
+                );
+                Type::Error
+            }
+            "Atomic" => {
+                self.errors.push(
+                    SemaError::new("`Atomic` needs a type argument", ident.span)
+                        .with_fix("write `Atomic[int]`"),
+                );
+                Type::Error
+            }
+            "Lock" => {
+                self.errors.push(
+                    SemaError::new("`Lock` needs a type argument", ident.span)
+                        .with_fix("write `Lock[T]`"),
+                );
+                Type::Error
+            }
+            "AllocError" => Type::Enum(self.ensure_alloc_error_enum()),
+            other => {
+                if let Some(&sid) = self.struct_map.get(other) {
+                    Type::Struct(sid)
+                } else if let Some(&eid) = self.enum_map.get(other) {
+                    Type::Enum(eid)
+                } else {
+                    self.errors.push(
+                        SemaError::new(format!("unknown type `{other}`"), ident.span).with_fix(
+                            format!(
+                                "define `struct {other} {{ ... }}` or `enum {other} {{ ... }}`, or check the spelling"
+                            ),
+                        ),
+                    );
+                    Type::Error
+                }
+            }
+        }
+    }
+
+    fn resolve_generic_type(&mut self, gty: &GenericType, span: Span) -> Type {
+        match gty.name.name.as_str() {
+            "Option" => {
+                if !self.check_generic_arity("Option", 1, gty.args.len(), "Option[T]", span) {
+                    return Type::Error;
+                }
+                self.wrap_resolved_type(&gty.args[0], Type::Option)
+            }
+            "Result" => {
+                if !self.check_generic_arity("Result", 2, gty.args.len(), "Result[T, E]", span) {
+                    return Type::Error;
+                }
+                let ok = self.resolve_type_inner(&gty.args[0], true);
+                let err = self.resolve_type_inner(&gty.args[1], false);
+                if ok.is_error() || err.is_error() {
+                    Type::Error
+                } else {
+                    Type::Result {
+                        ok: Box::new(ok),
+                        err: Box::new(err),
+                    }
+                }
+            }
+            "Atomic" => {
+                if !self.check_generic_arity("Atomic", 1, gty.args.len(), "Atomic[int]", span) {
+                    return Type::Error;
+                }
+                let inner = self.resolve_type_inner(&gty.args[0], false);
+                if inner.is_error() {
+                    Type::Error
+                } else if matches!(inner, Type::Int(_) | Type::Bool) {
+                    Type::Atomic(Box::new(inner))
+                } else {
+                    let name = self.type_name(&inner);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("`Atomic` only supports integer types and `bool`, got `{name}`"),
+                            gty.args[0].span,
+                        )
+                        .with_fix(format!("use `Lock[{name}]` for non-scalar shared state")),
+                    );
+                    Type::Error
+                }
+            }
+            "Lock" => {
+                if !self.check_generic_arity("Lock", 1, gty.args.len(), "Lock[T]", span) {
+                    return Type::Error;
+                }
+                self.wrap_resolved_type(&gty.args[0], Type::Lock)
+            }
+            other => {
+                self.errors.push(
+                    SemaError::new(format!("`{other}` does not take type arguments"), span)
+                        .with_fix(format!(
+                            "write `{other}` without `[...]`; only `Option[T]`, `Result[T, E]`, `Atomic[T]`, and `Lock[T]` take type arguments"
+                        )),
+                );
+                Type::Error
+            }
+        }
+    }
+
+    fn check_generic_arity(
+        &mut self,
+        name: &str,
+        expected: usize,
+        got: usize,
+        example: &str,
+        span: Span,
+    ) -> bool {
+        if got == expected {
+            return true;
+        }
+        let noun = if expected == 1 {
+            "argument"
+        } else {
+            "arguments"
+        };
+        self.errors.push(
+            SemaError::new(
+                format!("`{name}` takes {expected} type {noun}, but got {got}"),
+                span,
+            )
+            .with_fix(format!("write `{example}`")),
+        );
+        false
+    }
+
+    fn resolve_fn_type(&mut self, ft: &FnType) -> Type {
+        let mut params = Vec::with_capacity(ft.params.len());
+        let mut had_err = false;
+        for p in &ft.params {
+            let pty = self.resolve_type_inner(&p.ty, false);
+            if pty.is_error() {
+                had_err = true;
+            }
+            params.push(FnParamType {
+                mode: p.mode,
+                ty: pty,
+            });
+        }
+        let ret = match &ft.return_type {
+            Some(rt) => self.resolve_type_inner(rt, true),
+            None => Type::Void,
+        };
+        if had_err || ret.is_error() {
+            Type::Error
+        } else {
+            Type::Fn {
+                is_mut: ft.is_mut,
+                params,
+                ret: Box::new(ret),
+            }
+        }
+    }
+
+    fn resolve_array_type(&mut self, len: &Expr, elem: &TypeExpr) -> Type {
+        let elem_ty = self.resolve_type_inner(elem, false);
+        let Some(n) = self.try_eval_const_int(len, None) else {
+            self.errors.push(
+                SemaError::new("array length must be known at compile time", len.span)
+                    .with_fix("use a number or `const` expression"),
+            );
+            return Type::Error;
+        };
+        if n < 0 {
+            self.errors.push(
+                SemaError::new(format!("array length cannot be negative (`{n}`)"), len.span)
+                    .with_fix("use `0` or a positive integer"),
+            );
+            return Type::Error;
+        }
+        let Ok(len_usize) = usize::try_from(n) else {
+            self.errors.push(
+                SemaError::new(format!("array length `{n}` is too large"), len.span)
+                    .with_fix("use a smaller array length"),
+            );
+            return Type::Error;
+        };
+        if elem_ty.is_error() {
+            Type::Error
+        } else {
+            Type::Array {
+                len: len_usize,
+                elem: Box::new(elem_ty),
+            }
+        }
+    }
+
+    /// Ensures `[..]T`, `ref T`, `weak T`, `Lock[T]`, `enum`, and `[N]T` in struct/enum definitions
+    /// never hold views (including view structs) or capabilities (`TYP-09`, `TYP-10`, `TYP-19`).
+    pub(super) fn check_storable_container_fields(&mut self) {
+        let mut checks: Vec<(Span, Type)> = Vec::new();
+        let mut enum_view_checks: Vec<(Span, Type)> = Vec::new();
+        for s in &self.struct_defs {
+            for f in &s.fields {
+                checks.push((f.span, f.ty.clone()));
+            }
+        }
+        for e in &self.enum_defs {
+            for v in &e.variants {
+                for f in &v.fields {
+                    checks.push((f.span, f.ty.clone()));
+                    enum_view_checks.push((f.span, f.ty.clone()));
+                }
+            }
+        }
+        for (span, ty) in checks {
+            self.check_type_container_rules(&ty, span);
+        }
+        for (span, ty) in enum_view_checks {
+            if is_view_type(&ty, &self.struct_defs, &self.enum_defs) {
+                let name = self.type_name(&ty);
+                self.errors.push(
+                    SemaError::new(
+                        format!("enum variant cannot store view type `{name}`"),
+                        span,
+                    )
+                    .with_note("views are temporary borrows and cannot be stored in enums")
+                    .with_fix("use an owned type instead of a view, or use `Option[[]T]`"),
+                );
+            }
+        }
+    }
+
+    pub(super) fn type_can_reach_mut_fn(
+        &self,
+        ty: &Type,
+        seen_mut: bool,
+        visiting: &mut HashSet<(TypeOwner, bool)>,
+    ) -> bool {
+        match ty {
+            Type::Weak(_) => false,
+            Type::Fn { .. } => seen_mut,
+            Type::Lock(inner) | Type::Atomic(inner) => {
+                self.type_can_reach_mut_fn(inner, true, visiting)
+            }
+            Type::Ref(inner)
+            | Type::List(inner)
+            | Type::Array { elem: inner, .. }
+            | Type::Option(inner)
+            | Type::View(inner) => self.type_can_reach_mut_fn(inner, seen_mut, visiting),
+            Type::Result { ok, err } => {
+                self.type_can_reach_mut_fn(ok, seen_mut, visiting)
+                    || self.type_can_reach_mut_fn(err, seen_mut, visiting)
+            }
+            Type::Struct(sid) => {
+                if !visiting.insert((TypeOwner::Struct(*sid), seen_mut)) {
+                    return false;
+                }
+                self.struct_defs[sid.0]
+                    .fields
+                    .iter()
+                    .any(|f| self.type_can_reach_mut_fn(&f.ty, seen_mut, visiting))
+            }
+            Type::Enum(eid) => {
+                if !visiting.insert((TypeOwner::Enum(*eid), seen_mut)) {
+                    return false;
+                }
+                self.enum_defs[eid.0].variants.iter().any(|v| {
+                    v.fields
+                        .iter()
+                        .any(|f| self.type_can_reach_mut_fn(&f.ty, seen_mut, visiting))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns true if cloning `ty` by value would shallow-copy a `fn(...)` closure environment
+    /// (closures behind `ref` are safe because cloning `ref` only bumps the refcount).
+    pub(super) fn type_contains_unboxed_fn(&self, ty: &Type) -> bool {
+        let mut visiting = HashSet::new();
+        self.type_contains_unboxed_fn_inner(ty, &mut visiting)
+    }
+
+    fn type_contains_unboxed_fn_inner(
+        &self,
+        ty: &Type,
+        visiting: &mut HashSet<TypeOwner>,
+    ) -> bool {
+        match ty {
+            Type::Fn { .. } => true,
+            Type::Ref(_) | Type::Weak(_) => false,
+            Type::List(inner)
+            | Type::Array { elem: inner, .. }
+            | Type::Option(inner)
+            | Type::View(inner)
+            | Type::Lock(inner)
+            | Type::Atomic(inner) => self.type_contains_unboxed_fn_inner(inner, visiting),
+            Type::Result { ok, err } => {
+                self.type_contains_unboxed_fn_inner(ok, visiting)
+                    || self.type_contains_unboxed_fn_inner(err, visiting)
+            }
+            Type::Struct(sid) => {
+                if !visiting.insert(TypeOwner::Struct(*sid)) {
+                    return false;
+                }
+                self.struct_defs[sid.0]
+                    .fields
+                    .iter()
+                    .any(|f| self.type_contains_unboxed_fn_inner(&f.ty, visiting))
+            }
+            Type::Enum(eid) => {
+                if !visiting.insert(TypeOwner::Enum(*eid)) {
+                    return false;
+                }
+                self.enum_defs[eid.0].variants.iter().any(|v| {
+                    v.fields
+                        .iter()
+                        .any(|f| self.type_contains_unboxed_fn_inner(&f.ty, visiting))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn check_type_container_rules(&mut self, ty: &Type, span: Span) {
+        match ty {
+            Type::List(inner) => {
+                if is_view_type(inner, &self.struct_defs, &self.enum_defs) {
+                    let name = self.type_name(inner);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("list `[..]{name}` cannot store view type `{name}`"),
+                            span,
+                        )
+                        .with_note("views are temporary borrows and cannot be stored in owned containers")
+                        .with_fix("use an owned type instead of a view"),
+                    );
+                } else if contains_capability(inner, &self.struct_defs, &self.enum_defs) {
+                    self.errors.push(
+                        SemaError::new("list `[..]T` cannot store a capability", span)
+                            .with_fix("pass capabilities explicitly as parameters"),
+                    );
+                } else {
+                    self.check_type_container_rules(inner, span);
+                }
+            }
+            Type::Ref(inner) => self.check_ref_or_weak_container_rules(inner, true, span),
+            Type::Weak(inner) => self.check_ref_or_weak_container_rules(inner, false, span),
+            Type::Lock(inner) => {
+                if is_view_type(inner, &self.struct_defs, &self.enum_defs) {
+                    let name = self.type_name(inner);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("`Lock[{name}]` cannot store view type `{name}`"),
+                            span,
+                        )
+                        .with_fix("use an owned type inside `Lock`"),
+                    );
+                } else if contains_capability(inner, &self.struct_defs, &self.enum_defs) {
+                    self.errors.push(
+                        SemaError::new("`Lock` cannot store a capability", span)
+                            .with_fix("pass capabilities explicitly as parameters"),
+                    );
+                } else {
+                    self.check_type_container_rules(inner, span);
+                }
+            }
+            Type::Array { elem, .. } => {
+                if is_view_type(elem, &self.struct_defs, &self.enum_defs) {
+                    let name = self.type_name(elem);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("array cannot store view type `{name}`"),
+                            span,
+                        )
+                        .with_note("views are temporary borrows and cannot be stored in arrays")
+                        .with_fix("use an owned type instead of a view"),
+                    );
+                } else {
+                    self.check_type_container_rules(elem, span);
+                }
+            }
+            Type::View(elem) | Type::Option(elem) => {
+                self.check_type_container_rules(elem, span);
+            }
+            Type::Result { ok, err } => {
+                self.check_type_container_rules(ok, span);
+                self.check_type_container_rules(err, span);
+            }
+            _ => {}
+        }
+    }
+
+    fn check_ref_or_weak_container_rules(&mut self, inner: &Type, is_ref: bool, span: Span) {
+        let kw = if is_ref { "ref" } else { "weak" };
+        if is_view_type(inner, &self.struct_defs, &self.enum_defs) {
+            let name = self.type_name(inner);
+            self.errors.push(
+                SemaError::new(
+                    format!("`{kw} {name}` cannot store view type `{name}`"),
+                    span,
+                )
+                .with_note("views are temporary borrows and cannot be stored in `ref` or `weak`")
+                .with_fix("use an owned type instead of a view"),
+            );
+        } else if contains_capability(inner, &self.struct_defs, &self.enum_defs) {
+            self.errors.push(
+                SemaError::new(format!("`{kw}` cannot store a capability"), span)
+                    .with_fix("pass capabilities explicitly as parameters"),
+            );
+        } else if is_ref && self.type_can_reach_mut_fn(inner, false, &mut HashSet::new()) {
+            let name = self.type_name(inner);
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`ref {name}` can form a reference cycle through `Lock` and a closure (`fn(...)`) that would leak memory"
+                    ),
+                    span,
+                )
+                .with_note("an `own` closure inside a `Lock` can capture this `ref` and keep it alive forever")
+                .with_fix("break the cycle with `weak` or store nodes in a `Pool`"),
+            );
+        } else {
+            self.check_type_container_rules(inner, span);
+        }
+    }
+}
+
+pub(super) fn is_builtin_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "int"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "w8"
+            | "w16"
+            | "w32"
+            | "w64"
+            | "bool"
+            | "string"
+            | "void"
+            | "Option"
+            | "Result"
+            | "Atomic"
+            | "Lock"
+            | "AllocError"
+            | "Env"
+            | "Out"
+    )
+}
+
+pub(super) fn contains_capability(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool {
+    let mut visited_structs = HashSet::new();
+    let mut visited_enums = HashSet::new();
+    contains_capability_inner(ty, structs, enums, &mut visited_structs, &mut visited_enums)
+}
+
+fn contains_capability_inner(
+    ty: &Type,
+    structs: &[HirStruct],
+    enums: &[HirEnum],
+    visited_structs: &mut HashSet<StructId>,
+    visited_enums: &mut HashSet<EnumId>,
+) -> bool {
+    match ty {
+        Type::Env | Type::Out => true,
+        Type::Array { elem, .. }
+        | Type::View(elem)
+        | Type::List(elem)
+        | Type::Ref(elem)
+        | Type::Weak(elem)
+        | Type::Lock(elem)
+        | Type::Atomic(elem)
+        | Type::Option(elem) => {
+            contains_capability_inner(elem, structs, enums, visited_structs, visited_enums)
+        }
+        Type::Result { ok, err } => {
+            contains_capability_inner(ok, structs, enums, visited_structs, visited_enums)
+                || contains_capability_inner(err, structs, enums, visited_structs, visited_enums)
+        }
+        Type::Struct(sid) => {
+            if !visited_structs.insert(*sid) {
+                return false;
+            }
+            structs.get(sid.0).is_some_and(|s| {
+                s.fields.iter().any(|f| {
+                    contains_capability_inner(
+                        &f.ty,
+                        structs,
+                        enums,
+                        visited_structs,
+                        visited_enums,
+                    )
+                })
+            })
+        }
+        Type::Enum(eid) => {
+            if !visited_enums.insert(*eid) {
+                return false;
+            }
+            enums.get(eid.0).is_some_and(|e| {
+                e.variants.iter().any(|v| {
+                    v.fields.iter().any(|f| {
+                        contains_capability_inner(
+                            &f.ty,
+                            structs,
+                            enums,
+                            visited_structs,
+                            visited_enums,
+                        )
+                    })
+                })
+            })
+        }
+        _ => false,
+    }
+}

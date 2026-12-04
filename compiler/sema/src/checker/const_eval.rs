@@ -1,0 +1,778 @@
+//! Compile-time constant dependency resolution, evaluation, and bounds checking.
+
+use proto_syntax::Span;
+use proto_syntax::ast::{
+    BinaryOp, ConstDecl, Expr, ExprKind, StringPart, TypeExpr, TypeKind, UnaryOp,
+};
+
+use crate::diagnostic::SemaError;
+use crate::hir::{ConstValue, HirConst, HirExpr, HirExprKind};
+use crate::types::{ConstId, IntKind, Type};
+
+use super::Checker;
+use super::context::{EvalState, FnContext, PendingConsts};
+use super::types::contains_capability;
+
+impl<'a> Checker<'a> {
+    fn declared_int_kind(ty: Option<&TypeExpr>) -> Option<IntKind> {
+        match ty.map(|t| &t.kind) {
+            Some(TypeKind::Named(id)) => IntKind::from_name(&id.name),
+            _ => None,
+        }
+    }
+
+    pub(super) fn eval_const_decl_int(
+        &mut self,
+        idx: usize,
+        const_ast: &[(ConstId, &ConstDecl)],
+        state: &mut [EvalState],
+    ) -> Option<i128> {
+        let (cid, decl) = const_ast[idx];
+        match state[idx] {
+            EvalState::Done => match &self.const_infos[cid.0].const_val {
+                Some(ConstValue::Int(v)) => Some(*v),
+                _ => None,
+            },
+            EvalState::Visiting => {
+                self.errors.push(
+                    SemaError::new(
+                        format!("constant `{}` refers to itself in a cycle", decl.name.name),
+                        decl.name.span,
+                    )
+                    .with_fix(format!(
+                        "define `{}` without depending on itself",
+                        decl.name.name
+                    )),
+                );
+                None
+            }
+            EvalState::Unvisited => {
+                state[idx] = EvalState::Visiting;
+                let expected_kind = Self::declared_int_kind(decl.ty.as_ref());
+                let val = self
+                    .try_eval_const_int_typed(&decl.value, expected_kind, Some((const_ast, state)))
+                    .map(|(v, _)| v);
+                if let Some(v) = val {
+                    self.const_infos[cid.0].const_val = Some(ConstValue::Int(v));
+                }
+                state[idx] = EvalState::Done;
+                val
+            }
+        }
+    }
+
+    pub(super) fn try_eval_const_int(
+        &mut self,
+        expr: &Expr,
+        pending_consts: Option<PendingConsts<'_, '_>>,
+    ) -> Option<i128> {
+        self.try_eval_const_int_typed(expr, None, pending_consts)
+            .map(|(v, _)| v)
+    }
+
+    fn try_eval_const_int_typed(
+        &mut self,
+        expr: &Expr,
+        expected_kind: Option<IntKind>,
+        pending_consts: Option<PendingConsts<'_, '_>>,
+    ) -> Option<(i128, Option<IntKind>)> {
+        match &expr.kind {
+            ExprKind::IntLit(v) => Some((i128::try_from(*v).ok()?, expected_kind)),
+            ExprKind::Group(inner) => {
+                self.try_eval_const_int_typed(inner, expected_kind, pending_consts)
+            }
+            ExprKind::Ident(id) => {
+                let cid = *self.const_map.get(&id.name)?;
+                let c_kind = if let Some((const_ast, _)) = pending_consts {
+                    Self::declared_int_kind(const_ast[cid.0].1.ty.as_ref())
+                } else {
+                    self.const_infos[cid.0].ty.as_int()
+                };
+                let v = if let Some((const_ast, state)) = pending_consts {
+                    self.eval_const_decl_int(cid.0, const_ast, state)?
+                } else {
+                    match &self.const_infos[cid.0].const_val {
+                        Some(ConstValue::Int(v)) => *v,
+                        _ => return None,
+                    }
+                };
+                Some((v, c_kind.or(expected_kind)))
+            }
+            ExprKind::Call { callee, args } if args.len() == 1 => {
+                let ExprKind::Ident(id) = &callee.kind else {
+                    return None;
+                };
+                let target_k = IntKind::from_name(&id.name)?;
+                let (v, _) = self.try_eval_const_int_typed(
+                    &args[0].value,
+                    Some(target_k),
+                    pending_consts,
+                )?;
+                let conv = if target_k.is_wrapping() {
+                    target_k.wrap_value(v)
+                } else if target_k.fits_i128(v) {
+                    v
+                } else {
+                    return None;
+                };
+                Some((conv, Some(target_k)))
+            }
+            ExprKind::Unary { op, expr: inner } => {
+                let (v, inner_k) =
+                    self.try_eval_const_int_typed(inner, expected_kind, pending_consts)?;
+                let k = inner_k.or(expected_kind);
+                let out = match op {
+                    UnaryOp::Neg => v.checked_neg()?,
+                    UnaryOp::BitNot => match k {
+                        Some(ik) if !ik.is_signed() => ik.wrap_value(!v),
+                        _ => !v,
+                    },
+                    UnaryOp::Not => return None,
+                };
+                Some((out, k))
+            }
+            ExprKind::Binary { op, lhs, rhs } => {
+                let ((a, lk), (b, rk)) = if let Some((const_ast, state)) = pending_consts {
+                    let l = self.try_eval_const_int_typed(
+                        lhs,
+                        expected_kind,
+                        Some((const_ast, state)),
+                    )?;
+                    let r = self.try_eval_const_int_typed(
+                        rhs,
+                        expected_kind,
+                        Some((const_ast, state)),
+                    )?;
+                    (l, r)
+                } else {
+                    let l = self.try_eval_const_int_typed(lhs, expected_kind, None)?;
+                    let r = self.try_eval_const_int_typed(rhs, expected_kind, None)?;
+                    (l, r)
+                };
+                let k = match (lk, rk, expected_kind) {
+                    (Some(a_k), Some(b_k), _) => IntKind::common_widened(a_k, b_k).or(expected_kind),
+                    (Some(k), None, _) | (None, Some(k), _) => Some(k),
+                    (None, None, ek) => ek,
+                };
+                let out = eval_const_binary_int(*op, k, a, b)?;
+                Some((out, k))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn collect_const_deps(&self, expr: &Expr, deps: &mut Vec<usize>) {
+        let mut stack = vec![expr];
+        while let Some(e) = stack.pop() {
+            match &e.kind {
+                ExprKind::Ident(id) => {
+                    if let Some(&cid) = self.const_map.get(&id.name)
+                        && !deps.contains(&cid.0)
+                    {
+                        deps.push(cid.0);
+                    }
+                }
+                ExprKind::Group(inner)
+                | ExprKind::Unary { expr: inner, .. }
+                | ExprKind::Try(inner)
+                | ExprKind::Ref(inner)
+                | ExprKind::Weak(inner) => stack.push(inner),
+                ExprKind::Closure(_) => {}
+                ExprKind::Binary { lhs, rhs, .. } => {
+                    stack.push(rhs);
+                    stack.push(lhs);
+                }
+                ExprKind::Call { callee, args } => {
+                    for arg in args.iter().rev() {
+                        stack.push(&arg.value);
+                    }
+                    stack.push(callee);
+                }
+                ExprKind::MethodCall { receiver, args, .. } => {
+                    for arg in args.iter().rev() {
+                        stack.push(&arg.value);
+                    }
+                    stack.push(receiver);
+                }
+                ExprKind::Field { object, .. } => stack.push(object),
+                ExprKind::Index { object, index } => {
+                    stack.push(index);
+                    stack.push(object);
+                }
+                ExprKind::ArrayLit(elems) => {
+                    for elem in elems.iter().rev() {
+                        stack.push(elem);
+                    }
+                }
+                ExprKind::StructLit { fields, .. } => {
+                    for f in fields.iter().rev() {
+                        stack.push(&f.value);
+                    }
+                }
+                ExprKind::StringInterp(parts) => {
+                    for p in parts.iter().rev() {
+                        if let StringPart::Expr(inner) = p {
+                            stack.push(inner);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn check_const_in_order(
+        &mut self,
+        idx: usize,
+        const_ast: &[(ConstId, &ConstDecl)],
+        declared_const_tys: &[Option<Type>],
+        const_deps: &[Vec<usize>],
+        state: &mut [EvalState],
+        slots: &mut [Option<HirConst>],
+    ) {
+        match state[idx] {
+            EvalState::Done => return,
+            EvalState::Visiting => {
+                let (cid, decl) = const_ast[idx];
+                // Avoid duplicate cycle error if Pass 2a already emitted one for this const.
+                let already_reported = self
+                    .errors
+                    .iter()
+                    .any(|e| e.span == decl.name.span && e.message.contains("cycle"));
+                if !already_reported {
+                    self.errors.push(
+                        SemaError::new(
+                            format!("constant `{}` refers to itself in a cycle", decl.name.name),
+                            decl.name.span,
+                        )
+                        .with_fix(format!(
+                            "define `{}` without depending on itself",
+                            decl.name.name
+                        )),
+                    );
+                }
+                self.const_infos[cid.0].ty = Type::Error;
+                return;
+            }
+            EvalState::Unvisited => {}
+        }
+
+        state[idx] = EvalState::Visiting;
+        for &dep in &const_deps[idx] {
+            self.check_const_in_order(
+                dep,
+                const_ast,
+                declared_const_tys,
+                const_deps,
+                state,
+                slots,
+            );
+        }
+        let (cid, decl) = const_ast[idx];
+        let hc = self.check_const_decl(cid, decl, declared_const_tys[idx].clone());
+        slots[idx] = Some(hc);
+        state[idx] = EvalState::Done;
+    }
+
+    fn check_const_decl(
+        &mut self,
+        cid: ConstId,
+        decl: &ConstDecl,
+        declared_ty: Option<Type>,
+    ) -> HirConst {
+        if let Some(ref ty) = declared_ty
+            && contains_capability(ty, &self.struct_defs, &self.enum_defs)
+        {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{}` cannot be stored in a `const`", self.type_name(ty)),
+                    decl.name.span,
+                )
+                .with_note("capabilities like `Env` and `Out` are passed at runtime")
+                .with_fix("pass it as a parameter from `main(env: Env)`"),
+            );
+        }
+
+        let mut ctx = FnContext::new(None, None, Type::Void);
+        let value = self.check_expr(&decl.value, declared_ty.as_ref(), &mut ctx);
+        let final_ty = match declared_ty {
+            Some(dt) if !dt.is_error() => {
+                if !value.ty.is_error() && value.ty != dt {
+                    self.coerce_or_error(value, &dt)
+                } else {
+                    value
+                }
+            }
+            _ => value,
+        };
+
+        let ty = final_ty.ty.clone();
+        if contains_capability(&ty, &self.struct_defs, &self.enum_defs) && decl.ty.is_none() {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{}` cannot be stored in a `const`", self.type_name(&ty)),
+                    decl.name.span,
+                )
+                .with_note("capabilities like `Env` and `Out` are passed at runtime")
+                .with_fix("pass it as a parameter from `main(env: Env)`"),
+            );
+        }
+
+        let is_valid_const = self.validate_const_expr(&final_ty, &decl.name.name);
+        let const_val = if is_valid_const {
+            self.eval_hir_const_value(&final_ty)
+        } else {
+            None
+        };
+
+        self.const_infos[cid.0].ty = ty.clone();
+        self.const_infos[cid.0].const_val = const_val.clone();
+
+        HirConst {
+            id: cid,
+            vis: decl.vis,
+            name: decl.name.name.clone(),
+            ty,
+            value: final_ty,
+            const_val,
+            span: decl.span,
+        }
+    }
+
+    fn validate_const_expr(&mut self, expr: &HirExpr, const_name: &str) -> bool {
+        if expr.ty.is_error() {
+            return false;
+        }
+        match &expr.kind {
+            HirExprKind::IntLit(_)
+            | HirExprKind::BoolLit(_)
+            | HirExprKind::StringLit(_)
+            | HirExprKind::Const(_)
+            | HirExprKind::ArrayZero { .. }
+            | HirExprKind::OptionNone => true,
+            HirExprKind::Error => false,
+            HirExprKind::Widen { expr: inner, .. }
+            | HirExprKind::Convert { expr: inner, .. }
+            | HirExprKind::Unary { expr: inner, .. }
+            | HirExprKind::OptionSome(inner)
+            | HirExprKind::ResultErr(inner) => self.validate_const_expr(inner, const_name),
+            HirExprKind::ResultOk(inner) => inner
+                .as_deref()
+                .is_none_or(|e| self.validate_const_expr(e, const_name)),
+            HirExprKind::Binary { lhs, rhs, .. } => {
+                let l = self.validate_const_expr(lhs, const_name);
+                let r = self.validate_const_expr(rhs, const_name);
+                if l && r && expr.ty == Type::Bool && self.eval_hir_const_value(expr).is_none() {
+                    self.errors.push(
+                        SemaError::new(
+                            format!("constant `{const_name}` cannot be evaluated at compile time"),
+                            expr.span,
+                        )
+                        .with_fix("use only scalar literals, constants, and constant operations"),
+                    );
+                    return false;
+                }
+                l && r
+            }
+            HirExprKind::ArrayLit(elems) => {
+                let mut ok = true;
+                for e in elems {
+                    if !self.validate_const_expr(e, const_name) {
+                        ok = false;
+                    }
+                }
+                ok
+            }
+            HirExprKind::StructLit { fields, .. } => {
+                let mut ok = true;
+                for (_, e) in fields {
+                    if !self.validate_const_expr(e, const_name) {
+                        ok = false;
+                    }
+                }
+                ok
+            }
+            HirExprKind::EnumVariant { args, .. } => {
+                let mut ok = true;
+                for a in args {
+                    if !self.validate_const_expr(a, const_name) {
+                        ok = false;
+                    }
+                }
+                ok
+            }
+            _ => {
+                self.errors.push(
+                    SemaError::new(
+                        format!("constant `{const_name}` must be known at compile time"),
+                        expr.span,
+                    )
+                    .with_fix("use literals, other constants, or constant expressions"),
+                );
+                false
+            }
+        }
+    }
+
+    fn eval_hir_const_value(&self, expr: &HirExpr) -> Option<ConstValue> {
+        match &expr.kind {
+            HirExprKind::IntLit(v) => Some(ConstValue::Int(*v)),
+            HirExprKind::BoolLit(b) => Some(ConstValue::Bool(*b)),
+            HirExprKind::StringLit(s) => Some(ConstValue::String(s.clone())),
+            HirExprKind::Const(cid) => self.const_infos[cid.0].const_val.clone(),
+            HirExprKind::Unary {
+                op: UnaryOp::Not,
+                expr: inner,
+            } => match self.eval_hir_const_value(inner)? {
+                ConstValue::Bool(b) => Some(ConstValue::Bool(!b)),
+                _ => None,
+            },
+            HirExprKind::Binary { op, lhs, rhs } => match op {
+                BinaryOp::And => match (
+                    self.eval_hir_const_value(lhs)?,
+                    self.eval_hir_const_value(rhs)?,
+                ) {
+                    (ConstValue::Bool(a), ConstValue::Bool(b)) => Some(ConstValue::Bool(a && b)),
+                    _ => None,
+                },
+                BinaryOp::Or => match (
+                    self.eval_hir_const_value(lhs)?,
+                    self.eval_hir_const_value(rhs)?,
+                ) {
+                    (ConstValue::Bool(a), ConstValue::Bool(b)) => Some(ConstValue::Bool(a || b)),
+                    _ => None,
+                },
+                BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
+                    let a = self.eval_hir_const_int(lhs)?;
+                    let b = self.eval_hir_const_int(rhs)?;
+                    let res = match op {
+                        BinaryOp::Lt => a < b,
+                        BinaryOp::LtEq => a <= b,
+                        BinaryOp::Gt => a > b,
+                        BinaryOp::GtEq => a >= b,
+                        _ => unreachable!(),
+                    };
+                    Some(ConstValue::Bool(res))
+                }
+                BinaryOp::Eq | BinaryOp::NotEq => {
+                    let a = self.eval_hir_const_value(lhs)?;
+                    let b = self.eval_hir_const_value(rhs)?;
+                    let eq = a == b;
+                    Some(ConstValue::Bool(if *op == BinaryOp::Eq { eq } else { !eq }))
+                }
+                _ => self.eval_hir_const_int(expr).map(ConstValue::Int),
+            },
+            _ => self.eval_hir_const_int(expr).map(ConstValue::Int),
+        }
+    }
+
+    pub(super) fn eval_hir_const_int(&self, expr: &HirExpr) -> Option<i128> {
+        match &expr.kind {
+            HirExprKind::IntLit(v) => Some(*v),
+            HirExprKind::Const(cid) => match &self.const_infos[cid.0].const_val {
+                Some(ConstValue::Int(v)) => Some(*v),
+                _ => None,
+            },
+            HirExprKind::Widen { expr: inner, .. } => self.eval_hir_const_int(inner),
+            HirExprKind::Convert {
+                expr: inner, to, ..
+            } => {
+                let v = self.eval_hir_const_int(inner)?;
+                if to.is_wrapping() {
+                    Some(to.wrap_value(v))
+                } else if to.fits_i128(v) {
+                    Some(v)
+                } else {
+                    None
+                }
+            }
+            HirExprKind::Unary { op, expr: inner } => {
+                let v = self.eval_hir_const_int(inner)?;
+                let k = expr.ty.as_int()?;
+                match op {
+                    UnaryOp::Neg => v.checked_neg(),
+                    UnaryOp::BitNot => {
+                        if k.is_signed() {
+                            Some(!v)
+                        } else {
+                            Some(k.wrap_value(!v))
+                        }
+                    }
+                    UnaryOp::Not => None,
+                }
+            }
+            HirExprKind::Binary { op, lhs, rhs } => {
+                let a = self.eval_hir_const_int(lhs)?;
+                let b = self.eval_hir_const_int(rhs)?;
+                let k = expr.ty.as_int()?;
+                if k.is_wrapping() {
+                    return eval_wrapping_binary_int(*op, k, a, b);
+                }
+                let raw = match op {
+                    BinaryOp::Add => a.checked_add(b)?,
+                    BinaryOp::Sub => a.checked_sub(b)?,
+                    BinaryOp::Mul => a.checked_mul(b)?,
+                    BinaryOp::Div => {
+                        if b == 0 || (k.is_signed() && a == k.min_value() && b == -1) {
+                            return None;
+                        }
+                        a.checked_div(b)?
+                    }
+                    BinaryOp::Rem => {
+                        if b == 0 || (k.is_signed() && a == k.min_value() && b == -1) {
+                            return None;
+                        }
+                        a.checked_rem(b)?
+                    }
+                    BinaryOp::BitAnd => a & b,
+                    BinaryOp::BitOr => a | b,
+                    BinaryOp::BitXor => a ^ b,
+                    BinaryOp::Shl => {
+                        let sh = u32::try_from(b).ok()?;
+                        if sh >= k.bit_width() {
+                            return None;
+                        }
+                        a.checked_shl(sh)?
+                    }
+                    BinaryOp::Shr => {
+                        let sh = u32::try_from(b).ok()?;
+                        if sh >= k.bit_width() {
+                            return None;
+                        }
+                        a >> sh
+                    }
+                    _ => return None,
+                };
+                Some(raw)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn report_const_overflow(&mut self, kind: IntKind, span: Span) {
+        let mut err = SemaError::new(
+            format!(
+                "constant overflows `{}` ({})",
+                kind.name(),
+                kind.range_desc()
+            ),
+            span,
+        );
+        if kind == IntKind::Int {
+            err = err
+                .with_note("`int` is only guaranteed to be 32 bits")
+                .with_fix("use `i64`");
+        } else if matches!(kind, IntKind::I64 | IntKind::U64) {
+            err = err.with_fix("reduce the value or use `w64`");
+        } else {
+            err = err.with_fix("use a wider integer type");
+        }
+        self.errors.push(err);
+    }
+
+    /// Returns `true` if the shift count is valid (or non-constant), `false` if an error was emitted.
+    pub(super) fn check_const_shift_count(&mut self, lhs_kind: IntKind, rhs: &HirExpr) -> bool {
+        let Some(shift) = self.eval_hir_const_int(rhs) else {
+            return true;
+        };
+        let width = lhs_kind.bit_width();
+        if shift < 0 {
+            self.errors.push(
+                SemaError::new(format!("shift count `{shift}` cannot be negative"), rhs.span)
+                    .with_fix(format!("use a shift count in `0..{width}`")),
+            );
+            return false;
+        }
+        if shift >= i128::from(width) {
+            let fix = if lhs_kind == IntKind::Int {
+                "use a shift count in `0..32`, or use `i64`".to_string()
+            } else if width < 64 {
+                format!("use a shift count in `0..{width}` or widen the left value")
+            } else {
+                "use a shift count in `0..64`".to_string()
+            };
+            let mut err = SemaError::new(
+                format!(
+                    "shift count `{shift}` is too large for `{}` ({width} bits)",
+                    lhs_kind.name()
+                ),
+                rhs.span,
+            );
+            if lhs_kind == IntKind::Int {
+                err = err.with_note("`int` is only guaranteed to be 32 bits");
+            }
+            self.errors.push(err.with_fix(fix));
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn check_const_slice_bounds(
+        &mut self,
+        arr_len: usize,
+        start: Option<&HirExpr>,
+        end: Option<&HirExpr>,
+        inclusive: bool,
+        range_span: Span,
+    ) {
+        let len_i128 = i128::try_from(arr_len).unwrap_or(i128::MAX);
+        let lo = start.and_then(|s| self.eval_hir_const_int(s));
+        let hi = end.and_then(|e| self.eval_hir_const_int(e));
+
+        if let (Some(s_expr), Some(v)) = (start, lo)
+            && (v < 0 || v > len_i128)
+        {
+            let msg = if v < 0 {
+                format!("slice start `{v}` cannot be negative")
+            } else {
+                format!("slice start `{v}` is past the end of this array (length {arr_len})")
+            };
+            self.errors.push(
+                SemaError::new(msg, s_expr.span)
+                    .with_fix(format!("use a start index in `0..={arr_len}`")),
+            );
+            return;
+        }
+
+        if let (Some(e_expr), Some(v)) = (end, hi) {
+            let oob = if inclusive {
+                v < 0 || v >= len_i128
+            } else {
+                v < 0 || v > len_i128
+            };
+            if oob {
+                let msg = if v < 0 {
+                    format!("slice end `{v}` cannot be negative")
+                } else {
+                    format!("slice end `{v}` is past the end of this array (length {arr_len})")
+                };
+                let fix = if inclusive {
+                    if arr_len == 0 {
+                        "this array is empty and cannot be sliced with `..=`".to_string()
+                    } else {
+                        format!("use an end index in `0..{arr_len}`")
+                    }
+                } else {
+                    format!("use an end index in `0..={arr_len}`")
+                };
+                self.errors
+                    .push(SemaError::new(msg, e_expr.span).with_fix(fix));
+                return;
+            }
+        }
+
+        if let (Some(l), Some(h)) = (lo, hi)
+            && l > h
+        {
+            self.errors.push(
+                SemaError::new(
+                    format!("slice start `{l}` is after slice end `{h}`"),
+                    range_span,
+                )
+                .with_fix("make sure the start index is less than or equal to the end index"),
+            );
+        }
+    }
+}
+
+fn eval_const_binary_int(op: BinaryOp, k: Option<IntKind>, a: i128, b: i128) -> Option<i128> {
+    if let Some(wk) = k
+        && wk.is_wrapping()
+    {
+        return eval_wrapping_binary_int(op, wk, a, b);
+    }
+    match op {
+        BinaryOp::Add => a.checked_add(b),
+        BinaryOp::Sub => a.checked_sub(b),
+        BinaryOp::Mul => a.checked_mul(b),
+        BinaryOp::Div => {
+            if b == 0 {
+                return None;
+            }
+            if let Some(ik) = k
+                && ik.is_signed()
+                && a == ik.min_value()
+                && b == -1
+            {
+                return None;
+            }
+            a.checked_div(b)
+        }
+        BinaryOp::Rem => {
+            if b == 0 {
+                return None;
+            }
+            if let Some(ik) = k
+                && ik.is_signed()
+                && a == ik.min_value()
+                && b == -1
+            {
+                return None;
+            }
+            a.checked_rem(b)
+        }
+        BinaryOp::BitAnd => Some(a & b),
+        BinaryOp::BitOr => Some(a | b),
+        BinaryOp::BitXor => Some(a ^ b),
+        BinaryOp::Shl => {
+            let sh = u32::try_from(b).ok()?;
+            if let Some(ik) = k
+                && sh >= ik.bit_width()
+            {
+                return None;
+            }
+            a.checked_shl(sh)
+        }
+        BinaryOp::Shr => {
+            let sh = u32::try_from(b).ok()?;
+            if let Some(ik) = k
+                && sh >= ik.bit_width()
+            {
+                return None;
+            }
+            a.checked_shr(sh)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn eval_wrapping_binary_int(op: BinaryOp, k: IntKind, a: i128, b: i128) -> Option<i128> {
+    let ua = u64::try_from(k.wrap_value(a)).ok()?;
+    let ub = u64::try_from(k.wrap_value(b)).ok()?;
+    let raw: u64 = match op {
+        BinaryOp::Add => ua.wrapping_add(ub),
+        BinaryOp::Sub => ua.wrapping_sub(ub),
+        BinaryOp::Mul => ua.wrapping_mul(ub),
+        BinaryOp::Div => {
+            if ub == 0 {
+                return None;
+            }
+            ua / ub
+        }
+        BinaryOp::Rem => {
+            if ub == 0 {
+                return None;
+            }
+            ua % ub
+        }
+        BinaryOp::BitAnd => ua & ub,
+        BinaryOp::BitOr => ua | ub,
+        BinaryOp::BitXor => ua ^ ub,
+        BinaryOp::Shl => {
+            let sh = u32::try_from(b).ok()?;
+            if sh >= k.bit_width() {
+                return None;
+            }
+            ua.wrapping_shl(sh)
+        }
+        BinaryOp::Shr => {
+            let sh = u32::try_from(b).ok()?;
+            if sh >= k.bit_width() {
+                return None;
+            }
+            ua >> sh
+        }
+        _ => return None,
+    };
+    Some(k.wrap_value(i128::from(raw)))
+}

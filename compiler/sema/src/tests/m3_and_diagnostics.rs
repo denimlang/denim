@@ -1,0 +1,374 @@
+use crate::{DiagnosticKind, SemaError, Span, render_error};
+
+use super::{check_ok, check_single_error};
+
+#[test]
+fn sema_hints_render_as_hint_and_never_warning() {
+    let src = "fn count_lines(t: []u8) -> int {\n    return t.len\n}\n";
+    let hint = SemaError::hint(
+        "`count_lines` always returns a value in `0..=t.len` (proved)",
+        Span::new(0, 30),
+    )
+    .with_fix("write `-> int in 0..=t.len` so callers can use it");
+    assert_eq!(hint.kind, DiagnosticKind::Hint);
+    assert!(hint.is_hint());
+    assert!(!hint.is_error());
+    assert!(hint.to_string().starts_with("hint: "));
+
+    let rendered = render_error("test.pk", src, &hint);
+    assert!(
+        rendered.starts_with("hint: `count_lines` always returns a value in `0..=t.len`"),
+        "expected `hint:` prefix:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("warning:") && !rendered.contains("help:"),
+        "must never emit `warning:` or `help:`:\n{rendered}"
+    );
+    assert!(rendered.contains("= fix: write `-> int in 0..=t.len` so callers can use it"));
+}
+
+#[test]
+fn single_sema_mistakes_do_not_cascade() {
+    // Returning an unknown name from a void function -> 1 error (no `<error>` return fix cascade)
+    let err_ret = check_single_error("fn f() {\n    return missing\n}\n");
+    assert!(err_ret.contains("unknown variable `missing`"));
+    assert!(!err_ret.contains("<error>"));
+
+    // Calling a Result-returning function with wrong args as a statement -> 1 error (no ignored Result cascade)
+    let err_res_call = check_single_error(
+        "fn parse() -> Result[int, string] {\n    return Ok(1)\n}\nfn main() {\n    parse(1, 2)\n}\n",
+    );
+    assert!(err_res_call.contains("`parse` takes 0 arguments, but got 2"));
+
+    // Errored boolean expression as a statement -> 1 error (no unused expression cascade)
+    let err_bool_stmt = check_single_error("fn main() {\n    true && missing\n}\n");
+    assert!(err_bool_stmt.contains("unknown variable `missing`"));
+
+    // `Option` with `or e` that reads `e` -> 1 error (no unknown `e` cascade)
+    let err_opt_or_e = check_single_error(
+        "fn f(opt: Option[int]) -> int {\n    x := opt or e {\n        _ := e\n        return 0\n    }\n    return x\n}\n",
+    );
+    assert!(err_opt_or_e.contains("`Option` has no error value to bind to `e`"));
+
+    // Switching on an unswitchable type (struct) with bound pattern vars -> 1 error (no unknown `v` cascade)
+    let err_switch_struct = check_single_error(
+        "struct S { a: int }\nfn f(x: S) -> int {\n    switch x {\n    case Some(v):\n        return v\n    }\n}\n",
+    );
+    assert!(err_switch_struct.contains("cannot `switch` on `S`"));
+
+    // `for mut` over non-iterable -> 1 error (no secondary mutability cascade)
+    let err_for_mut = check_single_error("fn main() {\n    for mut x in 42 {\n    }\n}\n");
+    assert!(err_for_mut.contains("cannot loop over `int`"));
+
+    // `switch` expression on unknown scrutinee assigned to local -> 1 error (no unused local / unknown binding cascade)
+    let err_switch_unknown = check_single_error(
+        "fn main() {\n    x := switch missing {\n    case Some(v): v\n    case None: 0\n    }\n}\n",
+    );
+    assert!(err_switch_unknown.contains("unknown variable `missing`"));
+
+    // Unknown parameter type used in return -> 1 error (no type mismatch cascade)
+    let err_unknown_param_ty =
+        check_single_error("fn f(x: Missing) -> int {\n    return x\n}\n");
+    assert!(err_unknown_param_ty.contains("unknown type `Missing`"));
+}
+
+#[test]
+fn string_interp_outside_print_or_panic_follows_contract_voice() {
+    let rendered =
+        check_single_error("fn main() {\n    x := 42\n    s := \"val={x}\"\n    _ := s\n}\n");
+    assert_eq!(
+        rendered,
+        "\
+error: `{...}` inside text only works in `env.out.print` and `panic` for now
+  ┌─ test.nk:3:10
+  │
+3 │     s := \"val={x}\"
+  │          ^^^^^^^^^ cannot build formatted text into a value yet
+  │
+  = fix: pass it directly to `env.out.print(\"val={x}\")` or `panic(\"val={x}\")`
+"
+    );
+}
+
+#[test]
+fn rejects_omitted_enum_fields_in_struct_and_array_literals() {
+    // 1. Direct S{} omitting enum field matches exact contracts.md §5 shape.
+    let rendered = check_single_error(
+        "\
+enum Mode {
+    Fast
+    Slow
+}
+struct S {
+    mode: Mode
+}
+fn main() {
+    s := S{}
+    _ := s
+}
+",
+    );
+    assert_eq!(
+        rendered,
+        "\
+error: `mode` has no value
+  ┌─ test.nk:9:10
+  │
+9 │     s := S{}
+  │          ^^^ `mode` is a `Mode`, and a `Mode` has no empty value
+  │
+  = fix: give it one of:
+           S{ mode: Mode.Fast }
+           S{ mode: Mode.Slow }
+"
+    );
+
+    // 2. Partial struct literal keeps already-specified fields in fix suggestions.
+    let partial = check_single_error(
+        "\
+enum Mode {
+    Fast
+    Slow
+}
+struct S {
+    n: int
+    mode: Mode
+}
+fn main() {
+    s := S{ n: 3 }
+    _ := s
+}
+",
+    );
+    assert!(partial.contains("S{ n: 3, mode: Mode.Fast }"), "{partial}");
+    assert!(partial.contains("S{ n: 3, mode: Mode.Slow }"), "{partial}");
+
+    // 3. Array zero-init `[N]S{}` rejects structs with enum fields.
+    let arr = check_single_error(
+        "\
+enum Mode {
+    Fast
+    Slow
+}
+struct S {
+    mode: Mode
+}
+fn main() {
+    xs := [2]S{}
+    _ := xs
+}
+",
+    );
+    assert!(arr.contains("error: `[2]S{}` has no empty value"), "{arr}");
+    assert!(
+        arr.contains("[S{ mode: Mode.Fast }, S{ mode: Mode.Fast }]"),
+        "{arr}"
+    );
+    assert!(
+        arr.contains("[S{ mode: Mode.Slow }, S{ mode: Mode.Slow }]"),
+        "{arr}"
+    );
+}
+
+#[test]
+fn rejects_omitted_nested_enum_and_result_fields_and_keeps_plain_zero_values() {
+    // 4. Nested struct and Option/Result payloads.
+    let nested = check_single_error(
+        "\
+enum Mode {
+    Fast
+    Slow
+}
+struct Inner {
+    mode: Mode
+}
+struct Outer {
+    inner: Inner
+}
+fn main() {
+    o := Outer{}
+    _ := o
+}
+",
+    );
+    assert!(
+        nested.contains("Outer{ inner: Inner{ mode: Mode.Fast } }"),
+        "{nested}"
+    );
+    assert!(
+        nested.contains("Outer{ inner: Inner{ mode: Mode.Slow } }"),
+        "{nested}"
+    );
+
+    // TYP-20: Option fields (even Option[Enum]) default to None and zero-initialize cleanly.
+    let _ = check_ok(
+        "\
+enum Mode {
+    Fast
+    Slow
+}
+struct W {
+    m: Option[Mode]
+}
+fn main() {
+    w := W{}
+    o := Option[Mode]{}
+    arr := [2]Option[Mode]{}
+    _ := w
+    _ := o
+    _ := arr
+}
+",
+    );
+
+    let res_payload = check_single_error(
+        "\
+enum Mode {
+    Fast
+    Slow
+}
+struct W {
+    r: Result[Mode, int]
+}
+fn main() {
+    w := W{}
+    _ := w
+}
+",
+    );
+    assert!(
+        res_payload.contains("W{ r: Ok(Mode.Fast) }"),
+        "{res_payload}"
+    );
+    assert!(
+        res_payload.contains("W{ r: Ok(Mode.Slow) }"),
+        "{res_payload}"
+    );
+    assert!(res_payload.contains("W{ r: Err(_) }"), "{res_payload}");
+
+    // 5. Structs and arrays made of ints, bools, strings zero-initialize; view structs zero-init in `with`.
+    let _ = check_ok(
+        "\
+struct Plain {
+    n: int
+    ok: bool
+    name: string
+}
+struct ViewPlain {
+    view: []int
+}
+struct Holder {
+    p: Plain
+    arr: [2]Plain
+}
+fn main() {
+    h := Holder{}
+    xs := [3]Plain{}
+    with vp := ViewPlain{} {
+        _ := vp.view.len
+    }
+    _ := h
+    _ := xs
+}
+",
+    );
+}
+
+#[test]
+fn checks_stm15_defer_control_flow_rules() {
+    // Valid defer with inner loop break/continue
+    let _ = check_ok(
+        "\
+fn f() {
+    defer {
+        for i in 0..5 {
+            if i == 3 { break }
+        }
+    }
+}
+",
+    );
+
+    let err_ret = check_single_error("fn f() {\n    defer { return }\n}\n");
+    assert!(
+        err_ret.contains("`return` is not allowed inside `defer`"),
+        "{err_ret}"
+    );
+
+    let err_brk = check_single_error(
+        "fn f() {\n    for i in 0..3 {\n        _ := i\n        defer break\n    }\n}\n",
+    );
+    assert!(
+        err_brk.contains("`break` is not allowed inside `defer`"),
+        "{err_brk}"
+    );
+
+    let err_cnt = check_single_error(
+        "fn f() {\n    for i in 0..3 {\n        _ := i\n        defer continue\n    }\n}\n",
+    );
+    assert!(
+        err_cnt.contains("`continue` is not allowed inside `defer`"),
+        "{err_cnt}"
+    );
+
+    let err_try = check_single_error(
+        "fn g() -> Option[int] { return None }\nfn f() -> Option[int] {\n    defer { _ := g()? }\n    return Some(1)\n}\n",
+    );
+    assert!(
+        err_try.contains("`?` is not allowed inside `defer`"),
+        "{err_try}"
+    );
+}
+
+#[test]
+fn one_mistake_one_message_m3_wrapup() {
+    let missing_ret = check_single_error(
+        "\
+enum Shape {
+    Rect(w: int, h: int)
+    Circle(r: int)
+    Point
+}
+
+fn shape_area(o: Option[Shape]) -> int {
+    switch o {
+        case Some(e):
+            switch e {
+                case Shape.Rect(w, h):
+                    w*h
+                case Shape.Circle(r):
+                    r * r * 3
+            }
+        case None:
+            0
+    }
+}
+",
+    );
+    assert!(
+        missing_ret.contains("`w*h` is computed but not returned")
+            && missing_ret.contains("return w*h"),
+        "{missing_ret}"
+    );
+
+    let leading_under = check_single_error("fn main() {\n    x := 1\n    _test := x\n}\n");
+    assert!(
+        leading_under.contains("only `_` discards; a leading `_` is part of the name"),
+        "{leading_under}"
+    );
+
+    let view_lit =
+        check_single_error("fn main() {\n    mut list := []int{}\n    _ := list.len\n}\n");
+    assert!(
+        view_lit.contains("`[]int` is a view and can't hold its own numbers")
+            && view_lit.contains("[..]int{}"),
+        "{view_lit}"
+    );
+
+    let tuple_err =
+        check_single_error("fn main() {\n    values := (2, 4)\n    _ := values\n}\n");
+    assert!(
+        tuple_err.contains("there are no tuples; use a struct"),
+        "{tuple_err}"
+    );
+}

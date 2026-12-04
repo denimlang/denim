@@ -31,8 +31,8 @@ fn main(env: Env) {
     uniq.x = 200
     upgraded := w.upgrade()
     unique_same := switch upgraded {
-    case Some(r): ref.same(r, uniq)
-    case None: false
+        case Some(r): ref.same(r, uniq)
+        case None: false
     }
     env.out.print("unique_val={uniq.x} unique_same={unique_same}")
 }
