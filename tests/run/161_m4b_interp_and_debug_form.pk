@@ -10,30 +10,16 @@
 // expect: big = Big{
 // expect:     alpha: "abcdefghijklmnopqrstuvwxyz0123456789",
 // expect:     beta: Point{x: 1, y: 2},
-// expect:     gamma: "0123456789abcdefghijklmnopqrstuvwxyz"
+// expect:     gamma: "0123456789abcdefghijklmnopqrstuvwxyz",
 // expect: }
 // expect: many = [
-// expect:     0,
-// expect:     1,
-// expect:     2,
-// expect:     3,
-// expect:     4,
-// expect:     5,
-// expect:     6,
-// expect:     7,
-// expect:     8,
-// expect:     9,
-// expect:     10,
-// expect:     11,
-// expect:     12,
-// expect:     13,
-// expect:     14,
-// expect:     15,
-// expect:     16,
-// expect:     17,
-// expect:     18,
-// expect:     19,
+// expect:     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
 // expect:     ... 5 more
+// expect: ]
+// expect: wide = [
+// expect:     10000000, 10000001, 10000002, 10000003, 10000004, 10000005, 10000006,
+// expect:     10000007, 10000008, 10000009, 10000010, 10000011, 10000012, 10000013,
+// expect:     10000014, 10000015,
 // expect: ]
 // expect: r = Point{x: 5, y: 6}
 // expect: w = weak
@@ -127,6 +113,12 @@ fn main() {
         many.push(i)
     }
     print("{many=}")
+
+    mut wide := [..]int{}
+    for i in 0..16 {
+        wide.push(10000000 + i)
+    }
+    print("{wide=}")
 
     r := ref Point{ x: 5, y: 6 }
     w := weak r

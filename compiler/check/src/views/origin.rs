@@ -7,6 +7,10 @@ use proto_mir::{
     Rvalue,
 };
 
+use super::arena::{
+    ArenaEffects, ArenaOrigin, ClosureRefInfo, collect_mut_loan_roots, root_local_of_place,
+};
+
 /// Provenance of a view `[]T` or `Option[[]T]` value: whether it borrows a parameter's buffer
 /// (legal to return from a function) or a local stack/owned buffer (forbidden to return/escape).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,10 +32,17 @@ pub(super) struct ViewFlowInfo {
     pub borrowing_closures: HashSet<MirLocalId>,
     pub closure_cap_depth: HashMap<MirLocalId, (u32, String)>,
     pub view_origins: HashMap<MirLocalId, ViewOrigin>,
-    pub arena_origins: HashMap<MirLocalId, MirLocalId>,
+    pub arena_origins: HashMap<MirLocalId, ArenaOrigin>,
+    pub loan_roots: HashMap<MirLocalId, MirLocalId>,
+    pub closure_refs: HashMap<MirLocalId, Vec<ClosureRefInfo>>,
+    pub opaque_closures: HashSet<MirLocalId>,
 }
 
-pub(super) fn propagate_origins(mir: &MirModule, func: &MirFn) -> ViewFlowInfo {
+pub(super) fn propagate_origins(
+    mir: &MirModule,
+    func: &MirFn,
+    effects: &ArenaEffects,
+) -> ViewFlowInfo {
     let mut info = seed_origins(func);
     for _ in 0..8 {
         let mut changed = false;
@@ -43,7 +54,7 @@ pub(super) fn propagate_origins(mir: &MirModule, func: &MirFn) -> ViewFlowInfo {
                 } else if let MirStmt::ContextPop { kind: CapKind::Alloc, prev_holder, .. } = stmt {
                     cur_arena = *prev_holder;
                 }
-                if step_origin_stmt(mir, func, stmt, cur_arena, &mut info) {
+                if step_origin_stmt(mir, func, stmt, cur_arena, effects, &mut info) {
                     changed = true;
                 }
             }
@@ -57,16 +68,21 @@ pub(super) fn propagate_origins(mir: &MirModule, func: &MirFn) -> ViewFlowInfo {
 
 fn seed_origins(func: &MirFn) -> ViewFlowInfo {
     let mut borrowing_closures = HashSet::new();
+    let mut opaque_closures = HashSet::new();
     let mut view_origins = HashMap::new();
     for (&pid, &mode) in func.params.iter().zip(func.param_modes.iter()) {
-        if matches!(strip_ptr(&func.locals[pid.0].ty), MirType::Fn { .. })
-            && mode != ParamMode::Own
-        {
-            borrowing_closures.insert(pid);
+        if matches!(strip_ptr(&func.locals[pid.0].ty), MirType::Fn { .. }) {
+            opaque_closures.insert(pid);
+            if mode != ParamMode::Own {
+                borrowing_closures.insert(pid);
+            }
         }
         view_origins.insert(pid, ViewOrigin::Param);
     }
     for cap in &func.closure_captures {
+        if matches!(strip_ptr(&cap.ty), MirType::Fn { .. }) {
+            opaque_closures.insert(cap.local);
+        }
         view_origins.insert(cap.local, ViewOrigin::Param);
     }
     for loc in &func.locals {
@@ -79,6 +95,9 @@ fn seed_origins(func: &MirFn) -> ViewFlowInfo {
         closure_cap_depth: HashMap::new(),
         view_origins,
         arena_origins: HashMap::new(),
+        loan_roots: collect_mut_loan_roots(func),
+        closure_refs: HashMap::new(),
+        opaque_closures,
     }
 }
 
@@ -87,19 +106,25 @@ fn step_origin_stmt(
     func: &MirFn,
     stmt: &MirStmt,
     cur_arena: Option<MirLocalId>,
+    effects: &ArenaEffects,
     info: &mut ViewFlowInfo,
 ) -> bool {
     let mut changed = false;
     match stmt {
-        MirStmt::Assign { place, rvalue, .. }
-            if place.projections.is_empty()
-                && let PlaceBase::Local(dest_id) = place.base =>
+        MirStmt::Assign {
+            place,
+            rvalue,
+            line,
+            ..
+        } if place.projections.is_empty()
+            && let PlaceBase::Local(dest_id) = place.base =>
         {
             if rvalue_is_borrowing_closure(rvalue, &info.borrowing_closures)
                 && info.borrowing_closures.insert(dest_id)
             {
                 changed = true;
             }
+            changed |= track_closure_ref(func, dest_id, rvalue, info);
             if let Some((depth, cname)) =
                 rvalue_closure_cap_depth(func, rvalue, &info.closure_cap_depth)
                 && info
@@ -123,29 +148,145 @@ fn step_origin_stmt(
             }
             let dty = &func.locals[dest_id.0].ty;
             if (!mir.is_copy_type(dty) || mir.is_view_type(dty))
-                && let Some(h) = rvalue_arena_holder(func, rvalue, cur_arena, &info.arena_origins)
-                && update_arena_origin(func, dest_id, h, &mut info.arena_origins)
+                && let Some(ao) =
+                    rvalue_arena_origin(func, rvalue, cur_arena, *line, &info.arena_origins)
+                && update_arena_origin(func, dest_id, ao, &mut info.arena_origins)
             {
                 changed = true;
             }
         }
-        MirStmt::Call { dest: Some(d), args, .. }
-        | MirStmt::CallIndirect { dest: Some(d), args, .. }
-            if d.projections.is_empty() && let PlaceBase::Local(dest_id) = d.base =>
-        {
-            if is_view_or_cap(mir, &d.ty)
-                && let Some(orig) = call_args_view_origin(mir, func, args, &info.view_origins)
-                && update_view_origin(func, dest_id, orig, true, &mut info.view_origins)
-            {
-                changed = true;
-            }
-            if !mir.is_copy_type(&d.ty) && let Some(h) = cur_arena {
-                changed |= update_arena_origin(func, dest_id, h, &mut info.arena_origins);
-            }
+        MirStmt::Call { dest, callee, args, line, .. } => {
+            let stores = effects.mut_param_stores.get(callee.0).map(Vec::as_slice);
+            changed |= step_call_origin(mir, func, dest.as_ref(), args, None, stores, cur_arena, *line, info);
+        }
+        MirStmt::CallIndirect { dest, args, arg_modes, line, .. } => {
+            changed |= step_call_origin(mir, func, dest.as_ref(), args, Some(arg_modes), None, cur_arena, *line, info);
         }
         _ => {}
     }
     changed
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_call_origin(
+    mir: &MirModule,
+    func: &MirFn,
+    dest: Option<&Place>,
+    args: &[Operand],
+    indirect_modes: Option<&[ParamMode]>,
+    direct_stores: Option<&[bool]>,
+    cur_arena: Option<MirLocalId>,
+    line: u32,
+    info: &mut ViewFlowInfo,
+) -> bool {
+    let mut changed = false;
+    if let Some(d) = dest
+        && d.projections.is_empty()
+        && let PlaceBase::Local(dest_id) = d.base
+    {
+        if matches!(strip_ptr(&d.ty), MirType::Fn { .. }) {
+            changed |= info.opaque_closures.insert(dest_id);
+        }
+        if is_view_or_cap(mir, &d.ty)
+            && let Some(orig) = call_args_view_origin(mir, func, args, &info.view_origins)
+            && update_view_origin(func, dest_id, orig, true, &mut info.view_origins)
+        {
+            changed = true;
+        }
+        if !mir.is_copy_type(&d.ty)
+            && let Some(holder) = cur_arena
+        {
+            let ao = ArenaOrigin { holder, alloc_line: line };
+            changed |= update_arena_origin(func, dest_id, ao, &mut info.arena_origins);
+        }
+    }
+    if let Some(holder) = cur_arena {
+        let ao = ArenaOrigin { holder, alloc_line: line };
+        for (i, arg) in args.iter().enumerate() {
+            let Operand::AddrOf(ap) = arg else { continue };
+            let may_store = match (direct_stores, indirect_modes) {
+                (Some(s), _) => s.get(i).copied().unwrap_or(false),
+                (None, Some(ms)) => ms.get(i) == Some(&ParamMode::Mut) && !mir.is_copy_type(&ap.ty),
+                _ => false,
+            };
+            if may_store && let Some(rid) = root_local_of_place(ap, &info.loan_roots) {
+                changed |= update_arena_origin(func, rid, ao, &mut info.arena_origins);
+            }
+        }
+    }
+    changed
+}
+
+fn track_closure_ref(
+    func: &MirFn,
+    dest_id: MirLocalId,
+    rv: &Rvalue,
+    info: &mut ViewFlowInfo,
+) -> bool {
+    match rv {
+        Rvalue::MakeClosure {
+            fn_id,
+            is_own,
+            captures,
+            ..
+        } => {
+            let cap_depths: Vec<u32> = captures
+                .iter()
+                .map(|c| place_depth_with_roots(func, &c.outer_place, &info.loan_roots))
+                .collect();
+            let entry = info.closure_refs.entry(dest_id).or_default();
+            if entry.iter().any(|r| r.fn_id == *fn_id) {
+                return false;
+            }
+            entry.push(ClosureRefInfo {
+                fn_id: *fn_id,
+                is_own: *is_own,
+                owner_depth: func.locals[dest_id.0].scope_depth,
+                capture_depths: cap_depths,
+            });
+            true
+        }
+        Rvalue::Use(Operand::Copy(p) | Operand::Move(p)) if p.projections.is_empty() => {
+            let (PlaceBase::Local(src_id) | PlaceBase::Deref(src_id)) = p.base else {
+                return false;
+            };
+            let mut changed = false;
+            if info.opaque_closures.contains(&src_id) {
+                changed |= info.opaque_closures.insert(dest_id);
+            }
+            if let Some(refs) = info.closure_refs.get(&src_id).cloned() {
+                let entry = info.closure_refs.entry(dest_id).or_default();
+                for r in refs {
+                    if !entry.iter().any(|e| e.fn_id == r.fn_id) {
+                        entry.push(ClosureRefInfo {
+                            owner_depth: func.locals[dest_id.0].scope_depth,
+                            ..r
+                        });
+                        changed = true;
+                    }
+                }
+            }
+            changed
+        }
+        _ => {
+            if matches!(strip_ptr(&func.locals[dest_id.0].ty), MirType::Fn { .. }) {
+                info.opaque_closures.insert(dest_id)
+            } else {
+                false
+            }
+        }
+    }
+}
+
+pub(super) fn place_depth_with_roots(
+    func: &MirFn,
+    place: &Place,
+    loan_roots: &HashMap<MirLocalId, MirLocalId>,
+) -> u32 {
+    match root_local_of_place(place, loan_roots) {
+        Some(id) if !func.locals[id.0].is_param => func.locals[id.0].scope_depth,
+        _ => 0,
+    }
 }
 
 fn update_view_origin(
@@ -348,31 +489,63 @@ fn place_view_origin(
     }
 }
 
-fn update_arena_origin(func: &MirFn, dst: MirLocalId, h: MirLocalId, map: &mut HashMap<MirLocalId, MirLocalId>) -> bool {
-    let d = func.locals[h.0].scope_depth;
-    map.get(&dst).is_none_or(|&p| d > func.locals[p.0].scope_depth) && { map.insert(dst, h); true }
+fn update_arena_origin(
+    func: &MirFn,
+    dst: MirLocalId,
+    ao: ArenaOrigin,
+    map: &mut HashMap<MirLocalId, ArenaOrigin>,
+) -> bool {
+    let d = func.locals[ao.holder.0].scope_depth;
+    // Never pollute an outer local's provenance with an inner arena (writes into outer locals
+    // are rejected directly at the write site, and polluting them would misreport earlier reads).
+    if !func.locals[dst.0].is_temp && func.locals[dst.0].scope_depth < d {
+        return false;
+    }
+    let better = map.get(&dst).is_none_or(|prev| {
+        d > func.locals[prev.holder.0].scope_depth
+            || (prev.holder == ao.holder && prev.alloc_line == 0 && ao.alloc_line > 0)
+    });
+    if better {
+        map.insert(dst, ao);
+        true
+    } else {
+        false
+    }
 }
 
-pub(super) fn operand_arena_holder(op: &Operand, origins: &HashMap<MirLocalId, MirLocalId>) -> Option<MirLocalId> {
-    let (Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p)) = op else { return None };
+pub(super) fn operand_arena_origin(
+    op: &Operand,
+    origins: &HashMap<MirLocalId, ArenaOrigin>,
+) -> Option<ArenaOrigin> {
+    let (Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p)) = op else {
+        return None;
+    };
     match p.base {
         PlaceBase::Local(id) | PlaceBase::Deref(id) => origins.get(&id).copied(),
         PlaceBase::Global(_) => None,
     }
 }
 
-pub(super) fn rvalue_arena_holder(
+pub(super) fn rvalue_arena_origin(
     func: &MirFn,
     rv: &Rvalue,
     cur_arena: Option<MirLocalId>,
-    origins: &HashMap<MirLocalId, MirLocalId>,
-) -> Option<MirLocalId> {
-    let mut best = rv.allocates_in_context().then_some(cur_arena).flatten();
+    stmt_line: u32,
+    origins: &HashMap<MirLocalId, ArenaOrigin>,
+) -> Option<ArenaOrigin> {
+    let mut best = rv.allocates_in_context().then_some(cur_arena).flatten().map(|holder| {
+        ArenaOrigin {
+            holder,
+            alloc_line: stmt_line,
+        }
+    });
     rv.visit_origin_locals(|id| {
-        if let Some(&h) = origins.get(&id)
-            && best.is_none_or(|p| func.locals[h.0].scope_depth > func.locals[p.0].scope_depth)
+        if let Some(&ao) = origins.get(&id)
+            && best.is_none_or(|p| {
+                func.locals[ao.holder.0].scope_depth > func.locals[p.holder.0].scope_depth
+            })
         {
-            best = Some(h);
+            best = Some(ao);
         }
     });
     best

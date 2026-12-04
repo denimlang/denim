@@ -111,3 +111,92 @@ fn main() {
     let text = String::from_utf8_lossy(&combined.stdout);
     assert_eq!(text, "first\nsecond: p = Pair{a: 1, b: 2}\n");
 }
+
+#[test]
+fn arena_escape_diagnostic_names_alloc_line_and_shows_clone_in_code_fix() {
+    let source = "\
+use std.mem
+
+fn main() {
+    arena := mem.Arena.new(1024)
+    mut kept := [..]int{}
+    with Alloc(arena) {
+        mut xs := [..]int{}
+        xs.push(1)
+        kept = xs
+    }
+    _ := kept
+}
+";
+    let tmp = TempDir::new("arena_fix");
+    let pk = tmp.0.join("arena_fix.pk");
+    fs::write(&pk, source).expect("write pk");
+
+    let out = Command::new(proto_bin())
+        .args(["check", pk.to_str().unwrap()])
+        .output()
+        .expect("check");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("allocated in the arena on line 7")
+            && stderr.contains("fix │         kept = xs.clone_in(mem.heap)"),
+        "unexpected arena diagnostic:\n{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn proto_run_reports_signal_crash_and_exits_128_plus_sig() {
+    let source = "fn main() {}\n";
+    let tmp = TempDir::new("sigsegv");
+    let cache_dir = tmp.0.join("cache");
+    let pk = tmp.0.join("sig.pk");
+    fs::write(&pk, source).expect("write pk");
+
+    let warm = Command::new(proto_bin())
+        .env("PROTO_CACHE_DIR", &cache_dir)
+        .args(["run", pk.to_str().unwrap()])
+        .output()
+        .expect("warm run");
+    assert!(warm.status.success());
+
+    let crash_c = tmp.0.join("crash.c");
+    let crash_bin = tmp.0.join("crash_bin");
+    fs::write(
+        &crash_c,
+        "#include <signal.h>\nint main(void) { raise(SIGSEGV); return 0; }\n",
+    )
+    .expect("write crash.c");
+    let cc = Command::new("clang")
+        .arg(&crash_c)
+        .arg("-o")
+        .arg(&crash_bin)
+        .status()
+        .expect("clang crash");
+    assert!(cc.success());
+
+    let mut replaced = false;
+    for entry in fs::read_dir(&cache_dir).expect("read cache dir").flatten() {
+        let path = entry.path();
+        if path.extension().is_none() && path.is_file() {
+            fs::copy(&crash_bin, &path).expect("overwrite cached binary");
+            replaced = true;
+            break;
+        }
+    }
+    assert!(replaced, "expected cached binary in {}", cache_dir.display());
+
+    let crashed = Command::new(proto_bin())
+        .env("PROTO_CACHE_DIR", &cache_dir)
+        .args(["run", pk.to_str().unwrap()])
+        .output()
+        .expect("run crashed");
+    assert_eq!(crashed.status.code(), Some(128 + 11));
+    let stderr = String::from_utf8_lossy(&crashed.stderr);
+    assert!(
+        stderr.contains("program crashed: segmentation fault (signal 11)"),
+        "unexpected crash stderr:\n{stderr}"
+    );
+}
+

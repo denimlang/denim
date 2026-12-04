@@ -1,0 +1,17 @@
+// error-line: 14
+// error-contains: cannot leave the arena block
+// error-contains: allocated in the arena on line 14
+use std.mem
+
+fn main() {
+    arena := mem.Arena.new(1024)
+    mut outer := [..]string{}
+    mut add := mut () => {
+        s := "item={1}"
+        outer.push(own s)
+    }
+    with Alloc(arena) {
+        add()
+    }
+    _ := outer
+}

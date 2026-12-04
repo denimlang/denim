@@ -1,0 +1,24 @@
+// error-line: 21
+// error-contains: cannot leave the arena block
+use std.mem
+
+enum Payload {
+    Empty
+    List(items: [..]int)
+}
+
+fn make() -> [..]int {
+    mut xs := [..]int{}
+    xs.push(1)
+    return xs
+}
+
+fn main() {
+    arena := mem.Arena.new(1024)
+    mut out := Payload.Empty
+    with Alloc(arena) {
+        xs := make()
+        out = Payload.List(own xs)
+    }
+    _ := out
+}

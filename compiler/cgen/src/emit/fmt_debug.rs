@@ -557,9 +557,7 @@ impl Emitter<'_> {
                 callee: f_fn,
                 args: vec![w.clone(), f_val, child_ind, CExpr::BoolLit(false)],
             }));
-            if idx + 1 < fields.len() {
-                multi.push(call_fmt_cstr(&w, ","));
-            }
+            multi.push(call_fmt_cstr(&w, ","));
         }
         single.push(call_fmt_cstr(&w, "}"));
         multi.push(call_nl_indent(&w, CExpr::Ident("indent".to_string())));
@@ -640,9 +638,7 @@ impl Emitter<'_> {
                         callee: f_fn,
                         args: vec![w.clone(), f_val, child_ind, CExpr::BoolLit(false)],
                     }));
-                    if f_idx + 1 < vfields.len() {
-                        multi.push(call_fmt_cstr(&w, ","));
-                    }
+                    multi.push(call_fmt_cstr(&w, ","));
                 }
                 single.push(call_fmt_cstr(&w, ")"));
                 multi.push(call_nl_indent(&w, CExpr::Ident("indent".to_string())));
@@ -837,16 +833,37 @@ impl Emitter<'_> {
             },
         });
 
+        let is_scalar = self.is_packable_scalar_type(elem);
+        if is_scalar {
+            locals.push(("first_on_line".to_string(), CType::Bool));
+        }
         let elem_expr = CExpr::Index {
             arr: Box::new(field_access(v, "data")),
             index: Box::new(i_id.clone()),
         };
         body.push(call_fmt_cstr(&w, "["));
+        if is_scalar {
+            body.push(CStmt::If {
+                cond: CExpr::BoolNot(Box::new(CExpr::Ident("one_line".to_string()))),
+                then_body: vec![
+                    call_nl_indent(&w, indent_plus_4()),
+                    CStmt::Assign {
+                        lhs: CExpr::Ident("first_on_line".to_string()),
+                        rhs: CExpr::BoolLit(true),
+                    },
+                ],
+                else_body: Vec::new(),
+            });
+        }
         body.push(CStmt::Assign {
             lhs: i_id.clone(),
             rhs: CExpr::IntLit(0, IntKind::Int),
         });
-        let loop_body = build_dbg_seq_loop_body(&w, &elem_fn, &elem_expr, &i_id, &show_id, &n_id);
+        let loop_body = if is_scalar {
+            build_dbg_packed_seq_loop_body(&w, &elem_fn, &elem_expr, &i_id)
+        } else {
+            build_dbg_seq_loop_body(&w, &elem_fn, &elem_expr, &i_id)
+        };
         body.push(CStmt::While {
             cond: CExpr::Cmp {
                 op: CCmpOp::Lt,
@@ -856,6 +873,17 @@ impl Emitter<'_> {
             body: loop_body,
         });
         emit_dbg_seq_tail(&w, &n_id, &show_id, body);
+    }
+
+    fn is_packable_scalar_type(&self, ty: &MirType) -> bool {
+        match ty {
+            MirType::Int(_) | MirType::Bool => true,
+            MirType::Enum(eid) => self.mir.enums[eid.0]
+                .variants
+                .iter()
+                .all(|v| v.fields.is_empty()),
+            _ => false,
+        }
     }
 
     fn format_mir_type_name(&self, ty: &MirType) -> String {
@@ -1065,8 +1093,6 @@ fn build_dbg_seq_loop_body(
     elem_fn: &str,
     elem_expr: &CExpr,
     i_id: &CExpr,
-    show_id: &CExpr,
-    n_id: &CExpr,
 ) -> Vec<CStmt> {
     let child_ind = indent_plus_4();
     vec![
@@ -1098,26 +1124,103 @@ fn build_dbg_seq_loop_body(
                     callee: elem_fn.to_string(),
                     args: vec![w.clone(), elem_expr.clone(), child_ind, CExpr::BoolLit(false)],
                 }),
+                call_fmt_cstr(w, ","),
+            ],
+        },
+        CStmt::Assign {
+            lhs: i_id.clone(),
+            rhs: CExpr::WrapArith {
+                op: CWrapOp::Add,
+                kind: IntKind::Int,
+                lhs: Box::new(i_id.clone()),
+                rhs: Box::new(CExpr::IntLit(1, IntKind::Int)),
+            },
+        },
+    ]
+}
+
+fn build_dbg_packed_seq_loop_body(
+    w: &CExpr,
+    elem_fn: &str,
+    elem_expr: &CExpr,
+    i_id: &CExpr,
+) -> Vec<CStmt> {
+    let child_ind = indent_plus_4();
+    let im_id = CExpr::Ident("im".to_string());
+    let first_id = CExpr::Ident("first_on_line".to_string());
+    let projected_col = CExpr::WrapArith {
+        op: CWrapOp::Add,
+        kind: IntKind::I32,
+        lhs: Box::new(CExpr::WrapArith {
+            op: CWrapOp::Add,
+            kind: IntKind::I32,
+            lhs: Box::new(field_access_ptr(w.clone(), "col")),
+            rhs: Box::new(field_access(im_id.clone(), "col")),
+        }),
+        rhs: Box::new(CExpr::IntLit(2, IntKind::I32)),
+    };
+    vec![
+        CStmt::If {
+            cond: CExpr::Ident("one_line".to_string()),
+            then_body: vec![
                 CStmt::If {
-                    cond: CExpr::LogicalOr(
-                        Box::new(CExpr::Cmp {
-                            op: CCmpOp::Lt,
-                            lhs: Box::new(CExpr::WrapArith {
-                                op: CWrapOp::Add,
-                                kind: IntKind::Int,
-                                lhs: Box::new(i_id.clone()),
-                                rhs: Box::new(CExpr::IntLit(1, IntKind::Int)),
-                            }),
-                            rhs: Box::new(show_id.clone()),
-                        }),
-                        Box::new(CExpr::Cmp {
-                            op: CCmpOp::Gt,
-                            lhs: Box::new(n_id.clone()),
-                            rhs: Box::new(show_id.clone()),
-                        }),
-                    ),
-                    then_body: vec![call_fmt_cstr(w, ",")],
+                    cond: CExpr::Cmp {
+                        op: CCmpOp::Gt,
+                        lhs: Box::new(i_id.clone()),
+                        rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
+                    },
+                    then_body: vec![call_fmt_cstr(w, ", ")],
                     else_body: Vec::new(),
+                },
+                CStmt::Expr(CExpr::Call {
+                    callee: elem_fn.to_string(),
+                    args: vec![
+                        w.clone(),
+                        elem_expr.clone(),
+                        CExpr::Ident("indent".to_string()),
+                        CExpr::BoolLit(true),
+                    ],
+                }),
+            ],
+            else_body: vec![
+                CStmt::VarDecl {
+                    name: "im".to_string(),
+                    ty: CType::Named("proto_rt_fmt_writer".to_string()),
+                    init: CInit::Expr(CExpr::Call {
+                        callee: "proto_rt_fmt_writer_measure".to_string(),
+                        args: vec![CExpr::IntLit(0, IntKind::I32)],
+                    }),
+                },
+                CStmt::Expr(CExpr::Call {
+                    callee: elem_fn.to_string(),
+                    args: vec![
+                        CExpr::AddrOf(Box::new(im_id)),
+                        elem_expr.clone(),
+                        child_ind.clone(),
+                        CExpr::BoolLit(true),
+                    ],
+                }),
+                CStmt::If {
+                    cond: CExpr::BoolNot(Box::new(first_id.clone())),
+                    then_body: vec![CStmt::If {
+                        cond: CExpr::Cmp {
+                            op: CCmpOp::Gt,
+                            lhs: Box::new(projected_col),
+                            rhs: Box::new(CExpr::IntLit(80, IntKind::I32)),
+                        },
+                        then_body: vec![call_nl_indent(w, child_ind.clone())],
+                        else_body: vec![call_fmt_cstr(w, " ")],
+                    }],
+                    else_body: Vec::new(),
+                },
+                CStmt::Expr(CExpr::Call {
+                    callee: elem_fn.to_string(),
+                    args: vec![w.clone(), elem_expr.clone(), child_ind, CExpr::BoolLit(true)],
+                }),
+                call_fmt_cstr(w, ","),
+                CStmt::Assign {
+                    lhs: first_id,
+                    rhs: CExpr::BoolLit(false),
                 },
             ],
         },

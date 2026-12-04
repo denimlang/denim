@@ -1,0 +1,20 @@
+// error-line: 17
+// error-contains: cannot leave the arena block
+// error-contains: allocated in the arena on line 17
+// error-contains: kept = make().clone_in(mem.heap)
+use std.mem
+
+fn make() -> [..]int {
+    mut xs := [..]int{}
+    xs.push(7)
+    return xs
+}
+
+fn main() {
+    arena := mem.Arena.new(1024)
+    mut kept := [..]int{}
+    with Alloc(arena) {
+        kept = make()
+    }
+    _ := kept
+}

@@ -109,10 +109,11 @@ impl CheckError {
 pub fn check_module(source: &str, mir: &mut MirModule) -> Vec<CheckError> {
     let mut errors = Vec::new();
     let fn_count = mir.functions.len();
+    let arena_effects = views::infer_arena_effects(mir);
 
     for fn_idx in 0..fn_count {
         // 1. Second-class views, view structs, returned views, and borrowing closures.
-        views::check_fn_views(source, mir, fn_idx, &mut errors);
+        views::check_fn_views(source, mir, fn_idx, &arena_effects, &mut errors);
 
         // 2. Moves (use-after-move), active loans (one-writer), and CHK-08 `i != j`.
         ownership::check_fn_ownership(source, mir, fn_idx, &mut errors);

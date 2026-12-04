@@ -1,0 +1,116 @@
+// expect: kept_call=7
+// expect: filled_len=3
+// expect: closure_count=2
+// expect: ref_cow_out=2
+// expect: enum_out=5
+// expect: opt_out=9
+// expect: try_ok_out=11
+// expect: try_copy_err=ok
+use std.mem
+
+struct Counter {
+    x: int
+}
+
+enum Payload {
+    Empty
+    List(items: [..]int)
+}
+
+enum CopyErr {
+    Bad
+}
+
+fn make_val(v: int) -> [..]int {
+    mut xs := [..]int{}
+    xs.push(v)
+    return xs
+}
+
+fn fill(mut dst: [..]int) {
+    dst.push(10)
+    dst.push(20)
+    dst.push(30)
+}
+
+fn none_list() -> Option[[..]int] {
+    return None
+}
+
+fn try_make(v: int) -> Result[[..]int, CopyErr] {
+    mut xs := [..]int{}
+    xs.push(v)
+    return Ok(own xs)
+}
+
+fn try_copy(ok: bool) -> Result[int, CopyErr] {
+    if !ok {
+        return Err(CopyErr.Bad)
+    }
+    return Ok(42)
+}
+
+fn run_try_routes() -> Result[int, CopyErr] {
+    arena := mem.Arena.new(2048)
+    mut kept := [..]int{}
+    mut sum := 0
+    with Alloc(arena) {
+        xs := try_make(11)?
+        kept = xs.clone_in(mem.heap)
+        sum = try_copy(true)?
+    }
+    print("try_ok_out={kept[0]}")
+    return Ok(sum)
+}
+
+fn main() {
+    arena := mem.Arena.new(4096)
+
+    // 1. Call returning arena-owned list copied out with `.clone_in(mem.heap)`.
+    mut kept_call := [..]int{}
+    // 2. `fill(mut outer)` pushing Copy ints into a heap list stays legal inside arena.
+    mut filled := [..]int{}
+    // 3. `mut` closure mutating only Copy scalar stays legal inside arena.
+    mut count := 0
+    mut bump := mut () => {
+        count += 1
+    }
+    // 4. Inner `ref` COW cloned out to heap.
+    mut kept_ref := ref Counter{ x: 0 }
+    // 5. Enum payload cloned out.
+    mut kept_enum := Payload.Empty
+    // 6. Option cloned out.
+    mut kept_opt := none_list()
+
+    with Alloc(arena) {
+        kept_call = make_val(7).clone_in(mem.heap)
+        fill(mut filled)
+        bump()
+        bump()
+        mut inner_r := ref Counter{ x: 1 }
+        alias_r := inner_r.clone()
+        inner_r.x = 2
+        _ := alias_r
+        kept_ref = inner_r.clone_in(mem.heap)
+        kept_enum = Payload.List(own make_val(5).clone_in(mem.heap))
+        kept_opt = Some(own make_val(9).clone_in(mem.heap))
+    }
+
+    print("kept_call={kept_call[0]}")
+    print("filled_len={filled.len}")
+    print("closure_count={count}")
+    print("ref_cow_out={kept_ref.get().x}")
+    switch kept_enum {
+        case Payload.List(xs): print("enum_out={xs[0]}")
+        case Payload.Empty: print("enum_out=empty")
+    }
+    switch kept_opt {
+        case Some(xs): print("opt_out={xs[0]}")
+        case None: print("opt_out=none")
+    }
+    res := run_try_routes()
+    switch res {
+        case Ok(_): print("try_copy_err=ok")
+        case Err(_): print("try_copy_err=err")
+    }
+}

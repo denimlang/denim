@@ -1,0 +1,26 @@
+// error-line: 19
+// error-contains: cannot leave the arena block
+use std.mem
+
+enum ErrKind {
+    Fail
+}
+
+fn try_make() -> Result[[..]int, ErrKind] {
+    mut xs := [..]int{}
+    xs.push(1)
+    return Ok(own xs)
+}
+
+fn run() -> Result[[..]int, ErrKind] {
+    arena := mem.Arena.new(1024)
+    mut out := [..]int{}
+    with Alloc(arena) {
+        out = try_make()?
+    }
+    return Ok(own out)
+}
+
+fn main() {
+    _ := run()
+}

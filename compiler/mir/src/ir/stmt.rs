@@ -409,6 +409,8 @@ impl Rvalue {
             | Self::OptionSome(op)
             | Self::ResultOk(Some(op))
             | Self::ResultErr(op)
+            | Self::RefNew { value: op, .. }
+            | Self::RefTryNew { value: op, .. }
             | Self::LockNew { value: op, .. } => visit_op(op, &mut f),
             Self::ArrayToView { place, .. }
             | Self::ListToView { place, .. }
@@ -417,6 +419,9 @@ impl Rvalue {
             | Self::AddrOfPayload { place, .. }
             | Self::ListPop { place, .. }
             | Self::RefClone { place, .. }
+            | Self::RefGet { place, .. }
+            | Self::LockGet { place, .. }
+            | Self::LockReplace { place, .. }
             | Self::WeakNew { place, .. }
             | Self::WeakUpgrade { place, .. }
             | Self::WeakClone { place, .. } => visit_place(place, &mut f),

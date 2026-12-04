@@ -524,15 +524,42 @@ fn cmd_run(args: &[String]) -> ExitCode {
     }
 
     match Command::new(&cache.bin_path).status() {
-        Ok(status) => {
-            let code = status.code().unwrap_or(1);
-            let byte = u8::try_from(code).unwrap_or(1);
-            ExitCode::from(byte)
-        }
+        Ok(status) => exit_code_from_status(status),
         Err(e) => {
             eprintln!("proto run: failed to execute compiled binary: {e}");
             ExitCode::from(1)
         }
+    }
+}
+
+fn exit_code_from_status(status: std::process::ExitStatus) -> ExitCode {
+    if let Some(code) = status.code() {
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            let name = signal_name(sig);
+            eprintln!("program crashed: {name} (signal {sig})");
+            return ExitCode::from(u8::try_from(128 + sig).unwrap_or(128));
+        }
+    }
+    ExitCode::from(1)
+}
+
+#[cfg(unix)]
+fn signal_name(sig: i32) -> &'static str {
+    match sig {
+        4 => "illegal instruction",
+        6 => "aborted",
+        8 => "floating point exception",
+        9 => "killed",
+        10 => "bus error",
+        11 => "segmentation fault",
+        13 => "broken pipe",
+        15 => "terminated",
+        _ => "terminated by signal",
     }
 }
 

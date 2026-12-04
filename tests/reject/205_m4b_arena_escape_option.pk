@@ -1,0 +1,23 @@
+// error-line: 20
+// error-contains: cannot leave the arena block
+use std.mem
+
+fn none_list() -> Option[[..]int] {
+    return None
+}
+
+fn make() -> [..]int {
+    mut xs := [..]int{}
+    xs.push(1)
+    return xs
+}
+
+fn main() {
+    arena := mem.Arena.new(1024)
+    mut out := none_list()
+    with Alloc(arena) {
+        xs := make()
+        out = Some(own xs)
+    }
+    _ := out
+}

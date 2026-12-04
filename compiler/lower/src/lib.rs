@@ -1,5 +1,6 @@
 //! ARC/destructor insertion, overwrite drops, and ghost / `test assert` erasure (`TYP-18`, `CNT-05`).
 
+mod alloc_none_ghosts;
 mod drops;
 mod ghosts;
 
@@ -8,7 +9,7 @@ mod tests;
 
 use proto_mir::{CheckKind, MirFn, MirModule, MirStmt, MirType, Terminator};
 
-pub use ghosts::check_alloc_none_ghosts;
+pub use alloc_none_ghosts::check_alloc_none_ghosts;
 
 /// Options controlling MIR lowering (`proto-lower`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

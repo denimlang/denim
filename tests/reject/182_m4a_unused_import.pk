@@ -1,6 +1,6 @@
 // error-line: 4
 // error-contains: unused import `std.fs`
-// error-contains: fix │ (delete line)
+// error-contains: hint: delete this line
 use std.fs
 fn main() {
     print("hi")

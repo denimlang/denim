@@ -95,11 +95,13 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
     let line_label = info.line_no.to_string();
     let parsed_notes: Vec<(&str, &str)> = err.notes.iter().map(|n| split_note_tag(n)).collect();
     let single_line_fix = apply_single_line_fix(source, err);
-    let fix_label = single_line_fix.as_ref().map(|fix| {
-        if fix.line_no == info.line_no {
-            "fix".to_string()
+    let fix_label = single_line_fix.as_ref().and_then(|fix| {
+        if fix.deletes_line {
+            None
+        } else if fix.line_no == info.line_no {
+            Some("fix".to_string())
         } else {
-            format!("fix {}", fix.line_no)
+            Some(format!("fix {}", fix.line_no))
         }
     });
     let gutter = compute_gutter_width(&line_label, &parsed_notes, fix_label.as_deref());
@@ -111,10 +113,10 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
         write_tagged_lines(out, tag, body, gutter);
     }
 
-    if let (Some(fix), Some(label)) = (&single_line_fix, &fix_label) {
+    if let Some(fix) = &single_line_fix {
         if fix.deletes_line {
-            let _ = writeln!(out, "{label:>gutter$} │ (delete line)");
-        } else {
+            write_prose_hint(out, "delete this line");
+        } else if let Some(label) = &fix_label {
             let _ = writeln!(out, "{label:>gutter$} │ {}", fix.corrected);
         }
     } else if let Some(prose) = &err.fix {
