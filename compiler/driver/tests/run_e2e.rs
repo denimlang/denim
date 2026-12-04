@@ -184,7 +184,7 @@ s13.pk:3:16: `xs[i]` runs at runtime
         │                ^^^^^ `i` could be negative, or equal to `xs.len`
   known │ i <= xs.len (line 2)
 missing │ i >= 0, and i < xs.len
-    fix │ if i >= 0 && i < xs.len {
+  hint: if i >= 0 && i < xs.len {
 
 s13.pk: 1 check, 0 proved, 1 runs at runtime
 "
@@ -222,7 +222,7 @@ s13.pk:3:16: `xs[i]` runs at runtime
         │                ^^^^^ `i` could be negative, or equal to `xs.len`
   known │ i <= xs.len (line 2)
 missing │ i >= 0, and i < xs.len
-    fix │ if i >= 0 && i < xs.len {
+  hint: if i >= 0 && i < xs.len {
 "
     );
 
@@ -272,7 +272,7 @@ fn main() {
         "expected plural summary:\n{multi_full_out}"
     );
     assert!(
-        multi_full_out.contains("    fix │ if b != 0 {"),
+        multi_full_out.contains("  hint: if b != 0 {"),
         "expected obvious fix for div-by-zero:\n{multi_full_out}"
     );
 
@@ -312,7 +312,8 @@ fn main() {
     let add_single_out = String::from_utf8_lossy(&add_single.stdout);
     assert!(
         add_single_out.contains("multi.pk:2:12: `a + b` runs at runtime")
-            && !add_single_out.contains("fix │"),
+            && !add_single_out.contains("fix │")
+            && !add_single_out.contains("  hint:"),
         "unbounded overflow should omit fix:\n{add_single_out}"
     );
 
@@ -359,7 +360,7 @@ loop_idx.pk:7:25: `a[i]` runs at runtime
         │                         ^^^^ `i` could be past the end (`>= 4`)
   known │ i in 0..=10 (line 6)
 missing │ i < 4
-    fix │ if i < 4 {
+  hint: if i < 4 {
 
 loop_idx.pk: 4 checks, 3 proved, 1 runs at runtime
 "

@@ -75,6 +75,15 @@ pub fn check_ast(source: &str, file: &SourceFile) -> CheckResult {
     }
 }
 
+/// Returns `"an"` when `word` starts with a spoken English vowel (e.g. `int`, `i32`, `Option`, `Env`),
+/// otherwise `"a"` (`u8`..`u64` are read "you-eight").
+pub(super) fn a_or_an(word: &str) -> &'static str {
+    match word.as_bytes().first().copied() {
+        Some(b'a' | b'e' | b'i' | b'o' | b'A' | b'E' | b'I' | b'O') => "an",
+        _ => "a",
+    }
+}
+
 struct Checker<'a> {
     source: &'a str,
     errors: Vec<SemaError>,

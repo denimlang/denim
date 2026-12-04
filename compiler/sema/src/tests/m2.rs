@@ -103,7 +103,7 @@ fn f(s: Shape) -> int {
         "unexpected error:\n{err_enum}"
     );
     assert!(
-        err_enum.contains("fix │ add `case Shape.Point:`, `case Shape.Rect(_, _):`, or `default:`"),
+        err_enum.contains("  hint: add `case Shape.Point:`, `case Shape.Rect(_, _):`, or `default:`"),
         "missing concrete case stubs:\n{err_enum}"
     );
 
@@ -135,7 +135,7 @@ fn f(r: Result[int, string]) -> int {
         "unexpected error:\n{err_res}"
     );
     assert!(
-        err_res.contains("fix │ add `case Err(_):`, or `default:`"),
+        err_res.contains("  hint: add `case Err(_):`, or `default:`"),
         "missing concrete case stub:\n{err_res}"
     );
 }
@@ -374,5 +374,5 @@ fn step() -> Result[void, string] {
     let err_enum_zero =
         check_single_error("enum Color {\n    Red\n}\nfn main() {\n    _ := Color{}\n}\n");
     assert!(err_enum_zero.contains("cannot create enum `Color` with `Color{}`"));
-    assert!(err_enum_zero.contains("fix │ pick a variant, e.g. `Color.Red`"));
+    assert!(err_enum_zero.contains("  hint: pick a variant, e.g. `Color.Red`"));
 }

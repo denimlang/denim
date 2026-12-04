@@ -96,10 +96,10 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
         write_tagged_lines(out, tag, body, gutter);
     }
 
-    if let Some(corrected) = apply_single_line_fix(source, &info, err) {
+    if let Some((_, corrected)) = apply_single_line_fix(source, err) {
         let _ = writeln!(out, "{:>gutter$} │ {corrected}", "fix");
     } else if let Some(prose) = &err.fix {
-        write_tagged_lines(out, "fix", prose, gutter);
+        write_prose_hint(out, prose);
     }
 }
 
@@ -119,17 +119,21 @@ fn write_short_diagnostic(out: &mut String, file_name: &str, source: &str, err: 
         info.line_no, info.col_no, err.message
     );
 
-    if let Some(corrected) = apply_single_line_fix(source, &info, err) {
-        let (orig_trimmed, fixed_trimmed) = strip_common_indent(info.text, &corrected);
+    if let Some((orig, corrected)) = apply_single_line_fix(source, err) {
+        let (orig_trimmed, fixed_trimmed) = strip_common_indent(orig, &corrected);
         let _ = writeln!(out, "  - {orig_trimmed}");
         let _ = writeln!(out, "  + {fixed_trimmed}");
     } else if let Some(prose) = &err.fix {
-        for (idx, line) in prose.lines().enumerate() {
-            if idx == 0 {
-                let _ = writeln!(out, "  fix: {line}");
-            } else {
-                let _ = writeln!(out, "       {line}");
-            }
+        write_prose_hint(out, prose);
+    }
+}
+
+fn write_prose_hint(out: &mut String, prose: &str) {
+    for (idx, line) in prose.lines().enumerate() {
+        if idx == 0 {
+            let _ = writeln!(out, "  hint: {line}");
+        } else {
+            let _ = writeln!(out, "        {line}");
         }
     }
 }
@@ -210,7 +214,7 @@ fn format_secondary(
     Some(format!("{msg} on line {sec_line}"))
 }
 
-fn apply_single_line_fix(source: &str, info: &LineInfo<'_>, err: &SyntaxError) -> Option<String> {
+fn apply_single_line_fix<'a>(source: &'a str, err: &SyntaxError) -> Option<(&'a str, String)> {
     let (fix_span, replacement) = if let Some(sf) = &err.safe_fix {
         (sf.span, sf.replacement.as_str())
     } else if let Some(cf) = &err.code_fix {
@@ -219,21 +223,22 @@ fn apply_single_line_fix(source: &str, info: &LineInfo<'_>, err: &SyntaxError) -
         return None;
     };
 
-    if replacement.contains('\n') || replacement.contains('\r') {
+    if replacement.contains('\n') || replacement.contains('\r') || fix_span.start > fix_span.end {
         return None;
     }
-    if fix_span.start < info.line_start
-        || fix_span.end > info.line_end
-        || fix_span.start > fix_span.end
+    if fix_span.end > source.len()
+        || !source.is_char_boundary(fix_span.start)
+        || !source.is_char_boundary(fix_span.end)
     {
         return None;
     }
-    if !source.is_char_boundary(fix_span.start) || !source.is_char_boundary(fix_span.end) {
+    let fix_info = line_info(source, fix_span.start);
+    if fix_span.start < fix_info.line_start || fix_span.end > fix_info.line_end {
         return None;
     }
-    let before = &source[info.line_start..fix_span.start];
-    let after = &source[fix_span.end..info.line_end];
-    Some(format!("{before}{replacement}{after}"))
+    let before = &source[fix_info.line_start..fix_span.start];
+    let after = &source[fix_span.end..fix_info.line_end];
+    Some((fix_info.text, format!("{before}{replacement}{after}")))
 }
 
 fn strip_common_indent<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {

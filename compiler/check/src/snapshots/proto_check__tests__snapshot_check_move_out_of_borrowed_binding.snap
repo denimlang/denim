@@ -5,4 +5,4 @@ expression: rendered
 test.pk:9:14: cannot move out of borrowed binding `b`
      9 │         _ := consume(own b)
        │              ^^^^^^^^^^^^^^ borrowed on line 8
-   fix │ call `b.clone()` instead
+  hint: call `b.clone()` instead

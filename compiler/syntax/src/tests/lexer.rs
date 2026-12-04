@@ -267,7 +267,7 @@ fn lexes_character_literals_and_rejects_non_ascii_utf8() {
         "{non_ascii}"
     );
     assert!(
-        non_ascii.contains("fix │ compare text instead:  if s.starts_with(\"é\") {"),
+        non_ascii.contains("  hint: compare text instead:  if s.starts_with(\"é\") {"),
         "{non_ascii}"
     );
 

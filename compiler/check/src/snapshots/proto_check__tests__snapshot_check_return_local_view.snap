@@ -6,4 +6,4 @@ test.pk:3:5: cannot return a view borrowing local `a`
      3 │     return a[0..2]
        │     ^^^^^^^^^^^^^^ local buffer declared on line 2
   note │ local buffers are freed when this function returns
-   fix │ return an owned `[..]T` instead, or return a view borrowed from a parameter
+  hint: return an owned `[..]T` instead, or return a view borrowed from a parameter

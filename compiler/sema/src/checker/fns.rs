@@ -119,10 +119,11 @@ impl<'a> Checker<'a> {
             if !matches!(sig.return_type, Type::Void | Type::Error) && !block_always_returns(&body)
             {
                 let ret_name = self.type_name(&sig.return_type);
+                let art = super::a_or_an(&ret_name);
                 self.errors.push(
                     SemaError::new(
                         format!(
-                            "`{}` can reach the end without returning a `{ret_name}`",
+                            "`{}` can reach the end without returning {art} `{ret_name}`",
                             sig.name
                         ),
                         decl.name.span,

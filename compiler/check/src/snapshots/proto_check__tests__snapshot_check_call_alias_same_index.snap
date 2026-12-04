@@ -5,4 +5,4 @@ expression: rendered
 test.pk:9:18: cannot pass the same index of `a` twice while mutating
      9 │         swap_int(mut a[i], mut a[i])
        │                  ^^^^^^^^ first use of this index; same index used here
-   fix │ pass two different indices
+  hint: pass two different indices

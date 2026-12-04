@@ -5,4 +5,4 @@ expression: rendered
 test.pk:6:12: cannot move out of borrowed parameter `xs`
      6 │     return consume(own xs)
        │            ^^^^^^^^^^^^^^^ parameter is borrowed (not `own`) on line 5
-   fix │ mark the parameter `own xs` or call `xs.clone()`
+  hint: mark the parameter `own xs` or call `xs.clone()`

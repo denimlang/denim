@@ -152,7 +152,13 @@ impl<'a> Checker<'a> {
             );
         }
 
-        let local = ctx.declare(name.name.clone(), mutable, ty, name.span);
+        let local = ctx.declare_with_origin(
+            name.name.clone(),
+            mutable,
+            ty,
+            name.span,
+            LocalOrigin::LocalDecl,
+        );
         if mutable {
             ctx.set_decl_span(local, Span::new(stmt_span.start, name.span.end));
         }
@@ -356,8 +362,9 @@ impl<'a> Checker<'a> {
             (None, Type::Void | Type::Error) => HirStmtKind::Return(None),
             (None, _) => {
                 let ty_name = self.type_name(&expected_ret);
+                let art = super::a_or_an(&ty_name);
                 self.errors.push(
-                    SemaError::new(format!("`return` needs a `{ty_name}` value"), stmt_span)
+                    SemaError::new(format!("`return` needs {art} `{ty_name}` value"), stmt_span)
                         .with_fix(format!("write `return <value>` of type `{ty_name}`")),
                 );
                 HirStmtKind::Return(None)

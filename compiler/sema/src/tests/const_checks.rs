@@ -11,7 +11,7 @@ test.nk:2:10: `2147483648` does not fit in `int` (-2147483648..=2147483647)
      2 │     x := 2147483648
        │          ^^^^^^^^^^
   note │ `int` is only guaranteed to be 32 bits
-   fix │ write `i64(2147483648)`
+  hint: write `i64(2147483648)`
 "
     );
 
@@ -24,7 +24,7 @@ test.nk:1:13: constant overflows `int` (-2147483648..=2147483647)
      1 │ const BIG = 2000000000 + 2000000000
        │             ^^^^^^^^^^^^^^^^^^^^^^^
   note │ `int` is only guaranteed to be 32 bits
-   fix │ use `i64`
+  hint: use `i64`
 "
     );
 
@@ -41,7 +41,7 @@ test.nk:1:13: constant overflows `int` (-2147483648..=2147483647)
             .contains("`300` does not fit in `u8`")
     );
     assert!(
-        check_single_error("fn f() -> int {\n    return 1 << 31\n}\n").contains("fix │ use `i64`")
+        check_single_error("fn f() -> int {\n    return 1 << 31\n}\n").contains("  hint: use `i64`")
     );
 
     // Positive boundaries: 32-bit int extremes, i64 above 2^31 - 1, wrapping w8 constant rollover, u32(1) << 31
@@ -73,7 +73,7 @@ test.nk:2:17: shift count `32` is too large for `int` (32 bits)
      2 │     return x << 32
        │                 ^^
   note │ `int` is only guaranteed to be 32 bits
-   fix │ use a shift count in `0..32`, or use `i64`
+  hint: use a shift count in `0..32`, or use `i64`
 "
     );
 
@@ -115,7 +115,7 @@ fn rejects_division_or_remainder_by_constant_zero() {
 test.nk:2:16: division by zero
      2 │     return x / 0
        │                ^
-   fix │ use a non-zero divisor
+  hint: use a non-zero divisor
 "
     );
 
@@ -149,7 +149,7 @@ fn rejects_constant_index_and_slice_out_of_fixed_array_bounds() {
 test.nk:3:14: index `3` is past the end of this array (length 3)
      3 │     return a[3]
        │              ^
-   fix │ use an index in `0..3`
+  hint: use an index in `0..3`
 "
     );
 
@@ -200,7 +200,7 @@ fn rejects_unused_expression_statements() {
 test.nk:2:5: this value is computed and never used
      2 │     1 + 2
        │     ^^^^^
-   fix │ bind it with `_ := 1 + 2` or remove it
+  hint: bind it with `_ := 1 + 2` or remove it
 "
     );
 

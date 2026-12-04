@@ -11,13 +11,13 @@ fn rejects_non_bool_conditions_and_wrong_not_operators() {
 test.nk:2:8: `if` condition must be `bool`, got `int`
      2 │     if x {
        │        ^
-   fix │ write `if x != 0`
+  hint: write `if x != 0`
 "
     );
 
     assert!(
         check_single_error("fn f(x: int) {\n    for x {\n    }\n}\n")
-            .contains("fix │ write `for x != 0`")
+            .contains("  hint: write `for x != 0`")
     );
     assert!(
         check_single_error("fn f(x: int) {\n    _ := !x\n}\n")
@@ -25,7 +25,7 @@ test.nk:2:8: `if` condition must be `bool`, got `int`
     );
     assert!(
         check_single_error("fn f(b: bool) {\n    _ := ~b\n}\n")
-            .contains("fix │ write `!b` for boolean NOT")
+            .contains("  hint: write `!b` for boolean NOT")
     );
     assert!(
         check_single_error("fn main() {\n    _ := 1 == true\n}\n")
@@ -52,7 +52,7 @@ fn main() {
 test.nk:7:12: `Point` has no method `double`, but a function `double(...)` exists
      7 │     _ := p.double()
        │            ^^^^^^
-   fix │ write `double(p)`
+  hint: write `double(p)`
 "
     );
 }
@@ -73,7 +73,7 @@ test.nk:2:10: cannot create `Env` directly
      2 │     e := Env{}
        │          ^^^^^
   note │ code can only use capabilities it was handed
-   fix │ pass capabilities down from `main(env: Env)`
+  hint: pass capabilities down from `main(env: Env)`
 "
     );
 
@@ -86,7 +86,7 @@ test.nk:2:10: cannot create `Env` directly
     // Invalid `main` signature
     assert!(
         check_single_error("fn main(x: int) {}\n")
-            .contains("fix │ write `fn main(env: Env)` or `fn main()`")
+            .contains("  hint: write `fn main(env: Env)` or `fn main()`")
     );
     assert!(
         check_single_error("fn main() -> string {\n    return \"hi\"\n}\n")
@@ -100,7 +100,7 @@ test.nk:2:10: cannot create `Env` directly
     );
     assert!(
         check_single_error("fn main(env: Env) {\n    env.out.write(\"hi\")\n}\n")
-            .contains("fix │ write `env.out.print(...)`")
+            .contains("  hint: write `env.out.print(...)`")
     );
 }
 
@@ -116,7 +116,7 @@ fn rejects_control_flow_and_return_errors() {
     );
     assert!(
         check_single_error("fn f(x: int) -> int {\n    if x > 0 {\n        return 1\n    }\n}\n")
-            .contains("`f` can reach the end without returning a `int`")
+            .contains("`f` can reach the end without returning an `int`")
     );
     assert!(
         check_single_error("fn f() {\n    return 1\n}\n")
@@ -124,7 +124,7 @@ fn rejects_control_flow_and_return_errors() {
     );
     assert!(
         check_single_error("fn f() -> int {\n    return\n}\n")
-            .contains("`return` needs a `int` value")
+            .contains("`return` needs an `int` value")
     );
     assert!(
         check_single_error("fn main() {\n    for mut i in 0..10 {\n    }\n}\n")

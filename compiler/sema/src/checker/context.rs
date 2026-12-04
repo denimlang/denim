@@ -49,6 +49,7 @@ pub(super) struct OuterLocalInfo {
     pub(super) ty: Type,
     pub(super) mutable: bool,
     pub(super) span: Span,
+    pub(super) origin: LocalOrigin,
 }
 
 pub(super) type PendingConsts<'a, 'b> = (&'b [(ConstId, &'a ConstDecl)], &'b mut [EvalState]);
@@ -63,6 +64,7 @@ pub(super) enum EvalState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LocalOrigin {
     Param,
+    LocalDecl,
     ForMut,
     Other,
 }
@@ -127,6 +129,7 @@ impl FnContext {
                         ty: loc.ty.clone(),
                         mutable: loc.mutable,
                         span: loc.span,
+                        origin: self.local_origins[lid.0],
                     },
                 );
             }
@@ -237,7 +240,7 @@ impl FnContext {
             ty: info.ty.clone(),
             span: info.span,
         });
-        self.local_origins.push(LocalOrigin::Param);
+        self.local_origins.push(info.origin);
         self.local_used.push(true);
         self.local_written.push(false);
         self.local_decl_spans.push(info.span);

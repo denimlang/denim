@@ -1,0 +1,12 @@
+// error-line: 10
+// error-contains: `n` is fixed and cannot be changed
+// error-contains: declared without `mut` on line 9
+// error-contains: fix │     mut n := 3
+fn run(f: mut fn()) {
+    f()
+}
+fn main() {
+    n := 3
+    run(mut () => { n = 4 })
+    _ := n
+}

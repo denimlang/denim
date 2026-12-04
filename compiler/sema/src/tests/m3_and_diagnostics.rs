@@ -24,7 +24,7 @@ fn sema_hints_render_as_hint_and_never_warning() {
         !rendered.contains("warning:") && !rendered.contains("help:"),
         "must never emit `warning:` or `help:`:\n{rendered}"
     );
-    assert!(rendered.contains("fix │ write `-> int in 0..=t.len` so callers can use it"));
+    assert!(rendered.contains("  hint: write `-> int in 0..=t.len` so callers can use it"));
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn string_interp_outside_print_or_panic_follows_contract_voice() {
 test.nk:3:10: `{...}` inside text only works in `env.out.print` and `panic` for now
      3 │     s := \"val={x}\"
        │          ^^^^^^^^^ cannot build formatted text into a value yet
-   fix │ pass it directly to `env.out.print(\"val={x}\")` or `panic(\"val={x}\")`
+  hint: pass it directly to `env.out.print(\"val={x}\")` or `panic(\"val={x}\")`
 "
     );
 }
@@ -111,9 +111,9 @@ fn main() {
 test.nk:9:10: `mode` has no value
      9 │     s := S{}
        │          ^^^ `mode` is a `Mode`, and a `Mode` has no empty value
-   fix │ give it one of:
-       │   S{ mode: Mode.Fast }
-       │   S{ mode: Mode.Slow }
+  hint: give it one of:
+          S{ mode: Mode.Fast }
+          S{ mode: Mode.Slow }
 "
     );
 

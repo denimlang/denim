@@ -200,16 +200,17 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         let sig = self.fn_sigs[fid.0].clone();
         if sig.receiver.is_some() {
+            let art = super::a_or_an(type_name);
             self.errors.push(
                 SemaError::new(
                     format!(
-                        "`{type_name}.{}` needs a `{type_name}` value to run on",
+                        "`{type_name}.{}` needs {art} `{type_name}` value to run on",
                         method.name
                     ),
                     method.span,
                 )
                 .with_fix(format!(
-                    "call `value.{}(...)` on a `{type_name}` value",
+                    "call `value.{}(...)` on {art} `{type_name}` value",
                     method.name
                 )),
             );

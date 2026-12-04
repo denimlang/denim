@@ -114,7 +114,7 @@ fn rejects_unparenthesized_mixed_bit_operators() {
             "missing C reading for `{expr}`:\n{rendered}"
         );
         assert!(
-            rendered.contains("fix │"),
+            rendered.contains("  hint:"),
             "missing fix for `{expr}`:\n{rendered}"
         );
     }

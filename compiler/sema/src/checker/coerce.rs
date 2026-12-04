@@ -1,8 +1,10 @@
 //! Value/view/function coercion, writable-view source checks, and place mutability.
 
+use proto_syntax::Span;
+
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirField};
-use crate::types::Type;
+use crate::types::{LocalId, Type};
 
 use super::Checker;
 use super::context::{FnContext, LocalOrigin};
@@ -171,24 +173,21 @@ impl<'a> Checker<'a> {
         let found_name = self.type_name(&expr.ty);
         let exp_name = self.type_name(expected);
         let expr_text = self.slice(expr.span).to_string();
-        let fix = if let (Type::Int(_), Type::Int(to)) = (&expr.ty, expected) {
-            if to.is_wrapping() {
+        let mut err = SemaError::new(
+            format!("expected `{exp_name}`, got `{found_name}`"),
+            expr.span,
+        )
+        .with_label(format!("expected `{exp_name}` here"));
+        if let (Type::Int(_), Type::Int(to)) = (&expr.ty, expected) {
+            let fix = if to.is_wrapping() {
                 format!("write `{}({expr_text})` for a wrapping conversion", to.name())
             } else {
                 format!("write `{}({expr_text})` for a checked conversion", to.name())
-            }
-        } else {
-            format!("provide a `{exp_name}` value")
-        };
+            };
+            err = err.with_fix(fix);
+        }
 
-        self.errors.push(
-            SemaError::new(
-                format!("expected `{exp_name}`, got `{found_name}`"),
-                expr.span,
-            )
-            .with_label(format!("expected `{exp_name}` here"))
-            .with_fix(fix),
-        );
+        self.errors.push(err);
         hir_error(expr.span)
     }
 
@@ -225,28 +224,10 @@ impl<'a> Checker<'a> {
         match &expr.kind {
             HirExprKind::Error => Ok(()),
             HirExprKind::Local(lid) => {
-                let local = &ctx.locals[lid.0];
-                if local.mutable {
+                if ctx.locals[lid.0].mutable {
                     return Ok(());
                 }
-                let fix = match ctx.local_origins[lid.0] {
-                    LocalOrigin::Param => format!(
-                        "mark the parameter `mut {}: {}`",
-                        local.name,
-                        self.type_name(&local.ty)
-                    ),
-                    LocalOrigin::ForMut | LocalOrigin::Other => {
-                        format!("declare it with `mut {} := ...`", local.name)
-                    }
-                };
-                Err(Box::new(
-                    SemaError::new(
-                        format!("`{}` is fixed and cannot be changed", local.name),
-                        expr.span,
-                    )
-                    .with_secondary(local.span, "declared without `mut` here")
-                    .with_fix(fix),
-                ))
+                Err(self.immutable_local_error(*lid, expr.span, ctx))
             }
             HirExprKind::SelfRef => {
                 if ctx.receiver.is_some_and(|r| r.mutable) {
@@ -322,5 +303,33 @@ impl<'a> Checker<'a> {
                 .with_fix("assign to a `mut` variable, struct field, or array element"),
             )),
         }
+    }
+
+    fn immutable_local_error(
+        &self,
+        lid: LocalId,
+        use_span: Span,
+        ctx: &FnContext,
+    ) -> Box<SemaError> {
+        let local = &ctx.locals[lid.0];
+        let err = SemaError::new(
+            format!("`{}` is fixed and cannot be changed", local.name),
+            use_span,
+        )
+        .with_secondary(local.span, "declared without `mut` here");
+        let err = match ctx.local_origins[lid.0] {
+            LocalOrigin::Param => err.with_fix(format!(
+                "mark the parameter `mut {}: {}`",
+                local.name,
+                self.type_name(&local.ty)
+            )),
+            LocalOrigin::LocalDecl => err
+                .with_fix(format!("declare it with `mut {} := ...`", local.name))
+                .with_code_fix(Span::new(local.span.start, local.span.start), "mut "),
+            LocalOrigin::ForMut | LocalOrigin::Other => {
+                err.with_fix(format!("declare it with `mut {} := ...`", local.name))
+            }
+        };
+        Box::new(err)
     }
 }

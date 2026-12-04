@@ -5,4 +5,4 @@ expression: rendered
 test.pk:9:10: use of moved value `a`
      9 │     _ := a.len
        │          ^^^^^ `a` was already moved; moved on line 8
-   fix │ call `a.clone()` before moving it, or do not use `a` after line 8
+  hint: call `a.clone()` before moving it, or do not use `a` after line 8

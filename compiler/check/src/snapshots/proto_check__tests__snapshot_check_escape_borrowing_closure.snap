@@ -6,4 +6,4 @@ test.pk:3:5: cannot return a borrowing closure
      3 │     return () => x + 1
        │     ^^^^^^^^^^^^^^^^^^
   note │ borrowing closures hold temporary references to local variables
-   fix │ write `own (...) => ...` to move its captures
+  hint: write `own (...) => ...` to move its captures

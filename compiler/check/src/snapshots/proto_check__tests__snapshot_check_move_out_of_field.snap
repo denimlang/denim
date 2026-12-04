@@ -5,4 +5,4 @@ expression: rendered
 test.pk:11:22: cannot move out of a field or element of `b`
     11 │     _ := consume(own b.xs)
        │                      ^^^^
-   fix │ call `.clone()` or `.pop()` instead
+  hint: call `.clone()` or `.pop()` instead

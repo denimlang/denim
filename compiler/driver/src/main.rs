@@ -95,14 +95,9 @@ fn compile_source_to_c(
 ) -> Result<(String, ProofCounts), String> {
     let mut proved = check_and_prove(file_name, source, short_mode)?;
     if proved.mir.entry_fn.is_none() {
-        let msg = if short_mode {
-            format!("{file_name}:1:1: no `main` function\n  fix: add `fn main(env: Env) {{ ... }}`\n")
-        } else {
-            format!(
-                "{file_name}:1:1: no `main` function\n   fix │ add `fn main(env: Env) {{ ... }}`\n"
-            )
-        };
-        return Err(msg);
+        return Err(format!(
+            "{file_name}:1:1: no `main` function\n  hint: add `fn main(env: Env) {{ ... }}`\n"
+        ));
     }
     proto_lower::lower_module(
         &mut proved.mir,

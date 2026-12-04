@@ -5,4 +5,4 @@ expression: rendered
 test.pk:9:10: cannot move `xs` while it is borrowed by `v`
      9 │     _ := consume(own xs)
        │          ^^^^^^^^^^^^^^^ borrowed by `v` on line 8
-   fix │ `v` is still used on line 10: move this after that line, or copy what you need first
+  hint: `v` is still used on line 10: move this after that line, or copy what you need first

@@ -6,4 +6,4 @@ test.pk:3:11: cannot store a view of local `local` into `mut` parameter `out`
      3 │     out = local[0..2]
        │           ^^^^^^^^^^^ local declared on line 2
   note │ local buffers are freed when this function returns
-   fix │ borrow from a parameter instead of a local variable
+  hint: borrow from a parameter instead of a local variable

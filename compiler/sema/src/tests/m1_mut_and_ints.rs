@@ -15,7 +15,7 @@ fn main() {
 test.nk:3:5: `x` is fixed and cannot be changed
      3 │     x = 2
        │     ^ declared without `mut` on line 2
-   fix │ declare it with `mut x := ...`
+   fix │     mut x := 1
 "
     );
 }
@@ -38,7 +38,7 @@ impl Counter {
 test.nk:5:9: `self` is fixed and cannot be changed
      5 │         self.n += 1
        │         ^^^^ declared as `self` without `mut` on line 4
-   fix │ change the parameter to `mut self`
+  hint: change the parameter to `mut self`
 "
     );
 }
@@ -60,7 +60,7 @@ fn main() {
     let rendered = check_single_error(src);
     assert!(rendered.contains("`c` is fixed and cannot be changed"));
     assert!(rendered.contains("method `inc` changes `self` and needs `mut self`"));
-    assert!(rendered.contains("fix │ declare it with `mut c := ...`"));
+    assert!(rendered.contains("fix │     mut c := Counter{}"));
 }
 
 #[test]
@@ -153,7 +153,7 @@ fn rejects_mutating_const_len_or_immutable_view() {
     );
     let param_err = check_single_error("fn f(xs: []u8) {\n    xs[0] = 1\n}\n");
     assert!(param_err.contains("`xs` is fixed and cannot be changed"));
-    assert!(param_err.contains("fix │ mark the parameter `mut xs: []u8`"));
+    assert!(param_err.contains("  hint: mark the parameter `mut xs: []u8`"));
 }
 
 #[test]
@@ -171,26 +171,26 @@ fn f(x: i64) -> i32 {
 test.nk:2:12: expected `i32`, got `i64`
      2 │     return x
        │            ^ expected `i32` here
-   fix │ write `i32(x)` for a checked conversion
+  hint: write `i32(x)` for a checked conversion
 "
     );
 
     // u32 -> int is not lossless on 32-bit targets
     assert!(
         check_single_error("fn f(x: u32) -> int {\n    return x\n}\n")
-            .contains("fix │ write `int(x)`")
+            .contains("  hint: write `int(x)`")
     );
 
     // signed -> unsigned is never automatic
     assert!(
         check_single_error("fn f(x: i32) -> u32 {\n    return x\n}\n")
-            .contains("fix │ write `u32(x)`")
+            .contains("  hint: write `u32(x)`")
     );
 
     // wrapping -> plain unsigned is explicit (`u32(h)`)
     assert!(
         check_single_error("fn f(h: w32) -> u32 {\n    return h\n}\n")
-            .contains("fix │ write `u32(h)`")
+            .contains("  hint: write `u32(h)`")
     );
 
     // Incompatible mixed integers without a wider destination
@@ -223,5 +223,52 @@ test.nk:2:12: expected `i32`, got `i64`
     assert!(
         check_single_error("fn main() {\n    _ := u16(true)\n}\n")
             .contains("cannot convert `bool` to `u16`")
+    );
+
+    // Type mismatch between unrelated types drops the redundant `provide a ... value` hint.
+    let mismatch = check_single_error("fn f() -> int {\n    return true\n}\n");
+    assert_eq!(
+        mismatch,
+        "\
+test.nk:2:12: expected `int`, got `bool`
+     2 │     return true
+       │            ^^^^ expected `int` here
+"
+    );
+}
+
+#[test]
+fn mutating_captured_local_inside_closure_suggests_decl_line_not_param() {
+    let src = "\
+fn run(f: mut fn()) {
+    f()
+}
+fn main() {
+    n := 3
+    run(mut () => { n = 4 })
+    _ := n
+}
+";
+    let rendered = check_single_error(src);
+    assert_eq!(
+        rendered,
+        "\
+test.nk:6:21: `n` is fixed and cannot be changed
+     6 │     run(mut () => { n = 4 })
+       │                     ^ declared without `mut` on line 5
+   fix │     mut n := 3
+"
+    );
+    assert!(!rendered.contains("mark the parameter"));
+
+    let checked = crate::check(src);
+    let short = crate::render_errors_short("test.nk", src, &checked.errors);
+    assert_eq!(
+        short,
+        "\
+test.nk:6:21: `n` is fixed and cannot be changed (declared without `mut` on line 5)
+  - n := 3
+  + mut n := 3
+"
     );
 }

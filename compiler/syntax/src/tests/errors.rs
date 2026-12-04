@@ -139,7 +139,7 @@ fn diagnostic_kinds_render_only_error_and_hint_never_warning() {
         !rendered_hint.contains("warning:") && !rendered_hint.contains("help:"),
         "must never emit `warning:` or `help:`:\n{rendered_hint}"
     );
-    assert!(rendered_hint.contains("fix │ write `-> int in 0..=t.len` so callers can use it"));
+    assert!(rendered_hint.contains("  hint: write `-> int in 0..=t.len` so callers can use it"));
 
     let err = SyntaxError::new("`read` may read past the end of `buf`", Span::new(0, 14))
         .with_known("pos < buf.len (line 9)")
@@ -157,7 +157,7 @@ fn diagnostic_kinds_render_only_error_and_hint_never_warning() {
     assert!(rendered_err.contains("known │ pos < buf.len (line 9)"));
     assert!(rendered_err.contains("missing │ pos + n < buf.len"));
     assert!(
-        rendered_err.contains("fix │ if pos + n >= buf.len { return Err(ParseError.Short) }")
+        rendered_err.contains("  hint: if pos + n >= buf.len { return Err(ParseError.Short) }")
     );
 }
 
@@ -209,10 +209,10 @@ fn parses_typed_local_error_with_clear_fix() {
         err.contains("local variables do not take a type"),
         "{err}"
     );
-    assert!(err.contains("fix │ write `o := Some(9)`"), "{err}");
+    assert!(err.contains("  hint: write `o := Some(9)`"), "{err}");
 
     let err_mut = parse_single_error_rendered("fn f() {\n    mut n: int = 1\n}\n");
-    assert!(err_mut.contains("fix │ write `mut n := 1`"), "{err_mut}");
+    assert!(err_mut.contains("  hint: write `mut n := 1`"), "{err_mut}");
 }
 
 #[test]

@@ -99,7 +99,7 @@ fn main() {
          3 │     mode := 0755
            │             ^^^^
       note │ C reads a leading zero as octal, so it is not allowed here
-       fix │ write `0o755` for octal, or `755`
+      hint: write `0o755` for octal, or `755`
 
     test.nk:4:11: use `:=` to declare a new variable
          4 │     mut y = 2
@@ -126,7 +126,7 @@ fn main() {
          2 │     mode := 0755
            │             ^^^^
       note │ C reads a leading zero as octal, so it is not allowed here
-       fix │ write `0o755` for octal, or `755`
+      hint: write `0o755` for octal, or `755`
     ");
 }
 
@@ -143,7 +143,7 @@ fn check(flags: u32) -> bool {
          2 │     return flags & MASK != 0
            │            ^^^^^^^^^^^^^^^^^
       note │ C reads this as `flags & (MASK != 0)`
-       fix │ write `(flags & MASK) != 0`
+      hint: write `(flags & MASK) != 0`
     ");
 }
 
@@ -160,7 +160,7 @@ fn size(n: int) -> int {
          2 │     return 1 << n + 1
            │            ^^^^^^^^^^
       note │ C reads this as `1 << (n + 1)`
-       fix │ write `(1 << n) + 1`
+      hint: write `(1 << n) + 1`
     ");
 }
 
@@ -177,7 +177,7 @@ fn mix(a: u32, b: u32, c: u32) -> u32 {
          2 │     return a | b & c
            │            ^^^^^^^^^
       note │ C reads this as `a | (b & c)`
-       fix │ write `a | (b & c)` or `(a | b) & c`
+      hint: write `a | (b & c)` or `(a | b) & c`
     ");
 }
 
@@ -196,7 +196,7 @@ fn make() -> Point {
     test.nk:4:9: struct literal fields must be separated by `,`
          4 │         y: 2
            │         ^ expected `,` before this field
-       fix │ add `,` after `x: 1`
+       fix │         x: 1,
     ");
 }
 
@@ -212,7 +212,7 @@ fn main() {
     test.nk:3:1: unclosed `(`
          3 │ }
            │ ^ expected `)` here, found `}`; opening `(` on line 2
-       fix │ add a closing `)`
+      hint: add a closing `)`
     ");
 }
 
@@ -228,7 +228,7 @@ fn main() {
     test.nk:3:1: unclosed `[`
          3 │ }
            │ ^ expected `]` here, found `}`; array literal opened on line 2
-       fix │ add a closing `]`
+      hint: add a closing `]`
     ");
 }
 
@@ -245,7 +245,7 @@ fn main() {
     test.nk:5:1: unclosed `{`
          5 │ 
            │ ^ file ended before `}` was found; block opened on line 1
-       fix │ add a closing `}`
+      hint: add a closing `}`
     ");
 }
 
@@ -266,7 +266,7 @@ fn main() {
     test.nk:5:5: `else` goes on the same line as `}`
          5 │     else {
            │     ^^^^
-       fix │ write `} else {` on one line
+      hint: write `} else {` on one line
     ");
 }
 
@@ -284,7 +284,7 @@ fn main() {
     test.nk:2:8: struct literal cannot be used directly in an `if` or `for` condition
          2 │     if Point{x: 1} == p {
            │        ^^^^^^^^^^^
-       fix │ put the struct literal in parentheses: `(Point{x: 1})`
+      hint: put the struct literal in parentheses: `(Point{x: 1})`
     ");
 }
 
@@ -302,7 +302,7 @@ fn main() {
     test.nk:2:9: struct literal cannot be used directly in an `if` or `for` condition
          2 │     for Counter{} != c {
            │         ^^^^^^^^^
-       fix │ put the struct literal in parentheses: `(Counter{})`
+      hint: put the struct literal in parentheses: `(Counter{})`
     ");
 }
 
@@ -385,7 +385,7 @@ fn main() {
     test.nk:2:5: there is no `++` operator
          2 │     i++
            │     ^^^
-       fix │ write `i += 1`
+      hint: write `i += 1`
     ");
 }
 
@@ -401,7 +401,7 @@ fn main() {
     test.nk:2:10: there is no ternary `? :` operator
          2 │     x := a ? b : c
            │          ^^^^^^^^^
-       fix │ write `if cond then a else b`
+      hint: write `if cond then a else b`
     ");
 }
 
@@ -417,7 +417,7 @@ fn f() int {
     test.nk:1:8: missing `->` before return type
          1 │ fn f() int {
            │        ^^^
-       fix │ write `-> int`
+      hint: write `-> int`
     ");
 }
 
@@ -449,7 +449,7 @@ fn main() {
     test.nk:2:5: `defer` is a keyword and cannot be used as a variable name
          2 │     defer := 1
            │     ^^^^^
-       fix │ choose a different variable name
+      hint: choose a different variable name
     ");
 }
 
@@ -467,7 +467,7 @@ fn main() {
     test.nk:2:5: `match` was replaced by `switch`
          2 │     match x {
            │     ^^^^^
-       fix │ write `switch x { case ...: ... }`
+      hint: write `switch x { case ...: ... }`
     ");
 }
 
@@ -486,7 +486,7 @@ fn main() {
     test.nk:3:5: `_` is only allowed inside a pattern; use `default:` for the catch-all
          3 │     case _:
            │     ^^^^^^
-       fix │ write `default:`
+      hint: write `default:`
     ");
 }
 
@@ -502,7 +502,7 @@ fn main() {
     test.nk:2:10: `if` with `{ ... }` cannot be used as a value
          2 │     x := if a > 0 { 1 } else { 2 }
            │          ^^^^^^^^^^^^^^^^^^^^^^^^^
-       fix │ write `if a > 0 then 1 else 2`
+      hint: write `if a > 0 then 1 else 2`
     ");
 }
 
@@ -538,7 +538,7 @@ fn h() {
     test.nk:3:1: unclosed `(`
          3 │ }
            │ ^ expected `)` here, found `}`; call opened on line 2
-       fix │ add a closing `)`
+      hint: add a closing `)`
     ");
 }
 
@@ -557,7 +557,7 @@ fn h() {
     test.nk:4:1: unclosed `{`
          4 │ fn h() {
            │ ^^ expected `}` here, found `fn`; block opened on line 1
-       fix │ add a closing `}`
+      hint: add a closing `}`
     ");
 }
 
@@ -578,6 +578,6 @@ fn snapshot_error_nesting_too_deep() {
        257 │ if true {
            │         ^
       note │ maximum nesting depth of 256 exceeded
-       fix │ simplify or split this expression or block
+      hint: simplify or split this expression or block
     ");
 }
