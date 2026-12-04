@@ -76,7 +76,7 @@ fn unclosed_delimiters_give_one_error_and_recover_for_next_fn() {
 
     for src in cases {
         let res = parse(src);
-        let rendered = render_errors("test.nk", src, &res.errors);
+        let rendered = render_errors("test.pk", src, &res.errors);
         assert_eq!(
             res.errors.len(),
             1,

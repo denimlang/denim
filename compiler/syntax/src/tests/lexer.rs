@@ -259,7 +259,7 @@ fn lexes_character_literals_and_rejects_non_ascii_utf8() {
     let non_ascii =
         parse_single_error_rendered("fn f(c: u8) {\n    if c == 'é' {\n        return\n    }\n}\n");
     assert!(
-        non_ascii.contains("test.nk:2:13: `'é'` is not one byte"),
+        non_ascii.contains("test.pk:2:13: `'é'` is not one byte"),
         "{non_ascii}"
     );
     assert!(

@@ -8,7 +8,7 @@ fn rejects_non_bool_conditions_and_wrong_not_operators() {
     assert_eq!(
         rendered,
         "\
-test.nk:2:8: `if` condition must be `bool`, got `int`
+test.pk:2:8: `if` condition must be `bool`, got `int`
      2 │     if x {
        │        ^
   hint: write `if x != 0`
@@ -49,7 +49,7 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-test.nk:7:12: `Point` has no method `double`, but a function `double(...)` exists
+test.pk:7:12: `Point` has no method `double`, but a function `double(...)` exists
      7 │     _ := p.double()
        │            ^^^^^^
   hint: write `double(p)`
@@ -69,7 +69,7 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-test.nk:2:10: cannot create capability `Fs` directly
+test.pk:2:10: cannot create capability `Fs` directly
      2 │     f := Fs{}
        │          ^^^^
   note │ capabilities cannot be forged from nothing
@@ -219,7 +219,7 @@ fn main() {
     let res = check(src);
     assert_eq!(res.errors.len(), 2);
     assert!(res.errors[0].span.start < res.errors[1].span.start);
-    let rendered = render_errors("test.nk", src, &res.errors);
+    let rendered = render_errors("test.pk", src, &res.errors);
     let first_idx = rendered.find("unknown_first").expect("first");
     let second_idx = rendered.find("unknown_second").expect("second");
     assert!(first_idx < second_idx);

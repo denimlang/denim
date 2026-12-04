@@ -118,7 +118,7 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-test.nk:9:10: `mode` has no value
+test.pk:9:10: `mode` has no value
      9 │     s := S{}
        │          ^^^ `mode` is a `Mode`, and a `Mode` has no empty value
   hint: give it one of:
@@ -163,7 +163,7 @@ fn main() {
 }
 ",
     );
-    assert!(arr.contains("test.nk:9:11: `[2]S{}` has no empty value"), "{arr}");
+    assert!(arr.contains("test.pk:9:11: `[2]S{}` has no empty value"), "{arr}");
     assert!(
         arr.contains("[S{ mode: Mode.Fast }, S{ mode: Mode.Fast }]"),
         "{arr}"

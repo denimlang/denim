@@ -12,7 +12,7 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-test.nk:3:5: `x` is fixed and cannot be changed
+test.pk:3:5: `x` is fixed and cannot be changed
      3 │     x = 2
        │     ^ declared without `mut` on line 2
  fix 2 │     mut x := 1
@@ -35,7 +35,7 @@ impl Counter {
     assert_eq!(
         rendered,
         "\
-test.nk:5:9: `self` is fixed and cannot be changed
+test.pk:5:9: `self` is fixed and cannot be changed
      5 │         self.n += 1
        │         ^^^^ declared as `self` without `mut` on line 4
   hint: change the parameter to `mut self`
@@ -79,7 +79,7 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-test.nk:6:9: `inc` changes its argument `x`, so mark it `mut` here
+test.pk:6:9: `inc` changes its argument `x`, so mark it `mut` here
      6 │     inc(n)
        │         ^ parameter declared `mut` on line 1
    fix │     inc(mut n)
@@ -168,7 +168,7 @@ fn f(x: i64) -> i32 {
     assert_eq!(
         rendered,
         "\
-test.nk:2:12: expected `i32`, got `i64`
+test.pk:2:12: expected `i32`, got `i64`
      2 │     return x
        │            ^ expected `i32` here
   hint: write `i32(x)` for a checked conversion
@@ -230,7 +230,7 @@ test.nk:2:12: expected `i32`, got `i64`
     assert_eq!(
         mismatch,
         "\
-test.nk:2:12: expected `int`, got `bool`
+test.pk:2:12: expected `int`, got `bool`
      2 │     return true
        │            ^^^^ expected `int` here
 "
@@ -253,7 +253,7 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-test.nk:6:21: `n` is fixed and cannot be changed
+test.pk:6:21: `n` is fixed and cannot be changed
      6 │     run(mut () => { n = 4 })
        │                     ^ declared without `mut` on line 5
  fix 5 │     mut n := 3
@@ -262,11 +262,11 @@ test.nk:6:21: `n` is fixed and cannot be changed
     assert!(!rendered.contains("mark the parameter"));
 
     let checked = crate::check(src);
-    let short = crate::render_errors_short("test.nk", src, &checked.errors);
+    let short = crate::render_errors_short("test.pk", src, &checked.errors);
     assert_eq!(
         short,
         "\
-test.nk:6:21: `n` is fixed and cannot be changed (declared without `mut` on line 5)
+test.pk:6:21: `n` is fixed and cannot be changed (declared without `mut` on line 5)
   - n := 3
   + mut n := 3
 "

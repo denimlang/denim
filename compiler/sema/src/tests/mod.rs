@@ -14,14 +14,14 @@ fn check_ok(src: &str) -> HirModule {
     assert!(
         res.errors.is_empty(),
         "expected no errors for:\n{src}\ngot:\n{}",
-        render_errors("test.nk", src, &res.errors)
+        render_errors("test.pk", src, &res.errors)
     );
     res.module
 }
 
 fn check_single_error(src: &str) -> String {
     let res = check(src);
-    let rendered = render_errors("test.nk", src, &res.errors);
+    let rendered = render_errors("test.pk", src, &res.errors);
     assert_eq!(
         res.errors.len(),
         1,
@@ -29,7 +29,7 @@ fn check_single_error(src: &str) -> String {
         res.errors.len()
     );
     assert!(
-        rendered.contains("test.nk:"),
+        rendered.contains("test.pk:"),
         "expected file:line:col in:\n{rendered}"
     );
     rendered.trim_end().to_string() + "\n"
