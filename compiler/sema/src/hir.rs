@@ -1,9 +1,9 @@
 //! Typed high-level IR (HIR) produced by `proto-sema`.
 
 use proto_syntax::Span;
-use proto_syntax::ast::{AssignOp, BinaryOp, Receiver, UnaryOp, Visibility};
+use proto_syntax::ast::{AssignOp, BinaryOp, ParamMode, Receiver, UnaryOp, Visibility};
 
-use crate::types::{ConstId, EnumId, FnId, IntKind, LocalId, StructId, Type, TypeOwner};
+use crate::types::{ConstId, EnumId, FnId, GlobalId, IntKind, LocalId, StructId, Type, TypeOwner};
 
 /// A fully resolved and type-checked module.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,7 +11,19 @@ pub struct HirModule {
     pub structs: Vec<HirStruct>,
     pub enums: Vec<HirEnum>,
     pub consts: Vec<HirConst>,
+    pub globals: Vec<HirGlobal>,
     pub functions: Vec<HirFn>,
+}
+
+/// A resolved top-level mutable global (`Atomic`/`Lock`, `STM-13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirGlobal {
+    pub id: GlobalId,
+    pub vis: Visibility,
+    pub name: String,
+    pub ty: Type,
+    pub value: HirExpr,
+    pub span: Span,
 }
 
 /// A resolved struct declaration.
@@ -99,6 +111,7 @@ pub struct HirFn {
 pub struct HirParam {
     pub local_id: LocalId,
     pub mutable: bool,
+    pub mode: ParamMode,
     pub name: String,
     pub ty: Type,
     pub span: Span,
@@ -110,6 +123,7 @@ pub struct HirLocal {
     pub id: LocalId,
     pub name: String,
     pub mutable: bool,
+    pub mode: ParamMode,
     pub ty: Type,
     pub span: Span,
 }
@@ -151,6 +165,18 @@ pub enum HirStmtKind {
     },
     Switch(Box<HirSwitch>),
     Defer(HirBlock),
+    /// Scoped loan / view-struct block (`STM-09`).
+    With {
+        local: LocalId,
+        mutable: bool,
+        value: HirExpr,
+        body: HirBlock,
+    },
+    /// `assert(cond)` or `test assert(cond)` (`CNT-05` / M3).
+    Assert {
+        is_test: bool,
+        cond: HirExpr,
+    },
     Return(Option<HirExpr>),
     Break,
     Continue,
@@ -176,6 +202,7 @@ pub struct HirIfExpr {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirSwitch {
     pub scrutinee: HirExpr,
+    pub scrutinee_is_mut: bool,
     pub cases: Vec<HirSwitchCase>,
     pub result_ty: Type,
     pub span: Span,
@@ -275,6 +302,7 @@ pub enum HirExprKind {
     StringInterp(Vec<HirStringPart>),
     Local(LocalId),
     Const(ConstId),
+    Global(GlobalId),
     SelfRef,
     Unary {
         op: UnaryOp,
@@ -299,6 +327,36 @@ pub enum HirExprKind {
     },
     /// Zero-copy coercion from fixed array `[N]T` to view `[]T`.
     ArrayToView(Box<HirExpr>),
+    /// Zero-copy coercion from growable list `[..]T` to view `[]T`.
+    ListToView(Box<HirExpr>),
+    /// Empty growable list literal (`[..]T{}`).
+    ListZero {
+        elem: Type,
+    },
+    /// Allocate an ARC-managed shared reference (`ref expr`).
+    Ref(Box<HirExpr>),
+    /// Create a weak handle from an existing `ref` (`weak expr`).
+    Weak(Box<HirExpr>),
+    /// Identity comparison on two `ref T` values (`ref.same(a, b)`).
+    RefSame {
+        lhs: Box<HirExpr>,
+        rhs: Box<HirExpr>,
+    },
+    /// Dereference a `ref T` to access its inner value/fields.
+    RefDeref(Box<HirExpr>),
+    /// `Atomic.new(val)`.
+    AtomicNew(Box<HirExpr>),
+    /// `Lock.new(val)`.
+    LockNew(Box<HirExpr>),
+    /// Reference to a top-level function as a `fn(...) -> R` value.
+    FnRef(FnId),
+    /// Arrow closure (`x => ...`, `own (x) => ...`).
+    Closure(Box<HirClosure>),
+    /// Indirect call through a `fn(...) -> R` value or closure.
+    CallIndirect {
+        callee: Box<HirExpr>,
+        args: Vec<HirCallArg>,
+    },
     Call {
         callee: FnId,
         args: Vec<HirCallArg>,
@@ -376,10 +434,36 @@ pub enum HirStringPart {
     Expr(HirExpr),
 }
 
+/// A typed arrow closure (`EXP-14`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirClosure {
+    pub is_own: bool,
+    pub params: Vec<HirParam>,
+    pub return_type: Type,
+    pub locals: Vec<HirLocal>,
+    pub captures: Vec<HirCapture>,
+    pub mutates_capture: bool,
+    pub body: HirBlock,
+    pub span: Span,
+}
+
+/// One outer local captured by an arrow closure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirCapture {
+    pub outer_local: LocalId,
+    pub inner_local: LocalId,
+    pub name: String,
+    pub ty: Type,
+    pub mutable: bool,
+    pub by_move: bool,
+    pub span: Span,
+}
+
 /// A resolved call argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirCallArg {
     pub mutable: bool,
+    pub mode: ParamMode,
     pub value: HirExpr,
     pub span: Span,
 }
@@ -389,6 +473,25 @@ pub struct HirCallArg {
 pub enum HirMethod {
     User(FnId),
     OutPrint,
+    ListPush,
+    ListTryPush,
+    ListPop,
+    ListClear,
+    ListTruncate,
+    ListReserve,
+    ListTryReserve,
+    ListClone,
+    ListTryClone,
+    RefClone,
+    RefGet,
+    WeakUpgrade,
+    WeakClone,
+    AtomicLoad,
+    AtomicStore,
+    AtomicAdd,
+    LockGet,
+    LockSet,
+    LockReplace,
 }
 
 /// Resolved target of a field access.
@@ -397,4 +500,193 @@ pub enum HirField {
     StructField(usize),
     EnvOut,
     Len,
+}
+
+/// Returns `true` if `ty` owns nothing and copies freely (`TYP-22`).
+///
+/// Copy vs move depends strictly on content, never on byte size:
+/// scalars, views, strings, and fixed arrays/structs/enums/`Option`/`Result`
+/// made only of copy types copy; `[..]T`, `ref T`, `weak T`, `Lock[T]`, `Atomic[T]`,
+/// and `fn(...)` values (which may own captures) move.
+#[must_use]
+pub fn is_copy_type(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool {
+    let mut visited_s = std::collections::HashSet::new();
+    let mut visited_e = std::collections::HashSet::new();
+    is_copy_type_inner(ty, structs, enums, &mut visited_s, &mut visited_e)
+}
+
+fn is_copy_type_inner(
+    ty: &Type,
+    structs: &[HirStruct],
+    enums: &[HirEnum],
+    visited_s: &mut std::collections::HashSet<StructId>,
+    visited_e: &mut std::collections::HashSet<EnumId>,
+) -> bool {
+    match ty {
+        Type::Int(_)
+        | Type::Bool
+        | Type::String
+        | Type::Void
+        | Type::Never
+        | Type::View(_)
+        | Type::Env
+        | Type::Out
+        | Type::Error => true,
+        Type::List(_)
+        | Type::Ref(_)
+        | Type::Weak(_)
+        | Type::Atomic(_)
+        | Type::Lock(_)
+        | Type::Fn { .. } => false,
+        Type::Array { elem, .. } | Type::Option(elem) => {
+            is_copy_type_inner(elem, structs, enums, visited_s, visited_e)
+        }
+        Type::Result { ok, err } => {
+            is_copy_type_inner(ok, structs, enums, visited_s, visited_e)
+                && is_copy_type_inner(err, structs, enums, visited_s, visited_e)
+        }
+        Type::Struct(sid) => {
+            if !visited_s.insert(*sid) {
+                return true;
+            }
+            structs.get(sid.0).is_none_or(|s| {
+                s.fields
+                    .iter()
+                    .all(|f| is_copy_type_inner(&f.ty, structs, enums, visited_s, visited_e))
+            })
+        }
+        Type::Enum(eid) => {
+            if !visited_e.insert(*eid) {
+                return true;
+            }
+            enums.get(eid.0).is_none_or(|e| {
+                e.variants.iter().all(|v| {
+                    v.fields
+                        .iter()
+                        .all(|f| is_copy_type_inner(&f.ty, structs, enums, visited_s, visited_e))
+                })
+            })
+        }
+    }
+}
+
+/// Returns `true` if `ty` is a view `[]T` or contains any view transitively (`TYP-09`).
+#[must_use]
+pub fn is_view_type(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool {
+    let mut visited_s = std::collections::HashSet::new();
+    let mut visited_e = std::collections::HashSet::new();
+    is_view_type_inner(ty, structs, enums, &mut visited_s, &mut visited_e)
+}
+
+fn is_view_type_inner(
+    ty: &Type,
+    structs: &[HirStruct],
+    enums: &[HirEnum],
+    visited_s: &mut std::collections::HashSet<StructId>,
+    visited_e: &mut std::collections::HashSet<EnumId>,
+) -> bool {
+    match ty {
+        Type::View(_) => true,
+        Type::Array { elem, .. }
+        | Type::Option(elem)
+        | Type::List(elem)
+        | Type::Ref(elem)
+        | Type::Weak(elem)
+        | Type::Lock(elem)
+        | Type::Atomic(elem) => is_view_type_inner(elem, structs, enums, visited_s, visited_e),
+        Type::Result { ok, err } => {
+            is_view_type_inner(ok, structs, enums, visited_s, visited_e)
+                || is_view_type_inner(err, structs, enums, visited_s, visited_e)
+        }
+        Type::Struct(sid) => {
+            if !visited_s.insert(*sid) {
+                return false;
+            }
+            structs.get(sid.0).is_some_and(|s| {
+                s.fields
+                    .iter()
+                    .any(|f| is_view_type_inner(&f.ty, structs, enums, visited_s, visited_e))
+            })
+        }
+        Type::Enum(eid) => {
+            if !visited_e.insert(*eid) {
+                return false;
+            }
+            enums.get(eid.0).is_some_and(|e| {
+                e.variants.iter().any(|v| {
+                    v.fields
+                        .iter()
+                        .any(|f| is_view_type_inner(&f.ty, structs, enums, visited_s, visited_e))
+                })
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Returns `true` if struct `sid` is a view struct (holds a `[]T` directly or transitively; `TYP-09`).
+#[must_use]
+pub fn is_view_struct(sid: StructId, structs: &[HirStruct], enums: &[HirEnum]) -> bool {
+    is_view_type(&Type::Struct(sid), structs, enums)
+}
+
+/// Returns `true` if `ty` contains a function/closure type (`TYP-23`, disallowed in `==`).
+#[must_use]
+pub fn contains_fn_or_sync_type(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> Option<&'static str> {
+    let mut visited_s = std::collections::HashSet::new();
+    let mut visited_e = std::collections::HashSet::new();
+    contains_fn_or_sync_inner(ty, structs, enums, &mut visited_s, &mut visited_e)
+}
+
+fn contains_fn_or_sync_inner(
+    ty: &Type,
+    structs: &[HirStruct],
+    enums: &[HirEnum],
+    visited_s: &mut std::collections::HashSet<StructId>,
+    visited_e: &mut std::collections::HashSet<EnumId>,
+) -> Option<&'static str> {
+    match ty {
+        Type::Fn { .. } => Some("function or closure"),
+        Type::Lock(_) => Some("`Lock`"),
+        Type::Atomic(_) => Some("`Atomic`"),
+        Type::Array { elem, .. }
+        | Type::View(elem)
+        | Type::List(elem)
+        | Type::Ref(elem)
+        | Type::Weak(elem)
+        | Type::Option(elem) => contains_fn_or_sync_inner(elem, structs, enums, visited_s, visited_e),
+        Type::Result { ok, err } => {
+            contains_fn_or_sync_inner(ok, structs, enums, visited_s, visited_e)
+                .or_else(|| contains_fn_or_sync_inner(err, structs, enums, visited_s, visited_e))
+        }
+        Type::Struct(sid) => {
+            if !visited_s.insert(*sid) {
+                return None;
+            }
+            let s = structs.get(sid.0)?;
+            for f in &s.fields {
+                if let Some(k) = contains_fn_or_sync_inner(&f.ty, structs, enums, visited_s, visited_e) {
+                    return Some(k);
+                }
+            }
+            None
+        }
+        Type::Enum(eid) => {
+            if !visited_e.insert(*eid) {
+                return None;
+            }
+            let e = enums.get(eid.0)?;
+            for v in &e.variants {
+                for f in &v.fields {
+                    if let Some(k) =
+                        contains_fn_or_sync_inner(&f.ty, structs, enums, visited_s, visited_e)
+                    {
+                        return Some(k);
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }

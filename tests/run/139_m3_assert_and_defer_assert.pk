@@ -1,0 +1,26 @@
+// expect: res=11 early=5
+fn checked_inc(x: int) -> int {
+    old := x
+    mut y := x
+    defer assert(y >= old)
+    if x < 100 {
+        y += 1
+        assert(y > old)
+        test assert(y == x + 1)
+    }
+    return y
+}
+
+fn early_ok(x: int) -> int {
+    defer assert(x > 0)
+    if x == 5 {
+        return x
+    }
+    return x + 1
+}
+
+fn main(env: Env) {
+    a := checked_inc(10)
+    b := early_ok(5)
+    env.out.print("res={a} early={b}")
+}

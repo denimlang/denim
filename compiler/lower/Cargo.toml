@@ -9,5 +9,10 @@ publish.workspace = true
 [dependencies]
 proto-mir.workspace = true
 
+[dev-dependencies]
+proto-check.workspace = true
+proto-prove.workspace = true
+proto-sema.workspace = true
+
 [lints]
 workspace = true

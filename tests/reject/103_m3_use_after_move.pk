@@ -1,0 +1,11 @@
+// error-line: 10
+// error-contains: use of moved value `a`
+fn consume(own xs: [..]int) -> int {
+    return xs.len
+}
+fn main() {
+    mut a := [..]int{}
+    a.push(1)
+    _ := consume(own a)
+    _ := a.len
+}

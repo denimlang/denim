@@ -1,0 +1,13 @@
+---
+source: compiler/check/src/tests.rs
+expression: rendered
+---
+error: cannot mutate `xs` while it is borrowed by `v`
+  ┌─ test.pk:6:5
+  │
+5 │     v := xs[0..2]
+  │          -------- borrowed by `v` on line 5
+6 │     xs.push(3)
+  │     ^^^^^^^^^^
+  │
+  = fix: `v` is still used on line 7: move this after that line, or copy what you need first

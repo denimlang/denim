@@ -1,0 +1,10 @@
+// error-line: 7
+// error-contains: cannot mutate `xs` while it is borrowed by `s`
+fn main() {
+    mut xs := [..]int{}
+    xs.push(1)
+    with s := xs {
+        xs.push(2)
+        _ := s.len
+    }
+}

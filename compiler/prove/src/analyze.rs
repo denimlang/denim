@@ -155,16 +155,13 @@ pub fn analyze_fn(
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         let mut state = in_states[bb_idx].clone();
         for stmt in &bb.stmts {
-            if let MirStmt::Check { fact, line, .. } = stmt {
+            if let MirStmt::Check { fact, .. } = stmt {
                 if !check_fact(&state, fact, &env)
                     && let AbsState::Live { core, .. } = &state
                 {
                     collect_param_needs_for_check(fact, core, &env, &mutated_val_params, &mut needs);
                 }
-                if let AbsState::Live { core, .. } = &mut state {
-                    core.prov.cur_line = *line;
-                }
-                assume_check_fact(&mut state, fact, &env);
+                transfer_stmt(&mut state, stmt, &env, summaries);
             } else {
                 transfer_stmt(&mut state, stmt, &env, summaries);
             }
@@ -229,10 +226,7 @@ pub fn discharge_fn(
                         fixes,
                     },
                 ));
-                if let AbsState::Live { core, .. } = &mut state {
-                    core.prov.cur_line = *line;
-                }
-                assume_check_fact(&mut state, fact, &env);
+                transfer_stmt(&mut state, stmt, &env, summaries);
             } else {
                 transfer_stmt(&mut state, stmt, &env, summaries);
             }
@@ -306,7 +300,7 @@ fn build_fn_env<'a>(module: &'a MirModule, func: &'a MirFn) -> FnEnv<'a> {
                     {
                         if let Rvalue::Len {
                             place: src_place,
-                            container: LenContainer::View | LenContainer::String,
+                            container: LenContainer::View | LenContainer::List | LenContainer::String,
                         } = rvalue.as_ref()
                         {
                             let alias = format_simple_place(src_place, func, module);
@@ -322,12 +316,24 @@ fn build_fn_env<'a>(module: &'a MirModule, func: &'a MirFn) -> FnEnv<'a> {
                         }
                     }
                 }
-                MirStmt::Call { args, .. } => {
+                MirStmt::Call { args, .. } | MirStmt::CallIndirect { args, .. } => {
                     for a in args {
                         scan_operand_addr_of(a, &mut addr_taken_locals);
                     }
                 }
-                MirStmt::Check { .. } | MirStmt::Print { .. } => {}
+                MirStmt::Check { .. }
+                | MirStmt::Print { .. }
+                | MirStmt::ListPush { .. }
+                | MirStmt::ListClear { .. }
+                | MirStmt::ListTruncate { .. }
+                | MirStmt::ListReserve { .. }
+                | MirStmt::AtomicStore { .. }
+                | MirStmt::LockSet { .. }
+                | MirStmt::RefCow { .. }
+                | MirStmt::LoanStart { .. }
+                | MirStmt::LoanEnd(_)
+                | MirStmt::LiveEnd { .. }
+                | MirStmt::Drop { .. } => {}
             }
         }
     }
@@ -347,10 +353,13 @@ fn build_fn_env<'a>(module: &'a MirModule, func: &'a MirFn) -> FnEnv<'a> {
 }
 
 fn format_simple_place(place: &Place, func: &MirFn, module: &MirModule) -> String {
-    let loc = &func.locals[match place.base {
-        PlaceBase::Local(id) | PlaceBase::Deref(id) => id.0,
-    }];
-    let mut s = loc.name.clone();
+    let mut s = match place.base {
+        PlaceBase::Local(id) | PlaceBase::Deref(id) => func.locals[id.0].name.clone(),
+        PlaceBase::Global(gid) => module
+            .globals
+            .get(gid.0)
+            .map_or_else(|| format!("global#{}", gid.0), |g| g.name.clone()),
+    };
     for proj in &place.projections {
         match proj {
             Projection::Field {
@@ -368,6 +377,7 @@ fn format_simple_place(place: &Place, func: &MirFn, module: &MirModule) -> Strin
                 }
             }
             Projection::Index { .. } => s.push_str("[_]"),
+            Projection::RefDeref { .. } => {}
         }
     }
     s
@@ -413,7 +423,40 @@ fn scan_rvalue_addr_of(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
             }
         }
         Rvalue::ResultOk(Some(op)) => scan_operand_addr_of(op, out),
+        Rvalue::MakeClosure { captures, .. } => {
+            for c in captures {
+                scan_operand_addr_of(&c.operand, out);
+            }
+        }
+        Rvalue::ListTryPush { value: op, .. }
+        | Rvalue::ListTryReserve { cap: op, .. }
+        | Rvalue::RefNew { value: op, .. }
+        | Rvalue::AtomicNew { value: op, .. }
+        | Rvalue::AtomicAdd { delta: op, .. }
+        | Rvalue::LockNew { value: op, .. }
+        | Rvalue::LockReplace { value: op, .. } => scan_operand_addr_of(op, out),
+        Rvalue::RefSame { lhs, rhs, .. } => {
+            scan_operand_addr_of(lhs, out);
+            scan_operand_addr_of(rhs, out);
+        }
+        Rvalue::AddrOfPayload { place, .. } => {
+            if let PlaceBase::Local(id) | PlaceBase::Deref(id) = place.base {
+                out.insert(id);
+            }
+        }
         Rvalue::ArrayToView { .. }
+        | Rvalue::ListToView { .. }
+        | Rvalue::ListZero { .. }
+        | Rvalue::ListPop { .. }
+        | Rvalue::ListClone { .. }
+        | Rvalue::ListTryClone { .. }
+        | Rvalue::RefClone { .. }
+        | Rvalue::RefGet { .. }
+        | Rvalue::WeakNew { .. }
+        | Rvalue::WeakUpgrade { .. }
+        | Rvalue::WeakClone { .. }
+        | Rvalue::AtomicLoad { .. }
+        | Rvalue::LockGet { .. }
         | Rvalue::Len { .. }
         | Rvalue::ArrayZero { .. }
         | Rvalue::OptionNone
@@ -551,6 +594,43 @@ fn compute_liveness(func: &MirFn) -> (Vec<HashSet<MirLocalId>>, Vec<HashSet<MirL
                             }
                         }
                     }
+                    MirStmt::CallIndirect {
+                        dest, callee, args, ..
+                    } => {
+                        if let Some(d) = dest {
+                            if d.projections.is_empty()
+                                && let PlaceBase::Local(id) = d.base
+                            {
+                                live.remove(&id);
+                            } else {
+                                collect_place_locals(d, &mut live);
+                            }
+                        }
+                        collect_operand_locals(callee, &mut live);
+                        for a in args {
+                            collect_operand_locals(a, &mut live);
+                        }
+                    }
+                    MirStmt::ListPush { place, value, .. }
+                    | MirStmt::AtomicStore { place, value, .. }
+                    | MirStmt::LockSet { place, value, .. } => {
+                        collect_place_locals(place, &mut live);
+                        collect_operand_locals(value, &mut live);
+                    }
+                    MirStmt::ListTruncate { place, new_len, .. } => {
+                        collect_place_locals(place, &mut live);
+                        collect_operand_locals(new_len, &mut live);
+                    }
+                    MirStmt::ListReserve { place, cap, .. } => {
+                        collect_place_locals(place, &mut live);
+                        collect_operand_locals(cap, &mut live);
+                    }
+                    MirStmt::ListClear { place, .. }
+                    | MirStmt::RefCow { place, .. }
+                    | MirStmt::Drop { place, .. } => {
+                        collect_place_locals(place, &mut live);
+                    }
+                    MirStmt::LoanStart { .. } | MirStmt::LoanEnd(_) | MirStmt::LiveEnd { .. } => {}
                 }
             }
 
@@ -582,6 +662,7 @@ fn collect_place_locals(p: &Place, out: &mut HashSet<MirLocalId>) {
         PlaceBase::Local(id) | PlaceBase::Deref(id) => {
             out.insert(id);
         }
+        PlaceBase::Global(_) => {}
     }
     for proj in &p.projections {
         if let Projection::Index { index, .. } = proj {
@@ -591,7 +672,7 @@ fn collect_place_locals(p: &Place, out: &mut HashSet<MirLocalId>) {
 }
 
 fn collect_operand_locals(op: &Operand, out: &mut HashSet<MirLocalId>) {
-    if let Operand::Copy(p) | Operand::AddrOf(p) = op {
+    if let Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) = op {
         collect_place_locals(p, out);
     }
 }
@@ -611,7 +692,8 @@ fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
         Rvalue::ArrayToView { place, .. }
         | Rvalue::Len { place, .. }
         | Rvalue::ReadTag(place)
-        | Rvalue::ReadPayload { place, .. } => collect_place_locals(place, out),
+        | Rvalue::ReadPayload { place, .. }
+        | Rvalue::AddrOfPayload { place, .. } => collect_place_locals(place, out),
         Rvalue::Slice {
             place, start, end, ..
         } => {
@@ -635,7 +717,45 @@ fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
             }
         }
         Rvalue::ResultOk(Some(op)) => collect_operand_locals(op, out),
-        Rvalue::ArrayZero { .. } | Rvalue::OptionNone | Rvalue::ResultOk(None) => {}
+        Rvalue::ListToView { place, .. }
+        | Rvalue::ListPop { place, .. }
+        | Rvalue::ListClone { place, .. }
+        | Rvalue::ListTryClone { place, .. }
+        | Rvalue::RefClone { place, .. }
+        | Rvalue::RefGet { place, .. }
+        | Rvalue::WeakNew { place, .. }
+        | Rvalue::WeakUpgrade { place, .. }
+        | Rvalue::WeakClone { place, .. }
+        | Rvalue::AtomicLoad { place, .. }
+        | Rvalue::LockGet { place, .. } => collect_place_locals(place, out),
+        Rvalue::ListTryPush { place, value, .. } | Rvalue::LockReplace { place, value, .. } => {
+            collect_place_locals(place, out);
+            collect_operand_locals(value, out);
+        }
+        Rvalue::ListTryReserve { place, cap, .. } => {
+            collect_place_locals(place, out);
+            collect_operand_locals(cap, out);
+        }
+        Rvalue::AtomicAdd { place, delta, .. } => {
+            collect_place_locals(place, out);
+            collect_operand_locals(delta, out);
+        }
+        Rvalue::RefNew { value, .. }
+        | Rvalue::AtomicNew { value, .. }
+        | Rvalue::LockNew { value, .. } => collect_operand_locals(value, out),
+        Rvalue::RefSame { lhs, rhs, .. } => {
+            collect_operand_locals(lhs, out);
+            collect_operand_locals(rhs, out);
+        }
+        Rvalue::MakeClosure { captures, .. } => {
+            for c in captures {
+                collect_operand_locals(&c.operand, out);
+            }
+        }
+        Rvalue::ArrayZero { .. }
+        | Rvalue::ListZero { .. }
+        | Rvalue::OptionNone
+        | Rvalue::ResultOk(None) => {}
     }
 }
 
@@ -670,6 +790,11 @@ fn collect_check_fact_locals(fact: &proto_mir::CheckFact, out: &mut HashSet<MirL
                 }
             }
         }
+        CheckFact::Assert { cond, .. } => collect_operand_locals(cond, out),
+        CheckFact::NotEqual { lhs, rhs } => {
+            collect_operand_locals(lhs, out);
+            collect_operand_locals(rhs, out);
+        }
     }
 }
 
@@ -687,9 +812,17 @@ pub fn transfer_stmt(
             place,
             rvalue,
             line,
+            ..
         } => {
             if let AbsState::Live { core, .. } = state {
                 core.prov.cur_line = *line;
+            }
+            // Invalidating list len when mutating a list via `ListPop`/`ListTryPush`.
+            match rvalue.as_ref() {
+                Rvalue::ListPop { place: lp, .. } | Rvalue::ListTryPush { place: lp, .. } => {
+                    invalidate_write(state, lp, env);
+                }
+                _ => {}
             }
             transfer_assign(state, place, rvalue, env);
         }
@@ -697,12 +830,63 @@ pub fn transfer_stmt(
             if let AbsState::Live { core, .. } = state {
                 core.prov.cur_line = *line;
             }
+            // Plain `assert(cond)` is always checked, so refine `state` assuming `cond` holds.
+            // `test assert(cond)` is NEVER assumed as a fact (soundness rule).
+            if let proto_mir::CheckFact::Assert { cond, is_test } = fact.as_ref() {
+                if !*is_test {
+                    let prev = std::mem::replace(state, AbsState::Bottom);
+                    *state = split_branch(prev, cond, *line, env).0;
+                }
+                return;
+            }
             assume_check_fact(state, fact, env);
         }
-        MirStmt::Call { dest, callee, args } => {
+        MirStmt::Call {
+            dest, callee, args, ..
+        } => {
             apply_call_summary(state, dest.as_ref(), *callee, args, env, summaries);
+            // `C-01` / `EXP-14`: a direct call taking a `fn(...)` closure argument may invoke a
+            // mutating borrowing closure that writes through captured pointers.
+            let passes_fn = args.iter().any(|a| match a {
+                Operand::FnRef(_) => true,
+                Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => {
+                    matches!(p.ty, MirType::Fn { .. })
+                }
+                _ => false,
+            }) || env
+                .module
+                .functions
+                .get(callee.0)
+                .is_some_and(|cf| {
+                    cf.params
+                        .iter()
+                        .any(|pid| matches!(cf.locals[pid.0].ty, MirType::Fn { .. }))
+                });
+            if passes_fn {
+                invalidate_all_derefs_and_addr_taken(state, env);
+            }
         }
-        MirStmt::Print { .. } => {}
+        MirStmt::CallIndirect { dest, .. } => {
+            // An indirect call / mutating closure may mutate any captured/addr-taken local.
+            invalidate_all_derefs_and_addr_taken(state, env);
+            if let Some(d) = dest {
+                invalidate_write(state, d, env);
+            }
+        }
+        MirStmt::ListPush { place, .. }
+        | MirStmt::ListClear { place, .. }
+        | MirStmt::ListTruncate { place, .. } => {
+            invalidate_write(state, place, env);
+        }
+        MirStmt::Print { .. }
+        | MirStmt::ListReserve { .. }
+        | MirStmt::AtomicStore { .. }
+        | MirStmt::LockSet { .. }
+        | MirStmt::RefCow { .. }
+        | MirStmt::LoanStart { .. }
+        | MirStmt::LoanEnd(_)
+        | MirStmt::LiveEnd { .. }
+        | MirStmt::Drop { .. } => {}
     }
 }
 
@@ -834,7 +1018,7 @@ pub fn invalidate_write(state: &mut AbsState, place: &Place, env: &FnEnv<'_>) {
         //   other struct fields of `*self` (such as `self.count` or `self.head`) cannot alias.
         let indexed_elem_ty = place.projections.iter().find_map(|proj| match proj {
             Projection::Index { elem_ty, .. } => Some(elem_ty),
-            Projection::Field { .. } => None,
+            Projection::Field { .. } | Projection::RefDeref { .. } => None,
         });
         let sole_deref_field = if env.ptr_local_count == 1
             && env.addr_taken_locals.is_empty()
@@ -1066,6 +1250,7 @@ fn transfer_int_assign(
             place: src_place,
             kind,
             field_idx,
+            ..
         } = rvalue
         {
             compute_int_read_payload(src_place, *kind, *field_idx, dest_pk, variants, env, &mut unreachable)
@@ -1173,6 +1358,7 @@ fn transfer_int_assign(
         place: src_place,
         kind,
         field_idx,
+        ..
     } = rvalue
         && let Some(src_pk) = PlaceKey::from_place(src_place)
         && !dest_pk.overlaps_write(&src_pk)
@@ -1329,7 +1515,7 @@ fn compute_int_rvalue(
             LenContainer::FixedArray(n) => {
                 ComputedInt::from_iv(Interval::exact(i128::try_from(*n).unwrap_or(0)))
             }
-            LenContainer::View | LenContainer::String => {
+            LenContainer::View | LenContainer::List | LenContainer::String => {
                 if let Some(pk) = PlaceKey::from_place(place) {
                     let len_sym = Sym::Len(pk);
                     let iv = core.interval_of(&len_sym, env);
@@ -2089,6 +2275,7 @@ fn transfer_aggregate_assign(
                 place: src_place,
                 kind,
                 field_idx,
+                ..
             } => {
                 if let Some(src_pk) = PlaceKey::from_place(src_place)
                     && let Some(vf) = variants.get(&src_pk)

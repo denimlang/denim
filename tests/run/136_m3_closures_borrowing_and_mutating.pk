@@ -1,0 +1,29 @@
+// expect: dbl=14 add_k=15 fn_ref=30 total=60
+fn apply(f: fn(int) -> int, x: int) -> int {
+    return f(x)
+}
+
+fn triple(x: int) -> int {
+    return x * 3
+}
+
+fn run_each(xs: []int, f: fn(int)) {
+    for x in xs {
+        f(x)
+    }
+}
+
+fn main(env: Env) {
+    dbl := apply(x => x * 2, 7)
+    k := 5
+    add_k := apply(x => x + k, 10)
+    fn_ref := apply(triple, 10)
+
+    total := Atomic.new(0)
+    arr := [10, 20, 30]
+    run_each(arr, x => {
+        _ := total.add(x)
+    })
+    sum := total.load()
+    env.out.print("dbl={dbl} add_k={add_k} fn_ref={fn_ref} total={sum}")
+}

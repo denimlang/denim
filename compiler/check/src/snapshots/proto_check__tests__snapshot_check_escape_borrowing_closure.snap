@@ -1,0 +1,12 @@
+---
+source: compiler/check/src/tests.rs
+expression: rendered
+---
+error: cannot return a borrowing closure
+  ┌─ test.pk:3:5
+  │
+3 │     return () => x + 1
+  │     ^^^^^^^^^^^^^^^^^^
+  │
+  = borrowing closures hold temporary references to local variables
+  = fix: write `own (...) => ...` to move its captures

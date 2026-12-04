@@ -938,8 +938,20 @@ pub fn find_mutated_value_params(func: &MirFn, env: &FnEnv<'_>) -> BTreeSet<MirL
         for stmt in &bb.stmts {
             let written = match stmt {
                 MirStmt::Assign { place, .. } => Some(place),
-                MirStmt::Call { dest, .. } => dest.as_ref(),
-                MirStmt::Check { .. } | MirStmt::Print { .. } => None,
+                MirStmt::Call { dest, .. } | MirStmt::CallIndirect { dest, .. } => dest.as_ref(),
+                MirStmt::ListPush { place, .. }
+                | MirStmt::ListClear { place, .. }
+                | MirStmt::ListTruncate { place, .. }
+                | MirStmt::ListReserve { place, .. } => Some(place),
+                MirStmt::Check { .. }
+                | MirStmt::Print { .. }
+                | MirStmt::AtomicStore { .. }
+                | MirStmt::LockSet { .. }
+                | MirStmt::RefCow { .. }
+                | MirStmt::LoanStart { .. }
+                | MirStmt::LoanEnd(_)
+                | MirStmt::LiveEnd { .. }
+                | MirStmt::Drop { .. } => None,
             };
             if let Some(p) = written
                 && let PlaceBase::Local(lid) = p.base
@@ -1029,7 +1041,7 @@ pub fn compute_mut_writes(
             for proj in &place.projections {
                 match proj {
                     Projection::Field { field_idx, .. } => prefix.push(*field_idx),
-                    Projection::Index { .. } => {
+                    Projection::Index { .. } | Projection::RefDeref { .. } => {
                         has_index = true;
                         break;
                     }
@@ -1069,7 +1081,9 @@ pub fn compute_mut_writes(
                         }
                     }
                 }
-                MirStmt::Call { dest, callee, args } => {
+                MirStmt::Call {
+                    dest, callee, args, ..
+                } => {
                     if let Some(d) = dest {
                         record_place_write(&mut effects, d);
                     }
@@ -1096,7 +1110,8 @@ pub fn compute_mut_writes(
                                             Projection::Field { field_idx, .. } => {
                                                 prefix.push(*field_idx);
                                             }
-                                            Projection::Index { .. } => {
+                                            Projection::Index { .. }
+                                            | Projection::RefDeref { .. } => {
                                                 has_index = true;
                                                 break;
                                             }
@@ -1127,7 +1142,32 @@ pub fn compute_mut_writes(
                         }
                     }
                 }
-                MirStmt::Check { .. } | MirStmt::Print { .. } => {}
+                MirStmt::CallIndirect { dest, .. } => {
+                    if let Some(d) = dest {
+                        record_place_write(&mut effects, d);
+                    }
+                    // Conservatively treat indirect calls as potentially mutating any `mut` param.
+                    for (pidx, &pid) in func.params.iter().enumerate() {
+                        if matches!(func.locals[pid.0].ty, MirType::Ptr(_)) {
+                            effects[pidx] = ParamWriteEffect::Full;
+                        }
+                    }
+                }
+                MirStmt::ListPush { place, .. }
+                | MirStmt::ListClear { place, .. }
+                | MirStmt::ListTruncate { place, .. }
+                | MirStmt::ListReserve { place, .. } => {
+                    record_place_write(&mut effects, place);
+                }
+                MirStmt::Check { .. }
+                | MirStmt::Print { .. }
+                | MirStmt::AtomicStore { .. }
+                | MirStmt::LockSet { .. }
+                | MirStmt::RefCow { .. }
+                | MirStmt::LoanStart { .. }
+                | MirStmt::LoanEnd(_)
+                | MirStmt::LiveEnd { .. }
+                | MirStmt::Drop { .. } => {}
             }
         }
     }

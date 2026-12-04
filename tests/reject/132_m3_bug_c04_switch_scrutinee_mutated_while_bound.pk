@@ -1,0 +1,13 @@
+// error-line: 9
+// error-contains: cannot mutate `opt` while it is mutably borrowed by `v`
+fn main() {
+    mut xs := [..]int{}
+    xs.push(1)
+    mut opt := Some(xs)
+    switch opt {
+    case Some(v):
+        opt = None
+        _ := v[0]
+    case None:
+    }
+}

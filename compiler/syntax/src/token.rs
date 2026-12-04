@@ -115,6 +115,7 @@ pub enum TokenKind {
 
     // Punctuation and delimiters
     Arrow,
+    FatArrow,
     Dot,
     Comma,
     Colon,

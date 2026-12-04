@@ -1,0 +1,11 @@
+// error-line: 9
+// error-contains: cannot clone
+fn main() {
+    mut xs := [..]int{}
+    xs.push(42)
+    f := own () => xs[0]
+    mut cbs := [..]fn() -> int{}
+    cbs.push(own f)
+    cbs2 := cbs.clone()
+    _ := cbs2.len
+}

@@ -1,0 +1,10 @@
+// error-line: 7
+// error-contains: cannot read `xs` while it is mutably borrowed by `s`
+fn main() {
+    mut xs := [..]int{}
+    xs.push(1)
+    with mut s := xs {
+        _ := xs.len
+        s.push(2)
+    }
+}

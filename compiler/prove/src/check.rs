@@ -40,7 +40,7 @@ pub fn eval_operand(core: &CoreState, op: &Operand, env: &FnEnv<'_>) -> OperandV
                 int_kind: None,
             }
         }
-        Operand::Copy(place) => {
+        Operand::Copy(place) | Operand::Move(place) => {
             let int_kind = place.ty.as_int();
             if let Some(pk) = PlaceKey::from_place(place) {
                 let sym = Sym::Place(pk);
@@ -58,7 +58,10 @@ pub fn eval_operand(core: &CoreState, op: &Operand, env: &FnEnv<'_>) -> OperandV
                 }
             }
         }
-        Operand::ConstBool(_) | Operand::ConstString(_) | Operand::AddrOf(_) => OperandVal {
+        Operand::ConstBool(_)
+        | Operand::ConstString(_)
+        | Operand::AddrOf(_)
+        | Operand::FnRef(_) => OperandVal {
             iv: Interval::TOP,
             sym: None,
             int_kind: None,
@@ -155,10 +158,40 @@ fn try_match_midpoint(
 /// (`int` width >= 32 bits).
 #[must_use]
 pub fn check_fact(state: &AbsState, fact: &CheckFact, env: &FnEnv<'_>) -> bool {
-    let AbsState::Live { core, .. } = state else {
+    let AbsState::Live { core, bools, .. } = state else {
         // Provably unreachable block: no concrete execution can reach this check.
         return true;
     };
+    if let CheckFact::Assert { cond, .. } = fact {
+        match cond {
+            Operand::ConstBool(true) => return true,
+            Operand::ConstBool(false) => return false,
+            Operand::ConstRef(cid) => {
+                return env
+                    .module
+                    .consts
+                    .get(cid.0)
+                    .is_some_and(|c| matches!(c.init, MirConstInit::Bool(true)));
+            }
+            Operand::Copy(p) | Operand::Move(p)
+                if p.projections.is_empty() =>
+            {
+                if let proto_mir::PlaceBase::Local(lid) = p.base
+                    && let Some(bf) = bools.get(&lid)
+                {
+                    return match &bf.if_false {
+                        None => true,
+                        Some(fc) => {
+                            let mut c = core.clone();
+                            !c.meet_with(fc, env)
+                        }
+                    };
+                }
+                return false;
+            }
+            _ => return false,
+        }
+    }
     check_fact_core(core, fact, env)
 }
 
@@ -251,8 +284,38 @@ fn check_fact_core(core: &CoreState, fact: &CheckFact, env: &FnEnv<'_>) -> bool 
             }
             false
         }
-        CheckFact::Panic { .. } => {
-            // Reachable `panic` can never be proved away.
+        CheckFact::Panic { .. } | CheckFact::Assert { .. } => {
+            // Reachable `panic` cannot be proved away; `Assert` is handled in `check_fact`.
+            false
+        }
+        CheckFact::NotEqual { lhs, rhs } => {
+            let a = eval_operand(core, lhs, env);
+            let b = eval_operand(core, rhs, env);
+            if a.iv.hi.zip(b.iv.lo).is_some_and(|(ah, bl)| ah < bl)
+                || b.iv.hi.zip(a.iv.lo).is_some_and(|(bh, al)| bh < al)
+            {
+                return true;
+            }
+            if operand_diff_bound(core, &a, &b, env).is_some_and(|c| c <= -1)
+                || operand_diff_bound(core, &b, &a, env).is_some_and(|c| c <= -1)
+            {
+                return true;
+            }
+            if let (Some(sa), Some(c)) = (&a.sym, b.iv.as_exact())
+                && core.knows_neq_const(sa, c, env)
+            {
+                return true;
+            }
+            if let (Some(sb), Some(c)) = (&b.sym, a.iv.as_exact())
+                && core.knows_neq_const(sb, c, env)
+            {
+                return true;
+            }
+            if let (Some(sa), Some(sb)) = (&a.sym, &b.sym)
+                && core.knows_neq_sym(sa, sb, env)
+            {
+                return true;
+            }
             false
         }
     }
@@ -688,7 +751,23 @@ pub fn assume_check_fact(state: &mut AbsState, fact: &CheckFact, env: &FnEnv<'_>
         }
         CheckFact::ArithNoOverflow { .. }
         | CheckFact::DivNoOverflow { .. }
-        | CheckFact::ShlNoOverflow { .. } => true,
+        | CheckFact::ShlNoOverflow { .. }
+        | CheckFact::Assert { .. } => true,
+        CheckFact::NotEqual { lhs, rhs } => {
+            let a = eval_operand(core, lhs, env);
+            let b = eval_operand(core, rhs, env);
+            if let (Some(va), Some(vb)) = (a.iv.as_exact(), b.iv.as_exact()) {
+                va != vb
+            } else if let (Some(sa), Some(sb)) = (a.sym.clone(), b.sym.clone()) {
+                core.add_neq_sym(sa, sb, env)
+            } else if let (Some(sa), Some(c)) = (a.sym, b.iv.as_exact()) {
+                core.add_neq_const(sa, c, env)
+            } else if let (Some(sb), Some(c)) = (b.sym, a.iv.as_exact()) {
+                core.add_neq_const(sb, c, env)
+            } else {
+                true
+            }
+        }
         CheckFact::Panic { .. } => false,
     };
     if !ok {
@@ -749,6 +828,16 @@ pub fn describe_fact(fact: &CheckFact, env: &FnEnv<'_>) -> String {
             format!("{} in {}", fmt_operand(value, env), to.name())
         }
         CheckFact::Panic { .. } => "unreachable (panic)".to_string(),
+        CheckFact::Assert { cond, is_test } => {
+            if *is_test {
+                format!("test assert({})", fmt_operand(cond, env))
+            } else {
+                format!("assert({})", fmt_operand(cond, env))
+            }
+        }
+        CheckFact::NotEqual { lhs, rhs } => {
+            format!("{} != {}", fmt_operand(lhs, env), fmt_operand(rhs, env))
+        }
     }
 }
 
@@ -1059,6 +1148,40 @@ pub fn build_unproved_report(
             missing: None,
             fixes: Vec::new(),
         },
+        CheckFact::Assert { cond, is_test } => {
+            let (c_name, c_ok) = fmt_operand_report(cond, env);
+            let kw = if *is_test { "test assert" } else { "assert" };
+            let reason = if c_ok {
+                format!("`{kw}({c_name})` could not be proved")
+            } else {
+                format!("`{kw}` condition could not be proved")
+            };
+            UnprovedReport {
+                reason,
+                known: Vec::new(),
+                missing: c_ok.then_some(c_name),
+                fixes: Vec::new(),
+            }
+        }
+        CheckFact::NotEqual { lhs, rhs } => {
+            let (a_name, a_ok) = fmt_operand_report(lhs, env);
+            let (b_name, b_ok) = fmt_operand_report(rhs, env);
+            let a = eval_operand(core, lhs, env);
+            let b = eval_operand(core, rhs, env);
+            let known = collect_known_facts(core, &[(&a, &a_name, a_ok), (&b, &b_name, b_ok)], env);
+            let reason = format!("`{a_name}` and `{b_name}` could be equal");
+            let fixes = if a_ok && b_ok {
+                vec![format!("if {a_name} != {b_name} {{ ... }}")]
+            } else {
+                Vec::new()
+            };
+            UnprovedReport {
+                reason,
+                known,
+                missing: Some(format!("{a_name} != {b_name}")),
+                fixes,
+            }
+        }
     }
 }
 
@@ -1100,7 +1223,7 @@ fn fmt_operand_report(op: &Operand, env: &FnEnv<'_>) -> (String, bool) {
 
 fn operand_has_unnamed_temp(op: &Operand, env: &FnEnv<'_>) -> bool {
     match op {
-        Operand::Copy(p) | Operand::AddrOf(p) => place_has_unnamed_temp(p, env),
+        Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => place_has_unnamed_temp(p, env),
         _ => false,
     }
 }
@@ -1108,6 +1231,7 @@ fn operand_has_unnamed_temp(op: &Operand, env: &FnEnv<'_>) -> bool {
 fn place_has_unnamed_temp(p: &Place, env: &FnEnv<'_>) -> bool {
     let base_id = match p.base {
         proto_mir::PlaceBase::Local(id) | proto_mir::PlaceBase::Deref(id) => id,
+        proto_mir::PlaceBase::Global(_) => return false,
     };
     let loc = &env.func.locals[base_id.0];
     if loc.is_temp
@@ -1118,7 +1242,7 @@ fn place_has_unnamed_temp(p: &Place, env: &FnEnv<'_>) -> bool {
     }
     p.projections.iter().any(|proj| match proj {
         proto_mir::Projection::Index { index, .. } => operand_has_unnamed_temp(index, env),
-        proto_mir::Projection::Field { .. } => false,
+        proto_mir::Projection::Field { .. } | proto_mir::Projection::RefDeref { .. } => false,
     })
 }
 
@@ -1288,7 +1412,7 @@ fn format_diff_relation(lhs: &str, rhs: &str, c: i128) -> String {
 
 fn fmt_operand(op: &Operand, env: &FnEnv<'_>) -> String {
     match op {
-        Operand::Copy(p) => fmt_place(p, env),
+        Operand::Copy(p) | Operand::Move(p) => fmt_place(p, env),
         Operand::ConstInt(v, _) => v.to_string(),
         Operand::ConstBool(b) => b.to_string(),
         Operand::ConstString(s) => format!("{s:?}"),
@@ -1298,6 +1422,11 @@ fn fmt_operand(op: &Operand, env: &FnEnv<'_>) -> String {
             .get(cid.0)
             .map_or_else(|| format!("const#{}", cid.0), |c| c.name.clone()),
         Operand::AddrOf(p) => format!("&{}", fmt_place(p, env)),
+        Operand::FnRef(fid) => env
+            .module
+            .functions
+            .get(fid.0)
+            .map_or_else(|| format!("fn#{}", fid.0), |f| f.name.clone()),
     }
 }
 
@@ -1305,13 +1434,20 @@ fn fmt_place(p: &Place, env: &FnEnv<'_>) -> String {
     if let Some(pk) = PlaceKey::from_place(p) {
         return env.format_place_key(&pk);
     }
-    let loc = &env.func.locals[match p.base {
-        proto_mir::PlaceBase::Local(id) | proto_mir::PlaceBase::Deref(id) => id.0,
-    }];
-    let mut s = if loc.is_temp {
-        loc.source_expr.clone().unwrap_or_else(|| loc.name.clone())
-    } else {
-        loc.name.clone()
+    let mut s = match p.base {
+        proto_mir::PlaceBase::Local(id) | proto_mir::PlaceBase::Deref(id) => {
+            let loc = &env.func.locals[id.0];
+            if loc.is_temp {
+                loc.source_expr.clone().unwrap_or_else(|| loc.name.clone())
+            } else {
+                loc.name.clone()
+            }
+        }
+        proto_mir::PlaceBase::Global(gid) => env
+            .module
+            .globals
+            .get(gid.0)
+            .map_or_else(|| format!("global#{}", gid.0), |g| g.name.clone()),
     };
     for proj in &p.projections {
         match proj {
@@ -1332,6 +1468,7 @@ fn fmt_place(p: &Place, env: &FnEnv<'_>) -> String {
             proto_mir::Projection::Index { index, .. } => {
                 s.push_str(&format!("[{}]", fmt_operand(index, env)));
             }
+            proto_mir::Projection::RefDeref { .. } => {}
         }
     }
     s

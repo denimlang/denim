@@ -1,0 +1,70 @@
+// expect: defer-inner
+// expect: defer-outer
+// expect: early=2 try=false or=99 loop=3
+struct Bag {
+    items: [..]int
+}
+
+enum Item {
+    Empty
+    Full(xs: [..]int)
+}
+
+fn consume(own xs: [..]int) -> int {
+    return xs.len
+}
+
+fn early_exit(env: Env, flag: bool) -> int {
+    mut a := [..]int{}
+    a.push(1)
+    defer env.out.print("defer-outer")
+    mut b := [..]int{}
+    b.push(2)
+    b.push(3)
+    if flag {
+        mut c := [..]int{}
+        c.push(4)
+        defer env.out.print("defer-inner")
+        return consume(own b)
+    }
+    return a.len
+}
+
+fn fail_opt() -> Option[[..]int] {
+    return None
+}
+
+fn try_owning() -> Option[int] {
+    mut local := [..]int{}
+    local.push(10)
+    got := fail_opt()?
+    return Some(got.len + local.len)
+}
+
+fn main(env: Env) {
+    e := early_exit(env, true)
+    t := switch try_owning() {
+    case Some(_): true
+    case None: false
+    }
+    mut fallback := [..]int{}
+    fallback.push(99)
+    chosen := fail_opt() or fallback
+    bag := Bag{items: [..]int{}}
+    item := Item.Full(bag.items.clone())
+    _ := item
+
+    mut count := 0
+    for i in 0..5 {
+        mut tmp := [..]int{}
+        tmp.push(i)
+        if i == 1 {
+            continue
+        }
+        count += 1
+        if i == 3 {
+            break
+        }
+    }
+    env.out.print("early={e} try={t} or={chosen[0]} loop={count}")
+}

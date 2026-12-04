@@ -79,6 +79,14 @@ fn check_and_prove(file_name: &str, source: &str) -> Result<ProvedModule, String
         ));
     }
     let mut mir = proto_mir::lower(file_name, source, &checked.module);
+    let check_errors = proto_check::check_module(source, &mut mir);
+    if !check_errors.is_empty() {
+        return Err(proto_check::render_errors(
+            file_name,
+            source,
+            &check_errors,
+        ));
+    }
     let summary = proto_prove::prove_module(&mut mir);
     let counts = summary.reachable_counts(&mir);
     Ok(ProvedModule {
@@ -89,12 +97,18 @@ fn check_and_prove(file_name: &str, source: &str) -> Result<ProvedModule, String
 }
 
 fn compile_source_to_c(file_name: &str, source: &str) -> Result<(String, ProofCounts), String> {
-    let proved = check_and_prove(file_name, source)?;
+    let mut proved = check_and_prove(file_name, source)?;
     if proved.mir.entry_fn.is_none() {
         return Err(format!(
             "error: `{file_name}` has no `main` function\n  = fix: add `fn main(env: Env) {{ ... }}`\n"
         ));
     }
+    proto_lower::lower_module(
+        &mut proved.mir,
+        proto_lower::LowerOptions {
+            is_test_build: false,
+        },
+    );
     Ok((proto_cgen::emit_c(&proved.mir), proved.counts))
 }
 

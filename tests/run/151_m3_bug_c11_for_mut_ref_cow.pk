@@ -1,0 +1,15 @@
+// expect: orig=10 shared=999
+struct Boxed {
+    xs: [..]int
+}
+
+fn main(env: Env) {
+    mut xs := [..]int{}
+    xs.push(10)
+    orig := ref Boxed{xs: xs}
+    mut shared := orig.clone()
+    for mut x in shared.xs {
+        x = 999
+    }
+    env.out.print("orig={orig.xs[0]} shared={shared.xs[0]}")
+}

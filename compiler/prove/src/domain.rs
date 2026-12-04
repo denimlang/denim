@@ -382,12 +382,13 @@ impl PlaceKey {
         let base = match place.base {
             PlaceBase::Local(id) => PlaceBaseKey::Local(id.0),
             PlaceBase::Deref(id) => PlaceBaseKey::Deref(id.0),
+            PlaceBase::Global(_) => return None,
         };
         let mut fields = Vec::new();
         for proj in &place.projections {
             match proj {
                 Projection::Field { field_idx, .. } => fields.push(*field_idx),
-                Projection::Index { .. } => return None,
+                Projection::Index { .. } | Projection::RefDeref { .. } => return None,
             }
         }
         Some(Self { base, fields })
@@ -2329,10 +2330,12 @@ fn type_may_contain_len_depth(ty: &MirType, module: &MirModule, depth: usize) ->
         return true;
     }
     match ty {
-        MirType::View { .. } | MirType::String => true,
-        MirType::Array { elem, .. } | MirType::Option(elem) | MirType::Ptr(elem) => {
-            type_may_contain_len_depth(elem, module, depth - 1)
-        }
+        MirType::View { .. } | MirType::List { .. } | MirType::String => true,
+        MirType::Array { elem, .. }
+        | MirType::Option(elem)
+        | MirType::Ptr(elem)
+        | MirType::Ref { inner: elem }
+        | MirType::Lock { inner: elem } => type_may_contain_len_depth(elem, module, depth - 1),
         MirType::Result { ok, err } => {
             type_may_contain_len_depth(ok, module, depth - 1)
                 || type_may_contain_len_depth(err, module, depth - 1)
@@ -2349,7 +2352,14 @@ fn type_may_contain_len_depth(ty: &MirType, module: &MirModule, depth: usize) ->
                     .any(|f| type_may_contain_len_depth(&f.ty, module, depth - 1))
             })
         }),
-        MirType::Int(_) | MirType::Bool | MirType::Void | MirType::Env | MirType::Out => false,
+        MirType::Int(_)
+        | MirType::Bool
+        | MirType::Void
+        | MirType::Weak { .. }
+        | MirType::Atomic { .. }
+        | MirType::Fn { .. }
+        | MirType::Env
+        | MirType::Out => false,
     }
 }
 
@@ -2365,9 +2375,11 @@ fn type_may_contain_tag_depth(ty: &MirType, module: &MirModule, depth: usize) ->
     }
     match ty {
         MirType::Enum(_) | MirType::Option(_) | MirType::Result { .. } => true,
-        MirType::Array { elem, .. } | MirType::Ptr(elem) => {
-            type_may_contain_tag_depth(elem, module, depth - 1)
-        }
+        MirType::Array { elem, .. }
+        | MirType::Ptr(elem)
+        | MirType::List { elem }
+        | MirType::Ref { inner: elem }
+        | MirType::Lock { inner: elem } => type_may_contain_tag_depth(elem, module, depth - 1),
         MirType::Struct(sid) => module.structs.get(sid.0).is_some_and(|s| {
             s.fields
                 .iter()
@@ -2378,6 +2390,9 @@ fn type_may_contain_tag_depth(ty: &MirType, module: &MirModule, depth: usize) ->
         | MirType::String
         | MirType::Void
         | MirType::View { .. }
+        | MirType::Weak { .. }
+        | MirType::Atomic { .. }
+        | MirType::Fn { .. }
         | MirType::Env
         | MirType::Out => false,
     }

@@ -1,0 +1,33 @@
+// expect: bound=10,20 wildcard_ok=true
+fn make_ok_some() -> Result[Option[[..]int], int] {
+    mut xs := [..]int{}
+    xs.push(10)
+    xs.push(20)
+    return Ok(Some(xs))
+}
+
+fn main(env: Env) {
+    mut a := 0
+    mut b := 0
+    switch make_ok_some() {
+    case Ok(Some(xs)):
+        a = xs[0]
+        b = xs[1]
+    case Ok(None):
+        a = -1
+    case Err(_):
+        a = -2
+    }
+
+    mut wild_ok := false
+    switch make_ok_some() {
+    case Ok(Some(_)):
+        wild_ok = true
+    case Ok(None):
+        wild_ok = false
+    case Err(_):
+        wild_ok = false
+    }
+
+    env.out.print("bound={a},{b} wildcard_ok={wild_ok}")
+}

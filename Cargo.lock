@@ -113,6 +113,8 @@ name = "proto-cgen"
 version = "0.0.0"
 dependencies = [
  "insta",
+ "proto-check",
+ "proto-lower",
  "proto-mir",
  "proto-prove",
  "proto-sema",
@@ -122,7 +124,11 @@ dependencies = [
 name = "proto-check"
 version = "0.0.0"
 dependencies = [
+ "insta",
  "proto-mir",
+ "proto-prove",
+ "proto-sema",
+ "proto-syntax",
 ]
 
 [[package]]
@@ -142,7 +148,10 @@ dependencies = [
 name = "proto-lower"
 version = "0.0.0"
 dependencies = [
+ "proto-check",
  "proto-mir",
+ "proto-prove",
+ "proto-sema",
 ]
 
 [[package]]

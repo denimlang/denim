@@ -1,0 +1,12 @@
+// error-line: 9
+// error-contains: cannot mutate `xs` while it is borrowed by `p`
+struct Parser { text: []int, pos: int }
+fn id(xs: []int) -> []int { return xs }
+fn main() {
+    mut xs := [..]int{}
+    xs.push(42)
+    with p := Parser{text: id(xs), pos: 0} {
+        xs.push(99)
+        _ := p.text[0]
+    }
+}

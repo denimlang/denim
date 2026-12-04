@@ -1,0 +1,10 @@
+// error-line: 9
+// error-contains: `assert` cannot call impure function `bump`
+mut G: Atomic[int] = Atomic.new(0)
+fn bump() -> int {
+    _ := G.add(1)
+    return G.load()
+}
+fn main() {
+    assert(bump() > 0)
+}

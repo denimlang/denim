@@ -1,0 +1,53 @@
+// expect: with_ro=6 view_struct=6 opt_mut=77 opt_ro=77
+struct SpanView {
+    data: []int
+}
+
+impl SpanView {
+    fn sum(self) -> int {
+        mut s := 0
+        for x in self.data {
+            s += x
+        }
+        return s
+    }
+}
+
+fn some_view(v: []int) -> Option[[]int] {
+    return Some(v)
+}
+
+fn main(env: Env) {
+    mut xs := [..]int{}
+    xs.push(1)
+    xs.push(2)
+    xs.push(3)
+
+    mut ro_sum := 0
+    with s := xs {
+        for v in s {
+            ro_sum += v
+        }
+    }
+
+    mut vs_sum := 0
+    with sv := SpanView{data: xs} {
+        vs_sum = sv.sum()
+    }
+
+    mut arr := [10, 20, 30]
+    mut opt := Some(arr[0..3])
+    switch opt {
+    case Some(t):
+        t[1] = 77
+    case None:
+    }
+    ro_opt := some_view(arr)
+    mut opt_ro := 0
+    switch ro_opt {
+    case Some(t):
+        opt_ro = t[1]
+    case None:
+    }
+    env.out.print("with_ro={ro_sum} view_struct={vs_sum} opt_mut={arr[1]} opt_ro={opt_ro}")
+}

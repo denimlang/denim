@@ -16,10 +16,17 @@ pub struct CFile {
     pub needs_stdio_h: bool,
     pub needs_stdlib_h: bool,
     pub needs_trap: bool,
+    pub needs_alloc_fn: bool,
+    pub needs_realloc_fn: bool,
+    pub needs_free_fn: bool,
     pub helpers: BTreeSet<RuntimeHelper>,
+    pub forward_decls: Vec<String>,
     pub typedefs: Vec<CTypedef>,
-    pub eq_helpers: Vec<CFn>,
+    pub rc_typedefs: Vec<CTypedef>,
     pub globals: Vec<CGlobal>,
+    pub mut_globals: Vec<(String, CType)>,
+    pub rt_prototypes: Vec<CFnProto>,
+    pub eq_helpers: Vec<CFn>,
     pub prototypes: Vec<CFnProto>,
     pub functions: Vec<CFn>,
 }
@@ -38,9 +45,11 @@ pub enum RuntimeHelper {
     CheckConvert { from: IntKind, to: IntKind },
     CheckBounds,
     CheckSlice,
+    CheckAssert,
+    CheckBorrowDistinct,
 }
 
-/// A C11 `typedef struct { ... } Name;` declaration.
+/// A C11 `typedef struct { ... } Name;` or `struct Name { ... };` declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CTypedef {
     pub name: String,
@@ -50,11 +59,20 @@ pub struct CTypedef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CTypedefKind {
     Struct(Vec<(String, CType)>),
+    /// Body of a forward-declared `typedef struct Name Name;`.
+    ForwardStruct(Vec<(String, CType)>),
     /// Tagged union (`int32_t tag;` plus optional `union { struct { ... } v; ... } data;`).
     TaggedUnion(Vec<(String, Vec<(String, CType)>)>),
+    /// Body of a forward-declared tagged union `typedef struct Name Name;`.
+    ForwardTaggedUnion(Vec<(String, Vec<(String, CType)>)>),
     FixedArray { elem: CType, len: usize },
     View { elem: CType },
+    /// Growable heap list (`T *data; intptr_t len; intptr_t cap;`).
+    List { elem: CType },
+    /// Closure / function value (`ret (*fn)(void *, params...); void *env; void (*drop)(void *);`).
+    FnStruct { params: Vec<CType>, ret: CType },
     EmptyMarker,
+    ForwardEmptyMarker,
 }
 
 /// A C11 `static const` top-level constant.
@@ -69,6 +87,7 @@ pub struct CGlobal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CFnProto {
     pub is_static: bool,
+    pub is_inline: bool,
     pub name: String,
     pub params: Vec<(String, CType)>,
     pub ret: CType,
@@ -78,6 +97,7 @@ pub struct CFnProto {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CFn {
     pub is_static: bool,
+    pub is_inline: bool,
     pub name: String,
     pub params: Vec<(String, CType)>,
     pub ret: CType,
@@ -94,7 +114,11 @@ pub enum CType {
     CInt,
     Bool,
     Int(IntKind),
+    Size,
     ConstCharPtr,
+    VoidPtr,
+    /// `void (*name)(void *)` destructor callback pointer for closures.
+    DropFnPtr,
     Named(String),
     Ptr(Box<CType>),
 }
@@ -116,6 +140,15 @@ pub enum CStmt {
         then_label: String,
         else_label: String,
     },
+    If {
+        cond: CExpr,
+        then_body: Vec<CStmt>,
+        else_body: Vec<CStmt>,
+    },
+    While {
+        cond: CExpr,
+        body: Vec<CStmt>,
+    },
     Return(Option<CExpr>),
     Printf {
         fmt_parts: Vec<CFmtPart>,
@@ -133,12 +166,14 @@ pub enum CStmt {
         fmt_parts: Vec<CFmtPart>,
         args: Vec<CExpr>,
     },
-    /// Declares and initializes a local variable inline (used in `main` wrapper).
+    /// Declares and initializes a local variable inline (used in `main` wrapper and helpers).
     VarDecl {
         name: String,
         ty: CType,
         init: CInit,
     },
+    /// Guarded `#ifdef PROTO_CHECK_LEAKS` leak check emitted at normal exit of `main`.
+    LeakCheckExit,
 }
 
 /// One runtime check statement emitted before an unchecked op.
@@ -205,6 +240,17 @@ pub enum CCheck {
         end: CExpr,
         len: CExpr,
         inclusive: bool,
+        file: String,
+        line: u32,
+    },
+    Assert {
+        cond: CExpr,
+        file: String,
+        line: u32,
+    },
+    BorrowDistinct {
+        lhs: CExpr,
+        rhs: CExpr,
         file: String,
         line: u32,
     },
@@ -279,6 +325,8 @@ pub enum CExpr {
         lhs: Box<CExpr>,
         rhs: Box<CExpr>,
     },
+    LogicalAnd(Box<CExpr>, Box<CExpr>),
+    LogicalOr(Box<CExpr>, Box<CExpr>),
     BoolNot(Box<CExpr>),
     BitNot {
         expr: Box<CExpr>,
@@ -321,6 +369,17 @@ pub enum CExpr {
         expr: Box<CExpr>,
         to: IntKind,
     },
+    /// Explicit C type cast (used for `void *` <-> typed pointers in runtime helpers).
+    Cast {
+        ty: CType,
+        expr: Box<CExpr>,
+    },
+    /// `sizeof(T)` expression for safe heap allocation sizing.
+    SizeOf(CType),
+    /// `size_t` multiplication (preceded by `SIZE_MAX / sizeof(T)` overflow guard).
+    SizeMul(Box<CExpr>, Box<CExpr>),
+    /// `size_t` division (e.g. `SIZE_MAX / sizeof(T)`).
+    SizeDiv(Box<CExpr>, Box<CExpr>),
     /// Unchecked array/pointer indexing (preceded by `CStmt::Check(Bounds)` in MIR).
     Index {
         arr: Box<CExpr>,
@@ -337,6 +396,11 @@ pub enum CExpr {
         callee: String,
         args: Vec<CExpr>,
     },
+    /// Indirect call through a function pointer expression (`f.fn(f.env, args...)`).
+    CallIndirect {
+        fn_expr: Box<CExpr>,
+        args: Vec<CExpr>,
+    },
     CompoundLit {
         ty: CType,
         init: Box<CInit>,
@@ -348,7 +412,7 @@ pub enum CExpr {
     },
     /// Casts a non-negative `intptr_t` length to `int` for `printf("%.*s", ...)`.
     CastToCInt(Box<CExpr>),
-    /// Casts a non-negative `intptr_t` length to `size_t` for `memcmp`.
+    /// Casts a non-negative `intptr_t` length to `size_t` for `memcmp` / allocation sizes.
     CastToSize(Box<CExpr>),
     /// Computes slice view `(proto_rt_view_T){ .data = ptr ? ptr + start : NULL, .len = hi - start }`
     /// (preceded by `CStmt::Check(SliceBounds)` in MIR).

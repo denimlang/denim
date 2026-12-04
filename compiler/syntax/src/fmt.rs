@@ -8,8 +8,8 @@
 //!   ensure a trailing comma after the last item when it is followed by a line break.
 
 use crate::ast::{
-    Block, Expr, ExprKind, FnDecl, Item, OrFallback, SourceFile, Stmt, StmtKind, StringPart,
-    SwitchCaseBody, TypeExpr, TypeKind,
+    Block, ClosureBody, Expr, ExprKind, FnDecl, Item, OrFallback, SourceFile, Stmt, StmtKind,
+    StringPart, SwitchCaseBody, TypeExpr, TypeKind,
 };
 use crate::parser::parse;
 use crate::span::SyntaxError;
@@ -87,6 +87,12 @@ fn collect_item_edits(source: &str, item: &Item, edits: &mut Vec<Edit>) {
             }
             collect_expr_edits(source, &c.value, edits);
         }
+        Item::Global(g) => {
+            if let Some(ty) = &g.ty {
+                collect_type_edits(source, ty, edits);
+            }
+            collect_expr_edits(source, &g.value, edits);
+        }
     }
 }
 
@@ -121,7 +127,18 @@ fn collect_type_edits(source: &str, ty: &TypeExpr, edits: &mut Vec<Edit>) {
             collect_expr_edits(source, len, edits);
             collect_type_edits(source, elem, edits);
         }
-        TypeKind::View { elem } => collect_type_edits(source, elem, edits),
+        TypeKind::View { elem } | TypeKind::List { elem } => collect_type_edits(source, elem, edits),
+        TypeKind::Ref { inner } | TypeKind::Weak { inner } => {
+            collect_type_edits(source, inner, edits);
+        }
+        TypeKind::Fn(ft) => {
+            for p in &ft.params {
+                collect_type_edits(source, &p.ty, edits);
+            }
+            if let Some(ret) = &ft.return_type {
+                collect_type_edits(source, ret, edits);
+            }
+        }
     }
 }
 
@@ -165,6 +182,11 @@ fn collect_stmt_edits(source: &str, stmt: &Stmt, edits: &mut Vec<Edit>) {
             }
         }
         StmtKind::Defer(blk) => collect_block_edits(source, blk, edits),
+        StmtKind::With(w) => {
+            collect_expr_edits(source, &w.value, edits);
+            collect_block_edits(source, &w.body, edits);
+        }
+        StmtKind::Assert { cond, .. } => collect_expr_edits(source, cond, edits),
         StmtKind::Return(Some(e)) | StmtKind::Expr(e) => collect_expr_edits(source, e, edits),
         StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
     }
@@ -187,8 +209,24 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
         ExprKind::Unary { expr: inner, .. }
         | ExprKind::Group(inner)
         | ExprKind::Try(inner)
+        | ExprKind::Ref(inner)
+        | ExprKind::Weak(inner)
         | ExprKind::Field { object: inner, .. } => {
             collect_expr_edits(source, inner, edits);
+        }
+        ExprKind::Closure(cl) => {
+            for p in &cl.params {
+                if let Some(ty) = &p.ty {
+                    collect_type_edits(source, ty, edits);
+                }
+            }
+            if let Some(ret) = &cl.return_type {
+                collect_type_edits(source, ret, edits);
+            }
+            match &cl.body {
+                ClosureBody::Expr(e) => collect_expr_edits(source, e, edits),
+                ClosureBody::Block(b) => collect_block_edits(source, b, edits),
+            }
         }
         ExprKind::Binary { lhs, rhs, .. } => {
             collect_expr_edits(source, lhs, edits);

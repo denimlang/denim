@@ -1,0 +1,18 @@
+// error-line: 17
+// error-contains: cannot both read and mutate `s.xs` in the same call
+struct S {
+    xs: [..]int
+}
+
+fn f(mut a: [..]int, b: []int) -> int {
+    for i in 0..1000 {
+        a.push(i)
+    }
+    return b[0]
+}
+
+fn main() {
+    mut s := S{xs: [..]int{}}
+    s.xs.push(7)
+    _ := f(mut s.xs, s.xs[0..1])
+}

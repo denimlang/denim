@@ -1,0 +1,14 @@
+// error-line: 12
+// error-contains: copy-on-write
+struct Runner {
+    id: int
+    cb: fn() -> int
+}
+fn main() {
+    mut xs := [..]int{}
+    xs.push(42)
+    r1 := ref Runner{id: 1, cb: own () => xs[0]}
+    mut r2 := r1.clone()
+    r2.id = 2
+    _ := r1.id
+}

@@ -1,0 +1,11 @@
+// trap: 142_m3_trap_list_truncate_negative.pk
+// trap-contains: negative
+fn trunc(mut xs: [..]int, n: int) {
+    xs.truncate(n)
+}
+
+fn main() {
+    mut xs := [..]int{}
+    xs.push(1)
+    trunc(mut xs, -1)
+}

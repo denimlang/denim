@@ -8,6 +8,12 @@ publish.workspace = true
 
 [dependencies]
 proto-mir.workspace = true
+proto-syntax.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+proto-sema.workspace = true
+proto-prove.workspace = true
 
 [lints]
 workspace = true

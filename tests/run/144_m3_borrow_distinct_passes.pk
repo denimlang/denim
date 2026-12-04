@@ -1,0 +1,39 @@
+// expect: ints=20,10 lists=2,1
+fn swap_int(mut a: int, mut b: int) {
+    t := a
+    a = b
+    b = t
+}
+
+fn swap_list(mut a: [..]int, mut b: [..]int) {
+    t := a.clone()
+    a = b.clone()
+    b = t
+}
+
+fn do_swap_int(mut xs: [..]int, i: int, j: int) {
+    swap_int(mut xs[i], mut xs[j])
+}
+
+fn do_swap_list(mut xs: [..][..]int, i: int, j: int) {
+    swap_list(mut xs[i], mut xs[j])
+}
+
+fn main(env: Env) {
+    mut xs := [..]int{}
+    xs.push(10)
+    xs.push(20)
+    do_swap_int(mut xs, 0, 1)
+
+    mut nested := [..][..]int{}
+    mut a := [..]int{}
+    a.push(1)
+    mut b := [..]int{}
+    b.push(2)
+    b.push(3)
+    nested.push(own a)
+    nested.push(own b)
+    do_swap_list(mut nested, 0, 1)
+
+    env.out.print("ints={xs[0]},{xs[1]} lists={nested[0].len},{nested[1].len}")
+}

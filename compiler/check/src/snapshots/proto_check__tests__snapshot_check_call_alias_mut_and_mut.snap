@@ -1,0 +1,12 @@
+---
+source: compiler/check/src/tests.rs
+expression: rendered
+---
+error: cannot pass `x` as `mut` more than once in the same call
+  ┌─ test.pk:9:5
+  │
+9 │     swap_int(mut x, mut x)
+  │     ^^^^^^^^^^^^^^^^^^^^^^
+  │
+  = one writer per place prevents aliasing bugs
+  = fix: pass two distinct variables or copy a scalar value into a separate local first

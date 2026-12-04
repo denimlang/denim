@@ -33,6 +33,26 @@ pub enum Visibility {
     Pub,
 }
 
+/// Passing mode for a parameter, receiver, or call-site argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ParamMode {
+    Read,
+    Mut,
+    Own,
+}
+
+impl ParamMode {
+    #[must_use]
+    pub const fn is_mut(self) -> bool {
+        matches!(self, Self::Mut)
+    }
+
+    #[must_use]
+    pub const fn is_own(self) -> bool {
+        matches!(self, Self::Own)
+    }
+}
+
 /// A top-level item in a source file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
@@ -41,6 +61,17 @@ pub enum Item {
     Enum(EnumDecl),
     Impl(ImplBlock),
     Const(ConstDecl),
+    Global(GlobalDecl),
+}
+
+/// A top-level mutable global declaration (`[pub] mut NAME [: Type] = expr`; `STM-13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalDecl {
+    pub vis: Visibility,
+    pub name: Ident,
+    pub ty: Option<TypeExpr>,
+    pub value: Expr,
+    pub span: Span,
 }
 
 /// A function or method declaration.
@@ -55,17 +86,19 @@ pub struct FnDecl {
     pub span: Span,
 }
 
-/// A method receiver (`self` or `mut self`).
+/// A method receiver (`self`, `mut self`, or `own self`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Receiver {
     pub mutable: bool,
+    pub mode: ParamMode,
     pub span: Span,
 }
 
-/// A function or method parameter (`name: Type` or `mut name: Type`).
+/// A function or method parameter (`name: Type`, `mut name: Type`, or `own name: Type`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Param {
     pub mutable: bool,
+    pub mode: ParamMode,
     pub name: Ident,
     pub ty: TypeExpr,
     pub span: Span,
@@ -153,6 +186,29 @@ pub enum TypeKind {
     },
     /// A borrowed slice/view type (`[]int`, `[]u8`).
     View { elem: Box<TypeExpr> },
+    /// A growable owned list type (`[..]int`, `[..]u8`).
+    List { elem: Box<TypeExpr> },
+    /// An ARC-managed shared read-only reference (`ref Config`).
+    Ref { inner: Box<TypeExpr> },
+    /// A non-owning weak reference (`weak Node`).
+    Weak { inner: Box<TypeExpr> },
+    /// A function/closure type (`fn(int, mut []u8) -> bool`).
+    Fn(Box<FnType>),
+}
+
+/// A function or closure type expression (`fn(T1, mut T2) -> R`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FnType {
+    pub params: Vec<FnTypeParam>,
+    pub return_type: Option<TypeExpr>,
+}
+
+/// One parameter in a `fn(...)` type expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FnTypeParam {
+    pub mode: ParamMode,
+    pub ty: TypeExpr,
+    pub span: Span,
 }
 
 /// A generic type instantiation (`Option[T]`, `Result[T, E]`).
@@ -199,6 +255,13 @@ pub enum StmtKind {
     Switch(Box<SwitchExpr>),
     /// `defer stmt` or `defer { ... }`
     Defer(Box<Block>),
+    /// Scoped loan / view-struct block: `with [mut] name := place { ... }` (`STM-09`).
+    With(Box<WithStmt>),
+    /// `assert(cond)` or `test assert(cond)` (`CNT-05` / M3).
+    Assert {
+        is_test: bool,
+        cond: Box<Expr>,
+    },
     /// `return [expr]`
     Return(Option<Expr>),
     /// `break`
@@ -243,6 +306,16 @@ impl AssignOp {
             Self::ShrAssign => ">>=",
         }
     }
+}
+
+/// A `with [mut] name := place { ... }` scoped loan block (`STM-09`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithStmt {
+    pub mutable: bool,
+    pub name: Ident,
+    pub value: Expr,
+    pub body: Block,
+    pub span: Span,
 }
 
 /// One `if` or `else if` branch.
@@ -444,6 +517,38 @@ pub enum ExprKind {
         expr: Box<Expr>,
         fallback: Box<OrFallback>,
     },
+    /// `ref expr` — allocate an ARC-managed shared reference (`TYP-19`).
+    Ref(Box<Expr>),
+    /// `weak expr` — create a weak handle to an existing `ref` (`TYP-19`).
+    Weak(Box<Expr>),
+    /// Arrow closure: `x => expr`, `(a, b) => { ... }`, `own (x) => ...` (`EXP-14`).
+    Closure(Box<ClosureExpr>),
+}
+
+/// An arrow closure expression (`EXP-14`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosureExpr {
+    pub is_own: bool,
+    pub params: Vec<ClosureParam>,
+    pub return_type: Option<TypeExpr>,
+    pub body: ClosureBody,
+    pub span: Span,
+}
+
+/// One parameter of an arrow closure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosureParam {
+    pub mode: ParamMode,
+    pub name: Ident,
+    pub ty: Option<TypeExpr>,
+    pub span: Span,
+}
+
+/// Body of an arrow closure: either a single expression or a `{ ... }` block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClosureBody {
+    Expr(Box<Expr>),
+    Block(Block),
 }
 
 /// One segment of an interpolated string literal.
@@ -457,6 +562,7 @@ pub enum StringPart {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallArg {
     pub mutable: bool,
+    pub mode: ParamMode,
     pub value: Expr,
     pub span: Span,
 }

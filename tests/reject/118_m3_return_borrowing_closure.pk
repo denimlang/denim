@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: cannot return a borrowing closure
+fn make_adder(k: int) -> fn(int) -> int {
+    return x => x + k
+}

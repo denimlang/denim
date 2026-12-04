@@ -1961,13 +1961,15 @@ fn main() {
     assert!(res_payload.contains("W{ r: Ok(Mode.Slow) }"), "{res_payload}");
     assert!(res_payload.contains("W{ r: Err(_) }"), "{res_payload}");
 
-    // 5. Structs and arrays made only of ints, bools, strings, views still zero-initialize.
+    // 5. Structs and arrays made of ints, bools, strings zero-initialize; view structs zero-init in `with`.
     let _ = check_ok(
         "\
 struct Plain {
     n: int
     ok: bool
     name: string
+}
+struct ViewPlain {
     view: []int
 }
 struct Holder {
@@ -1977,6 +1979,9 @@ struct Holder {
 fn main() {
     h := Holder{}
     xs := [3]Plain{}
+    with vp := ViewPlain{} {
+        _ := vp.view.len
+    }
     _ := h
     _ := xs
 }

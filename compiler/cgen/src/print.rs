@@ -23,8 +23,11 @@ pub fn print_c_file(file: &CFile) -> String {
         out.push_str("#include <stddef.h>\n");
     }
     out.push_str("#include <stdint.h>\n");
+    let needs_alloc = file.needs_alloc_fn || file.needs_realloc_fn || file.needs_free_fn;
     if file.needs_stdio_h {
         out.push_str("#include <stdio.h>\n");
+    } else if needs_alloc {
+        out.push_str("#ifdef PROTO_CHECK_LEAKS\n#include <stdio.h>\n#endif\n");
     }
     if file.needs_stdlib_h {
         out.push_str("#include <stdlib.h>\n");
@@ -43,9 +46,59 @@ pub fn print_c_file(file: &CFile) -> String {
         );
     }
 
+    if needs_alloc {
+        out.push_str(
+            "\n#ifdef PROTO_CHECK_LEAKS\n\
+             static int64_t proto_rt_live_allocs = 0;\n\
+             #endif\n",
+        );
+    }
+    if file.needs_alloc_fn {
+        out.push_str(
+            "\nstatic inline void *proto_rt_alloc(size_t n) {\n\
+             \x20\x20\x20\x20void *p = malloc(n == 0 ? 1 : n);\n\
+             #ifdef PROTO_CHECK_LEAKS\n\
+             \x20\x20\x20\x20if (p != NULL) { proto_rt_live_allocs += 1; }\n\
+             #endif\n\
+             \x20\x20\x20\x20return p;\n\
+             }\n",
+        );
+    }
+    if file.needs_realloc_fn {
+        out.push_str(
+            "\nstatic inline void *proto_rt_realloc(void *p, size_t n) {\n\
+             \x20\x20\x20\x20void *q = realloc(p, n == 0 ? 1 : n);\n\
+             #ifdef PROTO_CHECK_LEAKS\n\
+             \x20\x20\x20\x20if (p == NULL && q != NULL) { proto_rt_live_allocs += 1; }\n\
+             #endif\n\
+             \x20\x20\x20\x20return q;\n\
+             }\n",
+        );
+    }
+    if file.needs_free_fn {
+        out.push_str(
+            "\nstatic inline void proto_rt_free(void *p) {\n\
+             \x20\x20\x20\x20if (p != NULL) {\n\
+             #ifdef PROTO_CHECK_LEAKS\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_live_allocs -= 1;\n\
+             #endif\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20free(p);\n\
+             \x20\x20\x20\x20}\n\
+             }\n",
+        );
+    }
+
     for &helper in &file.helpers {
         out.push('\n');
         print_helper(&mut out, helper);
+    }
+
+    // Forward struct declarations (for recursive structs/enums and ARC control blocks)
+    if !file.forward_decls.is_empty() {
+        out.push('\n');
+        for name in &file.forward_decls {
+            let _ = writeln!(out, "typedef struct {name} {name};");
+        }
     }
 
     // Typedefs
@@ -54,10 +107,10 @@ pub fn print_c_file(file: &CFile) -> String {
         print_typedef(&mut out, td);
     }
 
-    // On-demand equality helpers for tagged unions
-    for eq_fn in &file.eq_helpers {
+    // ARC control block struct bodies (emitted after user/container typedefs so `T val` is complete)
+    for td in &file.rc_typedefs {
         out.push('\n');
-        print_fn(&mut out, eq_fn);
+        print_typedef(&mut out, td);
     }
 
     // Globals (`const`)
@@ -66,13 +119,32 @@ pub fn print_c_file(file: &CFile) -> String {
         print_global(&mut out, g);
     }
 
-    // Forward declarations
-    if !file.prototypes.is_empty() {
+    // Mutable synchronized globals (`Atomic[T]` / `Lock[T]`, initialized in `main`)
+    for (name, ty) in &file.mut_globals {
+        out.push_str("\nstatic ");
+        print_decl(&mut out, name, ty);
+        out.push_str(" = ");
+        print_zero_init(&mut out, ty);
+        out.push_str(";\n");
+    }
+
+    // Forward declarations for runtime helpers and user functions
+    if !file.rt_prototypes.is_empty() || !file.prototypes.is_empty() {
         out.push('\n');
+        for proto in &file.rt_prototypes {
+            print_proto(&mut out, proto);
+            out.push_str(";\n");
+        }
         for proto in &file.prototypes {
             print_proto(&mut out, proto);
             out.push_str(";\n");
         }
+    }
+
+    // On-demand runtime helpers (equality, drop, move, clone, list/ref/weak/lock/atomic/closure)
+    for helper_fn in &file.eq_helpers {
+        out.push('\n');
+        print_fn(&mut out, helper_fn);
     }
 
     // Function definitions
@@ -134,18 +206,32 @@ fn print_type(out: &mut String, ty: &CType) {
         CType::CInt => out.push_str("int"),
         CType::Bool => out.push_str("bool"),
         CType::Int(k) => out.push_str(c_int_type(*k)),
+        CType::Size => out.push_str("size_t"),
         CType::ConstCharPtr => out.push_str("const char *"),
+        CType::VoidPtr => out.push_str("void *"),
+        CType::DropFnPtr => out.push_str("void (*)(void *)"),
         CType::Named(name) => out.push_str(name),
         CType::Ptr(inner) => {
             print_type(out, inner);
-            out.push_str(" *");
+            if !ends_with_ptr(inner) {
+                out.push(' ');
+            }
+            out.push('*');
         }
     }
 }
 
+fn ends_with_ptr(ty: &CType) -> bool {
+    matches!(ty, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_))
+}
+
 fn print_decl(out: &mut String, name: &str, ty: &CType) {
+    if matches!(ty, CType::DropFnPtr) {
+        let _ = write!(out, "void (*{name})(void *)");
+        return;
+    }
     print_type(out, ty);
-    if !matches!(ty, CType::ConstCharPtr | CType::Ptr(_)) {
+    if !ends_with_ptr(ty) {
         out.push(' ');
     }
     out.push_str(name);
@@ -154,8 +240,10 @@ fn print_decl(out: &mut String, name: &str, ty: &CType) {
 fn print_zero_init(out: &mut String, ty: &CType) {
     match ty {
         CType::Bool => out.push_str("false"),
-        CType::Int(_) | CType::CInt | CType::Void => out.push('0'),
-        CType::ConstCharPtr | CType::Ptr(_) => out.push_str("NULL"),
+        CType::Int(_) | CType::CInt | CType::Void | CType::Size => out.push('0'),
+        CType::ConstCharPtr | CType::VoidPtr | CType::DropFnPtr | CType::Ptr(_) => {
+            out.push_str("NULL");
+        }
         CType::Named(_) => out.push_str("{0}"),
     }
 }
@@ -165,13 +253,16 @@ fn print_typedef(out: &mut String, td: &CTypedef) {
         CTypedefKind::EmptyMarker => {
             let _ = writeln!(out, "typedef struct {{ uint8_t _unused; }} {};", td.name);
         }
+        CTypedefKind::ForwardEmptyMarker => {
+            let _ = writeln!(out, "struct {} {{ uint8_t _unused; }};", td.name);
+        }
         CTypedefKind::FixedArray { elem, len } => {
             if *len == 0 {
                 let _ = writeln!(out, "typedef struct {{ uint8_t _empty; }} {};", td.name);
             } else {
                 out.push_str("typedef struct { ");
                 print_type(out, elem);
-                if !matches!(elem, CType::ConstCharPtr | CType::Ptr(_)) {
+                if !ends_with_ptr(elem) {
                     out.push(' ');
                 }
                 let _ = writeln!(out, "data[{len}]; }} {};", td.name);
@@ -180,10 +271,31 @@ fn print_typedef(out: &mut String, td: &CTypedef) {
         CTypedefKind::View { elem } => {
             out.push_str("typedef struct { ");
             print_type(out, elem);
-            if !matches!(elem, CType::ConstCharPtr | CType::Ptr(_)) {
+            if !ends_with_ptr(elem) {
                 out.push(' ');
             }
             let _ = writeln!(out, "*data; intptr_t len; }} {};", td.name);
+        }
+        CTypedefKind::List { elem } => {
+            out.push_str("typedef struct { ");
+            print_type(out, elem);
+            if !ends_with_ptr(elem) {
+                out.push(' ');
+            }
+            let _ = writeln!(out, "*data; intptr_t len; intptr_t cap; }} {};", td.name);
+        }
+        CTypedefKind::FnStruct { params, ret } => {
+            out.push_str("typedef struct { ");
+            print_type(out, ret);
+            if !ends_with_ptr(ret) {
+                out.push(' ');
+            }
+            out.push_str("(*fn)(void *");
+            for pty in params {
+                out.push_str(", ");
+                print_type(out, pty);
+            }
+            let _ = writeln!(out, "); void *env; void (*drop)(void *); }} {};", td.name);
         }
         CTypedefKind::Struct(fields) => {
             out.push_str("typedef struct {\n");
@@ -193,6 +305,15 @@ fn print_typedef(out: &mut String, td: &CTypedef) {
                 out.push_str(";\n");
             }
             let _ = writeln!(out, "}} {};", td.name);
+        }
+        CTypedefKind::ForwardStruct(fields) => {
+            let _ = writeln!(out, "struct {} {{", td.name);
+            for (fname, fty) in fields {
+                out.push_str("    ");
+                print_decl(out, fname, fty);
+                out.push_str(";\n");
+            }
+            out.push_str("};\n");
         }
         CTypedefKind::TaggedUnion(variants) => {
             out.push_str("typedef struct {\n    int32_t tag;\n");
@@ -209,6 +330,22 @@ fn print_typedef(out: &mut String, td: &CTypedef) {
                 out.push_str("    } data;\n");
             }
             let _ = writeln!(out, "}} {};", td.name);
+        }
+        CTypedefKind::ForwardTaggedUnion(variants) => {
+            let _ = writeln!(out, "struct {} {{\n    int32_t tag;", td.name);
+            if !variants.is_empty() {
+                out.push_str("    union {\n");
+                for (vname, fields) in variants {
+                    out.push_str("        struct { ");
+                    for (fname, fty) in fields {
+                        print_decl(out, fname, fty);
+                        out.push_str("; ");
+                    }
+                    let _ = writeln!(out, "}} {vname};");
+                }
+                out.push_str("    } data;\n");
+            }
+            out.push_str("};\n");
         }
     }
 }
@@ -230,8 +367,11 @@ fn print_proto(out: &mut String, p: &CFnProto) {
     if p.is_static {
         out.push_str("static ");
     }
+    if p.is_inline {
+        out.push_str("inline ");
+    }
     print_type(out, &p.ret);
-    if !matches!(p.ret, CType::ConstCharPtr | CType::Ptr(_)) {
+    if !ends_with_ptr(&p.ret) {
         out.push(' ');
     }
     out.push_str(&p.name);
@@ -254,6 +394,7 @@ fn print_fn(out: &mut String, func: &CFn) {
         out,
         &CFnProto {
             is_static: func.is_static,
+            is_inline: func.is_inline,
             name: func.name.clone(),
             params: func.params.clone(),
             ret: func.ret.clone(),
@@ -272,60 +413,119 @@ fn print_fn(out: &mut String, func: &CFn) {
         out.push_str(";\n");
     }
     for stmt in &func.body {
-        print_stmt(out, stmt);
+        print_stmt(out, stmt, 4);
     }
 
     out.push_str("}\n");
 }
 
-fn print_stmt(out: &mut String, stmt: &CStmt) {
+fn push_indent(out: &mut String, indent: usize) {
+    for _ in 0..indent {
+        out.push(' ');
+    }
+}
+
+fn print_cond_expr(out: &mut String, cond: &CExpr) {
+    match cond {
+        CExpr::Cmp { op, lhs, rhs } => print_cmp_inner(out, *op, lhs, rhs),
+        CExpr::LogicalAnd(lhs, rhs) => {
+            print_expr(out, lhs);
+            out.push_str(" && ");
+            print_expr(out, rhs);
+        }
+        CExpr::LogicalOr(lhs, rhs) => {
+            print_expr(out, lhs);
+            out.push_str(" || ");
+            print_expr(out, rhs);
+        }
+        _ => print_expr(out, cond),
+    }
+}
+
+fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize) {
     match stmt {
         CStmt::Label(label) => {
             let _ = writeln!(out, "{label}:");
         }
         CStmt::Assign { lhs, rhs } => {
-            out.push_str("    ");
+            push_indent(out, indent);
             print_expr(out, lhs);
             out.push_str(" = ");
             print_expr(out, rhs);
             out.push_str(";\n");
         }
         CStmt::Check(check) => {
-            out.push_str("    ");
+            push_indent(out, indent);
             print_check(out, check);
             out.push_str(";\n");
         }
         CStmt::Expr(expr) => {
-            out.push_str("    ");
+            push_indent(out, indent);
             print_expr(out, expr);
             out.push_str(";\n");
         }
         CStmt::Goto(label) => {
-            let _ = writeln!(out, "    goto {label};");
+            push_indent(out, indent);
+            let _ = writeln!(out, "goto {label};");
         }
         CStmt::IfGoto {
             cond,
             then_label,
             else_label,
         } => {
-            out.push_str("    if (");
-            if let CExpr::Cmp { op, lhs, rhs } = cond {
-                print_cmp_inner(out, *op, lhs, rhs);
-            } else {
-                print_expr(out, cond);
-            }
+            push_indent(out, indent);
+            out.push_str("if (");
+            print_cond_expr(out, cond);
             let _ = writeln!(out, ") {{ goto {then_label}; }} else {{ goto {else_label}; }}");
         }
+        CStmt::If {
+            cond,
+            then_body,
+            else_body,
+        } => {
+            push_indent(out, indent);
+            out.push_str("if (");
+            print_cond_expr(out, cond);
+            out.push_str(") {\n");
+            for s in then_body {
+                print_stmt(out, s, indent + 4);
+            }
+            push_indent(out, indent);
+            if else_body.is_empty() {
+                out.push_str("}\n");
+            } else {
+                out.push_str("} else {\n");
+                for s in else_body {
+                    print_stmt(out, s, indent + 4);
+                }
+                push_indent(out, indent);
+                out.push_str("}\n");
+            }
+        }
+        CStmt::While { cond, body } => {
+            push_indent(out, indent);
+            out.push_str("while (");
+            print_cond_expr(out, cond);
+            out.push_str(") {\n");
+            for s in body {
+                print_stmt(out, s, indent + 4);
+            }
+            push_indent(out, indent);
+            out.push_str("}\n");
+        }
         CStmt::Return(None) => {
-            out.push_str("    return;\n");
+            push_indent(out, indent);
+            out.push_str("return;\n");
         }
         CStmt::Return(Some(expr)) => {
-            out.push_str("    return ");
+            push_indent(out, indent);
+            out.push_str("return ");
             print_expr(out, expr);
             out.push_str(";\n");
         }
         CStmt::Printf { fmt_parts, args } => {
-            out.push_str("    printf(");
+            push_indent(out, indent);
+            out.push_str("printf(");
             print_fmt_parts(out, fmt_parts);
             for arg in args {
                 out.push_str(", ");
@@ -338,7 +538,8 @@ fn print_stmt(out: &mut String, stmt: &CStmt) {
             line,
             message,
         } => {
-            out.push_str("    proto_rt_trap(");
+            push_indent(out, indent);
+            out.push_str("proto_rt_trap(");
             print_c_string(out, file);
             let _ = write!(out, ", {line}, ");
             print_c_string(out, message);
@@ -350,7 +551,8 @@ fn print_stmt(out: &mut String, stmt: &CStmt) {
             fmt_parts,
             args,
         } => {
-            out.push_str("    fprintf(stderr, \"%s:%d: trap: \" ");
+            push_indent(out, indent);
+            out.push_str("fprintf(stderr, \"%s:%d: trap: \" ");
             print_fmt_parts(out, fmt_parts);
             out.push_str(" \"\\n\", ");
             print_c_string(out, file);
@@ -359,14 +561,26 @@ fn print_stmt(out: &mut String, stmt: &CStmt) {
                 out.push_str(", ");
                 print_expr(out, arg);
             }
-            out.push_str(");\n    exit(1);\n");
+            out.push_str(");\n");
+            push_indent(out, indent);
+            out.push_str("exit(1);\n");
         }
         CStmt::VarDecl { name, ty, init } => {
-            out.push_str("    ");
+            push_indent(out, indent);
             print_decl(out, name, ty);
             out.push_str(" = ");
             print_init(out, init);
             out.push_str(";\n");
+        }
+        CStmt::LeakCheckExit => {
+            out.push_str(
+                "#ifdef PROTO_CHECK_LEAKS\n\
+                 \x20\x20\x20\x20if (proto_rt_live_allocs != 0) {\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20fprintf(stderr, \"proto leak check failed: %lld allocation(s) not freed\\n\", (long long)proto_rt_live_allocs);\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20return 99;\n\
+                 \x20\x20\x20\x20}\n\
+                 #endif\n",
+            );
         }
     }
 }
@@ -446,6 +660,20 @@ fn print_expr(out: &mut String, expr: &CExpr) {
         CExpr::Cmp { op, lhs, rhs } => {
             out.push('(');
             print_cmp_inner(out, *op, lhs, rhs);
+            out.push(')');
+        }
+        CExpr::LogicalAnd(lhs, rhs) => {
+            out.push('(');
+            print_expr(out, lhs);
+            out.push_str(" && ");
+            print_expr(out, rhs);
+            out.push(')');
+        }
+        CExpr::LogicalOr(lhs, rhs) => {
+            out.push('(');
+            print_expr(out, lhs);
+            out.push_str(" || ");
+            print_expr(out, rhs);
             out.push(')');
         }
         CExpr::BoolNot(inner) => {
@@ -534,6 +762,32 @@ fn print_expr(out: &mut String, expr: &CExpr) {
             print_expr(out, inner);
             out.push(')');
         }
+        CExpr::Cast { ty, expr: inner } => {
+            out.push('(');
+            print_type(out, ty);
+            out.push_str(")(");
+            print_expr(out, inner);
+            out.push(')');
+        }
+        CExpr::SizeOf(ty) => {
+            out.push_str("sizeof(");
+            print_type(out, ty);
+            out.push(')');
+        }
+        CExpr::SizeMul(lhs, rhs) => {
+            out.push('(');
+            print_expr(out, lhs);
+            out.push_str(" * ");
+            print_expr(out, rhs);
+            out.push(')');
+        }
+        CExpr::SizeDiv(lhs, rhs) => {
+            out.push('(');
+            print_expr(out, lhs);
+            out.push_str(" / ");
+            print_expr(out, rhs);
+            out.push(')');
+        }
         CExpr::Index { arr, index } => {
             print_expr(out, arr);
             out.push('[');
@@ -561,6 +815,17 @@ fn print_expr(out: &mut String, expr: &CExpr) {
         }
         CExpr::Call { callee, args } => {
             out.push_str(callee);
+            out.push('(');
+            for (i, a) in args.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                print_expr(out, a);
+            }
+            out.push(')');
+        }
+        CExpr::CallIndirect { fn_expr, args } => {
+            print_expr(out, fn_expr);
             out.push('(');
             for (i, a) in args.iter().enumerate() {
                 if i > 0 {
@@ -881,6 +1146,27 @@ fn print_check(out: &mut String, check: &CCheck) {
             print_c_string(out, file);
             let _ = write!(out, ", {line})");
         }
+        CCheck::Assert { cond, file, line } => {
+            out.push_str("proto_rt_check_assert(");
+            print_expr(out, cond);
+            out.push_str(", ");
+            print_c_string(out, file);
+            let _ = write!(out, ", {line})");
+        }
+        CCheck::BorrowDistinct {
+            lhs,
+            rhs,
+            file,
+            line,
+        } => {
+            out.push_str("proto_rt_check_borrow_distinct(");
+            print_expr(out, lhs);
+            out.push_str(", ");
+            print_expr(out, rhs);
+            out.push_str(", ");
+            print_c_string(out, file);
+            let _ = write!(out, ", {line})");
+        }
     }
 }
 
@@ -1107,6 +1393,20 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
                  \x20\x20\x20\x20} else {\n\
                  \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end > len) { proto_rt_trap(file, line, \"slice bounds out of range\"); }\n\
                  \x20\x20\x20\x20}\n\
+                 }\n",
+            );
+        }
+        RuntimeHelper::CheckAssert => {
+            out.push_str(
+                "static inline void proto_rt_check_assert(bool cond, const char *file, int32_t line) {\n\
+                 \x20\x20\x20\x20if (!cond) { proto_rt_trap(file, line, \"assertion failed\"); }\n\
+                 }\n",
+            );
+        }
+        RuntimeHelper::CheckBorrowDistinct => {
+            out.push_str(
+                "static inline void proto_rt_check_borrow_distinct(intptr_t lhs, intptr_t rhs, const char *file, int32_t line) {\n\
+                 \x20\x20\x20\x20if (lhs == rhs) { proto_rt_trap(file, line, \"aliasing mutable borrow: indices must be distinct\"); }\n\
                  }\n",
             );
         }

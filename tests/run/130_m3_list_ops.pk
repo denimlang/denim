@@ -1,0 +1,56 @@
+// expect: len=3 sum=60 eq=true neq=true
+// expect: pop=30 rem=2 after_trunc=1 after_clear=0
+// expect: cloned=2,11,21 try_cloned=2
+// expect: nested=2,30
+fn sum_view(xs: []int) -> int {
+    mut s := 0
+    for x in xs {
+        s += x
+    }
+    return s
+}
+
+fn main(env: Env) {
+    mut xs := [..]int{}
+    xs.reserve(8)
+    _ := xs.try_reserve(16)
+    xs.push(10)
+    xs.push(20)
+    _ := xs.try_push(30)
+
+    mut ys := xs.clone()
+    eq := xs == ys
+    ys[1] = 99
+    neq := xs != ys
+
+    s := sum_view(xs)
+    env.out.print("len={xs.len} sum={s} eq={eq} neq={neq}")
+
+    popped := xs.pop() or -1
+    rem := xs.len
+    mut cloned := xs.clone()
+    try_cloned := xs.try_clone() or _ {
+        panic("try_clone failed")
+    }
+    xs.truncate(1)
+    after_trunc := xs.len
+    xs.clear()
+    after_clear := xs.len
+    env.out.print("pop={popped} rem={rem} after_trunc={after_trunc} after_clear={after_clear}")
+
+    for i in 0..cloned.len {
+        cloned[i] += 1
+    }
+    env.out.print("cloned={cloned.len},{cloned[0]},{cloned[1]} try_cloned={try_cloned.len}")
+
+    mut grid := [..][..]int{}
+    mut row0 := [..]int{}
+    row0.push(10)
+    row0.push(20)
+    mut row1 := [..]int{}
+    row1.push(30)
+    grid.push(own row0)
+    grid.push(own row1)
+    grid_copy := grid.clone()
+    env.out.print("nested={grid_copy.len},{grid_copy[1][0]}")
+}

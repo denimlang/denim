@@ -1,0 +1,26 @@
+// expect: list=11,21 view=110,210
+fn work_list(mut xs: [..]int, i: int, j: int) {
+    with mut p := xs[i] {
+        xs[j] += 1
+        p += 1
+    }
+}
+
+fn work_view(mut xs: []int, i: int, j: int) {
+    with mut p := xs[i] {
+        xs[j] += 10
+        p += 10
+    }
+}
+
+fn main(env: Env) {
+    mut xs := [..]int{}
+    xs.push(10)
+    xs.push(20)
+    work_list(mut xs, 0, 1)
+
+    mut arr := [100, 200]
+    work_view(mut arr, 0, 1)
+
+    env.out.print("list={xs[0]},{xs[1]} view={arr[0]},{arr[1]}")
+}

@@ -119,11 +119,21 @@ impl ProofSummary {
     }
 }
 
-/// Collects all functions transitively called from `entry` (matching `proto-cgen`).
+/// Collects all functions transitively called or referenced from `entry` and globals (matching `proto-cgen`).
 #[must_use]
 pub fn collect_reachable_fns(mir: &MirModule, entry: FnId) -> HashSet<FnId> {
     let mut reachable = HashSet::new();
     let mut stack = vec![entry];
+    for g in &mir.globals {
+        stack.push(g.init_fn);
+    }
+    let push_op = |op: &proto_mir::Operand, stack: &mut Vec<FnId>, reachable: &HashSet<FnId>| {
+        if let proto_mir::Operand::FnRef(fid) = op
+            && !reachable.contains(fid)
+        {
+            stack.push(*fid);
+        }
+    };
     while let Some(fid) = stack.pop() {
         if !reachable.insert(fid) {
             continue;
@@ -133,11 +143,60 @@ pub fn collect_reachable_fns(mir: &MirModule, entry: FnId) -> HashSet<FnId> {
         };
         for bb in &f.blocks {
             for stmt in &bb.stmts {
-                if let MirStmt::Call { callee, .. } = stmt
-                    && !reachable.contains(callee)
-                {
-                    stack.push(*callee);
+                match stmt {
+                    MirStmt::Call { callee, args, .. } => {
+                        if !reachable.contains(callee) {
+                            stack.push(*callee);
+                        }
+                        for a in args {
+                            push_op(a, &mut stack, &reachable);
+                        }
+                    }
+                    MirStmt::CallIndirect { callee, args, .. } => {
+                        push_op(callee, &mut stack, &reachable);
+                        for a in args {
+                            push_op(a, &mut stack, &reachable);
+                        }
+                    }
+                    MirStmt::Assign { rvalue, .. } => match rvalue.as_ref() {
+                        proto_mir::Rvalue::MakeClosure { fn_id, .. } => {
+                            if !reachable.contains(fn_id) {
+                                stack.push(*fn_id);
+                            }
+                        }
+                        proto_mir::Rvalue::Use(op)
+                        | proto_mir::Rvalue::OptionSome(op)
+                        | proto_mir::Rvalue::ResultErr(op)
+                        | proto_mir::Rvalue::RefNew { value: op, .. }
+                        | proto_mir::Rvalue::LockNew { value: op, .. }
+                        | proto_mir::Rvalue::LockReplace { value: op, .. }
+                        | proto_mir::Rvalue::ListTryPush { value: op, .. } => {
+                            push_op(op, &mut stack, &reachable);
+                        }
+                        proto_mir::Rvalue::ResultOk(Some(op)) => {
+                            push_op(op, &mut stack, &reachable);
+                        }
+                        proto_mir::Rvalue::StructLit { fields, .. } => {
+                            for (_, op) in fields {
+                                push_op(op, &mut stack, &reachable);
+                            }
+                        }
+                        proto_mir::Rvalue::EnumLit { args, .. }
+                        | proto_mir::Rvalue::ArrayLit { elems: args, .. } => {
+                            for op in args {
+                                push_op(op, &mut stack, &reachable);
+                            }
+                        }
+                        _ => {}
+                    },
+                    MirStmt::ListPush { value, .. } | MirStmt::LockSet { value, .. } => {
+                        push_op(value, &mut stack, &reachable);
+                    }
+                    _ => {}
                 }
+            }
+            if let proto_mir::Terminator::Return(Some(op)) = &bb.terminator {
+                push_op(op, &mut stack, &reachable);
             }
         }
     }

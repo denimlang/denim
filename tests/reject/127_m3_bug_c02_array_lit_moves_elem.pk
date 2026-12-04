@@ -1,0 +1,10 @@
+// error-line: 8
+// error-contains: use of moved value `xs`
+fn main() {
+    mut xs := [..]int{}
+    xs.push(10)
+    xs.push(20)
+    a := [xs]
+    _ := xs.len
+    _ := a[0].len
+}

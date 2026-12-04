@@ -1,0 +1,14 @@
+---
+source: compiler/check/src/tests.rs
+expression: rendered
+---
+error: cannot store a view of local `local` into `mut` parameter `out`
+  ┌─ test.pk:3:11
+  │
+2 │     mut local := [1, 2, 3]
+  │         ----- local declared here
+3 │     out = local[0..2]
+  │           ^^^^^^^^^^^
+  │
+  = local buffers are freed when this function returns
+  = fix: borrow from a parameter instead of a local variable

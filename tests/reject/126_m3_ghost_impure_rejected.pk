@@ -1,0 +1,12 @@
+// error-line: 9
+// error-contains: ghost variable `g`
+fn bump(mut x: int) -> int {
+    x += 1
+    return x
+}
+fn main() {
+    mut x := 0
+    g := bump(mut x)
+    assert(g > 0)
+    _ := x
+}

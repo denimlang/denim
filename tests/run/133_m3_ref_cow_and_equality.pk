@@ -1,0 +1,38 @@
+// expect: eq=true same_diff=false same_clone=true
+// expect: cow_orig=10 cow_mut=99 cow_same=false
+// expect: unique_val=200 unique_same=true
+struct Boxed {
+    x: int
+    xs: [..]int
+}
+
+fn main(env: Env) {
+    a := ref 42
+    b := ref 42
+    c := a.clone()
+    eq := a == b
+    same_diff := ref.same(a, b)
+    same_clone := ref.same(a, c)
+    env.out.print("eq={eq} same_diff={same_diff} same_clone={same_clone}")
+
+    // Shared ref (strong == 2): mutation triggers COW, leaving `orig` untouched.
+    mut list0 := [..]int{}
+    list0.push(10)
+    orig := ref Boxed{x: 10, xs: list0}
+    mut shared := orig.clone()
+    shared.x = 99
+    shared.xs.push(20)
+    cow_same := ref.same(orig, shared)
+    env.out.print("cow_orig={orig.x} cow_mut={shared.x} cow_same={cow_same}")
+
+    // Unique ref (strong == 1): mutation happens in place (no reallocation).
+    mut uniq := ref Boxed{x: 100, xs: [..]int{}}
+    w := weak uniq
+    uniq.x = 200
+    upgraded := w.upgrade()
+    unique_same := switch upgraded {
+    case Some(r): ref.same(r, uniq)
+    case None: false
+    }
+    env.out.print("unique_val={uniq.x} unique_same={unique_same}")
+}

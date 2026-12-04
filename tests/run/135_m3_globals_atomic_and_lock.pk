@@ -1,0 +1,42 @@
+// expect: atom=0,5,12 wrap=0 flag=true
+// expect: lock_int=42 old_len=2 new_len=1
+mut COUNTER: Atomic[int] = Atomic.new(0)
+mut WRAP: Atomic[w8] = Atomic.new(w8(250))
+mut READY: Atomic[bool] = Atomic.new(false)
+mut VALUE: Lock[int] = Lock.new(10)
+mut ITEMS: Lock[[..]int] = Lock.new([..]int{})
+
+fn bump() -> int {
+    return COUNTER.add(5)
+}
+
+fn main(env: Env) {
+    prev := bump()
+    after_add := COUNTER.load()
+    COUNTER.store(12)
+    final_cnt := COUNTER.load()
+
+    _ := WRAP.add(w8(6))
+    w_val := WRAP.load()
+    READY.store(true)
+    flag := READY.load()
+    env.out.print("atom={prev},{after_add},{final_cnt} wrap={w_val} flag={flag}")
+
+    VALUE.set(42)
+    lv := VALUE.get()
+
+    mut first := [..]int{}
+    first.push(1)
+    first.push(2)
+    ITEMS.set(own first)
+
+    mut second := [..]int{}
+    second.push(99)
+    old := ITEMS.replace(own second)
+
+    // Leave `second` inside global `ITEMS` so main's global teardown must drop it!
+    mut third := [..]int{}
+    third.push(7)
+    replaced := ITEMS.replace(own third)
+    env.out.print("lock_int={lv} old_len={old.len} new_len={replaced.len}")
+}

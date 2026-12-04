@@ -1,0 +1,9 @@
+// error-line: 8
+// error-contains: takes ownership of `xs`, so mark it `own` here
+fn consume(own xs: [..]int) -> int {
+    return xs.len
+}
+fn main() {
+    a := [..]int{}
+    _ := consume(a)
+}

@@ -1,0 +1,9 @@
+// error-line: 5
+// error-contains: can form a reference cycle through `ref` and `Lock`
+struct BadNode {
+    val: int
+    next: Lock[Option[ref BadNode]]
+}
+fn main() {
+    _ := BadNode{val: 1, next: Lock.new(None)}
+}

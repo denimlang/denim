@@ -1,0 +1,11 @@
+// error-line: 4
+// error-contains: cannot move out of borrowed parameter `opt`
+fn steal(opt: Option[[..]int]) -> [..]int {
+    return opt or [..]int{}
+}
+fn main() {
+    mut xs := [..]int{}
+    xs.push(7)
+    opt := Some(xs)
+    _ := steal(opt)
+}

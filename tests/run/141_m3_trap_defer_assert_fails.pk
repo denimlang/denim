@@ -1,0 +1,12 @@
+// trap: 141_m3_trap_defer_assert_fails.pk:5
+// trap-contains: assertion failed
+fn bad_post(mut x: int) {
+    old := x
+    defer assert(x > old)
+    x -= 1
+}
+
+fn main() {
+    mut v := 10
+    bad_post(mut v)
+}

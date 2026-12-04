@@ -1,0 +1,12 @@
+// error-line: 7
+// error-contains: cannot return a view borrowing local `local`
+fn bad(mut p: []int) -> []int {
+    mut local := [11, 22, 33]
+    mut v := p
+    v = local
+    return v
+}
+fn main() {
+    mut a := [1, 2, 3]
+    _ := bad(mut a)
+}

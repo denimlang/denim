@@ -1,0 +1,9 @@
+// trap: 140_m3_trap_assert_fails.pk:4
+// trap-contains: assertion failed
+fn check_pos(x: int) {
+    assert(x > 0)
+}
+
+fn main() {
+    check_pos(-3)
+}

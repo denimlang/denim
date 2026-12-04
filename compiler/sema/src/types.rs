@@ -1,5 +1,7 @@
 //! Type representations and integer widening rules for M1.
 
+use proto_syntax::ast::ParamMode;
+
 /// Identifier of a user-defined struct within a module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StructId(pub usize);
@@ -22,6 +24,10 @@ pub struct FnId(pub usize);
 /// Identifier of a top-level constant within a module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ConstId(pub usize);
+
+/// Identifier of a top-level mutable global (`Atomic`/`Lock`) within a module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GlobalId(pub usize);
 
 /// Identifier of a local variable or parameter within a function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -324,7 +330,14 @@ impl IntKind {
     }
 }
 
-/// Resolved types in M1/M2.
+/// One parameter in a resolved `fn(...)` type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FnParamType {
+    pub mode: ParamMode,
+    pub ty: Type,
+}
+
+/// Resolved types in M1/M2/M3.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
     Int(IntKind),
@@ -335,6 +348,21 @@ pub enum Type {
     Never,
     Array { len: usize, elem: Box<Type> },
     View(Box<Type>),
+    /// Growable owned heap list (`[..]T`, `TYP-10`).
+    List(Box<Type>),
+    /// ARC-managed shared reference (`ref T`, `TYP-19`).
+    Ref(Box<Type>),
+    /// Non-owning weak reference (`weak T`, `TYP-19`).
+    Weak(Box<Type>),
+    /// Thread-safe atomic cell (`Atomic[T]`, `STM-13`).
+    Atomic(Box<Type>),
+    /// Thread-safe mutex cell (`Lock[T]`, `STM-13` / `TYP-19`).
+    Lock(Box<Type>),
+    /// Function or closure type (`fn(T1, mut T2) -> R`, `EXP-14`).
+    Fn {
+        params: Vec<FnParamType>,
+        ret: Box<Type>,
+    },
     Struct(StructId),
     Enum(EnumId),
     Option(Box<Type>),
@@ -389,6 +417,33 @@ impl Type {
                 format!("[{len}]{}", elem.display(struct_names, enum_names))
             }
             Self::View(elem) => format!("[]{}", elem.display(struct_names, enum_names)),
+            Self::List(elem) => format!("[..]{}", elem.display(struct_names, enum_names)),
+            Self::Ref(inner) => format!("ref {}", inner.display(struct_names, enum_names)),
+            Self::Weak(inner) => format!("weak {}", inner.display(struct_names, enum_names)),
+            Self::Atomic(inner) => format!("Atomic[{}]", inner.display(struct_names, enum_names)),
+            Self::Lock(inner) => format!("Lock[{}]", inner.display(struct_names, enum_names)),
+            Self::Fn { params, ret } => {
+                let ps: Vec<String> = params
+                    .iter()
+                    .map(|p| {
+                        let prefix = match p.mode {
+                            ParamMode::Read => "",
+                            ParamMode::Mut => "mut ",
+                            ParamMode::Own => "own ",
+                        };
+                        format!("{prefix}{}", p.ty.display(struct_names, enum_names))
+                    })
+                    .collect();
+                if matches!(ret.as_ref(), Self::Void) {
+                    format!("fn({})", ps.join(", "))
+                } else {
+                    format!(
+                        "fn({}) -> {}",
+                        ps.join(", "),
+                        ret.display(struct_names, enum_names)
+                    )
+                }
+            }
             Self::Struct(id) => struct_names
                 .get(id.0)
                 .cloned()

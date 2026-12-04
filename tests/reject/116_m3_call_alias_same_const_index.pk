@@ -1,0 +1,11 @@
+// error-line: 10
+// error-contains: cannot pass `a` as `mut` more than once in the same call
+fn swap(mut x: int, mut y: int) {
+    tmp := x
+    x = y
+    y = tmp
+}
+fn main() {
+    mut a := [1, 2, 3]
+    swap(mut a[0], mut a[0])
+}

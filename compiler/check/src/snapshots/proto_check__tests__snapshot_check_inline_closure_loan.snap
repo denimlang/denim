@@ -1,0 +1,13 @@
+---
+source: compiler/check/src/tests.rs
+expression: rendered
+---
+error: cannot mutate `xs` while it is borrowed by the closure on line 13
+   ┌─ test.pk:13:32
+   │
+13 │     _ := combine(() => xs.len, mutate(mut xs))
+   │                        --      ^^^^^^^^^^^^^^
+   │                        │        
+   │                        borrowed by the closure on line 13
+   │
+   = fix: finish calling the closure on line 13 first, or move this after its last call

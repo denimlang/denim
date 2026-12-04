@@ -1,0 +1,6 @@
+// error-line: 3
+// error-contains: top-level `mut` global `COUNTER` must be `Atomic[T]` or `Lock[T]`
+mut COUNTER: int = 0
+fn main() {
+    _ := COUNTER
+}

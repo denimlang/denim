@@ -1,0 +1,8 @@
+// error-line: 7
+// error-contains: cannot move out of borrowed parameter `xs`
+fn consume(own xs: [..]int) -> int {
+    return xs.len
+}
+fn bad(xs: [..]int) -> int {
+    return consume(own xs)
+}

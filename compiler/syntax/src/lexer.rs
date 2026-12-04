@@ -382,6 +382,9 @@ impl<'a> Lexer<'a> {
                 if self.peek() == Some(b'=') {
                     self.pos += 1;
                     self.push(TokenKind::EqEq, start);
+                } else if self.peek() == Some(b'>') {
+                    self.pos += 1;
+                    self.push(TokenKind::FatArrow, start);
                 } else {
                     self.push(TokenKind::Eq, start);
                 }

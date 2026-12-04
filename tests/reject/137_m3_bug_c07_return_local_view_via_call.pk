@@ -1,0 +1,10 @@
+// error-line: 6
+// error-contains: cannot return a view borrowing local `a`
+fn id(xs: []int) -> []int { return xs }
+fn bad() -> []int {
+    a := [10, 20, 30]
+    return id(a)
+}
+fn main() {
+    _ := bad()
+}

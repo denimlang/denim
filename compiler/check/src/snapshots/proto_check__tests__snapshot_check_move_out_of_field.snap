@@ -1,0 +1,11 @@
+---
+source: compiler/check/src/tests.rs
+expression: rendered
+---
+error: cannot move out of a field or element of `b`
+   ┌─ test.pk:11:22
+   │
+11 │     _ := consume(own b.xs)
+   │                      ^^^^
+   │
+   = fix: call `.clone()` or `.pop()` instead

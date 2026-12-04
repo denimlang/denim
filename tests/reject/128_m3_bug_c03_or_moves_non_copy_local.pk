@@ -1,0 +1,9 @@
+// error-line: 7
+// error-contains: use of moved value `opt`
+fn main() {
+    opt := Some(ref 42)
+    a := opt or ref 0
+    _ := a.get()
+    b := opt or ref 0
+    _ := b.get()
+}

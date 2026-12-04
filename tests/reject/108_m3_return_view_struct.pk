@@ -1,0 +1,9 @@
+// error-line: 7
+// error-contains: cannot return view type `Reader`
+struct Reader {
+    buf: []int
+    pos: int
+}
+fn bad(data: []int) -> Reader {
+    return Reader{buf: data, pos: 0}
+}

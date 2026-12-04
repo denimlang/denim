@@ -1,0 +1,9 @@
+// error-line: 4
+// error-contains: enum variant cannot store view type
+enum Wrap {
+    Held(v: []int)
+}
+fn main() {
+    xs := [1, 2]
+    _ := Wrap.Held(xs)
+}

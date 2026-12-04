@@ -1,0 +1,13 @@
+// error-line: 11
+// error-contains: moved in the previous pass of the loop
+fn take(own xs: [..]int) -> int {
+    return xs.len
+}
+
+fn main() {
+    mut xs := [..]int{}
+    xs.push(1)
+    for _ in 0..3 {
+        _ := take(own xs)
+    }
+}

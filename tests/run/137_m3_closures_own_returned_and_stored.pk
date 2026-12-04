@@ -1,0 +1,34 @@
+// expect: sum1=6 sum2=6 cnt=1,2,3
+fn make_adder(base: int) -> fn(int) -> int {
+    mut xs := [..]int{}
+    xs.push(base)
+    xs.push(base + 1)
+    xs.push(base + 2)
+    return own (extra: int) => {
+        mut s := extra
+        for v in xs {
+            s += v
+        }
+        return s
+    }
+}
+
+fn make_counter(start: int) -> fn() -> int {
+    mut n := start
+    return own () => {
+        n += 1
+        return n
+    }
+}
+
+fn main(env: Env) {
+    adder := make_adder(1)
+    s1 := adder(0)
+    s2 := adder(0)
+
+    counter := make_counter(0)
+    c1 := counter()
+    c2 := counter()
+    c3 := counter()
+    env.out.print("sum1={s1} sum2={s2} cnt={c1},{c2},{c3}")
+}

@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: `own` closure cannot capture view `xs`
+fn bad(xs: []int) -> fn(int) -> int {
+    return own (i: int) => xs.len + i
+}

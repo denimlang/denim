@@ -2,7 +2,8 @@
 struct V { data: []int }
 
 fn main(env: Env) {
-    v := V{}
-    s := v.data[0..0]
-    env.out.print("{s.len}")
+    with v := V{} {
+        s := v.data[0..0]
+        env.out.print("{s.len}")
+    }
 }

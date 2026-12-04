@@ -1,0 +1,14 @@
+---
+source: compiler/check/src/tests.rs
+expression: rendered
+---
+error: cannot read `a` while it is mutably borrowed by `x`
+  ┌─ test.pk:5:14
+  │
+3 │     with mut x := a[0] {
+  │                   ---- borrowed by `x` on line 3
+4 │         x = 9
+5 │         _ := a[0]
+  │              ^^^^
+  │
+  = fix: use `x` inside the `with mut` block, or move this after the block

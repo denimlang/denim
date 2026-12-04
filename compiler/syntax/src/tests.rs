@@ -2216,3 +2216,66 @@ fn f(c: u8, s: string) {
     let res = parse(src);
     assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
 }
+
+#[test]
+fn parses_m3_memory_model_syntax() {
+    let src = "\
+mut COUNTER: Atomic[int] = Atomic.new(0)
+pub mut CACHE: Lock[int] = Lock.new(0)
+
+struct Reader {
+    buf: []u8
+    pos: int
+}
+
+struct Node {
+    val: int
+    next: Option[ref Node]
+    back: Option[weak Node]
+}
+
+impl Node {
+    fn consume(own self) -> int {
+        return self.val
+    }
+}
+
+fn apply(f: fn(int) -> bool, g: fn(mut []u8) -> void, own xs: [..]int) -> bool {
+    _ := g
+    return f(xs.len)
+}
+
+fn main() {
+    mut xs := [..]int{}
+    xs.push(1)
+    n := ref Node{val: 1, next: None, back: None}
+    w := weak n
+    same := ref.same(n, n)
+    _ := same
+    _ := w
+    buf := [1, 2, 3]
+    with r := Reader{buf: buf, pos: 0} {
+        _ := r
+    }
+    with mut s := xs {
+        _ := s
+    }
+    assert(xs.len >= 0)
+    defer assert(xs.len >= 0)
+    test assert(xs.len == 1)
+    p := x => x > 0
+    q := (a, b) => a + b
+    h := own (k: int) -> bool => k > 0
+    blk := () => {
+        return 1
+    }
+    _ := p
+    _ := q
+    _ := h
+    _ := blk
+    _ := apply(x => x > 0, (mut b) => { _ := b }, own xs)
+}
+";
+    let res = parse(src);
+    assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
+}

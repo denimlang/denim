@@ -29,6 +29,7 @@ const CLANG_FLAGS: &[&str] = &[
     "-fno-strict-aliasing",
     "-fsanitize=undefined,address",
     "-fno-omit-frame-pointer",
+    "-DPROTO_CHECK_LEAKS",
 ];
 
 const SANITIZER_MARKERS: &[&str] = &[
@@ -276,8 +277,8 @@ fn parse_reject_case(path: PathBuf) -> Result<RejectCase, String> {
     })
 }
 
-/// Compiles a `.pk` source through sema -> MIR -> C11 emission, returning
-/// `(unproved_c, proved_c, reachable_proof_counts)`.
+/// Compiles a `.pk` source through sema -> MIR -> check -> prove -> lower -> C11 emission,
+/// returning `(unproved_c, proved_c, reachable_proof_counts)`.
 fn compile_to_c_pair(
     file_name: &str,
     source: &str,
@@ -290,9 +291,29 @@ fn compile_to_c_pair(
         ));
     }
     let mut mir = proto_mir::lower(file_name, source, &checked.module);
-    let c_unproved = proto_cgen::emit_c(&mir);
+    let check_errors = proto_check::check_module(source, &mut mir);
+    if !check_errors.is_empty() {
+        return Err(format!(
+            "check failed for `{file_name}`:\n{}",
+            proto_check::render_errors(file_name, source, &check_errors)
+        ));
+    }
+    let mut mir_unproved = mir.clone();
+    proto_lower::lower_module(
+        &mut mir_unproved,
+        proto_lower::LowerOptions {
+            is_test_build: false,
+        },
+    );
+    let c_unproved = proto_cgen::emit_c(&mir_unproved);
     let summary = proto_prove::prove_module(&mut mir);
     let counts = summary.reachable_counts(&mir);
+    proto_lower::lower_module(
+        &mut mir,
+        proto_lower::LowerOptions {
+            is_test_build: false,
+        },
+    );
     let c_proved = proto_cgen::emit_c(&mir);
     Ok((c_unproved, c_proved, counts))
 }
@@ -322,8 +343,11 @@ fn compile_and_run_c(tag: &str, c_source: &str) -> Result<Output, String> {
         ));
     }
 
-    Command::new(&bin_path)
-        .output()
+    let mut cmd = Command::new(&bin_path);
+    if !cfg!(target_os = "macos") {
+        cmd.env("ASAN_OPTIONS", "detect_leaks=1");
+    }
+    cmd.output()
         .map_err(|e| format!("failed to run compiled binary `{}`: {e}", bin_path.display()))
 }
 
@@ -428,22 +452,36 @@ fn run_soundness_gate(case: &RunCase) -> Result<proto_prove::ProofCounts, String
 /// Verifies a single `tests/reject/*.pk` case fails compilation at the expected first-error line and phrase.
 fn check_single_reject_case(case: &RejectCase) -> Result<(), String> {
     let checked = proto_sema::check(&case.source);
-    if checked.errors.is_empty() {
-        return Err(format!(
-            "{} ({}): expected compilation error on line {}, but succeeded",
-            case.file_name,
-            case.path.display(),
-            case.error_line
-        ));
-    }
-
-    let first_err = checked
-        .errors
-        .iter()
-        .min_by_key(|e| e.span.start)
-        .expect("errors is non-empty");
-    let actual_line = byte_offset_to_line(&case.source, first_err.span.start);
-    let rendered_first = proto_sema::render_error(&case.file_name, &case.source, first_err);
+    let (actual_line, rendered_first) = if !checked.errors.is_empty() {
+        let first_err = checked
+            .errors
+            .iter()
+            .min_by_key(|e| e.span.start)
+            .expect("errors is non-empty");
+        (
+            byte_offset_to_line(&case.source, first_err.span.start),
+            proto_sema::render_error(&case.file_name, &case.source, first_err),
+        )
+    } else {
+        let mut mir = proto_mir::lower(&case.file_name, &case.source, &checked.module);
+        let check_errors = proto_check::check_module(&case.source, &mut mir);
+        if check_errors.is_empty() {
+            return Err(format!(
+                "{} ({}): expected compilation error on line {}, but succeeded",
+                case.file_name,
+                case.path.display(),
+                case.error_line
+            ));
+        }
+        let first_err = check_errors
+            .iter()
+            .min_by_key(|e| e.span.start)
+            .expect("check_errors is non-empty");
+        (
+            byte_offset_to_line(&case.source, first_err.span.start),
+            proto_check::render_errors(&case.file_name, &case.source, std::slice::from_ref(first_err)),
+        )
+    };
 
     if actual_line != case.error_line {
         return Err(format!(
@@ -576,12 +614,19 @@ fn corpus_reject_tests() {
 fn contains_compiler_made_name(text: &str) -> Option<&'static str> {
     let bytes = text.as_bytes();
     for i in 0..bytes.len() {
-        if bytes[i] == b'_'
+        let prev_ident = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        if !prev_ident
+            && bytes[i] == b'_'
             && bytes.get(i + 1) == Some(&b't')
             && bytes.get(i + 2).is_some_and(u8::is_ascii_digit)
-            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
         {
             return Some("_t<N>");
+        }
+        if !prev_ident
+            && bytes[i..].starts_with(b"_lt")
+            && bytes.get(i + 3).is_some_and(u8::is_ascii_digit)
+        {
+            return Some("_lt<N>");
         }
     }
     for i in 0..bytes.len() {
@@ -595,10 +640,13 @@ fn contains_compiler_made_name(text: &str) -> Option<&'static str> {
     }
     [
         "const#",
+        "global#",
+        "__closure_",
         "proto_fn_",
         "proto_rt_",
         "proto_ty_",
         "proto_c_",
+        "proto_g_",
     ]
     .into_iter()
     .find(|&marker| text.contains(marker))
@@ -638,12 +686,38 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
             .and_then(|s| s.to_str())
             .unwrap_or("test.pk");
         let checked = proto_sema::check(&source);
-        let rendered = proto_sema::render_errors(file_name, &source, &checked.errors);
+        let (is_check_err, rendered) = if !checked.errors.is_empty() {
+            (
+                false,
+                proto_sema::render_errors(file_name, &source, &checked.errors),
+            )
+        } else {
+            let mut mir = proto_mir::lower(file_name, &source, &checked.module);
+            let check_errors = proto_check::check_module(&source, &mut mir);
+            (
+                true,
+                proto_check::render_errors(file_name, &source, &check_errors),
+            )
+        };
         if let Some(marker) = contains_compiler_made_name(&rendered) {
             violations.push(format!(
                 "{}: error diagnostic leaked compiler-made name `{marker}`:\n{rendered}",
                 path.display()
             ));
+        }
+        if is_check_err {
+            if !rendered.contains("┌─") || rendered.contains("--> ") || rendered.contains("::: ") {
+                violations.push(format!(
+                    "{}: check diagnostic did not use shared `┌─` frame:\n{rendered}",
+                    path.display()
+                ));
+            }
+            if rendered.contains("wait until") {
+                violations.push(format!(
+                    "{}: check diagnostic still contains vague `wait until` fix:\n{rendered}",
+                    path.display()
+                ));
+            }
         }
     }
 

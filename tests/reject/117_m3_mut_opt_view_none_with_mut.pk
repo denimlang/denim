@@ -1,0 +1,8 @@
+// error-line: 7
+// error-contains: nothing can change when passing `None`, so remove `mut`
+fn fill(mut opt: Option[[]int]) {
+    _ := opt
+}
+fn main() {
+    fill(mut None)
+}

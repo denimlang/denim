@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: cannot return a view borrowing local `arr`
+fn dangling() -> []int {
+    arr := [1, 2, 3]
+    return arr[0..2]
+}

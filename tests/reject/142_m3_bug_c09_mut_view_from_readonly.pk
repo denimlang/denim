@@ -1,0 +1,12 @@
+// error-line: 6
+// error-contains: cannot bind read-only view to `mut opt`
+fn some_view(xs: []int) -> Option[[]int] { return Some(xs) }
+fn main() {
+    arr := [1, 2, 3]
+    mut opt := some_view(arr)
+    switch opt {
+    case Some(t):
+        t[0] = 99
+    case None:
+    }
+}

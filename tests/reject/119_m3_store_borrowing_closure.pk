@@ -1,0 +1,9 @@
+// error-line: 8
+// error-contains: cannot store a borrowing closure in struct `Holder`
+struct Holder {
+    cb: fn(int) -> int
+}
+fn bad(k: int) -> Holder {
+    f := (x: int) => x + k
+    return Holder{cb: f}
+}

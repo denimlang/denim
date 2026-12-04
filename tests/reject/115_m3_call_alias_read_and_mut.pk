@@ -1,0 +1,9 @@
+// error-line: 8
+// error-contains: cannot both read and mutate `x` in the same call
+fn add_to(src: int, mut dst: int) {
+    dst += src
+}
+fn main() {
+    mut x := 1
+    add_to(x, mut x)
+}

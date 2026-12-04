@@ -1,0 +1,13 @@
+---
+source: compiler/check/src/tests.rs
+expression: rendered
+---
+error: cannot move `xs` while it is borrowed by `v`
+  ┌─ test.pk:9:10
+  │
+8 │     v := xs[0..1]
+  │          -------- borrowed by `v` on line 8
+9 │     _ := consume(own xs)
+  │          ^^^^^^^^^^^^^^^
+  │
+  = fix: `v` is still used on line 10: move this after that line, or copy what you need first

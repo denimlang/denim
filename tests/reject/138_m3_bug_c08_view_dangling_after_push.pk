@@ -1,0 +1,11 @@
+// error-line: 8
+// error-contains: cannot mutate `xs` while it is borrowed by `v`
+fn main() {
+    mut xs := [..]int{}
+    xs.push(42)
+    v := xs[0..1]
+    for i in 0..8 {
+        xs.push(i)
+    }
+    _ := v[0]
+}

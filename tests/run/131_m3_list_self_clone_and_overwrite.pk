@@ -1,0 +1,38 @@
+// expect: len=3 last=42 ref=7 loop_len=1
+fn make_list(n: int) -> [..]int {
+    mut xs := [..]int{}
+    for i in 0..n {
+        xs.push(i)
+    }
+    return xs
+}
+
+fn append_val(mut xs: [..]int, v: int) -> [..]int {
+    mut out := xs.clone()
+    out.push(v)
+    return out
+}
+
+fn main(env: Env) {
+    // Discard owning return value cleanly (must not leak).
+    _ := make_list(5)
+
+    // Self-referential clone overwrite: must evaluate RHS before dropping LHS.
+    mut xs := make_list(2)
+    xs = xs.clone()
+    xs = append_val(mut xs, 42)
+
+    // Self-referential ref.clone() overwrite.
+    mut r := ref 7
+    r = r.clone()
+
+    // Overwrite in a loop (old list freed each iteration).
+    mut cur := [..]int{}
+    for i in 0..4 {
+        mut next := [..]int{}
+        next.push(i)
+        cur = next
+    }
+
+    env.out.print("len={xs.len} last={xs[2]} ref={r.get()} loop_len={cur.len}")
+}

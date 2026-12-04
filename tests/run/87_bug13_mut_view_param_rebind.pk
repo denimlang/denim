@@ -1,5 +1,5 @@
 // expect: 9 1 77
-fn swap_view(mut v: []int, other: []int) {
+fn swap_view(mut v: []int, mut other: []int) {
     v = other
 }
 
@@ -9,9 +9,9 @@ fn set_first(mut v: []int, val: int) {
 
 fn main(env: Env) {
     mut a := [1, 2]
-    b := [9, 8]
+    mut b := [9, 8]
     mut v := a[0..2]
-    swap_view(mut v, b)
+    swap_view(mut v, mut b)
     mut c := [5, 6]
     set_first(mut c, 77)
     env.out.print("{v[0]} {a[0]} {c[0]}")

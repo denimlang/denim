@@ -1,0 +1,14 @@
+// error-line: 12
+// error-contains: reference cycle
+struct Cb {
+    f: fn() -> int
+}
+struct Node {
+    val: int
+    cb: Lock[Option[Cb]]
+}
+fn none_cb() -> Option[Cb] { return None }
+fn main() {
+    n := ref Node{val: 42, cb: Lock.new(none_cb())}
+    _ := n.val
+}

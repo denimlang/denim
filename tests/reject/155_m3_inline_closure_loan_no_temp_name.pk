@@ -1,0 +1,16 @@
+// error-line: 15
+// error-contains: the closure on line 15
+fn mutate(mut a: [..]int) -> int {
+    a.push(20)
+    return a.len
+}
+
+fn combine(f: fn() -> int, n: int) -> int {
+    return f() + n
+}
+
+fn main() {
+    mut xs := [..]int{}
+    xs.push(10)
+    _ := combine(() => xs.len, mutate(mut xs))
+}

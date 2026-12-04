@@ -1,0 +1,12 @@
+// error-line: 10
+// error-contains: cannot move out of borrowed binding `s`
+fn consume(own v: [..]int) { _ := v.len }
+fn main() {
+    mut grid := [..][..]int{}
+    mut row := [..]int{}
+    row.push(99)
+    grid.push(own row)
+    with s := grid[0] {
+        consume(own s)
+    }
+}

@@ -1364,3 +1364,387 @@ fn main(env: Env) {
         "101 30 202 103\n"
     );
 }
+
+fn compile_m3_to_c(file_name: &str, src: &str, is_test_build: bool) -> String {
+    let checked = check(src);
+    assert!(
+        checked.errors.is_empty(),
+        "unexpected sema errors in `{file_name}`:\n{}",
+        render_errors(file_name, src, &checked.errors)
+    );
+    let mut mir = lower(file_name, src, &checked.module);
+    let check_errs = proto_check::check_module(src, &mut mir);
+    assert!(
+        check_errs.is_empty(),
+        "unexpected check errors in `{file_name}`:\n{check_errs:?}"
+    );
+    let _ = proto_prove::prove_module(&mut mir);
+    proto_lower::lower_module(&mut mir, proto_lower::LowerOptions { is_test_build });
+    emit_c(&mir)
+}
+
+fn build_and_run_c_mode(tag: &str, c_source: &str, check_leaks: bool) -> Option<Output> {
+    if !clang_available() {
+        eprintln!("skipping `{tag}`: clang not found");
+        return None;
+    }
+
+    let pid = std::process::id();
+    let seq = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir: PathBuf = std::env::temp_dir().join(format!("proto-cgen-{tag}-{pid}-{seq}"));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let c_path = dir.join("prog.c");
+    let bin_path = dir.join("prog");
+    fs::write(&c_path, c_source).expect("write C file");
+
+    let mut clang = Command::new("clang");
+    clang.args([
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-pedantic",
+        "-fno-strict-aliasing",
+        "-fsanitize=undefined,address",
+        "-fno-omit-frame-pointer",
+    ]);
+    if check_leaks {
+        clang.arg("-DPROTO_CHECK_LEAKS");
+    }
+    let compile = clang
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .expect("run clang");
+
+    assert!(
+        compile.status.success(),
+        "clang failed on emitted C ({tag}):\n{c_source}\nstderr:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+
+    let mut run_cmd = Command::new(&bin_path);
+    if !cfg!(target_os = "macos") {
+        run_cmd.env("ASAN_OPTIONS", "detect_leaks=1");
+    }
+    let run = run_cmd.output().expect("run binary");
+    let _ = fs::remove_dir_all(&dir);
+    Some(run)
+}
+
+#[test]
+fn leak_counter_intentional_leak_self_test_catches_unfreed_alloc() {
+    if !clang_available() {
+        return;
+    }
+    let src = "\
+fn main() {
+    mut xs := [..]int{}
+    xs.push(1)
+    r := ref 42
+    _ := r.get()
+}
+";
+    let c = compile_m3_to_c("leak_base.pk", src, false);
+    // Sanity check: unmodified generated C exits 0 with zero leaks under -DPROTO_CHECK_LEAKS.
+    let ok_out = build_and_run_c_mode("leak-clean", &c, true).expect("clang");
+    assert!(
+        ok_out.status.success(),
+        "clean program failed leak check:\nstderr: {}\nC:\n{c}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+
+    // Inject ONE intentional unfreed allocation into `proto_fn_main` and verify `-DPROTO_CHECK_LEAKS`
+    // catches it and exits with status 99 + `"proto leak check failed"`.
+    let leaked_c = c.replacen(
+        "proto_fn_main();",
+        "proto_fn_main();\n    { void *leaked = proto_rt_alloc(32); (void)leaked; }",
+        1,
+    );
+    assert_ne!(leaked_c, c, "failed to inject intentional leak into main wrapper");
+
+    let pid = std::process::id();
+    let seq = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("proto-cgen-leak-selftest-{pid}-{seq}"));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let c_path = dir.join("leaked.c");
+    let bin_path = dir.join("leaked");
+    fs::write(&c_path, &leaked_c).expect("write C");
+
+    // Compile without ASan leak-abort on exit so our own PROTO_CHECK_LEAKS check runs and reports.
+    let compile = Command::new("clang")
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pedantic",
+            "-fno-strict-aliasing",
+            "-DPROTO_CHECK_LEAKS",
+        ])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .expect("run clang");
+    assert!(
+        compile.status.success(),
+        "clang failed on leak self-test:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+
+    let run = Command::new(&bin_path).output().expect("run leak self-test");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        !run.status.success(),
+        "expected leak self-test to exit non-zero"
+    );
+    assert_eq!(run.status.code(), Some(99));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("proto leak check failed: 1 allocation(s) not freed"),
+        "expected leak check diagnostic, got stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn release_c_without_proto_check_leaks_has_zero_leak_counter_code() {
+    if !clang_available() {
+        return;
+    }
+    let src = "\
+fn main(env: Env) {
+    mut xs := [..]int{}
+    xs.push(10)
+    r := ref 20
+    env.out.print(\"{xs[0]} {r.get()}\")
+}
+";
+    let c = compile_m3_to_c("release_no_leaks.pk", src, false);
+
+    // Preprocess WITHOUT `-DPROTO_CHECK_LEAKS` and assert ZERO leak counter symbols/strings remain.
+    let pid = std::process::id();
+    let seq = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("proto-cgen-release-pp-{pid}-{seq}"));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let c_path = dir.join("prog.c");
+    fs::write(&c_path, &c).expect("write C");
+
+    let pp = Command::new("clang")
+        .args(["-std=c11", "-E", "-P"])
+        .arg(&c_path)
+        .output()
+        .expect("run clang -E");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        pp.status.success(),
+        "clang -E failed:\n{}",
+        String::from_utf8_lossy(&pp.stderr)
+    );
+    let preprocessed = String::from_utf8_lossy(&pp.stdout);
+    assert!(
+        !preprocessed.contains("proto_rt_live_allocs"),
+        "release C must not contain `proto_rt_live_allocs`"
+    );
+    assert!(
+        !preprocessed.contains("proto leak check failed"),
+        "release C must not contain leak exit check"
+    );
+
+    // Also compile & run in release mode (without `-DPROTO_CHECK_LEAKS`).
+    let out = build_and_run_c_mode("release-no-leaks", &c, false).expect("clang");
+    assert!(
+        out.status.success(),
+        "release binary failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "10 20\n");
+}
+
+#[test]
+fn end_to_end_test_assert_erased_in_release_and_traps_in_test_build() {
+    let src = "\
+fn check_it(x: int) -> int {
+    snap := x
+    test assert(snap > 0)
+    return x
+}
+
+fn main(env: Env) {
+    v := check_it(-5)
+    env.out.print(\"{v}\")
+}
+";
+    // Non-test build: `test assert` and ghost `snap` are erased, so it runs and prints `-5`.
+    let c_release = compile_m3_to_c("test_assert_mode.pk", src, false);
+    if let Some(out) = build_and_run_c_mode("test-assert-release", &c_release, true) {
+        assert!(
+            out.status.success(),
+            "non-test build should erase test assert:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "-5\n");
+    }
+
+    // Test build: `test assert` and ghost `snap` remain active, so `-5` traps!
+    let c_test = compile_m3_to_c("test_assert_mode.pk", src, true);
+    if let Some(out) = build_and_run_c_mode("test-assert-testbuild", &c_test, true) {
+        assert!(!out.status.success(), "test build should trap on failing test assert");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("test_assert_mode.pk:3: trap: assertion failed"),
+            "unexpected stderr:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn end_to_end_m3_corpus_130_to_159_pass_with_asan_ubsan_and_leak_checks() {
+    if !clang_available() {
+        return;
+    }
+    let run_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/run");
+    let mut entries: Vec<PathBuf> = fs::read_dir(&run_dir)
+        .expect("read tests/run")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.extension().and_then(|s| s.to_str()) == Some("pk")
+                && p.file_name()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.split('_').next())
+                    .and_then(|n| n.parse::<u32>().ok())
+                    .is_some_and(|n| (130..=159).contains(&n))
+        })
+        .collect();
+    entries.sort();
+    assert!(
+        !entries.is_empty(),
+        "expected M3 corpus tests 130_*.pk..159_*.pk in {}",
+        run_dir.display()
+    );
+
+    for path in entries {
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .expect("file name")
+            .to_string();
+        let src = fs::read_to_string(&path).expect("read .pk file");
+
+        let mut expected_lines: Vec<String> = Vec::new();
+        let mut trap_loc: Option<String> = None;
+        let mut trap_contains: Vec<String> = Vec::new();
+        for line in src.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("// expect: ") {
+                expected_lines.push(rest.to_string());
+            } else if let Some(rest) = trimmed.strip_prefix("// trap: ") {
+                trap_loc = Some(rest.trim().to_string());
+            } else if let Some(rest) = trimmed.strip_prefix("// trap-contains: ") {
+                trap_contains.push(rest.trim().to_string());
+            }
+        }
+
+        let c = compile_m3_to_c(&file_name, &src, false);
+        let tag = file_name.trim_end_matches(".pk");
+        let out = build_and_run_c_mode(tag, &c, true).expect("clang");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+
+        for marker in ["AddressSanitizer", "UndefinedBehaviorSanitizer", "runtime error:"] {
+            assert!(
+                !stderr.contains(marker),
+                "sanitizer error `{marker}` in `{file_name}`:\nstderr:\n{stderr}\nC:\n{c}"
+            );
+        }
+
+        if let Some(loc) = trap_loc {
+            assert!(
+                !out.status.success(),
+                "expected trap in `{file_name}`, but exited 0\nstdout:\n{stdout}\nC:\n{c}"
+            );
+            assert!(
+                stderr.contains(&loc),
+                "trap stderr for `{file_name}` did not contain `{loc}`:\n{stderr}"
+            );
+            for sub in &trap_contains {
+                assert!(
+                    stderr.contains(sub),
+                    "trap stderr for `{file_name}` did not contain `{sub}`:\n{stderr}"
+                );
+            }
+        } else {
+            assert!(
+                out.status.success(),
+                "`{file_name}` failed with {:?}\nstderr:\n{stderr}\nC:\n{c}",
+                out.status.code()
+            );
+            let mut expected = expected_lines.join("\n");
+            if !expected.is_empty() {
+                expected.push('\n');
+            }
+            assert_eq!(
+                stdout, expected,
+                "stdout mismatch in `{file_name}`\nC:\n{c}"
+            );
+        }
+    }
+}
+
+#[test]
+fn end_to_end_m3_for_mut_with_mut_and_mutating_closure_codegen_zero_leaks() {
+    // Exercises `for mut` on `[..]int`, `with mut` on `[..]int`, and mutating-capture borrowing
+    // closures directly through `sema -> mir -> prove -> lower -> cgen` with `-DPROTO_CHECK_LEAKS`.
+    let src = "\
+fn run_each(xs: []int, f: fn(int)) {
+    for x in xs {
+        f(x)
+    }
+}
+
+fn main(env: Env) {
+    mut xs := [..]int{}
+    xs.push(1)
+    xs.push(2)
+    xs.push(3)
+
+    for mut v in xs {
+        v *= 10
+    }
+
+    with mut m := xs {
+        m[0] += 5
+    }
+
+    mut total := 0
+    run_each(xs, x => {
+        total += x
+    })
+
+    env.out.print(\"xs={xs[0]},{xs[1]},{xs[2]} total={total}\")
+}
+";
+    let checked = check(src);
+    assert!(
+        checked.errors.is_empty(),
+        "unexpected sema errors:\n{}",
+        render_errors("mut_loans.pk", src, &checked.errors)
+    );
+    let mut mir = lower("mut_loans.pk", src, &checked.module);
+    let _ = proto_prove::prove_module(&mut mir);
+    proto_lower::lower_module(&mut mir, proto_lower::LowerOptions { is_test_build: false });
+    let c = emit_c(&mir);
+    let Some(out) = build_and_run_c_mode("m3-mut-loans", &c, true) else {
+        return;
+    };
+    assert!(
+        out.status.success(),
+        "program failed:\nstderr: {}\nC:\n{c}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "xs=15,20,30 total=65\n"
+    );
+}

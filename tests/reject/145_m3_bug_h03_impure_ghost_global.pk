@@ -1,0 +1,11 @@
+// error-line: 9
+// error-contains: ghost variable `g`
+mut COUNT: Atomic[int] = Atomic.new(0)
+fn bump_global() -> int {
+    _ := COUNT.add(1)
+    return COUNT.load()
+}
+fn main() {
+    g := bump_global()
+    test assert(g > 0)
+}

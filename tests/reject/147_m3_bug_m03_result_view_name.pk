@@ -1,0 +1,9 @@
+// error-line: 3
+// error-contains: Result[[]int, int]
+fn make_res(a: []int) -> Result[[]int, int] {
+    return Ok(a)
+}
+fn main() {
+    arr := [1, 2]
+    _ := make_res(arr)
+}

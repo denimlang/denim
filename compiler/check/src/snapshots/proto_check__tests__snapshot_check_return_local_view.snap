@@ -1,0 +1,14 @@
+---
+source: compiler/check/src/tests.rs
+expression: rendered
+---
+error: cannot return a view borrowing local `a`
+  ┌─ test.pk:3:5
+  │
+2 │     a := [1, 2, 3]
+  │     - local buffer declared here
+3 │     return a[0..2]
+  │     ^^^^^^^^^^^^^^
+  │
+  = local buffers are freed when this function returns
+  = fix: return an owned `[..]T` instead, or return a view borrowed from a parameter

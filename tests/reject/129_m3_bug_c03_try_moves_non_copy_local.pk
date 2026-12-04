@@ -1,0 +1,11 @@
+// error-line: 6
+// error-contains: use of moved value `opt`
+fn test_try() -> Option[int] {
+    opt := Some(ref 42)
+    a := opt?
+    b := opt?
+    return Some(a.get() + b.get())
+}
+fn main() {
+    _ := test_try()
+}

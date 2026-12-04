@@ -1,0 +1,16 @@
+// error-line: 7
+// error-contains: borrowing closure cannot escape into outer variable `cb`
+fn work() -> int {
+    mut cb := own (v: int) => v
+    if true {
+        mut xs := [..]int{}
+        cb = (v: int) => {
+            xs.push(v)
+            return xs.len
+        }
+    }
+    return cb(99)
+}
+fn main() {
+    _ := work()
+}

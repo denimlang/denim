@@ -1,0 +1,18 @@
+// expect: opt=true indexed=15
+fn none_fn() -> Option[fn() -> int] {
+    return None
+}
+
+fn main(env: Env) {
+    o := none_fn()
+    is_none := switch o {
+    case Some(_): false
+    case None: true
+    }
+
+    base := 10
+    f := own (x: int) => x + base
+    mut cbs := [..]fn(int) -> int{}
+    cbs.push(own f)
+    env.out.print("opt={is_none} indexed={cbs[0](5)}")
+}
