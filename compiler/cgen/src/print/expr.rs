@@ -129,10 +129,11 @@ pub(super) fn print_expr(out: &mut String, expr: &CExpr) {
         CExpr::SliceConstruct {
             view_ty,
             data_ptr,
+            empty_sentinel,
             start,
             end,
             inclusive,
-        } => print_slice_construct(out, view_ty, data_ptr, start, end, *inclusive),
+        } => print_slice_construct(out, view_ty, data_ptr, empty_sentinel, start, end, *inclusive),
     }
 }
 
@@ -241,6 +242,7 @@ fn print_slice_construct(
     out: &mut String,
     view_ty: &CType,
     data_ptr: &CExpr,
+    empty_sentinel: &str,
     start: &CExpr,
     end: &CExpr,
     inclusive: bool,
@@ -248,7 +250,7 @@ fn print_slice_construct(
     out.push('(');
     print_type(out, view_ty);
     if matches!(data_ptr, CExpr::Ident(name) if name == "NULL") {
-        out.push_str("){ .data = NULL, .len = ");
+        let _ = write!(out, "){{ .data = &{empty_sentinel}, .len = ");
     } else {
         out.push_str("){ .data = ((");
         print_expr(out, data_ptr);
@@ -256,7 +258,7 @@ fn print_slice_construct(
         print_expr(out, data_ptr);
         out.push_str(") + (");
         print_expr(out, start);
-        out.push_str(") : NULL), .len = ");
+        let _ = write!(out, ") : &{empty_sentinel}), .len = ");
     }
     if inclusive {
         out.push_str("((");

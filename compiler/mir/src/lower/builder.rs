@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use proto_sema::hir::{HirBlock, HirFn};
-use proto_sema::{BinaryOp, EnumId, IntKind, LocalId, ParamMode, Span, StructId, TypeOwner};
+use proto_sema::{BinaryOp, IntKind, LocalId, ParamMode, Span, TypeOwner};
 
 use crate::ir::{
     BasicBlock, BlockId, CheckFact, CheckKind, IndexContainer, LenContainer, MirEnum, MirFn,
@@ -171,57 +171,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     }
 
     pub(super) fn is_copy_type(&self, ty: &MirType) -> bool {
-        let mut vs = HashSet::new();
-        let mut ve = HashSet::new();
-        self.is_copy_type_inner(ty, &mut vs, &mut ve)
-    }
-
-    fn is_copy_type_inner(
-        &self,
-        ty: &MirType,
-        vs: &mut HashSet<StructId>,
-        ve: &mut HashSet<EnumId>,
-    ) -> bool {
-        match ty {
-            MirType::Int(_)
-            | MirType::Bool
-            | MirType::String
-            | MirType::Void
-            | MirType::View { .. }
-            | MirType::Ptr(_)
-            | MirType::Env
-            | MirType::Out => true,
-            MirType::List { .. }
-            | MirType::Ref { .. }
-            | MirType::Weak { .. }
-            | MirType::Atomic { .. }
-            | MirType::Lock { .. }
-            | MirType::Fn { .. } => false,
-            MirType::Array { elem, .. } | MirType::Option(elem) => {
-                self.is_copy_type_inner(elem, vs, ve)
-            }
-            MirType::Result { ok, err } => {
-                self.is_copy_type_inner(ok, vs, ve) && self.is_copy_type_inner(err, vs, ve)
-            }
-            MirType::Struct(sid) => {
-                if !vs.insert(*sid) {
-                    return true;
-                }
-                self.structs
-                    .get(sid.0)
-                    .is_none_or(|s| s.fields.iter().all(|f| self.is_copy_type_inner(&f.ty, vs, ve)))
-            }
-            MirType::Enum(eid) => {
-                if !ve.insert(*eid) {
-                    return true;
-                }
-                self.enums.get(eid.0).is_none_or(|e| {
-                    e.variants
-                        .iter()
-                        .all(|v| v.fields.iter().all(|f| self.is_copy_type_inner(&f.ty, vs, ve)))
-                })
-            }
-        }
+        crate::ir::mir_type_is_copy(ty, self.structs, self.enums)
     }
 
     pub(super) fn needs_drop(&self, ty: &MirType) -> bool {
@@ -613,6 +563,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             is_global_init: false,
             test_assert_regions: self.test_assert_regions,
             span: hir_fn.span,
+            decl_line: self.line_index.line_of(hir_fn.span.start),
         }
     }
 

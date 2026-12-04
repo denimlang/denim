@@ -39,61 +39,41 @@ pub struct MirGlobal {
     pub init_fn: FnId,
 }
 
+/// Returns `true` if `ty` owns nothing and copies freely (`TYP-22`),
+/// reading the `is_copy` flags decided by `proto-sema` on struct and enum declarations.
+#[must_use]
+pub fn mir_type_is_copy(ty: &MirType, structs: &[MirStruct], enums: &[MirEnum]) -> bool {
+    match ty {
+        MirType::Int(_)
+        | MirType::Bool
+        | MirType::String
+        | MirType::Void
+        | MirType::View { .. }
+        | MirType::Ptr(_)
+        | MirType::Env
+        | MirType::Out => true,
+        MirType::List { .. }
+        | MirType::Ref { .. }
+        | MirType::Weak { .. }
+        | MirType::Atomic { .. }
+        | MirType::Lock { .. }
+        | MirType::Fn { .. } => false,
+        MirType::Array { elem, .. } | MirType::Option(elem) => {
+            mir_type_is_copy(elem, structs, enums)
+        }
+        MirType::Result { ok, err } => {
+            mir_type_is_copy(ok, structs, enums) && mir_type_is_copy(err, structs, enums)
+        }
+        MirType::Struct(sid) => structs.get(sid.0).is_none_or(|s| s.is_copy),
+        MirType::Enum(eid) => enums.get(eid.0).is_none_or(|e| e.is_copy),
+    }
+}
+
 impl MirModule {
     /// Returns `true` if `ty` owns nothing and copies freely (`TYP-22`).
     #[must_use]
     pub fn is_copy_type(&self, ty: &MirType) -> bool {
-        let mut vs = HashSet::new();
-        let mut ve = HashSet::new();
-        self.is_copy_type_inner(ty, &mut vs, &mut ve)
-    }
-
-    fn is_copy_type_inner(
-        &self,
-        ty: &MirType,
-        vs: &mut HashSet<StructId>,
-        ve: &mut HashSet<EnumId>,
-    ) -> bool {
-        match ty {
-            MirType::Int(_)
-            | MirType::Bool
-            | MirType::String
-            | MirType::Void
-            | MirType::View { .. }
-            | MirType::Ptr(_)
-            | MirType::Env
-            | MirType::Out => true,
-            MirType::List { .. }
-            | MirType::Ref { .. }
-            | MirType::Weak { .. }
-            | MirType::Atomic { .. }
-            | MirType::Lock { .. }
-            | MirType::Fn { .. } => false,
-            MirType::Array { elem, .. } | MirType::Option(elem) => {
-                self.is_copy_type_inner(elem, vs, ve)
-            }
-            MirType::Result { ok, err } => {
-                self.is_copy_type_inner(ok, vs, ve) && self.is_copy_type_inner(err, vs, ve)
-            }
-            MirType::Struct(sid) => {
-                if !vs.insert(*sid) {
-                    return true;
-                }
-                self.structs
-                    .get(sid.0)
-                    .is_none_or(|s| s.fields.iter().all(|f| self.is_copy_type_inner(&f.ty, vs, ve)))
-            }
-            MirType::Enum(eid) => {
-                if !ve.insert(*eid) {
-                    return true;
-                }
-                self.enums.get(eid.0).is_none_or(|e| {
-                    e.variants
-                        .iter()
-                        .all(|v| v.fields.iter().all(|f| self.is_copy_type_inner(&f.ty, vs, ve)))
-                })
-            }
-        }
+        mir_type_is_copy(ty, &self.structs, &self.enums)
     }
 
     /// Returns `true` if `ty` owns resources that need cleanup on drop (`TYP-18`).
@@ -206,6 +186,8 @@ pub struct MirEnum {
     pub id: EnumId,
     pub name: String,
     pub variants: Vec<MirEnumVariant>,
+    /// Decided by `proto-sema` (`TYP-22`): true iff this enum owns nothing.
+    pub is_copy: bool,
 }
 
 /// One variant of a lowered MIR enum.
@@ -221,6 +203,8 @@ pub struct MirStruct {
     pub id: StructId,
     pub name: String,
     pub fields: Vec<MirField>,
+    /// Decided by `proto-sema` (`TYP-22`): true iff this struct owns nothing.
+    pub is_copy: bool,
 }
 
 /// One field of a MIR struct.
@@ -366,6 +350,28 @@ pub struct MirFn {
     /// can bypass the entire condition evaluation and its checks in non-test builds (`CNT-07`).
     pub test_assert_regions: Vec<(BlockId, BlockId)>,
     pub span: Span,
+    /// 1-based source line where this function or closure begins.
+    pub decl_line: u32,
+}
+
+impl MirFn {
+    /// Human-readable name for user-facing reports and diagnostics (never `__closure_N`).
+    #[must_use]
+    pub fn display_name(&self, structs: &[MirStruct], enums: &[MirEnum]) -> String {
+        if self.is_closure {
+            return format!("the closure on line {}", self.decl_line);
+        }
+        if self.is_global_init
+            && let Some(gname) = self.name.strip_prefix("__global_init_")
+        {
+            return format!("global `{gname}`");
+        }
+        match self.owner {
+            Some(TypeOwner::Struct(sid)) => format!("{}.{}", structs[sid.0].name, self.name),
+            Some(TypeOwner::Enum(eid)) => format!("{}.{}", enums[eid.0].name, self.name),
+            None => self.name.clone(),
+        }
+    }
 }
 
 /// A local slot (parameter, user local, or compiler temporary).

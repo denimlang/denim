@@ -100,6 +100,7 @@ fn lower_structs(hir: &HirModule) -> Vec<MirStruct> {
                     ty: lower_type(&f.ty),
                 })
                 .collect(),
+            is_copy: s.is_copy,
         })
         .collect()
 }
@@ -125,6 +126,7 @@ fn lower_enums(hir: &HirModule) -> Vec<MirEnum> {
                         .collect(),
                 })
                 .collect(),
+            is_copy: e.is_copy,
         })
         .collect()
 }

@@ -25,6 +25,9 @@ pub struct CFile {
     pub rc_typedefs: Vec<CTypedef>,
     pub globals: Vec<CGlobal>,
     pub mut_globals: Vec<(String, CType)>,
+    /// Static zero-initialized dummy objects whose addresses represent empty `[]T` views
+    /// so valid empty views always have non-null `.data` (`Option[[]T]` niche).
+    pub empty_sentinels: Vec<(String, CType)>,
     pub rt_prototypes: Vec<CFnProto>,
     pub eq_helpers: Vec<CFn>,
     pub prototypes: Vec<CFnProto>,
@@ -61,10 +64,16 @@ pub enum CTypedefKind {
     Struct(Vec<(String, CType)>),
     /// Body of a forward-declared `typedef struct Name Name;`.
     ForwardStruct(Vec<(String, CType)>),
-    /// Tagged union (`int32_t tag;` plus optional `union { struct { ... } v; ... } data;`).
-    TaggedUnion(Vec<(String, Vec<(String, CType)>)>),
+    /// Tagged union (`<tag_kind> tag;` plus optional `union { struct { ... } v; ... } data;`).
+    TaggedUnion {
+        tag_kind: IntKind,
+        variants: Vec<(String, Vec<(String, CType)>)>,
+    },
     /// Body of a forward-declared tagged union `typedef struct Name Name;`.
-    ForwardTaggedUnion(Vec<(String, Vec<(String, CType)>)>),
+    ForwardTaggedUnion {
+        tag_kind: IntKind,
+        variants: Vec<(String, Vec<(String, CType)>)>,
+    },
     FixedArray { elem: CType, len: usize },
     View { elem: CType },
     /// Growable heap list (`T *data; intptr_t len; intptr_t cap;`).
@@ -414,11 +423,12 @@ pub enum CExpr {
     CastToCInt(Box<CExpr>),
     /// Casts a non-negative `intptr_t` length to `size_t` for `memcmp` / allocation sizes.
     CastToSize(Box<CExpr>),
-    /// Computes slice view `(proto_rt_view_T){ .data = ptr ? ptr + start : NULL, .len = hi - start }`
+    /// Computes slice view `(proto_rt_view_T){ .data = ptr ? ptr + start : &empty, .len = hi - start }`
     /// (preceded by `CStmt::Check(SliceBounds)` in MIR).
     SliceConstruct {
         view_ty: CType,
         data_ptr: Box<CExpr>,
+        empty_sentinel: String,
         start: Box<CExpr>,
         end: Box<CExpr>,
         inclusive: bool,

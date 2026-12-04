@@ -24,6 +24,24 @@ pub fn print_c_file(file: &CFile) -> String {
     print_includes(&mut out, file);
     print_runtime_preamble(&mut out, file);
 
+    if file.helpers.iter().any(|h| {
+        matches!(
+            h,
+            RuntimeHelper::CheckAdd(_)
+                | RuntimeHelper::CheckSub(_)
+                | RuntimeHelper::CheckMul(_)
+                | RuntimeHelper::CheckNeg(_)
+        )
+    }) {
+        out.push_str(
+            "\n#if !defined(PROTO_NO_OVERFLOW_BUILTINS) && defined(__has_builtin)\n\
+             #if __has_builtin(__builtin_add_overflow) && __has_builtin(__builtin_sub_overflow) && __has_builtin(__builtin_mul_overflow)\n\
+             #define PROTO_HAS_OVERFLOW_BUILTINS 1\n\
+             #endif\n\
+             #endif\n",
+        );
+    }
+
     for &helper in &file.helpers {
         out.push('\n');
         print_helper(&mut out, helper);
@@ -164,6 +182,15 @@ fn print_globals_and_protos(out: &mut String, file: &CFile) {
         out.push_str(";\n");
     }
 
+    // Non-null sentinel objects for empty `[]T` views (used by `Option[[]T]` niche)
+    for (name, ty) in &file.empty_sentinels {
+        out.push_str("\nstatic ");
+        print_decl(out, name, ty);
+        out.push_str(" = ");
+        print_zero_init(out, ty);
+        out.push_str(";\n");
+    }
+
     // Forward declarations for runtime helpers and user functions
     if !file.rt_prototypes.is_empty() || !file.prototypes.is_empty() {
         out.push('\n');
@@ -183,17 +210,7 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
         RuntimeHelper::CheckAdd(k) => print_checked_binop_helper(out, "add", k),
         RuntimeHelper::CheckSub(k) => print_checked_binop_helper(out, "sub", k),
         RuntimeHelper::CheckMul(k) => print_checked_binop_helper(out, "mul", k),
-        RuntimeHelper::CheckNeg(k) => {
-            let ty = c_int_type(k);
-            let suf = c_type_suffix(k);
-            let _ = write!(
-                out,
-                "static inline void proto_rt_check_neg_{suf}({ty} a, const char *file, int32_t line) {{\n\
-                 \x20\x20\x20\x20{ty} out = 0;\n\
-                 \x20\x20\x20\x20if (__builtin_sub_overflow(({ty})0, a, &out)) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
-                 }}\n"
-            );
-        }
+        RuntimeHelper::CheckNeg(k) => print_checked_neg_helper(out, k),
         RuntimeHelper::CheckDivZero { kind: k, is_rem } => {
             let ty = c_int_type(k);
             let suf = c_type_suffix(k);
@@ -258,16 +275,123 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
     }
 }
 
+fn print_checked_neg_helper(out: &mut String, k: IntKind) {
+    let ty = c_int_type(k);
+    let uty = c_unsigned_for(k);
+    let suf = c_type_suffix(k);
+    let min_s = signed_min_expr(k).unwrap_or("INT32_MIN");
+    let neg_expr = if k.bit_width() < 32 {
+        format!("({ty})((uint32_t)0 - (uint32_t)({uty})a)")
+    } else {
+        format!("({ty})(({uty})0 - ({uty})a)")
+    };
+    let _ = write!(
+        out,
+        "static inline {ty} proto_rt_check_neg_{suf}({ty} a, const char *file, int32_t line) {{\n\
+         #ifdef PROTO_HAS_OVERFLOW_BUILTINS\n\
+         \x20\x20\x20\x20{ty} out = 0;\n\
+         \x20\x20\x20\x20if (__builtin_sub_overflow(({ty})0, a, &out)) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
+         \x20\x20\x20\x20return out;\n\
+         #else\n\
+         \x20\x20\x20\x20if (a == {min_s}) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
+         \x20\x20\x20\x20return {neg_expr};\n\
+         #endif\n\
+         }}\n"
+    );
+}
+
 fn print_checked_binop_helper(out: &mut String, op: &str, k: IntKind) {
     let ty = c_int_type(k);
     let suf = c_type_suffix(k);
     let _ = write!(
         out,
-        "static inline void proto_rt_check_{op}_{suf}({ty} a, {ty} b, const char *file, int32_t line) {{\n\
+        "static inline {ty} proto_rt_check_{op}_{suf}({ty} a, {ty} b, const char *file, int32_t line) {{\n\
+         #ifdef PROTO_HAS_OVERFLOW_BUILTINS\n\
          \x20\x20\x20\x20{ty} out = 0;\n\
          \x20\x20\x20\x20if (__builtin_{op}_overflow(a, b, &out)) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
-         }}\n"
+         \x20\x20\x20\x20return out;\n\
+         #else\n"
     );
+    print_checked_binop_fallback(out, op, k);
+    out.push_str("#endif\n}\n");
+}
+
+fn print_checked_binop_fallback(out: &mut String, op: &str, k: IntKind) {
+    let ty = c_int_type(k);
+    let uty = c_unsigned_for(k);
+    let max_s = int_max_expr(k);
+    let trap = "proto_rt_trap(file, line, \"integer overflow\")";
+    if k.is_unsigned() {
+        match op {
+            "add" if k.bit_width() < 32 => {
+                let _ = writeln!(out, "    uint32_t out = (uint32_t)a + (uint32_t)b;");
+                let _ = writeln!(out, "    if (out > {max_s}) {{ {trap}; }}");
+                let _ = writeln!(out, "    return ({ty})out;");
+            }
+            "add" => {
+                let _ = writeln!(out, "    if (a > {max_s} - b) {{ {trap}; }}");
+                let _ = writeln!(out, "    return ({ty})(a + b);");
+            }
+            "sub" => {
+                let _ = writeln!(out, "    if (a < b) {{ {trap}; }}");
+                let _ = writeln!(out, "    return ({ty})(a - b);");
+            }
+            "mul" if k.bit_width() < 32 => {
+                let _ = writeln!(out, "    uint32_t out = (uint32_t)a * (uint32_t)b;");
+                let _ = writeln!(out, "    if (out > {max_s}) {{ {trap}; }}");
+                let _ = writeln!(out, "    return ({ty})out;");
+            }
+            _ => {
+                let _ = writeln!(out, "    if (a != 0 && b > {max_s} / a) {{ {trap}; }}");
+                let _ = writeln!(out, "    return ({ty})(a * b);");
+            }
+        }
+        return;
+    }
+
+    let min_s = signed_min_expr(k).unwrap_or("INT32_MIN");
+    if k.bit_width() < 32 {
+        let sym = match op {
+            "add" => "+",
+            "sub" => "-",
+            _ => "*",
+        };
+        let _ = writeln!(out, "    int32_t out = (int32_t)a {sym} (int32_t)b;");
+        let _ = writeln!(out, "    if (out < {min_s} || out > {max_s}) {{ {trap}; }}");
+        let _ = writeln!(out, "    return ({ty})out;");
+        return;
+    }
+
+    match op {
+        "add" => {
+            let _ = writeln!(
+                out,
+                "    if ((b > 0 && a > {max_s} - b) || (b < 0 && a < {min_s} - b)) {{ {trap}; }}"
+            );
+            let _ = writeln!(out, "    return ({ty})(({uty})a + ({uty})b);");
+        }
+        "sub" => {
+            let _ = writeln!(
+                out,
+                "    if ((b < 0 && a > {max_s} + b) || (b > 0 && a < {min_s} + b)) {{ {trap}; }}"
+            );
+            let _ = writeln!(out, "    return ({ty})(({uty})a - ({uty})b);");
+        }
+        _ => {
+            let _ = writeln!(out, "    if (a > 0) {{");
+            let _ = writeln!(
+                out,
+                "        if (b > 0 ? a > {max_s} / b : b < {min_s} / a) {{ {trap}; }}"
+            );
+            let _ = writeln!(out, "    }} else if (a < 0) {{");
+            let _ = writeln!(
+                out,
+                "        if (b > 0 ? a < {min_s} / b : (b < 0 && a < {max_s} / b)) {{ {trap}; }}"
+            );
+            let _ = writeln!(out, "    }}");
+            let _ = writeln!(out, "    return ({ty})(({uty})a * ({uty})b);");
+        }
+    }
 }
 
 fn print_shift_range_helper(out: &mut String, k: IntKind) {
@@ -409,6 +533,20 @@ fn print_check_convert_helper(out: &mut String, from: IntKind, to: IntKind) {
          {checks}\
          }}\n"
     );
+}
+
+fn int_max_expr(k: IntKind) -> &'static str {
+    match k {
+        IntKind::I8 => "INT8_MAX",
+        IntKind::I16 => "INT16_MAX",
+        IntKind::I32 => "INT32_MAX",
+        IntKind::Int => "INTPTR_MAX",
+        IntKind::I64 => "INT64_MAX",
+        IntKind::U8 | IntKind::W8 => "UINT8_MAX",
+        IntKind::U16 | IntKind::W16 => "UINT16_MAX",
+        IntKind::U32 | IntKind::W32 => "UINT32_MAX",
+        IntKind::U64 | IntKind::W64 => "UINT64_MAX",
+    }
 }
 
 fn signed_min_expr(k: IntKind) -> Option<&'static str> {

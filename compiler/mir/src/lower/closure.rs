@@ -67,6 +67,7 @@ impl FnBuilder<'_, '_> {
             is_global_init: false,
             test_assert_regions: Vec::new(),
             span: closure.span,
+            decl_line: self.line_index.line_of(closure.span.start),
         });
         (slot_idx, fn_id)
     }

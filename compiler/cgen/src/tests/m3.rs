@@ -198,3 +198,110 @@ fn main(env: Env) {
         "xs=15,20,30 total=65\n"
     );
 }
+
+#[test]
+fn end_to_end_move_struct_with_list_in_option_in_array_zero_leaks() {
+    let src = "\
+struct Bag {
+    items: [2]Option[[..]int]
+}
+
+fn consume(own b: Bag) -> int {
+    return switch b.items[0] {
+        case Some(xs): xs[0] + xs[1]
+        case None: -1
+    }
+}
+
+fn main(env: Env) {
+    mut xs := [..]int{}
+    xs.push(10)
+    xs.push(32)
+    b := Bag{ items: [Some(xs), None] }
+    got := consume(own b)
+    env.out.print(\"{got}\")
+}
+";
+    let checked = check(src);
+    assert!(
+        checked.errors.is_empty(),
+        "unexpected sema errors:\n{}",
+        render_errors("bag_move.pk", src, &checked.errors)
+    );
+    let mut mir = lower("bag_move.pk", src, &checked.module);
+    let check_errs = proto_check::check_module(src, &mut mir);
+    assert!(check_errs.is_empty(), "check errors: {check_errs:?}");
+    let _ = proto_prove::prove_module(&mut mir);
+    proto_lower::lower_module(&mut mir, proto_lower::LowerOptions { is_test_build: false });
+    let c = emit_c(&mir);
+    let Some(out) = build_and_run_c_mode("m3-bag-move", &c, true) else {
+        return;
+    };
+    assert!(
+        out.status.success(),
+        "program failed:\nstderr: {}\nC:\n{c}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n");
+}
+
+#[test]
+fn borrowing_and_mut_closures_have_zero_heap_allocations_or_drops() {
+    let src = "\
+fn apply(x: int, f: fn(int) -> int) -> int {
+    return f(x)
+}
+
+fn run_twice(f: mut fn(int)) {
+    f(3)
+    f(7)
+}
+
+fn main(env: Env) {
+    base := 10
+    scale := 2
+    add_scaled := (x: int) => x * scale + base
+    a := apply(5, add_scaled)
+
+    mut acc := 0
+    mut step := 1
+    run_twice(mut (d: int) => {
+        acc += d * step
+        step += 1
+    })
+
+    // Inline borrowing closure inside a loop
+    mut sum := 0
+    for i in 0..4 {
+        sum += apply(i, (v: int) => v + base)
+    }
+
+    env.out.print(\"a={a} acc={acc} step={step} sum={sum}\")
+}
+";
+    let c = compile_m3_to_c("stack_closures.pk", src, false);
+    assert!(
+        !c.contains("proto_rt_alloc"),
+        "borrowing/mut closures must not allocate on the heap:\n{c}"
+    );
+    assert!(
+        !c.contains("proto_rt_drop_env_"),
+        "borrowing/mut closures must not emit env drop helpers:\n{c}"
+    );
+    assert!(
+        !c.contains("proto_rt_drop_fn_"),
+        "non-escaping borrowing closures must not emit fn drop helpers:\n{c}"
+    );
+    let Some(out) = build_and_run_c_mode("stack-closures", &c, true) else {
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "program failed:\nstderr: {stderr}\nC:\n{c}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "a=20 acc=17 step=3 sum=46\n"
+    );
+}

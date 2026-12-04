@@ -282,6 +282,8 @@ impl Emitter<'_> {
             index: Box::new(len_f.clone()),
         };
 
+        let none_expr = self.emit_option_none_expr(&opt_mir_ty);
+        let some_expr = self.emit_option_some_expr(&opt_mir_ty, CExpr::Ident("v".to_string()));
         let mut body = vec![
             CStmt::If {
                 cond: CExpr::Cmp {
@@ -289,13 +291,7 @@ impl Emitter<'_> {
                     lhs: Box::new(len_f.clone()),
                     rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
                 },
-                then_body: vec![CStmt::Return(Some(CExpr::CompoundLit {
-                    ty: opt_c_ty.clone(),
-                    init: Box::new(CInit::StructFields(vec![(
-                        "tag".to_string(),
-                        CInit::Expr(CExpr::IntLit(0, IntKind::I32)),
-                    )])),
-                }))],
+                then_body: vec![CStmt::Return(Some(none_expr))],
                 else_body: Vec::new(),
             },
             CStmt::Assign {
@@ -322,22 +318,7 @@ impl Emitter<'_> {
                 rhs: zero_expr_for_type(&elem_c),
             });
         }
-        body.push(CStmt::Return(Some(CExpr::CompoundLit {
-            ty: opt_c_ty.clone(),
-            init: Box::new(CInit::StructFields(vec![
-                ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::I32))),
-                (
-                    "data".to_string(),
-                    CInit::StructFields(vec![(
-                        "some".to_string(),
-                        CInit::StructFields(vec![(
-                            "f_0".to_string(),
-                            CInit::Expr(CExpr::Ident("v".to_string())),
-                        )]),
-                    )]),
-                ),
-            ])),
-        })));
+        body.push(CStmt::Return(Some(some_expr)));
 
         self.push_rt_helper(CFn {
             is_static: true,

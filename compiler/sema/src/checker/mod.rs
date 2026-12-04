@@ -140,6 +140,7 @@ impl<'a> Checker<'a> {
                 fields: Vec::new(),
                 span: Span::new(0, 0),
             }],
+            is_copy: true,
             span: Span::new(0, 0),
         });
         self.alloc_error_enum = Some(id);

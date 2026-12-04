@@ -346,3 +346,243 @@ fn main(env: Env) {
         "r=10,-1,-7 s=24,27,1,0\n"
     );
 }
+
+const OPTION_NICHES_PROGRAM: &str = "\
+enum Shape {
+    Point
+    Circle(r: int)
+    Rect(w: int, h: int)
+}
+
+enum OwnedItem {
+    Empty
+    Bag(xs: [..]int)
+}
+
+struct WrapShape { v: Shape }
+struct WrapOptShape { v: Option[Shape] }
+struct WrapOptRef { v: Option[ref int] }
+struct WrapOptWeak { v: Option[weak int] }
+struct WrapView { v: []int }
+struct WrapOptView { v: Option[[]int] }
+struct WrapFn { v: fn(int) -> int }
+struct WrapOptFn { v: Option[fn(int) -> int] }
+
+const C_NONE: Option[Shape] = None
+const C_PT: Option[Shape] = Some(Shape.Point)
+const C_CIR: Option[Shape] = Some(Shape.Circle(4))
+
+fn inc(x: int) -> int {
+    return x + 1
+}
+
+fn try_shape(o: Option[Shape]) -> Option[int] {
+    s := o?
+    return switch s {
+    case Shape.Point: Some(1)
+    case Shape.Circle(r): Some(r * 10)
+    case Shape.Rect(w, h): Some(w + h)
+    }
+}
+
+fn try_ref(own o: Option[ref int]) -> Option[int] {
+    r := o?
+    return Some(r.get())
+}
+
+fn try_owned_item(own o: Option[OwnedItem]) -> Option[int] {
+    it := o?
+    return switch it {
+    case OwnedItem.Empty: Some(0)
+    case OwnedItem.Bag(xs): Some(xs.len)
+    }
+}
+
+fn use_view_opt(ov: Option[[]int]) -> int {
+    return switch ov {
+    case Some(v): v.len
+    case None: -1
+    }
+}
+
+fn use_fn_opt(of: Option[fn(int) -> int], x: int) -> int {
+    return switch of {
+    case Some(f): f(x)
+    case None: -1
+    }
+}
+
+fn none_ref() -> Option[ref int] {
+    return None
+}
+
+fn none_view() -> Option[[]int] {
+    return None
+}
+
+fn some_view(v: []int) -> Option[[]int] {
+    return Some(v)
+}
+
+fn main(env: Env) {
+    r0 := ref(42)
+    w0 := weak(r0)
+    arr := [10, 20]
+    empty_arr := [0]int{}
+
+    // 1. Option[Shape]: consts, switch, ?, or, ==
+    a1 := try_shape(C_NONE) or -1
+    a2 := try_shape(C_PT) or -1
+    a3 := try_shape(C_CIR) or -1
+    eq_shape := (C_NONE == None) && (C_PT == Some(Shape.Point)) && (C_PT != C_NONE)
+
+    // 2. Option[ref T] & Option[weak T]: upgrade, ?, or, ==
+    r1 := try_ref(own w0.upgrade()) or -1
+    r2 := try_ref(own None) or -1
+    eq_ref := (Some(r0.clone()) == Some(ref(42))) && (Some(r0.clone()) != none_ref())
+
+    // 3. Option[[]T]: Some(empty) must NOT be confused with None!
+    empty_list := [..]int{}
+    v_none := use_view_opt(None)
+    v_empty_arr := use_view_opt(Some(empty_arr))
+    v_empty_slice := use_view_opt(Some(arr[1..1]))
+    v_empty_list := use_view_opt(Some(empty_list))
+    v_nonempty := use_view_opt(Some(arr))
+    eq_view := (some_view(empty_arr) != none_view()) && (some_view(empty_arr) == some_view(arr[0..0]))
+
+    // 4. Option[fn ...]: Some(fn) and None
+    f_some := use_fn_opt(Some(inc), 9)
+    f_none := use_fn_opt(None, 9)
+
+    // 5. Owned niche enum: move-out via ?, list.pop(), clone, drop
+    mut bag := [..]int{}
+    bag.push(1)
+    bag.push(2)
+    bag.push(3)
+    mut items := [..]OwnedItem{}
+    items.push(OwnedItem.Bag(bag))
+    items.push(OwnedItem.Empty)
+    mut items_copy := items.clone()
+    pop1 := try_owned_item(own items.pop()) or -1
+    pop2 := try_owned_item(own items.pop()) or -1
+    pop3 := try_owned_item(own items.pop()) or -1
+    pop_copy := try_owned_item(own items_copy.pop()) or -1
+
+    env.out.print(\"{a1},{a2},{a3},{eq_shape} {r1},{r2},{eq_ref} {v_none},{v_empty_arr},{v_empty_slice},{v_empty_list},{v_nonempty},{eq_view} {f_some},{f_none} {pop1},{pop2},{pop3},{pop_copy}\")
+}
+";
+
+#[test]
+fn option_niches_sizeof_and_semantics_all_types() {
+    let mut c = super::compile_m3_to_c("option_niches.pk", OPTION_NICHES_PROGRAM, false);
+    assert!(
+        !c.contains("proto_rt_opt_e0_Shape"),
+        "Option[Shape] must not emit a wrapper typedef:\n{c}"
+    );
+    assert!(
+        !c.contains("proto_rt_opt_ref_"),
+        "Option[ref T] must not emit a wrapper typedef:\n{c}"
+    );
+    assert!(
+        !c.contains("proto_rt_opt_weak_"),
+        "Option[weak T] must not emit a wrapper typedef:\n{c}"
+    );
+    assert!(
+        !c.contains("proto_rt_opt_view_"),
+        "Option[[]T] must not emit a wrapper typedef:\n{c}"
+    );
+    assert!(
+        !c.contains("proto_rt_opt_fn_"),
+        "Option[fn ...] must not emit a wrapper typedef:\n{c}"
+    );
+
+    // Compile-time layout proofs checked by clang.
+    c.push_str(
+        "\n_Static_assert(sizeof(proto_ty_WrapOptShape) == sizeof(proto_ty_WrapShape), \"sizeof(Option[Shape]) == sizeof(Shape)\");\n\
+         _Static_assert(sizeof(proto_ty_WrapOptRef) == sizeof(void *), \"sizeof(Option[ref T]) == sizeof(void *)\");\n\
+         _Static_assert(sizeof(proto_ty_WrapOptWeak) == sizeof(void *), \"sizeof(Option[weak T]) == sizeof(void *)\");\n\
+         _Static_assert(sizeof(proto_ty_WrapOptView) == sizeof(proto_ty_WrapView), \"sizeof(Option[[]T]) == sizeof([]T)\");\n\
+         _Static_assert(sizeof(proto_ty_WrapOptFn) == sizeof(proto_ty_WrapFn), \"sizeof(Option[fn]) == sizeof(fn)\");\n\
+         _Static_assert(sizeof(((proto_ty_Shape *)0)->tag) == sizeof(uint8_t), \"enum tag fits in uint8_t\");\n",
+    );
+
+    let Some(out) = super::build_and_run_c_mode("option-niches", &c, true) else {
+        return;
+    };
+    assert!(
+        out.status.success(),
+        "option_niches failed:\nstderr: {}\nC:\n{c}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "-1,1,40,true 42,-1,true -1,0,0,0,2,true 10,-1 0,3,-1,0\n"
+    );
+}
+
+#[test]
+fn measure_shape_area_o2_instructions() {
+    if !super::clang_available() {
+        return;
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/run/39_match_nested_patterns.pk");
+    let src = std::fs::read_to_string(&path).expect("read 39_match_nested_patterns.pk");
+    let (c, _) = super::compile_to_c_proved("39_match_nested_patterns.pk", &src);
+    let exposed = c.replace(
+        "static intptr_t proto_fn_shape_area(",
+        "intptr_t proto_fn_shape_area(",
+    );
+    let dir = std::env::temp_dir().join(format!(
+        "proto-shape-bench-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let c_path = dir.join("shape.c");
+    let s_path = dir.join("shape.s");
+    std::fs::write(&c_path, &exposed).expect("write shape.c");
+    let status = std::process::Command::new("clang")
+        .args(["-std=c11", "-O2", "-fno-strict-aliasing", "-S"])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&s_path)
+        .status()
+        .expect("run clang -S");
+    assert!(status.success(), "clang -O2 -S failed");
+    let asm = std::fs::read_to_string(&s_path).expect("read shape.s");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut in_fn = false;
+    let mut insns = Vec::new();
+    for line in asm.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("_proto_fn_shape_area:")
+            || trimmed.starts_with("proto_fn_shape_area:")
+        {
+            in_fn = true;
+            continue;
+        }
+        if in_fn {
+            if trimmed.starts_with(".cfi_endproc") || trimmed.starts_with(".size") {
+                break;
+            }
+            if trimmed.is_empty()
+                || trimmed.starts_with('.')
+                || trimmed.starts_with(';')
+                || trimmed.starts_with("//")
+                || trimmed.starts_with('#')
+                || trimmed.ends_with(':')
+                || !line.starts_with('\t')
+            {
+                continue;
+            }
+            insns.push(trimmed.to_string());
+        }
+    }
+    eprintln!("shape_area -O2 (with checks): {} instructions", insns.len());
+    assert!(
+        !insns.is_empty() && insns.len() <= 34,
+        "expected shape_area -O2 <= 34 instructions with checks on, got {}:\n{}",
+        insns.len(),
+        insns.join("\n")
+    );
+}

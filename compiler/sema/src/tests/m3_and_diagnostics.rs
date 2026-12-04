@@ -371,4 +371,13 @@ fn shape_area(o: Option[Shape]) -> int {
         tuple_err.contains("there are no tuples; use a struct"),
         "{tuple_err}"
     );
+
+    let closure_fix = check_single_error(
+        "fn run(f: mut fn()) { f() }\nfn main() {\n    mut x := 0\n    run(() => { x = 9 })\n    _ := x\n}\n",
+    );
+    assert!(
+        closure_fix.contains("write `mut () => { x = 9 }`")
+            && !closure_fix.contains("mut (...) => ..."),
+        "{closure_fix}"
+    );
 }

@@ -642,6 +642,7 @@ fn contains_compiler_made_name(text: &str) -> Option<&'static str> {
         "const#",
         "global#",
         "__closure_",
+        "__global_init_",
         "proto_fn_",
         "proto_rt_",
         "proto_ty_",
@@ -656,24 +657,27 @@ fn contains_compiler_made_name(text: &str) -> Option<&'static str> {
 fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
     let mut violations = Vec::new();
 
-    // 1. Check every `proto report` output across `tests/run/*.pk`.
+    // 1. Check every `proto report` and `proto report --short` output across `tests/run/*.pk`.
     let run_files = collect_pk_files(&corpus_dir("run")).expect("collect tests/run/*.pk");
     for path in &run_files {
-        let out = Command::new(env!("CARGO_BIN_EXE_proto"))
-            .args(["report"])
-            .arg(path)
-            .output()
-            .expect("invoke proto report");
-        let combined = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        if let Some(marker) = contains_compiler_made_name(&combined) {
-            violations.push(format!(
-                "{}: `proto report` leaked compiler-made name `{marker}`:\n{combined}",
-                path.display()
-            ));
+        for report_args in [&["report"][..], &["report", "--short"][..]] {
+            let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+                .args(report_args)
+                .arg(path)
+                .output()
+                .expect("invoke proto report");
+            let combined = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if let Some(marker) = contains_compiler_made_name(&combined) {
+                violations.push(format!(
+                    "{}: `proto {}` leaked compiler-made name `{marker}`:\n{combined}",
+                    path.display(),
+                    report_args.join(" ")
+                ));
+            }
         }
     }
 

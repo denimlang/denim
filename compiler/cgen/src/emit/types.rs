@@ -3,9 +3,38 @@
 use proto_mir::{EnumId, MirFnParamType, MirType, ParamMode};
 use proto_sema::{FnId, IntKind, StructId};
 
-use crate::c_ast::{CType, CTypedef, CTypedefKind};
+use crate::c_ast::{CExpr, CInit, CType, CTypedef, CTypedefKind};
 
 use super::Emitter;
+
+/// Representation of `Option[T]` in generated C11.
+/// Every niche layout represents `None` as all-zero bytes (`NULL` or `.tag == 0`),
+/// so zero-initialized structs, arrays, locals, and moved-from slots are automatically `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OptionLayout {
+    /// `Option[ref T]` or `Option[weak T]`: bare RC pointer (`None` is `NULL`).
+    NullPtr,
+    /// `Option[[]T]`: bare view struct (`None` has `.data == NULL`).
+    NullView,
+    /// `Option[fn ...]`: bare closure struct (`None` has `.fn == NULL`).
+    NullFn,
+    /// `Option[E]` for enum `E`: bare `proto_ty_E` (`None` is `.tag == 0`; variants are `1..=N`).
+    EnumNiche(EnumId),
+    /// General `Option[T]`: tagged union `{ uint8_t tag; union { ... } data; }`.
+    Tagged,
+}
+
+/// Smallest unsigned integer type that fits `variant_count` enum tags plus a spare niche tag
+/// (`uint8_t` up to 255 variants, `uint16_t` up to 65,535, `uint32_t` otherwise).
+pub(super) const fn enum_tag_kind(variant_count: usize) -> IntKind {
+    if variant_count <= 255 {
+        IntKind::U8
+    } else if variant_count <= 65_535 {
+        IntKind::U16
+    } else {
+        IntKind::U32
+    }
+}
 
 impl Emitter<'_> {
     pub(super) fn ensure_struct_declared(&mut self, sid: StructId) {
@@ -49,10 +78,116 @@ impl Emitter<'_> {
             }
             union_members.push((format!("v_{v_idx}"), fields));
         }
+        let tag_kind = enum_tag_kind(variants_mir.len());
         self.typedefs.push(CTypedef {
             name,
-            kind: CTypedefKind::ForwardTaggedUnion(union_members),
+            kind: CTypedefKind::ForwardTaggedUnion {
+                tag_kind,
+                variants: union_members,
+            },
         });
+    }
+
+    pub(super) fn enum_tag_kind_of(&self, eid: EnumId) -> IntKind {
+        enum_tag_kind(self.mir.enums[eid.0].variants.len())
+    }
+
+    pub(super) fn option_layout(&self, inner: &MirType) -> OptionLayout {
+        match inner {
+            MirType::Ref { .. } | MirType::Weak { .. } => OptionLayout::NullPtr,
+            MirType::View { .. } => OptionLayout::NullView,
+            MirType::Fn { .. } => OptionLayout::NullFn,
+            MirType::Enum(eid) => OptionLayout::EnumNiche(*eid),
+            _ => OptionLayout::Tagged,
+        }
+    }
+
+    pub(super) fn ensure_empty_view_sentinel(&mut self, elem_ty: &MirType) -> String {
+        let name = format!("proto_rt_empty_{}", self.type_mangle(elem_ty));
+        if self.declared_empty_sentinels.insert(name.clone()) {
+            let elem_c = self.lower_type(elem_ty);
+            if matches!(elem_c, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_)) {
+                self.needs_stddef_h = true;
+            }
+            self.empty_sentinels.push((name.clone(), elem_c));
+        }
+        name
+    }
+
+    pub(super) fn emit_option_some_expr(&mut self, opt_ty: &MirType, val_c: CExpr) -> CExpr {
+        let MirType::Option(inner) = opt_ty else {
+            unreachable!("expected Option type");
+        };
+        match self.option_layout(inner) {
+            OptionLayout::NullPtr
+            | OptionLayout::NullView
+            | OptionLayout::NullFn
+            | OptionLayout::EnumNiche(_) => val_c,
+            OptionLayout::Tagged => {
+                let c_ty = self.lower_type(opt_ty);
+                CExpr::CompoundLit {
+                    ty: c_ty,
+                    init: Box::new(CInit::StructFields(vec![
+                        ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::U8))),
+                        (
+                            "data".to_string(),
+                            CInit::StructFields(vec![(
+                                "some".to_string(),
+                                CInit::StructFields(vec![("f_0".to_string(), CInit::Expr(val_c))]),
+                            )]),
+                        ),
+                    ])),
+                }
+            }
+        }
+    }
+
+    pub(super) fn emit_option_none_expr(&mut self, opt_ty: &MirType) -> CExpr {
+        let MirType::Option(inner) = opt_ty else {
+            unreachable!("expected Option type");
+        };
+        let c_ty = self.lower_type(opt_ty);
+        match self.option_layout(inner) {
+            OptionLayout::NullPtr => {
+                self.needs_stddef_h = true;
+                CExpr::Ident("NULL".to_string())
+            }
+            OptionLayout::NullView => {
+                self.needs_stddef_h = true;
+                CExpr::CompoundLit {
+                    ty: c_ty,
+                    init: Box::new(CInit::StructFields(vec![
+                        ("data".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+                        ("len".to_string(), CInit::Expr(CExpr::IntLit(0, IntKind::Int))),
+                    ])),
+                }
+            }
+            OptionLayout::NullFn => {
+                self.needs_stddef_h = true;
+                CExpr::CompoundLit {
+                    ty: c_ty,
+                    init: Box::new(CInit::StructFields(vec![
+                        ("fn".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+                        ("env".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+                        ("drop".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+                    ])),
+                }
+            }
+            OptionLayout::EnumNiche(enum_id) => CExpr::CompoundLit {
+                ty: c_ty,
+                init: Box::new(CInit::StructFields(vec![(
+                    "tag".to_string(),
+                    CInit::Expr(CExpr::IntLit(0, self.enum_tag_kind_of(enum_id))),
+                )])),
+            },
+            OptionLayout::Tagged => CExpr::CompoundLit {
+                ty: c_ty,
+                init: Box::new(CInit::StructFields(vec![(
+                    "tag".to_string(),
+                    CInit::Expr(CExpr::IntLit(0, IntKind::U8)),
+                )])),
+            },
+        }
     }
 
     pub(super) fn ensure_marker_type(&mut self, name: &str) {
@@ -228,13 +363,27 @@ impl Emitter<'_> {
     }
 
     fn lower_option_type(&mut self, ty: &MirType, inner: &MirType) -> CType {
-        let inner_c = self.lower_type(inner);
-        let members = if *inner == MirType::Void {
-            Vec::new()
-        } else {
-            vec![("some".to_string(), vec![("f_0".to_string(), inner_c)])]
-        };
-        self.ensure_named_typedef(ty, CTypedefKind::TaggedUnion(members))
+        match self.option_layout(inner) {
+            OptionLayout::NullPtr
+            | OptionLayout::NullView
+            | OptionLayout::NullFn
+            | OptionLayout::EnumNiche(_) => self.lower_type(inner),
+            OptionLayout::Tagged => {
+                let inner_c = self.lower_type(inner);
+                let members = if *inner == MirType::Void {
+                    Vec::new()
+                } else {
+                    vec![("some".to_string(), vec![("f_0".to_string(), inner_c)])]
+                };
+                self.ensure_named_typedef(
+                    ty,
+                    CTypedefKind::TaggedUnion {
+                        tag_kind: IntKind::U8,
+                        variants: members,
+                    },
+                )
+            }
+        }
     }
 
     fn lower_result_type(&mut self, ty: &MirType, ok: &MirType, err: &MirType) -> CType {
@@ -247,7 +396,13 @@ impl Emitter<'_> {
         if *err != MirType::Void {
             members.push(("err".to_string(), vec![("f_0".to_string(), err_c)]));
         }
-        self.ensure_named_typedef(ty, CTypedefKind::TaggedUnion(members))
+        self.ensure_named_typedef(
+            ty,
+            CTypedefKind::TaggedUnion {
+                tag_kind: IntKind::U8,
+                variants: members,
+            },
+        )
     }
 
     fn lower_fn_type(&mut self, ty: &MirType, params: &[MirFnParamType], ret: &MirType) -> CType {

@@ -250,10 +250,18 @@ impl<'a> Checker<'a> {
 
         if mutates_capture && !closure.is_mut {
             let cap_name = first_mut_cap.as_deref().unwrap_or("its capture");
-            let fix_preview = if closure.is_own {
-                "write `mut own (...) => ...`"
+            let raw = self.slice(closure.span).trim();
+            let fix_preview = if raw.is_empty() {
+                "add `mut` before the closure".to_string()
+            } else if raw.contains('\n') {
+                let head = raw.lines().next().unwrap_or("").trim_end();
+                if head.ends_with('{') {
+                    format!("write `mut {head} ... }}`")
+                } else {
+                    format!("write `mut {head} ...`")
+                }
             } else {
-                "write `mut (...) => ...`"
+                format!("write `mut {raw}`")
             };
             self.errors.push(
                 SemaError::new(

@@ -704,3 +704,63 @@ fn main(env: Env) {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn report_names_closures_by_line_not_internal_name() {
+    let dir = std::env::temp_dir().join(format!(
+        "proto-driver-report-closure-name-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("create temp dir");
+
+    let path = dir.join("closure_report.pk");
+    let src = "\
+fn apply(x: int, f: fn(int) -> int) -> int {
+    return f(x)
+}
+
+fn main(env: Env) {
+    r := apply(10, (x: int) => x * x)
+    env.out.print(\"{r}\")
+}
+";
+    fs::write(&path, src).expect("write closure_report.pk");
+
+    let short_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .current_dir(&dir)
+        .args(["report", "--short", "closure_report.pk"])
+        .output()
+        .expect("invoke proto report --short");
+    assert!(
+        short_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&short_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&short_out.stdout);
+    assert!(
+        stdout.contains("the closure on line 6"),
+        "expected `the closure on line 6` in --short report:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("__closure_"),
+        "report leaked internal closure name:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("fn the closure"),
+        "closure heading should not have redundant `fn ` prefix:\n{stdout}"
+    );
+
+    let full_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .current_dir(&dir)
+        .args(["report", "closure_report.pk"])
+        .output()
+        .expect("invoke proto report");
+    assert!(full_out.status.success());
+    let full_stdout = String::from_utf8_lossy(&full_out.stdout);
+    assert!(
+        !full_stdout.contains("__closure_"),
+        "full report leaked internal closure name:\n{full_stdout}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

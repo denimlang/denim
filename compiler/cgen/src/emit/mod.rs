@@ -56,9 +56,13 @@ pub(super) struct Emitter<'a> {
     pub(super) const_c_names: Vec<String>,
     pub(super) global_c_names: Vec<String>,
     pub(super) referenced_consts: HashSet<ConstId>,
+    pub(super) empty_sentinels: Vec<(String, CType)>,
+    pub(super) declared_empty_sentinels: HashSet<String>,
     /// Active closure context while emitting a closure function body.
     pub(super) cur_is_own_closure: bool,
     pub(super) cur_captures: HashMap<MirLocalId, usize>,
+    /// Stack-allocated capture structs for borrowing closures in the current function.
+    pub(super) cur_extra_locals: Vec<(String, CType)>,
 }
 
 impl<'a> Emitter<'a> {
@@ -113,8 +117,11 @@ impl<'a> Emitter<'a> {
             const_c_names,
             global_c_names,
             referenced_consts: HashSet::new(),
+            empty_sentinels: Vec::new(),
+            declared_empty_sentinels: HashSet::new(),
             cur_is_own_closure: false,
             cur_captures: HashMap::new(),
+            cur_extra_locals: Vec::new(),
         }
     }
 
@@ -193,6 +200,7 @@ impl<'a> Emitter<'a> {
             rc_typedefs: self.rc_typedefs,
             globals,
             mut_globals,
+            empty_sentinels: self.empty_sentinels,
             rt_prototypes: self.rt_prototypes,
             eq_helpers: self.eq_helpers,
             prototypes,
@@ -235,7 +243,7 @@ impl<'a> Emitter<'a> {
                 continue;
             }
             let ty = self.lower_type(&c.ty);
-            let init = self.lower_const_init(&c.init);
+            let init = self.lower_const_init(&c.init, &c.ty);
             globals.push(CGlobal {
                 name: self.const_c_names[c.id.0].clone(),
                 ty,
@@ -396,6 +404,7 @@ impl<'a> Emitter<'a> {
 
         self.cur_is_own_closure = f.is_own_closure;
         self.cur_captures = capture_map;
+        self.cur_extra_locals.clear();
 
         let mut body = Vec::new();
         if uses_env {
@@ -411,6 +420,7 @@ impl<'a> Emitter<'a> {
             });
         }
         self.emit_fn_blocks(f, &referenced_blocks, &live_locals, &mut body);
+        locals.append(&mut self.cur_extra_locals);
 
         self.cur_is_own_closure = false;
         self.cur_captures.clear();
@@ -445,14 +455,23 @@ impl<'a> Emitter<'a> {
                 body.push(CStmt::Label(format!("bb{}", bb.id.0)));
             }
 
-            for stmt in &bb.stmts {
+            let mut stmt_idx = 0;
+            while stmt_idx < bb.stmts.len() {
+                let stmt = &bb.stmts[stmt_idx];
                 match stmt {
                     MirStmt::Assign { line, .. } | MirStmt::Check { line, .. } if *line > 0 => {
                         cur_line = *line;
                     }
                     _ => {}
                 }
+                if let Some(next_stmt) = bb.stmts.get(stmt_idx + 1)
+                    && self.try_emit_fused_checked_arith(f, stmt, next_stmt, live_locals, body)
+                {
+                    stmt_idx += 2;
+                    continue;
+                }
                 self.emit_stmt(f, stmt, cur_line, live_locals, body);
+                stmt_idx += 1;
             }
 
             let next_bb = BlockId(idx + 1);
@@ -550,10 +569,11 @@ pub(super) fn zero_expr_for_type(ty: &CType) -> CExpr {
 }
 
 pub(super) fn alloc_err_expr(res_c_ty: CType) -> CExpr {
+    // `Err(AllocError.OutOfMemory)`: Result Err tag = 1, Enum variant 0 C tag = 1.
     CExpr::CompoundLit {
         ty: res_c_ty,
         init: Box::new(CInit::StructFields(vec![
-            ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::I32))),
+            ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::U8))),
             (
                 "data".to_string(),
                 CInit::StructFields(vec![(
@@ -562,7 +582,7 @@ pub(super) fn alloc_err_expr(res_c_ty: CType) -> CExpr {
                         "f_0".to_string(),
                         CInit::StructFields(vec![(
                             "tag".to_string(),
-                            CInit::Expr(CExpr::IntLit(0, IntKind::I32)),
+                            CInit::Expr(CExpr::IntLit(1, IntKind::U8)),
                         )]),
                     )]),
                 )]),

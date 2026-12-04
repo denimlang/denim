@@ -15,7 +15,7 @@ mod summary;
 
 use std::collections::{BTreeMap, HashSet};
 
-use proto_mir::{CheckKind, MirModule, MirStmt, Span, TypeOwner};
+use proto_mir::{CheckKind, MirModule, MirStmt, Span};
 use proto_sema::FnId;
 
 pub use summary::{FnSummary, ParamNeed, ParamWriteEffect, ReachableSummary};
@@ -218,11 +218,7 @@ pub fn prove_module_with_summaries(
     let fn_names: Vec<String> = mir
         .functions
         .iter()
-        .map(|f| match f.owner {
-            Some(TypeOwner::Struct(sid)) => format!("{}.{}", mir.structs[sid.0].name, f.name),
-            Some(TypeOwner::Enum(eid)) => format!("{}.{}", mir.enums[eid.0].name, f.name),
-            None => f.name.clone(),
-        })
+        .map(|f| f.display_name(&mir.structs, &mir.enums))
         .collect();
 
     // Split borrow by temporarily taking `functions` out of `mir` while `analyze` reads

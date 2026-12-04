@@ -8,6 +8,7 @@ use proto_sema::IntKind;
 
 use crate::c_ast::{CBitOp, CCmpOp, CDivOp, CExpr, CInit, CShiftOp, CWrapOp};
 
+use super::types::OptionLayout;
 use super::{Emitter, field_access};
 
 impl Emitter<'_> {
@@ -88,24 +89,13 @@ impl Emitter<'_> {
             | Rvalue::OptionNone
             | Rvalue::ResultOk(_)
             | Rvalue::ResultErr(_) => self.emit_aggregate_rvalue(f, rv, dest_ty),
-            Rvalue::ReadTag(place) => field_access(self.emit_place(f, place), "tag"),
+            Rvalue::ReadTag(place) => self.emit_read_tag(f, place),
             Rvalue::ReadPayload {
                 place,
                 kind,
                 field_idx,
                 move_out,
-            } => {
-                let payload_expr = self.emit_payload_field(f, place, kind, *field_idx);
-                if *move_out && self.mir.needs_drop(dest_ty) {
-                    let move_fn = self.ensure_move_helper(dest_ty);
-                    CExpr::Call {
-                        callee: move_fn,
-                        args: vec![CExpr::AddrOf(Box::new(payload_expr))],
-                    }
-                } else {
-                    payload_expr
-                }
-            }
+            } => self.emit_read_payload(f, place, kind, *field_idx, *move_out, dest_ty),
             Rvalue::AddrOfPayload {
                 place,
                 kind,
@@ -223,15 +213,14 @@ impl Emitter<'_> {
         line: u32,
     ) -> CExpr {
         match rv {
-            Rvalue::ArrayToView { place, len, .. } => {
+            Rvalue::ArrayToView { place, len, elem_ty } => {
                 let view_ty = self.lower_type(dest_ty);
-                let arr_expr = self.emit_place(f, place);
-                let data_field = field_access(arr_expr, "data");
                 let data_init = if *len == 0 {
-                    self.needs_stddef_h = true;
-                    CInit::Expr(CExpr::Ident("NULL".to_string()))
+                    let sentinel = self.ensure_empty_view_sentinel(elem_ty);
+                    CInit::Expr(CExpr::AddrOf(Box::new(CExpr::Ident(sentinel))))
                 } else {
-                    CInit::Expr(data_field)
+                    let arr_expr = self.emit_place(f, place);
+                    CInit::Expr(field_access(arr_expr, "data"))
                 };
                 CExpr::CompoundLit {
                     ty: view_ty,
@@ -247,13 +236,29 @@ impl Emitter<'_> {
                     ])),
                 }
             }
-            Rvalue::ListToView { place, .. } => {
+            Rvalue::ListToView { place, elem_ty } => {
                 let view_ty = self.lower_type(dest_ty);
                 let list_expr = self.emit_place(f, place);
+                let data_f = field_access(list_expr.clone(), "data");
+                let sentinel = self.ensure_empty_view_sentinel(elem_ty);
+                self.needs_stddef_h = true;
                 CExpr::CompoundLit {
                     ty: view_ty,
                     init: Box::new(CInit::StructFields(vec![
-                        ("data".to_string(), CInit::Expr(field_access(list_expr.clone(), "data"))),
+                        (
+                            "data".to_string(),
+                            CInit::Expr(CExpr::Ternary {
+                                cond: Box::new(CExpr::Cmp {
+                                    op: CCmpOp::NotEq,
+                                    lhs: Box::new(data_f.clone()),
+                                    rhs: Box::new(CExpr::Ident("NULL".to_string())),
+                                }),
+                                then_expr: Box::new(data_f),
+                                else_expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(
+                                    sentinel,
+                                )))),
+                            }),
+                        ),
                         ("len".to_string(), CInit::Expr(field_access(list_expr, "len"))),
                     ])),
                 }
@@ -367,15 +372,16 @@ impl Emitter<'_> {
         let Rvalue::Slice {
             place,
             container,
+            elem_ty,
             start,
             end,
             inclusive,
-            ..
         } = rv
         else {
             unreachable!("only Slice dispatched here");
         };
         let view_ty = self.lower_type(dest_ty);
+        let empty_sentinel = self.ensure_empty_view_sentinel(elem_ty);
         self.needs_stddef_h = true;
         let data_ptr = match container {
             IndexContainer::FixedArray(0) => CExpr::Ident("NULL".to_string()),
@@ -389,6 +395,7 @@ impl Emitter<'_> {
         CExpr::SliceConstruct {
             view_ty,
             data_ptr: Box::new(data_ptr),
+            empty_sentinel,
             start: Box::new(start_c),
             end: Box::new(end_c),
             inclusive: *inclusive,
@@ -601,34 +608,15 @@ impl Emitter<'_> {
     ) -> CExpr {
         match rv {
             Rvalue::OptionSome(val) => {
-                let opt_ty = self.lower_type(dest_ty);
                 let val_c = self.emit_operand(f, val);
-                CExpr::CompoundLit {
-                    ty: opt_ty,
-                    init: Box::new(CInit::StructFields(vec![
-                        ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::Int))),
-                        (
-                            "data".to_string(),
-                            CInit::StructFields(vec![(
-                                "some".to_string(),
-                                CInit::StructFields(vec![("f_0".to_string(), CInit::Expr(val_c))]),
-                            )]),
-                        ),
-                    ])),
-                }
+                self.emit_option_some_expr(dest_ty, val_c)
             }
-            Rvalue::OptionNone => CExpr::CompoundLit {
-                ty: self.lower_type(dest_ty),
-                init: Box::new(CInit::StructFields(vec![(
-                    "tag".to_string(),
-                    CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
-                )])),
-            },
+            Rvalue::OptionNone => self.emit_option_none_expr(dest_ty),
             Rvalue::ResultOk(opt_val) => {
                 let res_ty = self.lower_type(dest_ty);
                 let mut fields = vec![(
                     "tag".to_string(),
-                    CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
+                    CInit::Expr(CExpr::IntLit(0, IntKind::U8)),
                 )];
                 if let Some(val) = opt_val {
                     let val_c = self.emit_operand(f, val);
@@ -651,7 +639,7 @@ impl Emitter<'_> {
                 CExpr::CompoundLit {
                     ty: res_ty,
                     init: Box::new(CInit::StructFields(vec![
-                        ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::Int))),
+                        ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::U8))),
                         (
                             "data".to_string(),
                             CInit::StructFields(vec![(
@@ -666,6 +654,72 @@ impl Emitter<'_> {
         }
     }
 
+    fn emit_read_tag(&mut self, f: &MirFn, place: &Place) -> CExpr {
+        let base = self.emit_place(f, place);
+        if let MirType::Option(inner) = &place.ty {
+            match self.option_layout(inner) {
+                OptionLayout::NullPtr => {
+                    self.needs_stddef_h = true;
+                    return CExpr::IntCast {
+                        to: IntKind::Int,
+                        expr: Box::new(CExpr::Cmp {
+                            op: CCmpOp::NotEq,
+                            lhs: Box::new(base),
+                            rhs: Box::new(CExpr::Ident("NULL".to_string())),
+                        }),
+                    };
+                }
+                OptionLayout::NullView => {
+                    self.needs_stddef_h = true;
+                    return CExpr::IntCast {
+                        to: IntKind::Int,
+                        expr: Box::new(CExpr::Cmp {
+                            op: CCmpOp::NotEq,
+                            lhs: Box::new(field_access(base, "data")),
+                            rhs: Box::new(CExpr::Ident("NULL".to_string())),
+                        }),
+                    };
+                }
+                OptionLayout::NullFn => {
+                    self.needs_stddef_h = true;
+                    return CExpr::IntCast {
+                        to: IntKind::Int,
+                        expr: Box::new(CExpr::Cmp {
+                            op: CCmpOp::NotEq,
+                            lhs: Box::new(field_access(base, "fn")),
+                            rhs: Box::new(CExpr::Ident("NULL".to_string())),
+                        }),
+                    };
+                }
+                OptionLayout::EnumNiche(enum_id) => {
+                    return CExpr::IntCast {
+                        to: IntKind::Int,
+                        expr: Box::new(CExpr::Cmp {
+                            op: CCmpOp::NotEq,
+                            lhs: Box::new(field_access(base, "tag")),
+                            rhs: Box::new(CExpr::IntLit(0, self.enum_tag_kind_of(enum_id))),
+                        }),
+                    };
+                }
+                OptionLayout::Tagged => {}
+            }
+        }
+        let tag_expr = field_access(base, "tag");
+        if matches!(place.ty, MirType::Enum(_)) {
+            // Enum tags in C are 1-based (`1..=N`) so `0` is reserved for `Option[E]` `None`.
+            return CExpr::WrapArith {
+                op: CWrapOp::Sub,
+                kind: IntKind::Int,
+                lhs: Box::new(CExpr::IntCast {
+                    to: IntKind::Int,
+                    expr: Box::new(tag_expr),
+                }),
+                rhs: Box::new(CExpr::IntLit(1, IntKind::Int)),
+            };
+        }
+        tag_expr
+    }
+
     fn emit_enum_lit_rvalue(
         &mut self,
         f: &MirFn,
@@ -675,11 +729,12 @@ impl Emitter<'_> {
         dest_ty: &MirType,
     ) -> CExpr {
         let enum_ty = self.lower_type(dest_ty);
+        let tag_kind = self.enum_tag_kind_of(enum_id);
         let mut fields = vec![(
             "tag".to_string(),
             CInit::Expr(CExpr::IntLit(
-                i128::try_from(variant_idx).unwrap_or(0),
-                IntKind::Int,
+                i128::try_from(variant_idx + 1).unwrap_or(1),
+                tag_kind,
             )),
         )];
         if !args.is_empty() {
@@ -708,6 +763,26 @@ impl Emitter<'_> {
         }
     }
 
+    fn emit_read_payload(
+        &mut self,
+        f: &MirFn,
+        place: &Place,
+        kind: &PayloadKind,
+        field_idx: usize,
+        move_out: bool,
+        dest_ty: &MirType,
+    ) -> CExpr {
+        let payload_expr = self.emit_payload_field(f, place, kind, field_idx);
+        if !move_out || !self.mir.needs_drop(dest_ty) {
+            return payload_expr;
+        }
+        let move_fn = self.ensure_move_helper(dest_ty);
+        CExpr::Call {
+            callee: move_fn,
+            args: vec![CExpr::AddrOf(Box::new(payload_expr))],
+        }
+    }
+
     fn emit_payload_field(
         &mut self,
         f: &MirFn,
@@ -716,6 +791,12 @@ impl Emitter<'_> {
         field_idx: usize,
     ) -> CExpr {
         let base = self.emit_place(f, place);
+        if *kind == PayloadKind::OptionSome
+            && let MirType::Option(inner) = &place.ty
+            && self.option_layout(inner) != OptionLayout::Tagged
+        {
+            return base;
+        }
         let data = field_access(base, "data");
         match kind {
             PayloadKind::Enum {

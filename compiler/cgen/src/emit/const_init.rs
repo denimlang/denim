@@ -1,11 +1,12 @@
 //! Lowering of constant initializers (`MirConstInit`) into C11 `CInit` trees.
 
-use proto_mir::{EnumId, MirConstInit};
+use proto_mir::{EnumId, MirConstInit, MirType};
 use proto_sema::IntKind;
 
 use crate::c_ast::{CExpr, CInit};
 
 use super::Emitter;
+use super::types::OptionLayout;
 
 impl Emitter<'_> {
     pub(super) fn str_lit_init(&mut self, s: &str) -> CInit {
@@ -22,16 +23,19 @@ impl Emitter<'_> {
         ])
     }
 
-    pub(super) fn lower_const_init(&mut self, init: &MirConstInit) -> CInit {
+    pub(super) fn lower_const_init(&mut self, init: &MirConstInit, ty: &MirType) -> CInit {
         match init {
             MirConstInit::Int(v, k) => CInit::Expr(CExpr::IntLit(*v, *k)),
             MirConstInit::Bool(b) => CInit::Expr(CExpr::BoolLit(*b)),
             MirConstInit::String(s) => self.str_lit_init(s),
-            MirConstInit::Array { elems, .. } => {
+            MirConstInit::Array { elem_ty, elems } => {
                 if elems.is_empty() {
                     CInit::Zero
                 } else {
-                    let inner = elems.iter().map(|e| self.lower_const_init(e)).collect();
+                    let inner = elems
+                        .iter()
+                        .map(|e| self.lower_const_init(e, elem_ty))
+                        .collect();
                     CInit::StructFields(vec![("data".to_string(), CInit::ArrayElems(inner))])
                 }
             }
@@ -40,12 +44,13 @@ impl Emitter<'_> {
                 if fields.is_empty() {
                     CInit::Zero
                 } else {
-                    let sdef = &self.mir.structs[struct_id.0];
+                    let sdef_fields = self.mir.structs[struct_id.0].fields.clone();
                     let inits = fields
                         .iter()
                         .map(|(idx, f_init)| {
-                            let fname = format!("f_{}", sdef.fields[*idx].name);
-                            (fname, self.lower_const_init(f_init))
+                            let fname = format!("f_{}", sdef_fields[*idx].name);
+                            let fty = &sdef_fields[*idx].ty;
+                            (fname, self.lower_const_init(f_init, fty))
                         })
                         .collect();
                     CInit::StructFields(inits)
@@ -56,50 +61,126 @@ impl Emitter<'_> {
                 variant_idx,
                 args,
             } => self.lower_enum_variant_const_init(*enum_id, *variant_idx, args),
-            MirConstInit::OptionNone => CInit::StructFields(vec![(
-                "tag".to_string(),
-                CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
-            )]),
-            MirConstInit::OptionSome(inner) => CInit::StructFields(vec![
-                ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::Int))),
-                (
-                    "data".to_string(),
-                    CInit::StructFields(vec![(
-                        "some".to_string(),
-                        CInit::StructFields(vec![("f_0".to_string(), self.lower_const_init(inner))]),
-                    )]),
-                ),
-            ]),
+            MirConstInit::OptionNone => self.lower_option_none_const_init(ty),
+            MirConstInit::OptionSome(inner) => self.lower_option_some_const_init(inner, ty),
             MirConstInit::ResultOk(opt_inner) => {
                 let mut fields = vec![(
                     "tag".to_string(),
-                    CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
+                    CInit::Expr(CExpr::IntLit(0, IntKind::U8)),
                 )];
                 if let Some(inner) = opt_inner {
+                    let ok_ty = match ty {
+                        MirType::Result { ok, .. } => ok.as_ref(),
+                        _ => ty,
+                    };
                     fields.push((
                         "data".to_string(),
                         CInit::StructFields(vec![(
                             "ok".to_string(),
                             CInit::StructFields(vec![(
                                 "f_0".to_string(),
-                                self.lower_const_init(inner),
+                                self.lower_const_init(inner, ok_ty),
                             )]),
                         )]),
                     ));
                 }
                 CInit::StructFields(fields)
             }
-            MirConstInit::ResultErr(inner) => CInit::StructFields(vec![
-                ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::Int))),
-                (
-                    "data".to_string(),
-                    CInit::StructFields(vec![(
-                        "err".to_string(),
-                        CInit::StructFields(vec![("f_0".to_string(), self.lower_const_init(inner))]),
-                    )]),
-                ),
-            ]),
+            MirConstInit::ResultErr(inner) => {
+                let err_ty = match ty {
+                    MirType::Result { err, .. } => err.as_ref(),
+                    _ => ty,
+                };
+                CInit::StructFields(vec![
+                    ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::U8))),
+                    (
+                        "data".to_string(),
+                        CInit::StructFields(vec![(
+                            "err".to_string(),
+                            CInit::StructFields(vec![(
+                                "f_0".to_string(),
+                                self.lower_const_init(inner, err_ty),
+                            )]),
+                        )]),
+                    ),
+                ])
+            }
         }
+    }
+
+    fn lower_option_none_const_init(&mut self, ty: &MirType) -> CInit {
+        if let MirType::Option(inner) = ty {
+            match self.option_layout(inner) {
+                OptionLayout::NullPtr => {
+                    self.needs_stddef_h = true;
+                    return CInit::Expr(CExpr::Ident("NULL".to_string()));
+                }
+                OptionLayout::NullView => {
+                    self.needs_stddef_h = true;
+                    return CInit::StructFields(vec![
+                        ("data".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+                        ("len".to_string(), CInit::Expr(CExpr::IntLit(0, IntKind::Int))),
+                    ]);
+                }
+                OptionLayout::NullFn => {
+                    self.needs_stddef_h = true;
+                    return CInit::StructFields(vec![
+                        ("fn".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+                        ("env".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+                        ("drop".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+                    ]);
+                }
+                OptionLayout::EnumNiche(enum_id) => {
+                    return CInit::StructFields(vec![(
+                        "tag".to_string(),
+                        CInit::Expr(CExpr::IntLit(0, self.enum_tag_kind_of(enum_id))),
+                    )]);
+                }
+                OptionLayout::Tagged => {}
+            }
+        }
+        CInit::StructFields(vec![(
+            "tag".to_string(),
+            CInit::Expr(CExpr::IntLit(0, IntKind::U8)),
+        )])
+    }
+
+    fn lower_option_some_const_init(&mut self, inner: &MirConstInit, ty: &MirType) -> CInit {
+        if let MirType::Option(inner_ty) = ty {
+            match self.option_layout(inner_ty) {
+                OptionLayout::NullPtr
+                | OptionLayout::NullView
+                | OptionLayout::NullFn
+                | OptionLayout::EnumNiche(_) => {
+                    return self.lower_const_init(inner, inner_ty);
+                }
+                OptionLayout::Tagged => {
+                    return CInit::StructFields(vec![
+                        ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::U8))),
+                        (
+                            "data".to_string(),
+                            CInit::StructFields(vec![(
+                                "some".to_string(),
+                                CInit::StructFields(vec![(
+                                    "f_0".to_string(),
+                                    self.lower_const_init(inner, inner_ty),
+                                )]),
+                            )]),
+                        ),
+                    ]);
+                }
+            }
+        }
+        CInit::StructFields(vec![
+            ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::U8))),
+            (
+                "data".to_string(),
+                CInit::StructFields(vec![(
+                    "some".to_string(),
+                    CInit::StructFields(vec![("f_0".to_string(), self.lower_const_init(inner, ty))]),
+                )]),
+            ),
+        ])
     }
 
     fn lower_enum_variant_const_init(
@@ -108,19 +189,27 @@ impl Emitter<'_> {
         variant_idx: usize,
         args: &[MirConstInit],
     ) -> CInit {
+        let tag_kind = self.enum_tag_kind_of(enum_id);
         let mut fields = vec![(
             "tag".to_string(),
             CInit::Expr(CExpr::IntLit(
-                i128::try_from(variant_idx).unwrap_or(0),
-                IntKind::Int,
+                i128::try_from(variant_idx + 1).unwrap_or(1),
+                tag_kind,
             )),
         )];
         if !args.is_empty() {
-            let vdef = &self.mir.enums[enum_id.0].variants[variant_idx];
+            let vfields = self.mir.enums[enum_id.0].variants[variant_idx]
+                .fields
+                .clone();
             let v_fields: Vec<(String, CInit)> = args
                 .iter()
                 .enumerate()
-                .map(|(i, a)| (format!("f_{}", vdef.fields[i].name), self.lower_const_init(a)))
+                .map(|(i, a)| {
+                    (
+                        format!("f_{}", vfields[i].name),
+                        self.lower_const_init(a, &vfields[i].ty),
+                    )
+                })
                 .collect();
             fields.push((
                 "data".to_string(),

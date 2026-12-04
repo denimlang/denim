@@ -715,3 +715,90 @@ fn bad() -> int {
     assert!(!errs.is_empty());
     insta::assert_snapshot!(rendered);
 }
+
+#[test]
+fn struct_holding_list_in_option_in_array_is_move_everywhere() {
+    // 1. Sema rejects passing `Bag` without `own` (proves sema sees `Bag` as non-copy).
+    let missing_own_src = "\
+struct Bag {
+    items: [2]Option[[..]int]
+}
+
+fn take(own b: Bag) {
+    _ := b
+}
+
+fn main() {
+    b := Bag{}
+    take(b)
+}
+";
+    let sema_err = proto_sema::check(missing_own_src);
+    assert!(
+        sema_err
+            .errors
+            .iter()
+            .any(|e| e.message.contains("takes ownership of `b`, so mark it `own`")),
+        "expected sema missing-`own` error for Bag, got: {:?}",
+        sema_err.errors
+    );
+    assert!(
+        !sema_err.module.structs[0].is_copy,
+        "HirStruct.is_copy must be false for Bag"
+    );
+
+    // 2. Valid move + use-after-move: verify HIR, MIR (`MirStruct.is_copy`, `mir.is_copy_type`,
+    //    `Operand::Move` emitted by lowering), and `proto-check` (rejects use after move).
+    let use_after_move_src = "\
+struct Bag {
+    items: [2]Option[[..]int]
+}
+
+fn take(own b: Bag) {
+    _ := b
+}
+
+fn main() {
+    b := Bag{}
+    take(own b)
+    take(own b)
+}
+";
+    let sema = proto_sema::check(use_after_move_src);
+    assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
+    assert!(!sema.module.structs[0].is_copy);
+    assert!(!proto_sema::is_copy_type(
+        &proto_sema::Type::Struct(sema.module.structs[0].id),
+        &sema.module.structs,
+        &sema.module.enums,
+    ));
+
+    let mut mir = proto_mir::lower("bag.pk", use_after_move_src, &sema.module);
+    assert!(!mir.structs[0].is_copy, "MirStruct.is_copy must be false");
+    assert!(
+        !mir.is_copy_type(&proto_mir::MirType::Struct(mir.structs[0].id)),
+        "MirModule::is_copy_type must be false for Bag"
+    );
+
+    let main_fn = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "main")
+        .expect("main fn");
+    let has_move_arg = main_fn.blocks.iter().any(|bb| {
+        bb.stmts.iter().any(|stmt| {
+            matches!(
+                stmt,
+                proto_mir::MirStmt::Call { args, .. }
+                    if args.iter().any(|a| matches!(a, proto_mir::Operand::Move(_)))
+            )
+        })
+    });
+    assert!(has_move_arg, "MIR lowering must emit Operand::Move for Bag");
+
+    let errs = check_module(use_after_move_src, &mut mir);
+    assert!(
+        errs.iter().any(|e| e.message.contains("use of moved value `b`")),
+        "proto-check must reject use-after-move for Bag, got: {errs:?}"
+    );
+}

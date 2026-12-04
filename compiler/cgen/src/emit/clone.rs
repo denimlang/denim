@@ -5,6 +5,7 @@ use proto_sema::{IntKind, StructId};
 
 use crate::c_ast::{CCmpOp, CExpr, CFn, CInit, CStmt, CType, CWrapOp};
 
+use super::types::OptionLayout;
 use super::{Emitter, alloc_err_expr, field_access, field_access_ptr, zero_expr_for_type};
 
 impl Emitter<'_> {
@@ -361,43 +362,102 @@ impl Emitter<'_> {
         out_id: CExpr,
         body: &mut Vec<CStmt>,
     ) {
-        body.push(CStmt::Assign {
-            lhs: CExpr::Deref(Box::new(out_id.clone())),
-            rhs: zero_expr_for_type(c_ty),
-        });
-        if *inner != MirType::Void {
-            let inner_clone = self.ensure_try_clone_val_helper(inner);
-            let src_tag = field_access(src_id.clone(), "tag");
-            let src_val =
-                field_access(field_access(field_access(src_id, "data"), "some"), "f_0");
-            let out_val = field_access(
-                field_access(field_access_ptr(out_id.clone(), "data"), "some"),
-                "f_0",
-            );
-            body.push(CStmt::If {
-                cond: CExpr::Cmp {
-                    op: CCmpOp::Eq,
-                    lhs: Box::new(src_tag),
-                    rhs: Box::new(CExpr::IntLit(1, IntKind::I32)),
-                },
-                then_body: vec![
-                    CStmt::If {
-                        cond: CExpr::BoolNot(Box::new(CExpr::Call {
-                            callee: inner_clone,
-                            args: vec![src_val, CExpr::AddrOf(Box::new(out_val))],
-                        })),
-                        then_body: vec![CStmt::Return(Some(CExpr::BoolLit(false)))],
+        let opt_ty = MirType::Option(Box::new(inner.clone()));
+        match self.option_layout(inner) {
+            OptionLayout::NullPtr => {
+                self.needs_stddef_h = true;
+                let inner_clone = self.ensure_try_clone_val_helper(inner);
+                body.push(CStmt::If {
+                    cond: CExpr::Cmp {
+                        op: CCmpOp::Eq,
+                        lhs: Box::new(src_id.clone()),
+                        rhs: Box::new(CExpr::Ident("NULL".to_string())),
+                    },
+                    then_body: vec![
+                        CStmt::Assign {
+                            lhs: CExpr::Deref(Box::new(out_id.clone())),
+                            rhs: CExpr::Ident("NULL".to_string()),
+                        },
+                        CStmt::Return(Some(CExpr::BoolLit(true))),
+                    ],
+                    else_body: Vec::new(),
+                });
+                body.push(CStmt::Return(Some(CExpr::Call {
+                    callee: inner_clone,
+                    args: vec![src_id, out_id],
+                })));
+            }
+            OptionLayout::EnumNiche(enum_id) => {
+                let tag_kind = self.enum_tag_kind_of(enum_id);
+                let none_expr = self.emit_option_none_expr(&opt_ty);
+                let inner_clone = self.ensure_try_clone_val_helper(inner);
+                body.push(CStmt::If {
+                    cond: CExpr::Cmp {
+                        op: CCmpOp::Eq,
+                        lhs: Box::new(field_access(src_id.clone(), "tag")),
+                        rhs: Box::new(CExpr::IntLit(0, tag_kind)),
+                    },
+                    then_body: vec![
+                        CStmt::Assign {
+                            lhs: CExpr::Deref(Box::new(out_id.clone())),
+                            rhs: none_expr,
+                        },
+                        CStmt::Return(Some(CExpr::BoolLit(true))),
+                    ],
+                    else_body: Vec::new(),
+                });
+                body.push(CStmt::Return(Some(CExpr::Call {
+                    callee: inner_clone,
+                    args: vec![src_id, out_id],
+                })));
+            }
+            OptionLayout::NullView | OptionLayout::NullFn => {
+                body.push(CStmt::Assign {
+                    lhs: CExpr::Deref(Box::new(out_id)),
+                    rhs: src_id,
+                });
+                body.push(CStmt::Return(Some(CExpr::BoolLit(true))));
+            }
+            OptionLayout::Tagged => {
+                body.push(CStmt::Assign {
+                    lhs: CExpr::Deref(Box::new(out_id.clone())),
+                    rhs: zero_expr_for_type(c_ty),
+                });
+                if *inner != MirType::Void {
+                    let inner_clone = self.ensure_try_clone_val_helper(inner);
+                    let src_tag = field_access(src_id.clone(), "tag");
+                    let src_val =
+                        field_access(field_access(field_access(src_id, "data"), "some"), "f_0");
+                    let out_val = field_access(
+                        field_access(field_access_ptr(out_id.clone(), "data"), "some"),
+                        "f_0",
+                    );
+                    body.push(CStmt::If {
+                        cond: CExpr::Cmp {
+                            op: CCmpOp::Eq,
+                            lhs: Box::new(src_tag),
+                            rhs: Box::new(CExpr::IntLit(1, IntKind::U8)),
+                        },
+                        then_body: vec![
+                            CStmt::If {
+                                cond: CExpr::BoolNot(Box::new(CExpr::Call {
+                                    callee: inner_clone,
+                                    args: vec![src_val, CExpr::AddrOf(Box::new(out_val))],
+                                })),
+                                then_body: vec![CStmt::Return(Some(CExpr::BoolLit(false)))],
+                                else_body: Vec::new(),
+                            },
+                            CStmt::Assign {
+                                lhs: field_access_ptr(out_id, "tag"),
+                                rhs: CExpr::IntLit(1, IntKind::U8),
+                            },
+                        ],
                         else_body: Vec::new(),
-                    },
-                    CStmt::Assign {
-                        lhs: field_access_ptr(out_id, "tag"),
-                        rhs: CExpr::IntLit(1, IntKind::I32),
-                    },
-                ],
-                else_body: Vec::new(),
-            });
+                    });
+                }
+                body.push(CStmt::Return(Some(CExpr::BoolLit(true))));
+            }
         }
-        body.push(CStmt::Return(Some(CExpr::BoolLit(true))));
     }
 
     fn build_try_clone_result_body(
@@ -504,6 +564,7 @@ impl Emitter<'_> {
                 )
             })
             .collect();
+        let tag_kind = self.enum_tag_kind_of(eid);
         for (v_idx, vfields) in &variants {
             if vfields.is_empty() {
                 continue;
@@ -557,8 +618,8 @@ impl Emitter<'_> {
                     op: CCmpOp::Eq,
                     lhs: Box::new(src_tag.clone()),
                     rhs: Box::new(CExpr::IntLit(
-                        i128::try_from(*v_idx).unwrap_or(0),
-                        IntKind::I32,
+                        i128::try_from(*v_idx + 1).unwrap_or(1),
+                        tag_kind,
                     )),
                 },
                 then_body: v_stmts,

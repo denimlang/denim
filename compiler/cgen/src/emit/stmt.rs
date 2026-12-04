@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use proto_mir::{
     BinaryOp, CheckFact, IndexContainer, MirFn, MirLocalId, MirPrintPart, MirStmt, MirType,
-    Operand, Place, PlaceBase, Projection, Rvalue,
+    Operand, Place, PlaceBase, Projection, Rvalue, UnaryOp,
 };
 use proto_sema::IntKind;
 
@@ -16,6 +16,88 @@ use super::liveness::{
 use super::{Emitter, field_access, local_c_name, operand_int_kind};
 
 impl Emitter<'_> {
+    /// Fuses an unproved arithmetic overflow `Check` with the immediately following matching
+    /// `Assign` so a single checked helper call computes both the value and overflow check.
+    pub(super) fn try_emit_fused_checked_arith(
+        &mut self,
+        f: &MirFn,
+        check_stmt: &MirStmt,
+        next_stmt: &MirStmt,
+        live_locals: &HashSet<MirLocalId>,
+        out: &mut Vec<CStmt>,
+    ) -> bool {
+        let MirStmt::Check {
+            line,
+            fact,
+            proved: false,
+            ..
+        } = check_stmt
+        else {
+            return false;
+        };
+        let MirStmt::Assign { place, rvalue, .. } = next_stmt else {
+            return false;
+        };
+        if place_indexes_zero_array(place) {
+            return false;
+        }
+        let call = match (fact.as_ref(), rvalue.as_ref()) {
+            (
+                CheckFact::ArithNoOverflow { op, kind, lhs, rhs },
+                Rvalue::Binary {
+                    op: op2,
+                    lhs: lhs2,
+                    rhs: rhs2,
+                    result_ty,
+                    ..
+                },
+            ) if op == op2 && lhs == lhs2 && rhs == rhs2 && *result_ty == MirType::Int(*kind) => {
+                let (prefix, helper) = match op {
+                    BinaryOp::Add => ("proto_rt_check_add", RuntimeHelper::CheckAdd(*kind)),
+                    BinaryOp::Sub => ("proto_rt_check_sub", RuntimeHelper::CheckSub(*kind)),
+                    BinaryOp::Mul => ("proto_rt_check_mul", RuntimeHelper::CheckMul(*kind)),
+                    _ => return false,
+                };
+                self.helpers.insert(helper);
+                CExpr::Call {
+                    callee: format!("{prefix}_{}", kind.name()),
+                    args: vec![
+                        self.emit_operand(f, lhs),
+                        self.emit_operand(f, rhs),
+                        CExpr::StringLit(self.mir.file_name.clone()),
+                        CExpr::IntLit(i128::from(*line), IntKind::I32),
+                    ],
+                }
+            }
+            (
+                CheckFact::NegNoOverflow { kind, operand },
+                Rvalue::Unary {
+                    op: UnaryOp::Neg,
+                    operand: op2,
+                    ty,
+                },
+            ) if operand == op2 && *ty == MirType::Int(*kind) => {
+                self.helpers.insert(RuntimeHelper::CheckNeg(*kind));
+                CExpr::Call {
+                    callee: format!("proto_rt_check_neg_{}", kind.name()),
+                    args: vec![
+                        self.emit_operand(f, operand),
+                        CExpr::StringLit(self.mir.file_name.clone()),
+                        CExpr::IntLit(i128::from(*line), IntKind::I32),
+                    ],
+                }
+            }
+            _ => return false,
+        };
+        if self.is_dead_plain_local(place, live_locals) {
+            out.push(CStmt::Expr(call));
+        } else {
+            let lhs = self.emit_place(f, place);
+            out.push(CStmt::Assign { lhs, rhs: call });
+        }
+        true
+    }
+
     pub(super) fn emit_stmt(
         &mut self,
         f: &MirFn,
@@ -154,8 +236,71 @@ impl Emitter<'_> {
             return;
         }
         let lhs = self.emit_place(f, place);
+        if let Rvalue::MakeClosure {
+            fn_id,
+            is_own: false,
+            captures,
+            fn_ty,
+            ..
+        } = rvalue
+            && !captures.is_empty()
+        {
+            self.emit_stack_borrowing_closure(f, lhs, *fn_id, captures, fn_ty, out);
+            return;
+        }
         let rhs = self.emit_rvalue(f, rvalue, &place.ty, effective_line);
         out.push(CStmt::Assign { lhs, rhs });
+    }
+
+    /// Emits a borrowing closure with its capture environment on the stack (no heap alloc, no drop).
+    fn emit_stack_borrowing_closure(
+        &mut self,
+        f: &MirFn,
+        lhs: CExpr,
+        fn_id: proto_sema::FnId,
+        captures: &[proto_mir::MirCaptureInit],
+        fn_ty: &MirType,
+        out: &mut Vec<CStmt>,
+    ) {
+        self.needs_stddef_h = true;
+        let c_fn_ty = self.lower_type(fn_ty);
+        let env_name = self.ensure_closure_env_type(fn_id);
+        let env_ty = CType::Named(env_name);
+        let cenv_name = format!("proto_cenv_{}", self.cur_extra_locals.len());
+        self.cur_extra_locals.push((cenv_name.clone(), env_ty.clone()));
+
+        let cap_fields: Vec<(String, CInit)> = captures
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (format!("cap_{i}"), CInit::Expr(self.emit_operand(f, &c.operand))))
+            .collect();
+        out.push(CStmt::Assign {
+            lhs: CExpr::Ident(cenv_name.clone()),
+            rhs: CExpr::CompoundLit {
+                ty: env_ty,
+                init: Box::new(CInit::StructFields(cap_fields)),
+            },
+        });
+        out.push(CStmt::Assign {
+            lhs,
+            rhs: CExpr::CompoundLit {
+                ty: c_fn_ty,
+                init: Box::new(CInit::StructFields(vec![
+                    (
+                        "fn".to_string(),
+                        CInit::Expr(CExpr::Ident(self.fn_c_names[fn_id.0].clone())),
+                    ),
+                    (
+                        "env".to_string(),
+                        CInit::Expr(CExpr::Cast {
+                            ty: CType::VoidPtr,
+                            expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(cenv_name)))),
+                        }),
+                    ),
+                    ("drop".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+                ])),
+            },
+        });
     }
 
     fn emit_check_stmt(&mut self, f: &MirFn, line: u32, fact: &CheckFact, out: &mut Vec<CStmt>) {

@@ -5,6 +5,7 @@ use proto_sema::{IntKind, StructId};
 
 use crate::c_ast::{CCmpOp, CExpr, CFn, CInit, CStmt, CType, CWrapOp};
 
+use super::types::OptionLayout;
 use super::{Emitter, field_access, field_access_ptr, zero_expr_for_type};
 
 impl Emitter<'_> {
@@ -424,6 +425,7 @@ impl Emitter<'_> {
         let mut any_drop = false;
         let tag_expr = field_access_ptr(p_id.clone(), "tag");
         let data_expr = field_access_ptr(p_id.clone(), "data");
+        let tag_kind = self.enum_tag_kind_of(eid);
         for (v_idx, vfields) in &variants {
             let mut v_stmts = Vec::new();
             let v_mem = field_access(data_expr.clone(), &format!("v_{v_idx}"));
@@ -446,8 +448,8 @@ impl Emitter<'_> {
                         op: CCmpOp::Eq,
                         lhs: Box::new(tag_expr.clone()),
                         rhs: Box::new(CExpr::IntLit(
-                            i128::try_from(*v_idx).unwrap_or(0),
-                            IntKind::I32,
+                            i128::try_from(*v_idx + 1).unwrap_or(1),
+                            tag_kind,
                         )),
                     },
                     then_body: v_stmts,
@@ -472,33 +474,55 @@ impl Emitter<'_> {
         body: &mut Vec<CStmt>,
         unused_params: &mut Vec<String>,
     ) {
-        if self.mir.needs_drop(inner) {
-            let inner_drop = self.ensure_drop_helper(inner);
-            let tag_expr = field_access_ptr(p_id.clone(), "tag");
-            let some_val = field_access(
-                field_access(field_access_ptr(p_id, "data"), "some"),
-                "f_0",
-            );
-            body.push(CStmt::If {
-                cond: CExpr::Cmp {
-                    op: CCmpOp::Eq,
-                    lhs: Box::new(tag_expr.clone()),
-                    rhs: Box::new(CExpr::IntLit(1, IntKind::I32)),
-                },
-                then_body: vec![
-                    CStmt::Expr(CExpr::Call {
-                        callee: inner_drop,
-                        args: vec![CExpr::AddrOf(Box::new(some_val))],
-                    }),
-                    CStmt::Assign {
-                        lhs: tag_expr,
-                        rhs: CExpr::IntLit(0, IntKind::I32),
-                    },
-                ],
-                else_body: Vec::new(),
-            });
-        } else {
+        if !self.mir.needs_drop(inner) {
             unused_params.push("p".to_string());
+            return;
+        }
+        let inner_drop = self.ensure_drop_helper(inner);
+        match self.option_layout(inner) {
+            OptionLayout::NullPtr | OptionLayout::NullFn => {
+                // `drop_ref`, `drop_weak`, and `drop_fn` are already null-safe and clear `*p`.
+                body.push(CStmt::Expr(CExpr::Call {
+                    callee: inner_drop,
+                    args: vec![p_id],
+                }));
+            }
+            OptionLayout::NullView => {
+                unused_params.push("p".to_string());
+            }
+            OptionLayout::EnumNiche(_) => {
+                // Enum variants are 1-based (`1..=N`) and `None` is `0`, so `drop_E` is already
+                // a no-op on `tag == 0` and zeroes `*p` back to `None` after dropping.
+                body.push(CStmt::Expr(CExpr::Call {
+                    callee: inner_drop,
+                    args: vec![p_id],
+                }));
+            }
+            OptionLayout::Tagged => {
+                let tag_expr = field_access_ptr(p_id.clone(), "tag");
+                let some_val = field_access(
+                    field_access(field_access_ptr(p_id, "data"), "some"),
+                    "f_0",
+                );
+                body.push(CStmt::If {
+                    cond: CExpr::Cmp {
+                        op: CCmpOp::Eq,
+                        lhs: Box::new(tag_expr.clone()),
+                        rhs: Box::new(CExpr::IntLit(1, IntKind::U8)),
+                    },
+                    then_body: vec![
+                        CStmt::Expr(CExpr::Call {
+                            callee: inner_drop,
+                            args: vec![CExpr::AddrOf(Box::new(some_val))],
+                        }),
+                        CStmt::Assign {
+                            lhs: tag_expr,
+                            rhs: CExpr::IntLit(0, IntKind::U8),
+                        },
+                    ],
+                    else_body: Vec::new(),
+                });
+            }
         }
     }
 

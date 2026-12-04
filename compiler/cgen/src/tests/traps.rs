@@ -573,3 +573,65 @@ fn main(env: Env) {
     assert_prover_differential_trap_cases();
     assert_prover_64bit_narrow_trap();
 }
+
+#[test]
+fn checked_arith_portable_c11_fallback_passes_ubsan_and_traps() {
+    if !super::clang_available() {
+        return;
+    }
+    let ok_src = "\
+fn ops(a: int, b: int, c: i8, d: u8, e: i32, f: u64) -> int {
+    x := a + b - a * 2 + (-b)
+    y := c + i8(1) - i8(2) * i8(3) + (-c)
+    z := d + u8(1) - u8(1) * u8(2)
+    w := e + i32(1) - i32(2) * i32(3) + (-e)
+    u := f + u64(1) - u64(1) * u64(2)
+    return x + int(y) + int(z) + int(w) + int(u)
+}
+
+fn main(env: Env) {
+    r := ops(10, 4, i8(5), u8(10), i32(7), u64(9))
+    env.out.print(\"{r}\")
+}
+";
+    let c = compile_to_c("fallback_ok.pk", ok_src);
+    // Verify no arithmetic is computed twice after checked calls in `ops`.
+    assert!(c.contains("proto_rt_check_add_int("));
+    assert!(c.contains("proto_rt_check_mul_int("));
+    assert!(c.contains("proto_rt_check_neg_int("));
+    assert!(
+        !c.contains("((uintptr_t)p_a *"),
+        "checked mul should not recompute product:\n{c}"
+    );
+    // Compile forcing the portable C11 fallback path (`-DPROTO_NO_OVERFLOW_BUILTINS`).
+    let forced = format!("#define PROTO_NO_OVERFLOW_BUILTINS 1\n{c}");
+    let out = build_and_run_c("fallback-ok", &forced).expect("clang");
+    assert!(
+        out.status.success(),
+        "portable fallback failed:\nstderr: {}\nC:\n{forced}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "-3\n");
+
+    let trap_src = "\
+fn boom(a: i32, b: i32) -> i32 {
+    return a * b
+}
+
+fn main(env: Env) {
+    v := boom(i32(100000), i32(100000))
+    env.out.print(\"{v}\")
+}
+";
+    let trap_c = format!(
+        "#define PROTO_NO_OVERFLOW_BUILTINS 1\n{}",
+        compile_to_c("fallback_trap.pk", trap_src)
+    );
+    let trap_out = build_and_run_c("fallback-trap", &trap_c).expect("clang");
+    assert!(!trap_out.status.success(), "expected overflow trap");
+    let stderr = String::from_utf8_lossy(&trap_out.stderr);
+    assert!(
+        stderr.contains("fallback_trap.pk:2: trap: integer overflow"),
+        "unexpected trap stderr:\n{stderr}"
+    );
+}

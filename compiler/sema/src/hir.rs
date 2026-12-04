@@ -33,6 +33,8 @@ pub struct HirStruct {
     pub vis: Visibility,
     pub name: String,
     pub fields: Vec<HirFieldDef>,
+    /// True iff this struct owns nothing and copies freely (`TYP-22`).
+    pub is_copy: bool,
     pub span: Span,
 }
 
@@ -52,6 +54,8 @@ pub struct HirEnum {
     pub vis: Visibility,
     pub name: String,
     pub variants: Vec<HirEnumVariant>,
+    /// True iff this enum owns nothing and copies freely (`TYP-22`).
+    pub is_copy: bool,
     pub span: Span,
 }
 
@@ -504,20 +508,32 @@ pub enum HirField {
     Len,
 }
 
-/// Returns `true` if `ty` owns nothing and copies freely (`TYP-22`).
-///
-/// Copy vs move depends strictly on content, never on byte size:
-/// scalars, views, strings, and fixed arrays/structs/enums/`Option`/`Result`
-/// made only of copy types copy; `[..]T`, `ref T`, `weak T`, `Lock[T]`, `Atomic[T]`,
-/// and `fn(...)` values (which may own captures) move.
-#[must_use]
-pub fn is_copy_type(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool {
-    let mut visited_s = std::collections::HashSet::new();
-    let mut visited_e = std::collections::HashSet::new();
-    is_copy_type_inner(ty, structs, enums, &mut visited_s, &mut visited_e)
+/// Decides copy-vs-move (`TYP-22`) once per struct and enum declaration after all fields
+/// and variants are resolved, storing the flag on each `HirStruct` and `HirEnum`.
+pub(crate) fn compute_copy_flags(structs: &mut [HirStruct], enums: &mut [HirEnum]) {
+    let struct_flags: Vec<bool> = (0..structs.len())
+        .map(|i| {
+            let mut vs = std::collections::HashSet::new();
+            let mut ve = std::collections::HashSet::new();
+            compute_type_is_copy(&Type::Struct(StructId(i)), structs, enums, &mut vs, &mut ve)
+        })
+        .collect();
+    let enum_flags: Vec<bool> = (0..enums.len())
+        .map(|i| {
+            let mut vs = std::collections::HashSet::new();
+            let mut ve = std::collections::HashSet::new();
+            compute_type_is_copy(&Type::Enum(EnumId(i)), structs, enums, &mut vs, &mut ve)
+        })
+        .collect();
+    for (s, flag) in structs.iter_mut().zip(struct_flags) {
+        s.is_copy = flag;
+    }
+    for (e, flag) in enums.iter_mut().zip(enum_flags) {
+        e.is_copy = flag;
+    }
 }
 
-fn is_copy_type_inner(
+fn compute_type_is_copy(
     ty: &Type,
     structs: &[HirStruct],
     enums: &[HirEnum],
@@ -541,11 +557,11 @@ fn is_copy_type_inner(
         | Type::Lock(_)
         | Type::Fn { .. } => false,
         Type::Array { elem, .. } | Type::Option(elem) => {
-            is_copy_type_inner(elem, structs, enums, visited_s, visited_e)
+            compute_type_is_copy(elem, structs, enums, visited_s, visited_e)
         }
         Type::Result { ok, err } => {
-            is_copy_type_inner(ok, structs, enums, visited_s, visited_e)
-                && is_copy_type_inner(err, structs, enums, visited_s, visited_e)
+            compute_type_is_copy(ok, structs, enums, visited_s, visited_e)
+                && compute_type_is_copy(err, structs, enums, visited_s, visited_e)
         }
         Type::Struct(sid) => {
             if !visited_s.insert(*sid) {
@@ -554,7 +570,7 @@ fn is_copy_type_inner(
             structs.get(sid.0).is_none_or(|s| {
                 s.fields
                     .iter()
-                    .all(|f| is_copy_type_inner(&f.ty, structs, enums, visited_s, visited_e))
+                    .all(|f| compute_type_is_copy(&f.ty, structs, enums, visited_s, visited_e))
             })
         }
         Type::Enum(eid) => {
@@ -565,10 +581,40 @@ fn is_copy_type_inner(
                 e.variants.iter().all(|v| {
                     v.fields
                         .iter()
-                        .all(|f| is_copy_type_inner(&f.ty, structs, enums, visited_s, visited_e))
+                        .all(|f| compute_type_is_copy(&f.ty, structs, enums, visited_s, visited_e))
                 })
             })
         }
+    }
+}
+
+/// Returns `true` if `ty` owns nothing and copies freely (`TYP-22`).
+///
+/// Reads the precomputed `is_copy` flag stored on `HirStruct` and `HirEnum` declarations.
+#[must_use]
+pub fn is_copy_type(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool {
+    match ty {
+        Type::Int(_)
+        | Type::Bool
+        | Type::String
+        | Type::Void
+        | Type::Never
+        | Type::View(_)
+        | Type::Env
+        | Type::Out
+        | Type::Error => true,
+        Type::List(_)
+        | Type::Ref(_)
+        | Type::Weak(_)
+        | Type::Atomic(_)
+        | Type::Lock(_)
+        | Type::Fn { .. } => false,
+        Type::Array { elem, .. } | Type::Option(elem) => is_copy_type(elem, structs, enums),
+        Type::Result { ok, err } => {
+            is_copy_type(ok, structs, enums) && is_copy_type(err, structs, enums)
+        }
+        Type::Struct(sid) => structs.get(sid.0).is_none_or(|s| s.is_copy),
+        Type::Enum(eid) => enums.get(eid.0).is_none_or(|e| e.is_copy),
     }
 }
 

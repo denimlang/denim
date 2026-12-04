@@ -188,9 +188,21 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         exit(1);
     }
 
-    static inline void proto_rt_check_add_int(intptr_t a, intptr_t b, const char *file, int32_t line) {
+    #if !defined(PROTO_NO_OVERFLOW_BUILTINS) && defined(__has_builtin)
+    #if __has_builtin(__builtin_add_overflow) && __has_builtin(__builtin_sub_overflow) && __has_builtin(__builtin_mul_overflow)
+    #define PROTO_HAS_OVERFLOW_BUILTINS 1
+    #endif
+    #endif
+
+    static inline intptr_t proto_rt_check_add_int(intptr_t a, intptr_t b, const char *file, int32_t line) {
+    #ifdef PROTO_HAS_OVERFLOW_BUILTINS
         intptr_t out = 0;
         if (__builtin_add_overflow(a, b, &out)) { proto_rt_trap(file, line, "integer overflow"); }
+        return out;
+    #else
+        if ((b > 0 && a > INTPTR_MAX - b) || (b < 0 && a < INTPTR_MIN - b)) { proto_rt_trap(file, line, "integer overflow"); }
+        return (intptr_t)((uintptr_t)a + (uintptr_t)b);
+    #endif
     }
 
     typedef struct { uint8_t _unused; } proto_rt_Env;
@@ -210,10 +222,8 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         _t1 = (v_i_2 < _t0);
         if (_t1) { goto bb2; } else { goto bb4; }
     bb2:
-        proto_rt_check_add_int(v_total_1, v_i_2, "sum.pk", 4);
-        v_total_1 = (intptr_t)((uintptr_t)v_total_1 + (uintptr_t)v_i_2);
-        proto_rt_check_add_int(v_i_2, 1, "sum.pk", 3);
-        v_i_2 = (intptr_t)((uintptr_t)v_i_2 + (uintptr_t)1);
+        v_total_1 = proto_rt_check_add_int(v_total_1, v_i_2, "sum.pk", 4);
+        v_i_2 = proto_rt_check_add_int(v_i_2, 1, "sum.pk", 3);
         goto bb1;
     bb4:
         printf("sum is %" PRIdPTR "\n", v_total_1);

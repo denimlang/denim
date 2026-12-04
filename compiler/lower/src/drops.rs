@@ -9,6 +9,7 @@ use proto_mir::{
 
 pub(crate) fn lower_drops_and_loans(mir: &MirModule, fn_ret_types: &[MirType], f: &mut MirFn) {
     let owning_locals = collect_owning_locals(f);
+    let non_owning_fn_locals = collect_non_owning_fn_locals(f);
     let bb0_has_preds = bb0_has_predecessors(f);
     let definitely_zero_in_bb0 = initial_zero_locals(f, bb0_has_preds);
 
@@ -17,6 +18,7 @@ pub(crate) fn lower_drops_and_loans(mir: &MirModule, fn_ret_types: &[MirType], f
         fn_ret_types,
         f,
         owning_locals,
+        non_owning_fn_locals,
         bb0_has_preds,
         definitely_zero_in_bb0,
     };
@@ -28,6 +30,7 @@ struct DropLowerer<'a> {
     fn_ret_types: &'a [MirType],
     f: &'a mut MirFn,
     owning_locals: HashSet<MirLocalId>,
+    non_owning_fn_locals: HashSet<MirLocalId>,
     bb0_has_preds: bool,
     definitely_zero_in_bb0: HashSet<MirLocalId>,
 }
@@ -62,7 +65,7 @@ impl DropLowerer<'_> {
                         self.definitely_zero_in_bb0.remove(&local);
                     }
                     let ty = self.f.locals[local.0].ty.clone();
-                    if self.mir.needs_drop(&ty) {
+                    if self.mir.needs_drop(&ty) && !self.non_owning_fn_locals.contains(&local) {
                         new_stmts.push(MirStmt::Drop {
                             place: Place::local(local, ty.clone()),
                             ty,
@@ -147,7 +150,14 @@ impl DropLowerer<'_> {
         line: u32,
         new_stmts: &mut Vec<MirStmt>,
     ) {
-        if first_init || !place_needs_overwrite_drop(self.mir, &self.owning_locals, &place) {
+        if first_init
+            || !place_needs_overwrite_drop(
+                self.mir,
+                &self.owning_locals,
+                &self.non_owning_fn_locals,
+                &place,
+            )
+        {
             new_stmts.push(MirStmt::Assign {
                 place,
                 rvalue,
@@ -206,7 +216,14 @@ impl DropLowerer<'_> {
 
         if let Some(place) = dest {
             let first_init = self.take_first_init(in_entry_bb, &place);
-            if !first_init && place_needs_overwrite_drop(self.mir, &self.owning_locals, &place) {
+            if !first_init
+                && place_needs_overwrite_drop(
+                    self.mir,
+                    &self.owning_locals,
+                    &self.non_owning_fn_locals,
+                    &place,
+                )
+            {
                 let ty = place.ty.clone();
                 let tmp = alloc_lower_temp(self.f, ty.clone());
                 let tmp_place = Place::local(tmp, ty.clone());
@@ -292,7 +309,14 @@ impl DropLowerer<'_> {
 
         if let Some(place) = dest {
             let first_init = self.take_first_init(in_entry_bb, &place);
-            if !first_init && place_needs_overwrite_drop(self.mir, &self.owning_locals, &place) {
+            if !first_init
+                && place_needs_overwrite_drop(
+                    self.mir,
+                    &self.owning_locals,
+                    &self.non_owning_fn_locals,
+                    &place,
+                )
+            {
                 let ty = place.ty.clone();
                 let tmp = alloc_lower_temp(self.f, ty.clone());
                 let tmp_place = Place::local(tmp, ty.clone());
@@ -460,9 +484,104 @@ fn alloc_lower_temp(f: &mut MirFn, ty: MirType) -> MirLocalId {
     id
 }
 
+/// Collects `fn` locals that only ever hold non-owning closures (borrowing closures or `FnRef`s).
+/// Such locals always have `.drop == NULL` and need no drop call or drop helper.
+fn collect_non_owning_fn_locals(f: &MirFn) -> HashSet<MirLocalId> {
+    let capture_locals: HashSet<MirLocalId> = f.closure_captures.iter().map(|c| c.local).collect();
+    let mut non_owning: HashSet<MirLocalId> = f
+        .locals
+        .iter()
+        .filter(|loc| {
+            !loc.is_param
+                && !capture_locals.contains(&loc.id)
+                && matches!(loc.ty, MirType::Fn { .. })
+        })
+        .map(|loc| loc.id)
+        .collect();
+    if non_owning.is_empty() {
+        return non_owning;
+    }
+
+    // Any local whose address is taken or written by a call could receive an `own` closure.
+    for bb in &f.blocks {
+        for stmt in &bb.stmts {
+            match stmt {
+                MirStmt::Call { dest: Some(d), .. } | MirStmt::CallIndirect { dest: Some(d), .. } => {
+                    if let PlaceBase::Local(id) = d.base {
+                        non_owning.remove(&id);
+                    }
+                }
+                _ => {}
+            }
+            remove_addr_taken_locals(stmt, &mut non_owning);
+        }
+    }
+
+    // Fixpoint: remove any local assigned from something not proven non-owning.
+    loop {
+        let before = non_owning.len();
+        for bb in &f.blocks {
+            for stmt in &bb.stmts {
+                if let MirStmt::Assign { place, rvalue, .. } = stmt
+                    && place.projections.is_empty()
+                    && let PlaceBase::Local(id) = place.base
+                    && non_owning.contains(&id)
+                    && !rvalue_is_non_owning_fn(rvalue, &non_owning)
+                {
+                    non_owning.remove(&id);
+                }
+            }
+        }
+        if non_owning.len() == before {
+            break;
+        }
+    }
+    non_owning
+}
+
+fn rvalue_is_non_owning_fn(rv: &Rvalue, non_owning: &HashSet<MirLocalId>) -> bool {
+    match rv {
+        Rvalue::MakeClosure { is_own: false, .. } => true,
+        Rvalue::Use(Operand::FnRef(_)) => true,
+        Rvalue::Use(Operand::Copy(p) | Operand::Move(p)) => {
+            p.projections.is_empty()
+                && matches!(p.base, PlaceBase::Local(src) if non_owning.contains(&src))
+        }
+        _ => false,
+    }
+}
+
+fn remove_addr_taken_locals(stmt: &MirStmt, set: &mut HashSet<MirLocalId>) {
+    let check_op = |op: &Operand, set: &mut HashSet<MirLocalId>| {
+        if let Operand::AddrOf(p) = op
+            && let PlaceBase::Local(id) = p.base
+        {
+            set.remove(&id);
+        }
+    };
+    match stmt {
+        MirStmt::Assign { rvalue, .. } => {
+            if let Rvalue::MakeClosure { captures, .. } = rvalue.as_ref() {
+                for c in captures {
+                    check_op(&c.operand, set);
+                }
+            } else if let Rvalue::Use(op) = rvalue.as_ref() {
+                check_op(op, set);
+            }
+        }
+        MirStmt::Call { args, .. } | MirStmt::CallIndirect { args, .. } => {
+            for a in args {
+                check_op(a, set);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn place_needs_overwrite_drop(
     mir: &MirModule,
     owning_locals: &HashSet<MirLocalId>,
+    non_owning_fn_locals: &HashSet<MirLocalId>,
     place: &Place,
 ) -> bool {
     if !mir.needs_drop(&place.ty) {
@@ -470,6 +589,9 @@ fn place_needs_overwrite_drop(
     }
     match place.base {
         PlaceBase::Local(id) => {
+            if place.projections.is_empty() && non_owning_fn_locals.contains(&id) {
+                return false;
+            }
             // Projected writes (`s.field = ...`, `arr[i] = ...`, `r.field = ...`) always overwrite
             // an owning slot. Whole-local writes only overwrite an owning slot if the local itself
             // owns its value (not a read-only `for x in xs` / `with` / non-moving `switch` alias).

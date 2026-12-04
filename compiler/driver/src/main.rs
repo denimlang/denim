@@ -329,7 +329,11 @@ fn print_short_report(
         }
     }
     for (fn_name, items) in &groups {
-        println!("\n  fn {fn_name}");
+        if fn_name.starts_with("the closure on line ") || fn_name.starts_with("global ") {
+            println!("\n  {fn_name}");
+        } else {
+            println!("\n  fn {fn_name}");
+        }
         let max_loc = items
             .iter()
             .map(|(_, l, c)| format!("{l}:{c}").len())

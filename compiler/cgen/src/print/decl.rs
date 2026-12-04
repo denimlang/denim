@@ -184,13 +184,18 @@ pub(super) fn print_typedef(out: &mut String, td: &CTypedef) {
             print_struct_fields(out, fields);
             out.push_str("};\n");
         }
-        CTypedefKind::TaggedUnion(variants) => {
-            out.push_str("typedef struct {\n    int32_t tag;\n");
+        CTypedefKind::TaggedUnion { tag_kind, variants } => {
+            let _ = writeln!(out, "typedef struct {{\n    {} tag;", c_int_type(*tag_kind));
             print_tagged_union_body(out, variants);
             let _ = writeln!(out, "}} {};", td.name);
         }
-        CTypedefKind::ForwardTaggedUnion(variants) => {
-            let _ = writeln!(out, "struct {} {{\n    int32_t tag;", td.name);
+        CTypedefKind::ForwardTaggedUnion { tag_kind, variants } => {
+            let _ = writeln!(
+                out,
+                "struct {} {{\n    {} tag;",
+                td.name,
+                c_int_type(*tag_kind)
+            );
             print_tagged_union_body(out, variants);
             out.push_str("};\n");
         }

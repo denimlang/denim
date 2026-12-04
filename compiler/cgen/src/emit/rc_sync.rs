@@ -228,12 +228,14 @@ impl Emitter<'_> {
         let opt_c_ty = self.lower_type(&opt_ref_mir);
         let rc_id = CExpr::Ident("rc".to_string());
         let strong_f = field_access_ptr(rc_id.clone(), "strong");
+        let some_expr = self.emit_option_some_expr(&opt_ref_mir, rc_id.clone());
+        let none_expr = self.emit_option_none_expr(&opt_ref_mir);
         let body = vec![
             CStmt::If {
                 cond: CExpr::LogicalAnd(
                     Box::new(CExpr::Cmp {
                         op: CCmpOp::NotEq,
-                        lhs: Box::new(rc_id.clone()),
+                        lhs: Box::new(rc_id),
                         rhs: Box::new(CExpr::Ident("NULL".to_string())),
                     }),
                     Box::new(CExpr::Cmp {
@@ -252,32 +254,11 @@ impl Emitter<'_> {
                             rhs: Box::new(CExpr::IntLit(1, IntKind::I64)),
                         },
                     },
-                    CStmt::Return(Some(CExpr::CompoundLit {
-                        ty: opt_c_ty.clone(),
-                        init: Box::new(CInit::StructFields(vec![
-                            ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::I32))),
-                            (
-                                "data".to_string(),
-                                CInit::StructFields(vec![(
-                                    "some".to_string(),
-                                    CInit::StructFields(vec![(
-                                        "f_0".to_string(),
-                                        CInit::Expr(rc_id),
-                                    )]),
-                                )]),
-                            ),
-                        ])),
-                    })),
+                    CStmt::Return(Some(some_expr)),
                 ],
                 else_body: Vec::new(),
             },
-            CStmt::Return(Some(CExpr::CompoundLit {
-                ty: opt_c_ty.clone(),
-                init: Box::new(CInit::StructFields(vec![(
-                    "tag".to_string(),
-                    CInit::Expr(CExpr::IntLit(0, IntKind::I32)),
-                )])),
-            })),
+            CStmt::Return(Some(none_expr)),
         ];
         self.push_rt_helper(CFn {
             is_static: true,
@@ -310,35 +291,38 @@ impl Emitter<'_> {
             ("a".to_string(), CType::Ptr(Box::new(atomic_c_ty))),
             ("delta".to_string(), val_c_ty.clone()),
         ];
-        let mut body = Vec::new();
+        let mut body = vec![CStmt::VarDecl {
+            name: "old".to_string(),
+            ty: val_c_ty.clone(),
+            init: CInit::Expr(val_f.clone()),
+        }];
         if !kind.is_wrapping() {
             self.helpers.insert(RuntimeHelper::CheckAdd(kind));
             params.push(("file".to_string(), CType::ConstCharPtr));
             params.push(("line".to_string(), CType::Int(IntKind::I32)));
-            body.push(CStmt::Expr(CExpr::Call {
-                callee: format!("proto_rt_check_add_{}", kind.name()),
-                args: vec![
-                    val_f.clone(),
-                    delta_id.clone(),
-                    CExpr::Ident("file".to_string()),
-                    CExpr::Ident("line".to_string()),
-                ],
-            }));
+            body.push(CStmt::Assign {
+                lhs: val_f,
+                rhs: CExpr::Call {
+                    callee: format!("proto_rt_check_add_{}", kind.name()),
+                    args: vec![
+                        CExpr::Ident("old".to_string()),
+                        delta_id,
+                        CExpr::Ident("file".to_string()),
+                        CExpr::Ident("line".to_string()),
+                    ],
+                },
+            });
+        } else {
+            body.push(CStmt::Assign {
+                lhs: val_f,
+                rhs: CExpr::WrapArith {
+                    op: CWrapOp::Add,
+                    kind,
+                    lhs: Box::new(CExpr::Ident("old".to_string())),
+                    rhs: Box::new(delta_id),
+                },
+            });
         }
-        body.push(CStmt::VarDecl {
-            name: "old".to_string(),
-            ty: val_c_ty.clone(),
-            init: CInit::Expr(val_f.clone()),
-        });
-        body.push(CStmt::Assign {
-            lhs: val_f,
-            rhs: CExpr::WrapArith {
-                op: CWrapOp::Add,
-                kind,
-                lhs: Box::new(CExpr::Ident("old".to_string())),
-                rhs: Box::new(delta_id),
-            },
-        });
         body.push(CStmt::Return(Some(CExpr::Ident("old".to_string()))));
 
         self.push_rt_helper(CFn {

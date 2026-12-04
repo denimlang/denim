@@ -662,11 +662,10 @@ fn fmt_operand(op: &Operand, env: &FnEnv<'_>) -> String {
             .get(cid.0)
             .map_or_else(|| format!("const#{}", cid.0), |c| c.name.clone()),
         Operand::AddrOf(p) => format!("&{}", fmt_place(p, env)),
-        Operand::FnRef(fid) => env
-            .module
-            .functions
-            .get(fid.0)
-            .map_or_else(|| format!("fn#{}", fid.0), |f| f.name.clone()),
+        Operand::FnRef(fid) => env.module.functions.get(fid.0).map_or_else(
+            || format!("fn#{}", fid.0),
+            |f| f.display_name(&env.module.structs, &env.module.enums),
+        ),
     }
 }
 
