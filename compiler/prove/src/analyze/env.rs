@@ -344,6 +344,9 @@ fn for_each_rvalue_operand(rv: &Rvalue, visit: &mut impl FnMut(&Operand)) {
         | Rvalue::ListTryPush { value: op, .. }
         | Rvalue::ListTryReserve { cap: op, .. }
         | Rvalue::RefNew { value: op, .. }
+        | Rvalue::RefTryNew { value: op, .. }
+        | Rvalue::CloneIn { alloc: op, .. }
+        | Rvalue::TryCloneIn { alloc: op, .. }
         | Rvalue::AtomicNew { value: op, .. }
         | Rvalue::AtomicAdd { delta: op, .. }
         | Rvalue::LockNew { value: op, .. }
@@ -364,12 +367,15 @@ fn for_each_rvalue_operand(rv: &Rvalue, visit: &mut impl FnMut(&Operand)) {
         Rvalue::MakeClosure { captures, .. } => {
             captures.iter().for_each(|c| visit(&c.operand));
         }
+        Rvalue::Format { .. } => rv.visit_format_operands(visit),
         Rvalue::ArrayToView { .. }
         | Rvalue::ListToView { .. }
         | Rvalue::ListZero { .. }
         | Rvalue::ListPop { .. }
         | Rvalue::ListClone { .. }
         | Rvalue::ListTryClone { .. }
+        | Rvalue::ValueClone { .. }
+        | Rvalue::ValueTryClone { .. }
         | Rvalue::RefClone { .. }
         | Rvalue::RefGet { .. }
         | Rvalue::WeakNew { .. }
@@ -540,6 +546,10 @@ fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
         | Rvalue::ListPop { place, .. }
         | Rvalue::ListClone { place, .. }
         | Rvalue::ListTryClone { place, .. }
+        | Rvalue::ValueClone { place, .. }
+        | Rvalue::ValueTryClone { place, .. }
+        | Rvalue::CloneIn { place, .. }
+        | Rvalue::TryCloneIn { place, .. }
         | Rvalue::ListTryPush { place, .. }
         | Rvalue::ListTryReserve { place, .. }
         | Rvalue::RefClone { place, .. }

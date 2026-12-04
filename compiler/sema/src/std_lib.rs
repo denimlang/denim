@@ -7,6 +7,7 @@ pub enum StdPkg {
     Os,
     Fs,
     Sim,
+    Mem,
 }
 
 impl StdPkg {
@@ -18,11 +19,12 @@ impl StdPkg {
             "os" => Some(Self::Os),
             "fs" => Some(Self::Fs),
             "sim" => Some(Self::Sim),
+            "mem" => Some(Self::Mem),
             _ => None,
         }
     }
 
-    /// Short package name used in qualified paths (`io`, `os`, `fs`, `sim`).
+    /// Short package name used in qualified paths (`io`, `os`, `fs`, `sim`, `mem`).
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -30,10 +32,11 @@ impl StdPkg {
             Self::Os => "os",
             Self::Fs => "fs",
             Self::Sim => "sim",
+            Self::Mem => "mem",
         }
     }
 
-    /// C symbol namespace prefix (`std_io`, `std_os`, `std_fs`, `std_sim`).
+    /// C symbol namespace prefix (`std_io`, `std_os`, `std_fs`, `std_sim`, `std_mem`).
     #[must_use]
     pub const fn c_prefix(self) -> &'static str {
         match self {
@@ -41,6 +44,7 @@ impl StdPkg {
             Self::Os => "std_os",
             Self::Fs => "std_fs",
             Self::Sim => "std_sim",
+            Self::Mem => "std_mem",
         }
     }
 
@@ -52,6 +56,7 @@ impl StdPkg {
             Self::Os => include_str!("../../../std/os/os.pk"),
             Self::Fs => include_str!("../../../std/fs/fs.pk"),
             Self::Sim => include_str!("../../../std/sim/sim.pk"),
+            Self::Mem => include_str!("../../../std/mem/mem.pk"),
         }
     }
 }

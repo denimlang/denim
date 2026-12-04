@@ -5,6 +5,7 @@ mod closure;
 mod const_init;
 mod drops;
 mod eq;
+mod fmt_debug;
 mod list_helpers;
 mod liveness;
 mod rc_sync;
@@ -48,6 +49,9 @@ pub(super) struct Emitter<'a> {
     pub(super) needs_string_h: bool,
     pub(super) needs_cap_context: bool,
     pub(super) needs_argv: bool,
+    pub(super) needs_fmt_writer: bool,
+    pub(super) needs_fmt_str: bool,
+    pub(super) needs_fmt_stream: bool,
     pub(super) std_helpers: BTreeSet<StdRuntimeHelper>,
     pub(super) forward_decls: Vec<String>,
     pub(super) declared_forward_decls: HashSet<String>,
@@ -129,6 +133,9 @@ impl<'a> Emitter<'a> {
             needs_string_h: false,
             needs_cap_context: false,
             needs_argv: false,
+            needs_fmt_writer: false,
+            needs_fmt_str: false,
+            needs_fmt_stream: false,
             std_helpers: BTreeSet::new(),
             forward_decls: Vec::new(),
             declared_forward_decls: HashSet::new(),
@@ -223,6 +230,9 @@ impl<'a> Emitter<'a> {
             needs_free_fn: self.needs_free_fn,
             needs_cap_context: self.needs_cap_context,
             needs_argv: self.needs_argv,
+            needs_fmt_writer: self.needs_fmt_writer,
+            needs_fmt_str: self.needs_fmt_str,
+            needs_fmt_stream: self.needs_fmt_stream,
             std_helpers: self.std_helpers,
             helpers: self.helpers,
             forward_decls: self.forward_decls,
@@ -398,7 +408,11 @@ impl<'a> Emitter<'a> {
         }
 
         // 4. Emit `#ifdef PROTO_CHECK_LEAKS` exit check when runtime heap allocs exist.
-        if self.needs_alloc_fn || self.needs_realloc_fn || self.needs_free_fn {
+        if self.needs_alloc_fn
+            || self.needs_realloc_fn
+            || self.needs_free_fn
+            || self.needs_cap_context
+        {
             body.push(CStmt::LeakCheckExit);
         }
 

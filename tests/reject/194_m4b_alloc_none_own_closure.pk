@@ -1,0 +1,9 @@
+// error-line: 6
+// error-contains: not allowed inside `with Alloc.none`
+fn main() {
+    x := 7
+    with Alloc.none {
+        f := own () => x + 1
+        _ := f()
+    }
+}

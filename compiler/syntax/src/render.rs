@@ -76,6 +76,7 @@ struct SingleLineFix<'a> {
     line_no: usize,
     orig: &'a str,
     corrected: String,
+    deletes_line: bool,
 }
 
 fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &SyntaxError) {
@@ -111,7 +112,11 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
     }
 
     if let (Some(fix), Some(label)) = (&single_line_fix, &fix_label) {
-        let _ = writeln!(out, "{label:>gutter$} │ {}", fix.corrected);
+        if fix.deletes_line {
+            let _ = writeln!(out, "{label:>gutter$} │ (delete line)");
+        } else {
+            let _ = writeln!(out, "{label:>gutter$} │ {}", fix.corrected);
+        }
     } else if let Some(prose) = &err.fix {
         write_prose_hint(out, prose);
     }
@@ -134,9 +139,13 @@ fn write_short_diagnostic(out: &mut String, file_name: &str, source: &str, err: 
     );
 
     if let Some(fix) = apply_single_line_fix(source, err) {
-        let (orig_trimmed, fixed_trimmed) = strip_common_indent(fix.orig, &fix.corrected);
-        let _ = writeln!(out, "  - {orig_trimmed}");
-        let _ = writeln!(out, "  + {fixed_trimmed}");
+        if fix.deletes_line {
+            let _ = writeln!(out, "  - {}", fix.orig.trim_start_matches([' ', '\t']));
+        } else {
+            let (orig_trimmed, fixed_trimmed) = strip_common_indent(fix.orig, &fix.corrected);
+            let _ = writeln!(out, "  - {orig_trimmed}");
+            let _ = writeln!(out, "  + {fixed_trimmed}");
+        }
     } else if let Some(prose) = &err.fix {
         write_prose_hint(out, prose);
     }
@@ -252,6 +261,18 @@ fn apply_single_line_fix<'a>(source: &'a str, err: &SyntaxError) -> Option<Singl
         return None;
     }
     let fix_info = line_info(source, fix_span.start);
+    if replacement.is_empty()
+        && fix_span.start == fix_info.line_start
+        && fix_span.end >= fix_info.line_end
+        && matches!(&source[fix_info.line_end..fix_span.end], "" | "\n" | "\r\n")
+    {
+        return Some(SingleLineFix {
+            line_no: fix_info.line_no,
+            orig: fix_info.text,
+            corrected: String::new(),
+            deletes_line: true,
+        });
+    }
     if fix_span.start < fix_info.line_start || fix_span.end > fix_info.line_end {
         return None;
     }
@@ -261,6 +282,7 @@ fn apply_single_line_fix<'a>(source: &'a str, err: &SyntaxError) -> Option<Singl
         line_no: fix_info.line_no,
         orig: fix_info.text,
         corrected: format!("{before}{replacement}{after}"),
+        deletes_line: false,
     })
 }
 

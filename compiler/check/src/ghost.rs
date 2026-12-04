@@ -95,6 +95,7 @@ fn rvalue_touches_global(rv: &Rvalue) -> bool {
         | Rvalue::OptionSome(op)
         | Rvalue::ResultErr(op)
         | Rvalue::RefNew { value: op, .. }
+        | Rvalue::RefTryNew { value: op, .. }
         | Rvalue::AtomicNew { value: op, .. }
         | Rvalue::LockNew { value: op, .. } => operand_touches_global(op),
         Rvalue::ResultOk(Some(op)) => operand_touches_global(op),
@@ -479,6 +480,7 @@ fn rvalue_is_impure(rv: &Rvalue) -> bool {
             | Rvalue::AtomicAdd { .. }
             | Rvalue::LockReplace { .. }
             | Rvalue::StdIntrinsic { .. }
+            | Rvalue::Format { kind: proto_mir::FormatKind::StreamWrite { .. }, .. }
     )
 }
 

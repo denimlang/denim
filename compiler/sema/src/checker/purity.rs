@@ -30,6 +30,7 @@ impl<'a> Checker<'a> {
             | HirExprKind::ArrayToView(inner)
             | HirExprKind::ListToView(inner)
             | HirExprKind::Ref(inner)
+            | HirExprKind::RefTryNew(inner)
             | HirExprKind::Weak(inner)
             | HirExprKind::RefDeref(inner)
             | HirExprKind::OptionSome(inner)
@@ -54,7 +55,9 @@ impl<'a> Checker<'a> {
                         .with_fix("read the global into a local variable before the `assert`"),
                 );
             }
-            HirExprKind::Print { .. } | HirExprKind::StdIntrinsic { .. } => {
+            HirExprKind::Print { .. }
+            | HirExprKind::StreamWriteFmt { .. }
+            | HirExprKind::StdIntrinsic { .. } => {
                 self.errors.push(
                     SemaError::new("`assert` cannot perform I/O or runtime effects", expr.span)
                         .with_fix("keep `assert` conditions pure and side-effect-free"),
@@ -312,6 +315,7 @@ impl<'a> Checker<'a> {
             HirExprKind::Global(_)
             | HirExprKind::CallIndirect { .. }
             | HirExprKind::Print { .. }
+            | HirExprKind::StreamWriteFmt { .. }
             | HirExprKind::StdIntrinsic { .. } => {
                 *is_impure = true;
             }
@@ -351,6 +355,7 @@ impl<'a> Checker<'a> {
                 object: operand, ..
             }
             | HirExprKind::Ref(operand)
+            | HirExprKind::RefTryNew(operand)
             | HirExprKind::Weak(operand)
             | HirExprKind::RefDeref(operand)
             | HirExprKind::AtomicNew(operand)
@@ -511,6 +516,7 @@ impl<'a> Checker<'a> {
                 object: operand, ..
             }
             | HirExprKind::Ref(operand)
+            | HirExprKind::RefTryNew(operand)
             | HirExprKind::Weak(operand)
             | HirExprKind::RefDeref(operand)
             | HirExprKind::OptionSome(operand)

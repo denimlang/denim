@@ -184,6 +184,7 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     #include <stdlib.h>
 
     static _Noreturn void proto_rt_trap(const char *file, int32_t line, const char *msg) {
+        (void)fflush(stdout);
         fprintf(stderr, "%s:%d: trap: %s\n", file, (int)line, msg);
         exit(1);
     }

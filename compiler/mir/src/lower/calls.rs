@@ -243,33 +243,99 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    pub(super) fn lower_print_parts(&mut self, parts: &[HirStringPart], hir_fn: &HirFn) {
+    pub(super) fn lower_fmt_parts(
+        &mut self,
+        parts: &[HirStringPart],
+        hir_fn: &HirFn,
+    ) -> Vec<MirPrintPart> {
         let mut out = Vec::with_capacity(parts.len());
         for (i, part) in parts.iter().enumerate() {
             match part {
                 HirStringPart::Literal(s) => out.push(MirPrintPart::Literal(s.clone())),
-                HirStringPart::Expr(e) => {
-                    let op = self.lower_expr_operand(e, hir_fn);
+                HirStringPart::Expr(e) | HirStringPart::DebugExpr { expr: e, .. } => {
+                    let debug_label = match part {
+                        HirStringPart::DebugExpr { text, .. } => Some(text.clone()),
+                        _ => None,
+                    };
+                    let ty = lower_type(&e.ty);
+                    // Borrow non-Copy places in place so formatting fields/elements
+                    // (e.g. `print("{p.items=}")`) never moves ownership out of the place,
+                    // while Copy places copy into a temp so NLL can end their borrow early.
+                    let op = if !ty.is_copy(self.structs, self.enums)
+                        && is_borrowable_place_expr(e)
+                    {
+                        Operand::Copy(self.lower_place(e, hir_fn))
+                    } else {
+                        self.lower_expr_operand(e, hir_fn)
+                    };
                     if self.terminated {
-                        return;
+                        return out;
                     }
-                    let later_mut = parts[i + 1..]
-                        .iter()
-                        .any(|p| matches!(p, HirStringPart::Expr(ne) if expr_may_mutate(ne)));
-                    let op = if later_mut {
+                    let later_mut = parts[i + 1..].iter().any(|p| match p {
+                        HirStringPart::Expr(ne) | HirStringPart::DebugExpr { expr: ne, .. } => {
+                            expr_may_mutate(ne)
+                        }
+                        HirStringPart::Literal(_) => false,
+                    });
+                    let op = if later_mut && ty.is_copy(self.structs, self.enums) {
                         self.snapshot_operand_if_mutable_place(op)
                     } else {
                         op
                     };
                     out.push(MirPrintPart::Value {
                         operand: op,
-                        ty: lower_type(&e.ty),
+                        ty,
+                        debug_label,
                     });
                 }
             }
         }
+        out
+    }
+
+    pub(super) fn lower_print_parts(&mut self, parts: &[HirStringPart], hir_fn: &HirFn) {
+        let out = self.lower_fmt_parts(parts, hir_fn);
         if !self.terminated {
             self.emit(MirStmt::Print { parts: out });
+        }
+    }
+
+    pub(super) fn lower_string_interp(
+        &mut self,
+        parts: &[HirStringPart],
+        dest: Place,
+        hir_fn: &HirFn,
+    ) {
+        let mir_parts = self.lower_fmt_parts(parts, hir_fn);
+        if !self.terminated {
+            self.emit_assign(
+                dest,
+                crate::ir::Rvalue::Format {
+                    kind: crate::ir::FormatKind::String,
+                    parts: mir_parts,
+                },
+            );
+        }
+    }
+
+    pub(super) fn lower_stream_write_fmt(
+        &mut self,
+        receiver: &HirExpr,
+        parts: &[HirStringPart],
+        dest: Place,
+        hir_fn: &HirFn,
+    ) {
+        let stream = self.lower_expr_operand(receiver, hir_fn);
+        let mir_parts = self.lower_fmt_parts(parts, hir_fn);
+        if !self.terminated {
+            let ret_ty = dest.ty.clone();
+            self.emit_assign(
+                dest,
+                crate::ir::Rvalue::Format {
+                    kind: crate::ir::FormatKind::StreamWrite { stream, ret_ty },
+                    parts: mir_parts,
+                },
+            );
         }
     }
 
@@ -305,4 +371,19 @@ impl FnBuilder<'_, '_> {
             },
         );
     }
+}
+
+pub(super) fn is_borrowable_place_expr(expr: &HirExpr) -> bool {
+    matches!(
+        &expr.kind,
+        HirExprKind::Local(_)
+            | HirExprKind::SelfRef
+            | HirExprKind::Global(_)
+            | HirExprKind::Field {
+                field: HirField::StructField(_),
+                ..
+            }
+            | HirExprKind::Index { .. }
+            | HirExprKind::RefDeref(_)
+    )
 }

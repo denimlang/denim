@@ -43,7 +43,8 @@ impl<'a> Checker<'a> {
     fn resolve_qualified_type(&mut self, qt: &QualifiedType, span: Span) -> Type {
         let pkg = qt.pkg.name.as_str();
         let name = qt.name.name.as_str();
-        if let Some(exports) = self.pkg_exports.get(pkg) {
+        if let Some(exports) = self.pkg_exports.get(pkg).cloned() {
+            self.mark_pkg_used(pkg);
             if let Some(&sid) = exports.structs.get(name) {
                 return Type::Struct(sid);
             }

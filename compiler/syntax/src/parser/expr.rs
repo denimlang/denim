@@ -1,7 +1,8 @@
 //! Pratt expression parser, postfix operations, calls, and primary expressions.
 
 use crate::ast::{
-    BinaryOp, CallArg, Expr, ExprKind, OrFallback, ParamMode, TypeExpr, TypeKind, UnaryOp,
+    BinaryOp, CallArg, Expr, ExprKind, OrFallback, ParamMode, QualifiedType, TypeExpr, TypeKind,
+    UnaryOp,
 };
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
@@ -681,6 +682,21 @@ impl Parser<'_> {
         self.errors.truncate(saved_err_len);
         self.depth_exceeded = saved_depth_exceeded;
         self.aborted_by_unclosed = saved_aborted;
+
+        if allow_struct_lit
+            && matches!(self.peek_kind_at(1), TokenKind::Dot)
+            && matches!(self.peek_kind_at(2), TokenKind::Ident(_))
+            && matches!(self.peek_kind_at(3), TokenKind::LBrace)
+        {
+            let pkg = self.expect_ident("a package name")?;
+            self.advance_span(); // `.`
+            let name = self.expect_ident("a struct name")?;
+            let ty = TypeExpr {
+                span: Span::new(pkg.span.start, name.span.end),
+                kind: TypeKind::Qualified(Box::new(QualifiedType { pkg, name })),
+            };
+            return self.parse_struct_lit_body(ty);
+        }
 
         let ident = self.expect_ident("a name")?;
         if self.at(&TokenKind::LBrace) {

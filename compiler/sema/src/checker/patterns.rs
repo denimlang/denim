@@ -418,6 +418,9 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirPattern {
         let (pkg, qualifier) = qual;
+        if let Some(p) = pkg {
+            self.mark_pkg_used(&p.name);
+        }
         let ename = self.enum_names[eid.0].clone();
         if let Some(q) = qualifier {
             let full_q = match pkg {

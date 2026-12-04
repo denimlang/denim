@@ -1,0 +1,8 @@
+// error-line: 5
+// error-contains: not allowed inside `with Alloc.none`
+fn main() {
+    with Alloc.none {
+        r := ref 42
+        _ := r
+    }
+}

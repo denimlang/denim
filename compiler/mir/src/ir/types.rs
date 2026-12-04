@@ -258,13 +258,9 @@ impl MirType {
     #[must_use]
     pub fn is_copy(&self, structs: &[MirStruct], enums: &[MirEnum]) -> bool {
         match self {
-            Self::Int(_)
-            | Self::Bool
-            | Self::String
-            | Self::Void
-            | Self::View { .. }
-            | Self::Ptr(_) => true,
-            Self::List { .. }
+            Self::Int(_) | Self::Bool | Self::Void | Self::View { .. } | Self::Ptr(_) => true,
+            Self::String
+            | Self::List { .. }
             | Self::Ref { .. }
             | Self::Weak { .. }
             | Self::Atomic { .. }
@@ -285,7 +281,8 @@ impl MirType {
     #[must_use]
     pub fn needs_drop(&self, structs: &[MirStruct], enums: &[MirEnum]) -> bool {
         match self {
-            Self::List { .. }
+            Self::String
+            | Self::List { .. }
             | Self::Ref { .. }
             | Self::Weak { .. }
             | Self::Fn { .. }
@@ -399,4 +396,8 @@ pub struct BasicBlock {
     pub term_line: u32,
     /// Exact source span of `terminator` (e.g. `return v`).
     pub term_span: Span,
+    /// Active scoped allocator (`with Alloc(a)`) holder local at entry to this block (`CAP-05`).
+    pub alloc_holder: Option<MirLocalId>,
+    /// True if this block executes inside `with Alloc.none { ... }` (`CAP-05`, `CNT-05`).
+    pub in_alloc_none: bool,
 }

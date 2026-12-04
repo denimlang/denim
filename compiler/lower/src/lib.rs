@@ -8,6 +8,8 @@ mod tests;
 
 use proto_mir::{CheckKind, MirFn, MirModule, MirStmt, MirType, Terminator};
 
+pub use ghosts::check_alloc_none_ghosts;
+
 /// Options controlling MIR lowering (`proto-lower`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LowerOptions {

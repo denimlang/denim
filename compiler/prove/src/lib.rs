@@ -168,6 +168,7 @@ pub fn collect_reachable_fns(mir: &MirModule, entry: FnId) -> HashSet<FnId> {
                         | proto_mir::Rvalue::OptionSome(op)
                         | proto_mir::Rvalue::ResultErr(op)
                         | proto_mir::Rvalue::RefNew { value: op, .. }
+                        | proto_mir::Rvalue::RefTryNew { value: op, .. }
                         | proto_mir::Rvalue::LockNew { value: op, .. }
                         | proto_mir::Rvalue::LockReplace { value: op, .. }
                         | proto_mir::Rvalue::ListTryPush { value: op, .. } => {

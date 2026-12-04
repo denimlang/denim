@@ -4,9 +4,10 @@ use std.io
 use std.os
 use std.sim
 fn main() -> Result[void, fs.Error] {
-    sim_fs := sim.Fs.from_pair("cfg.txt", "ok")
+    mut disk := sim.Disk{}
+    disk.add("cfg.txt", "ok")
     mut text := ""
-    with Fs(sim_fs) { text = fs.read("cfg.txt")? }
+    with Fs(disk.fs()) { text = fs.read("cfg.txt")? }
     print("{text} argc={os.args().len}")
     _ := io.stderr().write("done\n")
     return Ok()

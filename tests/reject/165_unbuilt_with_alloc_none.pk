@@ -1,8 +1,8 @@
-// error-line: 4
-// error-contains: `with Alloc.none` is not built yet (M4, CAP-05)
+// error-line: 6
+// error-contains: not allowed inside `with Alloc.none`
 fn main() {
+    mut xs := [..]int{}
     with Alloc.none {
-        x := 1
-        _ := x
+        xs.push(1)
     }
 }

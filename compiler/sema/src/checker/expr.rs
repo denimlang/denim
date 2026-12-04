@@ -93,47 +93,57 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_string_interp_expr(
+    pub(super) fn check_string_interp_expr(
         &mut self,
         parts: &[StringPart],
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        let allowed = self.allow_string_interp;
-        self.allow_string_interp = false;
         let mut hir_parts = Vec::with_capacity(parts.len());
         for part in parts {
             match part {
                 StringPart::Literal(s) => hir_parts.push(HirStringPart::Literal(s.clone())),
                 StringPart::Expr(inner) => {
                     let hir_e = self.check_expr(inner, None, ctx);
-                    if !hir_e.ty.is_error() && !hir_e.ty.is_never() && !hir_e.ty.is_printable() {
+                    let can_plain_fmt = hir_e.ty.is_error()
+                        || hir_e.ty.is_never()
+                        || hir_e.ty.is_printable()
+                        || matches!(hir_e.ty, Type::Enum(_));
+                    if !can_plain_fmt {
                         let ty_name = self.type_name(&hir_e.ty);
-                        self.errors.push(
-                            SemaError::new(
-                                format!("cannot format `{ty_name}` inside a string"),
-                                inner.span,
-                            )
-                            .with_fix("interpolate an integer, `bool`, or `string` value"),
-                        );
+                        if hir_e.ty == Type::Void {
+                            self.errors.push(
+                                SemaError::new("cannot format `void` inside a string", inner.span)
+                                    .with_fix("interpolate a value instead of a `void` expression"),
+                            );
+                        } else {
+                            let expr_text = self.slice(inner.span).trim().to_string();
+                            self.errors.push(
+                                SemaError::new(
+                                    format!("cannot format `{ty_name}` inside a string"),
+                                    inner.span,
+                                )
+                                .with_fix(format!("use debug form `{{{expr_text}=}}`"))
+                                .with_code_fix(inner.span, format!("{expr_text}=")),
+                            );
+                        }
                     }
                     hir_parts.push(HirStringPart::Expr(hir_e));
                 }
+                StringPart::DebugExpr { expr: inner, text } => {
+                    let hir_e = self.check_expr(inner, None, ctx);
+                    if !hir_e.ty.is_error() && !hir_e.ty.is_never() && hir_e.ty == Type::Void {
+                        self.errors.push(
+                            SemaError::new("cannot format `void` inside `{...=}`", inner.span)
+                                .with_fix("use a value expression inside `{...=}`"),
+                        );
+                    }
+                    hir_parts.push(HirStringPart::DebugExpr {
+                        text: text.clone(),
+                        expr: hir_e,
+                    });
+                }
             }
-        }
-        if !allowed {
-            let text = self.slice(span);
-            self.errors.push(
-                SemaError::new(
-                    "`{...}` inside text only works in `print` and `panic` for now",
-                    span,
-                )
-                .with_label("cannot build formatted text into a value yet")
-                .with_fix(format!(
-                    "pass it directly to `print({text})` or `panic({text})`"
-                )),
-            );
-            return hir_error(span);
         }
         HirExpr {
             kind: HirExprKind::StringInterp(hir_parts),

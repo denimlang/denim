@@ -299,9 +299,7 @@ impl<'a> Checker<'a> {
                 .with_fix(format!("write `print({})`", self.slice(arg.value.span))),
             );
         }
-        self.allow_string_interp = true;
         let checked = self.check_expr(&arg.value, Some(&Type::String), ctx);
-        self.allow_string_interp = false;
         let coerced = self.coerce_or_error(checked, &Type::String);
         let parts = match coerced.kind {
             HirExprKind::StringLit(s) => vec![HirStringPart::Literal(s)],
@@ -343,9 +341,7 @@ impl<'a> Checker<'a> {
                     .with_fix(format!("write `panic({})`", self.slice(arg.value.span))),
             );
         }
-        self.allow_string_interp = true;
         let checked = self.check_expr(&arg.value, Some(&Type::String), ctx);
-        self.allow_string_interp = false;
         let coerced = self.coerce_or_error(checked, &Type::String);
         let parts = match coerced.kind {
             HirExprKind::StringLit(s) => vec![HirStringPart::Literal(s)],

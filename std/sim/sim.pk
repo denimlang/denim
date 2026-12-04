@@ -1,5 +1,13 @@
-impl Fs {
-    pub fn from_pair(path: string, content: string) -> Fs {
-        return __rt_sim_fs_from_pair(path, content)
+pub struct Disk {
+    handle: int
+}
+
+impl Disk {
+    pub fn add(mut self, path: string, content: string) {
+        self.handle = __rt_sim_disk_add(self.handle, path, content)
+    }
+
+    pub fn fs(self) -> Fs {
+        return __rt_sim_disk_fs(self.handle)
     }
 }

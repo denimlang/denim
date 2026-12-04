@@ -23,7 +23,8 @@ impl Emitter<'_> {
         let xs_id = CExpr::Ident("xs".to_string());
         let min_cap_id = CExpr::Ident("min_cap".to_string());
         let cap_f = field_access_ptr(xs_id.clone(), "cap");
-        let data_f = field_access_ptr(xs_id, "data");
+        let data_f = field_access_ptr(xs_id.clone(), "data");
+        let alloc_f = field_access_ptr(xs_id, "alloc");
         let elem_ptr_ty = CType::Ptr(Box::new(elem_c.clone()));
         let body = vec![
             CStmt::If {
@@ -51,9 +52,14 @@ impl Emitter<'_> {
                 name: "nd".to_string(),
                 ty: CType::VoidPtr,
                 init: CInit::Expr(CExpr::Call {
-                    callee: "proto_rt_realloc".to_string(),
+                    callee: "proto_rt_a_realloc".to_string(),
                     args: vec![
+                        alloc_f,
                         data_f.clone(),
+                        CExpr::SizeMul(
+                            Box::new(CExpr::CastToSize(Box::new(cap_f.clone()))),
+                            Box::new(CExpr::SizeOf(elem_c.clone())),
+                        ),
                         CExpr::SizeMul(
                             Box::new(CExpr::CastToSize(Box::new(min_cap_id.clone()))),
                             Box::new(CExpr::SizeOf(elem_c)),

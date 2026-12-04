@@ -86,6 +86,8 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize) {
             print_fmt_call(out, "printf(", fmt_parts, args, indent);
         }
         CStmt::FprintfStderr { fmt_parts, args } => {
+            push_indent(out, indent);
+            out.push_str("(void)fflush(stdout);\n");
             print_fmt_call(out, "fprintf(stderr, ", fmt_parts, args, indent);
         }
         CStmt::Trap {
@@ -117,6 +119,7 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize) {
             out.push_str(
                 "#ifdef PROTO_CHECK_LEAKS\n\
                  \x20\x20\x20\x20if (proto_rt_live_allocs != 0) {\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20(void)fflush(stdout);\n\
                  \x20\x20\x20\x20\x20\x20\x20\x20fprintf(stderr, \"proto leak check failed: %lld allocation(s) not freed\\n\", (long long)proto_rt_live_allocs);\n\
                  \x20\x20\x20\x20\x20\x20\x20\x20return 99;\n\
                  \x20\x20\x20\x20}\n\
@@ -190,6 +193,8 @@ fn print_trap_fmt_stmt(
     args: &[CExpr],
     indent: usize,
 ) {
+    push_indent(out, indent);
+    out.push_str("(void)fflush(stdout);\n");
     push_indent(out, indent);
     out.push_str("fprintf(stderr, \"%s:%d: trap: \" ");
     print_fmt_parts(out, fmt_parts);

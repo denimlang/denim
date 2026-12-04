@@ -672,6 +672,7 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
         | Rvalue::OptionSome(op)
         | Rvalue::ResultErr(op)
         | Rvalue::RefNew { value: op, .. }
+        | Rvalue::RefTryNew { value: op, .. }
         | Rvalue::AtomicNew { value: op, .. }
         | Rvalue::LockNew { value: op, .. } => operand_mentions_local_or_indirection(op, target),
         Rvalue::ResultOk(Some(op)) => operand_mentions_local_or_indirection(op, target),
@@ -688,6 +689,8 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
         | Rvalue::ListPop { place, .. }
         | Rvalue::ListClone { place, .. }
         | Rvalue::ListTryClone { place, .. }
+        | Rvalue::ValueClone { place, .. }
+        | Rvalue::ValueTryClone { place, .. }
         | Rvalue::RefClone { place, .. }
         | Rvalue::RefGet { place, .. }
         | Rvalue::WeakNew { place, .. }
@@ -695,7 +698,10 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
         | Rvalue::WeakClone { place, .. }
         | Rvalue::AtomicLoad { place, .. }
         | Rvalue::LockGet { place, .. } => place_mentions_local_or_indirection(place, target),
-        Rvalue::ListTryPush { place, value, .. } | Rvalue::LockReplace { place, value, .. } => {
+        Rvalue::ListTryPush { place, value, .. }
+        | Rvalue::LockReplace { place, value, .. }
+        | Rvalue::CloneIn { place, alloc: value, .. }
+        | Rvalue::TryCloneIn { place, alloc: value, .. } => {
             place_mentions_local_or_indirection(place, target)
                 || operand_mentions_local_or_indirection(value, target)
         }
@@ -725,6 +731,15 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
         Rvalue::MakeClosure { captures, .. } => captures
             .iter()
             .any(|c| operand_mentions_local_or_indirection(&c.operand, target)),
+        Rvalue::Format { .. } => {
+            let mut found = false;
+            rv.visit_format_operands(|op| {
+                if operand_mentions_local_or_indirection(op, target) {
+                    found = true;
+                }
+            });
+            found
+        }
         Rvalue::ArrayZero { .. }
         | Rvalue::ListZero { .. }
         | Rvalue::OptionNone

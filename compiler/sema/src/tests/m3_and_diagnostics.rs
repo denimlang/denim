@@ -73,17 +73,27 @@ fn single_sema_mistakes_do_not_cascade() {
 }
 
 #[test]
-fn string_interp_outside_print_or_panic_follows_contract_voice() {
-    let rendered =
-        check_single_error("fn main() {\n    x := 42\n    s := \"val={x}\"\n    _ := s\n}\n");
-    assert_eq!(
-        rendered,
-        "\
-test.nk:3:10: `{...}` inside text only works in `print` and `panic` for now
-     3 │     s := \"val={x}\"
-       │          ^^^^^^^^^ cannot build formatted text into a value yet
-  hint: pass it directly to `print(\"val={x}\")` or `panic(\"val={x}\")`
-"
+fn string_interp_everywhere_and_struct_debug_fix() {
+    // Interpolation works everywhere outside `with Alloc.none`.
+    let _ = check_ok("fn main() {\n    x := 42\n    s := \"val={x}\"\n    _ := s\n}\n");
+
+    // Interpolation allocating a string inside `with Alloc.none` is rejected.
+    let err_none = check_single_error(
+        "fn main() {\n    x := 42\n    with Alloc.none {\n        s := \"val={x}\"\n        _ := s\n    }\n}\n",
+    );
+    assert!(
+        err_none.contains("string interpolation is not allowed inside `with Alloc.none`"),
+        "{err_none}"
+    );
+
+    // Formatting a struct with `{p}` suggests the code fix `{p=}`.
+    let err_struct = check_single_error(
+        "struct Point {\n    x: int\n}\nfn main() {\n    p := Point{ x: 1 }\n    print(\"{p}\")\n}\n",
+    );
+    assert!(
+        err_struct.contains("cannot format `Point` inside a string")
+            && err_struct.contains("print(\"{p=}\")"),
+        "{err_struct}"
     );
 }
 
@@ -390,8 +400,9 @@ fn free_print_and_with_context_and_std_imports_work() {
     );
 
     // Wrong capability kind in `with` reports clear mismatch.
-    let wrong_swap =
-        check_single_error("use std.sim\nfn main() {\n    f := sim.Fs.from_pair(\"a\", \"b\")\n    with Clock(f) {}\n}\n");
+    let wrong_swap = check_single_error(
+        "use std.sim\nfn main() {\n    disk := sim.Disk{}\n    with Clock(disk.fs()) {}\n}\n",
+    );
     assert!(
         wrong_swap.contains("`with Clock(...)` expects `Clock`, got `Fs`"),
         "{wrong_swap}"

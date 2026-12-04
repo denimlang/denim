@@ -1,0 +1,53 @@
+pub struct Arena {
+    handle: int
+}
+
+impl Arena {
+    pub fn new(cap: int) -> Arena {
+        return Arena{ handle: __rt_mem_arena_new(cap) }
+    }
+
+    pub fn alloc(self) -> Alloc {
+        return __rt_mem_arena_alloc(self.handle)
+    }
+
+    pub fn reset(mut self) {
+        __rt_mem_arena_reset(self.handle)
+    }
+}
+
+pub struct FixedBuf {
+    handle: int
+}
+
+impl FixedBuf {
+    pub fn new(cap: int) -> FixedBuf {
+        return FixedBuf{ handle: __rt_mem_fixed_new(cap) }
+    }
+
+    pub fn alloc(self) -> Alloc {
+        return __rt_mem_fixed_alloc(self.handle)
+    }
+
+    pub fn reset(mut self) {
+        __rt_mem_fixed_reset(self.handle)
+    }
+}
+
+pub struct Limit {
+    handle: int
+}
+
+impl Limit {
+    pub fn new(max_bytes: int) -> Limit {
+        return Limit{ handle: __rt_mem_limit_new(max_bytes) }
+    }
+
+    pub fn alloc(self) -> Alloc {
+        return __rt_mem_limit_alloc(self.handle)
+    }
+
+    pub fn used(self) -> int {
+        return __rt_mem_limit_used(self.handle)
+    }
+}

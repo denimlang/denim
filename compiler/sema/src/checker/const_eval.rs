@@ -211,7 +211,9 @@ impl<'a> Checker<'a> {
                 }
                 ExprKind::StringInterp(parts) => {
                     for p in parts.iter().rev() {
-                        if let StringPart::Expr(inner) = p {
+                        if let StringPart::Expr(inner) | StringPart::DebugExpr { expr: inner, .. } =
+                            p
+                        {
                             stack.push(inner);
                         }
                     }

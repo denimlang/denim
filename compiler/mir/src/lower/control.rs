@@ -6,8 +6,7 @@ use proto_sema::hir::{
 use proto_sema::{BinaryOp, IntKind, LocalId, ParamMode, Span};
 
 use crate::ir::{
-    BlockId, CheckFact, CheckKind, MirPrintPart, MirType, Operand, PayloadKind, Place, Rvalue,
-    Terminator,
+    BlockId, CheckFact, CheckKind, MirType, Operand, PayloadKind, Place, Rvalue, Terminator,
 };
 
 use super::{DeferScope, FnBuilder, lower_type};
@@ -253,21 +252,7 @@ impl FnBuilder<'_, '_> {
     }
 
     pub(super) fn lower_panic_expr(&mut self, parts: &[HirStringPart], span: Span, hir_fn: &HirFn) {
-        let mut mir_parts = Vec::with_capacity(parts.len());
-        for part in parts {
-            match part {
-                HirStringPart::Literal(s) => {
-                    mir_parts.push(MirPrintPart::Literal(s.clone()));
-                }
-                HirStringPart::Expr(e) => {
-                    let op = self.lower_expr_operand(e, hir_fn);
-                    mir_parts.push(MirPrintPart::Value {
-                        operand: op,
-                        ty: lower_type(&e.ty),
-                    });
-                }
-            }
-        }
+        let mir_parts = self.lower_fmt_parts(parts, hir_fn);
         self.emit_check(CheckKind::Panic, span, CheckFact::Panic { parts: mir_parts });
         self.terminate(Terminator::Unreachable);
     }

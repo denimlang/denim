@@ -1,11 +1,11 @@
 //! On-demand runtime helpers for `ref`, `weak`, `Atomic`, and `Lock` operations.
 
-use proto_mir::MirType;
+use proto_mir::{EnumId, MirType};
 use proto_sema::IntKind;
 
 use crate::c_ast::{CCmpOp, CExpr, CFn, CInit, CStmt, CType, CWrapOp, RuntimeHelper};
 
-use super::{Emitter, field_access_ptr};
+use super::{Emitter, alloc_err_expr, field_access_ptr};
 
 impl Emitter<'_> {
     pub(super) fn ensure_ref_new_helper(&mut self, inner_ty: &MirType) -> String {
@@ -25,6 +25,10 @@ impl Emitter<'_> {
             "rc",
             &rc_ty,
             &rc_ptr_ty,
+            CExpr::Call {
+                callee: "proto_rt_cur_alloc".to_string(),
+                args: Vec::new(),
+            },
             CExpr::Ident("val".to_string()),
         );
         body.push(CStmt::Return(Some(rc_id)));
@@ -38,6 +42,51 @@ impl Emitter<'_> {
                 ("line".to_string(), CType::Int(IntKind::I32)),
             ],
             ret: rc_ptr_ty,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    pub(super) fn ensure_ref_try_new_helper(
+        &mut self,
+        inner_ty: &MirType,
+        err_enum: EnumId,
+    ) -> String {
+        let fn_name = format!(
+            "proto_rt_ref_try_new_{}_e{}",
+            self.type_mangle(inner_ty),
+            err_enum.0
+        );
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        self.needs_alloc_fn = true;
+        self.needs_stddef_h = true;
+        let rc_name = self.ensure_rc_block(inner_ty);
+        let rc_ty = CType::Named(rc_name);
+        let rc_ptr_ty = CType::Ptr(Box::new(rc_ty.clone()));
+        let inner_c = self.lower_type(inner_ty);
+        let res_mir_ty = MirType::Result {
+            ok: Box::new(MirType::Ref {
+                inner: Box::new(inner_ty.clone()),
+            }),
+            err: Box::new(MirType::Enum(err_enum)),
+        };
+        let res_c_ty = self.lower_type(&res_mir_ty);
+        let inner_drop = if self.mir.needs_drop(inner_ty) {
+            Some(self.ensure_drop_helper(inner_ty))
+        } else {
+            None
+        };
+        let body = build_ref_try_new_body(&rc_ty, &rc_ptr_ty, &res_c_ty, inner_drop);
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![("val".to_string(), inner_c)],
+            ret: res_c_ty,
             locals: Vec::new(),
             unused_params: Vec::new(),
             body,
@@ -105,18 +154,25 @@ impl Emitter<'_> {
         let cloned_val = if self.mir.is_copy_type(inner_ty) {
             field_access_ptr(old_id.clone(), "val")
         } else {
-            let clone_fn = self.ensure_clone_helper(inner_ty);
+            let clone_fn = self.ensure_clone_in_helper(inner_ty);
             CExpr::Call {
                 callee: clone_fn,
                 args: vec![
                     field_access_ptr(old_id.clone(), "val"),
+                    field_access_ptr(old_id.clone(), "alloc"),
                     CExpr::Ident("file".to_string()),
                     CExpr::Ident("line".to_string()),
                 ],
             }
         };
         let old_strong = field_access_ptr(old_id.clone(), "strong");
-        let mut then_body = build_rc_alloc_stmts("new_rc", &rc_ty, &rc_ptr_ty, cloned_val);
+        let mut then_body = build_rc_alloc_stmts(
+            "new_rc",
+            &rc_ty,
+            &rc_ptr_ty,
+            field_access_ptr(old_id.clone(), "alloc"),
+            cloned_val,
+        );
         then_body.push(CStmt::Assign {
             lhs: old_strong.clone(),
             rhs: CExpr::WrapArith {
@@ -419,22 +475,104 @@ impl Emitter<'_> {
     }
 }
 
+fn build_ref_try_new_body(
+    rc_ty: &CType,
+    rc_ptr_ty: &CType,
+    res_c_ty: &CType,
+    inner_drop: Option<String>,
+) -> Vec<CStmt> {
+    let rc_id = CExpr::Ident("rc".to_string());
+    let mut oom_body = Vec::new();
+    if let Some(drop_fn) = inner_drop {
+        oom_body.push(CStmt::Expr(CExpr::Call {
+            callee: drop_fn,
+            args: vec![CExpr::AddrOf(Box::new(CExpr::Ident("val".to_string())))],
+        }));
+    }
+    oom_body.push(CStmt::Return(Some(alloc_err_expr(res_c_ty.clone()))));
+    vec![
+        CStmt::VarDecl {
+            name: "al".to_string(),
+            ty: CType::VoidPtr,
+            init: CInit::Expr(CExpr::Call {
+                callee: "proto_rt_cur_alloc".to_string(),
+                args: Vec::new(),
+            }),
+        },
+        CStmt::VarDecl {
+            name: "rc".to_string(),
+            ty: rc_ptr_ty.clone(),
+            init: CInit::Expr(CExpr::Cast {
+                ty: rc_ptr_ty.clone(),
+                expr: Box::new(CExpr::Call {
+                    callee: "proto_rt_a_alloc".to_string(),
+                    args: vec![CExpr::Ident("al".to_string()), CExpr::SizeOf(rc_ty.clone())],
+                }),
+            }),
+        },
+        CStmt::If {
+            cond: CExpr::Cmp {
+                op: CCmpOp::Eq,
+                lhs: Box::new(rc_id.clone()),
+                rhs: Box::new(CExpr::Ident("NULL".to_string())),
+            },
+            then_body: oom_body,
+            else_body: Vec::new(),
+        },
+        CStmt::Assign {
+            lhs: field_access_ptr(rc_id.clone(), "strong"),
+            rhs: CExpr::IntLit(1, IntKind::I64),
+        },
+        CStmt::Assign {
+            lhs: field_access_ptr(rc_id.clone(), "weak"),
+            rhs: CExpr::IntLit(1, IntKind::I64),
+        },
+        CStmt::Assign {
+            lhs: field_access_ptr(rc_id.clone(), "alloc"),
+            rhs: CExpr::Ident("al".to_string()),
+        },
+        CStmt::Assign {
+            lhs: field_access_ptr(rc_id.clone(), "val"),
+            rhs: CExpr::Ident("val".to_string()),
+        },
+        CStmt::Return(Some(CExpr::CompoundLit {
+            ty: res_c_ty.clone(),
+            init: Box::new(CInit::StructFields(vec![
+                ("tag".to_string(), CInit::Expr(CExpr::IntLit(0, IntKind::U8))),
+                (
+                    "data".to_string(),
+                    CInit::StructFields(vec![(
+                        "ok".to_string(),
+                        CInit::StructFields(vec![("f_0".to_string(), CInit::Expr(rc_id))]),
+                    )]),
+                ),
+            ])),
+        })),
+    ]
+}
+
 fn build_rc_alloc_stmts(
     var_name: &str,
     rc_ty: &CType,
     rc_ptr_ty: &CType,
+    alloc_expr: CExpr,
     val_expr: CExpr,
 ) -> Vec<CStmt> {
     let rc_id = CExpr::Ident(var_name.to_string());
     vec![
+        CStmt::VarDecl {
+            name: "al".to_string(),
+            ty: CType::VoidPtr,
+            init: CInit::Expr(alloc_expr),
+        },
         CStmt::VarDecl {
             name: var_name.to_string(),
             ty: rc_ptr_ty.clone(),
             init: CInit::Expr(CExpr::Cast {
                 ty: rc_ptr_ty.clone(),
                 expr: Box::new(CExpr::Call {
-                    callee: "proto_rt_alloc".to_string(),
-                    args: vec![CExpr::SizeOf(rc_ty.clone())],
+                    callee: "proto_rt_a_alloc".to_string(),
+                    args: vec![CExpr::Ident("al".to_string()), CExpr::SizeOf(rc_ty.clone())],
                 }),
             }),
         },
@@ -461,6 +599,10 @@ fn build_rc_alloc_stmts(
         CStmt::Assign {
             lhs: field_access_ptr(rc_id.clone(), "weak"),
             rhs: CExpr::IntLit(1, IntKind::I64),
+        },
+        CStmt::Assign {
+            lhs: field_access_ptr(rc_id.clone(), "alloc"),
+            rhs: CExpr::Ident("al".to_string()),
         },
         CStmt::Assign {
             lhs: field_access_ptr(rc_id, "val"),

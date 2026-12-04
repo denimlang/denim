@@ -1,0 +1,9 @@
+// error-line: 7
+// error-contains: cannot mutate `disk` while it is borrowed
+use std.sim
+fn main() {
+    mut disk := sim.Disk{}
+    with Fs(disk.fs()) {
+        disk.add("a.txt", "hi")
+    }
+}

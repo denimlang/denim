@@ -6,7 +6,7 @@ use proto_syntax::ast::{CallArg, Expr, ExprKind, Ident};
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirField, HirMethod};
 use crate::std_lib::StdPkg;
-use crate::types::{CapKind, FnId, Type, TypeOwner};
+use crate::types::{FnId, Type, TypeOwner};
 
 use super::Checker;
 use super::context::{FnContext, ParamSig};
@@ -36,6 +36,7 @@ impl<'a> Checker<'a> {
         }
 
         match &hir_recv.ty {
+            Type::String => self.check_string_method_call(hir_recv, method, args, span, ctx),
             Type::List(elem) => {
                 let elem_ty = (**elem).clone();
                 self.check_list_method_call(hir_recv, elem_ty, method, args, span, ctx)
@@ -66,6 +67,16 @@ impl<'a> Checker<'a> {
             }
             Type::Struct(sid) => {
                 let owner = TypeOwner::Struct(*sid);
+                if matches!(method.name.as_str(), "clone" | "try_clone" | "clone_in" | "try_clone_in")
+                    && !self.method_map.contains_key(&(owner, method.name.clone()))
+                {
+                    return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
+                }
+                if let Some(fmt_write) =
+                    self.try_check_stream_write_fmt(*sid, &hir_recv, method, args, span, ctx)
+                {
+                    return fmt_write;
+                }
                 let sname = self.struct_names[sid.0].clone();
                 self.check_owner_method_call(
                     owner,
@@ -80,6 +91,11 @@ impl<'a> Checker<'a> {
             }
             Type::Enum(eid) => {
                 let owner = TypeOwner::Enum(*eid);
+                if matches!(method.name.as_str(), "clone" | "try_clone" | "clone_in" | "try_clone_in")
+                    && !self.method_map.contains_key(&(owner, method.name.clone()))
+                {
+                    return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
+                }
                 let ename = self.enum_names[eid.0].clone();
                 self.check_owner_method_call(
                     owner,
@@ -93,10 +109,52 @@ impl<'a> Checker<'a> {
                 )
             }
             _ => {
+                if matches!(method.name.as_str(), "clone" | "try_clone" | "clone_in" | "try_clone_in") {
+                    return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
+                }
                 self.report_missing_method(&hir_recv, receiver.span, method, args);
                 hir_error(span)
             }
         }
+    }
+
+    fn try_check_stream_write_fmt(
+        &mut self,
+        sid: crate::types::StructId,
+        hir_recv: &HirExpr,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> Option<HirExpr> {
+        if self.struct_defs[sid.0].pkg.as_deref() != Some("std_io")
+            || self.struct_defs[sid.0].name != "Stream"
+            || method.name != "write"
+            || args.len() != 1
+            || args[0].mutable
+        {
+            return None;
+        }
+        let ExprKind::StringInterp(parts) = &args[0].value.kind else {
+            return None;
+        };
+        let &fid = self
+            .method_map
+            .get(&(TypeOwner::Struct(sid), method.name.clone()))?;
+        let ret_ty = self.fn_sigs[fid.0].return_type.clone();
+        let interp = self.check_string_interp_expr(parts, args[0].value.span, ctx);
+        let hir_parts = match interp.kind {
+            HirExprKind::StringInterp(ps) => ps,
+            _ => Vec::new(),
+        };
+        Some(HirExpr {
+            kind: HirExprKind::StreamWriteFmt {
+                receiver: Box::new(hir_recv.clone()),
+                parts: hir_parts,
+            },
+            ty: ret_ty,
+            span,
+        })
     }
 
     fn try_check_pkg_call(
@@ -137,6 +195,7 @@ impl<'a> Checker<'a> {
             return None;
         }
         if let Some(exports) = self.pkg_exports.get(&pkg_ident.name).cloned() {
+            self.mark_pkg_used(&pkg_ident.name);
             let Some(&fid) = exports.fns.get(&method.name) else {
                 self.errors.push(
                     SemaError::new(
@@ -178,20 +237,7 @@ impl<'a> Checker<'a> {
             return None;
         }
         if let Some(exports) = self.pkg_exports.get(&pkg_ident.name).cloned() {
-            if let Some(cap_kind) = CapKind::from_name(&type_ident.name)
-                && let Some(&fid) = exports.cap_methods.get(&(cap_kind, method.name.clone()))
-            {
-                let sig = self.fn_sigs[fid.0].clone();
-                let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
-                return Some(HirExpr {
-                    kind: HirExprKind::Call {
-                        callee: fid,
-                        args: hir_args,
-                    },
-                    ty: sig.return_type,
-                    span,
-                });
-            }
+            self.mark_pkg_used(&pkg_ident.name);
             if let Some(&eid) = exports.enums.get(&type_ident.name)
                 && let Some(v_idx) = self.enum_defs[eid.0]
                     .variants
@@ -251,6 +297,9 @@ impl<'a> Checker<'a> {
 
         if type_ident.name == "ref" && method.name == "same" {
             return Some(self.check_ref_same_call(args, span, ctx));
+        }
+        if type_ident.name == "ref" && (method.name == "new" || method.name == "try_new") {
+            return Some(self.check_ref_new_call(method.name == "try_new", args, span, ctx));
         }
         if type_ident.name == "Atomic" && method.name == "new" {
             return Some(self.check_atomic_new_call(args, span, ctx));

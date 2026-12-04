@@ -198,13 +198,10 @@ impl Emitter<'_> {
                 kind,
                 value,
                 slot_id,
+                ..
             } => self.emit_context_push(f, *kind, value, *slot_id, out),
-            MirStmt::ContextPop { kind, slot_id } => self.emit_context_pop(*kind, *slot_id, out),
-            MirStmt::Print { parts } => {
-                self.needs_stdio_h = true;
-                let (fmt_parts, args) = self.build_fmt_parts(f, parts, true);
-                out.push(CStmt::Printf { fmt_parts, args });
-            }
+            MirStmt::ContextPop { kind, slot_id, .. } => self.emit_context_pop(*kind, *slot_id, out),
+            MirStmt::Print { parts } => self.emit_print_stmt(f, parts, out),
         }
     }
 
@@ -256,6 +253,16 @@ impl Emitter<'_> {
                 && matches!(place.base, PlaceBase::Local(id) if !live_locals.contains(&id) && !self.cur_captures.contains_key(&id)))
     }
 
+    fn emit_print_stmt(&mut self, f: &MirFn, parts: &[MirPrintPart], out: &mut Vec<CStmt>) {
+        if Self::print_needs_fmt_writer(parts) {
+            self.emit_fmt_print(f, parts, out);
+        } else {
+            self.needs_stdio_h = true;
+            let (fmt_parts, args) = self.build_fmt_parts(f, parts, true);
+            out.push(CStmt::Printf { fmt_parts, args });
+        }
+    }
+
     fn emit_assign_stmt(
         &mut self,
         f: &MirFn,
@@ -265,6 +272,11 @@ impl Emitter<'_> {
         live_locals: &HashSet<MirLocalId>,
         out: &mut Vec<CStmt>,
     ) {
+        if let Rvalue::Format { kind, parts } = rvalue {
+            let dest = (!self.is_dead_plain_local(place, live_locals)).then_some(place);
+            self.emit_fmt_assign(f, dest, kind, parts, effective_line, out);
+            return;
+        }
         if self.is_dead_plain_local(place, live_locals) {
             if rvalue_has_side_effect(rvalue) {
                 let rhs = self.emit_rvalue(f, rvalue, &place.ty, effective_line);
@@ -513,7 +525,7 @@ impl Emitter<'_> {
                     let escaped = s.replace('%', "%%");
                     fmt_parts.push(CFmtPart::Literal(escaped));
                 }
-                MirPrintPart::Value { operand, ty } => {
+                MirPrintPart::Value { operand, ty, .. } => {
                     let expr = self.emit_operand(f, operand);
                     match ty {
                         MirType::Int(k) => {

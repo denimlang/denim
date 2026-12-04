@@ -143,7 +143,7 @@ impl FnBuilder<'_, '_> {
 
     pub(super) fn is_view_or_opt_view(&self, ty: &MirType) -> bool {
         match ty {
-            MirType::View { .. } => true,
+            MirType::View { .. } | MirType::Cap(_) => true,
             MirType::Option(inner) => matches!(inner.as_ref(), MirType::View { .. }),
             MirType::Struct(sid) => self.structs[sid.0]
                 .fields
@@ -248,12 +248,15 @@ impl FnBuilder<'_, '_> {
 
     fn expr_could_be_view_source(&self, ty: &Type) -> bool {
         match ty {
-            Type::View(_) | Type::Array { .. } | Type::List(_) => true,
+            Type::View(_) | Type::Array { .. } | Type::List(_) | Type::Cap(_) => true,
             Type::Option(inner) | Type::Ref(inner) => self.expr_could_be_view_source(inner),
-            Type::Struct(sid) => self.structs[sid.0].fields.iter().any(|f| {
-                self.is_view_or_opt_view(&f.ty)
-                    || matches!(f.ty, MirType::Array { .. } | MirType::List { .. })
-            }),
+            Type::Struct(sid) => {
+                self.structs[sid.0].is_resource
+                    || self.structs[sid.0].fields.iter().any(|f| {
+                        self.is_view_or_opt_view(&f.ty)
+                            || matches!(f.ty, MirType::Array { .. } | MirType::List { .. })
+                    })
+            }
             _ => false,
         }
     }
@@ -304,6 +307,7 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
         | HirExprKind::Or { .. }
         | HirExprKind::Try { .. }
         | HirExprKind::Print { .. }
+        | HirExprKind::StreamWriteFmt { .. }
         | HirExprKind::StdIntrinsic { .. }
         | HirExprKind::Panic { .. } => true,
         HirExprKind::If(ie) => {
@@ -318,6 +322,7 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
         | HirExprKind::ArrayToView(inner)
         | HirExprKind::ListToView(inner)
         | HirExprKind::Ref(inner)
+        | HirExprKind::RefTryNew(inner)
         | HirExprKind::Weak(inner)
         | HirExprKind::RefDeref(inner)
         | HirExprKind::AtomicNew(inner)
@@ -340,9 +345,10 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
             elems.iter().any(expr_may_mutate)
         }
         HirExprKind::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_may_mutate(e)),
-        HirExprKind::StringInterp(parts) => parts
-            .iter()
-            .any(|p| matches!(p, HirStringPart::Expr(e) if expr_may_mutate(e))),
+        HirExprKind::StringInterp(parts) => parts.iter().any(|p| match p {
+            HirStringPart::Expr(e) | HirStringPart::DebugExpr { expr: e, .. } => expr_may_mutate(e),
+            HirStringPart::Literal(_) => false,
+        }),
         HirExprKind::IntLit(_)
         | HirExprKind::BoolLit(_)
         | HirExprKind::StringLit(_)

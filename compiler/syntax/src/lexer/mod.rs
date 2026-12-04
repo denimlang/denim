@@ -249,14 +249,17 @@ impl<'a> Lexer<'a> {
         match b {
             b';' => {
                 let semi_span = Span::new(start, self.pos);
-                self.errors.push(
-                    SyntaxError::new(
-                        "semicolons are not used; statements end at the end of the line",
-                        semi_span,
-                    )
-                    .with_fix("remove `;`")
-                    .with_code_fix(semi_span, ""),
+                let err = SyntaxError::new(
+                    "semicolons are not used; statements end at the end of the line",
+                    semi_span,
                 );
+                if self.has_more_code_on_line() {
+                    self.errors
+                        .push(err.with_fix("put each statement on its own line"));
+                } else {
+                    self.errors
+                        .push(err.with_fix("remove `;`").with_code_fix(semi_span, ""));
+                }
             }
             b'?' => self.push(TokenKind::Question, start),
             b'(' => {
@@ -377,6 +380,37 @@ impl<'a> Lexer<'a> {
             }
         };
         self.push(kind, start);
+    }
+
+    fn has_more_code_on_line(&self) -> bool {
+        let mut i = self.pos;
+        while i < self.bytes.len() {
+            match self.bytes[i] {
+                b' ' | b'\t' => i += 1,
+                b'\n' | b'\r' | b'}' => return false,
+                b'/' if self.bytes.get(i + 1) == Some(&b'/') => return false,
+                b'/' if self.bytes.get(i + 1) == Some(&b'*') => {
+                    i += 2;
+                    let mut depth = 1usize;
+                    while i < self.bytes.len() && depth > 0 {
+                        if self.bytes[i] == b'\n' || self.bytes[i] == b'\r' {
+                            return false;
+                        }
+                        if self.bytes[i] == b'/' && self.bytes.get(i + 1) == Some(&b'*') {
+                            depth += 1;
+                            i += 2;
+                        } else if self.bytes[i] == b'*' && self.bytes.get(i + 1) == Some(&b'/') {
+                            depth -= 1;
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                }
+                _ => return true,
+            }
+        }
+        false
     }
 
     fn push(&mut self, kind: TokenKind, start: usize) {

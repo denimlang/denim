@@ -4,7 +4,7 @@ pub mod ir;
 pub mod lower;
 
 pub use ir::{
-    BasicBlock, BlockId, CheckFact, CheckKind, IndexContainer, LenContainer, LoanKind,
+    BasicBlock, BlockId, CheckFact, CheckKind, FormatKind, IndexContainer, LenContainer, LoanKind,
     MirCaptureInit, MirClosureCapture, MirConst, MirConstInit, MirEnum, MirEnumVariant, MirField,
     MirFn, MirFnParamType, MirGlobal, MirLocal, MirLocalId, MirModule, MirPrintPart, MirStmt,
     MirStruct, MirType, Operand, PayloadKind, Place, PlaceBase, Projection, Rvalue, Terminator,

@@ -1,0 +1,146 @@
+// expect: plain=hi 7 true fs.Error.NotFound
+// expect: p.pos = Point{x: 1, y: 2}
+// expect: s = Shape.Rect(w: 3, h: 4)
+// expect: opt_some = Some(3)
+// expect: opt_none = None
+// expect: res_ok = Ok(7)
+// expect: res_void = Ok()
+// expect: res_err = Err(fs.Error.NotFound)
+// expect: esc = "a\nb\t\"\\"
+// expect: big = Big{
+// expect:     alpha: "abcdefghijklmnopqrstuvwxyz0123456789",
+// expect:     beta: Point{x: 1, y: 2},
+// expect:     gamma: "0123456789abcdefghijklmnopqrstuvwxyz"
+// expect: }
+// expect: many = [
+// expect:     0,
+// expect:     1,
+// expect:     2,
+// expect:     3,
+// expect:     4,
+// expect:     5,
+// expect:     6,
+// expect:     7,
+// expect:     8,
+// expect:     9,
+// expect:     10,
+// expect:     11,
+// expect:     12,
+// expect:     13,
+// expect:     14,
+// expect:     15,
+// expect:     16,
+// expect:     17,
+// expect:     18,
+// expect:     19,
+// expect:     ... 5 more
+// expect: ]
+// expect: r = Point{x: 5, y: 6}
+// expect: w = weak
+// expect: f = fn(int) -> int
+// expect: cap = Fs
+// expect: noalloc: p.pos = Point{x: 1, y: 2}
+// expect: stream: p.pos = Point{x: 1, y: 2}
+use std.fs
+use std.io
+use std.sim
+
+struct Point {
+    x: int
+    y: int
+}
+
+struct Holder {
+    pos: Point
+}
+
+struct Big {
+    alpha: string
+    beta: Point
+    gamma: string
+}
+
+enum Shape {
+    Circle(r: int)
+    Rect(w: int, h: int)
+}
+
+fn add1(x: int) -> int {
+    return x + 1
+}
+
+fn make_opt_none() -> Option[int] {
+    return None
+}
+
+fn make_res_ok() -> Result[int, fs.Error] {
+    return Ok(7)
+}
+
+fn make_res_void() -> Result[void, fs.Error] {
+    return Ok()
+}
+
+fn make_res_err() -> Result[int, fs.Error] {
+    return Err(fs.Error.NotFound)
+}
+
+fn show_fn(f: fn(int) -> int) {
+    print("{f=}")
+}
+
+fn main() {
+    err := fs.Error.NotFound
+    plain := "plain=hi {7} {true} {err}"
+    print(plain)
+
+    p := Holder{ pos: Point{ x: 1, y: 2 } }
+    print("{p.pos=}")
+
+    s := Shape.Rect(3, 4)
+    print("{s=}")
+
+    opt_some := Some(3)
+    opt_none := make_opt_none()
+    print("{opt_some=}")
+    print("{opt_none=}")
+
+    res_ok := make_res_ok()
+    res_void := make_res_void()
+    res_err := make_res_err()
+    print("{res_ok=}")
+    print("{res_void=}")
+    print("{res_err=}")
+
+    esc := "a\nb\t\"\\"
+    print("{esc=}")
+
+    big := Big{
+        alpha: "abcdefghijklmnopqrstuvwxyz0123456789",
+        beta: Point{ x: 1, y: 2 },
+        gamma: "0123456789abcdefghijklmnopqrstuvwxyz",
+    }
+    print("{big=}")
+
+    mut many := [..]int{}
+    for i in 0..25 {
+        many.push(i)
+    }
+    print("{many=}")
+
+    r := ref Point{ x: 5, y: 6 }
+    w := weak r
+    print("{r=}")
+    print("{w=}")
+
+    show_fn(add1)
+
+    disk := sim.Disk{}
+    cap := disk.fs()
+    print("{cap=}")
+
+    with Alloc.none {
+        print("noalloc: {p.pos=}")
+        _ := io.stdout().write("stream: {p.pos=}\n")
+    }
+}

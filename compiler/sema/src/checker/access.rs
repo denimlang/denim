@@ -6,7 +6,7 @@ use proto_syntax::ast::{Expr, ExprKind, Ident};
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirField};
 use crate::std_lib::StdPkg;
-use crate::types::{EnumId, IntKind, StructId, Type};
+use crate::types::{CapKind, EnumId, IntKind, StdIntrinsic, StructId, Type};
 
 use super::Checker;
 use super::context::FnContext;
@@ -28,11 +28,23 @@ impl<'a> Checker<'a> {
             && !ctx.outer_locals.contains_key(&pkg_ident.name)
             && !self.const_map.contains_key(&pkg_ident.name)
             && !self.global_map.contains_key(&pkg_ident.name)
-            && !self.pkg_exports.contains_key(&pkg_ident.name)
-            && StdPkg::from_name(&pkg_ident.name).is_some()
         {
-            self.report_unimported_std_pkg(&pkg_ident.name, pkg_ident.span);
-            return hir_error(span);
+            if self.pkg_exports.contains_key(&pkg_ident.name) {
+                if pkg_ident.name == "mem" && field.name == "heap" {
+                    self.mark_pkg_used("mem");
+                    return HirExpr {
+                        kind: HirExprKind::StdIntrinsic {
+                            kind: StdIntrinsic::MemHeap,
+                            args: Vec::new(),
+                        },
+                        ty: Type::Cap(CapKind::Alloc),
+                        span,
+                    };
+                }
+            } else if StdPkg::from_name(&pkg_ident.name).is_some() {
+                self.report_unimported_std_pkg(&pkg_ident.name, pkg_ident.span);
+                return hir_error(span);
+            }
         }
 
         let hir_obj = self.check_expr(object, None, ctx);
@@ -114,6 +126,7 @@ impl<'a> Checker<'a> {
         {
             if let Some(exports) = self.pkg_exports.get(&pkg_ident.name) {
                 let &eid = exports.enums.get(&enum_ident.name)?;
+                self.mark_pkg_used(&pkg_ident.name);
                 (eid, format!("{}.{}", pkg_ident.name, enum_ident.name))
             } else if StdPkg::from_name(&pkg_ident.name).is_some() {
                 self.report_unimported_std_pkg(&pkg_ident.name, pkg_ident.span);

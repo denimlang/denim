@@ -1,0 +1,8 @@
+// error-line: 6
+// error-contains: cannot format `[..]int` inside a string
+// error-contains: "{xs=}"
+fn main() {
+    xs := [..]int{}
+    s := "{xs}"
+    _ := s
+}

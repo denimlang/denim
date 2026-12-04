@@ -435,9 +435,12 @@ impl Parser<'_> {
             self.sync_to_statement_end();
             return None;
         }
-        // Decided-but-unbuilt context form: `with Alloc.none { ... }` (M4b).
-        if self.try_report_unbuilt_alloc_none(kw) {
-            return None;
+        // Context override: `with Alloc.none { ... }` (`STM-10`, `CAP-05`).
+        if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "Alloc")
+            && matches!(self.peek_kind_at(1), TokenKind::Dot)
+            && matches!(self.peek_kind_at(2), TokenKind::Ident(s) if s == "none")
+        {
+            return self.parse_with_alloc_none_stmt(kw);
         }
         // Context override: `with Kind(value) { ... }` (`STM-10`, `CAP-04`).
         if matches!(self.peek_kind(), TokenKind::Ident(_))
@@ -481,7 +484,7 @@ impl Parser<'_> {
         Some(Stmt {
             kind: StmtKind::WithContext(Box::new(WithContextStmt {
                 kind,
-                value,
+                value: Some(value),
                 body,
                 span,
             })),
@@ -489,26 +492,22 @@ impl Parser<'_> {
         })
     }
 
-    #[cold]
     #[inline(never)]
-    fn try_report_unbuilt_alloc_none(&mut self, kw: Span) -> bool {
-        let is_alloc_none = matches!(self.peek_kind(), TokenKind::Ident(s) if s == "Alloc")
-            && matches!(self.peek_kind_at(1), TokenKind::Dot)
-            && matches!(self.peek_kind_at(2), TokenKind::Ident(s) if s == "none");
-        if is_alloc_none {
-            self.advance_span(); // `Alloc`
-            self.advance_span(); // `.`
-            let end = self.advance_span().end; // `none`
-            self.push_error(SyntaxError::new(
-                "`with Alloc.none` is not built yet (M4, CAP-05)",
-                Span::new(kw.start, end),
-            ));
-            if self.at(&TokenKind::LBrace) {
-                self.skip_balanced_braces();
-            }
-            return true;
-        }
-        false
+    fn parse_with_alloc_none_stmt(&mut self, kw: Span) -> Option<Stmt> {
+        let kind = self.expect_ident("`Alloc`")?;
+        self.advance_span(); // `.`
+        self.advance_span(); // `none`
+        let body = self.parse_block()?;
+        let span = Span::new(kw.start, body.span.end);
+        Some(Stmt {
+            kind: StmtKind::WithContext(Box::new(WithContextStmt {
+                kind,
+                value: None,
+                body,
+                span,
+            })),
+            span,
+        })
     }
 
     fn looks_like_with_struct_lit(&self) -> bool {

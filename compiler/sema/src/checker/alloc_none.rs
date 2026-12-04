@@ -1,0 +1,645 @@
+//! Static `with Alloc.none` allocation checker (`CAP-05`, outside the trusted core).
+
+use std::collections::{HashMap, HashSet};
+
+use proto_syntax::Span;
+
+use crate::diagnostic::SemaError;
+use crate::hir::{
+    HirBlock, HirExpr, HirExprKind, HirFn, HirForKind, HirMethod, HirOrFallback, HirStmt,
+    HirStmtKind, HirStringPart, is_copy_type,
+};
+use crate::types::{FnId, LocalId, StdIntrinsic};
+
+use super::Checker;
+
+impl<'a> Checker<'a> {
+    /// Checks every `with Alloc.none { ... }` block across user functions so allocating
+    /// operations or calls to allocating functions fail at compile time.
+    /// Ghost local initializers (read only by `assert` / `test assert`) are deferred to
+    /// the post-prove pass (`CNT-05`).
+    pub(super) fn check_alloc_none_blocks(&mut self, hir_fns: &[HirFn]) {
+        let mut ghosts_by_fn: HashMap<FnId, HashSet<LocalId>> = HashMap::new();
+        for f in hir_fns {
+            ghosts_by_fn.insert(f.id, collect_hir_ghost_locals(f));
+        }
+
+        let fn_allocs = self.infer_allocating_fns(hir_fns, &ghosts_by_fn);
+
+        for f in hir_fns {
+            if f.pkg.is_some() {
+                continue;
+            }
+            let ghosts = &ghosts_by_fn[&f.id];
+            self.check_block_alloc_none(&f.body, false, ghosts, &fn_allocs);
+        }
+    }
+
+    fn infer_allocating_fns(
+        &self,
+        hir_fns: &[HirFn],
+        ghosts_by_fn: &HashMap<FnId, HashSet<LocalId>>,
+    ) -> HashMap<FnId, (Span, String)> {
+        let mut allocs: HashMap<FnId, (Span, String)> = HashMap::new();
+        for _ in 0..=hir_fns.len() {
+            let mut changed = false;
+            for f in hir_fns {
+                if allocs.contains_key(&f.id) {
+                    continue;
+                }
+                let ghosts = &ghosts_by_fn[&f.id];
+                if let Some(site) = self.find_alloc_in_block(&f.body, ghosts, &allocs) {
+                    allocs.insert(f.id, site);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        allocs
+    }
+
+    fn find_alloc_in_block(
+        &self,
+        block: &HirBlock,
+        ghosts: &HashSet<LocalId>,
+        fn_allocs: &HashMap<FnId, (Span, String)>,
+    ) -> Option<(Span, String)> {
+        for stmt in &block.stmts {
+            if let Some(site) = self.find_alloc_in_stmt(stmt, ghosts, fn_allocs) {
+                return Some(site);
+            }
+        }
+        None
+    }
+
+    fn find_alloc_in_stmt(
+        &self,
+        stmt: &HirStmt,
+        ghosts: &HashSet<LocalId>,
+        fn_allocs: &HashMap<FnId, (Span, String)>,
+    ) -> Option<(Span, String)> {
+        match &stmt.kind {
+            HirStmtKind::LocalDecl { local, value, .. } => {
+                if ghosts.contains(local) {
+                    return None;
+                }
+                self.find_alloc_in_expr(value, ghosts, fn_allocs)
+            }
+            HirStmtKind::Assign { target, value, .. } => self
+                .find_alloc_in_expr(target, ghosts, fn_allocs)
+                .or_else(|| self.find_alloc_in_expr(value, ghosts, fn_allocs)),
+            HirStmtKind::If {
+                branches,
+                else_block,
+            } => {
+                for b in branches {
+                    if let Some(s) = self
+                        .find_alloc_in_expr(&b.cond, ghosts, fn_allocs)
+                        .or_else(|| self.find_alloc_in_block(&b.body, ghosts, fn_allocs))
+                    {
+                        return Some(s);
+                    }
+                }
+                else_block
+                    .as_ref()
+                    .and_then(|eb| self.find_alloc_in_block(eb, ghosts, fn_allocs))
+            }
+            HirStmtKind::For { kind, body } => {
+                let head = match kind {
+                    HirForKind::Infinite => None,
+                    HirForKind::While(c) => self.find_alloc_in_expr(c, ghosts, fn_allocs),
+                    HirForKind::ForRange { start, end, .. } => self
+                        .find_alloc_in_expr(start, ghosts, fn_allocs)
+                        .or_else(|| self.find_alloc_in_expr(end, ghosts, fn_allocs)),
+                    HirForKind::ForEach { iter, .. } => {
+                        self.find_alloc_in_expr(iter, ghosts, fn_allocs)
+                    }
+                };
+                head.or_else(|| self.find_alloc_in_block(body, ghosts, fn_allocs))
+            }
+            HirStmtKind::Switch(sw) => self
+                .find_alloc_in_expr(&sw.scrutinee, ghosts, fn_allocs)
+                .or_else(|| {
+                    sw.cases.iter().find_map(|c| {
+                        self.find_alloc_in_block(&c.body, ghosts, fn_allocs).or_else(|| {
+                            c.value
+                                .as_ref()
+                                .and_then(|v| self.find_alloc_in_expr(v, ghosts, fn_allocs))
+                        })
+                    })
+                }),
+            HirStmtKind::Defer(b) => self.find_alloc_in_block(b, ghosts, fn_allocs),
+            HirStmtKind::With { value, body, .. }
+            | HirStmtKind::WithContext { value, body, .. } => self
+                .find_alloc_in_expr(value, ghosts, fn_allocs)
+                .or_else(|| self.find_alloc_in_block(body, ghosts, fn_allocs)),
+            HirStmtKind::Assert { .. } | HirStmtKind::Break | HirStmtKind::Continue => None,
+            HirStmtKind::Return(opt) => opt
+                .as_ref()
+                .and_then(|e| self.find_alloc_in_expr(e, ghosts, fn_allocs)),
+            HirStmtKind::Expr(e) => self.find_alloc_in_expr(e, ghosts, fn_allocs),
+        }
+    }
+
+    fn find_alloc_in_expr(
+        &self,
+        expr: &HirExpr,
+        ghosts: &HashSet<LocalId>,
+        fn_allocs: &HashMap<FnId, (Span, String)>,
+    ) -> Option<(Span, String)> {
+        if let Some(desc) = self.direct_alloc_desc(expr, fn_allocs) {
+            return Some((expr.span, desc));
+        }
+        let mut found = None;
+        for_each_child_expr(expr, &mut |child| {
+            if found.is_none() {
+                found = self.find_alloc_in_expr(child, ghosts, fn_allocs);
+            }
+        });
+        if found.is_none()
+            && let HirExprKind::Closure(c) = &expr.kind
+        {
+            found = self.find_alloc_in_block(&c.body, ghosts, fn_allocs);
+        }
+        found
+    }
+
+    fn direct_alloc_desc(
+        &self,
+        expr: &HirExpr,
+        fn_allocs: &HashMap<FnId, (Span, String)>,
+    ) -> Option<String> {
+        match &expr.kind {
+            HirExprKind::Ref(_) => Some("`ref` allocation".to_string()),
+            HirExprKind::RefTryNew(_) => Some("`ref.try_new` allocation".to_string()),
+            HirExprKind::StringInterp(_) => Some("string interpolation".to_string()),
+            HirExprKind::Closure(c) if c.is_own && !c.captures.is_empty() => {
+                Some("`own` closure allocation".to_string())
+            }
+            HirExprKind::StdIntrinsic { kind, .. } => match kind {
+                StdIntrinsic::FsRead => Some("`fs.read` allocation".to_string()),
+                StdIntrinsic::MemArenaNew => Some("`mem.Arena.new` allocation".to_string()),
+                StdIntrinsic::MemFixedNew => Some("`mem.FixedBuf.new` allocation".to_string()),
+                StdIntrinsic::MemLimitNew => Some("`mem.Limit.new` allocation".to_string()),
+                _ => None,
+            },
+            HirExprKind::Call { callee, .. } => {
+                if fn_allocs.contains_key(callee) {
+                    Some(format!("call to allocating function `{}`", self.fn_sigs[callee.0].name))
+                } else {
+                    None
+                }
+            }
+            HirExprKind::MethodCall {
+                receiver, method, ..
+            } => match method {
+                HirMethod::ListPush => Some("`.push()` allocation".to_string()),
+                HirMethod::ListTryPush => Some("`.try_push()` allocation".to_string()),
+                HirMethod::ListReserve => Some("`.reserve()` allocation".to_string()),
+                HirMethod::ListTryReserve => Some("`.try_reserve()` allocation".to_string()),
+                HirMethod::ListClone => Some("`.clone()` allocation".to_string()),
+                HirMethod::ListTryClone => Some("`.try_clone()` allocation".to_string()),
+                HirMethod::ValueClone
+                | HirMethod::ValueTryClone
+                | HirMethod::CloneIn
+                | HirMethod::TryCloneIn
+                    if !is_copy_type(&receiver.ty, &self.struct_defs, &self.enum_defs) =>
+                {
+                    Some("`.clone()` allocation".to_string())
+                }
+                HirMethod::User(callee) if fn_allocs.contains_key(callee) => Some(format!(
+                    "call to allocating method `{}`",
+                    self.fn_sigs[callee.0].name
+                )),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn check_block_alloc_none(
+        &mut self,
+        block: &HirBlock,
+        in_alloc_none: bool,
+        ghosts: &HashSet<LocalId>,
+        fn_allocs: &HashMap<FnId, (Span, String)>,
+    ) {
+        for stmt in &block.stmts {
+            self.check_stmt_alloc_none(stmt, in_alloc_none, ghosts, fn_allocs);
+        }
+    }
+
+    fn check_stmt_alloc_none(
+        &mut self,
+        stmt: &HirStmt,
+        in_alloc_none: bool,
+        ghosts: &HashSet<LocalId>,
+        fn_allocs: &HashMap<FnId, (Span, String)>,
+    ) {
+        match &stmt.kind {
+            HirStmtKind::LocalDecl { local, value, .. } => {
+                if in_alloc_none && !ghosts.contains(local) {
+                    self.check_expr_alloc_none(value, ghosts, fn_allocs);
+                } else if !in_alloc_none {
+                    self.scan_expr_for_nested_alloc_none(value, ghosts, fn_allocs);
+                }
+            }
+            HirStmtKind::Assign { target, value, .. } => {
+                if in_alloc_none {
+                    self.check_expr_alloc_none(target, ghosts, fn_allocs);
+                    self.check_expr_alloc_none(value, ghosts, fn_allocs);
+                } else {
+                    self.scan_expr_for_nested_alloc_none(target, ghosts, fn_allocs);
+                    self.scan_expr_for_nested_alloc_none(value, ghosts, fn_allocs);
+                }
+            }
+            HirStmtKind::If {
+                branches,
+                else_block,
+            } => {
+                for b in branches {
+                    if in_alloc_none {
+                        self.check_expr_alloc_none(&b.cond, ghosts, fn_allocs);
+                    } else {
+                        self.scan_expr_for_nested_alloc_none(&b.cond, ghosts, fn_allocs);
+                    }
+                    self.check_block_alloc_none(&b.body, in_alloc_none, ghosts, fn_allocs);
+                }
+                if let Some(eb) = else_block {
+                    self.check_block_alloc_none(eb, in_alloc_none, ghosts, fn_allocs);
+                }
+            }
+            HirStmtKind::For { kind, body } => {
+                self.check_for_head_alloc_none(kind, in_alloc_none, ghosts, fn_allocs);
+                self.check_block_alloc_none(body, in_alloc_none, ghosts, fn_allocs);
+            }
+            HirStmtKind::Switch(sw) => {
+                if in_alloc_none {
+                    self.check_expr_alloc_none(&sw.scrutinee, ghosts, fn_allocs);
+                } else {
+                    self.scan_expr_for_nested_alloc_none(&sw.scrutinee, ghosts, fn_allocs);
+                }
+                for c in &sw.cases {
+                    self.check_block_alloc_none(&c.body, in_alloc_none, ghosts, fn_allocs);
+                    if let Some(v) = &c.value {
+                        if in_alloc_none {
+                            self.check_expr_alloc_none(v, ghosts, fn_allocs);
+                        } else {
+                            self.scan_expr_for_nested_alloc_none(v, ghosts, fn_allocs);
+                        }
+                    }
+                }
+            }
+            HirStmtKind::Defer(b) => {
+                self.check_block_alloc_none(b, in_alloc_none, ghosts, fn_allocs);
+            }
+            HirStmtKind::With { value, body, .. } => {
+                if in_alloc_none {
+                    self.check_expr_alloc_none(value, ghosts, fn_allocs);
+                }
+                self.check_block_alloc_none(body, in_alloc_none, ghosts, fn_allocs);
+            }
+            HirStmtKind::WithContext { value, body, .. } => {
+                let is_none = matches!(
+                    value.kind,
+                    HirExprKind::StdIntrinsic {
+                        kind: StdIntrinsic::AllocNone,
+                        ..
+                    }
+                );
+                if in_alloc_none && !is_none {
+                    self.check_expr_alloc_none(value, ghosts, fn_allocs);
+                }
+                self.check_block_alloc_none(body, in_alloc_none || is_none, ghosts, fn_allocs);
+            }
+            HirStmtKind::Assert { .. } | HirStmtKind::Break | HirStmtKind::Continue => {}
+            HirStmtKind::Return(Some(e)) | HirStmtKind::Expr(e) => {
+                if in_alloc_none {
+                    self.check_expr_alloc_none(e, ghosts, fn_allocs);
+                } else {
+                    self.scan_expr_for_nested_alloc_none(e, ghosts, fn_allocs);
+                }
+            }
+            HirStmtKind::Return(None) => {}
+        }
+    }
+
+    fn check_for_head_alloc_none(
+        &mut self,
+        kind: &HirForKind,
+        in_alloc_none: bool,
+        ghosts: &HashSet<LocalId>,
+        fn_allocs: &HashMap<FnId, (Span, String)>,
+    ) {
+        let mut check_e = |e: &HirExpr| {
+            if in_alloc_none {
+                self.check_expr_alloc_none(e, ghosts, fn_allocs);
+            } else {
+                self.scan_expr_for_nested_alloc_none(e, ghosts, fn_allocs);
+            }
+        };
+        match kind {
+            HirForKind::Infinite => {}
+            HirForKind::While(c) => check_e(c),
+            HirForKind::ForRange { start, end, .. } => {
+                check_e(start);
+                check_e(end);
+            }
+            HirForKind::ForEach { iter, .. } => check_e(iter),
+        }
+    }
+
+    fn check_expr_alloc_none(
+        &mut self,
+        expr: &HirExpr,
+        ghosts: &HashSet<LocalId>,
+        fn_allocs: &HashMap<FnId, (Span, String)>,
+    ) {
+        if let Some(desc) = self.direct_alloc_desc(expr, fn_allocs) {
+            let mut err = SemaError::new(
+                format!("{desc} is not allowed inside `with Alloc.none`"),
+                expr.span,
+            )
+            .with_fix("remove the allocation or move it outside `with Alloc.none`");
+            let callee_id = match &expr.kind {
+                HirExprKind::Call { callee, .. }
+                | HirExprKind::MethodCall {
+                    method: HirMethod::User(callee),
+                    ..
+                } => Some(*callee),
+                _ => None,
+            };
+            if let Some(cid) = callee_id
+                && let Some((site_span, _)) = fn_allocs.get(&cid)
+                && self.fn_sigs[cid.0].pkg.is_none()
+            {
+                err = err.with_secondary(*site_span, "allocates here");
+            }
+            self.errors.push(err);
+        }
+        let mut children = Vec::new();
+        for_each_child_expr(expr, &mut |c| children.push(c));
+        for child in children {
+            self.check_expr_alloc_none(child, ghosts, fn_allocs);
+        }
+        if let HirExprKind::Closure(c) = &expr.kind {
+            self.check_block_alloc_none(&c.body, true, ghosts, fn_allocs);
+        }
+    }
+
+    fn scan_expr_for_nested_alloc_none(
+        &mut self,
+        expr: &HirExpr,
+        ghosts: &HashSet<LocalId>,
+        fn_allocs: &HashMap<FnId, (Span, String)>,
+    ) {
+        if let HirExprKind::Closure(c) = &expr.kind {
+            self.check_block_alloc_none(&c.body, false, ghosts, fn_allocs);
+        }
+        if let HirExprKind::Or { fallback, .. } = &expr.kind
+            && let HirOrFallback::Block { body, .. } = fallback.as_ref()
+        {
+            self.check_block_alloc_none(body, false, ghosts, fn_allocs);
+        }
+        if let HirExprKind::Switch(sw) = &expr.kind {
+            for c in &sw.cases {
+                self.check_block_alloc_none(&c.body, false, ghosts, fn_allocs);
+            }
+        }
+        let mut children = Vec::new();
+        for_each_child_expr(expr, &mut |c| children.push(c));
+        for child in children {
+            self.scan_expr_for_nested_alloc_none(child, ghosts, fn_allocs);
+        }
+    }
+}
+
+fn collect_hir_ghost_locals(f: &HirFn) -> HashSet<LocalId> {
+    let mut assert_reads = HashSet::new();
+    let mut real_reads = HashSet::new();
+    let mut decl_inits: HashMap<LocalId, &HirExpr> = HashMap::new();
+    collect_block_reads(&f.body, false, &mut assert_reads, &mut real_reads, &mut decl_inits);
+    // Transitively mark any local read by a real local's initializer as real.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let snapshot: Vec<LocalId> = real_reads.iter().copied().collect();
+        for lid in snapshot {
+            if let Some(init) = decl_inits.get(&lid) {
+                let mut inner = HashSet::new();
+                collect_expr_local_reads(init, &mut inner);
+                for r in inner {
+                    if real_reads.insert(r) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    assert_reads
+        .into_iter()
+        .filter(|id| !real_reads.contains(id))
+        .collect()
+}
+
+fn pick_set<'b>(
+    in_a: bool,
+    a: &'b mut HashSet<LocalId>,
+    r: &'b mut HashSet<LocalId>,
+) -> &'b mut HashSet<LocalId> {
+    if in_a { a } else { r }
+}
+
+fn collect_block_reads<'a>(
+    block: &'a HirBlock,
+    in_assert: bool,
+    assert_reads: &mut HashSet<LocalId>,
+    real_reads: &mut HashSet<LocalId>,
+    decl_inits: &mut HashMap<LocalId, &'a HirExpr>,
+) {
+    for stmt in &block.stmts {
+        match &stmt.kind {
+            HirStmtKind::LocalDecl { local, value, .. } => {
+                decl_inits.insert(*local, value);
+                if in_assert {
+                    collect_expr_local_reads(value, assert_reads);
+                }
+            }
+            HirStmtKind::Assert { cond, .. } => {
+                collect_expr_local_reads(cond, assert_reads);
+            }
+            HirStmtKind::Assign { target, value, .. } => {
+                let s = pick_set(in_assert, assert_reads, real_reads);
+                collect_expr_local_reads(target, s);
+                collect_expr_local_reads(value, s);
+            }
+            HirStmtKind::If {
+                branches,
+                else_block,
+            } => {
+                for b in branches {
+                    collect_expr_local_reads(&b.cond, pick_set(in_assert, assert_reads, real_reads));
+                    collect_block_reads(&b.body, in_assert, assert_reads, real_reads, decl_inits);
+                }
+                if let Some(eb) = else_block {
+                    collect_block_reads(eb, in_assert, assert_reads, real_reads, decl_inits);
+                }
+            }
+            HirStmtKind::For { kind, body } => {
+                let s = pick_set(in_assert, assert_reads, real_reads);
+                match kind {
+                    HirForKind::Infinite => {}
+                    HirForKind::While(c) => collect_expr_local_reads(c, s),
+                    HirForKind::ForRange { start, end, .. } => {
+                        collect_expr_local_reads(start, s);
+                        collect_expr_local_reads(end, s);
+                    }
+                    HirForKind::ForEach { iter, .. } => collect_expr_local_reads(iter, s),
+                }
+                collect_block_reads(body, in_assert, assert_reads, real_reads, decl_inits);
+            }
+            HirStmtKind::Switch(sw) => {
+                collect_expr_local_reads(&sw.scrutinee, pick_set(in_assert, assert_reads, real_reads));
+                for c in &sw.cases {
+                    collect_block_reads(&c.body, in_assert, assert_reads, real_reads, decl_inits);
+                    if let Some(v) = &c.value {
+                        collect_expr_local_reads(v, pick_set(in_assert, assert_reads, real_reads));
+                    }
+                }
+            }
+            HirStmtKind::Defer(b) => {
+                collect_block_reads(b, in_assert, assert_reads, real_reads, decl_inits);
+            }
+            HirStmtKind::With { value, body, .. }
+            | HirStmtKind::WithContext { value, body, .. } => {
+                collect_expr_local_reads(value, pick_set(in_assert, assert_reads, real_reads));
+                collect_block_reads(body, in_assert, assert_reads, real_reads, decl_inits);
+            }
+            HirStmtKind::Return(Some(e)) | HirStmtKind::Expr(e) => {
+                collect_expr_local_reads(e, pick_set(in_assert, assert_reads, real_reads));
+            }
+            HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {}
+        }
+    }
+}
+
+fn collect_expr_local_reads(expr: &HirExpr, out: &mut HashSet<LocalId>) {
+    if let HirExprKind::Local(id) = expr.kind {
+        out.insert(id);
+    }
+    if let HirExprKind::Closure(c) = &expr.kind {
+        for cap in &c.captures {
+            out.insert(cap.outer_local);
+        }
+    }
+    for_each_child_expr(expr, &mut |child| collect_expr_local_reads(child, out));
+}
+
+fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a HirExpr)) {
+    match &expr.kind {
+        HirExprKind::Unary { expr: operand, .. }
+        | HirExprKind::Widen { expr: operand, .. }
+        | HirExprKind::Convert { expr: operand, .. }
+        | HirExprKind::ArrayToView(operand)
+        | HirExprKind::ListToView(operand)
+        | HirExprKind::Ref(operand)
+        | HirExprKind::RefTryNew(operand)
+        | HirExprKind::Weak(operand)
+        | HirExprKind::RefDeref(operand)
+        | HirExprKind::AtomicNew(operand)
+        | HirExprKind::LockNew(operand)
+        | HirExprKind::Field {
+            object: operand, ..
+        }
+        | HirExprKind::OptionSome(operand)
+        | HirExprKind::ResultOk(Some(operand))
+        | HirExprKind::ResultErr(operand)
+        | HirExprKind::Try { expr: operand, .. } => f(operand),
+        HirExprKind::Binary { lhs, rhs, .. }
+        | HirExprKind::RefSame { lhs, rhs }
+        | HirExprKind::Index {
+            object: lhs,
+            index: rhs,
+        } => {
+            f(lhs);
+            f(rhs);
+        }
+        HirExprKind::Slice {
+            object, start, end, ..
+        } => {
+            f(object);
+            if let Some(s) = start {
+                f(s);
+            }
+            if let Some(e) = end {
+                f(e);
+            }
+        }
+        HirExprKind::Call { args, .. } | HirExprKind::StdIntrinsic { args, .. } => {
+            for a in args {
+                f(&a.value);
+            }
+        }
+        HirExprKind::CallIndirect { callee, args } => {
+            f(callee);
+            for a in args {
+                f(&a.value);
+            }
+        }
+        HirExprKind::MethodCall { receiver, args, .. } => {
+            f(receiver);
+            for a in args {
+                f(&a.value);
+            }
+        }
+        HirExprKind::ArrayLit(elems) | HirExprKind::EnumVariant { args: elems, .. } => {
+            for e in elems {
+                f(e);
+            }
+        }
+        HirExprKind::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                f(v);
+            }
+        }
+        HirExprKind::If(ie) => {
+            for b in &ie.branches {
+                f(&b.cond);
+                f(&b.value);
+            }
+            f(&ie.else_expr);
+        }
+        HirExprKind::Switch(sw) => {
+            f(&sw.scrutinee);
+            for c in &sw.cases {
+                if let Some(v) = &c.value {
+                    f(v);
+                }
+            }
+        }
+        HirExprKind::Or { expr: e, fallback } => {
+            f(e);
+            if let HirOrFallback::Default(d) = fallback.as_ref() {
+                f(d);
+            }
+        }
+        HirExprKind::StringInterp(parts)
+        | HirExprKind::Print { parts }
+        | HirExprKind::Panic { parts } => visit_string_parts(parts, f),
+        HirExprKind::StreamWriteFmt { receiver, parts } => {
+            f(receiver);
+            visit_string_parts(parts, f);
+        }
+        _ => {}
+    }
+}
+
+fn visit_string_parts<'a>(parts: &'a [HirStringPart], f: &mut dyn FnMut(&'a HirExpr)) {
+    for p in parts {
+        if let HirStringPart::Expr(e) | HirStringPart::DebugExpr { expr: e, .. } = p {
+            f(e);
+        }
+    }
+}

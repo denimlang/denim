@@ -130,6 +130,12 @@ impl FnBuilder<'_, '_> {
             | HirMethod::ListTryClone => {
                 self.lower_list_value_method(dest, receiver, method, args, hir_fn);
             }
+            HirMethod::ValueClone
+            | HirMethod::ValueTryClone
+            | HirMethod::CloneIn
+            | HirMethod::TryCloneIn => {
+                self.lower_clone_value_method(dest, receiver, method, args, hir_fn);
+            }
             HirMethod::RefClone
             | HirMethod::RefGet
             | HirMethod::WeakUpgrade
@@ -227,6 +233,56 @@ impl FnBuilder<'_, '_> {
         }
     }
 
+    fn lower_clone_value_method(
+        &mut self,
+        dest: Place,
+        receiver: &HirExpr,
+        method: HirMethod,
+        args: &[HirCallArg],
+        hir_fn: &HirFn,
+    ) {
+        let place = self.lower_as_addressable_place(receiver, hir_fn);
+        let ty = place.ty.clone();
+        match method {
+            HirMethod::ValueClone => {
+                self.emit_assign(dest, Rvalue::ValueClone { place, ty });
+            }
+            HirMethod::ValueTryClone => {
+                let err_enum = result_err_enum(&dest.ty);
+                self.emit_assign(
+                    dest,
+                    Rvalue::ValueTryClone {
+                        place,
+                        ty,
+                        err_enum,
+                    },
+                );
+            }
+            HirMethod::CloneIn => {
+                let alloc = self.lower_expr_operand(&args[0].value, hir_fn);
+                if !self.terminated {
+                    self.emit_assign(dest, Rvalue::CloneIn { place, ty, alloc });
+                }
+            }
+            HirMethod::TryCloneIn => {
+                let err_enum = result_err_enum(&dest.ty);
+                let alloc = self.lower_expr_operand(&args[0].value, hir_fn);
+                if !self.terminated {
+                    self.emit_assign(
+                        dest,
+                        Rvalue::TryCloneIn {
+                            place,
+                            ty,
+                            alloc,
+                            err_enum,
+                        },
+                    );
+                }
+            }
+            _ => unreachable!("non-clone method passed to lower_clone_value_method"),
+        }
+    }
+
     fn lower_handle_value_method(
         &mut self,
         dest: Place,
@@ -236,6 +292,12 @@ impl FnBuilder<'_, '_> {
         hir_fn: &HirFn,
     ) {
         match method {
+            HirMethod::ValueClone
+            | HirMethod::ValueTryClone
+            | HirMethod::CloneIn
+            | HirMethod::TryCloneIn => {
+                self.lower_clone_value_method(dest, receiver, method, args, hir_fn);
+            }
             HirMethod::RefClone => {
                 let place = self.lower_as_addressable_place(receiver, hir_fn);
                 let inner_ty = ref_inner_ty(&place.ty);

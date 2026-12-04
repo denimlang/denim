@@ -207,12 +207,14 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_str_type(&mut self) {
+        self.needs_stddef_h = true;
         if self.declared_types.insert("proto_rt_str".to_string()) {
             self.typedefs.push(CTypedef {
                 name: "proto_rt_str".to_string(),
                 kind: CTypedefKind::Struct(vec![
                     ("data".to_string(), CType::ConstCharPtr),
                     ("len".to_string(), CType::Int(IntKind::Int)),
+                    ("alloc".to_string(), CType::VoidPtr),
                 ]),
             });
         }
@@ -228,6 +230,7 @@ impl Emitter<'_> {
                 kind: CTypedefKind::ForwardStruct(vec![
                     ("strong".to_string(), CType::Int(IntKind::I64)),
                     ("weak".to_string(), CType::Int(IntKind::I64)),
+                    ("alloc".to_string(), CType::VoidPtr),
                     ("val".to_string(), inner_c),
                 ]),
             });
@@ -241,7 +244,10 @@ impl Emitter<'_> {
             let f = &self.mir.functions[fid.0];
             let is_own = f.is_own_closure;
             let caps: Vec<MirType> = f.closure_captures.iter().map(|c| c.ty.clone()).collect();
-            let mut fields = Vec::with_capacity(caps.len());
+            let mut fields = Vec::with_capacity(caps.len() + usize::from(is_own));
+            if is_own {
+                fields.push(("alloc".to_string(), CType::VoidPtr));
+            }
             for (i, ty) in caps.iter().enumerate() {
                 let c_ty = if is_own {
                     self.lower_type(ty)

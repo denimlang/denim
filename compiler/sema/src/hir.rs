@@ -360,6 +360,8 @@ pub enum HirExprKind {
     },
     /// Allocate an ARC-managed shared reference (`ref expr`).
     Ref(Box<HirExpr>),
+    /// Fallible ARC allocation (`ref.try_new(expr) -> Result[ref T, AllocError]`, `CAP-05`).
+    RefTryNew(Box<HirExpr>),
     /// Create a weak handle from an existing `ref` (`weak expr`).
     Weak(Box<HirExpr>),
     /// Identity comparison on two `ref T` values (`ref.same(a, b)`).
@@ -448,6 +450,11 @@ pub enum HirExprKind {
     Print {
         parts: Vec<HirStringPart>,
     },
+    /// Allocation-free formatted write into `io.Stream` (`CAP-05`, `LEX-12`).
+    StreamWriteFmt {
+        receiver: Box<HirExpr>,
+        parts: Vec<HirStringPart>,
+    },
     /// Compiler-internal runtime intrinsic (only inside `std/` packages).
     StdIntrinsic {
         kind: StdIntrinsic,
@@ -466,6 +473,8 @@ pub enum HirExprKind {
 pub enum HirStringPart {
     Literal(String),
     Expr(HirExpr),
+    /// Debug interpolation `{expr=}` (`LEX-12`): prints `<text> = <value>`.
+    DebugExpr { text: String, expr: HirExpr },
 }
 
 /// A typed arrow closure (`EXP-14`).
@@ -517,6 +526,10 @@ pub enum HirMethod {
     ListTryReserve,
     ListClone,
     ListTryClone,
+    ValueClone,
+    ValueTryClone,
+    CloneIn,
+    TryCloneIn,
     RefClone,
     RefGet,
     WeakUpgrade,
@@ -586,7 +599,12 @@ fn compute_type_needs_drop(
     visited_e: &mut std::collections::HashSet<EnumId>,
 ) -> bool {
     match ty {
-        Type::List(_) | Type::Ref(_) | Type::Weak(_) | Type::Fn { .. } | Type::Cap(_) => true,
+        Type::String
+        | Type::List(_)
+        | Type::Ref(_)
+        | Type::Weak(_)
+        | Type::Fn { .. }
+        | Type::Cap(_) => true,
         Type::Lock(inner) | Type::Array { elem: inner, .. } | Type::Option(inner) => {
             compute_type_needs_drop(inner, structs, enums, visited_s, visited_e)
         }
@@ -631,12 +649,12 @@ fn compute_type_is_copy(
     match ty {
         Type::Int(_)
         | Type::Bool
-        | Type::String
         | Type::Void
         | Type::Never
         | Type::View(_)
         | Type::Error => true,
-        Type::List(_)
+        Type::String
+        | Type::List(_)
         | Type::Ref(_)
         | Type::Weak(_)
         | Type::Atomic(_)
@@ -684,12 +702,12 @@ pub fn is_copy_type(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool
     match ty {
         Type::Int(_)
         | Type::Bool
-        | Type::String
         | Type::Void
         | Type::Never
         | Type::View(_)
         | Type::Error => true,
-        Type::List(_)
+        Type::String
+        | Type::List(_)
         | Type::Ref(_)
         | Type::Weak(_)
         | Type::Atomic(_)
@@ -711,7 +729,12 @@ pub fn is_copy_type(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool
 #[must_use]
 pub fn type_needs_drop(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool {
     match ty {
-        Type::List(_) | Type::Ref(_) | Type::Weak(_) | Type::Fn { .. } | Type::Cap(_) => true,
+        Type::String
+        | Type::List(_)
+        | Type::Ref(_)
+        | Type::Weak(_)
+        | Type::Fn { .. }
+        | Type::Cap(_) => true,
         Type::Lock(inner) | Type::Array { elem: inner, .. } | Type::Option(inner) => {
             type_needs_drop(inner, structs, enums)
         }

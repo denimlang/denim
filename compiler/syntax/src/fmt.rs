@@ -188,7 +188,9 @@ fn collect_stmt_edits(source: &str, stmt: &Stmt, edits: &mut Vec<Edit>) {
             collect_block_edits(source, &w.body, edits);
         }
         StmtKind::WithContext(w) => {
-            collect_expr_edits(source, &w.value, edits);
+            if let Some(v) = &w.value {
+                collect_expr_edits(source, v, edits);
+            }
             collect_block_edits(source, &w.body, edits);
         }
         StmtKind::Assert { cond, .. } => collect_expr_edits(source, cond, edits),
@@ -206,7 +208,7 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
         | ExprKind::SelfExpr => {}
         ExprKind::StringInterp(parts) => {
             for part in parts {
-                if let StringPart::Expr(e) = part {
+                if let StringPart::Expr(e) | StringPart::DebugExpr { expr: e, .. } = part {
                     collect_expr_edits(source, e, edits);
                 }
             }

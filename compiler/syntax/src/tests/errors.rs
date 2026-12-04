@@ -312,11 +312,8 @@ fix 100 │     mut n := 3
 
 #[test]
 fn decided_but_unbuilt_syntax_reports_clear_milestone_messages() {
-    let alloc_none = parse_single_error_rendered("fn f() {\n    with Alloc.none { x := 1 }\n}\n");
-    assert!(
-        alloc_none.contains("`with Alloc.none` is not built yet (M4, CAP-05)"),
-        "{alloc_none}"
-    );
+    let alloc_none = parse_ok("fn f() {\n    with Alloc.none { x := 1 }\n}\n");
+    assert_eq!(alloc_none.items.len(), 1);
 
     let with_kind = parse_ok("use std.fs\nfn f(c: Clock) -> Result[void, fs.Error] {\n    with Clock(c) { _ := fs.read(\"x\")? }\n    return Ok()\n}\n");
     assert_eq!(with_kind.items.len(), 2);

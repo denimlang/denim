@@ -1,0 +1,13 @@
+// error-line: 11
+// error-contains: not allowed inside `with Alloc.none`
+fn make_one() -> [..]int {
+    mut xs := [..]int{}
+    xs.push(1)
+    return xs
+}
+
+fn main() {
+    with Alloc.none {
+        _ := make_one()
+    }
+}

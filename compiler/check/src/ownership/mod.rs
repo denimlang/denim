@@ -363,6 +363,7 @@ fn record_rvalue_moves(
         | Rvalue::ResultErr(op)
         | Rvalue::ResultOk(Some(op))
         | Rvalue::RefNew { value: op, .. }
+        | Rvalue::RefTryNew { value: op, .. }
         | Rvalue::LockNew { value: op, .. }
         | Rvalue::LockReplace { value: op, .. }
         | Rvalue::ListTryPush { value: op, .. } => {

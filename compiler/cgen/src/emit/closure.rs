@@ -22,9 +22,10 @@ impl Emitter<'_> {
             .collect();
         let any_cap_needs_drop = is_own && caps.iter().any(|t| self.mir.needs_drop(t));
         let mut body = Vec::new();
-        if any_cap_needs_drop {
-            let env_name = self.ensure_closure_env_type(fid);
-            let env_ptr_ty = CType::Ptr(Box::new(CType::Named(env_name)));
+        let env_name = self.ensure_closure_env_type(fid);
+        let env_ty = CType::Named(env_name);
+        let env_ptr_ty = CType::Ptr(Box::new(env_ty.clone()));
+        if is_own {
             body.push(CStmt::VarDecl {
                 name: "e".to_string(),
                 ty: env_ptr_ty.clone(),
@@ -33,21 +34,27 @@ impl Emitter<'_> {
                     expr: Box::new(CExpr::Ident("raw_env".to_string())),
                 }),
             });
-            for (i, cty) in caps.iter().enumerate().rev() {
-                if self.mir.needs_drop(cty) {
-                    let cdrop = self.ensure_drop_helper(cty);
-                    body.push(CStmt::Expr(CExpr::Call {
-                        callee: cdrop,
-                        args: vec![CExpr::AddrOf(Box::new(field_access_ptr(
-                            CExpr::Ident("e".to_string()),
-                            &format!("cap_{i}"),
-                        )))],
-                    }));
+            if any_cap_needs_drop {
+                for (i, cty) in caps.iter().enumerate().rev() {
+                    if self.mir.needs_drop(cty) {
+                        let cdrop = self.ensure_drop_helper(cty);
+                        body.push(CStmt::Expr(CExpr::Call {
+                            callee: cdrop,
+                            args: vec![CExpr::AddrOf(Box::new(field_access_ptr(
+                                CExpr::Ident("e".to_string()),
+                                &format!("cap_{i}"),
+                            )))],
+                        }));
+                    }
                 }
             }
             body.push(CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_free".to_string(),
-                args: vec![CExpr::Ident("e".to_string())],
+                callee: "proto_rt_a_free".to_string(),
+                args: vec![
+                    field_access_ptr(CExpr::Ident("e".to_string()), "alloc"),
+                    CExpr::Ident("e".to_string()),
+                    CExpr::SizeOf(env_ty),
+                ],
             }));
         } else {
             body.push(CStmt::Expr(CExpr::Call {
@@ -101,35 +108,7 @@ impl Emitter<'_> {
         params.push(("line".to_string(), CType::Int(IntKind::I32)));
 
         let e_id = CExpr::Ident("e".to_string());
-        let mut body = vec![
-            CStmt::VarDecl {
-                name: "e".to_string(),
-                ty: env_ptr_ty.clone(),
-                init: CInit::Expr(CExpr::Cast {
-                    ty: env_ptr_ty,
-                    expr: Box::new(CExpr::Call {
-                        callee: "proto_rt_alloc".to_string(),
-                        args: vec![CExpr::SizeOf(env_ty)],
-                    }),
-                }),
-            },
-            CStmt::If {
-                cond: CExpr::Cmp {
-                    op: CCmpOp::Eq,
-                    lhs: Box::new(e_id.clone()),
-                    rhs: Box::new(CExpr::Ident("NULL".to_string())),
-                },
-                then_body: vec![CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_trap".to_string(),
-                    args: vec![
-                        CExpr::Ident("file".to_string()),
-                        CExpr::Ident("line".to_string()),
-                        CExpr::StringLit("out of memory".to_string()),
-                    ],
-                })],
-                else_body: Vec::new(),
-            },
-        ];
+        let mut body = build_closure_env_alloc_stmts(is_own, &env_ty, &env_ptr_ty, &e_id);
         for i in 0..caps.len() {
             body.push(CStmt::Assign {
                 lhs: field_access_ptr(e_id.clone(), &format!("cap_{i}")),
@@ -208,4 +187,69 @@ impl Emitter<'_> {
         });
         fn_name
     }
+}
+
+fn build_closure_env_alloc_stmts(
+    is_own: bool,
+    env_ty: &CType,
+    env_ptr_ty: &CType,
+    e_id: &CExpr,
+) -> Vec<CStmt> {
+    let mut body = Vec::new();
+    if is_own {
+        body.push(CStmt::VarDecl {
+            name: "al".to_string(),
+            ty: CType::VoidPtr,
+            init: CInit::Expr(CExpr::Call {
+                callee: "proto_rt_cur_alloc".to_string(),
+                args: Vec::new(),
+            }),
+        });
+        body.push(CStmt::VarDecl {
+            name: "e".to_string(),
+            ty: env_ptr_ty.clone(),
+            init: CInit::Expr(CExpr::Cast {
+                ty: env_ptr_ty.clone(),
+                expr: Box::new(CExpr::Call {
+                    callee: "proto_rt_a_alloc".to_string(),
+                    args: vec![CExpr::Ident("al".to_string()), CExpr::SizeOf(env_ty.clone())],
+                }),
+            }),
+        });
+    } else {
+        body.push(CStmt::VarDecl {
+            name: "e".to_string(),
+            ty: env_ptr_ty.clone(),
+            init: CInit::Expr(CExpr::Cast {
+                ty: env_ptr_ty.clone(),
+                expr: Box::new(CExpr::Call {
+                    callee: "proto_rt_alloc".to_string(),
+                    args: vec![CExpr::SizeOf(env_ty.clone())],
+                }),
+            }),
+        });
+    }
+    body.push(CStmt::If {
+        cond: CExpr::Cmp {
+            op: CCmpOp::Eq,
+            lhs: Box::new(e_id.clone()),
+            rhs: Box::new(CExpr::Ident("NULL".to_string())),
+        },
+        then_body: vec![CStmt::Expr(CExpr::Call {
+            callee: "proto_rt_trap".to_string(),
+            args: vec![
+                CExpr::Ident("file".to_string()),
+                CExpr::Ident("line".to_string()),
+                CExpr::StringLit("out of memory".to_string()),
+            ],
+        })],
+        else_body: Vec::new(),
+    });
+    if is_own {
+        body.push(CStmt::Assign {
+            lhs: field_access_ptr(e_id.clone(), "alloc"),
+            rhs: CExpr::Ident("al".to_string()),
+        });
+    }
+    body
 }

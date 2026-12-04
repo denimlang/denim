@@ -11,7 +11,7 @@ use crate::std_lib::StdPkg;
 use crate::types::{CapKind, EnumId, FnId, IntKind, StdIntrinsic, StructId, Type};
 
 use super::Checker;
-use super::context::{FnContext, FnSigInfo, ParamSig};
+use super::context::{FnContext, ParamSig};
 use super::expr::hir_error;
 
 /// Public items exported by a loaded built-in `std.<pkg>` package.
@@ -20,7 +20,6 @@ pub(super) struct PkgExports {
     pub(super) fns: HashMap<String, FnId>,
     pub(super) structs: HashMap<String, StructId>,
     pub(super) enums: HashMap<String, EnumId>,
-    pub(super) cap_methods: HashMap<(CapKind, String), FnId>,
 }
 
 impl<'a> Checker<'a> {
@@ -46,7 +45,7 @@ impl<'a> Checker<'a> {
                         format!("unknown standard library package `std.{pkg_name}`"),
                         decl.span,
                     )
-                    .with_fix("available built-in packages are `std.io`, `std.os`, `std.fs`, and `std.sim`"),
+                    .with_fix("available built-in packages are `std.io`, `std.os`, `std.fs`, `std.mem`, and `std.sim`"),
                 );
                 return;
             };
@@ -54,6 +53,8 @@ impl<'a> Checker<'a> {
                 return;
             }
             self.imported_pkgs.insert(pkg.name().to_string(), pkg);
+            self.imported_pkg_decls
+                .push((pkg.name().to_string(), decl.span));
             let parsed = proto_syntax::parse(pkg.source());
             debug_assert!(
                 parsed.errors.is_empty(),
@@ -88,7 +89,11 @@ impl<'a> Checker<'a> {
         let decls = self.collect_top_level_items(file);
         for &(sid, decl) in &decls.structs {
             self.resolve_struct_fields(sid, decl);
-            if pkg == StdPkg::Io && decl.name.name == "Stream" {
+            if (pkg == StdPkg::Io && decl.name.name == "Stream")
+                || (pkg == StdPkg::Sim && decl.name.name == "Disk")
+                || (pkg == StdPkg::Mem
+                    && matches!(decl.name.name.as_str(), "Arena" | "FixedBuf" | "Limit"))
+            {
                 self.struct_defs[sid.0].is_resource = true;
             }
         }
@@ -100,8 +105,7 @@ impl<'a> Checker<'a> {
         for &(fid, decl) in &decls.free_fns {
             self.resolve_fn_signature(fid, decl);
         }
-        let mut method_ast = self.collect_and_resolve_impl_methods(file);
-        let cap_method_ast = self.collect_std_cap_impl_methods(pkg, file);
+        let method_ast = self.collect_and_resolve_impl_methods(file);
         let mut exports = PkgExports::default();
 
         for &(sid, decl) in &decls.structs {
@@ -119,12 +123,6 @@ impl<'a> Checker<'a> {
                 exports.fns.insert(decl.name.name.clone(), fid);
             }
         }
-        for (kind, mname, fid, decl) in cap_method_ast {
-            if decl.vis == Visibility::Pub {
-                exports.cap_methods.insert((kind, mname), fid);
-            }
-            method_ast.push((fid, decl));
-        }
 
         for (fid, decl) in decls.free_fns.into_iter().chain(method_ast) {
             out_fns.push(self.check_fn_body(fid, decl));
@@ -138,36 +136,19 @@ impl<'a> Checker<'a> {
         self.fn_map = saved_fns;
     }
 
-    fn collect_std_cap_impl_methods<'src>(
-        &mut self,
-        pkg: StdPkg,
-        file: &'src SourceFile,
-    ) -> Vec<(CapKind, String, FnId, &'src proto_syntax::ast::FnDecl)> {
-        let mut out = Vec::new();
-        for item in &file.items {
-            let Item::Impl(imp) = item else {
+    pub(super) fn report_unused_imports(&mut self) {
+        let decls = self.imported_pkg_decls.clone();
+        for (name, span) in decls {
+            if self.used_pkgs.contains(&name) {
                 continue;
-            };
-            let Some(kind) = CapKind::from_name(&imp.target.name) else {
-                continue;
-            };
-            for method in &imp.methods {
-                let fid = FnId(self.fn_sigs.len());
-                self.fn_sigs.push(FnSigInfo {
-                    vis: method.vis,
-                    pkg: Some(pkg.c_prefix().to_string()),
-                    owner: None,
-                    name: format!("{}_{}", kind.name(), method.name.name),
-                    receiver: None,
-                    params: Vec::new(),
-                    return_type: Type::Void,
-                    span: method.name.span,
-                });
-                self.resolve_fn_signature(fid, method);
-                out.push((kind, method.name.name.clone(), fid, method));
             }
+            let line_span = full_line_span(self.source, span);
+            self.errors.push(
+                SemaError::new(format!("unused import `std.{name}`"), span)
+                    .with_fix(format!("delete `use std.{name}`"))
+                    .with_safe_fix(line_span, "", format!("removed unused `use std.{name}`")),
+            );
         }
-        out
     }
 
     pub(super) fn report_unimported_std_pkg(&mut self, pkg_name: &str, span: Span) {
@@ -255,13 +236,54 @@ impl<'a> Checker<'a> {
                 ],
                 res(Type::Void, local_err()),
             ),
-            StdIntrinsic::SimFsFromPair => (
+            StdIntrinsic::SimDiskAdd => (
                 vec![
+                    p("handle", ParamMode::Read, Type::Int(IntKind::Int)),
                     p("path", ParamMode::Read, Type::String),
                     p("content", ParamMode::Read, Type::String),
                 ],
+                Type::Int(IntKind::Int),
+            ),
+            StdIntrinsic::SimDiskFs => (
+                vec![p("handle", ParamMode::Read, Type::Int(IntKind::Int))],
                 Type::Cap(CapKind::Fs),
+            ),
+            StdIntrinsic::MemHeap | StdIntrinsic::AllocNone => (Vec::new(), Type::Cap(CapKind::Alloc)),
+            StdIntrinsic::MemArenaNew | StdIntrinsic::MemFixedNew | StdIntrinsic::MemLimitNew => (
+                vec![p("cap", ParamMode::Read, Type::Int(IntKind::Int))],
+                Type::Int(IntKind::Int),
+            ),
+            StdIntrinsic::MemArenaAlloc
+            | StdIntrinsic::MemFixedAlloc
+            | StdIntrinsic::MemLimitAlloc => (
+                vec![p("handle", ParamMode::Read, Type::Int(IntKind::Int))],
+                Type::Cap(CapKind::Alloc),
+            ),
+            StdIntrinsic::MemArenaReset | StdIntrinsic::MemFixedReset => (
+                vec![p("handle", ParamMode::Read, Type::Int(IntKind::Int))],
+                Type::Void,
+            ),
+            StdIntrinsic::MemLimitUsed => (
+                vec![p("handle", ParamMode::Read, Type::Int(IntKind::Int))],
+                Type::Int(IntKind::Int),
             ),
         }
     }
+}
+
+fn full_line_span(source: &str, span: Span) -> Span {
+    let bytes = source.as_bytes();
+    let start = span.start.min(bytes.len());
+    let line_start = bytes[..start]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |pos| pos + 1);
+    let mut line_end = span.end.min(bytes.len());
+    while line_end < bytes.len() && bytes[line_end] != b'\n' {
+        line_end += 1;
+    }
+    if line_end < bytes.len() && bytes[line_end] == b'\n' {
+        line_end += 1;
+    }
+    Span::new(line_start, line_end)
 }

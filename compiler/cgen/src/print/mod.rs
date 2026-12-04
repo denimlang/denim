@@ -2,6 +2,8 @@
 
 mod decl;
 mod expr;
+mod runtime_fmt;
+mod runtime_mem;
 mod runtime_std;
 mod stmt;
 
@@ -48,9 +50,12 @@ pub fn print_c_file(file: &CFile) -> String {
         print_helper(&mut out, helper);
     }
 
+    runtime_mem::print_alloc_core_decls(&mut out, file);
     runtime_std::print_cap_typedefs(&mut out, file);
     print_type_decls(&mut out, file);
+    runtime_mem::print_mem_helpers(&mut out, file);
     runtime_std::print_std_runtime(&mut out, file);
+    runtime_fmt::print_fmt_runtime(&mut out, file);
     print_globals_and_protos(&mut out, file);
 
     // On-demand runtime helpers (equality, drop, move, clone, list/ref/weak/lock/atomic/closure)
@@ -77,20 +82,20 @@ fn print_includes(out: &mut String, file: &CFile) {
         out.push_str("#include <inttypes.h>\n");
     }
     out.push_str("#include <stdbool.h>\n");
-    if file.needs_stddef_h {
+    let needs_alloc = runtime_mem::needs_alloc_runtime(file);
+    if file.needs_stddef_h || needs_alloc {
         out.push_str("#include <stddef.h>\n");
     }
     out.push_str("#include <stdint.h>\n");
-    let needs_alloc = file.needs_alloc_fn || file.needs_realloc_fn || file.needs_free_fn;
     if file.needs_stdio_h {
         out.push_str("#include <stdio.h>\n");
     } else if needs_alloc {
         out.push_str("#ifdef PROTO_CHECK_LEAKS\n#include <stdio.h>\n#endif\n");
     }
-    if file.needs_stdlib_h {
+    if file.needs_stdlib_h || needs_alloc {
         out.push_str("#include <stdlib.h>\n");
     }
-    if file.needs_string_h {
+    if file.needs_string_h || needs_alloc {
         out.push_str("#include <string.h>\n");
     }
 }
@@ -100,45 +105,34 @@ fn print_runtime_preamble(out: &mut String, file: &CFile) {
     if file.needs_trap {
         out.push_str(
             "\nstatic _Noreturn void proto_rt_trap(const char *file, int32_t line, const char *msg) {\n\
+             \x20\x20\x20\x20(void)fflush(stdout);\n\
              \x20\x20\x20\x20fprintf(stderr, \"%s:%d: trap: %s\\n\", file, (int)line, msg);\n\
              \x20\x20\x20\x20exit(1);\n\
              }\n",
         );
     }
 
-    let needs_alloc = file.needs_alloc_fn || file.needs_realloc_fn || file.needs_free_fn;
+    let needs_alloc = runtime_mem::needs_alloc_runtime(file);
     if needs_alloc {
         out.push_str(
             "\n#ifdef PROTO_CHECK_LEAKS\n\
              static int64_t proto_rt_live_allocs = 0;\n\
-             #endif\n",
-        );
-    }
-    if file.needs_alloc_fn {
-        out.push_str(
-            "\nstatic inline void *proto_rt_alloc(size_t n) {\n\
+             #endif\n\
+             \nstatic inline void *proto_rt_alloc(size_t n) {\n\
              \x20\x20\x20\x20void *p = malloc(n == 0 ? 1 : n);\n\
              #ifdef PROTO_CHECK_LEAKS\n\
              \x20\x20\x20\x20if (p != NULL) { proto_rt_live_allocs += 1; }\n\
              #endif\n\
              \x20\x20\x20\x20return p;\n\
-             }\n",
-        );
-    }
-    if file.needs_realloc_fn {
-        out.push_str(
-            "\nstatic inline void *proto_rt_realloc(void *p, size_t n) {\n\
+             }\n\
+             \nstatic inline void *proto_rt_realloc(void *p, size_t n) {\n\
              \x20\x20\x20\x20void *q = realloc(p, n == 0 ? 1 : n);\n\
              #ifdef PROTO_CHECK_LEAKS\n\
              \x20\x20\x20\x20if (p == NULL && q != NULL) { proto_rt_live_allocs += 1; }\n\
              #endif\n\
              \x20\x20\x20\x20return q;\n\
-             }\n",
-        );
-    }
-    if file.needs_free_fn {
-        out.push_str(
-            "\nstatic inline void proto_rt_free(void *p) {\n\
+             }\n\
+             \nstatic inline void proto_rt_free(void *p) {\n\
              \x20\x20\x20\x20if (p != NULL) {\n\
              #ifdef PROTO_CHECK_LEAKS\n\
              \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_live_allocs -= 1;\n\

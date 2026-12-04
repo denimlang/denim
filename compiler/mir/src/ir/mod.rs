@@ -5,8 +5,8 @@ mod stmt;
 mod types;
 
 pub use stmt::{
-    CheckFact, CheckKind, IndexContainer, LenContainer, LoanKind, MirCaptureInit, MirPrintPart,
-    MirStmt, Operand, PayloadKind, Place, PlaceBase, Projection, Rvalue, Terminator,
+    CheckFact, CheckKind, FormatKind, IndexContainer, LenContainer, LoanKind, MirCaptureInit,
+    MirPrintPart, MirStmt, Operand, PayloadKind, Place, PlaceBase, Projection, Rvalue, Terminator,
 };
 pub use types::{
     BasicBlock, BlockId, MirClosureCapture, MirConst, MirConstInit, MirEnum, MirEnumVariant,

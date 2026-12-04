@@ -1,6 +1,7 @@
 //! Name resolution and bidirectional type checking.
 
 mod access;
+mod alloc_none;
 mod binary;
 mod builtin_methods;
 mod calls;
@@ -25,7 +26,7 @@ mod stmt;
 mod switch;
 mod types;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use proto_syntax::Span;
 use proto_syntax::ast::{SourceFile, Visibility};
@@ -109,9 +110,10 @@ struct Checker<'a> {
     fn_map: HashMap<String, FnId>,
     method_map: HashMap<(TypeOwner, String), FnId>,
     fn_sigs: Vec<FnSigInfo>,
-    allow_string_interp: bool,
     alloc_error_enum: Option<EnumId>,
     imported_pkgs: HashMap<String, StdPkg>,
+    imported_pkg_decls: Vec<(String, Span)>,
+    used_pkgs: HashSet<String>,
     pkg_exports: HashMap<String, PkgExports>,
     checking_std_pkg: Option<StdPkg>,
 }
@@ -134,11 +136,18 @@ impl<'a> Checker<'a> {
             fn_map: HashMap::new(),
             method_map: HashMap::new(),
             fn_sigs: Vec::new(),
-            allow_string_interp: false,
             alloc_error_enum: None,
             imported_pkgs: HashMap::new(),
+            imported_pkg_decls: Vec::new(),
+            used_pkgs: HashSet::new(),
             pkg_exports: HashMap::new(),
             checking_std_pkg: None,
+        }
+    }
+
+    pub(super) fn mark_pkg_used(&mut self, name: &str) {
+        if self.checking_std_pkg.is_none() {
+            self.used_pkgs.insert(name.to_string());
         }
     }
 

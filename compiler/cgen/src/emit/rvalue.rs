@@ -67,7 +67,12 @@ impl Emitter<'_> {
             | Rvalue::ListTryReserve { .. }
             | Rvalue::Slice { .. }
             | Rvalue::Len { .. } => self.emit_container_rvalue(f, rv, dest_ty, line),
+            Rvalue::ValueClone { .. }
+            | Rvalue::ValueTryClone { .. }
+            | Rvalue::CloneIn { .. }
+            | Rvalue::TryCloneIn { .. } => self.emit_clone_rvalue(f, rv, line),
             Rvalue::RefNew { .. }
+            | Rvalue::RefTryNew { .. }
             | Rvalue::RefClone { .. }
             | Rvalue::RefGet { .. }
             | Rvalue::RefSame { .. }
@@ -84,6 +89,7 @@ impl Emitter<'_> {
                 self.emit_std_intrinsic_rvalue(f, *kind, args, ret_ty)
             }
             Rvalue::MakeClosure { .. } => self.emit_closure_rvalue(f, rv, line),
+            Rvalue::Format { .. } => unreachable!("Format handled directly in emit_assign_stmt"),
             Rvalue::ArrayLit { .. }
             | Rvalue::ArrayZero { .. }
             | Rvalue::StructLit { .. }
@@ -268,13 +274,23 @@ impl Emitter<'_> {
             }
             Rvalue::ListZero { .. } => {
                 let list_ty = self.lower_type(dest_ty);
+                self.needs_free_fn = true;
                 self.needs_stddef_h = true;
+                self.std_helpers
+                    .insert(crate::c_ast::StdRuntimeHelper::CurAlloc);
                 CExpr::CompoundLit {
                     ty: list_ty,
                     init: Box::new(CInit::StructFields(vec![
                         ("data".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
                         ("len".to_string(), CInit::Expr(CExpr::IntLit(0, IntKind::Int))),
                         ("cap".to_string(), CInit::Expr(CExpr::IntLit(0, IntKind::Int))),
+                        (
+                            "alloc".to_string(),
+                            CInit::Expr(CExpr::Call {
+                                callee: "proto_rt_cur_alloc".to_string(),
+                                args: Vec::new(),
+                            }),
+                        ),
                     ])),
                 }
             }
@@ -405,6 +421,64 @@ impl Emitter<'_> {
         }
     }
 
+    fn emit_clone_rvalue(&mut self, f: &MirFn, rv: &Rvalue, line: u32) -> CExpr {
+        match rv {
+            Rvalue::ValueClone { place, ty } => {
+                let helper = self.ensure_clone_helper(ty);
+                let p_expr = self.emit_place(f, place);
+                CExpr::Call {
+                    callee: helper,
+                    args: vec![
+                        p_expr,
+                        CExpr::StringLit(self.mir.file_name.clone()),
+                        CExpr::IntLit(i128::from(line), IntKind::I32),
+                    ],
+                }
+            }
+            Rvalue::ValueTryClone {
+                place,
+                ty,
+                err_enum,
+            } => {
+                let helper = self.ensure_value_try_clone_helper(ty, *err_enum);
+                let p_expr = self.emit_place(f, place);
+                CExpr::Call {
+                    callee: helper,
+                    args: vec![p_expr],
+                }
+            }
+            Rvalue::CloneIn { place, ty, alloc } => {
+                let helper = self.ensure_clone_in_helper(ty);
+                let p_expr = self.emit_place(f, place);
+                let a_expr = field_access(self.emit_operand(f, alloc), "ctx");
+                CExpr::Call {
+                    callee: helper,
+                    args: vec![
+                        p_expr,
+                        a_expr,
+                        CExpr::StringLit(self.mir.file_name.clone()),
+                        CExpr::IntLit(i128::from(line), IntKind::I32),
+                    ],
+                }
+            }
+            Rvalue::TryCloneIn {
+                place,
+                ty,
+                alloc,
+                err_enum,
+            } => {
+                let helper = self.ensure_try_clone_in_helper(ty, *err_enum);
+                let p_expr = self.emit_place(f, place);
+                let a_expr = field_access(self.emit_operand(f, alloc), "ctx");
+                CExpr::Call {
+                    callee: helper,
+                    args: vec![p_expr, a_expr],
+                }
+            }
+            _ => unreachable!("only clone rvalues dispatched here"),
+        }
+    }
+
     fn emit_rc_or_sync_rvalue(
         &mut self,
         f: &MirFn,
@@ -423,6 +497,18 @@ impl Emitter<'_> {
                         CExpr::StringLit(self.mir.file_name.clone()),
                         CExpr::IntLit(i128::from(line), IntKind::I32),
                     ],
+                }
+            }
+            Rvalue::RefTryNew {
+                inner_ty,
+                value,
+                err_enum,
+            } => {
+                let helper = self.ensure_ref_try_new_helper(inner_ty, *err_enum);
+                let v_expr = self.emit_operand(f, value);
+                CExpr::Call {
+                    callee: helper,
+                    args: vec![v_expr],
                 }
             }
             Rvalue::RefClone { place, inner_ty } => {
@@ -459,6 +545,24 @@ impl Emitter<'_> {
                     args: vec![p_expr],
                 }
             }
+            Rvalue::AtomicNew { .. }
+            | Rvalue::LockNew { .. }
+            | Rvalue::AtomicLoad { .. }
+            | Rvalue::LockGet { .. }
+            | Rvalue::AtomicAdd { .. }
+            | Rvalue::LockReplace { .. } => self.emit_sync_rvalue(f, rv, dest_ty, line),
+            _ => unreachable!("only ref/weak/atomic/lock rvalues dispatched here"),
+        }
+    }
+
+    fn emit_sync_rvalue(
+        &mut self,
+        f: &MirFn,
+        rv: &Rvalue,
+        dest_ty: &MirType,
+        line: u32,
+    ) -> CExpr {
+        match rv {
             Rvalue::AtomicNew { value, .. } | Rvalue::LockNew { value, .. } => {
                 let c_ty = self.lower_type(dest_ty);
                 let v_expr = self.emit_operand(f, value);
@@ -505,7 +609,7 @@ impl Emitter<'_> {
                     args: vec![CExpr::AddrOf(Box::new(p_expr)), v_expr],
                 }
             }
-            _ => unreachable!("only ref/weak/atomic/lock rvalues dispatched here"),
+            _ => unreachable!("only sync rvalues dispatched here"),
         }
     }
 

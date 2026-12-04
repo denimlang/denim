@@ -303,6 +303,7 @@ pub(crate) fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) 
         | Rvalue::OptionSome(op)
         | Rvalue::ResultErr(op)
         | Rvalue::RefNew { value: op, .. }
+        | Rvalue::RefTryNew { value: op, .. }
         | Rvalue::AtomicNew { value: op, .. }
         | Rvalue::LockNew { value: op, .. }
         | Rvalue::ResultOk(Some(op)) => collect_operand_locals(op, out),
@@ -319,6 +320,8 @@ pub(crate) fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) 
         | Rvalue::ListPop { place, .. }
         | Rvalue::ListClone { place, .. }
         | Rvalue::ListTryClone { place, .. }
+        | Rvalue::ValueClone { place, .. }
+        | Rvalue::ValueTryClone { place, .. }
         | Rvalue::RefClone { place, .. }
         | Rvalue::RefGet { place, .. }
         | Rvalue::WeakNew { place, .. }
@@ -326,7 +329,10 @@ pub(crate) fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) 
         | Rvalue::WeakClone { place, .. }
         | Rvalue::AtomicLoad { place, .. }
         | Rvalue::LockGet { place, .. } => collect_place_locals(place, out),
-        Rvalue::ListTryPush { place, value, .. } | Rvalue::LockReplace { place, value, .. } => {
+        Rvalue::ListTryPush { place, value, .. }
+        | Rvalue::LockReplace { place, value, .. }
+        | Rvalue::CloneIn { place, alloc: value, .. }
+        | Rvalue::TryCloneIn { place, alloc: value, .. } => {
             collect_place_locals(place, out);
             collect_operand_locals(value, out);
         }
@@ -362,6 +368,7 @@ pub(crate) fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) 
                 collect_operand_locals(&c.operand, out);
             }
         }
+        Rvalue::Format { .. } => rv.visit_format_operands(|op| collect_operand_locals(op, out)),
         Rvalue::ArrayZero { .. }
         | Rvalue::ListZero { .. }
         | Rvalue::OptionNone

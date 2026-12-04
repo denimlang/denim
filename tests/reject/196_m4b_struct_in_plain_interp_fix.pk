@@ -1,0 +1,11 @@
+// error-line: 10
+// error-contains: cannot format `Point` inside a string
+// error-contains: print("{p=}")
+struct Point {
+    x: int
+}
+
+fn main() {
+    p := Point{ x: 1 }
+    print("{p}")
+}

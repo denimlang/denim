@@ -95,14 +95,74 @@ impl Emitter<'_> {
                     args: c_args,
                 }
             }
-            StdIntrinsic::SimFsFromPair => {
+            StdIntrinsic::SimDiskAdd => {
                 self.mark_cap_context_needed();
-                self.std_helpers.insert(StdRuntimeHelper::SimFs);
+                self.std_helpers.insert(StdRuntimeHelper::SimDiskAdd);
                 CExpr::Call {
-                    callee: "proto_rt_sim_fs_from_pair".to_string(),
+                    callee: "proto_rt_sim_disk_add".to_string(),
                     args: c_args,
                 }
             }
+            StdIntrinsic::SimDiskFs => {
+                self.mark_cap_context_needed();
+                self.std_helpers.insert(StdRuntimeHelper::SimDiskFs);
+                CExpr::Call {
+                    callee: "proto_rt_sim_disk_fs".to_string(),
+                    args: c_args,
+                }
+            }
+            StdIntrinsic::MemHeap
+            | StdIntrinsic::AllocNone
+            | StdIntrinsic::MemArenaNew
+            | StdIntrinsic::MemArenaAlloc
+            | StdIntrinsic::MemArenaReset
+            | StdIntrinsic::MemFixedNew
+            | StdIntrinsic::MemFixedAlloc
+            | StdIntrinsic::MemFixedReset
+            | StdIntrinsic::MemLimitNew
+            | StdIntrinsic::MemLimitAlloc
+            | StdIntrinsic::MemLimitUsed => self.emit_mem_intrinsic_rvalue(kind, c_args),
+        }
+    }
+
+    fn emit_mem_intrinsic_rvalue(&mut self, kind: StdIntrinsic, c_args: Vec<CExpr>) -> CExpr {
+        self.mark_cap_context_needed();
+        let (helper, callee) = match kind {
+            StdIntrinsic::MemHeap => (StdRuntimeHelper::MemHeap, "proto_rt_mem_heap"),
+            StdIntrinsic::AllocNone => (StdRuntimeHelper::AllocNone, "proto_rt_alloc_none"),
+            StdIntrinsic::MemArenaNew => (StdRuntimeHelper::MemArena, "proto_rt_mem_arena_new"),
+            StdIntrinsic::MemArenaAlloc => {
+                self.std_helpers.insert(StdRuntimeHelper::MemArena);
+                (StdRuntimeHelper::MemArenaAlloc, "proto_rt_mem_arena_alloc")
+            }
+            StdIntrinsic::MemArenaReset => {
+                self.std_helpers.insert(StdRuntimeHelper::MemArena);
+                (StdRuntimeHelper::MemArenaReset, "proto_rt_mem_arena_reset")
+            }
+            StdIntrinsic::MemFixedNew => (StdRuntimeHelper::MemFixed, "proto_rt_mem_fixed_new"),
+            StdIntrinsic::MemFixedAlloc => {
+                self.std_helpers.insert(StdRuntimeHelper::MemFixed);
+                (StdRuntimeHelper::MemFixedAlloc, "proto_rt_mem_fixed_alloc")
+            }
+            StdIntrinsic::MemFixedReset => {
+                self.std_helpers.insert(StdRuntimeHelper::MemFixed);
+                (StdRuntimeHelper::MemFixedReset, "proto_rt_mem_fixed_reset")
+            }
+            StdIntrinsic::MemLimitNew => (StdRuntimeHelper::MemLimit, "proto_rt_mem_limit_new"),
+            StdIntrinsic::MemLimitAlloc => {
+                self.std_helpers.insert(StdRuntimeHelper::MemLimit);
+                (StdRuntimeHelper::MemLimitAlloc, "proto_rt_mem_limit_alloc")
+            }
+            StdIntrinsic::MemLimitUsed => {
+                self.std_helpers.insert(StdRuntimeHelper::MemLimit);
+                (StdRuntimeHelper::MemLimitUsed, "proto_rt_mem_limit_used")
+            }
+            _ => unreachable!("non-mem intrinsic"),
+        };
+        self.std_helpers.insert(helper);
+        CExpr::Call {
+            callee: callee.to_string(),
+            args: c_args,
         }
     }
 
@@ -217,7 +277,7 @@ impl Emitter<'_> {
             .mir
             .structs
             .iter()
-            .find(|s| s.is_resource)
+            .find(|s| s.pkg.as_deref() == Some("std_io") && s.name == "Stream")
             .map_or(proto_sema::StructId(0), |s| s.id);
         let stream_ty = self.lower_type(&MirType::Struct(stream_sid));
         let s_id = CExpr::Ident("s".to_string());
@@ -478,11 +538,11 @@ impl Emitter<'_> {
                 let tag_expr = field_access(err_val, "tag");
                 let tag_k = self.enum_tag_kind_of(*eid);
                 let mut chain: Vec<CStmt> = vec![CStmt::FprintfStderr {
-                    fmt_parts: vec![CFmtPart::Literal(format!("{display_enum}\n"))],
+                    fmt_parts: vec![CFmtPart::Literal(format!("error: {display_enum}\n"))],
                     args: Vec::new(),
                 }];
                 for (v_idx, variant) in edef.variants.iter().enumerate().rev() {
-                    let msg = format!("{display_enum}.{}\n", variant.name);
+                    let msg = format!("error: {display_enum}.{}\n", variant.name);
                     let then_body = vec![CStmt::FprintfStderr {
                         fmt_parts: vec![CFmtPart::Literal(msg)],
                         args: Vec::new(),
@@ -506,13 +566,13 @@ impl Emitter<'_> {
                     None => sdef.name.clone(),
                 };
                 out.push(CStmt::FprintfStderr {
-                    fmt_parts: vec![CFmtPart::Literal(format!("{display}\n"))],
+                    fmt_parts: vec![CFmtPart::Literal(format!("error: {display}\n"))],
                     args: Vec::new(),
                 });
             }
             MirType::String => {
                 out.push(CStmt::FprintfStderr {
-                    fmt_parts: vec![CFmtPart::Literal("%.*s\n".to_string())],
+                    fmt_parts: vec![CFmtPart::Literal("error: %.*s\n".to_string())],
                     args: vec![
                         CExpr::CastToCInt(Box::new(field_access(err_val.clone(), "len"))),
                         field_access(err_val, "data"),
@@ -523,7 +583,7 @@ impl Emitter<'_> {
                 self.needs_inttypes_h = true;
                 out.push(CStmt::FprintfStderr {
                     fmt_parts: vec![
-                        CFmtPart::Literal("%".to_string()),
+                        CFmtPart::Literal("error: %".to_string()),
                         CFmtPart::Macro(int_fmt_macro(*k)),
                         CFmtPart::Literal("\n".to_string()),
                     ],
@@ -532,7 +592,7 @@ impl Emitter<'_> {
             }
             MirType::Bool => {
                 out.push(CStmt::FprintfStderr {
-                    fmt_parts: vec![CFmtPart::Literal("%s\n".to_string())],
+                    fmt_parts: vec![CFmtPart::Literal("error: %s\n".to_string())],
                     args: vec![CExpr::Ternary {
                         cond: Box::new(err_val),
                         then_expr: Box::new(CExpr::StringLit("true".to_string())),

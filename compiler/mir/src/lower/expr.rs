@@ -113,6 +113,7 @@ impl FnBuilder<'_, '_> {
             | HirExprKind::ListToView(_)
             | HirExprKind::ListZero { .. } => self.lower_conversion_expr(expr, dest, hir_fn),
             HirExprKind::Ref(_)
+            | HirExprKind::RefTryNew(_)
             | HirExprKind::Weak(_)
             | HirExprKind::RefSame { .. }
             | HirExprKind::AtomicNew(_)
@@ -164,11 +165,17 @@ impl FnBuilder<'_, '_> {
             HirExprKind::Print { parts } => {
                 self.lower_print_parts(parts, hir_fn);
             }
+            HirExprKind::StreamWriteFmt { receiver, parts } => {
+                self.lower_stream_write_fmt(receiver, parts, dest, hir_fn);
+            }
+            HirExprKind::StringInterp(parts) => {
+                self.lower_string_interp(parts, dest, hir_fn);
+            }
             HirExprKind::StdIntrinsic { kind, args } => {
                 self.lower_std_intrinsic(*kind, args, dest, hir_fn);
             }
             HirExprKind::Panic { parts } => self.lower_panic_expr(parts, expr.span, hir_fn),
-            HirExprKind::StringInterp(_) | HirExprKind::Error => {}
+            HirExprKind::Error => {}
         }
     }
 
@@ -315,7 +322,19 @@ impl FnBuilder<'_, '_> {
         dest: Place,
         hir_fn: &HirFn,
     ) {
-        let raw_lhs = self.lower_expr_operand(lhs, hir_fn);
+        let is_cmp_borrow = matches!(op, BinaryOp::Eq | BinaryOp::NotEq);
+        let lower_side = |b: &mut Self, e: &HirExpr| -> Operand {
+            let ty = lower_type(&e.ty);
+            if is_cmp_borrow
+                && !ty.is_copy(b.structs, b.enums)
+                && super::calls::is_borrowable_place_expr(e)
+            {
+                Operand::Copy(b.lower_place(e, hir_fn))
+            } else {
+                b.lower_expr_operand(e, hir_fn)
+            }
+        };
+        let raw_lhs = lower_side(self, lhs);
         if self.terminated {
             return;
         }
@@ -324,7 +343,7 @@ impl FnBuilder<'_, '_> {
         } else {
             raw_lhs
         };
-        let rhs_op = self.lower_expr_operand(rhs, hir_fn);
+        let rhs_op = lower_side(self, rhs);
         if self.terminated {
             return;
         }
@@ -408,6 +427,27 @@ impl FnBuilder<'_, '_> {
                 let value = self.lower_expr_move(inner, hir_fn);
                 if !self.terminated {
                     self.emit_assign(dest, Rvalue::RefNew { inner_ty, value });
+                }
+            }
+            HirExprKind::RefTryNew(inner) => {
+                let inner_ty = lower_type(&inner.ty);
+                let err_enum = match &dest.ty {
+                    MirType::Result { err, .. } => match err.as_ref() {
+                        MirType::Enum(eid) => *eid,
+                        _ => proto_sema::EnumId(0),
+                    },
+                    _ => proto_sema::EnumId(0),
+                };
+                let value = self.lower_expr_move(inner, hir_fn);
+                if !self.terminated {
+                    self.emit_assign(
+                        dest,
+                        Rvalue::RefTryNew {
+                            inner_ty,
+                            value,
+                            err_enum,
+                        },
+                    );
                 }
             }
             HirExprKind::Weak(inner) => {

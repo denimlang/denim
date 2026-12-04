@@ -1,0 +1,11 @@
+// error-line: 8
+// error-contains: ghost `before` allocates inside `with Alloc.none`
+fn main() {
+    mut xs := [..]int{}
+    xs.push(1)
+    xs.push(2)
+    with Alloc.none {
+        before := xs.clone()
+        assert(before.len == 2)
+    }
+}

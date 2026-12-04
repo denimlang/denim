@@ -241,6 +241,7 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         | Rvalue::ResultErr(op)
         | Rvalue::ResultOk(Some(op))
         | Rvalue::RefNew { value: op, .. }
+        | Rvalue::RefTryNew { value: op, .. }
         | Rvalue::AtomicNew { value: op, .. }
         | Rvalue::LockNew { value: op, .. }
         | Rvalue::LockReplace { value: op, .. }
@@ -268,6 +269,8 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         }
         | Rvalue::ListClone { place, .. }
         | Rvalue::ListTryClone { place, .. }
+        | Rvalue::ValueClone { place, .. }
+        | Rvalue::ValueTryClone { place, .. }
         | Rvalue::RefClone { place, .. }
         | Rvalue::RefGet { place, .. }
         | Rvalue::WeakNew { place, .. }
@@ -275,6 +278,10 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         | Rvalue::WeakClone { place, .. }
         | Rvalue::AtomicLoad { place, .. }
         | Rvalue::LockGet { place, .. } => check_place_access(ctx, place, false, pos, span, line),
+        Rvalue::CloneIn { place, alloc, .. } | Rvalue::TryCloneIn { place, alloc, .. } => {
+            check_place_access(ctx, place, false, pos, span, line);
+            check_operand_use(ctx, alloc, pos, span, line);
+        }
         Rvalue::Slice {
             place, start, end, ..
         } => {
@@ -305,6 +312,7 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
                 }
             }
         }
+        Rvalue::Format { .. } => rv.visit_format_operands(|op| check_operand_use(ctx, op, pos, span, line)),
         Rvalue::ListPop { .. }
         | Rvalue::ArrayZero { .. }
         | Rvalue::ListZero { .. }

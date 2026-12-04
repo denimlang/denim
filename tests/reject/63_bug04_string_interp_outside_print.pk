@@ -1,7 +1,9 @@
-// error-line: 5
-// error-contains: `{...}` inside text only works in `print` and `panic` for now
+// error-line: 6
+// error-contains: string interpolation is not allowed inside `with Alloc.none`
 fn main() {
     x := 42
-    s := "val={x}"
-    _ := s
+    with Alloc.none {
+        s := "val={x}"
+        _ := s
+    }
 }

@@ -167,7 +167,11 @@ pub(super) fn print_typedef(out: &mut String, td: &CTypedef) {
             if !ends_with_ptr(elem) {
                 out.push(' ');
             }
-            let _ = writeln!(out, "*data; intptr_t len; intptr_t cap; }} {};", td.name);
+            let _ = writeln!(
+                out,
+                "*data; intptr_t len; intptr_t cap; void *alloc; }} {};",
+                td.name
+            );
         }
         CTypedefKind::FnStruct { params, ret } => {
             out.push_str("typedef struct { ");

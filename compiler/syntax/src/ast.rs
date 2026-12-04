@@ -338,11 +338,12 @@ pub struct WithStmt {
     pub span: Span,
 }
 
-/// A `with Kind(value) { ... }` context-override block (`STM-10`, `CAP-04`).
+/// A `with Kind(value) { ... }` or `with Alloc.none { ... }` context-override block (`STM-10`, `CAP-04`, `CAP-05`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WithContextStmt {
     pub kind: Ident,
-    pub value: Expr,
+    /// `None` represents `with Alloc.none { ... }`.
+    pub value: Option<Expr>,
     pub body: Block,
     pub span: Span,
 }
@@ -587,6 +588,8 @@ pub enum ClosureBody {
 pub enum StringPart {
     Literal(String),
     Expr(Expr),
+    /// Debug interpolation `{expr=}` (`LEX-12`): prints `<text> = <value>`.
+    DebugExpr { expr: Expr, text: String },
 }
 
 /// One argument in a function or method call.

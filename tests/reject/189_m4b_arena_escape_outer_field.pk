@@ -1,0 +1,18 @@
+// error-line: 15
+// error-contains: cannot leave the arena block
+use std.mem
+
+struct Box {
+    items: [..]int
+}
+
+fn main() {
+    arena := mem.Arena.new(1024)
+    mut b := Box{}
+    with Alloc(arena) {
+        mut xs := [..]int{}
+        xs.push(1)
+        b.items = xs
+    }
+    _ := b
+}

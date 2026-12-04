@@ -88,6 +88,12 @@ impl<'a> Checker<'a> {
         // Pass 3b: Transitive purity check for `assert` / `test assert` conditions (`CNT-05`, `STM-13`).
         self.check_impure_asserts(&hir_functions);
 
+        // Pass 3c: Static check forbidding allocation inside `with Alloc.none` (`CAP-05`).
+        self.check_alloc_none_blocks(&hir_functions);
+
+        // Pass 3d: Reject unused `use std.<pkg>` imports with a delete-line fix.
+        self.report_unused_imports();
+
         HirModule {
             structs: self.struct_defs.clone(),
             enums: self.enum_defs.clone(),

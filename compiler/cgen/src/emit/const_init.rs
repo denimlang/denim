@@ -11,6 +11,7 @@ use super::types::OptionLayout;
 impl Emitter<'_> {
     pub(super) fn str_lit_init(&mut self, s: &str) -> CInit {
         self.ensure_str_type();
+        self.needs_stddef_h = true;
         CInit::StructFields(vec![
             ("data".to_string(), CInit::Expr(CExpr::StringLit(s.to_string()))),
             (
@@ -20,6 +21,7 @@ impl Emitter<'_> {
                     IntKind::Int,
                 )),
             ),
+            ("alloc".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
         ])
     }
 

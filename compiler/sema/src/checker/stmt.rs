@@ -343,6 +343,22 @@ impl<'a> Checker<'a> {
     }
 
     fn check_with_context_stmt(&mut self, w: &WithContextStmt, ctx: &mut FnContext) -> HirStmtKind {
+        let Some(val_expr) = &w.value else {
+            let value = HirExpr {
+                kind: HirExprKind::StdIntrinsic {
+                    kind: crate::types::StdIntrinsic::AllocNone,
+                    args: Vec::new(),
+                },
+                ty: Type::Cap(CapKind::Alloc),
+                span: w.kind.span,
+            };
+            let body = self.check_block(&w.body, ctx, true);
+            return HirStmtKind::WithContext {
+                kind: CapKind::Alloc,
+                value,
+                body,
+            };
+        };
         let Some(kind) = CapKind::from_name(&w.kind.name) else {
             self.errors.push(
                 SemaError::new(
@@ -353,16 +369,21 @@ impl<'a> Checker<'a> {
                     "valid capability kinds are `Fs`, `Net`, `Proc`, `Vars`, `Clock`, `Random`, and `Alloc`",
                 ),
             );
-            let _ = self.check_expr(&w.value, None, ctx);
+            let _ = self.check_expr(val_expr, None, ctx);
             let body = self.check_block(&w.body, ctx, true);
             return HirStmtKind::WithContext {
                 kind: CapKind::Fs,
-                value: hir_error(w.value.span),
+                value: hir_error(val_expr.span),
                 body,
             };
         };
         let expected_ty = Type::Cap(kind);
-        let hir_val = self.check_expr(&w.value, Some(&expected_ty), ctx);
+        let hir_val = self.check_expr(val_expr, Some(&expected_ty), ctx);
+        let hir_val = if kind == CapKind::Alloc {
+            self.coerce_alloc_provider(hir_val)
+        } else {
+            hir_val
+        };
         let value = if !hir_val.ty.is_error() && !hir_val.ty.is_never() && hir_val.ty != expected_ty {
             let found = self.type_name(&hir_val.ty);
             self.errors.push(
@@ -372,16 +393,41 @@ impl<'a> Checker<'a> {
                         kind.name(),
                         kind.name()
                     ),
-                    w.value.span,
+                    val_expr.span,
                 )
                 .with_fix(format!("pass a `{}` capability value", kind.name())),
             );
-            hir_error(w.value.span)
+            hir_error(val_expr.span)
         } else {
             hir_val
         };
         let body = self.check_block(&w.body, ctx, true);
         HirStmtKind::WithContext { kind, value, body }
+    }
+
+    /// Converts `mem.Arena`, `mem.FixedBuf`, or `mem.Limit` into an `Alloc` capability via `.alloc()`.
+    pub(super) fn coerce_alloc_provider(&self, val: HirExpr) -> HirExpr {
+        if let Type::Struct(sid) = val.ty {
+            let sdef = &self.struct_defs[sid.0];
+            if sdef.pkg.as_deref() == Some("std_mem")
+                && matches!(sdef.name.as_str(), "Arena" | "FixedBuf" | "Limit")
+                && let Some(&alloc_fid) = self
+                    .method_map
+                    .get(&(crate::types::TypeOwner::Struct(sid), "alloc".to_string()))
+            {
+                let span = val.span;
+                return HirExpr {
+                    kind: HirExprKind::MethodCall {
+                        receiver: Box::new(val),
+                        method: crate::hir::HirMethod::User(alloc_fid),
+                        args: Vec::new(),
+                    },
+                    ty: Type::Cap(CapKind::Alloc),
+                    span,
+                };
+            }
+        }
+        val
     }
 
     fn check_return_stmt(

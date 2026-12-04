@@ -45,7 +45,18 @@ impl Parser<'_> {
                     self.leave_nesting();
                     return None;
                 };
-                parts.push(StringPart::Expr(expr));
+                if matches!(self.peek_kind(), TokenKind::Eq)
+                    && matches!(
+                        self.peek_kind_at(1),
+                        TokenKind::InterpMid(_) | TokenKind::InterpEnd(_)
+                    )
+                {
+                    self.advance();
+                    let text = self.slice(expr.span).trim().to_string();
+                    parts.push(StringPart::DebugExpr { expr, text });
+                } else {
+                    parts.push(StringPart::Expr(expr));
+                }
             }
 
             match self.peek_kind() {

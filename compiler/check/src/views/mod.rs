@@ -12,8 +12,9 @@ use proto_mir::{
 
 use crate::{CheckError, effective_span, line_of_offset, push_unique, span_of_line};
 use origin::{
-    ViewFlowInfo, ViewOrigin, operand_is_borrowing_closure, operand_view_origin, propagate_origins,
-    rvalue_closure_cap_depth, rvalue_is_borrowing_closure, rvalue_view_origin,
+    ViewFlowInfo, ViewOrigin, is_view_or_cap, operand_arena_holder, operand_is_borrowing_closure,
+    operand_view_origin, propagate_origins, rvalue_arena_holder, rvalue_closure_cap_depth,
+    rvalue_is_borrowing_closure, rvalue_view_origin,
 };
 
 pub(crate) fn check_fn_views(
@@ -123,22 +124,15 @@ fn check_stmt_escapes(
             let span = effective_span(source, *stmt_span, *cur_line);
             check_assign_escapes(mir, func, place, rvalue, info, span, *cur_line, reported, errors);
         }
-        MirStmt::ListPush {
-            value,
-            span: stmt_span,
-            line,
-            ..
-        }
-        | MirStmt::LockSet {
-            value,
-            span: stmt_span,
-            line,
-            ..
-        } => {
+        MirStmt::ListPush { place, value, span: stmt_span, line, .. }
+        | MirStmt::LockSet { place, value, span: stmt_span, line, .. } => {
             if *line > 0 {
                 *cur_line = *line;
             }
             let span = effective_span(source, *stmt_span, *cur_line);
+            if let Some(h) = operand_arena_holder(value, &info.arena_origins) {
+                check_arena_escape(func, h, place_depth(func, place), span, *cur_line, reported, errors);
+            }
             if operand_is_borrowing_closure(value, &info.borrowing_closures) {
                 push_unique(
                     errors,
@@ -164,14 +158,11 @@ fn check_stmt_escapes(
             let span = effective_span(source, *stmt_span, *cur_line);
             if let Some(callee_fn) = mir.functions.get(callee.0) {
                 check_own_param_closures(
-                    Some(&callee_fn.name),
-                    args,
-                    &callee_fn.param_modes,
-                    &info.borrowing_closures,
-                    span,
-                    *cur_line,
-                    reported,
-                    errors,
+                    Some(&callee_fn.name), args, &callee_fn.param_modes,
+                    &info.borrowing_closures, span, *cur_line, reported, errors,
+                );
+                check_call_arena_escape(
+                    func, args, &callee_fn.param_modes, info, span, *cur_line, reported, errors,
                 );
             }
         }
@@ -254,6 +245,19 @@ fn check_assign_escapes(
 ) {
     check_rvalue_stores(mir, func, rvalue, &info.borrowing_closures, span, line, reported, errors);
 
+    if match place.base {
+        PlaceBase::Local(id) => !func.locals[id.0].is_temp || !place.projections.is_empty(),
+        PlaceBase::Deref(_) | PlaceBase::Global(_) => true,
+    } && let Some(h) = rvalue_arena_holder(func, rvalue, None, &info.arena_origins)
+    {
+        check_arena_escape(func, h, place_depth(func, place), span, line, reported, errors);
+    }
+    if let Rvalue::ListTryPush { place: lp, value, .. } | Rvalue::LockReplace { place: lp, value, .. } = rvalue
+        && let Some(h) = operand_arena_holder(value, &info.arena_origins)
+    {
+        check_arena_escape(func, h, place_depth(func, lp), span, line, reported, errors);
+    }
+
     if let PlaceBase::Deref(ptr_id) = place.base
         && func.params.contains(&ptr_id)
     {
@@ -283,6 +287,22 @@ fn check_assign_escapes(
             .with_fix(format!(
                 "write `own (...) => ...` to move its captures, or declare `{cap_name}` in the outer scope"
             )),
+        );
+    }
+
+    if place.projections.is_empty()
+        && let PlaceBase::Local(dest_id) = place.base
+        && !func.locals[dest_id.0].is_temp
+        && is_view_or_cap(mir, &place.ty)
+        && let Some(ViewOrigin::Local(src_id)) = rvalue_view_origin(mir, func, rvalue, &info.view_origins)
+        && func.locals[dest_id.0].scope_depth < func.locals[src_id.0].scope_depth
+    {
+        let (dn, sn) = (&func.locals[dest_id.0].name, &func.locals[src_id.0].name);
+        push_unique(
+            errors, reported, line, format!("escape_view_outer_{dn}_{sn}"),
+            CheckError::new(format!("`{dn}` cannot hold a borrow of inner local `{sn}`"), span)
+                .with_note(format!("`{sn}` is dropped at the end of its block"))
+                .with_fix(format!("declare `{sn}` in the outer scope")),
         );
     }
 
@@ -329,7 +349,7 @@ fn check_mut_param_escape(
             .with_fix("write `own (...) => ...` to move its captures"),
         );
     }
-    if mir.is_view_type(&place.ty)
+    if is_view_or_cap(mir, &place.ty)
         && let Some(ViewOrigin::Local(src_id)) =
             rvalue_view_origin(mir, func, rvalue, &info.view_origins)
     {
@@ -379,7 +399,10 @@ fn check_return_escapes(
                 .with_fix("write `own (...) => ...` to move its captures"),
         );
     }
-    if mir.is_view_type(&func.return_type)
+    if let Some(h) = operand_arena_holder(ret_op, &info.arena_origins) {
+        check_arena_escape(func, h, 0, span, ret_line, reported, errors);
+    }
+    if is_view_or_cap(mir, &func.return_type)
         && let Some(ViewOrigin::Local(src_id)) =
             operand_view_origin(mir, func, ret_op, &info.view_origins)
     {
@@ -451,6 +474,7 @@ fn check_rvalue_stores(
         | Rvalue::ResultOk(Some(op))
         | Rvalue::ResultErr(op)
         | Rvalue::RefNew { value: op, .. }
+        | Rvalue::RefTryNew { value: op, .. }
         | Rvalue::LockNew { value: op, .. }
         | Rvalue::LockReplace { value: op, .. }
         | Rvalue::ListTryPush { value: op, .. } => {
@@ -563,6 +587,48 @@ fn first_view_struct_name(mir: &MirModule, ty: &MirType) -> Option<String> {
         }),
         _ => None,
     }
+}
+
+fn place_depth(func: &MirFn, place: &Place) -> u32 {
+    match place.base {
+        PlaceBase::Local(id) if !func.locals[id.0].is_param => func.locals[id.0].scope_depth,
+        _ => 0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_call_arena_escape(
+    func: &MirFn, args: &[Operand], modes: &[ParamMode], info: &ViewFlowInfo,
+    span: Span, line: u32, reported: &mut HashSet<(u32, String)>, errors: &mut Vec<CheckError>,
+) {
+    let min_mut = args.iter().zip(modes).filter(|(_, m)| **m == ParamMode::Mut).filter_map(|(a, _)| {
+        let (Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p)) = a else { return None };
+        Some(place_depth(func, p))
+    }).min();
+    if let Some(md) = min_mut {
+        for (a, &m) in args.iter().zip(modes) {
+            if m == ParamMode::Own && let Some(h) = operand_arena_holder(a, &info.arena_origins) {
+                check_arena_escape(func, h, md, span, line, reported, errors);
+            }
+        }
+    }
+}
+
+fn check_arena_escape(
+    func: &MirFn, holder: MirLocalId, dest_depth: u32,
+    span: Span, line: u32, reported: &mut HashSet<(u32, String)>, errors: &mut Vec<CheckError>,
+) {
+    let h = &func.locals[holder.0];
+    if dest_depth >= h.scope_depth {
+        return;
+    }
+    let mut err = CheckError::new("value cannot leave the arena block", span)
+        .with_label(format!("allocated in the arena on line {}", h.decl_line))
+        .with_fix("copy it out with `.clone_in(mem.heap)`");
+    if h.decl_span.end > h.decl_span.start {
+        err = err.with_secondary(h.decl_span, "arena block starts here");
+    }
+    push_unique(errors, reported, line, format!("arena_escape_{}", holder.0), err);
 }
 
 fn place_root_name(func: &MirFn, place: &Place) -> String {

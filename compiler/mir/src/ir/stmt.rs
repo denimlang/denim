@@ -234,6 +234,36 @@ pub enum Rvalue {
         place: Place,
         inner_ty: MirType,
     },
+    /// Fallible ARC allocation (`ref.try_new(val) -> Result[ref T, AllocError]`, `CAP-05`).
+    RefTryNew {
+        inner_ty: MirType,
+        value: Operand,
+        err_enum: EnumId,
+    },
+    /// Deep clone of any cloneable value using current allocator (`x.clone()`).
+    ValueClone {
+        place: Place,
+        ty: MirType,
+    },
+    /// Fallible deep clone using current allocator (`x.try_clone()`).
+    ValueTryClone {
+        place: Place,
+        ty: MirType,
+        err_enum: EnumId,
+    },
+    /// Deep clone into an explicit allocator (`x.clone_in(alloc)`).
+    CloneIn {
+        place: Place,
+        ty: MirType,
+        alloc: Operand,
+    },
+    /// Fallible deep clone into an explicit allocator (`x.try_clone_in(alloc)`).
+    TryCloneIn {
+        place: Place,
+        ty: MirType,
+        alloc: Operand,
+        err_enum: EnumId,
+    },
     /// Copy inner value out of `ref T` (`r.get()`).
     RefGet {
         place: Place,
@@ -306,6 +336,109 @@ pub enum Rvalue {
         captures: Vec<MirCaptureInit>,
         fn_ty: MirType,
     },
+    /// Format interpolated string into an allocated `string` or directly into an `io.Stream` (`LEX-12`).
+    Format {
+        kind: FormatKind,
+        parts: Vec<MirPrintPart>,
+    },
+}
+
+/// Destination for `Rvalue::Format`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormatKind {
+    /// Allocate a new formatted `string` in `context.Alloc`.
+    String,
+    /// Allocation-free formatted write into `io.Stream`, returning `Result[int, io.Error]`.
+    StreamWrite { stream: Operand, ret_ty: MirType },
+}
+
+impl Rvalue {
+    /// Returns `true` when evaluating this rvalue allocates memory from `context.Alloc`.
+    #[must_use]
+    pub fn allocates_in_context(&self) -> bool {
+        matches!(
+            self,
+            Self::ListZero { .. }
+                | Self::RefNew { .. }
+                | Self::RefTryNew { .. }
+                | Self::ListClone { .. }
+                | Self::ListTryClone { .. }
+                | Self::ValueClone { .. }
+                | Self::ValueTryClone { .. }
+                | Self::StdIntrinsic {
+                    kind: StdIntrinsic::FsRead,
+                    ..
+                }
+                | Self::MakeClosure { is_own: true, .. }
+                | Self::Format {
+                    kind: FormatKind::String,
+                    ..
+                }
+        )
+    }
+
+    /// Visits every operand inside `Rvalue::Format` (stream receiver if any, plus formatted parts).
+    pub fn visit_format_operands(&self, mut f: impl FnMut(&Operand)) {
+        if let Self::Format { kind, parts } = self {
+            if let FormatKind::StreamWrite { stream, .. } = kind {
+                f(stream);
+            }
+            for p in parts {
+                if let MirPrintPart::Value { operand, .. } = p {
+                    f(operand);
+                }
+            }
+        }
+    }
+
+    /// Visits every local/deref base ID whose value or buffer flows into this rvalue's result.
+    pub fn visit_origin_locals(&self, mut f: impl FnMut(MirLocalId)) {
+        let visit_place = |p: &Place, f: &mut dyn FnMut(MirLocalId)| {
+            if let PlaceBase::Local(id) | PlaceBase::Deref(id) = p.base {
+                f(id);
+            }
+        };
+        let visit_op = |op: &Operand, f: &mut dyn FnMut(MirLocalId)| {
+            if let Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) = op {
+                visit_place(p, f);
+            }
+        };
+        match self {
+            Self::CloneIn { alloc, .. } | Self::TryCloneIn { alloc, .. } => visit_op(alloc, &mut f),
+            Self::Use(op)
+            | Self::OptionSome(op)
+            | Self::ResultOk(Some(op))
+            | Self::ResultErr(op)
+            | Self::LockNew { value: op, .. } => visit_op(op, &mut f),
+            Self::ArrayToView { place, .. }
+            | Self::ListToView { place, .. }
+            | Self::Slice { place, .. }
+            | Self::ReadPayload { place, .. }
+            | Self::AddrOfPayload { place, .. }
+            | Self::ListPop { place, .. }
+            | Self::RefClone { place, .. }
+            | Self::WeakNew { place, .. }
+            | Self::WeakUpgrade { place, .. }
+            | Self::WeakClone { place, .. } => visit_place(place, &mut f),
+            Self::StructLit { fields, .. } => {
+                for (_, op) in fields {
+                    visit_op(op, &mut f);
+                }
+            }
+            Self::EnumLit { args, .. } | Self::ArrayLit { elems: args, .. } => {
+                for op in args {
+                    visit_op(op, &mut f);
+                }
+            }
+            Self::MakeClosure { captures, .. } => {
+                for c in captures {
+                    visit_op(&c.operand, &mut f);
+                    visit_place(&c.outer_place, &mut f);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// One captured value initializer inside `Rvalue::MakeClosure`.
@@ -422,7 +555,12 @@ pub enum CheckFact {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MirPrintPart {
     Literal(String),
-    Value { operand: Operand, ty: MirType },
+    Value {
+        operand: Operand,
+        ty: MirType,
+        /// `Some(expr_text)` for debug form `{expr=}` (`LEX-12`); `None` for plain `{expr}`.
+        debug_label: Option<String>,
+    },
 }
 
 /// Origin of a scoped loan for accurate diagnostics and NLL view-loan expiry.
@@ -550,11 +688,15 @@ pub enum MirStmt {
         kind: CapKind,
         value: Operand,
         slot_id: u32,
+        holder: Option<MirLocalId>,
+        is_alloc_none: bool,
     },
     /// Restores the saved context slot `slot_id` for `kind` (`STM-10`).
     ContextPop {
         kind: CapKind,
         slot_id: u32,
+        prev_holder: Option<MirLocalId>,
+        prev_alloc_none: bool,
     },
     Print {
         parts: Vec<MirPrintPart>,

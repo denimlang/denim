@@ -80,6 +80,20 @@ fn check_and_prove(file_name: &str, source: &str, short_mode: bool) -> Result<Pr
         return Err(rendered);
     }
     let summary = proto_prove::prove_module(&mut mir);
+    let ghost_errors = proto_lower::check_alloc_none_ghosts(
+        &mir,
+        proto_lower::LowerOptions {
+            is_test_build: false,
+        },
+    );
+    if !ghost_errors.is_empty() {
+        let rendered = if short_mode {
+            proto_syntax::render_errors_short(file_name, source, &ghost_errors)
+        } else {
+            proto_syntax::render_errors(file_name, source, &ghost_errors)
+        };
+        return Err(rendered);
+    }
     let counts = summary.reachable_counts(&mir);
     Ok(ProvedModule {
         mir,

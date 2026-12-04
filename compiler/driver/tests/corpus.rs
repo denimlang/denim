@@ -307,6 +307,18 @@ fn compile_to_c_pair(
     );
     let c_unproved = proto_cgen::emit_c(&mir_unproved);
     let summary = proto_prove::prove_module(&mut mir);
+    let ghost_errors = proto_lower::check_alloc_none_ghosts(
+        &mir,
+        proto_lower::LowerOptions {
+            is_test_build: false,
+        },
+    );
+    if !ghost_errors.is_empty() {
+        return Err(format!(
+            "post-prove check failed for `{file_name}`:\n{}",
+            proto_syntax::render_errors(file_name, source, &ghost_errors)
+        ));
+    }
     let counts = summary.reachable_counts(&mir);
     proto_lower::lower_module(
         &mut mir,
@@ -465,22 +477,48 @@ fn check_single_reject_case(case: &RejectCase) -> Result<(), String> {
     } else {
         let mut mir = proto_mir::lower(&case.file_name, &case.source, &checked.module);
         let check_errors = proto_check::check_module(&case.source, &mut mir);
-        if check_errors.is_empty() {
-            return Err(format!(
-                "{} ({}): expected compilation error on line {}, but succeeded",
-                case.file_name,
-                case.path.display(),
-                case.error_line
-            ));
+        if !check_errors.is_empty() {
+            let first_err = check_errors
+                .iter()
+                .min_by_key(|e| e.span.start)
+                .expect("check_errors is non-empty");
+            (
+                byte_offset_to_line(&case.source, first_err.span.start),
+                proto_check::render_errors(
+                    &case.file_name,
+                    &case.source,
+                    std::slice::from_ref(first_err),
+                ),
+            )
+        } else {
+            let _ = proto_prove::prove_module(&mut mir);
+            let ghost_errors = proto_lower::check_alloc_none_ghosts(
+                &mir,
+                proto_lower::LowerOptions {
+                    is_test_build: false,
+                },
+            );
+            if ghost_errors.is_empty() {
+                return Err(format!(
+                    "{} ({}): expected compilation error on line {}, but succeeded",
+                    case.file_name,
+                    case.path.display(),
+                    case.error_line
+                ));
+            }
+            let first_err = ghost_errors
+                .iter()
+                .min_by_key(|e| e.span.start)
+                .expect("ghost_errors is non-empty");
+            (
+                byte_offset_to_line(&case.source, first_err.span.start),
+                proto_syntax::render_errors(
+                    &case.file_name,
+                    &case.source,
+                    std::slice::from_ref(first_err),
+                ),
+            )
         }
-        let first_err = check_errors
-            .iter()
-            .min_by_key(|e| e.span.start)
-            .expect("check_errors is non-empty");
-        (
-            byte_offset_to_line(&case.source, first_err.span.start),
-            proto_check::render_errors(&case.file_name, &case.source, std::slice::from_ref(first_err)),
-        )
     };
 
     if actual_line != case.error_line {
@@ -698,10 +736,24 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
         } else {
             let mut mir = proto_mir::lower(file_name, &source, &checked.module);
             let check_errors = proto_check::check_module(&source, &mut mir);
-            (
-                true,
-                proto_check::render_errors(file_name, &source, &check_errors),
-            )
+            if !check_errors.is_empty() {
+                (
+                    true,
+                    proto_check::render_errors(file_name, &source, &check_errors),
+                )
+            } else {
+                let _ = proto_prove::prove_module(&mut mir);
+                let ghost_errors = proto_lower::check_alloc_none_ghosts(
+                    &mir,
+                    proto_lower::LowerOptions {
+                        is_test_build: false,
+                    },
+                );
+                (
+                    false,
+                    proto_syntax::render_errors(file_name, &source, &ghost_errors),
+                )
+            }
         };
         if let Some(marker) = contains_compiler_made_name(&rendered) {
             violations.push(format!(

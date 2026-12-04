@@ -4,8 +4,8 @@ use proto_syntax::Span;
 use proto_syntax::ast::{CallArg, Ident, ParamMode};
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirExpr, HirExprKind, HirMethod, is_copy_type};
-use crate::types::{IntKind, Type, TypeOwner};
+use crate::hir::{HirCallArg, HirExpr, HirExprKind, HirMethod, is_copy_type};
+use crate::types::{CapKind, IntKind, Type, TypeOwner};
 
 use super::Checker;
 use super::context::{FnContext, ParamSig};
@@ -24,12 +24,179 @@ impl<'a> Checker<'a> {
         match method.name.as_str() {
             "clone" => self.check_list_clone_method(hir_recv, elem_ty, false, args, span, ctx),
             "try_clone" => self.check_list_clone_method(hir_recv, elem_ty, true, args, span, ctx),
+            "clone_in" | "try_clone_in" => {
+                self.check_generic_clone_method(hir_recv, method, args, span, ctx)
+            }
             "push" | "try_push" | "pop" | "clear" | "truncate" | "reserve" | "try_reserve" => {
                 self.check_list_mut_method(hir_recv, elem_ty, method, args, span, ctx)
             }
             _ => {
                 self.report_missing_method(&hir_recv, hir_recv.span, method, args);
                 hir_error(span)
+            }
+        }
+    }
+
+    pub(super) fn check_string_method_call(
+        &mut self,
+        hir_recv: HirExpr,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if matches!(method.name.as_str(), "clone" | "try_clone" | "clone_in" | "try_clone_in") {
+            return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
+        }
+        self.report_missing_method(&hir_recv, hir_recv.span, method, args);
+        hir_error(span)
+    }
+
+    pub(super) fn check_generic_clone_method(
+        &mut self,
+        hir_recv: HirExpr,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let recv_ty = hir_recv.ty.clone();
+        if self.type_contains_unboxed_fn(&recv_ty) {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "cannot clone `{}` because `fn(...)` values cannot be cloned",
+                        self.type_name(&recv_ty)
+                    ),
+                    span,
+                )
+                .with_fix("wrap the closure in `ref` or avoid cloning it"),
+            );
+        }
+        let needs_alloc_arg = matches!(method.name.as_str(), "clone_in" | "try_clone_in");
+        let fallible = matches!(method.name.as_str(), "try_clone" | "try_clone_in");
+        let hir_args = if needs_alloc_arg {
+            if args.len() != 1 {
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`{}` expects 1 allocator argument, got {}",
+                            method.name,
+                            args.len()
+                        ),
+                        span,
+                    )
+                    .with_fix(format!("pass an allocator such as `x.{}(mem.heap)`", method.name)),
+                );
+                return hir_error(span);
+            }
+            let raw = self.check_expr(&args[0].value, Some(&Type::Cap(CapKind::Alloc)), ctx);
+            let coerced_alloc = self.coerce_alloc_provider(raw);
+            if !coerced_alloc.ty.is_error()
+                && !coerced_alloc.ty.is_never()
+                && coerced_alloc.ty != Type::Cap(CapKind::Alloc)
+            {
+                let got = self.type_name(&coerced_alloc.ty);
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{}` expects `Alloc`, got `{got}`", method.name),
+                        args[0].span,
+                    )
+                    .with_fix("pass `mem.heap` or an allocator such as `arena`"),
+                );
+            }
+            vec![HirCallArg {
+                mutable: false,
+                mode: ParamMode::Read,
+                value: coerced_alloc,
+                span: args[0].span,
+            }]
+        } else {
+            self.check_call_args(&method.name, &[], args, span, ctx)
+        };
+        let (hir_method, ty) = match (needs_alloc_arg, fallible) {
+            (false, false) => (HirMethod::ValueClone, recv_ty),
+            (false, true) => {
+                let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
+                (
+                    HirMethod::ValueTryClone,
+                    Type::Result {
+                        ok: Box::new(recv_ty),
+                        err: Box::new(alloc_err),
+                    },
+                )
+            }
+            (true, false) => (HirMethod::CloneIn, recv_ty),
+            (true, true) => {
+                let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
+                (
+                    HirMethod::TryCloneIn,
+                    Type::Result {
+                        ok: Box::new(recv_ty),
+                        err: Box::new(alloc_err),
+                    },
+                )
+            }
+        };
+        HirExpr {
+            kind: HirExprKind::MethodCall {
+                receiver: Box::new(hir_recv),
+                method: hir_method,
+                args: hir_args,
+            },
+            ty,
+            span,
+        }
+    }
+
+    pub(super) fn check_ref_new_call(
+        &mut self,
+        fallible: bool,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let name = if fallible { "ref.try_new" } else { "ref.new" };
+        if args.len() != 1 {
+            self.errors.push(
+                SemaError::new(format!("`{name}` expects 1 argument, got {}", args.len()), span)
+                    .with_fix(format!("call `{name}(value)`")),
+            );
+            return hir_error(span);
+        }
+        let arg = &args[0];
+        let inner = self.check_expr(&arg.value, None, ctx);
+        if inner.ty.is_error() {
+            return hir_error(span);
+        }
+        let inner_ty = inner.ty.clone();
+        if crate::hir::is_view_type(&inner_ty, &self.struct_defs, &self.enum_defs) {
+            let ty_name = self.type_name(&inner_ty);
+            self.errors.push(
+                SemaError::new(
+                    format!("cannot allocate view type `{ty_name}` inside `ref`"),
+                    arg.span,
+                )
+                .with_fix("use an owned type such as `[..]T` instead of a view"),
+            );
+            return hir_error(span);
+        }
+        let ref_ty = Type::Ref(Box::new(inner_ty));
+        if fallible {
+            let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
+            HirExpr {
+                kind: HirExprKind::RefTryNew(Box::new(inner)),
+                ty: Type::Result {
+                    ok: Box::new(ref_ty),
+                    err: Box::new(alloc_err),
+                },
+                span,
+            }
+        } else {
+            HirExpr {
+                kind: HirExprKind::Ref(Box::new(inner)),
+                ty: ref_ty,
+                span,
             }
         }
     }
@@ -207,6 +374,9 @@ impl<'a> Checker<'a> {
                 ty: Type::Ref(Box::new(inner_ty)),
                 span,
             };
+        }
+        if matches!(method.name.as_str(), "clone_in" | "try_clone_in") {
+            return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
         }
         if let Type::Struct(sid) = inner_ty
             && self

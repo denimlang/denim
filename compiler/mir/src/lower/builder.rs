@@ -25,7 +25,7 @@ pub(super) enum ScopeCleanup {
     Defer(HirBlock),
     LiveEnd(MirLocalId),
     LoanEnd(u32),
-    ContextPop(CapKind, u32),
+    ContextPop(CapKind, u32, Option<MirLocalId>, bool),
 }
 
 pub(super) struct DeferScope {
@@ -55,6 +55,8 @@ pub(super) struct FnBuilder<'a, 'b> {
     pub(super) terminated: bool,
     pub(super) loop_stack: Vec<LoopTargets>,
     pub(super) defer_scopes: Vec<DeferScope>,
+    pub(super) alloc_holders: Vec<Option<MirLocalId>>,
+    pub(super) in_alloc_none_stack: Vec<bool>,
     /// Loans owned by temporary borrowing closures evaluated as call arguments;
     /// ended immediately after the enclosing `Call` / `CallIndirect` completes.
     pub(super) call_temp_loans: Vec<Vec<u32>>,
@@ -99,6 +101,8 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             terminated: false,
             loop_stack: Vec::new(),
             defer_scopes: Vec::new(),
+            alloc_holders: Vec::new(),
+            in_alloc_none_stack: Vec::new(),
             call_temp_loans: Vec::new(),
             test_assert_regions: Vec::new(),
             temp_counter: 0,
@@ -344,6 +348,8 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             terminator: Terminator::Unreachable,
             term_line: 0,
             term_span: Span::new(0, 0),
+            alloc_holder: self.alloc_holders.last().copied().flatten(),
+            in_alloc_none: self.in_alloc_none_stack.last().copied().unwrap_or(false),
         });
         id
     }
@@ -351,6 +357,11 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     pub(super) fn switch_to(&mut self, bb: BlockId) {
         self.current_bb = bb;
         self.terminated = false;
+        if self.blocks[bb.0].stmts.is_empty() {
+            self.blocks[bb.0].alloc_holder = self.alloc_holders.last().copied().flatten();
+            self.blocks[bb.0].in_alloc_none =
+                self.in_alloc_none_stack.last().copied().unwrap_or(false);
+        }
     }
 
     pub(super) fn emit_assign(&mut self, place: Place, rvalue: Rvalue) {
@@ -613,10 +624,12 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 ScopeCleanup::Defer(blk) => self.lower_block(blk, hir_fn),
                 ScopeCleanup::LiveEnd(lid) => self.emit(MirStmt::LiveEnd { local: *lid }),
                 ScopeCleanup::LoanEnd(id) => self.emit(MirStmt::LoanEnd(*id)),
-                ScopeCleanup::ContextPop(kind, slot_id) => {
+                ScopeCleanup::ContextPop(kind, slot_id, prev_holder, prev_alloc_none) => {
                     self.emit(MirStmt::ContextPop {
                         kind: *kind,
                         slot_id: *slot_id,
+                        prev_holder: *prev_holder,
+                        prev_alloc_none: *prev_alloc_none,
                     });
                 }
             }

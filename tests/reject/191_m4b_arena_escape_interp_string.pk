@@ -1,0 +1,14 @@
+// error-line: 11
+// error-contains: cannot leave the arena block
+use std.mem
+
+fn main() {
+    arena := mem.Arena.new(1024)
+    mut saved := ""
+    with Alloc(arena) {
+        x := 7
+        s := "x={x}"
+        saved = s
+    }
+    _ := saved
+}

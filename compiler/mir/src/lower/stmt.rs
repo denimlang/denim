@@ -335,6 +335,45 @@ impl FnBuilder<'_, '_> {
         );
     }
 
+    fn emit_with_context_loans(&mut self, target_place: &Place, value: &HirExpr, hir_fn: &HirFn) {
+        let is_named_place = matches!(
+            target_place.base,
+            crate::ir::PlaceBase::Local(id) | crate::ir::PlaceBase::Deref(id)
+                if !self.locals[id.0].is_temp
+        );
+        if is_named_place {
+            let loan_id = self.fresh_loan_id();
+            let holder = self.alloc_temp_no_drop(MirType::Void);
+            self.emit(MirStmt::LoanStart {
+                loan_id,
+                holder,
+                target: target_place.clone(),
+                mutable: false,
+                kind: LoanKind::With,
+                span: value.span,
+                line: self.current_line,
+            });
+            self.push_loan_end(loan_id);
+        }
+        for bp in self.extract_view_borrow_places(value, hir_fn) {
+            if bp == *target_place {
+                continue;
+            }
+            let loan_id = self.fresh_loan_id();
+            let holder = self.alloc_temp_no_drop(MirType::Void);
+            self.emit(MirStmt::LoanStart {
+                loan_id,
+                holder,
+                target: bp,
+                mutable: false,
+                kind: LoanKind::With,
+                span: value.span,
+                line: self.current_line,
+            });
+            self.push_loan_end(loan_id);
+        }
+    }
+
     fn lower_with_context_stmt(
         &mut self,
         kind: proto_sema::CapKind,
@@ -348,38 +387,77 @@ impl FnBuilder<'_, '_> {
         let target_place = self.lower_as_addressable_place(value, hir_fn);
         if !self.terminated {
             let slot_id = self.fresh_loan_id();
-            let is_named_place = matches!(
-                target_place.base,
-                crate::ir::PlaceBase::Local(id) | crate::ir::PlaceBase::Deref(id)
-                    if !self.locals[id.0].is_temp
-            );
-            if is_named_place {
-                let loan_id = self.fresh_loan_id();
-                let holder = self.alloc_temp_no_drop(MirType::Void);
-                self.emit(MirStmt::LoanStart {
-                    loan_id,
-                    holder,
-                    target: target_place.clone(),
-                    mutable: false,
-                    kind: LoanKind::With,
-                    span: value.span,
-                    line: self.current_line,
-                });
-                self.push_loan_end(loan_id);
-            }
+            self.emit_with_context_loans(&target_place, value, hir_fn);
+            let prev_holder = self.alloc_holders.last().copied().flatten();
+            let prev_alloc_none = self.in_alloc_none_stack.last().copied().unwrap_or(false);
+            let is_alloc_none = kind == proto_sema::CapKind::Alloc
+                && matches!(
+                    value.kind,
+                    HirExprKind::StdIntrinsic {
+                        kind: proto_sema::StdIntrinsic::AllocNone,
+                        ..
+                    }
+                );
+            let next_alloc_none = if kind == proto_sema::CapKind::Alloc {
+                prev_alloc_none || is_alloc_none
+            } else {
+                prev_alloc_none
+            };
+            let next_holder = if kind == proto_sema::CapKind::Alloc {
+                let is_global = matches!(
+                    value.kind,
+                    HirExprKind::StdIntrinsic {
+                        kind: proto_sema::StdIntrinsic::MemHeap
+                            | proto_sema::StdIntrinsic::AllocNone,
+                        ..
+                    }
+                );
+                if is_global {
+                    None
+                } else {
+                    Some(self.alloc_local_full(
+                        "the arena".to_string(),
+                        MirType::Void,
+                        false,
+                        true,
+                        false,
+                        proto_sema::ParamMode::Read,
+                        true,
+                        None,
+                        value.span,
+                    ))
+                }
+            } else {
+                prev_holder
+            };
             self.emit(MirStmt::ContextPush {
                 kind,
                 value: Operand::Copy(target_place),
                 slot_id,
+                holder: next_holder,
+                is_alloc_none: next_alloc_none,
             });
+            if kind == proto_sema::CapKind::Alloc {
+                self.alloc_holders.push(next_holder);
+                self.in_alloc_none_stack.push(next_alloc_none);
+            }
             if let Some(scope) = self.defer_scopes.last_mut() {
-                scope.cleanups.push(ScopeCleanup::ContextPop(kind, slot_id));
+                scope.cleanups.push(ScopeCleanup::ContextPop(
+                    kind,
+                    slot_id,
+                    prev_holder,
+                    prev_alloc_none,
+                ));
             }
             for stmt in &body.stmts {
                 if self.terminated {
                     break;
                 }
                 self.lower_stmt(stmt, hir_fn);
+            }
+            if kind == proto_sema::CapKind::Alloc {
+                self.alloc_holders.pop();
+                self.in_alloc_none_stack.pop();
             }
         }
         self.pop_and_run_scope(hir_fn);

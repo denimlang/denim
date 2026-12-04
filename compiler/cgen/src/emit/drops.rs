@@ -57,6 +57,17 @@ impl Emitter<'_> {
         let mut body = Vec::new();
 
         match ty {
+            MirType::String => {
+                self.needs_free_fn = true;
+                self.needs_stddef_h = true;
+                self.ensure_str_type();
+                self.std_helpers
+                    .insert(crate::c_ast::StdRuntimeHelper::StrDrop);
+                body.push(CStmt::Expr(CExpr::Call {
+                    callee: "proto_rt_str_drop".to_string(),
+                    args: vec![p_id],
+                }));
+            }
             MirType::List { elem } => self.build_drop_list_body(elem, p_id, &mut body),
             MirType::Ref { inner } => self.build_drop_ref_body(inner, &c_ty, p_id, &mut body),
             MirType::Weak { .. } => self.build_drop_weak_body(&c_ty, p_id, &mut body),
@@ -109,9 +120,11 @@ impl Emitter<'_> {
     fn build_drop_list_body(&mut self, elem: &MirType, p_id: CExpr, body: &mut Vec<CStmt>) {
         self.needs_free_fn = true;
         self.needs_stddef_h = true;
+        let elem_c = self.lower_type(elem);
         let data_expr = field_access_ptr(p_id.clone(), "data");
         let len_expr = field_access_ptr(p_id.clone(), "len");
-        let cap_expr = field_access_ptr(p_id, "cap");
+        let cap_expr = field_access_ptr(p_id.clone(), "cap");
+        let alloc_expr = field_access_ptr(p_id, "alloc");
         let mut then_body = Vec::new();
         if self.mir.needs_drop(elem) {
             let elem_drop = self.ensure_drop_helper(elem);
@@ -148,8 +161,15 @@ impl Emitter<'_> {
             });
         }
         then_body.push(CStmt::Expr(CExpr::Call {
-            callee: "proto_rt_free".to_string(),
-            args: vec![data_expr.clone()],
+            callee: "proto_rt_a_free".to_string(),
+            args: vec![
+                alloc_expr.clone(),
+                data_expr.clone(),
+                CExpr::SizeMul(
+                    Box::new(CExpr::CastToSize(Box::new(cap_expr.clone()))),
+                    Box::new(CExpr::SizeOf(elem_c)),
+                ),
+            ],
         }));
         then_body.push(CStmt::Assign {
             lhs: data_expr.clone(),
@@ -162,6 +182,10 @@ impl Emitter<'_> {
         then_body.push(CStmt::Assign {
             lhs: cap_expr,
             rhs: CExpr::IntLit(0, IntKind::Int),
+        });
+        then_body.push(CStmt::Assign {
+            lhs: alloc_expr,
+            rhs: CExpr::Ident("NULL".to_string()),
         });
         body.push(CStmt::If {
             cond: CExpr::Cmp {
@@ -210,6 +234,10 @@ impl Emitter<'_> {
                 rhs: Box::new(CExpr::IntLit(1, IntKind::I64)),
             },
         });
+        let rc_struct_ty = match c_ty {
+            CType::Ptr(inner) => inner.as_ref().clone(),
+            other => other.clone(),
+        };
         zero_strong_body.push(CStmt::If {
             cond: CExpr::Cmp {
                 op: CCmpOp::Eq,
@@ -217,8 +245,12 @@ impl Emitter<'_> {
                 rhs: Box::new(CExpr::IntLit(0, IntKind::I64)),
             },
             then_body: vec![CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_free".to_string(),
-                args: vec![rc_id.clone()],
+                callee: "proto_rt_a_free".to_string(),
+                args: vec![
+                    field_access_ptr(rc_id.clone(), "alloc"),
+                    rc_id.clone(),
+                    CExpr::SizeOf(rc_struct_ty),
+                ],
             })],
             else_body: Vec::new(),
         });
@@ -268,6 +300,10 @@ impl Emitter<'_> {
             ty: c_ty.clone(),
             init: CInit::Expr(CExpr::Deref(Box::new(p_id.clone()))),
         });
+        let rc_struct_ty = match c_ty {
+            CType::Ptr(inner) => inner.as_ref().clone(),
+            other => other.clone(),
+        };
         let weak_f = field_access_ptr(rc_id.clone(), "weak");
         let then_body = vec![
             CStmt::Assign {
@@ -290,8 +326,12 @@ impl Emitter<'_> {
                     rhs: Box::new(CExpr::IntLit(0, IntKind::I64)),
                 },
                 then_body: vec![CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_free".to_string(),
-                    args: vec![rc_id.clone()],
+                    callee: "proto_rt_a_free".to_string(),
+                    args: vec![
+                        field_access_ptr(rc_id.clone(), "alloc"),
+                        rc_id.clone(),
+                        CExpr::SizeOf(rc_struct_ty),
+                    ],
                 })],
                 else_body: Vec::new(),
             },
@@ -437,23 +477,73 @@ impl Emitter<'_> {
         unused_params: &mut Vec<String>,
     ) {
         if self.mir.structs[sid.0].is_resource {
-            self.mark_std_io_needed();
-            self.std_helpers
-                .insert(crate::c_ast::StdRuntimeHelper::StreamDrop);
-            let fd_f = field_access_ptr(p_id.clone(), "f_fd");
-            let owned_f = field_access_ptr(p_id, "f_owned");
-            body.push(CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_stream_drop_raw".to_string(),
-                args: vec![fd_f.clone(), owned_f.clone()],
-            }));
-            body.push(CStmt::Assign {
-                lhs: fd_f,
-                rhs: CExpr::IntLit(-1, IntKind::Int),
-            });
-            body.push(CStmt::Assign {
-                lhs: owned_f,
-                rhs: CExpr::BoolLit(false),
-            });
+            let pkg = self.mir.structs[sid.0].pkg.as_deref();
+            let name = self.mir.structs[sid.0].name.as_str();
+            match (pkg, name) {
+                (Some("std_io"), "Stream") => {
+                    self.mark_std_io_needed();
+                    self.std_helpers
+                        .insert(crate::c_ast::StdRuntimeHelper::StreamDrop);
+                    let fd_f = field_access_ptr(p_id.clone(), "f_fd");
+                    let owned_f = field_access_ptr(p_id, "f_owned");
+                    body.push(CStmt::Expr(CExpr::Call {
+                        callee: "proto_rt_stream_drop_raw".to_string(),
+                        args: vec![fd_f.clone(), owned_f.clone()],
+                    }));
+                    body.push(CStmt::Assign {
+                        lhs: fd_f,
+                        rhs: CExpr::IntLit(-1, IntKind::Int),
+                    });
+                    body.push(CStmt::Assign {
+                        lhs: owned_f,
+                        rhs: CExpr::BoolLit(false),
+                    });
+                }
+                (Some("std_sim"), "Disk") => {
+                    self.mark_cap_context_needed();
+                    self.std_helpers
+                        .insert(crate::c_ast::StdRuntimeHelper::SimDiskDrop);
+                    let h_f = field_access_ptr(p_id, "f_handle");
+                    body.push(CStmt::Expr(CExpr::Call {
+                        callee: "proto_rt_sim_disk_drop".to_string(),
+                        args: vec![h_f.clone()],
+                    }));
+                    body.push(CStmt::Assign {
+                        lhs: h_f,
+                        rhs: CExpr::IntLit(0, IntKind::Int),
+                    });
+                }
+                (Some("std_mem"), "Arena" | "FixedBuf" | "Limit") => {
+                    self.mark_cap_context_needed();
+                    let (helper, callee) = match name {
+                        "Arena" => (
+                            crate::c_ast::StdRuntimeHelper::MemArena,
+                            "proto_rt_mem_arena_drop",
+                        ),
+                        "FixedBuf" => (
+                            crate::c_ast::StdRuntimeHelper::MemFixed,
+                            "proto_rt_mem_fixed_drop",
+                        ),
+                        _ => (
+                            crate::c_ast::StdRuntimeHelper::MemLimit,
+                            "proto_rt_mem_limit_drop",
+                        ),
+                    };
+                    self.std_helpers.insert(helper);
+                    let h_f = field_access_ptr(p_id, "f_handle");
+                    body.push(CStmt::Expr(CExpr::Call {
+                        callee: callee.to_string(),
+                        args: vec![h_f.clone()],
+                    }));
+                    body.push(CStmt::Assign {
+                        lhs: h_f,
+                        rhs: CExpr::IntLit(0, IntKind::Int),
+                    });
+                }
+                _ => {
+                    unused_params.push("p".to_string());
+                }
+            }
             return;
         }
         let fields: Vec<(String, MirType)> = self.mir.structs[sid.0]

@@ -1,0 +1,77 @@
+// expect: arena_msg=hello 42
+// expect: arena_ref=99
+// expect: fixed_oom=true
+// expect: fixed_ref_oom=true
+// expect: fixed_after_reset=ok
+// expect: limit_used_nonzero=true
+// expect: limit_oom=true
+// expect: limit_used_zero=0
+use std.mem
+
+fn main() {
+    mut arena := mem.Arena.new(256)
+    mut saved_msg := ""
+    mut saved_ref := ref 0
+    with Alloc(arena) {
+        n := 42
+        msg := "hello {n}"
+        saved_msg = msg.clone_in(mem.heap)
+        r := ref 99
+        saved_ref = r.clone_in(mem.heap)
+    }
+    arena.reset()
+    with Alloc(arena) {
+        mut tmp := [..]int{}
+        tmp.push(1)
+        _ := tmp.len
+    }
+    print("arena_msg={saved_msg}")
+    print("arena_ref={saved_ref.get()}")
+
+    mut fixed := mem.FixedBuf.new(64)
+    mut fixed_oom := false
+    mut fixed_ref_oom := false
+    with Alloc(fixed) {
+        mut xs := [..]int{}
+        r1 := xs.try_reserve(100)
+        fixed_oom = switch r1 {
+            case Err(AllocError.OutOfMemory): true
+            case Ok(): false
+        }
+        r2 := ref.try_new([32]int{})
+        fixed_ref_oom = switch r2 {
+            case Err(AllocError.OutOfMemory): true
+            case Ok(_): false
+        }
+    }
+    fixed.reset()
+    mut fixed_after := "bad"
+    with Alloc(fixed) {
+        mut ys := [..]int{}
+        r3 := ys.try_push(7)
+        fixed_after = switch r3 {
+            case Ok(): "ok"
+            case Err(_): "err"
+        }
+    }
+    print("fixed_oom={fixed_oom}")
+    print("fixed_ref_oom={fixed_ref_oom}")
+    print("fixed_after_reset={fixed_after}")
+
+    lim := mem.Limit.new(128)
+    mut used_nonzero := false
+    mut lim_oom := false
+    with Alloc(lim) {
+        mut zs := [..]int{}
+        _ := zs.try_push(1)
+        used_nonzero = lim.used() > 0
+        res := zs.try_reserve(1000)
+        lim_oom = switch res {
+            case Err(AllocError.OutOfMemory): true
+            case Ok(): false
+        }
+    }
+    print("limit_used_nonzero={used_nonzero}")
+    print("limit_oom={lim_oom}")
+    print("limit_used_zero={lim.used()}")
+}
