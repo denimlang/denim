@@ -107,7 +107,7 @@ impl FnBuilder<'_, '_> {
                 self.push_loan_end(loan_id);
             }
         }
-        if self.needs_drop(&ty) {
+        if ty.needs_drop(self.structs, self.enums) {
             self.push_live_end(mir_id);
         }
     }
@@ -299,7 +299,7 @@ impl FnBuilder<'_, '_> {
                 }
             }
         }
-        if self.needs_drop(base_ty) {
+        if base_ty.needs_drop(self.structs, self.enums) {
             self.push_live_end(mir_id);
         }
     }

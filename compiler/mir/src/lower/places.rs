@@ -259,7 +259,7 @@ impl FnBuilder<'_, '_> {
     }
 
     pub(super) fn operand_for_move(&self, place: Place) -> Operand {
-        if self.is_copy_type(&place.ty) {
+        if place.ty.is_copy(self.structs, self.enums) {
             Operand::Copy(place)
         } else {
             Operand::Move(place)

@@ -170,14 +170,6 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         }
     }
 
-    pub(super) fn is_copy_type(&self, ty: &MirType) -> bool {
-        crate::ir::mir_type_is_copy(ty, self.structs, self.enums)
-    }
-
-    pub(super) fn needs_drop(&self, ty: &MirType) -> bool {
-        !self.is_copy_type(ty) && !matches!(ty, MirType::Atomic { .. })
-    }
-
     pub(super) fn fresh_loan_id(&mut self) -> u32 {
         let id = *self.next_loan_id;
         *self.next_loan_id += 1;
@@ -276,7 +268,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     ) -> MirLocalId {
         let n = self.temp_counter;
         self.temp_counter += 1;
-        let should_drop = self.needs_drop(&ty);
+        let should_drop = ty.needs_drop(self.structs, self.enums);
         let id = self.alloc_local_with_source(format!("_t{n}"), ty, false, true, source_expr);
         if should_drop {
             self.push_live_end(id);
@@ -531,7 +523,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         // Outer function scope holds `own` parameters so they drop at function exit.
         let mut param_cleanups = Vec::new();
         for (&pid, &mode) in self.params.iter().zip(self.param_modes.iter()) {
-            if mode == ParamMode::Own && self.needs_drop(&self.locals[pid.0].ty) {
+            if mode == ParamMode::Own && self.locals[pid.0].ty.needs_drop(self.structs, self.enums) {
                 param_cleanups.push(ScopeCleanup::LiveEnd(pid));
             }
         }

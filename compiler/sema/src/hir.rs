@@ -35,6 +35,8 @@ pub struct HirStruct {
     pub fields: Vec<HirFieldDef>,
     /// True iff this struct owns nothing and copies freely (`TYP-22`).
     pub is_copy: bool,
+    /// True iff this struct owns resources that need cleanup on drop (`TYP-18`).
+    pub needs_drop: bool,
     pub span: Span,
 }
 
@@ -56,6 +58,8 @@ pub struct HirEnum {
     pub variants: Vec<HirEnumVariant>,
     /// True iff this enum owns nothing and copies freely (`TYP-22`).
     pub is_copy: bool,
+    /// True iff this enum owns resources that need cleanup on drop (`TYP-18`).
+    pub needs_drop: bool,
     pub span: Span,
 }
 
@@ -508,28 +512,87 @@ pub enum HirField {
     Len,
 }
 
-/// Decides copy-vs-move (`TYP-22`) once per struct and enum declaration after all fields
-/// and variants are resolved, storing the flag on each `HirStruct` and `HirEnum`.
-pub(crate) fn compute_copy_flags(structs: &mut [HirStruct], enums: &mut [HirEnum]) {
-    let struct_flags: Vec<bool> = (0..structs.len())
+/// Decides copy-vs-move (`TYP-22`) and drop-need (`TYP-18`) once per struct and enum
+/// declaration after all fields and variants are resolved, storing both flags on each
+/// `HirStruct` and `HirEnum` so MIR and lowering read them without re-walking declarations.
+pub(crate) fn compute_copy_and_drop_flags(structs: &mut [HirStruct], enums: &mut [HirEnum]) {
+    let struct_copy: Vec<bool> = (0..structs.len())
         .map(|i| {
             let mut vs = std::collections::HashSet::new();
             let mut ve = std::collections::HashSet::new();
             compute_type_is_copy(&Type::Struct(StructId(i)), structs, enums, &mut vs, &mut ve)
         })
         .collect();
-    let enum_flags: Vec<bool> = (0..enums.len())
+    let enum_copy: Vec<bool> = (0..enums.len())
         .map(|i| {
             let mut vs = std::collections::HashSet::new();
             let mut ve = std::collections::HashSet::new();
             compute_type_is_copy(&Type::Enum(EnumId(i)), structs, enums, &mut vs, &mut ve)
         })
         .collect();
-    for (s, flag) in structs.iter_mut().zip(struct_flags) {
-        s.is_copy = flag;
+    let struct_drop: Vec<bool> = (0..structs.len())
+        .map(|i| {
+            let mut vs = std::collections::HashSet::new();
+            let mut ve = std::collections::HashSet::new();
+            compute_type_needs_drop(&Type::Struct(StructId(i)), structs, enums, &mut vs, &mut ve)
+        })
+        .collect();
+    let enum_drop: Vec<bool> = (0..enums.len())
+        .map(|i| {
+            let mut vs = std::collections::HashSet::new();
+            let mut ve = std::collections::HashSet::new();
+            compute_type_needs_drop(&Type::Enum(EnumId(i)), structs, enums, &mut vs, &mut ve)
+        })
+        .collect();
+    for ((s, copy), drop) in structs.iter_mut().zip(struct_copy).zip(struct_drop) {
+        s.is_copy = copy;
+        s.needs_drop = drop;
     }
-    for (e, flag) in enums.iter_mut().zip(enum_flags) {
-        e.is_copy = flag;
+    for ((e, copy), drop) in enums.iter_mut().zip(enum_copy).zip(enum_drop) {
+        e.is_copy = copy;
+        e.needs_drop = drop;
+    }
+}
+
+fn compute_type_needs_drop(
+    ty: &Type,
+    structs: &[HirStruct],
+    enums: &[HirEnum],
+    visited_s: &mut std::collections::HashSet<StructId>,
+    visited_e: &mut std::collections::HashSet<EnumId>,
+) -> bool {
+    match ty {
+        Type::List(_) | Type::Ref(_) | Type::Weak(_) | Type::Fn { .. } => true,
+        Type::Lock(inner) | Type::Array { elem: inner, .. } | Type::Option(inner) => {
+            compute_type_needs_drop(inner, structs, enums, visited_s, visited_e)
+        }
+        Type::Result { ok, err } => {
+            compute_type_needs_drop(ok, structs, enums, visited_s, visited_e)
+                || compute_type_needs_drop(err, structs, enums, visited_s, visited_e)
+        }
+        Type::Struct(sid) => {
+            if !visited_s.insert(*sid) {
+                return false;
+            }
+            structs.get(sid.0).is_some_and(|s| {
+                s.fields
+                    .iter()
+                    .any(|f| compute_type_needs_drop(&f.ty, structs, enums, visited_s, visited_e))
+            })
+        }
+        Type::Enum(eid) => {
+            if !visited_e.insert(*eid) {
+                return false;
+            }
+            enums.get(eid.0).is_some_and(|e| {
+                e.variants.iter().any(|v| {
+                    v.fields.iter().any(|f| {
+                        compute_type_needs_drop(&f.ty, structs, enums, visited_s, visited_e)
+                    })
+                })
+            })
+        }
+        _ => false,
     }
 }
 
@@ -615,6 +678,25 @@ pub fn is_copy_type(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool
         }
         Type::Struct(sid) => structs.get(sid.0).is_none_or(|s| s.is_copy),
         Type::Enum(eid) => enums.get(eid.0).is_none_or(|e| e.is_copy),
+    }
+}
+
+/// Returns `true` if `ty` owns resources that need cleanup on drop (`TYP-18`).
+///
+/// Reads the precomputed `needs_drop` flag stored on `HirStruct` and `HirEnum` declarations.
+#[must_use]
+pub fn type_needs_drop(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool {
+    match ty {
+        Type::List(_) | Type::Ref(_) | Type::Weak(_) | Type::Fn { .. } => true,
+        Type::Lock(inner) | Type::Array { elem: inner, .. } | Type::Option(inner) => {
+            type_needs_drop(inner, structs, enums)
+        }
+        Type::Result { ok, err } => {
+            type_needs_drop(ok, structs, enums) || type_needs_drop(err, structs, enums)
+        }
+        Type::Struct(sid) => structs.get(sid.0).is_some_and(|s| s.needs_drop),
+        Type::Enum(eid) => enums.get(eid.0).is_some_and(|e| e.needs_drop),
+        _ => false,
     }
 }
 

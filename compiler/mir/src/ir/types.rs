@@ -39,89 +39,19 @@ pub struct MirGlobal {
     pub init_fn: FnId,
 }
 
-/// Returns `true` if `ty` owns nothing and copies freely (`TYP-22`),
-/// reading the `is_copy` flags decided by `proto-sema` on struct and enum declarations.
-#[must_use]
-pub fn mir_type_is_copy(ty: &MirType, structs: &[MirStruct], enums: &[MirEnum]) -> bool {
-    match ty {
-        MirType::Int(_)
-        | MirType::Bool
-        | MirType::String
-        | MirType::Void
-        | MirType::View { .. }
-        | MirType::Ptr(_)
-        | MirType::Env
-        | MirType::Out => true,
-        MirType::List { .. }
-        | MirType::Ref { .. }
-        | MirType::Weak { .. }
-        | MirType::Atomic { .. }
-        | MirType::Lock { .. }
-        | MirType::Fn { .. } => false,
-        MirType::Array { elem, .. } | MirType::Option(elem) => {
-            mir_type_is_copy(elem, structs, enums)
-        }
-        MirType::Result { ok, err } => {
-            mir_type_is_copy(ok, structs, enums) && mir_type_is_copy(err, structs, enums)
-        }
-        MirType::Struct(sid) => structs.get(sid.0).is_none_or(|s| s.is_copy),
-        MirType::Enum(eid) => enums.get(eid.0).is_none_or(|e| e.is_copy),
-    }
-}
-
 impl MirModule {
-    /// Returns `true` if `ty` owns nothing and copies freely (`TYP-22`).
+    /// Returns `true` if `ty` owns nothing and copies freely (`TYP-22`),
+    /// reading the `is_copy` flags decided by `proto-sema`.
     #[must_use]
     pub fn is_copy_type(&self, ty: &MirType) -> bool {
-        mir_type_is_copy(ty, &self.structs, &self.enums)
+        ty.is_copy(&self.structs, &self.enums)
     }
 
-    /// Returns `true` if `ty` owns resources that need cleanup on drop (`TYP-18`).
+    /// Returns `true` if `ty` owns resources that need cleanup on drop (`TYP-18`),
+    /// reading the `needs_drop` flags decided by `proto-sema`.
     #[must_use]
     pub fn needs_drop(&self, ty: &MirType) -> bool {
-        let mut vs = HashSet::new();
-        let mut ve = HashSet::new();
-        self.needs_drop_inner(ty, &mut vs, &mut ve)
-    }
-
-    fn needs_drop_inner(
-        &self,
-        ty: &MirType,
-        vs: &mut HashSet<StructId>,
-        ve: &mut HashSet<EnumId>,
-    ) -> bool {
-        match ty {
-            MirType::List { .. }
-            | MirType::Ref { .. }
-            | MirType::Weak { .. }
-            | MirType::Fn { .. } => true,
-            MirType::Lock { inner } => self.needs_drop_inner(inner, vs, ve),
-            MirType::Array { elem, .. } | MirType::Option(elem) => {
-                self.needs_drop_inner(elem, vs, ve)
-            }
-            MirType::Result { ok, err } => {
-                self.needs_drop_inner(ok, vs, ve) || self.needs_drop_inner(err, vs, ve)
-            }
-            MirType::Struct(sid) => {
-                if !vs.insert(*sid) {
-                    return false;
-                }
-                self.structs
-                    .get(sid.0)
-                    .is_some_and(|s| s.fields.iter().any(|f| self.needs_drop_inner(&f.ty, vs, ve)))
-            }
-            MirType::Enum(eid) => {
-                if !ve.insert(*eid) {
-                    return false;
-                }
-                self.enums.get(eid.0).is_some_and(|e| {
-                    e.variants
-                        .iter()
-                        .any(|v| v.fields.iter().any(|f| self.needs_drop_inner(&f.ty, vs, ve)))
-                })
-            }
-            _ => false,
-        }
+        ty.needs_drop(&self.structs, &self.enums)
     }
 
     /// Returns `true` if `ty` is a view `[]T` or contains any view transitively (`TYP-09`).
@@ -188,6 +118,8 @@ pub struct MirEnum {
     pub variants: Vec<MirEnumVariant>,
     /// Decided by `proto-sema` (`TYP-22`): true iff this enum owns nothing.
     pub is_copy: bool,
+    /// Decided by `proto-sema` (`TYP-18`): true iff this enum owns resources needing drop.
+    pub needs_drop: bool,
 }
 
 /// One variant of a lowered MIR enum.
@@ -205,6 +137,8 @@ pub struct MirStruct {
     pub fields: Vec<MirField>,
     /// Decided by `proto-sema` (`TYP-22`): true iff this struct owns nothing.
     pub is_copy: bool,
+    /// Decided by `proto-sema` (`TYP-18`): true iff this struct owns resources needing drop.
+    pub needs_drop: bool,
 }
 
 /// One field of a MIR struct.
@@ -312,6 +246,52 @@ impl MirType {
         match self {
             Self::Int(k) => Some(*k),
             _ => None,
+        }
+    }
+
+    /// Returns `true` if this type owns nothing and copies freely (`TYP-22`),
+    /// reading the `is_copy` flags decided by `proto-sema` on struct/enum declarations.
+    #[must_use]
+    pub fn is_copy(&self, structs: &[MirStruct], enums: &[MirEnum]) -> bool {
+        match self {
+            Self::Int(_)
+            | Self::Bool
+            | Self::String
+            | Self::Void
+            | Self::View { .. }
+            | Self::Ptr(_)
+            | Self::Env
+            | Self::Out => true,
+            Self::List { .. }
+            | Self::Ref { .. }
+            | Self::Weak { .. }
+            | Self::Atomic { .. }
+            | Self::Lock { .. }
+            | Self::Fn { .. } => false,
+            Self::Array { elem, .. } | Self::Option(elem) => elem.is_copy(structs, enums),
+            Self::Result { ok, err } => {
+                ok.is_copy(structs, enums) && err.is_copy(structs, enums)
+            }
+            Self::Struct(sid) => structs.get(sid.0).is_none_or(|s| s.is_copy),
+            Self::Enum(eid) => enums.get(eid.0).is_none_or(|e| e.is_copy),
+        }
+    }
+
+    /// Returns `true` if this type owns resources needing cleanup on drop (`TYP-18`),
+    /// reading the `needs_drop` flags decided by `proto-sema` on struct/enum declarations.
+    #[must_use]
+    pub fn needs_drop(&self, structs: &[MirStruct], enums: &[MirEnum]) -> bool {
+        match self {
+            Self::List { .. } | Self::Ref { .. } | Self::Weak { .. } | Self::Fn { .. } => true,
+            Self::Lock { inner } | Self::Array { elem: inner, .. } | Self::Option(inner) => {
+                inner.needs_drop(structs, enums)
+            }
+            Self::Result { ok, err } => {
+                ok.needs_drop(structs, enums) || err.needs_drop(structs, enums)
+            }
+            Self::Struct(sid) => structs.get(sid.0).is_some_and(|s| s.needs_drop),
+            Self::Enum(eid) => enums.get(eid.0).is_some_and(|e| e.needs_drop),
+            _ => false,
         }
     }
 }

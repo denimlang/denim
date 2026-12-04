@@ -269,3 +269,103 @@ fn main() {
         "ghost feeding unproved test assert in test build must stay"
     );
 }
+
+#[test]
+fn struct_holding_option_array_of_list_struct_is_move_and_needs_drop_everywhere() {
+    let src = "\
+struct S {
+    xs: [..]int
+}
+
+struct Outer {
+    items: Option[[2]S]
+}
+
+fn main() {
+    mut a := [..]int{}
+    a.push(1)
+    mut b := [..]int{}
+    b.push(2)
+    o := Outer{ items: Some([S{ xs: a }, S{ xs: b }]) }
+    _ := o
+}
+";
+    // 1. Sema: both `S` and `Outer` are non-copy (move) and `needs_drop`.
+    let checked = check(src);
+    assert!(
+        checked.errors.is_empty(),
+        "unexpected sema errors:\n{}",
+        render_errors("nested.pk", src, &checked.errors)
+    );
+    let hir_s = checked
+        .module
+        .structs
+        .iter()
+        .find(|s| s.name == "S")
+        .expect("HirStruct S");
+    let hir_outer = checked
+        .module
+        .structs
+        .iter()
+        .find(|s| s.name == "Outer")
+        .expect("HirStruct Outer");
+    assert!(!hir_s.is_copy && hir_s.needs_drop);
+    assert!(!hir_outer.is_copy && hir_outer.needs_drop);
+    assert!(!proto_sema::is_copy_type(
+        &proto_sema::Type::Struct(hir_outer.id),
+        &checked.module.structs,
+        &checked.module.enums,
+    ));
+    assert!(proto_sema::type_needs_drop(
+        &proto_sema::Type::Struct(hir_outer.id),
+        &checked.module.structs,
+        &checked.module.enums,
+    ));
+
+    // 2. MIR: flags come straight from sema; `LiveEnd` is emitted for `o`.
+    let mut mir = lower("nested.pk", src, &checked.module);
+    let mir_s = mir.structs.iter().find(|s| s.name == "S").expect("MirStruct S");
+    let mir_outer = mir
+        .structs
+        .iter()
+        .find(|s| s.name == "Outer")
+        .expect("MirStruct Outer");
+    assert!(!mir_s.is_copy && mir_s.needs_drop);
+    assert!(!mir_outer.is_copy && mir_outer.needs_drop);
+    let outer_mir_ty = proto_mir::MirType::Struct(mir_outer.id);
+    assert!(!mir.is_copy_type(&outer_mir_ty));
+    assert!(mir.needs_drop(&outer_mir_ty));
+
+    let main_fn = &mir.functions[0];
+    let o_local = main_fn
+        .locals
+        .iter()
+        .find(|l| l.name == "o")
+        .expect("local o")
+        .id;
+    let has_live_end = main_fn.blocks.iter().any(|bb| {
+        bb.stmts
+            .iter()
+            .any(|s| matches!(s, MirStmt::LiveEnd { local } if *local == o_local))
+    });
+    assert!(has_live_end, "MIR must emit LiveEnd for Outer local `o`");
+
+    // 3. Lowering: `MirStmt::Drop` is inserted for `o`.
+    let check_errs = check_module(src, &mut mir);
+    assert!(check_errs.is_empty(), "check errors: {check_errs:?}");
+    lower_module(
+        &mut mir,
+        LowerOptions {
+            is_test_build: false,
+        },
+    );
+    let has_drop = mir.functions[0].blocks.iter().any(|bb| {
+        bb.stmts.iter().any(|s| {
+            matches!(
+                s,
+                MirStmt::Drop { place, .. } if place.base == PlaceBase::Local(o_local)
+            )
+        })
+    });
+    assert!(has_drop, "lowering must insert Drop for Outer local `o`");
+}

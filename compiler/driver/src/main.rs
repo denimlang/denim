@@ -1,5 +1,7 @@
 //! The `proto` command: checks, builds, runs, and reports proofs for proto-lang source files.
 
+mod run_cache;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -440,50 +442,64 @@ fn cmd_run(path: &Path) -> ExitCode {
         }
     };
     let file_name = path.display().to_string();
-    let (c_source, _) = match compile_source_to_c(&file_name, &source) {
-        Ok(res) => res,
-        Err(diag) => {
-            eprint!("{diag}");
-            return ExitCode::from(1);
-        }
-    };
-
-    let tmp_dir = match create_temp_dir("proto-run") {
-        Ok(d) => d,
+    let cache = match run_cache::RunCacheEntry::for_source(path, &file_name, &source) {
+        Ok(entry) => entry,
         Err(e) => {
-            eprintln!("proto run: cannot create temporary directory: {e}");
+            eprintln!("proto run: cannot prepare cache directory: {e}");
             return ExitCode::from(1);
         }
     };
 
-    let c_path = tmp_dir.join("main.c");
-    let bin_path = tmp_dir.join("main");
-
-    let exit = (|| -> ExitCode {
-        if let Err(e) = fs::write(&c_path, &c_source) {
-            eprintln!("proto run: cannot write `{}`: {e}", c_path.display());
-            return ExitCode::from(1);
-        }
-
-        if let Err(code) = compile_c_with_clang("proto run", &c_path, &bin_path) {
+    if !cache.is_fresh() {
+        let (c_source, _) = match compile_source_to_c(&file_name, &source) {
+            Ok(res) => res,
+            Err(diag) => {
+                eprint!("{diag}");
+                return ExitCode::from(1);
+            }
+        };
+        if let Err(code) = build_into_run_cache(&cache, &c_source) {
             return code;
         }
+    }
 
-        match Command::new(&bin_path).status() {
-            Ok(status) => {
-                let code = status.code().unwrap_or(1);
-                let byte = u8::try_from(code).unwrap_or(1);
-                ExitCode::from(byte)
-            }
-            Err(e) => {
-                eprintln!("proto run: failed to execute compiled binary: {e}");
-                ExitCode::from(1)
-            }
+    match Command::new(&cache.bin_path).status() {
+        Ok(status) => {
+            let code = status.code().unwrap_or(1);
+            let byte = u8::try_from(code).unwrap_or(1);
+            ExitCode::from(byte)
         }
+        Err(e) => {
+            eprintln!("proto run: failed to execute compiled binary: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn build_into_run_cache(cache: &run_cache::RunCacheEntry, c_source: &str) -> Result<(), ExitCode> {
+    let pid = std::process::id();
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let c_path = cache.dir.join(format!("tmp-{pid}-{seq}.c"));
+    let tmp_bin = cache.dir.join(format!("tmp-{pid}-{seq}.bin"));
+
+    let result = (|| -> Result<(), ExitCode> {
+        if let Err(e) = fs::write(&c_path, c_source) {
+            eprintln!("proto run: cannot write `{}`: {e}", c_path.display());
+            return Err(ExitCode::from(1));
+        }
+        compile_c_with_clang("proto run", &c_path, &tmp_bin)?;
+        if let Err(e) = cache.commit(&tmp_bin) {
+            eprintln!("proto run: cannot update cached binary: {e}");
+            return Err(ExitCode::from(1));
+        }
+        Ok(())
     })();
 
-    let _ = fs::remove_dir_all(&tmp_dir);
-    exit
+    let _ = fs::remove_file(&c_path);
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp_bin);
+    }
+    result
 }
 
 fn cmd_fmt(args: &[String]) -> ExitCode {

@@ -77,7 +77,7 @@ impl FnBuilder<'_, '_> {
                 HirTryKind::Option => PayloadKind::OptionSome,
                 HirTryKind::Result { .. } => PayloadKind::ResultOk,
             };
-            let move_ok = !self.is_copy_type(&dest.ty);
+            let move_ok = !dest.ty.is_copy(self.structs, self.enums);
             self.emit_assign(
                 dest,
                 Rvalue::ReadPayload {
@@ -100,7 +100,7 @@ impl FnBuilder<'_, '_> {
             }
             HirTryKind::Result { err_ty } => {
                 let mir_err_ty = lower_type(err_ty);
-                let move_err = !self.is_copy_type(&mir_err_ty);
+                let move_err = !mir_err_ty.is_copy(self.structs, self.enums);
                 let err_tmp = self.alloc_temp_no_drop(mir_err_ty.clone());
                 self.emit_assign(
                     Place::local(err_tmp, mir_err_ty.clone()),
@@ -148,7 +148,7 @@ impl FnBuilder<'_, '_> {
             } else {
                 PayloadKind::ResultOk
             };
-            let move_ok = !self.is_copy_type(&dest.ty);
+            let move_ok = !dest.ty.is_copy(self.structs, self.enums);
             self.emit_assign(
                 dest.clone(),
                 Rvalue::ReadPayload {
@@ -203,7 +203,7 @@ impl FnBuilder<'_, '_> {
                 info.span,
             );
             self.hir_local_map.insert(lid, (mir_id, false));
-            let move_err = !self.is_copy_type(&err_ty);
+            let move_err = !err_ty.is_copy(self.structs, self.enums);
             self.emit_assign(
                 Place::local(mir_id, err_ty.clone()),
                 Rvalue::ReadPayload {
@@ -213,7 +213,7 @@ impl FnBuilder<'_, '_> {
                     move_out: move_err,
                 },
             );
-            if self.needs_drop(&err_ty) {
+            if err_ty.needs_drop(self.structs, self.enums) {
                 self.push_live_end(mir_id);
             }
         }

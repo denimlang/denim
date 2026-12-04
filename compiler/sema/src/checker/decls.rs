@@ -48,7 +48,7 @@ impl<'a> Checker<'a> {
         self.check_recursive_types();
         self.check_ref_leak_cycles();
         self.check_storable_container_fields();
-        crate::hir::compute_copy_flags(&mut self.struct_defs, &mut self.enum_defs);
+        crate::hir::compute_copy_and_drop_flags(&mut self.struct_defs, &mut self.enum_defs);
 
         // Pass 2c: Pre-populate declared / integer const types so forward references
         // between constants resolve in any order.
@@ -158,6 +158,7 @@ impl<'a> Checker<'a> {
                 name: s.name.name.clone(),
                 fields: Vec::new(),
                 is_copy: true,
+                needs_drop: false,
                 span: s.name.span,
             });
             out.push((id, s));
@@ -207,6 +208,7 @@ impl<'a> Checker<'a> {
                 name: e.name.name.clone(),
                 variants: Vec::new(),
                 is_copy: true,
+                needs_drop: false,
                 span: e.name.span,
             });
             out.push((id, e));

@@ -764,3 +764,92 @@ fn main(env: Env) {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn proto_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
+    if !clang_available() {
+        eprintln!("skipping `proto run` cache test: clang not found");
+        return;
+    }
+
+    let dir = std::env::temp_dir().join(format!("proto-driver-run-cache-{}", std::process::id()));
+    let cache_dir = dir.join("cache");
+    let empty_bin_dir = dir.join("no_clang_path");
+    fs::create_dir_all(&cache_dir).expect("create cache dir");
+    fs::create_dir_all(&empty_bin_dir).expect("create empty PATH dir");
+
+    let src_path = dir.join("app.pk");
+    let write_ver = |tag: &str| {
+        let src = format!("fn main(env: Env) {{\n    env.out.print(\"{tag}\")\n}}\n");
+        fs::write(&src_path, src).expect("write app.pk");
+    };
+    let count_cached_binaries = || -> (usize, usize) {
+        let mut bins = 0usize;
+        let mut stamps = 0usize;
+        for entry in fs::read_dir(&cache_dir).expect("read cache dir") {
+            let path = entry.expect("dir entry").path();
+            if path.extension().and_then(|s| s.to_str()) == Some("hash") {
+                stamps += 1;
+            } else {
+                bins += 1;
+            }
+        }
+        (bins, stamps)
+    };
+
+    // Run 1: builds binary and caches it.
+    write_ver("v0");
+    let run1 = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .env("PROTO_CACHE_DIR", &cache_dir)
+        .args(["run"])
+        .arg(&src_path)
+        .output()
+        .expect("run 1");
+    assert!(
+        run1.status.success(),
+        "run 1 failed: {}",
+        String::from_utf8_lossy(&run1.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run1.stdout), "v0\n");
+    assert_eq!(count_cached_binaries(), (1, 1));
+
+    // Run 2 (unchanged): block `clang` via empty PATH to prove the cached binary runs directly.
+    let run2 = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .env("PROTO_CACHE_DIR", &cache_dir)
+        .env("PATH", &empty_bin_dir)
+        .args(["run"])
+        .arg(&src_path)
+        .output()
+        .expect("run 2");
+    assert!(
+        run2.status.success(),
+        "run 2 should reuse cached binary without invoking clang:\n{}",
+        String::from_utf8_lossy(&run2.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run2.stdout), "v0\n");
+    assert_eq!(count_cached_binaries(), (1, 1));
+
+    // Edit the file three times: each edit rebuilds and replaces the old binary in place.
+    for tag in ["v1", "v2", "v3"] {
+        write_ver(tag);
+        let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+            .env("PROTO_CACHE_DIR", &cache_dir)
+            .args(["run"])
+            .arg(&src_path)
+            .output()
+            .expect("rebuild after edit");
+        assert!(
+            out.status.success(),
+            "run for `{tag}` failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{tag}\n"));
+        assert_eq!(
+            count_cached_binaries(),
+            (1, 1),
+            "cache must keep at most one binary per source file after edit `{tag}`"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

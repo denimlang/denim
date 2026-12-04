@@ -597,7 +597,7 @@ impl FnBuilder<'_, '_> {
         let sub_tmp = self.alloc_temp_no_drop(sub_ty.clone());
         let sub_place = Place::local(sub_tmp, sub_ty.clone());
         let place_is_temp = matches!(place.base, PlaceBase::Local(id) if self.locals[id.0].is_temp);
-        let move_out = root_is_temp && place_is_temp && !self.is_copy_type(&sub_ty);
+        let move_out = root_is_temp && place_is_temp && !sub_ty.is_copy(self.structs, self.enums);
         self.emit_assign(
             sub_place.clone(),
             Rvalue::ReadPayload {
@@ -607,7 +607,7 @@ impl FnBuilder<'_, '_> {
                 move_out,
             },
         );
-        if move_out && self.needs_drop(&sub_ty) {
+        if move_out && sub_ty.needs_drop(self.structs, self.enums) {
             self.push_live_end(sub_tmp);
         }
         self.lower_pattern_bind(ctx, &sub_place, sub, bound_ids);
@@ -640,7 +640,7 @@ impl FnBuilder<'_, '_> {
             return;
         }
         let place_is_temp = matches!(place.base, PlaceBase::Local(id) if self.locals[id.0].is_temp);
-        let move_out = root_is_temp && place_is_temp && !self.is_copy_type(&ty);
+        let move_out = root_is_temp && place_is_temp && !ty.is_copy(self.structs, self.enums);
         self.emit_assign(
             Place::local(mir_id, ty.clone()),
             Rvalue::ReadPayload {
@@ -650,7 +650,7 @@ impl FnBuilder<'_, '_> {
                 move_out,
             },
         );
-        if move_out && self.needs_drop(&ty) {
+        if move_out && ty.needs_drop(self.structs, self.enums) {
             self.push_live_end(mir_id);
         }
     }

@@ -141,6 +141,7 @@ impl<'a> Checker<'a> {
                 span: Span::new(0, 0),
             }],
             is_copy: true,
+            needs_drop: false,
             span: Span::new(0, 0),
         });
         self.alloc_error_enum = Some(id);
