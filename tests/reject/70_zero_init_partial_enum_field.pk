@@ -1,0 +1,14 @@
+// error-line: 12
+// error-contains: `mode` has no value
+enum Mode {
+    Fast
+    Slow
+}
+struct S {
+    count: int
+    mode: Mode
+}
+fn main() {
+    s := S{ count: 1 }
+    _ := s
+}

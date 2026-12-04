@@ -1,0 +1,13 @@
+// error-line: 11
+// error-contains: `[2]S{}` has no empty value
+enum Mode {
+    Fast
+    Slow
+}
+struct S {
+    mode: Mode
+}
+fn main() {
+    xs := [2]S{}
+    _ := xs
+}

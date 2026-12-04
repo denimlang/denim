@@ -6,7 +6,8 @@ use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use proto_mir::MirModule;
-use proto_prove::{ProofCounts, ProofSummary};
+use proto_prove::{CheckReportEntry, ProofCounts, ProofSummary};
+use proto_syntax::SyntaxError;
 
 const USAGE: &str = "\
 usage: proto <command> [args]
@@ -17,7 +18,7 @@ commands:
   run     build and run a source file (`proto run file.pk`)
   test    run tests (--sim runs under the simulator)
   check   type-check and prove a source file (`proto check file.pk`)
-  report  list unproved runtime checks (`proto report file.pk`)
+  report  list unproved runtime checks (`proto report [--short] file.pk[:line:col]`)
   fmt     format source files
   add     add a dependency";
 
@@ -47,13 +48,7 @@ fn main() -> ExitCode {
             };
             cmd_check(Path::new(path))
         }
-        Some("report") => {
-            let Some(path) = args.get(1) else {
-                eprintln!("proto report: missing source file\n\nusage: proto report <file.pk>");
-                return ExitCode::from(2);
-            };
-            cmd_report(Path::new(path))
-        }
+        Some("report") => cmd_report(&args[1..]),
         Some(c) if UNIMPLEMENTED.contains(&c) => {
             eprintln!("proto: `{c}` is not implemented yet");
             ExitCode::from(2)
@@ -101,8 +96,18 @@ fn compile_source_to_c(file_name: &str, source: &str) -> Result<(String, ProofCo
 }
 
 fn format_counts(counts: ProofCounts) -> String {
+    let checks_word = if counts.total_checks == 1 {
+        "check"
+    } else {
+        "checks"
+    };
+    let runs_word = if counts.runtime_checks == 1 {
+        "runs"
+    } else {
+        "run"
+    };
     format!(
-        "{} checks, {} proved, {} run at runtime",
+        "{} {checks_word}, {} proved, {} {runs_word} at runtime",
         counts.total_checks, counts.proved_checks, counts.runtime_checks
     )
 }
@@ -111,6 +116,67 @@ fn display_target(path: &Path) -> String {
     path.file_name()
         .and_then(|s| s.to_str())
         .map_or_else(|| path.display().to_string(), ToString::to_string)
+}
+
+fn line_col_of(source: &str, byte_offset: usize) -> (u32, u32) {
+    let clamped = byte_offset.min(source.len());
+    let prefix = &source.as_bytes()[..clamped];
+    let line = prefix.iter().filter(|&&b| b == b'\n').count() + 1;
+    let line_start = prefix
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |pos| pos + 1);
+    let col = source[line_start..clamped].chars().count() + 1;
+    (
+        u32::try_from(line).unwrap_or(u32::MAX),
+        u32::try_from(col).unwrap_or(u32::MAX),
+    )
+}
+
+fn check_snippet<'a>(source: &'a str, entry: &'a CheckReportEntry) -> &'a str {
+    source
+        .get(entry.span.start..entry.span.end)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('\n') && s.len() <= 60)
+        .unwrap_or(&entry.fact_desc)
+}
+
+fn parse_report_target(raw: &str) -> (&str, Option<(u32, u32)>) {
+    if let Some((prefix, col_str)) = raw.rsplit_once(':')
+        && let Ok(col) = col_str.parse::<u32>()
+        && let Some((file_part, line_str)) = prefix.rsplit_once(':')
+        && let Ok(line) = line_str.parse::<u32>()
+        && !file_part.is_empty()
+    {
+        return (file_part, Some((line, col)));
+    }
+    (raw, None)
+}
+
+fn entry_to_check_diagnostic(source: &str, entry: &CheckReportEntry) -> SyntaxError {
+    let snippet = check_snippet(source, entry);
+    let mut diag = SyntaxError::check(format!("`{snippet}` runs at runtime"), entry.span);
+    if let Some(reason) = &entry.reason {
+        diag = diag.with_label(reason.clone());
+    }
+    if !entry.known.is_empty() {
+        let formatted: Vec<String> = entry
+            .known
+            .iter()
+            .map(|k| match k.line {
+                Some(line) => format!("{}   (line {line})", k.text),
+                None => k.text.clone(),
+            })
+            .collect();
+        diag = diag.with_note(format!("known:   {}", formatted.join(", ")));
+    }
+    if let Some(missing) = &entry.missing {
+        diag = diag.with_note(format!("missing: {missing}"));
+    }
+    if !entry.fixes.is_empty() {
+        diag = diag.with_fix(entry.fixes.join("\n         "));
+    }
+    diag
 }
 
 fn cmd_check(path: &Path) -> ExitCode {
@@ -137,7 +203,37 @@ fn cmd_check(path: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn cmd_report(path: &Path) -> ExitCode {
+fn cmd_report(args: &[String]) -> ExitCode {
+    let mut short_mode = false;
+    let mut target_arg: Option<&str> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--short" => short_mode = true,
+            a if a.starts_with('-') => {
+                eprintln!(
+                    "proto report: unknown flag `{a}`\n\nusage: proto report [--short] <file.pk[:line:col]>"
+                );
+                return ExitCode::from(2);
+            }
+            a if target_arg.is_none() => target_arg = Some(a),
+            other => {
+                eprintln!(
+                    "proto report: unexpected argument `{other}`\n\nusage: proto report [--short] <file.pk[:line:col]>"
+                );
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let Some(raw_target) = target_arg else {
+        eprintln!(
+            "proto report: missing source file\n\nusage: proto report [--short] <file.pk[:line:col]>"
+        );
+        return ExitCode::from(2);
+    };
+
+    let (file_str, filter_loc) = parse_report_target(raw_target);
+    let path = Path::new(file_str);
     let source = match fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -154,30 +250,78 @@ fn cmd_report(path: &Path) -> ExitCode {
         }
     };
 
-    let mut unproved: Vec<_> = proved
+    let mut unproved: Vec<(&CheckReportEntry, u32, u32)> = proved
         .summary
         .reachable_entries(&proved.mir)
         .into_iter()
         .filter(|e| !e.proved)
+        .map(|e| {
+            let (line, col) = line_col_of(&source, e.span.start);
+            (e, line, col)
+        })
         .collect();
-    unproved.sort_by_key(|e| (e.line, e.span.start, e.span.end));
+    unproved.sort_by_key(|(e, line, col)| (*line, *col, e.span.end));
 
-    for entry in &unproved {
-        let snippet = source
-            .get(entry.span.start..entry.span.end)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.contains('\n') && s.len() <= 60)
-            .unwrap_or(&entry.fact_desc);
-        println!("{display_name}:{}  {snippet}  checked, not proved", entry.line);
-        if let Some(reason) = &entry.reason {
-            println!("  because {reason}");
+    if let Some((want_line, want_col)) = filter_loc {
+        let matched: Vec<SyntaxError> = unproved
+            .iter()
+            .filter(|(_, line, col)| *line == want_line && *col == want_col)
+            .map(|(e, _, _)| entry_to_check_diagnostic(&source, e))
+            .collect();
+        if matched.is_empty() {
+            eprintln!("proto report: no unproved check at `{display_name}:{want_line}:{want_col}`");
+            return ExitCode::from(1);
         }
+        print!("{}", proto_syntax::render_errors(&display_name, &source, &matched));
+        return ExitCode::SUCCESS;
     }
 
-    println!(
-        "{display_name}: {}",
-        format_counts(proved.counts)
-    );
+    if short_mode {
+        println!("{display_name}: {}", format_counts(proved.counts));
+        if !unproved.is_empty() {
+            // Group unproved checks by function in order of first appearance.
+            type LocatedCheck<'a> = (&'a CheckReportEntry, u32, u32);
+            let mut groups: Vec<(&str, Vec<LocatedCheck<'_>>)> = Vec::new();
+            for item in &unproved {
+                if let Some((_, list)) = groups.iter_mut().find(|(name, _)| *name == item.0.fn_name) {
+                    list.push(*item);
+                } else {
+                    groups.push((item.0.fn_name.as_str(), vec![*item]));
+                }
+            }
+            for (fn_name, items) in &groups {
+                println!("\n  fn {fn_name}");
+                let max_loc = items
+                    .iter()
+                    .map(|(_, l, c)| format!("{l}:{c}").len())
+                    .max()
+                    .unwrap_or(0);
+                let max_snip = items
+                    .iter()
+                    .map(|(e, _, _)| check_snippet(&source, e).len())
+                    .max()
+                    .unwrap_or(0);
+                for (entry, line, col) in items {
+                    let loc = format!("{line}:{col}");
+                    let snip = check_snippet(&source, entry);
+                    let reason = entry.reason.as_deref().unwrap_or("");
+                    println!("    {loc:<max_loc$}  {snip:<max_snip$}   {reason}");
+                }
+            }
+            let (_, first_line, first_col) = unproved[0];
+            println!("\ndetails: proto report {display_name}:{first_line}:{first_col}");
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if !unproved.is_empty() {
+        let diags: Vec<SyntaxError> = unproved
+            .iter()
+            .map(|(e, _, _)| entry_to_check_diagnostic(&source, e))
+            .collect();
+        print!("{}", proto_syntax::render_errors(&display_name, &source, &diags));
+    }
+    println!("{display_name}: {}", format_counts(proved.counts));
     ExitCode::SUCCESS
 }
 

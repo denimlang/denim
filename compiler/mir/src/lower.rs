@@ -444,6 +444,7 @@ struct FnBuilder<'a> {
     terminated: bool,
     loop_stack: Vec<LoopTargets>,
     temp_counter: usize,
+    current_line: u32,
 }
 
 impl<'a> FnBuilder<'a> {
@@ -472,6 +473,7 @@ impl<'a> FnBuilder<'a> {
             terminated: false,
             loop_stack: Vec::new(),
             temp_counter: 0,
+            current_line: 0,
         };
 
         let entry = builder.new_block();
@@ -552,6 +554,16 @@ impl<'a> FnBuilder<'a> {
         self.emit(MirStmt::Assign {
             place,
             rvalue: Box::new(rvalue),
+            line: self.current_line,
+        });
+    }
+
+    fn terminate_branch(&mut self, cond: Operand, then_bb: BlockId, else_bb: BlockId) {
+        self.terminate(Terminator::Branch {
+            cond,
+            then_bb,
+            else_bb,
+            line: self.current_line,
         });
     }
 
@@ -723,6 +735,7 @@ impl<'a> FnBuilder<'a> {
     }
 
     fn lower_stmt(&mut self, stmt: &HirStmt, hir_fn: &HirFn) {
+        self.current_line = self.line_index.line_of(stmt.span.start);
         match &stmt.kind {
             HirStmtKind::LocalDecl { local, value, .. } => {
                 let info = &hir_fn.locals[local.0];
@@ -769,6 +782,7 @@ impl<'a> FnBuilder<'a> {
                 let mut any_reaches_join = false;
 
                 for (idx, br) in branches.iter().enumerate() {
+                    self.current_line = self.line_index.line_of(br.cond.span.start);
                     let cond = self.lower_expr_operand(&br.cond, hir_fn);
                     if self.terminated {
                         break;
@@ -782,11 +796,7 @@ impl<'a> FnBuilder<'a> {
                         self.new_block()
                     };
 
-                    self.terminate(Terminator::Branch {
-                        cond,
-                        then_bb,
-                        else_bb: next_bb,
-                    });
+                    self.terminate_branch(cond, then_bb, next_bb);
 
                     self.switch_to(then_bb);
                     self.lower_block(&br.body, hir_fn);
@@ -841,13 +851,10 @@ impl<'a> FnBuilder<'a> {
                     self.terminate(Terminator::Goto(header_bb));
 
                     self.switch_to(header_bb);
+                    self.current_line = self.line_index.line_of(cond_expr.span.start);
                     let cond = self.lower_expr_operand(cond_expr, hir_fn);
                     if !self.terminated {
-                        self.terminate(Terminator::Branch {
-                            cond,
-                            then_bb: body_bb,
-                            else_bb: exit_bb,
-                        });
+                        self.terminate_branch(cond, body_bb, exit_bb);
                     }
 
                     self.switch_to(body_bb);
@@ -911,11 +918,11 @@ impl<'a> FnBuilder<'a> {
                             result_ty: MirType::Bool,
                         },
                     );
-                    self.terminate(Terminator::Branch {
-                        cond: Operand::Copy(Place::local(cond_id, MirType::Bool)),
-                        then_bb: body_bb,
-                        else_bb: exit_bb,
-                    });
+                    self.terminate_branch(
+                        Operand::Copy(Place::local(cond_id, MirType::Bool)),
+                        body_bb,
+                        exit_bb,
+                    );
 
                     self.switch_to(body_bb);
                     self.loop_stack.push(LoopTargets {
@@ -929,6 +936,7 @@ impl<'a> FnBuilder<'a> {
                     }
 
                     self.switch_to(step_bb);
+                    self.current_line = self.line_index.line_of(stmt.span.start);
                     if *inclusive {
                         // Guard against overflowing `MAX` on the final inclusive iteration.
                         let done_id = self.alloc_temp(MirType::Bool);
@@ -943,11 +951,11 @@ impl<'a> FnBuilder<'a> {
                             },
                         );
                         let inc_bb = self.new_block();
-                        self.terminate(Terminator::Branch {
-                            cond: Operand::Copy(Place::local(done_id, MirType::Bool)),
-                            then_bb: exit_bb,
-                            else_bb: inc_bb,
-                        });
+                        self.terminate_branch(
+                            Operand::Copy(Place::local(done_id, MirType::Bool)),
+                            exit_bb,
+                            inc_bb,
+                        );
                         self.switch_to(inc_bb);
                     }
                     self.emit_checked_binary(
@@ -1034,11 +1042,11 @@ impl<'a> FnBuilder<'a> {
                             result_ty: MirType::Bool,
                         },
                     );
-                    self.terminate(Terminator::Branch {
-                        cond: Operand::Copy(Place::local(cond_id, MirType::Bool)),
-                        then_bb: body_bb,
-                        else_bb: exit_bb,
-                    });
+                    self.terminate_branch(
+                        Operand::Copy(Place::local(cond_id, MirType::Bool)),
+                        body_bb,
+                        exit_bb,
+                    );
 
                     self.switch_to(body_bb);
                     if let Some(bid) = bind_id {
@@ -1448,11 +1456,7 @@ impl<'a> FnBuilder<'a> {
                 let rhs_bb = self.new_block();
                 let false_bb = self.new_block();
                 let join_bb = self.new_block();
-                self.terminate(Terminator::Branch {
-                    cond: lhs_op,
-                    then_bb: rhs_bb,
-                    else_bb: false_bb,
-                });
+                self.terminate_branch(lhs_op, rhs_bb, false_bb);
 
                 self.switch_to(rhs_bb);
                 let rhs_op = self.lower_expr_operand(rhs, hir_fn);
@@ -1479,11 +1483,7 @@ impl<'a> FnBuilder<'a> {
                 let true_bb = self.new_block();
                 let rhs_bb = self.new_block();
                 let join_bb = self.new_block();
-                self.terminate(Terminator::Branch {
-                    cond: lhs_op,
-                    then_bb: true_bb,
-                    else_bb: rhs_bb,
-                });
+                self.terminate_branch(lhs_op, true_bb, rhs_bb);
 
                 self.switch_to(true_bb);
                 self.emit_assign(dest.clone(), Rvalue::Use(Operand::ConstBool(true)));
@@ -1793,11 +1793,11 @@ impl<'a> FnBuilder<'a> {
 
                 let ok_bb = self.new_block();
                 let fail_bb = self.new_block();
-                self.terminate(Terminator::Branch {
-                    cond: Operand::Copy(Place::local(is_ok_id, MirType::Bool)),
-                    then_bb: ok_bb,
-                    else_bb: fail_bb,
-                });
+                self.terminate_branch(
+                    Operand::Copy(Place::local(is_ok_id, MirType::Bool)),
+                    ok_bb,
+                    fail_bb,
+                );
 
                 // Failure path: propagate None or Err(e) directly out of the enclosing function.
                 self.switch_to(fail_bb);
@@ -1873,11 +1873,11 @@ impl<'a> FnBuilder<'a> {
                 let ok_bb = self.new_block();
                 let fail_bb = self.new_block();
                 let join_bb = self.new_block();
-                self.terminate(Terminator::Branch {
-                    cond: Operand::Copy(Place::local(is_ok_id, MirType::Bool)),
-                    then_bb: ok_bb,
-                    else_bb: fail_bb,
-                });
+                self.terminate_branch(
+                    Operand::Copy(Place::local(is_ok_id, MirType::Bool)),
+                    ok_bb,
+                    fail_bb,
+                );
 
                 self.switch_to(ok_bb);
                 if dest.ty != MirType::Void {
@@ -2030,11 +2030,11 @@ impl<'a> FnBuilder<'a> {
                     },
                 );
                 let ok_bb = self.new_block();
-                self.terminate(Terminator::Branch {
-                    cond: Operand::Copy(Place::local(cond_id, MirType::Bool)),
-                    then_bb: ok_bb,
-                    else_bb: fail_bb,
-                });
+                self.terminate_branch(
+                    Operand::Copy(Place::local(cond_id, MirType::Bool)),
+                    ok_bb,
+                    fail_bb,
+                );
                 self.switch_to(ok_bb);
             }
             HirPattern::OptionNone => {
@@ -2143,11 +2143,11 @@ impl<'a> FnBuilder<'a> {
             },
         );
         let ok_bb = self.new_block();
-        self.terminate(Terminator::Branch {
-            cond: Operand::Copy(Place::local(cond_id, MirType::Bool)),
-            then_bb: ok_bb,
-            else_bb: fail_bb,
-        });
+        self.terminate_branch(
+            Operand::Copy(Place::local(cond_id, MirType::Bool)),
+            ok_bb,
+            fail_bb,
+        );
         self.switch_to(ok_bb);
     }
 

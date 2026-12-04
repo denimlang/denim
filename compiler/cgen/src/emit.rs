@@ -45,10 +45,12 @@ impl<'a> Emitter<'a> {
             .iter()
             .map(|f| match f.owner {
                 Some(TypeOwner::Struct(sid)) => {
-                    format!("proto_m_s{}_{}_{}", sid.0, mir.structs[sid.0].name, f.name)
+                    let tname = &mir.structs[sid.0].name;
+                    format!("proto_fn_{}{tname}_{}{}", tname.len(), f.name.len(), f.name)
                 }
                 Some(TypeOwner::Enum(eid)) => {
-                    format!("proto_m_e{}_{}_{}", eid.0, mir.enums[eid.0].name, f.name)
+                    let tname = &mir.enums[eid.0].name;
+                    format!("proto_fn_{}{tname}_{}{}", tname.len(), f.name.len(), f.name)
                 }
                 None => format!("proto_fn_{}", f.name),
             })
@@ -587,6 +589,7 @@ impl<'a> Emitter<'a> {
                     cond,
                     then_bb,
                     else_bb,
+                    ..
                 } => {
                     let cond_c = self.emit_operand(f, cond);
                     body.push(CStmt::IfGoto {
@@ -636,7 +639,7 @@ impl<'a> Emitter<'a> {
         out: &mut Vec<CStmt>,
     ) {
         match stmt {
-            MirStmt::Assign { place, rvalue } => {
+            MirStmt::Assign { place, rvalue, .. } => {
                 if place.ty == MirType::Void {
                     return;
                 }
@@ -2117,7 +2120,7 @@ fn collect_live_locals(f: &MirFn) -> HashSet<MirLocalId> {
     for bb in &f.blocks {
         for stmt in &bb.stmts {
             match stmt {
-                MirStmt::Assign { place, rvalue } => {
+                MirStmt::Assign { place, rvalue, .. } => {
                     let is_root_write = match place.base {
                         PlaceBase::Deref(_) => true,
                         PlaceBase::Local(_) => !place.projections.is_empty(),
@@ -2163,7 +2166,7 @@ fn collect_live_locals(f: &MirFn) -> HashSet<MirLocalId> {
         let before = live.len();
         for bb in &f.blocks {
             for stmt in &bb.stmts {
-                if let MirStmt::Assign { place, rvalue } = stmt
+                if let MirStmt::Assign { place, rvalue, .. } = stmt
                     && place.projections.is_empty()
                     && let PlaceBase::Local(id) = place.base
                     && live.contains(&id)

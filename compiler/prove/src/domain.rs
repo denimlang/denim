@@ -561,9 +561,27 @@ impl<'a> FnEnv<'a> {
     }
 }
 
+/// Provenance metadata recording which 1-based source line established each fact.
+/// Kept boxed so `CoreState` / `AbsState` stay compact; ignored by `PartialEq` and lattice ops.
+#[derive(Debug, Clone, Default)]
+pub struct Provenance {
+    /// Current 1-based source line being transferred (`0` = implicit/unknown).
+    pub cur_line: u32,
+    /// Source line where each symbol's lower bound was last tightened.
+    pub lo_line: BTreeMap<Sym, u32>,
+    /// Source line where each symbol's upper bound was last tightened.
+    pub hi_line: BTreeMap<Sym, u32>,
+    /// Source line where each difference bound `x - y <= c` was established.
+    pub diff_line: BTreeMap<(Sym, Sym), u32>,
+    /// Source line where each constant disequality `x != c` was established.
+    pub diseq_const_line: BTreeMap<(Sym, i128), u32>,
+    /// Source line where each symbolic disequality `x != y` was established.
+    pub diseq_sym_line: BTreeMap<(Sym, Sym), u32>,
+}
+
 /// Core relational numeric abstract state (always represents a non-empty set of states;
 /// unreachability / Bottom is represented by `Option<CoreState>::None`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct CoreState {
     /// Tightened intervals per symbol (only stored when tighter than `sym_type_bounds`).
     pub intervals: BTreeMap<Sym, Interval>,
@@ -575,6 +593,32 @@ pub struct CoreState {
     pub diseqs_sym: BTreeSet<(Sym, Sym)>,
     /// Lightweight symbolic expression definitions for midpoint/difference reasoning.
     pub expr_defs: BTreeMap<Sym, ExprDef>,
+    /// Boxed provenance metadata (ignored by `PartialEq` / lattice ordering).
+    pub prov: Box<Provenance>,
+}
+
+impl PartialEq for CoreState {
+    fn eq(&self, other: &Self) -> bool {
+        self.intervals == other.intervals
+            && self.diffs == other.diffs
+            && self.diseqs_const == other.diseqs_const
+            && self.diseqs_sym == other.diseqs_sym
+            && self.expr_defs == other.expr_defs
+    }
+}
+
+impl Eq for CoreState {}
+
+fn non_zero_line(line: u32) -> Option<u32> {
+    (line != 0).then_some(line)
+}
+
+fn merge_lines(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+    match (a, b) {
+        (Some(la), Some(lb)) if la == lb => Some(la),
+        (Some(la), Some(lb)) => Some(la.min(lb)),
+        _ => None,
+    }
 }
 
 fn ordered_pair(a: Sym, b: Sym) -> (Sym, Sym) {
@@ -723,8 +767,18 @@ impl CoreState {
             if next == old {
                 continue;
             }
+            if self.prov.cur_line != 0 {
+                if next.lo != old.lo && next.lo != type_b.lo {
+                    self.prov.lo_line.insert(cur_sym.clone(), self.prov.cur_line);
+                }
+                if next.hi != old.hi && next.hi != type_b.hi {
+                    self.prov.hi_line.insert(cur_sym.clone(), self.prov.cur_line);
+                }
+            }
             if next == type_b {
                 self.intervals.remove(&cur_sym);
+                self.prov.lo_line.remove(&cur_sym);
+                self.prov.hi_line.remove(&cur_sym);
             } else {
                 self.intervals.insert(cur_sym.clone(), next);
             }
@@ -776,47 +830,58 @@ impl CoreState {
         }
 
         // Collect neighbors before inserting so we compute exact 1-edge incremental closure.
-        let mut incoming: Vec<(Sym, i128)> = Vec::new();
-        let mut outgoing: Vec<(Sym, i128)> = Vec::new();
+        let mut incoming: Vec<(Sym, i128, u32)> = Vec::new();
+        let mut outgoing: Vec<(Sym, i128, u32)> = Vec::new();
         for ((u, v), &w) in &self.diffs {
+            let l = self.prov.diff_line.get(&(u.clone(), v.clone())).copied().unwrap_or(0);
             if v == &x && u != &y {
-                incoming.push((u.clone(), w));
+                incoming.push((u.clone(), w, l));
             }
             if u == &y && v != &x {
-                outgoing.push((v.clone(), w));
+                outgoing.push((v.clone(), w, l));
             }
         }
 
-        let mut new_edges: Vec<(Sym, Sym, i128)> = Vec::with_capacity(
+        let cur_l = self.prov.cur_line;
+        let mut new_edges: Vec<(Sym, Sym, i128, u32)> = Vec::with_capacity(
             1 + incoming.len() + outgoing.len() + incoming.len().saturating_mul(outgoing.len()).min(64),
         );
-        new_edges.push((x.clone(), y.clone(), c));
-        for &(ref u, c1) in &incoming {
+        new_edges.push((x.clone(), y.clone(), c, cur_l));
+        for &(ref u, c1, l1) in &incoming {
             if let Some(w) = c1.checked_add(c) {
-                new_edges.push((u.clone(), y.clone(), w));
+                let edge_l = if c == 0 && l1 != 0 { l1 } else { cur_l };
+                new_edges.push((u.clone(), y.clone(), w, edge_l));
             }
         }
-        for &(ref v, c2) in &outgoing {
+        for &(ref v, c2, l2) in &outgoing {
             if let Some(w) = c.checked_add(c2) {
-                new_edges.push((x.clone(), v.clone(), w));
+                let edge_l = if c == 0 && l2 != 0 { l2 } else { cur_l };
+                new_edges.push((x.clone(), v.clone(), w, edge_l));
             }
         }
-        for &(ref u, c1) in &incoming {
-            for &(ref v, c2) in &outgoing {
+        for &(ref u, c1, l1) in &incoming {
+            for &(ref v, c2, l2) in &outgoing {
                 if let Some(w) = c1.checked_add(c).and_then(|s| s.checked_add(c2)) {
                     if u == v {
                         if w < 0 {
                             return false;
                         }
                     } else {
-                        new_edges.push((u.clone(), v.clone(), w));
+                        let edge_l = if c == 0 && l1 != 0 && l2 == 0 {
+                            l1
+                        } else if c == 0 && l2 != 0 && l1 == 0 {
+                            l2
+                        } else {
+                            cur_l
+                        };
+                        new_edges.push((u.clone(), v.clone(), w, edge_l));
                     }
                 }
             }
         }
 
         let mut interval_updates: Vec<(Sym, Interval)> = Vec::new();
-        for (u, v, mut w) in new_edges {
+        for (u, v, mut w, edge_l) in new_edges {
             if u == v {
                 if w < 0 {
                     return false;
@@ -843,6 +908,9 @@ impl CoreState {
                 None => self.diffs.len() < MAX_DIFFS || (u == x && v == y),
             };
             if should_insert {
+                if edge_l != 0 {
+                    self.prov.diff_line.insert(key.clone(), edge_l);
+                }
                 self.diffs.insert(key, w);
                 let iu = self.interval_of(&u, env);
                 let iv = self.interval_of(&v, env);
@@ -889,7 +957,11 @@ impl CoreState {
         if !iv.contains(c) {
             return true;
         }
-        self.diseqs_const.insert((sym.clone(), c));
+        if self.diseqs_const.insert((sym.clone(), c)) && self.prov.cur_line != 0 {
+            self.prov
+                .diseq_const_line
+                .insert((sym.clone(), c), self.prov.cur_line);
+        }
         if iv.lo == Some(c) {
             let Some(new_lo) = c.checked_add(1) else {
                 return false;
@@ -920,6 +992,11 @@ impl CoreState {
             .collect();
         for u in equals {
             if self.diseqs_const.insert((u.clone(), c)) {
+                if self.prov.cur_line != 0 {
+                    self.prov
+                        .diseq_const_line
+                        .insert((u.clone(), c), self.prov.cur_line);
+                }
                 let uiv = self.interval_of(&u, env);
                 if uiv.as_exact() == Some(c) {
                     return false;
@@ -951,7 +1028,10 @@ impl CoreState {
         if xy_le && yx_le {
             return false;
         }
-        self.diseqs_sym.insert(ordered_pair(x.clone(), y.clone()));
+        let pair = ordered_pair(x.clone(), y.clone());
+        if self.diseqs_sym.insert(pair.clone()) && self.prov.cur_line != 0 {
+            self.prov.diseq_sym_line.insert(pair, self.prov.cur_line);
+        }
         if xy_le {
             return self.add_diff(x, y, -1, env);
         }
@@ -990,34 +1070,56 @@ impl CoreState {
         // (sym, v) <= d  =>  (sym + delta) - v <= d + delta
         // (u, sym) <= d  =>  u - (sym + delta) <= d - delta
         let old_diffs = std::mem::take(&mut self.diffs);
+        let old_diff_lines = std::mem::take(&mut self.prov.diff_line);
         for ((u, v), d) in old_diffs {
+            let src_line = old_diff_lines.get(&(u.clone(), v.clone())).copied();
             if &u == sym {
                 if let Some(nd) = d.checked_add(delta) {
+                    if let Some(l) = src_line.or_else(|| non_zero_line(self.prov.cur_line)) {
+                        self.prov.diff_line.insert((u.clone(), v.clone()), l);
+                    }
                     self.diffs.insert((u, v), nd);
                 }
             } else if &v == sym {
                 if let Some(nd) = d.checked_sub(delta) {
+                    if let Some(l) = src_line.or_else(|| non_zero_line(self.prov.cur_line)) {
+                        self.prov.diff_line.insert((u.clone(), v.clone()), l);
+                    }
                     self.diffs.insert((u, v), nd);
                 }
             } else {
+                if let Some(l) = src_line {
+                    self.prov.diff_line.insert((u.clone(), v.clone()), l);
+                }
                 self.diffs.insert((u, v), d);
             }
         }
 
         // Transform constant disequalities: `sym != c` => `sym_new != c + delta`.
         let old_dc = std::mem::take(&mut self.diseqs_const);
+        let old_dc_lines = std::mem::take(&mut self.prov.diseq_const_line);
         for (s, c) in old_dc {
+            let src_line = old_dc_lines.get(&(s.clone(), c)).copied();
             if &s == sym {
                 if let Some(nc) = c.checked_add(delta) {
+                    if let Some(l) = src_line.or_else(|| non_zero_line(self.prov.cur_line)) {
+                        self.prov.diseq_const_line.insert((s.clone(), nc), l);
+                    }
                     self.diseqs_const.insert((s, nc));
                 }
             } else {
+                if let Some(l) = src_line {
+                    self.prov.diseq_const_line.insert((s.clone(), c), l);
+                }
                 self.diseqs_const.insert((s, c));
             }
         }
 
         // Drop symbolic disequalities mentioning `sym` (shifting may make them equal).
         self.diseqs_sym.retain(|(a, b)| a != sym && b != sym);
+        self.prov
+            .diseq_sym_line
+            .retain(|(a, b), _| a != sym && b != sym);
     }
 
     /// Forgets all facts mentioning any symbol matching `pred`.
@@ -1030,6 +1132,11 @@ impl CoreState {
         self.diseqs_sym.retain(|(a, b)| !pred(a) && !pred(b));
         self.expr_defs
             .retain(|k, def| !pred(k) && !def.mentions(&pred));
+        self.prov.lo_line.retain(|s, _| !pred(s));
+        self.prov.hi_line.retain(|s, _| !pred(s));
+        self.prov.diff_line.retain(|(u, v), _| !pred(u) && !pred(v));
+        self.prov.diseq_const_line.retain(|(s, _), _| !pred(s));
+        self.prov.diseq_sym_line.retain(|(a, b), _| !pred(a) && !pred(b));
     }
 
     /// Least upper bound of two non-bottom `CoreState`s.
@@ -1042,8 +1149,25 @@ impl CoreState {
         for (s, &ia) in &self.intervals {
             if let Some(&ib) = other.intervals.get(s) {
                 let joined = ia.join(ib);
-                if joined != env.sym_type_bounds(s) {
+                let type_b = env.sym_type_bounds(s);
+                if joined != type_b {
                     out.intervals.insert(s.clone(), joined);
+                    if joined.lo != type_b.lo
+                        && let Some(l) = merge_lines(
+                            self.prov.lo_line.get(s).copied(),
+                            other.prov.lo_line.get(s).copied(),
+                        )
+                    {
+                        out.prov.lo_line.insert(s.clone(), l);
+                    }
+                    if joined.hi != type_b.hi
+                        && let Some(l) = merge_lines(
+                            self.prov.hi_line.get(s).copied(),
+                            other.prov.hi_line.get(s).copied(),
+                        )
+                    {
+                        out.prov.hi_line.insert(s.clone(), l);
+                    }
                 }
             }
         }
@@ -1055,7 +1179,14 @@ impl CoreState {
         diff_keys.extend(other.diffs.keys().cloned());
         for (x, y) in diff_keys {
             if let (Some(ca), Some(cb)) = (self.diff_bound(&x, &y, env), other.diff_bound(&x, &y, env)) {
-                out.diffs.insert((x, y), ca.max(cb));
+                let key = (x, y);
+                if let Some(l) = merge_lines(
+                    self.prov.diff_line.get(&key).copied(),
+                    other.prov.diff_line.get(&key).copied(),
+                ) {
+                    out.prov.diff_line.insert(key.clone(), l);
+                }
+                out.diffs.insert(key, ca.max(cb));
             }
         }
         let shared_syms: Vec<&Sym> = out.intervals.keys().collect();
@@ -1136,6 +1267,16 @@ impl CoreState {
                 let widened = ia.widen(ib, bounds);
                 if widened != bounds {
                     out.intervals.insert(s.clone(), widened);
+                    if widened.lo == ia.lo
+                        && let Some(&l) = self.prov.lo_line.get(s)
+                    {
+                        out.prov.lo_line.insert(s.clone(), l);
+                    }
+                    if widened.hi == ia.hi
+                        && let Some(&l) = self.prov.hi_line.get(s)
+                    {
+                        out.prov.hi_line.insert(s.clone(), l);
+                    }
                 }
             }
         }
@@ -1144,18 +1285,28 @@ impl CoreState {
             if let Some(&cb) = next.diffs.get(&(x.clone(), y.clone()))
                 && cb <= ca
             {
-                out.diffs.insert((x.clone(), y.clone()), ca);
+                let key = (x.clone(), y.clone());
+                if let Some(&l) = self.prov.diff_line.get(&key) {
+                    out.prov.diff_line.insert(key.clone(), l);
+                }
+                out.diffs.insert(key, ca);
             }
         }
 
         for pair in &self.diseqs_const {
             if next.diseqs_const.contains(pair) {
+                if let Some(&l) = self.prov.diseq_const_line.get(pair) {
+                    out.prov.diseq_const_line.insert(pair.clone(), l);
+                }
                 out.diseqs_const.insert(pair.clone());
             }
         }
 
         for pair in &self.diseqs_sym {
             if next.diseqs_sym.contains(pair) {
+                if let Some(&l) = self.prov.diseq_sym_line.get(pair) {
+                    out.prov.diseq_sym_line.insert(pair.clone(), l);
+                }
                 out.diseqs_sym.insert(pair.clone());
             }
         }
@@ -1171,26 +1322,66 @@ impl CoreState {
 
     /// Intersects `self` with all constraints from `other`. Returns `false` if contradictory.
     pub fn meet_with(&mut self, other: &Self, env: &FnEnv<'_>) -> bool {
+        let saved_line = self.prov.cur_line;
         for (s, &iv) in &other.intervals {
+            let line = other
+                .prov
+                .lo_line
+                .get(s)
+                .or_else(|| other.prov.hi_line.get(s))
+                .copied()
+                .filter(|&l| l != 0)
+                .unwrap_or(saved_line);
+            self.prov.cur_line = line;
             if !self.tighten_interval(s, iv, env) {
+                self.prov.cur_line = saved_line;
                 return false;
             }
         }
         for ((x, y), &c) in &other.diffs {
+            let key = (x.clone(), y.clone());
+            let line = other
+                .prov
+                .diff_line
+                .get(&key)
+                .copied()
+                .filter(|&l| l != 0)
+                .unwrap_or(saved_line);
+            self.prov.cur_line = line;
             if !self.add_diff(x.clone(), y.clone(), c, env) {
+                self.prov.cur_line = saved_line;
                 return false;
             }
         }
         for (s, c) in &other.diseqs_const {
+            let line = other
+                .prov
+                .diseq_const_line
+                .get(&(s.clone(), *c))
+                .copied()
+                .filter(|&l| l != 0)
+                .unwrap_or(saved_line);
+            self.prov.cur_line = line;
             if !self.add_neq_const(s.clone(), *c, env) {
+                self.prov.cur_line = saved_line;
                 return false;
             }
         }
         for (x, y) in &other.diseqs_sym {
+            let line = other
+                .prov
+                .diseq_sym_line
+                .get(&(x.clone(), y.clone()))
+                .copied()
+                .filter(|&l| l != 0)
+                .unwrap_or(saved_line);
+            self.prov.cur_line = line;
             if !self.add_neq_sym(x.clone(), y.clone(), env) {
+                self.prov.cur_line = saved_line;
                 return false;
             }
         }
+        self.prov.cur_line = saved_line;
         for (s, def) in &other.expr_defs {
             self.expr_defs.entry(s.clone()).or_insert_with(|| def.clone());
         }

@@ -1,0 +1,16 @@
+// error-line: 14
+// error-contains: `inner` has no value
+enum Mode {
+    Fast
+    Slow
+}
+struct Inner {
+    mode: Mode
+}
+struct Outer {
+    inner: Inner
+}
+fn main() {
+    o := Outer{}
+    _ := o
+}

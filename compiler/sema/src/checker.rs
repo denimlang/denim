@@ -2151,14 +2151,16 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if !allowed {
+                    let text = self.slice(expr.span);
                     self.errors.push(
                         SemaError::new(
-                            "string interpolation is only supported inside `env.out.print(...)` and `panic(...)`",
+                            "`{...}` inside text only works in `env.out.print` and `panic` for now",
                             expr.span,
                         )
-                        .with_fix(
-                            "pass this interpolated string directly to `env.out.print(...)` or `panic(...)`",
-                        ),
+                        .with_label("cannot build formatted text into a value yet")
+                        .with_fix(format!(
+                            "pass it directly to `env.out.print({text})` or `panic({text})`"
+                        )),
                     );
                     return hir_error(expr.span);
                 }
@@ -3801,6 +3803,37 @@ impl<'a> Checker<'a> {
                     );
                     return hir_error(span);
                 }
+                if let Some(reason) = self.find_no_zero_value(&elem) {
+                    let elem_name = self.type_name(&elem);
+                    let arr_desc = format!("[{len}]{elem_name}{{}}");
+                    let (label, cases) = self.describe_no_zero_type(&elem, &reason);
+                    let fix = if cases.is_empty() {
+                        format!("write an explicit array literal with {len} values of `{elem_name}`")
+                    } else {
+                        let lines: Vec<String> = cases
+                            .into_iter()
+                            .map(|c| {
+                                if len == 0 {
+                                    format!("[{c}]")
+                                } else {
+                                    let items = vec![c; len.min(3)];
+                                    if len > 3 {
+                                        format!("[{}, ...]", items.join(", "))
+                                    } else {
+                                        format!("[{}]", items.join(", "))
+                                    }
+                                }
+                            })
+                            .collect();
+                        format!("give explicit elements, e.g.:\n       {}", lines.join("\n       "))
+                    };
+                    self.errors.push(
+                        SemaError::new(format!("`{arr_desc}` has no empty value"), span)
+                            .with_label(label)
+                            .with_fix(fix),
+                    );
+                    return hir_error(span);
+                }
                 HirExpr {
                     kind: HirExprKind::ArrayZero {
                         len,
@@ -3850,11 +3883,18 @@ impl<'a> Checker<'a> {
                     init_fields.push((idx, coerced));
                 }
 
-                // Any omitted field that holds a capability cannot be zero-initialized.
+                // Any omitted field that holds a capability or an enum (directly, nested, or
+                // inside an Option/Result payload) cannot be zero-initialized.
+                let existing_fields_str: String = fields
+                    .iter()
+                    .map(|f| format!("{}: {}", f.name.name, self.slice(f.value.span)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 for fdef in &sdef.fields {
-                    if !seen.contains_key(&fdef.name)
-                        && contains_capability(&fdef.ty, &self.struct_defs, &self.enum_defs)
-                    {
+                    if seen.contains_key(&fdef.name) {
+                        continue;
+                    }
+                    if contains_capability(&fdef.ty, &self.struct_defs, &self.enum_defs) {
                         self.errors.push(
                             SemaError::new(
                                 format!(
@@ -3865,6 +3905,34 @@ impl<'a> Checker<'a> {
                             )
                             .with_fix(format!("add `{}: ...` to `{}{{...}}`", fdef.name, sdef.name)),
                         );
+                    } else if let Some(reason) = self.find_no_zero_value(&fdef.ty) {
+                        let (label, cases) =
+                            self.describe_no_zero_field(&fdef.name, &fdef.ty, &reason);
+                        let mut err = SemaError::new(
+                            format!("`{}` has no value", fdef.name),
+                            span,
+                        )
+                        .with_label(label);
+                        if !cases.is_empty() {
+                            let fix_lines: Vec<String> = cases
+                                .into_iter()
+                                .map(|val_expr| {
+                                    if existing_fields_str.is_empty() {
+                                        format!("{}{{ {}: {val_expr} }}", sdef.name, fdef.name)
+                                    } else {
+                                        format!(
+                                            "{}{{ {existing_fields_str}, {}: {val_expr} }}",
+                                            sdef.name, fdef.name
+                                        )
+                                    }
+                                })
+                                .collect();
+                            err = err.with_fix(format!(
+                                "give it one of:\n       {}",
+                                fix_lines.join("\n       ")
+                            ));
+                        }
+                        self.errors.push(err);
                     }
                 }
 
@@ -5642,6 +5710,276 @@ impl<'a> Checker<'a> {
             )),
         }
     }
+
+    /// Checks whether `ty` lacks an empty/zero value (enum, `Option`, `Result`, or a
+    /// struct/array containing one). Returns the offending leaf type and field path.
+    fn find_no_zero_value(&self, ty: &Type) -> Option<NoZeroReason> {
+        let mut visited = HashSet::new();
+        self.find_no_zero_value_inner(ty, &mut visited)
+    }
+
+    fn find_no_zero_value_inner(
+        &self,
+        ty: &Type,
+        visited: &mut HashSet<StructId>,
+    ) -> Option<NoZeroReason> {
+        match ty {
+            Type::Enum(eid) => Some(NoZeroReason {
+                leaf: NoZeroLeaf::Enum(*eid),
+                steps: Vec::new(),
+            }),
+            Type::Option(inner) => {
+                let mut sub_visited = visited.clone();
+                let payload_reason = self
+                    .find_no_zero_value_inner(inner, &mut sub_visited)
+                    .map(Box::new);
+                Some(NoZeroReason {
+                    leaf: NoZeroLeaf::Option {
+                        inner: (**inner).clone(),
+                        payload_reason,
+                    },
+                    steps: Vec::new(),
+                })
+            }
+            Type::Result { ok, err } => {
+                let mut ok_visited = visited.clone();
+                let ok_reason = self
+                    .find_no_zero_value_inner(ok, &mut ok_visited)
+                    .map(Box::new);
+                let mut err_visited = visited.clone();
+                let err_reason = self
+                    .find_no_zero_value_inner(err, &mut err_visited)
+                    .map(Box::new);
+                Some(NoZeroReason {
+                    leaf: NoZeroLeaf::Result {
+                        ok: (**ok).clone(),
+                        ok_reason,
+                        err: (**err).clone(),
+                        err_reason,
+                    },
+                    steps: Vec::new(),
+                })
+            }
+            Type::Array { len, elem } => {
+                let mut sub = self.find_no_zero_value_inner(elem, visited)?;
+                sub.steps.insert(0, NoZeroStep::Array(*len));
+                Some(sub)
+            }
+            Type::Struct(sid) => {
+                if !visited.insert(*sid) {
+                    return None;
+                }
+                let sdef = self.struct_defs.get(sid.0)?;
+                for f in &sdef.fields {
+                    if let Some(mut sub) = self.find_no_zero_value_inner(&f.ty, visited) {
+                        sub.steps
+                            .insert(0, NoZeroStep::Field(sdef.name.clone(), f.name.clone()));
+                        return Some(sub);
+                    }
+                }
+                None
+            }
+            Type::Int(_)
+            | Type::Bool
+            | Type::String
+            | Type::View(_)
+            | Type::Void
+            | Type::Never
+            | Type::Error
+            | Type::Env
+            | Type::Out => None,
+        }
+    }
+
+    fn format_enum_cases(&self, eid: EnumId) -> Vec<String> {
+        let Some(edef) = self.enum_defs.get(eid.0) else {
+            return Vec::new();
+        };
+        edef.variants
+            .iter()
+            .map(|v| {
+                if v.fields.is_empty() {
+                    format!("{}.{}", edef.name, v.name)
+                } else {
+                    let placeholders = vec!["_"; v.fields.len()].join(", ");
+                    format!("{}.{}({placeholders})", edef.name, v.name)
+                }
+            })
+            .collect()
+    }
+
+    fn format_no_zero_cases(&self, reason: &NoZeroReason) -> Vec<String> {
+        let leaf_cases: Vec<String> = match &reason.leaf {
+            NoZeroLeaf::Enum(eid) => self.format_enum_cases(*eid),
+            NoZeroLeaf::Option { payload_reason, .. } => {
+                let mut cases = vec!["None".to_string()];
+                if let Some(sub) = payload_reason {
+                    for c in self.format_no_zero_cases(sub) {
+                        cases.push(format!("Some({c})"));
+                    }
+                } else {
+                    cases.push("Some(_)".to_string());
+                }
+                cases
+            }
+            NoZeroLeaf::Result {
+                ok,
+                ok_reason,
+                err_reason,
+                ..
+            } => {
+                let mut cases = Vec::new();
+                if *ok == Type::Void {
+                    cases.push("Ok()".to_string());
+                } else if let Some(sub) = ok_reason {
+                    for c in self.format_no_zero_cases(sub) {
+                        cases.push(format!("Ok({c})"));
+                    }
+                } else {
+                    cases.push("Ok(_)".to_string());
+                }
+                if let Some(sub) = err_reason {
+                    for c in self.format_no_zero_cases(sub) {
+                        cases.push(format!("Err({c})"));
+                    }
+                } else {
+                    cases.push("Err(_)".to_string());
+                }
+                cases
+            }
+        };
+
+        // Wrap nested struct literals and arrays from innermost to outermost.
+        let mut wrapped = leaf_cases;
+        for step in reason.steps.iter().rev() {
+            wrapped = match step {
+                NoZeroStep::Field(sname, fname) => wrapped
+                    .into_iter()
+                    .map(|v| format!("{sname}{{ {fname}: {v} }}"))
+                    .collect(),
+                NoZeroStep::Array(len) => wrapped
+                    .into_iter()
+                    .map(|v| {
+                        if *len == 0 {
+                            "[]".to_string()
+                        } else if *len <= 3 {
+                            format!("[{}]", vec![v; *len].join(", "))
+                        } else {
+                            format!("[{v}, ...]")
+                        }
+                    })
+                    .collect(),
+            };
+        }
+        wrapped
+    }
+
+    fn no_zero_leaf_name(&self, leaf: &NoZeroLeaf) -> String {
+        match leaf {
+            NoZeroLeaf::Enum(eid) => self.enum_names[eid.0].clone(),
+            NoZeroLeaf::Option { inner, .. } => format!("Option[{}]", self.type_name(inner)),
+            NoZeroLeaf::Result { ok, err, .. } => {
+                format!("Result[{}, {}]", self.type_name(ok), self.type_name(err))
+            }
+        }
+    }
+
+    fn describe_no_zero_field(
+        &self,
+        field_name: &str,
+        _field_ty: &Type,
+        reason: &NoZeroReason,
+    ) -> (String, Vec<String>) {
+        let leaf_name = self.no_zero_leaf_name(&reason.leaf);
+        let art = article_for(&leaf_name);
+        let field_chain: Vec<&str> = reason
+            .steps
+            .iter()
+            .filter_map(|s| match s {
+                NoZeroStep::Field(_, f) => Some(f.as_str()),
+                NoZeroStep::Array(_) => None,
+            })
+            .collect();
+        let label = if reason.steps.is_empty() {
+            format!(
+                "`{field_name}` is {art} `{leaf_name}`, and {art} `{leaf_name}` has no empty value"
+            )
+        } else if !field_chain.is_empty() {
+            let chain: Vec<&str> = std::iter::once(field_name)
+                .chain(field_chain)
+                .collect();
+            format!(
+                "`{field_name}` contains `{leaf_name}` (at `{}`), and {art} `{leaf_name}` has no empty value",
+                chain.join(".")
+            )
+        } else {
+            format!(
+                "`{field_name}` contains `{leaf_name}`, and {art} `{leaf_name}` has no empty value"
+            )
+        };
+        let cases = self.format_no_zero_cases(reason);
+        (label, cases)
+    }
+
+    fn describe_no_zero_type(&self, elem_ty: &Type, reason: &NoZeroReason) -> (String, Vec<String>) {
+        let elem_name = self.type_name(elem_ty);
+        let leaf_name = self.no_zero_leaf_name(&reason.leaf);
+        let art = article_for(&leaf_name);
+        let field_chain: Vec<&str> = reason
+            .steps
+            .iter()
+            .filter_map(|s| match s {
+                NoZeroStep::Field(_, f) => Some(f.as_str()),
+                NoZeroStep::Array(_) => None,
+            })
+            .collect();
+        let label = if reason.steps.is_empty() {
+            format!("`{leaf_name}` has no empty value")
+        } else if !field_chain.is_empty() {
+            format!(
+                "`{elem_name}` contains `{leaf_name}` (at `{}`), and {art} `{leaf_name}` has no empty value",
+                field_chain.join(".")
+            )
+        } else {
+            format!(
+                "`{elem_name}` contains `{leaf_name}`, and {art} `{leaf_name}` has no empty value"
+            )
+        };
+        let cases = self.format_no_zero_cases(reason);
+        (label, cases)
+    }
+}
+
+fn article_for(word: &str) -> &'static str {
+    match word.bytes().next() {
+        Some(b'A' | b'E' | b'I' | b'O' | b'U' | b'a' | b'e' | b'i' | b'o' | b'u') => "an",
+        _ => "a",
+    }
+}
+
+enum NoZeroStep {
+    Field(String, String),
+    Array(usize),
+}
+
+struct NoZeroReason {
+    leaf: NoZeroLeaf,
+    /// Wrapping steps from outer type down to the leaf type.
+    steps: Vec<NoZeroStep>,
+}
+
+enum NoZeroLeaf {
+    Enum(EnumId),
+    Option {
+        inner: Type,
+        payload_reason: Option<Box<NoZeroReason>>,
+    },
+    Result {
+        ok: Type,
+        ok_reason: Option<Box<NoZeroReason>>,
+        err: Type,
+        err_reason: Option<Box<NoZeroReason>>,
+    },
 }
 
 // ---- Free helpers ---------------------------------------------------------

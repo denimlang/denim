@@ -10,7 +10,7 @@ use proto_mir::{
 use proto_sema::IntKind;
 
 use crate::check::{
-    assume_check_fact, check_fact, describe_fact, eval_operand, explain_unproved,
+    assume_check_fact, build_unproved_report, check_fact, describe_fact, eval_operand,
     match_midpoint_add,
 };
 use crate::domain::{
@@ -143,10 +143,11 @@ pub fn prove_fn(
             {
                 let proved = check_fact(&state, fact, &env);
                 let fact_desc = describe_fact(fact, &env);
-                let reason = if proved {
-                    None
+                let (reason, known, missing, fixes) = if proved {
+                    (None, Vec::new(), None, Vec::new())
                 } else {
-                    Some(explain_unproved(&state, fact, &env))
+                    let rep = build_unproved_report(&state, fact, &env);
+                    (Some(rep.reason), rep.known, rep.missing, rep.fixes)
                 };
                 decisions.push((
                     bb_idx,
@@ -161,8 +162,14 @@ pub fn prove_fn(
                         proved,
                         fact_desc,
                         reason,
+                        known,
+                        missing,
+                        fixes,
                     },
                 ));
+                if let AbsState::Live { core, .. } = &mut state {
+                    core.prov.cur_line = *line;
+                }
                 assume_check_fact(&mut state, fact, &env);
             } else {
                 transfer_stmt(&mut state, stmt, &env);
@@ -227,7 +234,7 @@ fn build_fn_env<'a>(module: &'a MirModule, func: &'a MirFn) -> FnEnv<'a> {
     for bb in &func.blocks {
         for stmt in &bb.stmts {
             match stmt {
-                MirStmt::Assign { place, rvalue } => {
+                MirStmt::Assign { place, rvalue, .. } => {
                     scan_rvalue_addr_of(rvalue, &mut addr_taken_locals);
                     if place.projections.is_empty()
                         && let PlaceBase::Local(lid) = place.base
@@ -434,6 +441,7 @@ fn compute_liveness(func: &MirFn) -> (Vec<HashSet<MirLocalId>>, Vec<HashSet<MirL
                     cond,
                     then_bb,
                     else_bb,
+                    ..
                 } => {
                     live.extend(&live_in[then_bb.0]);
                     live.extend(&live_in[else_bb.0]);
@@ -445,7 +453,7 @@ fn compute_liveness(func: &MirFn) -> (Vec<HashSet<MirLocalId>>, Vec<HashSet<MirL
 
             for stmt in bb.stmts.iter().rev() {
                 match stmt {
-                    MirStmt::Assign { place, rvalue } => {
+                    MirStmt::Assign { place, rvalue, .. } => {
                         if place.projections.is_empty()
                             && let PlaceBase::Local(id) = place.base
                         {
@@ -606,8 +614,22 @@ fn transfer_stmt(state: &mut AbsState, stmt: &MirStmt, env: &FnEnv<'_>) {
         return;
     }
     match stmt {
-        MirStmt::Assign { place, rvalue } => transfer_assign(state, place, rvalue, env),
-        MirStmt::Check { fact, .. } => assume_check_fact(state, fact, env),
+        MirStmt::Assign {
+            place,
+            rvalue,
+            line,
+        } => {
+            if let AbsState::Live { core, .. } = state {
+                core.prov.cur_line = *line;
+            }
+            transfer_assign(state, place, rvalue, env);
+        }
+        MirStmt::Check { fact, line, .. } => {
+            if let AbsState::Live { core, .. } = state {
+                core.prov.cur_line = *line;
+            }
+            assume_check_fact(state, fact, env);
+        }
         MirStmt::Call { dest, args, .. } => transfer_call(state, dest.as_ref(), args, env),
         MirStmt::Print { .. } => {}
     }
@@ -1748,15 +1770,21 @@ fn transfer_terminator(
             cond,
             then_bb,
             else_bb,
+            line,
         } => {
-            let (then_st, else_st) = split_branch(state, cond, env);
+            let (then_st, else_st) = split_branch(state, cond, *line, env);
             vec![(*then_bb, then_st), (*else_bb, else_st)]
         }
         Terminator::Return(_) | Terminator::Unreachable => Vec::new(),
     }
 }
 
-fn split_branch(state: AbsState, cond: &Operand, env: &FnEnv<'_>) -> (AbsState, AbsState) {
+fn split_branch(
+    state: AbsState,
+    cond: &Operand,
+    branch_line: u32,
+    env: &FnEnv<'_>,
+) -> (AbsState, AbsState) {
     let AbsState::Live { core, bools } = state else {
         return (AbsState::Bottom, AbsState::Bottom);
     };
@@ -1787,6 +1815,7 @@ fn split_branch(state: AbsState, cond: &Operand, env: &FnEnv<'_>) -> (AbsState, 
             None => AbsState::Bottom,
             Some(tc) => {
                 let mut c = core.clone();
+                c.prov.cur_line = branch_line;
                 if c.meet_with(tc, env) {
                     AbsState::Live {
                         core: c,
@@ -1801,6 +1830,7 @@ fn split_branch(state: AbsState, cond: &Operand, env: &FnEnv<'_>) -> (AbsState, 
             None => AbsState::Bottom,
             Some(fc) => {
                 let mut c = core;
+                c.prov.cur_line = branch_line;
                 if c.meet_with(fc, env) {
                     AbsState::Live { core: c, bools }
                 } else {

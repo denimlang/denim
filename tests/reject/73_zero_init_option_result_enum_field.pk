@@ -1,0 +1,13 @@
+// error-line: 11
+// error-contains: `opt` has no value
+enum Mode {
+    Fast
+    Slow
+}
+struct W {
+    opt: Option[Mode]
+}
+fn main() {
+    w := W{}
+    _ := w
+}

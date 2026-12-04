@@ -1298,3 +1298,65 @@ fn main(env: Env) {
         }
     }
 }
+
+#[test]
+fn end_to_end_length_prefixed_method_names_coexist_without_collision() {
+    let src = "\
+struct A {
+    v: int
+}
+
+struct A_B {
+    v: int
+}
+
+impl A {
+    fn b(self) -> int {
+        return self.v + 1
+    }
+
+    fn B_c(self) -> int {
+        return self.v + 3
+    }
+}
+
+impl A_B {
+    fn c(self) -> int {
+        return self.v + 2
+    }
+}
+
+fn A_b(x: int) -> int {
+    return x + 10
+}
+
+fn main(env: Env) {
+    a := A{ v: 100 }
+    ab := A_B{ v: 200 }
+    r1 := a.b()
+    r2 := A_b(20)
+    r3 := ab.c()
+    r4 := a.B_c()
+    env.out.print(\"{r1} {r2} {r3} {r4}\")
+}
+";
+    let c = compile_to_c("method_names.pk", src);
+    assert!(c.contains("proto_fn_1A_1b("), "expected length-prefixed A.b:\n{c}");
+    assert!(c.contains("proto_fn_A_b("), "expected plain fn A_b:\n{c}");
+    assert!(c.contains("proto_fn_3A_B_1c("), "expected length-prefixed A_B.c:\n{c}");
+    assert!(c.contains("proto_fn_1A_3B_c("), "expected length-prefixed A.B_c:\n{c}");
+    assert!(!c.contains("proto_m_"), "legacy proto_m_ prefix must be removed:\n{c}");
+
+    let Some(out) = build_and_run_c("method-names-coexist", &c) else {
+        return;
+    };
+    assert!(
+        out.status.success(),
+        "program failed:\nstderr: {}\nC:\n{c}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "101 30 202 103\n"
+    );
+}

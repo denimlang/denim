@@ -502,6 +502,7 @@ pub enum MirStmt {
     Assign {
         place: Place,
         rvalue: Box<Rvalue>,
+        line: u32,
     },
     /// Named proof obligation / runtime check placed before an unchecked op.
     Check {
@@ -529,6 +530,7 @@ pub enum Terminator {
         cond: Operand,
         then_bb: BlockId,
         else_bb: BlockId,
+        line: u32,
     },
     Return(Option<Operand>),
     Unreachable,

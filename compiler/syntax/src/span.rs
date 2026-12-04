@@ -37,24 +37,27 @@ impl Span {
     }
 }
 
-/// The only two message kinds in proto-lang (`contracts.md` §5).
+/// Message kinds rendered by proto-lang's unified diagnostic frame (`contracts.md` §5).
 ///
-/// Warnings do not exist: a message is either an [`Error`](Self::Error) (the program cannot
-/// be built) or a [`Hint`](Self::Hint) (an optional invitation that never stops a build).
+/// Warnings do not exist: compiler diagnostics are either [`Error`](Self::Error) (stops the
+/// build) or [`Hint`](Self::Hint) (an optional invitation). `proto report` reuses the exact
+/// same frame with [`Check`](Self::Check) (`check:`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DiagnosticKind {
     #[default]
     Error,
     Hint,
+    Check,
 }
 
 impl DiagnosticKind {
-    /// Returns the lowercase prefix printed before the message (`"error"` or `"hint"`).
+    /// Returns the lowercase prefix printed before the message (`"error"`, `"hint"`, or `"check"`).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Error => "error",
             Self::Hint => "hint",
+            Self::Check => "check",
         }
     }
 }
@@ -91,6 +94,20 @@ impl SyntaxError {
     pub fn hint(message: impl Into<String>, span: Span) -> Self {
         Self {
             kind: DiagnosticKind::Hint,
+            message: message.into(),
+            span,
+            label: None,
+            secondary: None,
+            notes: Vec::new(),
+            fix: None,
+        }
+    }
+
+    /// Creates a proof-report runtime check diagnostic (`check:`) at `span`.
+    #[must_use]
+    pub fn check(message: impl Into<String>, span: Span) -> Self {
+        Self {
+            kind: DiagnosticKind::Check,
             message: message.into(),
             span,
             label: None,
@@ -174,12 +191,16 @@ impl SyntaxError {
 
         let mut notes = self.notes.clone();
         if let Some(fix) = &self.fix {
-            notes.push(format!("fix: {fix}"));
+            if matches!(self.kind, DiagnosticKind::Check) {
+                notes.push(format!("fix:     {fix}"));
+            } else {
+                notes.push(format!("fix: {fix}"));
+            }
         }
 
         let diag = match self.kind {
             DiagnosticKind::Error => Diagnostic::error(),
-            DiagnosticKind::Hint => Diagnostic::help(),
+            DiagnosticKind::Hint | DiagnosticKind::Check => Diagnostic::help(),
         };
 
         diag.with_message(&self.message)
@@ -216,19 +237,33 @@ pub fn render_errors(file_name: &str, source: &str, errors: &[SyntaxError]) -> S
     sorted.sort_by_key(|e| (e.span.start, e.span.end));
 
     let file = SimpleFile::new(file_name, source);
-    let config = Config::default();
+    let default_config = Config::default();
+    let check_config = Config {
+        before_label_lines: 1,
+        ..Config::default()
+    };
     let mut out = String::new();
     for error in sorted {
         let diag = error.to_diagnostic(());
         match error.kind {
             DiagnosticKind::Error => {
-                let _ = term::emit_to_string(&mut out, &config, &file, &diag);
+                let _ = term::emit_to_string(&mut out, &default_config, &file, &diag);
             }
             DiagnosticKind::Hint => {
                 let mut buf = String::new();
-                let _ = term::emit_to_string(&mut buf, &config, &file, &diag);
+                let _ = term::emit_to_string(&mut buf, &default_config, &file, &diag);
                 if let Some(rest) = buf.strip_prefix("help") {
                     out.push_str("hint");
+                    out.push_str(rest);
+                } else {
+                    out.push_str(&buf);
+                }
+            }
+            DiagnosticKind::Check => {
+                let mut buf = String::new();
+                let _ = term::emit_to_string(&mut buf, &check_config, &file, &diag);
+                if let Some(rest) = buf.strip_prefix("help") {
+                    out.push_str("check");
                     out.push_str(rest);
                 } else {
                     out.push_str(&buf);

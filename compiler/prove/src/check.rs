@@ -4,6 +4,7 @@
 use proto_mir::{BinaryOp, CheckFact, MirConstInit, Operand, Place};
 use proto_sema::IntKind;
 
+use crate::KnownFact;
 use crate::domain::{AbsState, CoreState, ExprDef, FnEnv, Interval, PlaceKey, Sym};
 
 /// Evaluated numeric view of a MIR `Operand` in a given `CoreState`.
@@ -751,11 +752,28 @@ pub fn describe_fact(fact: &CheckFact, env: &FnEnv<'_>) -> String {
     }
 }
 
-/// Produces a plain-English explanation of why `fact` could not be proved in `state`.
+/// Structured plain-English explanation of an unproved runtime check (`contracts.md` §5).
+pub struct UnprovedReport {
+    pub reason: String,
+    pub known: Vec<KnownFact>,
+    pub missing: Option<String>,
+    pub fixes: Vec<String>,
+}
+
+/// Produces structured plain-English report details for why `fact` could not be proved in `state`.
 #[must_use]
-pub fn explain_unproved(state: &AbsState, fact: &CheckFact, env: &FnEnv<'_>) -> String {
+pub fn build_unproved_report(
+    state: &AbsState,
+    fact: &CheckFact,
+    env: &FnEnv<'_>,
+) -> UnprovedReport {
     let AbsState::Live { core, .. } = state else {
-        return "unreachable".to_string();
+        return UnprovedReport {
+            reason: "unreachable".to_string(),
+            known: Vec::new(),
+            missing: None,
+            fixes: Vec::new(),
+        };
     };
     match fact {
         CheckFact::InBounds { index, len } => {
@@ -764,22 +782,44 @@ pub fn explain_unproved(state: &AbsState, fact: &CheckFact, env: &FnEnv<'_>) -> 
             let idx = eval_operand(core, index, env);
             let len_v = eval_operand(core, len, env);
             let non_neg = idx.iv.lo.is_some_and(|l| l >= 0);
-            let lt_len = operand_diff_bound(core, &idx, &len_v, env).is_some_and(|c| c <= -1);
-            let mut known = Vec::new();
-            if let Some(k) = idx.iv.display_for(&i_name) {
-                known.push(k);
-            }
-            if let Some(k) = len_v.iv.display_for(&l_name) {
-                known.push(k);
-            }
-            let suffix = fmt_known(&known);
-            match (non_neg, lt_len) {
-                (false, false) => {
-                    format!("index `{i_name}` could be negative or >= `{l_name}`{suffix}")
+            let diff = operand_diff_bound(core, &idx, &len_v, env);
+            let lt_len = diff.is_some_and(|c| c <= -1);
+            let le_len = diff == Some(0);
+
+            let reason = match (non_neg, lt_len, le_len) {
+                (false, false, true) => {
+                    format!("`{i_name}` could be negative, or equal to `{l_name}`")
                 }
-                (true, false) => format!("index `{i_name}` may be >= `{l_name}`{suffix}"),
-                (false, true) => format!("index `{i_name}` could be negative{suffix}"),
-                (true, true) => format!("index `{i_name}` out of bounds for `{l_name}`{suffix}"),
+                (false, false, false) => {
+                    format!("`{i_name}` could be negative, or past the end (`>= {l_name}`)")
+                }
+                (true, false, true) => format!("`{i_name}` could be equal to `{l_name}`"),
+                (true, false, false) => format!("`{i_name}` could be past the end (`>= {l_name}`)"),
+                (false, true, _) => format!("`{i_name}` could be negative"),
+                (true, true, _) => format!("`{i_name}` may be out of bounds for `{l_name}`"),
+            };
+
+            let known = collect_known_facts(core, &[(&idx, &i_name), (&len_v, &l_name)], env);
+
+            let missing = match (non_neg, lt_len) {
+                (false, false) => Some(format!("{i_name} >= 0, and {i_name} < {l_name}")),
+                (false, true) => Some(format!("{i_name} >= 0")),
+                (true, false) => Some(format!("{i_name} < {l_name}")),
+                (true, true) => None,
+            };
+
+            let fixes = match (non_neg, lt_len) {
+                (false, false) => vec![format!("if {i_name} >= 0 && {i_name} < {l_name} {{")],
+                (false, true) => vec![format!("if {i_name} >= 0 {{")],
+                (true, false) => vec![format!("if {i_name} < {l_name} {{")],
+                (true, true) => Vec::new(),
+            };
+
+            UnprovedReport {
+                reason,
+                known,
+                missing,
+                fixes,
             }
         }
         CheckFact::SliceInBounds {
@@ -794,126 +834,350 @@ pub fn explain_unproved(state: &AbsState, fact: &CheckFact, env: &FnEnv<'_>) -> 
             let s = eval_operand(core, start, env);
             let e = eval_operand(core, end, env);
             let l = eval_operand(core, len, env);
-            let mut missing = Vec::new();
+            let mut missing_parts = Vec::new();
+            let mut cond_parts = Vec::new();
             if !s.iv.lo.is_some_and(|v| v >= 0) {
-                missing.push(format!("`{s_name}` >= 0"));
+                missing_parts.push(format!("{s_name} >= 0"));
+                cond_parts.push(format!("{s_name} >= 0"));
+            }
+            if !operand_diff_bound(core, &s, &e, env).is_some_and(|c| c <= 0) {
+                missing_parts.push(format!("{s_name} <= {e_name}"));
+                cond_parts.push(format!("{s_name} <= {e_name}"));
             }
             if *inclusive {
-                if !e.iv.lo.is_some_and(|v| v >= 0) {
-                    missing.push(format!("`{e_name}` >= 0"));
-                }
-                if !operand_diff_bound(core, &s, &e, env).is_some_and(|c| c <= 1) {
-                    missing.push(format!("`{s_name}` <= `{e_name}` + 1"));
-                }
                 if !operand_diff_bound(core, &e, &l, env).is_some_and(|c| c <= -1) {
-                    missing.push(format!("`{e_name}` < `{l_name}`"));
+                    missing_parts.push(format!("{e_name} < {l_name}"));
+                    cond_parts.push(format!("{e_name} < {l_name}"));
                 }
-            } else {
-                if !operand_diff_bound(core, &s, &e, env).is_some_and(|c| c <= 0) {
-                    missing.push(format!("`{s_name}` <= `{e_name}`"));
-                }
-                if !operand_diff_bound(core, &e, &l, env).is_some_and(|c| c <= 0) {
-                    missing.push(format!("`{e_name}` <= `{l_name}`"));
-                }
+            } else if !operand_diff_bound(core, &e, &l, env).is_some_and(|c| c <= 0) {
+                missing_parts.push(format!("{e_name} <= {l_name}"));
+                cond_parts.push(format!("{e_name} <= {l_name}"));
             }
-            format!("slice bounds not proved: missing {}", missing.join(", "))
+            let known = collect_known_facts(
+                core,
+                &[(&s, &s_name), (&e, &e_name), (&l, &l_name)],
+                env,
+            );
+            let missing = (!missing_parts.is_empty()).then(|| join_with_and(&missing_parts));
+            let fixes = if cond_parts.is_empty() {
+                Vec::new()
+            } else {
+                vec![format!("if {} {{", cond_parts.join(" && "))]
+            };
+            UnprovedReport {
+                reason: "slice bounds could be out of range".to_string(),
+                known,
+                missing,
+                fixes,
+            }
         }
         CheckFact::NonZero {
             divisor, is_rem, ..
         } => {
             let d_name = fmt_operand(divisor, env);
             let d = eval_operand(core, divisor, env);
-            let mut known = Vec::new();
-            if let Some(k) = d.iv.display_for(&d_name) {
-                known.push(k);
-            }
             let op_name = if *is_rem { "remainder" } else { "division" };
-            format!(
-                "divisor `{d_name}` might be 0 in {op_name}{}",
-                fmt_known(&known)
-            )
+            let known = collect_known_facts(core, &[(&d, &d_name)], env);
+            UnprovedReport {
+                reason: format!("`{d_name}` could be `0` in {op_name}"),
+                known,
+                missing: Some(format!("{d_name} != 0")),
+                fixes: vec![format!("if {d_name} != 0 {{")],
+            }
         }
         CheckFact::ArithNoOverflow { op, kind, lhs, rhs } => {
             let a_name = fmt_operand(lhs, env);
             let b_name = fmt_operand(rhs, env);
             let a = eval_operand(core, lhs, env);
             let b = eval_operand(core, rhs, env);
-            let mut known = Vec::new();
-            if let Some(k) = a.iv.display_for(&a_name) {
-                known.push(k);
-            }
-            if let Some(k) = b.iv.display_for(&b_name) {
-                known.push(k);
-            }
-            format!(
-                "`{a_name} {} {b_name}` could overflow `{}`{}",
-                op.as_str(),
+            let known = collect_known_facts(core, &[(&a, &a_name), (&b, &b_name)], env);
+            let expr_str = format!("{a_name} {} {b_name}", op.as_str());
+            let missing = Some(format!(
+                "{expr_str} in {} ({})",
                 kind.name(),
-                fmt_known(&known)
-            )
+                kind.range_desc()
+            ));
+            UnprovedReport {
+                reason: format!("`{expr_str}` could overflow `{}`", kind.name()),
+                known,
+                missing,
+                fixes: Vec::new(),
+            }
         }
         CheckFact::NegNoOverflow { kind, operand } => {
             let x_name = fmt_operand(operand, env);
             let x = eval_operand(core, operand, env);
-            let mut known = Vec::new();
-            if let Some(k) = x.iv.display_for(&x_name) {
-                known.push(k);
+            let known = collect_known_facts(core, &[(&x, &x_name)], env);
+            let min_v = kind.min_value();
+            UnprovedReport {
+                reason: format!(
+                    "`-{x_name}` could overflow `{}` if `{x_name}` is the minimum value",
+                    kind.name()
+                ),
+                known,
+                missing: Some(format!("{x_name} > {min_v}")),
+                fixes: vec![format!("if {x_name} > {min_v} {{")],
             }
-            format!(
-                "`-{x_name}` could overflow `{}` if `{x_name}` is the minimum value{}",
-                kind.name(),
-                fmt_known(&known)
-            )
         }
         CheckFact::DivNoOverflow { kind, lhs, rhs } => {
             let a_name = fmt_operand(lhs, env);
             let b_name = fmt_operand(rhs, env);
-            format!(
-                "`{a_name} / {b_name}` could overflow `{}` if `{a_name}` is minimum and `{b_name}` is -1",
-                kind.name()
-            )
+            let a = eval_operand(core, lhs, env);
+            let b = eval_operand(core, rhs, env);
+            let known = collect_known_facts(core, &[(&a, &a_name), (&b, &b_name)], env);
+            let min_v = kind.min_value();
+            UnprovedReport {
+                reason: format!(
+                    "`{a_name} / {b_name}` could overflow `{}` if `{a_name}` is minimum and `{b_name}` is `-1`",
+                    kind.name()
+                ),
+                known,
+                missing: Some(format!("{b_name} != -1, or {a_name} > {min_v}")),
+                fixes: Vec::new(),
+            }
         }
         CheckFact::ShlNoOverflow { kind, lhs, rhs } => {
             let a_name = fmt_operand(lhs, env);
             let b_name = fmt_operand(rhs, env);
-            format!("`{a_name} << {b_name}` could overflow `{}`", kind.name())
+            let a = eval_operand(core, lhs, env);
+            let b = eval_operand(core, rhs, env);
+            let known = collect_known_facts(core, &[(&a, &a_name), (&b, &b_name)], env);
+            UnprovedReport {
+                reason: format!("`{a_name} << {b_name}` could overflow `{}`", kind.name()),
+                known,
+                missing: Some(format!(
+                    "{a_name} << {b_name} in {} ({})",
+                    kind.name(),
+                    kind.range_desc()
+                )),
+                fixes: Vec::new(),
+            }
         }
         CheckFact::ShiftInRange { kind, shift } => {
             let s_name = fmt_operand(shift, env);
             let s = eval_operand(core, shift, env);
-            let mut known = Vec::new();
-            if let Some(k) = s.iv.display_for(&s_name) {
-                known.push(k);
+            let w = i128::from(kind.bit_width());
+            let ge0 = s.iv.lo.is_some_and(|l| l >= 0);
+            let ltw = s.iv.hi.is_some_and(|h| h < w);
+            let reason = match (ge0, ltw) {
+                (false, false) => format!("shift count `{s_name}` could be negative or `>= {w}`"),
+                (true, false) => format!("shift count `{s_name}` could be `>= {w}`"),
+                (false, true) => format!("shift count `{s_name}` could be negative"),
+                (true, true) => format!("shift count `{s_name}` could be outside `0..{w}`"),
+            };
+            let missing = match (ge0, ltw) {
+                (false, false) => Some(format!("{s_name} >= 0, and {s_name} < {w}")),
+                (false, true) => Some(format!("{s_name} >= 0")),
+                (true, false) => Some(format!("{s_name} < {w}")),
+                (true, true) => None,
+            };
+            let fixes = match (ge0, ltw) {
+                (false, false) => vec![format!("if {s_name} >= 0 && {s_name} < {w} {{")],
+                (false, true) => vec![format!("if {s_name} >= 0 {{")],
+                (true, false) => vec![format!("if {s_name} < {w} {{")],
+                (true, true) => Vec::new(),
+            };
+            let known = collect_known_facts(core, &[(&s, &s_name)], env);
+            UnprovedReport {
+                reason,
+                known,
+                missing,
+                fixes,
             }
-            format!(
-                "shift count `{s_name}` could be outside `0..{}`{}",
-                kind.bit_width(),
-                fmt_known(&known)
-            )
         }
         CheckFact::InIntRange { value, to, .. } => {
             let v_name = fmt_operand(value, env);
             let v = eval_operand(core, value, env);
-            let mut known = Vec::new();
-            if let Some(k) = v.iv.display_for(&v_name) {
-                known.push(k);
+            let min_v = to.min_value();
+            let max_v = to.max_value();
+            let ge_min = v.iv.lo.is_some_and(|l| l >= min_v);
+            let le_max = v.iv.hi.is_some_and(|h| h <= max_v);
+            let missing = match (ge_min, le_max) {
+                (false, false) => Some(format!("{v_name} >= {min_v}, and {v_name} <= {max_v}")),
+                (false, true) => Some(format!("{v_name} >= {min_v}")),
+                (true, false) => Some(format!("{v_name} <= {max_v}")),
+                (true, true) => None,
+            };
+            let fixes = match (ge_min, le_max) {
+                (false, false) => vec![format!("if {v_name} >= {min_v} && {v_name} <= {max_v} {{")],
+                (false, true) => vec![format!("if {v_name} >= {min_v} {{")],
+                (true, false) => vec![format!("if {v_name} <= {max_v} {{")],
+                (true, true) => Vec::new(),
+            };
+            let known = collect_known_facts(core, &[(&v, &v_name)], env);
+            UnprovedReport {
+                reason: format!(
+                    "`{v_name}` could be outside `{}` ({})",
+                    to.name(),
+                    to.range_desc()
+                ),
+                known,
+                missing,
+                fixes,
             }
-            format!(
-                "`{v_name}` could be outside `{}` ({}){}",
-                to.name(),
-                to.range_desc(),
-                fmt_known(&known)
-            )
         }
-        CheckFact::Panic { .. } => "reachable `panic`".to_string(),
+        CheckFact::Panic { .. } => UnprovedReport {
+            reason: "reachable `panic`".to_string(),
+            known: Vec::new(),
+            missing: None,
+            fixes: Vec::new(),
+        },
     }
 }
 
-fn fmt_known(known: &[String]) -> String {
-    if known.is_empty() {
-        String::new()
+fn join_with_and(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [a] => a.clone(),
+        [a, b] => format!("{a}, and {b}"),
+        _ => {
+            let (last, init) = parts.split_last().expect("non-empty");
+            format!("{}, and {last}", init.join(", "))
+        }
+    }
+}
+
+fn fmt_sym_name(sym: &Sym, env: &FnEnv<'_>) -> String {
+    match sym {
+        Sym::Place(pk) => env.format_place_key(pk),
+        Sym::Len(pk) => format!("{}.len", env.format_place_key(pk)),
+        Sym::Tag(pk) => format!("{}.tag", env.format_place_key(pk)),
+    }
+}
+
+fn is_hidden_temp_name(name: &str) -> bool {
+    name.starts_with("_t")
+}
+
+/// Collects real facts known by the prover (intervals, relations, disequalities) about the
+/// operands of a check, attaching the 1-based source line where each fact came from.
+fn collect_known_facts(
+    core: &CoreState,
+    operands: &[(&OperandVal, &String)],
+    env: &FnEnv<'_>,
+) -> Vec<KnownFact> {
+    let mut facts: Vec<KnownFact> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    // 1. Pairwise relational facts between check operands (e.g. `i <= xs.len (line 2)`).
+    for (idx_a, (va, name_a)) in operands.iter().enumerate() {
+        let Some(sa) = &va.sym else {
+            continue;
+        };
+        for (idx_b, (vb, name_b)) in operands.iter().enumerate() {
+            if idx_a == idx_b {
+                continue;
+            }
+            let Some(sb) = &vb.sym else {
+                continue;
+            };
+            if let Some(&c) = core.diffs.get(&(sa.clone(), sb.clone())) {
+                // Skip trivial tautology `a == a` or redundant alias `a == b`.
+                if name_a == name_b {
+                    continue;
+                }
+                let text = format_diff_relation(name_a, name_b, c);
+                let line = core.prov.diff_line.get(&(sa.clone(), sb.clone())).copied().filter(|&l| l != 0);
+                if seen.insert(text.clone()) {
+                    facts.push(KnownFact { text, line });
+                }
+            }
+        }
+    }
+
+    // 2. Non-trivial interval bounds and disequalities on each operand.
+    for (v, name) in operands {
+        if let Some(sym) = &v.sym {
+            let type_b = env.sym_type_bounds(sym);
+            let iv = core.interval_of(sym, env);
+            let is_trivial_len_nonneg =
+                name.ends_with(".len") && iv == Interval::at_least(0);
+            if iv != type_b
+                && !is_trivial_len_nonneg
+                && let Some(text) = iv.display_for(name)
+            {
+                let lo_l = (iv.lo != type_b.lo)
+                    .then(|| core.prov.lo_line.get(sym).copied().filter(|&l| l != 0))
+                    .flatten();
+                let hi_l = (iv.hi != type_b.hi)
+                    .then(|| core.prov.hi_line.get(sym).copied().filter(|&l| l != 0))
+                    .flatten();
+                let line = match (lo_l, hi_l) {
+                    (Some(a), Some(b)) if a == b => Some(a),
+                    (Some(a), None) | (None, Some(a)) => Some(a),
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (None, None) => None,
+                };
+                if seen.insert(text.clone()) {
+                    facts.push(KnownFact { text, line });
+                }
+            }
+
+            // Explicit constant disequalities (`b != 0 (line 4)`).
+            for (ds, c) in &core.diseqs_const {
+                if ds == sym {
+                    let text = format!("{name} != {c}");
+                    let line = core
+                        .prov
+                        .diseq_const_line
+                        .get(&(ds.clone(), *c))
+                        .copied()
+                        .filter(|&l| l != 0);
+                    if seen.insert(text.clone()) {
+                        facts.push(KnownFact { text, line });
+                    }
+                }
+            }
+
+            // Additional relations involving `sym` and another named (non-temp) symbol.
+            for ((u, w), &c) in &core.diffs {
+                if u == sym {
+                    let w_name = fmt_sym_name(w, env);
+                    if w_name == **name || is_hidden_temp_name(&w_name) {
+                        continue;
+                    }
+                    let text = format_diff_relation(name, &w_name, c);
+                    let line = core
+                        .prov
+                        .diff_line
+                        .get(&(u.clone(), w.clone()))
+                        .copied()
+                        .filter(|&l| l != 0);
+                    if line.is_some() && seen.insert(text.clone()) {
+                        facts.push(KnownFact { text, line });
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Fall back to non-trivial implicit bounds (e.g. `h in 0..=4294967295` for `u32`,
+    //    or `xs.len >= 0` if no user-written guard facts exist yet).
+    if facts.is_empty() {
+        for (v, name) in operands {
+            if v.sym.is_none() {
+                continue;
+            }
+            if let Some(text) = v.iv.display_for(name)
+                && seen.insert(text.clone())
+            {
+                facts.push(KnownFact { text, line: None });
+            }
+        }
+    }
+
+    facts
+}
+
+fn format_diff_relation(lhs: &str, rhs: &str, c: i128) -> String {
+    if c == 0 {
+        format!("{lhs} <= {rhs}")
+    } else if c == -1 {
+        format!("{lhs} < {rhs}")
+    } else if c > 0 {
+        format!("{lhs} <= {rhs} + {c}")
     } else {
-        format!(" (known: {})", known.join(", "))
+        format!("{lhs} <= {rhs} - {}", c.unsigned_abs())
     }
 }
 

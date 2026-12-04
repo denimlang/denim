@@ -1,0 +1,15 @@
+// error-line: 11
+// error-contains: `mode` has no value
+enum Mode {
+    Fast
+    Slow
+}
+struct S {
+    mode: Mode
+}
+fn make() -> Result[S, int] {
+    return Ok(S{})
+}
+fn main() {
+    _ := make() or { return }
+}

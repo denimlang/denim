@@ -25,6 +25,13 @@ pub struct ProofCounts {
     pub runtime_checks: usize,
 }
 
+/// A single fact known by the prover at a check site, with its 1-based source line (if any).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownFact {
+    pub text: String,
+    pub line: Option<u32>,
+}
+
 /// One proof obligation entry reported by the Layer 1 prover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckReportEntry {
@@ -35,8 +42,14 @@ pub struct CheckReportEntry {
     pub kind: CheckKind,
     pub proved: bool,
     pub fact_desc: String,
-    /// Plain-English explanation of why an unproved check remained at runtime.
+    /// Short plain-English explanation for caret label and `--short` mode.
     pub reason: Option<String>,
+    /// Real facts known to the prover at this check (with origin lines).
+    pub known: Vec<KnownFact>,
+    /// Exact missing fact(s) that would prove this check.
+    pub missing: Option<String>,
+    /// Concrete fix suggestion(s), best first (empty if none is obvious).
+    pub fixes: Vec<String>,
 }
 
 /// Module-wide summary returned by [`prove_module`].

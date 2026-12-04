@@ -1806,3 +1806,176 @@ fn single_sema_mistakes_do_not_cascade() {
         check_single_error("fn f(x: Missing) -> int {\n    return x\n}\n");
     assert!(err_unknown_param_ty.contains("unknown type `Missing`"));
 }
+
+#[test]
+fn string_interp_outside_print_or_panic_follows_contract_voice() {
+    let rendered = check_single_error("fn main() {\n    x := 42\n    s := \"val={x}\"\n    _ := s\n}\n");
+    assert_eq!(
+        rendered,
+        "\
+error: `{...}` inside text only works in `env.out.print` and `panic` for now
+  ┌─ test.nk:3:10
+  │
+3 │     s := \"val={x}\"
+  │          ^^^^^^^^^ cannot build formatted text into a value yet
+  │
+  = fix: pass it directly to `env.out.print(\"val={x}\")` or `panic(\"val={x}\")`
+"
+    );
+}
+
+#[test]
+fn rejects_omitted_enum_fields_with_all_cases_and_keeps_plain_zero_values() {
+    // 1. Direct S{} omitting enum field matches exact contracts.md §5 shape.
+    let rendered = check_single_error(
+        "\
+enum Mode {
+    Fast
+    Slow
+}
+struct S {
+    mode: Mode
+}
+fn main() {
+    s := S{}
+    _ := s
+}
+",
+    );
+    assert_eq!(
+        rendered,
+        "\
+error: `mode` has no value
+  ┌─ test.nk:9:10
+  │
+9 │     s := S{}
+  │          ^^^ `mode` is a `Mode`, and a `Mode` has no empty value
+  │
+  = fix: give it one of:
+           S{ mode: Mode.Fast }
+           S{ mode: Mode.Slow }
+"
+    );
+
+    // 2. Partial struct literal keeps already-specified fields in fix suggestions.
+    let partial = check_single_error(
+        "\
+enum Mode {
+    Fast
+    Slow
+}
+struct S {
+    n: int
+    mode: Mode
+}
+fn main() {
+    s := S{ n: 3 }
+    _ := s
+}
+",
+    );
+    assert!(partial.contains("S{ n: 3, mode: Mode.Fast }"), "{partial}");
+    assert!(partial.contains("S{ n: 3, mode: Mode.Slow }"), "{partial}");
+
+    // 3. Array zero-init `[N]S{}` rejects structs with enum fields.
+    let arr = check_single_error(
+        "\
+enum Mode {
+    Fast
+    Slow
+}
+struct S {
+    mode: Mode
+}
+fn main() {
+    xs := [2]S{}
+    _ := xs
+}
+",
+    );
+    assert!(arr.contains("error: `[2]S{}` has no empty value"), "{arr}");
+    assert!(arr.contains("[S{ mode: Mode.Fast }, S{ mode: Mode.Fast }]"), "{arr}");
+    assert!(arr.contains("[S{ mode: Mode.Slow }, S{ mode: Mode.Slow }]"), "{arr}");
+
+    // 4. Nested struct and Option/Result payloads.
+    let nested = check_single_error(
+        "\
+enum Mode {
+    Fast
+    Slow
+}
+struct Inner {
+    mode: Mode
+}
+struct Outer {
+    inner: Inner
+}
+fn main() {
+    o := Outer{}
+    _ := o
+}
+",
+    );
+    assert!(nested.contains("Outer{ inner: Inner{ mode: Mode.Fast } }"), "{nested}");
+    assert!(nested.contains("Outer{ inner: Inner{ mode: Mode.Slow } }"), "{nested}");
+
+    let opt_payload = check_single_error(
+        "\
+enum Mode {
+    Fast
+    Slow
+}
+struct W {
+    m: Option[Mode]
+}
+fn main() {
+    w := W{}
+    _ := w
+}
+",
+    );
+    assert!(opt_payload.contains("W{ m: None }"), "{opt_payload}");
+    assert!(opt_payload.contains("W{ m: Some(Mode.Fast) }"), "{opt_payload}");
+    assert!(opt_payload.contains("W{ m: Some(Mode.Slow) }"), "{opt_payload}");
+
+    let res_payload = check_single_error(
+        "\
+enum Mode {
+    Fast
+    Slow
+}
+struct W {
+    r: Result[Mode, int]
+}
+fn main() {
+    w := W{}
+    _ := w
+}
+",
+    );
+    assert!(res_payload.contains("W{ r: Ok(Mode.Fast) }"), "{res_payload}");
+    assert!(res_payload.contains("W{ r: Ok(Mode.Slow) }"), "{res_payload}");
+    assert!(res_payload.contains("W{ r: Err(_) }"), "{res_payload}");
+
+    // 5. Structs and arrays made only of ints, bools, strings, views still zero-initialize.
+    let _ = check_ok(
+        "\
+struct Plain {
+    n: int
+    ok: bool
+    name: string
+    view: []int
+}
+struct Holder {
+    p: Plain
+    arr: [2]Plain
+}
+fn main() {
+    h := Holder{}
+    xs := [3]Plain{}
+    _ := h
+    _ := xs
+}
+",
+    );
+}
