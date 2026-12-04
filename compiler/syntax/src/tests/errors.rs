@@ -257,6 +257,60 @@ app.pk:12:11: `top` cannot leave the arena block (allocated in the arena on line
 }
 
 #[test]
+fn cross_line_fix_shows_target_line_number_and_widens_gutter() {
+    let mut lines: Vec<&str> = vec!["// pad"; 12];
+    lines[10] = "    n := 3";
+    lines[11] = "    n = 4";
+    let src = format!("{}\n", lines.join("\n"));
+    let line11_n = src.find("n := 3").expect("line 11");
+    let line12_n = src.rfind("n = 4").expect("line 12");
+
+    let err = SyntaxError::new(
+        "`n` is fixed and cannot be changed",
+        Span::new(line12_n, line12_n + 1),
+    )
+    .with_secondary(Span::new(line11_n, line11_n + 1), "declared without `mut`")
+    .with_code_fix(Span::new(line11_n, line11_n), "mut ");
+
+    assert_eq!(
+        render_error("app.pk", &src, &err),
+        "\
+app.pk:12:5: `n` is fixed and cannot be changed
+    12 │     n = 4
+       │     ^ declared without `mut` on line 11
+fix 11 │     mut n := 3
+"
+    );
+
+    let mut long_lines: Vec<&str> = vec!["// pad"; 101];
+    long_lines[99] = "    n := 3";
+    long_lines[100] = "    n = 4";
+    let long_src = format!("{}\n", long_lines.join("\n"));
+    let line100_n = long_src.find("n := 3").expect("line 100");
+    let line101_n = long_src.rfind("n = 4").expect("line 101");
+
+    let long_err = SyntaxError::new(
+        "`n` is fixed and cannot be changed",
+        Span::new(line101_n, line101_n + 1),
+    )
+    .with_secondary(
+        Span::new(line100_n, line100_n + 1),
+        "declared without `mut`",
+    )
+    .with_code_fix(Span::new(line100_n, line100_n), "mut ");
+
+    assert_eq!(
+        render_error("app.pk", &long_src, &long_err),
+        "\
+app.pk:101:5: `n` is fixed and cannot be changed
+    101 │     n = 4
+        │     ^ declared without `mut` on line 100
+fix 100 │     mut n := 3
+"
+    );
+}
+
+#[test]
 fn decided_but_unbuilt_syntax_reports_clear_milestone_messages() {
     let alloc_none = parse_single_error_rendered("fn f() {\n    with Alloc.none { x := 1 }\n}\n");
     assert!(

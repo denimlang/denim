@@ -196,7 +196,7 @@ fn make() -> Point {
     test.nk:4:9: struct literal fields must be separated by `,`
          4 │         y: 2
            │         ^ expected `,` before this field
-       fix │         x: 1,
+     fix 3 │         x: 1,
     ");
 }
 

@@ -375,3 +375,29 @@ fn shape_area(o: Option[Shape]) -> int {
         "{closure_fix}"
     );
 }
+
+#[test]
+fn calling_unbuilt_print_reports_m4_cap07_with_env_out_hint() {
+    let rendered = check_single_error("fn main() {\n    print(\"hi\")\n}\n");
+    assert_eq!(
+        rendered,
+        "\
+test.nk:2:5: `print` is not built yet (M4, CAP-07)
+     2 │     print(\"hi\")
+       │     ^^^^^
+  hint: use `env.out.print(...)` today
+"
+    );
+
+    // Interpolation inside `print(...)` does not trigger a secondary interpolation error.
+    let interp = check_single_error("fn main() {\n    x := 1\n    print(\"x={x}\")\n    _ := x\n}\n");
+    assert!(
+        interp.contains("`print` is not built yet (M4, CAP-07)")
+            && interp.contains("  hint: use `env.out.print(...)` today"),
+        "{interp}"
+    );
+
+    // User-defined `fn print(...)` still resolves normally.
+    let checked = crate::check("fn print(x: int) -> int { return x }\nfn main() { _ := print(1) }\n");
+    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+}

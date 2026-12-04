@@ -72,6 +72,12 @@ pub fn render_errors_short(file_name: &str, source: &str, errors: &[SyntaxError]
     out
 }
 
+struct SingleLineFix<'a> {
+    line_no: usize,
+    orig: &'a str,
+    corrected: String,
+}
+
 fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &SyntaxError) {
     let info = line_info(source, err.span.start);
     let hint_prefix = if matches!(err.kind, DiagnosticKind::Hint) {
@@ -87,7 +93,15 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
 
     let line_label = info.line_no.to_string();
     let parsed_notes: Vec<(&str, &str)> = err.notes.iter().map(|n| split_note_tag(n)).collect();
-    let gutter = compute_gutter_width(&line_label, &parsed_notes);
+    let single_line_fix = apply_single_line_fix(source, err);
+    let fix_label = single_line_fix.as_ref().map(|fix| {
+        if fix.line_no == info.line_no {
+            "fix".to_string()
+        } else {
+            format!("fix {}", fix.line_no)
+        }
+    });
+    let gutter = compute_gutter_width(&line_label, &parsed_notes, fix_label.as_deref());
 
     let _ = writeln!(out, "{line_label:>gutter$} │ {}", info.text);
     write_caret_line(out, source, &info, err, gutter);
@@ -96,8 +110,8 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
         write_tagged_lines(out, tag, body, gutter);
     }
 
-    if let Some((_, corrected)) = apply_single_line_fix(source, err) {
-        let _ = writeln!(out, "{:>gutter$} │ {corrected}", "fix");
+    if let (Some(fix), Some(label)) = (&single_line_fix, &fix_label) {
+        let _ = writeln!(out, "{label:>gutter$} │ {}", fix.corrected);
     } else if let Some(prose) = &err.fix {
         write_prose_hint(out, prose);
     }
@@ -119,8 +133,8 @@ fn write_short_diagnostic(out: &mut String, file_name: &str, source: &str, err: 
         info.line_no, info.col_no, err.message
     );
 
-    if let Some((orig, corrected)) = apply_single_line_fix(source, err) {
-        let (orig_trimmed, fixed_trimmed) = strip_common_indent(orig, &corrected);
+    if let Some(fix) = apply_single_line_fix(source, err) {
+        let (orig_trimmed, fixed_trimmed) = strip_common_indent(fix.orig, &fix.corrected);
         let _ = writeln!(out, "  - {orig_trimmed}");
         let _ = writeln!(out, "  + {fixed_trimmed}");
     } else if let Some(prose) = &err.fix {
@@ -180,9 +194,14 @@ fn write_tagged_lines(out: &mut String, tag: &str, body: &str, gutter: usize) {
     }
 }
 
-fn compute_gutter_width(line_label: &str, notes: &[(&str, &str)]) -> usize {
+fn compute_gutter_width(
+    line_label: &str,
+    notes: &[(&str, &str)],
+    fix_label: Option<&str>,
+) -> usize {
     let max_note = notes.iter().map(|(tag, _)| tag.len()).max().unwrap_or(0);
-    6.max(line_label.len()).max(max_note)
+    let fix_width = fix_label.map_or(0, str::len);
+    6.max(line_label.len()).max(max_note).max(fix_width)
 }
 
 fn split_note_tag(note: &str) -> (&str, &str) {
@@ -214,7 +233,7 @@ fn format_secondary(
     Some(format!("{msg} on line {sec_line}"))
 }
 
-fn apply_single_line_fix<'a>(source: &'a str, err: &SyntaxError) -> Option<(&'a str, String)> {
+fn apply_single_line_fix<'a>(source: &'a str, err: &SyntaxError) -> Option<SingleLineFix<'a>> {
     let (fix_span, replacement) = if let Some(sf) = &err.safe_fix {
         (sf.span, sf.replacement.as_str())
     } else if let Some(cf) = &err.code_fix {
@@ -238,7 +257,11 @@ fn apply_single_line_fix<'a>(source: &'a str, err: &SyntaxError) -> Option<(&'a 
     }
     let before = &source[fix_info.line_start..fix_span.start];
     let after = &source[fix_span.end..fix_info.line_end];
-    Some((fix_info.text, format!("{before}{replacement}{after}")))
+    Some(SingleLineFix {
+        line_no: fix_info.line_no,
+        orig: fix_info.text,
+        corrected: format!("{before}{replacement}{after}"),
+    })
 }
 
 fn strip_common_indent<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {

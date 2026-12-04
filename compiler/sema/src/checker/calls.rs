@@ -53,6 +53,13 @@ impl<'a> Checker<'a> {
                 };
             }
             if ctx.lookup(&ident.name).is_none() && !ctx.outer_locals.contains_key(&ident.name) {
+                if ident.name == "print" {
+                    self.errors.push(
+                        SemaError::new("`print` is not built yet (M4, CAP-07)", ident.span)
+                            .with_fix("use `env.out.print(...)` today"),
+                    );
+                    return hir_error(span);
+                }
                 self.errors.push(
                     SemaError::new(format!("unknown function `{}`", ident.name), ident.span)
                         .with_fix(format!(

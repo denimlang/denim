@@ -15,7 +15,7 @@ fn main() {
 test.nk:3:5: `x` is fixed and cannot be changed
      3 │     x = 2
        │     ^ declared without `mut` on line 2
-   fix │     mut x := 1
+ fix 2 │     mut x := 1
 "
     );
 }
@@ -60,7 +60,7 @@ fn main() {
     let rendered = check_single_error(src);
     assert!(rendered.contains("`c` is fixed and cannot be changed"));
     assert!(rendered.contains("method `inc` changes `self` and needs `mut self`"));
-    assert!(rendered.contains("fix │     mut c := Counter{}"));
+    assert!(rendered.contains("fix 8 │     mut c := Counter{}"));
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn main() {
 test.nk:6:21: `n` is fixed and cannot be changed
      6 │     run(mut () => { n = 4 })
        │                     ^ declared without `mut` on line 5
-   fix │     mut n := 3
+ fix 5 │     mut n := 3
 "
     );
     assert!(!rendered.contains("mark the parameter"));
