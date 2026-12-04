@@ -9,14 +9,20 @@ use proto_mir::{
 };
 use proto_sema::IntKind;
 
+use crate::CheckReportEntry;
 use crate::check::{
     assume_check_fact, build_unproved_report, check_fact, describe_fact, eval_operand,
     match_midpoint_add,
 };
 use crate::domain::{
-    AbsState, BoolFacts, CoreState, ExprDef, FnEnv, Interval, PlaceBaseKey, PlaceKey, Sym,
+    AbsState, BoolFacts, CoreState, ExprDef, FnEnv, Interval, PayloadVariant, PlaceBaseKey,
+    PlaceKey, Sym, SymLeaf, VariantFacts, VariantState, type_may_contain_len, type_may_contain_tag,
+    types_may_overlap, variants_of_type,
 };
-use crate::CheckReportEntry;
+use crate::summary::{
+    FnSummary, ParamNeed, apply_call_summary, build_entry_state, collect_param_needs_for_check,
+    extract_fn_summary, find_mutated_value_params,
+};
 
 /// Number of visits to a loop header before back-edge widening engages.
 /// 4 visits allow exact joins so loop relations and counters (`count <= i`) settle
@@ -26,24 +32,25 @@ const WIDEN_THRESHOLD: u32 = 4;
 /// Hard safety cap on visits per block to guarantee fast termination in every case.
 const MAX_VISITS_PER_BLOCK: u32 = 16;
 
-/// Runs Layer 1 abstract interpretation on `func`, marks proved `MirStmt::Check`
-/// statements in place, and returns report entries for every check in `func`.
-pub fn prove_fn(
+/// Runs Layer 1 abstract interpretation on `func` using already-computed callee `summaries`,
+/// returning the post-fixpoint block entry states and the extracted `FnSummary` for `func`.
+pub fn analyze_fn(
     module: &MirModule,
-    fn_name: String,
-    func: &mut MirFn,
-) -> Vec<CheckReportEntry> {
+    func: &MirFn,
+    summaries: &BTreeMap<usize, FnSummary>,
+) -> (Vec<AbsState>, FnSummary) {
     if func.blocks.is_empty() {
-        return Vec::new();
+        return (Vec::new(), FnSummary::Bottom);
     }
 
     let env = build_fn_env(module, func);
     let (rpo_blocks, rpo_idx, loop_headers) = compute_rpo_and_headers(func);
     let (live_locals_in, live_bools_in) = compute_liveness(func);
 
+    let entry_state = build_entry_state(func, &env);
     let num_blocks = func.blocks.len();
     let mut in_states: Vec<AbsState> = vec![AbsState::Bottom; num_blocks];
-    in_states[0] = AbsState::top();
+    in_states[0] = entry_state.clone();
 
     let mut visits: Vec<u32> = vec![0; num_blocks];
     let mut worklist: BTreeSet<usize> = BTreeSet::new();
@@ -62,7 +69,7 @@ pub fn prove_fn(
 
         let bb = &func.blocks[bb_id.0];
         for stmt in &bb.stmts {
-            transfer_stmt(&mut state, stmt, &env);
+            transfer_stmt(&mut state, stmt, &env, summaries);
             if state.is_bottom() {
                 break;
             }
@@ -116,9 +123,25 @@ pub fn prove_fn(
     if !loop_headers.is_empty() {
         let mut candidate = in_states.clone();
         for _ in 0..2 {
-            candidate = step_synchronous(func, &candidate, &live_locals_in, &live_bools_in, &env);
+            candidate = step_synchronous(
+                func,
+                &entry_state,
+                &candidate,
+                &live_locals_in,
+                &live_bools_in,
+                &env,
+                summaries,
+            );
         }
-        let verified = step_synchronous(func, &candidate, &live_locals_in, &live_bools_in, &env);
+        let verified = step_synchronous(
+            func,
+            &entry_state,
+            &candidate,
+            &live_locals_in,
+            &live_bools_in,
+            &env,
+            summaries,
+        );
         let is_post_fixpoint = (0..num_blocks)
             .all(|i| verified[i].is_subset_of(&candidate[i], &env));
         if is_post_fixpoint {
@@ -126,9 +149,48 @@ pub fn prove_fn(
         }
     }
 
+    // Collect parameter-only needs from unproved checks in `func`.
+    let mutated_val_params = find_mutated_value_params(func, &env);
+    let mut needs: BTreeSet<ParamNeed> = BTreeSet::new();
+    for (bb_idx, bb) in func.blocks.iter().enumerate() {
+        let mut state = in_states[bb_idx].clone();
+        for stmt in &bb.stmts {
+            if let MirStmt::Check { fact, line, .. } = stmt {
+                if !check_fact(&state, fact, &env)
+                    && let AbsState::Live { core, .. } = &state
+                {
+                    collect_param_needs_for_check(fact, core, &env, &mutated_val_params, &mut needs);
+                }
+                if let AbsState::Live { core, .. } = &mut state {
+                    core.prov.cur_line = *line;
+                }
+                assume_check_fact(&mut state, fact, &env);
+            } else {
+                transfer_stmt(&mut state, stmt, &env, summaries);
+            }
+        }
+    }
+
+    let fn_summary = extract_fn_summary(func, &in_states, &env, summaries, needs);
+    (in_states, fn_summary)
+}
+
+/// Discharges `MirStmt::Check` statements in `func` using verified post-fixpoint `in_states`
+/// and callee `summaries`, marking proved checks in place and returning report entries.
+pub fn discharge_fn(
+    module: &MirModule,
+    fn_name: String,
+    func: &mut MirFn,
+    in_states: &[AbsState],
+    summaries: &BTreeMap<usize, FnSummary>,
+) -> Vec<CheckReportEntry> {
+    if func.blocks.is_empty() {
+        return Vec::new();
+    }
+
+    let env = build_fn_env(module, func);
+
     // Phase 3: Discharge checks and collect report entries.
-    // Re-borrow immutably for `env`? We need to mutate `MirStmt::Check { proved }` in `func`,
-    // so collect the proof decisions first, then write `proved` back cleanly.
     let mut decisions: Vec<(usize, usize, bool, CheckReportEntry)> = Vec::new();
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         let mut state = in_states[bb_idx].clone();
@@ -172,7 +234,7 @@ pub fn prove_fn(
                 }
                 assume_check_fact(&mut state, fact, &env);
             } else {
-                transfer_stmt(&mut state, stmt, &env);
+                transfer_stmt(&mut state, stmt, &env, summaries);
             }
         }
     }
@@ -191,13 +253,15 @@ pub fn prove_fn(
 
 fn step_synchronous(
     func: &MirFn,
+    entry_state: &AbsState,
     cur: &[AbsState],
     live_locals_in: &[HashSet<MirLocalId>],
     live_bools_in: &[HashSet<MirLocalId>],
     env: &FnEnv<'_>,
+    summaries: &BTreeMap<usize, FnSummary>,
 ) -> Vec<AbsState> {
     let mut next: Vec<AbsState> = vec![AbsState::Bottom; func.blocks.len()];
-    next[0] = AbsState::top();
+    next[0] = entry_state.clone();
 
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         let mut state = cur[bb_idx].clone();
@@ -205,7 +269,7 @@ fn step_synchronous(
             continue;
         }
         for stmt in &bb.stmts {
-            transfer_stmt(&mut state, stmt, env);
+            transfer_stmt(&mut state, stmt, env, summaries);
             if state.is_bottom() {
                 break;
             }
@@ -609,7 +673,12 @@ fn collect_check_fact_locals(fact: &proto_mir::CheckFact, out: &mut HashSet<MirL
     }
 }
 
-fn transfer_stmt(state: &mut AbsState, stmt: &MirStmt, env: &FnEnv<'_>) {
+pub fn transfer_stmt(
+    state: &mut AbsState,
+    stmt: &MirStmt,
+    env: &FnEnv<'_>,
+    summaries: &BTreeMap<usize, FnSummary>,
+) {
     if state.is_bottom() {
         return;
     }
@@ -630,41 +699,66 @@ fn transfer_stmt(state: &mut AbsState, stmt: &MirStmt, env: &FnEnv<'_>) {
             }
             assume_check_fact(state, fact, env);
         }
-        MirStmt::Call { dest, args, .. } => transfer_call(state, dest.as_ref(), args, env),
+        MirStmt::Call { dest, callee, args } => {
+            apply_call_summary(state, dest.as_ref(), *callee, args, env, summaries);
+        }
         MirStmt::Print { .. } => {}
     }
 }
 
-fn transfer_call(state: &mut AbsState, dest: Option<&Place>, args: &[Operand], env: &FnEnv<'_>) {
-    for arg in args {
-        match arg {
-            Operand::AddrOf(place) => {
-                invalidate_write(state, place, env);
-                if matches!(place.base, PlaceBase::Deref(_)) || PlaceKey::from_place(place).is_none()
-                {
-                    invalidate_all_derefs_and_addr_taken(state, env);
-                }
-            }
-            Operand::Copy(place) if matches!(place.ty, MirType::Ptr(_)) => {
-                invalidate_all_derefs_and_addr_taken(state, env);
-            }
-            _ => {}
+pub fn invalidate_all_derefs_and_addr_taken(state: &mut AbsState, env: &FnEnv<'_>) {
+    state.forget_matching(|s| {
+        let Some(pk) = s.place_key() else {
+            return false;
+        };
+        match pk.base {
+            PlaceBaseKey::Deref(_) => true,
+            PlaceBaseKey::Local(id) => env.addr_taken_locals.contains(&MirLocalId(id)),
         }
-    }
-    if let Some(d) = dest {
-        invalidate_write(state, d, env);
-    }
-}
-
-fn invalidate_all_derefs_and_addr_taken(state: &mut AbsState, env: &FnEnv<'_>) {
-    state.forget_matching(|s| match s.place_key().base {
-        PlaceBaseKey::Deref(_) => true,
-        PlaceBaseKey::Local(id) => env.addr_taken_locals.contains(&MirLocalId(id)),
     });
 }
 
+fn deref_root_type<'a>(id: usize, env: &FnEnv<'a>) -> Option<&'a MirType> {
+    let loc = env.func.locals.get(id)?;
+    match &loc.ty {
+        MirType::Ptr(inner) => Some(inner.as_ref()),
+        other => Some(other),
+    }
+}
+
+fn sym_may_alias_typed_write(
+    sym: &Sym,
+    spk: &PlaceKey,
+    written_root_ty: Option<&MirType>,
+    written_ty: &MirType,
+    may_len: bool,
+    may_tag: bool,
+    env: &FnEnv<'_>,
+) -> bool {
+    match sym {
+        Sym::Len(_) => may_len,
+        Sym::Tag(_) | Sym::Payload { .. } => may_tag,
+        Sym::Place(_) => {
+            if let (Some(wt_root), PlaceBaseKey::Deref(other_id)) = (written_root_ty, spk.base)
+                && let Some(other_root) = deref_root_type(other_id, env)
+                && !types_may_overlap(wt_root, other_root, env.module)
+            {
+                return false;
+            }
+            match env.place_type(spk) {
+                Some(st) => types_may_overlap(written_ty, st, env.module),
+                None => true,
+            }
+        }
+        Sym::EntryParam { .. } | Sym::CallPre { .. } => false,
+    }
+}
+
 /// Invalidates all facts potentially modified by writing to `place`.
-fn invalidate_write(state: &mut AbsState, place: &Place, env: &FnEnv<'_>) {
+pub fn invalidate_write(state: &mut AbsState, place: &Place, env: &FnEnv<'_>) {
+    let may_len = type_may_contain_len(&place.ty, env.module);
+    let may_tag = type_may_contain_tag(&place.ty, env.module);
+
     if let Some(pk) = PlaceKey::from_place(place) {
         if pk.fields.is_empty()
             && let PlaceBaseKey::Local(id) = pk.base
@@ -675,36 +769,73 @@ fn invalidate_write(state: &mut AbsState, place: &Place, env: &FnEnv<'_>) {
         match pk.base {
             PlaceBaseKey::Local(id) => {
                 let is_addr_taken = env.addr_taken_locals.contains(&MirLocalId(id));
+                let local_root_ty = env.func.locals.get(id).map(|l| &l.ty);
                 state.forget_matching(|s| {
-                    s.place_key().overlaps_write(&pk)
-                        || (is_addr_taken && matches!(s.place_key().base, PlaceBaseKey::Deref(_)))
+                    let Some(spk) = s.place_key() else {
+                        return false;
+                    };
+                    if spk.overlaps_write(&pk) {
+                        return true;
+                    }
+                    if is_addr_taken && matches!(spk.base, PlaceBaseKey::Deref(_)) {
+                        return sym_may_alias_typed_write(
+                            s,
+                            spk,
+                            local_root_ty,
+                            &place.ty,
+                            may_len,
+                            may_tag,
+                            env,
+                        );
+                    }
+                    false
                 });
             }
             PlaceBaseKey::Deref(id) => {
                 let may_alias = env.ptr_local_count > 1 || !env.addr_taken_locals.is_empty();
+                let written_root_ty = deref_root_type(id, env);
                 state.forget_matching(|s| {
-                    if s.place_key().overlaps_write(&pk) {
+                    let Some(spk) = s.place_key() else {
+                        return false;
+                    };
+                    if spk.overlaps_write(&pk) {
                         return true;
                     }
-                    if may_alias {
-                        match s.place_key().base {
-                            PlaceBaseKey::Deref(other) => other != id,
-                            PlaceBaseKey::Local(lid) => {
-                                env.addr_taken_locals.contains(&MirLocalId(lid))
-                            }
-                        }
-                    } else {
-                        false
+                    if !may_alias {
+                        return false;
                     }
+                    let may_be_aliased_base = match spk.base {
+                        PlaceBaseKey::Deref(other) => other != id,
+                        PlaceBaseKey::Local(lid) => {
+                            env.addr_taken_locals.contains(&MirLocalId(lid))
+                        }
+                    };
+                    if !may_be_aliased_base {
+                        return false;
+                    }
+                    sym_may_alias_typed_write(
+                        s,
+                        spk,
+                        written_root_ty,
+                        &place.ty,
+                        may_len,
+                        may_tag,
+                        env,
+                    )
                 });
             }
         }
     } else if env.ptr_local_count > 0 {
         // Writing to an indexed element (e.g. `arr[i] = x` or `xs[i] = x` or `self.data[i] = x`):
         // - Cannot modify `Sym::Len(_)` unless the written element itself may contain a `View`/`String`.
+        // - Cannot modify `Sym::Tag(_)` unless the written element itself may contain an enum/Option/Result.
+        // - Cannot alias a `Deref(other)` whose root pointee type cannot overlap the indexed element type.
         // - When `self` is the sole pointer and we write a specific struct field `(*self).field_k[i]`,
         //   other struct fields of `*self` (such as `self.count` or `self.head`) cannot alias.
-        let may_modify_len = type_may_contain_len(&place.ty, env.module);
+        let indexed_elem_ty = place.projections.iter().find_map(|proj| match proj {
+            Projection::Index { elem_ty, .. } => Some(elem_ty),
+            Projection::Field { .. } => None,
+        });
         let sole_deref_field = if env.ptr_local_count == 1
             && env.addr_taken_locals.is_empty()
             && let PlaceBase::Deref(pid) = place.base
@@ -715,79 +846,126 @@ fn invalidate_write(state: &mut AbsState, place: &Place, env: &FnEnv<'_>) {
             None
         };
         state.forget_matching(|s| {
-            if !matches!(s.place_key().base, PlaceBaseKey::Deref(_)) {
+            let Some(spk) = s.place_key() else {
+                return false;
+            };
+            if !matches!(spk.base, PlaceBaseKey::Deref(_)) {
                 return false;
             }
-            if matches!(s, Sym::Len(_)) && !may_modify_len {
+            if matches!(s, Sym::Len(_)) && !may_len {
                 return false;
             }
-            if let Some((pid, fidx)) = sole_deref_field {
-                let pk = s.place_key();
-                if pk.base == PlaceBaseKey::Deref(pid)
-                    && let Some(&sym_first_field) = pk.fields.first()
-                    && sym_first_field != fidx
-                {
-                    return false;
-                }
+            if matches!(s, Sym::Tag(_) | Sym::Payload { .. }) && !may_tag {
+                return false;
+            }
+            if let Some((pid, fidx)) = sole_deref_field
+                && spk.base == PlaceBaseKey::Deref(pid)
+                && let Some(&sym_first_field) = spk.fields.first()
+                && sym_first_field != fidx
+            {
+                return false;
+            }
+            if let Some(elem_ty) = indexed_elem_ty
+                && let PlaceBaseKey::Deref(other_id) = spk.base
+                && let Some(other_root) = deref_root_type(other_id, env)
+                && !types_may_overlap(elem_ty, other_root, env.module)
+            {
+                return false;
             }
             true
         });
     }
 }
 
-fn type_may_contain_len(ty: &MirType, module: &MirModule) -> bool {
-    match ty {
-        MirType::View { .. } | MirType::String => true,
-        MirType::Array { elem, .. } | MirType::Option(elem) | MirType::Ptr(elem) => {
-            type_may_contain_len(elem, module)
-        }
-        MirType::Result { ok, err } => {
-            type_may_contain_len(ok, module) || type_may_contain_len(err, module)
-        }
-        MirType::Struct(sid) => module.structs.get(sid.0).is_some_and(|s| {
-            s.fields
-                .iter()
-                .any(|f| type_may_contain_len(&f.ty, module))
-        }),
-        MirType::Enum(eid) => module.enums.get(eid.0).is_some_and(|e| {
-            e.variants
-                .iter()
-                .any(|v| v.fields.iter().any(|f| type_may_contain_len(&f.ty, module)))
-        }),
-        MirType::Int(_) | MirType::Bool | MirType::Void | MirType::Env | MirType::Out => false,
-    }
-}
-
 /// Invalidates any symbols *other* than `pk` that could alias a write to `pk`,
-/// plus clears `pk` from `bools` (used before an in-place shift `x = x + c`).
+/// plus clears `pk` from `bools` and `variants` (used before an in-place shift `x = x + c`).
 fn invalidate_aliases_only(state: &mut AbsState, pk: &PlaceKey, env: &FnEnv<'_>) {
-    let AbsState::Live { core, bools } = state else {
+    let AbsState::Live {
+        core,
+        bools,
+        variants,
+    } = state
+    else {
         return;
     };
     let target_sym = Sym::Place(pk.clone());
     for bf in bools.values_mut() {
         bf.forget_matching(&|s| s == &target_sym);
     }
+    for vf in variants.values_mut() {
+        vf.forget_matching(&|s| s == &target_sym);
+    }
+    variants.retain(|_, vf| !vf.is_empty());
+
+    let written_ty = env.place_type(pk);
+    let may_len = written_ty.is_none_or(|t| type_may_contain_len(t, env.module));
+    let may_tag = written_ty.is_none_or(|t| type_may_contain_tag(t, env.module));
+
     match pk.base {
         PlaceBaseKey::Local(id) => {
             if env.addr_taken_locals.contains(&MirLocalId(id)) {
-                let pred = |s: &Sym| matches!(s.place_key().base, PlaceBaseKey::Deref(_));
-                core.forget_matching(pred);
-                for bf in bools.values_mut() {
-                    bf.forget_matching(&pred);
-                }
-            }
-        }
-        PlaceBaseKey::Deref(id) => {
-            if env.ptr_local_count > 1 || !env.addr_taken_locals.is_empty() {
-                let pred = |s: &Sym| match s.place_key().base {
-                    PlaceBaseKey::Deref(other) => other != id,
-                    PlaceBaseKey::Local(lid) => env.addr_taken_locals.contains(&MirLocalId(lid)),
+                let local_root_ty = env.func.locals.get(id).map(|l| &l.ty);
+                let pred = |s: &Sym| {
+                    let Some(spk) = s.place_key() else {
+                        return false;
+                    };
+                    if !matches!(spk.base, PlaceBaseKey::Deref(_)) {
+                        return false;
+                    }
+                    match written_ty {
+                        Some(wt) => {
+                            sym_may_alias_typed_write(s, spk, local_root_ty, wt, may_len, may_tag, env)
+                        }
+                        None => true,
+                    }
                 };
                 core.forget_matching(pred);
                 for bf in bools.values_mut() {
                     bf.forget_matching(&pred);
                 }
+                for vf in variants.values_mut() {
+                    vf.forget_matching(&pred);
+                }
+                variants.retain(|_, vf| !vf.is_empty());
+            }
+        }
+        PlaceBaseKey::Deref(id) => {
+            if env.ptr_local_count > 1 || !env.addr_taken_locals.is_empty() {
+                let written_root_ty = deref_root_type(id, env);
+                let pred = |s: &Sym| {
+                    let Some(spk) = s.place_key() else {
+                        return false;
+                    };
+                    let may_be_aliased = match spk.base {
+                        PlaceBaseKey::Deref(other) => other != id,
+                        PlaceBaseKey::Local(lid) => {
+                            env.addr_taken_locals.contains(&MirLocalId(lid))
+                        }
+                    };
+                    if !may_be_aliased {
+                        return false;
+                    }
+                    match written_ty {
+                        Some(wt) => sym_may_alias_typed_write(
+                            s,
+                            spk,
+                            written_root_ty,
+                            wt,
+                            may_len,
+                            may_tag,
+                            env,
+                        ),
+                        None => true,
+                    }
+                };
+                core.forget_matching(pred);
+                for bf in bools.values_mut() {
+                    bf.forget_matching(&pred);
+                }
+                for vf in variants.values_mut() {
+                    vf.forget_matching(&pred);
+                }
+                variants.retain(|_, vf| !vf.is_empty());
             }
         }
     }
@@ -800,7 +978,7 @@ fn transfer_assign(state: &mut AbsState, place: &Place, rvalue: &Rvalue, env: &F
         && let PlaceBase::Local(dest_id) = place.base
     {
         let new_bf = {
-            let AbsState::Live { core, bools } = state else {
+            let AbsState::Live { core, bools, .. } = state else {
                 return;
             };
             compute_bool_facts(core, bools, rvalue, env)
@@ -879,11 +1057,21 @@ fn transfer_int_assign(
             rvalue,
             Rvalue::Use(Operand::Copy(_)) | Rvalue::Widen { .. } | Rvalue::Len { .. }
         );
-    let (computed, alias_prov) = {
-        let AbsState::Live { core, .. } = state else {
+    let (computed, alias_prov, payload_unreachable) = {
+        let AbsState::Live { core, variants, .. } = state else {
             return;
         };
-        let computed = compute_int_rvalue(core, &dest_sym, dest_k, rvalue, env);
+        let mut unreachable = false;
+        let computed = if let Rvalue::ReadPayload {
+            place: src_place,
+            kind,
+            field_idx,
+        } = rvalue
+        {
+            compute_int_read_payload(src_place, *kind, *field_idx, dest_pk, variants, env, &mut unreachable)
+        } else {
+            compute_int_rvalue(core, &dest_sym, dest_k, rvalue, env)
+        };
         let alias_prov = if dest_is_temp_alias
             && let Some((src_sym, 0)) = &computed.eq_offset
         {
@@ -904,8 +1092,13 @@ fn transfer_int_assign(
         } else {
             None
         };
-        (computed, alias_prov)
+        (computed, alias_prov, unreachable)
     };
+
+    if payload_unreachable {
+        *state = AbsState::Bottom;
+        return;
+    }
 
     invalidate_write(state, place, env);
 
@@ -967,10 +1160,36 @@ fn transfer_int_assign(
         }
     }
     if ok && let Some(def) = computed.expr_def {
-        core.expr_defs.insert(dest_sym, def);
+        core.expr_defs.insert(dest_sym.clone(), def);
     }
     if !ok {
         *state = AbsState::Bottom;
+        return;
+    }
+    // Bridge multi-field enum payload unpacking (e.g. `case Span.Range(a, b):`):
+    // record `dest == Payload(src, variant, field_idx)` inside `variants[src][variant]`
+    // so subsequent `ReadPayload`s of sibling fields inherit pairwise relations (`a <= b`).
+    if let Rvalue::ReadPayload {
+        place: src_place,
+        kind,
+        field_idx,
+    } = rvalue
+        && let Some(src_pk) = PlaceKey::from_place(src_place)
+        && !dest_pk.overlaps_write(&src_pk)
+        && let AbsState::Live { variants, .. } = state
+        && let Some(vf) = variants.get_mut(&src_pk)
+    {
+        let variant = PayloadVariant::from_payload_kind(*kind);
+        if let Some(VariantState::Reachable(vc)) = vf.entries.get_mut(&variant) {
+            let psym = Sym::Payload {
+                place: src_pk,
+                variant,
+                field_idx: *field_idx,
+                subfields: Vec::new(),
+                leaf: SymLeaf::Value,
+            };
+            let _ = vc.add_eq_offset(dest_sym, psym, 0, env);
+        }
     }
 }
 
@@ -1008,6 +1227,59 @@ impl ComputedInt {
             neq_consts: Vec::new(),
             expr_def: None,
         }
+    }
+}
+
+fn compute_int_read_payload(
+    src_place: &Place,
+    kind: proto_mir::PayloadKind,
+    field_idx: usize,
+    dest_pk: &PlaceKey,
+    variants: &BTreeMap<PlaceKey, VariantFacts>,
+    env: &FnEnv<'_>,
+    unreachable: &mut bool,
+) -> ComputedInt {
+    let Some(src_pk) = PlaceKey::from_place(src_place) else {
+        return ComputedInt::top();
+    };
+    let variant = PayloadVariant::from_payload_kind(kind);
+    let Some(vf) = variants.get(&src_pk) else {
+        return ComputedInt::top();
+    };
+    match vf.entries.get(&variant) {
+        Some(VariantState::Unreachable) => {
+            *unreachable = true;
+            ComputedInt::top()
+        }
+        Some(VariantState::Reachable(vc)) => {
+            let psym = Sym::Payload {
+                place: src_pk,
+                variant,
+                field_idx,
+                subfields: Vec::new(),
+                leaf: SymLeaf::Value,
+            };
+            let iv = vc.interval_of(&psym, env);
+            let mut out = ComputedInt::from_iv(iv);
+            for (ds, c) in &vc.diseqs_const {
+                if ds == &psym {
+                    out.neq_consts.push(*c);
+                }
+            }
+            for ((u, v), &bound) in &vc.diffs {
+                if u == &psym && !v.is_payload() {
+                    if !v.place_key().is_some_and(|pk| pk.overlaps_write(dest_pk)) {
+                        out.upper_diffs.push((v.clone(), bound));
+                    }
+                } else if v == &psym && !u.is_payload()
+                    && !u.place_key().is_some_and(|pk| pk.overlaps_write(dest_pk))
+                {
+                    out.lower_diffs.push((u.clone(), bound));
+                }
+            }
+            out
+        }
+        None => ComputedInt::top(),
     }
 }
 
@@ -1356,6 +1628,8 @@ fn transfer_aggregate_assign(
         path: Vec<usize>,
         int_iv: Option<Interval>,
         eq: Option<(Sym, i128)>,
+        upper_diffs: Vec<(Sym, i128)>,
+        lower_diffs: Vec<(Sym, i128)>,
         len_iv: Option<Interval>,
     }
 
@@ -1366,7 +1640,9 @@ fn transfer_aggregate_assign(
         out: &mut Vec<FieldFact>,
     ) {
         for (sym, iv) in &core.intervals {
-            let pk = sym.place_key();
+            let Some(pk) = sym.place_key() else {
+                continue;
+            };
             if pk.base != src_pk.base
                 || pk.fields.len() <= src_pk.fields.len()
                 || !pk.fields.starts_with(&src_pk.fields)
@@ -1380,34 +1656,216 @@ fn transfer_aggregate_assign(
                     path,
                     int_iv: Some(*iv),
                     eq: Some((sym.clone(), 0)),
+                    upper_diffs: Vec::new(),
+                    lower_diffs: Vec::new(),
                     len_iv: None,
                 }),
                 Sym::Len(_) => out.push(FieldFact {
                     path,
                     int_iv: None,
                     eq: None,
+                    upper_diffs: Vec::new(),
+                    lower_diffs: Vec::new(),
                     len_iv: Some(*iv),
                 }),
-                Sym::Tag(_) => {}
+                Sym::Tag(_) | Sym::Payload { .. } | Sym::EntryParam { .. } | Sym::CallPre { .. } => {}
             }
         }
     }
 
+    fn build_constructed_variant_facts(
+        core: &CoreState,
+        dest_pk: &PlaceKey,
+        dest_ty: &MirType,
+        constructed: PayloadVariant,
+        payload_ops: &[&Operand],
+        env: &FnEnv<'_>,
+    ) -> VariantFacts {
+        let mut vf = VariantFacts::new();
+        for v in variants_of_type(dest_ty, env.module) {
+            if v != constructed {
+                vf.entries.insert(v, VariantState::Unreachable);
+            }
+        }
+        if payload_ops.is_empty() {
+            return vf;
+        }
+        let mut vc_core = core.clone();
+        let mut created_syms: Vec<Sym> = Vec::new();
+        for (field_idx, &op) in payload_ops.iter().enumerate() {
+            let Some(field_ty) = env.payload_type(dest_pk, constructed, field_idx, &[]) else {
+                continue;
+            };
+            match field_ty {
+                MirType::Int(_) => {
+                    let v = eval_operand(core, op, env);
+                    let psym = Sym::Payload {
+                        place: dest_pk.clone(),
+                        variant: constructed,
+                        field_idx,
+                        subfields: Vec::new(),
+                        leaf: SymLeaf::Value,
+                    };
+                    let mut ok = vc_core.tighten_interval(&psym, v.iv, env);
+                    if ok && let Some(src_sym) = v.sym {
+                        if !src_sym
+                            .place_key()
+                            .is_some_and(|pk| pk.overlaps_write(dest_pk))
+                        {
+                            ok &= vc_core.add_eq_offset(psym.clone(), src_sym.clone(), 0, env);
+                        }
+                        for (ds, c) in &core.diseqs_const {
+                            if ok && ds == &src_sym {
+                                ok &= vc_core.add_neq_const(psym.clone(), *c, env);
+                            }
+                        }
+                    }
+                    if ok {
+                        created_syms.push(psym);
+                    }
+                }
+                MirType::View { .. } | MirType::String => {
+                    let psym = Sym::Payload {
+                        place: dest_pk.clone(),
+                        variant: constructed,
+                        field_idx,
+                        subfields: Vec::new(),
+                        leaf: SymLeaf::Len,
+                    };
+                    let mut ok = true;
+                    match op {
+                        Operand::Copy(p) => {
+                            if let Some(src_pk) = PlaceKey::from_place(p) {
+                                let src_len = Sym::Len(src_pk.clone());
+                                let iv = core.interval_of(&src_len, env);
+                                ok &= vc_core.tighten_interval(&psym, iv, env);
+                                if ok && !src_pk.overlaps_write(dest_pk) {
+                                    ok &= vc_core.add_eq_offset(psym.clone(), src_len, 0, env);
+                                }
+                            }
+                        }
+                        Operand::ConstString(s) => {
+                            ok &= vc_core.tighten_interval(
+                                &psym,
+                                Interval::exact(i128::try_from(s.len()).unwrap_or(0)),
+                                env,
+                            );
+                        }
+                        Operand::ConstRef(cid) => {
+                            if let Some(c) = env.module.consts.get(cid.0)
+                                && let MirConstInit::String(s) = &c.init
+                            {
+                                ok &= vc_core.tighten_interval(
+                                    &psym,
+                                    Interval::exact(i128::try_from(s.len()).unwrap_or(0)),
+                                    env,
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                    if ok {
+                        created_syms.push(psym);
+                    }
+                }
+                MirType::Enum(_) | MirType::Option(_) | MirType::Result { .. } => {
+                    if let Operand::Copy(p) = op
+                        && let Some(src_pk) = PlaceKey::from_place(p)
+                    {
+                        let psym = Sym::Payload {
+                            place: dest_pk.clone(),
+                            variant: constructed,
+                            field_idx,
+                            subfields: Vec::new(),
+                            leaf: SymLeaf::Tag,
+                        };
+                        let src_tag = Sym::Tag(src_pk.clone());
+                        let iv = core.interval_of(&src_tag, env);
+                        let mut ok = vc_core.tighten_interval(&psym, iv, env);
+                        if ok && !src_pk.overlaps_write(dest_pk) {
+                            ok &= vc_core.add_eq_offset(psym.clone(), src_tag, 0, env);
+                        }
+                        if ok {
+                            created_syms.push(psym);
+                        }
+                    }
+                }
+                MirType::Struct(_) => {
+                    if let Operand::Copy(p) = op
+                        && let Some(src_pk) = PlaceKey::from_place(p)
+                    {
+                        let mut sub = Vec::new();
+                        collect_copied_subfields(core, &src_pk, &[], &mut sub);
+                        for ff in sub {
+                            if let Some(iv) = ff.int_iv {
+                                let psym = Sym::Payload {
+                                    place: dest_pk.clone(),
+                                    variant: constructed,
+                                    field_idx,
+                                    subfields: ff.path.clone(),
+                                    leaf: SymLeaf::Value,
+                                };
+                                let mut ok = vc_core.tighten_interval(&psym, iv, env);
+                                if ok
+                                    && let Some((src, off)) = ff.eq
+                                    && !src.place_key().is_some_and(|pk| pk.overlaps_write(dest_pk))
+                                {
+                                    ok &= vc_core.add_eq_offset(psym.clone(), src, off, env);
+                                }
+                                if ok {
+                                    created_syms.push(psym);
+                                }
+                            }
+                            if let Some(liv) = ff.len_iv {
+                                let psym = Sym::Payload {
+                                    place: dest_pk.clone(),
+                                    variant: constructed,
+                                    field_idx,
+                                    subfields: ff.path,
+                                    leaf: SymLeaf::Len,
+                                };
+                                if vc_core.tighten_interval(&psym, liv, env) {
+                                    created_syms.push(psym);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for ps in &created_syms {
+            vc_core.materialize_diffs_for(ps, env);
+        }
+        // Drop any symbol overlapping `dest_pk` (except `Payload` itself).
+        vc_core.forget_matching(|s| {
+            !s.is_payload() && s.place_key().is_some_and(|pk| pk.overlaps_write(dest_pk))
+        });
+        let projected = vc_core.project_anchored(Sym::is_payload);
+        if !projected.is_empty() {
+            vf.entries
+                .insert(constructed, VariantState::Reachable(projected));
+        }
+        vf
+    }
+
     enum PostAggregate {
         None,
+        Unreachable,
         LenExact(i128),
         LenFrom {
             iv: Interval,
             eq_offset: Option<(Sym, i128)>,
             upper_diffs: Vec<(Sym, i128)>,
+            lower_diffs: Vec<(Sym, i128)>,
         },
-        TagExact(i128),
-        TagCopy(Sym, Interval),
+        TagExact(i128, VariantFacts),
+        TagCopy(Sym, Interval, Option<VariantFacts>),
         StructFields(Vec<FieldFact>),
     }
 
     let post = {
-        let AbsState::Live { core, .. } = state else {
+        let AbsState::Live { core, variants, .. } = state else {
             return;
         };
         match rvalue {
@@ -1450,6 +1908,7 @@ fn transfer_aggregate_assign(
                     iv,
                     eq_offset,
                     upper_diffs,
+                    lower_diffs: Vec::new(),
                 }
             }
             Rvalue::Use(Operand::ConstString(s)) => {
@@ -1476,12 +1935,16 @@ fn transfer_aggregate_assign(
                                 iv,
                                 eq_offset: Some((src_len, 0)),
                                 upper_diffs: Vec::new(),
+                                lower_diffs: Vec::new(),
                             }
                         }
                         MirType::Enum(_) | MirType::Option(_) | MirType::Result { .. } => {
-                            let src_tag = Sym::Tag(src_pk);
+                            let src_tag = Sym::Tag(src_pk.clone());
                             let iv = core.interval_of(&src_tag, env);
-                            PostAggregate::TagCopy(src_tag, iv)
+                            let copied_vf = variants
+                                .get(&src_pk)
+                                .map(|vf| vf.remap_place(&src_pk, dest_pk));
+                            PostAggregate::TagCopy(src_tag, iv, copied_vf)
                         }
                         MirType::Struct(_) => {
                             let mut field_facts = Vec::new();
@@ -1524,6 +1987,8 @@ fn transfer_aggregate_assign(
                         path: vec![*fidx],
                         int_iv,
                         eq,
+                        upper_diffs: Vec::new(),
+                        lower_diffs: Vec::new(),
                         len_iv,
                     });
                 }
@@ -1538,12 +2003,16 @@ fn transfer_aggregate_assign(
                                 path: vec![fidx],
                                 int_iv: Some(Interval::exact(0)),
                                 eq: None,
+                                upper_diffs: Vec::new(),
+                                lower_diffs: Vec::new(),
                                 len_iv: None,
                             }),
                             MirType::View { .. } | MirType::String => field_facts.push(FieldFact {
                                 path: vec![fidx],
                                 int_iv: None,
                                 eq: None,
+                                upper_diffs: Vec::new(),
+                                lower_diffs: Vec::new(),
                                 len_iv: Some(Interval::exact(0)),
                             }),
                             _ => {}
@@ -1552,25 +2021,212 @@ fn transfer_aggregate_assign(
                 }
                 PostAggregate::StructFields(field_facts)
             }
-            Rvalue::OptionNone => PostAggregate::TagExact(0),
-            Rvalue::OptionSome(_) => PostAggregate::TagExact(1),
-            Rvalue::ResultOk(_) => PostAggregate::TagExact(0),
-            Rvalue::ResultErr(_) => PostAggregate::TagExact(1),
-            Rvalue::EnumLit { variant_idx, .. } => {
-                PostAggregate::TagExact(i128::try_from(*variant_idx).unwrap_or(0))
+            Rvalue::OptionNone => {
+                let vf = build_constructed_variant_facts(
+                    core,
+                    dest_pk,
+                    &place.ty,
+                    PayloadVariant::OptionNone,
+                    &[],
+                    env,
+                );
+                PostAggregate::TagExact(0, vf)
+            }
+            Rvalue::OptionSome(op) => {
+                let vf = build_constructed_variant_facts(
+                    core,
+                    dest_pk,
+                    &place.ty,
+                    PayloadVariant::OptionSome,
+                    &[op],
+                    env,
+                );
+                PostAggregate::TagExact(1, vf)
+            }
+            Rvalue::ResultOk(opt_op) => {
+                let ops: Vec<&Operand> = opt_op.iter().collect();
+                let vf = build_constructed_variant_facts(
+                    core,
+                    dest_pk,
+                    &place.ty,
+                    PayloadVariant::ResultOk,
+                    &ops,
+                    env,
+                );
+                PostAggregate::TagExact(0, vf)
+            }
+            Rvalue::ResultErr(op) => {
+                let vf = build_constructed_variant_facts(
+                    core,
+                    dest_pk,
+                    &place.ty,
+                    PayloadVariant::ResultErr,
+                    &[op],
+                    env,
+                );
+                PostAggregate::TagExact(1, vf)
+            }
+            Rvalue::EnumLit {
+                enum_id,
+                variant_idx,
+                args,
+            } => {
+                let ops: Vec<&Operand> = args.iter().collect();
+                let vf = build_constructed_variant_facts(
+                    core,
+                    dest_pk,
+                    &place.ty,
+                    PayloadVariant::Enum {
+                        enum_id: enum_id.0,
+                        variant_idx: *variant_idx,
+                    },
+                    &ops,
+                    env,
+                );
+                PostAggregate::TagExact(i128::try_from(*variant_idx).unwrap_or(0), vf)
+            }
+            Rvalue::ReadPayload {
+                place: src_place,
+                kind,
+                field_idx,
+            } => {
+                if let Some(src_pk) = PlaceKey::from_place(src_place)
+                    && let Some(vf) = variants.get(&src_pk)
+                {
+                    let variant = PayloadVariant::from_payload_kind(*kind);
+                    match vf.entries.get(&variant) {
+                        Some(VariantState::Unreachable) => PostAggregate::Unreachable,
+                        Some(VariantState::Reachable(vc)) => match place.ty {
+                            MirType::View { .. } | MirType::String => {
+                                let psym = Sym::Payload {
+                                    place: src_pk,
+                                    variant,
+                                    field_idx: *field_idx,
+                                    subfields: Vec::new(),
+                                    leaf: SymLeaf::Len,
+                                };
+                                let iv = vc.interval_of(&psym, env);
+                                let mut upper_diffs = Vec::new();
+                                let mut lower_diffs = Vec::new();
+                                for ((u, v), &bound) in &vc.diffs {
+                                    if u == &psym
+                                        && !v.is_payload()
+                                        && !v.place_key().is_some_and(|pk| pk.overlaps_write(dest_pk))
+                                    {
+                                        upper_diffs.push((v.clone(), bound));
+                                    } else if v == &psym
+                                        && !u.is_payload()
+                                        && !u.place_key().is_some_and(|pk| pk.overlaps_write(dest_pk))
+                                    {
+                                        lower_diffs.push((u.clone(), bound));
+                                    }
+                                }
+                                PostAggregate::LenFrom {
+                                    iv,
+                                    eq_offset: None,
+                                    upper_diffs,
+                                    lower_diffs,
+                                }
+                            }
+                            MirType::Enum(_) | MirType::Option(_) | MirType::Result { .. } => {
+                                let psym = Sym::Payload {
+                                    place: src_pk,
+                                    variant,
+                                    field_idx: *field_idx,
+                                    subfields: Vec::new(),
+                                    leaf: SymLeaf::Tag,
+                                };
+                                let iv = vc.interval_of(&psym, env);
+                                if let Some(exact) = iv.as_exact() {
+                                    PostAggregate::TagExact(exact, VariantFacts::new())
+                                } else {
+                                    PostAggregate::None
+                                }
+                            }
+                            MirType::Struct(_) => {
+                                let mut field_facts = Vec::new();
+                                for (sym, &iv) in &vc.intervals {
+                                    if let Sym::Payload {
+                                        place: p,
+                                        variant: pv,
+                                        field_idx: fi,
+                                        subfields,
+                                        leaf,
+                                    } = sym
+                                        && p == &src_pk
+                                        && *pv == variant
+                                        && *fi == *field_idx
+                                        && !subfields.is_empty()
+                                    {
+                                        match leaf {
+                                            SymLeaf::Value => {
+                                                let mut upper_diffs = Vec::new();
+                                                let mut lower_diffs = Vec::new();
+                                                for ((u, v), &bound) in &vc.diffs {
+                                                    if u == sym
+                                                        && !v.is_payload()
+                                                        && !v.place_key().is_some_and(|pk| {
+                                                            pk.overlaps_write(dest_pk)
+                                                        })
+                                                    {
+                                                        upper_diffs.push((v.clone(), bound));
+                                                    } else if v == sym
+                                                        && !u.is_payload()
+                                                        && !u.place_key().is_some_and(|pk| {
+                                                            pk.overlaps_write(dest_pk)
+                                                        })
+                                                    {
+                                                        lower_diffs.push((u.clone(), bound));
+                                                    }
+                                                }
+                                                field_facts.push(FieldFact {
+                                                    path: subfields.clone(),
+                                                    int_iv: Some(iv),
+                                                    eq: None,
+                                                    upper_diffs,
+                                                    lower_diffs,
+                                                    len_iv: None,
+                                                });
+                                            }
+                                            SymLeaf::Len => field_facts.push(FieldFact {
+                                                path: subfields.clone(),
+                                                int_iv: None,
+                                                eq: None,
+                                                upper_diffs: Vec::new(),
+                                                lower_diffs: Vec::new(),
+                                                len_iv: Some(iv),
+                                            }),
+                                            SymLeaf::Tag => {}
+                                        }
+                                    }
+                                }
+                                PostAggregate::StructFields(field_facts)
+                            }
+                            _ => PostAggregate::None,
+                        },
+                        None => PostAggregate::None,
+                    }
+                } else {
+                    PostAggregate::None
+                }
             }
             _ => PostAggregate::None,
         }
     };
 
+    if matches!(post, PostAggregate::Unreachable) {
+        *state = AbsState::Bottom;
+        return;
+    }
+
     invalidate_write(state, place, env);
 
-    let AbsState::Live { core, .. } = state else {
+    let AbsState::Live { core, variants, .. } = state else {
         return;
     };
     let mut ok = true;
     match post {
-        PostAggregate::None => {}
+        PostAggregate::None | PostAggregate::Unreachable => {}
         PostAggregate::LenExact(n) => {
             ok &= core.tighten_interval(&Sym::Len(dest_pk.clone()), Interval::exact(n), env);
         }
@@ -1578,6 +2234,7 @@ fn transfer_aggregate_assign(
             iv,
             eq_offset,
             upper_diffs,
+            lower_diffs,
         } => {
             let dest_len = Sym::Len(dest_pk.clone());
             ok &= core.tighten_interval(&dest_len, iv, env);
@@ -1592,15 +2249,29 @@ fn transfer_aggregate_assign(
                     ok &= core.add_diff(dest_len.clone(), u, b, env);
                 }
             }
+            for (u, b) in lower_diffs {
+                if ok && u != dest_len {
+                    ok &= core.add_diff(u, dest_len.clone(), b, env);
+                }
+            }
         }
-        PostAggregate::TagExact(t) => {
+        PostAggregate::TagExact(t, vf) => {
             ok &= core.tighten_interval(&Sym::Tag(dest_pk.clone()), Interval::exact(t), env);
+            if ok && !vf.is_empty() {
+                variants.insert(dest_pk.clone(), vf);
+            }
         }
-        PostAggregate::TagCopy(src_tag, iv) => {
+        PostAggregate::TagCopy(src_tag, iv, opt_vf) => {
             let dest_tag = Sym::Tag(dest_pk.clone());
             ok &= core.tighten_interval(&dest_tag, iv, env);
             if ok && src_tag != dest_tag {
                 ok &= core.add_eq_offset(dest_tag, src_tag, 0, env);
+            }
+            if ok
+                && let Some(vf) = opt_vf
+                && !vf.is_empty()
+            {
+                variants.insert(dest_pk.clone(), vf);
             }
         }
         PostAggregate::StructFields(fields) => {
@@ -1613,9 +2284,19 @@ fn transfer_aggregate_assign(
                     if ok
                         && let Some((src, off)) = ff.eq
                         && src != fsym
-                        && !src.place_key().overlaps_write(dest_pk)
+                        && !src.place_key().is_some_and(|pk| pk.overlaps_write(dest_pk))
                     {
-                        ok &= core.add_eq_offset(fsym, src, off, env);
+                        ok &= core.add_eq_offset(fsym.clone(), src, off, env);
+                    }
+                    for (u, b) in ff.upper_diffs {
+                        if ok && u != fsym {
+                            ok &= core.add_diff(fsym.clone(), u, b, env);
+                        }
+                    }
+                    for (u, b) in ff.lower_diffs {
+                        if ok && u != fsym {
+                            ok &= core.add_diff(u, fsym.clone(), b, env);
+                        }
                     }
                 }
                 if ok && let Some(liv) = ff.len_iv {
@@ -1841,7 +2522,12 @@ fn split_branch(
     branch_line: u32,
     env: &FnEnv<'_>,
 ) -> (AbsState, AbsState) {
-    let AbsState::Live { core, bools } = state else {
+    let AbsState::Live {
+        core,
+        bools,
+        variants,
+    } = state
+    else {
         return (AbsState::Bottom, AbsState::Bottom);
     };
 
@@ -1854,7 +2540,11 @@ fn split_branch(
         _ => None,
     };
     if let Some(b) = const_bool {
-        let live = AbsState::Live { core, bools };
+        let live = AbsState::Live {
+            core,
+            bools,
+            variants,
+        };
         return if b {
             (live, AbsState::Bottom)
         } else {
@@ -1876,6 +2566,7 @@ fn split_branch(
                     AbsState::Live {
                         core: c,
                         bools: bools.clone(),
+                        variants: variants.clone(),
                     }
                 } else {
                     AbsState::Bottom
@@ -1888,7 +2579,11 @@ fn split_branch(
                 let mut c = core;
                 c.prov.cur_line = branch_line;
                 if c.meet_with(fc, env) {
-                    AbsState::Live { core: c, bools }
+                    AbsState::Live {
+                        core: c,
+                        bools,
+                        variants,
+                    }
                 } else {
                     AbsState::Bottom
                 }
@@ -1897,6 +2592,10 @@ fn split_branch(
         return (then_st, else_st);
     }
 
-    let live = AbsState::Live { core, bools };
+    let live = AbsState::Live {
+        core,
+        bools,
+        variants,
+    };
     (live.clone(), live)
 }

@@ -1079,6 +1079,7 @@ fn fmt_sym_name(sym: &Sym, env: &FnEnv<'_>) -> String {
         Sym::Place(pk) => env.format_place_key(pk),
         Sym::Len(pk) => format!("{}.len", env.format_place_key(pk)),
         Sym::Tag(pk) => format!("{}.tag", env.format_place_key(pk)),
+        Sym::Payload { .. } | Sym::EntryParam { .. } | Sym::CallPre { .. } => "_t0".to_string(),
     }
 }
 

@@ -1,0 +1,6 @@
+// error-line: 4
+// error-contains: local variables do not take a type
+fn main() {
+    o: Option[int] = Some(9)
+    _ := o
+}

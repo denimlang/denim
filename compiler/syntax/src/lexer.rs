@@ -223,6 +223,10 @@ impl<'a> Lexer<'a> {
             self.lex_string(false);
             return;
         }
+        if b == b'\'' {
+            self.lex_char();
+            return;
+        }
 
         self.pos += 1;
         match b {
@@ -418,20 +422,13 @@ impl<'a> Lexer<'a> {
                 let rest = &self.source[start..];
                 let ch = rest.chars().next().unwrap_or('\u{FFFD}');
                 self.pos = start + ch.len_utf8();
-                let err = if ch == '\'' {
-                    SyntaxError::new(
-                        "single quotes are not used for strings or characters",
-                        Span::new(start, self.pos),
-                    )
-                    .with_fix("use double quotes `\"...\"` for strings")
-                } else {
+                self.errors.push(
                     SyntaxError::new(
                         format!("unrecognized character `{ch}`"),
                         Span::new(start, self.pos),
                     )
-                    .with_fix(format!("remove `{ch}`"))
-                };
-                self.errors.push(err);
+                    .with_fix(format!("remove `{ch}`")),
+                );
             }
         }
     }
@@ -606,6 +603,172 @@ impl<'a> Lexer<'a> {
 
         self.at_line_start = false;
         self.tokens.push(Token::new(TokenKind::IntLit(value), span));
+    }
+
+    fn lex_char(&mut self) {
+        let start = self.pos;
+        // Skip opening `'`.
+        self.pos += 1;
+
+        let content_start = self.pos;
+        let mut closed = false;
+        let mut byte_val: Option<u8> = None;
+        let mut had_escape = false;
+        let mut escape_err = false;
+        let mut units = 0usize;
+
+        while !self.at_end() {
+            let cur = self.pos;
+            let Some(ch) = self.source[cur..].chars().next() else {
+                break;
+            };
+            match ch {
+                '\'' => {
+                    self.pos += 1;
+                    closed = true;
+                    break;
+                }
+                '\n' | '\r' => {
+                    break;
+                }
+                '\\' => {
+                    had_escape = true;
+                    units += 1;
+                    self.pos += 1;
+                    let Some(esc) = self.source[self.pos..].chars().next() else {
+                        break;
+                    };
+                    self.pos += esc.len_utf8();
+                    let decoded = match esc {
+                        'n' => Some(b'\n'),
+                        't' => Some(b'\t'),
+                        'r' => Some(b'\r'),
+                        '0' => Some(b'\0'),
+                        '\\' => Some(b'\\'),
+                        '\'' => Some(b'\''),
+                        'x' => {
+                            let h1 = self.peek().and_then(|b| (b as char).to_digit(16));
+                            let h2 = self.peek_at(1).and_then(|b| (b as char).to_digit(16));
+                            if let (Some(d1), Some(d2)) = (h1, h2) {
+                                self.pos += 2;
+                                Some(((d1 << 4) | d2) as u8)
+                            } else {
+                                // Consume any remaining hex/alnum chars inside this escape up to `'`.
+                                while let Some(b) = self.peek() {
+                                    if b == b'\'' || b == b'\n' || b == b'\r' {
+                                        break;
+                                    }
+                                    self.pos += 1;
+                                }
+                                self.errors.push(
+                                    SyntaxError::new(
+                                        "invalid hex escape in character literal",
+                                        Span::new(cur, self.pos),
+                                    )
+                                    .with_label("`\\x` expects exactly two hex digits")
+                                    .with_fix("write two hex digits after `\\x`, e.g. `\\x7F`"),
+                                );
+                                escape_err = true;
+                                None
+                            }
+                        }
+                        other => {
+                            self.errors.push(
+                                SyntaxError::new(
+                                    format!("unknown escape `\\{other}` in character literal"),
+                                    Span::new(cur, self.pos),
+                                )
+                                .with_fix(
+                                    "use one of `\\n`, `\\t`, `\\r`, `\\0`, `\\\\`, `\\'`, or `\\xHH`",
+                                ),
+                            );
+                            escape_err = true;
+                            None
+                        }
+                    };
+                    if byte_val.is_none() {
+                        byte_val = decoded;
+                    }
+                }
+                _ => {
+                    units += 1;
+                    self.pos += ch.len_utf8();
+                    if ch.is_ascii() && byte_val.is_none() {
+                        byte_val = Some(ch as u8);
+                    }
+                }
+            }
+        }
+
+        let span = Span::new(start, self.pos);
+        if !closed {
+            self.errors.push(
+                SyntaxError::new("unclosed character literal", span)
+                    .with_fix("add a closing `'`"),
+            );
+            self.push(TokenKind::CharLit(byte_val.unwrap_or(0)), start);
+            return;
+        }
+
+        let raw_content = &self.source[content_start..self.pos - 1];
+        if escape_err {
+            self.push(TokenKind::CharLit(0), start);
+            return;
+        }
+        if units == 0 {
+            self.errors.push(
+                SyntaxError::new("empty character literal", span)
+                    .with_fix("put one ASCII character inside `'...'`, e.g. `'a'`"),
+            );
+            self.push(TokenKind::CharLit(0), start);
+            return;
+        }
+        if units == 1 {
+            if let Some(b) = byte_val {
+                self.push(TokenKind::CharLit(b), start);
+                return;
+            }
+            // Single non-ASCII Unicode character (e.g. `'é'`).
+            let ch = raw_content.chars().next().unwrap_or('\u{FFFD}');
+            let mut utf8 = [0u8; 4];
+            let encoded = ch.encode_utf8(&mut utf8);
+            let count_word = match encoded.len() {
+                2 => "two",
+                3 => "three",
+                4 => "four",
+                _ => "multiple",
+            };
+            let hex_bytes = encoded
+                .as_bytes()
+                .iter()
+                .map(|b| format!("0x{b:02X}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            self.errors.push(
+                SyntaxError::new(format!("`'{ch}'` is not one byte"), span)
+                    .with_label(format!(
+                        "in UTF-8, {ch} is {count_word} bytes ({hex_bytes})"
+                    ))
+                    .with_fix(format!(
+                        "compare text instead:  if s.starts_with(\"{ch}\") {{"
+                    )),
+            );
+            self.push(TokenKind::CharLit(0), start);
+            return;
+        }
+
+        // Multiple characters/escapes inside single quotes (e.g. `'ab'`).
+        let fix = if had_escape {
+            format!("use double quotes `\"{raw_content}\"` for a string, or keep one character")
+        } else {
+            format!("use double quotes `\"{raw_content}\"` for a string")
+        };
+        self.errors.push(
+            SyntaxError::new(format!("`'{raw_content}'` is not one byte"), span)
+                .with_label("a character literal holds one ASCII character or one escape")
+                .with_fix(fix),
+        );
+        self.push(TokenKind::CharLit(byte_val.unwrap_or(0)), start);
     }
 
     fn lex_string(&mut self, continuing_interp: bool) {

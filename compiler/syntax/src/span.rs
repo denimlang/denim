@@ -62,6 +62,14 @@ impl DiagnosticKind {
     }
 }
 
+/// A single machine-applicable edit that is the ONLY fix for an error and cannot change behaviour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SafeFix {
+    pub span: Span,
+    pub replacement: String,
+    pub description: String,
+}
+
 /// A lexing or parsing diagnostic with source spans, optional context notes, and a suggested fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxError {
@@ -72,6 +80,7 @@ pub struct SyntaxError {
     pub secondary: Option<(Span, String)>,
     pub notes: Vec<String>,
     pub fix: Option<String>,
+    pub safe_fix: Option<SafeFix>,
 }
 
 impl SyntaxError {
@@ -86,6 +95,7 @@ impl SyntaxError {
             secondary: None,
             notes: Vec::new(),
             fix: None,
+            safe_fix: None,
         }
     }
 
@@ -100,6 +110,7 @@ impl SyntaxError {
             secondary: None,
             notes: Vec::new(),
             fix: None,
+            safe_fix: None,
         }
     }
 
@@ -114,6 +125,7 @@ impl SyntaxError {
             secondary: None,
             notes: Vec::new(),
             fix: None,
+            safe_fix: None,
         }
     }
 
@@ -168,6 +180,22 @@ impl SyntaxError {
     #[must_use]
     pub fn with_fix(mut self, fix: impl Into<String>) -> Self {
         self.fix = Some(fix.into());
+        self
+    }
+
+    /// Attaches a machine-applicable safe fix (`proto fix`) when this is the sole behaviour-preserving fix.
+    #[must_use]
+    pub fn with_safe_fix(
+        mut self,
+        span: Span,
+        replacement: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        self.safe_fix = Some(SafeFix {
+            span,
+            replacement: replacement.into(),
+            description: description.into(),
+        });
         self
     }
 

@@ -370,3 +370,272 @@ loop_idx.pk: 4 checks, 3 proved, 1 runs at runtime
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn proto_fmt_exp15_commas_preserves_layout_and_is_idempotent() {
+    let dir = std::env::temp_dir().join(format!("proto-driver-fmt-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("create temp dir");
+
+    let path = dir.join("fmt_demo.pk");
+    let before = "\
+// Keep header comment
+
+struct Point {
+    x: int, // inline comment
+    y: int,
+}
+
+enum Kind {
+    Empty,
+    Pair(
+        a: int,
+        b: int,
+    ),
+}
+
+fn sum(
+    a: int,
+    b: int,
+) -> int {
+    return a + b
+}
+
+fn main(env: Env) {
+    p := Point{
+        x: 1,
+        y: 2 // keep comment
+    }
+    xs := [
+        p.x,
+        p.y
+    ]
+    res := sum(
+        xs[0],
+        xs[1]
+    )
+    k := Kind.Pair(1, 2)
+    _ := k
+    env.out.print(\"{res}\")
+}
+";
+    let expected = "\
+// Keep header comment
+
+struct Point {
+    x: int // inline comment
+    y: int
+}
+
+enum Kind {
+    Empty
+    Pair(
+        a: int
+        b: int
+    )
+}
+
+fn sum(
+    a: int
+    b: int
+) -> int {
+    return a + b
+}
+
+fn main(env: Env) {
+    p := Point{
+        x: 1,
+        y: 2, // keep comment
+    }
+    xs := [
+        p.x,
+        p.y,
+    ]
+    res := sum(
+        xs[0],
+        xs[1],
+    )
+    k := Kind.Pair(1, 2)
+    _ := k
+    env.out.print(\"{res}\")
+}
+";
+    fs::write(&path, before).expect("write fmt_demo.pk");
+
+    let first = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .current_dir(&dir)
+        .args(["fmt", "fmt_demo.pk"])
+        .output()
+        .expect("invoke proto fmt");
+    assert!(
+        first.status.success(),
+        "proto fmt failed: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let after_first = fs::read_to_string(&path).expect("read formatted file");
+    assert_eq!(after_first, expected);
+
+    // Idempotency: running `proto fmt` a second time makes zero changes.
+    let second = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .current_dir(&dir)
+        .args(["fmt", "fmt_demo.pk"])
+        .output()
+        .expect("invoke proto fmt twice");
+    assert!(second.status.success());
+    let after_second = fs::read_to_string(&path).expect("read second formatted file");
+    assert_eq!(after_second, after_first);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn proto_fix_applies_only_safe_single_fixes_and_preserves_run_output() {
+    if !clang_available() {
+        eprintln!("skipping `proto fix` e2e test: clang not found");
+        return;
+    }
+
+    let dir = std::env::temp_dir().join(format!("proto-driver-fix-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("create temp dir");
+
+    // 1. Safe fixes: missing commas between values + unused local turned into `_`.
+    let path = dir.join("fix_me.pk");
+    let broken = "\
+struct Pair {
+    a: int
+    b: int
+}
+
+fn add(x: int, y: int) -> int {
+    return x + y
+}
+
+fn main(env: Env) {
+    unused := 99
+    p := Pair{
+        a: 10
+        b: 20
+    }
+    xs := [
+        p.a
+        p.b
+    ]
+    total := add(
+        xs[0]
+        xs[1]
+    )
+    env.out.print(\"{total}\")
+}
+";
+    fs::write(&path, broken).expect("write fix_me.pk");
+
+    let fix_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .current_dir(&dir)
+        .args(["fix", "fix_me.pk"])
+        .output()
+        .expect("invoke proto fix");
+    assert!(
+        fix_out.status.success(),
+        "proto fix failed: {}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&fix_out.stdout);
+    assert!(stdout.contains("fix_me.pk:13: added \",\""), "{stdout}");
+    assert!(stdout.contains("fix_me.pk:17: added \",\""), "{stdout}");
+    assert!(stdout.contains("fix_me.pk:21: added \",\""), "{stdout}");
+    assert!(stdout.contains("fix_me.pk:11: renamed `unused` to `_`"), "{stdout}");
+
+    // Running the fixed program produces the exact expected output.
+    let run_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .current_dir(&dir)
+        .args(["run", "fix_me.pk"])
+        .output()
+        .expect("invoke proto run on fixed file");
+    assert!(
+        run_out.status.success(),
+        "proto run after fix failed:\n{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "30\n");
+
+    // Running `proto fix` again makes no further changes.
+    let second = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .current_dir(&dir)
+        .args(["fix", "fix_me.pk"])
+        .output()
+        .expect("invoke proto fix second time");
+    assert!(second.status.success());
+    assert_eq!(String::from_utf8_lossy(&second.stdout), "");
+
+    // 2. Multi-option error (missing enum field) MUST NOT be auto-fixed.
+    let multi_path = dir.join("multi_opt.pk");
+    let multi_src = "\
+enum Mode {
+    Fast
+    Slow
+}
+struct S {
+    mode: Mode
+}
+fn main() {
+    s := S{}
+    _ := s
+}
+";
+    fs::write(&multi_path, multi_src).expect("write multi_opt.pk");
+    let multi_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .current_dir(&dir)
+        .args(["fix", "multi_opt.pk"])
+        .output()
+        .expect("invoke proto fix on multi-option error");
+    assert!(multi_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&multi_out.stdout), "");
+    assert_eq!(
+        fs::read_to_string(&multi_path).expect("read multi_opt.pk"),
+        multi_src
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stm14_switch_range_proves_all_checks() {
+    let dir = std::env::temp_dir().join(format!("proto-driver-stm14-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("create temp dir");
+
+    let path = dir.join("digit.pk");
+    let src = "\
+fn lookup_digit(c: u8) -> int {
+    table := [0, 10, 20, 30, 40, 50, 60, 70, 80, 90]
+    switch c {
+    case '0'..='9':
+        idx := int(c - '0')
+        return table[idx]
+    default:
+        return 0
+    }
+}
+
+fn main(env: Env) {
+    env.out.print(\"{lookup_digit('7')}\")
+}
+";
+    fs::write(&path, src).expect("write digit.pk");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .current_dir(&dir)
+        .args(["check", "digit.pk"])
+        .output()
+        .expect("invoke proto check digit.pk");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("0 run at runtime"),
+        "expected all checks proved inside case '0'..='9': {stdout}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

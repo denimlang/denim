@@ -1,0 +1,18 @@
+// expect: 97 10 9 13 0 92 39 127 255 7 3
+const ESC: u8 = '\x1B'
+
+fn main(env: Env) {
+    a := u8('a')
+    nl := '\n'
+    tab := '\t'
+    cr := '\r'
+    nul := '\0'
+    bs := '\\'
+    sq := '\''
+    hi := u8('\x7F')
+    ff := w8('\xFF')
+    digit := u8('7') - '0'
+    arr := ['x', 'y', 'z']
+    _ := ESC
+    env.out.print("{a} {nl} {tab} {cr} {nul} {bs} {sq} {hi} {ff} {digit} {arr.len}")
+}

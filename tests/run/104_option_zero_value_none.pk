@@ -1,0 +1,25 @@
+// expect: true true true true true
+enum Mode {
+    Fast
+    Slow
+}
+
+struct Node {
+    value: int
+    next: Option[int]
+    mode: Option[Mode]
+}
+
+fn main(env: Env) {
+    a := Node{}
+    b := Node{ value: 5 }
+    c := Option[int]{}
+    d := [3]Option[Mode]{}
+    e := [2]Node{}
+    r1 := a.next == None
+    r2 := a.mode == None
+    r3 := b.value == 5 && b.next == None
+    r4 := c == None && d[1] == None
+    r5 := e[0].mode == None && e[1].next == None
+    env.out.print("{r1} {r2} {r3} {r4} {r5}")
+}

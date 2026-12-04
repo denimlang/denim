@@ -1,0 +1,6 @@
+// error-line: 4
+// error-contains: invalid hex escape in character literal
+fn main() {
+    x := '\x1'
+    _ := x
+}

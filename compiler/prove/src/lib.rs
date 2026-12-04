@@ -11,11 +11,14 @@
 mod analyze;
 mod check;
 mod domain;
+mod summary;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use proto_mir::{CheckKind, MirModule, MirStmt, Span, TypeOwner};
 use proto_sema::FnId;
+
+pub use summary::{FnSummary, ParamNeed, ParamWriteEffect, ReachableSummary};
 
 /// Aggregated check counts (proved vs runtime).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -141,9 +144,18 @@ pub fn collect_reachable_fns(mir: &MirModule, entry: FnId) -> HashSet<FnId> {
     reachable
 }
 
-/// Runs the Layer 1 prover over every function in `mir`, marking provably safe
-/// `MirStmt::Check` nodes as `proved = true` in place.
+/// Runs the Layer 1 prover over every function in `mir` in bottom-up SCC order
+/// (CHK-13 private function summaries), marking provably safe `MirStmt::Check`
+/// nodes as `proved = true` in place.
 pub fn prove_module(mir: &mut MirModule) -> ProofSummary {
+    prove_module_with_summaries(mir).0
+}
+
+/// Runs the Layer 1 prover over `mir` and returns both the [`ProofSummary`] and
+/// the computed per-function Layer 1 [`FnSummary`] map (for inspection & testing).
+pub fn prove_module_with_summaries(
+    mir: &mut MirModule,
+) -> (ProofSummary, BTreeMap<usize, FnSummary>) {
     let fn_names: Vec<String> = mir
         .functions
         .iter()
@@ -154,27 +166,127 @@ pub fn prove_module(mir: &mut MirModule) -> ProofSummary {
         })
         .collect();
 
-    // Clone lightweight metadata snapshot? Actually `analyze::prove_fn` only reads
-    // `structs`, `enums`, `consts` from `MirModule`, while mutating one `MirFn` at a time.
-    // Split borrow by temporarily taking `functions` out of `mir`.
+    // Split borrow by temporarily taking `functions` out of `mir` while `analyze` reads
+    // `structs`, `enums`, `consts`, and `entry_fn` from `mir`.
     let mut functions = std::mem::take(&mut mir.functions);
+    let sccs = summary::compute_call_sccs(&functions);
+    let mut summaries: BTreeMap<usize, FnSummary> = BTreeMap::new();
+    let mut entries_by_fn: Vec<Vec<CheckReportEntry>> = vec![Vec::new(); functions.len()];
+    let entry_fn = mir.entry_fn;
+
+    for scc in sccs {
+        if !scc.is_cyclic {
+            let idx = scc.members[0];
+            let (in_states, fn_sum) = analyze::analyze_fn(mir, &functions[idx], &summaries);
+            entries_by_fn[idx] = analyze::discharge_fn(
+                mir,
+                fn_names[idx].clone(),
+                &mut functions[idx],
+                &in_states,
+                &summaries,
+            );
+            if entry_fn != Some(functions[idx].id) {
+                summaries.insert(functions[idx].id.0, fn_sum);
+            }
+            continue;
+        }
+
+        // Cyclic SCC (self-recursion or mutual recursion):
+        // Pass 1 (S_0 = Bottom): discover base-case summaries.
+        for &idx in &scc.members {
+            summaries.insert(functions[idx].id.0, FnSummary::Bottom);
+        }
+        let s1: Vec<FnSummary> = scc
+            .members
+            .iter()
+            .map(|&idx| analyze::analyze_fn(mir, &functions[idx], &summaries).1)
+            .collect();
+
+        // Pass 2 (evaluate with S_1, then apply 1 round of widening S_w = S_1 ∇ S_2).
+        for (&idx, sum) in scc.members.iter().zip(&s1) {
+            summaries.insert(functions[idx].id.0, sum.clone());
+        }
+        let s2: Vec<FnSummary> = scc
+            .members
+            .iter()
+            .map(|&idx| analyze::analyze_fn(mir, &functions[idx], &summaries).1)
+            .collect();
+        let sw: Vec<FnSummary> = scc
+            .members
+            .iter()
+            .zip(s1.iter().zip(&s2))
+            .map(|(&idx, (a, b))| a.widen(b, &functions[idx], mir))
+            .collect();
+        for (&idx, sum) in scc.members.iter().zip(&sw) {
+            summaries.insert(functions[idx].id.0, sum.clone());
+        }
+
+        // Pass 3 (inductive post-fixpoint verification: F(S_w) ⊑ S_w for all SCC members).
+        let pass3: Vec<(Vec<domain::AbsState>, FnSummary)> = scc
+            .members
+            .iter()
+            .map(|&idx| analyze::analyze_fn(mir, &functions[idx], &summaries))
+            .collect();
+        let all_verified = scc
+            .members
+            .iter()
+            .zip(pass3.iter().zip(&sw))
+            .all(|(&idx, ((_, s_check), s_widen))| {
+                s_check.is_subset_of(s_widen, &functions[idx], mir)
+            });
+
+        if all_verified {
+            for (&idx, (in_states, _)) in scc.members.iter().zip(&pass3) {
+                entries_by_fn[idx] = analyze::discharge_fn(
+                    mir,
+                    fn_names[idx].clone(),
+                    &mut functions[idx],
+                    in_states,
+                    &summaries,
+                );
+            }
+        } else {
+            // Did not stabilize soundly in 1 widening round: fall back to unconstrained `Top`.
+            for &idx in &scc.members {
+                summaries.insert(functions[idx].id.0, FnSummary::top(&functions[idx]));
+            }
+            for &idx in &scc.members {
+                let (in_states, _) = analyze::analyze_fn(mir, &functions[idx], &summaries);
+                entries_by_fn[idx] = analyze::discharge_fn(
+                    mir,
+                    fn_names[idx].clone(),
+                    &mut functions[idx],
+                    &in_states,
+                    &summaries,
+                );
+            }
+        }
+
+        if let Some(eid) = entry_fn {
+            summaries.remove(&eid.0);
+        }
+    }
+
+    mir.functions = functions;
+
     let mut entries = Vec::new();
-    for (func, fn_name) in functions.iter_mut().zip(fn_names) {
-        let fn_entries = analyze::prove_fn(mir, fn_name, func);
+    for fn_entries in entries_by_fn {
         entries.extend(fn_entries);
     }
-    mir.functions = functions;
 
     let total_checks = entries.len();
     let proved_checks = entries.iter().filter(|e| e.proved).count();
     let runtime_checks = total_checks - proved_checks;
 
-    ProofSummary {
-        total_checks,
-        proved_checks,
-        runtime_checks,
-        entries,
-    }
+    (
+        ProofSummary {
+            total_checks,
+            proved_checks,
+            runtime_checks,
+            entries,
+        },
+        summaries,
+    )
 }
 
 #[cfg(test)]

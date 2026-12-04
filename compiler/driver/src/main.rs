@@ -19,10 +19,11 @@ commands:
   test    run tests (--sim runs under the simulator)
   check   type-check and prove a source file (`proto check file.pk`)
   report  list unproved runtime checks (`proto report [--short] file.pk[:line:col]`)
-  fmt     format source files
+  fmt     format source files (`proto fmt file.pk ...`)
+  fix     apply safe single-option fixes (`proto fix file.pk ...`)
   add     add a dependency";
 
-const UNIMPLEMENTED: [&str; 4] = ["new", "test", "fmt", "add"];
+const UNIMPLEMENTED: [&str; 3] = ["new", "test", "add"];
 
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -49,6 +50,8 @@ fn main() -> ExitCode {
             cmd_check(Path::new(path))
         }
         Some("report") => cmd_report(&args[1..]),
+        Some("fmt") => cmd_fmt(&args[1..]),
+        Some("fix") => cmd_fix(&args[1..]),
         Some(c) if UNIMPLEMENTED.contains(&c) => {
             eprintln!("proto: `{c}` is not implemented yet");
             ExitCode::from(2)
@@ -454,6 +457,120 @@ fn cmd_run(path: &Path) -> ExitCode {
 
     let _ = fs::remove_dir_all(&tmp_dir);
     exit
+}
+
+fn cmd_fmt(args: &[String]) -> ExitCode {
+    if args.is_empty() {
+        eprintln!("proto fmt: missing source file\n\nusage: proto fmt <file.pk> ...");
+        return ExitCode::from(2);
+    }
+    let mut had_error = false;
+    for raw in args {
+        let path = Path::new(raw);
+        let source = match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("proto fmt: cannot read `{}`: {e}", path.display());
+                had_error = true;
+                continue;
+            }
+        };
+        match proto_syntax::format_source(&source) {
+            Ok(formatted) => {
+                if formatted != source
+                    && let Err(e) = fs::write(path, formatted)
+                {
+                    eprintln!("proto fmt: cannot write `{}`: {e}", path.display());
+                    had_error = true;
+                }
+            }
+            Err(errors) => {
+                let file_name = path.display().to_string();
+                eprint!("{}", proto_syntax::render_errors(&file_name, &source, &errors));
+                had_error = true;
+            }
+        }
+    }
+    if had_error {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn cmd_fix(args: &[String]) -> ExitCode {
+    if args.is_empty() {
+        eprintln!("proto fix: missing source file\n\nusage: proto fix <file.pk> ...");
+        return ExitCode::from(2);
+    }
+    let mut had_error = false;
+    for raw in args {
+        let path = Path::new(raw);
+        let original = match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("proto fix: cannot read `{}`: {e}", path.display());
+                had_error = true;
+                continue;
+            }
+        };
+        let label = display_target(path);
+        let mut current = original.clone();
+        let mut applied_lines: Vec<(u32, String)> = Vec::new();
+
+        for _pass in 0..4 {
+            let checked = proto_sema::check(&current);
+            let mut fixes: Vec<proto_syntax::SafeFix> = checked
+                .errors
+                .into_iter()
+                .filter_map(|e| e.safe_fix)
+                .collect();
+            if fixes.is_empty() {
+                break;
+            }
+            fixes.sort_by_key(|f| (f.span.start, f.span.end));
+
+            // Keep only non-overlapping edits within bounds of `current`.
+            let mut selected: Vec<proto_syntax::SafeFix> = Vec::new();
+            let mut last_end = 0usize;
+            for f in fixes {
+                if f.span.start <= f.span.end
+                    && f.span.end <= current.len()
+                    && (selected.is_empty() || f.span.start >= last_end)
+                {
+                    last_end = f.span.end;
+                    selected.push(f);
+                }
+            }
+            if selected.is_empty() {
+                break;
+            }
+
+            for f in &selected {
+                let (line, _) = line_col_of(&current, f.span.start);
+                applied_lines.push((line, f.description.clone()));
+            }
+            for f in selected.into_iter().rev() {
+                current.replace_range(f.span.start..f.span.end, &f.replacement);
+            }
+        }
+
+        if current != original {
+            if let Err(e) = fs::write(path, &current) {
+                eprintln!("proto fix: cannot write `{}`: {e}", path.display());
+                had_error = true;
+                continue;
+            }
+            for (line, desc) in applied_lines {
+                println!("{label}:{line}: {desc}");
+            }
+        }
+    }
+    if had_error {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 fn compile_c_with_clang(cmd_name: &str, c_path: &Path, bin_path: &Path) -> Result<(), ExitCode> {

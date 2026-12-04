@@ -421,9 +421,15 @@ fn lower_const_expr(expr: &HirExpr, ty: &MirType, all_consts: &[HirConst]) -> Mi
     }
 }
 
+#[derive(Clone, Copy)]
 struct LoopTargets {
     break_bb: BlockId,
     continue_bb: BlockId,
+    defer_scope_depth: usize,
+}
+
+struct DeferScope {
+    defers: Vec<HirBlock>,
 }
 
 struct FnBuilder<'a> {
@@ -445,6 +451,7 @@ struct FnBuilder<'a> {
     current_bb: BlockId,
     terminated: bool,
     loop_stack: Vec<LoopTargets>,
+    defer_scopes: Vec<DeferScope>,
     temp_counter: usize,
     current_line: u32,
 }
@@ -476,6 +483,7 @@ impl<'a> FnBuilder<'a> {
             current_bb: BlockId(0),
             terminated: false,
             loop_stack: Vec::new(),
+            defer_scopes: Vec::new(),
             temp_counter: 0,
             current_line: 0,
         };
@@ -797,12 +805,51 @@ impl<'a> FnBuilder<'a> {
     }
 
     fn lower_block(&mut self, block: &HirBlock, hir_fn: &HirFn) {
+        self.defer_scopes.push(DeferScope { defers: Vec::new() });
         for stmt in &block.stmts {
             if self.terminated {
                 break;
             }
             self.lower_stmt(stmt, hir_fn);
         }
+        let scope = self
+            .defer_scopes
+            .pop()
+            .expect("defer_scopes push/pop balanced");
+        if !self.terminated && !scope.defers.is_empty() {
+            let defers: Vec<HirBlock> = scope.defers.into_iter().rev().collect();
+            self.run_defer_blocks(&defers, hir_fn);
+        }
+    }
+
+    fn has_any_defers(&self) -> bool {
+        self.defer_scopes.iter().any(|s| !s.defers.is_empty())
+    }
+
+    fn collect_defers_from(&self, start_depth: usize) -> Vec<HirBlock> {
+        let mut out = Vec::new();
+        for scope in self.defer_scopes[start_depth..].iter().rev() {
+            for blk in scope.defers.iter().rev() {
+                out.push(blk.clone());
+            }
+        }
+        out
+    }
+
+    fn run_defer_blocks(&mut self, defers: &[HirBlock], hir_fn: &HirFn) {
+        if defers.is_empty() || self.terminated {
+            return;
+        }
+        let saved_scopes = std::mem::take(&mut self.defer_scopes);
+        let saved_loops = std::mem::take(&mut self.loop_stack);
+        for blk in defers {
+            if self.terminated {
+                break;
+            }
+            self.lower_block(blk, hir_fn);
+        }
+        self.loop_stack = saved_loops;
+        self.defer_scopes = saved_scopes;
     }
 
     fn lower_stmt(&mut self, stmt: &HirStmt, hir_fn: &HirFn) {
@@ -906,6 +953,7 @@ impl<'a> FnBuilder<'a> {
                     self.loop_stack.push(LoopTargets {
                         break_bb: exit_bb,
                         continue_bb: header_bb,
+                        defer_scope_depth: self.defer_scopes.len(),
                     });
                     self.lower_block(body, hir_fn);
                     self.loop_stack.pop();
@@ -932,6 +980,7 @@ impl<'a> FnBuilder<'a> {
                     self.loop_stack.push(LoopTargets {
                         break_bb: exit_bb,
                         continue_bb: header_bb,
+                        defer_scope_depth: self.defer_scopes.len(),
                     });
                     self.lower_block(body, hir_fn);
                     self.loop_stack.pop();
@@ -1000,6 +1049,7 @@ impl<'a> FnBuilder<'a> {
                     self.loop_stack.push(LoopTargets {
                         break_bb: exit_bb,
                         continue_bb: step_bb,
+                        defer_scope_depth: self.defer_scopes.len(),
                     });
                     self.lower_block(body, hir_fn);
                     self.loop_stack.pop();
@@ -1154,6 +1204,7 @@ impl<'a> FnBuilder<'a> {
                     self.loop_stack.push(LoopTargets {
                         break_bb: exit_bb,
                         continue_bb: step_bb,
+                        defer_scope_depth: self.defer_scopes.len(),
                     });
                     self.lower_block(body, hir_fn);
                     self.loop_stack.pop();
@@ -1178,22 +1229,48 @@ impl<'a> FnBuilder<'a> {
             HirStmtKind::Switch(sw) => {
                 self.lower_switch(sw, None, hir_fn);
             }
+            HirStmtKind::Defer(blk) => {
+                if let Some(scope) = self.defer_scopes.last_mut() {
+                    scope.defers.push(blk.clone());
+                }
+            }
             HirStmtKind::Return(opt_expr) => {
-                let op = opt_expr
+                let mut op = opt_expr
                     .as_ref()
                     .map(|e| self.lower_expr_operand(e, hir_fn));
-                self.terminate(Terminator::Return(op));
+                if !self.terminated && self.has_any_defers() {
+                    // Evaluate return value BEFORE running defers so defer mutations
+                    // cannot overwrite the returned value.
+                    if let Some(val) = op.take() {
+                        let ret_ty = self.return_type.clone();
+                        let ret_tmp = self.alloc_temp(ret_ty.clone());
+                        let place = Place::local(ret_tmp, ret_ty);
+                        self.emit_assign(place.clone(), Rvalue::Use(val));
+                        op = Some(Operand::Copy(place));
+                    }
+                    let defers = self.collect_defers_from(0);
+                    self.run_defer_blocks(&defers, hir_fn);
+                }
+                if !self.terminated {
+                    self.terminate(Terminator::Return(op));
+                }
             }
             HirStmtKind::Break => {
-                if let Some(targets) = self.loop_stack.last() {
-                    let target = targets.break_bb;
-                    self.terminate(Terminator::Goto(target));
+                if let Some(targets) = self.loop_stack.last().copied() {
+                    let defers = self.collect_defers_from(targets.defer_scope_depth);
+                    self.run_defer_blocks(&defers, hir_fn);
+                    if !self.terminated {
+                        self.terminate(Terminator::Goto(targets.break_bb));
+                    }
                 }
             }
             HirStmtKind::Continue => {
-                if let Some(targets) = self.loop_stack.last() {
-                    let target = targets.continue_bb;
-                    self.terminate(Terminator::Goto(target));
+                if let Some(targets) = self.loop_stack.last().copied() {
+                    let defers = self.collect_defers_from(targets.defer_scope_depth);
+                    self.run_defer_blocks(&defers, hir_fn);
+                    if !self.terminated {
+                        self.terminate(Terminator::Goto(targets.continue_bb));
+                    }
                 }
             }
             HirStmtKind::Expr(expr) => {
@@ -1939,9 +2016,15 @@ impl<'a> FnBuilder<'a> {
                         );
                     }
                 }
-                self.terminate(Terminator::Return(Some(Operand::Copy(Place::local(
-                    ret_tmp, ret_ty,
-                )))));
+                if self.has_any_defers() {
+                    let defers = self.collect_defers_from(0);
+                    self.run_defer_blocks(&defers, hir_fn);
+                }
+                if !self.terminated {
+                    self.terminate(Terminator::Return(Some(Operand::Copy(Place::local(
+                        ret_tmp, ret_ty,
+                    )))));
+                }
 
                 // Success path: unwrap payload into `dest` (if non-void).
                 self.switch_to(ok_bb);
@@ -2081,13 +2164,19 @@ impl<'a> FnBuilder<'a> {
             let is_last = idx + 1 == sw.cases.len();
             if case.patterns.len() == 1 {
                 let pat = &case.patterns[0];
-                let unconditional = is_last || !pat_needs_test(pat);
+                let need_last_range_fact = is_last && pat_has_int_range(pat);
+                let unconditional = (is_last && !need_last_range_fact) || !pat_needs_test(pat);
                 let next_bb = if unconditional {
                     None
                 } else {
                     let nbb = self.new_block();
                     self.lower_pattern_test(&scrut_place, pat, nbb);
-                    Some(nbb)
+                    if need_last_range_fact {
+                        self.blocks[nbb.0].terminator = Terminator::Unreachable;
+                        None
+                    } else {
+                        Some(nbb)
+                    }
                 };
 
                 self.lower_pattern_bind(&scrut_place, pat, hir_fn, false);
@@ -2116,10 +2205,12 @@ impl<'a> FnBuilder<'a> {
                 let mut fell_through_unconditional = false;
                 for (p_idx, pat) in case.patterns.iter().enumerate() {
                     let is_last_pat = p_idx + 1 == case.patterns.len();
-                    let unconditional = (is_last && is_last_pat) || !pat_needs_test(pat);
+                    let need_last_range_fact = is_last && is_last_pat && pat_has_int_range(pat);
+                    let unconditional =
+                        (is_last && is_last_pat && !need_last_range_fact) || !pat_needs_test(pat);
                     let fail_bb = if unconditional {
                         None
-                    } else if !is_last_pat {
+                    } else if !is_last_pat || need_last_range_fact {
                         Some(self.new_block())
                     } else {
                         next_case_bb
@@ -2127,6 +2218,9 @@ impl<'a> FnBuilder<'a> {
 
                     if let Some(fbb) = fail_bb {
                         self.lower_pattern_test(&scrut_place, pat, fbb);
+                        if need_last_range_fact {
+                            self.blocks[fbb.0].terminator = Terminator::Unreachable;
+                        }
                     }
                     self.lower_pattern_bind(&scrut_place, pat, hir_fn, true);
                     self.terminate(Terminator::Goto(body_bb));
@@ -2172,7 +2266,11 @@ impl<'a> FnBuilder<'a> {
 
     fn prealloc_pattern_bindings(&mut self, pat: &HirPattern, hir_fn: &HirFn) {
         match pat {
-            HirPattern::Wildcard | HirPattern::BoolLit(_) | HirPattern::OptionNone => {}
+            HirPattern::Wildcard
+            | HirPattern::BoolLit(_)
+            | HirPattern::IntRange { .. }
+            | HirPattern::StringLit(_)
+            | HirPattern::OptionNone => {}
             HirPattern::Binding(lid) => {
                 if !self.hir_local_map.contains_key(lid) {
                     let info = &hir_fn.locals[lid.0];
@@ -2224,6 +2322,88 @@ impl<'a> FnBuilder<'a> {
                         lhs: Operand::Copy(place.clone()),
                         rhs: Operand::ConstBool(*b),
                         operand_ty: MirType::Bool,
+                        result_ty: MirType::Bool,
+                    },
+                );
+                let ok_bb = self.new_block();
+                self.terminate_branch(
+                    Operand::Copy(Place::local(cond_id, MirType::Bool)),
+                    ok_bb,
+                    fail_bb,
+                );
+                self.switch_to(ok_bb);
+            }
+            HirPattern::IntRange { lo, hi } => {
+                let int_k = place.ty.as_int().unwrap_or(IntKind::Int);
+                let int_ty = MirType::Int(int_k);
+                if lo == hi {
+                    let cond_id = self.alloc_temp(MirType::Bool);
+                    self.emit_assign(
+                        Place::local(cond_id, MirType::Bool),
+                        Rvalue::Binary {
+                            op: BinaryOp::Eq,
+                            lhs: Operand::Copy(place.clone()),
+                            rhs: Operand::ConstInt(*lo, int_k),
+                            operand_ty: int_ty,
+                            result_ty: MirType::Bool,
+                        },
+                    );
+                    let ok_bb = self.new_block();
+                    self.terminate_branch(
+                        Operand::Copy(Place::local(cond_id, MirType::Bool)),
+                        ok_bb,
+                        fail_bb,
+                    );
+                    self.switch_to(ok_bb);
+                } else {
+                    let ge_id = self.alloc_temp(MirType::Bool);
+                    self.emit_assign(
+                        Place::local(ge_id, MirType::Bool),
+                        Rvalue::Binary {
+                            op: BinaryOp::GtEq,
+                            lhs: Operand::Copy(place.clone()),
+                            rhs: Operand::ConstInt(*lo, int_k),
+                            operand_ty: int_ty.clone(),
+                            result_ty: MirType::Bool,
+                        },
+                    );
+                    let mid_bb = self.new_block();
+                    self.terminate_branch(
+                        Operand::Copy(Place::local(ge_id, MirType::Bool)),
+                        mid_bb,
+                        fail_bb,
+                    );
+                    self.switch_to(mid_bb);
+
+                    let le_id = self.alloc_temp(MirType::Bool);
+                    self.emit_assign(
+                        Place::local(le_id, MirType::Bool),
+                        Rvalue::Binary {
+                            op: BinaryOp::LtEq,
+                            lhs: Operand::Copy(place.clone()),
+                            rhs: Operand::ConstInt(*hi, int_k),
+                            operand_ty: int_ty,
+                            result_ty: MirType::Bool,
+                        },
+                    );
+                    let ok_bb = self.new_block();
+                    self.terminate_branch(
+                        Operand::Copy(Place::local(le_id, MirType::Bool)),
+                        ok_bb,
+                        fail_bb,
+                    );
+                    self.switch_to(ok_bb);
+                }
+            }
+            HirPattern::StringLit(s) => {
+                let cond_id = self.alloc_temp(MirType::Bool);
+                self.emit_assign(
+                    Place::local(cond_id, MirType::Bool),
+                    Rvalue::Binary {
+                        op: BinaryOp::Eq,
+                        lhs: Operand::Copy(place.clone()),
+                        rhs: Operand::ConstString(s.clone()),
+                        operand_ty: MirType::String,
                         result_ty: MirType::Bool,
                     },
                 );
@@ -2358,7 +2538,11 @@ impl<'a> FnBuilder<'a> {
         use_preallocated: bool,
     ) {
         match pat {
-            HirPattern::Wildcard | HirPattern::BoolLit(_) | HirPattern::OptionNone => {}
+            HirPattern::Wildcard
+            | HirPattern::BoolLit(_)
+            | HirPattern::IntRange { .. }
+            | HirPattern::StringLit(_)
+            | HirPattern::OptionNone => {}
             HirPattern::Binding(lid) => {
                 let info = &hir_fn.locals[lid.0];
                 let ty = lower_type(&info.ty);
@@ -2585,9 +2769,27 @@ fn pat_needs_test(pat: &HirPattern) -> bool {
     !matches!(pat, HirPattern::Wildcard | HirPattern::Binding(_))
 }
 
+fn pat_has_int_range(pat: &HirPattern) -> bool {
+    match pat {
+        HirPattern::IntRange { .. } => true,
+        HirPattern::OptionSome(sub) | HirPattern::ResultErr(sub) => pat_has_int_range(sub),
+        HirPattern::ResultOk(opt) => opt.as_deref().is_some_and(pat_has_int_range),
+        HirPattern::EnumVariant { args, .. } => args.iter().any(pat_has_int_range),
+        HirPattern::Wildcard
+        | HirPattern::Binding(_)
+        | HirPattern::BoolLit(_)
+        | HirPattern::StringLit(_)
+        | HirPattern::OptionNone => false,
+    }
+}
+
 fn pat_has_bindings(pat: &HirPattern) -> bool {
     match pat {
-        HirPattern::Wildcard | HirPattern::BoolLit(_) | HirPattern::OptionNone => false,
+        HirPattern::Wildcard
+        | HirPattern::BoolLit(_)
+        | HirPattern::IntRange { .. }
+        | HirPattern::StringLit(_)
+        | HirPattern::OptionNone => false,
         HirPattern::Binding(_) => true,
         HirPattern::OptionSome(sub) | HirPattern::ResultErr(sub) => pat_has_bindings(sub),
         HirPattern::ResultOk(opt) => opt.as_deref().is_some_and(pat_has_bindings),

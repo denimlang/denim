@@ -1,0 +1,29 @@
+// trap: 122_chk13_trap_recursion_oob.pk:20
+// trap-contains: array index out of bounds
+fn ping(n: int) -> int {
+    if n <= 0 {
+        return 0
+    }
+    return pong(n - 1)
+}
+
+fn pong(n: int) -> int {
+    if n <= 0 {
+        return -1
+    }
+    return ping(n - 1)
+}
+
+fn pick(xs: []int, n: int) -> int {
+    idx := ping(n)
+    if idx < xs.len {
+        return xs[idx]
+    }
+    return 0
+}
+
+fn main(env: Env) {
+    arr := [10, 20, 30]
+    v := pick(arr, 1)
+    env.out.print("{v}")
+}

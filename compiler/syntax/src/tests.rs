@@ -1278,9 +1278,7 @@ fn parses_calls_with_mut_args_and_multiline_expressions() {
 
 #[test]
 fn rejects_all_reserved_keywords_as_variable_names() {
-    for kw in [
-        "or", "own", "use", "with", "defer", "unsafe", "enum", "type",
-    ] {
+    for kw in ["or", "own", "use", "with", "unsafe", "enum", "type"] {
         let src = format!("fn f() {{\n    {kw} := 1\n}}\n");
         let rendered = parse_single_error_rendered(&src);
         assert!(
@@ -1693,7 +1691,7 @@ fn main() {
 }
 
 #[test]
-fn snapshot_error_reserved_keyword_defer() {
+fn snapshot_error_keyword_defer_as_var_name() {
     let src = "\
 fn main() {
     defer := 1
@@ -1701,7 +1699,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: `defer` is a reserved keyword and cannot be used as a variable name
+    error: `defer` is a keyword and cannot be used as a variable name
       ┌─ test.nk:2:5
       │
     2 │     defer := 1
@@ -2055,21 +2053,166 @@ fn single_syntax_mistakes_do_not_cascade() {
 
     // Bad pattern in switch case
     let err_switch_pat = parse_single_error_rendered(
-        "fn f(x: Option[int]) {\n    switch x {\n    case 123:\n        return\n    }\n}\n",
+        "fn f(x: Option[int]) {\n    switch x {\n    case +1:\n        return\n    }\n}\n",
     );
     assert!(
-        err_switch_pat.contains("expected a pattern, found `123`"),
+        err_switch_pat.contains("expected a pattern, found `+`"),
         "unexpected:\n{err_switch_pat}"
     );
 
-    // Single quotes give a plain helpful fix
+    // Unclosed character literal gives a plain helpful fix
     let err_sq = parse_single_error_rendered("fn f() {\n    x := 'a\n}\n");
     assert!(
-        err_sq.contains("single quotes are not used"),
+        err_sq.contains("unclosed character literal"),
         "unexpected:\n{err_sq}"
     );
     assert!(
-        err_sq.contains("double quotes"),
+        err_sq.contains("add a closing `'`"),
         "missing fix:\n{err_sq}"
     );
+}
+
+#[test]
+fn lexes_character_literals_and_rejects_non_ascii_utf8() {
+    let src = "fn f() {\n    a := 'a'\n    nl := '\\n'\n    t := '\\t'\n    cr := '\\r'\n    z := '\\0'\n    bs := '\\\\'\n    sq := '\\''\n    hx := '\\x7F'\n}\n";
+    let lexed = lex(src);
+    assert!(lexed.errors.is_empty(), "errors: {:?}", lexed.errors);
+    let chars: Vec<u8> = lexed
+        .tokens
+        .iter()
+        .filter_map(|t| match t.kind {
+            TokenKind::CharLit(b) => Some(b),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chars, vec![b'a', b'\n', b'\t', b'\r', 0, b'\\', b'\'', 0x7F]);
+
+    let non_ascii = parse_single_error_rendered("fn f(c: u8) {\n    if c == 'é' {\n        return\n    }\n}\n");
+    assert!(non_ascii.contains("error: `'é'` is not one byte"), "{non_ascii}");
+    assert!(
+        non_ascii.contains("in UTF-8, é is two bytes (0xC3 0xA9)"),
+        "{non_ascii}"
+    );
+    assert!(
+        non_ascii.contains("fix: compare text instead:  if s.starts_with(\"é\") {"),
+        "{non_ascii}"
+    );
+
+    let empty = parse_single_error_rendered("fn f() {\n    x := ''\n}\n");
+    assert!(empty.contains("empty character literal"), "{empty}");
+
+    let multi = parse_single_error_rendered("fn f() {\n    x := 'ab'\n}\n");
+    assert!(multi.contains("`'ab'` is not one byte"), "{multi}");
+}
+
+#[test]
+fn parses_typed_local_error_with_clear_fix() {
+    let err = parse_single_error_rendered("fn f() {\n    o: Option[int] = Some(9)\n}\n");
+    assert!(
+        err.contains("local variables do not take a type"),
+        "{err}"
+    );
+    assert!(err.contains("fix: write `o := Some(9)`"), "{err}");
+
+    let err_mut = parse_single_error_rendered("fn f() {\n    mut n: int = 1\n}\n");
+    assert!(err_mut.contains("fix: write `mut n := 1`"), "{err_mut}");
+}
+
+#[test]
+fn parses_exp15_newlines_in_decls_and_commas_in_values_with_fmt() {
+    let src = "\
+struct Point {
+    x: int,
+    y: int, // comment
+}
+enum Shape {
+    Point,
+    Rect(
+        w: int,
+        h: int,
+    ),
+}
+fn parse(
+    a: int,
+    b: int,
+) -> Point {
+    xs := [
+        1,
+        2
+    ]
+    _ := xs
+    return Point{
+        x: a,
+        y: b
+    }
+}
+";
+    let formatted = crate::format_source(src).expect("valid source formats");
+    let expected = "\
+struct Point {
+    x: int
+    y: int // comment
+}
+enum Shape {
+    Point
+    Rect(
+        w: int
+        h: int
+    )
+}
+fn parse(
+    a: int
+    b: int
+) -> Point {
+    xs := [
+        1,
+        2,
+    ]
+    _ := xs
+    return Point{
+        x: a,
+        y: b,
+    }
+}
+";
+    assert_eq!(formatted, expected);
+    // Idempotent: formatting a second time changes nothing.
+    let second = crate::format_source(&formatted).expect("formatted source parses");
+    assert_eq!(second, formatted);
+
+    // Missing comma between values attaches a safe_fix.
+    let bad = "fn f() {\n    xs := [\n        1\n        2\n    ]\n}\n";
+    let res = parse(bad);
+    assert_eq!(res.errors.len(), 1);
+    let sf = res.errors[0].safe_fix.as_ref().expect("safe fix");
+    assert_eq!(sf.replacement, ",");
+    assert_eq!(sf.description, "added \",\"");
+}
+
+#[test]
+fn parses_defer_and_stm14_switch_patterns() {
+    let src = "\
+fn f(c: u8, s: string) {
+    defer cleanup()
+    defer {
+        cleanup()
+    }
+    switch c {
+    case '0'..='9', '-':
+        return
+    case 0..10:
+        return
+    default:
+        return
+    }
+    switch s {
+    case \"help\", \"h\":
+        return
+    default:
+        return
+    }
+}
+";
+    let res = parse(src);
+    assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
 }

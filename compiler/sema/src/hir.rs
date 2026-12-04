@@ -150,6 +150,7 @@ pub enum HirStmtKind {
         body: HirBlock,
     },
     Switch(Box<HirSwitch>),
+    Defer(HirBlock),
     Return(Option<HirExpr>),
     Break,
     Continue,
@@ -197,6 +198,10 @@ pub enum HirPattern {
     /// Binds the matched value at this position to `LocalId`.
     Binding(LocalId),
     BoolLit(bool),
+    /// Inclusive integer range (`lo == hi` for a single integer/character constant).
+    IntRange { lo: i128, hi: i128 },
+    /// String constant pattern (`"help"`).
+    StringLit(String),
     EnumVariant {
         enum_id: EnumId,
         variant_idx: usize,

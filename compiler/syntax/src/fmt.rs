@@ -1,0 +1,414 @@
+//! Narrow EXP-15 comma formatter for proto-lang (M2b).
+//!
+//! Enforces only the EXP-15 comma rule while preserving all other layout,
+//! comments, and blank lines verbatim:
+//! - Declarations (struct fields, enum variants and payload fields, function/method
+//!   parameters): drop commas that appear at the end of a line.
+//! - Multi-line value lists (struct literals, array literals, call arguments):
+//!   ensure a trailing comma after the last item when it is followed by a line break.
+
+use crate::ast::{
+    Block, Expr, ExprKind, FnDecl, Item, OrFallback, SourceFile, Stmt, StmtKind, StringPart,
+    SwitchCaseBody, TypeExpr, TypeKind,
+};
+use crate::parser::parse;
+use crate::span::SyntaxError;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Edit {
+    start: usize,
+    end: usize,
+    replacement: &'static str,
+}
+
+/// Formats `source` according to the M2b EXP-15 comma rule.
+///
+/// Returns `Err(errors)` without modifying anything if `source` has syntax errors.
+pub fn format_source(source: &str) -> Result<String, Vec<SyntaxError>> {
+    let parsed = parse(source);
+    if !parsed.errors.is_empty() {
+        return Err(parsed.errors);
+    }
+    Ok(format_parsed(source, &parsed.file))
+}
+
+fn format_parsed(source: &str, file: &SourceFile) -> String {
+    let mut edits = Vec::new();
+    for item in &file.items {
+        collect_item_edits(source, item, &mut edits);
+    }
+    if edits.is_empty() {
+        return source.to_string();
+    }
+    edits.sort_by_key(|e| (e.start, e.end));
+    edits.dedup();
+
+    let mut out = source.to_string();
+    for edit in edits.into_iter().rev() {
+        out.replace_range(edit.start..edit.end, edit.replacement);
+    }
+    out
+}
+
+fn collect_item_edits(source: &str, item: &Item, edits: &mut Vec<Edit>) {
+    match item {
+        Item::Fn(f) => collect_fn_edits(source, f, edits),
+        Item::Impl(imp) => {
+            for m in &imp.methods {
+                collect_fn_edits(source, m, edits);
+            }
+        }
+        Item::Struct(s) => {
+            for field in &s.fields {
+                collect_type_edits(source, &field.ty, edits);
+                if let Some(edit) = drop_line_end_comma(source, field.span.end, s.span.end) {
+                    edits.push(edit);
+                }
+            }
+        }
+        Item::Enum(e) => {
+            for variant in &e.variants {
+                for field in &variant.fields {
+                    collect_type_edits(source, &field.ty, edits);
+                    if let Some(edit) =
+                        drop_line_end_comma(source, field.span.end, variant.span.end)
+                    {
+                        edits.push(edit);
+                    }
+                }
+                if let Some(edit) = drop_line_end_comma(source, variant.span.end, e.span.end) {
+                    edits.push(edit);
+                }
+            }
+        }
+        Item::Const(c) => {
+            if let Some(ty) = &c.ty {
+                collect_type_edits(source, ty, edits);
+            }
+            collect_expr_edits(source, &c.value, edits);
+        }
+    }
+}
+
+fn collect_fn_edits(source: &str, f: &FnDecl, edits: &mut Vec<Edit>) {
+    let header_limit = f.body.span.start;
+    if let Some(recv) = &f.receiver
+        && let Some(edit) = drop_line_end_comma(source, recv.span.end, header_limit)
+    {
+        edits.push(edit);
+    }
+    for param in &f.params {
+        collect_type_edits(source, &param.ty, edits);
+        if let Some(edit) = drop_line_end_comma(source, param.span.end, header_limit) {
+            edits.push(edit);
+        }
+    }
+    if let Some(ret) = &f.return_type {
+        collect_type_edits(source, ret, edits);
+    }
+    collect_block_edits(source, &f.body, edits);
+}
+
+fn collect_type_edits(source: &str, ty: &TypeExpr, edits: &mut Vec<Edit>) {
+    match &ty.kind {
+        TypeKind::Named(_) => {}
+        TypeKind::Generic(g) => {
+            for arg in &g.args {
+                collect_type_edits(source, arg, edits);
+            }
+        }
+        TypeKind::Array { len, elem } => {
+            collect_expr_edits(source, len, edits);
+            collect_type_edits(source, elem, edits);
+        }
+        TypeKind::View { elem } => collect_type_edits(source, elem, edits),
+    }
+}
+
+fn collect_block_edits(source: &str, block: &Block, edits: &mut Vec<Edit>) {
+    for stmt in &block.stmts {
+        collect_stmt_edits(source, stmt, edits);
+    }
+}
+
+fn collect_stmt_edits(source: &str, stmt: &Stmt, edits: &mut Vec<Edit>) {
+    match &stmt.kind {
+        StmtKind::LocalDecl { value, .. } => collect_expr_edits(source, value, edits),
+        StmtKind::Assign { target, value, .. } => {
+            collect_expr_edits(source, target, edits);
+            collect_expr_edits(source, value, edits);
+        }
+        StmtKind::If(if_stmt) => {
+            for br in &if_stmt.branches {
+                collect_expr_edits(source, &br.cond, edits);
+                collect_block_edits(source, &br.body, edits);
+            }
+            if let Some(eb) = &if_stmt.else_block {
+                collect_block_edits(source, eb, edits);
+            }
+        }
+        StmtKind::For(for_stmt) => {
+            match &for_stmt.kind {
+                crate::ast::ForKind::Infinite => {}
+                crate::ast::ForKind::While(cond) => collect_expr_edits(source, cond, edits),
+                crate::ast::ForKind::ForIn { iter, .. } => collect_expr_edits(source, iter, edits),
+            }
+            collect_block_edits(source, &for_stmt.body, edits);
+        }
+        StmtKind::Switch(sw) => {
+            collect_expr_edits(source, &sw.scrutinee, edits);
+            for case in &sw.cases {
+                match &case.body {
+                    SwitchCaseBody::Stmts(blk) => collect_block_edits(source, blk, edits),
+                    SwitchCaseBody::Expr(e) => collect_expr_edits(source, e, edits),
+                }
+            }
+        }
+        StmtKind::Defer(blk) => collect_block_edits(source, blk, edits),
+        StmtKind::Return(Some(e)) | StmtKind::Expr(e) => collect_expr_edits(source, e, edits),
+        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+    }
+}
+
+fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
+    match &expr.kind {
+        ExprKind::IntLit(_)
+        | ExprKind::BoolLit(_)
+        | ExprKind::StringLit(_)
+        | ExprKind::Ident(_)
+        | ExprKind::SelfExpr => {}
+        ExprKind::StringInterp(parts) => {
+            for part in parts {
+                if let StringPart::Expr(e) = part {
+                    collect_expr_edits(source, e, edits);
+                }
+            }
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Group(inner)
+        | ExprKind::Try(inner)
+        | ExprKind::Field { object: inner, .. } => {
+            collect_expr_edits(source, inner, edits);
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            collect_expr_edits(source, lhs, edits);
+            collect_expr_edits(source, rhs, edits);
+        }
+        ExprKind::Range { start, end, .. } => {
+            if let Some(s) = start {
+                collect_expr_edits(source, s, edits);
+            }
+            if let Some(e) = end {
+                collect_expr_edits(source, e, edits);
+            }
+        }
+        ExprKind::Index { object, index } => {
+            collect_expr_edits(source, object, edits);
+            collect_expr_edits(source, index, edits);
+        }
+        ExprKind::Call { callee, args } => {
+            collect_expr_edits(source, callee, edits);
+            for arg in args {
+                collect_expr_edits(source, &arg.value, edits);
+            }
+            if let Some(last) = args.last()
+                && let Some(edit) =
+                    ensure_multiline_trailing_comma(source, last.span.end, expr.span.end)
+            {
+                edits.push(edit);
+            }
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            collect_expr_edits(source, receiver, edits);
+            for arg in args {
+                collect_expr_edits(source, &arg.value, edits);
+            }
+            if let Some(last) = args.last()
+                && let Some(edit) =
+                    ensure_multiline_trailing_comma(source, last.span.end, expr.span.end)
+            {
+                edits.push(edit);
+            }
+        }
+        ExprKind::ArrayLit(elems) => {
+            for elem in elems {
+                collect_expr_edits(source, elem, edits);
+            }
+            if let Some(last) = elems.last()
+                && let Some(edit) =
+                    ensure_multiline_trailing_comma(source, last.span.end, expr.span.end)
+            {
+                edits.push(edit);
+            }
+        }
+        ExprKind::StructLit { ty, fields } => {
+            collect_type_edits(source, ty, edits);
+            for field in fields {
+                collect_expr_edits(source, &field.value, edits);
+            }
+            if let Some(last) = fields.last()
+                && let Some(edit) =
+                    ensure_multiline_trailing_comma(source, last.span.end, expr.span.end)
+            {
+                edits.push(edit);
+            }
+        }
+        ExprKind::If(ie) => {
+            for br in &ie.branches {
+                collect_expr_edits(source, &br.cond, edits);
+                collect_expr_edits(source, &br.value, edits);
+            }
+            collect_expr_edits(source, &ie.else_expr, edits);
+        }
+        ExprKind::Switch(sw) => {
+            collect_expr_edits(source, &sw.scrutinee, edits);
+            for case in &sw.cases {
+                match &case.body {
+                    SwitchCaseBody::Stmts(blk) => collect_block_edits(source, blk, edits),
+                    SwitchCaseBody::Expr(e) => collect_expr_edits(source, e, edits),
+                }
+            }
+        }
+        ExprKind::Or { expr: inner, fallback } => {
+            collect_expr_edits(source, inner, edits);
+            match fallback.as_ref() {
+                OrFallback::Default(def) => collect_expr_edits(source, def, edits),
+                OrFallback::Block { body, .. } => collect_block_edits(source, body, edits),
+            }
+        }
+    }
+}
+
+/// Skips horizontal spaces/tabs and single-line nested block comments `/* ... */`.
+/// Returns `(new_pos, saw_newline_in_comment)`.
+fn skip_same_line_ws_and_comments(bytes: &[u8], mut pos: usize, limit: usize) -> (usize, bool) {
+    while pos < limit {
+        match bytes[pos] {
+            b' ' | b'\t' => pos += 1,
+            b'/' if pos + 1 < limit && bytes[pos + 1] == b'*' => {
+                let start = pos;
+                pos += 2;
+                let mut depth = 1usize;
+                let mut comment_has_nl = false;
+                while pos < limit && depth > 0 {
+                    if pos + 1 < limit && bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+                        depth += 1;
+                        pos += 2;
+                    } else if pos + 1 < limit && bytes[pos] == b'*' && bytes[pos + 1] == b'/' {
+                        depth -= 1;
+                        pos += 2;
+                    } else {
+                        if bytes[pos] == b'\n' || bytes[pos] == b'\r' {
+                            comment_has_nl = true;
+                        }
+                        pos += 1;
+                    }
+                }
+                if comment_has_nl {
+                    return (start, true);
+                }
+            }
+            _ => break,
+        }
+    }
+    (pos, false)
+}
+
+/// If a declaration item ending at `item_end` is followed on the same line by `,` and then
+/// only horizontal whitespace / comments before a line break, returns an edit deleting that `,`.
+fn drop_line_end_comma(source: &str, item_end: usize, limit: usize) -> Option<Edit> {
+    let bytes = source.as_bytes();
+    let limit = limit.min(bytes.len());
+    let (pos, saw_nl) = skip_same_line_ws_and_comments(bytes, item_end, limit);
+    if saw_nl || pos >= limit || bytes[pos] != b',' {
+        return None;
+    }
+    let comma_pos = pos;
+    let (after, comment_has_nl) = skip_same_line_ws_and_comments(bytes, comma_pos + 1, limit);
+    if comment_has_nl {
+        return Some(Edit {
+            start: comma_pos,
+            end: comma_pos + 1,
+            replacement: "",
+        });
+    }
+    if after < limit {
+        if bytes[after] == b'\n' || bytes[after] == b'\r' {
+            return Some(Edit {
+                start: comma_pos,
+                end: comma_pos + 1,
+                replacement: "",
+            });
+        }
+        if after + 1 < limit && bytes[after] == b'/' && bytes[after + 1] == b'/' {
+            // Line comment runs to end of line, so the comma precedes the line end.
+            return Some(Edit {
+                start: comma_pos,
+                end: comma_pos + 1,
+                replacement: "",
+            });
+        }
+    }
+    None
+}
+
+/// If a value list's last item (ending at `last_end`) has no comma before the closing
+/// delimiter at `container_end - 1` and crosses at least one line break before that closer,
+/// returns an edit inserting `,` immediately at `last_end`.
+fn ensure_multiline_trailing_comma(
+    source: &str,
+    last_end: usize,
+    container_end: usize,
+) -> Option<Edit> {
+    let bytes = source.as_bytes();
+    let limit = container_end.saturating_sub(1).min(bytes.len());
+    if last_end >= limit {
+        return None;
+    }
+    let mut pos = last_end;
+    let mut saw_newline = false;
+    while pos < limit {
+        match bytes[pos] {
+            b',' => return None,
+            b' ' | b'\t' => pos += 1,
+            b'\n' | b'\r' => {
+                saw_newline = true;
+                pos += 1;
+            }
+            b'/' if pos + 1 < limit && bytes[pos + 1] == b'/' => {
+                pos += 2;
+                while pos < limit && bytes[pos] != b'\n' && bytes[pos] != b'\r' {
+                    pos += 1;
+                }
+            }
+            b'/' if pos + 1 < limit && bytes[pos + 1] == b'*' => {
+                pos += 2;
+                let mut depth = 1usize;
+                while pos < limit && depth > 0 {
+                    if pos + 1 < limit && bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+                        depth += 1;
+                        pos += 2;
+                    } else if pos + 1 < limit && bytes[pos] == b'*' && bytes[pos + 1] == b'/' {
+                        depth -= 1;
+                        pos += 2;
+                    } else {
+                        if bytes[pos] == b'\n' || bytes[pos] == b'\r' {
+                            saw_newline = true;
+                        }
+                        pos += 1;
+                    }
+                }
+            }
+            _ => pos += 1,
+        }
+    }
+    if saw_newline {
+        Some(Edit {
+            start: last_end,
+            end: last_end,
+            replacement: ",",
+        })
+    } else {
+        None
+    }
+}

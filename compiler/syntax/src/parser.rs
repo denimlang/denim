@@ -64,6 +64,13 @@ impl<'a> Parser<'a> {
         self.source.get(span.start..span.end).unwrap_or("")
     }
 
+    fn has_newline_between(&self, prev_end: usize, next_start: usize) -> bool {
+        if prev_end > next_start || next_start > self.source.len() {
+            return false;
+        }
+        self.source[prev_end..next_start].contains(['\n', '\r'])
+    }
+
     fn current(&self) -> &Token {
         self.tokens
             .get(self.pos)
@@ -565,7 +572,7 @@ impl<'a> Parser<'a> {
                 self.at(&TokenKind::Mut) && matches!(self.peek_kind_at(1), TokenKind::SelfKw);
             let is_self = self.at(&TokenKind::SelfKw);
 
-            if is_self || is_mut_self {
+            let item_end = if is_self || is_mut_self {
                 let start = self.current().span.start;
                 let mutable = self.eat_span(&TokenKind::Mut).is_some();
                 let self_span = self.advance_span();
@@ -589,6 +596,7 @@ impl<'a> Parser<'a> {
                         span: recv_span,
                     });
                 }
+                recv_span.end
             } else {
                 let start = self.current().span.start;
                 let mutable = self.eat_span(&TokenKind::Mut).is_some();
@@ -611,12 +619,19 @@ impl<'a> Parser<'a> {
                     ty,
                     span,
                 });
-            }
+                span.end
+            };
 
             first = false;
-            if self.eat_span(&TokenKind::Comma).is_none() {
-                break;
+            if self.eat_span(&TokenKind::Comma).is_some() {
+                continue;
             }
+            if !self.at(&TokenKind::RParen)
+                && self.has_newline_between(item_end, self.current().span.start)
+            {
+                continue;
+            }
+            break;
         }
 
         if had_error {
@@ -774,9 +789,15 @@ impl<'a> Parser<'a> {
                         ty: fty,
                         span: fspan,
                     });
-                    if self.eat_span(&TokenKind::Comma).is_none() {
-                        break;
+                    if self.eat_span(&TokenKind::Comma).is_some() {
+                        continue;
                     }
+                    if !self.at(&TokenKind::RParen)
+                        && self.has_newline_between(fspan.end, self.current().span.start)
+                    {
+                        continue;
+                    }
+                    break;
                 }
                 if payload_err {
                     while !matches!(
@@ -1120,6 +1141,7 @@ impl<'a> Parser<'a> {
                 }
             }),
             TokenKind::Switch => self.parse_switch_stmt(),
+            TokenKind::Defer => self.parse_defer_stmt(),
             TokenKind::Ident(s) if s == "match" && self.looks_like_match() => {
                 self.report_match_replaced();
                 None
@@ -1223,6 +1245,10 @@ impl<'a> Parser<'a> {
                     span,
                 })
             }
+            TokenKind::Ident(_) if matches!(self.peek_kind_at(1), TokenKind::Colon) => {
+                self.report_typed_local_decl(None, false);
+                None
+            }
             kind if is_reserved_keyword(kind) => {
                 self.report_reserved_keyword_stmt();
                 None
@@ -1295,6 +1321,12 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     fn parse_mut_local_decl(&mut self) -> Option<Stmt> {
         let kw = self.advance_span();
+        if matches!(self.peek_kind(), TokenKind::Ident(_))
+            && matches!(self.peek_kind_at(1), TokenKind::Colon)
+        {
+            self.report_typed_local_decl(Some(kw), true);
+            return None;
+        }
         let name = self.expect_ident("a variable name after `mut`")?;
         if self.at(&TokenKind::Eq) {
             let eq_span = self.advance_span();
@@ -1323,6 +1355,111 @@ impl<'a> Parser<'a> {
                 name,
                 value,
             },
+            span,
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_typed_local_decl(&mut self, mut_span: Option<Span>, is_mut: bool) {
+        let name_span = self.advance_span();
+        let name_text = self.slice(name_span).to_string();
+        let start = mut_span.map_or(name_span.start, |s| s.start);
+        let _ = self.eat_span(&TokenKind::Colon);
+        let err_before = self.errors.len();
+        let ty_end = self.parse_type().map_or(name_span.end, |t| t.span.end);
+        self.errors.truncate(err_before);
+        let mut full_end = ty_end;
+        let val_text = if self.eat_span(&TokenKind::Eq).is_some()
+            || self.eat_span(&TokenKind::ColonEq).is_some()
+        {
+            let val_start = self.current().span.start;
+            let mut val_end = val_start;
+            let mut paren = 0usize;
+            let mut bracket = 0usize;
+            let mut brace = 0usize;
+            while !self.at_eof() {
+                match self.peek_kind() {
+                    TokenKind::LParen => paren += 1,
+                    TokenKind::RParen => paren = paren.saturating_sub(1),
+                    TokenKind::LBracket => bracket += 1,
+                    TokenKind::RBracket => bracket = bracket.saturating_sub(1),
+                    TokenKind::LBrace => brace += 1,
+                    TokenKind::RBrace if brace == 0 && paren == 0 && bracket == 0 => break,
+                    TokenKind::RBrace => brace = brace.saturating_sub(1),
+                    TokenKind::Newline if brace == 0 && paren == 0 && bracket == 0 => break,
+                    _ => {}
+                }
+                val_end = self.advance_span().end;
+            }
+            full_end = val_end.max(ty_end);
+            let s = self.slice(Span::new(val_start, val_end)).trim();
+            if s.is_empty() {
+                "value".to_string()
+            } else {
+                s.to_string()
+            }
+        } else {
+            self.sync_to_statement_end();
+            "value".to_string()
+        };
+
+        let fix = if is_mut {
+            format!("write `mut {name_text} := {val_text}`")
+        } else {
+            format!("write `{name_text} := {val_text}`")
+        };
+        self.push_error(
+            SyntaxError::new(
+                "local variables do not take a type; the type comes from the value",
+                Span::new(start, full_end),
+            )
+            .with_label("this declaration form does not exist")
+            .with_fix(fix),
+        );
+    }
+
+    #[inline(never)]
+    fn parse_defer_stmt(&mut self) -> Option<Stmt> {
+        let kw = self.expect(&TokenKind::Defer, "`defer`")?;
+        if matches!(self.peek_kind(), TokenKind::ColonEq | TokenKind::Eq) {
+            self.push_error(
+                SyntaxError::new(
+                    "`defer` is a keyword and cannot be used as a variable name",
+                    kw,
+                )
+                .with_fix("choose a different variable name"),
+            );
+            self.sync_to_statement_end();
+            return None;
+        }
+        if matches!(
+            self.peek_kind(),
+            TokenKind::Newline
+                | TokenKind::RBrace
+                | TokenKind::Case
+                | TokenKind::Default
+                | TokenKind::Eof
+        ) {
+            self.push_error(
+                SyntaxError::new("expected a statement or `{ ... }` after `defer`", kw)
+                    .with_fix("write `defer cleanup()` or `defer { ... }`"),
+            );
+            return None;
+        }
+        let body = if self.at(&TokenKind::LBrace) {
+            self.parse_block()?
+        } else {
+            let stmt = self.parse_stmt_in_block()?;
+            let stmt_span = stmt.span;
+            Block {
+                stmts: vec![stmt],
+                span: stmt_span,
+            }
+        };
+        let span = Span::new(kw.start, body.span.end);
+        Some(Stmt {
+            kind: StmtKind::Defer(Box::new(body)),
             span,
         })
     }
@@ -1638,6 +1775,17 @@ impl<'a> Parser<'a> {
                         );
                     }
                     pats.push(pat);
+                    if self.at(&TokenKind::Pipe) {
+                        let pipe_span = self.advance_span();
+                        self.push_error(
+                            SyntaxError::new(
+                                "use `,` to list multiple values in `case`, not `|`",
+                                pipe_span,
+                            )
+                            .with_fix("replace `|` with `,`"),
+                        );
+                        continue;
+                    }
                     if self.eat_span(&TokenKind::Comma).is_none() {
                         break;
                     }
@@ -1714,6 +1862,7 @@ impl<'a> Parser<'a> {
                     | TokenKind::Continue
                     | TokenKind::For
                     | TokenKind::Mut
+                    | TokenKind::Defer
             ) {
                 let cur = self.current().clone();
                 self.push_error(
@@ -1942,6 +2091,35 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_pattern_inner(&mut self) -> Option<Pattern> {
+        let lhs = self.parse_pattern_atom()?;
+        if matches!(self.peek_kind(), TokenKind::DotDot | TokenKind::DotDotEq) {
+            let inclusive = matches!(self.peek_kind(), TokenKind::DotDotEq);
+            let op_span = self.advance_span();
+            let Some(rhs) = self.parse_pattern_atom() else {
+                self.push_error(
+                    SyntaxError::new("expected an end value after range in `case`", op_span)
+                        .with_fix("write a range like `'0'..='9'` or `0..10`"),
+                );
+                return None;
+            };
+            if matches!(self.peek_kind(), TokenKind::DotDot | TokenKind::DotDotEq) {
+                let extra = self.advance_span();
+                self.err_chained_range(extra);
+            }
+            let span = Span::new(lhs.span.start, rhs.span.end);
+            return Some(Pattern {
+                kind: PatternKind::Range {
+                    start: Box::new(lhs),
+                    end: Box::new(rhs),
+                    inclusive,
+                },
+                span,
+            });
+        }
+        Some(lhs)
+    }
+
+    fn parse_pattern_atom(&mut self) -> Option<Pattern> {
         match self.peek_kind() {
             TokenKind::True => {
                 let span = self.advance_span();
@@ -1955,6 +2133,97 @@ impl<'a> Parser<'a> {
                 Some(Pattern {
                     kind: PatternKind::BoolLit(false),
                     span,
+                })
+            }
+            TokenKind::IntLit(v) => {
+                let val = *v;
+                let span = self.advance_span();
+                Some(Pattern {
+                    kind: PatternKind::IntLit {
+                        negative: false,
+                        value: val,
+                    },
+                    span,
+                })
+            }
+            TokenKind::CharLit(b) => {
+                let val = u128::from(*b);
+                let span = self.advance_span();
+                Some(Pattern {
+                    kind: PatternKind::IntLit {
+                        negative: false,
+                        value: val,
+                    },
+                    span,
+                })
+            }
+            TokenKind::Minus => {
+                let minus = self.advance_span();
+                match self.peek_kind() {
+                    TokenKind::IntLit(v) => {
+                        let val = *v;
+                        let lit_span = self.advance_span();
+                        Some(Pattern {
+                            kind: PatternKind::IntLit {
+                                negative: true,
+                                value: val,
+                            },
+                            span: Span::new(minus.start, lit_span.end),
+                        })
+                    }
+                    TokenKind::CharLit(b) => {
+                        let val = u128::from(*b);
+                        let lit_span = self.advance_span();
+                        Some(Pattern {
+                            kind: PatternKind::IntLit {
+                                negative: true,
+                                value: val,
+                            },
+                            span: Span::new(minus.start, lit_span.end),
+                        })
+                    }
+                    TokenKind::Ident(_) => {
+                        let ident = self.expect_ident("a constant name after `-`")?;
+                        let span = Span::new(minus.start, ident.span.end);
+                        Some(Pattern {
+                            kind: PatternKind::NegConst(ident),
+                            span,
+                        })
+                    }
+                    _ => {
+                        self.push_error(
+                            SyntaxError::new(
+                                "expected a number or constant name after `-` in pattern",
+                                minus,
+                            )
+                            .with_fix("write a negative number like `-1` or `-LIMIT`"),
+                        );
+                        None
+                    }
+                }
+            }
+            TokenKind::StringLit(_) => {
+                let tok = self.advance();
+                let TokenKind::StringLit(s) = tok.kind else {
+                    unreachable!()
+                };
+                Some(Pattern {
+                    kind: PatternKind::StringLit(s),
+                    span: tok.span,
+                })
+            }
+            TokenKind::InterpStart(_) => {
+                let expr = self.parse_string_interp()?;
+                self.push_error(
+                    SyntaxError::new(
+                        "`case` string patterns cannot use `{...}` interpolation",
+                        expr.span,
+                    )
+                    .with_fix("use a plain string literal like `\"help\"`"),
+                );
+                Some(Pattern {
+                    kind: PatternKind::StringLit(String::new()),
+                    span: expr.span,
                 })
             }
             TokenKind::Ident(s) if s == "_" => {
@@ -2465,6 +2734,24 @@ impl<'a> Parser<'a> {
                 span,
             });
             if self.eat_span(&TokenKind::Comma).is_none() {
+                if !self.at(&TokenKind::RParen)
+                    && !self.at_eof()
+                    && !self.at_item_start()
+                    && (self.at(&TokenKind::Mut) || can_start_expr(self.peek_kind()))
+                {
+                    let cur = self.current().clone();
+                    let arg_text = self.slice(span).to_string();
+                    self.push_error(
+                        SyntaxError::new(
+                            "missing `,` between call arguments",
+                            cur.span,
+                        )
+                        .with_label("expected `,` before this argument")
+                        .with_fix(format!("add `,` after `{arg_text}`"))
+                        .with_safe_fix(Span::new(span.end, span.end), ",", "added \",\""),
+                    );
+                    continue;
+                }
                 break;
             }
         }
@@ -2488,6 +2775,14 @@ impl<'a> Parser<'a> {
         match self.peek_kind() {
             TokenKind::IntLit(v) => {
                 let val = *v;
+                let span = self.advance_span();
+                Some(Expr {
+                    kind: ExprKind::IntLit(val),
+                    span,
+                })
+            }
+            TokenKind::CharLit(b) => {
+                let val = u128::from(*b);
                 let span = self.advance_span();
                 Some(Expr {
                     kind: ExprKind::IntLit(val),
@@ -2531,6 +2826,22 @@ impl<'a> Parser<'a> {
                 None
             }
             TokenKind::Ident(_) => {
+                let saved_pos = self.pos;
+                let saved_err_len = self.errors.len();
+                let saved_depth_exceeded = self.depth_exceeded;
+                let saved_aborted = self.aborted_by_unclosed;
+                if allow_struct_lit
+                    && matches!(self.peek_kind_at(1), TokenKind::LBracket)
+                    && let Some(gen_ty) = self.parse_named_or_generic_type()
+                    && self.at(&TokenKind::LBrace)
+                {
+                    return self.parse_struct_lit_body(gen_ty);
+                }
+                self.pos = saved_pos;
+                self.errors.truncate(saved_err_len);
+                self.depth_exceeded = saved_depth_exceeded;
+                self.aborted_by_unclosed = saved_aborted;
+
                 let ident = self.expect_ident("a name")?;
                 if self.at(&TokenKind::LBrace) {
                     if allow_struct_lit {
@@ -2691,15 +3002,55 @@ impl<'a> Parser<'a> {
         }
 
         let first = self.parse_expr_bp(0, true)?;
-        if self.eat_span(&TokenKind::Comma).is_some() {
+        let missing_first_comma = !self.at(&TokenKind::Comma)
+            && !self.at(&TokenKind::RBracket)
+            && !self.at_eof()
+            && !self.at_item_start()
+            && can_start_expr(self.peek_kind());
+        if self.eat_span(&TokenKind::Comma).is_some() || missing_first_comma {
+            if missing_first_comma {
+                let cur = self.current().clone();
+                let prev_text = self.slice(first.span).to_string();
+                self.push_error(
+                    SyntaxError::new("missing `,` between array elements", cur.span)
+                        .with_label("expected `,` before this element")
+                        .with_fix(format!("add `,` after `{prev_text}`"))
+                        .with_safe_fix(
+                            Span::new(first.span.end, first.span.end),
+                            ",",
+                            "added \",\"",
+                        ),
+                );
+            }
             let mut elems = vec![first];
             while !self.at(&TokenKind::RBracket)
                 && !self.at_eof()
                 && !self.at_item_start()
                 && !self.depth_exceeded
             {
-                elems.push(self.parse_expr_bp(0, true)?);
+                let elem = self.parse_expr_bp(0, true)?;
+                let elem_span = elem.span;
+                elems.push(elem);
                 if self.eat_span(&TokenKind::Comma).is_none() {
+                    if !self.at(&TokenKind::RBracket)
+                        && !self.at_eof()
+                        && !self.at_item_start()
+                        && can_start_expr(self.peek_kind())
+                    {
+                        let cur = self.current().clone();
+                        let prev_text = self.slice(elem_span).to_string();
+                        self.push_error(
+                            SyntaxError::new("missing `,` between array elements", cur.span)
+                                .with_label("expected `,` before this element")
+                                .with_fix(format!("add `,` after `{prev_text}`"))
+                                .with_safe_fix(
+                                    Span::new(elem_span.end, elem_span.end),
+                                    ",",
+                                    "added \",\"",
+                                ),
+                        );
+                        continue;
+                    }
                     break;
                 }
             }
@@ -2805,8 +3156,18 @@ impl<'a> Parser<'a> {
                             cur.span,
                         )
                         .with_label("expected `,` before this field")
-                        .with_fix(format!("add `,` after `{field_text}`")),
+                        .with_fix(format!("add `,` after `{field_text}`"))
+                        .with_safe_fix(
+                            Span::new(field_span.end, field_span.end),
+                            ",",
+                            "added \",\"",
+                        ),
                     );
+                    if matches!(self.peek_kind(), TokenKind::Ident(_))
+                        && matches!(self.peek_kind_at(1), TokenKind::Colon)
+                    {
+                        continue;
+                    }
                     while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof)
                         && !self.at_item_start()
                     {
@@ -3048,7 +3409,6 @@ const fn is_reserved_keyword(kind: &TokenKind) -> bool {
             | TokenKind::Own
             | TokenKind::Use
             | TokenKind::With
-            | TokenKind::Defer
             | TokenKind::Unsafe
             | TokenKind::Enum
             | TokenKind::Type
@@ -3059,6 +3419,7 @@ const fn can_start_expr(kind: &TokenKind) -> bool {
     matches!(
         kind,
         TokenKind::IntLit(_)
+            | TokenKind::CharLit(_)
             | TokenKind::True
             | TokenKind::False
             | TokenKind::StringLit(_)
@@ -3110,6 +3471,7 @@ fn describe_token(kind: &TokenKind) -> Cow<'static, str> {
         TokenKind::Type => Cow::Borrowed("`type`"),
         TokenKind::Ident(name) => Cow::Owned(format!("`{name}`")),
         TokenKind::IntLit(v) => Cow::Owned(format!("`{v}`")),
+        TokenKind::CharLit(b) => Cow::Owned(format!("character literal ({b})")),
         TokenKind::StringLit(_) | TokenKind::InterpStart(_) => Cow::Borrowed("a string"),
         TokenKind::InterpMid(_) | TokenKind::InterpEnd(_) => Cow::Borrowed("`}`"),
         TokenKind::Plus => Cow::Borrowed("`+`"),

@@ -1,11 +1,11 @@
 // error-line: 11
-// error-contains: `opt` has no value
+// error-contains: `res` has no value
 enum Mode {
     Fast
     Slow
 }
 struct W {
-    opt: Option[Mode]
+    res: Result[Mode, int]
 }
 fn main() {
     w := W{}

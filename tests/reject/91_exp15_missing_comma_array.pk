@@ -1,0 +1,9 @@
+// error-line: 6
+// error-contains: missing `,` between array elements
+fn main() {
+    xs := [
+        1
+        2
+    ]
+    _ := xs
+}

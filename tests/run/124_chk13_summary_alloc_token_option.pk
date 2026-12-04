@@ -1,0 +1,64 @@
+// expect: ok=0,2,5 next=3
+struct Token {
+    start: int
+    end: int
+}
+
+struct Parser {
+    pos: int
+    toknext: int
+}
+
+enum ParseErr {
+    NoMem
+    BadPos
+}
+
+impl Parser {
+    fn alloc_token(mut self, mut tokens: []Token) -> Option[int] {
+        if self.toknext < 0 || self.toknext >= tokens.len {
+            return None
+        }
+        idx := self.toknext
+        self.toknext += 1
+        return Some(idx)
+    }
+
+    fn emit_token(mut self, js: []u8, mut tokens: []Token) -> Result[int, ParseErr] {
+        if self.pos < 0 || self.pos >= js.len {
+            return Err(ParseErr.BadPos)
+        }
+        idx := self.alloc_token(mut tokens) or {
+            return Err(ParseErr.NoMem)
+        }
+        _ := js[self.pos]
+        tokens[idx].start = self.pos
+        tokens[idx].end = self.pos
+        return Ok(idx)
+    }
+}
+
+fn run_emit(mut p: Parser, js: []u8, mut tokens: []Token) -> Result[int, ParseErr] {
+    idx := p.emit_token(js, mut tokens)?
+    return Ok(tokens[idx].start)
+}
+
+fn main(env: Env) {
+    mut p := Parser{}
+    js := [u8(97), u8(98), u8(99), u8(100), u8(101), u8(102)]
+    mut tokens := [Token{}, Token{}, Token{}]
+
+    a := run_emit(mut p, js, mut tokens) or -1
+    p.pos = 2
+    b := run_emit(mut p, js, mut tokens) or -1
+    p.pos = 5
+    mut c := -1
+    switch p.alloc_token(mut tokens) {
+    case Some(i):
+        tokens[i].start = p.pos
+        c = tokens[i].start
+    case None:
+        c = -1
+    }
+    env.out.print("ok={a},{b},{c} next={p.toknext}")
+}

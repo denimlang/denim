@@ -55,6 +55,8 @@ pub enum TokenKind {
     // Identifiers and literals
     Ident(String),
     IntLit(u128),
+    /// Single-byte ASCII or `\xHH` character literal (`'a'`, `'\n'`, `'\x7f'`).
+    CharLit(u8),
     StringLit(String),
     /// Opening segment of an interpolated string, from `"` up to the first `{`.
     InterpStart(String),
@@ -137,6 +139,7 @@ impl TokenKind {
             self,
             Self::Ident(_)
                 | Self::IntLit(_)
+                | Self::CharLit(_)
                 | Self::StringLit(_)
                 | Self::InterpEnd(_)
                 | Self::True

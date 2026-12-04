@@ -108,8 +108,11 @@ struct FnContext {
     locals: Vec<HirLocal>,
     local_origins: Vec<LocalOrigin>,
     local_used: Vec<bool>,
+    local_written: Vec<bool>,
+    local_decl_spans: Vec<Span>,
     scopes: Vec<HashMap<String, LocalId>>,
     loop_depth: usize,
+    defer_depth: usize,
 }
 
 impl FnContext {
@@ -121,8 +124,11 @@ impl FnContext {
             locals: Vec::new(),
             local_origins: Vec::new(),
             local_used: Vec::new(),
+            local_written: Vec::new(),
+            local_decl_spans: Vec::new(),
             scopes: vec![HashMap::new()],
             loop_depth: 0,
+            defer_depth: 0,
         }
     }
 
@@ -170,10 +176,24 @@ impl FnContext {
         });
         self.local_origins.push(origin);
         self.local_used.push(is_discard);
+        self.local_written.push(false);
+        self.local_decl_spans.push(span);
         if !is_discard && let Some(scope) = self.scopes.last_mut() {
             scope.insert(name, id);
         }
         id
+    }
+
+    fn set_decl_span(&mut self, id: LocalId, span: Span) {
+        if let Some(slot) = self.local_decl_spans.get_mut(id.0) {
+            *slot = span;
+        }
+    }
+
+    fn mark_written(&mut self, id: LocalId) {
+        if let Some(slot) = self.local_written.get_mut(id.0) {
+            *slot = true;
+        }
     }
 
     fn mark_used(&mut self, id: LocalId) {
@@ -1586,13 +1606,19 @@ impl<'a> Checker<'a> {
                 && local.name != "_"
                 && !local.ty.is_error()
             {
-                self.errors.push(
-                    SemaError::new(
-                        format!("unused local variable `{}`", local.name),
-                        local.span,
-                    )
-                    .with_fix("name it `_`"),
-                );
+                let mut err = SemaError::new(
+                    format!("unused local variable `{}`", local.name),
+                    local.span,
+                )
+                .with_fix("name it `_`");
+                if !ctx.local_written[idx] && ctx.local_origins[idx] != LocalOrigin::ForMut {
+                    err = err.with_safe_fix(
+                        ctx.local_decl_spans[idx],
+                        "_",
+                        format!("renamed `{}` to `_`", local.name),
+                    );
+                }
+                self.errors.push(err);
             }
         }
 
@@ -1694,6 +1720,9 @@ impl<'a> Checker<'a> {
                 };
 
                 let local = ctx.declare(name.name.clone(), *mutable, ty, name.span);
+                if *mutable {
+                    ctx.set_decl_span(local, Span::new(stmt.span.start, name.span.end));
+                }
                 if dup_decl {
                     ctx.mark_used(local);
                 }
@@ -1717,6 +1746,7 @@ impl<'a> Checker<'a> {
                 let hir_target = self.check_expr(target, None, ctx);
                 if let Some((lid, was_used)) = saved_used {
                     ctx.local_used[lid.0] = was_used;
+                    ctx.mark_written(lid);
                 }
                 if !hir_target.ty.is_error()
                     && let Err(err) = self.check_place_mutability(&hir_target, ctx)
@@ -1810,62 +1840,96 @@ impl<'a> Checker<'a> {
             StmtKind::Switch(sw) => {
                 HirStmtKind::Switch(Box::new(self.check_switch(sw, None, false, ctx)))
             }
+            StmtKind::Defer(blk) => {
+                let saved_loop = ctx.loop_depth;
+                ctx.loop_depth = 0;
+                ctx.defer_depth += 1;
+                let hir_blk = self.check_block(blk, ctx, true);
+                ctx.defer_depth -= 1;
+                ctx.loop_depth = saved_loop;
+                HirStmtKind::Defer(hir_blk)
+            }
             StmtKind::Return(opt_expr) => {
-                let expected_ret = ctx.return_type.clone();
-                match (opt_expr, &expected_ret) {
-                    (None, Type::Void | Type::Error) => HirStmtKind::Return(None),
-                    (None, _) => {
-                        let ty_name = self.type_name(&expected_ret);
-                        self.errors.push(
-                            SemaError::new(
-                                format!("`return` needs a `{ty_name}` value"),
-                                stmt.span,
-                            )
-                            .with_fix(format!("write `return <value>` of type `{ty_name}`")),
-                        );
-                        HirStmtKind::Return(None)
+                if ctx.defer_depth > 0 {
+                    self.errors.push(
+                        SemaError::new("`return` is not allowed inside `defer`", stmt.span)
+                            .with_fix("remove `return` from the deferred block"),
+                    );
+                    if let Some(expr) = opt_expr {
+                        let _ = self.check_expr(expr, None, ctx);
                     }
-                    (Some(expr), Type::Void) => {
-                        let hir_e = self.check_expr(expr, None, ctx);
-                        if !hir_e.ty.is_error() {
-                            let found_name = self.type_name(&hir_e.ty);
+                    HirStmtKind::Return(None)
+                } else {
+                    let expected_ret = ctx.return_type.clone();
+                    match (opt_expr, &expected_ret) {
+                        (None, Type::Void | Type::Error) => HirStmtKind::Return(None),
+                        (None, _) => {
+                            let ty_name = self.type_name(&expected_ret);
                             self.errors.push(
                                 SemaError::new(
-                                    "this function does not return a value",
-                                    expr.span,
+                                    format!("`return` needs a `{ty_name}` value"),
+                                    stmt.span,
                                 )
-                                .with_fix(format!(
-                                    "write `return` alone, or add `-> {found_name}` to the function signature"
-                                )),
+                                .with_fix(format!("write `return <value>` of type `{ty_name}`")),
                             );
+                            HirStmtKind::Return(None)
                         }
-                        HirStmtKind::Return(Some(hir_e))
-                    }
-                    (Some(expr), _) => {
-                        let hir_e = self.check_expr(expr, Some(&expected_ret), ctx);
-                        let coerced = self.coerce_or_error(hir_e, &expected_ret);
-                        HirStmtKind::Return(Some(coerced))
+                        (Some(expr), Type::Void) => {
+                            let hir_e = self.check_expr(expr, None, ctx);
+                            if !hir_e.ty.is_error() {
+                                let found_name = self.type_name(&hir_e.ty);
+                                self.errors.push(
+                                    SemaError::new(
+                                        "this function does not return a value",
+                                        expr.span,
+                                    )
+                                    .with_fix(format!(
+                                        "write `return` alone, or add `-> {found_name}` to the function signature"
+                                    )),
+                                );
+                            }
+                            HirStmtKind::Return(Some(hir_e))
+                        }
+                        (Some(expr), _) => {
+                            let hir_e = self.check_expr(expr, Some(&expected_ret), ctx);
+                            let coerced = self.coerce_or_error(hir_e, &expected_ret);
+                            HirStmtKind::Return(Some(coerced))
+                        }
                     }
                 }
             }
             StmtKind::Break => {
                 if ctx.loop_depth == 0 {
-                    self.errors.push(
-                        SemaError::new("`break` can only be used inside a `for` loop", stmt.span)
-                            .with_fix("remove `break` or move it inside a `for` loop"),
-                    );
+                    if ctx.defer_depth > 0 {
+                        self.errors.push(
+                            SemaError::new("`break` is not allowed inside `defer`", stmt.span)
+                                .with_fix("remove `break` from the deferred block"),
+                        );
+                    } else {
+                        self.errors.push(
+                            SemaError::new("`break` can only be used inside a `for` loop", stmt.span)
+                                .with_fix("remove `break` or move it inside a `for` loop"),
+                        );
+                    }
                 }
                 HirStmtKind::Break
             }
             StmtKind::Continue => {
                 if ctx.loop_depth == 0 {
-                    self.errors.push(
-                        SemaError::new(
-                            "`continue` can only be used inside a `for` loop",
-                            stmt.span,
-                        )
-                        .with_fix("remove `continue` or move it inside a `for` loop"),
-                    );
+                    if ctx.defer_depth > 0 {
+                        self.errors.push(
+                            SemaError::new("`continue` is not allowed inside `defer`", stmt.span)
+                                .with_fix("remove `continue` from the deferred block"),
+                        );
+                    } else {
+                        self.errors.push(
+                            SemaError::new(
+                                "`continue` can only be used inside a `for` loop",
+                                stmt.span,
+                            )
+                            .with_fix("remove `continue` or move it inside a `for` loop"),
+                        );
+                    }
                 }
                 HirStmtKind::Continue
             }
@@ -3949,6 +4013,24 @@ impl<'a> Checker<'a> {
                     span,
                 }
             }
+            Type::Option(inner) => {
+                if !fields.is_empty() {
+                    let ty_name = self.type_name(&Type::Option(inner));
+                    self.errors.push(
+                        SemaError::new(
+                            format!("`{ty_name}{{}}` cannot have fields"),
+                            fields[0].span,
+                        )
+                        .with_fix("write `None` or `Some(...)`"),
+                    );
+                    return hir_error(span);
+                }
+                HirExpr {
+                    kind: HirExprKind::OptionNone,
+                    ty: Type::Option(inner),
+                    span,
+                }
+            }
             Type::Enum(eid) => {
                 let name = self.enum_names[eid.0].clone();
                 let example = self.enum_defs[eid.0]
@@ -4337,6 +4419,13 @@ impl<'a> Checker<'a> {
 
     fn check_try_expr(&mut self, inner: &Expr, span: Span, ctx: &mut FnContext) -> HirExpr {
         let hir_inner = self.check_expr(inner, None, ctx);
+        if ctx.defer_depth > 0 {
+            self.errors.push(
+                SemaError::new("`?` is not allowed inside `defer`", span)
+                    .with_fix("handle the error inside `defer` with `or` or `switch` instead of `?`"),
+            );
+            return hir_error(span);
+        }
         if hir_inner.ty.is_error() {
             return hir_error(span);
         }
@@ -4645,13 +4734,20 @@ impl<'a> Checker<'a> {
 
         let switchable = matches!(
             scrut_ty,
-            Type::Enum(_) | Type::Option(_) | Type::Result { .. } | Type::Bool
+            Type::Enum(_)
+                | Type::Option(_)
+                | Type::Result { .. }
+                | Type::Bool
+                | Type::Int(_)
+                | Type::String
         );
         if !switchable && !scrut_ty.is_error() {
             let name = self.type_name(&scrut_ty);
             self.errors.push(
                 SemaError::new(format!("cannot `switch` on `{name}`"), sw.scrutinee.span)
-                    .with_fix("only enums, `Option`, `Result`, and `bool` can be used in `switch`"),
+                    .with_fix(
+                        "only enums, `Option`, `Result`, `bool`, integers, and `string` can be used in `switch`",
+                    ),
             );
         }
 
@@ -4662,6 +4758,7 @@ impl<'a> Checker<'a> {
         };
         let mut hir_cases = Vec::with_capacity(sw.cases.len());
         let mut matrix: Vec<Vec<CheckPat>> = Vec::new();
+        let mut matrix_spans: Vec<Span> = Vec::new();
         let mut first_default_span: Option<Span> = None;
         let mut any_case_pat_error = false;
 
@@ -4697,6 +4794,7 @@ impl<'a> Checker<'a> {
                             first_default_span = Some(*def_span);
                         }
                         matrix.push(vec![cpat]);
+                        matrix_spans.push(*def_span);
                     }
                     vec![HirPattern::Wildcard]
                 }
@@ -4815,8 +4913,19 @@ impl<'a> Checker<'a> {
                                             .with_fix(fix),
                                     );
                                 }
+                            } else if let Some(prev_idx) = matrix
+                                .iter()
+                                .position(|prev| row_has_literal_overlap(prev, std::slice::from_ref(&cpat)))
+                            {
+                                let prev_span = matrix_spans[prev_idx];
+                                self.errors.push(
+                                    SemaError::new("overlapping switch case", pat.span)
+                                        .with_secondary(prev_span, "overlaps with this earlier case")
+                                        .with_fix("adjust the range so cases do not overlap"),
+                                );
                             }
                             matrix.push(vec![cpat]);
+                            matrix_spans.push(pat.span);
                         }
                         checked_pats.push(hir_pat);
                     }
@@ -4877,25 +4986,39 @@ impl<'a> Checker<'a> {
             let missing_witnesses =
                 self.find_missing_witnesses(&matrix, std::slice::from_ref(&scrut_ty), 8);
             if !missing_witnesses.is_empty() {
-                let missing: Vec<String> = missing_witnesses
-                    .iter()
-                    .filter_map(|row| row.first().map(|w| self.format_witness(w)))
-                    .collect();
-                let list = missing
-                    .iter()
-                    .map(|c| format!("`{c}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let stubs = missing
-                    .iter()
-                    .map(|c| format!("`case {c}:`"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let msg = format!("`switch` does not cover all cases: missing {list}");
-                self.errors.push(
-                    SemaError::new(msg, sw.span)
-                        .with_fix(format!("add {stubs}, or `default:`")),
-                );
+                if missing_witnesses.len() == 1
+                    && missing_witnesses[0].len() == 1
+                    && matches!(missing_witnesses[0][0], PatWitness::Wild)
+                {
+                    let ty_name = self.type_name(&scrut_ty);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("`switch` on `{ty_name}` does not cover all cases"),
+                            sw.span,
+                        )
+                        .with_fix("add `default:`"),
+                    );
+                } else {
+                    let missing: Vec<String> = missing_witnesses
+                        .iter()
+                        .filter_map(|row| row.first().map(|w| self.format_witness(w)))
+                        .collect();
+                    let list = missing
+                        .iter()
+                        .map(|c| format!("`{c}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let stubs = missing
+                        .iter()
+                        .map(|c| format!("`case {c}:`"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let msg = format!("`switch` does not cover all cases: missing {list}");
+                    self.errors.push(
+                        SemaError::new(msg, sw.span)
+                            .with_fix(format!("add {stubs}, or `default:`")),
+                    );
+                }
             }
         }
 
@@ -4987,6 +5110,89 @@ impl<'a> Checker<'a> {
                             pat.span,
                         )
                         .with_fix(format!("use a pattern matching `{}` or `_`", self.type_name(ty))),
+                    );
+                    HirPattern::Wildcard
+                }
+            }
+            PatternKind::IntLit { .. } | PatternKind::NegConst(_) => {
+                if let Type::Int(k) = *ty {
+                    if let Some(val) = self.resolve_pattern_int_const(pat, k) {
+                        HirPattern::IntRange { lo: val, hi: val }
+                    } else {
+                        HirPattern::Wildcard
+                    }
+                } else {
+                    let ty_name = self.type_name(ty);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("integer pattern does not match `{ty_name}`"),
+                            pat.span,
+                        )
+                        .with_fix(format!("use a pattern matching `{ty_name}`")),
+                    );
+                    HirPattern::Wildcard
+                }
+            }
+            PatternKind::StringLit(s) => {
+                if *ty == Type::String {
+                    HirPattern::StringLit(s.clone())
+                } else {
+                    let ty_name = self.type_name(ty);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("string pattern does not match `{ty_name}`"),
+                            pat.span,
+                        )
+                        .with_fix(format!("use a pattern matching `{ty_name}`")),
+                    );
+                    HirPattern::Wildcard
+                }
+            }
+            PatternKind::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                if let Type::Int(k) = *ty {
+                    let lo_opt = self.resolve_pattern_int_const(start, k);
+                    let hi_opt = self.resolve_pattern_int_const(end, k);
+                    let (Some(lo), Some(raw_hi)) = (lo_opt, hi_opt) else {
+                        return HirPattern::Wildcard;
+                    };
+                    let hi = if *inclusive {
+                        if raw_hi < lo {
+                            self.errors.push(
+                                SemaError::new(
+                                    format!("range start `{lo}` is greater than end `{raw_hi}`"),
+                                    pat.span,
+                                )
+                                .with_fix(format!("write `{raw_hi}..={lo}`")),
+                            );
+                            return HirPattern::Wildcard;
+                        }
+                        raw_hi
+                    } else {
+                        if raw_hi <= lo {
+                            self.errors.push(
+                                SemaError::new(
+                                    format!("empty range pattern `{lo}..{raw_hi}`"),
+                                    pat.span,
+                                )
+                                .with_fix(format!("write `{lo}..={raw_hi}` or make the end larger")),
+                            );
+                            return HirPattern::Wildcard;
+                        }
+                        raw_hi - 1
+                    };
+                    HirPattern::IntRange { lo, hi }
+                } else {
+                    let ty_name = self.type_name(ty);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("range pattern does not match `{ty_name}`"),
+                            pat.span,
+                        )
+                        .with_fix("range patterns can only be used on integer types"),
                     );
                     HirPattern::Wildcard
                 }
@@ -5283,6 +5489,64 @@ impl<'a> Checker<'a> {
                             HirPattern::Wildcard
                         }
                     }
+                    Type::Int(k) => {
+                        if qualifier.is_some() || args.is_some() {
+                            let ty_name = k.name();
+                            self.errors.push(
+                                SemaError::new(
+                                    format!("`{}` cannot match a value of type `{ty_name}`", name.name),
+                                    pat.span,
+                                )
+                                .with_fix("use an integer literal, character literal, constant name, or range"),
+                            );
+                            return HirPattern::Wildcard;
+                        }
+                        if let Some(v) = self.resolve_pattern_int_const(pat, *k) {
+                            HirPattern::IntRange { lo: v, hi: v }
+                        } else {
+                            HirPattern::Wildcard
+                        }
+                    }
+                    Type::String => {
+                        if qualifier.is_some() || args.is_some() {
+                            self.errors.push(
+                                SemaError::new(
+                                    format!("`{}` cannot match a value of type `string`", name.name),
+                                    pat.span,
+                                )
+                                .with_fix("use a string literal or a `string` constant name"),
+                            );
+                            return HirPattern::Wildcard;
+                        }
+                        if let Some(&cid) = self.const_map.get(&name.name) {
+                            let cinfo = &self.const_infos[cid.0];
+                            if let Some(ConstValue::String(s)) = &cinfo.const_val {
+                                HirPattern::StringLit(s.clone())
+                            } else {
+                                let cty = self.type_name(&cinfo.ty);
+                                self.errors.push(
+                                    SemaError::new(
+                                        format!("constant `{}` has type `{cty}`, expected `string`", name.name),
+                                        pat.span,
+                                    )
+                                    .with_fix("use a `string` literal or `string` constant"),
+                                );
+                                HirPattern::Wildcard
+                            }
+                        } else {
+                            self.errors.push(
+                                SemaError::new(
+                                    format!("unknown constant `{}` in `case`", name.name),
+                                    pat.span,
+                                )
+                                .with_fix(format!(
+                                    "use a string literal `\"{}\"` or define `const {} = \"...\"`",
+                                    name.name, name.name
+                                )),
+                            );
+                            HirPattern::Wildcard
+                        }
+                    }
                     other => {
                         let ty_name = self.type_name(other);
                         self.errors.push(
@@ -5297,6 +5561,199 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    fn resolve_pattern_int_const(&mut self, pat: &Pattern, kind: IntKind) -> Option<i128> {
+        let val = match &pat.kind {
+            PatternKind::IntLit { negative, value } => {
+                if *negative {
+                    if !kind.is_signed() {
+                        self.errors.push(
+                            SemaError::new(
+                                format!("negative value `-{value}` cannot match unsigned `{}`", kind.name()),
+                                pat.span,
+                            )
+                            .with_fix(format!("use a non-negative `{}` value", kind.name())),
+                        );
+                        return None;
+                    }
+                    if *value == (i128::MAX as u128) + 1 {
+                        i128::MIN
+                    } else if let Ok(pos) = i128::try_from(*value) {
+                        -pos
+                    } else {
+                        self.errors.push(
+                            SemaError::new(
+                                format!(
+                                    "`-{value}` is out of range for `{}` ({})",
+                                    kind.name(),
+                                    kind.range_desc()
+                                ),
+                                pat.span,
+                            )
+                            .with_fix(format!("use a value in `{}`", kind.range_desc())),
+                        );
+                        return None;
+                    }
+                } else if let Ok(pos) = i128::try_from(*value) {
+                    pos
+                } else {
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "`{value}` is out of range for `{}` ({})",
+                                kind.name(),
+                                kind.range_desc()
+                            ),
+                            pat.span,
+                        )
+                        .with_fix(format!("use a value in `{}`", kind.range_desc())),
+                    );
+                    return None;
+                }
+            }
+            PatternKind::NegConst(ident) => {
+                let Some(&cid) = self.const_map.get(&ident.name) else {
+                    self.errors.push(
+                        SemaError::new(
+                            format!("unknown constant `{}` in `case`", ident.name),
+                            ident.span,
+                        )
+                        .with_fix(format!("define `const {} = ...` or use a literal", ident.name)),
+                    );
+                    return None;
+                };
+                if !kind.is_signed() {
+                    self.errors.push(
+                        SemaError::new(
+                            format!("cannot negate constant `{}` for unsigned `{}`", ident.name, kind.name()),
+                            pat.span,
+                        )
+                        .with_fix(format!("use a non-negative `{}` value", kind.name())),
+                    );
+                    return None;
+                }
+                let cinfo = self.const_infos[cid.0].clone();
+                let Some(ConstValue::Int(raw)) = cinfo.const_val else {
+                    let cty = self.type_name(&cinfo.ty);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("constant `{}` has type `{cty}`, expected `{}`", ident.name, kind.name()),
+                            pat.span,
+                        )
+                        .with_fix(format!("use an integer constant of type `{}`", kind.name())),
+                    );
+                    return None;
+                };
+                if let Type::Int(ck) = cinfo.ty
+                    && ck != kind
+                    && !ck.can_widen_to(kind)
+                {
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "constant `{}` has type `{}`, expected `{}`",
+                                ident.name,
+                                ck.name(),
+                                kind.name()
+                            ),
+                            pat.span,
+                        )
+                        .with_fix(format!("give `{}` type `{}`", ident.name, kind.name())),
+                    );
+                    return None;
+                }
+                let Some(neg) = raw.checked_neg() else {
+                    self.errors.push(
+                        SemaError::new(
+                            format!("negating `{}` overflows `{}`", ident.name, kind.name()),
+                            pat.span,
+                        )
+                        .with_fix(format!("use a value in `{}`", kind.range_desc())),
+                    );
+                    return None;
+                };
+                neg
+            }
+            PatternKind::Variant {
+                qualifier: None,
+                name,
+                args: None,
+            } => {
+                let Some(&cid) = self.const_map.get(&name.name) else {
+                    self.errors.push(
+                        SemaError::new(
+                            format!("unknown constant `{}` in `case`", name.name),
+                            name.span,
+                        )
+                        .with_fix(format!("define `const {} = ...` or use a literal", name.name)),
+                    );
+                    return None;
+                };
+                let cinfo = self.const_infos[cid.0].clone();
+                let Some(ConstValue::Int(raw)) = cinfo.const_val else {
+                    let cty = self.type_name(&cinfo.ty);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("constant `{}` has type `{cty}`, expected `{}`", name.name, kind.name()),
+                            pat.span,
+                        )
+                        .with_fix(format!("use an integer constant of type `{}`", kind.name())),
+                    );
+                    return None;
+                };
+                if let Type::Int(ck) = cinfo.ty
+                    && ck != kind
+                    && !ck.can_widen_to(kind)
+                {
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "constant `{}` has type `{}`, expected `{}`",
+                                name.name,
+                                ck.name(),
+                                kind.name()
+                            ),
+                            pat.span,
+                        )
+                        .with_fix(format!("give `{}` type `{}`", name.name, kind.name())),
+                    );
+                    return None;
+                }
+                raw
+            }
+            _ => {
+                self.errors.push(
+                    SemaError::new(
+                        format!("expected a constant `{}` value in `case`", kind.name()),
+                        pat.span,
+                    )
+                    .with_fix("use an integer literal, character literal, or constant name"),
+                );
+                return None;
+            }
+        };
+
+        if !kind.fits_i128(val) {
+            let mut err = SemaError::new(
+                format!(
+                    "`{val}` is out of range for `{}` ({})",
+                    kind.name(),
+                    kind.range_desc()
+                ),
+                pat.span,
+            );
+            if kind == IntKind::Int {
+                err = err
+                    .with_note("`int` is only guaranteed to be 32 bits")
+                    .with_fix("use `i64` or a 32-bit value");
+            } else {
+                err = err.with_fix(format!("use a value in `{}`", kind.range_desc()));
+            }
+            self.errors.push(err);
+            return None;
+        }
+        Some(val)
     }
 
     // ---- Pattern-matrix usefulness & exhaustiveness (Maranget) ------------
@@ -5351,7 +5808,27 @@ impl<'a> Checker<'a> {
                 spec_tys.extend_from_slice(&tys[1..]);
                 self.pat_is_useful(&spec_matrix, &spec_row, &spec_tys)
             }
+            CheckPat::IntRange(lo, hi) => {
+                let segs = split_int_intervals(*lo, *hi, matrix);
+                segs.into_iter().any(|(s, e)| {
+                    let spec_matrix = specialize_matrix_int_range(matrix, s, e);
+                    self.pat_is_useful(&spec_matrix, &row[1..], &tys[1..])
+                })
+            }
+            CheckPat::StringLit(lit) => {
+                let spec_matrix = specialize_matrix_string(matrix, lit);
+                self.pat_is_useful(&spec_matrix, &row[1..], &tys[1..])
+            }
             CheckPat::Wild => {
+                if let Type::Int(k) = tys[0]
+                    && k != IntKind::Int
+                {
+                    let segs = split_int_intervals(k.min_value(), k.max_value(), matrix);
+                    return segs.into_iter().any(|(s, e)| {
+                        let spec_matrix = specialize_matrix_int_range(matrix, s, e);
+                        self.pat_is_useful(&spec_matrix, &row[1..], &tys[1..])
+                    });
+                }
                 if let Some(all_ctors) = self.all_ctors_for_type(&tys[0]) {
                     let mentioned: HashSet<PatCtor> = matrix
                         .iter()
@@ -5392,6 +5869,25 @@ impl<'a> Checker<'a> {
             } else {
                 Vec::new()
             };
+        }
+        if let Type::Int(k) = tys[0]
+            && k != IntKind::Int
+        {
+            let segs = split_int_intervals(k.min_value(), k.max_value(), matrix);
+            let mut out = Vec::new();
+            for (s, e) in segs {
+                if out.len() >= limit {
+                    break;
+                }
+                let spec_matrix = specialize_matrix_int_range(matrix, s, e);
+                let sub_missing =
+                    self.find_missing_witnesses(&spec_matrix, &tys[1..], limit - out.len());
+                for mut rest in sub_missing {
+                    rest.insert(0, PatWitness::IntRange(s, e));
+                    out.push(rest);
+                }
+            }
+            return out;
         }
         let Some(all_ctors) = self.all_ctors_for_type(&tys[0]) else {
             let def_matrix = default_matrix(matrix);
@@ -5436,6 +5932,13 @@ impl<'a> Checker<'a> {
     fn format_witness(&self, w: &PatWitness) -> String {
         match w {
             PatWitness::Wild => "_".to_string(),
+            PatWitness::IntRange(lo, hi) => {
+                if lo == hi {
+                    lo.to_string()
+                } else {
+                    format!("{lo}..={hi}")
+                }
+            }
             PatWitness::Ctor(ctor, args) => {
                 let head = match *ctor {
                     PatCtor::Bool(true) => "true".to_string(),
@@ -5854,19 +6357,8 @@ impl<'a> Checker<'a> {
                 leaf: NoZeroLeaf::Enum(*eid),
                 steps: Vec::new(),
             }),
-            Type::Option(inner) => {
-                let mut sub_visited = visited.clone();
-                let payload_reason = self
-                    .find_no_zero_value_inner(inner, &mut sub_visited)
-                    .map(Box::new);
-                Some(NoZeroReason {
-                    leaf: NoZeroLeaf::Option {
-                        inner: (**inner).clone(),
-                        payload_reason,
-                    },
-                    steps: Vec::new(),
-                })
-            }
+            // TYP-20: `Option[T]` has empty value `None` (even when `T` is an enum or `Result`).
+            Type::Option(_) => None,
             Type::Result { ok, err } => {
                 let mut ok_visited = visited.clone();
                 let ok_reason = self
@@ -5937,17 +6429,6 @@ impl<'a> Checker<'a> {
     fn format_no_zero_cases(&self, reason: &NoZeroReason) -> Vec<String> {
         let leaf_cases: Vec<String> = match &reason.leaf {
             NoZeroLeaf::Enum(eid) => self.format_enum_cases(*eid),
-            NoZeroLeaf::Option { payload_reason, .. } => {
-                let mut cases = vec!["None".to_string()];
-                if let Some(sub) = payload_reason {
-                    for c in self.format_no_zero_cases(sub) {
-                        cases.push(format!("Some({c})"));
-                    }
-                } else {
-                    cases.push("Some(_)".to_string());
-                }
-                cases
-            }
             NoZeroLeaf::Result {
                 ok,
                 ok_reason,
@@ -6003,7 +6484,6 @@ impl<'a> Checker<'a> {
     fn no_zero_leaf_name(&self, leaf: &NoZeroLeaf) -> String {
         match leaf {
             NoZeroLeaf::Enum(eid) => self.enum_names[eid.0].clone(),
-            NoZeroLeaf::Option { inner, .. } => format!("Option[{}]", self.type_name(inner)),
             NoZeroLeaf::Result { ok, err, .. } => {
                 format!("Result[{}, {}]", self.type_name(ok), self.type_name(err))
             }
@@ -6096,10 +6576,6 @@ struct NoZeroReason {
 
 enum NoZeroLeaf {
     Enum(EnumId),
-    Option {
-        inner: Type,
-        payload_reason: Option<Box<NoZeroReason>>,
-    },
     Result {
         ok: Type,
         ok_reason: Option<Box<NoZeroReason>>,
@@ -6440,7 +6916,11 @@ fn expr_has_break(expr: &HirExpr) -> bool {
 
 fn remap_pattern_bindings(pat: &mut HirPattern, remap: &HashMap<LocalId, LocalId>) {
     match pat {
-        HirPattern::Wildcard | HirPattern::BoolLit(_) | HirPattern::OptionNone => {}
+        HirPattern::Wildcard
+        | HirPattern::BoolLit(_)
+        | HirPattern::IntRange { .. }
+        | HirPattern::StringLit(_)
+        | HirPattern::OptionNone => {}
         HirPattern::Binding(lid) => {
             if let Some(&target) = remap.get(lid) {
                 *lid = target;
@@ -6474,12 +6954,15 @@ enum PatCtor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CheckPat {
     Wild,
+    IntRange(i128, i128),
+    StringLit(String),
     Ctor(PatCtor, Vec<CheckPat>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PatWitness {
     Wild,
+    IntRange(i128, i128),
     Ctor(PatCtor, Vec<PatWitness>),
 }
 
@@ -6487,6 +6970,8 @@ fn hir_to_check_pat(pat: &HirPattern) -> CheckPat {
     match pat {
         HirPattern::Wildcard | HirPattern::Binding(_) => CheckPat::Wild,
         HirPattern::BoolLit(b) => CheckPat::Ctor(PatCtor::Bool(*b), Vec::new()),
+        HirPattern::IntRange { lo, hi } => CheckPat::IntRange(*lo, *hi),
+        HirPattern::StringLit(s) => CheckPat::StringLit(s.clone()),
         HirPattern::OptionNone => CheckPat::Ctor(PatCtor::OptionNone, Vec::new()),
         HirPattern::OptionSome(inner) => {
             CheckPat::Ctor(PatCtor::OptionSome, vec![hir_to_check_pat(inner)])
@@ -6507,6 +6992,126 @@ fn hir_to_check_pat(pat: &HirPattern) -> CheckPat {
             args.iter().map(hir_to_check_pat).collect(),
         ),
     }
+}
+
+/// Returns `true` if two pattern rows intersect on at least one overlapping integer range
+/// or duplicate string literal (excluding pure wildcard catch-alls).
+fn row_has_literal_overlap(a: &[CheckPat], b: &[CheckPat]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut saw_lit_collision = false;
+    for (pa, pb) in a.iter().zip(b.iter()) {
+        match pat_overlap_kind(pa, pb) {
+            OverlapKind::Disjoint => return false,
+            OverlapKind::WildOnly => {}
+            OverlapKind::LiteralCollision => saw_lit_collision = true,
+        }
+    }
+    saw_lit_collision
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OverlapKind {
+    Disjoint,
+    WildOnly,
+    LiteralCollision,
+}
+
+fn pat_overlap_kind(a: &CheckPat, b: &CheckPat) -> OverlapKind {
+    match (a, b) {
+        (CheckPat::Wild, _) | (_, CheckPat::Wild) => OverlapKind::WildOnly,
+        (CheckPat::IntRange(a1, b1), CheckPat::IntRange(a2, b2)) => {
+            if a1 <= b2 && a2 <= b1 {
+                OverlapKind::LiteralCollision
+            } else {
+                OverlapKind::Disjoint
+            }
+        }
+        (CheckPat::StringLit(s1), CheckPat::StringLit(s2)) => {
+            if s1 == s2 {
+                OverlapKind::LiteralCollision
+            } else {
+                OverlapKind::Disjoint
+            }
+        }
+        (CheckPat::Ctor(c1, sub1), CheckPat::Ctor(c2, sub2)) if c1 == c2 && sub1.len() == sub2.len() => {
+            let mut saw_lit = false;
+            for (x, y) in sub1.iter().zip(sub2.iter()) {
+                match pat_overlap_kind(x, y) {
+                    OverlapKind::Disjoint => return OverlapKind::Disjoint,
+                    OverlapKind::WildOnly => {}
+                    OverlapKind::LiteralCollision => saw_lit = true,
+                }
+            }
+            if saw_lit {
+                OverlapKind::LiteralCollision
+            } else {
+                OverlapKind::WildOnly
+            }
+        }
+        _ => OverlapKind::Disjoint,
+    }
+}
+
+fn split_int_intervals(lo: i128, hi: i128, matrix: &[Vec<CheckPat>]) -> Vec<(i128, i128)> {
+    let mut cuts = vec![lo];
+    for row in matrix {
+        if let Some(CheckPat::IntRange(a, b)) = row.first()
+            && *a <= hi
+            && *b >= lo
+        {
+            cuts.push((*a).max(lo));
+            if *b < hi {
+                cuts.push(*b + 1);
+            }
+        }
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut segs = Vec::with_capacity(cuts.len());
+    for i in 0..cuts.len() {
+        let seg_lo = cuts[i];
+        let seg_hi = if i + 1 < cuts.len() {
+            cuts[i + 1] - 1
+        } else {
+            hi
+        };
+        segs.push((seg_lo, seg_hi));
+    }
+    segs
+}
+
+fn specialize_matrix_int_range(matrix: &[Vec<CheckPat>], lo: i128, hi: i128) -> Vec<Vec<CheckPat>> {
+    let mut out = Vec::new();
+    for row in matrix {
+        match row.first() {
+            Some(CheckPat::IntRange(a, b)) if *a <= lo && *b >= hi => {
+                out.push(row[1..].to_vec());
+            }
+            Some(CheckPat::Wild) => {
+                out.push(row[1..].to_vec());
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn specialize_matrix_string(matrix: &[Vec<CheckPat>], lit: &str) -> Vec<Vec<CheckPat>> {
+    let mut out = Vec::new();
+    for row in matrix {
+        match row.first() {
+            Some(CheckPat::StringLit(s)) if s == lit => {
+                out.push(row[1..].to_vec());
+            }
+            Some(CheckPat::Wild) => {
+                out.push(row[1..].to_vec());
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn specialize_matrix(matrix: &[Vec<CheckPat>], ctor: PatCtor, arity: usize) -> Vec<Vec<CheckPat>> {

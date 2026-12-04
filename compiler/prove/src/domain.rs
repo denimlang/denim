@@ -411,6 +411,73 @@ impl PlaceKey {
     }
 }
 
+/// Identifies one variant of an `Option`, `Result`, or user `Enum`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PayloadVariant {
+    OptionNone,
+    OptionSome,
+    ResultOk,
+    ResultErr,
+    Enum { enum_id: usize, variant_idx: usize },
+}
+
+impl PayloadVariant {
+    #[must_use]
+    pub const fn tag_value(self) -> i128 {
+        match self {
+            Self::OptionNone | Self::ResultOk => 0,
+            Self::OptionSome | Self::ResultErr => 1,
+            Self::Enum { variant_idx, .. } => variant_idx as i128,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_payload_kind(kind: proto_mir::PayloadKind) -> Self {
+        match kind {
+            proto_mir::PayloadKind::OptionSome => Self::OptionSome,
+            proto_mir::PayloadKind::ResultOk => Self::ResultOk,
+            proto_mir::PayloadKind::ResultErr => Self::ResultErr,
+            proto_mir::PayloadKind::Enum {
+                enum_id,
+                variant_idx,
+            } => Self::Enum {
+                enum_id: enum_id.0,
+                variant_idx,
+            },
+        }
+    }
+}
+
+/// Which scalar projection of a place/payload/parameter a symbol represents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SymLeaf {
+    Value,
+    Len,
+    Tag,
+}
+
+/// Lists all variants of an `Option`, `Result`, or `Enum` `MirType`.
+#[must_use]
+pub fn variants_of_type(ty: &MirType, module: &MirModule) -> Vec<PayloadVariant> {
+    match ty {
+        MirType::Option(_) => vec![PayloadVariant::OptionNone, PayloadVariant::OptionSome],
+        MirType::Result { .. } => vec![PayloadVariant::ResultOk, PayloadVariant::ResultErr],
+        MirType::Enum(eid) => module
+            .enums
+            .get(eid.0)
+            .map(|e| {
+                (0..e.variants.len())
+                    .map(|variant_idx| PayloadVariant::Enum {
+                        enum_id: eid.0,
+                        variant_idx,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
 /// A tracked mathematical integer symbol in `CoreState`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Sym {
@@ -420,19 +487,52 @@ pub enum Sym {
     Len(PlaceKey),
     /// Variant discriminant tag of an enum, `Option`, or `Result` place.
     Tag(PlaceKey),
+    /// Payload scalar/len/tag inside a tagged variant of `place` (only stored inside
+    /// `VariantState::Reachable` conditioned on `Tag(place) == variant.tag_value()`).
+    Payload {
+        place: PlaceKey,
+        variant: PayloadVariant,
+        field_idx: usize,
+        subfields: Vec<usize>,
+        leaf: SymLeaf,
+    },
+    /// Immutable ghost snapshot of a parameter's value/field/len/tag at function entry,
+    /// used to compute relational postconditions (`post(x) == pre(x) + 1`, `ret < pre(xs.len)`).
+    EntryParam {
+        param_idx: usize,
+        fields: Vec<usize>,
+        leaf: SymLeaf,
+    },
+    /// Ephemeral pre-call snapshot symbol used ONLY inside `transfer_call` and
+    /// immediately forgotten before returning.
+    CallPre {
+        idx: usize,
+        is_len_or_tag: bool,
+        int_kind: Option<IntKind>,
+    },
 }
 
 impl Sym {
     #[must_use]
-    pub const fn place_key(&self) -> &PlaceKey {
+    pub const fn place_key(&self) -> Option<&PlaceKey> {
         match self {
-            Self::Place(pk) | Self::Len(pk) | Self::Tag(pk) => pk,
+            Self::Place(pk) | Self::Len(pk) | Self::Tag(pk) => Some(pk),
+            Self::Payload { place, .. } => Some(place),
+            Self::EntryParam { .. } | Self::CallPre { .. } => None,
         }
     }
 
     #[must_use]
-    pub const fn base_local_id(&self) -> MirLocalId {
-        self.place_key().base_local_id()
+    pub const fn base_local_id(&self) -> Option<MirLocalId> {
+        match self.place_key() {
+            Some(pk) => Some(pk.base_local_id()),
+            None => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_payload(&self) -> bool {
+        matches!(self, Self::Payload { .. })
     }
 }
 
@@ -469,18 +569,10 @@ pub struct FnEnv<'a> {
 }
 
 impl<'a> FnEnv<'a> {
-    /// Resolves the `MirType` of a `PlaceKey`.
+    /// Resolves a struct field chain starting from `ty`.
     #[must_use]
-    pub fn place_type(&self, pk: &PlaceKey) -> Option<&'a MirType> {
-        let loc = self.func.locals.get(pk.base_local_id().0)?;
-        let mut cur: &'a MirType = match pk.base {
-            PlaceBaseKey::Local(_) => &loc.ty,
-            PlaceBaseKey::Deref(_) => match &loc.ty {
-                MirType::Ptr(inner) => inner.as_ref(),
-                other => other,
-            },
-        };
-        for &fidx in &pk.fields {
+    pub fn field_chain_type(&self, mut cur: &'a MirType, fields: &[usize]) -> Option<&'a MirType> {
+        for &fidx in fields {
             match cur {
                 MirType::Struct(sid) => {
                     cur = &self.module.structs.get(sid.0)?.fields.get(fidx)?.ty;
@@ -489,6 +581,70 @@ impl<'a> FnEnv<'a> {
             }
         }
         Some(cur)
+    }
+
+    /// Resolves the `MirType` of a `PlaceKey`.
+    #[must_use]
+    pub fn place_type(&self, pk: &PlaceKey) -> Option<&'a MirType> {
+        let loc = self.func.locals.get(pk.base_local_id().0)?;
+        let cur: &'a MirType = match pk.base {
+            PlaceBaseKey::Local(_) => &loc.ty,
+            PlaceBaseKey::Deref(_) => match &loc.ty {
+                MirType::Ptr(inner) => inner.as_ref(),
+                other => other,
+            },
+        };
+        self.field_chain_type(cur, &pk.fields)
+    }
+
+    /// Resolves the `MirType` of a variant payload field (plus optional struct subfield chain).
+    #[must_use]
+    pub fn payload_type(
+        &self,
+        place: &PlaceKey,
+        variant: PayloadVariant,
+        field_idx: usize,
+        subfields: &[usize],
+    ) -> Option<&'a MirType> {
+        let base_ty = self.place_type(place)?;
+        let field_ty: &'a MirType = match (base_ty, variant) {
+            (MirType::Option(inner), PayloadVariant::OptionSome) if field_idx == 0 => {
+                inner.as_ref()
+            }
+            (MirType::Result { ok, .. }, PayloadVariant::ResultOk) if field_idx == 0 => {
+                ok.as_ref()
+            }
+            (MirType::Result { err, .. }, PayloadVariant::ResultErr) if field_idx == 0 => {
+                err.as_ref()
+            }
+            (MirType::Enum(eid), PayloadVariant::Enum { enum_id, variant_idx })
+                if eid.0 == enum_id =>
+            {
+                &self
+                    .module
+                    .enums
+                    .get(eid.0)?
+                    .variants
+                    .get(variant_idx)?
+                    .fields
+                    .get(field_idx)?
+                    .ty
+            }
+            _ => return None,
+        };
+        self.field_chain_type(field_ty, subfields)
+    }
+
+    /// Resolves the `MirType` of an `EntryParam` (unwrapping `MirType::Ptr` for `mut` params).
+    #[must_use]
+    pub fn entry_param_type(&self, param_idx: usize, fields: &[usize]) -> Option<&'a MirType> {
+        let lid = *self.func.params.get(param_idx)?;
+        let loc = self.func.locals.get(lid.0)?;
+        let base_ty: &'a MirType = match &loc.ty {
+            MirType::Ptr(inner) => inner.as_ref(),
+            other => other,
+        };
+        self.field_chain_type(base_ty, fields)
     }
 
     /// Returns the static type-level value interval for `sym`.
@@ -505,6 +661,51 @@ impl<'a> FnEnv<'a> {
                 _ => Interval::at_least(0),
             },
             Sym::Tag(_) => Interval::at_least(0),
+            Sym::Payload {
+                place,
+                variant,
+                field_idx,
+                subfields,
+                leaf,
+            } => match leaf {
+                SymLeaf::Value => self
+                    .payload_type(place, *variant, *field_idx, subfields)
+                    .map_or(Interval::TOP, Interval::from_mir_type),
+                SymLeaf::Len => match self.payload_type(place, *variant, *field_idx, subfields) {
+                    Some(MirType::Array { len, .. }) => {
+                        Interval::exact(i128::try_from(*len).unwrap_or(0))
+                    }
+                    _ => Interval::at_least(0),
+                },
+                SymLeaf::Tag => Interval::at_least(0),
+            },
+            Sym::EntryParam {
+                param_idx,
+                fields,
+                leaf,
+            } => match leaf {
+                SymLeaf::Value => self
+                    .entry_param_type(*param_idx, fields)
+                    .map_or(Interval::TOP, Interval::from_mir_type),
+                SymLeaf::Len => match self.entry_param_type(*param_idx, fields) {
+                    Some(MirType::Array { len, .. }) => {
+                        Interval::exact(i128::try_from(*len).unwrap_or(0))
+                    }
+                    _ => Interval::at_least(0),
+                },
+                SymLeaf::Tag => Interval::at_least(0),
+            },
+            Sym::CallPre {
+                is_len_or_tag,
+                int_kind,
+                ..
+            } => {
+                if *is_len_or_tag {
+                    Interval::at_least(0)
+                } else {
+                    int_kind.map_or(Interval::TOP, Interval::from_int_kind)
+                }
+            }
         }
     }
 
@@ -514,6 +715,37 @@ impl<'a> FnEnv<'a> {
         match sym {
             Sym::Place(pk) => self.place_type(pk)?.as_int(),
             Sym::Len(_) | Sym::Tag(_) => Some(IntKind::Int),
+            Sym::Payload {
+                place,
+                variant,
+                field_idx,
+                subfields,
+                leaf,
+            } => match leaf {
+                SymLeaf::Value => self
+                    .payload_type(place, *variant, *field_idx, subfields)?
+                    .as_int(),
+                SymLeaf::Len | SymLeaf::Tag => Some(IntKind::Int),
+            },
+            Sym::EntryParam {
+                param_idx,
+                fields,
+                leaf,
+            } => match leaf {
+                SymLeaf::Value => self.entry_param_type(*param_idx, fields)?.as_int(),
+                SymLeaf::Len | SymLeaf::Tag => Some(IntKind::Int),
+            },
+            Sym::CallPre {
+                is_len_or_tag,
+                int_kind,
+                ..
+            } => {
+                if *is_len_or_tag {
+                    Some(IntKind::Int)
+                } else {
+                    *int_kind
+                }
+            }
         }
     }
 
@@ -526,7 +758,7 @@ impl<'a> FnEnv<'a> {
     }
 
     /// Returns true if `sym` is backed by a compiler-generated temporary local
-    /// (not a user variable and not a `.len` alias), or an internal variant tag.
+    /// (not a user variable and not a `.len` alias), or an internal tag/payload/snapshot symbol.
     #[must_use]
     pub fn is_temp_place_sym(&self, sym: &Sym) -> bool {
         match sym {
@@ -535,7 +767,9 @@ impl<'a> FnEnv<'a> {
                 loc.is_temp && !self.temp_len_names.contains_key(&loc.id)
             }
             Sym::Len(_) => false,
-            Sym::Tag(_) => true,
+            Sym::Tag(_) | Sym::Payload { .. } | Sym::EntryParam { .. } | Sym::CallPre { .. } => {
+                true
+            }
         }
     }
 
@@ -1406,6 +1640,99 @@ impl CoreState {
         }
         true
     }
+
+    /// Materializes interval-implied difference bounds between `target` and other tracked
+    /// symbols (e.g., if `target == 0` and `xs.len >= 1`, inserts `target - xs.len <= -1`)
+    /// so projecting out non-target intervals preserves relational inequalities.
+    pub fn materialize_diffs_for(&mut self, target: &Sym, env: &FnEnv<'_>) {
+        let tiv = self.interval_of(target, env);
+        let others: Vec<(Sym, Interval)> = self
+            .intervals
+            .iter()
+            .filter(|(s, _)| *s != target)
+            .map(|(s, &iv)| (s.clone(), iv))
+            .collect();
+        for (other, oiv) in others {
+            if self.diffs.len() >= MAX_DIFFS {
+                break;
+            }
+            if let (Some(th), Some(ol)) = (tiv.hi, oiv.lo)
+                && let Some(d) = th.checked_sub(ol)
+            {
+                let key = (target.clone(), other.clone());
+                match self.diffs.get(&key) {
+                    Some(&old) if old <= d => {}
+                    _ => {
+                        self.diffs.insert(key, d);
+                    }
+                }
+            }
+            if let (Some(oh), Some(tl)) = (oiv.hi, tiv.lo)
+                && let Some(d) = oh.checked_sub(tl)
+            {
+                let key = (other, target.clone());
+                match self.diffs.get(&key) {
+                    Some(&old) if old <= d => {}
+                    _ => {
+                        self.diffs.insert(key, d);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Extracts a compact projection keeping ONLY constraints that mention at least one
+    /// symbol satisfying `is_anchor` (used to build compact `VariantState` payload states).
+    #[must_use]
+    pub fn project_anchored(&self, is_anchor: impl Fn(&Sym) -> bool) -> Self {
+        let mut out = Self::new();
+        for (s, &iv) in &self.intervals {
+            if is_anchor(s) {
+                out.intervals.insert(s.clone(), iv);
+                if let Some(&l) = self.prov.lo_line.get(s) {
+                    out.prov.lo_line.insert(s.clone(), l);
+                }
+                if let Some(&l) = self.prov.hi_line.get(s) {
+                    out.prov.hi_line.insert(s.clone(), l);
+                }
+            }
+        }
+        for ((u, v), &c) in &self.diffs {
+            if is_anchor(u) || is_anchor(v) {
+                out.diffs.insert((u.clone(), v.clone()), c);
+                if let Some(&l) = self.prov.diff_line.get(&(u.clone(), v.clone())) {
+                    out.prov.diff_line.insert((u.clone(), v.clone()), l);
+                }
+            }
+        }
+        for (s, c) in &self.diseqs_const {
+            if is_anchor(s) {
+                out.diseqs_const.insert((s.clone(), *c));
+                if let Some(&l) = self.prov.diseq_const_line.get(&(s.clone(), *c)) {
+                    out.prov.diseq_const_line.insert((s.clone(), *c), l);
+                }
+            }
+        }
+        for (x, y) in &self.diseqs_sym {
+            if is_anchor(x) || is_anchor(y) {
+                out.diseqs_sym.insert((x.clone(), y.clone()));
+                if let Some(&l) = self.prov.diseq_sym_line.get(&(x.clone(), y.clone())) {
+                    out.prov.diseq_sym_line.insert((x.clone(), y.clone()), l);
+                }
+            }
+        }
+        out
+    }
+
+    /// Returns true iff this `CoreState` carries no non-trivial constraints.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.intervals.is_empty()
+            && self.diffs.is_empty()
+            && self.diseqs_const.is_empty()
+            && self.diseqs_sym.is_empty()
+            && self.expr_defs.is_empty()
+    }
 }
 
 /// Facts guaranteed to hold when a boolean local is `true` vs `false`.
@@ -1498,15 +1825,255 @@ fn opt_core_subset(a: &Option<CoreState>, b: &Option<CoreState>, env: &FnEnv<'_>
     }
 }
 
+/// Facts guaranteed to hold for one variant of a tagged place (`Option`, `Result`, `Enum`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VariantState {
+    /// This variant is provably impossible for this place at this program point (Bottom).
+    Unreachable,
+    /// Whenever `Tag(place) == variant.tag_value()`, these payload-anchored facts hold.
+    Reachable(CoreState),
+}
+
+/// Per-variant payload facts for a tagged place (`Option`, `Result`, `Enum`).
+/// Absence of a `PayloadVariant` key means unconstrained (Top).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VariantFacts {
+    pub entries: BTreeMap<PayloadVariant, VariantState>,
+}
+
+impl VariantFacts {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn forget_matching(&mut self, pred: &impl Fn(&Sym) -> bool) {
+        self.entries.retain(|_, vs| match vs {
+            VariantState::Unreachable => true,
+            VariantState::Reachable(core) => {
+                core.forget_matching(pred);
+                !core.is_empty()
+            }
+        });
+    }
+
+    /// Remaps payload symbols when copying a tagged value from `src_pk` to `dst_pk`.
+    #[must_use]
+    pub fn remap_place(&self, src_pk: &PlaceKey, dst_pk: &PlaceKey) -> Self {
+        let mut out = Self::new();
+        for (&variant, vs) in &self.entries {
+            match vs {
+                VariantState::Unreachable => {
+                    out.entries.insert(variant, VariantState::Unreachable);
+                }
+                VariantState::Reachable(core) => {
+                    let remapped = remap_core_payload_place(core, src_pk, dst_pk);
+                    if !remapped.is_empty() {
+                        out.entries.insert(variant, VariantState::Reachable(remapped));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+fn remap_payload_sym(sym: &Sym, src_pk: &PlaceKey, dst_pk: &PlaceKey) -> Sym {
+    match sym {
+        Sym::Payload {
+            place,
+            variant,
+            field_idx,
+            subfields,
+            leaf,
+        } if place == src_pk => Sym::Payload {
+            place: dst_pk.clone(),
+            variant: *variant,
+            field_idx: *field_idx,
+            subfields: subfields.clone(),
+            leaf: *leaf,
+        },
+        other => other.clone(),
+    }
+}
+
+fn remap_core_payload_place(core: &CoreState, src_pk: &PlaceKey, dst_pk: &PlaceKey) -> CoreState {
+    let mut out = CoreState::new();
+    for (s, &iv) in &core.intervals {
+        let ns = remap_payload_sym(s, src_pk, dst_pk);
+        out.intervals.insert(ns.clone(), iv);
+        if let Some(&l) = core.prov.lo_line.get(s) {
+            out.prov.lo_line.insert(ns.clone(), l);
+        }
+        if let Some(&l) = core.prov.hi_line.get(s) {
+            out.prov.hi_line.insert(ns, l);
+        }
+    }
+    for ((u, v), &c) in &core.diffs {
+        let nu = remap_payload_sym(u, src_pk, dst_pk);
+        let nv = remap_payload_sym(v, src_pk, dst_pk);
+        if nu != nv {
+            if let Some(&l) = core.prov.diff_line.get(&(u.clone(), v.clone())) {
+                out.prov.diff_line.insert((nu.clone(), nv.clone()), l);
+            }
+            out.diffs.insert((nu, nv), c);
+        }
+    }
+    for (s, c) in &core.diseqs_const {
+        let ns = remap_payload_sym(s, src_pk, dst_pk);
+        if let Some(&l) = core.prov.diseq_const_line.get(&(s.clone(), *c)) {
+            out.prov.diseq_const_line.insert((ns.clone(), *c), l);
+        }
+        out.diseqs_const.insert((ns, *c));
+    }
+    for (x, y) in &core.diseqs_sym {
+        let nx = remap_payload_sym(x, src_pk, dst_pk);
+        let ny = remap_payload_sym(y, src_pk, dst_pk);
+        if nx != ny {
+            let pair = ordered_pair(nx, ny);
+            if let Some(&l) = core.prov.diseq_sym_line.get(&(x.clone(), y.clone())) {
+                out.prov.diseq_sym_line.insert(pair.clone(), l);
+            }
+            out.diseqs_sym.insert(pair);
+        }
+    }
+    out
+}
+
+fn effective_variant_state<'a>(
+    pk: &PlaceKey,
+    variant: PayloadVariant,
+    vf: Option<&'a VariantFacts>,
+    core: &CoreState,
+    env: &FnEnv<'_>,
+) -> Option<&'a VariantState> {
+    if let Some(f) = vf
+        && let Some(vs) = f.entries.get(&variant)
+    {
+        return Some(vs);
+    }
+    let tag_sym = Sym::Tag(pk.clone());
+    let tv = variant.tag_value();
+    if !core.interval_of(&tag_sym, env).contains(tv) || core.knows_neq_const(&tag_sym, tv, env) {
+        static UNREACH: VariantState = VariantState::Unreachable;
+        return Some(&UNREACH);
+    }
+    None
+}
+
+fn join_variant_facts(
+    pk: &PlaceKey,
+    va: Option<&VariantFacts>,
+    ca: &CoreState,
+    vb: Option<&VariantFacts>,
+    cb: &CoreState,
+    env: &FnEnv<'_>,
+) -> VariantFacts {
+    let mut keys: BTreeSet<PayloadVariant> = BTreeSet::new();
+    if let Some(a) = va {
+        keys.extend(a.entries.keys().copied());
+    }
+    if let Some(b) = vb {
+        keys.extend(b.entries.keys().copied());
+    }
+    let mut out = VariantFacts::new();
+    for v in keys {
+        let ea = effective_variant_state(pk, v, va, ca, env);
+        let eb = effective_variant_state(pk, v, vb, cb, env);
+        match (ea, eb) {
+            (Some(VariantState::Unreachable), Some(x))
+            | (Some(x), Some(VariantState::Unreachable)) => {
+                out.entries.insert(v, x.clone());
+            }
+            (Some(VariantState::Reachable(fa)), Some(VariantState::Reachable(fb))) => {
+                let joined = fa.join(fb, env);
+                if !joined.is_empty() {
+                    out.entries.insert(v, VariantState::Reachable(joined));
+                }
+            }
+            // Either side is Top -> result is Top (omitted).
+            _ => {}
+        }
+    }
+    out
+}
+
+fn widen_variant_facts(
+    pk: &PlaceKey,
+    va: Option<&VariantFacts>,
+    ca: &CoreState,
+    vb: Option<&VariantFacts>,
+    cb: &CoreState,
+    env: &FnEnv<'_>,
+) -> VariantFacts {
+    let mut keys: BTreeSet<PayloadVariant> = BTreeSet::new();
+    if let Some(a) = va {
+        keys.extend(a.entries.keys().copied());
+    }
+    if let Some(b) = vb {
+        keys.extend(b.entries.keys().copied());
+    }
+    let mut out = VariantFacts::new();
+    for v in keys {
+        let ea = effective_variant_state(pk, v, va, ca, env);
+        let eb = effective_variant_state(pk, v, vb, cb, env);
+        match (ea, eb) {
+            (Some(VariantState::Unreachable), Some(x))
+            | (Some(x), Some(VariantState::Unreachable)) => {
+                out.entries.insert(v, x.clone());
+            }
+            (Some(VariantState::Reachable(fa)), Some(VariantState::Reachable(fb))) => {
+                let widened = fa.widen(fb, env);
+                if !widened.is_empty() {
+                    out.entries.insert(v, VariantState::Reachable(widened));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn variant_facts_subset(
+    pk: &PlaceKey,
+    va: Option<&VariantFacts>,
+    ca: &CoreState,
+    vb: &VariantFacts,
+    env: &FnEnv<'_>,
+) -> bool {
+    for (&v, eb) in &vb.entries {
+        let ea = effective_variant_state(pk, v, va, ca, env);
+        let ok = match (ea, eb) {
+            (Some(VariantState::Unreachable), _) => true,
+            (_, VariantState::Unreachable) => false,
+            (Some(VariantState::Reachable(fa)), VariantState::Reachable(fb)) => {
+                fa.is_subset_of(fb, env)
+            }
+            (None, VariantState::Reachable(fb)) => CoreState::new().is_subset_of(fb, env),
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
 /// Complete abstract state at a program point.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AbsState {
     /// Provably unreachable program point (empty set of concrete states).
     Bottom,
-    /// Reachable state with relational numeric facts and live boolean branch facts.
+    /// Reachable state with relational numeric facts, live boolean branch facts,
+    /// and per-variant payload facts for tagged unions (`Option`, `Result`, `Enum`).
     Live {
         core: CoreState,
         bools: BTreeMap<MirLocalId, BoolFacts>,
+        variants: BTreeMap<PlaceKey, VariantFacts>,
     },
 }
 
@@ -1516,6 +2083,7 @@ impl AbsState {
         Self::Live {
             core: CoreState::new(),
             bools: BTreeMap::new(),
+            variants: BTreeMap::new(),
         }
     }
 
@@ -1524,14 +2092,27 @@ impl AbsState {
         matches!(self, Self::Bottom)
     }
 
-    /// Invalidates all facts (both in `core` and in every `bools` entry) for symbols
+    /// Invalidates all facts (in `core`, `bools`, and `variants`) for symbols
     /// matching `pred`.
     pub fn forget_matching(&mut self, pred: impl Fn(&Sym) -> bool) {
-        if let Self::Live { core, bools } = self {
+        if let Self::Live {
+            core,
+            bools,
+            variants,
+        } = self
+        {
             core.forget_matching(&pred);
             for bf in bools.values_mut() {
                 bf.forget_matching(&pred);
             }
+            variants.retain(|pk, vf| {
+                // If `pk` itself is forgotten (tag/place overwritten), drop its entire `VariantFacts`.
+                if pred(&Sym::Tag(pk.clone())) || pred(&Sym::Place(pk.clone())) {
+                    return false;
+                }
+                vf.forget_matching(&pred);
+                !vf.is_empty()
+            });
         }
     }
 
@@ -1542,10 +2123,17 @@ impl AbsState {
         live_bools: &HashSet<MirLocalId>,
         env: &FnEnv<'_>,
     ) {
-        if let Self::Live { core, bools } = self {
+        if let Self::Live {
+            core,
+            bools,
+            variants,
+        } = self
+        {
             bools.retain(|id, _| live_bools.contains(id));
             let is_dead_temp = |s: &Sym| {
-                let lid = s.base_local_id();
+                let Some(lid) = s.base_local_id() else {
+                    return false;
+                };
                 let loc = &env.func.locals[lid.0];
                 loc.is_temp
                     && !live_locals.contains(&lid)
@@ -1555,6 +2143,18 @@ impl AbsState {
             for bf in bools.values_mut() {
                 bf.forget_matching(&is_dead_temp);
             }
+            variants.retain(|pk, vf| {
+                let lid = pk.base_local_id();
+                let loc = &env.func.locals[lid.0];
+                if loc.is_temp
+                    && !live_locals.contains(&lid)
+                    && !env.addr_taken_locals.contains(&lid)
+                {
+                    return false;
+                }
+                vf.forget_matching(&is_dead_temp);
+                !vf.is_empty()
+            });
         }
     }
 
@@ -1566,10 +2166,12 @@ impl AbsState {
                 Self::Live {
                     core: ca,
                     bools: ba,
+                    variants: va,
                 },
                 Self::Live {
                     core: cb,
                     bools: bb,
+                    variants: vb,
                 },
             ) => {
                 let core = ca.join(cb, env);
@@ -1579,7 +2181,20 @@ impl AbsState {
                         bools.insert(*id, bfa.join(bfb, env));
                     }
                 }
-                Self::Live { core, bools }
+                let mut variants = BTreeMap::new();
+                let mut vkeys: BTreeSet<&PlaceKey> = va.keys().collect();
+                vkeys.extend(vb.keys());
+                for pk in vkeys {
+                    let joined = join_variant_facts(pk, va.get(pk), ca, vb.get(pk), cb, env);
+                    if !joined.is_empty() {
+                        variants.insert(pk.clone(), joined);
+                    }
+                }
+                Self::Live {
+                    core,
+                    bools,
+                    variants,
+                }
             }
         }
     }
@@ -1592,10 +2207,12 @@ impl AbsState {
                 Self::Live {
                     core: ca,
                     bools: ba,
+                    variants: va,
                 },
                 Self::Live {
                     core: cb,
                     bools: bb,
+                    variants: vb,
                 },
             ) => {
                 let core = ca.widen(cb, env);
@@ -1605,7 +2222,20 @@ impl AbsState {
                         bools.insert(*id, bfa.widen(bfb, env));
                     }
                 }
-                Self::Live { core, bools }
+                let mut variants = BTreeMap::new();
+                let mut vkeys: BTreeSet<&PlaceKey> = va.keys().collect();
+                vkeys.extend(vb.keys());
+                for pk in vkeys {
+                    let widened = widen_variant_facts(pk, va.get(pk), ca, vb.get(pk), cb, env);
+                    if !widened.is_empty() {
+                        variants.insert(pk.clone(), widened);
+                    }
+                }
+                Self::Live {
+                    core,
+                    bools,
+                    variants,
+                }
             }
         }
     }
@@ -1619,10 +2249,12 @@ impl AbsState {
                 Self::Live {
                     core: ca,
                     bools: ba,
+                    variants: va,
                 },
                 Self::Live {
                     core: cb,
                     bools: bb,
+                    variants: vb,
                 },
             ) => {
                 if !ca.is_subset_of(cb, env) {
@@ -1636,8 +2268,117 @@ impl AbsState {
                         return false;
                     }
                 }
+                for (pk, vfb) in vb {
+                    if !variant_facts_subset(pk, va.get(pk), ca, vfb, env) {
+                        return false;
+                    }
+                }
                 true
             }
         }
+    }
+}
+
+/// Returns true if a value of type `container` may inline-contain a sub-object of type `needle`.
+#[must_use]
+pub fn type_contains(container: &MirType, needle: &MirType, module: &MirModule, depth: usize) -> bool {
+    if container == needle {
+        return true;
+    }
+    if depth == 0 {
+        return true;
+    }
+    match container {
+        MirType::Array { elem, .. } | MirType::Option(elem) => {
+            type_contains(elem, needle, module, depth - 1)
+        }
+        MirType::Result { ok, err } => {
+            type_contains(ok, needle, module, depth - 1)
+                || type_contains(err, needle, module, depth - 1)
+        }
+        MirType::Struct(sid) => module.structs.get(sid.0).is_some_and(|s| {
+            s.fields
+                .iter()
+                .any(|f| type_contains(&f.ty, needle, module, depth - 1))
+        }),
+        MirType::Enum(eid) => module.enums.get(eid.0).is_some_and(|e| {
+            e.variants.iter().any(|v| {
+                v.fields
+                    .iter()
+                    .any(|f| type_contains(&f.ty, needle, module, depth - 1))
+            })
+        }),
+        _ => false,
+    }
+}
+
+/// Returns true if two types `a` and `b` could overlap in memory (one inline-contains the other).
+#[must_use]
+pub fn types_may_overlap(a: &MirType, b: &MirType, module: &MirModule) -> bool {
+    type_contains(a, b, module, 8) || type_contains(b, a, module, 8)
+}
+
+/// Returns true if a write of type `ty` could overwrite a `View`/`String` length field.
+#[must_use]
+pub fn type_may_contain_len(ty: &MirType, module: &MirModule) -> bool {
+    type_may_contain_len_depth(ty, module, 8)
+}
+
+fn type_may_contain_len_depth(ty: &MirType, module: &MirModule, depth: usize) -> bool {
+    if depth == 0 {
+        return true;
+    }
+    match ty {
+        MirType::View { .. } | MirType::String => true,
+        MirType::Array { elem, .. } | MirType::Option(elem) | MirType::Ptr(elem) => {
+            type_may_contain_len_depth(elem, module, depth - 1)
+        }
+        MirType::Result { ok, err } => {
+            type_may_contain_len_depth(ok, module, depth - 1)
+                || type_may_contain_len_depth(err, module, depth - 1)
+        }
+        MirType::Struct(sid) => module.structs.get(sid.0).is_some_and(|s| {
+            s.fields
+                .iter()
+                .any(|f| type_may_contain_len_depth(&f.ty, module, depth - 1))
+        }),
+        MirType::Enum(eid) => module.enums.get(eid.0).is_some_and(|e| {
+            e.variants.iter().any(|v| {
+                v.fields
+                    .iter()
+                    .any(|f| type_may_contain_len_depth(&f.ty, module, depth - 1))
+            })
+        }),
+        MirType::Int(_) | MirType::Bool | MirType::Void | MirType::Env | MirType::Out => false,
+    }
+}
+
+/// Returns true if a write of type `ty` could overwrite an `Enum`/`Option`/`Result` tag.
+#[must_use]
+pub fn type_may_contain_tag(ty: &MirType, module: &MirModule) -> bool {
+    type_may_contain_tag_depth(ty, module, 8)
+}
+
+fn type_may_contain_tag_depth(ty: &MirType, module: &MirModule, depth: usize) -> bool {
+    if depth == 0 {
+        return true;
+    }
+    match ty {
+        MirType::Enum(_) | MirType::Option(_) | MirType::Result { .. } => true,
+        MirType::Array { elem, .. } | MirType::Ptr(elem) => {
+            type_may_contain_tag_depth(elem, module, depth - 1)
+        }
+        MirType::Struct(sid) => module.structs.get(sid.0).is_some_and(|s| {
+            s.fields
+                .iter()
+                .any(|f| type_may_contain_tag_depth(&f.ty, module, depth - 1))
+        }),
+        MirType::Int(_)
+        | MirType::Bool
+        | MirType::String
+        | MirType::Void
+        | MirType::View { .. }
+        | MirType::Env
+        | MirType::Out => false,
     }
 }

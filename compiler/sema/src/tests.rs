@@ -1787,11 +1787,11 @@ fn single_sema_mistakes_do_not_cascade() {
     );
     assert!(err_opt_or_e.contains("`Option` has no error value to bind to `e`"));
 
-    // Switching on an unswitchable type with bound pattern vars -> 1 error (no unknown `v` cascade)
-    let err_switch_int = check_single_error(
-        "fn f(x: int) -> int {\n    switch x {\n    case Some(v):\n        return v\n    }\n}\n",
+    // Switching on an unswitchable type (struct) with bound pattern vars -> 1 error (no unknown `v` cascade)
+    let err_switch_struct = check_single_error(
+        "struct S { a: int }\nfn f(x: S) -> int {\n    switch x {\n    case Some(v):\n        return v\n    }\n}\n",
     );
-    assert!(err_switch_int.contains("cannot `switch` on `int`"));
+    assert!(err_switch_struct.contains("cannot `switch` on `S`"));
 
     // `for mut` over non-iterable -> 1 error (no secondary mutability cascade)
     let err_for_mut = check_single_error("fn main() {\n    for mut x in 42 {\n    }\n}\n");
@@ -1921,7 +1921,8 @@ fn main() {
     assert!(nested.contains("Outer{ inner: Inner{ mode: Mode.Fast } }"), "{nested}");
     assert!(nested.contains("Outer{ inner: Inner{ mode: Mode.Slow } }"), "{nested}");
 
-    let opt_payload = check_single_error(
+    // TYP-20: Option fields (even Option[Enum]) default to None and zero-initialize cleanly.
+    let _ = check_ok(
         "\
 enum Mode {
     Fast
@@ -1932,13 +1933,14 @@ struct W {
 }
 fn main() {
     w := W{}
+    o := Option[Mode]{}
+    arr := [2]Option[Mode]{}
     _ := w
+    _ := o
+    _ := arr
 }
 ",
     );
-    assert!(opt_payload.contains("W{ m: None }"), "{opt_payload}");
-    assert!(opt_payload.contains("W{ m: Some(Mode.Fast) }"), "{opt_payload}");
-    assert!(opt_payload.contains("W{ m: Some(Mode.Slow) }"), "{opt_payload}");
 
     let res_payload = check_single_error(
         "\
@@ -1980,4 +1982,155 @@ fn main() {
 }
 ",
     );
+}
+
+#[test]
+fn checks_stm14_switch_constants_ranges_and_strings() {
+    // Exhaustive u8 without default
+    let _ = check_ok(
+        "\
+const MID: u8 = 128
+fn f(c: u8) -> int {
+    return switch c {
+    case 0..128: 1
+    case MID..=255: 2
+    }
+}
+",
+    );
+
+    // Exhaustive i8 without default
+    let _ = check_ok(
+        "\
+fn sign(x: i8) -> int {
+    return switch x {
+    case -128..0: -1
+    case 0: 0
+    case 1..=127: 1
+    }
+}
+",
+    );
+
+    // Character literals and ranges on u8 with default
+    let _ = check_ok(
+        "\
+fn kind(c: u8) -> int {
+    return switch c {
+    case '0'..='9': 1
+    case 'a'..='z', 'A'..='Z': 2
+    case '\\n', '\\r', '\\t', ' ': 3
+    default: 0
+    }
+}
+",
+    );
+
+    // String switch with const and default
+    let _ = check_ok(
+        "\
+const QUIT = \"quit\"
+fn cmd(s: string) -> int {
+    return switch s {
+    case \"help\", \"h\": 1
+    case QUIT: 2
+    default: 0
+    }
+}
+",
+    );
+
+    // Overlapping range error
+    let ov = check_single_error(
+        "\
+fn f(c: u8) -> int {
+    return switch c {
+    case 0..=10: 1
+    case 5..=20: 2
+    default: 0
+    }
+}
+",
+    );
+    assert!(ov.contains("overlapping switch case"), "{ov}");
+
+    // Non-exhaustive u8 names missing range
+    let miss_u8 = check_single_error(
+        "\
+fn f(c: u8) -> int {
+    return switch c {
+    case 0..=100: 1
+    }
+}
+",
+    );
+    assert!(miss_u8.contains("missing `101..=255`"), "{miss_u8}");
+
+    // Switch on int requires default
+    let miss_int = check_single_error(
+        "\
+fn f(x: int) -> int {
+    return switch x {
+    case 0: 1
+    }
+}
+",
+    );
+    assert!(miss_int.contains("add `default:`"), "{miss_int}");
+
+    // Switch on string requires default
+    let miss_str = check_single_error(
+        "\
+fn f(s: string) -> int {
+    return switch s {
+    case \"a\": 1
+    }
+}
+",
+    );
+    assert!(miss_str.contains("add `default:`"), "{miss_str}");
+
+    // Duplicate string case is unreachable
+    let dup_str = check_single_error(
+        "\
+fn f(s: string) -> int {
+    return switch s {
+    case \"a\": 1
+    case \"a\": 2
+    default: 0
+    }
+}
+",
+    );
+    assert!(dup_str.contains("unreachable switch case"), "{dup_str}");
+}
+
+#[test]
+fn checks_stm15_defer_control_flow_rules() {
+    // Valid defer with inner loop break/continue
+    let _ = check_ok(
+        "\
+fn f() {
+    defer {
+        for i in 0..5 {
+            if i == 3 { break }
+        }
+    }
+}
+",
+    );
+
+    let err_ret = check_single_error("fn f() {\n    defer { return }\n}\n");
+    assert!(err_ret.contains("`return` is not allowed inside `defer`"), "{err_ret}");
+
+    let err_brk = check_single_error("fn f() {\n    for i in 0..3 {\n        _ := i\n        defer break\n    }\n}\n");
+    assert!(err_brk.contains("`break` is not allowed inside `defer`"), "{err_brk}");
+
+    let err_cnt = check_single_error("fn f() {\n    for i in 0..3 {\n        _ := i\n        defer continue\n    }\n}\n");
+    assert!(err_cnt.contains("`continue` is not allowed inside `defer`"), "{err_cnt}");
+
+    let err_try = check_single_error(
+        "fn g() -> Option[int] { return None }\nfn f() -> Option[int] {\n    defer { _ := g()? }\n    return Some(1)\n}\n",
+    );
+    assert!(err_try.contains("`?` is not allowed inside `defer`"), "{err_try}");
 }

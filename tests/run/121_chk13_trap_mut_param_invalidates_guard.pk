@@ -1,0 +1,20 @@
+// trap: 121_chk13_trap_mut_param_invalidates_guard.pk:11
+// trap-contains: array index out of bounds
+fn overwrite_idx(mut idx: int, next_val: int) {
+    idx = next_val
+}
+
+fn read_after_mut(xs: []int, next_val: int) -> int {
+    mut i := 0
+    if i < xs.len {
+        overwrite_idx(mut i, next_val)
+        return xs[i]
+    }
+    return 0
+}
+
+fn main(env: Env) {
+    arr := [10, 20, 30]
+    v := read_after_mut(arr, 99)
+    env.out.print("{v}")
+}

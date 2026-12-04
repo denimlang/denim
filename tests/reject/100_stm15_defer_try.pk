@@ -1,0 +1,9 @@
+// error-line: 7
+// error-contains: `?` is not allowed inside `defer`
+fn g() -> Option[int] {
+    return None
+}
+fn f() -> Option[int] {
+    defer { _ := g()? }
+    return Some(1)
+}

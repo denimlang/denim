@@ -1,0 +1,9 @@
+// error-line: 6
+// error-contains: overlapping switch case
+fn f(c: u8) -> int {
+    return switch c {
+    case 0..=10: 1
+    case 5..=20: 2
+    default: 0
+    }
+}

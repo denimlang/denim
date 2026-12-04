@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use proto_syntax::{DiagnosticKind, Span, SyntaxError};
+use proto_syntax::{DiagnosticKind, SafeFix, Span, SyntaxError};
 
 /// A name-resolution or type-checking diagnostic with `codespan-reporting` metadata and a `fix:` line.
 ///
@@ -16,6 +16,7 @@ pub struct SemaError {
     pub secondary: Option<(Span, String)>,
     pub notes: Vec<String>,
     pub fix: Option<String>,
+    pub safe_fix: Option<SafeFix>,
 }
 
 impl SemaError {
@@ -30,6 +31,7 @@ impl SemaError {
             secondary: None,
             notes: Vec::new(),
             fix: None,
+            safe_fix: None,
         }
     }
 
@@ -44,6 +46,7 @@ impl SemaError {
             secondary: None,
             notes: Vec::new(),
             fix: None,
+            safe_fix: None,
         }
     }
 
@@ -97,6 +100,21 @@ impl SemaError {
         self
     }
 
+    #[must_use]
+    pub fn with_safe_fix(
+        mut self,
+        span: Span,
+        replacement: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        self.safe_fix = Some(SafeFix {
+            span,
+            replacement: replacement.into(),
+            description: description.into(),
+        });
+        self
+    }
+
     /// Converts to `proto_syntax::SyntaxError` for unified `codespan-reporting` rendering.
     #[must_use]
     pub fn to_syntax_error(&self) -> SyntaxError {
@@ -108,6 +126,7 @@ impl SemaError {
             secondary: self.secondary.clone(),
             notes: self.notes.clone(),
             fix: self.fix.clone(),
+            safe_fix: self.safe_fix.clone(),
         }
     }
 }
@@ -122,6 +141,7 @@ impl From<SyntaxError> for SemaError {
             secondary: err.secondary,
             notes: err.notes,
             fix: err.fix,
+            safe_fix: err.safe_fix,
         }
     }
 }

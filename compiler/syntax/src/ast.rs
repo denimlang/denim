@@ -197,6 +197,8 @@ pub enum StmtKind {
     For(ForStmt),
     /// `switch expr { case ...: ... default: ... }`
     Switch(Box<SwitchExpr>),
+    /// `defer stmt` or `defer { ... }`
+    Defer(Box<Block>),
     /// `return [expr]`
     Return(Option<Expr>),
     /// `break`
@@ -339,19 +341,31 @@ pub struct Pattern {
     pub span: Span,
 }
 
-/// Kinds of `match` patterns.
+/// Kinds of `switch` patterns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatternKind {
     /// Wildcard `_`.
     Wildcard,
     /// Boolean literal `true` or `false`.
     BoolLit(bool),
-    /// Variant or binding pattern:
-    /// `None`, `Some(h)`, `Ok()`, `Shape.Circle(r)`, `Err(E.Bad(c))`, `Some(Shape.Rect(w, h))`.
+    /// Integer or character constant literal (`0`, `'a'`, `-1`).
+    IntLit { negative: bool, value: u128 },
+    /// Negated constant name (`-LIMIT`).
+    NegConst(Ident),
+    /// String literal (`"help"`).
+    StringLit(String),
+    /// Constant range (`'0'..='9'`, `0..10`, `LO..=HI`).
+    Range {
+        start: Box<Pattern>,
+        end: Box<Pattern>,
+        inclusive: bool,
+    },
+    /// Variant, constant name, or binding pattern:
+    /// `None`, `Some(h)`, `Ok()`, `Shape.Circle(r)`, `Err(E.Bad(c))`, `MAX`.
     Variant {
         qualifier: Option<Ident>,
         name: Ident,
-        /// `Some(args)` when `(...)` was written, `None` for bare names (`None`, `Point`, `h`).
+        /// `Some(args)` when `(...)` was written, `None` for bare names (`None`, `Point`, `h`, `MAX`).
         args: Option<Vec<Pattern>>,
     },
 }
