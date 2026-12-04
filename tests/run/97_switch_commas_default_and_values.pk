@@ -39,7 +39,7 @@ fn inline_val(r: Result[int, string]) -> int {
     return n
 }
 
-fn main(env: Env) {
+fn main() {
     c1 := classify(Color.Red)
     c2 := classify(Color.Yellow)
     c3 := classify(Color.Blue)
@@ -75,5 +75,5 @@ fn main(env: Env) {
             s2 += 2
     }
 
-    env.out.print("cls={c1},{c2},{c3},{c4} bind={b1},{b2},{b3} nest={n1},{n2},{n3} inline={i1},{i2} stmt={s1},{s2}")
+    print("cls={c1},{c2},{c3},{c4} bind={b1},{b2},{b3} nest={n1},{n2},{n3} inline={i1},{i2} stmt={s1},{s2}")
 }

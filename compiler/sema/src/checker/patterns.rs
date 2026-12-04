@@ -83,11 +83,13 @@ impl<'a> Checker<'a> {
                 inclusive,
             } => self.check_range_pattern(start, end, *inclusive, pat.span, ty),
             PatternKind::Variant {
+                pkg,
                 qualifier,
                 name,
                 args,
             } => self.check_variant_pattern(
                 pat,
+                pkg.as_deref(),
                 qualifier.as_ref(),
                 name,
                 args.as_deref(),
@@ -148,6 +150,7 @@ impl<'a> Checker<'a> {
     fn check_variant_pattern(
         &mut self,
         pat: &Pattern,
+        pkg: Option<&Ident>,
         qualifier: Option<&Ident>,
         name: &Ident,
         args: Option<&[Pattern]>,
@@ -157,7 +160,7 @@ impl<'a> Checker<'a> {
     ) -> HirPattern {
         // Bare identifier in sub-pattern position (`Some(h)`, `Err(e)`, `Rect(w, h)`):
         // bind unless it names a unit variant of the matched type (`None`, `Ok`, `Empty`).
-        if allow_bare_binding && qualifier.is_none() && args.is_none() {
+        if allow_bare_binding && pkg.is_none() && qualifier.is_none() && args.is_none() {
             return self.check_bare_sub_pattern(name, pat.span, ty, ctx);
         }
 
@@ -169,7 +172,7 @@ impl<'a> Checker<'a> {
                 self.check_result_pattern(qualifier, name, args, pat.span, ok, err, ctx)
             }
             Type::Enum(eid) => {
-                self.check_enum_variant_pattern(*eid, qualifier, name, args, pat.span, ctx)
+                self.check_enum_variant_pattern(*eid, (pkg, qualifier), name, args, pat.span, ctx)
             }
             Type::Int(k) => {
                 if qualifier.is_some() || args.is_some() {
@@ -408,20 +411,27 @@ impl<'a> Checker<'a> {
     fn check_enum_variant_pattern(
         &mut self,
         eid: EnumId,
-        qualifier: Option<&Ident>,
+        qual: (Option<&Ident>, Option<&Ident>),
         name: &Ident,
         args: Option<&[Pattern]>,
         span: Span,
         ctx: &mut FnContext,
     ) -> HirPattern {
+        let (pkg, qualifier) = qual;
         let ename = self.enum_names[eid.0].clone();
-        if let Some(q) = qualifier
-            && q.name != ename
-        {
-            self.errors.push(
-                SemaError::new(format!("`{}` does not match enum `{ename}`", q.name), q.span)
-                    .with_fix(format!("write `{ename}.{}`", name.name)),
-            );
+        if let Some(q) = qualifier {
+            let full_q = match pkg {
+                Some(p) => format!("{}.{}", p.name, q.name),
+                None => q.name.clone(),
+            };
+            let matches_name = full_q == ename
+                || (pkg.is_none() && q.name == self.enum_defs[eid.0].name && self.enum_defs[eid.0].pkg.is_none());
+            if !matches_name {
+                self.errors.push(
+                    SemaError::new(format!("`{full_q}` does not match enum `{ename}`"), q.span)
+                        .with_fix(format!("write `{ename}.{}`", name.name)),
+                );
+            }
         }
         let Some(v_idx) = self.enum_defs[eid.0]
             .variants
@@ -534,6 +544,7 @@ impl<'a> Checker<'a> {
                 self.resolve_pattern_named_int_const(ident, true, pat.span, kind)?
             }
             PatternKind::Variant {
+                pkg: None,
                 qualifier: None,
                 name,
                 args: None,

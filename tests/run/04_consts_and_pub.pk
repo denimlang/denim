@@ -19,7 +19,7 @@ pub fn sum_table(xs: []u8) -> int {
     return s
 }
 
-fn main(env: Env) {
+fn main() {
     p := Pair{first: SIZE, second: sum_table(TABLE)}
-    env.out.print("size={p.first} max={MAX_INT} min={MIN_INT} flag={ENABLED} tbl={p.second}")
+    print("size={p.first} max={MAX_INT} min={MIN_INT} flag={ENABLED} tbl={p.second}")
 }

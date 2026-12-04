@@ -27,12 +27,12 @@ impl Shape {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     p := Shape.Point
     c := Shape.Circle(4)
     mut r := Shape.rect(3, 5)
     a1 := r.area()
     r.double()
     a2 := r.area()
-    env.out.print("p={p.area()} c={c.area()} r={a1} scaled={a2}")
+    print("p={p.area()} c={c.area()} r={a1} scaled={a2}")
 }

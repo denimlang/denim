@@ -36,7 +36,7 @@ fn color_code(c: Color) -> int {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     p := Shape.Point
     c := Shape.Circle(4)
     r := Shape.Rect(3, 5)
@@ -44,7 +44,7 @@ fn main(env: Env) {
     diff := Color.Red != Color.Blue
     eq_shape := r == Shape.Rect(3, 5)
     neq_shape := r != Shape.Rect(3, 6)
-    env.out.print(\"p={p.area()} c={c.area()} r={r.area()} col={color_code(Color.Blue)} flags={same},{diff},{eq_shape},{neq_shape}\")
+    print(\"p={p.area()} c={c.area()} r={r.area()} col={color_code(Color.Blue)} flags={same},{diff},{eq_shape},{neq_shape}\")
 }
 ";
     let c = compile_to_c("enums.pk", src);
@@ -109,7 +109,7 @@ fn describe_res(r: Result[int, MathErr]) -> int {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [5, 15, 25]
     a := switch find_plus_ten(arr, 15) {
     case Some(v): v
@@ -123,7 +123,7 @@ fn main(env: Env) {
     r2 := describe_res(safe_div(20, 0))
     r3 := describe_res(safe_div(-7, 2))
     _ := check_non_neg(-9)
-    env.out.print(\"a={a} b={b} r1={r1} r2={r2} r3={r3}\")
+    print(\"a={a} b={b} r1={r1} r2={r2} r3={r3}\")
 }
 ";
     let c = compile_to_c("try_opt_res.pk", src);
@@ -183,7 +183,7 @@ fn early_opt(flag: bool) -> int {
     return v + 1
 }
 
-fn main(env: Env) {
+fn main() {
     d1 := maybe(true) or 99
     d2 := maybe(false) or 99
     e1 := early_opt(true)
@@ -206,7 +206,7 @@ fn main(env: Env) {
     }
     }
 
-    env.out.print(\"d={d1},{d2} e={e1},{e2} sum={sum} errs={errs} conv={conv}\")
+    print(\"d={d1},{d2} e={e1},{e2} sum={sum} errs={errs} conv={conv}\")
 }
 ";
     let c = compile_to_c("or_forms.pk", src);
@@ -239,9 +239,9 @@ fn f(ok: bool) -> Result[int, string] {
     return Err(\"nope\")
 }
 
-fn run(env: Env, ok: bool) -> Result[void, string] {
+fn run(ok: bool) -> Result[void, string] {
     x := f(ok)?
-    env.out.print(\"x={x}\")
+    print(\"x={x}\")
     return Ok()
 }
 
@@ -259,16 +259,16 @@ fn is_some(o: Option[int]) -> bool {
     }
 }
 
-fn main(env: Env) {
-    _ := run(env, true)
-    _ := run(env, false)
+fn main() {
+    _ := run(true)
+    _ := run(false)
     w := width_only(Shape.Rect(9, 99))
     has := is_some(Some(123))
     mut ticks := 0
     for _ in 0..3 {
         ticks += 1
     }
-    env.out.print(\"w={w} has={has} ticks={ticks}\")
+    print(\"w={w} has={has} ticks={ticks}\")
 }
 ";
     let c = compile_to_c("try_print_wildcard.pk", src);
@@ -321,7 +321,7 @@ fn shape_area(o: Option[Shape]) -> int {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     r1 := score_result(Ok(10))
     r2 := score_result(Err(E.Empty))
     r3 := score_result(Err(E.Bad(7)))
@@ -329,7 +329,7 @@ fn main(env: Env) {
     s2 := shape_area(Some(Shape.Circle(3)))
     s3 := shape_area(Some(Shape.Point))
     s4 := shape_area(None)
-    env.out.print(\"r={r1},{r2},{r3} s={s1},{s2},{s3},{s4}\")
+    print(\"r={r1},{r2},{r3} s={s1},{s2},{s3},{s4}\")
 }
 ";
     let c = compile_to_c("nested_patterns.pk", src);
@@ -424,7 +424,7 @@ fn some_view(v: []int) -> Option[[]int] {
     return Some(v)
 }
 
-fn main(env: Env) {
+fn main() {
     r0 := ref(42)
     w0 := weak(r0)
     arr := [10, 20]
@@ -468,7 +468,7 @@ fn main(env: Env) {
     pop3 := try_owned_item(own items.pop()) or -1
     pop_copy := try_owned_item(own items_copy.pop()) or -1
 
-    env.out.print(\"{a1},{a2},{a3},{eq_shape} {r1},{r2},{eq_ref} {v_none},{v_empty_arr},{v_empty_slice},{v_empty_list},{v_nonempty},{eq_view} {f_some},{f_none} {pop1},{pop2},{pop3},{pop_copy}\")
+    print(\"{a1},{a2},{a3},{eq_shape} {r1},{r2},{eq_ref} {v_none},{v_empty_arr},{v_empty_slice},{v_empty_list},{v_nonempty},{eq_view} {f_some},{f_none} {pop1},{pop2},{pop3},{pop_copy}\")
 }
 ";
 

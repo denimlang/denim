@@ -9,11 +9,11 @@ fn use_marker(m: Marker) -> int {
     return 0
 }
 
-fn main(env: Env) {
+fn main() {
     a := Marker{}
     b := Marker{}
     eq := a == b
     neq := a != b
     tag := use_marker(a)
-    env.out.print("eq={eq} neq={neq} tag={tag}")
+    print("eq={eq} neq={neq} tag={tag}")
 }

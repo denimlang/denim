@@ -15,10 +15,10 @@ fn safe_mod_pos(a: int, b: int) -> int {
     return -1
 }
 
-fn main(env: Env) {
+fn main() {
     d1 := safe_div(25, 5)
     d2 := safe_div(25, 0)
     m1 := safe_mod_pos(17, 5)
     m2 := safe_mod_pos(17, 0)
-    env.out.print("d1={d1} d2={d2} m1={m1} m2={m2}")
+    print("d1={d1} d2={d2} m1={m1} m2={m2}")
 }

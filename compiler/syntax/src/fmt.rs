@@ -52,6 +52,7 @@ fn format_parsed(source: &str, file: &SourceFile) -> String {
 
 fn collect_item_edits(source: &str, item: &Item, edits: &mut Vec<Edit>) {
     match item {
+        Item::Use(_) => {}
         Item::Fn(f) => collect_fn_edits(source, f, edits),
         Item::Impl(imp) => {
             for m in &imp.methods {
@@ -117,7 +118,7 @@ fn collect_fn_edits(source: &str, f: &FnDecl, edits: &mut Vec<Edit>) {
 
 fn collect_type_edits(source: &str, ty: &TypeExpr, edits: &mut Vec<Edit>) {
     match &ty.kind {
-        TypeKind::Named(_) => {}
+        TypeKind::Named(_) | TypeKind::Qualified(_) => {}
         TypeKind::Generic(g) => {
             for arg in &g.args {
                 collect_type_edits(source, arg, edits);
@@ -183,6 +184,10 @@ fn collect_stmt_edits(source: &str, stmt: &Stmt, edits: &mut Vec<Edit>) {
         }
         StmtKind::Defer(blk) => collect_block_edits(source, blk, edits),
         StmtKind::With(w) => {
+            collect_expr_edits(source, &w.value, edits);
+            collect_block_edits(source, &w.body, edits);
+        }
+        StmtKind::WithContext(w) => {
             collect_expr_edits(source, &w.value, edits);
             collect_block_edits(source, &w.body, edits);
         }

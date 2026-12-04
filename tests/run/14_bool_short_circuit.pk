@@ -7,12 +7,12 @@ fn safe_index_or(xs: []int, idx: int) -> bool {
     return (idx >= xs.len) || (xs[idx] == 99)
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30]
     z := 0
     a := safe_div_gt(10, 0)
     b := safe_div_gt(10, 3)
     c := safe_index_or(arr, 3)
     d := !b || (false && ((10 / z) == 1))
-    env.out.print("a={a} b={b} c={c} d={d}")
+    print("a={a} b={b} c={c} d={d}")
 }

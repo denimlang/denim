@@ -29,7 +29,9 @@ fn stmt_always_returns(stmt: &HirStmt) -> bool {
             kind: HirForKind::Infinite,
             body,
         } => !block_has_break(body),
-        HirStmtKind::With { body, .. } => block_always_returns(body),
+        HirStmtKind::With { body, .. } | HirStmtKind::WithContext { body, .. } => {
+            block_always_returns(body)
+        }
         _ => false,
     }
 }
@@ -61,7 +63,9 @@ fn stmt_always_leaves(stmt: &HirStmt) -> bool {
             kind: HirForKind::Infinite,
             body,
         } => !block_has_break(body),
-        HirStmtKind::With { body, .. } => block_always_leaves(body),
+        HirStmtKind::With { body, .. } | HirStmtKind::WithContext { body, .. } => {
+            block_always_leaves(body)
+        }
         _ => false,
     }
 }
@@ -81,7 +85,9 @@ fn block_has_break(block: &HirBlock) -> bool {
             HirStmtKind::Switch(sw) if sw.cases.iter().any(|c| block_has_break(&c.body)) => {
                 return true;
             }
-            HirStmtKind::With { body, .. } if block_has_break(body) => {
+            HirStmtKind::With { body, .. } | HirStmtKind::WithContext { body, .. }
+                if block_has_break(body) =>
+            {
                 return true;
             }
             HirStmtKind::LocalDecl { value, .. } | HirStmtKind::Assign { value, .. } => {

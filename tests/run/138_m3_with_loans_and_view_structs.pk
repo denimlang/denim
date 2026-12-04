@@ -17,7 +17,7 @@ fn some_view(v: []int) -> Option[[]int] {
     return Some(v)
 }
 
-fn main(env: Env) {
+fn main() {
     mut xs := [..]int{}
     xs.push(1)
     xs.push(2)
@@ -49,5 +49,5 @@ fn main(env: Env) {
             opt_ro = t[1]
         case None:
     }
-    env.out.print("with_ro={ro_sum} view_struct={vs_sum} opt_mut={arr[1]} opt_ro={opt_ro}")
+    print("with_ro={ro_sum} view_struct={vs_sum} opt_mut={arr[1]} opt_ro={opt_ro}")
 }

@@ -6,14 +6,14 @@ struct Boxed {
     xs: [..]int
 }
 
-fn main(env: Env) {
+fn main() {
     a := ref 42
     b := ref 42
     c := a.clone()
     eq := a == b
     same_diff := ref.same(a, b)
     same_clone := ref.same(a, c)
-    env.out.print("eq={eq} same_diff={same_diff} same_clone={same_clone}")
+    print("eq={eq} same_diff={same_diff} same_clone={same_clone}")
 
     // Shared ref (strong == 2): mutation triggers COW, leaving `orig` untouched.
     mut list0 := [..]int{}
@@ -23,7 +23,7 @@ fn main(env: Env) {
     shared.x = 99
     shared.xs.push(20)
     cow_same := ref.same(orig, shared)
-    env.out.print("cow_orig={orig.x} cow_mut={shared.x} cow_same={cow_same}")
+    print("cow_orig={orig.x} cow_mut={shared.x} cow_same={cow_same}")
 
     // Unique ref (strong == 1): mutation happens in place (no reallocation).
     mut uniq := ref Boxed{x: 100, xs: [..]int{}}
@@ -34,5 +34,5 @@ fn main(env: Env) {
         case Some(r): ref.same(r, uniq)
         case None: false
     }
-    env.out.print("unique_val={uniq.x} unique_same={unique_same}")
+    print("unique_val={uniq.x} unique_same={unique_same}")
 }

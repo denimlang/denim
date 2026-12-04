@@ -4,8 +4,8 @@ fn at(xs: []int, idx: int) -> int {
     return xs[idx]
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30]
     res := at(arr, arr.len)
-    env.out.print("{res}")
+    print("{res}")
 }

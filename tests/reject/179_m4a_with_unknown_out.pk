@@ -1,0 +1,7 @@
+// error-line: 4
+// error-contains: `Out` is not a capability kind
+fn main() {
+    with Out(0) {
+        print("nope")
+    }
+}

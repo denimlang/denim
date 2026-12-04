@@ -102,7 +102,8 @@ impl<'a> Parser<'a> {
     fn at_item_start(&self) -> bool {
         matches!(
             self.peek_kind(),
-            TokenKind::Pub
+            TokenKind::Use
+                | TokenKind::Pub
                 | TokenKind::Fn
                 | TokenKind::Struct
                 | TokenKind::Enum

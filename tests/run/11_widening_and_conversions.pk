@@ -14,12 +14,12 @@ fn mix_i64(a: i32, b: u32) -> i64 {
     return a + b
 }
 
-fn main(env: Env) {
+fn main() {
     s := sum_bytes(u8(200), u8(100))
     h := shift_into_u32(u8(0x12), u8(0x34))
     w := mix_i64(i32(2147483647), u32(100))
     n := u8((int(h) >> 0) & 0xFF)
     _ := n
     narrow := u8(200)
-    env.out.print("sum={s} hold={h} wide={w} narrow={narrow}")
+    print("sum={s} hold={h} wide={w} narrow={narrow}")
 }

@@ -34,8 +34,8 @@ fn helper(x: int) -> int {
     return x + USED_CONST
 }
 
-fn main(env: Env) {
+fn main() {
     b := Boxed{v: 2}
     res := helper(b.value())
-    env.out.print("res={res}")
+    print("res={res}")
 }

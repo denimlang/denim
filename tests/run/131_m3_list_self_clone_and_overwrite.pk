@@ -13,7 +13,7 @@ fn append_val(mut xs: [..]int, v: int) -> [..]int {
     return out
 }
 
-fn main(env: Env) {
+fn main() {
     // Discard owning return value cleanly (must not leak).
     _ := make_list(5)
 
@@ -34,5 +34,5 @@ fn main(env: Env) {
         cur = next
     }
 
-    env.out.print("len={xs.len} last={xs[2]} ref={r.get()} loop_len={cur.len}")
+    print("len={xs.len} last={xs[2]} ref={r.get()} loop_len={cur.len}")
 }

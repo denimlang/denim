@@ -18,9 +18,9 @@ const R1: Result[int, int] = Ok(7)
 const R2: Result[int, int] = Err(9)
 const R3: Result[void, int] = Ok()
 
-fn main(env: Env) {
-    env.out.print("{A} {B} {C} {D} {F}")
-    env.out.print("{S1.x} {ARR[0]} {ARR[1]}")
+fn main() {
+    print("{A} {B} {C} {D} {F}")
+    print("{S1.x} {ARR[0]} {ARR[1]}")
     v1 := O1 or 0
     v2 := O2 or 0
     r1 := R1 or 0
@@ -32,5 +32,5 @@ fn main(env: Env) {
         case Ok(): "ok"
         case Err(_): "err"
     }
-    env.out.print("{v1} {v2} {r1} {r2} {r3}")
+    print("{v1} {v2} {r1} {r2} {r3}")
 }

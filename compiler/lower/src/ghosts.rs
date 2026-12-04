@@ -172,7 +172,9 @@ fn collect_stmt_liveness(
                 }
             }
         }
-        MirStmt::LoanStart { .. }
+        MirStmt::ContextPush { value, .. } => collect_operand_locals(value, runtime_live),
+        MirStmt::ContextPop { .. }
+        | MirStmt::LoanStart { .. }
         | MirStmt::LoanEnd(_)
         | MirStmt::LiveEnd { .. }
         | MirStmt::Drop { .. } => {}
@@ -311,7 +313,9 @@ fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
                 collect_operand_locals(op, out);
             }
         }
-        Rvalue::EnumLit { args, .. } | Rvalue::ArrayLit { elems: args, .. } => {
+        Rvalue::EnumLit { args, .. }
+        | Rvalue::ArrayLit { elems: args, .. }
+        | Rvalue::StdIntrinsic { args, .. } => {
             for op in args {
                 collect_operand_locals(op, out);
             }

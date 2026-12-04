@@ -61,6 +61,7 @@ impl Emitter<'_> {
             MirType::Ref { inner } => self.build_drop_ref_body(inner, &c_ty, p_id, &mut body),
             MirType::Weak { .. } => self.build_drop_weak_body(&c_ty, p_id, &mut body),
             MirType::Fn { .. } => self.build_drop_fn_body(p_id, &mut body),
+            MirType::Cap(_) => self.build_drop_cap_body(p_id, &mut body),
             MirType::Lock { inner } => {
                 if self.mir.needs_drop(inner) {
                     let inner_drop = self.ensure_drop_helper(inner);
@@ -371,6 +372,63 @@ impl Emitter<'_> {
         });
     }
 
+    fn build_drop_cap_body(&mut self, p_id: CExpr, body: &mut Vec<CStmt>) {
+        self.mark_cap_context_needed();
+        let vt_f = field_access_ptr(p_id.clone(), "vt");
+        let ctx_f = field_access_ptr(p_id, "ctx");
+        let drop_f = field_access_ptr(vt_f.clone(), "drop");
+        let then_body = vec![
+            CStmt::VarDecl {
+                name: "d".to_string(),
+                ty: CType::DropFnPtr,
+                init: CInit::Expr(drop_f.clone()),
+            },
+            CStmt::VarDecl {
+                name: "c".to_string(),
+                ty: CType::VoidPtr,
+                init: CInit::Expr(ctx_f.clone()),
+            },
+            CStmt::Assign {
+                lhs: ctx_f.clone(),
+                rhs: CExpr::Ident("NULL".to_string()),
+            },
+            CStmt::Assign {
+                lhs: vt_f.clone(),
+                rhs: CExpr::Ident("NULL".to_string()),
+            },
+            CStmt::Expr(CExpr::CallIndirect {
+                fn_expr: Box::new(CExpr::Ident("d".to_string())),
+                args: vec![CExpr::Ident("c".to_string())],
+            }),
+        ];
+        let else_body = vec![
+            CStmt::Assign {
+                lhs: ctx_f,
+                rhs: CExpr::Ident("NULL".to_string()),
+            },
+            CStmt::Assign {
+                lhs: vt_f.clone(),
+                rhs: CExpr::Ident("NULL".to_string()),
+            },
+        ];
+        body.push(CStmt::If {
+            cond: CExpr::LogicalAnd(
+                Box::new(CExpr::Cmp {
+                    op: CCmpOp::NotEq,
+                    lhs: Box::new(vt_f),
+                    rhs: Box::new(CExpr::Ident("NULL".to_string())),
+                }),
+                Box::new(CExpr::Cmp {
+                    op: CCmpOp::NotEq,
+                    lhs: Box::new(drop_f),
+                    rhs: Box::new(CExpr::Ident("NULL".to_string())),
+                }),
+            ),
+            then_body,
+            else_body,
+        });
+    }
+
     fn build_drop_struct_body(
         &mut self,
         sid: StructId,
@@ -378,6 +436,26 @@ impl Emitter<'_> {
         body: &mut Vec<CStmt>,
         unused_params: &mut Vec<String>,
     ) {
+        if self.mir.structs[sid.0].is_resource {
+            self.mark_std_io_needed();
+            self.std_helpers
+                .insert(crate::c_ast::StdRuntimeHelper::StreamDrop);
+            let fd_f = field_access_ptr(p_id.clone(), "f_fd");
+            let owned_f = field_access_ptr(p_id, "f_owned");
+            body.push(CStmt::Expr(CExpr::Call {
+                callee: "proto_rt_stream_drop_raw".to_string(),
+                args: vec![fd_f.clone(), owned_f.clone()],
+            }));
+            body.push(CStmt::Assign {
+                lhs: fd_f,
+                rhs: CExpr::IntLit(-1, IntKind::Int),
+            });
+            body.push(CStmt::Assign {
+                lhs: owned_f,
+                rhs: CExpr::BoolLit(false),
+            });
+            return;
+        }
         let fields: Vec<(String, MirType)> = self.mir.structs[sid.0]
             .fields
             .iter()

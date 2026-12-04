@@ -10,6 +10,6 @@ fn lookup_digit(c: u8) -> int {
     }
 }
 
-fn main(env: Env) {
-    env.out.print("{lookup_digit('7')} {lookup_digit('x')}")
+fn main() {
+    print("{lookup_digit('7')} {lookup_digit('x')}")
 }

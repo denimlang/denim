@@ -337,7 +337,97 @@ pub struct FnParamType {
     pub ty: Type,
 }
 
-/// Resolved types in M1/M2/M3.
+/// Built-in capability kinds (`CAP-04`, `CAP-05`; no `Out` kind).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CapKind {
+    Fs,
+    Net,
+    Proc,
+    Vars,
+    Clock,
+    Random,
+    Alloc,
+}
+
+impl CapKind {
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "Fs" => Some(Self::Fs),
+            "Net" => Some(Self::Net),
+            "Proc" => Some(Self::Proc),
+            "Vars" => Some(Self::Vars),
+            "Clock" => Some(Self::Clock),
+            "Random" => Some(Self::Random),
+            "Alloc" => Some(Self::Alloc),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Fs => "Fs",
+            Self::Net => "Net",
+            Self::Proc => "Proc",
+            Self::Vars => "Vars",
+            Self::Clock => "Clock",
+            Self::Random => "Random",
+            Self::Alloc => "Alloc",
+        }
+    }
+
+    #[must_use]
+    pub const fn field_name(self) -> &'static str {
+        match self {
+            Self::Fs => "fs",
+            Self::Net => "net",
+            Self::Proc => "proc",
+            Self::Vars => "vars",
+            Self::Clock => "clock",
+            Self::Random => "random",
+            Self::Alloc => "alloc",
+        }
+    }
+}
+
+/// Compiler-internal intrinsics callable only inside built-in `std/` packages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StdIntrinsic {
+    IoStdout,
+    IoStderr,
+    IoStdin,
+    StreamWrite,
+    StreamRead,
+    StreamClose,
+    OsArgs,
+    OsVar,
+    FsRead,
+    FsWrite,
+    SimFsFromPair,
+}
+
+impl StdIntrinsic {
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "__rt_io_stdout" => Some(Self::IoStdout),
+            "__rt_io_stderr" => Some(Self::IoStderr),
+            "__rt_io_stdin" => Some(Self::IoStdin),
+            "__rt_stream_write" => Some(Self::StreamWrite),
+            "__rt_stream_read" => Some(Self::StreamRead),
+            "__rt_stream_close" => Some(Self::StreamClose),
+            "__rt_os_args" => Some(Self::OsArgs),
+            "__rt_os_var" => Some(Self::OsVar),
+            "__rt_fs_read" => Some(Self::FsRead),
+            "__rt_fs_write" => Some(Self::FsWrite),
+            "__rt_sim_fs_from_pair" => Some(Self::SimFsFromPair),
+            _ => None,
+        }
+    }
+}
+
+/// Resolved types in M1/M2/M3/M4.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
     Int(IntKind),
@@ -368,10 +458,8 @@ pub enum Type {
     Enum(EnumId),
     Option(Box<Type>),
     Result { ok: Box<Type>, err: Box<Type> },
-    /// Built-in program capability bundle passed to `main(env: Env)`.
-    Env,
-    /// Built-in output capability (`env.out`).
-    Out,
+    /// Built-in capability handle (`Fs`, `Net`, `Proc`, `Vars`, `Clock`, `Random`, `Alloc`).
+    Cap(CapKind),
     /// Poison type emitted after an error to prevent cascading diagnostics.
     Error,
 }
@@ -389,7 +477,7 @@ impl Type {
 
     #[must_use]
     pub const fn is_capability(&self) -> bool {
-        matches!(self, Self::Env | Self::Out)
+        matches!(self, Self::Cap(_))
     }
 
     #[must_use]
@@ -464,8 +552,7 @@ impl Type {
                 ok.display(struct_names, enum_names),
                 err.display(struct_names, enum_names)
             ),
-            Self::Env => "Env".to_string(),
-            Self::Out => "Out".to_string(),
+            Self::Cap(kind) => kind.name().to_string(),
             Self::Error => "<error>".to_string(),
         }
     }

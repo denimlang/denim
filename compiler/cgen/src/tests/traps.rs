@@ -8,9 +8,9 @@ fn add(a: i32, b: i32) -> i32 {
     return a + b
 }
 
-fn main(env: Env) {
+fn main() {
     res := add(i32(2147483647), i32(1))
-    env.out.print(\"{res}\")
+    print(\"{res}\")
 }
 ";
     let c_i32 = compile_to_c("overflow_i32.pk", src_i32);
@@ -29,12 +29,12 @@ fn double(x: int) -> int {
     return x + x
 }
 
-fn main(env: Env) {
+fn main() {
     mut v := 1
     for _ in 0..70 {
         v = double(v)
     }
-    env.out.print(\"{v}\")
+    print(\"{v}\")
 }
 ";
     let c_int = compile_to_c("overflow_int.pk", src_int);
@@ -54,9 +54,9 @@ fn add(a: int, b: int) -> int {
     return a + b
 }
 
-fn main(env: Env) {
+fn main() {
     res := add(2147483647, 1)
-    env.out.print(\"{res}\")
+    print(\"{res}\")
 }
 ";
         let c_64 = compile_to_c("int_64bit.pk", src_64);
@@ -78,10 +78,10 @@ fn at(xs: []int, idx: int) -> int {
     return xs[idx]
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30]
     res := at(arr, 3)
-    env.out.print(\"{res}\")
+    print(\"{res}\")
 }
 ";
     let c = compile_to_c("bounds.pk", src);
@@ -103,9 +103,9 @@ fn divide(a: int, b: int) -> int {
     return a / b
 }
 
-fn main(env: Env) {
+fn main() {
     res := divide(10, 0)
-    env.out.print(\"{res}\")
+    print(\"{res}\")
 }
 ";
     let c = compile_to_c("divzero.pk", src);
@@ -127,9 +127,9 @@ fn shift_u8(a: u8, n: int) -> u8 {
     return a << n
 }
 
-fn main(env: Env) {
+fn main() {
     res := shift_u8(u8(200), 1)
-    env.out.print(\"{res}\")
+    print(\"{res}\")
 }
 ";
     let c = compile_to_c("shl_u8.pk", src);
@@ -151,9 +151,9 @@ fn shift_i32(a: i32, n: int) -> i32 {
     return a << n
 }
 
-fn main(env: Env) {
+fn main() {
     res := shift_i32(i32(1), 31)
-    env.out.print(\"{res}\")
+    print(\"{res}\")
 }
 ";
     let c_i32 = compile_to_c("shl_i32.pk", src_i32);
@@ -172,12 +172,12 @@ fn shift_int(a: int, n: int) -> int {
     return a << n
 }
 
-fn main(env: Env) {
+fn main() {
     mut last := 0
     for n in 0..70 {
         last = shift_int(1, n)
     }
-    env.out.print(\"{last}\")
+    print(\"{last}\")
 }
 ";
     let c_int = compile_to_c("shl_int.pk", src_int);
@@ -201,9 +201,9 @@ fn check(x: int) -> int {
     return x
 }
 
-fn main(env: Env) {
+fn main() {
     v := check(-5)
-    env.out.print(\"{v}\")
+    print(\"{v}\")
 }
 ";
     let c = compile_to_c("panic_test.pk", src);
@@ -242,10 +242,10 @@ fn unwrap_or_static_panic(x: int) -> int {
     return v
 }
 
-fn main(env: Env) {
+fn main() {
     a := unwrap_or_panic(42)
     b := unwrap_or_static_panic(7)
-    env.out.print(\"a={a} b={b}\")
+    print(\"a={a} b={b}\")
 }
 ";
     let c_ok = compile_to_c("or_panic_ok.pk", ok_src);
@@ -266,11 +266,11 @@ fn parse_pos(x: int) -> Result[int, int] {
     return Ok(x)
 }
 
-fn main(env: Env) {
+fn main() {
     v := parse_pos(-7) or e {
         panic(\"bad: {e}\")
     }
-    env.out.print(\"{v}\")
+    print(\"{v}\")
 }
 ";
     let c_trap = compile_to_c("or_panic_trap.pk", trap_src);
@@ -294,9 +294,9 @@ fn roundtrip(a: int, b: i64, c: u32) -> int {
     return int(x) + int(y) + z
 }
 
-fn main(env: Env) {
+fn main() {
     r := roundtrip(10, i64(20), u32(30))
-    env.out.print(\"r={r}\")
+    print(\"r={r}\")
 }
 ";
     let c = compile_to_c("int_conv.pk", src);
@@ -320,10 +320,10 @@ fn add(a: int, b: int) -> int {
     return a + b
 }
 
-fn main(env: Env) {
+fn main() {
     big := add(2147483647, 10)
     v := narrow(big)
-    env.out.print(\"{v}\")
+    print(\"{v}\")
 }
 ";
         let c_trap = compile_to_c("int_to_i32_trap.pk", trap_src);
@@ -366,13 +366,13 @@ fn sum_bytes(xs: []u8) -> w64 {
     return total
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30, 40, 50]
     idx := bsearch(arr, 40)
     miss := bsearch(arr, 25)
     bytes := [u8(5), u8(10), u8(15)]
     tot := sum_bytes(bytes)
-    env.out.print(\"idx={idx} miss={miss} tot={tot}\")
+    print(\"idx={idx} miss={miss} tot={tot}\")
 }
 ";
     let unproved_c = compile_to_c("proved_clean.pk", src);
@@ -420,7 +420,7 @@ fn assert_prover_differential_trap_cases() {
         (
             "wrap_panic.pk",
             "\
-fn main(env: Env) {
+fn main() {
     mut x := w8(250)
     for _ in 0..10 {
         x += w8(1)
@@ -428,7 +428,7 @@ fn main(env: Env) {
     if x < w8(200) {
         panic(\"wrapped\")
     }
-    env.out.print(\"{x}\")
+    print(\"{x}\")
 }
 ",
             "trap: wrapped",
@@ -436,7 +436,7 @@ fn main(env: Env) {
         (
             "alias_div0.pk",
             "\
-fn main(env: Env) {
+fn main() {
     mut arr := [1, 2, 3]
     mut out := 0
     for mut x in arr {
@@ -445,7 +445,7 @@ fn main(env: Env) {
             out = 10 / x
         }
     }
-    env.out.print(\"{out}\")
+    print(\"{out}\")
 }
 ",
             "trap: division by zero",
@@ -461,9 +461,9 @@ fn bad(a: []int, n: int) -> int {
     return 0
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [1, 2, 3]
-    env.out.print(\"{bad(arr, 3)}\")
+    print(\"{bad(arr, 3)}\")
 }
 ",
             "trap: slice bounds out of range",
@@ -503,10 +503,10 @@ fn add(a: int, b: int) -> int {
     return a + b
 }
 
-fn main(env: Env) {
+fn main() {
     big := add(2147483647, 10)
     v := narrow(big)
-    env.out.print(\"{v}\")
+    print(\"{v}\")
 }
 ";
     let c_off = compile_to_c("diff_int64.pk", trap_64);
@@ -545,11 +545,11 @@ fn countdown_sum(a: []int) -> int {
     return acc
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [1, 2, 3, 4]
     s := countdown_sum(arr)
     d := dead_panic_demo(s)
-    env.out.print(\"s={s} d={d}\")
+    print(\"s={s} d={d}\")
 }
 ";
     let c_off = compile_to_c("diff_ok.pk", ok_src);
@@ -589,9 +589,9 @@ fn ops(a: int, b: int, c: i8, d: u8, e: i32, f: u64) -> int {
     return x + int(y) + int(z) + int(w) + int(u)
 }
 
-fn main(env: Env) {
+fn main() {
     r := ops(10, 4, i8(5), u8(10), i32(7), u64(9))
-    env.out.print(\"{r}\")
+    print(\"{r}\")
 }
 ";
     let c = compile_to_c("fallback_ok.pk", ok_src);
@@ -618,9 +618,9 @@ fn boom(a: i32, b: i32) -> i32 {
     return a * b
 }
 
-fn main(env: Env) {
+fn main() {
     v := boom(i32(100000), i32(100000))
-    env.out.print(\"{v}\")
+    print(\"{v}\")
 }
 ";
     let trap_c = format!(

@@ -1,9 +1,9 @@
 // expect: 0
 struct V { data: []int }
 
-fn main(env: Env) {
+fn main() {
     with v := V{} {
         s := v.data[0..0]
-        env.out.print("{s.len}")
+        print("{s.len}")
     }
 }

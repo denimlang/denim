@@ -3,7 +3,7 @@ struct Boxed {
     xs: [..]int
 }
 
-fn main(env: Env) {
+fn main() {
     mut xs := [..]int{}
     xs.push(10)
     orig := ref Boxed{xs: xs}
@@ -11,5 +11,5 @@ fn main(env: Env) {
     for mut x in shared.xs {
         x = 999
     }
-    env.out.print("orig={orig.xs[0]} shared={shared.xs[0]}")
+    print("orig={orig.xs[0]} shared={shared.xs[0]}")
 }

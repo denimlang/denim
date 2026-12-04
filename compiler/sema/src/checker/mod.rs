@@ -20,6 +20,7 @@ mod no_zero;
 mod patterns;
 mod prelude_ops;
 mod purity;
+mod std_pkgs;
 mod stmt;
 mod switch;
 mod types;
@@ -31,9 +32,11 @@ use proto_syntax::ast::{SourceFile, Visibility};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirEnum, HirEnumVariant, HirModule, HirStruct};
+use crate::std_lib::StdPkg;
 use crate::types::{ConstId, EnumId, FnId, GlobalId, StructId, Type, TypeOwner};
 
 use context::{ConstInfo, FnSigInfo, GlobalInfo};
+use std_pkgs::PkgExports;
 
 /// Output of semantic analysis on a source file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +111,9 @@ struct Checker<'a> {
     fn_sigs: Vec<FnSigInfo>,
     allow_string_interp: bool,
     alloc_error_enum: Option<EnumId>,
+    imported_pkgs: HashMap<String, StdPkg>,
+    pkg_exports: HashMap<String, PkgExports>,
+    checking_std_pkg: Option<StdPkg>,
 }
 
 impl<'a> Checker<'a> {
@@ -130,6 +136,9 @@ impl<'a> Checker<'a> {
             fn_sigs: Vec::new(),
             allow_string_interp: false,
             alloc_error_enum: None,
+            imported_pkgs: HashMap::new(),
+            pkg_exports: HashMap::new(),
+            checking_std_pkg: None,
         }
     }
 
@@ -143,6 +152,7 @@ impl<'a> Checker<'a> {
         self.enum_defs.push(HirEnum {
             id,
             vis: Visibility::Pub,
+            pkg: None,
             name: "AllocError".to_string(),
             variants: vec![HirEnumVariant {
                 name: "OutOfMemory".to_string(),

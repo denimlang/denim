@@ -1,11 +1,12 @@
 //! Method call dispatch on user types, static associated calls, and `Out.print`.
 
 use proto_syntax::Span;
-use proto_syntax::ast::{CallArg, Expr, ExprKind, Ident, ParamMode};
+use proto_syntax::ast::{CallArg, Expr, ExprKind, Ident};
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirCallArg, HirExpr, HirExprKind, HirField, HirMethod};
-use crate::types::{FnId, Type, TypeOwner};
+use crate::hir::{HirExpr, HirExprKind, HirField, HirMethod};
+use crate::std_lib::StdPkg;
+use crate::types::{CapKind, FnId, Type, TypeOwner};
 
 use super::Checker;
 use super::context::{FnContext, ParamSig};
@@ -20,6 +21,9 @@ impl<'a> Checker<'a> {
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
+        if let Some(pkg_res) = self.try_check_pkg_call(receiver, method, args, span, ctx) {
+            return pkg_res;
+        }
         if let Some(static_res) =
             self.try_check_static_method_call(receiver, method, args, span, ctx)
         {
@@ -32,7 +36,6 @@ impl<'a> Checker<'a> {
         }
 
         match &hir_recv.ty {
-            Type::Out => self.check_out_method_call(hir_recv, method, args, span, ctx),
             Type::List(elem) => {
                 let elem_ty = (**elem).clone();
                 self.check_list_method_call(hir_recv, elem_ty, method, args, span, ctx)
@@ -94,6 +97,137 @@ impl<'a> Checker<'a> {
                 hir_error(span)
             }
         }
+    }
+
+    fn try_check_pkg_call(
+        &mut self,
+        receiver: &Expr,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> Option<HirExpr> {
+        match &receiver.kind {
+            ExprKind::Ident(pkg_ident) => {
+                self.try_check_pkg_fn_call(pkg_ident, method, args, span, ctx)
+            }
+            ExprKind::Field { object, field } => {
+                let ExprKind::Ident(pkg_ident) = &object.kind else {
+                    return None;
+                };
+                self.try_check_pkg_type_call(pkg_ident, field, method, args, span, ctx)
+            }
+            _ => None,
+        }
+    }
+
+    fn try_check_pkg_fn_call(
+        &mut self,
+        pkg_ident: &Ident,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> Option<HirExpr> {
+        if ctx.lookup(&pkg_ident.name).is_some()
+            || ctx.outer_locals.contains_key(&pkg_ident.name)
+            || self.const_map.contains_key(&pkg_ident.name)
+            || self.global_map.contains_key(&pkg_ident.name)
+        {
+            return None;
+        }
+        if let Some(exports) = self.pkg_exports.get(&pkg_ident.name).cloned() {
+            let Some(&fid) = exports.fns.get(&method.name) else {
+                self.errors.push(
+                    SemaError::new(
+                        format!("package `{}` has no function `{}`", pkg_ident.name, method.name),
+                        method.span,
+                    )
+                    .with_fix(format!("check the functions exported by `std.{}`", pkg_ident.name)),
+                );
+                return Some(hir_error(span));
+            };
+            let sig = self.fn_sigs[fid.0].clone();
+            let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
+            return Some(HirExpr {
+                kind: HirExprKind::Call {
+                    callee: fid,
+                    args: hir_args,
+                },
+                ty: sig.return_type,
+                span,
+            });
+        }
+        if StdPkg::from_name(&pkg_ident.name).is_some() {
+            self.report_unimported_std_pkg(&pkg_ident.name, pkg_ident.span);
+            return Some(hir_error(span));
+        }
+        None
+    }
+
+    fn try_check_pkg_type_call(
+        &mut self,
+        pkg_ident: &Ident,
+        type_ident: &Ident,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> Option<HirExpr> {
+        if ctx.lookup(&pkg_ident.name).is_some() || ctx.outer_locals.contains_key(&pkg_ident.name) {
+            return None;
+        }
+        if let Some(exports) = self.pkg_exports.get(&pkg_ident.name).cloned() {
+            if let Some(cap_kind) = CapKind::from_name(&type_ident.name)
+                && let Some(&fid) = exports.cap_methods.get(&(cap_kind, method.name.clone()))
+            {
+                let sig = self.fn_sigs[fid.0].clone();
+                let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
+                return Some(HirExpr {
+                    kind: HirExprKind::Call {
+                        callee: fid,
+                        args: hir_args,
+                    },
+                    ty: sig.return_type,
+                    span,
+                });
+            }
+            if let Some(&eid) = exports.enums.get(&type_ident.name)
+                && let Some(v_idx) = self.enum_defs[eid.0]
+                    .variants
+                    .iter()
+                    .position(|v| v.name == method.name)
+            {
+                return Some(self.check_enum_variant_ctor(eid, v_idx, args, span, ctx));
+            }
+            if let Some(&sid) = exports.structs.get(&type_ident.name)
+                && let Some(&fid) = self
+                    .method_map
+                    .get(&(TypeOwner::Struct(sid), method.name.clone()))
+            {
+                return Some(self.check_associated_fn_call(
+                    &format!("{}.{}", pkg_ident.name, type_ident.name),
+                    method,
+                    fid,
+                    args,
+                    span,
+                    ctx,
+                ));
+            }
+            self.errors.push(SemaError::new(
+                format!(
+                    "`{}.{}` has no function named `{}`",
+                    pkg_ident.name, type_ident.name, method.name
+                ),
+                method.span,
+            ));
+            return Some(hir_error(span));
+        }
+        if StdPkg::from_name(&pkg_ident.name).is_some() {
+            self.report_unimported_std_pkg(&pkg_ident.name, pkg_ident.span);
+            return Some(hir_error(span));
+        }
+        None
     }
 
     fn try_check_static_method_call(
@@ -223,63 +357,6 @@ impl<'a> Checker<'a> {
                 args: hir_args,
             },
             ty: sig.return_type,
-            span,
-        }
-    }
-
-    fn check_out_method_call(
-        &mut self,
-        hir_recv: HirExpr,
-        method: &Ident,
-        args: &[CallArg],
-        span: Span,
-        ctx: &mut FnContext,
-    ) -> HirExpr {
-        if method.name != "print" {
-            self.errors.push(
-                SemaError::new(format!("`Out` has no method `{}`", method.name), method.span)
-                    .with_fix("write `env.out.print(...)`"),
-            );
-            return hir_error(span);
-        }
-        let hir_args = if args.len() == 1 {
-            let arg = &args[0];
-            if arg.mutable {
-                self.errors.push(
-                    SemaError::new(
-                        "`print` does not change its argument `msg`, so remove `mut` here",
-                        arg.span,
-                    )
-                    .with_fix(format!("write `{}`", self.slice(arg.value.span))),
-                );
-            }
-            self.allow_string_interp = true;
-            let checked = self.check_expr(&arg.value, Some(&Type::String), ctx);
-            self.allow_string_interp = false;
-            let coerced = self.coerce_or_error(checked, &Type::String);
-            vec![HirCallArg {
-                mutable: false,
-                mode: ParamMode::Read,
-                value: coerced,
-                span: arg.span,
-            }]
-        } else {
-            let print_params = [ParamSig {
-                mutable: false,
-                mode: ParamMode::Read,
-                name: "msg".to_string(),
-                ty: Type::String,
-                span: method.span,
-            }];
-            self.check_call_args("print", &print_params, args, span, ctx)
-        };
-        HirExpr {
-            kind: HirExprKind::MethodCall {
-                receiver: Box::new(hir_recv),
-                method: HirMethod::OutPrint,
-                args: hir_args,
-            },
-            ty: Type::Void,
             span,
         }
     }

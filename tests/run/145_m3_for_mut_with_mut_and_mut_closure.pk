@@ -5,7 +5,7 @@ fn run_each(xs: []int, f: mut fn(int)) {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     mut xs := [..]int{}
     xs.push(10)
     xs.push(20)
@@ -26,5 +26,5 @@ fn main(env: Env) {
         total += x
     })
 
-    env.out.print("for_mut={xs[0]},{xs[1]},{xs[2]} with_mut={arr[1]} closure_mut={total}")
+    print("for_mut={xs[0]},{xs[1]},{xs[2]} with_mut={arr[1]} closure_mut={total}")
 }

@@ -15,7 +15,7 @@ fn g() -> Result[int, int] {
     v := f(false)?
     return Ok(v + c.len)
 }
-fn main(env: Env) {
+fn main() {
     r := g() or -1
-    env.out.print("{r}")
+    print("{r}")
 }

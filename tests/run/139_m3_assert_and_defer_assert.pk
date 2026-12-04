@@ -19,8 +19,8 @@ fn early_ok(x: int) -> int {
     return x + 1
 }
 
-fn main(env: Env) {
+fn main() {
     a := checked_inc(10)
     b := early_ok(5)
-    env.out.print("res={a} early={b}")
+    print("res={a} early={b}")
 }

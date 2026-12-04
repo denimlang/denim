@@ -1,5 +1,5 @@
 // expect: trace=16 off=10
-fn main(env: Env) {
+fn main() {
     a := [[1, 2], [3, 4]]
     b := [[2, 0], [1, 3]]
     mut c := [2][2]int{}
@@ -13,5 +13,5 @@ fn main(env: Env) {
         }
     }
     trace := c[0][0] + c[1][1]
-    env.out.print("trace={trace} off={c[1][0]}")
+    print("trace={trace} off={c[1][0]}")
 }

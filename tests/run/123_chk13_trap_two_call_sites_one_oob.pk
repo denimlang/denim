@@ -4,9 +4,9 @@ fn get_elem(xs: []int, idx: int) -> int {
     return xs[idx]
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30]
     first := get_elem(arr, 1)
     second := get_elem(arr, 5)
-    env.out.print("{first} {second}")
+    print("{first} {second}")
 }

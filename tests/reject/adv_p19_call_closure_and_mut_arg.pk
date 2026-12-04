@@ -6,8 +6,8 @@ fn both(f: fn() -> int, mut xs: [..]int) -> int {
     xs.clear()
     return f()
 }
-fn main(env: Env) {
+fn main() {
     mut xs := [..]int{}
     xs.push(1)
-    env.out.print("{both(() => xs[0], mut xs)}")
+    print("{both(() => xs[0], mut xs)}")
 }

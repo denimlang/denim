@@ -5,7 +5,7 @@ use proto_syntax::ast::{CallArg, Expr, ExprKind, ParamMode};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirCallArg, HirExpr, HirExprKind, is_copy_type, is_view_type};
-use crate::types::{IntKind, Type};
+use crate::types::{IntKind, StdIntrinsic, Type};
 
 use super::Checker;
 use super::context::{FnContext, ParamSig};
@@ -27,13 +27,21 @@ impl<'a> Checker<'a> {
                 return self.check_int_conversion(target_k, args, span, ctx);
             }
 
-            // Prelude constructors and built-in `panic`
+            // Prelude constructors and built-in `panic` / `print`
             match ident.name.as_str() {
                 "Some" => return self.check_prelude_some(args, span, expected, ctx),
                 "Ok" => return self.check_prelude_ok(args, span, expected, ctx),
                 "Err" => return self.check_prelude_err(args, span, expected, ctx),
                 "panic" => return self.check_panic_call(args, span, ctx),
+                "print" => return self.check_print_call(args, span, ctx),
                 _ => {}
+            }
+
+            // Compiler-internal runtime intrinsics (callable only inside `std/` packages).
+            if self.checking_std_pkg.is_some()
+                && let Some(kind) = StdIntrinsic::from_name(&ident.name)
+            {
+                return self.check_std_intrinsic_call(kind, args, span, ctx);
             }
 
             // Direct call to a free function (if not shadowed by a local closure variable).
@@ -53,13 +61,6 @@ impl<'a> Checker<'a> {
                 };
             }
             if ctx.lookup(&ident.name).is_none() && !ctx.outer_locals.contains_key(&ident.name) {
-                if ident.name == "print" {
-                    self.errors.push(
-                        SemaError::new("`print` is not built yet (M4, CAP-07)", ident.span)
-                            .with_fix("use `env.out.print(...)` today"),
-                    );
-                    return hir_error(span);
-                }
                 self.errors.push(
                     SemaError::new(format!("unknown function `{}`", ident.name), ident.span)
                         .with_fix(format!(

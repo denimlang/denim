@@ -4,8 +4,8 @@ fn both(f: mut fn(), b: []int) -> int {
     f()
     return b[0]
 }
-fn main(env: Env) {
+fn main() {
     mut xs := [..]int{}
     xs.push(1)
-    env.out.print("{both(mut () => { for i in 0..1000 { xs.push(i) } }, xs)}")
+    print("{both(mut () => { for i in 0..1000 { xs.push(i) } }, xs)}")
 }

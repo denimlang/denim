@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use proto_sema::hir::{HirBlock, HirFn};
-use proto_sema::{BinaryOp, IntKind, LocalId, ParamMode, Span, TypeOwner};
+use proto_sema::{BinaryOp, CapKind, IntKind, LocalId, ParamMode, Span, TypeOwner};
 
 use crate::ir::{
     BasicBlock, BlockId, CheckFact, CheckKind, IndexContainer, LenContainer, MirEnum, MirFn,
@@ -25,6 +25,7 @@ pub(super) enum ScopeCleanup {
     Defer(HirBlock),
     LiveEnd(MirLocalId),
     LoanEnd(u32),
+    ContextPop(CapKind, u32),
 }
 
 pub(super) struct DeferScope {
@@ -542,6 +543,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
 
         MirFn {
             id: hir_fn.id,
+            pkg: hir_fn.pkg.clone(),
             name: hir_fn.name.clone(),
             owner: hir_fn.owner,
             params: self.params,
@@ -611,6 +613,12 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 ScopeCleanup::Defer(blk) => self.lower_block(blk, hir_fn),
                 ScopeCleanup::LiveEnd(lid) => self.emit(MirStmt::LiveEnd { local: *lid }),
                 ScopeCleanup::LoanEnd(id) => self.emit(MirStmt::LoanEnd(*id)),
+                ScopeCleanup::ContextPop(kind, slot_id) => {
+                    self.emit(MirStmt::ContextPop {
+                        kind: *kind,
+                        slot_id: *slot_id,
+                    });
+                }
             }
         }
         self.loop_stack = saved_loops;

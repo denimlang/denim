@@ -1,7 +1,7 @@
 // expect: 97 10 9 13 0 92 39 127 255 7 3
 const ESC: u8 = '\x1B'
 
-fn main(env: Env) {
+fn main() {
     a := u8('a')
     nl := '\n'
     tab := '\t'
@@ -14,5 +14,5 @@ fn main(env: Env) {
     digit := u8('7') - '0'
     arr := ['x', 'y', 'z']
     _ := ESC
-    env.out.print("{a} {nl} {tab} {cr} {nul} {bs} {sq} {hi} {ff} {digit} {arr.len}")
+    print("{a} {nl} {tab} {cr} {nul} {bs} {sq} {hi} {ff} {digit} {arr.len}")
 }

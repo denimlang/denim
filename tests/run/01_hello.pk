@@ -1,6 +1,6 @@
 // expect: hello, proto-lang
 // expect: second line
-fn main(env: Env) {
-    env.out.print("hello, proto-lang")
-    env.out.print("second line")
+fn main() {
+    print("hello, proto-lang")
+    print("second line")
 }

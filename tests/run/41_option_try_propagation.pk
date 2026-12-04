@@ -14,9 +14,9 @@ fn find_sum_indices(xs: []int, t1: int, t2: int) -> Option[int] {
     return Some((i1 * 10) + i2)
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30, 40, 50, 60]
     a := find_sum_indices(arr, 30, 60) or -1
     b := find_sum_indices(arr, 30, 99) or -1
-    env.out.print("a={a} b={b}")
+    print("a={a} b={b}")
 }

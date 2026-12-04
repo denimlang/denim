@@ -10,7 +10,7 @@ struct Node {
     mode: Option[Mode]
 }
 
-fn main(env: Env) {
+fn main() {
     a := Node{}
     b := Node{ value: 5 }
     c := Option[int]{}
@@ -21,5 +21,5 @@ fn main(env: Env) {
     r3 := b.value == 5 && b.next == None
     r4 := c == None && d[1] == None
     r5 := e[0].mode == None && e[1].next == None
-    env.out.print("{r1} {r2} {r3} {r4} {r5}")
+    print("{r1} {r2} {r3} {r4} {r5}")
 }

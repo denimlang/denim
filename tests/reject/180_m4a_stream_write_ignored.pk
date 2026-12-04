@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: this `Result` is ignored and its error would be lost
+use std.io
+fn main() {
+    io.stderr().write("hi\n")
+}

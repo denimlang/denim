@@ -1,5 +1,5 @@
 // error-line: 4
-// error-contains: `with Kind(value)` is not built yet (M4, CAP-04)
+// error-contains: `with Clock(...)` expects `Clock`, got `int`
 fn main() {
     with Clock(0) {
         x := 1

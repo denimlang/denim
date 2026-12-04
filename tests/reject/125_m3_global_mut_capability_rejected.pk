@@ -1,6 +1,6 @@
 // error-line: 3
 // error-contains: top-level `mut` global `BAD` cannot hold a capability
-mut BAD: Lock[Out] = Lock.new(Out{})
+mut BAD: Lock[Fs] = Lock.new(Fs{})
 fn main() {
     _ := BAD
 }

@@ -7,8 +7,8 @@ const W_MAX: w8 = 255
 const W_WRAP: w8 = W_MAX + 1
 struct Empty { arr: [W_WRAP]int }
 
-fn main(env: Env) {
+fn main() {
     b := Big{}
     e := Empty{}
-    env.out.print("{U_MAX} {b.arr.len} {W_WRAP} {e.arr.len}")
+    print("{U_MAX} {b.arr.len} {W_WRAP} {e.arr.len}")
 }

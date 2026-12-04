@@ -50,13 +50,13 @@ fn parse_and_check(x: int) -> Result[int, ParseErr] {
     return Ok(x + 1)
 }
 
-fn main(env: Env) {
+fn main() {
     s := Shape.Rect(3, 4)
     a := s.area()
     arr := [10, 20, 30]
     p := find_doubled(arr, 20) or 99
     q := find(arr, 99) or {
-        env.out.print(\"not found\")
+        print(\"not found\")
         return
     }
     mut count := 0
@@ -75,7 +75,7 @@ fn main(env: Env) {
     check_positive(1) or {
         panic(\"unreachable\")
     }
-    env.out.print(\"a={a} p={p} q={q} count={count}\")
+    print(\"a={a} p={p} q={q} count={count}\")
 }
 ";
     let module = check_ok(src);

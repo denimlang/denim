@@ -28,12 +28,13 @@ fn compute_impure_fns(mir: &MirModule) -> HashSet<FnId> {
         let mut dir_impure = f.param_modes.contains(&ParamMode::Mut)
             || f.params
                 .iter()
-                .any(|pid| matches!(f.locals[pid.0].ty, MirType::Env | MirType::Out));
+                .any(|pid| matches!(f.locals[pid.0].ty, MirType::Cap(_)));
         let mut called = Vec::new();
         for bb in &f.blocks {
             for stmt in &bb.stmts {
                 match stmt {
                     MirStmt::Print { .. }
+                    | MirStmt::ContextPush { .. }
                     | MirStmt::CallIndirect { .. }
                     | MirStmt::AtomicStore { .. }
                     | MirStmt::LockSet { .. } => {
@@ -438,7 +439,9 @@ fn classify_stmt_uses(
                 }
             }
         }
-        MirStmt::LoanStart { .. }
+        MirStmt::ContextPush { value, .. } => collect_operand_locals(value, real_seeds),
+        MirStmt::ContextPop { .. }
+        | MirStmt::LoanStart { .. }
         | MirStmt::LoanEnd(_)
         | MirStmt::LiveEnd { .. }
         | MirStmt::Drop { .. } => {}
@@ -475,13 +478,14 @@ fn rvalue_is_impure(rv: &Rvalue) -> bool {
             | Rvalue::ListTryReserve { .. }
             | Rvalue::AtomicAdd { .. }
             | Rvalue::LockReplace { .. }
+            | Rvalue::StdIntrinsic { .. }
     )
 }
 
 fn operand_has_capability(op: &Operand) -> bool {
     match op {
         Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => {
-            matches!(p.ty, MirType::Env | MirType::Out)
+            matches!(p.ty, MirType::Cap(_))
         }
         _ => false,
     }

@@ -13,7 +13,7 @@ fn maybe_nine(ok: bool) -> Option[int] {
     return None
 }
 
-fn main(env: Env) {
+fn main() {
     a := parse_pos(42) or e {
         panic("bad: {e}")
     }
@@ -23,5 +23,5 @@ fn main(env: Env) {
     c := maybe_nine(true) or {
         panic("missing")
     }
-    env.out.print("a={a} b={b} c={c}")
+    print("a={a} b={b} c={c}")
 }

@@ -7,9 +7,9 @@ fn parse_pos(x: int) -> Result[int, int] {
     return Ok(x)
 }
 
-fn main(env: Env) {
+fn main() {
     v := parse_pos(-7) or e {
         panic("failed with {e}")
     }
-    env.out.print("{v}")
+    print("{v}")
 }

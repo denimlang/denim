@@ -7,7 +7,7 @@ fn mutate_one(f: mut fn()) {
     f()
 }
 
-fn main(env: Env) {
+fn main() {
     mut x := 0
     mut y := 1
     a := [10, 20, 30]
@@ -15,5 +15,5 @@ fn main(env: Env) {
     mutate_one(mut () => {
         x = 0
     })
-    env.out.print("y={a[y]} x={a[x]}")
+    print("y={a[y]} x={a[x]}")
 }

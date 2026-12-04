@@ -1,5 +1,5 @@
 // expect: len=33 v0=1 v32=31 scalar=99
-fn main(env: Env) {
+fn main() {
     mut xs := [..]int{}
     xs.push(1)
     mut opt := Some(xs)
@@ -27,5 +27,5 @@ fn main(env: Env) {
             v = 99
         case None:
     }
-    env.out.print("len={len} v0={v0} v32={v32} scalar={sopt or -1}")
+    print("len={len} v0={v0} v32={v32} scalar={sopt or -1}")
 }

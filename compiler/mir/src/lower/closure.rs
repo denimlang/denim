@@ -54,6 +54,7 @@ impl FnBuilder<'_, '_> {
         let fn_id = FnId(self.base_fn_count + slot_idx);
         self.extra_fns.push(MirFn {
             id: fn_id,
+            pkg: None,
             name: format!("__closure_{}", fn_id.0),
             owner: None,
             params: Vec::new(),
@@ -113,6 +114,7 @@ impl FnBuilder<'_, '_> {
         let synthetic_hir = HirFn {
             id: fn_id,
             vis: hir_fn.vis,
+            pkg: None,
             owner: None,
             name: format!("__closure_{}", fn_id.0),
             receiver: None,

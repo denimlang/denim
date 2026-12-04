@@ -3,11 +3,11 @@ fn call_it(f: fn() -> int) -> int {
     return f()
 }
 
-fn main(env: Env) {
+fn main() {
     x := 42
     outer := own () => own () => x
     inner := outer()
     a := inner()
     b := call_it(() => call_it(() => x))
-    env.out.print("own_nested={a} borrow_nested={b}")
+    print("own_nested={a} borrow_nested={b}")
 }

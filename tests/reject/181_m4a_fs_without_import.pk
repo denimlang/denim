@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: package `std.fs` is not imported
+// error-contains: add `use std.fs` at the top of the file
+fn main() {
+    _ := fs.read("cfg.txt")
+}

@@ -1,0 +1,6 @@
+// error-line: 4
+// error-contains: cannot create capability `Proc` directly
+fn main() {
+    x := Proc{}
+    _ := x
+}

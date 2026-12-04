@@ -22,9 +22,9 @@ fn unpack(r: Result[int, MathErr]) -> int {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     r1 := unpack(safe_div(20, 4))
     r2 := unpack(safe_div(20, 0))
     r3 := unpack(safe_div(-8, 2))
-    env.out.print("ok={r1} zero={r2} neg={r3}")
+    print("ok={r1} zero={r2} neg={r3}")
 }

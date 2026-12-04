@@ -118,7 +118,8 @@ pub(super) fn verify_and_step_stmt(
                 }
             }
         }
-        MirStmt::LiveEnd { .. } | MirStmt::Drop { .. } => {}
+        MirStmt::ContextPush { value, .. } => check_operand_use(ctx, value, pos, span, line),
+        MirStmt::ContextPop { .. } | MirStmt::LiveEnd { .. } | MirStmt::Drop { .. } => {}
     }
 }
 
@@ -286,7 +287,9 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
                 check_operand_use(ctx, op, pos, span, line);
             }
         }
-        Rvalue::EnumLit { args, .. } | Rvalue::ArrayLit { elems: args, .. } => {
+        Rvalue::EnumLit { args, .. }
+        | Rvalue::ArrayLit { elems: args, .. }
+        | Rvalue::StdIntrinsic { args, .. } => {
             for op in args {
                 check_operand_use(ctx, op, pos, span, line);
             }

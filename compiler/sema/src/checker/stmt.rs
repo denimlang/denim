@@ -2,14 +2,15 @@
 
 use proto_syntax::Span;
 use proto_syntax::ast::{
-    AssignOp, Block, Expr, ExprKind, ForKind, ForStmt, Ident, IfStmt, Stmt, StmtKind, WithStmt,
+    AssignOp, Block, Expr, ExprKind, ForKind, ForStmt, Ident, IfStmt, Stmt, StmtKind,
+    WithContextStmt, WithStmt,
 };
 
 use crate::diagnostic::SemaError;
 use crate::hir::{
     HirBlock, HirExpr, HirExprKind, HirForKind, HirIfBranch, HirStmt, HirStmtKind,
 };
-use crate::types::Type;
+use crate::types::{CapKind, Type};
 
 use super::Checker;
 use super::context::{FnContext, LocalOrigin};
@@ -63,6 +64,7 @@ impl<'a> Checker<'a> {
                 HirStmtKind::Defer(hir_blk)
             }
             StmtKind::With(w) => self.check_with_stmt(w, ctx),
+            StmtKind::WithContext(w) => self.check_with_context_stmt(w, ctx),
             StmtKind::Assert { is_test, cond } => {
                 let hir_cond = self.check_bool_condition(cond, "assert", ctx);
                 self.check_assert_purity(&hir_cond);
@@ -340,6 +342,48 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_with_context_stmt(&mut self, w: &WithContextStmt, ctx: &mut FnContext) -> HirStmtKind {
+        let Some(kind) = CapKind::from_name(&w.kind.name) else {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{}` is not a capability kind", w.kind.name),
+                    w.kind.span,
+                )
+                .with_fix(
+                    "valid capability kinds are `Fs`, `Net`, `Proc`, `Vars`, `Clock`, `Random`, and `Alloc`",
+                ),
+            );
+            let _ = self.check_expr(&w.value, None, ctx);
+            let body = self.check_block(&w.body, ctx, true);
+            return HirStmtKind::WithContext {
+                kind: CapKind::Fs,
+                value: hir_error(w.value.span),
+                body,
+            };
+        };
+        let expected_ty = Type::Cap(kind);
+        let hir_val = self.check_expr(&w.value, Some(&expected_ty), ctx);
+        let value = if !hir_val.ty.is_error() && !hir_val.ty.is_never() && hir_val.ty != expected_ty {
+            let found = self.type_name(&hir_val.ty);
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`with {}(...)` expects `{}`, got `{found}`",
+                        kind.name(),
+                        kind.name()
+                    ),
+                    w.value.span,
+                )
+                .with_fix(format!("pass a `{}` capability value", kind.name())),
+            );
+            hir_error(w.value.span)
+        } else {
+            hir_val
+        };
+        let body = self.check_block(&w.body, ctx, true);
+        HirStmtKind::WithContext { kind, value, body }
+    }
+
     fn check_return_stmt(
         &mut self,
         opt_expr: Option<&Expr>,
@@ -434,6 +478,8 @@ impl<'a> Checker<'a> {
                     HirExprKind::Call { .. }
                         | HirExprKind::CallIndirect { .. }
                         | HirExprKind::MethodCall { .. }
+                        | HirExprKind::Print { .. }
+                        | HirExprKind::StdIntrinsic { .. }
                         | HirExprKind::Panic { .. }
                         | HirExprKind::Switch(_)
                         | HirExprKind::Error

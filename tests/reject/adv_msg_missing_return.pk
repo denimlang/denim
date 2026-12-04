@@ -21,6 +21,6 @@ fn shape_area(o: Option[Shape]) -> int {
     }
 }
 
-fn main(env: Env) {
-    env.out.print("{shape_area(None)}")
+fn main() {
+    print("{shape_area(None)}")
 }

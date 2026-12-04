@@ -22,7 +22,7 @@ fn must_pos(x: int) -> int {
     return if x < 0 then panic("neg") else x
 }
 
-fn main(env: Env) {
+fn main() {
     a := if true then 10 else 20
     b := if false then 10 else 20
     s1 := sign(-5)
@@ -33,5 +33,5 @@ fn main(env: Env) {
     arr := [100, 200, 300, 400]
     el := safe_elem(arr, false)
     dv := must_pos(5)
-    env.out.print("basic={a},{b} chain={s1},{s2},{s3} expr={e} elem={el} div={dv}")
+    print("basic={a},{b} chain={s1},{s2},{s3} expr={e} elem={el} div={dv}")
 }

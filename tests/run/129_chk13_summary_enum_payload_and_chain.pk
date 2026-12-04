@@ -23,15 +23,15 @@ fn make_span(xs: []int, lo: int, hi: int) -> Span {
     return Span.Empty
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30, 40]
     sp := make_span(arr, 1, 3)
     switch sp {
         case Span.Range(a, b):
             sub := arr[a..b]
             first := if sub.len > 0 then sub[0] else 0
-            env.out.print("len={sub.len} first={first}")
+            print("len={sub.len} first={first}")
         case Span.Empty:
-            env.out.print("empty")
+            print("empty")
     }
 }

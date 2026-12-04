@@ -1,5 +1,5 @@
 // error-line: 4
 // error-contains: interpolation
-fn main(env: Env) {
-    env.out.print("empty={}")
+fn main() {
+    print("empty={}")
 }

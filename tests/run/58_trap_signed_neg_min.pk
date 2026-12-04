@@ -4,7 +4,7 @@ fn neg_i32(a: i32) -> i32 {
     return -a
 }
 
-fn main(env: Env) {
+fn main() {
     res := neg_i32(i32(-2147483648))
-    env.out.print("{res}")
+    print("{res}")
 }

@@ -17,12 +17,12 @@ use crate::emit_c;
 pub(super) static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) const M1_SUM_PROGRAM: &str = "\
-fn main(env: Env) {
+fn main() {
     mut total := 0
     for i in 0..10 {
         total += i
     }
-    env.out.print(\"sum is {total}\")
+    print(\"sum is {total}\")
 }
 ";
 
@@ -205,34 +205,30 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     #endif
     }
 
-    typedef struct { uint8_t _unused; } proto_rt_Env;
+    static void proto_fn_main(void);
 
-    static void proto_fn_main(proto_rt_Env p_env);
-
-    static void proto_fn_main(proto_rt_Env p_env) {
-        (void)p_env;
-        intptr_t v_total_1 = 0;
-        intptr_t v_i_2 = 0;
+    static void proto_fn_main(void) {
+        intptr_t v_total_0 = 0;
+        intptr_t v_i_1 = 0;
         intptr_t _t0 = 0;
         bool _t1 = false;
-        v_total_1 = 0;
-        v_i_2 = 0;
+        v_total_0 = 0;
+        v_i_1 = 0;
         _t0 = 10;
     bb1:
-        _t1 = (v_i_2 < _t0);
+        _t1 = (v_i_1 < _t0);
         if (_t1) { goto bb2; } else { goto bb4; }
     bb2:
-        v_total_1 = proto_rt_check_add_int(v_total_1, v_i_2, "sum.pk", 4);
-        v_i_2 = proto_rt_check_add_int(v_i_2, 1, "sum.pk", 3);
+        v_total_0 = proto_rt_check_add_int(v_total_0, v_i_1, "sum.pk", 4);
+        v_i_1 = proto_rt_check_add_int(v_i_1, 1, "sum.pk", 3);
         goto bb1;
     bb4:
-        printf("sum is %" PRIdPTR "\n", v_total_1);
+        printf("sum is %" PRIdPTR "\n", v_total_0);
         return;
     }
 
     int main(void) {
-        proto_rt_Env env = {0};
-        proto_fn_main(env);
+        proto_fn_main();
         return 0;
     }
     "#);

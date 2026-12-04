@@ -176,11 +176,16 @@ impl Parser<'_> {
     fn parse_variant_pattern(&mut self) -> Option<Pattern> {
         let first = self.expect_ident("a pattern")?;
         let start = first.span.start;
-        let (qualifier, name) = if self.eat_span(&TokenKind::Dot).is_some() {
-            let variant = self.expect_ident("a variant name after `.`")?;
-            (Some(first), variant)
+        let (pkg, qualifier, name) = if self.eat_span(&TokenKind::Dot).is_some() {
+            let second = self.expect_ident("a variant or type name after `.`")?;
+            if self.eat_span(&TokenKind::Dot).is_some() {
+                let third = self.expect_ident("a variant name after `.`")?;
+                (Some(Box::new(first)), Some(second), third)
+            } else {
+                (None, Some(first), second)
+            }
         } else {
-            (None, first)
+            (None, None, first)
         };
         let mut end = name.span.end;
         let args = if let Some(lparen) = self.eat_span(&TokenKind::LParen) {
@@ -210,6 +215,7 @@ impl Parser<'_> {
         };
         Some(Pattern {
             kind: PatternKind::Variant {
+                pkg,
                 qualifier,
                 name,
                 args,

@@ -83,14 +83,10 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize) {
             out.push_str(";\n");
         }
         CStmt::Printf { fmt_parts, args } => {
-            push_indent(out, indent);
-            out.push_str("printf(");
-            print_fmt_parts(out, fmt_parts);
-            for arg in args {
-                out.push_str(", ");
-                print_expr(out, arg);
-            }
-            out.push_str(");\n");
+            print_fmt_call(out, "printf(", fmt_parts, args, indent);
+        }
+        CStmt::FprintfStderr { fmt_parts, args } => {
+            print_fmt_call(out, "fprintf(stderr, ", fmt_parts, args, indent);
         }
         CStmt::Trap {
             file,
@@ -128,6 +124,23 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize) {
             );
         }
     }
+}
+
+fn print_fmt_call(
+    out: &mut String,
+    prefix: &str,
+    fmt_parts: &[CFmtPart],
+    args: &[CExpr],
+    indent: usize,
+) {
+    push_indent(out, indent);
+    out.push_str(prefix);
+    print_fmt_parts(out, fmt_parts);
+    for arg in args {
+        out.push_str(", ");
+        print_expr(out, arg);
+    }
+    out.push_str(");\n");
 }
 
 fn print_if_stmt(

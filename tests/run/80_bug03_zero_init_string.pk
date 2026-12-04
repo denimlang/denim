@@ -6,12 +6,12 @@ struct S { s: string }
 struct User { id: int, name: string }
 const CS: S = S{}
 
-fn main(env: Env) {
+fn main() {
     x := S{}
-    env.out.print("{x.s.len} {x.s == ""} [{x.s}]")
+    print("{x.s.len} {x.s == ""} [{x.s}]")
     a := [2]string{}
-    env.out.print("{a[0].len} {a[1] == ""} [{a[0]}]")
+    print("{a[0].len} {a[1] == ""} [{a[0]}]")
     u := User{ id: 1 }
-    env.out.print("{u.id} {u.name.len} {u.name == ""}")
-    env.out.print("{CS.s.len} {CS.s == ""}")
+    print("{u.id} {u.name.len} {u.name == ""}")
+    print("{CS.s.len} {CS.s == ""}")
 }

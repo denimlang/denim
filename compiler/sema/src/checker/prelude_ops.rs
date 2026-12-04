@@ -269,6 +269,53 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(super) fn check_print_call(
+        &mut self,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if args.len() != 1 {
+            self.errors.push(
+                SemaError::new(
+                    format!("`print` takes 1 message string, but got {}", args.len()),
+                    span,
+                )
+                .with_fix("write `print(\"message\")`"),
+            );
+            return HirExpr {
+                kind: HirExprKind::Print { parts: Vec::new() },
+                ty: Type::Void,
+                span,
+            };
+        }
+        let arg = &args[0];
+        if arg.mutable {
+            self.errors.push(
+                SemaError::new(
+                    "`print` does not change its argument `msg`, so remove `mut` here",
+                    arg.span,
+                )
+                .with_fix(format!("write `print({})`", self.slice(arg.value.span))),
+            );
+        }
+        self.allow_string_interp = true;
+        let checked = self.check_expr(&arg.value, Some(&Type::String), ctx);
+        self.allow_string_interp = false;
+        let coerced = self.coerce_or_error(checked, &Type::String);
+        let parts = match coerced.kind {
+            HirExprKind::StringLit(s) => vec![HirStringPart::Literal(s)],
+            HirExprKind::StringInterp(ps) => ps,
+            HirExprKind::Error => Vec::new(),
+            _ => vec![HirStringPart::Expr(coerced)],
+        };
+        HirExpr {
+            kind: HirExprKind::Print { parts },
+            ty: Type::Void,
+            span,
+        }
+    }
+
     pub(super) fn check_panic_call(
         &mut self,
         args: &[CallArg],

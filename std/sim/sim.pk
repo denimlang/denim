@@ -1,0 +1,5 @@
+impl Fs {
+    pub fn from_pair(path: string, content: string) -> Fs {
+        return __rt_sim_fs_from_pair(path, content)
+    }
+}

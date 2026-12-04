@@ -15,11 +15,11 @@ fn code(c: Color) -> int {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     r := code(Color.Red)
     g := code(Color.Green)
     b := code(Color.Blue)
     y := code(Color.Yellow)
     eq := Color.Blue == Color.Blue
-    env.out.print("r={r} g={g} b={b} other={y} eq={eq}")
+    print("r={r} g={g} b={b} other={y} eq={eq}")
 }

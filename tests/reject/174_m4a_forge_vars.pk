@@ -1,0 +1,6 @@
+// error-line: 4
+// error-contains: cannot create capability `Vars` directly
+fn main() {
+    x := Vars{}
+    _ := x
+}

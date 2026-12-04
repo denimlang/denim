@@ -271,7 +271,8 @@ fn step_stmt_liveness_backward(
                 collect_place_locals(target, &mut reads);
             }
         }
-        MirStmt::LiveEnd { .. } | MirStmt::Drop { .. } => {}
+        MirStmt::ContextPush { value, .. } => collect_operand_locals(value, &mut reads),
+        MirStmt::ContextPop { .. } | MirStmt::LiveEnd { .. } | MirStmt::Drop { .. } => {}
     }
     extend_tracked(reads, tracked, live);
 }
@@ -344,7 +345,9 @@ pub(crate) fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) 
             collect_operand_locals(start, out);
             collect_operand_locals(end, out);
         }
-        Rvalue::ArrayLit { elems, .. } | Rvalue::EnumLit { args: elems, .. } => {
+        Rvalue::ArrayLit { elems, .. }
+        | Rvalue::EnumLit { args: elems, .. }
+        | Rvalue::StdIntrinsic { args: elems, .. } => {
             for e in elems {
                 collect_operand_locals(e, out);
             }

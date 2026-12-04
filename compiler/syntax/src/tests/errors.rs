@@ -318,11 +318,8 @@ fn decided_but_unbuilt_syntax_reports_clear_milestone_messages() {
         "{alloc_none}"
     );
 
-    let with_kind = parse_single_error_rendered("fn f(c: Clock) {\n    with Clock(c) { tick() }\n}\n");
-    assert!(
-        with_kind.contains("`with Kind(value)` is not built yet (M4, CAP-04)"),
-        "{with_kind}"
-    );
+    let with_kind = parse_ok("use std.fs\nfn f(c: Clock) -> Result[void, fs.Error] {\n    with Clock(c) { _ := fs.read(\"x\")? }\n    return Ok()\n}\n");
+    assert_eq!(with_kind.items.len(), 2);
 
     let type_range = parse_single_error_rendered("fn f(x: int in 0..10) -> int {\n    return x\n}\n");
     assert!(

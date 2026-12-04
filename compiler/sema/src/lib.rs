@@ -3,6 +3,7 @@
 pub mod checker;
 pub mod diagnostic;
 pub mod hir;
+pub mod std_lib;
 pub mod types;
 
 pub use checker::{CheckResult, check, check_ast};
@@ -13,7 +14,8 @@ pub use hir::{HirModule, is_copy_type, is_view_struct, is_view_type, type_needs_
 pub use proto_syntax::{DiagnosticKind, Span};
 pub use proto_syntax::ast::{AssignOp, BinaryOp, ParamMode, UnaryOp};
 pub use types::{
-    ConstId, EnumId, FnId, FnParamType, GlobalId, IntKind, LocalId, StructId, Type, TypeOwner,
+    CapKind, ConstId, EnumId, FnId, FnParamType, GlobalId, IntKind, LocalId, StdIntrinsic,
+    StructId, Type, TypeOwner,
 };
 
 #[cfg(test)]

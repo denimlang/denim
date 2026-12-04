@@ -1,6 +1,6 @@
 //! Type expression parsing.
 
-use crate::ast::{FnType, FnTypeParam, GenericType, ParamMode, TypeExpr, TypeKind};
+use crate::ast::{FnType, FnTypeParam, GenericType, ParamMode, QualifiedType, TypeExpr, TypeKind};
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
 
@@ -262,6 +262,14 @@ impl Parser<'_> {
     #[inline(never)]
     pub(super) fn parse_named_or_generic_type(&mut self) -> Option<TypeExpr> {
         let ident = self.expect_ident("a type name")?;
+        if self.eat_span(&TokenKind::Dot).is_some() {
+            let name = self.expect_ident("a type name after `.`")?;
+            let span = Span::new(ident.span.start, name.span.end);
+            return Some(TypeExpr {
+                kind: TypeKind::Qualified(Box::new(QualifiedType { pkg: ident, name })),
+                span,
+            });
+        }
         if let Some(lbracket) = self.eat_span(&TokenKind::LBracket) {
             let mut args = Vec::new();
             let mut arg_err = false;

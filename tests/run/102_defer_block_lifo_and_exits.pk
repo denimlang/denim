@@ -8,17 +8,17 @@
 // expect: ret-a
 // expect: try-defer
 // expect: val=10 mut=15 try=false
-fn ret_order(env: Env, mut acc: int) -> int {
-    defer env.out.print("ret-a")
+fn ret_order(mut acc: int) -> int {
+    defer print("ret-a")
     defer {
-        env.out.print("ret-b")
+        print("ret-b")
         acc += 5
     }
     if acc == 10 {
-        defer env.out.print("inner-defer")
+        defer print("inner-defer")
         return acc
     }
-    defer env.out.print("never-registered")
+    defer print("never-registered")
     return 0
 }
 
@@ -26,21 +26,21 @@ fn fail_opt() -> Option[int] {
     return None
 }
 
-fn try_defer(env: Env) -> Option[int] {
-    defer env.out.print("try-defer")
+fn try_defer() -> Option[int] {
+    defer print("try-defer")
     x := fail_opt()?
-    defer env.out.print("unreachable-defer")
+    defer print("unreachable-defer")
     return Some(x)
 }
 
-fn main(env: Env) {
+fn main() {
     if true {
-        defer env.out.print("if-end")
+        defer print("if-end")
     }
     for i in 0..4 {
-        defer env.out.print("loop-{i}")
+        defer print("loop-{i}")
         if i == 1 {
-            defer env.out.print("skip-1")
+            defer print("skip-1")
             continue
         }
         if i == 2 {
@@ -48,10 +48,10 @@ fn main(env: Env) {
         }
     }
     mut acc := 10
-    val := ret_order(env, mut acc)
-    got := switch try_defer(env) {
+    val := ret_order(mut acc)
+    got := switch try_defer() {
         case Some(_): true
         case None: false
     }
-    env.out.print("val={val} mut={acc} try={got}")
+    print("val={val} mut={acc} try={got}")
 }

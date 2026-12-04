@@ -4,7 +4,7 @@ fn mul_i32(a: i32, b: i32) -> i32 {
     return a * b
 }
 
-fn main(env: Env) {
+fn main() {
     res := mul_i32(i32(100000), i32(100000))
-    env.out.print("{res}")
+    print("{res}")
 }

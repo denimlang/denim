@@ -11,6 +11,7 @@ use crate::types::{ConstId, LocalId, Type, TypeOwner};
 #[derive(Debug, Clone)]
 pub(super) struct FnSigInfo {
     pub(super) vis: Visibility,
+    pub(super) pkg: Option<String>,
     pub(super) owner: Option<TypeOwner>,
     pub(super) name: String,
     pub(super) receiver: Option<Receiver>,

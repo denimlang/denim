@@ -1,9 +1,9 @@
 // trap: adv_p06_trap_nested_mut_closure.pk:8
 // trap-contains: index out of bounds
 fn run(f: mut fn()) { f() }
-fn main(env: Env) {
+fn main() {
     mut x := 0
     run(mut () => { run(mut () => { x = 50 }) })
     a := [1, 2, 3]
-    env.out.print("{a[x]}")
+    print("{a[x]}")
 }

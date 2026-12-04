@@ -85,11 +85,11 @@ fn release_c_without_proto_check_leaks_has_zero_leak_counter_code() {
         return;
     }
     let src = "\
-fn main(env: Env) {
+fn main() {
     mut xs := [..]int{}
     xs.push(10)
     r := ref 20
-    env.out.print(\"{xs[0]} {r.get()}\")
+    print(\"{xs[0]} {r.get()}\")
 }
 ";
     let c = compile_m3_to_c("release_no_leaks.pk", src, false);

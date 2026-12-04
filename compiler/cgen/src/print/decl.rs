@@ -61,6 +61,7 @@ pub(super) fn print_type(out: &mut String, ty: &CType) {
         CType::Int(k) => out.push_str(c_int_type(*k)),
         CType::Size => out.push_str("size_t"),
         CType::ConstCharPtr => out.push_str("const char *"),
+        CType::CharPtrPtr => out.push_str("char **"),
         CType::VoidPtr => out.push_str("void *"),
         CType::DropFnPtr => out.push_str("void (*)(void *)"),
         CType::Named(name) => out.push_str(name),
@@ -75,7 +76,10 @@ pub(super) fn print_type(out: &mut String, ty: &CType) {
 }
 
 pub(super) fn ends_with_ptr(ty: &CType) -> bool {
-    matches!(ty, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_))
+    matches!(
+        ty,
+        CType::ConstCharPtr | CType::CharPtrPtr | CType::VoidPtr | CType::Ptr(_)
+    )
 }
 
 pub(super) fn print_decl(out: &mut String, name: &str, ty: &CType) {
@@ -94,7 +98,11 @@ pub(super) fn print_zero_init(out: &mut String, ty: &CType) {
     match ty {
         CType::Bool => out.push_str("false"),
         CType::Int(_) | CType::CInt | CType::Void | CType::Size => out.push('0'),
-        CType::ConstCharPtr | CType::VoidPtr | CType::DropFnPtr | CType::Ptr(_) => {
+        CType::ConstCharPtr
+        | CType::CharPtrPtr
+        | CType::VoidPtr
+        | CType::DropFnPtr
+        | CType::Ptr(_) => {
             out.push_str("NULL");
         }
         CType::Named(_) => out.push_str("{0}"),

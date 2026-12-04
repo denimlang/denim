@@ -4,7 +4,7 @@ fn shift_u32(a: u32, n: int) -> u32 {
     return a >> n
 }
 
-fn main(env: Env) {
+fn main() {
     res := shift_u32(u32(1), 32)
-    env.out.print("{res}")
+    print("{res}")
 }

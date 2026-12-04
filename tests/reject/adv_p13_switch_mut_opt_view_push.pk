@@ -1,6 +1,6 @@
 // error-line: 9
 // error-contains: cannot mutate `xs` while it is mutably borrowed by `o`
-fn main(env: Env) {
+fn main() {
     mut xs := [..]int{}
     xs.push(1)
     mut o := Some(xs[0..1])
@@ -10,5 +10,5 @@ fn main(env: Env) {
             t[0] = 9
         case None:
     }
-    env.out.print("{xs.len}")
+    print("{xs.len}")
 }

@@ -19,12 +19,12 @@ fn proto_run_builds_and_runs_m1_sum_program() {
     fs::create_dir_all(&dir).expect("create temp dir");
     let src_path = dir.join("sum.pk");
     let src = "\
-fn main(env: Env) {
+fn main() {
     mut total := 0
     for i in 0..10 {
         total += i
     }
-    env.out.print(\"sum is {total}\")
+    print(\"sum is {total}\")
 }
 ";
     fs::write(&src_path, src).expect("write sum.pk");
@@ -71,9 +71,9 @@ fn sum_safe(a: []int) -> int {
     return count
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30]
-    env.out.print(\"{get_unchecked(arr, 1)} {sum_safe(arr)}\")
+    print(\"{get_unchecked(arr, 1)} {sum_safe(arr)}\")
 }
 ";
     fs::write(&src_path, src).expect("write sample.pk");
@@ -330,13 +330,13 @@ fn golden_report_never_shows_compiler_temp_names() {
 
     let path = dir.join("loop_idx.pk");
     let src = "\
-fn main(env: Env) {
+fn main() {
     a := [1, 2, 3, 4]
     mut i := 0
     for n in 0..6 {
-        if i < 4 { env.out.print(\"{a[i]}\") }
+        if i < 4 { print(\"{a[i]}\") }
         i = n * 2
-        env.out.print(\"{a[i]}\")
+        print(\"{a[i]}\")
     }
 }
 ";
@@ -355,9 +355,9 @@ fn main(env: Env) {
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "\
-loop_idx.pk:7:25: `a[i]` runs at runtime
-      7 │         env.out.print(\"{a[i]}\")
-        │                         ^^^^ `i` could be past the end (`>= 4`)
+loop_idx.pk:7:17: `a[i]` runs at runtime
+      7 │         print(\"{a[i]}\")
+        │                 ^^^^ `i` could be past the end (`>= 4`)
   known │ i in 0..=10 (line 6)
 missing │ i < 4
   hint: if i < 4 {
@@ -398,7 +398,7 @@ fn sum(
     return a + b
 }
 
-fn main(env: Env) {
+fn main() {
     p := Point{
         x: 1,
         y: 2 // keep comment
@@ -413,7 +413,7 @@ fn main(env: Env) {
     )
     k := Kind.Pair(1, 2)
     _ := k
-    env.out.print(\"{res}\")
+    print(\"{res}\")
 }
 ";
     let expected = "\
@@ -439,7 +439,7 @@ fn sum(
     return a + b
 }
 
-fn main(env: Env) {
+fn main() {
     p := Point{
         x: 1,
         y: 2, // keep comment
@@ -454,7 +454,7 @@ fn main(env: Env) {
     )
     k := Kind.Pair(1, 2)
     _ := k
-    env.out.print(\"{res}\")
+    print(\"{res}\")
 }
 ";
     fs::write(&path, before).expect("write fmt_demo.pk");
@@ -507,7 +507,7 @@ fn add(x: int, y: int) -> int {
     return x + y
 }
 
-fn main(env: Env) {
+fn main() {
     unused := 99
     p := Pair{
         a: 10
@@ -521,7 +521,7 @@ fn main(env: Env) {
         xs[0]
         xs[1]
     )
-    env.out.print(\"{total}\")
+    print(\"{total}\")
 }
 ";
     fs::write(&path, broken).expect("write fix_me.pk");
@@ -613,8 +613,8 @@ fn lookup_digit(c: u8) -> int {
     }
 }
 
-fn main(env: Env) {
-    env.out.print(\"{lookup_digit('7')}\")
+fn main() {
+    print(\"{lookup_digit('7')}\")
 }
 ";
     fs::write(&path, src).expect("write digit.pk");
@@ -652,12 +652,12 @@ fn run(f: mut fn()) {
     f()
 }
 
-fn main(env: Env) {
+fn main() {
     mut x := 0
     run(() => {
         x = 7
     })
-    env.out.print(\"{x}\")
+    print(\"{x}\")
 }
 ";
     fs::write(&path, src).expect("write fix_mut.pk");
@@ -706,9 +706,9 @@ fn apply(x: int, f: fn(int) -> int) -> int {
     return f(x)
 }
 
-fn main(env: Env) {
+fn main() {
     r := apply(10, (x: int) => x * x)
-    env.out.print(\"{r}\")
+    print(\"{r}\")
 }
 ";
     fs::write(&path, src).expect("write closure_report.pk");
@@ -767,7 +767,7 @@ fn proto_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
 
     let src_path = dir.join("app.pk");
     let write_ver = |tag: &str| {
-        let src = format!("fn main(env: Env) {{\n    env.out.print(\"{tag}\")\n}}\n");
+        let src = format!("fn main() {{\n    print(\"{tag}\")\n}}\n");
         fs::write(&src_path, src).expect("write app.pk");
     };
     let count_cached_binaries = || -> (usize, usize) {
@@ -884,11 +884,11 @@ bad.pk:6:9: `inc` changes its argument `x`, so mark it `mut` here (parameter dec
         );
     }
 
-    // Verify `env.only` keeps the ordinary unknown-method error (rejected, not deferred).
+    // Verify `Env` is removed (rejected cleanly as unknown type / `main` takes no params).
     let env_only_path = dir.join("env_only.pk");
     fs::write(
         &env_only_path,
-        "fn main(env: Env) {\n    _ := env.only()\n}\n",
+        "fn main(env: Env) {\n    _ := env\n}\n",
     )
     .expect("write env_only.pk");
     let env_out = Command::new(env!("CARGO_BIN_EXE_proto"))
@@ -899,9 +899,9 @@ bad.pk:6:9: `inc` changes its argument `x`, so mark it `mut` here (parameter dec
     assert!(!env_out.status.success());
     let env_stderr = String::from_utf8_lossy(&env_out.stderr);
     assert!(
-        env_stderr.contains("`Env` has no method `only`")
-            && !env_stderr.contains("is not built yet"),
-        "expected ordinary unknown-method error for `env.only`:\n{env_stderr}"
+        env_stderr.contains("unknown type `Env`")
+            && env_stderr.contains("`main` takes no parameters"),
+        "expected Env removal errors:\n{env_stderr}"
     );
 
     let _ = fs::remove_dir_all(&dir);

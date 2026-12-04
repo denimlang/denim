@@ -9,12 +9,12 @@ fn pair_sum(a: int, b: int) -> int {
     return a * 10 + b
 }
 
-fn main(env: Env) {
+fn main() {
     mut x := 10
     r := x + bump(mut x)
-    env.out.print("{r} {x}")
+    print("{r} {x}")
 
     mut y := 10
     p := pair_sum(y, bump(mut y))
-    env.out.print("{p / 10} {p % 10} {y}")
+    print("{p / 10} {p % 10} {y}")
 }

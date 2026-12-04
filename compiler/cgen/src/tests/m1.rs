@@ -66,7 +66,7 @@ fn fnv1a(bytes: []u8) -> u32 {
     return u32(h)
 }
 
-fn main(env: Env) {
+fn main() {
     mut r := Reader.new()
     bytes := [u8(0x34), u8(0x12)]
     r.feed(bytes, 0)
@@ -89,7 +89,7 @@ fn main(env: Env) {
 
     h := fnv1a([u8(97), u8(98)])
     ok := (r.get() == u32(0x1234)) && (mid == 10)
-    env.out.print(\"hold={r.get()} mid={mid} n={n} w={w} inc={inc_sum} hash={h} ok={ok} 100%\")
+    print(\"hold={r.get()} mid={mid} n={n} w={w} inc={inc_sum} hash={h} ok={ok} 100%\")
 }
 ";
     let c = compile_to_c("features.pk", src);
@@ -128,13 +128,13 @@ fn shift_int(a: int, n: int) -> int {
     return a << n
 }
 
-fn main(env: Env) {
+fn main() {
     a := shift_w8(w8(200), 1)
     b := shift_w32(w32(1), 31)
     c := shift_u8(u8(127), 1)
     d := shift_int(-1, 31)
     e := shift_int(1, 30)
-    env.out.print(\"a={a} b={b} c={c} d={d} e={e}\")
+    print(\"a={a} b={b} c={c} d={d} e={e}\")
 }
 ";
     let c = compile_to_c("shl_ok.pk", src);
@@ -167,11 +167,11 @@ fn trap(x: int) -> int {
     return x + 1
 }
 
-fn main(env: Env) {
+fn main() {
     a := add_int(20, 22)
     b := shl_int(3, 4)
     c := trap(99)
-    env.out.print(\"a={a} b={b} c={c}\")
+    print(\"a={a} b={b} c={c}\")
 }
 ";
     let c = compile_to_c("no_collision.pk", src);
@@ -214,10 +214,10 @@ fn helper(x: int) -> int {
     return x + USED_CONST
 }
 
-fn main(env: Env) {
+fn main() {
     b := Boxed{ v: 2 }
     res := helper(b.value())
-    env.out.print(\"res={res}\")
+    print(\"res={res}\")
 }
 ";
     let c = compile_to_c("unused_fn.pk", src);
@@ -275,14 +275,14 @@ fn A_b(x: int) -> int {
     return x + 10
 }
 
-fn main(env: Env) {
+fn main() {
     a := A{ v: 100 }
     ab := A_B{ v: 200 }
     r1 := a.b()
     r2 := A_b(20)
     r3 := ab.c()
     r4 := a.B_c()
-    env.out.print(\"{r1} {r2} {r3} {r4}\")
+    print(\"{r1} {r2} {r3} {r4}\")
 }
 ";
     let c = compile_to_c("method_names.pk", src);

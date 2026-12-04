@@ -16,6 +16,7 @@ pub(super) fn rvalue_has_side_effect(rv: &Rvalue) -> bool {
             | Rvalue::ListTryReserve { .. }
             | Rvalue::AtomicAdd { .. }
             | Rvalue::LockReplace { .. }
+            | Rvalue::StdIntrinsic { .. }
     )
 }
 
@@ -85,7 +86,9 @@ pub(super) fn rvalue_indexes_zero_array(rv: &Rvalue) -> bool {
                 || operand_indexes_zero_array(start)
                 || operand_indexes_zero_array(end)
         }
-        Rvalue::ArrayLit { elems, .. } | Rvalue::EnumLit { args: elems, .. } => {
+        Rvalue::ArrayLit { elems, .. }
+        | Rvalue::EnumLit { args: elems, .. }
+        | Rvalue::StdIntrinsic { args: elems, .. } => {
             elems.iter().any(operand_indexes_zero_array)
         }
         Rvalue::StructLit { fields, .. } => {
@@ -330,7 +333,11 @@ fn seed_stmt_liveness(
         | MirStmt::Drop { place, .. } => {
             visit_place(place, live);
         }
-        MirStmt::LoanStart { .. } | MirStmt::LoanEnd(_) | MirStmt::LiveEnd { .. } => {}
+        MirStmt::ContextPush { value, .. } => visit_operand(value, live),
+        MirStmt::ContextPop { .. }
+        | MirStmt::LoanStart { .. }
+        | MirStmt::LoanEnd(_)
+        | MirStmt::LiveEnd { .. } => {}
         MirStmt::Print { parts } => {
             for part in parts {
                 if let MirPrintPart::Value { operand, .. } = part {
@@ -412,7 +419,9 @@ fn visit_rvalue(rv: &Rvalue, set: &mut HashSet<MirLocalId>) {
             visit_operand(start, set);
             visit_operand(end, set);
         }
-        Rvalue::ArrayLit { elems, .. } | Rvalue::EnumLit { args: elems, .. } => {
+        Rvalue::ArrayLit { elems, .. }
+        | Rvalue::EnumLit { args: elems, .. }
+        | Rvalue::StdIntrinsic { args: elems, .. } => {
             for e in elems {
                 visit_operand(e, set);
             }

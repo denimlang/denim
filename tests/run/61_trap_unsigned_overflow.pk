@@ -4,7 +4,7 @@ fn add_u8(a: u8, b: u8) -> u8 {
     return a + b
 }
 
-fn main(env: Env) {
+fn main() {
     res := add_u8(u8(250), u8(10))
-    env.out.print("{res}")
+    print("{res}")
 }

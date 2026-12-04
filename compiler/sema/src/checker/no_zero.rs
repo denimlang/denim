@@ -94,8 +94,7 @@ impl<'a> Checker<'a> {
             | Type::Void
             | Type::Never
             | Type::Error
-            | Type::Env
-            | Type::Out => None,
+            | Type::Cap(_) => None,
             Type::Ref(_) | Type::Weak(_) | Type::Fn { .. } => Some(NoZeroReason {
                 leaf: NoZeroLeaf::NonZeroable(self.type_name(ty)),
                 steps: Vec::new(),

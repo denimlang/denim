@@ -4,7 +4,7 @@ fn to_u8(x: i32) -> u8 {
     return u8(x)
 }
 
-fn main(env: Env) {
+fn main() {
     res := to_u8(i32(300))
-    env.out.print("{res}")
+    print("{res}")
 }

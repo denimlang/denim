@@ -5,7 +5,8 @@ use proto_syntax::ast::{Expr, ExprKind, Ident};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirField};
-use crate::types::{IntKind, StructId, Type};
+use crate::std_lib::StdPkg;
+use crate::types::{EnumId, IntKind, StructId, Type};
 
 use super::Checker;
 use super::context::FnContext;
@@ -22,6 +23,17 @@ impl<'a> Checker<'a> {
         if let Some(variant_expr) = self.try_check_enum_unit_variant(object, field, span, ctx) {
             return variant_expr;
         }
+        if let ExprKind::Ident(pkg_ident) = &object.kind
+            && ctx.lookup(&pkg_ident.name).is_none()
+            && !ctx.outer_locals.contains_key(&pkg_ident.name)
+            && !self.const_map.contains_key(&pkg_ident.name)
+            && !self.global_map.contains_key(&pkg_ident.name)
+            && !self.pkg_exports.contains_key(&pkg_ident.name)
+            && StdPkg::from_name(&pkg_ident.name).is_some()
+        {
+            self.report_unimported_std_pkg(&pkg_ident.name, pkg_ident.span);
+            return hir_error(span);
+        }
 
         let hir_obj = self.check_expr(object, None, ctx);
         if hir_obj.ty.is_error() {
@@ -29,24 +41,6 @@ impl<'a> Checker<'a> {
         }
 
         match &hir_obj.ty {
-            Type::Env => {
-                if field.name == "out" {
-                    HirExpr {
-                        kind: HirExprKind::Field {
-                            object: Box::new(hir_obj),
-                            field: HirField::EnvOut,
-                        },
-                        ty: Type::Out,
-                        span,
-                    }
-                } else {
-                    self.errors.push(
-                        SemaError::new(format!("`Env` has no field `{}`", field.name), field.span)
-                            .with_fix("use `env.out`"),
-                    );
-                    hir_error(span)
-                }
-            }
             Type::Array { .. } | Type::View(_) | Type::List(_) | Type::String => {
                 if field.name == "len" {
                     HirExpr {
@@ -95,7 +89,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Plain enum variant construction: `Color.Red`, `Shape.Point`.
+    /// Plain enum variant construction: `Color.Red`, `Shape.Point`, `fs.Error.NotFound`.
     fn try_check_enum_unit_variant(
         &mut self,
         object: &Expr,
@@ -103,14 +97,44 @@ impl<'a> Checker<'a> {
         span: Span,
         ctx: &FnContext,
     ) -> Option<HirExpr> {
-        let ExprKind::Ident(type_ident) = &object.kind else {
+        let (eid, display_name) = if let ExprKind::Ident(type_ident) = &object.kind {
+            if ctx.lookup(&type_ident.name).is_some() || self.const_map.contains_key(&type_ident.name)
+            {
+                return None;
+            }
+            let &eid = self.enum_map.get(&type_ident.name)?;
+            (eid, type_ident.name.clone())
+        } else if let ExprKind::Field {
+            object: pkg_expr,
+            field: enum_ident,
+        } = &object.kind
+            && let ExprKind::Ident(pkg_ident) = &pkg_expr.kind
+            && ctx.lookup(&pkg_ident.name).is_none()
+            && !ctx.outer_locals.contains_key(&pkg_ident.name)
+        {
+            if let Some(exports) = self.pkg_exports.get(&pkg_ident.name) {
+                let &eid = exports.enums.get(&enum_ident.name)?;
+                (eid, format!("{}.{}", pkg_ident.name, enum_ident.name))
+            } else if StdPkg::from_name(&pkg_ident.name).is_some() {
+                self.report_unimported_std_pkg(&pkg_ident.name, pkg_ident.span);
+                return Some(hir_error(span));
+            } else {
+                return None;
+            }
+        } else {
             return None;
         };
-        if ctx.lookup(&type_ident.name).is_some() || self.const_map.contains_key(&type_ident.name) {
-            return None;
-        }
-        let &eid = self.enum_map.get(&type_ident.name)?;
 
+        Some(self.resolve_enum_unit_variant(eid, &display_name, field, span))
+    }
+
+    fn resolve_enum_unit_variant(
+        &mut self,
+        eid: EnumId,
+        type_name: &str,
+        field: &Ident,
+        span: Span,
+    ) -> HirExpr {
         if let Some(v_idx) = self.enum_defs[eid.0]
             .variants
             .iter()
@@ -126,14 +150,14 @@ impl<'a> Checker<'a> {
                 };
                 self.errors.push(
                     SemaError::new(
-                        format!("`{}.{}` needs {arg_s}", type_ident.name, field.name),
+                        format!("`{type_name}.{}` needs {arg_s}", field.name),
                         span,
                     )
-                    .with_fix(format!("write `{}.{}(...)`", type_ident.name, field.name)),
+                    .with_fix(format!("write `{type_name}.{}(...)`", field.name)),
                 );
-                return Some(hir_error(span));
+                return hir_error(span);
             }
-            return Some(HirExpr {
+            return HirExpr {
                 kind: HirExprKind::EnumVariant {
                     enum_id: eid,
                     variant_idx: v_idx,
@@ -141,19 +165,16 @@ impl<'a> Checker<'a> {
                 },
                 ty: Type::Enum(eid),
                 span,
-            });
+            };
         }
         self.errors.push(
             SemaError::new(
-                format!("enum `{}` has no variant `{}`", type_ident.name, field.name),
+                format!("enum `{type_name}` has no variant `{}`", field.name),
                 field.span,
             )
-            .with_fix(format!(
-                "check the variants defined in `enum {}`",
-                type_ident.name
-            )),
+            .with_fix(format!("check the variants defined in `enum {type_name}`")),
         );
-        Some(hir_error(span))
+        hir_error(span)
     }
 
     fn check_struct_field_access(

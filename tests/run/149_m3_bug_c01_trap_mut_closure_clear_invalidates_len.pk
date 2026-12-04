@@ -4,7 +4,7 @@ fn apply(cb: mut fn()) {
     cb()
 }
 
-fn main(env: Env) {
+fn main() {
     mut xs := [..]int{}
     xs.push(42)
     if xs.len > 0 {
@@ -12,6 +12,6 @@ fn main(env: Env) {
             xs.clear()
         })
         // Must keep bounds check and trap even with prover ON.
-        env.out.print("{xs[0]}")
+        print("{xs[0]}")
     }
 }

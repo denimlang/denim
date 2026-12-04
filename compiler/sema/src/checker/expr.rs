@@ -125,12 +125,12 @@ impl<'a> Checker<'a> {
             let text = self.slice(span);
             self.errors.push(
                 SemaError::new(
-                    "`{...}` inside text only works in `env.out.print` and `panic` for now",
+                    "`{...}` inside text only works in `print` and `panic` for now",
                     span,
                 )
                 .with_label("cannot build formatted text into a value yet")
                 .with_fix(format!(
-                    "pass it directly to `env.out.print({text})` or `panic({text})`"
+                    "pass it directly to `print({text})` or `panic({text})`"
                 )),
             );
             return hir_error(span);
@@ -542,7 +542,7 @@ impl<'a> Checker<'a> {
             );
             return hir_error(ident.span);
         }
-        if ident.name == "panic" {
+        if matches!(ident.name.as_str(), "panic" | "print") {
             self.errors.push(
                 SemaError::new(
                     format!("`{}` is a function, not a value", ident.name),

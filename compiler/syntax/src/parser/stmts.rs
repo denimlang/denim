@@ -1,6 +1,8 @@
 //! Block and statement parsing (`if`, `for`, `defer`, `with`, `assert`, locals, assignments).
 
-use crate::ast::{AssignOp, Block, ForKind, ForStmt, IfBranch, IfStmt, Stmt, StmtKind, WithStmt};
+use crate::ast::{
+    AssignOp, Block, ForKind, ForStmt, IfBranch, IfStmt, Stmt, StmtKind, WithContextStmt, WithStmt,
+};
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
 
@@ -433,9 +435,15 @@ impl Parser<'_> {
             self.sync_to_statement_end();
             return None;
         }
-        // Decided-but-unbuilt context forms: `with Alloc.none { ... }` and `with Kind(value) { ... }`.
-        if self.try_report_unbuilt_with_context(kw) {
+        // Decided-but-unbuilt context form: `with Alloc.none { ... }` (M4b).
+        if self.try_report_unbuilt_alloc_none(kw) {
             return None;
+        }
+        // Context override: `with Kind(value) { ... }` (`STM-10`, `CAP-04`).
+        if matches!(self.peek_kind(), TokenKind::Ident(_))
+            && matches!(self.peek_kind_at(1), TokenKind::LParen)
+        {
+            return self.parse_with_context_stmt(kw);
         }
         let mutable = self.eat_span(&TokenKind::Mut).is_some();
         let name = self.expect_ident("a loan variable name in `with`")?;
@@ -456,9 +464,34 @@ impl Parser<'_> {
         })
     }
 
+    #[inline(never)]
+    fn parse_with_context_stmt(&mut self, kw: Span) -> Option<Stmt> {
+        let kind = self.expect_ident("a capability kind name after `with`")?;
+        let lparen = self.expect(&TokenKind::LParen, "`(` after capability kind")?;
+        let value = self.parse_expr_checked(true)?;
+        self.expect_closing(
+            &TokenKind::RParen,
+            "`(`",
+            "`)`",
+            lparen,
+            "context value opened here",
+        )?;
+        let body = self.parse_block()?;
+        let span = Span::new(kw.start, body.span.end);
+        Some(Stmt {
+            kind: StmtKind::WithContext(Box::new(WithContextStmt {
+                kind,
+                value,
+                body,
+                span,
+            })),
+            span,
+        })
+    }
+
     #[cold]
     #[inline(never)]
-    fn try_report_unbuilt_with_context(&mut self, kw: Span) -> bool {
+    fn try_report_unbuilt_alloc_none(&mut self, kw: Span) -> bool {
         let is_alloc_none = matches!(self.peek_kind(), TokenKind::Ident(s) if s == "Alloc")
             && matches!(self.peek_kind_at(1), TokenKind::Dot)
             && matches!(self.peek_kind_at(2), TokenKind::Ident(s) if s == "none");
@@ -475,41 +508,6 @@ impl Parser<'_> {
             }
             return true;
         }
-
-        let is_kind_call = matches!(self.peek_kind(), TokenKind::Ident(_))
-            && matches!(self.peek_kind_at(1), TokenKind::LParen);
-        if is_kind_call {
-            self.advance_span(); // `Kind`
-            let mut end = self.advance_span().end; // `(`
-            let mut depth = 1usize;
-            while !self.at_eof() && depth > 0 {
-                match self.peek_kind() {
-                    TokenKind::LParen => {
-                        depth += 1;
-                        end = self.advance_span().end;
-                    }
-                    TokenKind::RParen => {
-                        depth -= 1;
-                        end = self.advance_span().end;
-                    }
-                    TokenKind::Newline | TokenKind::LBrace | TokenKind::RBrace if depth == 0 => {
-                        break;
-                    }
-                    _ => {
-                        end = self.advance_span().end;
-                    }
-                }
-            }
-            self.push_error(SyntaxError::new(
-                "`with Kind(value)` is not built yet (M4, CAP-04)",
-                Span::new(kw.start, end),
-            ));
-            if self.at(&TokenKind::LBrace) {
-                self.skip_balanced_braces();
-            }
-            return true;
-        }
-
         false
     }
 

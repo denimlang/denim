@@ -1,6 +1,6 @@
 // trap: 159_exp14_trap_option_mut_fn_invalidates_bounds.pk:14
 // trap-contains: index out of bounds
-fn main(env: Env) {
+fn main() {
     mut x := 0
     mut opt := Some(own (mut v: int) => {
         v = 9999
@@ -11,5 +11,5 @@ fn main(env: Env) {
         case None:
     }
     a := [10, 20, 30]
-    env.out.print("{a[x]}")
+    print("{a[x]}")
 }

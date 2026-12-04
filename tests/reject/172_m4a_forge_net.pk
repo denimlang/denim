@@ -1,0 +1,6 @@
+// error-line: 4
+// error-contains: cannot create capability `Net` directly
+fn main() {
+    x := Net{}
+    _ := x
+}

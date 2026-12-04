@@ -1,7 +1,8 @@
 //! MIR places, operands, rvalues, checks, statements, and terminators.
 
 use proto_sema::{
-    BinaryOp, ConstId, EnumId, FnId, GlobalId, IntKind, ParamMode, Span, StructId, UnaryOp,
+    BinaryOp, CapKind, ConstId, EnumId, FnId, GlobalId, IntKind, ParamMode, Span, StdIntrinsic,
+    StructId, UnaryOp,
 };
 
 use super::types::{BlockId, MirLocalId, MirType};
@@ -291,6 +292,12 @@ pub enum Rvalue {
         inner_ty: MirType,
         value: Operand,
     },
+    /// Compiler-internal runtime intrinsic (only inside `std/` packages).
+    StdIntrinsic {
+        kind: StdIntrinsic,
+        args: Vec<Operand>,
+        ret_ty: MirType,
+    },
     /// Construct an arrow closure (`EXP-14`).
     MakeClosure {
         fn_id: FnId,
@@ -411,7 +418,7 @@ pub enum CheckFact {
     },
 }
 
-/// One piece of a `Print` statement (`env.out.print(...)`).
+/// One piece of a `Print` statement (`print(...)`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MirPrintPart {
     Literal(String),
@@ -537,6 +544,17 @@ pub enum MirStmt {
     Drop {
         place: Place,
         ty: MirType,
+    },
+    /// Saves the current context slot for `kind` into `slot_id` and installs `value` (`STM-10`).
+    ContextPush {
+        kind: CapKind,
+        value: Operand,
+        slot_id: u32,
+    },
+    /// Restores the saved context slot `slot_id` for `kind` (`STM-10`).
+    ContextPop {
+        kind: CapKind,
+        slot_id: u32,
     },
     Print {
         parts: Vec<MirPrintPart>,

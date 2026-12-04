@@ -1,0 +1,9 @@
+// error-line: 6
+// error-contains: `with Clock(...)` expects `Clock`, got `Fs`
+use std.sim
+fn main() {
+    sim_fs := sim.Fs.from_pair("a.txt", "hi")
+    with Clock(sim_fs) {
+        print("nope")
+    }
+}

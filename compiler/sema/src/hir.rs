@@ -3,7 +3,10 @@
 use proto_syntax::Span;
 use proto_syntax::ast::{AssignOp, BinaryOp, ParamMode, Receiver, UnaryOp, Visibility};
 
-use crate::types::{ConstId, EnumId, FnId, GlobalId, IntKind, LocalId, StructId, Type, TypeOwner};
+use crate::types::{
+    CapKind, ConstId, EnumId, FnId, GlobalId, IntKind, LocalId, StdIntrinsic, StructId, Type,
+    TypeOwner,
+};
 
 /// A fully resolved and type-checked module.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,8 +34,12 @@ pub struct HirGlobal {
 pub struct HirStruct {
     pub id: StructId,
     pub vis: Visibility,
+    /// Package prefix for built-in std packages (e.g. `Some("std_io")`); `None` for user items.
+    pub pkg: Option<String>,
     pub name: String,
     pub fields: Vec<HirFieldDef>,
+    /// True for runtime-owned resource handles like `io.Stream` that close on drop.
+    pub is_resource: bool,
     /// True iff this struct owns nothing and copies freely (`TYP-22`).
     pub is_copy: bool,
     /// True iff this struct owns resources that need cleanup on drop (`TYP-18`).
@@ -54,6 +61,8 @@ pub struct HirFieldDef {
 pub struct HirEnum {
     pub id: EnumId,
     pub vis: Visibility,
+    /// Package prefix for built-in std packages (e.g. `Some("std_fs")`); `None` for user items.
+    pub pkg: Option<String>,
     pub name: String,
     pub variants: Vec<HirEnumVariant>,
     /// True iff this enum owns nothing and copies freely (`TYP-22`).
@@ -104,6 +113,8 @@ pub struct HirConst {
 pub struct HirFn {
     pub id: FnId,
     pub vis: Visibility,
+    /// Package prefix for built-in std packages (e.g. `Some("std_fs")`); `None` for user items.
+    pub pkg: Option<String>,
     pub owner: Option<TypeOwner>,
     pub name: String,
     pub receiver: Option<Receiver>,
@@ -177,6 +188,12 @@ pub enum HirStmtKind {
     With {
         local: LocalId,
         mutable: bool,
+        value: HirExpr,
+        body: HirBlock,
+    },
+    /// Scoped context override (`STM-10`, `CAP-04`).
+    WithContext {
+        kind: CapKind,
         value: HirExpr,
         body: HirBlock,
     },
@@ -427,6 +444,15 @@ pub enum HirExprKind {
         expr: Box<HirExpr>,
         fallback: Box<HirOrFallback>,
     },
+    /// Built-in `print("...")` statement expression (`CAP-07`).
+    Print {
+        parts: Vec<HirStringPart>,
+    },
+    /// Compiler-internal runtime intrinsic (only inside `std/` packages).
+    StdIntrinsic {
+        kind: StdIntrinsic,
+        args: Vec<HirCallArg>,
+    },
     /// Built-in `panic("...")` diverging expression.
     Panic {
         parts: Vec<HirStringPart>,
@@ -482,7 +508,6 @@ pub struct HirCallArg {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HirMethod {
     User(FnId),
-    OutPrint,
     ListPush,
     ListTryPush,
     ListPop,
@@ -508,7 +533,6 @@ pub enum HirMethod {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HirField {
     StructField(usize),
-    EnvOut,
     Len,
 }
 
@@ -562,7 +586,7 @@ fn compute_type_needs_drop(
     visited_e: &mut std::collections::HashSet<EnumId>,
 ) -> bool {
     match ty {
-        Type::List(_) | Type::Ref(_) | Type::Weak(_) | Type::Fn { .. } => true,
+        Type::List(_) | Type::Ref(_) | Type::Weak(_) | Type::Fn { .. } | Type::Cap(_) => true,
         Type::Lock(inner) | Type::Array { elem: inner, .. } | Type::Option(inner) => {
             compute_type_needs_drop(inner, structs, enums, visited_s, visited_e)
         }
@@ -575,9 +599,10 @@ fn compute_type_needs_drop(
                 return false;
             }
             structs.get(sid.0).is_some_and(|s| {
-                s.fields
-                    .iter()
-                    .any(|f| compute_type_needs_drop(&f.ty, structs, enums, visited_s, visited_e))
+                s.is_resource
+                    || s.fields
+                        .iter()
+                        .any(|f| compute_type_needs_drop(&f.ty, structs, enums, visited_s, visited_e))
             })
         }
         Type::Enum(eid) => {
@@ -610,15 +635,14 @@ fn compute_type_is_copy(
         | Type::Void
         | Type::Never
         | Type::View(_)
-        | Type::Env
-        | Type::Out
         | Type::Error => true,
         Type::List(_)
         | Type::Ref(_)
         | Type::Weak(_)
         | Type::Atomic(_)
         | Type::Lock(_)
-        | Type::Fn { .. } => false,
+        | Type::Fn { .. }
+        | Type::Cap(_) => false,
         Type::Array { elem, .. } | Type::Option(elem) => {
             compute_type_is_copy(elem, structs, enums, visited_s, visited_e)
         }
@@ -631,9 +655,10 @@ fn compute_type_is_copy(
                 return true;
             }
             structs.get(sid.0).is_none_or(|s| {
-                s.fields
-                    .iter()
-                    .all(|f| compute_type_is_copy(&f.ty, structs, enums, visited_s, visited_e))
+                !s.is_resource
+                    && s.fields
+                        .iter()
+                        .all(|f| compute_type_is_copy(&f.ty, structs, enums, visited_s, visited_e))
             })
         }
         Type::Enum(eid) => {
@@ -663,15 +688,14 @@ pub fn is_copy_type(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool
         | Type::Void
         | Type::Never
         | Type::View(_)
-        | Type::Env
-        | Type::Out
         | Type::Error => true,
         Type::List(_)
         | Type::Ref(_)
         | Type::Weak(_)
         | Type::Atomic(_)
         | Type::Lock(_)
-        | Type::Fn { .. } => false,
+        | Type::Fn { .. }
+        | Type::Cap(_) => false,
         Type::Array { elem, .. } | Type::Option(elem) => is_copy_type(elem, structs, enums),
         Type::Result { ok, err } => {
             is_copy_type(ok, structs, enums) && is_copy_type(err, structs, enums)
@@ -687,7 +711,7 @@ pub fn is_copy_type(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool
 #[must_use]
 pub fn type_needs_drop(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool {
     match ty {
-        Type::List(_) | Type::Ref(_) | Type::Weak(_) | Type::Fn { .. } => true,
+        Type::List(_) | Type::Ref(_) | Type::Weak(_) | Type::Fn { .. } | Type::Cap(_) => true,
         Type::Lock(inner) | Type::Array { elem: inner, .. } | Type::Option(inner) => {
             type_needs_drop(inner, structs, enums)
         }

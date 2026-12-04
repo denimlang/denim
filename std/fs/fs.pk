@@ -1,0 +1,13 @@
+pub enum Error {
+    NotFound
+    PermissionDenied
+    Io
+}
+
+pub fn read(path: string) -> Result[string, Error] {
+    return __rt_fs_read(path)
+}
+
+pub fn write(path: string, data: string) -> Result[void, Error] {
+    return __rt_fs_write(path, data)
+}

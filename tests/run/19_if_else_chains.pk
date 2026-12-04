@@ -13,11 +13,11 @@ fn classify(n: int) -> int {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     a := classify(-20)
     b := classify(-1)
     c := classify(0)
     d := classify(10)
     e := classify(11)
-    env.out.print("{a},{b},{c},{d},{e}")
+    print("{a},{b},{c},{d},{e}")
 }

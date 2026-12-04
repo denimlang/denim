@@ -59,48 +59,46 @@ test.nk:7:12: `Point` has no method `double`, but a function `double(...)` exist
 
 #[test]
 fn rejects_forged_capabilities_and_invalid_main() {
-    let forged_env = "\
+    let forged_fs = "\
 fn main() {
-    e := Env{}
-    e.out.print(\"hi\")
+    f := Fs{}
+    _ := f
 }
 ";
-    let rendered = check_single_error(forged_env);
+    let rendered = check_single_error(forged_fs);
     assert_eq!(
         rendered,
         "\
-test.nk:2:10: cannot create `Env` directly
-     2 │     e := Env{}
-       │          ^^^^^
-  note │ code can only use capabilities it was handed
-  hint: pass capabilities down from `main(env: Env)`
+test.nk:2:10: cannot create capability `Fs` directly
+     2 │     f := Fs{}
+       │          ^^^^
+  note │ capabilities cannot be forged from nothing
+  hint: use the runtime context or a test fake such as `sim.Fs`
 "
     );
 
     // Struct with omitted capability field cannot zero-init
     assert!(
-        check_single_error("struct Holder { o: Out }\nfn main() {\n    _ := Holder{}\n}\n")
+        check_single_error("struct Holder { c: Clock }\nfn main() {\n    _ := Holder{}\n}\n")
             .contains("holds a capability and must be set explicitly")
     );
 
     // Invalid `main` signature
     assert!(
         check_single_error("fn main(x: int) {}\n")
-            .contains("  hint: write `fn main(env: Env)` or `fn main()`")
+            .contains("`main` takes no parameters")
     );
     assert!(
         check_single_error("fn main() -> string {\n    return \"hi\"\n}\n")
             .contains("`main` cannot return `string`")
     );
 
-    // Unknown field on Env / unknown method on Out
+    // `Env` and `Out` are removed in M4a
     assert!(
-        check_single_error("fn main(env: Env) {\n    _ := env.fs\n}\n")
-            .contains("`Env` has no field `fs`")
+        check_single_error("fn f(x: Env) { _ := x }\n").contains("unknown type `Env`")
     );
     assert!(
-        check_single_error("fn main(env: Env) {\n    env.out.write(\"hi\")\n}\n")
-            .contains("  hint: write `env.out.print(...)`")
+        check_single_error("fn f(x: Out) { _ := x }\n").contains("unknown type `Out`")
     );
 }
 
@@ -198,14 +196,14 @@ fn rejects_struct_array_const_and_interpolation_errors() {
     // Non-printable type in string interpolation
     assert!(
         check_single_error(
-            "struct P { x: int }\nfn main(env: Env) {\n    p := P{}\n    env.out.print(\"{p}\")\n}\n"
+            "struct P { x: int }\nfn main() {\n    p := P{}\n    print(\"{p}\")\n}\n"
         )
         .contains("cannot format `P` inside a string")
     );
 
     // Undefined variable inside interpolation produces 1 error, no cascade
     assert!(
-        check_single_error("fn main(env: Env) {\n    env.out.print(\"val={missing}\")\n}\n")
+        check_single_error("fn main() {\n    print(\"val={missing}\")\n}\n")
             .contains("unknown variable `missing`")
     );
 }

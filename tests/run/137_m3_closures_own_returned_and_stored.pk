@@ -21,7 +21,7 @@ fn make_counter(start: int) -> mut fn() -> int {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     adder := make_adder(1)
     s1 := adder(0)
     s2 := adder(0)
@@ -30,5 +30,5 @@ fn main(env: Env) {
     c1 := counter()
     c2 := counter()
     c3 := counter()
-    env.out.print("sum1={s1} sum2={s2} cnt={c1},{c2},{c3}")
+    print("sum1={s1} sum2={s2} cnt={c1},{c2},{c3}")
 }

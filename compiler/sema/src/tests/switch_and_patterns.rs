@@ -247,8 +247,8 @@ fn dead_helper() -> int {
     return true
 }
 
-fn main(env: Env) {
-    env.out.print(\"ok\")
+fn main() {
+    print(\"ok\")
 }
 ",
     );

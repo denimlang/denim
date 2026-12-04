@@ -37,8 +37,24 @@ pub(super) const fn enum_tag_kind(variant_count: usize) -> IntKind {
 }
 
 impl Emitter<'_> {
+    pub(super) fn struct_c_name(&self, sid: StructId) -> String {
+        let s = &self.mir.structs[sid.0];
+        match &s.pkg {
+            Some(pkg) => format!("proto_ty_{pkg}_{}", s.name),
+            None => format!("proto_ty_{}", s.name),
+        }
+    }
+
+    pub(super) fn enum_c_name(&self, eid: EnumId) -> String {
+        let e = &self.mir.enums[eid.0];
+        match &e.pkg {
+            Some(pkg) => format!("proto_ty_{pkg}_{}", e.name),
+            None => format!("proto_ty_{}", e.name),
+        }
+    }
+
     pub(super) fn ensure_struct_declared(&mut self, sid: StructId) {
-        let name = format!("proto_ty_{}", self.mir.structs[sid.0].name);
+        let name = self.struct_c_name(sid);
         if self.declared_types.contains(&name) {
             return;
         }
@@ -59,7 +75,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_enum_declared(&mut self, eid: EnumId) {
-        let name = format!("proto_ty_{}", self.mir.enums[eid.0].name);
+        let name = self.enum_c_name(eid);
         if self.declared_types.contains(&name) {
             return;
         }
@@ -190,15 +206,6 @@ impl Emitter<'_> {
         }
     }
 
-    pub(super) fn ensure_marker_type(&mut self, name: &str) {
-        if self.declared_types.insert(name.to_string()) {
-            self.typedefs.push(CTypedef {
-                name: name.to_string(),
-                kind: CTypedefKind::EmptyMarker,
-            });
-        }
-    }
-
     pub(super) fn ensure_str_type(&mut self) {
         if self.declared_types.insert("proto_rt_str".to_string()) {
             self.typedefs.push(CTypedef {
@@ -288,8 +295,7 @@ impl Emitter<'_> {
                 format!("res_{}_{}_{}", ok_m.len(), ok_m, err_m)
             }
             MirType::Ptr(inner) => format!("ptr_{}", self.type_mangle(inner)),
-            MirType::Env => "Env".to_string(),
-            MirType::Out => "Out".to_string(),
+            MirType::Cap(kind) => format!("cap_{}", kind.name()),
         }
     }
 
@@ -304,11 +310,11 @@ impl Emitter<'_> {
             }
             MirType::Struct(sid) => {
                 self.ensure_struct_declared(*sid);
-                CType::Named(format!("proto_ty_{}", self.mir.structs[sid.0].name))
+                CType::Named(self.struct_c_name(*sid))
             }
             MirType::Enum(eid) => {
                 self.ensure_enum_declared(*eid);
-                CType::Named(format!("proto_ty_{}", self.mir.enums[eid.0].name))
+                CType::Named(self.enum_c_name(*eid))
             }
             MirType::Option(inner) => self.lower_option_type(ty, inner),
             MirType::Result { ok, err } => self.lower_result_type(ty, ok, err),
@@ -340,13 +346,9 @@ impl Emitter<'_> {
             }
             MirType::Fn { params, ret, .. } => self.lower_fn_type(ty, params, ret),
             MirType::Ptr(inner) => CType::Ptr(Box::new(self.lower_type(inner))),
-            MirType::Env => {
-                self.ensure_marker_type("proto_rt_Env");
-                CType::Named("proto_rt_Env".to_string())
-            }
-            MirType::Out => {
-                self.ensure_marker_type("proto_rt_Out");
-                CType::Named("proto_rt_Out".to_string())
+            MirType::Cap(kind) => {
+                self.mark_cap_context_needed();
+                CType::Named(format!("proto_rt_cap_{}", kind.name()))
             }
         }
     }

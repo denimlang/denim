@@ -1,10 +1,10 @@
 // expect: 4
-fn main(env: Env) {
+fn main() {
     mut xs := [..][..]int{}
     mut a := [..]int{}
     a.push(4)
     xs.push(own a)
     xs = xs.clone()
     xs[0] = xs[0].clone()
-    env.out.print("{xs[0][0]}")
+    print("{xs[0][0]}")
 }

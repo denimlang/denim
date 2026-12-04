@@ -6,7 +6,7 @@ fn make_ok_some() -> Result[Option[[..]int], int] {
     return Ok(Some(xs))
 }
 
-fn main(env: Env) {
+fn main() {
     mut a := 0
     mut b := 0
     switch make_ok_some() {
@@ -29,5 +29,5 @@ fn main(env: Env) {
             wild_ok = false
     }
 
-    env.out.print("bound={a},{b} wildcard_ok={wild_ok}")
+    print("bound={a},{b} wildcard_ok={wild_ok}")
 }

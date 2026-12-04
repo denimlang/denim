@@ -42,6 +42,13 @@ pub fn transfer_stmt(
                 Rvalue::ListPop { place: lp, .. } | Rvalue::ListTryPush { place: lp, .. } => {
                     invalidate_write(state, lp, env);
                 }
+                Rvalue::StdIntrinsic { args, .. } => {
+                    for arg in args {
+                        if let Operand::AddrOf(p) = arg {
+                            invalidate_write(state, p, env);
+                        }
+                    }
+                }
                 _ => {}
             }
             transfer_assign(state, place, rvalue, env);
@@ -107,6 +114,8 @@ pub fn transfer_stmt(
             invalidate_write(state, place, env);
         }
         MirStmt::Print { .. }
+        | MirStmt::ContextPush { .. }
+        | MirStmt::ContextPop { .. }
         | MirStmt::ListReserve { .. }
         | MirStmt::AtomicStore { .. }
         | MirStmt::LockSet { .. }

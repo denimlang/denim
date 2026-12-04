@@ -161,6 +161,12 @@ impl FnBuilder<'_, '_> {
                 expr: inner,
                 fallback,
             } => self.lower_or_expr(inner, fallback, dest, hir_fn),
+            HirExprKind::Print { parts } => {
+                self.lower_print_parts(parts, hir_fn);
+            }
+            HirExprKind::StdIntrinsic { kind, args } => {
+                self.lower_std_intrinsic(*kind, args, dest, hir_fn);
+            }
             HirExprKind::Panic { parts } => self.lower_panic_expr(parts, expr.span, hir_fn),
             HirExprKind::StringInterp(_) | HirExprKind::Error => {}
         }
@@ -209,12 +215,6 @@ impl FnBuilder<'_, '_> {
                     _ => LenContainer::String,
                 };
                 self.emit_assign(dest, Rvalue::Len { place, container });
-            }
-            HirExprKind::Field {
-                field: HirField::EnvOut,
-                ..
-            } => {
-                // `Out` is a zero-state capability value in M1.
             }
             _ => unreachable!("unexpected expr kind in lower_leaf_or_field_expr"),
         }

@@ -2,7 +2,7 @@
 
 use crate::ast::{
     ConstDecl, EnumDecl, EnumVariant, EnumVariantField, FnDecl, GlobalDecl, ImplBlock, Item, Param,
-    ParamMode, Receiver, SourceFile, StructDecl, StructField, Visibility,
+    ParamMode, Receiver, SourceFile, StructDecl, StructField, UseDecl, Visibility,
 };
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
@@ -74,6 +74,15 @@ impl Parser<'_> {
         };
 
         match self.peek_kind() {
+            TokenKind::Use => {
+                if let Some(ps) = vis_span {
+                    self.push_error(
+                        SyntaxError::new("`use` imports cannot be marked `pub`", ps)
+                            .with_fix("remove `pub` from `use`"),
+                    );
+                }
+                self.parse_use_decl().map(Item::Use)
+            }
             TokenKind::Fn => self.parse_fn_decl(vis, vis_span, false).map(Item::Fn),
             TokenKind::Struct => self.parse_struct_decl(vis, vis_span).map(Item::Struct),
             TokenKind::Enum => self.parse_enum_decl(vis, vis_span).map(Item::Enum),
@@ -95,6 +104,32 @@ impl Parser<'_> {
                 None
             }
         }
+    }
+
+    fn parse_use_decl(&mut self) -> Option<UseDecl> {
+        let kw = self.expect(&TokenKind::Use, "`use`")?;
+        if matches!(self.peek_kind(), TokenKind::ColonEq | TokenKind::Eq) {
+            self.push_error(
+                SyntaxError::new(
+                    "`use` is a reserved keyword and cannot be used as a variable name",
+                    kw,
+                )
+                .with_fix("choose a different variable name"),
+            );
+            return None;
+        }
+        let first = self.expect_ident("a package name after `use`")?;
+        let mut end = first.span.end;
+        let mut path = vec![first];
+        while self.eat_span(&TokenKind::Dot).is_some() {
+            let seg = self.expect_ident("a package name after `.`")?;
+            end = seg.span.end;
+            path.push(seg);
+        }
+        Some(UseDecl {
+            path,
+            span: Span::new(kw.start, end),
+        })
     }
 
     fn parse_fn_decl(

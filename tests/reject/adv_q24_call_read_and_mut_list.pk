@@ -4,8 +4,8 @@ fn f(b: []int, mut a: [..]int) -> int {
     for i in 0..1000 { a.push(i) }
     return b[0]
 }
-fn main(env: Env) {
+fn main() {
     mut xs := [..]int{}
     xs.push(1)
-    env.out.print("{f(xs, mut xs)}")
+    print("{f(xs, mut xs)}")
 }

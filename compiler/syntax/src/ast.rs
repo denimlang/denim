@@ -56,12 +56,20 @@ impl ParamMode {
 /// A top-level item in a source file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
+    Use(UseDecl),
     Fn(FnDecl),
     Struct(StructDecl),
     Enum(EnumDecl),
     Impl(ImplBlock),
     Const(ConstDecl),
     Global(GlobalDecl),
+}
+
+/// A package import (`use std.fs`, `use helper`; `TYP-25`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UseDecl {
+    pub path: Vec<Ident>,
+    pub span: Span,
 }
 
 /// A top-level mutable global declaration (`[pub] mut NAME [: Type] = expr`; `STM-13`).
@@ -175,8 +183,10 @@ pub struct TypeExpr {
 /// Kinds of type expressions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeKind {
-    /// A named type (`int`, `u8`, `w32`, `bool`, `string`, `void`, `Env`, `Point`, ...).
+    /// A named type (`int`, `u8`, `w32`, `bool`, `string`, `void`, `Fs`, `Point`, ...).
     Named(Ident),
+    /// A package-qualified type (`fs.Error`, `io.Stream`; `TYP-25`).
+    Qualified(Box<QualifiedType>),
     /// A parameterized type (`Option[int]`, `Result[int, ParseError]`, `Result[void, string]`).
     Generic(Box<GenericType>),
     /// A fixed-size array type (`[4]int`, `[MAX_BITS + 1]u16`).
@@ -210,6 +220,13 @@ pub struct FnTypeParam {
     pub mode: ParamMode,
     pub ty: TypeExpr,
     pub span: Span,
+}
+
+/// A package-qualified type name (`fs.Error`, `io.Stream`; `TYP-25`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualifiedType {
+    pub pkg: Ident,
+    pub name: Ident,
 }
 
 /// A generic type instantiation (`Option[T]`, `Result[T, E]`).
@@ -258,6 +275,8 @@ pub enum StmtKind {
     Defer(Box<Block>),
     /// Scoped loan / view-struct block: `with [mut] name := place { ... }` (`STM-09`).
     With(Box<WithStmt>),
+    /// Scoped context override: `with Kind(value) { ... }` (`STM-10`, `CAP-04`).
+    WithContext(Box<WithContextStmt>),
     /// `assert(cond)` or `test assert(cond)` (`CNT-05` / M3).
     Assert {
         is_test: bool,
@@ -314,6 +333,15 @@ impl AssignOp {
 pub struct WithStmt {
     pub mutable: bool,
     pub name: Ident,
+    pub value: Expr,
+    pub body: Block,
+    pub span: Span,
+}
+
+/// A `with Kind(value) { ... }` context-override block (`STM-10`, `CAP-04`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithContextStmt {
+    pub kind: Ident,
     pub value: Expr,
     pub body: Block,
     pub span: Span,
@@ -435,8 +463,9 @@ pub enum PatternKind {
         inclusive: bool,
     },
     /// Variant, constant name, or binding pattern:
-    /// `None`, `Some(h)`, `Ok()`, `Shape.Circle(r)`, `Err(E.Bad(c))`, `MAX`.
+    /// `None`, `Some(h)`, `Ok()`, `Shape.Circle(r)`, `fs.Error.NotFound`, `Err(E.Bad(c))`, `MAX`.
     Variant {
+        pkg: Option<Box<Ident>>,
         qualifier: Option<Ident>,
         name: Ident,
         /// `Some(args)` when `(...)` was written, `None` for bare names (`None`, `Point`, `h`, `MAX`).

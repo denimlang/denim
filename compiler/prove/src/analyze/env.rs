@@ -63,6 +63,8 @@ pub(super) fn build_fn_env<'a>(module: &'a MirModule, func: &'a MirFn) -> FnEnv<
                 | MirStmt::RefCow { .. }
                 | MirStmt::LoanStart { .. }
                 | MirStmt::LoanEnd(_)
+                | MirStmt::ContextPush { .. }
+                | MirStmt::ContextPop { .. }
                 | MirStmt::LiveEnd { .. }
                 | MirStmt::Drop { .. } => {}
             }
@@ -356,7 +358,9 @@ fn for_each_rvalue_operand(rv: &Rvalue, visit: &mut impl FnMut(&Operand)) {
         }
         Rvalue::ArrayLit { elems, .. } => elems.iter().for_each(visit),
         Rvalue::StructLit { fields, .. } => fields.iter().for_each(|(_, op)| visit(op)),
-        Rvalue::EnumLit { args, .. } => args.iter().for_each(visit),
+        Rvalue::EnumLit { args, .. } | Rvalue::StdIntrinsic { args, .. } => {
+            args.iter().for_each(visit);
+        }
         Rvalue::MakeClosure { captures, .. } => {
             captures.iter().for_each(|c| visit(&c.operand));
         }
@@ -495,7 +499,11 @@ fn step_liveness_stmt(stmt: &MirStmt, live: &mut HashSet<MirLocalId>) {
         MirStmt::ListClear { place, .. }
         | MirStmt::RefCow { place, .. }
         | MirStmt::Drop { place, .. } => collect_place_locals(place, live),
-        MirStmt::LoanStart { .. } | MirStmt::LoanEnd(_) | MirStmt::LiveEnd { .. } => {}
+        MirStmt::ContextPush { value, .. } => collect_operand_locals(value, live),
+        MirStmt::ContextPop { .. }
+        | MirStmt::LoanStart { .. }
+        | MirStmt::LoanEnd(_)
+        | MirStmt::LiveEnd { .. } => {}
     }
 }
 

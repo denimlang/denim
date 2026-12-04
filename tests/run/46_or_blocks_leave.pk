@@ -38,7 +38,7 @@ fn early_opt(flag: bool) -> int {
     return v + 1
 }
 
-fn main(env: Env) {
+fn main() {
     e1 := early_opt(true)
     e2 := early_opt(false)
 
@@ -65,5 +65,5 @@ fn main(env: Env) {
         case Err(OuterErr.Wrapped(c)): c
     }
 
-    env.out.print("e1={e1} e2={e2} sum={sum} errs={errs} broke={broke} conv={conv}")
+    print("e1={e1} e2={e2} sum={sum} errs={errs} broke={broke} conv={conv}")
 }

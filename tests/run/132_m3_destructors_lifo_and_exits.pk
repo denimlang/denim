@@ -14,17 +14,17 @@ fn consume(own xs: [..]int) -> int {
     return xs.len
 }
 
-fn early_exit(env: Env, flag: bool) -> int {
+fn early_exit(flag: bool) -> int {
     mut a := [..]int{}
     a.push(1)
-    defer env.out.print("defer-outer")
+    defer print("defer-outer")
     mut b := [..]int{}
     b.push(2)
     b.push(3)
     if flag {
         mut c := [..]int{}
         c.push(4)
-        defer env.out.print("defer-inner")
+        defer print("defer-inner")
         return consume(own b)
     }
     return a.len
@@ -41,8 +41,8 @@ fn try_owning() -> Option[int] {
     return Some(got.len + local.len)
 }
 
-fn main(env: Env) {
-    e := early_exit(env, true)
+fn main() {
+    e := early_exit(true)
     t := switch try_owning() {
         case Some(_): true
         case None: false
@@ -66,5 +66,5 @@ fn main(env: Env) {
             break
         }
     }
-    env.out.print("early={e} try={t} or={chosen[0]} loop={count}")
+    print("early={e} try={t} or={chosen[0]} loop={count}")
 }

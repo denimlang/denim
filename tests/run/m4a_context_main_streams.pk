@@ -1,0 +1,13 @@
+// expect: ok argc=1
+use std.fs
+use std.io
+use std.os
+use std.sim
+fn main() -> Result[void, fs.Error] {
+    sim_fs := sim.Fs.from_pair("cfg.txt", "ok")
+    mut text := ""
+    with Fs(sim_fs) { text = fs.read("cfg.txt")? }
+    print("{text} argc={os.args().len}")
+    _ := io.stderr().write("done\n")
+    return Ok()
+}

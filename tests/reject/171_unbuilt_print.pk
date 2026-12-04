@@ -1,6 +1,0 @@
-// error-line: 5
-// error-contains: `print` is not built yet (M4, CAP-07)
-// error-contains: hint: use `env.out.print(...)` today
-fn main() {
-    print("hello")
-}

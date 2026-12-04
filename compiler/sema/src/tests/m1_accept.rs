@@ -1,4 +1,4 @@
-use crate::hir::{HirExprKind, HirField, HirForKind, HirMethod, HirStmtKind, HirStringPart};
+use crate::hir::{HirExprKind, HirForKind, HirStmtKind, HirStringPart};
 use crate::{IntKind, Type};
 
 use super::check_ok;
@@ -6,12 +6,12 @@ use super::check_ok;
 #[test]
 fn accepts_m1_target_main_program_and_builds_typed_hir() {
     let src = "\
-fn main(env: Env) {
+fn main() {
     mut total := 0
     for i in 0..10 {
         total += i
     }
-    env.out.print(\"sum is {total}\")
+    print(\"sum is {total}\")
 }
 ";
     let module = check_ok(src);
@@ -19,8 +19,7 @@ fn main(env: Env) {
     let main_fn = &module.functions[0];
     assert_eq!(main_fn.name, "main");
     assert_eq!(main_fn.return_type, Type::Void);
-    assert_eq!(main_fn.params.len(), 1);
-    assert_eq!(main_fn.params[0].ty, Type::Env);
+    assert!(main_fn.params.is_empty());
     assert_eq!(main_fn.body.stmts.len(), 3);
 
     // 1. `mut total := 0` -> `int`
@@ -57,40 +56,20 @@ fn main(env: Env) {
         other => panic!("expected ForRange, got {other:?}"),
     }
 
-    // 3. `env.out.print("sum is {total}")`
+    // 3. `print("sum is {total}")`
     match &main_fn.body.stmts[2].kind {
         HirStmtKind::Expr(expr) => {
             assert_eq!(expr.ty, Type::Void);
             match &expr.kind {
-                HirExprKind::MethodCall {
-                    receiver,
-                    method,
-                    args,
-                } => {
-                    assert_eq!(*method, HirMethod::OutPrint);
-                    assert_eq!(receiver.ty, Type::Out);
+                HirExprKind::Print { parts } => {
+                    assert_eq!(parts.len(), 2);
+                    assert_eq!(parts[0], HirStringPart::Literal("sum is ".into()));
                     assert!(matches!(
-                        receiver.kind,
-                        HirExprKind::Field {
-                            field: HirField::EnvOut,
-                            ..
-                        }
+                        &parts[1],
+                        HirStringPart::Expr(e) if e.ty == Type::Int(IntKind::Int)
                     ));
-                    assert_eq!(args.len(), 1);
-                    assert_eq!(args[0].value.ty, Type::String);
-                    match &args[0].value.kind {
-                        HirExprKind::StringInterp(parts) => {
-                            assert_eq!(parts.len(), 2);
-                            assert_eq!(parts[0], HirStringPart::Literal("sum is ".into()));
-                            assert!(matches!(
-                                &parts[1],
-                                HirStringPart::Expr(e) if e.ty == Type::Int(IntKind::Int)
-                            ));
-                        }
-                        other => panic!("expected StringInterp, got {other:?}"),
-                    }
                 }
-                other => panic!("expected MethodCall, got {other:?}"),
+                other => panic!("expected Print, got {other:?}"),
             }
         }
         other => panic!("expected Expr stmt, got {other:?}"),
@@ -253,7 +232,7 @@ fn loop_forever() -> int {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     mut c := Counter.zero()
     c.inc(5)
     c.reset()
@@ -286,7 +265,7 @@ fn main(env: Env) {
         }
     }
 
-    env.out.print(\"total={total}, min={min_i8}, trunc={trunc}, flag={flag}, bits={bits}, loop={loop_forever()}\")
+    print(\"total={total}, min={min_i8}, trunc={trunc}, flag={flag}, bits={bits}, loop={loop_forever()}\")
 }
 ";
     let module = check_ok(src);

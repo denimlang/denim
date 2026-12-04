@@ -1,6 +1,6 @@
 // error-line: 4
 // error-contains: capability
 fn main() {
-    e := Env{}
-    e.out.print("hi")
+    f := Fs{}
+    _ := f
 }

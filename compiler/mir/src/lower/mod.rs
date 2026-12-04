@@ -91,6 +91,7 @@ fn lower_structs(hir: &HirModule) -> Vec<MirStruct> {
         .iter()
         .map(|s| MirStruct {
             id: s.id,
+            pkg: s.pkg.clone(),
             name: s.name.clone(),
             fields: s
                 .fields
@@ -100,6 +101,7 @@ fn lower_structs(hir: &HirModule) -> Vec<MirStruct> {
                     ty: lower_type(&f.ty),
                 })
                 .collect(),
+            is_resource: s.is_resource,
             is_copy: s.is_copy,
             needs_drop: s.needs_drop,
         })
@@ -111,6 +113,7 @@ fn lower_enums(hir: &HirModule) -> Vec<MirEnum> {
         .iter()
         .map(|e| MirEnum {
             id: e.id,
+            pkg: e.pkg.clone(),
             name: e.name.clone(),
             variants: e
                 .variants
@@ -216,6 +219,7 @@ fn lower_global_init_fn(
     let dummy_fn = HirFn {
         id,
         vis: g.vis,
+        pkg: None,
         owner: None,
         name: format!("__global_init_{}", g.name),
         receiver: None,
@@ -319,7 +323,6 @@ pub(super) fn lower_type(ty: &Type) -> MirType {
             ok: Box::new(lower_type(ok)),
             err: Box::new(lower_type(err)),
         },
-        Type::Env => MirType::Env,
-        Type::Out => MirType::Out,
+        Type::Cap(kind) => MirType::Cap(*kind),
     }
 }

@@ -259,10 +259,6 @@ impl<'a> Checker<'a> {
                     "`.len` is read-only and cannot be changed",
                     expr.span,
                 ))),
-                HirField::EnvOut => Err(Box::new(SemaError::new(
-                    "`env.out` cannot be reassigned",
-                    expr.span,
-                ))),
                 HirField::StructField(_) => self.check_place_mutability(object, ctx),
             },
             HirExprKind::Index { object, .. } => self.check_place_mutability(object, ctx),

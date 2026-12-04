@@ -43,7 +43,7 @@ fn run_emit(mut p: Parser, js: []u8, mut tokens: []Token) -> Result[int, ParseEr
     return Ok(tokens[idx].start)
 }
 
-fn main(env: Env) {
+fn main() {
     mut p := Parser{}
     js := [u8(97), u8(98), u8(99), u8(100), u8(101), u8(102)]
     mut tokens := [Token{}, Token{}, Token{}]
@@ -60,5 +60,5 @@ fn main(env: Env) {
         case None:
             c = -1
     }
-    env.out.print("ok={a},{b},{c} next={p.toknext}")
+    print("ok={a},{b},{c} next={p.toknext}")
 }

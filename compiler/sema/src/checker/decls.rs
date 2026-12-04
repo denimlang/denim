@@ -12,22 +12,25 @@ use crate::hir::{
     ConstValue, HirConst, HirEnum, HirEnumField, HirEnumVariant, HirFieldDef, HirGlobal, HirModule,
     HirStruct,
 };
-use crate::types::{ConstId, EnumId, FnId, GlobalId, IntKind, StructId, Type, TypeOwner};
+use crate::types::{CapKind, ConstId, EnumId, FnId, GlobalId, IntKind, StructId, Type, TypeOwner};
 
 use super::Checker;
 use super::context::{ConstInfo, EvalState, FnContext, FnSigInfo, GlobalInfo};
 use super::types::{contains_capability, is_builtin_type_name};
 
-struct CollectedDecls<'src> {
-    structs: Vec<(StructId, &'src StructDecl)>,
-    enums: Vec<(EnumId, &'src EnumDecl)>,
-    consts: Vec<(ConstId, &'src ConstDecl)>,
-    globals: Vec<(GlobalId, &'src GlobalDecl)>,
-    free_fns: Vec<(FnId, &'src FnDecl)>,
+pub(super) struct CollectedDecls<'src> {
+    pub(super) structs: Vec<(StructId, &'src StructDecl)>,
+    pub(super) enums: Vec<(EnumId, &'src EnumDecl)>,
+    pub(super) consts: Vec<(ConstId, &'src ConstDecl)>,
+    pub(super) globals: Vec<(GlobalId, &'src GlobalDecl)>,
+    pub(super) free_fns: Vec<(FnId, &'src FnDecl)>,
 }
 
 impl<'a> Checker<'a> {
     pub(super) fn check_file(&mut self, file: &SourceFile) -> HirModule {
+        // Pass 0: Load built-in `std.<pkg>` packages named by `use std.<pkg>`.
+        let std_functions = self.load_imported_std_packages(file);
+
         // Pass 1: Collect top-level struct, enum, const, global, and free-fn names.
         let decls = self.collect_top_level_items(file);
 
@@ -75,7 +78,9 @@ impl<'a> Checker<'a> {
         }
 
         // Pass 3: Type-check all function and method bodies into typed HIR.
-        let mut hir_functions = Vec::with_capacity(decls.free_fns.len() + method_ast.len());
+        let mut hir_functions =
+            Vec::with_capacity(std_functions.len() + decls.free_fns.len() + method_ast.len());
+        hir_functions.extend(std_functions);
         for (fid, decl) in decls.free_fns.into_iter().chain(method_ast) {
             hir_functions.push(self.check_fn_body(fid, decl));
         }
@@ -92,7 +97,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn collect_top_level_items<'src>(&mut self, file: &'src SourceFile) -> CollectedDecls<'src> {
+    pub(super) fn collect_top_level_items<'src>(&mut self, file: &'src SourceFile) -> CollectedDecls<'src> {
         let mut decls = CollectedDecls {
             structs: Vec::new(),
             enums: Vec::new(),
@@ -103,6 +108,7 @@ impl<'a> Checker<'a> {
 
         for item in &file.items {
             match item {
+                Item::Use(_) => {}
                 Item::Struct(s) => self.register_struct_decl(s, &mut decls.structs),
                 Item::Enum(e) => self.register_enum_decl(e, &mut decls.enums),
                 Item::Const(c) => self.register_const_decl(c, &mut decls.consts),
@@ -150,13 +156,19 @@ impl<'a> Checker<'a> {
             );
         } else {
             let id = StructId(self.struct_defs.len());
+            let display_name = match self.checking_std_pkg {
+                Some(pkg) => format!("{}.{}", pkg.name(), s.name.name),
+                None => s.name.name.clone(),
+            };
             self.struct_map.insert(s.name.name.clone(), id);
-            self.struct_names.push(s.name.name.clone());
+            self.struct_names.push(display_name);
             self.struct_defs.push(HirStruct {
                 id,
                 vis: s.vis,
+                pkg: self.checking_std_pkg.map(|p| p.c_prefix().to_string()),
                 name: s.name.name.clone(),
                 fields: Vec::new(),
+                is_resource: false,
                 is_copy: true,
                 needs_drop: false,
                 span: s.name.span,
@@ -200,11 +212,16 @@ impl<'a> Checker<'a> {
             );
         } else {
             let id = EnumId(self.enum_defs.len());
+            let display_name = match self.checking_std_pkg {
+                Some(pkg) => format!("{}.{}", pkg.name(), e.name.name),
+                None => e.name.name.clone(),
+            };
             self.enum_map.insert(e.name.name.clone(), id);
-            self.enum_names.push(e.name.name.clone());
+            self.enum_names.push(display_name);
             self.enum_defs.push(HirEnum {
                 id,
                 vis: e.vis,
+                pkg: self.checking_std_pkg.map(|p| p.c_prefix().to_string()),
                 name: e.name.name.clone(),
                 variants: Vec::new(),
                 is_copy: true,
@@ -283,6 +300,7 @@ impl<'a> Checker<'a> {
             self.fn_map.insert(f.name.name.clone(), id);
             self.fn_sigs.push(FnSigInfo {
                 vis: f.vis,
+                pkg: self.checking_std_pkg.map(|p| p.c_prefix().to_string()),
                 owner: None,
                 name: f.name.name.clone(),
                 receiver: f.receiver,
@@ -355,13 +373,17 @@ impl<'a> Checker<'a> {
         declared
     }
 
-    fn collect_and_resolve_impl_methods<'src>(
+    pub(super) fn collect_and_resolve_impl_methods<'src>(
         &mut self,
         file: &'src SourceFile,
     ) -> Vec<(FnId, &'src FnDecl)> {
         let mut method_ast = Vec::new();
         for item in &file.items {
             if let Item::Impl(imp) = item {
+                if self.checking_std_pkg.is_some() && CapKind::from_name(&imp.target.name).is_some()
+                {
+                    continue;
+                }
                 self.collect_impl_block_methods(imp, &mut method_ast);
             }
         }
@@ -416,6 +438,7 @@ impl<'a> Checker<'a> {
                 .insert((owner, method.name.name.clone()), fid);
             self.fn_sigs.push(FnSigInfo {
                 vis: method.vis,
+                pkg: self.checking_std_pkg.map(|p| p.c_prefix().to_string()),
                 owner: Some(owner),
                 name: method.name.name.clone(),
                 receiver: method.receiver,
@@ -508,7 +531,7 @@ impl<'a> Checker<'a> {
             .collect()
     }
 
-    fn resolve_struct_fields(&mut self, sid: StructId, decl: &StructDecl) {
+    pub(super) fn resolve_struct_fields(&mut self, sid: StructId, decl: &StructDecl) {
         let mut seen: HashMap<String, Span> = HashMap::new();
         let mut fields = Vec::with_capacity(decl.fields.len());
 
@@ -540,7 +563,7 @@ impl<'a> Checker<'a> {
         self.struct_defs[sid.0].fields = fields;
     }
 
-    fn resolve_enum_variants(&mut self, eid: EnumId, decl: &EnumDecl) {
+    pub(super) fn resolve_enum_variants(&mut self, eid: EnumId, decl: &EnumDecl) {
         if decl.variants.is_empty() {
             self.errors.push(
                 SemaError::new(
@@ -631,8 +654,8 @@ impl<'a> Checker<'a> {
                         ),
                         decl.span,
                     )
-                    .with_note("capabilities must be passed explicitly from `main(env: Env)`")
-                    .with_fix("remove the global and pass the capability as a parameter"),
+                    .with_note("capabilities cannot be stored in top-level `mut` globals")
+                    .with_fix("remove the global and swap or pass the capability locally"),
                 );
             } else if !matches!(final_ty, Type::Atomic(_) | Type::Lock(_)) {
                 let ty_name = self.type_name(&final_ty);

@@ -12,10 +12,10 @@ fn swap(mut a: int, mut b: int) {
     a = b
     b = t
 }
-fn main(env: Env) {
+fn main() {
     mut xs := [1, 2, 3, 4]
     i := unknown(3)
     j := unknown(3)
     swap(mut xs[i], mut xs[j])
-    env.out.print("{xs[0]}")
+    print("{xs[0]}")
 }

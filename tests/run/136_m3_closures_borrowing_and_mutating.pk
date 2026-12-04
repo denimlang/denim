@@ -13,7 +13,7 @@ fn run_each(xs: []int, f: fn(int)) {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     dbl := apply(x => x * 2, 7)
     k := 5
     add_k := apply(x => x + k, 10)
@@ -25,5 +25,5 @@ fn main(env: Env) {
         _ := total.add(x)
     })
     sum := total.load()
-    env.out.print("dbl={dbl} add_k={add_k} fn_ref={fn_ref} total={sum}")
+    print("dbl={dbl} add_k={add_k} fn_ref={fn_ref} total={sum}")
 }

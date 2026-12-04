@@ -34,6 +34,6 @@ fn is_odd(n: int) -> bool {
     return is_even(n - 1)
 }
 
-fn main(env: Env) {
-    env.out.print("fib={fib(10)} fact={fact(5)} gcd={gcd(48, 18)} even={is_even(8)} odd={is_odd(7)}")
+fn main() {
+    print("fib={fib(10)} fact={fact(5)} gcd={gcd(48, 18)} even={is_even(8)} odd={is_odd(7)}")
 }

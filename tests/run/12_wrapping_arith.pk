@@ -7,12 +7,12 @@ fn fnv1a(bytes: []u8) -> u32 {
     return u32(h)
 }
 
-fn main(env: Env) {
+fn main() {
     a := w8(250) + w8(10)
     b := w8(5) - w8(10)
     c := w8(200) << 1
     d := w16(65535) * w16(65535)
     h := fnv1a([u8(97), u8(98)])
     e := w64(18446744073709551615) + w64(1)
-    env.out.print("w8={a},{b},{c} w16={d} w32={h} w64={e}")
+    print("w8={a},{b},{c} w16={d} w32={h} w64={e}")
 }

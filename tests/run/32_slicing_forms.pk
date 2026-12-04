@@ -7,7 +7,7 @@ fn sum(xs: []int) -> int {
     return s
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30, 40, 50]
     mid := sum(arr[1..3])
     incl := sum(arr[1..=3])
@@ -17,5 +17,5 @@ fn main(env: Env) {
     empty := sum(arr[2..2])
     v := arr[1..5]
     sub := sum(v[1..3])
-    env.out.print("mid={mid} incl={incl} head={head} tail={tail} all={all} empty={empty} sub={sub}")
+    print("mid={mid} incl={incl} head={head} tail={tail} all={all} empty={empty} sub={sub}")
 }

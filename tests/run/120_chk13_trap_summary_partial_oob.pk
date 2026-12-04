@@ -17,9 +17,9 @@ fn read_at(xs: []int, bad: bool) -> int {
     return xs[idx]
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30]
     ok := read_at(arr, false)
     boom := read_at(arr, true)
-    env.out.print("{ok} {boom}")
+    print("{ok} {boom}")
 }

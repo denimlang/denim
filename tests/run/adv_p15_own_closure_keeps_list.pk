@@ -4,7 +4,7 @@ fn make() -> fn() -> int {
     xs.push(7)
     return own () => xs.len
 }
-fn main(env: Env) {
+fn main() {
     f := make()
-    env.out.print("{f()}")
+    print("{f()}")
 }

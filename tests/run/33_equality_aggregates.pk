@@ -23,7 +23,7 @@ fn mk_res(ok: bool) -> Result[int, Val] {
     return Err(Val.Num(9))
 }
 
-fn main(env: Env) {
+fn main() {
     s1 := Pair{a: 1, b: 2} == Pair{a: 1, b: 2}
     s2 := Pair{a: 1, b: 2} != Pair{a: 1, b: 3}
     t1 := "abc" == "abc"
@@ -34,5 +34,5 @@ fn main(env: Env) {
     o2 := mk_opt(3) != mk_opt(-1)
     r1 := mk_res(true) == mk_res(true)
     r2 := mk_res(true) != mk_res(false)
-    env.out.print("s={s1},{s2} str={t1},{t2} e={e1},{e2} o={o1},{o2} r={r1},{r2}")
+    print("s={s1},{s2} str={t1},{t2} e={e1},{e2} o={o1},{o2} r={r1},{r2}")
 }

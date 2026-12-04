@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use proto_sema::hir::ConstValue;
 use proto_sema::{
-    ConstId, EnumId, FnId, GlobalId, IntKind, ParamMode, Span, StructId, TypeOwner,
+    CapKind, ConstId, EnumId, FnId, GlobalId, IntKind, ParamMode, Span, StructId, TypeOwner,
 };
 
 use super::stmt::{MirStmt, Terminator};
@@ -114,6 +114,7 @@ impl MirModule {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirEnum {
     pub id: EnumId,
+    pub pkg: Option<String>,
     pub name: String,
     pub variants: Vec<MirEnumVariant>,
     /// Decided by `proto-sema` (`TYP-22`): true iff this enum owns nothing.
@@ -133,8 +134,11 @@ pub struct MirEnumVariant {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirStruct {
     pub id: StructId,
+    pub pkg: Option<String>,
     pub name: String,
     pub fields: Vec<MirField>,
+    /// True for runtime-owned resource handles like `io.Stream` that close on drop.
+    pub is_resource: bool,
     /// Decided by `proto-sema` (`TYP-22`): true iff this struct owns nothing.
     pub is_copy: bool,
     /// Decided by `proto-sema` (`TYP-18`): true iff this struct owns resources needing drop.
@@ -236,8 +240,8 @@ pub enum MirType {
     Result { ok: Box<MirType>, err: Box<MirType> },
     /// Mutable borrow pointer used for `mut` parameters, `mut self`, and `for mut` bindings.
     Ptr(Box<MirType>),
-    Env,
-    Out,
+    /// Built-in capability handle (`Fs`, `Net`, `Proc`, `Vars`, `Clock`, `Random`, `Alloc`).
+    Cap(CapKind),
 }
 
 impl MirType {
@@ -259,15 +263,14 @@ impl MirType {
             | Self::String
             | Self::Void
             | Self::View { .. }
-            | Self::Ptr(_)
-            | Self::Env
-            | Self::Out => true,
+            | Self::Ptr(_) => true,
             Self::List { .. }
             | Self::Ref { .. }
             | Self::Weak { .. }
             | Self::Atomic { .. }
             | Self::Lock { .. }
-            | Self::Fn { .. } => false,
+            | Self::Fn { .. }
+            | Self::Cap(_) => false,
             Self::Array { elem, .. } | Self::Option(elem) => elem.is_copy(structs, enums),
             Self::Result { ok, err } => {
                 ok.is_copy(structs, enums) && err.is_copy(structs, enums)
@@ -282,7 +285,11 @@ impl MirType {
     #[must_use]
     pub fn needs_drop(&self, structs: &[MirStruct], enums: &[MirEnum]) -> bool {
         match self {
-            Self::List { .. } | Self::Ref { .. } | Self::Weak { .. } | Self::Fn { .. } => true,
+            Self::List { .. }
+            | Self::Ref { .. }
+            | Self::Weak { .. }
+            | Self::Fn { .. }
+            | Self::Cap(_) => true,
             Self::Lock { inner } | Self::Array { elem: inner, .. } | Self::Option(inner) => {
                 inner.needs_drop(structs, enums)
             }
@@ -310,6 +317,7 @@ pub struct MirClosureCapture {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirFn {
     pub id: FnId,
+    pub pkg: Option<String>,
     pub name: String,
     pub owner: Option<TypeOwner>,
     pub params: Vec<MirLocalId>,

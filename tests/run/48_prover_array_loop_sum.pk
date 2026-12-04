@@ -20,7 +20,7 @@ fn max_in(xs: []int) -> int {
     return best
 }
 
-fn main(env: Env) {
+fn main() {
     a := [10, 20, 30, 40, 50]
-    env.out.print("sum={sum_and_max(a)} max={max_in(a)}")
+    print("sum={sum_and_max(a)} max={max_in(a)}")
 }

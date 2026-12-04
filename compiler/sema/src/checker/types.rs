@@ -3,11 +3,12 @@
 use std::collections::HashSet;
 
 use proto_syntax::Span;
-use proto_syntax::ast::{Expr, FnType, GenericType, Ident, TypeExpr, TypeKind};
+use proto_syntax::ast::{Expr, FnType, GenericType, Ident, QualifiedType, TypeExpr, TypeKind};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirEnum, HirStruct, is_view_type};
-use crate::types::{EnumId, FnParamType, IntKind, StructId, Type, TypeOwner};
+use crate::std_lib::StdPkg;
+use crate::types::{CapKind, EnumId, FnParamType, IntKind, StructId, Type, TypeOwner};
 
 use super::Checker;
 
@@ -19,6 +20,7 @@ impl<'a> Checker<'a> {
     pub(super) fn resolve_type_inner(&mut self, ty_expr: &TypeExpr, allow_void: bool) -> Type {
         match &ty_expr.kind {
             TypeKind::Named(ident) => self.resolve_named_type(ident, allow_void),
+            TypeKind::Qualified(qt) => self.resolve_qualified_type(qt, ty_expr.span),
             TypeKind::Generic(gty) => self.resolve_generic_type(gty, ty_expr.span),
             TypeKind::View { elem } => self.wrap_resolved_type(elem, Type::View),
             TypeKind::List { elem } => self.wrap_resolved_type(elem, Type::List),
@@ -38,15 +40,43 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn resolve_qualified_type(&mut self, qt: &QualifiedType, span: Span) -> Type {
+        let pkg = qt.pkg.name.as_str();
+        let name = qt.name.name.as_str();
+        if let Some(exports) = self.pkg_exports.get(pkg) {
+            if let Some(&sid) = exports.structs.get(name) {
+                return Type::Struct(sid);
+            }
+            if let Some(&eid) = exports.enums.get(name) {
+                return Type::Enum(eid);
+            }
+            self.errors.push(
+                SemaError::new(format!("package `{pkg}` has no type `{name}`"), qt.name.span)
+                    .with_fix("check the type name exported by the package"),
+            );
+            return Type::Error;
+        }
+        if StdPkg::from_name(pkg).is_some() {
+            self.report_unimported_std_pkg(pkg, qt.pkg.span);
+            return Type::Error;
+        }
+        self.errors.push(
+            SemaError::new(format!("unknown package `{pkg}` in type `{pkg}.{name}`"), span)
+                .with_fix(format!("add `use std.{pkg}` if it is a standard package")),
+        );
+        Type::Error
+    }
+
     fn resolve_named_type(&mut self, ident: &Ident, allow_void: bool) -> Type {
         if let Some(int_k) = IntKind::from_name(&ident.name) {
             return Type::Int(int_k);
         }
+        if let Some(cap_k) = CapKind::from_name(&ident.name) {
+            return Type::Cap(cap_k);
+        }
         match ident.name.as_str() {
             "bool" => Type::Bool,
             "string" => Type::String,
-            "Env" => Type::Env,
-            "Out" => Type::Out,
             "void" => {
                 if allow_void {
                     Type::Void
@@ -514,8 +544,13 @@ pub(super) fn is_builtin_type_name(name: &str) -> bool {
             | "Atomic"
             | "Lock"
             | "AllocError"
-            | "Env"
-            | "Out"
+            | "Fs"
+            | "Net"
+            | "Proc"
+            | "Vars"
+            | "Clock"
+            | "Random"
+            | "Alloc"
     )
 }
 
@@ -533,7 +568,7 @@ fn contains_capability_inner(
     visited_enums: &mut HashSet<EnumId>,
 ) -> bool {
     match ty {
-        Type::Env | Type::Out => true,
+        Type::Cap(_) => true,
         Type::Array { elem, .. }
         | Type::View(elem)
         | Type::List(elem)

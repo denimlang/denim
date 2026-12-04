@@ -10,12 +10,12 @@ fn bump_add(mut i: int) -> int {
     return 10
 }
 
-fn main(env: Env) {
+fn main() {
     mut a := [1, 2, 3]
     mut i := 0
     a[i] = bump(mut i)
-    env.out.print("{a[0]} {i}")
+    print("{a[0]} {i}")
     i = 0
     a[i] += bump_add(mut i)
-    env.out.print("{a[0]} {i}")
+    print("{a[0]} {i}")
 }

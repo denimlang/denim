@@ -442,6 +442,7 @@ impl<'a> Checker<'a> {
 
     fn bind_error_pattern_vars(pat: &Pattern, nested: bool, ctx: &mut FnContext) {
         if let PatternKind::Variant {
+            pkg: _,
             qualifier,
             name,
             args,

@@ -6,11 +6,11 @@ fn pick(flag: bool) -> string {
     return "other"
 }
 
-fn main(env: Env) {
+fn main() {
     s := "hello"
     e := ""
     g := pick(true)
     eq := s == "hello"
     neq := s != g
-    env.out.print("len={s.len} empty={e.len} eq={eq} neq={neq} greet={g}")
+    print("len={s.len} empty={e.len} eq={eq} neq={neq} greet={g}")
 }

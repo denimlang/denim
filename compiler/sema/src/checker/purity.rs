@@ -54,6 +54,12 @@ impl<'a> Checker<'a> {
                         .with_fix("read the global into a local variable before the `assert`"),
                 );
             }
+            HirExprKind::Print { .. } | HirExprKind::StdIntrinsic { .. } => {
+                self.errors.push(
+                    SemaError::new("`assert` cannot perform I/O or runtime effects", expr.span)
+                        .with_fix("keep `assert` conditions pure and side-effect-free"),
+                );
+            }
             HirExprKind::CallIndirect { callee, args } => {
                 self.errors.push(
                     SemaError::new(
@@ -97,8 +103,7 @@ impl<'a> Checker<'a> {
     ) {
         if matches!(
             method,
-            HirMethod::OutPrint
-                | HirMethod::ListPush
+            HirMethod::ListPush
                 | HirMethod::ListTryPush
                 | HirMethod::ListPop
                 | HirMethod::ListClear
@@ -294,12 +299,20 @@ impl<'a> Checker<'a> {
                 Self::scan_expr_impurity(value, is_impure, called);
                 Self::scan_block_impurity(body, is_impure, called);
             }
+            HirStmtKind::WithContext { value, body, .. } => {
+                *is_impure = true;
+                Self::scan_expr_impurity(value, is_impure, called);
+                Self::scan_block_impurity(body, is_impure, called);
+            }
         }
     }
 
     fn scan_expr_impurity(expr: &HirExpr, is_impure: &mut bool, called: &mut Vec<FnId>) {
         match &expr.kind {
-            HirExprKind::Global(_) | HirExprKind::CallIndirect { .. } => {
+            HirExprKind::Global(_)
+            | HirExprKind::CallIndirect { .. }
+            | HirExprKind::Print { .. }
+            | HirExprKind::StdIntrinsic { .. } => {
                 *is_impure = true;
             }
             HirExprKind::Call { callee, args } => {
@@ -317,8 +330,7 @@ impl<'a> Checker<'a> {
                     called.push(*fid);
                 } else if matches!(
                     method,
-                    HirMethod::OutPrint
-                        | HirMethod::AtomicStore
+                    HirMethod::AtomicStore
                         | HirMethod::AtomicAdd
                         | HirMethod::LockSet
                         | HirMethod::LockReplace
@@ -440,7 +452,9 @@ impl<'a> Checker<'a> {
                         self.check_block_assert_callees(&arm.body, impure);
                     }
                 }
-                HirStmtKind::Defer(b) | HirStmtKind::With { body: b, .. } => {
+                HirStmtKind::Defer(b)
+                | HirStmtKind::With { body: b, .. }
+                | HirStmtKind::WithContext { body: b, .. } => {
                     self.check_block_assert_callees(b, impure);
                 }
                 _ => {}

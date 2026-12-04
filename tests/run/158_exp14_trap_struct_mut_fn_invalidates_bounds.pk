@@ -4,7 +4,7 @@ struct Runner {
     cb: mut fn(mut int)
 }
 
-fn main(env: Env) {
+fn main() {
     mut x := 0
     mut n := 9998
     mut r := Runner{cb: mut own (mut v: int) => {
@@ -13,5 +13,5 @@ fn main(env: Env) {
     }}
     r.cb(mut x)
     a := [10, 20, 30]
-    env.out.print("{a[x]}")
+    print("{a[x]}")
 }

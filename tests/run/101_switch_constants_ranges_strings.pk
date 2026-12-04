@@ -46,7 +46,7 @@ fn cmd(s: string) -> int {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     d := parse_digit('5')
     u1 := classify_u8(u8(5))
     u2 := classify_u8(u8(50))
@@ -62,5 +62,5 @@ fn main(env: Env) {
     c1 := cmd("h")
     c2 := cmd("quit")
     c3 := cmd("other")
-    env.out.print("{d} {u1} {u2} {u3} {u0} {s1} {s2} {s3} {i1} {i2} {i3} {i4} {c1} {c2} {c3}")
+    print("{d} {u1} {u2} {u3} {u0} {s1} {s2} {s3} {i1} {i2} {i3} {i4} {c1} {c2} {c3}")
 }

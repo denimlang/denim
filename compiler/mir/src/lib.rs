@@ -10,7 +10,9 @@ pub use ir::{
     MirStruct, MirType, Operand, PayloadKind, Place, PlaceBase, Projection, Rvalue, Terminator,
 };
 pub use lower::lower;
-pub use proto_sema::{BinaryOp, EnumId, FnId, GlobalId, ParamMode, Span, TypeOwner, UnaryOp};
+pub use proto_sema::{
+    BinaryOp, CapKind, EnumId, FnId, GlobalId, ParamMode, Span, StdIntrinsic, TypeOwner, UnaryOp,
+};
 
 #[cfg(test)]
 mod tests;

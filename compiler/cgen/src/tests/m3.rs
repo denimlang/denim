@@ -17,9 +17,9 @@ fn check_it(x: int) -> int {
     return x
 }
 
-fn main(env: Env) {
+fn main() {
     v := check_it(-5)
-    env.out.print(\"{v}\")
+    print(\"{v}\")
 }
 ";
     // Non-test build: `test assert` and ghost `snap` are erased, so it runs and prints `-5`.
@@ -153,7 +153,7 @@ fn run_each(xs: []int, f: mut fn(int)) {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     mut xs := [..]int{}
     xs.push(1)
     xs.push(2)
@@ -172,7 +172,7 @@ fn main(env: Env) {
         total += x
     })
 
-    env.out.print(\"xs={xs[0]},{xs[1]},{xs[2]} total={total}\")
+    print(\"xs={xs[0]},{xs[1]},{xs[2]} total={total}\")
 }
 ";
     let checked = check(src);
@@ -213,13 +213,13 @@ fn consume(own b: Bag) -> int {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     mut xs := [..]int{}
     xs.push(10)
     xs.push(32)
     b := Bag{ items: [Some(xs), None] }
     got := consume(own b)
-    env.out.print(\"{got}\")
+    print(\"{got}\")
 }
 ";
     let checked = check(src);
@@ -257,7 +257,7 @@ fn run_twice(f: mut fn(int)) {
     f(7)
 }
 
-fn main(env: Env) {
+fn main() {
     base := 10
     scale := 2
     add_scaled := (x: int) => x * scale + base
@@ -276,7 +276,7 @@ fn main(env: Env) {
         sum += apply(i, (v: int) => v + base)
     }
 
-    env.out.print(\"a={a} acc={acc} step={step} sum={sum}\")
+    print(\"a={a} acc={acc} step={step} sum={sum}\")
 }
 ";
     let c = compile_m3_to_c("stack_closures.pk", src, false);

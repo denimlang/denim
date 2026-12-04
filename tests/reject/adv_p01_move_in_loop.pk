@@ -1,11 +1,11 @@
 // error-line: 8
 // error-contains: moved in the previous pass of the loop
 fn take(own xs: [..]int) -> int { return xs.len }
-fn main(env: Env) {
+fn main() {
     mut xs := [..]int{}
     xs.push(1)
     for _ in 0..2 {
         _ := take(own xs)
     }
-    env.out.print("x")
+    print("x")
 }

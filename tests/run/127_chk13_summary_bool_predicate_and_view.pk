@@ -20,9 +20,9 @@ fn safe_get(xs: []int, i: int) -> int {
     return 0
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30, 40]
     e := safe_get(arr, 2)
     sub := take_prefix(arr, 2)
-    env.out.print("elem={e} plen={sub.len}")
+    print("elem={e} plen={sub.len}")
 }

@@ -7,8 +7,8 @@ fn read_bad(xs: []int, i: int) -> int {
     return xs[i]
 }
 
-fn main(env: Env) {
+fn main() {
     a := [10, 20, 30]
     v := read_bad(a, 5)
-    env.out.print("{v}")
+    print("{v}")
 }

@@ -11,9 +11,9 @@ fn slice_sum(buf: []int, lo: int, hi: int) -> int {
     return 0
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30, 40, 50]
     s1 := slice_sum(arr, 1, 4)
     s2 := slice_sum(arr, 4, 2)
-    env.out.print("s1={s1} s2={s2}")
+    print("s1={s1} s2={s2}")
 }

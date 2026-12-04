@@ -13,8 +13,8 @@ fn split_u16(v: u16) -> [2]u8 {
     return [hi, lo]
 }
 
-fn main(env: Env) {
+fn main() {
     s := sum_four_bytes([u8(255), u8(255), u8(255), u8(255)])
     parts := split_u16(u16(0x1234))
-    env.out.print("sum={s} hi={parts[0]} lo={parts[1]}")
+    print("sum={s} hi={parts[0]} lo={parts[1]}")
 }

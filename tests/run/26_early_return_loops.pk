@@ -15,9 +15,9 @@ fn binary_search(xs: []int, target: int) -> int {
     return -1
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [2, 5, 8, 12, 16, 23, 38]
     a := binary_search(arr, 12)
     b := binary_search(arr, 13)
-    env.out.print("found={a} missing={b}")
+    print("found={a} missing={b}")
 }

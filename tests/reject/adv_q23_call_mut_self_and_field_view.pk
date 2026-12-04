@@ -7,8 +7,8 @@ impl S {
         return b[0]
     }
 }
-fn main(env: Env) {
+fn main() {
     mut s := S{xs: [..]int{}}
     s.xs.push(1)
-    env.out.print("{s.grow(s.xs)}")
+    print("{s.grow(s.xs)}")
 }

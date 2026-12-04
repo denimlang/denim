@@ -22,8 +22,8 @@ fn pick(xs: []int, n: int) -> int {
     return 0
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30]
     v := pick(arr, 1)
-    env.out.print("{v}")
+    print("{v}")
 }

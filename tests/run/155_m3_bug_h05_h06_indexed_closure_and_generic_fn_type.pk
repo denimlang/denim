@@ -3,7 +3,7 @@ fn none_fn() -> Option[fn() -> int] {
     return None
 }
 
-fn main(env: Env) {
+fn main() {
     o := none_fn()
     is_none := switch o {
         case Some(_): false
@@ -14,5 +14,5 @@ fn main(env: Env) {
     f := own (x: int) => x + base
     mut cbs := [..]fn(int) -> int{}
     cbs.push(own f)
-    env.out.print("opt={is_none} indexed={cbs[0](5)}")
+    print("opt={is_none} indexed={cbs[0](5)}")
 }

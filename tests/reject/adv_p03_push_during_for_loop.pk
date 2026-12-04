@@ -1,8 +1,8 @@
 // error-line: 6
 // error-contains: cannot mutate `xs` while it is borrowed by `x`
-fn main(env: Env) {
+fn main() {
     mut xs := [..]int{}
     xs.push(1)
     for x in xs { xs.push(x) }
-    env.out.print("{xs.len}")
+    print("{xs.len}")
 }

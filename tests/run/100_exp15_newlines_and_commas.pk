@@ -29,7 +29,7 @@ fn add3(
     return a + b + c
 }
 
-fn main(env: Env) {
+fn main() {
     p := Point{
         x: 10,
         y: 20,
@@ -53,5 +53,5 @@ fn main(env: Env) {
         xs[2],
     )
     _ := p.sum(0)
-    env.out.print("{p.x} {p.y} {area} {total}")
+    print("{p.x} {p.y} {area} {total}")
 }

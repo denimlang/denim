@@ -3,7 +3,7 @@ struct Acc {
     val: int
 }
 
-fn main(env: Env) {
+fn main() {
     mut x := 10
     x += 5
     x -= 3
@@ -19,5 +19,5 @@ fn main(env: Env) {
     arr[0] += 5
     arr[0] *= 2
 
-    env.out.print("x={x} f={a.val} arr={arr[0]}")
+    print("x={x} f={a.val} arr={arr[0]}")
 }

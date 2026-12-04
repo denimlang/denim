@@ -227,11 +227,11 @@ test.nk:2:5: this value is computed and never used
 fn compute() -> int {
     return 42
 }
-fn main(env: Env) {
+fn main() {
     mut x := 0
     x += 1
     compute()
-    env.out.print(\"ok\")
+    print(\"ok\")
 }
 ",
     );

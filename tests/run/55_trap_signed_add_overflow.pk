@@ -4,7 +4,7 @@ fn add_i32(a: i32, b: i32) -> i32 {
     return a + b
 }
 
-fn main(env: Env) {
+fn main() {
     res := add_i32(i32(2147483647), i32(1))
-    env.out.print("{res}")
+    print("{res}")
 }

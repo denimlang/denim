@@ -194,12 +194,60 @@ impl Emitter<'_> {
             MirStmt::LoanStart { .. } | MirStmt::LoanEnd(_) | MirStmt::LiveEnd { .. } => {
                 // Stripped by `proto-lower` (no-op if emitted directly without `proto-lower`).
             }
+            MirStmt::ContextPush {
+                kind,
+                value,
+                slot_id,
+            } => self.emit_context_push(f, *kind, value, *slot_id, out),
+            MirStmt::ContextPop { kind, slot_id } => self.emit_context_pop(*kind, *slot_id, out),
             MirStmt::Print { parts } => {
                 self.needs_stdio_h = true;
                 let (fmt_parts, args) = self.build_fmt_parts(f, parts, true);
                 out.push(CStmt::Printf { fmt_parts, args });
             }
         }
+    }
+
+    fn emit_context_push(
+        &mut self,
+        f: &MirFn,
+        kind: proto_mir::CapKind,
+        value: &Operand,
+        slot_id: u32,
+        out: &mut Vec<CStmt>,
+    ) {
+        self.mark_cap_context_needed();
+        let save_name = format!("proto_ctx_save_{slot_id}");
+        let cap_ty = self.lower_type(&MirType::Cap(kind));
+        if !self.cur_extra_locals.iter().any(|(n, _)| n == &save_name) {
+            self.cur_extra_locals.push((save_name.clone(), cap_ty));
+        }
+        let slot_expr = field_access(
+            CExpr::Ident("proto_rt_ctx".to_string()),
+            kind.field_name(),
+        );
+        let val_expr = self.emit_operand(f, value);
+        out.push(CStmt::Assign {
+            lhs: CExpr::Ident(save_name),
+            rhs: slot_expr.clone(),
+        });
+        out.push(CStmt::Assign {
+            lhs: slot_expr,
+            rhs: val_expr,
+        });
+    }
+
+    fn emit_context_pop(&mut self, kind: proto_mir::CapKind, slot_id: u32, out: &mut Vec<CStmt>) {
+        self.mark_cap_context_needed();
+        let save_name = format!("proto_ctx_save_{slot_id}");
+        let slot_expr = field_access(
+            CExpr::Ident("proto_rt_ctx".to_string()),
+            kind.field_name(),
+        );
+        out.push(CStmt::Assign {
+            lhs: slot_expr,
+            rhs: CExpr::Ident(save_name),
+        });
     }
 
     fn is_dead_plain_local(&self, place: &Place, live_locals: &HashSet<MirLocalId>) -> bool {

@@ -23,7 +23,7 @@ impl Counter {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     mut c := Counter.new()
     v1 := c.get()
     c.add(10)
@@ -31,5 +31,5 @@ fn main(env: Env) {
     v2 := c.get()
     c.reset()
     v3 := c.get()
-    env.out.print("v1={v1} v2={v2} v3={v3}")
+    print("v1={v1} v2={v2} v3={v3}")
 }

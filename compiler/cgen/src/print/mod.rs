@@ -2,6 +2,7 @@
 
 mod decl;
 mod expr;
+mod runtime_std;
 mod stmt;
 
 use std::fmt::Write as _;
@@ -47,7 +48,9 @@ pub fn print_c_file(file: &CFile) -> String {
         print_helper(&mut out, helper);
     }
 
+    runtime_std::print_cap_typedefs(&mut out, file);
     print_type_decls(&mut out, file);
+    runtime_std::print_std_runtime(&mut out, file);
     print_globals_and_protos(&mut out, file);
 
     // On-demand runtime helpers (equality, drop, move, clone, list/ref/weak/lock/atomic/closure)
@@ -67,6 +70,9 @@ pub fn print_c_file(file: &CFile) -> String {
 
 fn print_includes(out: &mut String, file: &CFile) {
     // Includes (alphabetical, minimal)
+    if file.needs_errno_h {
+        out.push_str("#include <errno.h>\n");
+    }
     if file.needs_inttypes_h {
         out.push_str("#include <inttypes.h>\n");
     }

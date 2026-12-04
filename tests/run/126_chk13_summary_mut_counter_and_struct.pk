@@ -25,7 +25,7 @@ fn read_two(xs: []int) -> int {
     return 0
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30]
     v1 := read_two(arr)
     mut c := Cursor{ pos: 1, limit: arr.len }
@@ -36,5 +36,5 @@ fn main(env: Env) {
     mut j := 99
     swap_ints(mut i, mut j)
     s := arr[j]
-    env.out.print("vals={v1},{v2} swapped={s}")
+    print("vals={v1},{v2} swapped={s}")
 }

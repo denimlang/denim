@@ -21,7 +21,7 @@ fn add_checked(a: int, b: int) -> Result[int, CheckErr] {
     return Ok(a + b)
 }
 
-fn main(env: Env) {
+fn main() {
     r1 := switch add_checked(4, 6) {
         case Ok(v): v
         case Err(CheckErr.TooSmall(v)): v
@@ -39,5 +39,5 @@ fn main(env: Env) {
         case Err(_): false
     }
     _ := require_pos(-99)
-    env.out.print("r1={r1} r2={r2} v1={v1} v2={v2}")
+    print("r1={r1} r2={r2} v1={v1} v2={v2}")
 }

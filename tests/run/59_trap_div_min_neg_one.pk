@@ -4,7 +4,7 @@ fn div_i32(a: i32, b: i32) -> i32 {
     return a / b
 }
 
-fn main(env: Env) {
+fn main() {
     res := div_i32(i32(-2147483648), i32(-1))
-    env.out.print("{res}")
+    print("{res}")
 }

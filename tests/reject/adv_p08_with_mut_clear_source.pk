@@ -1,11 +1,11 @@
 // error-line: 7
 // error-contains: cannot mutate `xs` while it is mutably borrowed by `p`
-fn main(env: Env) {
+fn main() {
     mut xs := [..]int{}
     xs.push(1)
     with mut p := xs[0] {
         xs.clear()
         p = 5
     }
-    env.out.print("{xs.len}")
+    print("{xs.len}")
 }

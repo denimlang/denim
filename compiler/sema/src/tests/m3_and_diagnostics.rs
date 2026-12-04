@@ -79,10 +79,10 @@ fn string_interp_outside_print_or_panic_follows_contract_voice() {
     assert_eq!(
         rendered,
         "\
-test.nk:3:10: `{...}` inside text only works in `env.out.print` and `panic` for now
+test.nk:3:10: `{...}` inside text only works in `print` and `panic` for now
      3 │     s := \"val={x}\"
        │          ^^^^^^^^^ cannot build formatted text into a value yet
-  hint: pass it directly to `env.out.print(\"val={x}\")` or `panic(\"val={x}\")`
+  hint: pass it directly to `print(\"val={x}\")` or `panic(\"val={x}\")`
 "
     );
 }
@@ -377,27 +377,23 @@ fn shape_area(o: Option[Shape]) -> int {
 }
 
 #[test]
-fn calling_unbuilt_print_reports_m4_cap07_with_env_out_hint() {
-    let rendered = check_single_error("fn main() {\n    print(\"hi\")\n}\n");
-    assert_eq!(
-        rendered,
-        "\
-test.nk:2:5: `print` is not built yet (M4, CAP-07)
-     2 │     print(\"hi\")
-       │     ^^^^^
-  hint: use `env.out.print(...)` today
-"
-    );
+fn free_print_and_with_context_and_std_imports_work() {
+    let ok = crate::check("fn main() {\n    x := 1\n    print(\"x={x}\")\n}\n");
+    assert!(ok.errors.is_empty(), "{:?}", ok.errors);
 
-    // Interpolation inside `print(...)` does not trigger a secondary interpolation error.
-    let interp = check_single_error("fn main() {\n    x := 1\n    print(\"x={x}\")\n    _ := x\n}\n");
+    // Unimported std.fs reports missing import.
+    let unimported = check_single_error("fn main() {\n    _ := fs.read(\"a\")\n}\n");
     assert!(
-        interp.contains("`print` is not built yet (M4, CAP-07)")
-            && interp.contains("  hint: use `env.out.print(...)` today"),
-        "{interp}"
+        unimported.contains("package `std.fs` is not imported")
+            && unimported.contains("add `use std.fs`"),
+        "{unimported}"
     );
 
-    // User-defined `fn print(...)` still resolves normally.
-    let checked = crate::check("fn print(x: int) -> int { return x }\nfn main() { _ := print(1) }\n");
-    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+    // Wrong capability kind in `with` reports clear mismatch.
+    let wrong_swap =
+        check_single_error("use std.sim\nfn main() {\n    f := sim.Fs.from_pair(\"a\", \"b\")\n    with Clock(f) {}\n}\n");
+    assert!(
+        wrong_swap.contains("`with Clock(...)` expects `Clock`, got `Fs`"),
+        "{wrong_swap}"
+    );
 }

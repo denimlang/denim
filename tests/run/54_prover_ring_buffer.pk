@@ -37,7 +37,7 @@ impl Ring {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     mut r := Ring.new()
     _ := r.push(10)
     _ := r.push(20)
@@ -47,5 +47,5 @@ fn main(env: Env) {
     b := r.pop() or -1
     c := r.pop() or -1
     d := r.pop() or -1
-    env.out.print("out={a},{b},{c},{d} len={r.count}")
+    print("out={a},{b},{c},{d} len={r.count}")
 }

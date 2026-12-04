@@ -17,6 +17,6 @@ fn guarded(ok: bool) -> int {
     return 0
 }
 
-fn main(env: Env) {
-    env.out.print("{short_and(false)} {short_or(true)} {guarded(true)}")
+fn main() {
+    print("{short_and(false)} {short_or(true)} {guarded(true)}")
 }

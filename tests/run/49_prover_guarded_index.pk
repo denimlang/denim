@@ -6,10 +6,10 @@ fn get_or_default(xs: []int, idx: int, fallback: int) -> int {
     return fallback
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30]
     a := get_or_default(arr, 2, -1)
     b := get_or_default(arr, 3, -1)
     c := get_or_default(arr, -2, -1)
-    env.out.print("ok={a} oob={b} neg={c}")
+    print("ok={a} oob={b} neg={c}")
 }

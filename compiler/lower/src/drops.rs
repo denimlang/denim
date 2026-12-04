@@ -717,7 +717,9 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
         Rvalue::StructLit { fields, .. } => fields
             .iter()
             .any(|(_, op)| operand_mentions_local_or_indirection(op, target)),
-        Rvalue::EnumLit { args, .. } | Rvalue::ArrayLit { elems: args, .. } => args
+        Rvalue::EnumLit { args, .. }
+        | Rvalue::ArrayLit { elems: args, .. }
+        | Rvalue::StdIntrinsic { args, .. } => args
             .iter()
             .any(|op| operand_mentions_local_or_indirection(op, target)),
         Rvalue::MakeClosure { captures, .. } => captures

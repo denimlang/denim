@@ -10,7 +10,7 @@ fn bump() -> int {
     return COUNTER.add(5)
 }
 
-fn main(env: Env) {
+fn main() {
     prev := bump()
     after_add := COUNTER.load()
     COUNTER.store(12)
@@ -20,7 +20,7 @@ fn main(env: Env) {
     w_val := WRAP.load()
     READY.store(true)
     flag := READY.load()
-    env.out.print("atom={prev},{after_add},{final_cnt} wrap={w_val} flag={flag}")
+    print("atom={prev},{after_add},{final_cnt} wrap={w_val} flag={flag}")
 
     VALUE.set(42)
     lv := VALUE.get()
@@ -38,5 +38,5 @@ fn main(env: Env) {
     mut third := [..]int{}
     third.push(7)
     replaced := ITEMS.replace(own third)
-    env.out.print("lock_int={lv} old_len={old.len} new_len={replaced.len}")
+    print("lock_int={lv} old_len={old.len} new_len={replaced.len}")
 }

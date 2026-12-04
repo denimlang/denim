@@ -129,12 +129,12 @@ impl<'a> Checker<'a> {
         }
 
         match resolved_ty {
-            Type::Env | Type::Out => {
+            Type::Cap(_) => {
                 let name = self.type_name(&resolved_ty);
                 self.errors.push(
-                    SemaError::new(format!("cannot create `{name}` directly"), span)
-                        .with_note("code can only use capabilities it was handed")
-                        .with_fix("pass capabilities down from `main(env: Env)`"),
+                    SemaError::new(format!("cannot create capability `{name}` directly"), span)
+                        .with_note("capabilities cannot be forged from nothing")
+                        .with_fix("use the runtime context or a test fake such as `sim.Fs`"),
                 );
                 hir_error(span)
             }

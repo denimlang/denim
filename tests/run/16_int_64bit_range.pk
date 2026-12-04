@@ -1,8 +1,8 @@
 // expect: prod=4294967294 big=1000000000000 mask=255
-fn main(env: Env) {
+fn main() {
     prod := i64(2147483647) * i64(2)
     big := i64(1000000) * i64(1000000)
     u := u64(0x1234_5678_9ABC_00FF)
     mask := u8(u & u64(0xFF))
-    env.out.print("prod={prod} big={big} mask={mask}")
+    print("prod={prod} big={big} mask={mask}")
 }

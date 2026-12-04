@@ -17,6 +17,6 @@ fn check_ghost(idx: int) -> int {
     return 42
 }
 
-fn main(env: Env) {
-    env.out.print("a={check_oob(99)} b={check_div(0)} c={check_ghost(99)}")
+fn main() {
+    print("a={check_oob(99)} b={check_div(0)} c={check_ghost(99)}")
 }

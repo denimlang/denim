@@ -24,6 +24,6 @@ fn dir_id(d: Dir) -> int {
     }
 }
 
-fn main(env: Env) {
-    env.out.print("origin={ORIGIN.x},{ORIGIN.y} dir={dir_id(START_DIR)} zeros={ZEROS[0]},{ZEROS[1]}")
+fn main() {
+    print("origin={ORIGIN.x},{ORIGIN.y} dir={dir_id(START_DIR)} zeros={ZEROS[0]},{ZEROS[1]}")
 }

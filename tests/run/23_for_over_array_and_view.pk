@@ -13,7 +13,7 @@ fn triple_view(mut xs: []int) {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     mut arr := [1, 2, 3, 4]
     mut s1 := 0
     for x in arr {
@@ -25,5 +25,5 @@ fn main(env: Env) {
     s2 := sum_view(arr)
     triple_view(mut arr)
     s3 := sum_view(arr)
-    env.out.print("s1={s1} s2={s2} s3={s3}")
+    print("s1={s1} s2={s2} s3={s3}")
 }

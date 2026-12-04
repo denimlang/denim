@@ -13,8 +13,8 @@ fn read_after_mut(xs: []int, next_val: int) -> int {
     return 0
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30]
     v := read_after_mut(arr, 99)
-    env.out.print("{v}")
+    print("{v}")
 }

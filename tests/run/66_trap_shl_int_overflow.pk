@@ -4,10 +4,10 @@ fn shift_int(a: int, n: int) -> int {
     return a << n
 }
 
-fn main(env: Env) {
+fn main() {
     mut last := 0
     for n in 0..70 {
         last = shift_int(1, n)
     }
-    env.out.print("{last}")
+    print("{last}")
 }

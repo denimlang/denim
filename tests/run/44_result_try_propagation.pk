@@ -32,9 +32,9 @@ fn eval_res(r: Result[int, StepErr]) -> int {
     }
 }
 
-fn main(env: Env) {
+fn main() {
     a := eval_res(pipeline(0))
     b := eval_res(pipeline(-1))
     c := eval_res(pipeline(200))
-    env.out.print("ok={a} e1={b} e2={c}")
+    print("ok={a} e1={b} e2={c}")
 }

@@ -1,10 +1,10 @@
 // error-line: 7
 // error-contains: cannot read `x` while it is mutably borrowed by `f`
-fn main(env: Env) {
+fn main() {
     mut x := 0
     mut f := mut () => { x = 9999 }
     a := [1, 2, 3]
     y := a[x]
     f()
-    env.out.print("{y}")
+    print("{y}")
 }

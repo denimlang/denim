@@ -7,9 +7,9 @@ fn unknown(n: int) -> int {
     }
     return int(h % 4)
 }
-fn main(env: Env) {
+fn main() {
     a := [1, 2, 3]
     i := unknown(4) + 10
     test assert(i < 3)
-    env.out.print("{a[i]}")
+    print("{a[i]}")
 }

@@ -303,6 +303,8 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
         | HirExprKind::Switch(_)
         | HirExprKind::Or { .. }
         | HirExprKind::Try { .. }
+        | HirExprKind::Print { .. }
+        | HirExprKind::StdIntrinsic { .. }
         | HirExprKind::Panic { .. } => true,
         HirExprKind::If(ie) => {
             ie.branches

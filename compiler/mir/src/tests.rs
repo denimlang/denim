@@ -5,12 +5,12 @@ use crate::{CheckFact, CheckKind, MirStmt, Terminator, lower};
 #[test]
 fn lowers_m1_sum_program_to_cfg_mir() {
     let src = "\
-fn main(env: Env) {
+fn main() {
     mut total := 0
     for i in 0..10 {
         total += i
     }
-    env.out.print(\"sum is {total}\")
+    print(\"sum is {total}\")
 }
 ";
     let sema = check(src);

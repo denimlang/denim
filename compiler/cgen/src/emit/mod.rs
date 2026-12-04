@@ -9,6 +9,7 @@ mod list_helpers;
 mod liveness;
 mod rc_sync;
 mod rvalue;
+mod std_rt;
 mod stmt;
 mod types;
 
@@ -21,6 +22,7 @@ use proto_sema::{ConstId, FnId, IntKind, StructId};
 
 use crate::c_ast::{
     CExpr, CFile, CFn, CFnProto, CGlobal, CInit, CStmt, CType, CTypedef, RuntimeHelper,
+    StdRuntimeHelper,
 };
 
 use self::liveness::{collect_live_locals, collect_reachable_fns};
@@ -38,11 +40,15 @@ pub(super) struct Emitter<'a> {
     pub(super) needs_alloc_fn: bool,
     pub(super) needs_realloc_fn: bool,
     pub(super) needs_free_fn: bool,
+    pub(super) needs_errno_h: bool,
     pub(super) needs_stdlib_h: bool,
     pub(super) needs_stddef_h: bool,
     pub(super) needs_stdio_h: bool,
     pub(super) needs_inttypes_h: bool,
     pub(super) needs_string_h: bool,
+    pub(super) needs_cap_context: bool,
+    pub(super) needs_argv: bool,
+    pub(super) std_helpers: BTreeSet<StdRuntimeHelper>,
     pub(super) forward_decls: Vec<String>,
     pub(super) declared_forward_decls: HashSet<String>,
     pub(super) typedefs: Vec<CTypedef>,
@@ -70,16 +76,32 @@ impl<'a> Emitter<'a> {
         let fn_c_names = mir
             .functions
             .iter()
-            .map(|f| match f.owner {
-                Some(TypeOwner::Struct(sid)) => {
-                    let tname = &mir.structs[sid.0].name;
-                    format!("proto_fn_{}{tname}_{}{}", tname.len(), f.name.len(), f.name)
+            .map(|f| {
+                let pkg_pfx = f
+                    .pkg
+                    .as_deref()
+                    .map_or_else(String::new, |p| format!("{p}_"));
+                match f.owner {
+                    Some(TypeOwner::Struct(sid)) => {
+                        let tname = &mir.structs[sid.0].name;
+                        format!(
+                            "proto_fn_{pkg_pfx}{}{tname}_{}{}",
+                            tname.len(),
+                            f.name.len(),
+                            f.name
+                        )
+                    }
+                    Some(TypeOwner::Enum(eid)) => {
+                        let tname = &mir.enums[eid.0].name;
+                        format!(
+                            "proto_fn_{pkg_pfx}{}{tname}_{}{}",
+                            tname.len(),
+                            f.name.len(),
+                            f.name
+                        )
+                    }
+                    None => format!("proto_fn_{pkg_pfx}{}", f.name),
                 }
-                Some(TypeOwner::Enum(eid)) => {
-                    let tname = &mir.enums[eid.0].name;
-                    format!("proto_fn_{}{tname}_{}{}", tname.len(), f.name.len(), f.name)
-                }
-                None => format!("proto_fn_{}", f.name),
             })
             .collect();
         let const_c_names = mir
@@ -99,11 +121,15 @@ impl<'a> Emitter<'a> {
             needs_alloc_fn: false,
             needs_realloc_fn: false,
             needs_free_fn: false,
+            needs_errno_h: false,
             needs_stdlib_h: false,
             needs_stddef_h: false,
             needs_stdio_h: false,
             needs_inttypes_h: false,
             needs_string_h: false,
+            needs_cap_context: false,
+            needs_argv: false,
+            std_helpers: BTreeSet::new(),
             forward_decls: Vec::new(),
             declared_forward_decls: HashSet::new(),
             typedefs: Vec::new(),
@@ -185,6 +211,7 @@ impl<'a> Emitter<'a> {
         }
 
         CFile {
+            needs_errno_h: self.needs_errno_h,
             needs_stddef_h: self.needs_stddef_h,
             needs_string_h: self.needs_string_h,
             needs_inttypes_h: self.needs_inttypes_h,
@@ -194,6 +221,9 @@ impl<'a> Emitter<'a> {
             needs_alloc_fn: self.needs_alloc_fn,
             needs_realloc_fn: self.needs_realloc_fn,
             needs_free_fn: self.needs_free_fn,
+            needs_cap_context: self.needs_cap_context,
+            needs_argv: self.needs_argv,
+            std_helpers: self.std_helpers,
             helpers: self.helpers,
             forward_decls: self.forward_decls,
             typedefs: self.typedefs,
@@ -271,11 +301,26 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_c_main_wrapper(&mut self, entry_id: FnId) -> CFn {
-        let entry = &self.mir.functions[entry_id.0];
+        let entry_ret = self.mir.functions[entry_id.0].return_type.clone();
         let entry_name = self.fn_c_names[entry_id.0].clone();
-        let entry_is_void = entry.return_type == MirType::Void;
-        let entry_has_env = !entry.params.is_empty();
         let mut body = Vec::new();
+
+        // 0. Initialize per-package capability context & argv view if used.
+        if self.needs_cap_context {
+            body.push(CStmt::Expr(CExpr::Call {
+                callee: "proto_rt_ctx_init".to_string(),
+                args: Vec::new(),
+            }));
+        }
+        if self.needs_argv {
+            body.push(CStmt::Expr(CExpr::Call {
+                callee: "proto_rt_argv_init".to_string(),
+                args: vec![
+                    CExpr::Ident("argc".to_string()),
+                    CExpr::Ident("argv".to_string()),
+                ],
+            }));
+        }
 
         // 1. Initialize top-level synchronized globals in declaration order.
         for g in &self.mir.globals {
@@ -290,25 +335,11 @@ impl<'a> Emitter<'a> {
             });
         }
 
-        // 2. Call user `main`.
-        let args = if !entry_has_env {
-            Vec::new()
-        } else {
-            let env_ty = self.lower_type(&MirType::Env);
-            body.push(CStmt::VarDecl {
-                name: "env".to_string(),
-                ty: env_ty,
-                init: CInit::Zero,
-            });
-            vec![CExpr::Ident("env".to_string())]
-        };
-
+        // 2. Call user `main` (void, int, or Result[void, E]).
         let call = CExpr::Call {
             callee: entry_name,
-            args,
+            args: Vec::new(),
         };
-
-        // Check whether any global needs dropping (collect in reverse declaration order).
         let global_drops: Vec<(String, MirType)> = self
             .mir
             .globals
@@ -317,29 +348,52 @@ impl<'a> Emitter<'a> {
             .filter(|g| self.mir.needs_drop(&g.ty))
             .map(|g| (self.global_c_names[g.id.0].clone(), g.ty.clone()))
             .collect();
-
         let any_alloc = self.needs_alloc_fn || self.needs_realloc_fn || self.needs_free_fn;
-        let has_post_work = !global_drops.is_empty() || any_alloc;
+        let has_post_work =
+            !global_drops.is_empty() || any_alloc || self.needs_cap_context || self.needs_argv;
 
-        if entry_is_void {
-            body.push(CStmt::Expr(call));
-        } else if has_post_work {
-            body.push(CStmt::VarDecl {
-                name: "proto_exit".to_string(),
-                ty: CType::CInt,
-                init: CInit::Expr(CExpr::CastToCInt(Box::new(call))),
-            });
-        } else {
-            body.push(CStmt::Return(Some(call)));
-            return main_c_fn(body);
+        let mut exit_var: Option<String> = None;
+        match &entry_ret {
+            MirType::Void => {
+                body.push(CStmt::Expr(call));
+            }
+            MirType::Result { err, .. } => {
+                self.emit_main_result_call(&entry_ret, err, call, &mut body);
+                exit_var = Some("proto_exit".to_string());
+            }
+            _ => {
+                if has_post_work {
+                    body.push(CStmt::VarDecl {
+                        name: "proto_exit".to_string(),
+                        ty: CType::CInt,
+                        init: CInit::Expr(CExpr::CastToCInt(Box::new(call))),
+                    });
+                    exit_var = Some("proto_exit".to_string());
+                } else {
+                    body.push(CStmt::Return(Some(CExpr::CastToCInt(Box::new(call)))));
+                    return main_c_fn(body, self.needs_argv);
+                }
+            }
         }
 
-        // 3. Drop top-level globals in reverse order BEFORE the leak check.
+        // 3. Drop top-level globals & clean up runtime context/argv BEFORE leak check.
         for (gname, gty) in global_drops {
             let drop_fn = self.ensure_drop_helper(&gty);
             body.push(CStmt::Expr(CExpr::Call {
                 callee: drop_fn,
                 args: vec![CExpr::AddrOf(Box::new(CExpr::Ident(gname)))],
+            }));
+        }
+        if self.needs_cap_context {
+            body.push(CStmt::Expr(CExpr::Call {
+                callee: "proto_rt_ctx_cleanup".to_string(),
+                args: Vec::new(),
+            }));
+        }
+        if self.needs_argv {
+            body.push(CStmt::Expr(CExpr::Call {
+                callee: "proto_rt_argv_cleanup".to_string(),
+                args: Vec::new(),
             }));
         }
 
@@ -348,13 +402,57 @@ impl<'a> Emitter<'a> {
             body.push(CStmt::LeakCheckExit);
         }
 
-        if entry_is_void {
-            body.push(CStmt::Return(Some(CExpr::IntLit(0, IntKind::Int))));
+        if let Some(ev) = exit_var {
+            body.push(CStmt::Return(Some(CExpr::Ident(ev))));
         } else {
-            body.push(CStmt::Return(Some(CExpr::Ident("proto_exit".to_string()))));
+            body.push(CStmt::Return(Some(CExpr::IntLit(0, IntKind::Int))));
         }
 
-        main_c_fn(body)
+        main_c_fn(body, self.needs_argv)
+    }
+
+    fn emit_main_result_call(
+        &mut self,
+        entry_ret: &MirType,
+        err: &MirType,
+        call: CExpr,
+        body: &mut Vec<CStmt>,
+    ) {
+        let res_c_ty = self.lower_type(entry_ret);
+        body.push(CStmt::VarDecl {
+            name: "proto_res".to_string(),
+            ty: res_c_ty,
+            init: CInit::Expr(call),
+        });
+        body.push(CStmt::VarDecl {
+            name: "proto_exit".to_string(),
+            ty: CType::CInt,
+            init: CInit::Expr(CExpr::IntLit(0, IntKind::I32)),
+        });
+        let mut err_body = Vec::new();
+        self.emit_main_err_print(err, "proto_res", &mut err_body);
+        err_body.push(CStmt::Assign {
+            lhs: CExpr::Ident("proto_exit".to_string()),
+            rhs: CExpr::IntLit(1, IntKind::I32),
+        });
+        body.push(CStmt::If {
+            cond: CExpr::Cmp {
+                op: crate::c_ast::CCmpOp::NotEq,
+                lhs: Box::new(field_access(CExpr::Ident("proto_res".to_string()), "tag")),
+                rhs: Box::new(CExpr::IntLit(0, IntKind::U8)),
+            },
+            then_body: err_body,
+            else_body: Vec::new(),
+        });
+        if self.mir.needs_drop(entry_ret) {
+            let drop_fn = self.ensure_drop_helper(entry_ret);
+            body.push(CStmt::Expr(CExpr::Call {
+                callee: drop_fn,
+                args: vec![CExpr::AddrOf(Box::new(CExpr::Ident(
+                    "proto_res".to_string(),
+                )))],
+            }));
+        }
     }
 
     fn emit_fn(&mut self, f: &MirFn) -> CFn {
@@ -518,12 +616,20 @@ impl<'a> Emitter<'a> {
     }
 }
 
-fn main_c_fn(body: Vec<CStmt>) -> CFn {
+fn main_c_fn(body: Vec<CStmt>, with_argv: bool) -> CFn {
+    let params = if with_argv {
+        vec![
+            ("argc".to_string(), CType::CInt),
+            ("argv".to_string(), CType::CharPtrPtr),
+        ]
+    } else {
+        Vec::new()
+    };
     CFn {
         is_static: false,
         is_inline: false,
         name: "main".to_string(),
-        params: Vec::new(),
+        params,
         ret: CType::CInt,
         locals: Vec::new(),
         unused_params: Vec::new(),
@@ -558,7 +664,11 @@ pub(super) fn zero_expr_for_type(ty: &CType) -> CExpr {
         CType::Bool => CExpr::BoolLit(false),
         CType::Int(k) => CExpr::IntLit(0, *k),
         CType::CInt | CType::Void | CType::Size => CExpr::IntLit(0, IntKind::Int),
-        CType::ConstCharPtr | CType::VoidPtr | CType::DropFnPtr | CType::Ptr(_) => {
+        CType::ConstCharPtr
+        | CType::CharPtrPtr
+        | CType::VoidPtr
+        | CType::DropFnPtr
+        | CType::Ptr(_) => {
             CExpr::Ident("NULL".to_string())
         }
         CType::Named(_) => CExpr::CompoundLit {

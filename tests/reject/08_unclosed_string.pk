@@ -1,5 +1,5 @@
 // error-line: 4
 // error-contains: unterminated
-fn main(env: Env) {
-    env.out.print("unterminated)
+fn main() {
+    print("unterminated)
 }

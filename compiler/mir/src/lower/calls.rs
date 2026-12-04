@@ -243,54 +243,66 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    pub(super) fn lower_print_call(&mut self, args: &[HirCallArg], hir_fn: &HirFn, check_term: bool) {
-        let parts = if let Some(arg) = args.first() {
-            self.lower_print_arg(&arg.value, hir_fn)
-        } else {
-            Vec::new()
-        };
-        if !check_term || !self.terminated {
-            self.emit(MirStmt::Print { parts });
+    pub(super) fn lower_print_parts(&mut self, parts: &[HirStringPart], hir_fn: &HirFn) {
+        let mut out = Vec::with_capacity(parts.len());
+        for (i, part) in parts.iter().enumerate() {
+            match part {
+                HirStringPart::Literal(s) => out.push(MirPrintPart::Literal(s.clone())),
+                HirStringPart::Expr(e) => {
+                    let op = self.lower_expr_operand(e, hir_fn);
+                    if self.terminated {
+                        return;
+                    }
+                    let later_mut = parts[i + 1..]
+                        .iter()
+                        .any(|p| matches!(p, HirStringPart::Expr(ne) if expr_may_mutate(ne)));
+                    let op = if later_mut {
+                        self.snapshot_operand_if_mutable_place(op)
+                    } else {
+                        op
+                    };
+                    out.push(MirPrintPart::Value {
+                        operand: op,
+                        ty: lower_type(&e.ty),
+                    });
+                }
+            }
+        }
+        if !self.terminated {
+            self.emit(MirStmt::Print { parts: out });
         }
     }
 
-    fn lower_print_arg(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Vec<MirPrintPart> {
-        match &expr.kind {
-            HirExprKind::StringLit(s) => vec![MirPrintPart::Literal(s.clone())],
-            HirExprKind::StringInterp(parts) => {
-                let mut out = Vec::with_capacity(parts.len());
-                for (i, part) in parts.iter().enumerate() {
-                    match part {
-                        HirStringPart::Literal(s) => out.push(MirPrintPart::Literal(s.clone())),
-                        HirStringPart::Expr(e) => {
-                            let op = self.lower_expr_operand(e, hir_fn);
-                            if self.terminated {
-                                return out;
-                            }
-                            let later_mut = parts[i + 1..].iter().any(|p| {
-                                matches!(p, HirStringPart::Expr(ne) if expr_may_mutate(ne))
-                            });
-                            let op = if later_mut {
-                                self.snapshot_operand_if_mutable_place(op)
-                            } else {
-                                op
-                            };
-                            out.push(MirPrintPart::Value {
-                                operand: op,
-                                ty: lower_type(&e.ty),
-                            });
-                        }
-                    }
+    pub(super) fn lower_std_intrinsic(
+        &mut self,
+        kind: proto_sema::StdIntrinsic,
+        args: &[HirCallArg],
+        dest: Place,
+        hir_fn: &HirFn,
+    ) {
+        let mut lowered = Vec::with_capacity(args.len());
+        for arg in args {
+            let op = match arg.mode {
+                ParamMode::Mut => {
+                    let p = self.lower_place(&arg.value, hir_fn);
+                    Operand::AddrOf(p)
                 }
-                out
+                ParamMode::Own => self.lower_expr_move(&arg.value, hir_fn),
+                ParamMode::Read => self.lower_expr_operand(&arg.value, hir_fn),
+            };
+            if self.terminated {
+                return;
             }
-            _ => {
-                let op = self.lower_expr_operand(expr, hir_fn);
-                vec![MirPrintPart::Value {
-                    operand: op,
-                    ty: lower_type(&expr.ty),
-                }]
-            }
+            lowered.push(op);
         }
+        let ret_ty = dest.ty.clone();
+        self.emit_assign(
+            dest,
+            crate::ir::Rvalue::StdIntrinsic {
+                kind,
+                args: lowered,
+                ret_ty,
+            },
+        );
     }
 }

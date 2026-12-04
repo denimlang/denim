@@ -7,12 +7,12 @@ fn rem(a: int, b: int) -> int {
     return a % b
 }
 
-fn main(env: Env) {
+fn main() {
     q1 := div(-7, 2)
     r1 := rem(-7, 2)
     q2 := div(7, -2)
     r2 := rem(7, -2)
     q3 := div(-7, -2)
     r3 := rem(-7, -2)
-    env.out.print("q1={q1} r1={r1} q2={q2} r2={r2} q3={q3} r3={r3}")
+    print("q1={q1} r1={r1} q2={q2} r2={r2} q3={q3} r3={r3}")
 }

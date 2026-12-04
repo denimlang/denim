@@ -7,12 +7,12 @@ fn set_first(mut v: []int, val: int) {
     v[0] = val
 }
 
-fn main(env: Env) {
+fn main() {
     mut a := [1, 2]
     mut b := [9, 8]
     mut v := a[0..2]
     swap_view(mut v, mut b)
     mut c := [5, 6]
     set_first(mut c, 77)
-    env.out.print("{v[0]} {a[0]} {c[0]}")
+    print("{v[0]} {a[0]} {c[0]}")
 }

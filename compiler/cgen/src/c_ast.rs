@@ -10,6 +10,7 @@ use proto_sema::IntKind;
 /// A complete C11 translation unit ready to be printed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CFile {
+    pub needs_errno_h: bool,
     pub needs_stddef_h: bool,
     pub needs_string_h: bool,
     pub needs_inttypes_h: bool,
@@ -19,6 +20,9 @@ pub struct CFile {
     pub needs_alloc_fn: bool,
     pub needs_realloc_fn: bool,
     pub needs_free_fn: bool,
+    pub needs_cap_context: bool,
+    pub needs_argv: bool,
+    pub std_helpers: BTreeSet<StdRuntimeHelper>,
     pub helpers: BTreeSet<RuntimeHelper>,
     pub forward_decls: Vec<String>,
     pub typedefs: Vec<CTypedef>,
@@ -32,6 +36,19 @@ pub struct CFile {
     pub eq_helpers: Vec<CFn>,
     pub prototypes: Vec<CFnProto>,
     pub functions: Vec<CFn>,
+}
+
+/// On-demand C11 helpers for M4a built-in `std` intrinsics (emitted only when called).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StdRuntimeHelper {
+    StreamWrite,
+    StreamRead,
+    StreamClose,
+    StreamDrop,
+    OsVar,
+    FsRead,
+    FsWrite,
+    SimFs,
 }
 
 /// On-demand `static inline void` runtime check helpers emitted only when referenced.
@@ -125,6 +142,7 @@ pub enum CType {
     Int(IntKind),
     Size,
     ConstCharPtr,
+    CharPtrPtr,
     VoidPtr,
     /// `void (*name)(void *)` destructor callback pointer for closures.
     DropFnPtr,
@@ -160,6 +178,10 @@ pub enum CStmt {
     },
     Return(Option<CExpr>),
     Printf {
+        fmt_parts: Vec<CFmtPart>,
+        args: Vec<CExpr>,
+    },
+    FprintfStderr {
         fmt_parts: Vec<CFmtPart>,
         args: Vec<CExpr>,
     },

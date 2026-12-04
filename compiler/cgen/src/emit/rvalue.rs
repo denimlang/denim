@@ -80,6 +80,9 @@ impl Emitter<'_> {
             | Rvalue::LockGet { .. }
             | Rvalue::AtomicAdd { .. }
             | Rvalue::LockReplace { .. } => self.emit_rc_or_sync_rvalue(f, rv, dest_ty, line),
+            Rvalue::StdIntrinsic { kind, args, ret_ty } => {
+                self.emit_std_intrinsic_rvalue(f, *kind, args, ret_ty)
+            }
             Rvalue::MakeClosure { .. } => self.emit_closure_rvalue(f, rv, line),
             Rvalue::ArrayLit { .. }
             | Rvalue::ArrayZero { .. }

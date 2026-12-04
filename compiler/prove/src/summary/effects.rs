@@ -40,6 +40,8 @@ pub fn find_mutated_value_params(func: &MirFn, env: &FnEnv<'_>) -> BTreeSet<MirL
                 | MirStmt::LoanStart { .. }
                 | MirStmt::LoanEnd(_)
                 | MirStmt::LiveEnd { .. }
+                | MirStmt::ContextPush { .. }
+                | MirStmt::ContextPop { .. }
                 | MirStmt::Drop { .. } => None,
             };
             if let Some(p) = written
@@ -257,6 +259,8 @@ pub(super) fn compute_mut_writes(
                 | MirStmt::LoanStart { .. }
                 | MirStmt::LoanEnd(_)
                 | MirStmt::LiveEnd { .. }
+                | MirStmt::ContextPush { .. }
+                | MirStmt::ContextPop { .. }
                 | MirStmt::Drop { .. } => {}
             }
         }

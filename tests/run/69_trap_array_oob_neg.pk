@@ -4,7 +4,7 @@ fn at(xs: [3]int, idx: int) -> int {
     return xs[idx]
 }
 
-fn main(env: Env) {
+fn main() {
     res := at([10, 20, 30], -1)
-    env.out.print("{res}")
+    print("{res}")
 }

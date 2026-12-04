@@ -1,5 +1,5 @@
 // error-line: 5
-// error-contains: `{...}` inside text only works in `env.out.print` and `panic` for now
+// error-contains: `{...}` inside text only works in `print` and `panic` for now
 fn main() {
     x := 42
     s := "val={x}"

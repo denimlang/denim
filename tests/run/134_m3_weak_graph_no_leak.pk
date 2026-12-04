@@ -9,7 +9,7 @@ fn no_weak() -> Option[weak Node] {
     return None
 }
 
-fn main(env: Env) {
+fn main() {
     mut w_check := no_weak()
     if true {
         child := ref Node{
@@ -37,7 +37,7 @@ fn main(env: Env) {
         }
         // Re-install back-pointer so destructor must tear down the cycle cleanly.
         child.back.set(Some(weak root))
-        env.out.print("alive={back_val} child={child.val} dead={false}")
+        print("alive={back_val} child={child.val} dead={false}")
     }
     // Outside the block, all strong refs are dropped; weak upgrade must return None.
     still_alive := switch w_check {

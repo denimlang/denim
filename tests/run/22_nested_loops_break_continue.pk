@@ -1,5 +1,5 @@
 // expect: total=18
-fn main(env: Env) {
+fn main() {
     mut total := 0
     for i in 0..4 {
         for j in 0..5 {
@@ -13,5 +13,5 @@ fn main(env: Env) {
         }
     }
     // inner loop runs for j in {0, 2, 3} => 3 times per i; sum(0..4)*3 = 6*3 = 18
-    env.out.print("total={total}")
+    print("total={total}")
 }

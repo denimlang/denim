@@ -7,7 +7,7 @@ fn check_val(x: int) -> int {
     return x
 }
 
-fn main(env: Env) {
+fn main() {
     res := check_val(-5)
-    env.out.print("{res}")
+    print("{res}")
 }

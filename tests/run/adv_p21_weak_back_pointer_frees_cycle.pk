@@ -5,11 +5,11 @@ struct Node {
     kids: [..]ref Node
 }
 fn no_parent() -> Option[weak Node] { return None }
-fn main(env: Env) {
+fn main() {
     kid := ref Node{val: 2, parent: Lock.new(no_parent()), kids: [..]ref Node{}}
     mut ks := [..]ref Node{}
     ks.push(kid.clone())
     root := ref Node{val: 1, parent: Lock.new(no_parent()), kids: ks}
     kid.parent.set(Some(weak root))
-    env.out.print("ok")
+    print("ok")
 }

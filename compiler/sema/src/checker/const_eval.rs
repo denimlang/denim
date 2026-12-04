@@ -288,8 +288,8 @@ impl<'a> Checker<'a> {
                     format!("`{}` cannot be stored in a `const`", self.type_name(ty)),
                     decl.name.span,
                 )
-                .with_note("capabilities like `Env` and `Out` are passed at runtime")
-                .with_fix("pass it as a parameter from `main(env: Env)`"),
+                .with_note("capabilities cannot be stored in `const`")
+                .with_fix("use the runtime context or pass the capability as a parameter"),
             );
         }
 
@@ -313,8 +313,8 @@ impl<'a> Checker<'a> {
                     format!("`{}` cannot be stored in a `const`", self.type_name(&ty)),
                     decl.name.span,
                 )
-                .with_note("capabilities like `Env` and `Out` are passed at runtime")
-                .with_fix("pass it as a parameter from `main(env: Env)`"),
+                .with_note("capabilities cannot be stored in `const`")
+                .with_fix("use the runtime context or pass the capability as a parameter"),
             );
         }
 

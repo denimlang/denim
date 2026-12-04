@@ -116,10 +116,10 @@ fn unused_helper(a: []int, i: int) -> int {
     return a[i]
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [1, 2, 3]
     for i in 0..arr.len {
-        env.out.print(\"{arr[i]}\")
+        print(\"{arr[i]}\")
     }
 }
 ";

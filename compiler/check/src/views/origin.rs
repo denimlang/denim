@@ -267,7 +267,11 @@ pub(super) fn rvalue_view_origin(
 ) -> Option<ViewOrigin> {
     match rv {
         Rvalue::Use(op) | Rvalue::OptionSome(op) => operand_view_origin(mir, func, op, origins),
-        Rvalue::OptionNone => Some(ViewOrigin::Param),
+        Rvalue::OptionNone
+        | Rvalue::StdIntrinsic {
+            kind: proto_mir::StdIntrinsic::OsArgs,
+            ..
+        } => Some(ViewOrigin::Param),
         Rvalue::ArrayToView { place, .. }
         | Rvalue::ListToView { place, .. }
         | Rvalue::Slice { place, .. }

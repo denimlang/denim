@@ -1,4 +1,4 @@
-//! Lowering built-in methods on lists, ARC refs/weaks, atomics, locks, and `env.out`.
+//! Lowering built-in methods on lists, ARC refs/weaks, atomics, and locks.
 
 use proto_sema::hir::{HirCallArg, HirExpr, HirFn, HirMethod};
 use proto_sema::{EnumId, Span};
@@ -150,9 +150,6 @@ impl FnBuilder<'_, '_> {
             }
             HirMethod::User(fid) => {
                 self.lower_user_method_expr(dest, receiver, fid, args, span, hir_fn);
-            }
-            HirMethod::OutPrint => {
-                self.lower_print_call(args, hir_fn, true);
             }
         }
     }

@@ -49,6 +49,9 @@ impl FnBuilder<'_, '_> {
             } => {
                 self.lower_with_stmt(*local, *mutable, value, body, hir_fn);
             }
+            HirStmtKind::WithContext { kind, value, body } => {
+                self.lower_with_context_stmt(*kind, value, body, hir_fn);
+            }
             HirStmtKind::Assert { is_test, cond } => {
                 self.lower_assert_stmt(*is_test, cond, stmt.span, hir_fn);
             }
@@ -332,6 +335,56 @@ impl FnBuilder<'_, '_> {
         );
     }
 
+    fn lower_with_context_stmt(
+        &mut self,
+        kind: proto_sema::CapKind,
+        value: &HirExpr,
+        body: &proto_sema::hir::HirBlock,
+        hir_fn: &HirFn,
+    ) {
+        self.defer_scopes.push(DeferScope {
+            cleanups: Vec::new(),
+        });
+        let target_place = self.lower_as_addressable_place(value, hir_fn);
+        if !self.terminated {
+            let slot_id = self.fresh_loan_id();
+            let is_named_place = matches!(
+                target_place.base,
+                crate::ir::PlaceBase::Local(id) | crate::ir::PlaceBase::Deref(id)
+                    if !self.locals[id.0].is_temp
+            );
+            if is_named_place {
+                let loan_id = self.fresh_loan_id();
+                let holder = self.alloc_temp_no_drop(MirType::Void);
+                self.emit(MirStmt::LoanStart {
+                    loan_id,
+                    holder,
+                    target: target_place.clone(),
+                    mutable: false,
+                    kind: LoanKind::With,
+                    span: value.span,
+                    line: self.current_line,
+                });
+                self.push_loan_end(loan_id);
+            }
+            self.emit(MirStmt::ContextPush {
+                kind,
+                value: Operand::Copy(target_place),
+                slot_id,
+            });
+            if let Some(scope) = self.defer_scopes.last_mut() {
+                scope.cleanups.push(ScopeCleanup::ContextPop(kind, slot_id));
+            }
+            for stmt in &body.stmts {
+                if self.terminated {
+                    break;
+                }
+                self.lower_stmt(stmt, hir_fn);
+            }
+        }
+        self.pop_and_run_scope(hir_fn);
+    }
+
     fn lower_assert_stmt(&mut self, is_test: bool, cond: &HirExpr, span: Span, hir_fn: &HirFn) {
         if is_test {
             let test_entry_bb = self.new_block();
@@ -407,12 +460,8 @@ impl FnBuilder<'_, '_> {
         self.current_span = expr.span;
         self.current_line = self.line_index.line_of(expr.span.start);
         match &expr.kind {
-            HirExprKind::MethodCall {
-                method: HirMethod::OutPrint,
-                args,
-                ..
-            } => {
-                self.lower_print_call(args, hir_fn, false);
+            HirExprKind::Print { parts } => {
+                self.lower_print_parts(parts, hir_fn);
             }
             HirExprKind::Call { callee, args } => {
                 self.lower_direct_call(None, *callee, args, expr.span, hir_fn);

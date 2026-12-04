@@ -1,0 +1,36 @@
+pub enum Error {
+    Io
+    Closed
+    Invalid
+}
+
+pub struct Stream {
+    fd: int
+    owned: bool
+}
+
+impl Stream {
+    pub fn write(self, data: string) -> Result[int, Error] {
+        return __rt_stream_write(self.fd, data)
+    }
+
+    pub fn read(self, mut buf: []u8) -> Result[int, Error] {
+        return __rt_stream_read(self.fd, mut buf)
+    }
+
+    pub fn close(own self) -> Result[void, Error] {
+        return __rt_stream_close(own self)
+    }
+}
+
+pub fn stdout() -> Stream {
+    return __rt_io_stdout()
+}
+
+pub fn stderr() -> Stream {
+    return __rt_io_stderr()
+}
+
+pub fn stdin() -> Stream {
+    return __rt_io_stdin()
+}

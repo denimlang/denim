@@ -17,10 +17,10 @@ fn trap(x: int) -> int {
     return x + 1
 }
 
-fn main(env: Env) {
+fn main() {
     a := add_int(20, 22)
     b := shl_int(3, 4)
     c := trap(99)
     o := OutBox{x: TRAP}
-    env.out.print("a={a} b={b} c={c} d={o.x}")
+    print("a={a} b={b} c={c} d={o.x}")
 }

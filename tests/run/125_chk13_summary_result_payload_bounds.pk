@@ -17,9 +17,9 @@ fn fetch_or_neg(xs: []int, target: int) -> Result[int, FindErr] {
     return Ok(xs[idx])
 }
 
-fn main(env: Env) {
+fn main() {
     arr := [10, 20, 30, 40]
     a := fetch_or_neg(arr, 30) or -1
     b := fetch_or_neg(arr, 99) or -1
-    env.out.print("found={a} miss={b}")
+    print("found={a} miss={b}")
 }

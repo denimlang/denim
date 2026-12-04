@@ -54,25 +54,22 @@ impl<'a> Checker<'a> {
 
     pub(super) fn check_main_signature(&mut self, fid: FnId, decl: &FnDecl) {
         let sig = self.fn_sigs[fid.0].clone();
-        let valid_params = sig.params.is_empty()
-            || (sig.params.len() == 1
-                && !sig.params[0].mutable
-                && (sig.params[0].ty == Type::Env || sig.params[0].ty.is_error()));
-
-        if !valid_params {
+        if !sig.params.is_empty() {
             self.errors.push(
-                SemaError::new(
-                    "`main` can only take no parameters or `env: Env`",
-                    decl.name.span,
-                )
-                .with_fix("write `fn main(env: Env)` or `fn main()`"),
+                SemaError::new("`main` takes no parameters", decl.name.span)
+                    .with_fix("write `fn main()` and use `os.args()` or `print(...)`"),
             );
         }
 
-        if !matches!(
-            sig.return_type,
+        let valid_ret = matches!(
+            &sig.return_type,
             Type::Void | Type::Int(IntKind::Int) | Type::Error
-        ) {
+        ) || matches!(
+            &sig.return_type,
+            Type::Result { ok, .. } if matches!(**ok, Type::Void | Type::Error)
+        );
+
+        if !valid_ret {
             self.errors.push(
                 SemaError::new(
                     format!(
@@ -83,7 +80,7 @@ impl<'a> Checker<'a> {
                         .as_ref()
                         .map_or(decl.name.span, |t| t.span),
                 )
-                .with_fix("remove the return type, or return `int`"),
+                .with_fix("use `fn main()`, `fn main() -> int`, or `fn main() -> Result[void, E]`"),
             );
         }
     }
@@ -138,6 +135,7 @@ impl<'a> Checker<'a> {
         HirFn {
             id: fid,
             vis: sig.vis,
+            pkg: sig.pkg,
             owner: sig.owner,
             name: sig.name,
             receiver: sig.receiver,
