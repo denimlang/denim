@@ -232,8 +232,8 @@ impl<'a> Checker<'a> {
                     })
                     .collect();
                 format!(
-                    "give explicit elements, e.g.:\n       {}",
-                    lines.join("\n       ")
+                    "give explicit elements, e.g.:\n  {}",
+                    lines.join("\n  ")
                 )
             };
             self.errors.push(
@@ -359,8 +359,8 @@ impl<'a> Checker<'a> {
                         })
                         .collect();
                     err = err.with_fix(format!(
-                        "give it one of:\n       {}",
-                        fix_lines.join("\n       ")
+                        "give it one of:\n  {}",
+                        fix_lines.join("\n  ")
                     ));
                 }
                 self.errors.push(err);

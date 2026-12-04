@@ -17,7 +17,7 @@ mod ownership;
 mod views;
 
 use proto_mir::{MirModule, Span};
-use proto_syntax::SyntaxError;
+use proto_syntax::{CodeFix, SyntaxError};
 
 /// A memory-model or contract-safety error reported by the checker kernel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +28,7 @@ pub struct CheckError {
     pub secondary: Option<(Span, String)>,
     pub note: Option<String>,
     pub fix: Option<String>,
+    pub code_fix: Option<CodeFix>,
 }
 
 impl CheckError {
@@ -40,6 +41,7 @@ impl CheckError {
             secondary: None,
             note: None,
             fix: None,
+            code_fix: None,
         }
     }
 
@@ -67,8 +69,16 @@ impl CheckError {
         self
     }
 
-    /// Converts to `proto_syntax::SyntaxError` for unified `codespan-reporting` rendering
-    /// (`┌─`, `│`, `= note:`, `= fix:`), matching `proto-syntax` and `proto-sema`.
+    #[must_use]
+    pub fn with_code_fix(mut self, span: Span, replacement: impl Into<String>) -> Self {
+        self.code_fix = Some(CodeFix {
+            span,
+            replacement: replacement.into(),
+        });
+        self
+    }
+
+    /// Converts to `proto_syntax::SyntaxError` for unified CNT-10 rendering.
     #[must_use]
     pub fn to_syntax_error(&self) -> SyntaxError {
         let mut diag = SyntaxError::new(self.message.clone(), self.span);
@@ -83,6 +93,9 @@ impl CheckError {
         }
         if let Some(ref fix) = self.fix {
             diag = diag.with_fix(fix.clone());
+        }
+        if let Some(ref cf) = self.code_fix {
+            diag = diag.with_code_fix(cf.span, cf.replacement.clone());
         }
         diag
     }
@@ -112,17 +125,24 @@ pub fn check_module(source: &str, mir: &mut MirModule) -> Vec<CheckError> {
     errors
 }
 
-/// Renders one `CheckError` using the shared `proto-syntax` diagnostic frame (`┌─`, `= fix:`).
+/// Renders one `CheckError` in full CNT-10 layout.
 #[must_use]
 pub fn render_error(file_name: &str, source: &str, err: &CheckError) -> String {
     proto_syntax::render_error(file_name, source, &err.to_syntax_error())
 }
 
-/// Renders all checker errors in source order using the shared diagnostic frame.
+/// Renders all checker errors in source order in full CNT-10 layout.
 #[must_use]
 pub fn render_errors(file_name: &str, source: &str, errors: &[CheckError]) -> String {
     let syntax_errs: Vec<SyntaxError> = errors.iter().map(CheckError::to_syntax_error).collect();
     proto_syntax::render_errors(file_name, source, &syntax_errs)
+}
+
+/// Renders all checker errors in source order in `--short` diff form.
+#[must_use]
+pub fn render_errors_short(file_name: &str, source: &str, errors: &[CheckError]) -> String {
+    let syntax_errs: Vec<SyntaxError> = errors.iter().map(CheckError::to_syntax_error).collect();
+    proto_syntax::render_errors_short(file_name, source, &syntax_errs)
 }
 
 /// Returns `span` if non-empty, otherwise falls back to the trimmed span of `line_no`.

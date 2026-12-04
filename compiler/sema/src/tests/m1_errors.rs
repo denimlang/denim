@@ -8,19 +8,16 @@ fn rejects_non_bool_conditions_and_wrong_not_operators() {
     assert_eq!(
         rendered,
         "\
-error: `if` condition must be `bool`, got `int`
-  ┌─ test.nk:2:8
-  │
-2 │     if x {
-  │        ^
-  │
-  = fix: write `if x != 0`
+test.nk:2:8: `if` condition must be `bool`, got `int`
+     2 │     if x {
+       │        ^
+   fix │ write `if x != 0`
 "
     );
 
     assert!(
         check_single_error("fn f(x: int) {\n    for x {\n    }\n}\n")
-            .contains("fix: write `for x != 0`")
+            .contains("fix │ write `for x != 0`")
     );
     assert!(
         check_single_error("fn f(x: int) {\n    _ := !x\n}\n")
@@ -28,7 +25,7 @@ error: `if` condition must be `bool`, got `int`
     );
     assert!(
         check_single_error("fn f(b: bool) {\n    _ := ~b\n}\n")
-            .contains("fix: write `!b` for boolean NOT")
+            .contains("fix │ write `!b` for boolean NOT")
     );
     assert!(
         check_single_error("fn main() {\n    _ := 1 == true\n}\n")
@@ -52,13 +49,10 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-error: `Point` has no method `double`, but a function `double(...)` exists
-  ┌─ test.nk:7:12
-  │
-7 │     _ := p.double()
-  │            ^^^^^^
-  │
-  = fix: write `double(p)`
+test.nk:7:12: `Point` has no method `double`, but a function `double(...)` exists
+     7 │     _ := p.double()
+       │            ^^^^^^
+   fix │ write `double(p)`
 "
     );
 }
@@ -75,14 +69,11 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-error: cannot create `Env` directly
-  ┌─ test.nk:2:10
-  │
-2 │     e := Env{}
-  │          ^^^^^
-  │
-  = code can only use capabilities it was handed
-  = fix: pass capabilities down from `main(env: Env)`
+test.nk:2:10: cannot create `Env` directly
+     2 │     e := Env{}
+       │          ^^^^^
+  note │ code can only use capabilities it was handed
+   fix │ pass capabilities down from `main(env: Env)`
 "
     );
 
@@ -95,7 +86,7 @@ error: cannot create `Env` directly
     // Invalid `main` signature
     assert!(
         check_single_error("fn main(x: int) {}\n")
-            .contains("fix: write `fn main(env: Env)` or `fn main()`")
+            .contains("fix │ write `fn main(env: Env)` or `fn main()`")
     );
     assert!(
         check_single_error("fn main() -> string {\n    return \"hi\"\n}\n")
@@ -109,7 +100,7 @@ error: cannot create `Env` directly
     );
     assert!(
         check_single_error("fn main(env: Env) {\n    env.out.write(\"hi\")\n}\n")
-            .contains("fix: write `env.out.print(...)`")
+            .contains("fix │ write `env.out.print(...)`")
     );
 }
 

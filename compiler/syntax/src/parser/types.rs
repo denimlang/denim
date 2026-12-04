@@ -38,8 +38,60 @@ impl Parser<'_> {
             _ => self.parse_special_type(),
         };
 
+        let result = result.map(|ty| self.check_unbuilt_type_rule(ty));
         self.leave_nesting();
         result
+    }
+
+    /// Detects decided-but-unbuilt rules in types (`int in 0..10`, `int >= lo`, M5 `CNT-02`)
+    /// and skips the rule tail cleanly so the surrounding declaration still parses.
+    #[inline(never)]
+    fn check_unbuilt_type_rule(&mut self, ty: TypeExpr) -> TypeExpr {
+        let starts_rule = matches!(
+            self.peek_kind(),
+            TokenKind::In
+                | TokenKind::Lt
+                | TokenKind::LtEq
+                | TokenKind::Gt
+                | TokenKind::GtEq
+                | TokenKind::EqEq
+                | TokenKind::BangEq
+        );
+        if !starts_rule {
+            return ty;
+        }
+        let mut rule_end = self.advance_span().end;
+        let mut depth = 0usize;
+        while !self.at_eof() {
+            match self.peek_kind() {
+                TokenKind::LParen | TokenKind::LBracket => {
+                    depth += 1;
+                    rule_end = self.advance_span().end;
+                }
+                TokenKind::RParen | TokenKind::RBracket => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    rule_end = self.advance_span().end;
+                }
+                TokenKind::Comma | TokenKind::LBrace | TokenKind::RBrace | TokenKind::Newline
+                    if depth == 0 =>
+                {
+                    break;
+                }
+                _ => {
+                    rule_end = self.advance_span().end;
+                }
+            }
+        }
+        let full_span = Span::new(ty.span.start, rule_end);
+        let text = self.slice(full_span).trim().to_string();
+        self.push_error(SyntaxError::new(
+            format!("`{text}` is not built yet (M5, CNT-02)"),
+            full_span,
+        ));
+        ty
     }
 
     #[inline(never)]
@@ -250,6 +302,15 @@ impl Parser<'_> {
                 "type argument list opened here",
             )?;
             let span = Span::new(ident.span.start, rbracket.end);
+            if ident.name == "Result"
+                && args.len() == 2
+                && matches!(&args[1].kind, TypeKind::Named(id) if id.name == "_")
+            {
+                self.push_error(SyntaxError::new(
+                    "`Result[T, _]` is not built yet (M4, TYP-14)",
+                    span,
+                ));
+            }
             Some(TypeExpr {
                 kind: TypeKind::Generic(Box::new(GenericType { name: ident, args })),
                 span,

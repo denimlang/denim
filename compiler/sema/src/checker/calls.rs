@@ -308,7 +308,8 @@ impl<'a> Checker<'a> {
                         "nothing can change when passing `None`, so remove `mut`",
                         arg.span,
                     )
-                    .with_fix("write `None`"),
+                    .with_fix("write `None`")
+                    .with_code_fix(arg.span, "None"),
                 );
             }
             let checked = self.check_expr(&arg.value, Some(&param.ty), ctx);
@@ -336,7 +337,8 @@ impl<'a> Checker<'a> {
                         arg.span,
                     )
                     .with_secondary(param.span, "parameter declared `mut` here")
-                    .with_fix(format!("write `mut {arg_text}`")),
+                    .with_fix(format!("write `mut {arg_text}`"))
+                    .with_code_fix(arg.span, format!("mut {arg_text}")),
                 );
             }
             let Type::Option(inner_view_ty) = &param.ty else {
@@ -383,7 +385,8 @@ impl<'a> Checker<'a> {
                             arg.span,
                         )
                         .with_secondary(param.span, "parameter declared `mut` here")
-                        .with_fix(format!("write `mut {arg_text}`")),
+                        .with_fix(format!("write `mut {arg_text}`"))
+                        .with_code_fix(arg.span, format!("mut {arg_text}")),
                     );
                 }
             }
@@ -398,7 +401,8 @@ impl<'a> Checker<'a> {
                             arg.span,
                         )
                         .with_secondary(param.span, "parameter is not `mut` here")
-                        .with_fix(format!("write `{arg_text}`")),
+                        .with_fix(format!("write `{arg_text}`"))
+                        .with_code_fix(arg.span, arg_text),
                     );
                 } else if arg.mode == ParamMode::Own {
                     self.errors.push(
@@ -410,7 +414,8 @@ impl<'a> Checker<'a> {
                             arg.span,
                         )
                         .with_secondary(param.span, "parameter is not `own` here")
-                        .with_fix(format!("write `{arg_text}`")),
+                        .with_fix(format!("write `{arg_text}`"))
+                        .with_code_fix(arg.span, arg_text),
                     );
                 }
             }
@@ -425,7 +430,8 @@ impl<'a> Checker<'a> {
                             arg.span,
                         )
                         .with_secondary(param.span, "parameter declared `own` here")
-                        .with_fix(format!("write `own {arg_text}`")),
+                        .with_fix(format!("write `own {arg_text}`"))
+                        .with_code_fix(arg.span, format!("own {arg_text}")),
                     );
                 }
             }
@@ -457,7 +463,8 @@ impl<'a> Checker<'a> {
                     arg.span,
                 )
                 .with_secondary(param.span, "parameter declared `own` here")
-                .with_fix(format!("write `own {arg_text}`")),
+                .with_fix(format!("write `own {arg_text}`"))
+                .with_code_fix(arg.span, format!("own {arg_text}")),
             );
         }
         if let Type::Fn {

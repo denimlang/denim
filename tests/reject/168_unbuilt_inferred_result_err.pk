@@ -1,0 +1,5 @@
+// error-line: 3
+// error-contains: `Result[T, _]` is not built yet (M4, TYP-14)
+fn load() -> Result[int, _] {
+    return Ok(1)
+}

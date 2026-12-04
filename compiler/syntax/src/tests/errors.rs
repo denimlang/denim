@@ -1,5 +1,7 @@
 use crate::ast::Item;
-use crate::{DiagnosticKind, Span, SyntaxError, parse, render_error, render_errors};
+use crate::{
+    DiagnosticKind, Span, SyntaxError, parse, render_error, render_error_short, render_errors,
+};
 
 use super::{parse_ok, parse_single_error_rendered};
 
@@ -129,14 +131,15 @@ fn diagnostic_kinds_render_only_error_and_hint_never_warning() {
 
     let rendered_hint = render_error("test.pk", src, &hint);
     assert!(
-        rendered_hint.starts_with("hint: `count_lines` always returns a value in `0..=t.len`"),
+        rendered_hint
+            .starts_with("test.pk:1:1: hint: `count_lines` always returns a value in `0..=t.len`"),
         "expected `hint:` prefix:\n{rendered_hint}"
     );
     assert!(
         !rendered_hint.contains("warning:") && !rendered_hint.contains("help:"),
         "must never emit `warning:` or `help:`:\n{rendered_hint}"
     );
-    assert!(rendered_hint.contains("fix: write `-> int in 0..=t.len` so callers can use it"));
+    assert!(rendered_hint.contains("fix │ write `-> int in 0..=t.len` so callers can use it"));
 
     let err = SyntaxError::new("`read` may read past the end of `buf`", Span::new(0, 14))
         .with_known("pos < buf.len (line 9)")
@@ -145,11 +148,16 @@ fn diagnostic_kinds_render_only_error_and_hint_never_warning() {
     assert!(err.is_error());
     assert!(!err.is_hint());
     let rendered_err = render_error("test.pk", src, &err);
-    assert!(rendered_err.starts_with("error: "));
-    assert!(rendered_err.contains("= known: pos < buf.len (line 9)"));
-    assert!(rendered_err.contains("= missing: pos + n < buf.len"));
     assert!(
-        rendered_err.contains("= fix: if pos + n >= buf.len { return Err(ParseError.Short) }")
+        rendered_err.starts_with("test.pk:1:1: `read` may read past the end of `buf`"),
+        "location must come first with no `error:` prefix:\n{rendered_err}"
+    );
+    assert!(!rendered_err.contains("error:"));
+    assert!(!rendered_err.contains("┌─"));
+    assert!(rendered_err.contains("known │ pos < buf.len (line 9)"));
+    assert!(rendered_err.contains("missing │ pos + n < buf.len"));
+    assert!(
+        rendered_err.contains("fix │ if pos + n >= buf.len { return Err(ParseError.Short) }")
     );
 }
 
@@ -201,8 +209,95 @@ fn parses_typed_local_error_with_clear_fix() {
         err.contains("local variables do not take a type"),
         "{err}"
     );
-    assert!(err.contains("fix: write `o := Some(9)`"), "{err}");
+    assert!(err.contains("fix │ write `o := Some(9)`"), "{err}");
 
     let err_mut = parse_single_error_rendered("fn f() {\n    mut n: int = 1\n}\n");
-    assert!(err_mut.contains("fix: write `mut n := 1`"), "{err_mut}");
+    assert!(err_mut.contains("fix │ write `mut n := 1`"), "{err_mut}");
+}
+
+#[test]
+fn cnt10_full_and_short_diff_layout_with_secondary_and_code_fix() {
+    let mut lines: Vec<&str> = vec!["// pad"; 12];
+    lines[5] = "    top := alloc_item()";
+    lines[11] = "    best: top,";
+    let src = format!("{}\n", lines.join("\n"));
+    let line6_off = src.find("top := alloc_item()").expect("line 6");
+    let line12_top = src.rfind("top").expect("line 12 top");
+
+    let err = SyntaxError::new(
+        "`top` cannot leave the arena block",
+        Span::new(line12_top, line12_top + 3),
+    )
+    .with_secondary(Span::new(line6_off, line6_off + 3), "allocated in the arena")
+    .with_code_fix(
+        Span::new(line12_top, line12_top + 3),
+        "top.clone_in(mem.heap)",
+    );
+
+    let full = render_error("app.pk", &src, &err);
+    assert_eq!(
+        full,
+        "\
+app.pk:12:11: `top` cannot leave the arena block
+    12 │     best: top,
+       │           ^^^ allocated in the arena on line 6
+   fix │     best: top.clone_in(mem.heap),
+"
+    );
+
+    let short = render_error_short("app.pk", &src, &err);
+    assert_eq!(
+        short,
+        "\
+app.pk:12:11: `top` cannot leave the arena block (allocated in the arena on line 6)
+  - best: top,
+  + best: top.clone_in(mem.heap),
+"
+    );
+}
+
+#[test]
+fn decided_but_unbuilt_syntax_reports_clear_milestone_messages() {
+    let alloc_none = parse_single_error_rendered("fn f() {\n    with Alloc.none { x := 1 }\n}\n");
+    assert!(
+        alloc_none.contains("`with Alloc.none` is not built yet (M4, CAP-05)"),
+        "{alloc_none}"
+    );
+
+    let with_kind = parse_single_error_rendered("fn f(c: Clock) {\n    with Clock(c) { tick() }\n}\n");
+    assert!(
+        with_kind.contains("`with Kind(value)` is not built yet (M4, CAP-04)"),
+        "{with_kind}"
+    );
+
+    let type_range = parse_single_error_rendered("fn f(x: int in 0..10) -> int {\n    return x\n}\n");
+    assert!(
+        type_range.contains("`int in 0..10` is not built yet (M5, CNT-02)"),
+        "{type_range}"
+    );
+
+    let type_cmp = parse_single_error_rendered("fn f(lo: int, hi: int >= lo) -> int {\n    return hi\n}\n");
+    assert!(
+        type_cmp.contains("`int >= lo` is not built yet (M5, CNT-02)"),
+        "{type_cmp}"
+    );
+
+    let inferred_err =
+        parse_single_error_rendered("fn f() -> Result[int, _] {\n    return Ok(1)\n}\n");
+    assert!(
+        inferred_err.contains("`Result[T, _]` is not built yet (M4, TYP-14)"),
+        "{inferred_err}"
+    );
+
+    for lit in ["1.5", "1e-3", "1e3", "0x1.8p4", "0x1p-2"] {
+        let src = format!("fn f() {{\n    x := {lit}\n}}\n");
+        let err = parse_single_error_rendered(&src);
+        assert!(
+            err.contains("float literals are not built yet (M6, TYP-21)"),
+            "expected float error for `{lit}`:\n{err}"
+        );
+    }
+
+    // Ranges like `0..10` and `0..=10` must NOT be misread as floats.
+    let _ = parse_ok("fn f() {\n    for i in 0..10 {\n        _ := i\n    }\n    for j in 0..=5 {\n        _ := j\n    }\n}\n");
 }

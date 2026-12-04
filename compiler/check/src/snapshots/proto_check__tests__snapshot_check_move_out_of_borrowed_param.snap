@@ -2,12 +2,7 @@
 source: compiler/check/src/tests.rs
 expression: rendered
 ---
-error: cannot move out of borrowed parameter `xs`
-  ┌─ test.pk:6:12
-  │
-5 │ fn bad(xs: [..]int) -> int {
-  │        ----------- parameter is borrowed (not `own`) here
-6 │     return consume(own xs)
-  │            ^^^^^^^^^^^^^^^
-  │
-  = fix: mark the parameter `own xs` or call `xs.clone()`
+test.pk:6:12: cannot move out of borrowed parameter `xs`
+     6 │     return consume(own xs)
+       │            ^^^^^^^^^^^^^^^ parameter is borrowed (not `own`) on line 5
+   fix │ mark the parameter `own xs` or call `xs.clone()`

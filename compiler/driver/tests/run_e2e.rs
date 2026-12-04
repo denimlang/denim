@@ -119,7 +119,7 @@ fn main(env: Env) {
     assert!(exec_out.status.success());
     assert_eq!(String::from_utf8_lossy(&exec_out.stdout), "20 2\n");
 
-    // 3. `proto report` lists unproved checks in the `check:` error frame.
+    // 3. `proto report` lists unproved checks in the CNT-10 layout.
     let report_out = Command::new(env!("CARGO_BIN_EXE_proto"))
         .arg("report")
         .arg(&src_path)
@@ -132,9 +132,8 @@ fn main(env: Env) {
     );
     let report_stdout = String::from_utf8_lossy(&report_out.stdout);
     assert!(
-        report_stdout.contains("check: `a[idx]` runs at runtime")
-            && report_stdout.contains("sample.pk:2:12")
-            && report_stdout.contains("= missing: idx >= 0, and idx < a.len")
+        report_stdout.contains("sample.pk:2:12: `a[idx]` runs at runtime")
+            && report_stdout.contains("missing │ idx >= 0, and idx < a.len")
             && report_stdout.contains("sample.pk: 3 checks, 2 proved, 1 runs at runtime"),
         "unexpected proto report output:\n{report_stdout}"
     );
@@ -180,16 +179,12 @@ fn main() {
     assert_eq!(
         String::from_utf8_lossy(&full.stdout),
         "\
-check: `xs[i]` runs at runtime
-  ┌─ s13.pk:3:16
-  │
-2 │     if i <= xs.len {
-3 │         return xs[i]
-  │                ^^^^^ `i` could be negative, or equal to `xs.len`
-  │
-  = known:   i <= xs.len   (line 2)
-  = missing: i >= 0, and i < xs.len
-  = fix:     if i >= 0 && i < xs.len {
+s13.pk:3:16: `xs[i]` runs at runtime
+      3 │         return xs[i]
+        │                ^^^^^ `i` could be negative, or equal to `xs.len`
+  known │ i <= xs.len (line 2)
+missing │ i >= 0, and i < xs.len
+    fix │ if i >= 0 && i < xs.len {
 
 s13.pk: 1 check, 0 proved, 1 runs at runtime
 "
@@ -222,17 +217,12 @@ details: proto report s13.pk:3:16
     assert_eq!(
         String::from_utf8_lossy(&single.stdout),
         "\
-check: `xs[i]` runs at runtime
-  ┌─ s13.pk:3:16
-  │
-2 │     if i <= xs.len {
-3 │         return xs[i]
-  │                ^^^^^ `i` could be negative, or equal to `xs.len`
-  │
-  = known:   i <= xs.len   (line 2)
-  = missing: i >= 0, and i < xs.len
-  = fix:     if i >= 0 && i < xs.len {
-
+s13.pk:3:16: `xs[i]` runs at runtime
+      3 │         return xs[i]
+        │                ^^^^^ `i` could be negative, or equal to `xs.len`
+  known │ i <= xs.len (line 2)
+missing │ i >= 0, and i < xs.len
+    fix │ if i >= 0 && i < xs.len {
 "
     );
 
@@ -282,7 +272,7 @@ fn main() {
         "expected plural summary:\n{multi_full_out}"
     );
     assert!(
-        multi_full_out.contains("= fix:     if b != 0 {"),
+        multi_full_out.contains("    fix │ if b != 0 {"),
         "expected obvious fix for div-by-zero:\n{multi_full_out}"
     );
 
@@ -321,8 +311,8 @@ fn main() {
     );
     let add_single_out = String::from_utf8_lossy(&add_single.stdout);
     assert!(
-        add_single_out.contains("check: `a + b` runs at runtime")
-            && !add_single_out.contains("= fix:"),
+        add_single_out.contains("multi.pk:2:12: `a + b` runs at runtime")
+            && !add_single_out.contains("fix │"),
         "unbounded overflow should omit fix:\n{add_single_out}"
     );
 
@@ -364,16 +354,12 @@ fn main(env: Env) {
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "\
-check: `a[i]` runs at runtime
-  ┌─ loop_idx.pk:7:25
-  │
-6 │         i = n * 2
-7 │         env.out.print(\"{a[i]}\")
-  │                         ^^^^ `i` could be past the end (`>= 4`)
-  │
-  = known:   i in 0..=10   (line 6)
-  = missing: i < 4
-  = fix:     if i < 4 {
+loop_idx.pk:7:25: `a[i]` runs at runtime
+      7 │         env.out.print(\"{a[i]}\")
+        │                         ^^^^ `i` could be past the end (`>= 4`)
+  known │ i in 0..=10 (line 6)
+missing │ i < 4
+    fix │ if i < 4 {
 
 loop_idx.pk: 4 checks, 3 proved, 1 runs at runtime
 "
@@ -850,6 +836,72 @@ fn proto_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
             "cache must keep at most one binary per source file after edit `{tag}`"
         );
     }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_short_flag_renders_diff_form_for_check_build_and_run() {
+    let dir = std::env::temp_dir().join(format!(
+        "proto-driver-short-flag-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+
+    let src_path = dir.join("bad.pk");
+    let src = "\
+fn inc(mut x: int) {
+    x += 1
+}
+fn main() {
+    mut n := 0
+    inc(n)
+}
+";
+    fs::write(&src_path, src).expect("write bad.pk");
+
+    for subcmd in ["check", "build", "run"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+            .current_dir(&dir)
+            .args([subcmd, "--short", "bad.pk"])
+            .output()
+            .expect("invoke proto with --short");
+        assert!(
+            !out.status.success(),
+            "`proto {subcmd} --short` should fail on bad.pk"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stderr,
+            "\
+bad.pk:6:9: `inc` changes its argument `x`, so mark it `mut` here (parameter declared `mut` on line 1)
+  - inc(n)
+  + inc(mut n)
+",
+            "unexpected `proto {subcmd} --short` output"
+        );
+    }
+
+    // Verify `env.only` keeps the ordinary unknown-method error (rejected, not deferred).
+    let env_only_path = dir.join("env_only.pk");
+    fs::write(
+        &env_only_path,
+        "fn main(env: Env) {\n    _ := env.only()\n}\n",
+    )
+    .expect("write env_only.pk");
+    let env_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .current_dir(&dir)
+        .args(["check", "env_only.pk"])
+        .output()
+        .expect("invoke proto check env_only.pk");
+    assert!(!env_out.status.success());
+    let env_stderr = String::from_utf8_lossy(&env_out.stderr);
+    assert!(
+        env_stderr.contains("`Env` has no method `only`")
+            && !env_stderr.contains("is not built yet"),
+        "expected ordinary unknown-method error for `env.only`:\n{env_stderr}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

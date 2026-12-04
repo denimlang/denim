@@ -2,12 +2,7 @@
 source: compiler/check/src/tests.rs
 expression: rendered
 ---
-error: use of moved value `a`
-  ┌─ test.pk:9:10
-  │
-8 │     _ := consume(own a)
-  │          -------------- moved on line 8
-9 │     _ := a.len
-  │          ^^^^^ `a` was already moved
-  │
-  = fix: call `a.clone()` before moving it, or do not use `a` after line 8
+test.pk:9:10: use of moved value `a`
+     9 │     _ := a.len
+       │          ^^^^^ `a` was already moved; moved on line 8
+   fix │ call `a.clone()` before moving it, or do not use `a` after line 8

@@ -18,6 +18,10 @@ impl Lexer<'_> {
             }
         }
 
+        if self.try_lex_float(start, radix, digits_start) {
+            return;
+        }
+
         let digits_str = &self.source[digits_start..self.pos];
         let span = Span::new(start, self.pos);
 
@@ -72,6 +76,138 @@ impl Lexer<'_> {
             }
         }
         (10, self.pos)
+    }
+
+    /// Detects decided-but-unbuilt float literals (`1.5`, `1e-3`, `0x1.8p4`, M6 `TYP-21`)
+    /// without touching ranges (`0..10`), field/method access (`1.foo`), or bad int digits (`123abc`).
+    fn try_lex_float(&mut self, start: usize, radix: u32, digits_start: usize) -> bool {
+        let raw = &self.source[digits_start..self.pos];
+        if raw.is_empty() || raw.bytes().all(|b| b == b'_') {
+            return false;
+        }
+
+        let is_float = match radix {
+            10 => self.try_finish_dec_float(raw),
+            16 => self.try_finish_hex_float(raw),
+            _ => false,
+        };
+        if !is_float {
+            return false;
+        }
+
+        let span = Span::new(start, self.pos);
+        self.errors.push(SyntaxError::new(
+            "float literals are not built yet (M6, TYP-21)",
+            span,
+        ));
+        self.at_line_start = false;
+        self.tokens.push(Token::new(TokenKind::IntLit(0), span));
+        true
+    }
+
+    fn try_finish_dec_float(&mut self, raw: &str) -> bool {
+        // Case 1: `1.5`, `1.5e-3` (dot followed by a digit, never `..`).
+        if raw.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+            && self.peek() == Some(b'.')
+            && self.peek_at(1).is_some_and(|b| b.is_ascii_digit())
+        {
+            self.pos += 1;
+            self.eat_digits_and_underscores(10);
+            if matches!(self.peek(), Some(b'e' | b'E')) {
+                self.eat_float_exponent();
+            }
+            return true;
+        }
+
+        // Case 2: `1e3` or `1e-3` (digits followed by `e`/`E`).
+        let Some(exp_idx) = raw.bytes().position(|b| matches!(b, b'e' | b'E')) else {
+            return false;
+        };
+        if exp_idx == 0 || !raw[..exp_idx].bytes().all(|b| b.is_ascii_digit() || b == b'_') {
+            return false;
+        }
+        let after_exp = &raw[exp_idx + 1..];
+        if after_exp.is_empty() {
+            // `1e-3` / `1e+3`: sign sits right after `self.pos`.
+            if matches!(self.peek(), Some(b'+' | b'-'))
+                && self.peek_at(1).is_some_and(|b| b.is_ascii_digit())
+            {
+                self.pos += 1;
+                self.eat_digits_and_underscores(10);
+                return true;
+            }
+            return false;
+        }
+        after_exp.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+            && after_exp.bytes().any(|b| b.is_ascii_digit())
+    }
+
+    fn try_finish_hex_float(&mut self, raw: &str) -> bool {
+        // Case 1: `0x1.8p4` / `0x1.8` (dot followed by a hex digit, never `..`).
+        if raw.bytes().all(|b| b.is_ascii_hexdigit() || b == b'_')
+            && self.peek() == Some(b'.')
+            && self.peek_at(1).is_some_and(|b| b.is_ascii_hexdigit())
+        {
+            self.pos += 1;
+            self.eat_digits_and_underscores(16);
+            if matches!(self.peek(), Some(b'p' | b'P')) {
+                self.eat_float_exponent();
+            }
+            return true;
+        }
+
+        // Case 2: `0x1p4` / `0x1p-4`.
+        let Some(exp_idx) = raw.bytes().position(|b| matches!(b, b'p' | b'P')) else {
+            return false;
+        };
+        if exp_idx == 0
+            || !raw[..exp_idx]
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b'_')
+        {
+            return false;
+        }
+        let after_exp = &raw[exp_idx + 1..];
+        if after_exp.is_empty() {
+            if matches!(self.peek(), Some(b'+' | b'-'))
+                && self.peek_at(1).is_some_and(|b| b.is_ascii_digit())
+            {
+                self.pos += 1;
+                self.eat_digits_and_underscores(10);
+                return true;
+            }
+            return false;
+        }
+        after_exp.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+            && after_exp.bytes().any(|b| b.is_ascii_digit())
+    }
+
+    fn eat_digits_and_underscores(&mut self, radix: u32) {
+        while let Some(b) = self.peek() {
+            let ok = if radix == 16 {
+                b.is_ascii_hexdigit() || b == b'_'
+            } else {
+                b.is_ascii_digit() || b == b'_'
+            };
+            if ok {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn eat_float_exponent(&mut self) {
+        let saved = self.pos;
+        self.pos += 1; // skip `e`/`E`/`p`/`P`
+        if matches!(self.peek(), Some(b'+' | b'-')) {
+            self.pos += 1;
+        }
+        if self.peek().is_some_and(|b| b.is_ascii_digit()) {
+            self.eat_digits_and_underscores(10);
+        } else {
+            self.pos = saved;
+        }
     }
 
     fn report_bad_int_digit(&mut self, ch: char, radix: u32, span: Span) {

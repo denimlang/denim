@@ -2,13 +2,8 @@
 source: compiler/check/src/tests.rs
 expression: rendered
 ---
-error: cannot both read and mutate `s` in the same call
-   ┌─ test.pk:15:10
-   │
-15 │     _ := s.grow(s.xs)
-   │          ^      ---- also read here
-   │          │       
-   │          mutated here
-   │
-   = one writer per place keeps views and references valid
-   = fix: copy what you need into a local first, or pass two different places
+test.pk:15:10: cannot both read and mutate `s` in the same call
+    15 │     _ := s.grow(s.xs)
+       │          ^ mutated here; also read here
+  note │ one writer per place keeps views and references valid
+   fix │ copy what you need into a local first, or pass two different places

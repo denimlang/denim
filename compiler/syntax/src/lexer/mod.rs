@@ -248,12 +248,14 @@ impl<'a> Lexer<'a> {
     fn lex_delimiter_or_punct(&mut self, b: u8, start: usize) -> bool {
         match b {
             b';' => {
+                let semi_span = Span::new(start, self.pos);
                 self.errors.push(
                     SyntaxError::new(
                         "semicolons are not used; statements end at the end of the line",
-                        Span::new(start, self.pos),
+                        semi_span,
                     )
-                    .with_fix("remove `;`"),
+                    .with_fix("remove `;`")
+                    .with_code_fix(semi_span, ""),
                 );
             }
             b'?' => self.push(TokenKind::Question, start),

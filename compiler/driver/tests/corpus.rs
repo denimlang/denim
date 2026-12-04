@@ -710,9 +710,13 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
             ));
         }
         if is_check_err {
-            if !rendered.contains("┌─") || rendered.contains("--> ") || rendered.contains("::: ") {
+            if !rendered.contains(" │ ")
+                || rendered.contains("┌─")
+                || rendered.contains("--> ")
+                || rendered.contains("::: ")
+            {
                 violations.push(format!(
-                    "{}: check diagnostic did not use shared `┌─` frame:\n{rendered}",
+                    "{}: check diagnostic did not use CNT-10 `│` frame:\n{rendered}",
                     path.display()
                 ));
             }

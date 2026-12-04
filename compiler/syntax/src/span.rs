@@ -1,10 +1,6 @@
-//! Source spans, structured syntax diagnostics, and `codespan-reporting` rendering.
+//! Source spans and structured syntax diagnostics.
 
 use std::fmt;
-
-use codespan_reporting::diagnostic::{Diagnostic, Label};
-use codespan_reporting::files::SimpleFile;
-use codespan_reporting::term::{self, Config};
 
 /// A half-open byte range `[start, end)` in a source file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -37,11 +33,11 @@ impl Span {
     }
 }
 
-/// Message kinds rendered by proto-lang's unified diagnostic frame (`contracts.md` §5).
+/// Message kinds rendered by proto-lang's unified diagnostic frame (`contracts.md` CNT-10).
 ///
 /// Warnings do not exist: compiler diagnostics are either [`Error`](Self::Error) (stops the
 /// build) or [`Hint`](Self::Hint) (an optional invitation). `proto report` reuses the exact
-/// same frame with [`Check`](Self::Check) (`check:`).
+/// same frame with [`Check`](Self::Check).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DiagnosticKind {
     #[default]
@@ -51,7 +47,7 @@ pub enum DiagnosticKind {
 }
 
 impl DiagnosticKind {
-    /// Returns the lowercase prefix printed before the message (`"error"`, `"hint"`, or `"check"`).
+    /// Returns the lowercase kind name (`"error"`, `"hint"`, or `"check"`).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -70,6 +66,13 @@ pub struct SafeFix {
     pub description: String,
 }
 
+/// A single-line code replacement rendered directly as the corrected line under `fix │`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeFix {
+    pub span: Span,
+    pub replacement: String,
+}
+
 /// A lexing or parsing diagnostic with source spans, optional context notes, and a suggested fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxError {
@@ -80,6 +83,7 @@ pub struct SyntaxError {
     pub secondary: Option<(Span, String)>,
     pub notes: Vec<String>,
     pub fix: Option<String>,
+    pub code_fix: Option<CodeFix>,
     pub safe_fix: Option<SafeFix>,
 }
 
@@ -95,6 +99,7 @@ impl SyntaxError {
             secondary: None,
             notes: Vec::new(),
             fix: None,
+            code_fix: None,
             safe_fix: None,
         }
     }
@@ -110,11 +115,12 @@ impl SyntaxError {
             secondary: None,
             notes: Vec::new(),
             fix: None,
+            code_fix: None,
             safe_fix: None,
         }
     }
 
-    /// Creates a proof-report runtime check diagnostic (`check:`) at `span`.
+    /// Creates a proof-report runtime check diagnostic at `span`.
     #[must_use]
     pub fn check(message: impl Into<String>, span: Span) -> Self {
         Self {
@@ -125,6 +131,7 @@ impl SyntaxError {
             secondary: None,
             notes: Vec::new(),
             fix: None,
+            code_fix: None,
             safe_fix: None,
         }
     }
@@ -141,14 +148,14 @@ impl SyntaxError {
         matches!(self.kind, DiagnosticKind::Hint)
     }
 
-    /// Attaches a primary label message displayed under the caret.
+    /// Attaches a primary label message displayed beside the carets.
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
     }
 
-    /// Attaches a secondary label (for example, pointing to an unclosed opener).
+    /// Attaches a secondary location rendered as a short inline label (never a second frame).
     #[must_use]
     pub fn with_secondary(mut self, span: Span, label: impl Into<String>) -> Self {
         self.secondary = Some((span, label.into()));
@@ -162,24 +169,34 @@ impl SyntaxError {
         self
     }
 
-    /// Appends a `known:` fact line (`contracts.md` §5).
+    /// Appends a `known:` fact line (`contracts.md` CNT-10).
     #[must_use]
     pub fn with_known(mut self, known: impl Into<String>) -> Self {
         self.notes.push(format!("known: {}", known.into()));
         self
     }
 
-    /// Appends a `missing:` fact line (`contracts.md` §5).
+    /// Appends a `missing:` fact line (`contracts.md` CNT-10).
     #[must_use]
     pub fn with_missing(mut self, missing: impl Into<String>) -> Self {
         self.notes.push(format!("missing: {}", missing.into()));
         self
     }
 
-    /// Attaches a `fix:` suggestion line containing concrete code.
+    /// Attaches a prose `fix` suggestion line (used when no single-line code edit applies).
     #[must_use]
     pub fn with_fix(mut self, fix: impl Into<String>) -> Self {
         self.fix = Some(fix.into());
+        self
+    }
+
+    /// Attaches a single-line code edit shown as the corrected source line under `fix │`.
+    #[must_use]
+    pub fn with_code_fix(mut self, span: Span, replacement: impl Into<String>) -> Self {
+        self.code_fix = Some(CodeFix {
+            span,
+            replacement: replacement.into(),
+        });
         self
     }
 
@@ -198,48 +215,15 @@ impl SyntaxError {
         });
         self
     }
-
-    /// Converts this diagnostic into a `codespan-reporting` diagnostic.
-    ///
-    /// Note: `DiagnosticKind::Hint` maps onto `Diagnostic::help()` internally and is
-    /// prefixed with `hint:` during rendering in [`render_errors`].
-    #[must_use]
-    pub fn to_diagnostic(&self, file_id: ()) -> Diagnostic<()> {
-        let mut primary = Label::primary(file_id, self.span.start..self.span.end);
-        if let Some(label) = &self.label {
-            primary = primary.with_message(label);
-        }
-
-        let mut labels = vec![primary];
-        if let Some((sec_span, sec_msg)) = &self.secondary {
-            labels.push(
-                Label::secondary(file_id, sec_span.start..sec_span.end).with_message(sec_msg),
-            );
-        }
-
-        let mut notes = self.notes.clone();
-        if let Some(fix) = &self.fix {
-            if matches!(self.kind, DiagnosticKind::Check) {
-                notes.push(format!("fix:     {fix}"));
-            } else {
-                notes.push(format!("fix: {fix}"));
-            }
-        }
-
-        let diag = match self.kind {
-            DiagnosticKind::Error => Diagnostic::error(),
-            DiagnosticKind::Hint | DiagnosticKind::Check => Diagnostic::help(),
-        };
-
-        diag.with_message(&self.message)
-            .with_labels(labels)
-            .with_notes(notes)
-    }
 }
 
 impl fmt::Display for SyntaxError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.kind.as_str(), self.message)?;
+        if matches!(self.kind, DiagnosticKind::Hint) {
+            write!(f, "hint: {}", self.message)?;
+        } else {
+            write!(f, "{}", self.message)?;
+        }
         for note in &self.notes {
             write!(f, "\n  {note}")?;
         }
@@ -251,53 +235,3 @@ impl fmt::Display for SyntaxError {
 }
 
 impl std::error::Error for SyntaxError {}
-
-/// Renders a single syntax diagnostic with `file:line:col`, source line, carets, and `fix:`.
-#[must_use]
-pub fn render_error(file_name: &str, source: &str, error: &SyntaxError) -> String {
-    render_errors(file_name, source, std::slice::from_ref(error))
-}
-
-/// Renders all syntax diagnostics in source order using `codespan-reporting` (plain text, no ANSI colors).
-#[must_use]
-pub fn render_errors(file_name: &str, source: &str, errors: &[SyntaxError]) -> String {
-    let mut sorted: Vec<&SyntaxError> = errors.iter().collect();
-    sorted.sort_by_key(|e| (e.span.start, e.span.end));
-
-    let file = SimpleFile::new(file_name, source);
-    let default_config = Config::default();
-    let check_config = Config {
-        before_label_lines: 1,
-        ..Config::default()
-    };
-    let mut out = String::new();
-    for error in sorted {
-        let diag = error.to_diagnostic(());
-        match error.kind {
-            DiagnosticKind::Error => {
-                let _ = term::emit_to_string(&mut out, &default_config, &file, &diag);
-            }
-            DiagnosticKind::Hint => {
-                let mut buf = String::new();
-                let _ = term::emit_to_string(&mut buf, &default_config, &file, &diag);
-                if let Some(rest) = buf.strip_prefix("help") {
-                    out.push_str("hint");
-                    out.push_str(rest);
-                } else {
-                    out.push_str(&buf);
-                }
-            }
-            DiagnosticKind::Check => {
-                let mut buf = String::new();
-                let _ = term::emit_to_string(&mut buf, &check_config, &file, &diag);
-                if let Some(rest) = buf.strip_prefix("help") {
-                    out.push_str("check");
-                    out.push_str(rest);
-                } else {
-                    out.push_str(&buf);
-                }
-            }
-        }
-    }
-    out
-}

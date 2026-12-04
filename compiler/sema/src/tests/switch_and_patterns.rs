@@ -152,7 +152,7 @@ fn main() {
         "unexpected error:\n{err_local}"
     );
     assert!(
-        err_local.contains("fix: name it `_`"),
+        err_local.contains("fix │     _ := 42"),
         "missing fix:\n{err_local}"
     );
 
@@ -184,7 +184,7 @@ fn f(x: Option[int]) -> int {
         "unexpected error:\n{err_switch_bind}"
     );
     assert!(
-        err_switch_bind.contains("fix: name it `_`"),
+        err_switch_bind.contains("fix │     case Some(_): 1"),
         "missing fix:\n{err_switch_bind}"
     );
 
@@ -203,7 +203,7 @@ fn f(r: Result[int, string]) -> int {
         "unexpected error:\n{err_or_bind}"
     );
     assert!(
-        err_or_bind.contains("fix: name it `_`"),
+        err_or_bind.contains("fix │     v := r or _ {"),
         "missing fix:\n{err_or_bind}"
     );
 }
@@ -232,7 +232,7 @@ fn area(s: Shape) -> int {
         "unexpected error:\n{err_arity}"
     );
     assert!(
-        err_arity.contains("fix: write `Shape.Rect(_, _)`"),
+        err_arity.contains("fix │ write `Shape.Rect(_, _)`"),
         "missing real-code fix:\n{err_arity}"
     );
     assert!(

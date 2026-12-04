@@ -17,14 +17,14 @@ fn sema_hints_render_as_hint_and_never_warning() {
 
     let rendered = render_error("test.pk", src, &hint);
     assert!(
-        rendered.starts_with("hint: `count_lines` always returns a value in `0..=t.len`"),
+        rendered.starts_with("test.pk:1:1: hint: `count_lines` always returns a value in `0..=t.len`"),
         "expected `hint:` prefix:\n{rendered}"
     );
     assert!(
         !rendered.contains("warning:") && !rendered.contains("help:"),
         "must never emit `warning:` or `help:`:\n{rendered}"
     );
-    assert!(rendered.contains("= fix: write `-> int in 0..=t.len` so callers can use it"));
+    assert!(rendered.contains("fix │ write `-> int in 0..=t.len` so callers can use it"));
 }
 
 #[test]
@@ -79,13 +79,10 @@ fn string_interp_outside_print_or_panic_follows_contract_voice() {
     assert_eq!(
         rendered,
         "\
-error: `{...}` inside text only works in `env.out.print` and `panic` for now
-  ┌─ test.nk:3:10
-  │
-3 │     s := \"val={x}\"
-  │          ^^^^^^^^^ cannot build formatted text into a value yet
-  │
-  = fix: pass it directly to `env.out.print(\"val={x}\")` or `panic(\"val={x}\")`
+test.nk:3:10: `{...}` inside text only works in `env.out.print` and `panic` for now
+     3 │     s := \"val={x}\"
+       │          ^^^^^^^^^ cannot build formatted text into a value yet
+   fix │ pass it directly to `env.out.print(\"val={x}\")` or `panic(\"val={x}\")`
 "
     );
 }
@@ -111,15 +108,12 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-error: `mode` has no value
-  ┌─ test.nk:9:10
-  │
-9 │     s := S{}
-  │          ^^^ `mode` is a `Mode`, and a `Mode` has no empty value
-  │
-  = fix: give it one of:
-           S{ mode: Mode.Fast }
-           S{ mode: Mode.Slow }
+test.nk:9:10: `mode` has no value
+     9 │     s := S{}
+       │          ^^^ `mode` is a `Mode`, and a `Mode` has no empty value
+   fix │ give it one of:
+       │   S{ mode: Mode.Fast }
+       │   S{ mode: Mode.Slow }
 "
     );
 
@@ -159,7 +153,7 @@ fn main() {
 }
 ",
     );
-    assert!(arr.contains("error: `[2]S{}` has no empty value"), "{arr}");
+    assert!(arr.contains("test.nk:9:11: `[2]S{}` has no empty value"), "{arr}");
     assert!(
         arr.contains("[S{ mode: Mode.Fast }, S{ mode: Mode.Fast }]"),
         "{arr}"
@@ -376,7 +370,7 @@ fn shape_area(o: Option[Shape]) -> int {
         "fn run(f: mut fn()) { f() }\nfn main() {\n    mut x := 0\n    run(() => { x = 9 })\n    _ := x\n}\n",
     );
     assert!(
-        closure_fix.contains("write `mut () => { x = 9 }`")
+        closure_fix.contains("fix │     run(mut () => { x = 9 })")
             && !closure_fix.contains("mut (...) => ..."),
         "{closure_fix}"
     );

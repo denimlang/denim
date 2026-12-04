@@ -1,12 +1,12 @@
-//! Semantic diagnostics rendered with `proto-syntax`'s `codespan-reporting` formatter.
+//! Semantic diagnostics rendered with `proto-syntax`'s CNT-10 formatter.
 
 use std::fmt;
 
-use proto_syntax::{DiagnosticKind, SafeFix, Span, SyntaxError};
+use proto_syntax::{CodeFix, DiagnosticKind, SafeFix, Span, SyntaxError};
 
-/// A name-resolution or type-checking diagnostic with `codespan-reporting` metadata and a `fix:` line.
+/// A name-resolution or type-checking diagnostic with source span, notes, and a suggested fix.
 ///
-/// Only two kinds exist (`contracts.md` §5): [`DiagnosticKind::Error`] and [`DiagnosticKind::Hint`].
+/// Only two kinds exist (`contracts.md` CNT-10): [`DiagnosticKind::Error`] and [`DiagnosticKind::Hint`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemaError {
     pub kind: DiagnosticKind,
@@ -16,6 +16,7 @@ pub struct SemaError {
     pub secondary: Option<(Span, String)>,
     pub notes: Vec<String>,
     pub fix: Option<String>,
+    pub code_fix: Option<CodeFix>,
     pub safe_fix: Option<SafeFix>,
 }
 
@@ -31,6 +32,7 @@ impl SemaError {
             secondary: None,
             notes: Vec::new(),
             fix: None,
+            code_fix: None,
             safe_fix: None,
         }
     }
@@ -46,6 +48,7 @@ impl SemaError {
             secondary: None,
             notes: Vec::new(),
             fix: None,
+            code_fix: None,
             safe_fix: None,
         }
     }
@@ -100,6 +103,16 @@ impl SemaError {
         self
     }
 
+    /// Attaches a single-line code replacement rendered as the corrected line under `fix │`.
+    #[must_use]
+    pub fn with_code_fix(mut self, span: Span, replacement: impl Into<String>) -> Self {
+        self.code_fix = Some(CodeFix {
+            span,
+            replacement: replacement.into(),
+        });
+        self
+    }
+
     #[must_use]
     pub fn with_safe_fix(
         mut self,
@@ -115,7 +128,7 @@ impl SemaError {
         self
     }
 
-    /// Converts to `proto_syntax::SyntaxError` for unified `codespan-reporting` rendering.
+    /// Converts to `proto_syntax::SyntaxError` for unified rendering.
     #[must_use]
     pub fn to_syntax_error(&self) -> SyntaxError {
         SyntaxError {
@@ -126,6 +139,7 @@ impl SemaError {
             secondary: self.secondary.clone(),
             notes: self.notes.clone(),
             fix: self.fix.clone(),
+            code_fix: self.code_fix.clone(),
             safe_fix: self.safe_fix.clone(),
         }
     }
@@ -141,6 +155,7 @@ impl From<SyntaxError> for SemaError {
             secondary: err.secondary,
             notes: err.notes,
             fix: err.fix,
+            code_fix: err.code_fix,
             safe_fix: err.safe_fix,
         }
     }
@@ -148,7 +163,11 @@ impl From<SyntaxError> for SemaError {
 
 impl fmt::Display for SemaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.kind.as_str(), self.message)?;
+        if matches!(self.kind, DiagnosticKind::Hint) {
+            write!(f, "hint: {}", self.message)?;
+        } else {
+            write!(f, "{}", self.message)?;
+        }
         for note in &self.notes {
             write!(f, "\n  {note}")?;
         }
@@ -161,15 +180,28 @@ impl fmt::Display for SemaError {
 
 impl std::error::Error for SemaError {}
 
-/// Renders a single semantic error using `codespan-reporting` (`file:line:col`, caret, `fix:`).
+/// Renders a single semantic error in full CNT-10 layout.
 #[must_use]
 pub fn render_error(file_name: &str, source: &str, error: &SemaError) -> String {
     render_errors(file_name, source, std::slice::from_ref(error))
 }
 
-/// Renders all semantic errors in source order using `codespan-reporting`.
+/// Renders all semantic errors in source order in full CNT-10 layout.
 #[must_use]
 pub fn render_errors(file_name: &str, source: &str, errors: &[SemaError]) -> String {
     let syntax_errors: Vec<SyntaxError> = errors.iter().map(SemaError::to_syntax_error).collect();
     proto_syntax::render_errors(file_name, source, &syntax_errors)
+}
+
+/// Renders a single semantic error in `--short` diff form.
+#[must_use]
+pub fn render_error_short(file_name: &str, source: &str, error: &SemaError) -> String {
+    render_errors_short(file_name, source, std::slice::from_ref(error))
+}
+
+/// Renders all semantic errors in source order in `--short` diff form.
+#[must_use]
+pub fn render_errors_short(file_name: &str, source: &str, errors: &[SemaError]) -> String {
+    let syntax_errors: Vec<SyntaxError> = errors.iter().map(SemaError::to_syntax_error).collect();
+    proto_syntax::render_errors_short(file_name, source, &syntax_errors)
 }

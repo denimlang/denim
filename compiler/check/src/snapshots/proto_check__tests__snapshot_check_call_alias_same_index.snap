@@ -2,12 +2,7 @@
 source: compiler/check/src/tests.rs
 expression: rendered
 ---
-error: cannot pass the same index of `a` twice while mutating
-  ┌─ test.pk:9:18
-  │
-9 │         swap_int(mut a[i], mut a[i])
-  │                  ^^^^^^^^  -------- same index used here
-  │                  │          
-  │                  first use of this index
-  │
-  = fix: pass two different indices
+test.pk:9:18: cannot pass the same index of `a` twice while mutating
+     9 │         swap_int(mut a[i], mut a[i])
+       │                  ^^^^^^^^ first use of this index; same index used here
+   fix │ pass two different indices

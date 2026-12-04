@@ -16,10 +16,10 @@ usage: proto <command> [args]
 
 commands:
   new     create a package
-  build   compile a source file (`proto build file.pk [-o out]`)
-  run     build and run a source file (`proto run file.pk`)
+  build   compile a source file (`proto build [--short] file.pk [-o out]`)
+  run     build and run a source file (`proto run [--short] file.pk`)
   test    run tests (--sim runs under the simulator)
-  check   type-check and prove a source file (`proto check file.pk`)
+  check   type-check and prove a source file (`proto check [--short] file.pk`)
   report  list unproved runtime checks (`proto report [--short] file.pk[:line:col]`)
   fmt     format source files (`proto fmt file.pk ...`)
   fix     apply safe single-option fixes (`proto fix file.pk ...`)
@@ -37,20 +37,8 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("build") => cmd_build(&args[1..]),
-        Some("run") => {
-            let Some(path) = args.get(1) else {
-                eprintln!("proto run: missing source file\n\nusage: proto run <file.pk>");
-                return ExitCode::from(2);
-            };
-            cmd_run(Path::new(path))
-        }
-        Some("check") => {
-            let Some(path) = args.get(1) else {
-                eprintln!("proto check: missing source file\n\nusage: proto check <file.pk>");
-                return ExitCode::from(2);
-            };
-            cmd_check(Path::new(path))
-        }
+        Some("run") => cmd_run(&args[1..]),
+        Some("check") => cmd_check(&args[1..]),
         Some("report") => cmd_report(&args[1..]),
         Some("fmt") => cmd_fmt(&args[1..]),
         Some("fix") => cmd_fix(&args[1..]),
@@ -71,23 +59,25 @@ struct ProvedModule {
     counts: ProofCounts,
 }
 
-fn check_and_prove(file_name: &str, source: &str) -> Result<ProvedModule, String> {
+fn check_and_prove(file_name: &str, source: &str, short_mode: bool) -> Result<ProvedModule, String> {
     let checked = proto_sema::check(source);
     if !checked.errors.is_empty() {
-        return Err(proto_sema::render_errors(
-            file_name,
-            source,
-            &checked.errors,
-        ));
+        let rendered = if short_mode {
+            proto_sema::render_errors_short(file_name, source, &checked.errors)
+        } else {
+            proto_sema::render_errors(file_name, source, &checked.errors)
+        };
+        return Err(rendered);
     }
     let mut mir = proto_mir::lower(file_name, source, &checked.module);
     let check_errors = proto_check::check_module(source, &mut mir);
     if !check_errors.is_empty() {
-        return Err(proto_check::render_errors(
-            file_name,
-            source,
-            &check_errors,
-        ));
+        let rendered = if short_mode {
+            proto_check::render_errors_short(file_name, source, &check_errors)
+        } else {
+            proto_check::render_errors(file_name, source, &check_errors)
+        };
+        return Err(rendered);
     }
     let summary = proto_prove::prove_module(&mut mir);
     let counts = summary.reachable_counts(&mir);
@@ -98,12 +88,21 @@ fn check_and_prove(file_name: &str, source: &str) -> Result<ProvedModule, String
     })
 }
 
-fn compile_source_to_c(file_name: &str, source: &str) -> Result<(String, ProofCounts), String> {
-    let mut proved = check_and_prove(file_name, source)?;
+fn compile_source_to_c(
+    file_name: &str,
+    source: &str,
+    short_mode: bool,
+) -> Result<(String, ProofCounts), String> {
+    let mut proved = check_and_prove(file_name, source, short_mode)?;
     if proved.mir.entry_fn.is_none() {
-        return Err(format!(
-            "error: `{file_name}` has no `main` function\n  = fix: add `fn main(env: Env) {{ ... }}`\n"
-        ));
+        let msg = if short_mode {
+            format!("{file_name}:1:1: no `main` function\n  fix: add `fn main(env: Env) {{ ... }}`\n")
+        } else {
+            format!(
+                "{file_name}:1:1: no `main` function\n   fix │ add `fn main(env: Env) {{ ... }}`\n"
+            )
+        };
+        return Err(msg);
     }
     proto_lower::lower_module(
         &mut proved.mir,
@@ -183,22 +182,58 @@ fn entry_to_check_diagnostic(source: &str, entry: &CheckReportEntry) -> SyntaxEr
             .known
             .iter()
             .map(|k| match k.line {
-                Some(line) => format!("{}   (line {line})", k.text),
+                Some(line) => format!("{} (line {line})", k.text),
                 None => k.text.clone(),
             })
             .collect();
-        diag = diag.with_note(format!("known:   {}", formatted.join(", ")));
+        diag = diag.with_known(formatted.join(", "));
     }
     if let Some(missing) = &entry.missing {
-        diag = diag.with_note(format!("missing: {missing}"));
+        diag = diag.with_missing(missing.clone());
     }
     if !entry.fixes.is_empty() {
-        diag = diag.with_fix(entry.fixes.join("\n         "));
+        diag = diag.with_fix(entry.fixes.join("\n"));
     }
     diag
 }
 
-fn cmd_check(path: &Path) -> ExitCode {
+fn parse_single_file_args<'a>(
+    cmd: &str,
+    usage: &str,
+    args: &'a [String],
+) -> Result<(&'a str, bool), ExitCode> {
+    let mut short_mode = false;
+    let mut file_arg: Option<&'a str> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--short" => short_mode = true,
+            a if a.starts_with('-') => {
+                eprintln!("{cmd}: unknown flag `{a}`\n\nusage: {usage}");
+                return Err(ExitCode::from(2));
+            }
+            a if file_arg.is_none() => file_arg = Some(a),
+            other => {
+                eprintln!("{cmd}: unexpected argument `{other}`\n\nusage: {usage}");
+                return Err(ExitCode::from(2));
+            }
+        }
+    }
+    match file_arg {
+        Some(f) => Ok((f, short_mode)),
+        None => {
+            eprintln!("{cmd}: missing source file\n\nusage: {usage}");
+            Err(ExitCode::from(2))
+        }
+    }
+}
+
+fn cmd_check(args: &[String]) -> ExitCode {
+    let (raw_path, short_mode) =
+        match parse_single_file_args("proto check", "proto check [--short] <file.pk>", args) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+    let path = Path::new(raw_path);
     let source = match fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -207,7 +242,7 @@ fn cmd_check(path: &Path) -> ExitCode {
         }
     };
     let file_name = path.display().to_string();
-    let proved = match check_and_prove(&file_name, &source) {
+    let proved = match check_and_prove(&file_name, &source, short_mode) {
         Ok(p) => p,
         Err(diag) => {
             eprint!("{diag}");
@@ -261,7 +296,7 @@ fn cmd_report(args: &[String]) -> ExitCode {
         }
     };
     let display_name = display_target(path);
-    let proved = match check_and_prove(&display_name, &source) {
+    let proved = match check_and_prove(&display_name, &source, false) {
         Ok(p) => p,
         Err(diag) => {
             eprint!("{diag}");
@@ -306,6 +341,7 @@ fn cmd_report(args: &[String]) -> ExitCode {
             .map(|(e, _, _)| entry_to_check_diagnostic(&source, e))
             .collect();
         print!("{}", proto_syntax::render_errors(&display_name, &source, &diags));
+        println!();
     }
     println!("{display_name}: {}", format_counts(proved.counts));
     ExitCode::SUCCESS
@@ -358,32 +394,41 @@ fn print_short_report(
 }
 
 fn cmd_build(args: &[String]) -> ExitCode {
+    let mut short_mode = false;
     let mut src_arg: Option<&str> = None;
     let mut out_arg: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--short" => {
+                short_mode = true;
+                i += 1;
+            }
             "-o" => {
                 let Some(out) = args.get(i + 1) else {
-                    eprintln!("proto build: missing output path after `-o`\n\nusage: proto build <file.pk> [-o <out>]");
+                    eprintln!("proto build: missing output path after `-o`\n\nusage: proto build [--short] <file.pk> [-o <out>]");
                     return ExitCode::from(2);
                 };
                 out_arg = Some(PathBuf::from(out));
                 i += 2;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("proto build: unknown flag `{a}`\n\nusage: proto build [--short] <file.pk> [-o <out>]");
+                return ExitCode::from(2);
             }
             arg if src_arg.is_none() => {
                 src_arg = Some(arg);
                 i += 1;
             }
             other => {
-                eprintln!("proto build: unexpected argument `{other}`\n\nusage: proto build <file.pk> [-o <out>]");
+                eprintln!("proto build: unexpected argument `{other}`\n\nusage: proto build [--short] <file.pk> [-o <out>]");
                 return ExitCode::from(2);
             }
         }
     }
 
     let Some(src_str) = src_arg else {
-        eprintln!("proto build: missing source file\n\nusage: proto build <file.pk> [-o <out>]");
+        eprintln!("proto build: missing source file\n\nusage: proto build [--short] <file.pk> [-o <out>]");
         return ExitCode::from(2);
     };
     let path = Path::new(src_str);
@@ -400,7 +445,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
         }
     };
     let file_name = display_target(path);
-    let (c_source, counts) = match compile_source_to_c(&file_name, &source) {
+    let (c_source, counts) = match compile_source_to_c(&file_name, &source, short_mode) {
         Ok(res) => res,
         Err(diag) => {
             eprint!("{diag}");
@@ -433,7 +478,13 @@ fn cmd_build(args: &[String]) -> ExitCode {
     exit
 }
 
-fn cmd_run(path: &Path) -> ExitCode {
+fn cmd_run(args: &[String]) -> ExitCode {
+    let (raw_path, short_mode) =
+        match parse_single_file_args("proto run", "proto run [--short] <file.pk>", args) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+    let path = Path::new(raw_path);
     let source = match fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -451,7 +502,7 @@ fn cmd_run(path: &Path) -> ExitCode {
     };
 
     if !cache.is_fresh() {
-        let (c_source, _) = match compile_source_to_c(&file_name, &source) {
+        let (c_source, _) = match compile_source_to_c(&file_name, &source, short_mode) {
             Ok(res) => res,
             Err(diag) => {
                 eprint!("{diag}");

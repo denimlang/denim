@@ -63,7 +63,7 @@ pub(super) fn parse_stmts(body_src: &str) -> Vec<Stmt> {
 }
 
 // ===========================================================================
-// Snapshot tests of full codespan-reporting rendered error messages
+// Snapshot tests of full CNT-10 rendered error messages
 // (kept directly in `tests/mod.rs` so `module_path!()` stays `proto_syntax::tests`)
 // ===========================================================================
 
@@ -90,38 +90,26 @@ fn main() {
 
     let rendered = render_errors("test.nk", src, &res.errors);
     insta::assert_snapshot!(rendered, @"
-    error: `let` is not a keyword
-      ┌─ test.nk:2:5
-      │
-    2 │     let x = 1
-      │     ^^^
-      │
-      = fix: write `x := 1`
+    test.nk:2:5: `let` is not a keyword
+         2 │     let x = 1
+           │     ^^^
+       fix │     x := 1
 
-    error: leading zero in number
-      ┌─ test.nk:3:13
-      │
-    3 │     mode := 0755
-      │             ^^^^
-      │
-      = C reads a leading zero as octal, so it is not allowed here
-      = fix: write `0o755` for octal, or `755`
+    test.nk:3:13: leading zero in number
+         3 │     mode := 0755
+           │             ^^^^
+      note │ C reads a leading zero as octal, so it is not allowed here
+       fix │ write `0o755` for octal, or `755`
 
-    error: use `:=` to declare a new variable
-      ┌─ test.nk:4:11
-      │
-    4 │     mut y = 2
-      │           ^
-      │
-      = fix: write `mut y := 2`
+    test.nk:4:11: use `:=` to declare a new variable
+         4 │     mut y = 2
+           │           ^
+       fix │     mut y := 2
 
-    error: semicolons are not used; statements end at the end of the line
-      ┌─ test.nk:5:11
-      │
-    5 │     z := 3;
-      │           ^
-      │
-      = fix: remove `;`
+    test.nk:5:11: semicolons are not used; statements end at the end of the line
+         5 │     z := 3;
+           │           ^
+       fix │     z := 3
     ");
 }
 
@@ -134,14 +122,11 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: leading zero in number
-      ┌─ test.nk:2:13
-      │
-    2 │     mode := 0755
-      │             ^^^^
-      │
-      = C reads a leading zero as octal, so it is not allowed here
-      = fix: write `0o755` for octal, or `755`
+    test.nk:2:13: leading zero in number
+         2 │     mode := 0755
+           │             ^^^^
+      note │ C reads a leading zero as octal, so it is not allowed here
+       fix │ write `0o755` for octal, or `755`
     ");
 }
 
@@ -154,14 +139,11 @@ fn check(flags: u32) -> bool {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: parentheses required when combining `&` and `!=`
-      ┌─ test.nk:2:12
-      │
-    2 │     return flags & MASK != 0
-      │            ^^^^^^^^^^^^^^^^^
-      │
-      = C reads this as `flags & (MASK != 0)`
-      = fix: write `(flags & MASK) != 0`
+    test.nk:2:12: parentheses required when combining `&` and `!=`
+         2 │     return flags & MASK != 0
+           │            ^^^^^^^^^^^^^^^^^
+      note │ C reads this as `flags & (MASK != 0)`
+       fix │ write `(flags & MASK) != 0`
     ");
 }
 
@@ -174,14 +156,11 @@ fn size(n: int) -> int {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: parentheses required when combining `<<` and `+`
-      ┌─ test.nk:2:12
-      │
-    2 │     return 1 << n + 1
-      │            ^^^^^^^^^^
-      │
-      = C reads this as `1 << (n + 1)`
-      = fix: write `(1 << n) + 1`
+    test.nk:2:12: parentheses required when combining `<<` and `+`
+         2 │     return 1 << n + 1
+           │            ^^^^^^^^^^
+      note │ C reads this as `1 << (n + 1)`
+       fix │ write `(1 << n) + 1`
     ");
 }
 
@@ -194,14 +173,11 @@ fn mix(a: u32, b: u32, c: u32) -> u32 {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: parentheses required when combining `|` and `&`
-      ┌─ test.nk:2:12
-      │
-    2 │     return a | b & c
-      │            ^^^^^^^^^
-      │
-      = C reads this as `a | (b & c)`
-      = fix: write `a | (b & c)` or `(a | b) & c`
+    test.nk:2:12: parentheses required when combining `|` and `&`
+         2 │     return a | b & c
+           │            ^^^^^^^^^
+      note │ C reads this as `a | (b & c)`
+       fix │ write `a | (b & c)` or `(a | b) & c`
     ");
 }
 
@@ -217,13 +193,10 @@ fn make() -> Point {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: struct literal fields must be separated by `,`
-      ┌─ test.nk:4:9
-      │
-    4 │         y: 2
-      │         ^ expected `,` before this field
-      │
-      = fix: add `,` after `x: 1`
+    test.nk:4:9: struct literal fields must be separated by `,`
+         4 │         y: 2
+           │         ^ expected `,` before this field
+       fix │ add `,` after `x: 1`
     ");
 }
 
@@ -236,15 +209,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: unclosed `(`
-      ┌─ test.nk:3:1
-      │
-    2 │     x := (1 + 2
-      │          - opening `(` here
-    3 │ }
-      │ ^ expected `)` here, found `}`
-      │
-      = fix: add a closing `)`
+    test.nk:3:1: unclosed `(`
+         3 │ }
+           │ ^ expected `)` here, found `}`; opening `(` on line 2
+       fix │ add a closing `)`
     ");
 }
 
@@ -257,15 +225,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: unclosed `[`
-      ┌─ test.nk:3:1
-      │
-    2 │     xs := [1, 2
-      │           - array literal opened here
-    3 │ }
-      │ ^ expected `]` here, found `}`
-      │
-      = fix: add a closing `]`
+    test.nk:3:1: unclosed `[`
+         3 │ }
+           │ ^ expected `]` here, found `}`; array literal opened on line 2
+       fix │ add a closing `]`
     ");
 }
 
@@ -279,16 +242,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: unclosed `{`
-      ┌─ test.nk:5:1
-      │
-    1 │ fn main() {
-      │           - block opened here
-      ·
-    5 │ 
-      │ ^ file ended before `}` was found
-      │
-      = fix: add a closing `}`
+    test.nk:5:1: unclosed `{`
+         5 │ 
+           │ ^ file ended before `}` was found; block opened on line 1
+       fix │ add a closing `}`
     ");
 }
 
@@ -306,13 +263,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: `else` goes on the same line as `}`
-      ┌─ test.nk:5:5
-      │
-    5 │     else {
-      │     ^^^^
-      │
-      = fix: write `} else {` on one line
+    test.nk:5:5: `else` goes on the same line as `}`
+         5 │     else {
+           │     ^^^^
+       fix │ write `} else {` on one line
     ");
 }
 
@@ -327,13 +281,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: struct literal cannot be used directly in an `if` or `for` condition
-      ┌─ test.nk:2:8
-      │
-    2 │     if Point{x: 1} == p {
-      │        ^^^^^^^^^^^
-      │
-      = fix: put the struct literal in parentheses: `(Point{x: 1})`
+    test.nk:2:8: struct literal cannot be used directly in an `if` or `for` condition
+         2 │     if Point{x: 1} == p {
+           │        ^^^^^^^^^^^
+       fix │ put the struct literal in parentheses: `(Point{x: 1})`
     ");
 }
 
@@ -348,13 +299,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: struct literal cannot be used directly in an `if` or `for` condition
-      ┌─ test.nk:2:9
-      │
-    2 │     for Counter{} != c {
-      │         ^^^^^^^^^
-      │
-      = fix: put the struct literal in parentheses: `(Counter{})`
+    test.nk:2:9: struct literal cannot be used directly in an `if` or `for` condition
+         2 │     for Counter{} != c {
+           │         ^^^^^^^^^
+       fix │ put the struct literal in parentheses: `(Counter{})`
     ");
 }
 
@@ -368,13 +316,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: `let` is not a keyword
-      ┌─ test.nk:2:5
-      │
-    2 │     let x = 1
-      │     ^^^
-      │
-      = fix: write `x := 1`
+    test.nk:2:5: `let` is not a keyword
+         2 │     let x = 1
+           │     ^^^
+       fix │     x := 1
     ");
 }
 
@@ -387,13 +332,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: `var` is not a keyword
-      ┌─ test.nk:2:5
-      │
-    2 │     var x = 1
-      │     ^^^
-      │
-      = fix: write `x := 1`
+    test.nk:2:5: `var` is not a keyword
+         2 │     var x = 1
+           │     ^^^
+       fix │     x := 1
     ");
 }
 
@@ -406,13 +348,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: `auto` is not a keyword
-      ┌─ test.nk:2:5
-      │
-    2 │     auto x = 1
-      │     ^^^^
-      │
-      = fix: write `x := 1`
+    test.nk:2:5: `auto` is not a keyword
+         2 │     auto x = 1
+           │     ^^^^
+       fix │     x := 1
     ");
 }
 
@@ -427,13 +366,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: `while` is not a keyword
-      ┌─ test.nk:2:5
-      │
-    2 │     while x < 10 {
-      │     ^^^^^
-      │
-      = fix: write `for x < 10 { ... }`
+    test.nk:2:5: `while` is not a keyword
+         2 │     while x < 10 {
+           │     ^^^^^
+       fix │     for x < 10 {
     ");
 }
 
@@ -446,13 +382,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: there is no `++` operator
-      ┌─ test.nk:2:5
-      │
-    2 │     i++
-      │     ^^^
-      │
-      = fix: write `i += 1`
+    test.nk:2:5: there is no `++` operator
+         2 │     i++
+           │     ^^^
+       fix │ write `i += 1`
     ");
 }
 
@@ -465,13 +398,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: there is no ternary `? :` operator
-      ┌─ test.nk:2:10
-      │
-    2 │     x := a ? b : c
-      │          ^^^^^^^^^
-      │
-      = fix: write `if cond then a else b`
+    test.nk:2:10: there is no ternary `? :` operator
+         2 │     x := a ? b : c
+           │          ^^^^^^^^^
+       fix │ write `if cond then a else b`
     ");
 }
 
@@ -484,13 +414,10 @@ fn f() int {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: missing `->` before return type
-      ┌─ test.nk:1:8
-      │
-    1 │ fn f() int {
-      │        ^^^
-      │
-      = fix: write `-> int`
+    test.nk:1:8: missing `->` before return type
+         1 │ fn f() int {
+           │        ^^^
+       fix │ write `-> int`
     ");
 }
 
@@ -503,13 +430,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: use `:=` to declare a new variable
-      ┌─ test.nk:2:11
-      │
-    2 │     mut x = 1
-      │           ^
-      │
-      = fix: write `mut x := 1`
+    test.nk:2:11: use `:=` to declare a new variable
+         2 │     mut x = 1
+           │           ^
+       fix │     mut x := 1
     ");
 }
 
@@ -522,13 +446,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: `defer` is a keyword and cannot be used as a variable name
-      ┌─ test.nk:2:5
-      │
-    2 │     defer := 1
-      │     ^^^^^
-      │
-      = fix: choose a different variable name
+    test.nk:2:5: `defer` is a keyword and cannot be used as a variable name
+         2 │     defer := 1
+           │     ^^^^^
+       fix │ choose a different variable name
     ");
 }
 
@@ -543,13 +464,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: `match` was replaced by `switch`
-      ┌─ test.nk:2:5
-      │
-    2 │     match x {
-      │     ^^^^^
-      │
-      = fix: write `switch x { case ...: ... }`
+    test.nk:2:5: `match` was replaced by `switch`
+         2 │     match x {
+           │     ^^^^^
+       fix │ write `switch x { case ...: ... }`
     ");
 }
 
@@ -565,13 +483,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: `_` is only allowed inside a pattern; use `default:` for the catch-all
-      ┌─ test.nk:3:5
-      │
-    3 │     case _:
-      │     ^^^^^^
-      │
-      = fix: write `default:`
+    test.nk:3:5: `_` is only allowed inside a pattern; use `default:` for the catch-all
+         3 │     case _:
+           │     ^^^^^^
+       fix │ write `default:`
     ");
 }
 
@@ -584,13 +499,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: `if` with `{ ... }` cannot be used as a value
-      ┌─ test.nk:2:10
-      │
-    2 │     x := if a > 0 { 1 } else { 2 }
-      │          ^^^^^^^^^^^^^^^^^^^^^^^^^
-      │
-      = fix: write `if a > 0 then 1 else 2`
+    test.nk:2:10: `if` with `{ ... }` cannot be used as a value
+         2 │     x := if a > 0 { 1 } else { 2 }
+           │          ^^^^^^^^^^^^^^^^^^^^^^^^^
+       fix │ write `if a > 0 then 1 else 2`
     ");
 }
 
@@ -603,13 +515,10 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: semicolons are not used; statements end at the end of the line
-      ┌─ test.nk:2:11
-      │
-    2 │     x := 1;
-      │           ^
-      │
-      = fix: remove `;`
+    test.nk:2:11: semicolons are not used; statements end at the end of the line
+         2 │     x := 1;
+           │           ^
+       fix │     x := 1
     ");
 }
 
@@ -626,15 +535,10 @@ fn h() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: unclosed `(`
-      ┌─ test.nk:3:1
-      │
-    2 │     g(1
-      │      - call opened here
-    3 │ }
-      │ ^ expected `)` here, found `}`
-      │
-      = fix: add a closing `)`
+    test.nk:3:1: unclosed `(`
+         3 │ }
+           │ ^ expected `)` here, found `}`; call opened on line 2
+       fix │ add a closing `)`
     ");
 }
 
@@ -650,16 +554,10 @@ fn h() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: unclosed `{`
-      ┌─ test.nk:4:1
-      │
-    1 │ fn f() {
-      │        - block opened here
-      ·
-    4 │ fn h() {
-      │ ^^ expected `}` here, found `fn`
-      │
-      = fix: add a closing `}`
+    test.nk:4:1: unclosed `{`
+         4 │ fn h() {
+           │ ^^ expected `}` here, found `fn`; block opened on line 1
+       fix │ add a closing `}`
     ");
 }
 
@@ -676,13 +574,10 @@ fn snapshot_error_nesting_too_deep() {
     src.push_str("}\n");
     let rendered = parse_single_error_rendered(&src);
     insta::assert_snapshot!(rendered, @"
-    error: nesting is too deep
-        ┌─ test.nk:257:9
-        │
-    257 │ if true {
-        │         ^
-        │
-        = maximum nesting depth of 256 exceeded
-        = fix: simplify or split this expression or block
+    test.nk:257:9: nesting is too deep
+       257 │ if true {
+           │         ^
+      note │ maximum nesting depth of 256 exceeded
+       fix │ simplify or split this expression or block
     ");
 }

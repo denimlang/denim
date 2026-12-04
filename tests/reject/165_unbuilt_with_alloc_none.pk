@@ -1,0 +1,8 @@
+// error-line: 4
+// error-contains: `with Alloc.none` is not built yet (M4, CAP-05)
+fn main() {
+    with Alloc.none {
+        x := 1
+        _ := x
+    }
+}

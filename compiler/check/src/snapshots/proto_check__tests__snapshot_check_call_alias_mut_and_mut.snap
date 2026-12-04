@@ -2,13 +2,8 @@
 source: compiler/check/src/tests.rs
 expression: rendered
 ---
-error: cannot pass `x` as `mut` more than once in the same call
-  ┌─ test.pk:9:14
-  │
-9 │     swap_int(mut x, mut x)
-  │              ^^^^^  ----- second `mut` argument here
-  │              │       
-  │              first `mut` argument here
-  │
-  = one writer per place keeps views and references valid
-  = fix: copy what you need into a local first, or pass two different places
+test.pk:9:14: cannot pass `x` as `mut` more than once in the same call
+     9 │     swap_int(mut x, mut x)
+       │              ^^^^^ first `mut` argument here; second `mut` argument here
+  note │ one writer per place keeps views and references valid
+   fix │ copy what you need into a local first, or pass two different places

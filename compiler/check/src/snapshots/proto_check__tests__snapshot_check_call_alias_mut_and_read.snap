@@ -2,13 +2,8 @@
 source: compiler/check/src/tests.rs
 expression: rendered
 ---
-error: cannot both read and mutate `xs` in the same call
-  ┌─ test.pk:9:12
-  │
-9 │     _ := f(mut xs, xs)
-  │            ^^^^^^  -- also read here
-  │            │        
-  │            mutated here
-  │
-  = one writer per place keeps views and references valid
-  = fix: copy what you need into a local first, or pass two different places
+test.pk:9:12: cannot both read and mutate `xs` in the same call
+     9 │     _ := f(mut xs, xs)
+       │            ^^^^^^ mutated here; also read here
+  note │ one writer per place keeps views and references valid
+   fix │ copy what you need into a local first, or pass two different places

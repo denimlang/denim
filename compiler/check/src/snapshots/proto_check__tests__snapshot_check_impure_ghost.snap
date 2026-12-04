@@ -2,11 +2,8 @@
 source: compiler/check/src/tests.rs
 expression: rendered
 ---
-error: ghost variable `ghost_v` (used only in `assert`) cannot call an impure function
-  ┌─ test.pk:8:16
-  │
-8 │     ghost_v := bump(mut x)
-  │                ^^^^^^^^^^^
-  │
-  = ghost values are erased when their `assert` is proved; functions touching globals, `mut` params, closures, or capabilities are impure
-  = fix: call a pure function to compute the ghost value, or use its result in real code
+test.pk:8:16: ghost variable `ghost_v` (used only in `assert`) cannot call an impure function
+     8 │     ghost_v := bump(mut x)
+       │                ^^^^^^^^^^^
+  note │ ghost values are erased when their `assert` is proved; functions touching globals, `mut` params, closures, or capabilities are impure
+   fix │ call a pure function to compute the ghost value, or use its result in real code

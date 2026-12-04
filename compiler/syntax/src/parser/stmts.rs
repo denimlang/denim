@@ -289,7 +289,8 @@ impl Parser<'_> {
             let full_span = Span::new(kw.start, value.span.end);
             self.push_error(
                 SyntaxError::new("use `:=` to declare a new variable", eq_span)
-                    .with_fix(format!("write `mut {} := {val_text}`", name.name)),
+                    .with_fix(format!("write `mut {} := {val_text}`", name.name))
+                    .with_code_fix(eq_span, ":="),
             );
             return Some(Stmt {
                 kind: StmtKind::LocalDecl {
@@ -432,6 +433,10 @@ impl Parser<'_> {
             self.sync_to_statement_end();
             return None;
         }
+        // Decided-but-unbuilt context forms: `with Alloc.none { ... }` and `with Kind(value) { ... }`.
+        if self.try_report_unbuilt_with_context(kw) {
+            return None;
+        }
         let mutable = self.eat_span(&TokenKind::Mut).is_some();
         let name = self.expect_ident("a loan variable name in `with`")?;
         self.expect(&TokenKind::ColonEq, "`:=` in `with`")?;
@@ -449,6 +454,63 @@ impl Parser<'_> {
             })),
             span,
         })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn try_report_unbuilt_with_context(&mut self, kw: Span) -> bool {
+        let is_alloc_none = matches!(self.peek_kind(), TokenKind::Ident(s) if s == "Alloc")
+            && matches!(self.peek_kind_at(1), TokenKind::Dot)
+            && matches!(self.peek_kind_at(2), TokenKind::Ident(s) if s == "none");
+        if is_alloc_none {
+            self.advance_span(); // `Alloc`
+            self.advance_span(); // `.`
+            let end = self.advance_span().end; // `none`
+            self.push_error(SyntaxError::new(
+                "`with Alloc.none` is not built yet (M4, CAP-05)",
+                Span::new(kw.start, end),
+            ));
+            if self.at(&TokenKind::LBrace) {
+                self.skip_balanced_braces();
+            }
+            return true;
+        }
+
+        let is_kind_call = matches!(self.peek_kind(), TokenKind::Ident(_))
+            && matches!(self.peek_kind_at(1), TokenKind::LParen);
+        if is_kind_call {
+            self.advance_span(); // `Kind`
+            let mut end = self.advance_span().end; // `(`
+            let mut depth = 1usize;
+            while !self.at_eof() && depth > 0 {
+                match self.peek_kind() {
+                    TokenKind::LParen => {
+                        depth += 1;
+                        end = self.advance_span().end;
+                    }
+                    TokenKind::RParen => {
+                        depth -= 1;
+                        end = self.advance_span().end;
+                    }
+                    TokenKind::Newline | TokenKind::LBrace | TokenKind::RBrace if depth == 0 => {
+                        break;
+                    }
+                    _ => {
+                        end = self.advance_span().end;
+                    }
+                }
+            }
+            self.push_error(SyntaxError::new(
+                "`with Kind(value)` is not built yet (M4, CAP-04)",
+                Span::new(kw.start, end),
+            ));
+            if self.at(&TokenKind::LBrace) {
+                self.skip_balanced_braces();
+            }
+            return true;
+        }
+
+        false
     }
 
     fn looks_like_with_struct_lit(&self) -> bool {
@@ -537,19 +599,24 @@ impl Parser<'_> {
     fn report_foreign_var_decl(&mut self) {
         let kw_span = self.advance_span();
         let kw = self.slice(kw_span).to_string();
+        let mut stmt_end = kw_span.end;
         let is_mut = self.eat_span(&TokenKind::Mut).is_some();
         let name_text = match self.peek_kind() {
             TokenKind::Ident(_) => {
                 let s = self.advance_span();
+                stmt_end = s.end;
                 self.slice(s).to_string()
             }
             _ => "x".to_string(),
         };
 
-        if self.eat_span(&TokenKind::Colon).is_some() {
-            let _ = self.parse_type();
+        if self.eat_span(&TokenKind::Colon).is_some()
+            && let Some(ty) = self.parse_type()
+        {
+            stmt_end = ty.span.end;
         }
 
+        let mut has_val = false;
         let val_text = if self.eat_span(&TokenKind::Eq).is_some()
             || self.eat_span(&TokenKind::ColonEq).is_some()
         {
@@ -565,6 +632,8 @@ impl Parser<'_> {
             if s.is_empty() {
                 "value".to_string()
             } else {
+                has_val = true;
+                stmt_end = val_end;
                 s.to_string()
             }
         } else {
@@ -572,15 +641,18 @@ impl Parser<'_> {
             "value".to_string()
         };
 
-        let fix = if is_mut {
-            format!("write `mut {name_text} := {val_text}`")
+        let code = if is_mut {
+            format!("mut {name_text} := {val_text}")
         } else {
-            format!("write `{name_text} := {val_text}`")
+            format!("{name_text} := {val_text}")
         };
 
-        self.push_error(
-            SyntaxError::new(format!("`{kw}` is not a keyword"), kw_span).with_fix(fix),
-        );
+        let mut err = SyntaxError::new(format!("`{kw}` is not a keyword"), kw_span)
+            .with_fix(format!("write `{code}`"));
+        if has_val {
+            err = err.with_code_fix(Span::new(kw_span.start, stmt_end), code);
+        }
+        self.push_error(err);
     }
 
     fn looks_like_while_loop(&self) -> bool {
@@ -627,7 +699,11 @@ impl Parser<'_> {
         } else {
             format!("write `for {cond_text} {{ ... }}`")
         };
-        self.push_error(SyntaxError::new("`while` is not a keyword", kw_span).with_fix(fix));
+        self.push_error(
+            SyntaxError::new("`while` is not a keyword", kw_span)
+                .with_fix(fix)
+                .with_code_fix(kw_span, "for"),
+        );
         if self.at(&TokenKind::LBrace) {
             self.skip_balanced_braces();
         }

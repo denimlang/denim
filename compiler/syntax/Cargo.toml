@@ -7,7 +7,6 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-codespan-reporting.workspace = true
 
 [dev-dependencies]
 insta.workspace = true

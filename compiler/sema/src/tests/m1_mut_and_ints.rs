@@ -12,15 +12,10 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-error: `x` is fixed and cannot be changed
-  ┌─ test.nk:3:5
-  │
-2 │     x := 1
-  │     - declared without `mut` here
-3 │     x = 2
-  │     ^
-  │
-  = fix: declare it with `mut x := ...`
+test.nk:3:5: `x` is fixed and cannot be changed
+     3 │     x = 2
+       │     ^ declared without `mut` on line 2
+   fix │ declare it with `mut x := ...`
 "
     );
 }
@@ -40,15 +35,10 @@ impl Counter {
     assert_eq!(
         rendered,
         "\
-error: `self` is fixed and cannot be changed
-  ┌─ test.nk:5:9
-  │
-4 │     fn bad(self) {
-  │            ---- declared as `self` without `mut` here
-5 │         self.n += 1
-  │         ^^^^
-  │
-  = fix: change the parameter to `mut self`
+test.nk:5:9: `self` is fixed and cannot be changed
+     5 │         self.n += 1
+       │         ^^^^ declared as `self` without `mut` on line 4
+   fix │ change the parameter to `mut self`
 "
     );
 }
@@ -70,7 +60,7 @@ fn main() {
     let rendered = check_single_error(src);
     assert!(rendered.contains("`c` is fixed and cannot be changed"));
     assert!(rendered.contains("method `inc` changes `self` and needs `mut self`"));
-    assert!(rendered.contains("fix: declare it with `mut c := ...`"));
+    assert!(rendered.contains("fix │ declare it with `mut c := ...`"));
 }
 
 #[test]
@@ -89,16 +79,10 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-error: `inc` changes its argument `x`, so mark it `mut` here
-  ┌─ test.nk:6:9
-  │
-1 │ fn inc(mut x: int) {
-  │        ---------- parameter declared `mut` here
-  ·
-6 │     inc(n)
-  │         ^
-  │
-  = fix: write `mut n`
+test.nk:6:9: `inc` changes its argument `x`, so mark it `mut` here
+     6 │     inc(n)
+       │         ^ parameter declared `mut` on line 1
+   fix │     inc(mut n)
 "
     );
 
@@ -114,7 +98,7 @@ fn main() {
 ";
     let rendered_extra = check_single_error(extra_mut);
     assert!(rendered_extra.contains("`read` does not change `x`, so remove `mut` here"));
-    assert!(rendered_extra.contains("fix: write `n`"));
+    assert!(rendered_extra.contains("fix │     _ := read(n)"));
 
     // Passing immutable variable as `mut`
     let imm_mut = "\
@@ -169,7 +153,7 @@ fn rejects_mutating_const_len_or_immutable_view() {
     );
     let param_err = check_single_error("fn f(xs: []u8) {\n    xs[0] = 1\n}\n");
     assert!(param_err.contains("`xs` is fixed and cannot be changed"));
-    assert!(param_err.contains("fix: mark the parameter `mut xs: []u8`"));
+    assert!(param_err.contains("fix │ mark the parameter `mut xs: []u8`"));
 }
 
 #[test]
@@ -184,32 +168,29 @@ fn f(x: i64) -> i32 {
     assert_eq!(
         rendered,
         "\
-error: expected `i32`, got `i64`
-  ┌─ test.nk:2:12
-  │
-2 │     return x
-  │            ^ expected `i32` here
-  │
-  = fix: write `i32(x)` for a checked conversion
+test.nk:2:12: expected `i32`, got `i64`
+     2 │     return x
+       │            ^ expected `i32` here
+   fix │ write `i32(x)` for a checked conversion
 "
     );
 
     // u32 -> int is not lossless on 32-bit targets
     assert!(
         check_single_error("fn f(x: u32) -> int {\n    return x\n}\n")
-            .contains("fix: write `int(x)`")
+            .contains("fix │ write `int(x)`")
     );
 
     // signed -> unsigned is never automatic
     assert!(
         check_single_error("fn f(x: i32) -> u32 {\n    return x\n}\n")
-            .contains("fix: write `u32(x)`")
+            .contains("fix │ write `u32(x)`")
     );
 
     // wrapping -> plain unsigned is explicit (`u32(h)`)
     assert!(
         check_single_error("fn f(h: w32) -> u32 {\n    return h\n}\n")
-            .contains("fix: write `u32(h)`")
+            .contains("fix │ write `u32(h)`")
     );
 
     // Incompatible mixed integers without a wider destination
