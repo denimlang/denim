@@ -1,4 +1,4 @@
-# proto-lang: stage-0 compiler (working name). See ../plan.md.
+# proto-lang: stage-0 compiler (working name). See ../notes/plan.md.
 [workspace]
 resolver = "3"
 members = ["compiler/*"]
