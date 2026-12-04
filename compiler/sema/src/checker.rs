@@ -4,17 +4,18 @@ use std::collections::{HashMap, HashSet};
 
 use proto_syntax::Span;
 use proto_syntax::ast::{
-    AssignOp, BinaryOp, Block, ConstDecl, EnumDecl, Expr, ExprKind, FnDecl, ForKind, IfStmt, Item,
-    MatchExpr, OrFallback, Pattern, PatternKind, Receiver, SourceFile, Stmt, StmtKind, StringPart,
-    StructDecl, TypeExpr, TypeKind, UnaryOp, Visibility,
+    AssignOp, BinaryOp, Block, ConstDecl, EnumDecl, Expr, ExprKind, FnDecl, ForKind, IfExpr,
+    IfStmt, Item, OrFallback, Pattern, PatternKind, Receiver, SourceFile, Stmt, StmtKind,
+    StringPart, StructDecl, SwitchCaseBody, SwitchCaseHeader, SwitchExpr, TypeExpr, TypeKind,
+    UnaryOp, Visibility,
 };
 
 use crate::diagnostic::SemaError;
 use crate::hir::{
     ConstValue, HirBlock, HirCallArg, HirConst, HirEnum, HirEnumField, HirEnumVariant, HirExpr,
-    HirExprKind, HirField, HirFieldDef, HirFn, HirForKind, HirIfBranch, HirLocal, HirMatch,
-    HirMatchArm, HirMethod, HirModule, HirOrFallback, HirParam, HirPattern, HirStmt, HirStmtKind,
-    HirStringPart, HirStruct, HirTryKind,
+    HirExprKind, HirField, HirFieldDef, HirFn, HirForKind, HirIfBranch, HirIfExpr,
+    HirIfExprBranch, HirLocal, HirMethod, HirModule, HirOrFallback, HirParam, HirPattern, HirStmt,
+    HirStmtKind, HirStringPart, HirStruct, HirSwitch, HirSwitchCase, HirTryKind,
 };
 use crate::types::{ConstId, EnumId, FnId, IntKind, LocalId, StructId, Type, TypeOwner};
 
@@ -1806,7 +1807,9 @@ impl<'a> Checker<'a> {
             }
             StmtKind::If(if_stmt) => self.check_if_stmt(if_stmt, ctx),
             StmtKind::For(for_stmt) => self.check_for_stmt(for_stmt, ctx),
-            StmtKind::Match(m) => HirStmtKind::Match(Box::new(self.check_match(m, None, false, ctx))),
+            StmtKind::Switch(sw) => {
+                HirStmtKind::Switch(Box::new(self.check_switch(sw, None, false, ctx)))
+            }
             StmtKind::Return(opt_expr) => {
                 let expected_ret = ctx.return_type.clone();
                 match (opt_expr, &expected_ret) {
@@ -1878,7 +1881,7 @@ impl<'a> Checker<'a> {
                                 expr.span,
                             )
                             .with_fix(format!(
-                                "handle it with `?`, `or`, or `match`, or discard it with `_ := {expr_text}`"
+                                "handle it with `?`, `or`, or `switch`, or discard it with `_ := {expr_text}`"
                             )),
                         );
                     } else {
@@ -1887,7 +1890,7 @@ impl<'a> Checker<'a> {
                             HirExprKind::Call { .. }
                                 | HirExprKind::MethodCall { .. }
                                 | HirExprKind::Panic { .. }
-                                | HirExprKind::Match(_)
+                                | HirExprKind::Switch(_)
                                 | HirExprKind::Error
                         ) || (matches!(hir_e.kind, HirExprKind::Try { .. } | HirExprKind::Or { .. })
                             && matches!(hir_e.ty, Type::Void | Type::Never | Type::Error));
@@ -2343,11 +2346,12 @@ impl<'a> Checker<'a> {
             ExprKind::StructLit { ty, fields } => {
                 self.check_struct_or_array_zero_lit(ty, fields, expr.span, ctx)
             }
-            ExprKind::Match(m) => {
-                let hir_m = self.check_match(m, expected, true, ctx);
-                let ty = hir_m.result_ty.clone();
+            ExprKind::If(ie) => self.check_if_expr(ie, expected, ctx),
+            ExprKind::Switch(sw) => {
+                let hir_sw = self.check_switch(sw, expected, true, ctx);
+                let ty = hir_sw.result_ty.clone();
                 HirExpr {
-                    kind: HirExprKind::Match(Box::new(hir_m)),
+                    kind: HirExprKind::Switch(Box::new(hir_sw)),
                     ty,
                     span: expr.span,
                 }
@@ -4561,25 +4565,93 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_match(
+    fn check_if_expr(
         &mut self,
-        m: &MatchExpr,
+        ie: &IfExpr,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let mut inferred_ty: Option<Type> = expected.cloned();
+        let mut had_error = false;
+        let mut hir_branches = Vec::with_capacity(ie.branches.len());
+
+        for br in &ie.branches {
+            let cond = self.check_bool_condition(&br.cond, "if", ctx);
+            let raw_val = self.check_expr(&br.value, inferred_ty.as_ref(), ctx);
+            let value = if raw_val.ty.is_error() {
+                had_error = true;
+                raw_val
+            } else if raw_val.ty.is_never() {
+                raw_val
+            } else if let Some(target) = &inferred_ty {
+                if target.is_error() {
+                    raw_val
+                } else {
+                    self.coerce_or_error(raw_val, target)
+                }
+            } else {
+                inferred_ty = Some(raw_val.ty.clone());
+                raw_val
+            };
+            hir_branches.push(HirIfExprBranch {
+                cond,
+                value,
+                span: br.span,
+            });
+        }
+
+        let raw_else = self.check_expr(&ie.else_expr, inferred_ty.as_ref(), ctx);
+        let else_expr = if raw_else.ty.is_error() {
+            had_error = true;
+            raw_else
+        } else if raw_else.ty.is_never() {
+            raw_else
+        } else if let Some(target) = &inferred_ty {
+            if target.is_error() {
+                raw_else
+            } else {
+                self.coerce_or_error(raw_else, target)
+            }
+        } else {
+            inferred_ty = Some(raw_else.ty.clone());
+            raw_else
+        };
+
+        let result_ty = match inferred_ty {
+            Some(t) => t,
+            None if had_error => Type::Error,
+            None => Type::Never,
+        };
+
+        HirExpr {
+            kind: HirExprKind::If(Box::new(HirIfExpr {
+                branches: hir_branches,
+                else_expr,
+            })),
+            ty: result_ty,
+            span: ie.span,
+        }
+    }
+
+    fn check_switch(
+        &mut self,
+        sw: &SwitchExpr,
         expected: Option<&Type>,
         as_expr: bool,
         ctx: &mut FnContext,
-    ) -> HirMatch {
-        let scrutinee = self.check_expr(&m.scrutinee, None, ctx);
+    ) -> HirSwitch {
+        let scrutinee = self.check_expr(&sw.scrutinee, None, ctx);
         let scrut_ty = scrutinee.ty.clone();
 
-        let matchable = matches!(
+        let switchable = matches!(
             scrut_ty,
             Type::Enum(_) | Type::Option(_) | Type::Result { .. } | Type::Bool
         );
-        if !matchable && !scrut_ty.is_error() {
+        if !switchable && !scrut_ty.is_error() {
             let name = self.type_name(&scrut_ty);
             self.errors.push(
-                SemaError::new(format!("cannot `match` on `{name}`"), m.scrutinee.span)
-                    .with_fix("only enums, `Option`, `Result`, and `bool` can be matched"),
+                SemaError::new(format!("cannot `switch` on `{name}`"), sw.scrutinee.span)
+                    .with_fix("only enums, `Option`, `Result`, and `bool` can be used in `switch`"),
             );
         }
 
@@ -4588,70 +4660,220 @@ impl<'a> Checker<'a> {
         } else {
             Some(Type::Void)
         };
-        let mut hir_arms = Vec::with_capacity(m.arms.len());
+        let mut hir_cases = Vec::with_capacity(sw.cases.len());
         let mut matrix: Vec<Vec<CheckPat>> = Vec::new();
-        let mut first_wildcard_span: Option<Span> = None;
-        let mut any_arm_pat_error = false;
+        let mut first_default_span: Option<Span> = None;
+        let mut any_case_pat_error = false;
 
-        for arm in &m.arms {
+        for case in &sw.cases {
             ctx.push_scope();
-            let err_before = self.errors.len();
-            let hir_pat = if matchable {
-                self.check_pattern(&arm.pattern, &scrut_ty, false, ctx)
-            } else {
-                Self::bind_error_pattern_vars(&arm.pattern, false, ctx);
-                HirPattern::Wildcard
-            };
-            let pat_had_error = self.errors.len() > err_before;
-            if pat_had_error {
-                any_arm_pat_error = true;
-                Self::bind_error_pattern_vars(&arm.pattern, false, ctx);
-            }
+            let hir_pats: Vec<HirPattern> = match &case.header {
+                SwitchCaseHeader::Default(def_span) => {
+                    if switchable {
+                        let cpat = CheckPat::Wild;
+                        if !self.pat_is_useful(
+                            &matrix,
+                            std::slice::from_ref(&cpat),
+                            std::slice::from_ref(&scrut_ty),
+                        ) {
+                            if let Some(prev_span) = first_default_span {
+                                self.errors.push(
+                                    SemaError::new("unreachable switch case", *def_span)
+                                        .with_secondary(
+                                            prev_span,
+                                            "`default:` here already covers all remaining cases",
+                                        )
+                                        .with_fix("remove this case"),
+                                );
+                            } else {
+                                self.errors.push(
+                                    SemaError::new("unreachable switch case", *def_span)
+                                        .with_note("earlier cases already cover every case")
+                                        .with_fix("remove this `default:`"),
+                                );
+                            }
+                        }
+                        if first_default_span.is_none() {
+                            first_default_span = Some(*def_span);
+                        }
+                        matrix.push(vec![cpat]);
+                    }
+                    vec![HirPattern::Wildcard]
+                }
+                SwitchCaseHeader::Patterns(pats) => {
+                    let mut checked_pats = Vec::with_capacity(pats.len());
+                    let mut first_bindings: Vec<(String, LocalId, Type)> = Vec::new();
+                    for (pat_idx, pat) in pats.iter().enumerate() {
+                        let err_before = self.errors.len();
+                        let hir_pat = if switchable {
+                            if pat_idx == 0 {
+                                let locals_before = ctx.locals.len();
+                                let hp = self.check_pattern(pat, &scrut_ty, false, ctx);
+                                if pats.len() > 1 {
+                                    for lid in locals_before..ctx.locals.len() {
+                                        let loc = &ctx.locals[lid];
+                                        first_bindings.push((
+                                            loc.name.clone(),
+                                            LocalId(lid),
+                                            loc.ty.clone(),
+                                        ));
+                                    }
+                                }
+                                hp
+                            } else {
+                                ctx.push_scope();
+                                let locals_before = ctx.locals.len();
+                                let mut hp = self.check_pattern(pat, &scrut_ty, false, ctx);
+                                let alt_bindings: Vec<(String, LocalId, Type, Span)> =
+                                    (locals_before..ctx.locals.len())
+                                        .map(|lid| {
+                                            let entry = {
+                                                let loc = &ctx.locals[lid];
+                                                (
+                                                    loc.name.clone(),
+                                                    LocalId(lid),
+                                                    loc.ty.clone(),
+                                                    loc.span,
+                                                )
+                                            };
+                                            ctx.mark_used(LocalId(lid));
+                                            entry
+                                        })
+                                        .collect();
+                                ctx.pop_scope();
+                                if self.errors.len() == err_before {
+                                    let mut remap: HashMap<LocalId, LocalId> = HashMap::new();
+                                    let mut compatible = alt_bindings.len() == first_bindings.len();
+                                    if compatible {
+                                        for (aname, alid, aty, _) in &alt_bindings {
+                                            if let Some((_, flid, fty)) = first_bindings
+                                                .iter()
+                                                .find(|(fname, _, _)| fname == aname)
+                                                && fty == aty
+                                            {
+                                                remap.insert(*alid, *flid);
+                                            } else {
+                                                compatible = false;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if compatible {
+                                        remap_pattern_bindings(&mut hp, &remap);
+                                    } else {
+                                        self.errors.push(
+                                            SemaError::new(
+                                                "every pattern in a `case` must bind the same variables with the same types",
+                                                pat.span,
+                                            )
+                                            .with_fix("split into separate `case` clauses, or use `_`"),
+                                        );
+                                    }
+                                }
+                                hp
+                            }
+                        } else {
+                            if pat_idx == 0 {
+                                Self::bind_error_pattern_vars(pat, false, ctx);
+                            }
+                            HirPattern::Wildcard
+                        };
 
-            if matchable && !pat_had_error {
-                let cpat = hir_to_check_pat(&hir_pat);
-                if !self.pat_is_useful(&matrix, std::slice::from_ref(&cpat), std::slice::from_ref(&scrut_ty)) {
-                    if let Some(wc_span) = first_wildcard_span {
-                        self.errors.push(
-                            SemaError::new("unreachable match arm", arm.pattern.span)
-                                .with_secondary(
-                                    wc_span,
-                                    "wildcard `_` here already covers all remaining cases",
-                                )
-                                .with_fix("remove this arm"),
-                        );
+                        let pat_had_error = self.errors.len() > err_before;
+                        if pat_had_error {
+                            any_case_pat_error = true;
+                            if pat_idx == 0 {
+                                Self::bind_error_pattern_vars(pat, false, ctx);
+                            }
+                        }
+
+                        if switchable && !pat_had_error {
+                            let cpat = hir_to_check_pat(&hir_pat);
+                            if !self.pat_is_useful(
+                                &matrix,
+                                std::slice::from_ref(&cpat),
+                                std::slice::from_ref(&scrut_ty),
+                            ) {
+                                if let Some(def_span) = first_default_span {
+                                    self.errors.push(
+                                        SemaError::new("unreachable switch case", pat.span)
+                                            .with_secondary(
+                                                def_span,
+                                                "`default:` here already covers all remaining cases",
+                                            )
+                                            .with_fix("remove this case"),
+                                    );
+                                } else {
+                                    let fix = if pats.len() > 1 {
+                                        "remove this duplicate pattern"
+                                    } else {
+                                        "remove this case"
+                                    };
+                                    self.errors.push(
+                                        SemaError::new("unreachable switch case", pat.span)
+                                            .with_note("earlier cases already cover every case in this pattern")
+                                            .with_fix(fix),
+                                    );
+                                }
+                            }
+                            matrix.push(vec![cpat]);
+                        }
+                        checked_pats.push(hir_pat);
+                    }
+                    checked_pats
+                }
+            };
+
+            let (hir_body, case_val) = match &case.body {
+                SwitchCaseBody::Stmts(blk) => (self.check_block(blk, ctx, false), None),
+                SwitchCaseBody::Expr(expr) => {
+                    let checked = self.check_expr(expr, inferred_res_ty.as_ref(), ctx);
+                    if checked.ty.is_never() {
+                        (
+                            HirBlock {
+                                stmts: vec![HirStmt {
+                                    kind: HirStmtKind::Expr(checked),
+                                    span: expr.span,
+                                }],
+                                span: expr.span,
+                            },
+                            None,
+                        )
                     } else {
-                        self.errors.push(
-                            SemaError::new("unreachable match arm", arm.pattern.span)
-                                .with_note("earlier arms already cover every case in this pattern")
-                                .with_fix("remove this arm"),
-                        );
+                        let val = match &inferred_res_ty {
+                            Some(target) if !target.is_error() => {
+                                self.coerce_or_error(checked, target)
+                            }
+                            _ => {
+                                if !checked.ty.is_error() {
+                                    inferred_res_ty = Some(checked.ty.clone());
+                                }
+                                checked
+                            }
+                        };
+                        (
+                            HirBlock {
+                                stmts: Vec::new(),
+                                span: expr.span,
+                            },
+                            Some(val),
+                        )
                     }
                 }
-                if matches!(arm.pattern.kind, PatternKind::Wildcard) && first_wildcard_span.is_none() {
-                    first_wildcard_span = Some(arm.pattern.span);
-                }
-                matrix.push(vec![cpat]);
-            }
-
-            let (hir_body, arm_val) = if as_expr {
-                self.check_match_expr_arm_body(&arm.body, &mut inferred_res_ty, ctx)
-            } else {
-                (self.check_block(&arm.body, ctx, false), None)
             };
             ctx.pop_scope();
 
-            hir_arms.push(HirMatchArm {
-                pattern: hir_pat,
+            hir_cases.push(HirSwitchCase {
+                patterns: hir_pats,
                 body: hir_body,
-                value: arm_val,
-                span: arm.span,
+                value: case_val,
+                span: case.span,
             });
         }
 
         // Exhaustiveness check using pattern-matrix missing witnesses.
-        // Skip if any arm pattern had an error so one mistake gives one error.
-        if matchable && !any_arm_pat_error {
+        // Skip if any case pattern had an error so one mistake gives one error.
+        if switchable && !any_case_pat_error {
             let missing_witnesses =
                 self.find_missing_witnesses(&matrix, std::slice::from_ref(&scrut_ty), 8);
             if !missing_witnesses.is_empty() {
@@ -4666,18 +4888,18 @@ impl<'a> Checker<'a> {
                     .join(", ");
                 let stubs = missing
                     .iter()
-                    .map(|c| format!("`{c} {{ ... }}`"))
+                    .map(|c| format!("`case {c}:`"))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let msg = format!("`match` does not cover all cases: missing {list}");
+                let msg = format!("`switch` does not cover all cases: missing {list}");
                 self.errors.push(
-                    SemaError::new(msg, m.span)
-                        .with_fix(format!("add {stubs}, or `_ {{ ... }}`")),
+                    SemaError::new(msg, sw.span)
+                        .with_fix(format!("add {stubs}, or `default:`")),
                 );
             }
         }
 
-        let result_ty = if !matchable || scrut_ty.is_error() {
+        let result_ty = if !switchable || scrut_ty.is_error() {
             Type::Error
         } else if as_expr {
             inferred_res_ty.unwrap_or(Type::Never)
@@ -4685,11 +4907,11 @@ impl<'a> Checker<'a> {
             Type::Void
         };
 
-        HirMatch {
+        HirSwitch {
             scrutinee,
-            arms: hir_arms,
+            cases: hir_cases,
             result_ty,
-            span: m.span,
+            span: sw.span,
         }
     }
 
@@ -5245,102 +5467,6 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-    }
-
-    fn check_match_expr_arm_body(
-        &mut self,
-        body: &Block,
-        inferred_ty: &mut Option<Type>,
-        ctx: &mut FnContext,
-    ) -> (HirBlock, Option<HirExpr>) {
-        if let Some((last, prefix)) = body.stmts.split_last() {
-            let tail_opt = match &last.kind {
-                StmtKind::Expr(tail_expr) => Some(self.check_expr_after_prefix(
-                    prefix,
-                    |this, ctx, exp| this.check_expr(tail_expr, exp, ctx),
-                    inferred_ty,
-                    ctx,
-                )),
-                StmtKind::Match(tail_match) => Some(self.check_expr_after_prefix(
-                    prefix,
-                    |this, ctx, exp| {
-                        let hm = this.check_match(tail_match, exp, true, ctx);
-                        let ty = hm.result_ty.clone();
-                        HirExpr {
-                            kind: HirExprKind::Match(Box::new(hm)),
-                            ty,
-                            span: tail_match.span,
-                        }
-                    },
-                    inferred_ty,
-                    ctx,
-                )),
-                _ => None,
-            };
-
-            if let Some((mut stmts, checked)) = tail_opt {
-                if checked.ty.is_never() {
-                    stmts.push(HirStmt {
-                        kind: HirStmtKind::Expr(checked),
-                        span: last.span,
-                    });
-                    return (
-                        HirBlock {
-                            stmts,
-                            span: body.span,
-                        },
-                        None,
-                    );
-                }
-                let val = match inferred_ty {
-                    Some(target) if !target.is_error() => self.coerce_or_error(checked, target),
-                    _ => {
-                        if !checked.ty.is_error() {
-                            *inferred_ty = Some(checked.ty.clone());
-                        }
-                        checked
-                    }
-                };
-                return (
-                    HirBlock {
-                        stmts,
-                        span: body.span,
-                    },
-                    Some(val),
-                );
-            }
-        }
-
-        let arm_errs_before = self.errors.len();
-        let hir_body = self.check_block(body, ctx, false);
-        if self.errors.len() == arm_errs_before && !block_always_leaves(&hir_body) {
-            self.errors.push(
-                SemaError::new(
-                    "match arm must produce a value or leave with `return`, `break`, `continue`, or `panic`",
-                    body.span,
-                )
-                .with_fix("end this arm with a value, or with `return`, `break`, `continue`, or `panic(...)`"),
-            );
-        }
-        (hir_body, None)
-    }
-
-    fn check_expr_after_prefix<F>(
-        &mut self,
-        prefix: &[Stmt],
-        check_tail: F,
-        inferred_ty: &Option<Type>,
-        ctx: &mut FnContext,
-    ) -> (Vec<HirStmt>, HirExpr)
-    where
-        F: FnOnce(&mut Self, &mut FnContext, Option<&Type>) -> HirExpr,
-    {
-        let mut stmts = Vec::with_capacity(prefix.len());
-        for s in prefix {
-            stmts.push(self.check_stmt(s, ctx));
-        }
-        let checked = check_tail(self, ctx, inferred_ty.as_ref());
-        (stmts, checked)
     }
 
     // ---- Compile-time constant folding & checks ---------------------------
@@ -6212,11 +6338,11 @@ fn stmt_always_returns(stmt: &HirStmt) -> bool {
         } => {
             branches.iter().all(|b| block_always_returns(&b.body)) && block_always_returns(eb)
         }
-        HirStmtKind::Match(m) => {
-            !m.arms.is_empty()
-                && m.arms
+        HirStmtKind::Switch(sw) => {
+            !sw.cases.is_empty()
+                && sw.cases
                     .iter()
-                    .all(|a| block_always_returns(&a.body) || a.value.as_ref().is_some_and(|v| v.ty.is_never()))
+                    .all(|c| block_always_returns(&c.body) || c.value.as_ref().is_some_and(|v| v.ty.is_never()))
         }
         HirStmtKind::For {
             kind: HirForKind::Infinite,
@@ -6245,11 +6371,11 @@ fn stmt_always_leaves(stmt: &HirStmt) -> bool {
         } => {
             branches.iter().all(|b| block_always_leaves(&b.body)) && block_always_leaves(eb)
         }
-        HirStmtKind::Match(m) => {
-            !m.arms.is_empty()
-                && m.arms
+        HirStmtKind::Switch(sw) => {
+            !sw.cases.is_empty()
+                && sw.cases
                     .iter()
-                    .all(|a| block_always_leaves(&a.body) || a.value.as_ref().is_some_and(|v| v.ty.is_never()))
+                    .all(|c| block_always_leaves(&c.body) || c.value.as_ref().is_some_and(|v| v.ty.is_never()))
         }
         HirStmtKind::For {
             kind: HirForKind::Infinite,
@@ -6271,7 +6397,7 @@ fn block_has_break(block: &HirBlock) -> bool {
             {
                 return true;
             }
-            HirStmtKind::Match(m) if m.arms.iter().any(|a| block_has_break(&a.body)) => {
+            HirStmtKind::Switch(sw) if sw.cases.iter().any(|c| block_has_break(&c.body)) => {
                 return true;
             }
             HirStmtKind::LocalDecl { value, .. } | HirStmtKind::Assign { value, .. } => {
@@ -6296,13 +6422,42 @@ fn expr_has_break(expr: &HirExpr) -> bool {
                     HirOrFallback::Block { body, .. } => block_has_break(body),
                 }
         }
-        HirExprKind::Match(m) => {
-            expr_has_break(&m.scrutinee)
-                || m.arms.iter().any(|a| {
-                    block_has_break(&a.body) || a.value.as_ref().is_some_and(expr_has_break)
+        HirExprKind::If(ie) => {
+            ie.branches
+                .iter()
+                .any(|b| expr_has_break(&b.cond) || expr_has_break(&b.value))
+                || expr_has_break(&ie.else_expr)
+        }
+        HirExprKind::Switch(sw) => {
+            expr_has_break(&sw.scrutinee)
+                || sw.cases.iter().any(|c| {
+                    block_has_break(&c.body) || c.value.as_ref().is_some_and(expr_has_break)
                 })
         }
         _ => false,
+    }
+}
+
+fn remap_pattern_bindings(pat: &mut HirPattern, remap: &HashMap<LocalId, LocalId>) {
+    match pat {
+        HirPattern::Wildcard | HirPattern::BoolLit(_) | HirPattern::OptionNone => {}
+        HirPattern::Binding(lid) => {
+            if let Some(&target) = remap.get(lid) {
+                *lid = target;
+            }
+        }
+        HirPattern::OptionSome(sub) | HirPattern::ResultErr(sub) => {
+            remap_pattern_bindings(sub, remap);
+        }
+        HirPattern::ResultOk(Some(sub)) => {
+            remap_pattern_bindings(sub, remap);
+        }
+        HirPattern::ResultOk(None) => {}
+        HirPattern::EnumVariant { args, .. } => {
+            for a in args {
+                remap_pattern_bindings(a, remap);
+            }
+        }
     }
 }
 

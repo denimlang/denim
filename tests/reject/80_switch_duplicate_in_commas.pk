@@ -1,0 +1,13 @@
+// error-line: 10
+// error-contains: unreachable switch case
+enum Color {
+    Red
+    Blue
+}
+
+fn f(c: Color) -> int {
+    return switch c {
+    case Color.Red, Color.Red: 1
+    case Color.Blue: 2
+    }
+}

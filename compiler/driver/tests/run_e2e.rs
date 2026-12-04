@@ -317,3 +317,56 @@ fn main() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn golden_report_never_shows_compiler_temp_names() {
+    let dir = std::env::temp_dir().join(format!(
+        "proto-driver-report-no-temp-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("create temp dir");
+
+    let path = dir.join("loop_idx.pk");
+    let src = "\
+fn main(env: Env) {
+    a := [1, 2, 3, 4]
+    mut i := 0
+    for n in 0..6 {
+        if i < 4 { env.out.print(\"{a[i]}\") }
+        i = n * 2
+        env.out.print(\"{a[i]}\")
+    }
+}
+";
+    fs::write(&path, src).expect("write loop_idx.pk");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .current_dir(&dir)
+        .args(["report", "loop_idx.pk"])
+        .output()
+        .expect("invoke proto report loop_idx.pk");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "\
+check: `a[i]` runs at runtime
+  ┌─ loop_idx.pk:7:25
+  │
+6 │         i = n * 2
+7 │         env.out.print(\"{a[i]}\")
+  │                         ^^^^ `i` could be past the end (`>= 4`)
+  │
+  = known:   i in 0..=10   (line 6)
+  = missing: i < 4
+  = fix:     if i < 4 {
+
+loop_idx.pk: 4 checks, 3 proved, 1 runs at runtime
+"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

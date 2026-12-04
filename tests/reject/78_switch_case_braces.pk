@@ -1,0 +1,11 @@
+// error-line: 5
+// error-contains: expected `:` after `case` pattern
+fn f(x: Option[int]) {
+    switch x {
+    case Some(_) {
+        return
+    }
+    default:
+        return
+    }
+}

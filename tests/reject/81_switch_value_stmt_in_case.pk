@@ -1,0 +1,9 @@
+// error-line: 5
+// error-contains: single expression
+fn f(x: Option[int]) -> int {
+    v := switch x {
+    case Some(n): return n
+    case None: 0
+    }
+    return v
+}

@@ -1,0 +1,9 @@
+// error-line: 5
+// error-contains: `match` was replaced by `switch`
+// error-contains: switch
+fn f(x: Option[int]) -> int {
+    match x {
+        Some(v) { return v }
+        None { return 0 }
+    }
+}

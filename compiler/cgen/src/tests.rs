@@ -529,19 +529,22 @@ enum Shape {
 
 impl Shape {
     fn area(self) -> int {
-        return match self {
-            Shape.Point { 0 }
-            Shape.Circle(r) { r * r * 3 }
-            Shape.Rect(w, h) { w * h }
+        return switch self {
+        case Shape.Point: 0
+        case Shape.Circle(r): r * r * 3
+        case Shape.Rect(w, h): w * h
         }
     }
 }
 
 fn color_code(c: Color) -> int {
-    match c {
-        Color.Red { return 1 }
-        Color.Green { return 2 }
-        _ { return 3 }
+    switch c {
+    case Color.Red:
+        return 1
+    case Color.Green:
+        return 2
+    default:
+        return 3
     }
 }
 
@@ -609,26 +612,24 @@ fn safe_div(a: int, b: int) -> Result[int, MathErr] {
 }
 
 fn describe_res(r: Result[int, MathErr]) -> int {
-    return match r {
-        Ok(v) { v }
-        Err(e) {
-            match e {
-                MathErr.DivZero { -1 }
-                MathErr.Negative(v) { v }
-            }
-        }
+    return switch r {
+    case Ok(v): v
+    case Err(e): switch e {
+        case MathErr.DivZero: -1
+        case MathErr.Negative(v): v
+    }
     }
 }
 
 fn main(env: Env) {
     arr := [5, 15, 25]
-    a := match find_plus_ten(arr, 15) {
-        Some(v) { v }
-        None { -1 }
+    a := switch find_plus_ten(arr, 15) {
+    case Some(v): v
+    case None: -1
     }
-    b := match find_plus_ten(arr, 99) {
-        Some(v) { v }
-        None { -1 }
+    b := switch find_plus_ten(arr, 99) {
+    case Some(v): v
+    case None: -1
     }
     r1 := describe_res(safe_div(20, 4))
     r2 := describe_res(safe_div(20, 0))
@@ -679,8 +680,9 @@ fn parse_pos(x: int) -> Result[int, InnerErr] {
 
 fn convert_err(x: int) -> Result[int, OuterErr] {
     v := parse_pos(x) or e {
-        match e {
-            InnerErr.Bad(n) { return Err(OuterErr.Wrapped(n - 100)) }
+        switch e {
+        case InnerErr.Bad(n):
+            return Err(OuterErr.Wrapped(n - 100))
         }
     }
     return Ok(v)
@@ -709,13 +711,11 @@ fn main(env: Env) {
         sum += val
     }
 
-    conv := match convert_err(-3) {
-        Ok(v) { v }
-        Err(e) {
-            match e {
-                OuterErr.Wrapped(c) { c }
-            }
-        }
+    conv := switch convert_err(-3) {
+    case Ok(v): v
+    case Err(e): switch e {
+        case OuterErr.Wrapped(c): c
+    }
     }
 
     env.out.print(\"d={d1},{d2} e={e1},{e2} sum={sum} errs={errs} conv={conv}\")
@@ -851,16 +851,16 @@ fn run(env: Env, ok: bool) -> Result[void, string] {
 }
 
 fn width_only(s: Shape) -> int {
-    return match s {
-        Shape.Point { 0 }
-        Shape.Rect(w, _) { w }
+    return switch s {
+    case Shape.Point: 0
+    case Shape.Rect(w, _): w
     }
 }
 
 fn is_some(o: Option[int]) -> bool {
-    return match o {
-        Some(_) { true }
-        None { false }
+    return switch o {
+    case Some(_): true
+    case None: false
     }
 }
 
@@ -906,19 +906,23 @@ enum Shape {
 }
 
 fn score_result(r: Result[int, E]) -> int {
-    return match r {
-        Ok(v) { v }
-        Err(E.Empty) { -1 }
-        Err(E.Bad(c)) { -c }
+    return switch r {
+    case Ok(v): v
+    case Err(E.Empty): -1
+    case Err(E.Bad(c)): -c
     }
 }
 
 fn shape_area(o: Option[Shape]) -> int {
-    match o {
-        Some(Shape.Rect(w, h)) { return w * h }
-        Some(Shape.Circle(r)) { return r * r * 3 }
-        Some(Shape.Point) { return 1 }
-        None { return 0 }
+    switch o {
+    case Some(Shape.Rect(w, h)):
+        return w * h
+    case Some(Shape.Circle(r)):
+        return r * r * 3
+    case Some(Shape.Point):
+        return 1
+    case None:
+        return 0
     }
 }
 

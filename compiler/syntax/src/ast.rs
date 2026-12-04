@@ -195,8 +195,8 @@ pub enum StmtKind {
     If(IfStmt),
     /// Loop statement in one of the three forms of `for`.
     For(ForStmt),
-    /// `match expr { Pattern { ... } ... }`
-    Match(Box<MatchExpr>),
+    /// `switch expr { case ...: ... default: ... }`
+    Switch(Box<SwitchExpr>),
     /// `return [expr]`
     Return(Option<Expr>),
     /// `break`
@@ -282,19 +282,53 @@ pub enum ForKind {
     },
 }
 
-/// A `match` statement or expression (`match expr { Arm ... }`).
+/// One `if` or `else if` branch in a value `if ... then ... else ...` expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MatchExpr {
-    pub scrutinee: Box<Expr>,
-    pub arms: Vec<MatchArm>,
+pub struct IfExprBranch {
+    pub cond: Expr,
+    pub value: Expr,
     pub span: Span,
 }
 
-/// One arm of a `match`: `Pattern { ... }`.
+/// A value-producing conditional: `if cond then a else b` (stored flat for deep chains).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MatchArm {
-    pub pattern: Pattern,
-    pub body: Block,
+pub struct IfExpr {
+    pub branches: Vec<IfExprBranch>,
+    pub else_expr: Box<Expr>,
+    pub span: Span,
+}
+
+/// A `switch` statement or value expression (`switch expr { case ...: ... default: ... }`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchExpr {
+    pub scrutinee: Box<Expr>,
+    pub cases: Vec<SwitchCase>,
+    pub span: Span,
+}
+
+/// Header of a `switch` clause (`case p1, p2:` or `default:`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwitchCaseHeader {
+    /// `case pat1, pat2, ...:`
+    Patterns(Vec<Pattern>),
+    /// `default:`
+    Default(Span),
+}
+
+/// Body of a `switch` clause.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwitchCaseBody {
+    /// Statement `switch`: zero or more statements running to the next `case`/`default`/`}`.
+    Stmts(Block),
+    /// Value `switch`: a single expression.
+    Expr(Box<Expr>),
+}
+
+/// One `case` or `default` clause of a `switch`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchCase {
+    pub header: SwitchCaseHeader,
+    pub body: SwitchCaseBody,
     pub span: Span,
 }
 
@@ -385,8 +419,10 @@ pub enum ExprKind {
         ty: TypeExpr,
         fields: Vec<FieldInit>,
     },
-    /// `match expr { Pattern { ... } ... }` used as an expression.
-    Match(Box<MatchExpr>),
+    /// `if cond then a else b` used as a value expression.
+    If(Box<IfExpr>),
+    /// `switch expr { case ...: expr ... }` used as an expression.
+    Switch(Box<SwitchExpr>),
     /// Postfix `?` error/option propagation (`expr?`).
     Try(Box<Expr>),
     /// `expr or default`, `expr or { ... }`, or `expr or e { ... }`.

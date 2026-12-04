@@ -1,14 +1,14 @@
 // error-line: 11
-// error-contains: unreachable match arm
+// error-contains: unreachable switch case
 enum Color {
     Red
     Blue
 }
 
 fn f(c: Color) -> int {
-    return match c {
-        Color.Red { 1 }
-        Color.Red { 2 }
-        Color.Blue { 3 }
+    return switch c {
+    case Color.Red: 1
+    case Color.Red: 2
+    case Color.Blue: 3
     }
 }

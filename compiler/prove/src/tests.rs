@@ -503,9 +503,9 @@ fn live_panic(x: int) -> int {
 
 fn option_match_dead_panic() -> int {
     o := Some(42)
-    return match o {
-        Some(v) { v }
-        None { panic(\"never\") }
+    return switch o {
+    case Some(v): v
+    case None: panic(\"never\")
     }
 }
 ";

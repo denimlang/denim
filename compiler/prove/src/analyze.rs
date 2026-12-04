@@ -873,11 +873,38 @@ fn transfer_int_assign(
     }
 
     // General integer assignment: compute post-facts from the pre-assignment `core`.
-    let computed = {
+    let dest_is_temp_alias = dest_pk.fields.is_empty()
+        && matches!(dest_pk.base, PlaceBaseKey::Local(id) if env.func.locals[id].is_temp)
+        && matches!(
+            rvalue,
+            Rvalue::Use(Operand::Copy(_)) | Rvalue::Widen { .. } | Rvalue::Len { .. }
+        );
+    let (computed, alias_prov) = {
         let AbsState::Live { core, .. } = state else {
             return;
         };
-        compute_int_rvalue(core, &dest_sym, dest_k, rvalue, env)
+        let computed = compute_int_rvalue(core, &dest_sym, dest_k, rvalue, env);
+        let alias_prov = if dest_is_temp_alias
+            && let Some((src_sym, 0)) = &computed.eq_offset
+        {
+            let lo = core.prov.lo_line.get(src_sym).copied();
+            let hi = core.prov.hi_line.get(src_sym).copied();
+            let diseqs: Vec<(i128, u32)> = computed
+                .neq_consts
+                .iter()
+                .filter_map(|&c| {
+                    core.prov
+                        .diseq_const_line
+                        .get(&(src_sym.clone(), c))
+                        .copied()
+                        .map(|l| (c, l))
+                })
+                .collect();
+            Some((lo, hi, diseqs))
+        } else {
+            None
+        };
+        (computed, alias_prov)
     };
 
     invalidate_write(state, place, env);
@@ -888,6 +915,26 @@ fn transfer_int_assign(
     let mut ok = true;
     if let Some(iv) = computed.iv {
         ok &= core.tighten_interval(&dest_sym, iv, env);
+    }
+    if ok
+        && let Some((lo_line, hi_line, _)) = &alias_prov
+    {
+        match lo_line {
+            Some(l) if *l != 0 => {
+                core.prov.lo_line.insert(dest_sym.clone(), *l);
+            }
+            _ => {
+                core.prov.lo_line.remove(&dest_sym);
+            }
+        }
+        match hi_line {
+            Some(l) if *l != 0 => {
+                core.prov.hi_line.insert(dest_sym.clone(), *l);
+            }
+            _ => {
+                core.prov.hi_line.remove(&dest_sym);
+            }
+        }
     }
     if ok
         && let Some((src_sym, offset)) = computed.eq_offset
@@ -908,6 +955,15 @@ fn transfer_int_assign(
     for c in computed.neq_consts {
         if ok {
             ok &= core.add_neq_const(dest_sym.clone(), c, env);
+        }
+    }
+    if ok
+        && let Some((_, _, diseqs)) = &alias_prov
+    {
+        for &(c, l) in diseqs {
+            if l != 0 {
+                core.prov.diseq_const_line.insert((dest_sym.clone(), c), l);
+            }
         }
     }
     if ok && let Some(def) = computed.expr_def {

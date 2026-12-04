@@ -11,18 +11,18 @@ impl Shape {
     }
 
     fn area(self) -> int {
-        return match self {
-            Shape.Point { 0 }
-            Shape.Circle(r) { r * r * 3 }
-            Shape.Rect(w, h) { w * h }
+        return switch self {
+        case Shape.Point: 0
+        case Shape.Circle(r): r * r * 3
+        case Shape.Rect(w, h): w * h
         }
     }
 
     fn double(mut self) {
-        self = match self {
-            Shape.Point { Shape.Point }
-            Shape.Circle(r) { Shape.Circle(r * 2) }
-            Shape.Rect(w, h) { Shape.Rect(w * 2, h * 2) }
+        self = switch self {
+        case Shape.Point: Shape.Point
+        case Shape.Circle(r): Shape.Circle(r * 2)
+        case Shape.Rect(w, h): Shape.Rect(w * 2, h * 2)
         }
     }
 }

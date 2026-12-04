@@ -6,8 +6,8 @@ enum E {
 }
 
 fn f(r: Result[int, E]) -> int {
-    return match r {
-        Ok(v) { v }
-        Err(E.Bad(c)) { c }
+    return switch r {
+    case Ok(v): v
+    case Err(E.Bad(c)): c
     }
 }

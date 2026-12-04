@@ -1,0 +1,37 @@
+// expect: basic=10,20 chain=-1,0,1 expr=17 elem=300 div=5
+enum Kind {
+    Object
+    Array
+}
+
+fn sign(x: int) -> int {
+    return if x < 0 then -1 else if x == 0 then 0 else 1
+}
+
+fn pick_kind(is_obj: bool) -> Kind {
+    kind := if is_obj then Kind.Object else Kind.Array
+    return kind
+}
+
+fn safe_elem(a: [4]int, flag: bool) -> int {
+    idx := if flag then 1 else 2
+    return a[idx]
+}
+
+fn must_pos(x: int) -> int {
+    return if x < 0 then panic("neg") else x
+}
+
+fn main(env: Env) {
+    a := if true then 10 else 20
+    b := if false then 10 else 20
+    s1 := sign(-5)
+    s2 := sign(0)
+    s3 := sign(9)
+    k := pick_kind(true)
+    e := 10 + if k == Kind.Object then 7 else 3
+    arr := [100, 200, 300, 400]
+    el := safe_elem(arr, false)
+    dv := must_pos(5)
+    env.out.print("basic={a},{b} chain={s1},{s2},{s3} expr={e} elem={el} div={dv}")
+}

@@ -25,10 +25,10 @@ fn pipeline(x: int) -> Result[int, StepErr] {
 }
 
 fn eval_res(r: Result[int, StepErr]) -> int {
-    return match r {
-        Ok(v) { v }
-        Err(StepErr.Stage1) { 1 }
-        Err(StepErr.Stage2) { 2 }
+    return switch r {
+    case Ok(v): v
+    case Err(StepErr.Stage1): 1
+    case Err(StepErr.Stage2): 2
     }
 }
 

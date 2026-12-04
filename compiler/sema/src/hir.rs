@@ -149,28 +149,43 @@ pub enum HirStmtKind {
         kind: HirForKind,
         body: HirBlock,
     },
-    Match(Box<HirMatch>),
+    Switch(Box<HirSwitch>),
     Return(Option<HirExpr>),
     Break,
     Continue,
     Expr(HirExpr),
 }
 
-/// A typed `match` statement or expression.
+/// One typed `if` or `else if` branch in a value `if ... then ... else ...` expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HirMatch {
+pub struct HirIfExprBranch {
+    pub cond: HirExpr,
+    pub value: HirExpr,
+    pub span: Span,
+}
+
+/// A typed value-producing `if ... then ... else ...` expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirIfExpr {
+    pub branches: Vec<HirIfExprBranch>,
+    pub else_expr: HirExpr,
+}
+
+/// A typed `switch` statement or expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirSwitch {
     pub scrutinee: HirExpr,
-    pub arms: Vec<HirMatchArm>,
+    pub cases: Vec<HirSwitchCase>,
     pub result_ty: Type,
     pub span: Span,
 }
 
-/// One typed arm of a `match`.
+/// One typed `case` or `default` clause of a `switch`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HirMatchArm {
-    pub pattern: HirPattern,
+pub struct HirSwitchCase {
+    pub patterns: Vec<HirPattern>,
     pub body: HirBlock,
-    /// Trailing value expression when `match` is used in expression position and the arm does not diverge.
+    /// Value expression when `switch` is used in value position and the clause does not diverge.
     pub value: Option<HirExpr>,
     pub span: Span,
 }
@@ -327,8 +342,10 @@ pub enum HirExprKind {
     ResultOk(Option<Box<HirExpr>>),
     /// Prelude `Err(val)`.
     ResultErr(Box<HirExpr>),
-    /// `match` used as an expression.
-    Match(Box<HirMatch>),
+    /// `if cond then a else b` used as a value expression.
+    If(Box<HirIfExpr>),
+    /// `switch` used as a value expression.
+    Switch(Box<HirSwitch>),
     /// Postfix `?` propagation.
     Try {
         expr: Box<HirExpr>,

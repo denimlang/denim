@@ -525,15 +525,34 @@ impl<'a> FnEnv<'a> {
             .is_some_and(|k| k.can_widen_to(target))
     }
 
+    /// Returns true if `sym` is backed by a compiler-generated temporary local
+    /// (not a user variable and not a `.len` alias), or an internal variant tag.
+    #[must_use]
+    pub fn is_temp_place_sym(&self, sym: &Sym) -> bool {
+        match sym {
+            Sym::Place(pk) => {
+                let loc = &self.func.locals[pk.base_local_id().0];
+                loc.is_temp && !self.temp_len_names.contains_key(&loc.id)
+            }
+            Sym::Len(_) => false,
+            Sym::Tag(_) => true,
+        }
+    }
+
     /// Formats a `PlaceKey` in readable programmer syntax (e.g. `self.pos`, `a`).
     #[must_use]
     pub fn format_place_key(&self, pk: &PlaceKey) -> String {
         let loc = &self.func.locals[pk.base_local_id().0];
-        let mut s = if loc.is_temp
-            && pk.fields.is_empty()
-            && let Some(alias) = self.temp_len_names.get(&loc.id)
-        {
-            return alias.clone();
+        let mut s = if loc.is_temp && pk.fields.is_empty() {
+            if let Some(src) = &loc.source_expr {
+                return src.clone();
+            }
+            if let Some(alias) = self.temp_len_names.get(&loc.id) {
+                return alias.clone();
+            }
+            loc.name.clone()
+        } else if loc.is_temp {
+            loc.source_expr.clone().unwrap_or_else(|| loc.name.clone())
         } else {
             loc.name.clone()
         };

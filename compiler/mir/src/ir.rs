@@ -151,6 +151,9 @@ pub struct MirLocal {
     pub ty: MirType,
     pub is_param: bool,
     pub is_temp: bool,
+    /// Original source expression text for compiler temporaries (used in proof reports
+    /// so compiler-made names like `_t6` never leak into user-facing diagnostics).
+    pub source_expr: Option<String>,
 }
 
 /// One basic block in a MIR function's CFG.

@@ -1,8 +1,8 @@
 // error-line: 6
-// error-contains: unreachable match arm
+// error-contains: unreachable switch case
 fn f(x: Option[int]) -> int {
-    return match x {
-        _ { 0 }
-        None { 1 }
+    return switch x {
+    default: 0
+    case None: 1
     }
 }

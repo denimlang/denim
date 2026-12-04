@@ -16,11 +16,11 @@ const START_DIR: Dir = Dir.East
 const ZEROS: [2]int = [2]int{}
 
 fn dir_id(d: Dir) -> int {
-    return match d {
-        Dir.North { 0 }
-        Dir.South { 1 }
-        Dir.East { 2 }
-        Dir.West { 3 }
+    return switch d {
+    case Dir.North: 0
+    case Dir.South: 1
+    case Dir.East: 2
+    case Dir.West: 3
     }
 }
 

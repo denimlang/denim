@@ -7,9 +7,9 @@ enum Shape {
 }
 
 fn area(s: Shape) -> int {
-    return match s {
-        Shape.Point { 0 }
-        Shape.Circle(r) { r }
-        Shape.Rect(w) { w }
+    return switch s {
+    case Shape.Point: 0
+    case Shape.Circle(r): r
+    case Shape.Rect(w): w
     }
 }

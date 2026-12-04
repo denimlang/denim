@@ -15,10 +15,10 @@ fn safe_div(a: int, b: int) -> Result[int, MathErr] {
 }
 
 fn unpack(r: Result[int, MathErr]) -> int {
-    return match r {
-        Ok(v) { v }
-        Err(MathErr.DivZero) { -1 }
-        Err(MathErr.Negative(v)) { v }
+    return switch r {
+    case Ok(v): v
+    case Err(MathErr.DivZero): -1
+    case Err(MathErr.Negative(v)): v
     }
 }
 

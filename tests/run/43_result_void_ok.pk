@@ -22,21 +22,21 @@ fn add_checked(a: int, b: int) -> Result[int, CheckErr] {
 }
 
 fn main(env: Env) {
-    r1 := match add_checked(4, 6) {
-        Ok(v) { v }
-        Err(CheckErr.TooSmall(v)) { v }
+    r1 := switch add_checked(4, 6) {
+    case Ok(v): v
+    case Err(CheckErr.TooSmall(v)): v
     }
-    r2 := match add_checked(4, -5) {
-        Ok(v) { v }
-        Err(CheckErr.TooSmall(v)) { v }
+    r2 := switch add_checked(4, -5) {
+    case Ok(v): v
+    case Err(CheckErr.TooSmall(v)): v
     }
-    v1 := match check_both(1, 2) {
-        Ok() { true }
-        Err(_) { false }
+    v1 := switch check_both(1, 2) {
+    case Ok(): true
+    case Err(_): false
     }
-    v2 := match check_both(0, 2) {
-        Ok() { true }
-        Err(_) { false }
+    v2 := switch check_both(0, 2) {
+    case Ok(): true
+    case Err(_): false
     }
     _ := require_pos(-99)
     env.out.print("r1={r1} r2={r2} v1={v1} v2={v2}")

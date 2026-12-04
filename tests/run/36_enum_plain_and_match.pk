@@ -7,11 +7,11 @@ enum Color {
 }
 
 fn code(c: Color) -> int {
-    return match c {
-        Color.Red { 1 }
-        Color.Green { 2 }
-        Color.Blue { 3 }
-        _ { 9 }
+    return switch c {
+    case Color.Red: 1
+    case Color.Green: 2
+    case Color.Blue: 3
+    default: 9
     }
 }
 

@@ -1115,10 +1115,10 @@ enum Shape {
 
 impl Shape {
     fn area(self) -> int {
-        return match self {
-            Shape.Point { 0 }
-            Shape.Circle(r) { r * r * 3 }
-            Shape.Rect(w, h) { w * h }
+        return switch self {
+        case Shape.Point: 0
+        case Shape.Circle(r): r * r * 3
+        case Shape.Rect(w, h): w * h
         }
     }
 }
@@ -1166,9 +1166,11 @@ fn main(env: Env) {
     mut count := 0
     for i in -1..2 {
         v := parse_and_check(i) or e {
-            match e {
-                ParseErr.Empty { break }
-                ParseErr.Bad(_) { continue }
+            switch e {
+            case ParseErr.Empty:
+                break
+            case ParseErr.Bad(_):
+                continue
             }
         }
         count += v
@@ -1185,7 +1187,7 @@ fn main(env: Env) {
 }
 
 #[test]
-fn rejects_non_exhaustive_match_naming_missing_cases() {
+fn rejects_non_exhaustive_switch_naming_missing_cases() {
     let err_enum = check_single_error(
         "\
 enum Shape {
@@ -1194,51 +1196,51 @@ enum Shape {
     Rect(w: int, h: int)
 }
 fn f(s: Shape) -> int {
-    return match s {
-        Shape.Circle(r) { r }
+    return switch s {
+    case Shape.Circle(r): r
     }
 }
 ",
     );
     assert!(
-        err_enum.contains("`match` does not cover all cases: missing `Shape.Point`, `Shape.Rect(_, _)`"),
+        err_enum.contains("`switch` does not cover all cases: missing `Shape.Point`, `Shape.Rect(_, _)`"),
         "unexpected error:\n{err_enum}"
     );
     assert!(
-        err_enum.contains("fix: add `Shape.Point { ... }`, `Shape.Rect(_, _) { ... }`, or `_ { ... }`"),
-        "missing concrete arm stubs:\n{err_enum}"
+        err_enum.contains("fix: add `case Shape.Point:`, `case Shape.Rect(_, _):`, or `default:`"),
+        "missing concrete case stubs:\n{err_enum}"
     );
 
     let err_opt = check_single_error(
         "\
 fn f(x: Option[int]) -> int {
-    return match x {
-        Some(v) { v }
+    return switch x {
+    case Some(v): v
     }
 }
 ",
     );
     assert!(
-        err_opt.contains("`match` does not cover all cases: missing `None`"),
+        err_opt.contains("`switch` does not cover all cases: missing `None`"),
         "unexpected error:\n{err_opt}"
     );
 
     let err_res = check_single_error(
         "\
 fn f(r: Result[int, string]) -> int {
-    return match r {
-        Ok(v) { v }
+    return switch r {
+    case Ok(v): v
     }
 }
 ",
     );
     assert!(
-        err_res.contains("`match` does not cover all cases: missing `Err(_)`"),
+        err_res.contains("`switch` does not cover all cases: missing `Err(_)`"),
         "unexpected error:\n{err_res}"
     );
     assert!(
-        err_res.contains("fix: add `Err(_) { ... }`, or `_ { ... }`"),
-        "missing concrete arm stub:\n{err_res}"
+        err_res.contains("fix: add `case Err(_):`, or `default:`"),
+        "missing concrete case stub:\n{err_res}"
     );
 }
 
@@ -1495,25 +1497,25 @@ enum E {
 }
 
 fn describe_opt(x: Option[Shape]) -> int {
-    return match x {
-        Some(Shape.Point) { 0 }
-        Some(Shape.Circle(r)) { r }
-        Some(Shape.Rect(w, h)) { w * h }
-        None { -1 }
+    return switch x {
+    case Some(Shape.Point): 0
+    case Some(Shape.Circle(r)): r
+    case Some(Shape.Rect(w, h)): w * h
+    case None: -1
     }
 }
 
 fn describe_res(r: Result[int, E]) -> int {
-    return match r {
-        Ok(v) { v }
-        Err(E.Empty) { 0 }
-        Err(E.Bad(c)) { c }
+    return switch r {
+    case Ok(v): v
+    case Err(E.Empty): 0
+    case Err(E.Bad(c)): c
     }
 }
 ",
     );
 
-    // Non-exhaustive nested match names the exact missing nested cases.
+    // Non-exhaustive nested switch names the exact missing nested cases.
     let err_nested_res = check_single_error(
         "\
 enum E {
@@ -1521,15 +1523,15 @@ enum E {
     Bad(code: int)
 }
 fn f(r: Result[int, E]) -> int {
-    return match r {
-        Ok(v) { v }
-        Err(E.Bad(c)) { c }
+    return switch r {
+    case Ok(v): v
+    case Err(E.Bad(c)): c
     }
 }
 ",
     );
     assert!(
-        err_nested_res.contains("`match` does not cover all cases: missing `Err(E.Empty)`"),
+        err_nested_res.contains("`switch` does not cover all cases: missing `Err(E.Empty)`"),
         "unexpected error:\n{err_nested_res}"
     );
 
@@ -1541,9 +1543,9 @@ enum Shape {
     Rect(w: int, h: int)
 }
 fn f(x: Option[Shape]) -> int {
-    return match x {
-        Some(Shape.Circle(r)) { r }
-        None { 0 }
+    return switch x {
+    case Some(Shape.Circle(r)): r
+    case None: 0
     }
 }
 ",
@@ -1556,24 +1558,24 @@ fn f(x: Option[Shape]) -> int {
 }
 
 #[test]
-fn rejects_duplicate_arms_and_arms_after_wildcard() {
-    let err_after_wild = check_single_error(
+fn rejects_duplicate_cases_and_cases_after_default() {
+    let err_after_default = check_single_error(
         "\
 fn f(x: Option[int]) -> int {
-    return match x {
-        _ { 0 }
-        None { 1 }
+    return switch x {
+    default: 0
+    case None: 1
     }
 }
 ",
     );
     assert!(
-        err_after_wild.contains("unreachable match arm"),
-        "unexpected error:\n{err_after_wild}"
+        err_after_default.contains("unreachable switch case"),
+        "unexpected error:\n{err_after_default}"
     );
     assert!(
-        err_after_wild.contains("wildcard `_`"),
-        "missing wildcard note:\n{err_after_wild}"
+        err_after_default.contains("`default:`"),
+        "missing default note:\n{err_after_default}"
     );
 
     let err_dup = check_single_error(
@@ -1583,16 +1585,16 @@ enum Color {
     Blue
 }
 fn f(c: Color) -> int {
-    return match c {
-        Color.Red { 1 }
-        Color.Red { 2 }
-        Color.Blue { 3 }
+    return switch c {
+    case Color.Red: 1
+    case Color.Red: 2
+    case Color.Blue: 3
     }
 }
 ",
     );
     assert!(
-        err_dup.contains("unreachable match arm"),
+        err_dup.contains("unreachable switch case"),
         "unexpected error:\n{err_dup}"
     );
 
@@ -1603,16 +1605,16 @@ enum E {
     Bad(c: int)
 }
 fn f(r: Result[int, E]) -> int {
-    return match r {
-        Ok(v) { v }
-        Err(_) { 0 }
-        Err(E.Bad(c)) { c }
+    return switch r {
+    case Ok(v): v
+    case Err(_): 0
+    case Err(E.Bad(c)): c
     }
 }
 ",
     );
     assert!(
-        err_nested_dup.contains("unreachable match arm"),
+        err_nested_dup.contains("unreachable switch case"),
         "unexpected error:\n{err_nested_dup}"
     );
 }
@@ -1648,23 +1650,23 @@ fn main() {
         "unexpected error:\n{err_write_only}"
     );
 
-    let err_match_bind = check_single_error(
+    let err_switch_bind = check_single_error(
         "\
 fn f(x: Option[int]) -> int {
-    return match x {
-        Some(h) { 1 }
-        None { 0 }
+    return switch x {
+    case Some(h): 1
+    case None: 0
     }
 }
 ",
     );
     assert!(
-        err_match_bind.contains("unused local variable `h`"),
-        "unexpected error:\n{err_match_bind}"
+        err_switch_bind.contains("unused local variable `h`"),
+        "unexpected error:\n{err_switch_bind}"
     );
     assert!(
-        err_match_bind.contains("fix: name it `_`"),
-        "missing fix:\n{err_match_bind}"
+        err_switch_bind.contains("fix: name it `_`"),
+        "missing fix:\n{err_switch_bind}"
     );
 
     let err_or_bind = check_single_error(
@@ -1698,10 +1700,10 @@ enum Shape {
 }
 
 fn area(s: Shape) -> int {
-    return match s {
-        Shape.Point { 0 }
-        Shape.Circle(r) { r }
-        Shape.Rect(w) { w }
+    return switch s {
+    case Shape.Point: 0
+    case Shape.Circle(r): r
+    case Shape.Rect(w): w
     }
 }
 ",
@@ -1785,21 +1787,21 @@ fn single_sema_mistakes_do_not_cascade() {
     );
     assert!(err_opt_or_e.contains("`Option` has no error value to bind to `e`"));
 
-    // Matching on an unmatchable type with bound pattern vars -> 1 error (no unknown `v` cascade)
-    let err_match_int = check_single_error(
-        "fn f(x: int) -> int {\n    match x {\n        Some(v) { return v }\n    }\n}\n",
+    // Switching on an unswitchable type with bound pattern vars -> 1 error (no unknown `v` cascade)
+    let err_switch_int = check_single_error(
+        "fn f(x: int) -> int {\n    switch x {\n    case Some(v):\n        return v\n    }\n}\n",
     );
-    assert!(err_match_int.contains("cannot `match` on `int`"));
+    assert!(err_switch_int.contains("cannot `switch` on `int`"));
 
     // `for mut` over non-iterable -> 1 error (no secondary mutability cascade)
     let err_for_mut = check_single_error("fn main() {\n    for mut x in 42 {\n    }\n}\n");
     assert!(err_for_mut.contains("cannot loop over `int`"));
 
-    // `match` expression on unknown scrutinee assigned to local -> 1 error (no unused local / unknown binding cascade)
-    let err_match_unknown = check_single_error(
-        "fn main() {\n    x := match missing {\n        Some(v) { v }\n        None { 0 }\n    }\n}\n",
+    // `switch` expression on unknown scrutinee assigned to local -> 1 error (no unused local / unknown binding cascade)
+    let err_switch_unknown = check_single_error(
+        "fn main() {\n    x := switch missing {\n    case Some(v): v\n    case None: 0\n    }\n}\n",
     );
-    assert!(err_match_unknown.contains("unknown variable `missing`"));
+    assert!(err_switch_unknown.contains("unknown variable `missing`"));
 
     // Unknown parameter type used in return -> 1 error (no type mismatch cascade)
     let err_unknown_param_ty =

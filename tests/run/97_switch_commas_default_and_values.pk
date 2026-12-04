@@ -1,0 +1,79 @@
+// expect: cls=1,1,2,0 bind=5,9,0 nest=1,1,0 inline=42,-1 stmt=11,22
+enum Color {
+    Red
+    Yellow
+    Blue
+    Green
+}
+
+enum Shape {
+    Point
+    Circle(v: int)
+    Square(v: int)
+}
+
+fn classify(c: Color) -> int {
+    return switch c {
+    case Color.Red, Color.Yellow: 1
+    case Color.Blue: 2
+    default: 0
+    }
+}
+
+fn radius_or_side(s: Shape) -> int {
+    return switch s {
+    case Shape.Circle(v), Shape.Square(v): v
+    case Shape.Point: 0
+    }
+}
+
+fn nested_commas(o: Option[Color]) -> int {
+    return switch o {
+    case Some(Color.Red), Some(Color.Blue): 1
+    default: 0
+    }
+}
+
+fn inline_val(r: Result[int, string]) -> int {
+    n := switch r { case Ok(v): v  case Err(_): -1 }
+    return n
+}
+
+fn main(env: Env) {
+    c1 := classify(Color.Red)
+    c2 := classify(Color.Yellow)
+    c3 := classify(Color.Blue)
+    c4 := classify(Color.Green)
+
+    b1 := radius_or_side(Shape.Circle(5))
+    b2 := radius_or_side(Shape.Square(9))
+    b3 := radius_or_side(Shape.Point)
+
+    n1 := nested_commas(Some(Color.Red))
+    n2 := nested_commas(Some(Color.Blue))
+    n3 := nested_commas(None)
+
+    i1 := inline_val(Ok(42))
+    i2 := inline_val(Err("bad"))
+
+    mut s1 := 0
+    mut s2 := 0
+    switch Color.Red {
+    case Color.Red, Color.Yellow:
+        s1 = 10
+        s1 += 1
+    case Color.Blue:
+        s1 = 99
+    default:
+        s1 = 88
+    }
+    switch Color.Green {
+    case Color.Red:
+        s2 = 1
+    default:
+        s2 = 20
+        s2 += 2
+    }
+
+    env.out.print("cls={c1},{c2},{c3},{c4} bind={b1},{b2},{b3} nest={n1},{n2},{n3} inline={i1},{i2} stmt={s1},{s2}")
+}

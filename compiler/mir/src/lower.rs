@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use proto_sema::hir::{
-    HirBlock, HirConst, HirExpr, HirExprKind, HirField, HirFn, HirForKind, HirMatch, HirMethod,
-    HirModule, HirOrFallback, HirPattern, HirStmt, HirStmtKind, HirStringPart, HirTryKind,
+    HirBlock, HirConst, HirExpr, HirExprKind, HirField, HirFn, HirForKind, HirMethod, HirModule,
+    HirOrFallback, HirPattern, HirStmt, HirStmtKind, HirStringPart, HirSwitch, HirTryKind,
 };
 use proto_sema::{
     AssignOp, BinaryOp, FnId, IntKind, LocalId, Span, StructId, Type, TypeOwner, UnaryOp,
@@ -90,6 +90,7 @@ pub fn lower(file_name: impl Into<String>, source: &str, hir: &HirModule) -> Mir
         .map(|f| {
             let builder = FnBuilder::new(
                 f,
+                source,
                 &structs,
                 &enums,
                 &line_index,
@@ -426,6 +427,7 @@ struct LoopTargets {
 }
 
 struct FnBuilder<'a> {
+    source: &'a str,
     structs: &'a [MirStruct],
     enums: &'a [MirEnum],
     line_index: &'a LineIndex,
@@ -450,6 +452,7 @@ struct FnBuilder<'a> {
 impl<'a> FnBuilder<'a> {
     fn new(
         hir_fn: &HirFn,
+        source: &'a str,
         structs: &'a [MirStruct],
         enums: &'a [MirEnum],
         line_index: &'a LineIndex,
@@ -457,6 +460,7 @@ impl<'a> FnBuilder<'a> {
         fn_receiver_mut: &'a HashMap<FnId, bool>,
     ) -> Self {
         let mut builder = Self {
+            source,
             structs,
             enums,
             line_index,
@@ -518,6 +522,17 @@ impl<'a> FnBuilder<'a> {
     }
 
     fn alloc_local(&mut self, name: String, ty: MirType, is_param: bool, is_temp: bool) -> MirLocalId {
+        self.alloc_local_with_source(name, ty, is_param, is_temp, None)
+    }
+
+    fn alloc_local_with_source(
+        &mut self,
+        name: String,
+        ty: MirType,
+        is_param: bool,
+        is_temp: bool,
+        source_expr: Option<String>,
+    ) -> MirLocalId {
         let id = MirLocalId(self.locals.len());
         self.locals.push(MirLocal {
             id,
@@ -525,14 +540,69 @@ impl<'a> FnBuilder<'a> {
             ty,
             is_param,
             is_temp,
+            source_expr,
         });
         id
     }
 
     fn alloc_temp(&mut self, ty: MirType) -> MirLocalId {
+        self.alloc_temp_named(ty, None)
+    }
+
+    fn alloc_temp_named(&mut self, ty: MirType, source_expr: Option<String>) -> MirLocalId {
         let n = self.temp_counter;
         self.temp_counter += 1;
-        self.alloc_local(format!("_t{n}"), ty, false, true)
+        self.alloc_local_with_source(format!("_t{n}"), ty, false, true, source_expr)
+    }
+
+    fn source_expr_for_span(&self, span: Span) -> Option<String> {
+        let raw = self.source.get(span.start..span.end)?.trim();
+        if raw.is_empty() || raw.contains('\n') || raw.len() > 60 {
+            return None;
+        }
+        Some(raw.to_string())
+    }
+
+    fn place_source_name(&self, place: &Place) -> Option<String> {
+        let base_id = match place.base {
+            crate::ir::PlaceBase::Local(id) | crate::ir::PlaceBase::Deref(id) => id,
+        };
+        let loc = &self.locals[base_id.0];
+        let mut s = if loc.is_temp {
+            loc.source_expr.clone()?
+        } else {
+            loc.name.clone()
+        };
+        for proj in &place.projections {
+            match proj {
+                Projection::Field {
+                    struct_id,
+                    field_idx,
+                    ..
+                } => {
+                    let fname = &self.structs[struct_id.0].fields[*field_idx].name;
+                    s.push('.');
+                    s.push_str(fname);
+                }
+                Projection::Index { index, .. } => {
+                    let idx_s = self.operand_source_name(index)?;
+                    s.push('[');
+                    s.push_str(&idx_s);
+                    s.push(']');
+                }
+            }
+        }
+        Some(s)
+    }
+
+    fn operand_source_name(&self, op: &Operand) -> Option<String> {
+        match op {
+            Operand::Copy(p) => self.place_source_name(p),
+            Operand::ConstInt(v, _) => Some(v.to_string()),
+            Operand::ConstBool(b) => Some(b.to_string()),
+            Operand::ConstString(s) => Some(format!("{s:?}")),
+            Operand::ConstRef(_) | Operand::AddrOf(_) => None,
+        }
     }
 
     fn new_block(&mut self) -> BlockId {
@@ -677,7 +747,8 @@ impl<'a> FnBuilder<'a> {
             }
             IndexContainer::View => {
                 let int_ty = MirType::Int(IntKind::Int);
-                let len_id = self.alloc_temp(int_ty.clone());
+                let len_name = self.place_source_name(place).map(|p| format!("{p}.len"));
+                let len_id = self.alloc_temp_named(int_ty.clone(), len_name);
                 let len_place = Place::local(len_id, int_ty);
                 self.emit_assign(
                     len_place.clone(),
@@ -882,7 +953,8 @@ impl<'a> FnBuilder<'a> {
                     let bind_id =
                         self.alloc_local(info.name.clone(), elem_ty.clone(), false, false);
                     self.hir_local_map.insert(*binding, (bind_id, false));
-                    let end_id = self.alloc_temp(elem_ty.clone());
+                    let end_name = self.source_expr_for_span(end.span);
+                    let end_id = self.alloc_temp_named(elem_ty.clone(), end_name);
 
                     let start_op = self.lower_expr_operand(start, hir_fn);
                     self.emit_assign(
@@ -995,7 +1067,8 @@ impl<'a> FnBuilder<'a> {
                     };
 
                     let int_ty = MirType::Int(IntKind::Int);
-                    let len_id = self.alloc_temp(int_ty.clone());
+                    let len_name = self.place_source_name(&iter_place).map(|p| format!("{p}.len"));
+                    let len_id = self.alloc_temp_named(int_ty.clone(), len_name);
                     self.emit_assign(
                         Place::local(len_id, int_ty.clone()),
                         Rvalue::Len {
@@ -1102,8 +1175,8 @@ impl<'a> FnBuilder<'a> {
                     self.switch_to(exit_bb);
                 }
             },
-            HirStmtKind::Match(m) => {
-                self.lower_match(m, None, hir_fn);
+            HirStmtKind::Switch(sw) => {
+                self.lower_switch(sw, None, hir_fn);
             }
             HirStmtKind::Return(opt_expr) => {
                 let op = opt_expr
@@ -1298,7 +1371,8 @@ impl<'a> FnBuilder<'a> {
             | HirExprKind::Index { .. } => self.lower_place(expr, hir_fn),
             _ => {
                 let ty = lower_type(&expr.ty);
-                let temp = self.alloc_temp(ty.clone());
+                let src_name = self.source_expr_for_span(expr.span);
+                let temp = self.alloc_temp_named(ty.clone(), src_name);
                 let place = Place::local(temp, ty);
                 self.lower_expr_into(expr, place.clone(), hir_fn);
                 place
@@ -1308,7 +1382,8 @@ impl<'a> FnBuilder<'a> {
 
     fn snapshot_place_to_temp(&mut self, place: Place) -> Operand {
         let ty = place.ty.clone();
-        let tmp = self.alloc_temp(ty.clone());
+        let src_name = self.place_source_name(&place);
+        let tmp = self.alloc_temp_named(ty.clone(), src_name);
         let dest = Place::local(tmp, ty);
         self.emit_assign(dest.clone(), Rvalue::Use(Operand::Copy(place)));
         Operand::Copy(dest)
@@ -1368,7 +1443,8 @@ impl<'a> FnBuilder<'a> {
             }
             _ => {
                 let ty = lower_type(&expr.ty);
-                let temp = self.alloc_temp(ty.clone());
+                let src_name = self.source_expr_for_span(expr.span);
+                let temp = self.alloc_temp_named(ty.clone(), src_name);
                 let dest = Place::local(temp, ty);
                 self.lower_expr_into(expr, dest.clone(), hir_fn);
                 Operand::Copy(dest)
@@ -1759,13 +1835,52 @@ impl<'a> FnBuilder<'a> {
                 let val = self.lower_expr_operand(inner, hir_fn);
                 self.emit_assign(dest, Rvalue::ResultErr(val));
             }
-            HirExprKind::Match(m) => {
+            HirExprKind::If(ie) => {
+                let join_bb = self.new_block();
+                let mut any_reaches_join = false;
+
+                for br in &ie.branches {
+                    self.current_line = self.line_index.line_of(br.cond.span.start);
+                    let cond = self.lower_expr_operand(&br.cond, hir_fn);
+                    if self.terminated {
+                        break;
+                    }
+                    let then_bb = self.new_block();
+                    let next_bb = self.new_block();
+                    self.terminate_branch(cond, then_bb, next_bb);
+
+                    self.switch_to(then_bb);
+                    self.current_line = self.line_index.line_of(br.value.span.start);
+                    self.lower_expr_into(&br.value, dest.clone(), hir_fn);
+                    if !self.terminated {
+                        any_reaches_join = true;
+                        self.terminate(Terminator::Goto(join_bb));
+                    }
+
+                    self.switch_to(next_bb);
+                }
+
+                if !self.terminated {
+                    self.current_line = self.line_index.line_of(ie.else_expr.span.start);
+                    self.lower_expr_into(&ie.else_expr, dest, hir_fn);
+                    if !self.terminated {
+                        any_reaches_join = true;
+                        self.terminate(Terminator::Goto(join_bb));
+                    }
+                }
+
+                self.switch_to(join_bb);
+                if !any_reaches_join {
+                    self.terminated = true;
+                }
+            }
+            HirExprKind::Switch(sw) => {
                 let opt_dest = if dest.ty == MirType::Void {
                     None
                 } else {
                     Some(dest)
                 };
-                self.lower_match(m, opt_dest, hir_fn);
+                self.lower_switch(sw, opt_dest, hir_fn);
             }
             HirExprKind::Try { expr: inner, kind } => {
                 let src_place = self.lower_as_addressable_place(inner, hir_fn);
@@ -1957,44 +2072,127 @@ impl<'a> FnBuilder<'a> {
         }
     }
 
-    fn lower_match(&mut self, m: &HirMatch, dest: Option<Place>, hir_fn: &HirFn) {
-        let scrut_place = self.lower_as_addressable_place(&m.scrutinee, hir_fn);
+    fn lower_switch(&mut self, sw: &HirSwitch, dest: Option<Place>, hir_fn: &HirFn) {
+        let scrut_place = self.lower_as_addressable_place(&sw.scrutinee, hir_fn);
         let join_bb = self.new_block();
         let mut any_reaches_join = false;
 
-        for (idx, arm) in m.arms.iter().enumerate() {
-            let is_last = idx + 1 == m.arms.len();
-            let unconditional = is_last || !pat_needs_test(&arm.pattern);
-            let next_bb = if unconditional {
-                None
-            } else {
-                let nbb = self.new_block();
-                self.lower_pattern_test(&scrut_place, &arm.pattern, nbb);
-                Some(nbb)
-            };
+        for (idx, case) in sw.cases.iter().enumerate() {
+            let is_last = idx + 1 == sw.cases.len();
+            if case.patterns.len() == 1 {
+                let pat = &case.patterns[0];
+                let unconditional = is_last || !pat_needs_test(pat);
+                let next_bb = if unconditional {
+                    None
+                } else {
+                    let nbb = self.new_block();
+                    self.lower_pattern_test(&scrut_place, pat, nbb);
+                    Some(nbb)
+                };
 
-            self.lower_pattern_bind(&scrut_place, &arm.pattern, hir_fn);
-            self.lower_block(&arm.body, hir_fn);
-            if !self.terminated {
-                if let (Some(d), Some(val)) = (&dest, &arm.value) {
-                    self.lower_expr_into(val, d.clone(), hir_fn);
-                }
+                self.lower_pattern_bind(&scrut_place, pat, hir_fn, false);
+                self.lower_block(&case.body, hir_fn);
                 if !self.terminated {
-                    any_reaches_join = true;
-                    self.terminate(Terminator::Goto(join_bb));
+                    if let (Some(d), Some(val)) = (&dest, &case.value) {
+                        self.current_line = self.line_index.line_of(val.span.start);
+                        self.lower_expr_into(val, d.clone(), hir_fn);
+                    }
+                    if !self.terminated {
+                        any_reaches_join = true;
+                        self.terminate(Terminator::Goto(join_bb));
+                    }
                 }
-            }
 
-            if let Some(nbb) = next_bb {
-                self.switch_to(nbb);
+                if let Some(nbb) = next_bb {
+                    self.switch_to(nbb);
+                } else {
+                    break;
+                }
             } else {
-                break;
+                let body_bb = self.new_block();
+                let next_case_bb = if is_last { None } else { Some(self.new_block()) };
+                self.prealloc_pattern_bindings(&case.patterns[0], hir_fn);
+
+                let mut fell_through_unconditional = false;
+                for (p_idx, pat) in case.patterns.iter().enumerate() {
+                    let is_last_pat = p_idx + 1 == case.patterns.len();
+                    let unconditional = (is_last && is_last_pat) || !pat_needs_test(pat);
+                    let fail_bb = if unconditional {
+                        None
+                    } else if !is_last_pat {
+                        Some(self.new_block())
+                    } else {
+                        next_case_bb
+                    };
+
+                    if let Some(fbb) = fail_bb {
+                        self.lower_pattern_test(&scrut_place, pat, fbb);
+                    }
+                    self.lower_pattern_bind(&scrut_place, pat, hir_fn, true);
+                    self.terminate(Terminator::Goto(body_bb));
+
+                    if let Some(fbb) = fail_bb {
+                        if !is_last_pat {
+                            self.switch_to(fbb);
+                        }
+                    } else {
+                        fell_through_unconditional = true;
+                        break;
+                    }
+                }
+
+                self.switch_to(body_bb);
+                self.lower_block(&case.body, hir_fn);
+                if !self.terminated {
+                    if let (Some(d), Some(val)) = (&dest, &case.value) {
+                        self.current_line = self.line_index.line_of(val.span.start);
+                        self.lower_expr_into(val, d.clone(), hir_fn);
+                    }
+                    if !self.terminated {
+                        any_reaches_join = true;
+                        self.terminate(Terminator::Goto(join_bb));
+                    }
+                }
+
+                if let Some(nbb) = next_case_bb
+                    && !fell_through_unconditional
+                {
+                    self.switch_to(nbb);
+                } else {
+                    break;
+                }
             }
         }
 
         self.switch_to(join_bb);
         if !any_reaches_join {
             self.terminated = true;
+        }
+    }
+
+    fn prealloc_pattern_bindings(&mut self, pat: &HirPattern, hir_fn: &HirFn) {
+        match pat {
+            HirPattern::Wildcard | HirPattern::BoolLit(_) | HirPattern::OptionNone => {}
+            HirPattern::Binding(lid) => {
+                if !self.hir_local_map.contains_key(lid) {
+                    let info = &hir_fn.locals[lid.0];
+                    let ty = lower_type(&info.ty);
+                    let mir_id = self.alloc_local(info.name.clone(), ty, false, false);
+                    self.hir_local_map.insert(*lid, (mir_id, false));
+                }
+            }
+            HirPattern::OptionSome(sub) | HirPattern::ResultErr(sub) => {
+                self.prealloc_pattern_bindings(sub, hir_fn);
+            }
+            HirPattern::ResultOk(Some(sub)) => {
+                self.prealloc_pattern_bindings(sub, hir_fn);
+            }
+            HirPattern::ResultOk(None) => {}
+            HirPattern::EnumVariant { args, .. } => {
+                for a in args {
+                    self.prealloc_pattern_bindings(a, hir_fn);
+                }
+            }
         }
     }
 
@@ -2152,28 +2350,60 @@ impl<'a> FnBuilder<'a> {
     }
 
     /// Binds all `HirPattern::Binding` leaves in `pat` from `place`.
-    fn lower_pattern_bind(&mut self, place: &Place, pat: &HirPattern, hir_fn: &HirFn) {
+    fn lower_pattern_bind(
+        &mut self,
+        place: &Place,
+        pat: &HirPattern,
+        hir_fn: &HirFn,
+        use_preallocated: bool,
+    ) {
         match pat {
             HirPattern::Wildcard | HirPattern::BoolLit(_) | HirPattern::OptionNone => {}
             HirPattern::Binding(lid) => {
                 let info = &hir_fn.locals[lid.0];
                 let ty = lower_type(&info.ty);
-                let mir_id = self.alloc_local(info.name.clone(), ty.clone(), false, false);
-                self.hir_local_map.insert(*lid, (mir_id, false));
+                let mir_id = if use_preallocated {
+                    self.hir_local_map[lid].0
+                } else {
+                    let id = self.alloc_local(info.name.clone(), ty.clone(), false, false);
+                    self.hir_local_map.insert(*lid, (id, false));
+                    id
+                };
                 self.emit_assign(
                     Place::local(mir_id, ty),
                     Rvalue::Use(Operand::Copy(place.clone())),
                 );
             }
             HirPattern::OptionSome(sub) => {
-                self.lower_payload_sub_bind(place, PayloadKind::OptionSome, 0, sub, hir_fn);
+                self.lower_payload_sub_bind(
+                    place,
+                    PayloadKind::OptionSome,
+                    0,
+                    sub,
+                    hir_fn,
+                    use_preallocated,
+                );
             }
             HirPattern::ResultOk(Some(sub)) => {
-                self.lower_payload_sub_bind(place, PayloadKind::ResultOk, 0, sub, hir_fn);
+                self.lower_payload_sub_bind(
+                    place,
+                    PayloadKind::ResultOk,
+                    0,
+                    sub,
+                    hir_fn,
+                    use_preallocated,
+                );
             }
             HirPattern::ResultOk(None) => {}
             HirPattern::ResultErr(sub) => {
-                self.lower_payload_sub_bind(place, PayloadKind::ResultErr, 0, sub, hir_fn);
+                self.lower_payload_sub_bind(
+                    place,
+                    PayloadKind::ResultErr,
+                    0,
+                    sub,
+                    hir_fn,
+                    use_preallocated,
+                );
             }
             HirPattern::EnumVariant {
                 enum_id,
@@ -2185,7 +2415,14 @@ impl<'a> FnBuilder<'a> {
                     variant_idx: *variant_idx,
                 };
                 for (field_idx, sub) in args.iter().enumerate() {
-                    self.lower_payload_sub_bind(place, kind, field_idx, sub, hir_fn);
+                    self.lower_payload_sub_bind(
+                        place,
+                        kind,
+                        field_idx,
+                        sub,
+                        hir_fn,
+                        use_preallocated,
+                    );
                 }
             }
         }
@@ -2198,6 +2435,7 @@ impl<'a> FnBuilder<'a> {
         field_idx: usize,
         sub: &HirPattern,
         hir_fn: &HirFn,
+        use_preallocated: bool,
     ) {
         if !pat_has_bindings(sub) {
             return;
@@ -2205,8 +2443,13 @@ impl<'a> FnBuilder<'a> {
         if let HirPattern::Binding(lid) = sub {
             let info = &hir_fn.locals[lid.0];
             let ty = lower_type(&info.ty);
-            let mir_id = self.alloc_local(info.name.clone(), ty.clone(), false, false);
-            self.hir_local_map.insert(*lid, (mir_id, false));
+            let mir_id = if use_preallocated {
+                self.hir_local_map[lid].0
+            } else {
+                let id = self.alloc_local(info.name.clone(), ty.clone(), false, false);
+                self.hir_local_map.insert(*lid, (id, false));
+                id
+            };
             self.emit_assign(
                 Place::local(mir_id, ty),
                 Rvalue::ReadPayload {
@@ -2228,7 +2471,7 @@ impl<'a> FnBuilder<'a> {
                 field_idx,
             },
         );
-        self.lower_pattern_bind(&sub_place, sub, hir_fn);
+        self.lower_pattern_bind(&sub_place, sub, hir_fn, use_preallocated);
     }
 
     fn lower_method_receiver(&mut self, fid: FnId, receiver: &HirExpr, hir_fn: &HirFn) -> Operand {
@@ -2276,10 +2519,16 @@ fn expr_may_mutate(expr: &HirExpr) -> bool {
     match &expr.kind {
         HirExprKind::Call { .. }
         | HirExprKind::MethodCall { .. }
-        | HirExprKind::Match(_)
+        | HirExprKind::Switch(_)
         | HirExprKind::Or { .. }
         | HirExprKind::Try { .. }
         | HirExprKind::Panic { .. } => true,
+        HirExprKind::If(ie) => {
+            ie.branches
+                .iter()
+                .any(|b| expr_may_mutate(&b.cond) || expr_may_mutate(&b.value))
+                || expr_may_mutate(&ie.else_expr)
+        }
         HirExprKind::Unary { expr: inner, .. }
         | HirExprKind::Widen { expr: inner, .. }
         | HirExprKind::Convert { expr: inner, .. }

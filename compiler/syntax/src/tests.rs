@@ -190,7 +190,7 @@ fn main(env: Env) {
 
 #[test]
 fn lexes_all_keywords_including_reserved() {
-    let src = "fn struct impl const pub mut if else for in return break continue true false self match or own use with defer unsafe enum type";
+    let src = "fn struct impl const pub mut if then else for in return break continue true false self switch case default or own use with defer unsafe enum type";
     assert_eq!(
         lex_kinds(src),
         vec![
@@ -201,6 +201,7 @@ fn lexes_all_keywords_including_reserved() {
             TokenKind::Pub,
             TokenKind::Mut,
             TokenKind::If,
+            TokenKind::Then,
             TokenKind::Else,
             TokenKind::For,
             TokenKind::In,
@@ -210,7 +211,9 @@ fn lexes_all_keywords_including_reserved() {
             TokenKind::True,
             TokenKind::False,
             TokenKind::SelfKw,
-            TokenKind::Match,
+            TokenKind::Switch,
+            TokenKind::Case,
+            TokenKind::Default,
             TokenKind::Or,
             TokenKind::Own,
             TokenKind::Use,
@@ -1276,7 +1279,7 @@ fn parses_calls_with_mut_args_and_multiline_expressions() {
 #[test]
 fn rejects_all_reserved_keywords_as_variable_names() {
     for kw in [
-        "match", "or", "own", "use", "with", "defer", "unsafe", "enum", "type",
+        "or", "own", "use", "with", "defer", "unsafe", "enum", "type",
     ] {
         let src = format!("fn f() {{\n    {kw} := 1\n}}\n");
         let rendered = parse_single_error_rendered(&src);
@@ -1647,7 +1650,7 @@ fn main() {
     2 │     x := a ? b : c
       │          ^^^^^^^^^
       │
-      = fix: write `if cond { ... } else { ... }`
+      = fix: write `if cond then a else b`
     ");
 }
 
@@ -1690,21 +1693,83 @@ fn main() {
 }
 
 #[test]
-fn snapshot_error_reserved_keyword_match() {
+fn snapshot_error_reserved_keyword_defer() {
     let src = "\
 fn main() {
-    match := 1
+    defer := 1
 }
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    error: `match` is a reserved keyword and cannot be used as a variable name
+    error: `defer` is a reserved keyword and cannot be used as a variable name
       ┌─ test.nk:2:5
       │
-    2 │     match := 1
+    2 │     defer := 1
       │     ^^^^^
       │
       = fix: choose a different variable name
+    ");
+}
+
+#[test]
+fn snapshot_error_match_replaced_by_switch() {
+    let src = "\
+fn main() {
+    match x {
+        Some(v) { v }
+    }
+}
+";
+    let rendered = parse_single_error_rendered(src);
+    insta::assert_snapshot!(rendered, @"
+    error: `match` was replaced by `switch`
+      ┌─ test.nk:2:5
+      │
+    2 │     match x {
+      │     ^^^^^
+      │
+      = fix: write `switch x { case ...: ... }`
+    ");
+}
+
+#[test]
+fn snapshot_error_case_wildcard_suggests_default() {
+    let src = "\
+fn main() {
+    switch x {
+    case _:
+        return
+    }
+}
+";
+    let rendered = parse_single_error_rendered(src);
+    insta::assert_snapshot!(rendered, @"
+    error: `_` is only allowed inside a pattern; use `default:` for the catch-all
+      ┌─ test.nk:3:5
+      │
+    3 │     case _:
+      │     ^^^^^^
+      │
+      = fix: write `default:`
+    ");
+}
+
+#[test]
+fn snapshot_error_braced_if_as_value() {
+    let src = "\
+fn main() {
+    x := if a > 0 { 1 } else { 2 }
+}
+";
+    let rendered = parse_single_error_rendered(src);
+    insta::assert_snapshot!(rendered, @"
+    error: `if` with `{ ... }` cannot be used as a value
+      ┌─ test.nk:2:10
+      │
+    2 │     x := if a > 0 { 1 } else { 2 }
+      │          ^^^^^^^^^^^^^^^^^^^^^^^^^
+      │
+      = fix: write `if a > 0 then 1 else 2`
     ");
 }
 
@@ -1819,14 +1884,17 @@ fn check(opt: Option[int], res: Result[void, string]) -> Result[int, string] {
     }
     p := opt or Point{x: 1}
     q := opt or Point{}
-    v := match opt {
-        Some(h) { h }
-        None { return Ok(a + b + c) }
+    v := switch opt {
+    case Some(h): h
+    case None: a + b + c
     }
-    match Shape.Circle(v) {
-        Shape.Point { return Ok(0) }
-        Shape.Circle(r) { return Ok(r) }
-        _ { return Ok(1) }
+    switch Shape.Circle(v) {
+    case Shape.Point:
+        return Ok(0)
+    case Shape.Circle(r):
+        return Ok(r)
+    default:
+        return Ok(1)
     }
 }
 ";
@@ -1889,27 +1957,35 @@ fn check(opt: Option[int], res: Result[void, string]) -> Result[int, string] {
     assert!(matches!(
         &f.body.stmts[6].kind,
         StmtKind::LocalDecl {
-            value: Expr { kind: ExprKind::Match(_), .. },
+            value: Expr { kind: ExprKind::Switch(_), .. },
             ..
         }
     ));
-    assert!(matches!(&f.body.stmts[7].kind, StmtKind::Match(_)));
+    assert!(matches!(&f.body.stmts[7].kind, StmtKind::Switch(_)));
 }
 
 #[test]
-fn parses_nested_match_patterns() {
+fn parses_nested_switch_patterns_and_if_then() {
     let src = "\
-fn f(x: Option[Shape], r: Result[int, ErrKind]) -> int {
-    match r {
-        Ok(v) { return v }
-        Err(ErrKind.Bad(c)) { return c }
-        Err(ErrKind.Empty) { return 0 }
+fn f(x: Option[Shape], r: Result[int, ErrKind], a: bool, b: bool) -> int {
+    k := if a then 1 else if b then 2 else 3
+    switch r {
+    case Ok(v):
+        return v + k
+    case Err(ErrKind.Bad(c)):
+        return c
+    case Err(ErrKind.Empty):
+        return 0
     }
-    match x {
-        Some(Shape.Rect(w, h)) { return w * h }
-        Some(Shape.Circle(_)) { return 1 }
-        Some(_) { return 0 }
-        None { return -1 }
+    switch x {
+    case Some(Shape.Rect(w, h)):
+        return w * h
+    case Some(Shape.Circle(_)), Some(Shape.Point):
+        return 1
+    case Some(_):
+        return 0
+    case None:
+        return -1
     }
 }
 ";
@@ -1977,13 +2053,13 @@ fn single_syntax_mistakes_do_not_cascade() {
         "unexpected:\n{err_enum_field}"
     );
 
-    // Bad pattern in match arm followed by arm block
-    let err_match_pat = parse_single_error_rendered(
-        "fn f(x: Option[int]) {\n    match x {\n        123 { return }\n    }\n}\n",
+    // Bad pattern in switch case
+    let err_switch_pat = parse_single_error_rendered(
+        "fn f(x: Option[int]) {\n    switch x {\n    case 123:\n        return\n    }\n}\n",
     );
     assert!(
-        err_match_pat.contains("expected a match pattern, found `123`"),
-        "unexpected:\n{err_match_pat}"
+        err_switch_pat.contains("expected a pattern, found `123`"),
+        "unexpected:\n{err_switch_pat}"
     );
 
     // Single quotes give a plain helpful fix

@@ -572,3 +572,85 @@ fn corpus_reject_tests() {
         failures.join("\n\n")
     );
 }
+
+fn contains_compiler_made_name(text: &str) -> Option<&'static str> {
+    let bytes = text.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'_'
+            && bytes.get(i + 1) == Some(&b't')
+            && bytes.get(i + 2).is_some_and(u8::is_ascii_digit)
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+        {
+            return Some("_t<N>");
+        }
+    }
+    for i in 0..bytes.len() {
+        if bytes[i..].starts_with(b".tag")
+            && !bytes
+                .get(i + 4)
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        {
+            return Some(".tag");
+        }
+    }
+    [
+        "const#",
+        "proto_fn_",
+        "proto_rt_",
+        "proto_ty_",
+        "proto_c_",
+    ]
+    .into_iter()
+    .find(|&marker| text.contains(marker))
+}
+
+#[test]
+fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
+    let mut violations = Vec::new();
+
+    // 1. Check every `proto report` output across `tests/run/*.pk`.
+    let run_files = collect_pk_files(&corpus_dir("run")).expect("collect tests/run/*.pk");
+    for path in &run_files {
+        let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+            .args(["report"])
+            .arg(path)
+            .output()
+            .expect("invoke proto report");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if let Some(marker) = contains_compiler_made_name(&combined) {
+            violations.push(format!(
+                "{}: `proto report` leaked compiler-made name `{marker}`:\n{combined}",
+                path.display()
+            ));
+        }
+    }
+
+    // 2. Check every error message across `tests/reject/*.pk`.
+    let reject_files = collect_pk_files(&corpus_dir("reject")).expect("collect tests/reject/*.pk");
+    for path in &reject_files {
+        let source = fs::read_to_string(path).expect("read reject file");
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("test.pk");
+        let checked = proto_sema::check(&source);
+        let rendered = proto_sema::render_errors(file_name, &source, &checked.errors);
+        if let Some(marker) = contains_compiler_made_name(&rendered) {
+            violations.push(format!(
+                "{}: error diagnostic leaked compiler-made name `{marker}`:\n{rendered}",
+                path.display()
+            ));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "found {} compiler-made name leak(s):\n\n{}",
+        violations.len(),
+        violations.join("\n\n")
+    );
+}

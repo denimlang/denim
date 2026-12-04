@@ -1,0 +1,10 @@
+// error-line: 5
+// error-contains: `match` was replaced by `switch`
+// error-contains: switch
+fn f(r: Result[int, string]) -> int {
+    n := match r {
+        Ok(v) { v }
+        Err(_) { -1 }
+    }
+    return n
+}

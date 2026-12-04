@@ -1,5 +1,5 @@
 // error-line: 10
-// error-contains: `match` does not cover all cases
+// error-contains: `switch` does not cover all cases
 enum Shape {
     Point
     Circle(r: int)
@@ -7,7 +7,7 @@ enum Shape {
 }
 
 fn f(s: Shape) -> int {
-    return match s {
-        Shape.Circle(r) { r }
+    return switch s {
+    case Shape.Circle(r): r
     }
 }
