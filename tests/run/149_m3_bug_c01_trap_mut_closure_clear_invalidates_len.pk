@@ -1,6 +1,6 @@
 // trap: 149_m3_bug_c01_trap_mut_closure_clear_invalidates_len.pk:15
 // trap-contains: index out of bounds
-fn apply(cb: fn()) {
+fn apply(cb: mut fn()) {
     cb()
 }
 
@@ -8,7 +8,7 @@ fn main(env: Env) {
     mut xs := [..]int{}
     xs.push(42)
     if xs.len > 0 {
-        apply(() => {
+        apply(mut () => {
             xs.clear()
         })
         // Must keep bounds check and trap even with prover ON.

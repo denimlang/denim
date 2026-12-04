@@ -199,6 +199,7 @@ pub enum TypeKind {
 /// A function or closure type expression (`fn(T1, mut T2) -> R`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FnType {
+    pub is_mut: bool,
     pub params: Vec<FnTypeParam>,
     pub return_type: Option<TypeExpr>,
 }
@@ -528,6 +529,7 @@ pub enum ExprKind {
 /// An arrow closure expression (`EXP-14`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosureExpr {
+    pub is_mut: bool,
     pub is_own: bool,
     pub params: Vec<ClosureParam>,
     pub return_type: Option<TypeExpr>,

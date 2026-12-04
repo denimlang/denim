@@ -1,0 +1,16 @@
+// error-line: 13
+// error-contains: cannot mutate `g` while it is borrowed by `v`
+// error-contains: `v` is still used on line 15
+fn main(env: Env) {
+    mut g := [..][..]int{}
+    mut r := [..]int{}
+    r.push(1)
+    g.push(own r)
+    v := g[0][0..1]
+    for i in 0..50 {
+        mut n := [..]int{}
+        n.push(i)
+        g.push(own n)
+    }
+    env.out.print("{v[0]}")
+}

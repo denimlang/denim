@@ -1,0 +1,7 @@
+// error-line: 5
+// error-contains: `[]int` is a view and can't hold its own numbers
+// error-contains: [..]int{}
+fn main() {
+    mut list := []int{}
+    _ := list.len
+}

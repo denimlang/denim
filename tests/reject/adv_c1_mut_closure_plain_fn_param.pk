@@ -1,0 +1,13 @@
+// error-line: 8
+// error-contains: closure changes captured variable `x` and must be marked `mut`
+fn test_fn(some_fn: fn()) {
+    some_fn()
+}
+fn main(env: Env) {
+    mut x := 0
+    test_fn(() => {
+        x = 9999
+    })
+    a := [100, 5, 21]
+    env.out.print("value: {a[x]}")
+}

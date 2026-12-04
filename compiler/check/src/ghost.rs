@@ -193,6 +193,7 @@ pub(crate) fn check_fn_ghosts(
                     args,
                     span: stmt_span,
                     line,
+                    ..
                 } => {
                     if *line > 0 {
                         cur_line = *line;

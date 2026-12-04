@@ -1,0 +1,10 @@
+// expect: r=1 r2=2
+struct Box { xs: [..]int }
+fn main(env: Env) {
+    mut l := [..]int{}
+    l.push(1)
+    r := ref Box{xs: l}
+    mut r2 := r.clone()
+    r2.xs.push(2)
+    env.out.print("r={r.xs.len} r2={r2.xs.len}")
+}

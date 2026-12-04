@@ -1,0 +1,21 @@
+// expect: -1
+fn f(ok: bool) -> Result[int, int] {
+    mut a := [..]int{}
+    a.push(1)
+    if !ok { return Err(1) }
+    mut b := [..]int{}
+    b.push(2)
+    return Ok(a.len + b.len)
+}
+fn g() -> Result[int, int] {
+    mut c := [..][..]int{}
+    mut d := [..]int{}
+    d.push(3)
+    c.push(own d)
+    v := f(false)?
+    return Ok(v + c.len)
+}
+fn main(env: Env) {
+    r := g() or -1
+    env.out.print("{r}")
+}

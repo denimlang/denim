@@ -1,5 +1,5 @@
 // expect: for_mut=20,40,60 with_mut=99 closure_mut=60
-fn run_each(xs: []int, f: fn(int)) {
+fn run_each(xs: []int, f: mut fn(int)) {
     for x in xs {
         f(x)
     }
@@ -22,7 +22,7 @@ fn main(env: Env) {
 
     mut total := 0
     vals := [10, 20, 30]
-    run_each(vals, x => {
+    run_each(vals, mut x => {
         total += x
     })
 

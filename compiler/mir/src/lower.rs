@@ -265,7 +265,12 @@ fn lower_type(ty: &Type) -> MirType {
         Type::Lock(inner) => MirType::Lock {
             inner: Box::new(lower_type(inner)),
         },
-        Type::Fn { params, ret } => MirType::Fn {
+        Type::Fn {
+            is_mut,
+            params,
+            ret,
+        } => MirType::Fn {
+            is_mut: *is_mut,
             params: params
                 .iter()
                 .map(|p| MirFnParamType {
@@ -1886,12 +1891,14 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             }
             HirExprKind::Call { callee, args } => {
                 self.call_temp_loans.push(Vec::new());
+                let arg_spans: Vec<Span> = args.iter().map(|a| a.span).collect();
                 let lowered_args = self.lower_call_args(*callee, args, hir_fn);
                 let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
                 self.emit(MirStmt::Call {
                     dest: None,
                     callee: *callee,
                     args: lowered_args,
+                    arg_spans,
                     span: expr.span,
                     line: self.current_line,
                 });
@@ -1901,9 +1908,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             }
             HirExprKind::CallIndirect { callee, args } => {
                 self.call_temp_loans.push(Vec::new());
+                let arg_spans: Vec<Span> = args.iter().map(|a| a.span).collect();
                 let callee_op = self.lower_callee_operand(callee, hir_fn);
                 let (param_modes, ret_ty) = match lower_type(&callee.ty) {
-                    MirType::Fn { params, ret } => (
+                    MirType::Fn { params, ret, .. } => (
                         params.into_iter().map(|p| p.mode).collect::<Vec<_>>(),
                         *ret,
                     ),
@@ -1916,6 +1924,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                         dest: None,
                         callee: callee_op,
                         args: lowered_args,
+                        arg_spans,
                         arg_modes: param_modes,
                         ret_ty,
                         span: expr.span,
@@ -2059,6 +2068,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             } => {
                 self.call_temp_loans.push(Vec::new());
                 let recv_op = self.lower_method_receiver(*fid, receiver, hir_fn);
+                let mut arg_spans = Vec::with_capacity(args.len() + 1);
+                arg_spans.push(receiver.span);
+                arg_spans.extend(args.iter().map(|a| a.span));
                 let mut lowered_args = Vec::with_capacity(args.len() + 1);
                 lowered_args.push(recv_op);
                 lowered_args.extend(self.lower_call_args(*fid, args, hir_fn));
@@ -2067,6 +2079,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     dest: None,
                     callee: *fid,
                     args: lowered_args,
+                    arg_spans,
                     span: expr.span,
                     line: self.current_line,
                 });
@@ -2815,12 +2828,14 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             }
             HirExprKind::Call { callee, args } => {
                 self.call_temp_loans.push(Vec::new());
+                let arg_spans: Vec<Span> = args.iter().map(|a| a.span).collect();
                 let lowered_args = self.lower_call_args(*callee, args, hir_fn);
                 let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
                 self.emit(MirStmt::Call {
                     dest: Some(dest),
                     callee: *callee,
                     args: lowered_args,
+                    arg_spans,
                     span: expr.span,
                     line: self.current_line,
                 });
@@ -2830,9 +2845,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             }
             HirExprKind::CallIndirect { callee, args } => {
                 self.call_temp_loans.push(Vec::new());
+                let arg_spans: Vec<Span> = args.iter().map(|a| a.span).collect();
                 let callee_op = self.lower_callee_operand(callee, hir_fn);
                 let (param_modes, ret_ty) = match lower_type(&callee.ty) {
-                    MirType::Fn { params, ret } => (
+                    MirType::Fn { params, ret, .. } => (
                         params.into_iter().map(|p| p.mode).collect::<Vec<_>>(),
                         *ret,
                     ),
@@ -2845,6 +2861,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                         dest: Some(dest),
                         callee: callee_op,
                         args: lowered_args,
+                        arg_spans,
                         arg_modes: param_modes,
                         ret_ty,
                         span: expr.span,
@@ -3228,6 +3245,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 } else {
                     raw_recv
                 };
+                let mut arg_spans = Vec::with_capacity(args.len() + 1);
+                arg_spans.push(receiver.span);
+                arg_spans.extend(args.iter().map(|a| a.span));
                 let mut lowered_args = Vec::with_capacity(args.len() + 1);
                 lowered_args.push(recv_op);
                 lowered_args.extend(self.lower_call_args(*fid, args, hir_fn));
@@ -3239,6 +3259,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     dest: Some(dest),
                     callee: *fid,
                     args: lowered_args,
+                    arg_spans,
                     span: expr.span,
                     line: self.current_line,
                 });
@@ -4498,6 +4519,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             span: closure.span,
         });
         let fn_ty = MirType::Fn {
+            is_mut: closure.is_mut,
             params: closure
                 .params
                 .iter()
@@ -4511,8 +4533,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
 
         let mut capture_inits = Vec::with_capacity(closure.captures.len());
         let mut mir_captures = Vec::with_capacity(closure.captures.len());
+        let mut pending_loans: Vec<(Place, bool, Span)> = Vec::new();
 
-        // Prepare outer capture operands and register loans for borrowing closures.
+        // Prepare outer capture operands and collect loans for borrowing closures.
         for cap in &closure.captures {
             let (outer_mir_id, outer_is_deref) = self.hir_local_map[&cap.outer_local];
             let cap_ty = lower_type(&cap.ty);
@@ -4529,32 +4552,14 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 Operand::AddrOf(outer_place.clone())
             };
             if !closure.is_own {
-                let loan_id = self.fresh_loan_id();
-                let holder = match dest.base {
-                    PlaceBase::Local(id) | PlaceBase::Deref(id) => id,
-                    PlaceBase::Global(_) => MirLocalId(0),
-                };
-                self.emit(MirStmt::LoanStart {
-                    loan_id,
-                    holder,
-                    target: outer_place.clone(),
-                    mutable: cap.mutable && closure.mutates_capture,
-                    kind: LoanKind::Closure,
-                    span: cap.span,
-                    line: self.line_index.line_of(cap.span.start),
-                });
-                let is_temp_holder = self.locals.get(holder.0).is_some_and(|l| l.is_temp);
-                if is_temp_holder && let Some(call_frame) = self.call_temp_loans.last_mut() {
-                    call_frame.push(loan_id);
-                } else {
-                    self.push_loan_end(loan_id);
-                }
+                pending_loans.push((outer_place.clone(), cap.mutated, cap.span));
             }
             capture_inits.push(MirCaptureInit {
                 operand,
                 outer_place,
                 ty: cap_ty,
                 mutable: cap.mutable,
+                mutated: cap.mutated,
                 by_move: closure.is_own,
                 span: cap.span,
             });
@@ -4624,6 +4629,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         self.extra_fns[slot_idx] = mir_fn;
 
         let _ = hir_fn;
+        let holder = match dest.base {
+            PlaceBase::Local(id) | PlaceBase::Deref(id) => id,
+            PlaceBase::Global(_) => MirLocalId(0),
+        };
         self.emit_assign(
             dest,
             Rvalue::MakeClosure {
@@ -4634,6 +4643,24 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 fn_ty,
             },
         );
+        for (target, mutable, cap_span) in pending_loans {
+            let loan_id = self.fresh_loan_id();
+            self.emit(MirStmt::LoanStart {
+                loan_id,
+                holder,
+                target,
+                mutable,
+                kind: LoanKind::Closure,
+                span: cap_span,
+                line: self.line_index.line_of(cap_span.start),
+            });
+            let is_temp_holder = self.locals.get(holder.0).is_some_and(|l| l.is_temp);
+            if is_temp_holder && let Some(call_frame) = self.call_temp_loans.last_mut() {
+                call_frame.push(loan_id);
+            } else {
+                self.push_loan_end(loan_id);
+            }
+        }
     }
 
     fn lower_method_receiver(&mut self, fid: FnId, receiver: &HirExpr, hir_fn: &HirFn) -> Operand {

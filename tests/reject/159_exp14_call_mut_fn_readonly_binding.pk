@@ -1,0 +1,9 @@
+// error-line: 7
+// error-contains: cannot call `mut fn` value `f` without a `mut` binding
+// error-contains: mut f :=
+fn main() {
+    mut x := 0
+    f := mut () => { x = 1 }
+    f()
+    _ := x
+}

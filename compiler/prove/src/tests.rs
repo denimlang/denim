@@ -1311,3 +1311,84 @@ fn caller(xs: []int) -> int {
         "x = set_and_ret(mut x) must NOT produce Bottom and falsely prove xs[0]: {c:#?}"
     );
 }
+
+#[test]
+fn exp14_prover_keeps_facts_across_plain_fn_and_forgets_only_captured_vars() {
+    let src = "\
+fn call_plain(f: fn() -> int) -> int {
+    return f()
+}
+
+fn call_mut(f: mut fn()) {
+    f()
+}
+
+fn make_counter() -> mut fn() -> int {
+    mut n := 0
+    return mut own () => {
+        n += 1
+        return n
+    }
+}
+
+fn plain_keeps_all() -> int {
+    mut x := 0
+    mut y := 1
+    a := [10, 20, 30]
+    _ := call_plain(() => x + y)
+    return a[x] + a[y]
+}
+
+fn mut_forgets_only_captured() -> int {
+    mut x := 0
+    mut y := 1
+    a := [10, 20, 30]
+    call_mut(mut () => { x = 9999 })
+    v := a[y]
+    w := a[x]
+    return v + w
+}
+
+fn own_mut_keeps_caller_vars() -> int {
+    mut x := 0
+    a := [10, 20, 30]
+    mut c := make_counter()
+    _ := c()
+    return a[x]
+}
+";
+    let (_, summary) = prove_src("exp14_narrow_havoc.pk", src);
+
+    let plain_bounds: Vec<bool> = checks_in_fn(&summary, "plain_keeps_all")
+        .into_iter()
+        .filter(|c| c.kind == proto_mir::CheckKind::Bounds)
+        .map(|c| c.proved)
+        .collect();
+    assert_eq!(
+        plain_bounds,
+        vec![true, true],
+        "plain fn() call must keep all caller bounds facts"
+    );
+
+    let mut_bounds: Vec<bool> = checks_in_fn(&summary, "mut_forgets_only_captured")
+        .into_iter()
+        .filter(|c| c.kind == proto_mir::CheckKind::Bounds)
+        .map(|c| c.proved)
+        .collect();
+    assert_eq!(
+        mut_bounds,
+        vec![true, false],
+        "mut fn() must keep non-captured `y` proved and forget captured `x`"
+    );
+
+    let own_bounds: Vec<bool> = checks_in_fn(&summary, "own_mut_keeps_caller_vars")
+        .into_iter()
+        .filter(|c| c.kind == proto_mir::CheckKind::Bounds)
+        .map(|c| c.proved)
+        .collect();
+    assert_eq!(
+        own_bounds,
+        vec![true],
+        "calling an `own` mut closure must keep caller variable facts"
+    );
+}

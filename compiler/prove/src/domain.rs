@@ -567,6 +567,9 @@ pub struct FnEnv<'a> {
     pub ptr_local_count: usize,
     /// Human-readable alias for temps holding `Rvalue::Len { place }` (e.g. `a.len`).
     pub temp_len_names: BTreeMap<MirLocalId, String>,
+    /// For each local holding a `mut fn` value: `Some(places)` lists the exact outer places
+    /// mutated by its closure(s) (empty for `own` closures); `None` means unknown origin.
+    pub closure_mut_targets: BTreeMap<MirLocalId, Option<Vec<Place>>>,
 }
 
 impl<'a> FnEnv<'a> {

@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use proto_mir::{
     BinaryOp, BlockId, LenContainer, MirConstInit, MirFn, MirLocalId, MirModule, MirPrintPart,
-    MirStmt, MirType, Operand, Place, PlaceBase, Projection, Rvalue, Terminator, UnaryOp,
+    MirStmt, MirType, Operand, ParamMode, Place, PlaceBase, Projection, Rvalue, Terminator,
+    UnaryOp,
 };
-use proto_sema::IntKind;
+use proto_sema::{EnumId, IntKind, StructId};
 
 use crate::CheckReportEntry;
 use crate::check::{
@@ -342,6 +343,7 @@ fn build_fn_env<'a>(module: &'a MirModule, func: &'a MirFn) -> FnEnv<'a> {
         .into_iter()
         .filter_map(|(k, v)| v.map(|s| (k, s)))
         .collect();
+    let closure_mut_targets = collect_closure_mut_targets(module, func);
 
     FnEnv {
         module,
@@ -349,6 +351,225 @@ fn build_fn_env<'a>(module: &'a MirModule, func: &'a MirFn) -> FnEnv<'a> {
         addr_taken_locals,
         ptr_local_count,
         temp_len_names,
+        closure_mut_targets,
+    }
+}
+
+/// Computes, for each local that holds a `mut fn` value, the exact outer places it can mutate.
+/// `Some(places)` means every assignment came from known local `MakeClosure` sites (empty for
+/// `own` closures); `None` means unknown origin (parameter, field, `Option`, or call result).
+fn collect_closure_mut_targets(
+    module: &MirModule,
+    func: &MirFn,
+) -> BTreeMap<MirLocalId, Option<Vec<Place>>> {
+    let mut targets: BTreeMap<MirLocalId, Option<Vec<Place>>> = BTreeMap::new();
+    for &pid in &func.params {
+        if mir_type_contains_mut_fn(module, &func.locals[pid.0].ty) {
+            targets.insert(pid, None);
+        }
+    }
+    for _ in 0..8 {
+        let mut changed = false;
+        for bb in &func.blocks {
+            for stmt in &bb.stmts {
+                match stmt {
+                    MirStmt::Assign { place, rvalue, .. }
+                        if place.projections.is_empty()
+                            && let PlaceBase::Local(dest) = place.base =>
+                    {
+                        if let Some(found) =
+                            rvalue_closure_mut_targets(module, rvalue, &place.ty, &targets)
+                            && merge_closure_targets(&mut targets, dest, found)
+                        {
+                            changed = true;
+                        }
+                    }
+                    MirStmt::Call { dest: Some(d), .. }
+                    | MirStmt::CallIndirect { dest: Some(d), .. }
+                        if d.projections.is_empty()
+                            && let PlaceBase::Local(dest) = d.base
+                            && mir_type_contains_mut_fn(module, &d.ty)
+                            && merge_closure_targets(&mut targets, dest, None) =>
+                    {
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    targets
+}
+
+fn rvalue_closure_mut_targets(
+    module: &MirModule,
+    rv: &Rvalue,
+    dest_ty: &MirType,
+    known: &BTreeMap<MirLocalId, Option<Vec<Place>>>,
+) -> Option<Option<Vec<Place>>> {
+    match rv {
+        Rvalue::MakeClosure {
+            is_own, captures, ..
+        } => {
+            if *is_own {
+                return Some(Some(Vec::new()));
+            }
+            let mut places = Vec::new();
+            for c in captures {
+                if !c.mutated {
+                    continue;
+                }
+                if c.outer_place.projections.is_empty()
+                    && let PlaceBase::Local(cid) = c.outer_place.base
+                    && mir_type_contains_mut_fn(module, &c.ty)
+                {
+                    match known.get(&cid) {
+                        Some(Some(nested)) => {
+                            for np in nested {
+                                if !places.contains(np) {
+                                    places.push(np.clone());
+                                }
+                            }
+                        }
+                        _ => return Some(None),
+                    }
+                }
+                if !places.contains(&c.outer_place) {
+                    places.push(c.outer_place.clone());
+                }
+            }
+            Some(Some(places))
+        }
+        Rvalue::Use(Operand::Copy(p) | Operand::Move(p))
+            if p.projections.is_empty()
+                && let PlaceBase::Local(src) = p.base
+                && mir_type_contains_mut_fn(module, dest_ty) =>
+        {
+            if !mir_type_contains_mut_fn(module, &p.ty) {
+                Some(Some(Vec::new()))
+            } else {
+                known.get(&src).cloned()
+            }
+        }
+        Rvalue::Use(Operand::FnRef(_)) if mir_type_contains_mut_fn(module, dest_ty) => {
+            Some(Some(Vec::new()))
+        }
+        _ if mir_type_contains_mut_fn(module, dest_ty) => Some(None),
+        _ => None,
+    }
+}
+
+fn merge_closure_targets(
+    map: &mut BTreeMap<MirLocalId, Option<Vec<Place>>>,
+    dest: MirLocalId,
+    incoming: Option<Vec<Place>>,
+) -> bool {
+    match (map.get_mut(&dest), incoming) {
+        (None, v) => {
+            map.insert(dest, v);
+            true
+        }
+        (Some(None), _) => false,
+        (Some(slot), None) => {
+            *slot = None;
+            true
+        }
+        (Some(Some(existing)), Some(added)) => {
+            let mut changed = false;
+            for p in added {
+                if !existing.contains(&p) {
+                    existing.push(p);
+                    changed = true;
+                }
+            }
+            changed
+        }
+    }
+}
+
+fn mir_type_contains_mut_fn(module: &MirModule, ty: &MirType) -> bool {
+    let mut visited_structs = HashSet::new();
+    let mut visited_enums = HashSet::new();
+    mir_type_contains_mut_fn_inner(module, ty, &mut visited_structs, &mut visited_enums)
+}
+
+fn mir_type_contains_mut_fn_inner(
+    module: &MirModule,
+    ty: &MirType,
+    visited_structs: &mut HashSet<StructId>,
+    visited_enums: &mut HashSet<EnumId>,
+) -> bool {
+    match ty {
+        MirType::Fn { is_mut, .. } => *is_mut,
+        MirType::Array { elem, .. }
+        | MirType::View { elem }
+        | MirType::List { elem }
+        | MirType::Option(elem)
+        | MirType::Ptr(elem) => {
+            mir_type_contains_mut_fn_inner(module, elem, visited_structs, visited_enums)
+        }
+        MirType::Ref { inner }
+        | MirType::Weak { inner }
+        | MirType::Atomic { inner }
+        | MirType::Lock { inner } => {
+            mir_type_contains_mut_fn_inner(module, inner, visited_structs, visited_enums)
+        }
+        MirType::Result { ok, err } => {
+            mir_type_contains_mut_fn_inner(module, ok, visited_structs, visited_enums)
+                || mir_type_contains_mut_fn_inner(module, err, visited_structs, visited_enums)
+        }
+        MirType::Struct(sid) => {
+            if !visited_structs.insert(*sid) {
+                return false;
+            }
+            module.structs.get(sid.0).is_some_and(|st| {
+                st.fields.iter().any(|f| {
+                    mir_type_contains_mut_fn_inner(module, &f.ty, visited_structs, visited_enums)
+                })
+            })
+        }
+        MirType::Enum(eid) => {
+            if !visited_enums.insert(*eid) {
+                return false;
+            }
+            module.enums.get(eid.0).is_some_and(|en| {
+                en.variants.iter().any(|v| {
+                    v.fields.iter().any(|f| {
+                        mir_type_contains_mut_fn_inner(
+                            module,
+                            &f.ty,
+                            visited_structs,
+                            visited_enums,
+                        )
+                    })
+                })
+            })
+        }
+        _ => false,
+    }
+}
+
+fn invalidate_mut_fn_operand(state: &mut AbsState, op: &Operand, env: &FnEnv<'_>) {
+    let p = match op {
+        Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => p,
+        _ => return,
+    };
+    if p.projections.is_empty()
+        && let PlaceBase::Local(id) = p.base
+        && matches!(p.ty, MirType::Fn { is_mut: true, .. })
+    {
+        if let Some(Some(places)) = env.closure_mut_targets.get(&id) {
+            for target in places {
+                invalidate_write(state, target, env);
+            }
+        } else {
+            invalidate_all_derefs_and_addr_taken(state, env);
+        }
+    } else if mir_type_contains_mut_fn(env.module, &p.ty) {
+        invalidate_all_derefs_and_addr_taken(state, env);
     }
 }
 
@@ -845,30 +1066,38 @@ pub fn transfer_stmt(
             dest, callee, args, ..
         } => {
             apply_call_summary(state, dest.as_ref(), *callee, args, env, summaries);
-            // `C-01` / `EXP-14`: a direct call taking a `fn(...)` closure argument may invoke a
-            // mutating borrowing closure that writes through captured pointers.
-            let passes_fn = args.iter().any(|a| match a {
-                Operand::FnRef(_) => true,
-                Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => {
-                    matches!(p.ty, MirType::Fn { .. })
-                }
-                _ => false,
-            }) || env
-                .module
-                .functions
-                .get(callee.0)
-                .is_some_and(|cf| {
-                    cf.params
-                        .iter()
-                        .any(|pid| matches!(cf.locals[pid.0].ty, MirType::Fn { .. }))
-                });
-            if passes_fn {
-                invalidate_all_derefs_and_addr_taken(state, env);
+            // `EXP-14`: plain `fn(...)` arguments cannot change caller locals, so keep all
+            // caller facts; for `mut fn(...)` arguments, forget only their captured places.
+            for arg in args {
+                invalidate_mut_fn_operand(state, arg, env);
             }
         }
-        MirStmt::CallIndirect { dest, .. } => {
-            // An indirect call / mutating closure may mutate any captured/addr-taken local.
-            invalidate_all_derefs_and_addr_taken(state, env);
+        MirStmt::CallIndirect {
+            dest,
+            callee,
+            args,
+            arg_modes,
+            ..
+        } => {
+            for (idx, arg) in args.iter().enumerate() {
+                let is_mut_param = arg_modes.get(idx).copied() == Some(ParamMode::Mut);
+                match arg {
+                    Operand::AddrOf(p) => invalidate_write(state, p, env),
+                    Operand::Copy(p) | Operand::Move(p)
+                        if is_mut_param || matches!(p.ty, MirType::Ptr(_)) =>
+                    {
+                        if let (MirType::Ptr(inner), PlaceBase::Local(id)) = (&p.ty, p.base) {
+                            let deref = Place::deref(id, (**inner).clone());
+                            invalidate_write(state, &deref, env);
+                        } else {
+                            invalidate_write(state, p, env);
+                        }
+                    }
+                    _ => {}
+                }
+                invalidate_mut_fn_operand(state, arg, env);
+            }
+            invalidate_mut_fn_operand(state, callee, env);
             if let Some(d) = dest {
                 invalidate_write(state, d, env);
             }

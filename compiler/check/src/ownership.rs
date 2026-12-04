@@ -262,7 +262,7 @@ fn collect_closure_mut_captures(func: &MirFn) -> HashMap<MirLocalId, Vec<Place>>
             {
                 let mut places = Vec::new();
                 for c in captures {
-                    if c.mutable {
+                    if c.mutated {
                         places.push(c.outer_place.clone());
                     }
                 }
@@ -434,6 +434,15 @@ fn rvalue_borrowed_places(
             if mir.is_view_type(dest_ty) =>
         {
             expand_place_borrows(place, borrows, &mut out);
+        }
+        Rvalue::MakeClosure {
+            is_own: false,
+            captures,
+            ..
+        } => {
+            for c in captures {
+                expand_place_borrows(&c.outer_place, borrows, &mut out);
+            }
         }
         Rvalue::Use(Operand::AddrOf(p)) => {
             expand_place_borrows(p, borrows, &mut out);
@@ -782,7 +791,11 @@ fn verify_and_step_stmt(
             }
         }
         MirStmt::Call {
-            dest, callee, args, ..
+            dest,
+            callee,
+            args,
+            arg_spans,
+            ..
         } => {
             let param_modes = mir
                 .functions
@@ -793,6 +806,7 @@ fn verify_and_step_stmt(
                 mir,
                 func,
                 args,
+                arg_spans,
                 param_modes,
                 pos,
                 span,
@@ -825,6 +839,7 @@ fn verify_and_step_stmt(
             dest,
             callee,
             args,
+            arg_spans,
             arg_modes,
             ..
         } => {
@@ -844,6 +859,7 @@ fn verify_and_step_stmt(
                 mir,
                 func,
                 args,
+                arg_spans,
                 arg_modes,
                 pos,
                 span,
@@ -996,6 +1012,7 @@ fn check_call_aliasing_and_uses(
     mir: &MirModule,
     func: &MirFn,
     args: &[Operand],
+    arg_spans: &[Span],
     param_modes: &[ParamMode],
     pos: Pos,
     span: Span,
@@ -1012,13 +1029,18 @@ fn check_call_aliasing_and_uses(
     let mut accesses: Vec<Access> = Vec::new();
     for (idx, arg) in args.iter().enumerate() {
         let mode = param_modes.get(idx).copied().unwrap_or(ParamMode::Read);
+        let arg_span = arg_spans
+            .get(idx)
+            .copied()
+            .filter(|s| s.end > s.start)
+            .unwrap_or(span);
         if let Some(p) = operand_place(arg) {
             let is_write = mode == ParamMode::Mut || matches!(arg, Operand::AddrOf(_));
             accesses.push(Access {
                 arg_idx: idx,
                 place: p.clone(),
                 is_write,
-                span,
+                span: arg_span,
                 line,
             });
             // Expand view/slice/with borrows (`f(mut xs, xs)`, `f(xs, mut xs)`,
@@ -1032,7 +1054,7 @@ fn check_call_aliasing_and_uses(
                         arg_idx: idx,
                         place: bp.clone(),
                         is_write,
-                        span,
+                        span: arg_span,
                         line,
                     });
                 }
@@ -1047,7 +1069,7 @@ fn check_call_aliasing_and_uses(
                         arg_idx: idx,
                         place: cp.clone(),
                         is_write: true,
-                        span,
+                        span: arg_span,
                         line,
                     });
                 }
@@ -1626,7 +1648,15 @@ fn loan_conflict_fix(func: &MirFn, loan: &ActiveLoan, target_name: &str, conflic
             format!("move this after the `switch`, or copy what you need from `{target_name}` first")
         }
         (LoanKind::Closure, _) => {
-            format!("finish calling {holder_desc} first, or move this after its last call")
+            if holder_loc.is_temp {
+                format!(
+                    "copy what you need from `{target_name}` before the call, or mutate `{target_name}` after the call"
+                )
+            } else {
+                format!(
+                    "move this after {holder_desc} is last called, or copy what you need from `{target_name}` first"
+                )
+            }
         }
         (LoanKind::View, _) => {
             format!("move this after {holder_desc} is last used, or copy what you need first")
@@ -1665,6 +1695,12 @@ fn check_loans_for_access(
             Overlap::Disjoint => {}
             Overlap::Same => {
                 let target_name = place_display(mir, func, &loan.target);
+                if func.locals[loan.holder.0].is_temp
+                    && loan.line == line
+                    && reported.contains(&(line, format!("alias_call_{target_name}")))
+                {
+                    continue;
+                }
                 let holder_desc = describe_loan_holder(func, loan);
                 let msg = if is_write && loan.mutable {
                     format!("cannot mutate `{target_name}` while it is mutably borrowed by {holder_desc}")
@@ -1743,34 +1779,65 @@ fn check_pair_conflict(
         Overlap::Disjoint => {}
         Overlap::Same => {
             let name = place_display(mir, func, &a.place);
-            let msg = if a.is_write && b.is_write {
-                format!("cannot pass `{name}` as `mut` more than once in the same call")
-            } else {
-                format!("cannot both read and mutate `{name}` in the same call")
-            };
+            let (msg, primary, secondary, primary_label, secondary_label) =
+                if a.is_write && b.is_write {
+                    (
+                        format!("cannot pass `{name}` as `mut` more than once in the same call"),
+                        a,
+                        b,
+                        "first `mut` argument here",
+                        "second `mut` argument here",
+                    )
+                } else if a.is_write {
+                    (
+                        format!("cannot both read and mutate `{name}` in the same call"),
+                        a,
+                        b,
+                        "mutated here",
+                        "also read here",
+                    )
+                } else {
+                    (
+                        format!("cannot both read and mutate `{name}` in the same call"),
+                        b,
+                        a,
+                        "mutated here",
+                        "also read here",
+                    )
+                };
+            let mut err = CheckError::new(msg, primary.span)
+                .with_label(primary_label)
+                .with_note("one writer per place keeps views and references valid")
+                .with_fix("copy what you need into a local first, or pass two different places");
+            if secondary.span != primary.span {
+                err = err.with_secondary(secondary.span, secondary_label);
+            }
             push_unique(
                 errors,
                 reported,
-                a.line,
+                primary.line,
                 format!("alias_call_{name}"),
-                CheckError::new(msg, a.span)
-                    .with_note("one writer per place prevents aliasing bugs")
-                    .with_fix("pass two distinct variables or copy a scalar value into a separate local first"),
+                err,
             );
         }
         Overlap::IndexedPair { lhs, rhs } => {
             if operands_statically_equal(func, &lhs, &rhs) {
                 let name = place_display(mir, func, &a.place);
+                let mut err = CheckError::new(
+                    format!("cannot pass the same index of `{name}` twice while mutating"),
+                    a.span,
+                )
+                .with_label("first use of this index")
+                .with_fix("pass two different indices");
+                if b.span != a.span {
+                    err = err.with_secondary(b.span, "same index used here");
+                }
                 push_unique(
                     errors,
                     reported,
                     a.line,
                     format!("alias_call_same_idx_{name}"),
-                    CheckError::new(
-                        format!("cannot alias `{name}` with the same index while mutating"),
-                        a.span,
-                    )
-                    .with_fix("pass two different indices"),
+                    err,
                 );
             } else {
                 // `CHK-08`: emit `BorrowDistinct` (`lhs != rhs`) for `proto-prove` / runtime!
@@ -1993,7 +2060,8 @@ fn check_place_len_access(
 }
 
 fn expire_dead_view_loans(state: &mut FlowState, live_holders: &HashSet<MirLocalId>) {
-    state
-        .loans
-        .retain(|_, loan| loan.kind != LoanKind::View || live_holders.contains(&loan.holder));
+    state.loans.retain(|_, loan| {
+        !matches!(loan.kind, LoanKind::View | LoanKind::Closure)
+            || live_holders.contains(&loan.holder)
+    });
 }

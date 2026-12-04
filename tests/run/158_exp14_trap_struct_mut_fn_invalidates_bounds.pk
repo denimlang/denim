@@ -1,0 +1,17 @@
+// trap: 158_exp14_trap_struct_mut_fn_invalidates_bounds.pk:16
+// trap-contains: index out of bounds
+struct Runner {
+    cb: mut fn(mut int)
+}
+
+fn main(env: Env) {
+    mut x := 0
+    mut n := 9998
+    mut r := Runner{cb: mut own (mut v: int) => {
+        n += 1
+        v = n
+    }}
+    r.cb(mut x)
+    a := [10, 20, 30]
+    env.out.print("{a[x]}")
+}

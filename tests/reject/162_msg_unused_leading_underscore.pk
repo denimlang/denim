@@ -1,0 +1,7 @@
+// error-line: 6
+// error-contains: unused local variable `_test`
+// error-contains: only `_` discards; a leading `_` is part of the name
+fn main() {
+    x := 42
+    _test := x
+}

@@ -139,6 +139,7 @@ struct FnContext {
     captures: Vec<HirCapture>,
     capture_by_outer: HashMap<LocalId, usize>,
     mutated_captures: HashSet<LocalId>,
+    reported_implicit_return: bool,
 }
 
 impl FnContext {
@@ -160,6 +161,7 @@ impl FnContext {
             captures: Vec::new(),
             capture_by_outer: HashMap::new(),
             mutated_captures: HashSet::new(),
+            reported_implicit_return: false,
         }
     }
 
@@ -290,6 +292,7 @@ impl FnContext {
             name: name.to_string(),
             ty: info.ty,
             mutable: info.mutable,
+            mutated: false,
             by_move: self.is_own_closure,
             span: use_span,
         });
@@ -1260,6 +1263,7 @@ impl<'a> Checker<'a> {
                     Type::Error
                 } else {
                     Type::Fn {
+                        is_mut: ft.is_mut,
                         params,
                         ret: Box::new(ret),
                     }
@@ -2332,40 +2336,49 @@ impl<'a> Checker<'a> {
 
         let body = self.check_block(&decl.body, &mut ctx, false);
 
-        for (idx, local) in ctx.locals.iter().enumerate() {
-            if !ctx.local_used[idx]
-                && ctx.local_origins[idx] != LocalOrigin::Param
-                && local.name != "_"
-                && !local.ty.is_error()
-            {
-                let mut err = SemaError::new(
-                    format!("unused local variable `{}`", local.name),
-                    local.span,
-                )
-                .with_fix("name it `_`");
-                if !ctx.local_written[idx] && ctx.local_origins[idx] != LocalOrigin::ForMut {
-                    err = err.with_safe_fix(
-                        ctx.local_decl_spans[idx],
-                        "_",
-                        format!("renamed `{}` to `_`", local.name),
-                    );
+        if !ctx.reported_implicit_return {
+            for (idx, local) in ctx.locals.iter().enumerate() {
+                if !ctx.local_used[idx]
+                    && ctx.local_origins[idx] != LocalOrigin::Param
+                    && local.name != "_"
+                    && !local.ty.is_error()
+                {
+                    let mut err = SemaError::new(
+                        format!("unused local variable `{}`", local.name),
+                        local.span,
+                    )
+                    .with_fix("name it `_`");
+                    if local.name.starts_with('_') {
+                        err = err
+                            .with_note("only `_` discards; a leading `_` is part of the name");
+                    }
+                    if !ctx.local_written[idx] && ctx.local_origins[idx] != LocalOrigin::ForMut {
+                        err = err.with_safe_fix(
+                            ctx.local_decl_spans[idx],
+                            "_",
+                            format!("renamed `{}` to `_`", local.name),
+                        );
+                    }
+                    self.errors.push(err);
                 }
-                self.errors.push(err);
             }
-        }
 
-        if !matches!(sig.return_type, Type::Void | Type::Error) && !block_always_returns(&body) {
-            let ret_name = self.type_name(&sig.return_type);
-            self.errors.push(
-                SemaError::new(
-                    format!(
-                        "`{}` can reach the end without returning a `{ret_name}`",
-                        sig.name
-                    ),
-                    decl.name.span,
-                )
-                .with_fix(format!("add `return ...` returning `{ret_name}` on every path")),
-            );
+            if !matches!(sig.return_type, Type::Void | Type::Error) && !block_always_returns(&body)
+            {
+                let ret_name = self.type_name(&sig.return_type);
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`{}` can reach the end without returning a `{ret_name}`",
+                            sig.name
+                        ),
+                        decl.name.span,
+                    )
+                    .with_fix(format!(
+                        "add `return ...` returning `{ret_name}` on every path"
+                    )),
+                );
+            }
         }
 
         HirFn {
@@ -2768,13 +2781,34 @@ impl<'a> Checker<'a> {
                         ) || (matches!(hir_e.kind, HirExprKind::Try { .. } | HirExprKind::Or { .. })
                             && matches!(hir_e.ty, Type::Void | Type::Never | Type::Error));
                         if !allowed_stmt {
-                            self.errors.push(
-                                SemaError::new(
-                                    "this value is computed and never used",
-                                    expr.span,
-                                )
-                                .with_fix(format!("bind it with `_ := {expr_text}` or remove it")),
-                            );
+                            let looks_like_return = !matches!(
+                                ctx.return_type,
+                                Type::Void | Type::Error
+                            ) && !hir_e.ty.is_error()
+                                && !hir_e.ty.is_never()
+                                && self.can_assign_or_widen(&hir_e.ty, &ctx.return_type);
+                            if looks_like_return {
+                                if !ctx.reported_implicit_return {
+                                    ctx.reported_implicit_return = true;
+                                    self.errors.push(
+                                        SemaError::new(
+                                            format!("`{expr_text}` is computed but not returned"),
+                                            expr.span,
+                                        )
+                                        .with_fix(format!("write `return {expr_text}`")),
+                                    );
+                                }
+                            } else if !ctx.reported_implicit_return {
+                                self.errors.push(
+                                    SemaError::new(
+                                        "this value is computed and never used",
+                                        expr.span,
+                                    )
+                                    .with_fix(format!(
+                                        "bind it with `_ := {expr_text}` or remove it"
+                                    )),
+                                );
+                            }
                         }
                     }
                 }
@@ -3466,6 +3500,7 @@ impl<'a> Checker<'a> {
         if let Some(&fid) = self.fn_map.get(&ident.name) {
             let sig = &self.fn_sigs[fid.0];
             let fn_ty = Type::Fn {
+                is_mut: false,
                 params: sig
                     .params
                     .iter()
@@ -4032,7 +4067,15 @@ impl<'a> Checker<'a> {
         if h_callee.ty.is_error() {
             return hir_error(span);
         }
-        if let Type::Fn { params, ret } = h_callee.ty.clone() {
+        if let Type::Fn {
+            is_mut,
+            params,
+            ret,
+        } = h_callee.ty.clone()
+        {
+            if is_mut {
+                self.check_mut_fn_binding(&h_callee, callee.span, true, ctx);
+            }
             let param_sigs: Vec<ParamSig> = params
                 .iter()
                 .enumerate()
@@ -4361,7 +4404,43 @@ impl<'a> Checker<'a> {
                         .with_fix(format!("write `own {arg_text}`")),
                     );
                 }
-                self.coerce_or_error(raw, &param.ty)
+                if let Type::Fn {
+                    is_mut: true,
+                    params: raw_p,
+                    ret: raw_r,
+                } = &raw.ty
+                    && let Type::Fn {
+                        is_mut: false,
+                        params: exp_p,
+                        ret: exp_r,
+                    } = &param.ty
+                    && raw_p == exp_p
+                    && raw_r == exp_r
+                {
+                    let exp_name = self.type_name(&param.ty);
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "cannot pass a `mut fn` closure to plain `{exp_name}` parameter `{}`",
+                                param.name
+                            ),
+                            arg.span,
+                        )
+                        .with_secondary(param.span, "parameter declared as plain `fn` here")
+                        .with_fix(format!(
+                            "change the parameter to `{}: mut {exp_name}`",
+                            param.name
+                        )),
+                    );
+                    raw
+                } else {
+                    if matches!(raw.ty, Type::Fn { is_mut: true, .. })
+                        && matches!(param.ty, Type::Fn { is_mut: true, .. })
+                    {
+                        self.check_mut_fn_binding(&raw, arg.span, false, ctx);
+                    }
+                    self.coerce_or_error(raw, &param.ty)
+                }
             };
 
             hir_args.push(HirCallArg {
@@ -5825,7 +5904,7 @@ impl<'a> Checker<'a> {
         outer_ctx: &mut FnContext,
     ) -> HirExpr {
         let (exp_params, exp_ret) = match expected {
-            Some(Type::Fn { params, ret }) => (Some(params.as_slice()), Some(ret.as_ref())),
+            Some(Type::Fn { params, ret, .. }) => (Some(params.as_slice()), Some(ret.as_ref())),
             _ => (None, None),
         };
 
@@ -5965,17 +6044,29 @@ impl<'a> Checker<'a> {
                 && local.name != "_"
                 && !local.ty.is_error()
             {
-                self.errors.push(
-                    SemaError::new(
-                        format!("unused local variable `{}`", local.name),
-                        local.span,
-                    )
-                    .with_fix("name it `_`"),
-                );
+                let mut err = SemaError::new(
+                    format!("unused local variable `{}`", local.name),
+                    local.span,
+                )
+                .with_fix("name it `_`");
+                if local.name.starts_with('_') {
+                    err = err.with_note("only `_` discards; a leading `_` is part of the name");
+                }
+                if !inner_ctx.local_written[idx]
+                    && inner_ctx.local_origins[idx] != LocalOrigin::ForMut
+                {
+                    err = err.with_safe_fix(
+                        inner_ctx.local_decl_spans[idx],
+                        "_",
+                        format!("renamed `{}` to `_`", local.name),
+                    );
+                }
+                self.errors.push(err);
             }
         }
 
         let mutates_capture = !inner_ctx.mutated_captures.is_empty();
+        let mut first_mut_cap: Option<String> = None;
         for cap in &mut inner_ctx.captures {
             // If this capture came from an enclosing grandparent function (nested closures),
             // materialize it in `outer_ctx` so `cap.outer_local` always refers to `outer_ctx`.
@@ -5989,23 +6080,55 @@ impl<'a> Checker<'a> {
             cap.outer_local = resolved_outer;
             outer_ctx.mark_used(cap.outer_local);
             if inner_ctx.mutated_captures.contains(&cap.inner_local) {
-                outer_ctx.mark_written(cap.outer_local);
-                if outer_ctx.is_captured_local(cap.outer_local) {
-                    outer_ctx.mutated_captures.insert(cap.outer_local);
+                cap.mutated = true;
+                if first_mut_cap.is_none() {
+                    first_mut_cap = Some(cap.name.clone());
+                }
+                if !closure.is_own {
+                    outer_ctx.mark_written(cap.outer_local);
+                    if outer_ctx.is_captured_local(cap.outer_local) {
+                        outer_ctx.mutated_captures.insert(cap.outer_local);
+                    }
                 }
             }
+        }
+
+        if mutates_capture && !closure.is_mut {
+            let cap_name = first_mut_cap.as_deref().unwrap_or("its capture");
+            let fix_preview = if closure.is_own {
+                "write `mut own (...) => ...`"
+            } else {
+                "write `mut (...) => ...`"
+            };
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "closure changes captured variable `{cap_name}` and must be marked `mut`"
+                    ),
+                    closure.span,
+                )
+                .with_fix(fix_preview)
+                .with_safe_fix(
+                    Span::new(closure.span.start, closure.span.start),
+                    "mut ",
+                    "added `mut` to closure",
+                ),
+            );
         }
 
         if param_err {
             return hir_error(closure.span);
         }
 
+        let is_mut = closure.is_mut || mutates_capture;
         let fn_ty = Type::Fn {
+            is_mut,
             params: fn_param_tys,
             ret: Box::new(inferred_ret.clone()),
         };
         HirExpr {
             kind: HirExprKind::Closure(Box::new(HirClosure {
+                is_mut,
                 is_own: closure.is_own,
                 params: hir_params,
                 return_type: inferred_ret,
@@ -6034,6 +6157,77 @@ impl<'a> Checker<'a> {
             | HirExprKind::ListToView(object) => self.mark_capture_mutated(object, ctx),
             _ => {}
         }
+    }
+
+    fn check_mut_fn_binding(
+        &mut self,
+        expr: &HirExpr,
+        span: Span,
+        is_call: bool,
+        ctx: &mut FnContext,
+    ) {
+        let action = if is_call { "call" } else { "pass" };
+        match &expr.kind {
+            HirExprKind::Local(lid) => {
+                let is_fn_param = ctx.local_origins[lid.0] == LocalOrigin::Param
+                    && !ctx.is_captured_local(*lid);
+                if !is_fn_param && !ctx.locals[lid.0].mutable {
+                    let name = ctx.locals[lid.0].name.clone();
+                    self.errors.push(
+                        SemaError::new(
+                            format!("cannot {action} `mut fn` value `{name}` without a `mut` binding"),
+                            span,
+                        )
+                        .with_fix(format!("declare it with `mut {name} := ...`")),
+                    );
+                }
+                self.mark_capture_mutated(expr, ctx);
+            }
+            HirExprKind::Field { .. } | HirExprKind::Index { .. } | HirExprKind::RefDeref(_) => {
+                if let Err(err) = self.check_place_mutability(expr, ctx) {
+                    let fix = err
+                        .fix
+                        .clone()
+                        .unwrap_or_else(|| "declare the owner with `mut`".to_string());
+                    self.errors.push(
+                        SemaError::new(
+                            format!("cannot {action} `mut fn` value through a read-only binding"),
+                            span,
+                        )
+                        .with_fix(fix),
+                    );
+                }
+                self.mark_capture_mutated(expr, ctx);
+            }
+            _ => {}
+        }
+    }
+
+    fn can_assign_or_widen(&self, from: &Type, to: &Type) -> bool {
+        if from == to {
+            return true;
+        }
+        if let (Some(a), Some(b)) = (from.as_int(), to.as_int()) {
+            return a.can_widen_to(b);
+        }
+        if let (Type::Array { elem: a, .. } | Type::List(a), Type::View(b)) = (from, to) {
+            return a == b;
+        }
+        matches!(
+            (from, to),
+            (
+                Type::Fn {
+                    is_mut: false,
+                    params: a,
+                    ret: ra,
+                },
+                Type::Fn {
+                    is_mut: true,
+                    params: b,
+                    ret: rb,
+                },
+            ) if a == b && ra == rb
+        )
     }
 
     fn report_missing_method(
@@ -6785,6 +6979,52 @@ impl<'a> Checker<'a> {
                     args: hir_args,
                 },
                 ty: sig.return_type,
+                span,
+            }
+        } else if let TypeOwner::Struct(sid) = owner
+            && let Some((field_idx, field_ty)) = self.struct_defs[sid.0]
+                .fields
+                .iter()
+                .enumerate()
+                .find(|(_, f)| f.name == method.name)
+                .map(|(i, f)| (i, f.ty.clone()))
+            && let Type::Fn {
+                is_mut,
+                params,
+                ret,
+            } = field_ty.clone()
+        {
+            let field_span = recv_span.merge(method.span);
+            let h_callee = HirExpr {
+                kind: HirExprKind::Field {
+                    object: Box::new(hir_recv),
+                    field: HirField::StructField(field_idx),
+                },
+                ty: field_ty,
+                span: field_span,
+            };
+            if is_mut {
+                self.check_mut_fn_binding(&h_callee, field_span, true, ctx);
+            }
+            let param_sigs: Vec<ParamSig> = params
+                .iter()
+                .enumerate()
+                .map(|(i, p)| ParamSig {
+                    mutable: p.mode.is_mut(),
+                    mode: p.mode,
+                    name: format!("arg{i}"),
+                    ty: p.ty.clone(),
+                    span: field_span,
+                })
+                .collect();
+            let callee_desc = self.slice(field_span).to_string();
+            let hir_args = self.check_call_args(&callee_desc, &param_sigs, args, span, ctx);
+            HirExpr {
+                kind: HirExprKind::CallIndirect {
+                    callee: Box::new(h_callee),
+                    args: hir_args,
+                },
+                ty: *ret,
                 span,
             }
         } else {
@@ -7667,7 +7907,7 @@ impl<'a> Checker<'a> {
 
         // Exhaustiveness check using pattern-matrix missing witnesses.
         // Skip if any case pattern had an error so one mistake gives one error.
-        if switchable && !any_case_pat_error {
+        if switchable && !any_case_pat_error && !ctx.reported_implicit_return {
             let missing_witnesses =
                 self.find_missing_witnesses(&matrix, std::slice::from_ref(&scrut_ty), 8);
             if !missing_witnesses.is_empty() {
@@ -8905,6 +9145,53 @@ impl<'a> Checker<'a> {
             };
         }
 
+        // Plain `fn(...)` widens safely to `mut fn(...)` (`EXP-14`).
+        if let (
+            Type::Fn {
+                is_mut: false,
+                params: from_p,
+                ret: from_r,
+            },
+            Type::Fn {
+                is_mut: true,
+                params: to_p,
+                ret: to_r,
+            },
+        ) = (&expr.ty, expected)
+            && from_p == to_p
+            && from_r == to_r
+        {
+            let mut widened = expr;
+            widened.ty = expected.clone();
+            return widened;
+        }
+
+        if let (
+            Type::Fn {
+                is_mut: true,
+                params: from_p,
+                ret: from_r,
+            },
+            Type::Fn {
+                is_mut: false,
+                params: to_p,
+                ret: to_r,
+            },
+        ) = (&expr.ty, expected)
+            && from_p == to_p
+            && from_r == to_r
+        {
+            let exp_name = self.type_name(expected);
+            self.errors.push(
+                SemaError::new(
+                    format!("cannot use a `mut fn` closure where plain `{exp_name}` is expected"),
+                    expr.span,
+                )
+                .with_fix(format!("change the type to `mut {exp_name}`")),
+            );
+            return hir_error(expr.span);
+        }
+
         let found_name = self.type_name(&expr.ty);
         let exp_name = self.type_name(expected);
         let expr_text = self.slice(expr.span).to_string();
@@ -8955,6 +9242,53 @@ impl<'a> Checker<'a> {
                 ty: expected.clone(),
                 span,
             };
+        }
+
+        // Plain `fn(...)` widens safely to `mut fn(...)` (`EXP-14`).
+        if let (
+            Type::Fn {
+                is_mut: false,
+                params: from_p,
+                ret: from_r,
+            },
+            Type::Fn {
+                is_mut: true,
+                params: to_p,
+                ret: to_r,
+            },
+        ) = (&expr.ty, expected)
+            && from_p == to_p
+            && from_r == to_r
+        {
+            let mut widened = expr;
+            widened.ty = expected.clone();
+            return widened;
+        }
+
+        if let (
+            Type::Fn {
+                is_mut: true,
+                params: from_p,
+                ret: from_r,
+            },
+            Type::Fn {
+                is_mut: false,
+                params: to_p,
+                ret: to_r,
+            },
+        ) = (&expr.ty, expected)
+            && from_p == to_p
+            && from_r == to_r
+        {
+            let exp_name = self.type_name(expected);
+            self.errors.push(
+                SemaError::new(
+                    format!("cannot use a `mut fn` closure where plain `{exp_name}` is expected"),
+                    expr.span,
+                )
+                .with_fix(format!("change the type to `mut {exp_name}`")),
+            );
+            return hir_error(expr.span);
         }
 
         let found_name = self.type_name(&expr.ty);

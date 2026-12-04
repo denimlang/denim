@@ -2139,3 +2139,54 @@ fn f() {
     );
     assert!(err_try.contains("`?` is not allowed inside `defer`"), "{err_try}");
 }
+
+#[test]
+fn one_mistake_one_message_m3_wrapup() {
+    let missing_ret = check_single_error(
+        "\
+enum Shape {
+    Rect(w: int, h: int)
+    Circle(r: int)
+    Point
+}
+
+fn shape_area(o: Option[Shape]) -> int {
+    switch o {
+        case Some(e):
+            switch e {
+                case Shape.Rect(w, h):
+                    w*h
+                case Shape.Circle(r):
+                    r * r * 3
+            }
+        case None:
+            0
+    }
+}
+",
+    );
+    assert!(
+        missing_ret.contains("`w*h` is computed but not returned")
+            && missing_ret.contains("return w*h"),
+        "{missing_ret}"
+    );
+
+    let leading_under = check_single_error("fn main() {\n    x := 1\n    _test := x\n}\n");
+    assert!(
+        leading_under.contains("only `_` discards; a leading `_` is part of the name"),
+        "{leading_under}"
+    );
+
+    let view_lit = check_single_error("fn main() {\n    mut list := []int{}\n    _ := list.len\n}\n");
+    assert!(
+        view_lit.contains("`[]int` is a view and can't hold its own numbers")
+            && view_lit.contains("[..]int{}"),
+        "{view_lit}"
+    );
+
+    let tuple_err = check_single_error("fn main() {\n    values := (2, 4)\n    _ := values\n}\n");
+    assert!(
+        tuple_err.contains("there are no tuples; use a struct"),
+        "{tuple_err}"
+    );
+}

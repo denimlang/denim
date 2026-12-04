@@ -639,3 +639,57 @@ fn main(env: Env) {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn proto_fix_adds_missing_mut_to_mutating_closure() {
+    let dir = std::env::temp_dir().join(format!(
+        "proto-driver-fix-mut-closure-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("create temp dir");
+
+    let path = dir.join("fix_mut.pk");
+    let src = "\
+fn run(f: mut fn()) {
+    f()
+}
+
+fn main(env: Env) {
+    mut x := 0
+    run(() => {
+        x = 7
+    })
+    env.out.print(\"{x}\")
+}
+";
+    fs::write(&path, src).expect("write fix_mut.pk");
+
+    let fix_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .current_dir(&dir)
+        .args(["fix", "fix_mut.pk"])
+        .output()
+        .expect("invoke proto fix fix_mut.pk");
+    assert!(
+        fix_out.status.success(),
+        "proto fix failed: {}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+    let fixed = fs::read_to_string(&path).expect("read fixed fix_mut.pk");
+    assert!(
+        fixed.contains("run(mut () => {"),
+        "expected proto fix to insert `mut ` before closure:\n{fixed}"
+    );
+
+    let check_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .current_dir(&dir)
+        .args(["check", "fix_mut.pk"])
+        .output()
+        .expect("invoke proto check fix_mut.pk");
+    assert!(
+        check_out.status.success(),
+        "fixed file failed proto check: {}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

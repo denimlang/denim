@@ -1697,7 +1697,7 @@ fn end_to_end_m3_for_mut_with_mut_and_mutating_closure_codegen_zero_leaks() {
     // Exercises `for mut` on `[..]int`, `with mut` on `[..]int`, and mutating-capture borrowing
     // closures directly through `sema -> mir -> prove -> lower -> cgen` with `-DPROTO_CHECK_LEAKS`.
     let src = "\
-fn run_each(xs: []int, f: fn(int)) {
+fn run_each(xs: []int, f: mut fn(int)) {
     for x in xs {
         f(x)
     }
@@ -1718,7 +1718,7 @@ fn main(env: Env) {
     }
 
     mut total := 0
-    run_each(xs, x => {
+    run_each(xs, mut x => {
         total += x
     })
 

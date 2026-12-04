@@ -1,0 +1,26 @@
+// error-line: 15
+// error-contains: `w*h` is computed but not returned
+// error-contains: return w*h
+enum Shape {
+    Rect(w: int, h: int)
+    Circle(r: int)
+    Point
+}
+
+fn shape_area(o: Option[Shape]) -> int {
+    switch o {
+        case Some(e):
+            switch e {
+                case Shape.Rect(w, h):
+                    w*h
+                case Shape.Circle(r) :
+                    r * r * 3
+            }
+        case None:
+            0
+    }
+}
+
+fn main(env: Env) {
+    env.out.print("{shape_area(None)}")
+}

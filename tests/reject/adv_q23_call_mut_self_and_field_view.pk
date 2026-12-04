@@ -1,0 +1,14 @@
+// error-line: 13
+// error-contains: cannot both read and mutate `s` in the same call
+struct S { xs: [..]int }
+impl S {
+    fn grow(mut self, b: []int) -> int {
+        for i in 0..1000 { self.xs.push(i) }
+        return b[0]
+    }
+}
+fn main(env: Env) {
+    mut s := S{xs: [..]int{}}
+    s.xs.push(1)
+    env.out.print("{s.grow(s.xs)}")
+}

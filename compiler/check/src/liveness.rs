@@ -106,7 +106,7 @@ pub(crate) fn compute_view_holder_liveness(func: &MirFn) -> Vec<Vec<HashSet<MirL
                 ..
             } = stmt
             {
-                if *kind == LoanKind::View {
+                if matches!(*kind, LoanKind::View | LoanKind::Closure) {
                     tracked.insert(*holder);
                 } else if *kind == LoanKind::Switch
                     && let PlaceBase::Local(tid) | PlaceBase::Deref(tid) = target.base

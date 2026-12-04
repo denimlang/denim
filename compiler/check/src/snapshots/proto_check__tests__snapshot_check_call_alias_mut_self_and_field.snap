@@ -6,7 +6,9 @@ error: cannot both read and mutate `s` in the same call
    ┌─ test.pk:15:10
    │
 15 │     _ := s.grow(s.xs)
-   │          ^^^^^^^^^^^^
+   │          ^      ---- also read here
+   │          │       
+   │          mutated here
    │
-   = one writer per place prevents aliasing bugs
-   = fix: pass two distinct variables or copy a scalar value into a separate local first
+   = one writer per place keeps views and references valid
+   = fix: copy what you need into a local first, or pass two different places

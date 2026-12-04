@@ -358,8 +358,9 @@ pub enum Type {
     Atomic(Box<Type>),
     /// Thread-safe mutex cell (`Lock[T]`, `STM-13` / `TYP-19`).
     Lock(Box<Type>),
-    /// Function or closure type (`fn(T1, mut T2) -> R`, `EXP-14`).
+    /// Function or closure type (`fn(T1, mut T2) -> R` or `mut fn(...) -> R`, `EXP-14`).
     Fn {
+        is_mut: bool,
         params: Vec<FnParamType>,
         ret: Box<Type>,
     },
@@ -422,7 +423,12 @@ impl Type {
             Self::Weak(inner) => format!("weak {}", inner.display(struct_names, enum_names)),
             Self::Atomic(inner) => format!("Atomic[{}]", inner.display(struct_names, enum_names)),
             Self::Lock(inner) => format!("Lock[{}]", inner.display(struct_names, enum_names)),
-            Self::Fn { params, ret } => {
+            Self::Fn {
+                is_mut,
+                params,
+                ret,
+            } => {
+                let fn_prefix = if *is_mut { "mut fn" } else { "fn" };
                 let ps: Vec<String> = params
                     .iter()
                     .map(|p| {
@@ -435,10 +441,10 @@ impl Type {
                     })
                     .collect();
                 if matches!(ret.as_ref(), Self::Void) {
-                    format!("fn({})", ps.join(", "))
+                    format!("{fn_prefix}({})", ps.join(", "))
                 } else {
                     format!(
-                        "fn({}) -> {}",
+                        "{fn_prefix}({}) -> {}",
                         ps.join(", "),
                         ret.display(struct_names, enum_names)
                     )

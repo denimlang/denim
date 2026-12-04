@@ -1,0 +1,15 @@
+// error-line: 5
+// error-contains: can form a reference cycle through `ref` and `Lock`
+struct Node {
+    parent: Lock[Option[weak Node]]
+    kids: Lock[[..]ref Node]
+}
+fn none() -> Option[weak Node] { return None }
+fn main(env: Env) {
+    root := ref Node{parent: Lock.new(none()), kids: Lock.new([..]ref Node{})}
+    kid := ref Node{parent: Lock.new(Some(weak root)), kids: Lock.new([..]ref Node{})}
+    mut ks := root.kids.replace([..]ref Node{})
+    ks.push(own kid)
+    root.kids.set(own ks)
+    env.out.print("ok")
+}

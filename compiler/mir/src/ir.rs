@@ -305,8 +305,9 @@ pub enum MirType {
     Atomic { inner: Box<MirType> },
     /// Mutex-guarded interior cell (`Lock[T]`, `STM-13` / `TYP-19`).
     Lock { inner: Box<MirType> },
-    /// Function or closure value (`fn(...) -> R`, `EXP-14`).
+    /// Function or closure value (`fn(...) -> R` or `mut fn(...) -> R`, `EXP-14`).
     Fn {
+        is_mut: bool,
         params: Vec<MirFnParamType>,
         ret: Box<MirType>,
     },
@@ -707,6 +708,7 @@ pub struct MirCaptureInit {
     pub outer_place: Place,
     pub ty: MirType,
     pub mutable: bool,
+    pub mutated: bool,
     pub by_move: bool,
     pub span: Span,
 }
@@ -949,6 +951,7 @@ pub enum MirStmt {
         dest: Option<Place>,
         callee: FnId,
         args: Vec<Operand>,
+        arg_spans: Vec<Span>,
         span: Span,
         line: u32,
     },
@@ -957,6 +960,7 @@ pub enum MirStmt {
         dest: Option<Place>,
         callee: Operand,
         args: Vec<Operand>,
+        arg_spans: Vec<Span>,
         arg_modes: Vec<ParamMode>,
         ret_ty: MirType,
         span: Span,

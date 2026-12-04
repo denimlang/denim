@@ -1,0 +1,11 @@
+// error-line: 10
+// error-contains: cannot both read and mutate `xs` in the same call
+fn both(f: mut fn(), b: []int) -> int {
+    f()
+    return b[0]
+}
+fn main(env: Env) {
+    mut xs := [..]int{}
+    xs.push(1)
+    env.out.print("{both(mut () => { for i in 0..1000 { xs.push(i) } }, xs)}")
+}

@@ -1,0 +1,10 @@
+// error-line: 8
+// error-contains: closure changes captured variable `x` and must be marked `mut`
+fn run(f: mut fn()) {
+    f()
+}
+fn main() {
+    mut x := 0
+    run(() => { x = 1 })
+    _ := x
+}

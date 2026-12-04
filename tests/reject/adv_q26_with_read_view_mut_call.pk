@@ -1,0 +1,11 @@
+// error-line: 8
+// error-contains: cannot mutate `xs` while it is borrowed by `v`
+fn grow(mut a: [..]int) { for i in 0..1000 { a.push(i) } }
+fn main(env: Env) {
+    mut xs := [..]int{}
+    xs.push(1)
+    with v := xs {
+        grow(mut xs)
+        env.out.print("{v[0]}")
+    }
+}

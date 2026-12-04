@@ -13,9 +13,9 @@ fn make_adder(base: int) -> fn(int) -> int {
     }
 }
 
-fn make_counter(start: int) -> fn() -> int {
+fn make_counter(start: int) -> mut fn() -> int {
     mut n := start
-    return own () => {
+    return mut own () => {
         n += 1
         return n
     }
@@ -26,7 +26,7 @@ fn main(env: Env) {
     s1 := adder(0)
     s2 := adder(0)
 
-    counter := make_counter(0)
+    mut counter := make_counter(0)
     c1 := counter()
     c2 := counter()
     c3 := counter()

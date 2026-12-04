@@ -1,0 +1,13 @@
+// trap: adv_c1_trap_mut_closure_invalidates_bounds.pk:12
+// trap-contains: index out of bounds
+fn test_fn(some_fn: mut fn()) {
+    some_fn()
+}
+fn main(env: Env) {
+    mut x := 0
+    test_fn(mut () => {
+        x = 9999
+    })
+    a := [100, 5, 21]
+    env.out.print("value: {a[x]}")
+}

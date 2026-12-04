@@ -1,0 +1,10 @@
+// trap: adv_p07_trap_len_stale_after_pop.pk:9
+// trap-contains: index out of bounds
+fn main(env: Env) {
+    mut xs := [..]int{}
+    xs.push(1)
+    xs.push(2)
+    n := xs.len
+    _ := xs.pop() or 0
+    env.out.print("{xs[n - 1]}")
+}

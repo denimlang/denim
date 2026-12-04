@@ -1,0 +1,6 @@
+// error-line: 4
+// error-contains: there are no tuples; use a struct
+fn main() {
+    values := (2, 4)
+    _ := values
+}

@@ -1091,7 +1091,10 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     fn parse_special_type(&mut self) -> Option<TypeExpr> {
         match self.peek_kind() {
-            TokenKind::Fn => self.parse_fn_type(),
+            TokenKind::Mut if matches!(self.peek_kind_at(1), TokenKind::Fn) => {
+                self.parse_fn_type(true)
+            }
+            TokenKind::Fn => self.parse_fn_type(false),
             TokenKind::Ident(s)
                 if (s == "ref" || s == "weak") && can_start_type(self.peek_kind_at(1)) =>
             {
@@ -1110,6 +1113,34 @@ impl<'a> Parser<'a> {
                 };
                 Some(TypeExpr { kind, span })
             }
+            TokenKind::LParen => {
+                let lparen = self.advance_span();
+                let mut end = lparen.end;
+                while !self.at(&TokenKind::RParen)
+                    && !self.at_eof()
+                    && !self.at_item_start()
+                    && !self.depth_exceeded
+                {
+                    let Some(t) = self.parse_type() else {
+                        break;
+                    };
+                    end = t.span.end;
+                    if self.eat_span(&TokenKind::Comma).is_none() {
+                        break;
+                    }
+                }
+                if let Some(rp) = self.eat_span(&TokenKind::RParen) {
+                    end = rp.end;
+                }
+                self.push_error(
+                    SyntaxError::new(
+                        "there are no tuples; use a struct",
+                        Span::new(lparen.start, end),
+                    )
+                    .with_fix("define a struct with named fields"),
+                );
+                None
+            }
             _ => {
                 self.err_expected("a type");
                 None
@@ -1118,8 +1149,14 @@ impl<'a> Parser<'a> {
     }
 
     #[inline(never)]
-    fn parse_fn_type(&mut self) -> Option<TypeExpr> {
+    fn parse_fn_type(&mut self, is_mut: bool) -> Option<TypeExpr> {
+        let mut_kw = if is_mut {
+            Some(self.advance_span())
+        } else {
+            None
+        };
         let fn_kw = self.expect(&TokenKind::Fn, "`fn`")?;
+        let start = mut_kw.map_or(fn_kw.start, |m| m.start);
         let lparen = self.expect(&TokenKind::LParen, "`(` in function type")?;
         let mut params = Vec::new();
         while !self.at(&TokenKind::RParen)
@@ -1169,10 +1206,11 @@ impl<'a> Parser<'a> {
         };
         Some(TypeExpr {
             kind: TypeKind::Fn(Box::new(FnType {
+                is_mut,
                 params,
                 return_type,
             })),
-            span: Span::new(fn_kw.start, end),
+            span: Span::new(start, end),
         })
     }
 
@@ -2597,6 +2635,9 @@ impl<'a> Parser<'a> {
                     return None;
                 }
                 let inner = self.parse_expr_bp(0, true);
+                if self.at(&TokenKind::Comma) {
+                    return self.parse_tuple_error(lparen, inner);
+                }
                 self.leave_nesting();
                 let inner = inner?;
                 let rparen = self.expect_closing(
@@ -3017,6 +3058,42 @@ impl<'a> Parser<'a> {
         Some(expr)
     }
 
+    #[inline(never)]
+    fn parse_tuple_error(&mut self, lparen: Span, inner: Option<Expr>) -> Option<Expr> {
+        let mut end = inner.as_ref().map_or(lparen.end, |e| e.span.end);
+        while self.eat_span(&TokenKind::Comma).is_some() {
+            if self.at(&TokenKind::RParen)
+                || self.at_eof()
+                || self.at_item_start()
+                || self.depth_exceeded
+            {
+                break;
+            }
+            if let Some(next_expr) = self.parse_expr_bp(0, true) {
+                end = next_expr.span.end;
+            } else {
+                break;
+            }
+        }
+        self.leave_nesting();
+        if let Some(rp) = self.eat_span(&TokenKind::RParen) {
+            end = rp.end;
+        }
+        self.push_error(
+            SyntaxError::new(
+                "there are no tuples; use a struct",
+                Span::new(lparen.start, end),
+            )
+            .with_fix("define a struct with named fields"),
+        );
+        let inner = inner?;
+        let base = Expr {
+            kind: ExprKind::Group(Box::new(inner)),
+            span: Span::new(lparen.start, end),
+        };
+        self.maybe_parse_postfix(base)
+    }
+
     fn parse_call_args(&mut self) -> Option<(Vec<CallArg>, usize)> {
         let lparen = self.expect(&TokenKind::LParen, "`(`")?;
         if !self.enter_nesting(lparen) {
@@ -3030,9 +3107,11 @@ impl<'a> Parser<'a> {
             && !self.depth_exceeded
         {
             let start = self.current().span.start;
-            let mode = if self.eat_span(&TokenKind::Mut).is_some() {
+            let mode = if self.at(&TokenKind::Mut) && !self.looks_like_mut_closure() {
+                self.advance_span();
                 ParamMode::Mut
-            } else if self.eat_span(&TokenKind::Own).is_some() {
+            } else if self.at(&TokenKind::Own) && !self.looks_like_own_closure() {
+                self.advance_span();
                 ParamMode::Own
             } else {
                 ParamMode::Read
@@ -3138,14 +3217,17 @@ impl<'a> Parser<'a> {
                     span,
                 })
             }
+            TokenKind::Mut if self.looks_like_mut_closure() => {
+                self.parse_closure_expr(true, false, allow_struct_lit)
+            }
             TokenKind::Own if self.looks_like_own_closure() => {
-                self.parse_closure_expr(true, allow_struct_lit)
+                self.parse_closure_expr(false, true, allow_struct_lit)
             }
             TokenKind::LParen if self.looks_like_paren_closure(0) => {
-                self.parse_closure_expr(false, allow_struct_lit)
+                self.parse_closure_expr(false, false, allow_struct_lit)
             }
             TokenKind::Ident(_) if matches!(self.peek_kind_at(1), TokenKind::FatArrow) => {
-                self.parse_closure_expr(false, allow_struct_lit)
+                self.parse_closure_expr(false, false, allow_struct_lit)
             }
             TokenKind::Ident(s)
                 if (s == "ref" || s == "weak") && can_start_expr(self.peek_kind_at(1)) =>
@@ -3314,15 +3396,32 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn looks_like_closure_at(&self, offset: usize) -> bool {
+        match self.peek_kind_at(offset) {
+            TokenKind::LParen => self.looks_like_paren_closure(offset),
+            TokenKind::Ident(_) => matches!(self.peek_kind_at(offset + 1), TokenKind::FatArrow),
+            _ => false,
+        }
+    }
+
+    fn looks_like_mut_closure(&self) -> bool {
+        if !self.at(&TokenKind::Mut) {
+            return false;
+        }
+        if matches!(self.peek_kind_at(1), TokenKind::Own) {
+            return self.looks_like_closure_at(2);
+        }
+        self.looks_like_closure_at(1)
+    }
+
     fn looks_like_own_closure(&self) -> bool {
         if !self.at(&TokenKind::Own) {
             return false;
         }
-        match self.peek_kind_at(1) {
-            TokenKind::LParen => self.looks_like_paren_closure(1),
-            TokenKind::Ident(_) => matches!(self.peek_kind_at(2), TokenKind::FatArrow),
-            _ => false,
+        if matches!(self.peek_kind_at(1), TokenKind::Mut) {
+            return self.looks_like_closure_at(2);
         }
+        self.looks_like_closure_at(1)
     }
 
     fn looks_like_paren_closure(&self, offset: usize) -> bool {
@@ -3367,12 +3466,17 @@ impl<'a> Parser<'a> {
     }
 
     #[inline(never)]
-    fn parse_closure_expr(&mut self, is_own: bool, allow_struct_lit: bool) -> Option<Expr> {
+    fn parse_closure_expr(
+        &mut self,
+        is_mut: bool,
+        is_own: bool,
+        allow_struct_lit: bool,
+    ) -> Option<Expr> {
         let start = self.current().span.start;
         if !self.enter_nesting(self.current().span) {
             return None;
         }
-        let res = self.parse_closure_expr_inner(start, is_own, allow_struct_lit);
+        let res = self.parse_closure_expr_inner(start, is_mut, is_own, allow_struct_lit);
         self.leave_nesting();
         res
     }
@@ -3380,11 +3484,26 @@ impl<'a> Parser<'a> {
     fn parse_closure_expr_inner(
         &mut self,
         start: usize,
-        is_own: bool,
+        mut is_mut: bool,
+        mut is_own: bool,
         allow_struct_lit: bool,
     ) -> Option<Expr> {
-        if is_own {
-            self.advance_span(); // `own`
+        if is_mut {
+            self.advance_span(); // `mut`
+            if self.eat_span(&TokenKind::Own).is_some() {
+                is_own = true;
+            }
+        } else if is_own {
+            let own_span = self.advance_span(); // `own`
+            if let Some(mut_span) = self.eat_span(&TokenKind::Mut) {
+                is_mut = true;
+                let pair = Span::new(own_span.start, mut_span.end);
+                self.push_error(
+                    SyntaxError::new("write `mut own`, not `own mut`", pair)
+                        .with_fix("write `mut own (...) => ...`")
+                        .with_safe_fix(pair, "mut own", "reordered `own mut` to `mut own`"),
+                );
+            }
         }
         let mut params = Vec::new();
         if let Some(lparen) = self.eat_span(&TokenKind::LParen) {
@@ -3456,6 +3575,7 @@ impl<'a> Parser<'a> {
         let span = Span::new(start, end);
         Some(Expr {
             kind: ExprKind::Closure(Box::new(ClosureExpr {
+                is_mut,
                 is_own,
                 params,
                 return_type,
@@ -3478,6 +3598,59 @@ impl<'a> Parser<'a> {
 
     fn parse_array_or_zero_lit_inner(&mut self, lbracket: Span) -> Option<Expr> {
         if let Some(rbracket) = self.eat_span(&TokenKind::RBracket) {
+            // Catch `[]T{}` (view type used as a list literal) with a single clear error.
+            if can_start_type(self.peek_kind()) {
+                let saved_pos = self.pos;
+                let saved_err_len = self.errors.len();
+                let saved_depth_exceeded = self.depth_exceeded;
+                let saved_aborted = self.aborted_by_unclosed;
+                if let Some(elem_ty) = self.parse_type()
+                    && self.at(&TokenKind::LBrace)
+                {
+                    let elem_text = self.slice(elem_ty.span).to_string();
+                    let ty_span = Span::new(lbracket.start, elem_ty.span.end);
+                    let list_ty = TypeExpr {
+                        kind: TypeKind::List {
+                            elem: Box::new(elem_ty),
+                        },
+                        span: ty_span,
+                    };
+                    let body = self.parse_struct_lit_body(list_ty);
+                    let err_span = body.as_ref().map_or(ty_span, |e| e.span);
+                    let what = if matches!(
+                        elem_text.as_str(),
+                        "int"
+                            | "i8"
+                            | "i16"
+                            | "i32"
+                            | "i64"
+                            | "u8"
+                            | "u16"
+                            | "u32"
+                            | "u64"
+                            | "w8"
+                            | "w16"
+                            | "w32"
+                            | "w64"
+                    ) {
+                        "numbers"
+                    } else {
+                        "elements"
+                    };
+                    self.push_error(
+                        SyntaxError::new(
+                            format!("`[]{elem_text}` is a view and can't hold its own {what}"),
+                            err_span,
+                        )
+                        .with_fix(format!("use `[..]{elem_text}{{}}`")),
+                    );
+                    return body;
+                }
+                self.pos = saved_pos;
+                self.errors.truncate(saved_err_len);
+                self.depth_exceeded = saved_depth_exceeded;
+                self.aborted_by_unclosed = saved_aborted;
+            }
             return Some(Expr {
                 kind: ExprKind::ArrayLit(Vec::new()),
                 span: Span::new(lbracket.start, rbracket.end),

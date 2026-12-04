@@ -437,6 +437,7 @@ pub enum HirStringPart {
 /// A typed arrow closure (`EXP-14`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirClosure {
+    pub is_mut: bool,
     pub is_own: bool,
     pub params: Vec<HirParam>,
     pub return_type: Type,
@@ -455,6 +456,7 @@ pub struct HirCapture {
     pub name: String,
     pub ty: Type,
     pub mutable: bool,
+    pub mutated: bool,
     pub by_move: bool,
     pub span: Span,
 }

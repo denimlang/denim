@@ -1,0 +1,10 @@
+// expect: 1
+fn make() -> fn() -> int {
+    mut xs := [..]int{}
+    xs.push(7)
+    return own () => xs.len
+}
+fn main(env: Env) {
+    f := make()
+    env.out.print("{f()}")
+}

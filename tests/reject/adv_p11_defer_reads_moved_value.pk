@@ -1,0 +1,9 @@
+// error-line: 7
+// error-contains: use of moved value `xs`
+fn take(own xs: [..]int) -> int { return xs.len }
+fn main(env: Env) {
+    mut xs := [..]int{}
+    xs.push(1)
+    defer env.out.print("{xs.len}")
+    _ := take(own xs)
+}

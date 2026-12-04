@@ -366,7 +366,7 @@ impl<'a> Emitter<'a> {
             MirType::Weak { inner } => format!("weak_{}", self.type_mangle(inner)),
             MirType::Atomic { inner } => format!("atomic_{}", self.type_mangle(inner)),
             MirType::Lock { inner } => format!("lock_{}", self.type_mangle(inner)),
-            MirType::Fn { params, ret } => {
+            MirType::Fn { params, ret, .. } => {
                 let mut s = format!("fn_{}", params.len());
                 for p in params {
                     let mc = match p.mode {
@@ -498,7 +498,7 @@ impl<'a> Emitter<'a> {
                 }
                 CType::Named(name)
             }
-            MirType::Fn { params, ret } => {
+            MirType::Fn { params, ret, .. } => {
                 let mut c_params = Vec::with_capacity(params.len());
                 for p in params {
                     let base = self.lower_type(&p.ty);
@@ -554,6 +554,7 @@ impl<'a> Emitter<'a> {
             })
             .collect();
         MirType::Fn {
+            is_mut: false,
             params,
             ret: Box::new(f.return_type.clone()),
         }
