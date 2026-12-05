@@ -549,11 +549,9 @@ impl Parser<'_> {
                         || can_start_expr(self.peek_kind()))
                 {
                     let cur = self.current().clone();
-                    let arg_text = self.slice(span).to_string();
                     self.push_error(
                         SyntaxError::new("missing `,` between call arguments", cur.span)
                             .with_label("expected `,` before this argument")
-                            .with_fix(format!("add `,` after `{arg_text}`"))
                             .with_safe_fix(Span::new(span.end, span.end), ",", "added \",\""),
                     );
                     continue;

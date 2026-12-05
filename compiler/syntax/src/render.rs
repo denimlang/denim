@@ -17,7 +17,7 @@
 
 use std::fmt::Write;
 
-use crate::span::{DiagnosticKind, Span, SyntaxError};
+use crate::span::{DiagnosticKind, Fix, FixTarget, Span, SyntaxError};
 
 /// Source location and slice of the single line containing a diagnostic span.
 struct LineInfo<'a> {
@@ -95,6 +95,14 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
     let line_label = info.line_no.to_string();
     let parsed_notes: Vec<(&str, &str)> = err.notes.iter().map(|n| split_note_tag(n)).collect();
     let single_line_fix = apply_single_line_fix(source, err);
+    let external_fix = match &err.fix {
+        Some(Fix {
+            target: FixTarget::File { path, line },
+            code,
+            ..
+        }) => Some((path.as_str(), *line, code.as_str())),
+        _ => None,
+    };
     let fix_label = if let Some(fix) = &single_line_fix {
         if fix.deletes_line {
             None
@@ -104,9 +112,7 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
             Some(format!("fix {}", fix.line_no))
         }
     } else {
-        err.external_fix
-            .as_ref()
-            .map(|ef| format!("fix {}:{}", ef.file, ef.line))
+        external_fix.map(|(path, line, _)| format!("fix {path}:{line}"))
     };
     let gutter = compute_gutter_width(&line_label, &parsed_notes, fix_label.as_deref());
 
@@ -119,18 +125,23 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
 
     if let Some(fix) = &single_line_fix {
         if fix.deletes_line {
-            write_prose_hint(out, "delete this line");
-        } else if let Some(label) = &fix_label {
-            let _ = writeln!(out, "{label:>gutter$} │ {}", fix.corrected);
+            write_prose_hint(out, err.hint.as_deref().unwrap_or("delete this line"));
+        } else {
+            if let Some(label) = &fix_label {
+                let _ = writeln!(out, "{label:>gutter$} │ {}", fix.corrected);
+            }
+            if let Some(hint) = &err.hint {
+                write_prose_hint(out, hint);
+            }
         }
-    } else if let Some(ef) = &err.external_fix
+    } else if let Some((_, _, code)) = external_fix
         && let Some(label) = &fix_label
     {
-        let _ = writeln!(out, "{label:>gutter$} │ {}", ef.replacement);
-    } else if let Some(prose) = &err.fix {
-        write_prose_hint(out, prose);
-    }
-    if let Some(hint) = &err.hint {
+        let _ = writeln!(out, "{label:>gutter$} │ {code}");
+        if let Some(hint) = &err.hint {
+            write_prose_hint(out, hint);
+        }
+    } else if let Some(hint) = &err.hint {
         write_prose_hint(out, hint);
     }
 }
@@ -158,13 +169,21 @@ fn write_short_diagnostic(out: &mut String, file_name: &str, source: &str, err: 
             let (orig_trimmed, fixed_trimmed) = strip_common_indent(fix.orig, &fix.corrected);
             let _ = writeln!(out, "  - {orig_trimmed}");
             let _ = writeln!(out, "  + {fixed_trimmed}");
+            if let Some(hint) = &err.hint {
+                write_prose_hint(out, hint);
+            }
         }
-    } else if let Some(ef) = &err.external_fix {
-        let _ = writeln!(out, "  + {}:{}: {}", ef.file, ef.line, ef.replacement);
-    } else if let Some(prose) = &err.fix {
-        write_prose_hint(out, prose);
-    }
-    if let Some(hint) = &err.hint {
+    } else if let Some(Fix {
+        target: FixTarget::File { path, line },
+        code,
+        ..
+    }) = &err.fix
+    {
+        let _ = writeln!(out, "  + {path}:{line}: {code}");
+        if let Some(hint) = &err.hint {
+            write_prose_hint(out, hint);
+        }
+    } else if let Some(hint) = &err.hint {
         write_prose_hint(out, hint);
     }
 }
@@ -244,30 +263,35 @@ fn split_note_tag(note: &str) -> (&str, &str) {
 fn format_secondary(
     source: &str,
     primary_line: usize,
-    secondary: &Option<(Span, String)>,
+    secondary: &[(Span, String)],
 ) -> Option<String> {
-    let (sec_span, msg) = secondary.as_ref()?;
-    let sec_line = line_number_of(source, sec_span.start);
-    if msg.contains("line ") {
-        return Some(msg.clone());
+    if secondary.is_empty() {
+        return None;
     }
-    if sec_line == primary_line && msg.ends_with(" here") {
-        return Some(msg.clone());
-    }
-    if let Some(base) = msg.strip_suffix(" here") {
-        return Some(format!("{base} on line {sec_line}"));
-    }
-    Some(format!("{msg} on line {sec_line}"))
+    let parts: Vec<String> = secondary
+        .iter()
+        .map(|(sec_span, msg)| {
+            let sec_line = line_number_of(source, sec_span.start);
+            if msg.contains("line ") || (sec_line == primary_line && msg.ends_with(" here")) {
+                msg.clone()
+            } else if let Some(base) = msg.strip_suffix(" here") {
+                format!("{base} on line {sec_line}")
+            } else {
+                format!("{msg} on line {sec_line}")
+            }
+        })
+        .collect();
+    Some(parts.join("; "))
 }
 
 fn apply_single_line_fix<'a>(source: &'a str, err: &SyntaxError) -> Option<SingleLineFix<'a>> {
-    let (fix_span, replacement) = if let Some(sf) = &err.safe_fix {
-        (sf.span, sf.replacement.as_str())
-    } else if let Some(cf) = &err.code_fix {
-        (cf.span, cf.replacement.as_str())
-    } else {
-        return None;
+    let fix = err.fix.as_ref()?;
+    let (explicit_line, fix_span) = match fix.target {
+        FixTarget::SameLine(sp) => (None, sp),
+        FixTarget::Line { line, span } => (Some(line), span),
+        FixTarget::File { .. } => return None,
     };
+    let replacement = fix.code.as_str();
 
     if replacement.contains('\n') || replacement.contains('\r') || fix_span.start > fix_span.end {
         return None;
@@ -279,13 +303,14 @@ fn apply_single_line_fix<'a>(source: &'a str, err: &SyntaxError) -> Option<Singl
         return None;
     }
     let fix_info = line_info(source, fix_span.start);
+    let line_no = explicit_line.unwrap_or(fix_info.line_no);
     if replacement.is_empty()
         && fix_span.start == fix_info.line_start
         && fix_span.end >= fix_info.line_end
         && matches!(&source[fix_info.line_end..fix_span.end], "" | "\n" | "\r\n")
     {
         return Some(SingleLineFix {
-            line_no: fix_info.line_no,
+            line_no,
             orig: fix_info.text,
             corrected: String::new(),
             deletes_line: true,
@@ -297,7 +322,7 @@ fn apply_single_line_fix<'a>(source: &'a str, err: &SyntaxError) -> Option<Singl
     let before = &source[fix_info.line_start..fix_span.start];
     let after = &source[fix_span.end..fix_info.line_end];
     Some(SingleLineFix {
-        line_no: fix_info.line_no,
+        line_no,
         orig: fix_info.text,
         corrected: format!("{before}{replacement}{after}"),
         deletes_line: false,

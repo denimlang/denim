@@ -2,9 +2,9 @@
 
 use std::fmt;
 
-use proto_syntax::{CodeFix, DiagnosticKind, ExternalFix, SafeFix, Span, SyntaxError};
+use proto_syntax::{DiagnosticKind, Fix, FixTarget, Span, SyntaxError};
 
-/// A name-resolution or type-checking diagnostic with source span, notes, and a suggested fix.
+/// A name-resolution or type-checking diagnostic with source span, notes, hint, and code fix.
 ///
 /// Only two kinds exist (`contracts.md` CNT-10): [`DiagnosticKind::Error`] and [`DiagnosticKind::Hint`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,13 +13,10 @@ pub struct SemaError {
     pub message: String,
     pub span: Span,
     pub label: Option<String>,
-    pub secondary: Option<(Span, String)>,
+    pub secondary: Vec<(Span, String)>,
     pub notes: Vec<String>,
-    pub fix: Option<String>,
     pub hint: Option<String>,
-    pub code_fix: Option<CodeFix>,
-    pub external_fix: Option<ExternalFix>,
-    pub safe_fix: Option<SafeFix>,
+    pub fix: Option<Fix>,
 }
 
 impl SemaError {
@@ -31,13 +28,10 @@ impl SemaError {
             message: message.into(),
             span,
             label: None,
-            secondary: None,
+            secondary: Vec::new(),
             notes: Vec::new(),
-            fix: None,
             hint: None,
-            code_fix: None,
-            external_fix: None,
-            safe_fix: None,
+            fix: None,
         }
     }
 
@@ -49,13 +43,10 @@ impl SemaError {
             message: message.into(),
             span,
             label: None,
-            secondary: None,
+            secondary: Vec::new(),
             notes: Vec::new(),
-            fix: None,
             hint: None,
-            code_fix: None,
-            external_fix: None,
-            safe_fix: None,
+            fix: None,
         }
     }
 
@@ -79,7 +70,7 @@ impl SemaError {
 
     #[must_use]
     pub fn with_secondary(mut self, span: Span, label: impl Into<String>) -> Self {
-        self.secondary = Some((span, label.into()));
+        self.secondary.push((span, label.into()));
         self
     }
 
@@ -104,8 +95,8 @@ impl SemaError {
     }
 
     #[must_use]
-    pub fn with_fix(mut self, fix: impl Into<String>) -> Self {
-        self.fix = Some(fix.into());
+    pub fn with_fix(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
         self
     }
 
@@ -118,9 +109,11 @@ impl SemaError {
     /// Attaches a single-line code replacement rendered as the corrected line under `fix │`.
     #[must_use]
     pub fn with_code_fix(mut self, span: Span, replacement: impl Into<String>) -> Self {
-        self.code_fix = Some(CodeFix {
-            span,
-            replacement: replacement.into(),
+        self.fix = Some(Fix {
+            target: FixTarget::SameLine(span),
+            code: replacement.into(),
+            safe: false,
+            description: None,
         });
         self
     }
@@ -133,10 +126,14 @@ impl SemaError {
         line: usize,
         replacement: impl Into<String>,
     ) -> Self {
-        self.external_fix = Some(ExternalFix {
-            file: file.into(),
-            line,
-            replacement: replacement.into(),
+        self.fix = Some(Fix {
+            target: FixTarget::File {
+                path: file.into(),
+                line,
+            },
+            code: replacement.into(),
+            safe: false,
+            description: None,
         });
         self
     }
@@ -148,10 +145,11 @@ impl SemaError {
         replacement: impl Into<String>,
         description: impl Into<String>,
     ) -> Self {
-        self.safe_fix = Some(SafeFix {
-            span,
-            replacement: replacement.into(),
-            description: description.into(),
+        self.fix = Some(Fix {
+            target: FixTarget::SameLine(span),
+            code: replacement.into(),
+            safe: true,
+            description: Some(description.into()),
         });
         self
     }
@@ -166,11 +164,8 @@ impl SemaError {
             label: self.label.clone(),
             secondary: self.secondary.clone(),
             notes: self.notes.clone(),
-            fix: self.fix.clone(),
             hint: self.hint.clone(),
-            code_fix: self.code_fix.clone(),
-            external_fix: self.external_fix.clone(),
-            safe_fix: self.safe_fix.clone(),
+            fix: self.fix.clone(),
         }
     }
 }
@@ -184,11 +179,8 @@ impl From<SyntaxError> for SemaError {
             label: err.label,
             secondary: err.secondary,
             notes: err.notes,
-            fix: err.fix,
             hint: err.hint,
-            code_fix: err.code_fix,
-            external_fix: err.external_fix,
-            safe_fix: err.safe_fix,
+            fix: err.fix,
         }
     }
 }
@@ -203,8 +195,8 @@ impl fmt::Display for SemaError {
         for note in &self.notes {
             write!(f, "\n  {note}")?;
         }
-        if let Some(fix) = &self.fix {
-            write!(f, "\n  fix: {fix}")?;
+        if let Some(hint) = &self.hint {
+            write!(f, "\n  fix: {hint}")?;
         }
         Ok(())
     }

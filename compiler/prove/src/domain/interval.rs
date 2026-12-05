@@ -159,7 +159,7 @@ impl Interval {
     }
 
     #[must_use]
-    pub fn add(self, rhs: Self) -> Self {
+    pub(crate) fn add(self, rhs: Self) -> Self {
         let lo = match (self.lo, rhs.lo) {
             (Some(a), Some(b)) => a.checked_add(b),
             _ => None,
@@ -172,7 +172,7 @@ impl Interval {
     }
 
     #[must_use]
-    pub fn sub(self, rhs: Self) -> Self {
+    pub(crate) fn sub(self, rhs: Self) -> Self {
         let lo = match (self.lo, rhs.hi) {
             (Some(a), Some(b)) => a.checked_sub(b),
             _ => None,
@@ -185,14 +185,14 @@ impl Interval {
     }
 
     #[must_use]
-    pub fn neg(self) -> Self {
+    pub(crate) fn neg(self) -> Self {
         let lo = self.hi.and_then(i128::checked_neg);
         let hi = self.lo.and_then(i128::checked_neg);
         Self { lo, hi }
     }
 
     #[must_use]
-    pub fn mul(self, rhs: Self) -> Self {
+    pub(crate) fn mul(self, rhs: Self) -> Self {
         if self.as_exact() == Some(0) || rhs.as_exact() == Some(0) {
             return Self::exact(0);
         }
@@ -313,18 +313,6 @@ impl Interval {
             return Self::range(-m, m);
         }
         Self::TOP
-    }
-
-    /// Formats this interval in concise programmer notation (e.g. `0..=10`, `>= 0`, `<= 5`).
-    #[must_use]
-    pub fn display_for(self, name: &str) -> Option<String> {
-        match (self.lo, self.hi) {
-            (Some(a), Some(b)) if a == b => Some(format!("{name} == {a}")),
-            (Some(a), Some(b)) => Some(format!("{name} in {a}..={b}")),
-            (Some(a), None) => Some(format!("{name} >= {a}")),
-            (None, Some(b)) => Some(format!("{name} <= {b}")),
-            (None, None) => None,
-        }
     }
 }
 

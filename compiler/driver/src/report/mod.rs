@@ -1,0 +1,196 @@
+//! Unproved check report formatting (`proto report`, `--short`, and `unproved = "error"`).
+//!
+//! `proto-prove` returns raw numeric evidence (`CheckReportEntry` + `UnprovedEvidence`);
+//! all human-readable sentences, known/missing lines, and fix suggestions live here.
+
+mod render_check;
+
+use std::collections::BTreeMap;
+
+use proto_mir::{MirLocalId, MirModule};
+use proto_prove::{CheckReportEntry, ProofCounts, ProofSummary};
+use proto_syntax::SyntaxError;
+
+use self::render_check::{
+    ReportCtx, build_unproved_report, collect_temp_len_names, describe_fact,
+};
+
+/// A single known fact formatted with its 1-based source line (if any).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KnownFact {
+    pub text: String,
+    pub line: Option<u32>,
+}
+
+/// Rendered report details for one unproved check.
+#[derive(Debug, Clone)]
+pub(crate) struct FormattedReport {
+    pub fact_desc: String,
+    pub reason: Option<String>,
+    pub known: Vec<KnownFact>,
+    pub missing: Option<String>,
+    pub fixes: Vec<String>,
+}
+
+/// Formats one `CheckReportEntry` into plain-English sentences using `mir`.
+pub(crate) fn format_entry(mir: &MirModule, entry: &CheckReportEntry) -> FormattedReport {
+    let func = &mir.functions[entry.fn_id.0];
+    let temp_len_names: BTreeMap<MirLocalId, String> = collect_temp_len_names(mir, func);
+    let ctx = ReportCtx {
+        module: mir,
+        func,
+        temp_len_names,
+    };
+    let fact_desc = describe_fact(&entry.fact, &ctx);
+    if entry.proved {
+        return FormattedReport {
+            fact_desc,
+            reason: None,
+            known: Vec::new(),
+            missing: None,
+            fixes: Vec::new(),
+        };
+    }
+    let rep = build_unproved_report(entry.evidence.as_ref(), &entry.fact, &ctx);
+    FormattedReport {
+        fact_desc,
+        reason: Some(rep.reason),
+        known: rep.known,
+        missing: rep.missing,
+        fixes: rep.fixes,
+    }
+}
+
+pub(crate) fn check_snippet<'a>(
+    source: &'a str,
+    entry: &CheckReportEntry,
+    fact_desc: &'a str,
+) -> &'a str {
+    source
+        .get(entry.span.start..entry.span.end)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('\n') && s.len() <= 60)
+        .unwrap_or(fact_desc)
+}
+
+pub(crate) fn entry_to_check_diagnostic(
+    source: &str,
+    mir: &MirModule,
+    entry: &CheckReportEntry,
+) -> SyntaxError {
+    let fmt = format_entry(mir, entry);
+    let snippet = check_snippet(source, entry, &fmt.fact_desc);
+    let mut diag = SyntaxError::check(format!("`{snippet}` runs at runtime"), entry.span);
+    if let Some(reason) = &fmt.reason {
+        diag = diag.with_label(reason.clone());
+    }
+    if !fmt.known.is_empty() {
+        let formatted: Vec<String> = fmt
+            .known
+            .iter()
+            .map(|k| match k.line {
+                Some(line) => format!("{} (line {line})", k.text),
+                None => k.text.clone(),
+            })
+            .collect();
+        diag = diag.with_known(formatted.join(", "));
+    }
+    if let Some(missing) = &fmt.missing {
+        diag = diag.with_missing(missing.clone());
+    }
+    if !fmt.fixes.is_empty() {
+        diag = diag.with_fix(fmt.fixes.join("\n"));
+    }
+    diag
+}
+
+pub(crate) fn collect_unproved_error_diags(
+    source: &str,
+    summary: &ProofSummary,
+    mir: &MirModule,
+) -> Vec<SyntaxError> {
+    let mut entries: Vec<&CheckReportEntry> = summary
+        .reachable_entries(mir)
+        .into_iter()
+        .filter(|e| !e.proved)
+        .collect();
+    entries.sort_by_key(|e| (e.span.start, e.span.end));
+    entries
+        .into_iter()
+        .map(|entry| {
+            let fmt = format_entry(mir, entry);
+            let snippet = check_snippet(source, entry, &fmt.fact_desc).to_string();
+            let mut diag = entry_to_check_diagnostic(source, mir, entry);
+            diag.kind = proto_syntax::DiagnosticKind::Error;
+            diag.message = format!(
+                "`{snippet}` runs at runtime (`[checks] unproved = \"error\"`)"
+            );
+            diag
+        })
+        .collect()
+}
+
+pub(crate) fn format_counts(counts: ProofCounts) -> String {
+    let checks_word = if counts.total_checks == 1 {
+        "check"
+    } else {
+        "checks"
+    };
+    let runs_word = if counts.runtime_checks == 1 {
+        "runs"
+    } else {
+        "run"
+    };
+    format!(
+        "{} {checks_word}, {} proved, {} {runs_word} at runtime",
+        counts.total_checks, counts.proved_checks, counts.runtime_checks
+    )
+}
+
+pub(crate) fn print_short_report(
+    display_name: &str,
+    source: &str,
+    mir: &MirModule,
+    counts: ProofCounts,
+    unproved: &[(&CheckReportEntry, u32, u32)],
+) {
+    println!("{display_name}: {}", format_counts(counts));
+    if unproved.is_empty() {
+        return;
+    }
+    type LocatedCheck<'a> = (&'a CheckReportEntry, u32, u32, FormattedReport);
+    let mut groups: Vec<(&str, Vec<LocatedCheck<'_>>)> = Vec::new();
+    for &(entry, line, col) in unproved {
+        let fmt = format_entry(mir, entry);
+        if let Some((_, list)) = groups.iter_mut().find(|(name, _)| *name == entry.fn_name) {
+            list.push((entry, line, col, fmt));
+        } else {
+            groups.push((entry.fn_name.as_str(), vec![(entry, line, col, fmt)]));
+        }
+    }
+    for (fn_name, items) in &groups {
+        if fn_name.starts_with("the closure on line ") || fn_name.starts_with("global ") {
+            println!("\n  {fn_name}");
+        } else {
+            println!("\n  fn {fn_name}");
+        }
+        let max_loc = items
+            .iter()
+            .map(|(_, l, c, _)| format!("{l}:{c}").len())
+            .max()
+            .unwrap_or(0);
+        let max_snip = items
+            .iter()
+            .map(|(e, _, _, f)| check_snippet(source, e, &f.fact_desc).len())
+            .max()
+            .unwrap_or(0);
+        for (entry, line, col, fmt) in items {
+            let loc = format!("{line}:{col}");
+            let snip = check_snippet(source, entry, &fmt.fact_desc);
+            let reason = fmt.reason.as_deref().unwrap_or("");
+            println!("    {loc:<max_loc$}  {snip:<max_snip$}   {reason}");
+        }
+    }
+    let (_, first_line, first_col) = unproved[0];
+    println!("\ndetails: proto report {display_name}:{first_line}:{first_col}");
+}

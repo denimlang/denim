@@ -216,7 +216,7 @@ pub(super) fn check_loans_for_access(
                             format!("cannot access `{target_name}` at the same index while mutably borrowed"),
                             span,
                         )
-                        .with_secondary(loan.span, format!("already borrowed on line {}", loan.line))
+                        .with_secondary(loan.span, "already borrowed")
                         .with_fix("use two different indices"),
                     );
                 } else {

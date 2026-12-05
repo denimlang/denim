@@ -3,6 +3,7 @@
 pub mod checker;
 pub mod diagnostic;
 pub mod hir;
+pub mod hir_walk;
 pub mod std_lib;
 pub mod types;
 

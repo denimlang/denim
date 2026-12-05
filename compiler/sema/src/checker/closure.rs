@@ -250,19 +250,6 @@ impl<'a> Checker<'a> {
 
         if mutates_capture && !closure.is_mut {
             let cap_name = first_mut_cap.as_deref().unwrap_or("its capture");
-            let raw = self.slice(closure.span).trim();
-            let fix_preview = if raw.is_empty() {
-                "add `mut` before the closure".to_string()
-            } else if raw.contains('\n') {
-                let head = raw.lines().next().unwrap_or("").trim_end();
-                if head.ends_with('{') {
-                    format!("write `mut {head} ... }}`")
-                } else {
-                    format!("write `mut {head} ...`")
-                }
-            } else {
-                format!("write `mut {raw}`")
-            };
             self.errors.push(
                 SemaError::new(
                     format!(
@@ -270,7 +257,6 @@ impl<'a> Checker<'a> {
                     ),
                     closure.span,
                 )
-                .with_fix(fix_preview)
                 .with_safe_fix(
                     Span::new(closure.span.start, closure.span.start),
                     "mut ",
@@ -325,8 +311,8 @@ impl<'a> Checker<'a> {
             }
             HirExprKind::Field { .. } | HirExprKind::Index { .. } | HirExprKind::RefDeref(_) => {
                 if let Err(err) = self.check_place_mutability(expr, ctx) {
-                    let fix = err
-                        .fix
+                    let hint = err
+                        .hint
                         .clone()
                         .unwrap_or_else(|| "declare the owner with `mut`".to_string());
                     self.errors.push(
@@ -334,7 +320,7 @@ impl<'a> Checker<'a> {
                             format!("cannot {action} `mut fn` value through a read-only binding"),
                             span,
                         )
-                        .with_fix(fix),
+                        .with_hint(hint),
                     );
                 }
                 self.mark_capture_mutated(expr, ctx);

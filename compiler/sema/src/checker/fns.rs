@@ -185,8 +185,7 @@ impl<'a> Checker<'a> {
                 let mut err = SemaError::new(
                     format!("unused local variable `{}`", local.name),
                     local.span,
-                )
-                .with_fix("name it `_`");
+                );
                 if local.name.starts_with('_') {
                     err = err.with_note("only `_` discards; a leading `_` is part of the name");
                 }
@@ -196,6 +195,8 @@ impl<'a> Checker<'a> {
                         "_",
                         format!("renamed `{}` to `_`", local.name),
                     );
+                } else {
+                    err = err.with_hint("name it `_`");
                 }
                 self.errors.push(err);
             }

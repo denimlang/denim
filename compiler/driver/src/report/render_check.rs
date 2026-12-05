@@ -1,48 +1,98 @@
-//! Human-readable check descriptions and unproved-check report generation.
+//! Plain-English wording for unproved runtime checks (moved out of `proto-prove`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
-use proto_mir::{CheckFact, Operand, Place};
+use proto_mir::{
+    CheckFact, LenContainer, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, Place,
+    PlaceBase, Projection, Rvalue,
+};
+use proto_prove::{
+    CoreState, Interval, OperandFact, PlaceBaseKey, PlaceKey, Sym, UnprovedEvidence,
+};
 use proto_sema::IntKind;
 
-use crate::KnownFact;
-use crate::domain::{AbsState, CoreState, FnEnv, Interval, PlaceKey, Sym};
+use super::KnownFact;
 
-use super::{OperandVal, eval_operand, operand_diff_bound};
+pub(super) struct ReportCtx<'a> {
+    pub module: &'a MirModule,
+    pub func: &'a MirFn,
+    pub temp_len_names: BTreeMap<MirLocalId, String>,
+}
+
+pub(super) struct UnprovedReport {
+    pub reason: String,
+    pub known: Vec<KnownFact>,
+    pub missing: Option<String>,
+    pub fixes: Vec<String>,
+}
+
+/// Scans `func` to map temporary locals holding `Rvalue::Len { place }` back to `a.len`.
+pub(super) fn collect_temp_len_names(
+    module: &MirModule,
+    func: &MirFn,
+) -> BTreeMap<MirLocalId, String> {
+    let mut candidates: BTreeMap<MirLocalId, Option<String>> = BTreeMap::new();
+    for bb in &func.blocks {
+        for stmt in &bb.stmts {
+            if let MirStmt::Assign { place, rvalue, .. } = stmt
+                && place.projections.is_empty()
+                && let PlaceBase::Local(lid) = place.base
+                && func.locals[lid.0].is_temp
+            {
+                if let Rvalue::Len {
+                    place: src_place,
+                    container: LenContainer::View | LenContainer::List | LenContainer::String,
+                } = rvalue.as_ref()
+                {
+                    let alias = format!("{}.len", format_simple_place(src_place, func, module));
+                    let entry = candidates.entry(lid).or_insert_with(|| Some(alias.clone()));
+                    if entry.as_deref() != Some(alias.as_str()) {
+                        *entry = None;
+                    }
+                } else {
+                    candidates.insert(lid, None);
+                }
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .filter_map(|(k, v)| v.map(|s| (k, s)))
+        .collect()
+}
 
 /// Formats a `CheckFact` in readable form, resolving `.len` temporaries back to `a.len`.
-#[must_use]
-pub fn describe_fact(fact: &CheckFact, env: &FnEnv<'_>) -> String {
+pub(super) fn describe_fact(fact: &CheckFact, ctx: &ReportCtx<'_>) -> String {
     match fact {
         CheckFact::ArithNoOverflow { op, kind, lhs, rhs } => format!(
             "{} {} {} in {}",
-            fmt_operand(lhs, env),
+            fmt_operand(lhs, ctx),
             op.as_str(),
-            fmt_operand(rhs, env),
+            fmt_operand(rhs, ctx),
             kind.name()
         ),
         CheckFact::NegNoOverflow { kind, operand } => {
-            format!("-{} in {}", fmt_operand(operand, env), kind.name())
+            format!("-{} in {}", fmt_operand(operand, ctx), kind.name())
         }
         CheckFact::DivNoOverflow { kind, lhs, rhs } => format!(
             "{} / {} in {}",
-            fmt_operand(lhs, env),
-            fmt_operand(rhs, env),
+            fmt_operand(lhs, ctx),
+            fmt_operand(rhs, ctx),
             kind.name()
         ),
         CheckFact::ShlNoOverflow { kind, lhs, rhs } => format!(
             "{} << {} in {}",
-            fmt_operand(lhs, env),
-            fmt_operand(rhs, env),
+            fmt_operand(lhs, ctx),
+            fmt_operand(rhs, ctx),
             kind.name()
         ),
-        CheckFact::NonZero { divisor, .. } => format!("{} != 0", fmt_operand(divisor, env)),
+        CheckFact::NonZero { divisor, .. } => format!("{} != 0", fmt_operand(divisor, ctx)),
         CheckFact::ShiftInRange { kind, shift } => {
-            format!("0 <= {} < {}", fmt_operand(shift, env), kind.bit_width())
+            format!("0 <= {} < {}", fmt_operand(shift, ctx), kind.bit_width())
         }
         CheckFact::InBounds { index, len } => {
-            let i = fmt_operand(index, env);
-            format!("0 <= {i} && {i} < {}", fmt_operand(len, env))
+            let i = fmt_operand(index, ctx);
+            format!("0 <= {i} && {i} < {}", fmt_operand(len, ctx))
         }
         CheckFact::SliceInBounds {
             start,
@@ -50,9 +100,9 @@ pub fn describe_fact(fact: &CheckFact, env: &FnEnv<'_>) -> String {
             len,
             inclusive,
         } => {
-            let s = fmt_operand(start, env);
-            let e = fmt_operand(end, env);
-            let l = fmt_operand(len, env);
+            let s = fmt_operand(start, ctx);
+            let e = fmt_operand(end, ctx);
+            let l = fmt_operand(len, ctx);
             if *inclusive {
                 format!("0 <= {s} && {s} <= {e} && {e} < {l}")
             } else {
@@ -60,38 +110,29 @@ pub fn describe_fact(fact: &CheckFact, env: &FnEnv<'_>) -> String {
             }
         }
         CheckFact::InIntRange { value, to, .. } => {
-            format!("{} in {}", fmt_operand(value, env), to.name())
+            format!("{} in {}", fmt_operand(value, ctx), to.name())
         }
         CheckFact::Panic { .. } => "unreachable (panic)".to_string(),
         CheckFact::Assert { cond, is_test } => {
             if *is_test {
-                format!("test assert({})", fmt_operand(cond, env))
+                format!("test assert({})", fmt_operand(cond, ctx))
             } else {
-                format!("assert({})", fmt_operand(cond, env))
+                format!("assert({})", fmt_operand(cond, ctx))
             }
         }
         CheckFact::NotEqual { lhs, rhs } => {
-            format!("{} != {}", fmt_operand(lhs, env), fmt_operand(rhs, env))
+            format!("{} != {}", fmt_operand(lhs, ctx), fmt_operand(rhs, ctx))
         }
     }
 }
 
-/// Structured plain-English explanation of an unproved runtime check (`contracts.md` §5).
-pub struct UnprovedReport {
-    pub reason: String,
-    pub known: Vec<KnownFact>,
-    pub missing: Option<String>,
-    pub fixes: Vec<String>,
-}
-
-/// Produces structured plain-English report details for why `fact` could not be proved in `state`.
-#[must_use]
-pub fn build_unproved_report(
-    state: &AbsState,
+/// Produces structured plain-English report details for an unproved check from raw evidence.
+pub(super) fn build_unproved_report(
+    evidence: Option<&UnprovedEvidence>,
     fact: &CheckFact,
-    env: &FnEnv<'_>,
+    ctx: &ReportCtx<'_>,
 ) -> UnprovedReport {
-    let AbsState::Live { core, .. } = state else {
+    let Some(ev) = evidence else {
         return UnprovedReport {
             reason: "unreachable".to_string(),
             known: Vec::new(),
@@ -100,21 +141,20 @@ pub fn build_unproved_report(
         };
     };
     match fact {
-        CheckFact::InBounds { index, len } => report_in_bounds(core, index, len, env),
+        CheckFact::InBounds { index, len } => report_in_bounds(ev, index, len, ctx),
         CheckFact::SliceInBounds {
             start,
             end,
             len,
             inclusive,
-        } => report_slice_in_bounds(core, start, end, len, *inclusive, env),
+        } => report_slice_in_bounds(ev, start, end, len, *inclusive, ctx),
         CheckFact::NonZero {
             divisor, is_rem, ..
         } => {
-            let (d_name, d_ok) = fmt_operand_report(divisor, env);
+            let (d_name, d_ok) = fmt_operand_report(divisor, ctx);
             let dc = expr_for_cmp(&d_name);
-            let d = eval_operand(core, divisor, env);
             let op_name = if *is_rem { "remainder" } else { "division" };
-            let known = collect_known_facts(core, &[(&d, &d_name, d_ok)], env);
+            let known = collect_known_facts(&ev.core, &[(&ev.operands[0], &d_name, d_ok)], ctx);
             let fixes = if d_ok {
                 vec![format!("if {dc} != 0 {{")]
             } else {
@@ -130,9 +170,9 @@ pub fn build_unproved_report(
         CheckFact::ArithNoOverflow { .. }
         | CheckFact::NegNoOverflow { .. }
         | CheckFact::DivNoOverflow { .. }
-        | CheckFact::ShlNoOverflow { .. } => report_overflow_check(core, fact, env),
-        CheckFact::ShiftInRange { kind, shift } => report_shift_in_range(core, *kind, shift, env),
-        CheckFact::InIntRange { value, to, .. } => report_in_int_range(core, value, *to, env),
+        | CheckFact::ShlNoOverflow { .. } => report_overflow_check(ev, fact, ctx),
+        CheckFact::ShiftInRange { kind, shift } => report_shift_in_range(ev, *kind, shift, ctx),
+        CheckFact::InIntRange { value, to, .. } => report_in_int_range(ev, value, *to, ctx),
         CheckFact::Panic { .. } => UnprovedReport {
             reason: "reachable `panic`".to_string(),
             known: Vec::new(),
@@ -140,7 +180,7 @@ pub fn build_unproved_report(
             fixes: Vec::new(),
         },
         CheckFact::Assert { cond, is_test } => {
-            let (c_name, c_ok) = fmt_operand_report(cond, env);
+            let (c_name, c_ok) = fmt_operand_report(cond, ctx);
             let kw = if *is_test { "test assert" } else { "assert" };
             let reason = if c_ok {
                 format!("`{kw}({c_name})` could not be proved")
@@ -155,11 +195,16 @@ pub fn build_unproved_report(
             }
         }
         CheckFact::NotEqual { lhs, rhs } => {
-            let (a_name, a_ok) = fmt_operand_report(lhs, env);
-            let (b_name, b_ok) = fmt_operand_report(rhs, env);
-            let a = eval_operand(core, lhs, env);
-            let b = eval_operand(core, rhs, env);
-            let known = collect_known_facts(core, &[(&a, &a_name, a_ok), (&b, &b_name, b_ok)], env);
+            let (a_name, a_ok) = fmt_operand_report(lhs, ctx);
+            let (b_name, b_ok) = fmt_operand_report(rhs, ctx);
+            let known = collect_known_facts(
+                &ev.core,
+                &[
+                    (&ev.operands[0], &a_name, a_ok),
+                    (&ev.operands[1], &b_name, b_ok),
+                ],
+                ctx,
+            );
             let fixes = if a_ok && b_ok {
                 vec![format!("if {a_name} != {b_name} {{ ... }}")]
             } else {
@@ -176,17 +221,22 @@ pub fn build_unproved_report(
 }
 
 fn report_overflow_check(
-    core: &CoreState,
+    ev: &UnprovedEvidence,
     fact: &CheckFact,
-    env: &FnEnv<'_>,
+    ctx: &ReportCtx<'_>,
 ) -> UnprovedReport {
     match fact {
         CheckFact::ArithNoOverflow { op, kind, lhs, rhs } => {
-            let (a_name, a_ok) = fmt_operand_report(lhs, env);
-            let (b_name, b_ok) = fmt_operand_report(rhs, env);
-            let a = eval_operand(core, lhs, env);
-            let b = eval_operand(core, rhs, env);
-            let known = collect_known_facts(core, &[(&a, &a_name, a_ok), (&b, &b_name, b_ok)], env);
+            let (a_name, a_ok) = fmt_operand_report(lhs, ctx);
+            let (b_name, b_ok) = fmt_operand_report(rhs, ctx);
+            let known = collect_known_facts(
+                &ev.core,
+                &[
+                    (&ev.operands[0], &a_name, a_ok),
+                    (&ev.operands[1], &b_name, b_ok),
+                ],
+                ctx,
+            );
             let expr_str = format!("{a_name} {} {b_name}", op.as_str());
             UnprovedReport {
                 reason: format!("`{expr_str}` could overflow `{}`", kind.name()),
@@ -196,10 +246,9 @@ fn report_overflow_check(
             }
         }
         CheckFact::NegNoOverflow { kind, operand } => {
-            let (x_name, x_ok) = fmt_operand_report(operand, env);
+            let (x_name, x_ok) = fmt_operand_report(operand, ctx);
             let xc = expr_for_cmp(&x_name);
-            let x = eval_operand(core, operand, env);
-            let known = collect_known_facts(core, &[(&x, &x_name, x_ok)], env);
+            let known = collect_known_facts(&ev.core, &[(&ev.operands[0], &x_name, x_ok)], ctx);
             let min_v = kind.min_value();
             let fixes = if x_ok {
                 vec![format!("if {xc} > {min_v} {{")]
@@ -217,13 +266,18 @@ fn report_overflow_check(
             }
         }
         CheckFact::DivNoOverflow { kind, lhs, rhs } => {
-            let (a_name, a_ok) = fmt_operand_report(lhs, env);
-            let (b_name, b_ok) = fmt_operand_report(rhs, env);
+            let (a_name, a_ok) = fmt_operand_report(lhs, ctx);
+            let (b_name, b_ok) = fmt_operand_report(rhs, ctx);
             let ac = expr_for_cmp(&a_name);
             let bc = expr_for_cmp(&b_name);
-            let a = eval_operand(core, lhs, env);
-            let b = eval_operand(core, rhs, env);
-            let known = collect_known_facts(core, &[(&a, &a_name, a_ok), (&b, &b_name, b_ok)], env);
+            let known = collect_known_facts(
+                &ev.core,
+                &[
+                    (&ev.operands[0], &a_name, a_ok),
+                    (&ev.operands[1], &b_name, b_ok),
+                ],
+                ctx,
+            );
             let min_v = kind.min_value();
             UnprovedReport {
                 reason: format!(
@@ -236,11 +290,16 @@ fn report_overflow_check(
             }
         }
         CheckFact::ShlNoOverflow { kind, lhs, rhs } => {
-            let (a_name, a_ok) = fmt_operand_report(lhs, env);
-            let (b_name, b_ok) = fmt_operand_report(rhs, env);
-            let a = eval_operand(core, lhs, env);
-            let b = eval_operand(core, rhs, env);
-            let known = collect_known_facts(core, &[(&a, &a_name, a_ok), (&b, &b_name, b_ok)], env);
+            let (a_name, a_ok) = fmt_operand_report(lhs, ctx);
+            let (b_name, b_ok) = fmt_operand_report(rhs, ctx);
+            let known = collect_known_facts(
+                &ev.core,
+                &[
+                    (&ev.operands[0], &a_name, a_ok),
+                    (&ev.operands[1], &b_name, b_ok),
+                ],
+                ctx,
+            );
             UnprovedReport {
                 reason: format!("`{a_name} << {b_name}` could overflow `{}`", kind.name()),
                 known,
@@ -257,17 +316,17 @@ fn report_overflow_check(
 }
 
 fn report_in_bounds(
-    core: &CoreState,
+    ev: &UnprovedEvidence,
     index: &Operand,
     len: &Operand,
-    env: &FnEnv<'_>,
+    ctx: &ReportCtx<'_>,
 ) -> UnprovedReport {
-    let (i_name, i_ok) = fmt_operand_report(index, env);
-    let (l_name, l_ok) = fmt_operand_report(len, env);
-    let idx = eval_operand(core, index, env);
-    let len_v = eval_operand(core, len, env);
-    let non_neg = idx.iv.lo.is_some_and(|l| l >= 0);
-    let diff = operand_diff_bound(core, &idx, &len_v, env);
+    let (i_name, i_ok) = fmt_operand_report(index, ctx);
+    let (l_name, l_ok) = fmt_operand_report(len, ctx);
+    let idx = &ev.operands[0];
+    let len_v = &ev.operands[1];
+    let non_neg = idx.interval.lo.is_some_and(|l| l >= 0);
+    let diff = ev.diff_bound(0, 1);
     let lt_len = diff.is_some_and(|c| c <= -1);
     let le_len = diff == Some(0);
     let reason = match (non_neg, lt_len, le_len) {
@@ -280,7 +339,7 @@ fn report_in_bounds(
         (false, true, _) => format!("`{i_name}` could be negative"),
         (true, true, _) => format!("`{i_name}` may be out of bounds for `{l_name}`"),
     };
-    let known = collect_known_facts(core, &[(&idx, &i_name, i_ok), (&len_v, &l_name, l_ok)], env);
+    let known = collect_known_facts(&ev.core, &[(idx, &i_name, i_ok), (len_v, &l_name, l_ok)], ctx);
     let ic = expr_for_cmp(&i_name);
     let lc = expr_for_cmp(&l_name);
     let missing = match (non_neg, lt_len) {
@@ -308,40 +367,40 @@ fn report_in_bounds(
 }
 
 fn report_slice_in_bounds(
-    core: &CoreState,
+    ev: &UnprovedEvidence,
     start: &Operand,
     end: &Operand,
     len: &Operand,
     inclusive: bool,
-    env: &FnEnv<'_>,
+    ctx: &ReportCtx<'_>,
 ) -> UnprovedReport {
-    let (s_name, s_ok) = fmt_operand_report(start, env);
-    let (e_name, e_ok) = fmt_operand_report(end, env);
-    let (l_name, l_ok) = fmt_operand_report(len, env);
+    let (s_name, s_ok) = fmt_operand_report(start, ctx);
+    let (e_name, e_ok) = fmt_operand_report(end, ctx);
+    let (l_name, l_ok) = fmt_operand_report(len, ctx);
     let sc = expr_for_cmp(&s_name);
     let ec = expr_for_cmp(&e_name);
     let lc = expr_for_cmp(&l_name);
-    let s = eval_operand(core, start, env);
-    let e = eval_operand(core, end, env);
-    let l = eval_operand(core, len, env);
+    let s = &ev.operands[0];
+    let e = &ev.operands[1];
+    let l = &ev.operands[2];
     let mut parts = Vec::new();
-    if !s.iv.lo.is_some_and(|v| v >= 0) {
+    if !s.interval.lo.is_some_and(|v| v >= 0) {
         parts.push(format!("{sc} >= 0"));
     }
-    if !operand_diff_bound(core, &s, &e, env).is_some_and(|c| c <= 0) {
+    if !ev.diff_bound(0, 1).is_some_and(|c| c <= 0) {
         parts.push(format!("{sc} <= {ec}"));
     }
     if inclusive {
-        if !operand_diff_bound(core, &e, &l, env).is_some_and(|c| c <= -1) {
+        if !ev.diff_bound(1, 2).is_some_and(|c| c <= -1) {
             parts.push(format!("{ec} < {lc}"));
         }
-    } else if !operand_diff_bound(core, &e, &l, env).is_some_and(|c| c <= 0) {
+    } else if !ev.diff_bound(1, 2).is_some_and(|c| c <= 0) {
         parts.push(format!("{ec} <= {lc}"));
     }
     let known = collect_known_facts(
-        core,
-        &[(&s, &s_name, s_ok), (&e, &e_name, e_ok), (&l, &l_name, l_ok)],
-        env,
+        &ev.core,
+        &[(s, &s_name, s_ok), (e, &e_name, e_ok), (l, &l_name, l_ok)],
+        ctx,
     );
     let missing = (!parts.is_empty()).then(|| join_with_and(&parts));
     let fixes = if parts.is_empty() || !(s_ok && e_ok && l_ok) {
@@ -358,17 +417,17 @@ fn report_slice_in_bounds(
 }
 
 fn report_shift_in_range(
-    core: &CoreState,
+    ev: &UnprovedEvidence,
     kind: IntKind,
     shift: &Operand,
-    env: &FnEnv<'_>,
+    ctx: &ReportCtx<'_>,
 ) -> UnprovedReport {
-    let (s_name, s_ok) = fmt_operand_report(shift, env);
+    let (s_name, s_ok) = fmt_operand_report(shift, ctx);
     let sc = expr_for_cmp(&s_name);
-    let s = eval_operand(core, shift, env);
+    let s = &ev.operands[0];
     let w = i128::from(kind.bit_width());
-    let ge0 = s.iv.lo.is_some_and(|l| l >= 0);
-    let ltw = s.iv.hi.is_some_and(|h| h < w);
+    let ge0 = s.interval.lo.is_some_and(|l| l >= 0);
+    let ltw = s.interval.hi.is_some_and(|h| h < w);
     let reason = match (ge0, ltw) {
         (false, false) => format!("shift count `{s_name}` could be negative or `>= {w}`"),
         (true, false) => format!("shift count `{s_name}` could be `>= {w}`"),
@@ -391,7 +450,7 @@ fn report_shift_in_range(
     } else {
         Vec::new()
     };
-    let known = collect_known_facts(core, &[(&s, &s_name, s_ok)], env);
+    let known = collect_known_facts(&ev.core, &[(s, &s_name, s_ok)], ctx);
     UnprovedReport {
         reason,
         known,
@@ -401,18 +460,18 @@ fn report_shift_in_range(
 }
 
 fn report_in_int_range(
-    core: &CoreState,
+    ev: &UnprovedEvidence,
     value: &Operand,
     to: IntKind,
-    env: &FnEnv<'_>,
+    ctx: &ReportCtx<'_>,
 ) -> UnprovedReport {
-    let (v_name, v_ok) = fmt_operand_report(value, env);
+    let (v_name, v_ok) = fmt_operand_report(value, ctx);
     let vc = expr_for_cmp(&v_name);
-    let v = eval_operand(core, value, env);
+    let v = &ev.operands[0];
     let min_v = to.min_value();
     let max_v = to.max_value();
-    let ge_min = v.iv.lo.is_some_and(|l| l >= min_v);
-    let le_max = v.iv.hi.is_some_and(|h| h <= max_v);
+    let ge_min = v.interval.lo.is_some_and(|l| l >= min_v);
+    let le_max = v.interval.hi.is_some_and(|h| h <= max_v);
     let missing = match (ge_min, le_max) {
         (false, false) => Some(format!("{vc} >= {min_v}, and {vc} <= {max_v}")),
         (false, true) => Some(format!("{vc} >= {min_v}")),
@@ -429,7 +488,7 @@ fn report_in_int_range(
     } else {
         Vec::new()
     };
-    let known = collect_known_facts(core, &[(&v, &v_name, v_ok)], env);
+    let known = collect_known_facts(&ev.core, &[(v, &v_name, v_ok)], ctx);
     UnprovedReport {
         reason: format!("`{v_name}` could be outside `{}` ({})", to.name(), to.range_desc()),
         known,
@@ -450,11 +509,101 @@ fn join_with_and(parts: &[String]) -> String {
     }
 }
 
-fn fmt_sym_name(sym: &Sym, env: &FnEnv<'_>) -> String {
+fn display_interval(iv: Interval, name: &str) -> Option<String> {
+    match (iv.lo, iv.hi) {
+        (Some(a), Some(b)) if a == b => Some(format!("{name} == {a}")),
+        (Some(a), Some(b)) => Some(format!("{name} in {a}..={b}")),
+        (Some(a), None) => Some(format!("{name} >= {a}")),
+        (None, Some(b)) => Some(format!("{name} <= {b}")),
+        (None, None) => None,
+    }
+}
+
+fn is_temp_place_sym(sym: &Sym, ctx: &ReportCtx<'_>) -> bool {
     match sym {
-        Sym::Place(pk) => env.format_place_key(pk),
-        Sym::Len(pk) => format!("{}.len", env.format_place_key(pk)),
-        Sym::Tag(pk) => format!("{}.tag", env.format_place_key(pk)),
+        Sym::Place(pk) => {
+            let loc = &ctx.func.locals[pk.base_local_id().0];
+            loc.is_temp && !ctx.temp_len_names.contains_key(&loc.id)
+        }
+        Sym::Len(_) => false,
+        Sym::Tag(_) | Sym::Payload { .. } | Sym::EntryParam { .. } | Sym::CallPre { .. } => true,
+    }
+}
+
+fn format_place_key(pk: &PlaceKey, ctx: &ReportCtx<'_>) -> String {
+    let loc = &ctx.func.locals[pk.base_local_id().0];
+    let mut s = if loc.is_temp && pk.fields.is_empty() {
+        if let Some(src) = &loc.source_expr {
+            return src.clone();
+        }
+        if let Some(alias) = ctx.temp_len_names.get(&loc.id) {
+            return alias.clone();
+        }
+        loc.name.clone()
+    } else if loc.is_temp {
+        loc.source_expr.clone().unwrap_or_else(|| loc.name.clone())
+    } else {
+        loc.name.clone()
+    };
+    let mut cur_ty: Option<&MirType> = Some(match pk.base {
+        PlaceBaseKey::Local(_) => &loc.ty,
+        PlaceBaseKey::Deref(_) => match &loc.ty {
+            MirType::Ptr(inner) => inner.as_ref(),
+            other => other,
+        },
+    });
+    for &fidx in &pk.fields {
+        if let Some(MirType::Struct(sid)) = cur_ty
+            && let Some(st) = ctx.module.structs.get(sid.0)
+            && let Some(field) = st.fields.get(fidx)
+        {
+            s.push('.');
+            s.push_str(&field.name);
+            cur_ty = Some(&field.ty);
+        } else {
+            s.push_str(&format!(".{fidx}"));
+            cur_ty = None;
+        }
+    }
+    s
+}
+
+fn format_simple_place(place: &Place, func: &MirFn, module: &MirModule) -> String {
+    let mut s = match place.base {
+        PlaceBase::Local(id) | PlaceBase::Deref(id) => func.locals[id.0].name.clone(),
+        PlaceBase::Global(gid) => module
+            .globals
+            .get(gid.0)
+            .map_or_else(|| format!("global#{}", gid.0), |g| g.name.clone()),
+    };
+    for proj in &place.projections {
+        match proj {
+            Projection::Field {
+                struct_id,
+                field_idx,
+                ..
+            } => {
+                if let Some(st) = module.structs.get(struct_id.0)
+                    && let Some(f) = st.fields.get(*field_idx)
+                {
+                    s.push('.');
+                    s.push_str(&f.name);
+                } else {
+                    s.push_str(&format!(".{field_idx}"));
+                }
+            }
+            Projection::Index { .. } => s.push_str("[_]"),
+            Projection::RefDeref { .. } => {}
+        }
+    }
+    s
+}
+
+fn fmt_sym_name(sym: &Sym, ctx: &ReportCtx<'_>) -> String {
+    match sym {
+        Sym::Place(pk) => format_place_key(pk, ctx),
+        Sym::Len(pk) => format!("{}.len", format_place_key(pk, ctx)),
+        Sym::Tag(pk) => format!("{}.tag", format_place_key(pk, ctx)),
         Sym::Payload { .. } | Sym::EntryParam { .. } | Sym::CallPre { .. } => "_t0".to_string(),
     }
 }
@@ -465,37 +614,37 @@ fn is_hidden_temp_name(name: &str) -> bool {
         && name[2..].bytes().all(|b| b.is_ascii_digit())
 }
 
-fn fmt_operand_report(op: &Operand, env: &FnEnv<'_>) -> (String, bool) {
-    let raw = fmt_operand(op, env);
-    if is_hidden_temp_name(&raw) || raw.contains("_t") && operand_has_unnamed_temp(op, env) {
+fn fmt_operand_report(op: &Operand, ctx: &ReportCtx<'_>) -> (String, bool) {
+    let raw = fmt_operand(op, ctx);
+    if is_hidden_temp_name(&raw) || raw.contains("_t") && operand_has_unnamed_temp(op, ctx) {
         ("this value".to_string(), false)
     } else {
         (raw, true)
     }
 }
 
-fn operand_has_unnamed_temp(op: &Operand, env: &FnEnv<'_>) -> bool {
+fn operand_has_unnamed_temp(op: &Operand, ctx: &ReportCtx<'_>) -> bool {
     match op {
-        Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => place_has_unnamed_temp(p, env),
+        Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => place_has_unnamed_temp(p, ctx),
         _ => false,
     }
 }
 
-fn place_has_unnamed_temp(p: &Place, env: &FnEnv<'_>) -> bool {
+fn place_has_unnamed_temp(p: &Place, ctx: &ReportCtx<'_>) -> bool {
     let base_id = match p.base {
-        proto_mir::PlaceBase::Local(id) | proto_mir::PlaceBase::Deref(id) => id,
-        proto_mir::PlaceBase::Global(_) => return false,
+        PlaceBase::Local(id) | PlaceBase::Deref(id) => id,
+        PlaceBase::Global(_) => return false,
     };
-    let loc = &env.func.locals[base_id.0];
+    let loc = &ctx.func.locals[base_id.0];
     if loc.is_temp
         && loc.source_expr.is_none()
-        && !env.temp_len_names.contains_key(&loc.id)
+        && !ctx.temp_len_names.contains_key(&loc.id)
     {
         return true;
     }
     p.projections.iter().any(|proj| match proj {
-        proto_mir::Projection::Index { index, .. } => operand_has_unnamed_temp(index, env),
-        proto_mir::Projection::Field { .. } | proto_mir::Projection::RefDeref { .. } => false,
+        Projection::Index { index, .. } => operand_has_unnamed_temp(index, ctx),
+        Projection::Field { .. } | Projection::RefDeref { .. } => false,
     })
 }
 
@@ -517,12 +666,10 @@ fn expr_for_cmp(name: &str) -> String {
     }
 }
 
-/// Collects real facts known by the prover (intervals, relations, disequalities) about the
-/// operands of a check, attaching the 1-based source line where each fact came from.
 fn collect_known_facts(
     core: &CoreState,
-    operands: &[(&OperandVal, &String, bool)],
-    env: &FnEnv<'_>,
+    operands: &[(&OperandFact, &String, bool)],
+    ctx: &ReportCtx<'_>,
 ) -> Vec<KnownFact> {
     let mut facts: Vec<KnownFact> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -555,7 +702,7 @@ fn collect_known_facts(
 
     for (v, name, ok) in operands {
         if *ok && let Some(sym) = &v.sym {
-            collect_sym_known_facts(core, sym, name, env, &mut seen, &mut facts);
+            collect_sym_known_facts(core, sym, v, name, ctx, &mut seen, &mut facts);
         }
     }
 
@@ -563,7 +710,7 @@ fn collect_known_facts(
         for (v, name, ok) in operands {
             if *ok
                 && v.sym.is_some()
-                && let Some(text) = v.iv.display_for(name)
+                && let Some(text) = display_interval(v.interval, name)
                 && seen.insert(text.clone())
             {
                 facts.push(KnownFact { text, line: None });
@@ -576,17 +723,18 @@ fn collect_known_facts(
 fn collect_sym_known_facts(
     core: &CoreState,
     sym: &Sym,
+    op_fact: &OperandFact,
     name: &str,
-    env: &FnEnv<'_>,
+    ctx: &ReportCtx<'_>,
     seen: &mut HashSet<String>,
     facts: &mut Vec<KnownFact>,
 ) {
-    let type_b = env.sym_type_bounds(sym);
-    let iv = core.interval_of(sym, env);
+    let type_b = op_fact.type_bounds;
+    let iv = op_fact.interval;
     let is_trivial_len_nonneg = name.ends_with(".len") && iv == Interval::at_least(0);
     if iv != type_b
         && !is_trivial_len_nonneg
-        && let Some(text) = iv.display_for(name)
+        && let Some(text) = display_interval(iv, name)
     {
         let lo_l = (iv.lo != type_b.lo)
             .then(|| core.prov.lo_line.get(sym).copied().filter(|&l| l != 0))
@@ -619,8 +767,8 @@ fn collect_sym_known_facts(
     }
 
     for ((u, w), &c) in &core.diffs {
-        if u == sym && !env.is_temp_place_sym(w) {
-            let w_name = fmt_sym_name(w, env);
+        if u == sym && !is_temp_place_sym(w, ctx) {
+            let w_name = fmt_sym_name(w, ctx);
             if w_name == name || is_hidden_temp_name(&w_name) {
                 continue;
             }
@@ -650,39 +798,39 @@ fn format_diff_relation(lhs: &str, rhs: &str, c: i128) -> String {
     }
 }
 
-fn fmt_operand(op: &Operand, env: &FnEnv<'_>) -> String {
+fn fmt_operand(op: &Operand, ctx: &ReportCtx<'_>) -> String {
     match op {
-        Operand::Copy(p) | Operand::Move(p) => fmt_place(p, env),
+        Operand::Copy(p) | Operand::Move(p) => fmt_place(p, ctx),
         Operand::ConstInt(v, _) => v.to_string(),
         Operand::ConstBool(b) => b.to_string(),
         Operand::ConstString(s) => format!("{s:?}"),
-        Operand::ConstRef(cid) => env
+        Operand::ConstRef(cid) => ctx
             .module
             .consts
             .get(cid.0)
             .map_or_else(|| format!("const#{}", cid.0), |c| c.name.clone()),
-        Operand::AddrOf(p) => format!("&{}", fmt_place(p, env)),
-        Operand::FnRef(fid) => env.module.functions.get(fid.0).map_or_else(
+        Operand::AddrOf(p) => format!("&{}", fmt_place(p, ctx)),
+        Operand::FnRef(fid) => ctx.module.functions.get(fid.0).map_or_else(
             || format!("fn#{}", fid.0),
-            |f| f.display_name(&env.module.structs, &env.module.enums),
+            |f| f.display_name(&ctx.module.structs, &ctx.module.enums),
         ),
     }
 }
 
-fn fmt_place(p: &Place, env: &FnEnv<'_>) -> String {
+fn fmt_place(p: &Place, ctx: &ReportCtx<'_>) -> String {
     if let Some(pk) = PlaceKey::from_place(p) {
-        return env.format_place_key(&pk);
+        return format_place_key(&pk, ctx);
     }
     let mut s = match p.base {
-        proto_mir::PlaceBase::Local(id) | proto_mir::PlaceBase::Deref(id) => {
-            let loc = &env.func.locals[id.0];
+        PlaceBase::Local(id) | PlaceBase::Deref(id) => {
+            let loc = &ctx.func.locals[id.0];
             if loc.is_temp {
                 loc.source_expr.clone().unwrap_or_else(|| loc.name.clone())
             } else {
                 loc.name.clone()
             }
         }
-        proto_mir::PlaceBase::Global(gid) => env
+        PlaceBase::Global(gid) => ctx
             .module
             .globals
             .get(gid.0)
@@ -690,12 +838,12 @@ fn fmt_place(p: &Place, env: &FnEnv<'_>) -> String {
     };
     for proj in &p.projections {
         match proj {
-            proto_mir::Projection::Field {
+            Projection::Field {
                 struct_id,
                 field_idx,
                 ..
             } => {
-                if let Some(st) = env.module.structs.get(struct_id.0)
+                if let Some(st) = ctx.module.structs.get(struct_id.0)
                     && let Some(f) = st.fields.get(*field_idx)
                 {
                     s.push('.');
@@ -704,10 +852,10 @@ fn fmt_place(p: &Place, env: &FnEnv<'_>) -> String {
                     s.push_str(&format!(".{field_idx}"));
                 }
             }
-            proto_mir::Projection::Index { index, .. } => {
-                s.push_str(&format!("[{}]", fmt_operand(index, env)));
+            Projection::Index { index, .. } => {
+                s.push_str(&format!("[{}]", fmt_operand(index, ctx)));
             }
-            proto_mir::Projection::RefDeref { .. } => {}
+            Projection::RefDeref { .. } => {}
         }
     }
     s

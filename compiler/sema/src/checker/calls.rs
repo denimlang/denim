@@ -316,7 +316,6 @@ impl<'a> Checker<'a> {
                         "nothing can change when passing `None`, so remove `mut`",
                         arg.span,
                     )
-                    .with_fix("write `None`")
                     .with_code_fix(arg.span, "None"),
                 );
             }
@@ -336,18 +335,20 @@ impl<'a> Checker<'a> {
             && some_args.len() == 1
         {
             if !arg.mutable {
-                self.errors.push(
-                    SemaError::new(
-                        format!(
-                            "`{callee_name}` changes its argument `{}`, so mark it `mut` here",
-                            param.name
-                        ),
-                        arg.span,
-                    )
-                    .with_secondary(param.span, "parameter declared `mut` here")
-                    .with_fix(format!("write `mut {arg_text}`"))
-                    .with_code_fix(arg.span, format!("mut {arg_text}")),
-                );
+                let mut err = SemaError::new(
+                    format!(
+                        "`{callee_name}` changes its argument `{}`, so mark it `mut` here",
+                        param.name
+                    ),
+                    arg.span,
+                )
+                .with_secondary(param.span, "parameter declared `mut` here");
+                err = if arg_text.contains('\n') {
+                    err.with_hint(format!("write `mut {arg_text}`"))
+                } else {
+                    err.with_code_fix(arg.span, format!("mut {arg_text}"))
+                };
+                self.errors.push(err);
             }
             let Type::Option(inner_view_ty) = &param.ty else {
                 unreachable!()
@@ -384,63 +385,71 @@ impl<'a> Checker<'a> {
         match param.mode {
             ParamMode::Mut => {
                 if !arg.mutable {
-                    self.errors.push(
-                        SemaError::new(
-                            format!(
-                                "`{callee_name}` changes its argument `{}`, so mark it `mut` here",
-                                param.name
-                            ),
-                            arg.span,
-                        )
-                        .with_secondary(param.span, "parameter declared `mut` here")
-                        .with_fix(format!("write `mut {arg_text}`"))
-                        .with_code_fix(arg.span, format!("mut {arg_text}")),
-                    );
+                    let mut err = SemaError::new(
+                        format!(
+                            "`{callee_name}` changes its argument `{}`, so mark it `mut` here",
+                            param.name
+                        ),
+                        arg.span,
+                    )
+                    .with_secondary(param.span, "parameter declared `mut` here");
+                    err = if arg_text.contains('\n') {
+                        err.with_hint(format!("write `mut {arg_text}`"))
+                    } else {
+                        err.with_code_fix(arg.span, format!("mut {arg_text}"))
+                    };
+                    self.errors.push(err);
                 }
             }
             ParamMode::Read => {
                 if arg.mutable {
-                    self.errors.push(
-                        SemaError::new(
-                            format!(
-                                "`{callee_name}` does not change `{}`, so remove `mut` here",
-                                param.name
-                            ),
-                            arg.span,
-                        )
-                        .with_secondary(param.span, "parameter is not `mut` here")
-                        .with_fix(format!("write `{arg_text}`"))
-                        .with_code_fix(arg.span, arg_text),
-                    );
+                    let mut err = SemaError::new(
+                        format!(
+                            "`{callee_name}` does not change `{}`, so remove `mut` here",
+                            param.name
+                        ),
+                        arg.span,
+                    )
+                    .with_secondary(param.span, "parameter is not `mut` here");
+                    err = if arg_text.contains('\n') {
+                        err.with_hint(format!("write `{arg_text}`"))
+                    } else {
+                        err.with_code_fix(arg.span, arg_text)
+                    };
+                    self.errors.push(err);
                 } else if arg.mode == ParamMode::Own {
-                    self.errors.push(
-                        SemaError::new(
-                            format!(
-                                "`{callee_name}` does not take ownership of `{}`, so remove `own` here",
-                                param.name
-                            ),
-                            arg.span,
-                        )
-                        .with_secondary(param.span, "parameter is not `own` here")
-                        .with_fix(format!("write `{arg_text}`"))
-                        .with_code_fix(arg.span, arg_text),
-                    );
+                    let mut err = SemaError::new(
+                        format!(
+                            "`{callee_name}` does not take ownership of `{}`, so remove `own` here",
+                            param.name
+                        ),
+                        arg.span,
+                    )
+                    .with_secondary(param.span, "parameter is not `own` here");
+                    err = if arg_text.contains('\n') {
+                        err.with_hint(format!("write `{arg_text}`"))
+                    } else {
+                        err.with_code_fix(arg.span, arg_text)
+                    };
+                    self.errors.push(err);
                 }
             }
             ParamMode::Own => {
                 if arg.mutable {
-                    self.errors.push(
-                        SemaError::new(
-                            format!(
-                                "`{callee_name}` takes ownership of `{}` (`own`), not `mut`",
-                                param.name
-                            ),
-                            arg.span,
-                        )
-                        .with_secondary(param.span, "parameter declared `own` here")
-                        .with_fix(format!("write `own {arg_text}`"))
-                        .with_code_fix(arg.span, format!("own {arg_text}")),
-                    );
+                    let mut err = SemaError::new(
+                        format!(
+                            "`{callee_name}` takes ownership of `{}` (`own`), not `mut`",
+                            param.name
+                        ),
+                        arg.span,
+                    )
+                    .with_secondary(param.span, "parameter declared `own` here");
+                    err = if arg_text.contains('\n') {
+                        err.with_hint(format!("write `own {arg_text}`"))
+                    } else {
+                        err.with_code_fix(arg.span, format!("own {arg_text}"))
+                    };
+                    self.errors.push(err);
                 }
             }
         }
@@ -462,18 +471,20 @@ impl<'a> Checker<'a> {
             && matches!(raw.kind, HirExprKind::Local(_) | HirExprKind::SelfRef)
             && arg.mode != ParamMode::Own
         {
-            self.errors.push(
-                SemaError::new(
-                    format!(
-                        "`{callee_name}` takes ownership of `{}`, so mark it `own` here",
-                        param.name
-                    ),
-                    arg.span,
-                )
-                .with_secondary(param.span, "parameter declared `own` here")
-                .with_fix(format!("write `own {arg_text}`"))
-                .with_code_fix(arg.span, format!("own {arg_text}")),
-            );
+            let mut err = SemaError::new(
+                format!(
+                    "`{callee_name}` takes ownership of `{}`, so mark it `own` here",
+                    param.name
+                ),
+                arg.span,
+            )
+            .with_secondary(param.span, "parameter declared `own` here");
+            err = if arg_text.contains('\n') {
+                err.with_hint(format!("write `own {arg_text}`"))
+            } else {
+                err.with_code_fix(arg.span, format!("own {arg_text}"))
+            };
+            self.errors.push(err);
         }
         if let Type::Fn {
             is_mut: true,

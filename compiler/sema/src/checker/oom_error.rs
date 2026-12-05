@@ -6,9 +6,9 @@
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExprKind, HirFn, HirMethod};
+use crate::hir_walk::walk_block_exprs;
 
 use super::Checker;
-use super::authority::walk_block_exprs;
 
 impl<'a> Checker<'a> {
     pub(super) fn check_oom_error_mode(&mut self, hir_fns: &[HirFn]) {

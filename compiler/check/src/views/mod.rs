@@ -176,7 +176,7 @@ fn check_stmt_escapes(
         MirStmt::RefCow { place, .. } => {
             if let Some(holder) = cur_arena {
                 let span = span_of_line(source, *cur_line);
-                let ao = ArenaOrigin { holder, alloc_line: *cur_line };
+                let ao = ArenaOrigin { holder, alloc_span: span };
                 let d = place_depth_with_roots(func, place, &info.loan_roots);
                 let fix = ArenaFixKind::Hint(
                     "copy-on-write allocates in the arena; clone the `ref` outside or use `.clone_in(mem.heap)`",
@@ -284,7 +284,7 @@ fn check_assign_escapes(
         PlaceBase::Local(id) => !func.locals[id.0].is_temp || !place.projections.is_empty(),
         PlaceBase::Deref(_) | PlaceBase::Global(_) => true,
     } && (!mir.is_copy_type(&place.ty) || mir.is_view_type(&place.ty))
-        && let Some(ao) = rvalue_arena_origin(func, rvalue, cur_arena, line, &info.arena_origins)
+        && let Some(ao) = rvalue_arena_origin(func, rvalue, cur_arena, span, &info.arena_origins)
     {
         let d = place_depth_with_roots(func, place, &info.loan_roots);
         report_arena_escape(

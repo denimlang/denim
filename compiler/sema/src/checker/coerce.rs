@@ -322,9 +322,9 @@ impl<'a> Checker<'a> {
                 local.name,
                 self.type_name(&local.ty)
             )),
-            LocalOrigin::LocalDecl => err
-                .with_fix(format!("declare it with `mut {} := ...`", local.name))
-                .with_code_fix(Span::new(local.span.start, local.span.start), "mut "),
+            LocalOrigin::LocalDecl => {
+                err.with_code_fix(Span::new(local.span.start, local.span.start), "mut ")
+            }
             LocalOrigin::ForMut | LocalOrigin::Other => {
                 err.with_fix(format!("declare it with `mut {} := ...`", local.name))
             }

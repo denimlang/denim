@@ -16,7 +16,7 @@ use proto_mir::{MirFn, MirLocalId, MirModule, MirType, Place, PlaceBase, Project
 use proto_sema::IntKind;
 
 pub use abs::{AbsState, BoolFacts, VariantFacts, VariantState};
-pub use core::CoreState;
+pub use core::{CoreState, Provenance};
 pub use interval::Interval;
 
 /// Canonical root of an addressable place without dynamic index projections.
@@ -233,8 +233,6 @@ pub struct FnEnv<'a> {
     pub addr_taken_locals: HashSet<MirLocalId>,
     /// Number of locals with `MirType::Ptr(_)` in this function.
     pub ptr_local_count: usize,
-    /// Human-readable alias for temps holding `Rvalue::Len { place }` (e.g. `a.len`).
-    pub temp_len_names: BTreeMap<MirLocalId, String>,
     /// For each local holding a `mut fn` value: `Some(places)` lists the exact outer places
     /// mutated by its closure(s) (empty for `own` closures); `None` means unknown origin.
     pub closure_mut_targets: BTreeMap<MirLocalId, Option<Vec<Place>>>,
@@ -431,62 +429,6 @@ impl<'a> FnEnv<'a> {
     pub fn is_target_valid_for(&self, sym: &Sym, target: IntKind) -> bool {
         self.sym_int_kind(sym)
             .is_some_and(|k| k.can_widen_to(target))
-    }
-
-    /// Returns true if `sym` is backed by a compiler-generated temporary local
-    /// (not a user variable and not a `.len` alias), or an internal tag/payload/snapshot symbol.
-    #[must_use]
-    pub fn is_temp_place_sym(&self, sym: &Sym) -> bool {
-        match sym {
-            Sym::Place(pk) => {
-                let loc = &self.func.locals[pk.base_local_id().0];
-                loc.is_temp && !self.temp_len_names.contains_key(&loc.id)
-            }
-            Sym::Len(_) => false,
-            Sym::Tag(_) | Sym::Payload { .. } | Sym::EntryParam { .. } | Sym::CallPre { .. } => {
-                true
-            }
-        }
-    }
-
-    /// Formats a `PlaceKey` in readable programmer syntax (e.g. `self.pos`, `a`).
-    #[must_use]
-    pub fn format_place_key(&self, pk: &PlaceKey) -> String {
-        let loc = &self.func.locals[pk.base_local_id().0];
-        let mut s = if loc.is_temp && pk.fields.is_empty() {
-            if let Some(src) = &loc.source_expr {
-                return src.clone();
-            }
-            if let Some(alias) = self.temp_len_names.get(&loc.id) {
-                return alias.clone();
-            }
-            loc.name.clone()
-        } else if loc.is_temp {
-            loc.source_expr.clone().unwrap_or_else(|| loc.name.clone())
-        } else {
-            loc.name.clone()
-        };
-        let mut cur_ty: Option<&MirType> = Some(match pk.base {
-            PlaceBaseKey::Local(_) => &loc.ty,
-            PlaceBaseKey::Deref(_) => match &loc.ty {
-                MirType::Ptr(inner) => inner.as_ref(),
-                other => other,
-            },
-        });
-        for &fidx in &pk.fields {
-            if let Some(MirType::Struct(sid)) = cur_ty
-                && let Some(st) = self.module.structs.get(sid.0)
-                && let Some(field) = st.fields.get(fidx)
-            {
-                s.push('.');
-                s.push_str(&field.name);
-                cur_ty = Some(&field.ty);
-            } else {
-                s.push_str(&format!(".{fidx}"));
-                cur_ty = None;
-            }
-        }
-        s
     }
 }
 

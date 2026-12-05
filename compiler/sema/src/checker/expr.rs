@@ -118,14 +118,16 @@ impl<'a> Checker<'a> {
                             );
                         } else {
                             let expr_text = self.slice(inner.span).trim().to_string();
-                            self.errors.push(
-                                SemaError::new(
-                                    format!("cannot format `{ty_name}` inside a string"),
-                                    inner.span,
-                                )
-                                .with_fix(format!("use debug form `{{{expr_text}=}}`"))
-                                .with_code_fix(inner.span, format!("{expr_text}=")),
+                            let mut err = SemaError::new(
+                                format!("cannot format `{ty_name}` inside a string"),
+                                inner.span,
                             );
+                            err = if expr_text.contains('\n') {
+                                err.with_hint(format!("use debug form `{{{expr_text}=}}`"))
+                            } else {
+                                err.with_code_fix(inner.span, format!("{expr_text}="))
+                            };
+                            self.errors.push(err);
                         }
                     }
                     hir_parts.push(HirStringPart::Expr(hir_e));

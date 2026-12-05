@@ -1,7 +1,7 @@
 //! Multi-file source concatenation and span-to-file diagnostic mapping (`TYP-25`).
 
 use crate::render::{render_error, render_error_short};
-use crate::span::{CodeFix, SafeFix, Span, SyntaxError};
+use crate::span::{Fix, FixTarget, Span, SyntaxError};
 
 /// One source file inside a `SourceMap`, occupying `[start, end)` in `combined`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,33 +122,46 @@ fn localize_span(span: Span, entry: &SourceEntry) -> Span {
 fn localize_error(err: &SyntaxError, entry: &SourceEntry) -> SyntaxError {
     let mut local = err.clone();
     local.span = localize_span(err.span, entry);
-    local.secondary = err.secondary.as_ref().and_then(|(sp, msg)| {
-        if sp.start >= entry.start && sp.end <= entry.end {
-            Some((localize_span(*sp, entry), msg.clone()))
-        } else {
-            None
+    local.secondary = err
+        .secondary
+        .iter()
+        .filter_map(|(sp, msg)| {
+            if sp.start >= entry.start && sp.end <= entry.end {
+                Some((localize_span(*sp, entry), msg.clone()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    local.fix = err.fix.as_ref().and_then(|f| match &f.target {
+        FixTarget::SameLine(sp) => {
+            if sp.start >= entry.start && sp.end <= entry.end {
+                Some(Fix {
+                    target: FixTarget::SameLine(localize_span(*sp, entry)),
+                    code: f.code.clone(),
+                    safe: f.safe,
+                    description: f.description.clone(),
+                })
+            } else {
+                None
+            }
         }
-    });
-    local.code_fix = err.code_fix.as_ref().and_then(|cf| {
-        if cf.span.start >= entry.start && cf.span.end <= entry.end {
-            Some(CodeFix {
-                span: localize_span(cf.span, entry),
-                replacement: cf.replacement.clone(),
-            })
-        } else {
-            None
+        FixTarget::Line { line, span: sp } => {
+            if sp.start >= entry.start && sp.end <= entry.end {
+                Some(Fix {
+                    target: FixTarget::Line {
+                        line: *line,
+                        span: localize_span(*sp, entry),
+                    },
+                    code: f.code.clone(),
+                    safe: f.safe,
+                    description: f.description.clone(),
+                })
+            } else {
+                None
+            }
         }
-    });
-    local.safe_fix = err.safe_fix.as_ref().and_then(|sf| {
-        if sf.span.start >= entry.start && sf.span.end <= entry.end {
-            Some(SafeFix {
-                span: localize_span(sf.span, entry),
-                replacement: sf.replacement.clone(),
-                description: sf.description.clone(),
-            })
-        } else {
-            None
-        }
+        FixTarget::File { .. } => Some(f.clone()),
     });
     local
 }

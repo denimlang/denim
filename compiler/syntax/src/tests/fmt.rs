@@ -66,7 +66,7 @@ fn parse(
     let bad = "fn f() {\n    xs := [\n        1\n        2\n    ]\n}\n";
     let res = parse(bad);
     assert_eq!(res.errors.len(), 1);
-    let sf = res.errors[0].safe_fix.as_ref().expect("safe fix");
-    assert_eq!(sf.replacement, ",");
-    assert_eq!(sf.description, "added \",\"");
+    let sf = res.errors[0].fix.as_ref().filter(|f| f.safe).expect("safe fix");
+    assert_eq!(sf.code, ",");
+    assert_eq!(sf.description.as_deref(), Some("added \",\""));
 }

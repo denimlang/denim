@@ -10,11 +10,11 @@ use proto_mir::{
 use crate::{CheckError, push_unique};
 use super::origin::{ViewFlowInfo, operand_arena_origin, place_depth_with_roots, strip_ptr};
 
-/// Arena block owning a value plus the source line where it was allocated.
+/// Arena block owning a value plus the source span where it was allocated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ArenaOrigin {
     pub holder: MirLocalId,
-    pub alloc_line: u32,
+    pub alloc_span: Span,
 }
 
 /// Closure value provenance tracked for `CallIndirect` inside `with Alloc(a)`.
@@ -39,7 +39,7 @@ pub(crate) fn infer_arena_effects(mir: &MirModule) -> ArenaEffects {
         capture_stores: mir.functions.iter().map(|f| vec![false; f.closure_captures.len()]).collect(),
     };
     let roots: Vec<_> = mir.functions.iter().map(collect_mut_loan_roots).collect();
-    for _ in 0..=mir.functions.len() + 1 {
+    loop {
         let mut changed = false;
         for (fid, f) in mir.functions.iter().enumerate() {
             changed |= step_fn_effects(mir, f, fid, &roots[fid], &mut fx);
@@ -62,8 +62,11 @@ pub(super) fn collect_mut_loan_roots(func: &MirFn) -> HashMap<MirLocalId, MirLoc
     }
     direct.keys().map(|&h| {
         let mut cur = h;
-        for _ in 0..16 {
-            match direct.get(&cur) { Some(&n) if n != cur => cur = n, _ => break }
+        let mut visited = HashSet::new();
+        visited.insert(cur);
+        while let Some(&n) = direct.get(&cur) {
+            if !visited.insert(n) { break; }
+            cur = n;
         }
         (h, cur)
     }).collect()
@@ -89,7 +92,7 @@ fn step_fn_effects(
 
     let mut tainted = HashSet::new();
     let mut changed = false;
-    for _ in 0..8 {
+    loop {
         let mut step = false;
         for bb in &f.blocks {
             for stmt in &bb.stmts {
@@ -174,7 +177,7 @@ pub(super) fn check_call_arena(
         _ => return,
     };
     if let Some(holder) = cur_arena {
-        let ao = ArenaOrigin { holder, alloc_line: line };
+        let ao = ArenaOrigin { holder, alloc_span: span };
         if let Some(d) = dest && !mir.is_copy_type(&d.ty)
             && !matches!(d.base, PlaceBase::Local(id) if d.projections.is_empty() && func.locals[id.0].is_temp)
         {
@@ -243,10 +246,19 @@ pub(super) fn report_arena_escape(
 ) {
     let h = &func.locals[origin.holder.0];
     if dest_depth >= h.scope_depth { return; }
-    let alloc_line = if origin.alloc_line > 0 { origin.alloc_line } else { h.decl_line };
-    let mut err = CheckError::new("value cannot leave the arena block", span)
-        .with_label(format!("allocated in the arena on line {alloc_line}"));
-    if h.decl_span.end > h.decl_span.start && h.decl_line != alloc_line {
+    let alloc_span = if origin.alloc_span.end > origin.alloc_span.start {
+        origin.alloc_span
+    } else {
+        h.decl_span
+    };
+    let mut err = CheckError::new("value cannot leave the arena block", span);
+    if alloc_span.end > alloc_span.start {
+        err = err.with_secondary(alloc_span, "allocated in the arena");
+    }
+    let same_line = alloc_span.end > alloc_span.start
+        && h.decl_span.end > h.decl_span.start
+        && line_of_offset(source, alloc_span.start) == line_of_offset(source, h.decl_span.start);
+    if h.decl_span.end > h.decl_span.start && !same_line {
         err = err.with_secondary(h.decl_span, "arena block starts here");
     }
     let clonable = |ty: &MirType| !matches!(ty, MirType::Fn { .. } | MirType::Cap(_) | MirType::Weak { .. });
@@ -270,9 +282,17 @@ pub(super) fn report_arena_escape(
         }
         _ => None,
     };
-    err = err.with_fix(match fix_kind { ArenaFixKind::Hint(m) => m, _ => "copy it out with `.clone_in(mem.heap)`" });
-    if let Some((fspan, repl)) = code_fix { err = err.with_code_fix(fspan, repl); }
+    if let Some((fspan, repl)) = code_fix {
+        err = err.with_code_fix(fspan, repl);
+    } else {
+        err = err.with_fix(match fix_kind { ArenaFixKind::Hint(m) => m, _ => "copy it out with `.clone_in(mem.heap)`" });
+    }
     push_unique(errors, reported, line, format!("arena_escape_{}", origin.holder.0), err);
+}
+
+fn line_of_offset(source: &str, offset: usize) -> usize {
+    let clamped = offset.min(source.len());
+    source.as_bytes()[..clamped].iter().filter(|&&b| b == b'\n').count() + 1
 }
 
 fn clone_fix(source: &str, span: Span) -> Option<(Span, String)> {

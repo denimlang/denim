@@ -203,7 +203,6 @@ impl Parser<'_> {
                 let pair = Span::new(own_span.start, mut_span.end);
                 self.push_error(
                     SyntaxError::new("write `mut own`, not `own mut`", pair)
-                        .with_fix("write `mut own (...) => ...`")
                         .with_safe_fix(pair, "mut own", "reordered `own mut` to `mut own`"),
                 );
             }
@@ -462,11 +461,9 @@ impl Parser<'_> {
     #[inline(never)]
     fn report_missing_array_comma(&mut self, prev_span: Span) {
         let cur = self.current().clone();
-        let prev_text = self.slice(prev_span).to_string();
         self.push_error(
             SyntaxError::new("missing `,` between array elements", cur.span)
                 .with_label("expected `,` before this element")
-                .with_fix(format!("add `,` after `{prev_text}`"))
                 .with_safe_fix(Span::new(prev_span.end, prev_span.end), ",", "added \",\""),
         );
     }
@@ -549,14 +546,12 @@ impl Parser<'_> {
                 self.skip_newlines();
                 if !self.at(&TokenKind::RBrace) && !self.at_eof() && !self.at_item_start() {
                     let cur = self.current().clone();
-                    let field_text = self.slice(field_span).to_string();
                     self.push_error(
                         SyntaxError::new(
                             "struct literal fields must be separated by `,`",
                             cur.span,
                         )
                         .with_label("expected `,` before this field")
-                        .with_fix(format!("add `,` after `{field_text}`"))
                         .with_safe_fix(
                             Span::new(field_span.end, field_span.end),
                             ",",

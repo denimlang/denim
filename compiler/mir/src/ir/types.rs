@@ -120,6 +120,92 @@ impl MirModule {
     pub fn is_view_struct(&self, sid: StructId) -> bool {
         self.is_view_type(&MirType::Struct(sid))
     }
+
+    /// Collects all functions transitively called or referenced from `roots` and global initializers.
+    #[must_use]
+    pub fn collect_reachable_fns(&self, roots: &[FnId]) -> HashSet<FnId> {
+        let mut reachable = HashSet::new();
+        let mut stack: Vec<FnId> = roots.to_vec();
+        for g in &self.globals {
+            stack.push(g.init_fn);
+        }
+        let push_op = |op: &super::Operand, stack: &mut Vec<FnId>, reachable: &HashSet<FnId>| {
+            if let super::Operand::FnRef(fid) = op
+                && !reachable.contains(fid)
+            {
+                stack.push(*fid);
+            }
+        };
+        while let Some(fid) = stack.pop() {
+            if !reachable.insert(fid) {
+                continue;
+            }
+            let Some(f) = self.functions.get(fid.0) else {
+                continue;
+            };
+            for bb in &f.blocks {
+                for stmt in &bb.stmts {
+                    match stmt {
+                        super::MirStmt::Call { callee, args, .. } => {
+                            if !reachable.contains(callee) {
+                                stack.push(*callee);
+                            }
+                            for a in args {
+                                push_op(a, &mut stack, &reachable);
+                            }
+                        }
+                        super::MirStmt::CallIndirect { callee, args, .. } => {
+                            push_op(callee, &mut stack, &reachable);
+                            for a in args {
+                                push_op(a, &mut stack, &reachable);
+                            }
+                        }
+                        super::MirStmt::Assign { rvalue, .. } => match rvalue.as_ref() {
+                            super::Rvalue::MakeClosure { fn_id, .. } => {
+                                if !reachable.contains(fn_id) {
+                                    stack.push(*fn_id);
+                                }
+                            }
+                            super::Rvalue::Use(op)
+                            | super::Rvalue::OptionSome(op)
+                            | super::Rvalue::ResultErr(op)
+                            | super::Rvalue::RefNew { value: op, .. }
+                            | super::Rvalue::RefTryNew { value: op, .. }
+                            | super::Rvalue::LockNew { value: op, .. }
+                            | super::Rvalue::LockReplace { value: op, .. }
+                            | super::Rvalue::ListTryPush { value: op, .. } => {
+                                push_op(op, &mut stack, &reachable);
+                            }
+                            super::Rvalue::ResultOk(Some(op)) => {
+                                push_op(op, &mut stack, &reachable);
+                            }
+                            super::Rvalue::StructLit { fields, .. } => {
+                                for (_, op) in fields {
+                                    push_op(op, &mut stack, &reachable);
+                                }
+                            }
+                            super::Rvalue::EnumLit { args, .. }
+                            | super::Rvalue::ArrayLit { elems: args, .. } => {
+                                for op in args {
+                                    push_op(op, &mut stack, &reachable);
+                                }
+                            }
+                            _ => {}
+                        },
+                        super::MirStmt::ListPush { value, .. }
+                        | super::MirStmt::LockSet { value, .. } => {
+                            push_op(value, &mut stack, &reachable);
+                        }
+                        _ => {}
+                    }
+                }
+                if let super::Terminator::Return(Some(op)) = &bb.terminator {
+                    push_op(op, &mut stack, &reachable);
+                }
+            }
+        }
+        reachable
+    }
 }
 
 /// A lowered enum layout (tagged union).

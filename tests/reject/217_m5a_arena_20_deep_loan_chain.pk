@@ -1,0 +1,34 @@
+// error-line: 30
+// error-contains: value cannot leave the arena block
+use std.mem
+
+fn main() {
+    mut outer := ""
+    n := 7
+    with mut b1 := outer {
+    with mut b2 := b1 {
+    with mut b3 := b2 {
+    with mut b4 := b3 {
+    with mut b5 := b4 {
+    with mut b6 := b5 {
+    with mut b7 := b6 {
+    with mut b8 := b7 {
+    with mut b9 := b8 {
+    with mut b10 := b9 {
+    with mut b11 := b10 {
+    with mut b12 := b11 {
+    with mut b13 := b12 {
+    with mut b14 := b13 {
+    with mut b15 := b14 {
+    with mut b16 := b15 {
+    with mut b17 := b16 {
+    with mut b18 := b17 {
+    with mut b19 := b18 {
+    with mut b20 := b19 {
+        arena := mem.Arena.new(4096)
+        with Alloc(arena) {
+            b20 = "v={n}"
+        }
+    }}}}}}}}}}}}}}}}}}}}
+    print(outer)
+}

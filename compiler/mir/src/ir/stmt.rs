@@ -377,6 +377,68 @@ impl Rvalue {
         )
     }
 
+    /// Visits every operand directly contained in this rvalue.
+    pub fn visit_operands(&self, mut visit: impl FnMut(&Operand)) {
+        match self {
+            Self::Use(op)
+            | Self::Unary { operand: op, .. }
+            | Self::Widen { operand: op, .. }
+            | Self::Convert { operand: op, .. }
+            | Self::OptionSome(op)
+            | Self::ResultErr(op)
+            | Self::ResultOk(Some(op))
+            | Self::ListTryPush { value: op, .. }
+            | Self::ListTryReserve { cap: op, .. }
+            | Self::RefNew { value: op, .. }
+            | Self::RefTryNew { value: op, .. }
+            | Self::CloneIn { alloc: op, .. }
+            | Self::TryCloneIn { alloc: op, .. }
+            | Self::AtomicNew { value: op, .. }
+            | Self::AtomicAdd { delta: op, .. }
+            | Self::LockNew { value: op, .. }
+            | Self::LockReplace { value: op, .. } => visit(op),
+            Self::Binary { lhs, rhs, .. } | Self::RefSame { lhs, rhs, .. } => {
+                visit(lhs);
+                visit(rhs);
+            }
+            Self::Slice { start, end, .. } => {
+                visit(start);
+                visit(end);
+            }
+            Self::ArrayLit { elems, .. } => elems.iter().for_each(visit),
+            Self::StructLit { fields, .. } => fields.iter().for_each(|(_, op)| visit(op)),
+            Self::EnumLit { args, .. } | Self::StdIntrinsic { args, .. } => {
+                args.iter().for_each(visit);
+            }
+            Self::MakeClosure { captures, .. } => {
+                captures.iter().for_each(|c| visit(&c.operand));
+            }
+            Self::Format { .. } => self.visit_format_operands(visit),
+            Self::ArrayToView { .. }
+            | Self::ListToView { .. }
+            | Self::ListZero { .. }
+            | Self::ListPop { .. }
+            | Self::ListClone { .. }
+            | Self::ListTryClone { .. }
+            | Self::ValueClone { .. }
+            | Self::ValueTryClone { .. }
+            | Self::RefClone { .. }
+            | Self::RefGet { .. }
+            | Self::WeakNew { .. }
+            | Self::WeakUpgrade { .. }
+            | Self::WeakClone { .. }
+            | Self::AtomicLoad { .. }
+            | Self::LockGet { .. }
+            | Self::Len { .. }
+            | Self::ArrayZero { .. }
+            | Self::OptionNone
+            | Self::ResultOk(None)
+            | Self::ReadTag(_)
+            | Self::ReadPayload { .. }
+            | Self::AddrOfPayload { .. } => {}
+        }
+    }
+
     /// Visits every operand inside `Rvalue::Format` (stream receiver if any, plus formatted parts).
     pub fn visit_format_operands(&self, mut f: impl FnMut(&Operand)) {
         if let Self::Format { kind, parts } = self {
@@ -554,6 +616,29 @@ pub enum CheckFact {
         lhs: Operand,
         rhs: Operand,
     },
+}
+
+impl CheckFact {
+    /// Returns the operands referenced by this check fact in canonical field order.
+    #[must_use]
+    pub fn operands(&self) -> Vec<&Operand> {
+        match self {
+            Self::InBounds { index, len } => vec![index, len],
+            Self::SliceInBounds {
+                start, end, len, ..
+            } => vec![start, end, len],
+            Self::NonZero { divisor, .. } => vec![divisor],
+            Self::ArithNoOverflow { lhs, rhs, .. }
+            | Self::DivNoOverflow { lhs, rhs, .. }
+            | Self::ShlNoOverflow { lhs, rhs, .. }
+            | Self::NotEqual { lhs, rhs } => vec![lhs, rhs],
+            Self::NegNoOverflow { operand, .. } => vec![operand],
+            Self::ShiftInRange { shift, .. } => vec![shift],
+            Self::InIntRange { value, .. } => vec![value],
+            Self::Panic { .. } => Vec::new(),
+            Self::Assert { cond, .. } => vec![cond],
+        }
+    }
 }
 
 /// One piece of a `Print` statement (`print(...)`).

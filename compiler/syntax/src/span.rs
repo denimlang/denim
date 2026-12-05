@@ -58,43 +58,48 @@ impl DiagnosticKind {
     }
 }
 
-/// A single machine-applicable edit that is the ONLY fix for an error and cannot change behaviour.
+/// Where a code fix applies (`contracts.md` CNT-10).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SafeFix {
-    pub span: Span,
-    pub replacement: String,
-    pub description: String,
+pub enum FixTarget {
+    /// Replaces `span` on the primary diagnostic's line (or another line in the same file).
+    SameLine(Span),
+    /// Replaces `span` on an explicit 1-based line in the same file (`fix <line> │ ...`).
+    Line { line: usize, span: Span },
+    /// Replaces a full line in another file (`fix <path>:<line> │ ...`).
+    File { path: String, line: usize },
 }
 
-/// A single-line code replacement rendered directly as the corrected line under `fix │`.
+/// A single-line code fix rendered under `fix │`, optionally auto-applied by `proto fix`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodeFix {
-    pub span: Span,
-    pub replacement: String,
+pub struct Fix {
+    pub target: FixTarget,
+    pub code: String,
+    pub safe: bool,
+    pub description: Option<String>,
 }
 
-/// A single-line code fix in another file, rendered as `fix <file>:<line> │ <replacement>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExternalFix {
-    pub file: String,
-    pub line: usize,
-    pub replacement: String,
+impl Fix {
+    /// Returns the byte span in the current file if this fix targets the same file.
+    #[must_use]
+    pub const fn span(&self) -> Option<Span> {
+        match self.target {
+            FixTarget::SameLine(sp) | FixTarget::Line { span: sp, .. } => Some(sp),
+            FixTarget::File { .. } => None,
+        }
+    }
 }
 
-/// A lexing or parsing diagnostic with source spans, optional context notes, and a suggested fix.
+/// A lexing or parsing diagnostic with source spans, optional context notes, hint, and code fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxError {
     pub kind: DiagnosticKind,
     pub message: String,
     pub span: Span,
     pub label: Option<String>,
-    pub secondary: Option<(Span, String)>,
+    pub secondary: Vec<(Span, String)>,
     pub notes: Vec<String>,
-    pub fix: Option<String>,
     pub hint: Option<String>,
-    pub code_fix: Option<CodeFix>,
-    pub external_fix: Option<ExternalFix>,
-    pub safe_fix: Option<SafeFix>,
+    pub fix: Option<Fix>,
 }
 
 impl SyntaxError {
@@ -106,13 +111,10 @@ impl SyntaxError {
             message: message.into(),
             span,
             label: None,
-            secondary: None,
+            secondary: Vec::new(),
             notes: Vec::new(),
-            fix: None,
             hint: None,
-            code_fix: None,
-            external_fix: None,
-            safe_fix: None,
+            fix: None,
         }
     }
 
@@ -124,13 +126,10 @@ impl SyntaxError {
             message: message.into(),
             span,
             label: None,
-            secondary: None,
+            secondary: Vec::new(),
             notes: Vec::new(),
-            fix: None,
             hint: None,
-            code_fix: None,
-            external_fix: None,
-            safe_fix: None,
+            fix: None,
         }
     }
 
@@ -142,13 +141,10 @@ impl SyntaxError {
             message: message.into(),
             span,
             label: None,
-            secondary: None,
+            secondary: Vec::new(),
             notes: Vec::new(),
-            fix: None,
             hint: None,
-            code_fix: None,
-            external_fix: None,
-            safe_fix: None,
+            fix: None,
         }
     }
 
@@ -174,7 +170,7 @@ impl SyntaxError {
     /// Attaches a secondary location rendered as a short inline label (never a second frame).
     #[must_use]
     pub fn with_secondary(mut self, span: Span, label: impl Into<String>) -> Self {
-        self.secondary = Some((span, label.into()));
+        self.secondary.push((span, label.into()));
         self
     }
 
@@ -199,10 +195,10 @@ impl SyntaxError {
         self
     }
 
-    /// Attaches a prose `fix` suggestion line (used when no single-line code edit applies).
+    /// Attaches a prose `hint:` line (used when no single-line code edit applies, or as prose reason).
     #[must_use]
-    pub fn with_fix(mut self, fix: impl Into<String>) -> Self {
-        self.fix = Some(fix.into());
+    pub fn with_fix(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
         self
     }
 
@@ -216,9 +212,11 @@ impl SyntaxError {
     /// Attaches a single-line code edit shown as the corrected source line under `fix │`.
     #[must_use]
     pub fn with_code_fix(mut self, span: Span, replacement: impl Into<String>) -> Self {
-        self.code_fix = Some(CodeFix {
-            span,
-            replacement: replacement.into(),
+        self.fix = Some(Fix {
+            target: FixTarget::SameLine(span),
+            code: replacement.into(),
+            safe: false,
+            description: None,
         });
         self
     }
@@ -231,10 +229,14 @@ impl SyntaxError {
         line: usize,
         replacement: impl Into<String>,
     ) -> Self {
-        self.external_fix = Some(ExternalFix {
-            file: file.into(),
-            line,
-            replacement: replacement.into(),
+        self.fix = Some(Fix {
+            target: FixTarget::File {
+                path: file.into(),
+                line,
+            },
+            code: replacement.into(),
+            safe: false,
+            description: None,
         });
         self
     }
@@ -247,10 +249,11 @@ impl SyntaxError {
         replacement: impl Into<String>,
         description: impl Into<String>,
     ) -> Self {
-        self.safe_fix = Some(SafeFix {
-            span,
-            replacement: replacement.into(),
-            description: description.into(),
+        self.fix = Some(Fix {
+            target: FixTarget::SameLine(span),
+            code: replacement.into(),
+            safe: true,
+            description: Some(description.into()),
         });
         self
     }
@@ -266,8 +269,8 @@ impl fmt::Display for SyntaxError {
         for note in &self.notes {
             write!(f, "\n  {note}")?;
         }
-        if let Some(fix) = &self.fix {
-            write!(f, "\n  fix: {fix}")?;
+        if let Some(hint) = &self.hint {
+            write!(f, "\n  fix: {hint}")?;
         }
         Ok(())
     }

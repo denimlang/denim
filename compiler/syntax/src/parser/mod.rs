@@ -58,14 +58,17 @@ pub fn parse_with_offset(source: &str, base_offset: usize) -> ParseResult {
 
 fn shift_error_spans(err: &mut SyntaxError, offset: usize) {
     err.span = Span::new(err.span.start + offset, err.span.end + offset);
-    if let Some((sp, _)) = &mut err.secondary {
+    for (sp, _) in &mut err.secondary {
         *sp = Span::new(sp.start + offset, sp.end + offset);
     }
-    if let Some(cf) = &mut err.code_fix {
-        cf.span = Span::new(cf.span.start + offset, cf.span.end + offset);
-    }
-    if let Some(sf) = &mut err.safe_fix {
-        sf.span = Span::new(sf.span.start + offset, sf.span.end + offset);
+    if let Some(f) = &mut err.fix {
+        match &mut f.target {
+            crate::span::FixTarget::SameLine(sp)
+            | crate::span::FixTarget::Line { span: sp, .. } => {
+                *sp = Span::new(sp.start + offset, sp.end + offset);
+            }
+            crate::span::FixTarget::File { .. } => {}
+        }
     }
 }
 

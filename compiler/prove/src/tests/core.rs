@@ -194,7 +194,7 @@ fn unsafe_div(a: int, b: int) -> int {
     // `unsafe_div`: neither check is proved.
     let ud = checks_in_fn(&summary, "unsafe_div");
     assert_eq!(ud.len(), 2);
-    assert!(ud.iter().all(|e| !e.proved && e.reason.is_some()));
+    assert!(ud.iter().all(|e| !e.proved && e.evidence.is_some()));
 }
 
 #[test]

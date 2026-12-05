@@ -17,7 +17,7 @@ mod ownership;
 mod views;
 
 use proto_mir::{MirModule, Span};
-use proto_syntax::{CodeFix, SyntaxError};
+use proto_syntax::{Fix, FixTarget, SyntaxError};
 
 /// A memory-model or contract-safety error reported by the checker kernel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,10 +25,10 @@ pub struct CheckError {
     pub message: String,
     pub span: Span,
     pub label: Option<String>,
-    pub secondary: Option<(Span, String)>,
+    pub secondary: Vec<(Span, String)>,
     pub note: Option<String>,
-    pub fix: Option<String>,
-    pub code_fix: Option<CodeFix>,
+    pub hint: Option<String>,
+    pub fix: Option<Fix>,
 }
 
 impl CheckError {
@@ -38,10 +38,10 @@ impl CheckError {
             message: message.into(),
             span,
             label: None,
-            secondary: None,
+            secondary: Vec::new(),
             note: None,
+            hint: None,
             fix: None,
-            code_fix: None,
         }
     }
 
@@ -53,7 +53,7 @@ impl CheckError {
 
     #[must_use]
     pub fn with_secondary(mut self, span: Span, label: impl Into<String>) -> Self {
-        self.secondary = Some((span, label.into()));
+        self.secondary.push((span, label.into()));
         self
     }
 
@@ -64,16 +64,18 @@ impl CheckError {
     }
 
     #[must_use]
-    pub fn with_fix(mut self, fix: impl Into<String>) -> Self {
-        self.fix = Some(fix.into());
+    pub fn with_fix(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
         self
     }
 
     #[must_use]
     pub fn with_code_fix(mut self, span: Span, replacement: impl Into<String>) -> Self {
-        self.code_fix = Some(CodeFix {
-            span,
-            replacement: replacement.into(),
+        self.fix = Some(Fix {
+            target: FixTarget::SameLine(span),
+            code: replacement.into(),
+            safe: false,
+            description: None,
         });
         self
     }
@@ -85,18 +87,14 @@ impl CheckError {
         if let Some(ref label) = self.label {
             diag = diag.with_label(label.clone());
         }
-        if let Some((sec_span, ref sec_label)) = self.secondary {
-            diag = diag.with_secondary(sec_span, sec_label.clone());
+        for (sec_span, sec_label) in &self.secondary {
+            diag = diag.with_secondary(*sec_span, sec_label.clone());
         }
         if let Some(ref note) = self.note {
             diag = diag.with_note(note.clone());
         }
-        if let Some(ref fix) = self.fix {
-            diag = diag.with_fix(fix.clone());
-        }
-        if let Some(ref cf) = self.code_fix {
-            diag = diag.with_code_fix(cf.span, cf.replacement.clone());
-        }
+        diag.hint.clone_from(&self.hint);
+        diag.fix.clone_from(&self.fix);
         diag
     }
 }

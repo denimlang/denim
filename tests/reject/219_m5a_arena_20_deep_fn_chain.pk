@@ -1,0 +1,33 @@
+// error-line: 30
+// error-contains: value cannot leave the arena block
+use std.mem
+
+fn f0(mut d: string, n: int) { d = "v={n}" }
+fn f1(mut d: string, n: int) { f0(mut d, n) }
+fn f2(mut d: string, n: int) { f1(mut d, n) }
+fn f3(mut d: string, n: int) { f2(mut d, n) }
+fn f4(mut d: string, n: int) { f3(mut d, n) }
+fn f5(mut d: string, n: int) { f4(mut d, n) }
+fn f6(mut d: string, n: int) { f5(mut d, n) }
+fn f7(mut d: string, n: int) { f6(mut d, n) }
+fn f8(mut d: string, n: int) { f7(mut d, n) }
+fn f9(mut d: string, n: int) { f8(mut d, n) }
+fn f10(mut d: string, n: int) { f9(mut d, n) }
+fn f11(mut d: string, n: int) { f10(mut d, n) }
+fn f12(mut d: string, n: int) { f11(mut d, n) }
+fn f13(mut d: string, n: int) { f12(mut d, n) }
+fn f14(mut d: string, n: int) { f13(mut d, n) }
+fn f15(mut d: string, n: int) { f14(mut d, n) }
+fn f16(mut d: string, n: int) { f15(mut d, n) }
+fn f17(mut d: string, n: int) { f16(mut d, n) }
+fn f18(mut d: string, n: int) { f17(mut d, n) }
+fn f19(mut d: string, n: int) { f18(mut d, n) }
+
+fn main() {
+    mut outer := ""
+    arena := mem.Arena.new(4096)
+    with Alloc(arena) {
+        f19(mut outer, 7)
+    }
+    print(outer)
+}

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use proto_mir::{
     CapKind, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, ParamMode, Place, PlaceBase,
-    Rvalue,
+    Rvalue, Span,
 };
 
 use super::arena::{
@@ -44,7 +44,7 @@ pub(super) fn propagate_origins(
     effects: &ArenaEffects,
 ) -> ViewFlowInfo {
     let mut info = seed_origins(func);
-    for _ in 0..8 {
+    loop {
         let mut changed = false;
         for bb in &func.blocks {
             let mut cur_arena = bb.alloc_holder;
@@ -114,7 +114,7 @@ fn step_origin_stmt(
         MirStmt::Assign {
             place,
             rvalue,
-            line,
+            span,
             ..
         } if place.projections.is_empty()
             && let PlaceBase::Local(dest_id) = place.base =>
@@ -149,18 +149,18 @@ fn step_origin_stmt(
             let dty = &func.locals[dest_id.0].ty;
             if (!mir.is_copy_type(dty) || mir.is_view_type(dty))
                 && let Some(ao) =
-                    rvalue_arena_origin(func, rvalue, cur_arena, *line, &info.arena_origins)
+                    rvalue_arena_origin(func, rvalue, cur_arena, *span, &info.arena_origins)
                 && update_arena_origin(func, dest_id, ao, &mut info.arena_origins)
             {
                 changed = true;
             }
         }
-        MirStmt::Call { dest, callee, args, line, .. } => {
+        MirStmt::Call { dest, callee, args, span, .. } => {
             let stores = effects.mut_param_stores.get(callee.0).map(Vec::as_slice);
-            changed |= step_call_origin(mir, func, dest.as_ref(), args, None, stores, cur_arena, *line, info);
+            changed |= step_call_origin(mir, func, dest.as_ref(), args, None, stores, cur_arena, *span, info);
         }
-        MirStmt::CallIndirect { dest, args, arg_modes, line, .. } => {
-            changed |= step_call_origin(mir, func, dest.as_ref(), args, Some(arg_modes), None, cur_arena, *line, info);
+        MirStmt::CallIndirect { dest, args, arg_modes, span, .. } => {
+            changed |= step_call_origin(mir, func, dest.as_ref(), args, Some(arg_modes), None, cur_arena, *span, info);
         }
         _ => {}
     }
@@ -176,7 +176,7 @@ fn step_call_origin(
     indirect_modes: Option<&[ParamMode]>,
     direct_stores: Option<&[bool]>,
     cur_arena: Option<MirLocalId>,
-    line: u32,
+    span: Span,
     info: &mut ViewFlowInfo,
 ) -> bool {
     let mut changed = false;
@@ -196,12 +196,12 @@ fn step_call_origin(
         if !mir.is_copy_type(&d.ty)
             && let Some(holder) = cur_arena
         {
-            let ao = ArenaOrigin { holder, alloc_line: line };
+            let ao = ArenaOrigin { holder, alloc_span: span };
             changed |= update_arena_origin(func, dest_id, ao, &mut info.arena_origins);
         }
     }
     if let Some(holder) = cur_arena {
-        let ao = ArenaOrigin { holder, alloc_line: line };
+        let ao = ArenaOrigin { holder, alloc_span: span };
         for (i, arg) in args.iter().enumerate() {
             let Operand::AddrOf(ap) = arg else { continue };
             let may_store = match (direct_stores, indirect_modes) {
@@ -503,7 +503,9 @@ fn update_arena_origin(
     }
     let better = map.get(&dst).is_none_or(|prev| {
         d > func.locals[prev.holder.0].scope_depth
-            || (prev.holder == ao.holder && prev.alloc_line == 0 && ao.alloc_line > 0)
+            || (prev.holder == ao.holder
+                && prev.alloc_span.start == prev.alloc_span.end
+                && ao.alloc_span.end > ao.alloc_span.start)
     });
     if better {
         map.insert(dst, ao);
@@ -530,13 +532,13 @@ pub(super) fn rvalue_arena_origin(
     func: &MirFn,
     rv: &Rvalue,
     cur_arena: Option<MirLocalId>,
-    stmt_line: u32,
+    stmt_span: Span,
     origins: &HashMap<MirLocalId, ArenaOrigin>,
 ) -> Option<ArenaOrigin> {
     let mut best = rv.allocates_in_context().then_some(cur_arena).flatten().map(|holder| {
         ArenaOrigin {
             holder,
-            alloc_line: stmt_line,
+            alloc_span: stmt_span,
         }
     });
     rv.visit_origin_locals(|id| {

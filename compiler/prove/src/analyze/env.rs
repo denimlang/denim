@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use proto_mir::{
-    CheckFact, LenContainer, MirFn, MirLocalId, MirModule, MirPrintPart, MirStmt, MirType, Operand,
-    Place, PlaceBase, Projection, Rvalue, Terminator,
+    CheckFact, MirFn, MirLocalId, MirModule, MirPrintPart, MirStmt, MirType, Operand, Place,
+    PlaceBase, Projection, Rvalue, Terminator,
 };
 use proto_sema::{EnumId, StructId};
 
@@ -18,63 +18,22 @@ pub(super) fn build_fn_env<'a>(module: &'a MirModule, func: &'a MirFn) -> FnEnv<
         .filter(|l| matches!(l.ty, MirType::Ptr(_)))
         .count();
 
-    let mut temp_len_candidates: BTreeMap<MirLocalId, Option<String>> = BTreeMap::new();
-
     for bb in &func.blocks {
         for stmt in &bb.stmts {
             match stmt {
-                MirStmt::Assign { place, rvalue, .. } => {
+                MirStmt::Assign { rvalue, .. } => {
                     scan_rvalue_addr_of(rvalue, &mut addr_taken_locals);
-                    if place.projections.is_empty()
-                        && let PlaceBase::Local(lid) = place.base
-                        && func.locals[lid.0].is_temp
-                    {
-                        if let Rvalue::Len {
-                            place: src_place,
-                            container: LenContainer::View | LenContainer::List | LenContainer::String,
-                        } = rvalue.as_ref()
-                        {
-                            let alias = format_simple_place(src_place, func, module);
-                            let entry = temp_len_candidates
-                                .entry(lid)
-                                .or_insert_with(|| Some(format!("{alias}.len")));
-                            // If reassigned differently, drop the alias.
-                            if entry.as_deref() != Some(&format!("{alias}.len")) {
-                                *entry = None;
-                            }
-                        } else {
-                            temp_len_candidates.insert(lid, None);
-                        }
-                    }
                 }
                 MirStmt::Call { args, .. } | MirStmt::CallIndirect { args, .. } => {
                     for a in args {
                         scan_operand_addr_of(a, &mut addr_taken_locals);
                     }
                 }
-                MirStmt::Check { .. }
-                | MirStmt::Print { .. }
-                | MirStmt::ListPush { .. }
-                | MirStmt::ListClear { .. }
-                | MirStmt::ListTruncate { .. }
-                | MirStmt::ListReserve { .. }
-                | MirStmt::AtomicStore { .. }
-                | MirStmt::LockSet { .. }
-                | MirStmt::RefCow { .. }
-                | MirStmt::LoanStart { .. }
-                | MirStmt::LoanEnd(_)
-                | MirStmt::ContextPush { .. }
-                | MirStmt::ContextPop { .. }
-                | MirStmt::LiveEnd { .. }
-                | MirStmt::Drop { .. } => {}
+                _ => {}
             }
         }
     }
 
-    let temp_len_names = temp_len_candidates
-        .into_iter()
-        .filter_map(|(k, v)| v.map(|s| (k, s)))
-        .collect();
     let closure_mut_targets = collect_closure_mut_targets(module, func);
 
     FnEnv {
@@ -82,7 +41,6 @@ pub(super) fn build_fn_env<'a>(module: &'a MirModule, func: &'a MirFn) -> FnEnv<
         func,
         addr_taken_locals,
         ptr_local_count,
-        temp_len_names,
         closure_mut_targets,
     }
 }
@@ -284,37 +242,6 @@ fn mir_type_contains_mut_fn_inner(
     }
 }
 
-fn format_simple_place(place: &Place, func: &MirFn, module: &MirModule) -> String {
-    let mut s = match place.base {
-        PlaceBase::Local(id) | PlaceBase::Deref(id) => func.locals[id.0].name.clone(),
-        PlaceBase::Global(gid) => module
-            .globals
-            .get(gid.0)
-            .map_or_else(|| format!("global#{}", gid.0), |g| g.name.clone()),
-    };
-    for proj in &place.projections {
-        match proj {
-            Projection::Field {
-                struct_id,
-                field_idx,
-                ..
-            } => {
-                if let Some(st) = module.structs.get(struct_id.0)
-                    && let Some(f) = st.fields.get(*field_idx)
-                {
-                    s.push('.');
-                    s.push_str(&f.name);
-                } else {
-                    s.push_str(&format!(".{field_idx}"));
-                }
-            }
-            Projection::Index { .. } => s.push_str("[_]"),
-            Projection::RefDeref { .. } => {}
-        }
-    }
-    s
-}
-
 fn scan_operand_addr_of(op: &Operand, out: &mut HashSet<MirLocalId>) {
     if let Operand::AddrOf(place) = op
         && let PlaceBase::Local(id) = place.base
@@ -324,72 +251,11 @@ fn scan_operand_addr_of(op: &Operand, out: &mut HashSet<MirLocalId>) {
 }
 
 fn scan_rvalue_addr_of(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
-    for_each_rvalue_operand(rv, &mut |op| scan_operand_addr_of(op, out));
+    rv.visit_operands(|op| scan_operand_addr_of(op, out));
     if let Rvalue::AddrOfPayload { place, .. } = rv
         && let PlaceBase::Local(id) | PlaceBase::Deref(id) = place.base
     {
         out.insert(id);
-    }
-}
-
-fn for_each_rvalue_operand(rv: &Rvalue, visit: &mut impl FnMut(&Operand)) {
-    match rv {
-        Rvalue::Use(op)
-        | Rvalue::Unary { operand: op, .. }
-        | Rvalue::Widen { operand: op, .. }
-        | Rvalue::Convert { operand: op, .. }
-        | Rvalue::OptionSome(op)
-        | Rvalue::ResultErr(op)
-        | Rvalue::ResultOk(Some(op))
-        | Rvalue::ListTryPush { value: op, .. }
-        | Rvalue::ListTryReserve { cap: op, .. }
-        | Rvalue::RefNew { value: op, .. }
-        | Rvalue::RefTryNew { value: op, .. }
-        | Rvalue::CloneIn { alloc: op, .. }
-        | Rvalue::TryCloneIn { alloc: op, .. }
-        | Rvalue::AtomicNew { value: op, .. }
-        | Rvalue::AtomicAdd { delta: op, .. }
-        | Rvalue::LockNew { value: op, .. }
-        | Rvalue::LockReplace { value: op, .. } => visit(op),
-        Rvalue::Binary { lhs, rhs, .. } | Rvalue::RefSame { lhs, rhs, .. } => {
-            visit(lhs);
-            visit(rhs);
-        }
-        Rvalue::Slice { start, end, .. } => {
-            visit(start);
-            visit(end);
-        }
-        Rvalue::ArrayLit { elems, .. } => elems.iter().for_each(visit),
-        Rvalue::StructLit { fields, .. } => fields.iter().for_each(|(_, op)| visit(op)),
-        Rvalue::EnumLit { args, .. } | Rvalue::StdIntrinsic { args, .. } => {
-            args.iter().for_each(visit);
-        }
-        Rvalue::MakeClosure { captures, .. } => {
-            captures.iter().for_each(|c| visit(&c.operand));
-        }
-        Rvalue::Format { .. } => rv.visit_format_operands(visit),
-        Rvalue::ArrayToView { .. }
-        | Rvalue::ListToView { .. }
-        | Rvalue::ListZero { .. }
-        | Rvalue::ListPop { .. }
-        | Rvalue::ListClone { .. }
-        | Rvalue::ListTryClone { .. }
-        | Rvalue::ValueClone { .. }
-        | Rvalue::ValueTryClone { .. }
-        | Rvalue::RefClone { .. }
-        | Rvalue::RefGet { .. }
-        | Rvalue::WeakNew { .. }
-        | Rvalue::WeakUpgrade { .. }
-        | Rvalue::WeakClone { .. }
-        | Rvalue::AtomicLoad { .. }
-        | Rvalue::LockGet { .. }
-        | Rvalue::Len { .. }
-        | Rvalue::ArrayZero { .. }
-        | Rvalue::OptionNone
-        | Rvalue::ResultOk(None)
-        | Rvalue::ReadTag(_)
-        | Rvalue::ReadPayload { .. }
-        | Rvalue::AddrOfPayload { .. } => {}
     }
 }
 
@@ -534,7 +400,7 @@ fn collect_operand_locals(op: &Operand, out: &mut HashSet<MirLocalId>) {
 }
 
 fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
-    for_each_rvalue_operand(rv, &mut |op| collect_operand_locals(op, out));
+    rv.visit_operands(|op| collect_operand_locals(op, out));
     match rv {
         Rvalue::ArrayToView { place, .. }
         | Rvalue::Len { place, .. }

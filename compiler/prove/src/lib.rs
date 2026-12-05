@@ -15,9 +15,10 @@ mod summary;
 
 use std::collections::{BTreeMap, HashSet};
 
-use proto_mir::{CheckKind, MirModule, MirStmt, Span};
+use proto_mir::{CheckFact, CheckKind, MirModule, Span};
 use proto_sema::FnId;
 
+pub use domain::{CoreState, Interval, PlaceBaseKey, PlaceKey, Provenance, Sym};
 pub use summary::{FnSummary, ParamNeed, ParamWriteEffect, ReachableSummary};
 
 /// Aggregated check counts (proved vs runtime).
@@ -28,14 +29,33 @@ pub struct ProofCounts {
     pub runtime_checks: usize,
 }
 
-/// A single fact known by the prover at a check site, with its 1-based source line (if any).
+/// Evaluated numeric facts for one operand of an unproved check (data only).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KnownFact {
-    pub text: String,
-    pub line: Option<u32>,
+pub struct OperandFact {
+    pub sym: Option<Sym>,
+    pub interval: Interval,
+    pub type_bounds: Interval,
 }
 
-/// One proof obligation entry reported by the Layer 1 prover.
+/// Pure numeric evidence captured at an unproved check site (report wording lives in `driver`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnprovedEvidence {
+    pub core: CoreState,
+    pub operands: Vec<OperandFact>,
+    pub diffs: Vec<(usize, usize, i128)>,
+}
+
+impl UnprovedEvidence {
+    /// Returns the proven upper bound `c` on `operands[i] - operands[j] <= c`, if any.
+    #[must_use]
+    pub fn diff_bound(&self, i: usize, j: usize) -> Option<i128> {
+        self.diffs
+            .iter()
+            .find_map(|&(a, b, c)| (a == i && b == j).then_some(c))
+    }
+}
+
+/// One proof obligation entry reported by the Layer 1 prover (data only, no report sentences).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckReportEntry {
     pub fn_id: FnId,
@@ -44,15 +64,9 @@ pub struct CheckReportEntry {
     pub span: Span,
     pub kind: CheckKind,
     pub proved: bool,
-    pub fact_desc: String,
-    /// Short plain-English explanation for caret label and `--short` mode.
-    pub reason: Option<String>,
-    /// Real facts known to the prover at this check (with origin lines).
-    pub known: Vec<KnownFact>,
-    /// Exact missing fact(s) that would prove this check.
-    pub missing: Option<String>,
-    /// Concrete fix suggestion(s), best first (empty if none is obvious).
-    pub fixes: Vec<String>,
+    pub fact: CheckFact,
+    /// `Some(...)` when `!proved` and the check is reachable; `None` when proved or unreachable.
+    pub evidence: Option<UnprovedEvidence>,
 }
 
 /// Module-wide summary returned by [`prove_module`].
@@ -97,7 +111,7 @@ impl ProofSummary {
     #[must_use]
     pub fn reachable_counts(&self, mir: &MirModule) -> ProofCounts {
         match mir.entry_fn {
-            Some(entry) => self.counts_for_fns(&collect_reachable_fns(mir, entry)),
+            Some(entry) => self.counts_for_fns(&mir.collect_reachable_fns(&[entry])),
             None => self.all_counts(),
         }
     }
@@ -108,7 +122,7 @@ impl ProofSummary {
     pub fn reachable_entries(&self, mir: &MirModule) -> Vec<&CheckReportEntry> {
         match mir.entry_fn {
             Some(entry) => {
-                let reachable = collect_reachable_fns(mir, entry);
+                let reachable = mir.collect_reachable_fns(&[entry]);
                 self.entries
                     .iter()
                     .filter(|e| reachable.contains(&e.fn_id))
@@ -117,91 +131,6 @@ impl ProofSummary {
             None => self.entries.iter().collect(),
         }
     }
-}
-
-/// Collects all functions transitively called or referenced from `entry` and globals (matching `proto-cgen`).
-#[must_use]
-pub fn collect_reachable_fns(mir: &MirModule, entry: FnId) -> HashSet<FnId> {
-    let mut reachable = HashSet::new();
-    let mut stack = vec![entry];
-    for g in &mir.globals {
-        stack.push(g.init_fn);
-    }
-    let push_op = |op: &proto_mir::Operand, stack: &mut Vec<FnId>, reachable: &HashSet<FnId>| {
-        if let proto_mir::Operand::FnRef(fid) = op
-            && !reachable.contains(fid)
-        {
-            stack.push(*fid);
-        }
-    };
-    while let Some(fid) = stack.pop() {
-        if !reachable.insert(fid) {
-            continue;
-        }
-        let Some(f) = mir.functions.get(fid.0) else {
-            continue;
-        };
-        for bb in &f.blocks {
-            for stmt in &bb.stmts {
-                match stmt {
-                    MirStmt::Call { callee, args, .. } => {
-                        if !reachable.contains(callee) {
-                            stack.push(*callee);
-                        }
-                        for a in args {
-                            push_op(a, &mut stack, &reachable);
-                        }
-                    }
-                    MirStmt::CallIndirect { callee, args, .. } => {
-                        push_op(callee, &mut stack, &reachable);
-                        for a in args {
-                            push_op(a, &mut stack, &reachable);
-                        }
-                    }
-                    MirStmt::Assign { rvalue, .. } => match rvalue.as_ref() {
-                        proto_mir::Rvalue::MakeClosure { fn_id, .. } => {
-                            if !reachable.contains(fn_id) {
-                                stack.push(*fn_id);
-                            }
-                        }
-                        proto_mir::Rvalue::Use(op)
-                        | proto_mir::Rvalue::OptionSome(op)
-                        | proto_mir::Rvalue::ResultErr(op)
-                        | proto_mir::Rvalue::RefNew { value: op, .. }
-                        | proto_mir::Rvalue::RefTryNew { value: op, .. }
-                        | proto_mir::Rvalue::LockNew { value: op, .. }
-                        | proto_mir::Rvalue::LockReplace { value: op, .. }
-                        | proto_mir::Rvalue::ListTryPush { value: op, .. } => {
-                            push_op(op, &mut stack, &reachable);
-                        }
-                        proto_mir::Rvalue::ResultOk(Some(op)) => {
-                            push_op(op, &mut stack, &reachable);
-                        }
-                        proto_mir::Rvalue::StructLit { fields, .. } => {
-                            for (_, op) in fields {
-                                push_op(op, &mut stack, &reachable);
-                            }
-                        }
-                        proto_mir::Rvalue::EnumLit { args, .. }
-                        | proto_mir::Rvalue::ArrayLit { elems: args, .. } => {
-                            for op in args {
-                                push_op(op, &mut stack, &reachable);
-                            }
-                        }
-                        _ => {}
-                    },
-                    MirStmt::ListPush { value, .. } | MirStmt::LockSet { value, .. } => {
-                        push_op(value, &mut stack, &reachable);
-                    }
-                    _ => {}
-                }
-            }
-            if let proto_mir::Terminator::Return(Some(op)) = &bb.terminator {
-                push_op(op, &mut stack, &reachable);
-            }
-        }
-    }
-    reachable
 }
 
 /// Runs the Layer 1 prover over every function in `mir` in bottom-up SCC order

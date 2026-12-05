@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use proto_mir::{BlockId, MirFn, MirLocalId, MirModule, MirStmt, Terminator};
 
 use crate::CheckReportEntry;
-use crate::check::{build_unproved_report, check_fact, describe_fact};
+use crate::check::{check_fact, collect_unproved_evidence};
 use crate::domain::{AbsState, FnEnv};
 use crate::summary::{
     FnSummary, ParamNeed, build_entry_state, collect_param_needs_for_check, extract_fn_summary,
@@ -242,12 +242,10 @@ pub fn discharge_fn(
             } = stmt
             {
                 let proved = check_fact(&state, fact, &env);
-                let fact_desc = describe_fact(fact, &env);
-                let (reason, known, missing, fixes) = if proved {
-                    (None, Vec::new(), None, Vec::new())
+                let evidence = if proved {
+                    None
                 } else {
-                    let rep = build_unproved_report(&state, fact, &env);
-                    (Some(rep.reason), rep.known, rep.missing, rep.fixes)
+                    collect_unproved_evidence(&state, fact, &env)
                 };
                 decisions.push((
                     bb_idx,
@@ -260,11 +258,8 @@ pub fn discharge_fn(
                         span: *span,
                         kind: *kind,
                         proved,
-                        fact_desc,
-                        reason,
-                        known,
-                        missing,
-                        fixes,
+                        fact: (**fact).clone(),
+                        evidence,
                     },
                 ));
             }

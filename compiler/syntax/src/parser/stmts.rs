@@ -287,11 +287,9 @@ impl Parser<'_> {
         if self.at(&TokenKind::Eq) {
             let eq_span = self.advance_span();
             let value = self.parse_expr_checked(true)?;
-            let val_text = self.slice(value.span).to_string();
             let full_span = Span::new(kw.start, value.span.end);
             self.push_error(
                 SyntaxError::new("use `:=` to declare a new variable", eq_span)
-                    .with_fix(format!("write `mut {} := {val_text}`", name.name))
                     .with_code_fix(eq_span, ":="),
             );
             return Some(Stmt {
@@ -644,10 +642,11 @@ impl Parser<'_> {
             format!("{name_text} := {val_text}")
         };
 
-        let mut err = SyntaxError::new(format!("`{kw}` is not a keyword"), kw_span)
-            .with_fix(format!("write `{code}`"));
-        if has_val {
+        let mut err = SyntaxError::new(format!("`{kw}` is not a keyword"), kw_span);
+        if has_val && !code.contains('\n') {
             err = err.with_code_fix(Span::new(kw_span.start, stmt_end), code);
+        } else {
+            err = err.with_hint(format!("write `{code}`"));
         }
         self.push_error(err);
     }
@@ -682,24 +681,14 @@ impl Parser<'_> {
     #[inline(never)]
     fn report_while_loop(&mut self) {
         let kw_span = self.advance_span();
-        let cond_start = self.current().span.start;
-        let mut cond_end = cond_start;
         while !matches!(
             self.peek_kind(),
             TokenKind::LBrace | TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
         ) {
-            cond_end = self.advance_span().end;
+            self.advance_span();
         }
-        let cond_text = self.slice(Span::new(cond_start, cond_end)).trim();
-        let fix = if cond_text.is_empty() {
-            "write `for cond { ... }`".to_string()
-        } else {
-            format!("write `for {cond_text} {{ ... }}`")
-        };
         self.push_error(
-            SyntaxError::new("`while` is not a keyword", kw_span)
-                .with_fix(fix)
-                .with_code_fix(kw_span, "for"),
+            SyntaxError::new("`while` is not a keyword", kw_span).with_code_fix(kw_span, "for"),
         );
         if self.at(&TokenKind::LBrace) {
             self.skip_balanced_braces();

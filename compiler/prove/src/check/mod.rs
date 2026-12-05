@@ -1,16 +1,14 @@
-//! Safety obligation checking, post-check assumptions, and programmer-friendly
-//! explanations for unproved checks.
+//! Safety obligation checking, post-check assumptions, and structured unproved evidence.
 
 mod assume;
-mod report;
 
 pub use assume::assume_check_fact;
-pub use report::{build_unproved_report, describe_fact};
 
 use proto_mir::{BinaryOp, CheckFact, MirConstInit, Operand};
 use proto_sema::IntKind;
 
 use crate::domain::{AbsState, CoreState, ExprDef, FnEnv, Interval, PlaceKey, Sym};
+use crate::{OperandFact, UnprovedEvidence};
 
 /// Evaluated numeric view of a MIR `Operand` in a given `CoreState`.
 #[derive(Debug, Clone)]
@@ -607,4 +605,45 @@ fn check_shl_no_overflow(
     };
     min_res.is_some_and(|lo| lo >= kind.min_value())
         && max_res.is_some_and(|hi| hi <= kind.max_value())
+}
+
+/// Captures raw numeric data (intervals, type bounds, difference bounds, core state) at an
+/// unproved check site without formatting any English text.
+#[must_use]
+pub fn collect_unproved_evidence(
+    state: &AbsState,
+    fact: &CheckFact,
+    env: &FnEnv<'_>,
+) -> Option<UnprovedEvidence> {
+    let AbsState::Live { core, .. } = state else {
+        return None;
+    };
+    let ops = fact.operands();
+    let vals: Vec<OperandVal> = ops.iter().map(|op| eval_operand(core, op, env)).collect();
+    let operands = vals
+        .iter()
+        .map(|v| OperandFact {
+            sym: v.sym.clone(),
+            interval: v.iv,
+            type_bounds: v
+                .sym
+                .as_ref()
+                .map_or(Interval::TOP, |s| env.sym_type_bounds(s)),
+        })
+        .collect();
+    let mut diffs = Vec::new();
+    for i in 0..vals.len() {
+        for j in 0..vals.len() {
+            if i != j
+                && let Some(c) = operand_diff_bound(core, &vals[i], &vals[j], env)
+            {
+                diffs.push((i, j, c));
+            }
+        }
+    }
+    Some(UnprovedEvidence {
+        core: core.clone(),
+        operands,
+        diffs,
+    })
 }

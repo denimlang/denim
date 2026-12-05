@@ -257,8 +257,7 @@ impl<'a> Lexer<'a> {
                     self.errors
                         .push(err.with_fix("put each statement on its own line"));
                 } else {
-                    self.errors
-                        .push(err.with_fix("remove `;`").with_code_fix(semi_span, ""));
+                    self.errors.push(err.with_code_fix(semi_span, ""));
                 }
             }
             b'?' => self.push(TokenKind::Question, start),

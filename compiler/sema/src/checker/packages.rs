@@ -6,10 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use proto_syntax::Span;
-use proto_syntax::ast::{
-    Block, ClosureBody, Expr, ExprKind, Item, SourceFile, Stmt, StmtKind, SwitchCaseBody, TestDecl,
-    TypeExpr, TypeKind, UseDecl, Visibility,
-};
+use proto_syntax::ast::{Item, SourceFile, TestDecl, UseDecl, Visibility};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirConst, HirExpr, HirExprKind, HirFn, HirGlobal, HirModule, HirStmt, HirStmtKind, HirTest};
@@ -430,7 +427,6 @@ impl<'a> Checker<'a> {
             let line_span = full_line_span(self.source, rec.span);
             self.errors.push(
                 SemaError::new(format!("unused import `{display}`"), rec.span)
-                    .with_fix(format!("delete `use {display}`"))
                     .with_safe_fix(line_span, "", format!("removed unused `use {display}`")),
             );
         }
@@ -542,7 +538,7 @@ impl<'a> Checker<'a> {
             let mut idents = HashSet::new();
             for item in &file.items {
                 if let Item::Test(t) = item {
-                    collect_ident_names_in_block(&t.body, &mut idents);
+                    crate::hir_walk::collect_ast_block_idents(&t.body, &mut idents);
                 }
             }
             if let Some(used) = self.file_used_pkgs.get_mut(f_idx) {
@@ -582,202 +578,5 @@ impl<'a> Checker<'a> {
             }
         }
         exports
-    }
-}
-
-fn collect_ident_names_in_block(block: &Block, out: &mut HashSet<String>) {
-    for stmt in &block.stmts {
-        collect_ident_names_in_stmt(stmt, out);
-    }
-}
-
-fn collect_ident_names_in_stmt(stmt: &Stmt, out: &mut HashSet<String>) {
-    match &stmt.kind {
-        StmtKind::LocalDecl { value, .. } | StmtKind::Expr(value) => {
-            collect_ident_names_in_expr(value, out);
-        }
-        StmtKind::Assert { cond, .. } => {
-            collect_ident_names_in_expr(cond, out);
-        }
-        StmtKind::Assign { target, value, .. } => {
-            collect_ident_names_in_expr(target, out);
-            collect_ident_names_in_expr(value, out);
-        }
-        StmtKind::If(ifs) => {
-            for b in &ifs.branches {
-                collect_ident_names_in_expr(&b.cond, out);
-                collect_ident_names_in_block(&b.body, out);
-            }
-            if let Some(eb) = &ifs.else_block {
-                collect_ident_names_in_block(eb, out);
-            }
-        }
-        StmtKind::For(fs) => {
-            match &fs.kind {
-                proto_syntax::ast::ForKind::Infinite => {}
-                proto_syntax::ast::ForKind::While(c) => collect_ident_names_in_expr(c, out),
-                proto_syntax::ast::ForKind::ForIn { iter, .. } => {
-                    collect_ident_names_in_expr(iter, out);
-                }
-            }
-            collect_ident_names_in_block(&fs.body, out);
-        }
-        StmtKind::Switch(sw) => {
-            collect_ident_names_in_expr(&sw.scrutinee, out);
-            for c in &sw.cases {
-                if let proto_syntax::ast::SwitchCaseHeader::Patterns(pats) = &c.header {
-                    for p in pats {
-                        collect_ident_names_in_pattern(p, out);
-                    }
-                }
-                match &c.body {
-                    SwitchCaseBody::Stmts(b) => collect_ident_names_in_block(b, out),
-                    SwitchCaseBody::Expr(e) => collect_ident_names_in_expr(e, out),
-                }
-            }
-        }
-        StmtKind::Defer(b) => collect_ident_names_in_block(b, out),
-        StmtKind::With(w) => {
-            collect_ident_names_in_expr(&w.value, out);
-            collect_ident_names_in_block(&w.body, out);
-        }
-        StmtKind::WithContext(w) => {
-            if let Some(v) = &w.value {
-                collect_ident_names_in_expr(v, out);
-            }
-            collect_ident_names_in_block(&w.body, out);
-        }
-        StmtKind::Return(Some(e)) => collect_ident_names_in_expr(e, out),
-        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
-    }
-}
-
-fn collect_ident_names_in_type(ty: &TypeExpr, out: &mut HashSet<String>) {
-    match &ty.kind {
-        TypeKind::Qualified(q) => {
-            out.insert(q.pkg.name.clone());
-        }
-        TypeKind::Generic(g) => {
-            for a in &g.args {
-                collect_ident_names_in_type(a, out);
-            }
-        }
-        TypeKind::Array { elem, .. }
-        | TypeKind::View { elem }
-        | TypeKind::List { elem } => collect_ident_names_in_type(elem, out),
-        TypeKind::Ref { inner } | TypeKind::Weak { inner } => {
-            collect_ident_names_in_type(inner, out);
-        }
-        TypeKind::Fn(ft) => {
-            for p in &ft.params {
-                collect_ident_names_in_type(&p.ty, out);
-            }
-            if let Some(r) = &ft.return_type {
-                collect_ident_names_in_type(r, out);
-            }
-        }
-        TypeKind::Named(_) => {}
-    }
-}
-
-fn collect_ident_names_in_pattern(pat: &proto_syntax::ast::Pattern, out: &mut HashSet<String>) {
-    if let proto_syntax::ast::PatternKind::Variant { pkg, args, .. } = &pat.kind {
-        if let Some(p) = pkg {
-            out.insert(p.name.clone());
-        }
-        if let Some(sub) = args {
-            for s in sub {
-                collect_ident_names_in_pattern(s, out);
-            }
-        }
-    }
-}
-
-fn collect_ident_names_in_expr(expr: &Expr, out: &mut HashSet<String>) {
-    match &expr.kind {
-        ExprKind::Ident(id) => {
-            out.insert(id.name.clone());
-        }
-        ExprKind::Call { callee, args } => {
-            collect_ident_names_in_expr(callee, out);
-            for a in args {
-                collect_ident_names_in_expr(&a.value, out);
-            }
-        }
-        ExprKind::MethodCall { receiver, args, .. } => {
-            collect_ident_names_in_expr(receiver, out);
-            for a in args {
-                collect_ident_names_in_expr(&a.value, out);
-            }
-        }
-        ExprKind::Group(e)
-        | ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Ref(e)
-        | ExprKind::Weak(e)
-        | ExprKind::Field { object: e, .. } => collect_ident_names_in_expr(e, out),
-        ExprKind::Binary { lhs, rhs, .. }
-        | ExprKind::Index {
-            object: lhs,
-            index: rhs,
-        } => {
-            collect_ident_names_in_expr(lhs, out);
-            collect_ident_names_in_expr(rhs, out);
-        }
-        ExprKind::StructLit { ty, fields } => {
-            collect_ident_names_in_type(ty, out);
-            for f in fields {
-                collect_ident_names_in_expr(&f.value, out);
-            }
-        }
-        ExprKind::ArrayLit(es) => {
-            for e in es {
-                collect_ident_names_in_expr(e, out);
-            }
-        }
-        ExprKind::If(ife) => {
-            for b in &ife.branches {
-                collect_ident_names_in_expr(&b.cond, out);
-                collect_ident_names_in_expr(&b.value, out);
-            }
-            collect_ident_names_in_expr(&ife.else_expr, out);
-        }
-        ExprKind::Switch(sw) => {
-            collect_ident_names_in_expr(&sw.scrutinee, out);
-            for c in &sw.cases {
-                if let proto_syntax::ast::SwitchCaseHeader::Patterns(pats) = &c.header {
-                    for p in pats {
-                        collect_ident_names_in_pattern(p, out);
-                    }
-                }
-                match &c.body {
-                    SwitchCaseBody::Stmts(b) => collect_ident_names_in_block(b, out),
-                    SwitchCaseBody::Expr(e) => collect_ident_names_in_expr(e, out),
-                }
-            }
-        }
-        ExprKind::Or { expr: e, fallback } => {
-            collect_ident_names_in_expr(e, out);
-            match fallback.as_ref() {
-                proto_syntax::ast::OrFallback::Default(d) => collect_ident_names_in_expr(d, out),
-                proto_syntax::ast::OrFallback::Block { body, .. } => {
-                    collect_ident_names_in_block(body, out);
-                }
-            }
-        }
-        ExprKind::Closure(c) => match &c.body {
-            ClosureBody::Expr(e) => collect_ident_names_in_expr(e, out),
-            ClosureBody::Block(b) => collect_ident_names_in_block(b, out),
-        },
-        ExprKind::StringInterp(parts) => {
-            for p in parts {
-                if let proto_syntax::ast::StringPart::Expr(e)
-                | proto_syntax::ast::StringPart::DebugExpr { expr: e, .. } = p
-                {
-                    collect_ident_names_in_expr(e, out);
-                }
-            }
-        }
-        _ => {}
     }
 }
