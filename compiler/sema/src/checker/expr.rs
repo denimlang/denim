@@ -477,6 +477,26 @@ impl<'a> Checker<'a> {
                 span: ident.span,
             };
         }
+        if let Some(sid) = ctx.struct_field_scope
+            && let Some((field_idx, fdef)) = self.struct_defs[sid.0]
+                .fields
+                .iter()
+                .enumerate()
+                .find(|(_, f)| f.name == ident.name)
+        {
+            return HirExpr {
+                kind: HirExprKind::Field {
+                    object: Box::new(HirExpr {
+                        kind: HirExprKind::SelfRef,
+                        ty: Type::Struct(sid),
+                        span: ident.span,
+                    }),
+                    field: crate::hir::HirField::StructField(field_idx),
+                },
+                ty: fdef.ty.clone(),
+                span: ident.span,
+            };
+        }
         if let Some(inner_lid) = ctx.capture_outer(&ident.name, ident.span) {
             let ty = ctx.locals[inner_lid.0].ty.clone();
             return HirExpr {

@@ -318,17 +318,10 @@ fn decided_but_unbuilt_syntax_reports_clear_milestone_messages() {
     let with_kind = parse_ok("use std.fs\nfn f(c: Clock) -> Result[void, fs.Error] {\n    with Clock(c) { _ := fs.read(\"x\")? }\n    return Ok()\n}\n");
     assert_eq!(with_kind.items.len(), 2);
 
-    let type_range = parse_single_error_rendered("fn f(x: int in 0..10) -> int {\n    return x\n}\n");
-    assert!(
-        type_range.contains("`int in 0..10` is not built yet (M5, CNT-02)"),
-        "{type_range}"
-    );
-
-    let type_cmp = parse_single_error_rendered("fn f(lo: int, hi: int >= lo) -> int {\n    return hi\n}\n");
-    assert!(
-        type_cmp.contains("`int >= lo` is not built yet (M5, CNT-02)"),
-        "{type_cmp}"
-    );
+    let _ = parse_ok("type Percent = int in 0..=100\nfn f(x: int in 0..10) -> int {\n    return x\n}\n");
+    let _ = parse_ok("fn f(lo: int, hi: int >= lo) -> int in lo..=hi {\n    return hi\n}\n");
+    let _ = parse_ok("fn parse(tokens: []int) -> Result[int in 0..=tokens.len, int] {\n    return Ok(0)\n}\n");
+    let _ = parse_ok("struct S {\n    x: int\n    assert(x >= 0)\n    test assert(x < 100)\n}\n");
 
     let _ = parse_ok("fn f() -> Result[int, _] {\n    return Ok(1)\n}\n");
 

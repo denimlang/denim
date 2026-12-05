@@ -1,0 +1,9 @@
+// error-line: 3
+// error-contains: range rule `in ..` requires an integer type
+fn f(s: string in 0..10) {
+    print(s)
+}
+
+fn main() {
+    f("hi")
+}

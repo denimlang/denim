@@ -388,8 +388,15 @@ pub(crate) fn collect_fact_locals(fact: &CheckFact, out: &mut HashSet<MirLocalId
         CheckFact::NegNoOverflow { operand, .. }
         | CheckFact::NonZero { divisor: operand, .. }
         | CheckFact::ShiftInRange { shift: operand, .. }
-        | CheckFact::InIntRange { value: operand, .. }
-        | CheckFact::Assert { cond: operand, .. } => collect_operand_locals(operand, out),
+        | CheckFact::InIntRange { value: operand, .. } => collect_operand_locals(operand, out),
+        CheckFact::Assert { cond, message, .. } => {
+            collect_operand_locals(cond, out);
+            for p in message {
+                if let proto_mir::MirPrintPart::Value { operand, .. } = p {
+                    collect_operand_locals(operand, out);
+                }
+            }
+        }
         CheckFact::InBounds { index, len } => {
             collect_operand_locals(index, out);
             collect_operand_locals(len, out);

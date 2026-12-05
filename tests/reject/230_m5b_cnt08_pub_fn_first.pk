@@ -1,0 +1,9 @@
+// error-line: 5
+// error-contains: `pub fn first` must require or check `xs.len > 0`
+// error-contains: fix │ assert(xs.len > 0)
+// error-contains: or │ if xs.len == 0 { return ... }
+pub fn first(xs: []int) -> int { return xs[0] }
+
+fn main() {
+    print("{first([1, 2])}")
+}

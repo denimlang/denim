@@ -21,14 +21,19 @@ impl FnBuilder<'_, '_> {
         let arg_spans: Vec<Span> = args.iter().map(|a| a.span).collect();
         let lowered_args = self.lower_call_args(callee, args, hir_fn);
         let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
-        self.emit(MirStmt::Call {
-            dest,
-            callee,
-            args: lowered_args,
-            arg_spans,
-            span,
-            line: self.current_line,
-        });
+        if !self.terminated {
+            self.emit_call_site_requirements(callee, None, &lowered_args, args, span, hir_fn);
+        }
+        if !self.terminated {
+            self.emit(MirStmt::Call {
+                dest,
+                callee,
+                args: lowered_args,
+                arg_spans,
+                span,
+                line: self.current_line,
+            });
+        }
         for loan_id in temp_loans.into_iter().rev() {
             self.emit(MirStmt::LoanEnd(loan_id));
         }
@@ -88,14 +93,26 @@ impl FnBuilder<'_, '_> {
         lowered_args.push(recv_op);
         lowered_args.extend(self.lower_call_args(fid, args, hir_fn));
         let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
-        self.emit(MirStmt::Call {
-            dest: None,
-            callee: fid,
-            args: lowered_args,
-            arg_spans,
-            span,
-            line: self.current_line,
-        });
+        if !self.terminated {
+            self.emit_call_site_requirements(
+                fid,
+                Some(&lowered_args[0]),
+                &lowered_args[1..],
+                args,
+                span,
+                hir_fn,
+            );
+        }
+        if !self.terminated {
+            self.emit(MirStmt::Call {
+                dest: None,
+                callee: fid,
+                args: lowered_args,
+                arg_spans,
+                span,
+                line: self.current_line,
+            });
+        }
         for loan_id in temp_loans.into_iter().rev() {
             self.emit(MirStmt::LoanEnd(loan_id));
         }
@@ -130,6 +147,17 @@ impl FnBuilder<'_, '_> {
         lowered_args.push(recv_op);
         lowered_args.extend(self.lower_call_args(fid, args, hir_fn));
         let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
+        if self.terminated {
+            return;
+        }
+        self.emit_call_site_requirements(
+            fid,
+            Some(&lowered_args[0]),
+            &lowered_args[1..],
+            args,
+            span,
+            hir_fn,
+        );
         if self.terminated {
             return;
         }

@@ -130,6 +130,80 @@ pub(crate) fn collect_unproved_error_diags(
         .collect()
 }
 
+pub(crate) fn collect_contract_error_diags(
+    summary: &ProofSummary,
+    mir: &MirModule,
+) -> Vec<SyntaxError> {
+    let mut diags = Vec::new();
+    for entry in &summary.entries {
+        if entry.statically_refuted {
+            diags.push(build_refuted_contract_diag(entry, mir));
+        } else if let Some(ref req) = entry.pub_missing_req {
+            let diag = SyntaxError::new(
+                format!(
+                    "`pub fn {}` must require or check `{}`",
+                    entry.fn_name, req.missing_fact
+                ),
+                entry.span,
+            )
+            .with_label("depends only on unchecked caller parameters")
+            .with_note(format!("fix: {}", req.require_code))
+            .with_note(format!("or: {}", req.handle_code));
+            diags.push(diag);
+        }
+    }
+    diags.sort_by_key(|e| (e.span.start, e.span.end));
+    diags
+}
+
+fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> SyntaxError {
+    let proto_mir::CheckFact::Assert { origin, .. } = &entry.fact else {
+        return SyntaxError::new("contract rule is always violated", entry.span);
+    };
+    match origin {
+        proto_mir::AssertOrigin::CalleePromise { promise_span } => {
+            let mut d = SyntaxError::new(
+                format!("`{}` breaks its promised return/exit rule", entry.fn_name),
+                entry.span,
+            );
+            if *promise_span != entry.span {
+                d = d.with_secondary(*promise_span, "promise declared here");
+            }
+            d
+        }
+        proto_mir::AssertOrigin::CallerReq { callee, req_span } => {
+            let cname = mir
+                .functions
+                .get(callee.0)
+                .map_or_else(|| "callee".to_string(), |f| f.display_name(&mir.structs, &mir.enums));
+            SyntaxError::new(
+                format!("call violates requirement of `{cname}`"),
+                entry.span,
+            )
+            .with_secondary(*req_span, "requirement declared here")
+        }
+        proto_mir::AssertOrigin::StructInvariant {
+            struct_id,
+            rule_span,
+        } => {
+            let sname = mir
+                .structs
+                .get(struct_id.0)
+                .map_or_else(|| "struct".to_string(), |s| s.name.clone());
+            SyntaxError::new(
+                format!("value violates rule on `{sname}`"),
+                entry.span,
+            )
+            .with_secondary(*rule_span, "rule declared here")
+        }
+        proto_mir::AssertOrigin::ElemRule { rule_span } => {
+            SyntaxError::new("element violates type rule", entry.span)
+                .with_secondary(*rule_span, "rule declared here")
+        }
+        _ => SyntaxError::new("contract rule is always violated", entry.span),
+    }
+}
+
 pub(crate) fn format_counts(counts: ProofCounts) -> String {
     let checks_word = if counts.total_checks == 1 {
         "check"
@@ -141,8 +215,13 @@ pub(crate) fn format_counts(counts: ProofCounts) -> String {
     } else {
         "run"
     };
+    let walks_suffix = match counts.runtime_walks_list {
+        0 => String::new(),
+        1 => " (1 walks a list)".to_string(),
+        n => format!(" ({n} walk a list)"),
+    };
     format!(
-        "{} {checks_word}, {} proved, {} {runs_word} at runtime",
+        "{} {checks_word}, {} proved, {} {runs_word} at runtime{walks_suffix}",
         counts.total_checks, counts.proved_checks, counts.runtime_checks
     )
 }

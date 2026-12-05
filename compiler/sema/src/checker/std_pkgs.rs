@@ -11,7 +11,7 @@ use crate::std_lib::StdPkg;
 use crate::types::{CapKind, ConstId, EnumId, FnId, IntKind, StdIntrinsic, StructId, Type};
 
 use super::Checker;
-use super::context::{FnContext, ParamSig};
+use super::context::{FnContext, ParamSig, TypeDefInfo};
 use super::expr::hir_error;
 
 /// Public items exported by a loaded package (`std.<pkg>` or manifest dependency).
@@ -21,6 +21,7 @@ pub(super) struct PkgExports {
     pub(super) structs: HashMap<String, StructId>,
     pub(super) enums: HashMap<String, EnumId>,
     pub(super) consts: HashMap<String, ConstId>,
+    pub(super) types: HashMap<String, TypeDefInfo>,
     pub(super) is_std: bool,
     pub(super) private_names: std::collections::HashSet<String>,
 }
@@ -51,6 +52,7 @@ impl<'a> Checker<'a> {
         let saved_source = self.source;
         let saved_structs = std::mem::take(&mut self.struct_map);
         let saved_enums = std::mem::take(&mut self.enum_map);
+        let saved_types = std::mem::take(&mut self.type_map);
         let saved_consts = std::mem::take(&mut self.const_map);
         let saved_globals = std::mem::take(&mut self.global_map);
         let saved_fns = std::mem::take(&mut self.fn_map);
@@ -113,6 +115,7 @@ impl<'a> Checker<'a> {
         self.source = saved_source;
         self.struct_map = saved_structs;
         self.enum_map = saved_enums;
+        self.type_map = saved_types;
         self.const_map = saved_consts;
         self.global_map = saved_globals;
         self.fn_map = saved_fns;
@@ -187,6 +190,8 @@ impl<'a> Checker<'a> {
             mode,
             name: name.to_string(),
             ty,
+            rule: None,
+            elem_rule: None,
             span,
         };
         let io_stream = || self.struct_map.get("Stream").copied().map_or(Type::Error, Type::Struct);

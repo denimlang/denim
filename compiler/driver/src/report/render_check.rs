@@ -113,7 +113,7 @@ pub(super) fn describe_fact(fact: &CheckFact, ctx: &ReportCtx<'_>) -> String {
             format!("{} in {}", fmt_operand(value, ctx), to.name())
         }
         CheckFact::Panic { .. } => "unreachable (panic)".to_string(),
-        CheckFact::Assert { cond, is_test } => {
+        CheckFact::Assert { cond, is_test, .. } => {
             if *is_test {
                 format!("test assert({})", fmt_operand(cond, ctx))
             } else {
@@ -179,21 +179,12 @@ pub(super) fn build_unproved_report(
             missing: None,
             fixes: Vec::new(),
         },
-        CheckFact::Assert { cond, is_test } => {
-            let (c_name, c_ok) = fmt_operand_report(cond, ctx);
-            let kw = if *is_test { "test assert" } else { "assert" };
-            let reason = if c_ok {
-                format!("`{kw}({c_name})` could not be proved")
-            } else {
-                format!("`{kw}` condition could not be proved")
-            };
-            UnprovedReport {
-                reason,
-                known: Vec::new(),
-                missing: c_ok.then_some(c_name),
-                fixes: Vec::new(),
-            }
-        }
+        CheckFact::Assert {
+            cond,
+            is_test,
+            message,
+            ..
+        } => report_assert_check(cond, *is_test, message, ctx),
         CheckFact::NotEqual { lhs, rhs } => {
             let (a_name, a_ok) = fmt_operand_report(lhs, ctx);
             let (b_name, b_ok) = fmt_operand_report(rhs, ctx);
@@ -312,6 +303,44 @@ fn report_overflow_check(
             }
         }
         _ => unreachable!(),
+    }
+}
+
+fn report_assert_check(
+    cond: &Operand,
+    is_test: bool,
+    message: &[proto_mir::MirPrintPart],
+    ctx: &ReportCtx<'_>,
+) -> UnprovedReport {
+    if let Some(proto_mir::MirPrintPart::Literal(lit)) = message.first() {
+        for (prefix, noun) in [
+            ("rule failed: ", "rule"),
+            ("requirement failed: ", "requirement"),
+            ("promise failed: ", "promise"),
+        ] {
+            if let Some(rest) = lit.strip_prefix(prefix) {
+                let rule_text = rest.split(" (").next().unwrap_or(rest).trim();
+                return UnprovedReport {
+                    reason: format!("{noun} `{rule_text}` could not be proved"),
+                    known: Vec::new(),
+                    missing: Some(rule_text.to_string()),
+                    fixes: Vec::new(),
+                };
+            }
+        }
+    }
+    let (c_name, c_ok) = fmt_operand_report(cond, ctx);
+    let kw = if is_test { "test assert" } else { "assert" };
+    let reason = if c_ok {
+        format!("`{kw}({c_name})` could not be proved")
+    } else {
+        format!("`{kw}` condition could not be proved")
+    };
+    UnprovedReport {
+        reason,
+        known: Vec::new(),
+        missing: c_ok.then_some(c_name),
+        fixes: Vec::new(),
     }
 }
 

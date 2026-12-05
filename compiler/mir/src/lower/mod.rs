@@ -4,6 +4,7 @@ mod builder;
 mod calls;
 mod closure;
 mod consts;
+mod contracts;
 mod control;
 mod expr;
 mod loops;
@@ -43,12 +44,14 @@ pub fn lower(file_name: impl Into<String>, source: &str, hir: &HirModule) -> Mir
     let mut extra_fns: Vec<MirFn> = Vec::new();
     let mut next_loan_id: u32 = 1;
 
+    let test_fn_ids: std::collections::HashSet<FnId> = hir.tests.iter().map(|t| t.fn_id).collect();
     let mut functions: Vec<MirFn> = hir
         .functions
         .iter()
         .map(|f| {
             let builder = FnBuilder::new(
                 f,
+                hir,
                 source,
                 &structs,
                 &enums,
@@ -58,7 +61,11 @@ pub fn lower(file_name: impl Into<String>, source: &str, hir: &HirModule) -> Mir
                 &mut extra_fns,
                 &mut next_loan_id,
             );
-            builder.lower_fn(f)
+            let mut mf = builder.lower_fn(f);
+            if test_fn_ids.contains(&f.id) {
+                mf.is_test = true;
+            }
+            mf
         })
         .collect();
 
@@ -196,6 +203,7 @@ fn lower_globals(
         let init_fn = lower_global_init_fn(
             init_fn_id,
             g,
+            hir,
             source,
             structs,
             enums,
@@ -221,6 +229,7 @@ fn lower_globals(
 fn lower_global_init_fn(
     id: FnId,
     g: &HirGlobal,
+    hir: &HirModule,
     source: &str,
     structs: &[MirStruct],
     enums: &[MirEnum],
@@ -239,6 +248,8 @@ fn lower_global_init_fn(
         receiver: None,
         params: Vec::new(),
         return_type: g.ty.clone(),
+        return_rule: None,
+        top_stmt_count: 0,
         locals: Vec::new(),
         body: HirBlock {
             stmts: vec![HirStmt {
@@ -251,6 +262,7 @@ fn lower_global_init_fn(
     };
     let builder = FnBuilder::new(
         &dummy_fn,
+        hir,
         source,
         structs,
         enums,

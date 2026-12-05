@@ -241,6 +241,15 @@ impl<'a> Checker<'a> {
         for f in functions {
             self.check_block_assert_callees(&f.body, &impure);
         }
+        // Check struct-level `assert(...)` / `test assert(...)` invariants (`CNT-06`).
+        let inv_exprs: Vec<HirExpr> = self
+            .struct_defs
+            .iter()
+            .flat_map(|s| s.invariants.iter().map(|i| i.cond.clone()))
+            .collect();
+        for cond in &inv_exprs {
+            self.check_expr_assert_callees(cond, &impure);
+        }
     }
 
     fn scan_block_impurity(blk: &HirBlock, is_impure: &mut bool, called: &mut Vec<FnId>) {

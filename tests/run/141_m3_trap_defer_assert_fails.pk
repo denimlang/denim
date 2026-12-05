@@ -1,5 +1,5 @@
 // trap: 141_m3_trap_defer_assert_fails.pk:5
-// trap-contains: assertion failed
+// trap-contains: promise failed: x > old
 fn bad_post(mut x: int) {
     old := x
     defer assert(x > old)

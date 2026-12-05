@@ -155,7 +155,11 @@ fn compile_tests_to_c(
             .collect();
         return Err(target.source_map.render_errors(&errs, short_mode));
     }
-    let _ = proto_prove::prove_module(&mut mir);
+    let summary = proto_prove::prove_module(&mut mir);
+    let contract_errors = crate::report::collect_contract_error_diags(&summary, &mir);
+    if !contract_errors.is_empty() {
+        return Err(target.source_map.render_errors(&contract_errors, short_mode));
+    }
     let test_opts = proto_lower::LowerOptions {
         is_test_build: true,
     };

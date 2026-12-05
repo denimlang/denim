@@ -207,8 +207,30 @@ impl FnBuilder<'_, '_> {
                 ..
             } => {
                 let src = self.lower_place(expr, hir_fn);
-                let op = self.operand_for_move(src);
-                self.emit_assign(dest, Rvalue::Use(op));
+                let op = self.operand_for_move(src.clone());
+                self.emit_assign(dest.clone(), Rvalue::Use(op));
+                if let HirExprKind::Index { object, .. } = &expr.kind
+                    && let Some(erule) = self.expr_elem_rule(object, hir_fn)
+                {
+                    let dty = dest.ty.clone();
+                    self.emit_elem_rule_assume(Operand::Copy(dest), &dty, &erule, hir_fn);
+                } else if !self.in_contract_emit
+                    && let HirExprKind::Field {
+                        object,
+                        field: HirField::StructField(_),
+                    } = &expr.kind
+                    && let proto_sema::Type::Struct(sid) = object.ty
+                    && self.hir_mod.structs.get(sid.0).is_some_and(|s| s.has_rules)
+                    && !(matches!(object.kind, HirExprKind::SelfRef)
+                        && hir_fn.owner == Some(proto_sema::TypeOwner::Struct(sid))
+                        && hir_fn.vis == proto_sema::Visibility::Private
+                        && hir_fn.receiver.is_some_and(|r| r.mutable))
+                {
+                    let mut obj_place = src;
+                    let _ = obj_place.projections.pop();
+                    obj_place.ty = MirType::Struct(sid);
+                    self.emit_struct_field_assumes(sid, &obj_place, hir_fn);
+                }
             }
             HirExprKind::Field {
                 object,
@@ -410,7 +432,7 @@ impl FnBuilder<'_, '_> {
                 };
                 self.emit_assign(dest, Rvalue::ListToView { place, elem_ty });
             }
-            HirExprKind::ListZero { elem } => self.emit_assign(
+            HirExprKind::ListZero { elem, .. } => self.emit_assign(
                 dest,
                 Rvalue::ListZero {
                     elem_ty: lower_type(elem),
@@ -497,15 +519,28 @@ impl FnBuilder<'_, '_> {
     fn lower_aggregate_expr(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
         match &expr.kind {
             HirExprKind::ArrayLit(elems) => self.lower_array_lit(elems, dest, hir_fn),
-            HirExprKind::ArrayZero { len, elem } => self.emit_assign(
-                dest,
-                Rvalue::ArrayZero {
-                    len: *len,
-                    elem_ty: lower_type(elem),
-                },
-            ),
+            HirExprKind::ArrayZero {
+                len,
+                elem,
+                elem_rule,
+            } => {
+                let elem_ty = lower_type(elem);
+                if let Some(erule) = elem_rule
+                    && *len > 0
+                    && let Some(k) = elem_ty.as_int()
+                {
+                    self.emit_elem_rule_check_single(
+                        &Operand::ConstInt(0, k),
+                        &elem_ty,
+                        erule,
+                        expr.span,
+                        hir_fn,
+                    );
+                }
+                self.emit_assign(dest, Rvalue::ArrayZero { len: *len, elem_ty });
+            }
             HirExprKind::StructLit { struct_id, fields } => {
-                self.lower_struct_lit(*struct_id, fields, dest, hir_fn);
+                self.lower_struct_lit(*struct_id, fields, dest, expr.span, hir_fn);
             }
             HirExprKind::EnumVariant {
                 enum_id,
@@ -629,6 +664,7 @@ impl FnBuilder<'_, '_> {
         struct_id: StructId,
         fields: &[(usize, HirExpr)],
         dest: Place,
+        span: Span,
         hir_fn: &HirFn,
     ) {
         let mut lowered = Vec::with_capacity(fields.len());
@@ -645,12 +681,15 @@ impl FnBuilder<'_, '_> {
             lowered.push((*idx, op));
         }
         self.emit_assign(
-            dest,
+            dest.clone(),
             Rvalue::StructLit {
                 struct_id,
                 fields: lowered,
             },
         );
+        if !self.terminated {
+            self.emit_struct_checks_for_place(struct_id, &dest, None, Some(fields), span, hir_fn);
+        }
     }
 
     fn lower_enum_variant(

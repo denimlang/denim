@@ -24,6 +24,11 @@ impl FnBuilder<'_, '_> {
                 self.emit_ref_cow_if_needed(&place);
                 let elem_ty = list_elem_ty(&place.ty);
                 let val = self.lower_expr_move(&args[0].value, hir_fn);
+                if !self.terminated
+                    && let Some(erule) = self.expr_elem_rule(receiver, hir_fn)
+                {
+                    self.emit_elem_rule_check_single(&val, &elem_ty, &erule, span, hir_fn);
+                }
                 if !self.terminated {
                     self.emit(MirStmt::ListPush {
                         place,
@@ -95,21 +100,38 @@ impl FnBuilder<'_, '_> {
                 true
             }
             HirMethod::LockSet => {
-                let place = self.lower_place(receiver, hir_fn);
-                let inner_ty = lock_inner_ty(&place.ty);
-                let value = self.lower_expr_move(&args[0].value, hir_fn);
-                if !self.terminated {
-                    self.emit(MirStmt::LockSet {
-                        place,
-                        inner_ty,
-                        value,
-                        span,
-                        line: self.current_line,
-                    });
-                }
+                self.lower_lock_set(receiver, args, span, hir_fn);
                 true
             }
             _ => false,
+        }
+    }
+
+    fn lower_lock_set(
+        &mut self,
+        receiver: &HirExpr,
+        args: &[HirCallArg],
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        let place = self.lower_place(receiver, hir_fn);
+        let inner_ty = lock_inner_ty(&place.ty);
+        let value = self.lower_expr_move(&args[0].value, hir_fn);
+        if !self.terminated
+            && let MirType::Struct(sid) = inner_ty
+            && self.hir_mod.structs.get(sid.0).is_some_and(|s| s.has_rules)
+            && let crate::ir::Operand::Copy(ref vp) | crate::ir::Operand::Move(ref vp) = value
+        {
+            self.emit_struct_checks_for_place(sid, vp, None, None, span, hir_fn);
+        }
+        if !self.terminated {
+            self.emit(MirStmt::LockSet {
+                place,
+                inner_ty,
+                value,
+                span,
+                line: self.current_line,
+            });
         }
     }
 
@@ -175,6 +197,17 @@ impl FnBuilder<'_, '_> {
                 let elem_ty = list_elem_ty(&place.ty);
                 let err_enum = result_err_enum(&dest.ty);
                 let value = self.lower_expr_move(&args[0].value, hir_fn);
+                if !self.terminated
+                    && let Some(erule) = self.expr_elem_rule(receiver, hir_fn)
+                {
+                    self.emit_elem_rule_check_single(
+                        &value,
+                        &elem_ty,
+                        &erule,
+                        self.current_span,
+                        hir_fn,
+                    );
+                }
                 if !self.terminated {
                     self.emit_assign(
                         dest,
@@ -347,6 +380,13 @@ impl FnBuilder<'_, '_> {
                 let place = self.lower_place(receiver, hir_fn);
                 let inner_ty = lock_inner_ty(&place.ty);
                 let value = self.lower_expr_move(&args[0].value, hir_fn);
+                if !self.terminated
+                    && let MirType::Struct(sid) = inner_ty
+                    && self.hir_mod.structs.get(sid.0).is_some_and(|s| s.has_rules)
+                    && let crate::ir::Operand::Copy(ref vp) | crate::ir::Operand::Move(ref vp) = value
+                {
+                    self.emit_struct_checks_for_place(sid, vp, None, None, self.current_span, hir_fn);
+                }
                 if !self.terminated {
                     self.emit_assign(
                         dest,

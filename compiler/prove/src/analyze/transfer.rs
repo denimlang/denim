@@ -59,7 +59,7 @@ pub fn transfer_stmt(
             }
             // Plain `assert(cond)` is always checked, so refine `state` assuming `cond` holds.
             // `test assert(cond)` is NEVER assumed as a fact (soundness rule).
-            if let CheckFact::Assert { cond, is_test } = fact.as_ref() {
+            if let CheckFact::Assert { cond, is_test, .. } = fact.as_ref() {
                 if !*is_test {
                     let prev = std::mem::replace(state, AbsState::Bottom);
                     *state = split_branch(prev, cond, *line, env).0;

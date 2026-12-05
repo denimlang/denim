@@ -2,7 +2,8 @@
 
 use crate::ast::{
     ConstDecl, EnumDecl, EnumVariant, EnumVariantField, FnDecl, GlobalDecl, ImplBlock, Item, Param,
-    ParamMode, Receiver, SourceFile, StructDecl, StructField, TestDecl, UseDecl, Visibility,
+    ParamMode, Receiver, SourceFile, StructDecl, StructField, StructRule, TestDecl, TypeDecl,
+    UseDecl, Visibility,
 };
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
@@ -97,6 +98,7 @@ impl Parser<'_> {
             }
             TokenKind::Const => self.parse_const_decl(vis, vis_span).map(Item::Const),
             TokenKind::Mut => self.parse_global_decl(vis, vis_span).map(Item::Global),
+            TokenKind::Type => self.parse_type_decl(vis, vis_span).map(Item::Type),
             TokenKind::Ident(s) if s == "test" => {
                 if let Some(ps) = vis_span {
                     self.push_error(
@@ -113,6 +115,21 @@ impl Parser<'_> {
                 None
             }
         }
+    }
+
+    fn parse_type_decl(&mut self, vis: Visibility, vis_span: Option<Span>) -> Option<TypeDecl> {
+        let kw = self.expect(&TokenKind::Type, "`type`")?;
+        let start = vis_span.map_or(kw.start, |s| s.start);
+        let name = self.expect_ident("a type name after `type`")?;
+        self.expect(&TokenKind::Eq, "`=` after type name")?;
+        let ty = self.parse_type()?;
+        let span = Span::new(start, ty.span.end);
+        Some(TypeDecl {
+            vis,
+            name,
+            ty,
+            span,
+        })
     }
 
     fn parse_test_decl(&mut self) -> Option<TestDecl> {
@@ -361,24 +378,8 @@ impl Parser<'_> {
             ) {
                 break;
             }
-            if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "assert")
-                && matches!(self.peek_kind_at(1), TokenKind::LParen)
-            {
-                self.pos += 1;
-                let lparen = self.expect(&TokenKind::LParen, "`(` after `assert`")?;
-                if let Some(cond) = self.parse_expr_bp(0, true) {
-                    rules.push(cond);
-                }
-                let _ = self.expect_closing(
-                    &TokenKind::RParen,
-                    "`(`",
-                    "`)`",
-                    lparen,
-                    "`assert(` opened here",
-                );
-                if self.eat_span(&TokenKind::Comma).is_some() || self.at(&TokenKind::Newline) {
-                    self.skip_newlines();
-                }
+            if let Some(rule) = self.try_parse_struct_rule() {
+                rules.push(rule);
                 continue;
             }
             let field_start = self.current().span.start;
@@ -442,6 +443,38 @@ impl Parser<'_> {
             fields,
             rules,
             span: Span::new(start, rbrace.end),
+        })
+    }
+
+    fn try_parse_struct_rule(&mut self) -> Option<StructRule> {
+        let is_test_assert = matches!(self.peek_kind(), TokenKind::Ident(s) if s == "test")
+            && matches!(self.peek_kind_at(1), TokenKind::Ident(s) if s == "assert")
+            && matches!(self.peek_kind_at(2), TokenKind::LParen);
+        let is_plain_assert = matches!(self.peek_kind(), TokenKind::Ident(s) if s == "assert")
+            && matches!(self.peek_kind_at(1), TokenKind::LParen);
+        if !is_test_assert && !is_plain_assert {
+            return None;
+        }
+        let rule_start = self.current().span.start;
+        self.pos += if is_test_assert { 2 } else { 1 };
+        let lparen = self.expect(&TokenKind::LParen, "`(` after `assert`")?;
+        let cond = self.parse_expr_bp(0, true);
+        let rparen = self.expect_closing(
+            &TokenKind::RParen,
+            "`(`",
+            "`)`",
+            lparen,
+            "`assert(` opened here",
+        );
+        if self.eat_span(&TokenKind::Comma).is_some() || self.at(&TokenKind::Newline) {
+            self.skip_newlines();
+        }
+        let cond = cond?;
+        let rule_end = rparen.map_or(cond.span.end, |r| r.end);
+        Some(StructRule {
+            is_test: is_test_assert,
+            cond,
+            span: Span::new(rule_start, rule_end),
         })
     }
 

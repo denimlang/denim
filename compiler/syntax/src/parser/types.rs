@@ -1,6 +1,9 @@
 //! Type expression parsing.
 
-use crate::ast::{FnType, FnTypeParam, GenericType, ParamMode, QualifiedType, TypeExpr, TypeKind};
+use crate::ast::{
+    BinaryOp, ExprKind, FnType, FnTypeParam, GenericType, ParamMode, QualifiedType, TypeExpr,
+    TypeKind, TypeRule, TypeRuleKind,
+};
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
 
@@ -38,59 +41,73 @@ impl Parser<'_> {
             _ => self.parse_special_type(),
         };
 
-        let result = result.map(|ty| self.check_unbuilt_type_rule(ty));
+        let result = result.map(|ty| self.parse_type_rule(ty));
         self.leave_nesting();
         result
     }
 
-    /// Detects decided-but-unbuilt rules in types (`int in 0..10`, `int >= lo`, M5 `CNT-02`)
-    /// and skips the rule tail cleanly so the surrounding declaration still parses.
+    /// Parses an optional inline rule on a type (`int in 0..10`, `int in lo..=hi`, `int >= lo`; `CNT-02`).
     #[inline(never)]
-    fn check_unbuilt_type_rule(&mut self, ty: TypeExpr) -> TypeExpr {
-        let starts_rule = matches!(
-            self.peek_kind(),
-            TokenKind::In
-                | TokenKind::Lt
-                | TokenKind::LtEq
-                | TokenKind::Gt
-                | TokenKind::GtEq
-                | TokenKind::EqEq
-                | TokenKind::BangEq
-        );
-        if !starts_rule {
+    fn parse_type_rule(&mut self, ty: TypeExpr) -> TypeExpr {
+        if let Some(in_span) = self.eat_span(&TokenKind::In) {
+            let Some(range_expr) = self.parse_expr_bp(0, false) else {
+                return ty;
+            };
+            let rule_span = Span::new(in_span.start, range_expr.span.end);
+            if let ExprKind::Range {
+                start: Some(lo),
+                end: Some(hi),
+                inclusive,
+            } = range_expr.kind
+            {
+                let full_span = Span::new(ty.span.start, rule_span.end);
+                return TypeExpr {
+                    kind: TypeKind::Ruled {
+                        base: Box::new(ty),
+                        rule: Box::new(TypeRule {
+                            kind: TypeRuleKind::Range { lo, hi, inclusive },
+                            span: rule_span,
+                        }),
+                    },
+                    span: full_span,
+                };
+            }
+            self.push_error(
+                SyntaxError::new("expected a bounded range after `in` in type rule", rule_span)
+                    .with_fix("write `in lo..hi` or `in lo..=hi`"),
+            );
             return ty;
         }
-        let mut rule_end = self.advance_span().end;
-        let mut depth = 0usize;
-        while !self.at_eof() {
-            match self.peek_kind() {
-                TokenKind::LParen | TokenKind::LBracket => {
-                    depth += 1;
-                    rule_end = self.advance_span().end;
-                }
-                TokenKind::RParen | TokenKind::RBracket => {
-                    if depth == 0 {
-                        break;
-                    }
-                    depth -= 1;
-                    rule_end = self.advance_span().end;
-                }
-                TokenKind::Comma | TokenKind::LBrace | TokenKind::RBrace | TokenKind::Newline
-                    if depth == 0 =>
-                {
-                    break;
-                }
-                _ => {
-                    rule_end = self.advance_span().end;
-                }
-            }
+        let cmp_op = match self.peek_kind() {
+            TokenKind::Lt => Some(BinaryOp::Lt),
+            TokenKind::LtEq => Some(BinaryOp::LtEq),
+            TokenKind::Gt => Some(BinaryOp::Gt),
+            TokenKind::GtEq => Some(BinaryOp::GtEq),
+            TokenKind::EqEq => Some(BinaryOp::Eq),
+            TokenKind::BangEq => Some(BinaryOp::NotEq),
+            _ => None,
+        };
+        if let Some(op) = cmp_op {
+            let op_span = self.advance_span();
+            let Some(rhs) = self.parse_expr_bp(0, false) else {
+                return ty;
+            };
+            let rule_span = Span::new(op_span.start, rhs.span.end);
+            let full_span = Span::new(ty.span.start, rule_span.end);
+            return TypeExpr {
+                kind: TypeKind::Ruled {
+                    base: Box::new(ty),
+                    rule: Box::new(TypeRule {
+                        kind: TypeRuleKind::Cmp {
+                            op,
+                            rhs: Box::new(rhs),
+                        },
+                        span: rule_span,
+                    }),
+                },
+                span: full_span,
+            };
         }
-        let full_span = Span::new(ty.span.start, rule_end);
-        let text = self.slice(full_span).trim().to_string();
-        self.push_error(SyntaxError::new(
-            format!("`{text}` is not built yet (M5, CNT-02)"),
-            full_span,
-        ));
         ty
     }
 

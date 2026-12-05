@@ -1,13 +1,13 @@
 //! Statement lowering (`:=`, assignments, `if`, `with`, `defer`, `assert`, `return`, jumps).
 
 use proto_sema::hir::{
-    HirBlock, HirExpr, HirExprKind, HirFn, HirIfBranch, HirMethod, HirStmt, HirStmtKind,
+    HirBlock, HirExpr, HirExprKind, HirField, HirFn, HirIfBranch, HirMethod, HirStmt, HirStmtKind,
 };
-use proto_sema::{AssignOp, LocalId, ParamMode, Span};
+use proto_sema::{AssignOp, LocalId, ParamMode, Span, Type, TypeOwner, Visibility};
 
 use crate::ir::{
-    CheckFact, CheckKind, LoanKind, MirLocalId, MirStmt, MirType, Operand, Place, Rvalue,
-    Terminator,
+    AssertOrigin, BlockId, CheckFact, CheckKind, LoanKind, MirLocalId, MirPrintPart, MirStmt,
+    MirType, Operand, Place, Rvalue, Terminator,
 };
 
 use super::places::{assign_to_binary, expr_may_mutate};
@@ -70,7 +70,7 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    fn lower_local_decl(&mut self, local: LocalId, value: &HirExpr, hir_fn: &HirFn) {
+    pub(super) fn lower_local_decl(&mut self, local: LocalId, value: &HirExpr, hir_fn: &HirFn) {
         let info = &hir_fn.locals[local.0];
         let ty = lower_type(&info.ty);
         if info.name == "_" {
@@ -129,21 +129,71 @@ impl FnBuilder<'_, '_> {
         }
         self.emit_ref_cow_if_needed(&place);
         if op == AssignOp::Assign {
-            self.lower_expr_into(value, place, hir_fn);
-            return;
-        }
-        let bin_op = assign_to_binary(op);
-        let lhs = if expr_may_mutate(value) {
-            self.snapshot_place_to_temp(place.clone())
+            self.lower_expr_into(value, place.clone(), hir_fn);
         } else {
-            Operand::Copy(place.clone())
-        };
-        let rhs = self.lower_expr_operand(value, hir_fn);
-        if self.terminated {
-            return;
+            let bin_op = assign_to_binary(op);
+            let lhs = if expr_may_mutate(value) {
+                self.snapshot_place_to_temp(place.clone())
+            } else {
+                Operand::Copy(place.clone())
+            };
+            let rhs = self.lower_expr_operand(value, hir_fn);
+            if self.terminated {
+                return;
+            }
+            let ty = place.ty.clone();
+            self.emit_checked_binary(place.clone(), bin_op, lhs, rhs, ty, span);
         }
-        let ty = place.ty.clone();
-        self.emit_checked_binary(place, bin_op, lhs, rhs, ty, span);
+        if !self.terminated {
+            self.emit_post_assign_contract_checks(target, &place, span, hir_fn);
+        }
+    }
+
+    fn emit_post_assign_contract_checks(
+        &mut self,
+        target: &HirExpr,
+        place: &Place,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        // Element rule check on indexed write `xs[i] = val` (O(1); `CNT-02`).
+        if let HirExprKind::Index { object, .. } = &target.kind
+            && let Some(erule) = self.expr_elem_rule(object, hir_fn)
+        {
+            self.emit_elem_rule_check_single(
+                &Operand::Copy(place.clone()),
+                &place.ty,
+                &erule,
+                span,
+                hir_fn,
+            );
+        }
+        // Incremental struct invariant re-check on field write `s.f = val` (`CNT-06`).
+        // Private `mut self` methods may temporarily break & restore `self`; `pub mut self` checks on exit.
+        if let HirExprKind::Field {
+            object,
+            field: HirField::StructField(f_idx),
+        } = &target.kind
+            && let Type::Struct(sid) = object.ty
+            && self.hir_mod.structs.get(sid.0).is_some_and(|s| s.has_rules)
+        {
+            let is_self_in_method = matches!(object.kind, HirExprKind::SelfRef)
+                && hir_fn.owner == Some(TypeOwner::Struct(sid))
+                && (hir_fn.vis == Visibility::Private || hir_fn.receiver.is_some_and(|r| r.mutable));
+            if !is_self_in_method {
+                let mut struct_place = place.clone();
+                let _ = struct_place.projections.pop();
+                struct_place.ty = MirType::Struct(sid);
+                self.emit_struct_checks_for_place(
+                    sid,
+                    &struct_place,
+                    Some(&[*f_idx]),
+                    None,
+                    span,
+                    hir_fn,
+                );
+            }
+        }
     }
 
     fn lower_if_stmt(
@@ -463,6 +513,92 @@ impl FnBuilder<'_, '_> {
         self.pop_and_run_scope(hir_fn);
     }
 
+    pub(super) fn lower_promise_defer_block(&mut self, block: &HirBlock, hir_fn: &HirFn) {
+        for stmt in &block.stmts {
+            if self.terminated {
+                break;
+            }
+            if let HirStmtKind::Assert {
+                is_test: false,
+                cond,
+            } = &stmt.kind
+            {
+                self.current_line = self.line_index.line_of(stmt.span.start);
+                self.current_span = stmt.span;
+                let cond_op = self.lower_expr_operand(cond, hir_fn);
+                if !self.terminated {
+                    let cond_text = self
+                        .source
+                        .get(cond.span.start..cond.span.end)
+                        .unwrap_or("promise")
+                        .trim();
+                    self.emit_check(
+                        CheckKind::Assert,
+                        stmt.span,
+                        CheckFact::Assert {
+                            cond: cond_op,
+                            is_test: false,
+                            message: vec![MirPrintPart::Literal(format!(
+                                "promise failed: {cond_text}"
+                            ))],
+                            walks_list: false,
+                            origin: AssertOrigin::CalleePromise {
+                                promise_span: stmt.span,
+                            },
+                        },
+                    );
+                }
+            } else {
+                self.lower_stmt(stmt, hir_fn);
+            }
+        }
+    }
+
+    /// Lowers a loop body, tagging leading non-test `assert(...)` statements as `LoopInvariant` (`CNT-09`).
+    pub(super) fn lower_loop_body_with_invariants(
+        &mut self,
+        body: &HirBlock,
+        header_bb: BlockId,
+        hir_fn: &HirFn,
+    ) {
+        self.defer_scopes.push(DeferScope {
+            cleanups: Vec::new(),
+        });
+        let mut in_leading_asserts = true;
+        for stmt in &body.stmts {
+            if self.terminated {
+                break;
+            }
+            if in_leading_asserts
+                && let HirStmtKind::Assert {
+                    is_test: false,
+                    cond,
+                } = &stmt.kind
+            {
+                self.current_line = self.line_index.line_of(stmt.span.start);
+                self.current_span = stmt.span;
+                let cond_op = self.lower_expr_operand(cond, hir_fn);
+                if !self.terminated {
+                    self.emit_check(
+                        CheckKind::Assert,
+                        stmt.span,
+                        CheckFact::Assert {
+                            cond: cond_op,
+                            is_test: false,
+                            message: Vec::new(),
+                            walks_list: false,
+                            origin: AssertOrigin::LoopInvariant { header_bb },
+                        },
+                    );
+                }
+                continue;
+            }
+            in_leading_asserts = false;
+            self.lower_stmt(stmt, hir_fn);
+        }
+        self.pop_and_run_scope(hir_fn);
+    }
+
     fn lower_assert_stmt(&mut self, is_test: bool, cond: &HirExpr, span: Span, hir_fn: &HirFn) {
         if is_test {
             let test_entry_bb = self.new_block();
@@ -477,6 +613,9 @@ impl FnBuilder<'_, '_> {
                     CheckFact::Assert {
                         cond: cond_op,
                         is_test: true,
+                        message: Vec::new(),
+                        walks_list: false,
+                        origin: AssertOrigin::Body,
                     },
                 );
                 self.terminate(Terminator::Goto(after_bb));
@@ -492,6 +631,9 @@ impl FnBuilder<'_, '_> {
                     CheckFact::Assert {
                         cond: cond_op,
                         is_test: false,
+                        message: Vec::new(),
+                        walks_list: false,
+                        origin: AssertOrigin::Body,
                     },
                 );
             }
@@ -499,7 +641,14 @@ impl FnBuilder<'_, '_> {
     }
 
     fn lower_return_stmt(&mut self, opt_expr: Option<&HirExpr>, hir_fn: &HirFn) {
+        let ret_span = self.current_span;
         let mut op = opt_expr.map(|e| self.lower_expr_move(e, hir_fn));
+        if !self.terminated
+            && let Some(ref ret_op) = op
+            && hir_fn.return_rule.is_some()
+        {
+            self.emit_return_rule_check(ret_op, opt_expr, ret_span, hir_fn);
+        }
         if !self.terminated && self.has_any_cleanups() {
             // Evaluate and move return value BEFORE running defers/drops so defer
             // mutations or destructors cannot overwrite or free the returned value.

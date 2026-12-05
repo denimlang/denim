@@ -94,6 +94,7 @@ fn collect_item_edits(source: &str, item: &Item, edits: &mut Vec<Edit>) {
             }
             collect_expr_edits(source, &g.value, edits);
         }
+        Item::Type(t) => collect_type_edits(source, &t.ty, edits),
         Item::Test(t) => collect_block_edits(source, &t.body, edits),
     }
 }
@@ -139,6 +140,18 @@ fn collect_type_edits(source: &str, ty: &TypeExpr, edits: &mut Vec<Edit>) {
             }
             if let Some(ret) = &ft.return_type {
                 collect_type_edits(source, ret, edits);
+            }
+        }
+        TypeKind::Ruled { base, rule } => {
+            collect_type_edits(source, base, edits);
+            match &rule.kind {
+                crate::ast::TypeRuleKind::Range { lo, hi, .. } => {
+                    collect_expr_edits(source, lo, edits);
+                    collect_expr_edits(source, hi, edits);
+                }
+                crate::ast::TypeRuleKind::Cmp { rhs, .. } => {
+                    collect_expr_edits(source, rhs, edits);
+                }
             }
         }
     }

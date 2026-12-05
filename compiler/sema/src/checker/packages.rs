@@ -119,6 +119,7 @@ impl<'a> Checker<'a> {
         self.check_ref_leak_cycles();
         self.check_storable_container_fields();
         self.check_impure_asserts(&all_functions);
+        self.compute_struct_invariant_walks_list(&all_functions);
         let allocating_fns = self.check_alloc_none_blocks(&all_functions);
         if options.oom_error {
             self.check_oom_error_mode(&all_functions);
@@ -169,6 +170,12 @@ impl<'a> Checker<'a> {
             self.eval_const_decl_int(idx, &decls.consts, &mut const_eval_state);
         }
 
+        // Pass 2a.5: Resolve `type Name = T [rule]` definitions so structs/fns can use them.
+        for &(f_idx, decl) in &decls.types {
+            self.activate_file(&file_imports, f_idx);
+            self.resolve_type_decl(decl);
+        }
+
         // Pass 2b: Resolve struct fields and enum variants, then refresh copy/drop flags.
         for &(f_idx, sid, decl) in &decls.structs {
             self.activate_file(&file_imports, f_idx);
@@ -202,6 +209,13 @@ impl<'a> Checker<'a> {
             all_globals.push(self.check_global_decl(gid, decl));
         }
 
+        // Pass 2g: Resolve struct field rules and struct `assert(...)` invariants now that
+        // all fields, consts, and function signatures are known.
+        for &(f_idx, sid, decl) in &decls.structs {
+            self.activate_file(&file_imports, f_idx);
+            self.resolve_struct_contracts(sid, decl);
+        }
+
         // Pass 3: Check function and method bodies (in callee-first order so `Result[T, _]`
         // error sets are populated before callers propagate or `switch` on them).
         let pkg_fns: Vec<_> = decls.free_fns.iter().copied().chain(method_ast).collect();
@@ -229,7 +243,7 @@ impl<'a> Checker<'a> {
 
         self.report_unused_package_imports(&use_records, is_test_build && pkg.is_root);
         if let Some(ref pkg_name) = pkg.name {
-            let exports = Self::build_exports(&decls);
+            let exports = self.build_exports(&decls);
             self.compiled_pkg_exports.insert(pkg_name.clone(), exports);
         }
     }
@@ -237,6 +251,7 @@ impl<'a> Checker<'a> {
     fn begin_package(&mut self, pkg: &PackageInput) {
         self.struct_map.clear();
         self.enum_map.clear();
+        self.type_map.clear();
         self.const_map.clear();
         self.global_map.clear();
         self.fn_map.clear();
@@ -474,6 +489,7 @@ impl<'a> Checker<'a> {
             receiver: None,
             params: Vec::new(),
             return_type: ret_ty.clone(),
+            return_rule: None,
             span: t.span,
         });
 
@@ -521,6 +537,8 @@ impl<'a> Checker<'a> {
             receiver: None,
             params: Vec::new(),
             return_type: ret_ty,
+            return_rule: None,
+            top_stmt_count: 0,
             locals: ctx.locals,
             body,
             span: t.span,
@@ -547,7 +565,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn build_exports(decls: &super::decls::CollectedDecls<'_>) -> PkgExports {
+    fn build_exports(&self, decls: &super::decls::CollectedDecls<'_>) -> PkgExports {
         let mut exports = PkgExports::default();
         for &(_, sid, decl) in &decls.structs {
             if decl.vis == Visibility::Pub {
@@ -559,6 +577,15 @@ impl<'a> Checker<'a> {
         for &(_, eid, decl) in &decls.enums {
             if decl.vis == Visibility::Pub {
                 exports.enums.insert(decl.name.name.clone(), eid);
+            } else {
+                exports.private_names.insert(decl.name.name.clone());
+            }
+        }
+        for &(_, decl) in &decls.types {
+            if decl.vis == Visibility::Pub
+                && let Some(td) = self.type_map.get(&decl.name.name)
+            {
+                exports.types.insert(decl.name.name.clone(), td.clone());
             } else {
                 exports.private_names.insert(decl.name.name.clone());
             }

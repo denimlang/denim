@@ -5,11 +5,13 @@ mod aggregate;
 mod branch;
 mod env;
 mod int_assign;
+mod invariants;
+mod pub_req;
 mod transfer;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use proto_mir::{BlockId, MirFn, MirLocalId, MirModule, MirStmt, Terminator};
+use proto_mir::{AssertOrigin, BlockId, CheckFact, MirFn, MirLocalId, MirModule, MirStmt, Terminator};
 
 use crate::CheckReportEntry;
 use crate::check::{check_fact, collect_unproved_evidence};
@@ -68,6 +70,14 @@ pub fn analyze_fn(
 
     if !loop_headers.is_empty() {
         in_states = run_certified_narrowing(func, &entry_state, in_states, &live, &env, summaries);
+        in_states = invariants::refine_with_loop_invariants(
+            func,
+            &entry_state,
+            in_states,
+            &live,
+            &env,
+            summaries,
+        );
     }
 
     let needs = collect_unproved_param_needs(func, &in_states, &env, summaries);
@@ -227,9 +237,11 @@ pub fn discharge_fn(
     }
 
     let env = build_fn_env(module, func);
+    let untouched_params = pub_req::compute_untouched_params(func, &env);
+    let param_len_temps = pub_req::collect_param_len_temps(func);
 
     // Phase 3: Discharge checks and collect report entries.
-    let mut decisions: Vec<(usize, usize, bool, CheckReportEntry)> = Vec::new();
+    let mut decisions: Vec<(usize, usize, bool, Option<CheckReportEntry>)> = Vec::new();
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         let mut state = in_states[bb_idx].clone();
         for (stmt_idx, stmt) in bb.stmts.iter().enumerate() {
@@ -241,17 +253,56 @@ pub fn discharge_fn(
                 ..
             } = stmt
             {
+                if matches!(
+                    fact.as_ref(),
+                    CheckFact::Assert {
+                        origin: AssertOrigin::EntryAssume,
+                        ..
+                    }
+                ) {
+                    // Prover-only assumption (never runs at runtime, never counted in ProofCounts).
+                    decisions.push((bb_idx, stmt_idx, true, None));
+                    transfer_stmt(&mut state, stmt, &env, summaries);
+                    continue;
+                }
                 let proved = check_fact(&state, fact, &env);
                 let evidence = if proved {
                     None
                 } else {
                     collect_unproved_evidence(&state, fact, &env)
                 };
+                let (walks_list, statically_refuted) = match fact.as_ref() {
+                    CheckFact::Assert {
+                        cond,
+                        is_test: false,
+                        walks_list,
+                        origin,
+                        ..
+                    } => {
+                        let refutable_origin = matches!(
+                            origin,
+                            AssertOrigin::CalleePromise { .. }
+                                | AssertOrigin::CallerReq { .. }
+                                | AssertOrigin::StructInvariant { .. }
+                                | AssertOrigin::ElemRule { .. }
+                        );
+                        let refuted = !proved
+                            && refutable_origin
+                            && pub_req::is_assert_statically_refuted(&state, cond, &env);
+                        (*walks_list, refuted)
+                    }
+                    _ => (false, false),
+                };
+                let pub_missing_req = if proved || statically_refuted {
+                    None
+                } else {
+                    pub_req::check_pub_missing_req(func, fact, &untouched_params, &param_len_temps)
+                };
                 decisions.push((
                     bb_idx,
                     stmt_idx,
                     proved,
-                    CheckReportEntry {
+                    Some(CheckReportEntry {
                         fn_id: func.id,
                         fn_name: fn_name.clone(),
                         line: *line,
@@ -260,7 +311,10 @@ pub fn discharge_fn(
                         proved,
                         fact: (**fact).clone(),
                         evidence,
-                    },
+                        walks_list,
+                        statically_refuted,
+                        pub_missing_req,
+                    }),
                 ));
             }
             transfer_stmt(&mut state, stmt, &env, summaries);
@@ -274,7 +328,9 @@ pub fn discharge_fn(
         if let MirStmt::Check { proved, .. } = &mut func.blocks[bb_idx].stmts[stmt_idx] {
             *proved = is_proved;
         }
-        entries.push(entry);
+        if let Some(e) = entry {
+            entries.push(e);
+        }
     }
     entries
 }

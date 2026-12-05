@@ -379,6 +379,48 @@ impl Emitter<'_> {
     }
 
     fn emit_check_stmt(&mut self, f: &MirFn, line: u32, fact: &CheckFact, out: &mut Vec<CStmt>) {
+        if let CheckFact::Assert {
+            origin: proto_mir::AssertOrigin::EntryAssume,
+            ..
+        } = fact
+        {
+            return;
+        }
+        if let CheckFact::Assert {
+            cond,
+            message,
+            ..
+        } = fact
+            && !message.is_empty()
+        {
+            self.needs_stdio_h = true;
+            self.needs_stdlib_h = true;
+            let trap_stmt = if message.len() == 1
+                && let MirPrintPart::Literal(msg) = &message[0]
+            {
+                self.needs_trap = true;
+                CStmt::Trap {
+                    file: self.mir.file_name.clone(),
+                    line,
+                    message: msg.clone(),
+                }
+            } else {
+                let (fmt_parts, args) = self.build_fmt_parts(f, message, false);
+                CStmt::TrapFmt {
+                    file: self.mir.file_name.clone(),
+                    line,
+                    fmt_parts,
+                    args,
+                }
+            };
+            let cond_c = self.emit_operand(f, cond);
+            out.push(CStmt::If {
+                cond: CExpr::BoolNot(Box::new(cond_c)),
+                then_body: vec![trap_stmt],
+                else_body: Vec::new(),
+            });
+            return;
+        }
         if let CheckFact::Panic { parts } = fact {
             self.needs_stdio_h = true;
             self.needs_stdlib_h = true;

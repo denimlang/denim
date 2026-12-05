@@ -222,7 +222,7 @@ fn lower_const_aggregate(expr: &HirExpr, ty: &MirType, all_consts: &[HirConst]) 
                 elems: lowered,
             }
         }
-        HirExprKind::ArrayZero { len, elem } => MirConstInit::ArrayZero {
+        HirExprKind::ArrayZero { len, elem, .. } => MirConstInit::ArrayZero {
             len: *len,
             elem_ty: lower_type(elem),
         },

@@ -147,6 +147,8 @@ impl<'a> Checker<'a> {
                 mode,
                 name: p.name.name.clone(),
                 ty: pty.clone(),
+                rule: None,
+                elem_rule: None,
                 span: p.span,
             });
             fn_param_tys.push(FnParamType { mode, ty: pty });

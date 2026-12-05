@@ -146,6 +146,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::Enum
                 | TokenKind::Impl
                 | TokenKind::Const
+                | TokenKind::Type
         ) && !matches!(self.peek_kind_at(1), TokenKind::ColonEq | TokenKind::Eq)
     }
 
@@ -272,6 +273,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::Enum
                 | TokenKind::Impl
                 | TokenKind::Const
+                | TokenKind::Type
                     if brace_depth == 0 =>
                 {
                     break;

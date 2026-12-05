@@ -1,0 +1,700 @@
+//! Contract resolution in sema: `type` aliases with rules (`CNT-02`), `Result`/`Option`
+//! return rules (`CNT-03`), function top-contract splitting (`CNT-04`), and struct
+//! invariants (`CNT-06`).
+
+use std::collections::{HashMap, HashSet};
+
+use proto_syntax::ast::{
+    BinaryOp, FnDecl, StructDecl, TypeDecl, TypeExpr, TypeKind, TypeRule, TypeRuleKind, Visibility,
+};
+
+use crate::diagnostic::SemaError;
+use crate::hir::{
+    HirBlock, HirExpr, HirExprKind, HirField, HirFn, HirMethod, HirReturnRule, HirRule,
+    HirRuleKind, HirStmt, HirStmtKind, HirStructInvariant,
+};
+use crate::hir_walk::walk_expr;
+use crate::types::{FnId, LocalId, StructId, Type, TypeOwner};
+
+use super::Checker;
+use super::context::{FnContext, LocalOrigin, TypeDefInfo};
+use super::types::is_builtin_type_name;
+
+impl<'a> Checker<'a> {
+    /// Pass 1: register a `[pub] type Name = T` declaration in `type_map`.
+    pub(super) fn register_type_decl<'src>(
+        &mut self,
+        file_idx: usize,
+        decl: &'src TypeDecl,
+        out: &mut Vec<(usize, &'src TypeDecl)>,
+    ) {
+        let name = &decl.name.name;
+        if let Some(prev) = self.type_map.get(name) {
+            self.errors.push(
+                SemaError::new(format!("`{name}` is already defined as a type"), decl.name.span)
+                    .with_secondary(prev.span, "first defined here")
+                    .with_fix("rename or remove one of the definitions"),
+            );
+        } else if let Some(&sid) = self.struct_map.get(name) {
+            let prev = self.struct_defs[sid.0].span;
+            self.errors.push(
+                SemaError::new(format!("`{name}` is already defined as a struct"), decl.name.span)
+                    .with_secondary(prev, "struct defined here")
+                    .with_fix("choose a different name"),
+            );
+        } else if let Some(&eid) = self.enum_map.get(name) {
+            let prev = self.enum_defs[eid.0].span;
+            self.errors.push(
+                SemaError::new(format!("`{name}` is already defined as an enum"), decl.name.span)
+                    .with_secondary(prev, "enum defined here")
+                    .with_fix("choose a different name"),
+            );
+        } else if is_builtin_type_name(name) {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{name}` is a built-in type and cannot be redefined"),
+                    decl.name.span,
+                )
+                .with_fix("choose a different type name"),
+            );
+        } else {
+            self.type_map.insert(
+                name.clone(),
+                TypeDefInfo {
+                    base_ty: Type::Error,
+                    rule: None,
+                    elem_rule: None,
+                    span: decl.name.span,
+                },
+            );
+            out.push((file_idx, decl));
+        }
+    }
+
+    /// Pass 2a.5: resolve the underlying type and optional rule of a `type Name = T [rule]`.
+    pub(super) fn resolve_type_decl(&mut self, decl: &TypeDecl) {
+        let base_ty = self.resolve_type(&decl.ty);
+        let mut ctx = FnContext::new(None, None, Type::Void);
+        let rule = self.extract_value_rule(&decl.ty, &base_ty, &mut ctx, &decl.name.name);
+        let elem_rule = self.extract_elem_rule(&decl.ty, &base_ty, &mut ctx);
+        if let Some(info) = self.type_map.get_mut(&decl.name.name) {
+            info.base_ty = base_ty;
+            info.rule = rule;
+            info.elem_rule = elem_rule;
+        }
+    }
+
+    /// Extracts a value rule (`CNT-02`) from an inline rule or a named ruled `type` alias.
+    pub(super) fn extract_value_rule(
+        &mut self,
+        ty_expr: &TypeExpr,
+        val_ty: &Type,
+        ctx: &mut FnContext,
+        subject_name: &str,
+    ) -> Option<HirRule> {
+        if val_ty.is_error() {
+            return None;
+        }
+        match &ty_expr.kind {
+            TypeKind::Ruled { rule, .. } => {
+                self.check_inline_rule(rule, val_ty, ctx, subject_name)
+            }
+            TypeKind::Named(ident) => self.type_map.get(&ident.name).and_then(|td| {
+                td.rule.clone().map(|mut r| {
+                    r.text = retitle_rule_text(&r.text, &ident.name, subject_name);
+                    r
+                })
+            }),
+            TypeKind::Qualified(qt) => self
+                .pkg_exports
+                .get(&qt.pkg.name)
+                .and_then(|ex| ex.types.get(&qt.name.name))
+                .and_then(|td| {
+                    td.rule.clone().map(|mut r| {
+                        r.text = retitle_rule_text(&r.text, &qt.name.name, subject_name);
+                        r
+                    })
+                }),
+            _ => None,
+        }
+    }
+
+    /// Extracts an element rule (`CNT-02`) from `[]CodeLen`, `[..]CodeLen`, `[N]CodeLen`, or `[]int in 0..=15`.
+    pub(super) fn extract_elem_rule(
+        &mut self,
+        ty_expr: &TypeExpr,
+        resolved_ty: &Type,
+        ctx: &mut FnContext,
+    ) -> Option<HirRule> {
+        match (&ty_expr.kind, resolved_ty) {
+            (
+                TypeKind::View { elem: elem_ast }
+                | TypeKind::List { elem: elem_ast }
+                | TypeKind::Array { elem: elem_ast, .. },
+                Type::View(elem_ty) | Type::List(elem_ty) | Type::Array { elem: elem_ty, .. },
+            ) => self.extract_value_rule(elem_ast, elem_ty, ctx, "elem"),
+            (TypeKind::Named(ident), _) => {
+                self.type_map.get(&ident.name).and_then(|td| td.elem_rule.clone())
+            }
+            (TypeKind::Qualified(qt), _) => self
+                .pkg_exports
+                .get(&qt.pkg.name)
+                .and_then(|ex| ex.types.get(&qt.name.name))
+                .and_then(|td| td.elem_rule.clone()),
+            _ => None,
+        }
+    }
+
+    /// Extracts a return rule (`CNT-02` direct/element or `CNT-03` inside `Result`/`Option`).
+    pub(super) fn extract_return_rule(
+        &mut self,
+        ret_ast: &TypeExpr,
+        ret_ty: &Type,
+        ctx: &mut FnContext,
+    ) -> Option<HirReturnRule> {
+        if ret_ty.is_error() {
+            return None;
+        }
+        if let TypeKind::Generic(g) = &ret_ast.kind {
+            if g.name.name == "Result"
+                && g.args.len() == 2
+                && let Type::Result { ok, .. } = ret_ty
+            {
+                return self
+                    .extract_value_rule(&g.args[0], ok, ctx, "result")
+                    .map(HirReturnRule::ResultOk);
+            }
+            if g.name.name == "Option"
+                && g.args.len() == 1
+                && let Type::Option(inner) = ret_ty
+            {
+                return self
+                    .extract_value_rule(&g.args[0], inner, ctx, "result")
+                    .map(HirReturnRule::OptionSome);
+            }
+        }
+        if let Some(r) = self.extract_value_rule(ret_ast, ret_ty, ctx, "result") {
+            return Some(HirReturnRule::Value(r));
+        }
+        self.extract_elem_rule(ret_ast, ret_ty, ctx)
+            .map(HirReturnRule::Elem)
+    }
+
+    fn check_inline_rule(
+        &mut self,
+        rule: &TypeRule,
+        val_ty: &Type,
+        ctx: &mut FnContext,
+        subject_name: &str,
+    ) -> Option<HirRule> {
+        let raw_rule = self.slice(rule.span).trim();
+        let text = format!("{subject_name} {raw_rule}");
+        match &rule.kind {
+            TypeRuleKind::Range { lo, hi, inclusive } => {
+                if !matches!(val_ty, Type::Int(_)) {
+                    let ty_name = self.type_name(val_ty);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("range rule `in ..` requires an integer type, got `{ty_name}`"),
+                            rule.span,
+                        )
+                        .with_hint("use `in a..b` or `in a..=b` only on integer types"),
+                    );
+                    return None;
+                }
+                let lo_raw = self.check_expr(lo, Some(val_ty), ctx);
+                let lo_hir = self.coerce_or_error(lo_raw, val_ty);
+                let hi_raw = self.check_expr(hi, Some(val_ty), ctx);
+                let hi_hir = self.coerce_or_error(hi_raw, val_ty);
+                self.check_assert_purity(&lo_hir);
+                self.check_assert_purity(&hi_hir);
+                Some(HirRule {
+                    kind: HirRuleKind::Range {
+                        lo: Box::new(lo_hir),
+                        hi: Box::new(hi_hir),
+                        inclusive: *inclusive,
+                    },
+                    text,
+                    span: rule.span,
+                })
+            }
+            TypeRuleKind::Cmp { op, rhs } => {
+                let ordered = matches!(op, BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq);
+                let valid = if ordered {
+                    matches!(val_ty, Type::Int(_))
+                } else {
+                    matches!(val_ty, Type::Int(_) | Type::Bool)
+                };
+                if !valid {
+                    let ty_name = self.type_name(val_ty);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("comparison rule `{raw_rule}` cannot apply to `{ty_name}`"),
+                            rule.span,
+                        )
+                        .with_hint("type comparison rules require an integer type"),
+                    );
+                    return None;
+                }
+                let rhs_raw = self.check_expr(rhs, Some(val_ty), ctx);
+                let rhs_hir = self.coerce_or_error(rhs_raw, val_ty);
+                self.check_assert_purity(&rhs_hir);
+                Some(HirRule {
+                    kind: HirRuleKind::Cmp {
+                        op: *op,
+                        rhs: Box::new(rhs_hir),
+                    },
+                    text,
+                    span: rule.span,
+                })
+            }
+        }
+    }
+
+    /// Pass 2d helper: resolves parameter rules (each sees only earlier parameters + `self`)
+    /// and the return rule (sees all parameters + `self`).
+    pub(super) fn resolve_fn_signature_rules(&mut self, fid: FnId, decl: &FnDecl) {
+        let sig = self.fn_sigs[fid.0].clone();
+        let mut ctx = FnContext::new(sig.owner, sig.receiver, sig.return_type.clone());
+        let later_param_names: Vec<String> = sig.params.iter().map(|p| p.name.clone()).collect();
+
+        let mut param_rules: Vec<(Option<HirRule>, Option<HirRule>)> =
+            Vec::with_capacity(sig.params.len());
+        for (idx, (p_ast, p_sig)) in decl.params.iter().zip(&sig.params).enumerate() {
+            // Check if this parameter's inline rule references any later parameter before resolving.
+            let later: HashSet<&str> = later_param_names[idx + 1..]
+                .iter()
+                .map(String::as_str)
+                .collect();
+            let err_before = self.errors.len();
+            let rule = self.extract_value_rule(&p_ast.ty, &p_sig.ty, &mut ctx, &p_sig.name);
+            let elem_rule = self.extract_elem_rule(&p_ast.ty, &p_sig.ty, &mut ctx);
+            for err in &mut self.errors[err_before..] {
+                if let Some(bad) = later.iter().find(|&&n| err.message.contains(&format!("`{n}`"))) {
+                    err.message = format!(
+                        "rule on parameter `{}` can only reference earlier parameters, not `{bad}`",
+                        p_sig.name
+                    );
+                    err.hint = Some("reorder parameters so the referenced parameter comes first".to_string());
+                }
+            }
+            param_rules.push((rule, elem_rule));
+            let _ = ctx.declare_with_mode(
+                p_sig.name.clone(),
+                p_sig.mutable,
+                p_sig.mode,
+                p_sig.ty.clone(),
+                p_sig.span,
+                LocalOrigin::Param,
+            );
+        }
+
+        let return_rule = decl
+            .return_type
+            .as_ref()
+            .and_then(|rt| self.extract_return_rule(rt, &sig.return_type, &mut ctx));
+
+        for (p_sig, (rule, elem_rule)) in self.fn_sigs[fid.0].params.iter_mut().zip(param_rules) {
+            p_sig.rule = rule;
+            p_sig.elem_rule = elem_rule;
+        }
+        self.fn_sigs[fid.0].return_rule = return_rule;
+    }
+
+    /// Pass 2g: type-checks struct field rules and `assert(...)` / `test assert(...)` invariants.
+    pub(super) fn resolve_struct_contracts(&mut self, sid: StructId, decl: &StructDecl) {
+        let mut ctx = FnContext::new(Some(TypeOwner::Struct(sid)), None, Type::Void);
+        ctx.struct_field_scope = Some(sid);
+
+        let field_count = self.struct_defs[sid.0].fields.len();
+        let mut extra_read_only: HashSet<usize> = HashSet::new();
+        let mut any_rule = false;
+
+        for f_idx in 0..field_count {
+            let f_name = self.struct_defs[sid.0].fields[f_idx].name.clone();
+            let f_ty = self.struct_defs[sid.0].fields[f_idx].ty.clone();
+            let Some(ast_field) = decl.fields.iter().find(|f| f.name.name == f_name) else {
+                continue;
+            };
+            let rule = self.extract_value_rule(&ast_field.ty, &f_ty, &mut ctx, &f_name);
+            let elem_rule = self.extract_elem_rule(&ast_field.ty, &f_ty, &mut ctx);
+            let mut deps = Vec::new();
+            if let Some(ref r) = rule {
+                any_rule = true;
+                extra_read_only.insert(f_idx);
+                collect_rule_self_fields(r, sid, &mut deps);
+                for &d in &deps {
+                    extra_read_only.insert(d);
+                }
+            }
+            if elem_rule.is_some() {
+                any_rule = true;
+                extra_read_only.insert(f_idx);
+            }
+            let fdef = &mut self.struct_defs[sid.0].fields[f_idx];
+            fdef.rule = rule;
+            fdef.elem_rule = elem_rule;
+            fdef.rule_deps = deps;
+        }
+
+        let mut invariants = Vec::with_capacity(decl.rules.len());
+        for srule in &decl.rules {
+            let cond = self.check_expr(&srule.cond, Some(&Type::Bool), &mut ctx);
+            if !cond.ty.is_error() && cond.ty != Type::Bool {
+                let got = self.type_name(&cond.ty);
+                self.errors.push(
+                    SemaError::new(
+                        format!("struct `assert` condition must be `bool`, got `{got}`"),
+                        cond.span,
+                    )
+                    .with_hint("write a boolean condition inside `assert(...)`"),
+                );
+                continue;
+            }
+            self.check_assert_purity(&cond);
+            let mut refs = Vec::new();
+            collect_expr_self_fields(&cond, sid, &mut refs);
+            for &r in &refs {
+                extra_read_only.insert(r);
+            }
+            any_rule = true;
+            invariants.push(HirStructInvariant {
+                is_test: srule.is_test,
+                cond,
+                referenced_fields: refs,
+                walks_list: false,
+                text: self.slice(srule.cond.span).trim().to_string(),
+                span: srule.span,
+            });
+        }
+
+        let sdef = &mut self.struct_defs[sid.0];
+        sdef.invariants = invariants;
+        if any_rule {
+            sdef.has_rules = true;
+        }
+        for idx in extra_read_only {
+            if let Some(f) = sdef.fields.get_mut(idx) {
+                f.read_only_outside = true;
+            }
+        }
+    }
+
+    /// Pass 4 helper: marks struct invariants whose condition transitively calls a looping
+    /// function so runtime build counts report `(N walk a list)` (`CNT-06`).
+    pub(super) fn compute_struct_invariant_walks_list(&mut self, functions: &[HirFn]) {
+        let mut has_loop: HashSet<FnId> = HashSet::new();
+        let mut call_graph: HashMap<FnId, Vec<FnId>> = HashMap::new();
+        for f in functions {
+            let mut direct_loop = false;
+            let mut callees = Vec::new();
+            collect_loops_and_calls(&f.body, &mut direct_loop, &mut callees);
+            if direct_loop {
+                has_loop.insert(f.id);
+            }
+            call_graph.insert(f.id, callees);
+        }
+        loop {
+            let mut changed = false;
+            for (&fid, callees) in &call_graph {
+                if !has_loop.contains(&fid) && callees.iter().any(|c| has_loop.contains(c)) {
+                    has_loop.insert(fid);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for s in &mut self.struct_defs {
+            for inv in &mut s.invariants {
+                let mut walks = false;
+                walk_expr(&inv.cond, &mut |e| match &e.kind {
+                    HirExprKind::Call { callee, .. } if has_loop.contains(callee) => {
+                        walks = true;
+                    }
+                    HirExprKind::MethodCall {
+                        method: HirMethod::User(fid),
+                        ..
+                    } if has_loop.contains(fid) => {
+                        walks = true;
+                    }
+                    _ => {}
+                });
+                inv.walks_list = walks;
+            }
+        }
+    }
+
+    /// Splits "the top" of a function (`CNT-04`): the exact leading contiguous run of
+    /// non-test `assert(...)`, `defer assert(...)`, and ghost local declarations.
+    /// Emits a `hint` if a `pub fn` places a plain `assert` right after the top.
+    pub(super) fn analyze_fn_top_contracts(
+        &mut self,
+        vis: Visibility,
+        body: &HirBlock,
+        ctx: &FnContext,
+    ) -> usize {
+        let ghosts = find_ghost_locals(body, ctx.locals.len());
+        let mut top_end = 0usize;
+        for stmt in &body.stmts {
+            let is_top = match &stmt.kind {
+                HirStmtKind::Assert { is_test: false, .. } => true,
+                HirStmtKind::Defer(blk) => {
+                    !blk.stmts.is_empty()
+                        && blk
+                            .stmts
+                            .iter()
+                            .all(|s| matches!(s.kind, HirStmtKind::Assert { is_test: false, .. }))
+                }
+                HirStmtKind::LocalDecl { local, .. } => ghosts.contains(local),
+                _ => false,
+            };
+            if is_top {
+                top_end += 1;
+            } else {
+                break;
+            }
+        }
+        // CNT-04: an `assert` right below the top in a `pub fn` emits a `hint`.
+        if vis == Visibility::Pub
+            && top_end + 1 < body.stmts.len()
+            && let HirStmtKind::Assert { is_test: false, .. } = &body.stmts[top_end + 1].kind
+        {
+            self.hints.push(
+                SemaError::hint(
+                    "this `assert` is below the top of the `pub fn`, so callers will not check it",
+                    body.stmts[top_end + 1].span,
+                )
+                .with_hint("move it to the top of the function to make it a caller requirement"),
+            );
+        }
+        top_end
+    }
+
+    /// Infers the element rule carried by a collection expression (for `[..]CodeLen`, `[]CodeLen`, etc.).
+    pub(super) fn infer_expr_elem_rule(&self, expr: &HirExpr, ctx: &FnContext) -> Option<HirRule> {
+        match &expr.kind {
+            HirExprKind::ListZero { elem_rule, .. } | HirExprKind::ArrayZero { elem_rule, .. } => {
+                elem_rule.as_deref().cloned()
+            }
+            HirExprKind::Local(lid) => ctx.locals.get(lid.0).and_then(|l| l.elem_rule.clone()),
+            HirExprKind::Field {
+                object,
+                field: HirField::StructField(field_idx),
+            } => {
+                if let Type::Struct(struct_id) = object.ty {
+                    self.struct_defs
+                        .get(struct_id.0)
+                        .and_then(|s| s.fields.get(*field_idx))
+                        .and_then(|f| f.elem_rule.clone())
+                } else {
+                    None
+                }
+            }
+            HirExprKind::Call { callee, .. } => match self.fn_sigs.get(callee.0).and_then(|s| s.return_rule.as_ref()) {
+                Some(HirReturnRule::Elem(r)) => Some(r.clone()),
+                _ => None,
+            },
+            HirExprKind::ArrayToView(inner)
+            | HirExprKind::ListToView(inner)
+            | HirExprKind::Slice { object: inner, .. } => self.infer_expr_elem_rule(inner, ctx),
+            _ => None,
+        }
+    }
+}
+
+fn retitle_rule_text(text: &str, old_name: &str, new_name: &str) -> String {
+    if let Some(rest) = text.strip_prefix(old_name)
+        && rest.starts_with(' ')
+    {
+        return format!("{new_name}{rest}");
+    }
+    text.to_string()
+}
+
+fn collect_rule_self_fields(rule: &HirRule, sid: StructId, out: &mut Vec<usize>) {
+    match &rule.kind {
+        HirRuleKind::Range { lo, hi, .. } => {
+            collect_expr_self_fields(lo, sid, out);
+            collect_expr_self_fields(hi, sid, out);
+        }
+        HirRuleKind::Cmp { rhs, .. } => collect_expr_self_fields(rhs, sid, out),
+    }
+}
+
+fn collect_expr_self_fields(expr: &HirExpr, sid: StructId, out: &mut Vec<usize>) {
+    walk_expr(expr, &mut |e| {
+        if let HirExprKind::Field {
+            object,
+            field: HirField::StructField(field_idx),
+        } = &e.kind
+            && object.ty == Type::Struct(sid)
+            && matches!(object.kind, HirExprKind::SelfRef)
+            && !out.contains(field_idx)
+        {
+            out.push(*field_idx);
+        }
+    });
+}
+
+fn collect_loops_and_calls(block: &HirBlock, has_loop: &mut bool, callees: &mut Vec<FnId>) {
+    for stmt in &block.stmts {
+        collect_stmt_loops_and_calls(stmt, has_loop, callees);
+    }
+}
+
+fn collect_stmt_loops_and_calls(stmt: &HirStmt, has_loop: &mut bool, callees: &mut Vec<FnId>) {
+    match &stmt.kind {
+        HirStmtKind::For { body, .. } => {
+            *has_loop = true;
+            collect_loops_and_calls(body, has_loop, callees);
+        }
+        HirStmtKind::If {
+            branches,
+            else_block,
+        } => {
+            for b in branches {
+                collect_expr_calls(&b.cond, callees);
+                collect_loops_and_calls(&b.body, has_loop, callees);
+            }
+            if let Some(eb) = else_block {
+                collect_loops_and_calls(eb, has_loop, callees);
+            }
+        }
+        HirStmtKind::Switch(sw) => {
+            collect_expr_calls(&sw.scrutinee, callees);
+            for c in &sw.cases {
+                collect_loops_and_calls(&c.body, has_loop, callees);
+                if let Some(v) = &c.value {
+                    collect_expr_calls(v, callees);
+                }
+            }
+        }
+        HirStmtKind::Defer(b) => collect_loops_and_calls(b, has_loop, callees),
+        HirStmtKind::With { value, body, .. } | HirStmtKind::WithContext { value, body, .. } => {
+            collect_expr_calls(value, callees);
+            collect_loops_and_calls(body, has_loop, callees);
+        }
+        HirStmtKind::LocalDecl { value, .. } | HirStmtKind::Expr(value) => {
+            collect_expr_calls(value, callees);
+        }
+        HirStmtKind::Assign { target, value, .. } => {
+            collect_expr_calls(target, callees);
+            collect_expr_calls(value, callees);
+        }
+        HirStmtKind::Assert { cond, .. } => collect_expr_calls(cond, callees),
+        HirStmtKind::Return(Some(e)) => collect_expr_calls(e, callees),
+        HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {}
+    }
+}
+
+fn collect_expr_calls(expr: &HirExpr, callees: &mut Vec<FnId>) {
+    walk_expr(expr, &mut |e| match &e.kind {
+        HirExprKind::Call { callee, .. } => callees.push(*callee),
+        HirExprKind::MethodCall {
+            method: HirMethod::User(fid),
+            ..
+        } => callees.push(*fid),
+        _ => {}
+    });
+}
+
+fn find_ghost_locals(body: &HirBlock, local_count: usize) -> HashSet<LocalId> {
+    let mut non_assert_reads: HashSet<LocalId> = HashSet::new();
+    let mut assert_reads: HashSet<LocalId> = HashSet::new();
+    let mut decl_inits: HashMap<LocalId, &HirExpr> = HashMap::new();
+    collect_ghost_reads_block(body, false, &mut non_assert_reads, &mut assert_reads, &mut decl_inits);
+    // Propagate non-assert reads backward through local initializers.
+    loop {
+        let mut changed = false;
+        for (&lid, init) in &decl_inits {
+            if non_assert_reads.contains(&lid) {
+                walk_expr(init, &mut |e| {
+                    if let HirExprKind::Local(src) = e.kind
+                        && non_assert_reads.insert(src)
+                    {
+                        changed = true;
+                    }
+                });
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut ghosts = HashSet::new();
+    for idx in 0..local_count {
+        let lid = LocalId(idx);
+        if decl_inits.contains_key(&lid) && assert_reads.contains(&lid) && !non_assert_reads.contains(&lid) {
+            ghosts.insert(lid);
+        }
+    }
+    ghosts
+}
+
+fn collect_ghost_reads_block<'a>(
+    block: &'a HirBlock,
+    in_assert: bool,
+    non_assert: &mut HashSet<LocalId>,
+    in_assert_reads: &mut HashSet<LocalId>,
+    decl_inits: &mut HashMap<LocalId, &'a HirExpr>,
+) {
+    for stmt in &block.stmts {
+        match &stmt.kind {
+            HirStmtKind::LocalDecl { local, value, .. } => {
+                decl_inits.insert(*local, value);
+                if in_assert {
+                    collect_local_reads(value, in_assert_reads);
+                }
+            }
+            HirStmtKind::Assert { cond, .. } => collect_local_reads(cond, in_assert_reads),
+            HirStmtKind::Defer(b) => {
+                let all_asserts = !b.stmts.is_empty()
+                    && b.stmts.iter().all(|s| matches!(s.kind, HirStmtKind::Assert { .. }));
+                collect_ghost_reads_block(b, in_assert || all_asserts, non_assert, in_assert_reads, decl_inits);
+            }
+            HirStmtKind::Assign { target, value, .. } => {
+                collect_local_reads(target, non_assert);
+                collect_local_reads(value, non_assert);
+            }
+            HirStmtKind::If { branches, else_block } => {
+                for b in branches {
+                    collect_local_reads(&b.cond, non_assert);
+                    collect_ghost_reads_block(&b.body, in_assert, non_assert, in_assert_reads, decl_inits);
+                }
+                if let Some(eb) = else_block {
+                    collect_ghost_reads_block(eb, in_assert, non_assert, in_assert_reads, decl_inits);
+                }
+            }
+            HirStmtKind::For { body, .. } => {
+                collect_ghost_reads_block(body, in_assert, non_assert, in_assert_reads, decl_inits);
+            }
+            HirStmtKind::Switch(sw) => {
+                collect_local_reads(&sw.scrutinee, non_assert);
+                for c in &sw.cases {
+                    collect_ghost_reads_block(&c.body, in_assert, non_assert, in_assert_reads, decl_inits);
+                    if let Some(v) = &c.value {
+                        collect_local_reads(v, non_assert);
+                    }
+                }
+            }
+            HirStmtKind::With { value, body, .. } | HirStmtKind::WithContext { value, body, .. } => {
+                collect_local_reads(value, non_assert);
+                collect_ghost_reads_block(body, in_assert, non_assert, in_assert_reads, decl_inits);
+            }
+            HirStmtKind::Return(Some(e)) | HirStmtKind::Expr(e) => {
+                collect_local_reads(e, non_assert);
+            }
+            HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {}
+        }
+    }
+}
+
+fn collect_local_reads(expr: &HirExpr, out: &mut HashSet<LocalId>) {
+    walk_expr(expr, &mut |e| {
+        if let HirExprKind::Local(lid) = e.kind {
+            out.insert(lid);
+        }
+    });
+}

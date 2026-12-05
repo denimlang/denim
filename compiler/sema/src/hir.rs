@@ -41,6 +41,57 @@ pub struct HirGlobal {
     pub span: Span,
 }
 
+/// A type-checked inline rule attached to a value (`in lo..hi`, `in lo..=hi`, `>= lo`; `CNT-02`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirRule {
+    pub kind: HirRuleKind,
+    /// Human-readable rule condition text (e.g. `hi >= lo`, `p in 0..=100`) for traps and diagnostics.
+    pub text: String,
+    pub span: Span,
+}
+
+/// Kinds of inline type rules (`CNT-02`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HirRuleKind {
+    Range {
+        lo: Box<HirExpr>,
+        hi: Box<HirExpr>,
+        inclusive: bool,
+    },
+    Cmp {
+        op: BinaryOp,
+        rhs: Box<HirExpr>,
+    },
+}
+
+/// A return-position contract rule (`CNT-02`, `CNT-03`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HirReturnRule {
+    /// Applies directly to the returned value (`-> int in lo..=hi`, `-> Percent`).
+    Value(HirRule),
+    /// Applies only to the `Ok` payload of `Result[T <rule>, E]` (`CNT-03`).
+    ResultOk(HirRule),
+    /// Applies only to the `Some` payload of `Option[T <rule>]` (`CNT-03`).
+    OptionSome(HirRule),
+    /// Applies to every element of a returned `[..]T` / `[]T` / `[N]T`.
+    Elem(HirRule),
+}
+
+/// A typed struct-level invariant `assert(cond)` or `test assert(cond)` (`CNT-06`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirStructInvariant {
+    pub is_test: bool,
+    /// Condition evaluated with struct fields as `HirExprKind::Field { object: SelfRef, .. }`.
+    pub cond: HirExpr,
+    /// Indices of fields referenced by this invariant (for incremental re-checking).
+    pub referenced_fields: Vec<usize>,
+    /// True if evaluating `cond` calls a function that loops (walks a list; `CNT-06`).
+    pub walks_list: bool,
+    /// Source text of `cond` for runtime trap messages.
+    pub text: String,
+    pub span: Span,
+}
+
 /// A resolved struct declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirStruct {
@@ -50,9 +101,11 @@ pub struct HirStruct {
     pub pkg: Option<String>,
     pub name: String,
     pub fields: Vec<HirFieldDef>,
+    /// Struct-level `assert(cond)` and `test assert(cond)` invariants (`CNT-06`).
+    pub invariants: Vec<HirStructInvariant>,
     /// True for runtime-owned resource handles like `io.Stream` that close on drop.
     pub is_resource: bool,
-    /// True if this struct declares any `assert(...)` invariant rule (`TYP-25`).
+    /// True if this struct declares any field rule or `assert(...)` invariant rule (`CNT-06`, `TYP-25`).
     pub has_rules: bool,
     /// True iff this struct owns nothing and copies freely (`TYP-22`).
     pub is_copy: bool,
@@ -67,6 +120,12 @@ pub struct HirFieldDef {
     pub vis: Visibility,
     pub name: String,
     pub ty: Type,
+    /// Optional inline/named rule on this field's value (`hi: int >= lo`, `p: Percent`; `CNT-02`).
+    pub rule: Option<HirRule>,
+    /// Optional element rule on a collection field (`codes: [..]CodeLen`; `CNT-02`).
+    pub elem_rule: Option<HirRule>,
+    /// Indices of sibling fields referenced by `rule` (for incremental re-checking).
+    pub rule_deps: Vec<usize>,
     /// True if this `pub` field is named in a struct rule and therefore read-only outside its package (`TYP-25`).
     pub read_only_outside: bool,
     pub span: Span,
@@ -140,6 +199,10 @@ pub struct HirFn {
     pub receiver: Option<Receiver>,
     pub params: Vec<HirParam>,
     pub return_type: Type,
+    /// Optional return contract rule (`CNT-02`, `CNT-03`).
+    pub return_rule: Option<HirReturnRule>,
+    /// Number of leading statements forming "the top" (`assert`, `defer assert`, top ghosts; `CNT-04`).
+    pub top_stmt_count: usize,
     pub locals: Vec<HirLocal>,
     pub body: HirBlock,
     pub span: Span,
@@ -153,6 +216,10 @@ pub struct HirParam {
     pub mode: ParamMode,
     pub name: String,
     pub ty: Type,
+    /// Optional inline/named rule on this parameter (`hi: int >= lo`, `p: Percent`; `CNT-02`).
+    pub rule: Option<HirRule>,
+    /// Optional element rule on a collection parameter (`xs: []CodeLen`; `CNT-02`).
+    pub elem_rule: Option<HirRule>,
     pub span: Span,
 }
 
@@ -164,6 +231,8 @@ pub struct HirLocal {
     pub mutable: bool,
     pub mode: ParamMode,
     pub ty: Type,
+    /// Optional element rule when this local holds a ruled collection (`[..]CodeLen`, `[]CodeLen`, `[N]CodeLen`).
+    pub elem_rule: Option<HirRule>,
     pub span: Span,
 }
 
@@ -391,6 +460,7 @@ pub enum HirExprKind {
     /// Empty growable list literal (`[..]T{}`).
     ListZero {
         elem: Type,
+        elem_rule: Option<Box<HirRule>>,
     },
     /// Allocate an ARC-managed shared reference (`ref expr`).
     Ref(Box<HirExpr>),
@@ -451,6 +521,7 @@ pub enum HirExprKind {
     ArrayZero {
         len: usize,
         elem: Type,
+        elem_rule: Option<Box<HirRule>>,
     },
     /// User enum variant construction (`Shape.Point`, `Shape.Circle(5)`).
     EnumVariant {

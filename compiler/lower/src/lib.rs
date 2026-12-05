@@ -7,7 +7,7 @@ mod ghosts;
 #[cfg(test)]
 mod tests;
 
-use proto_mir::{CheckKind, MirFn, MirModule, MirStmt, MirType, Terminator};
+use proto_mir::{AssertOrigin, CheckFact, CheckKind, MirFn, MirModule, MirStmt, MirType, Terminator};
 
 pub use alloc_none_ghosts::check_alloc_none_ghosts;
 
@@ -38,6 +38,9 @@ pub fn lower_module(mir: &mut MirModule, opts: LowerOptions) {
 }
 
 fn lower_fn(mir: &MirModule, fn_ret_types: &[MirType], f: &mut MirFn, opts: LowerOptions) {
+    // 0. Strip prover-only `EntryAssume` checks (never run at runtime; callers check requirements).
+    erase_entry_assumes(f);
+
     // 1. Erase entire `test assert` regions (condition evaluation + checks) in non-test builds (`H-02`).
     if !opts.is_test_build {
         erase_test_asserts(f);
@@ -48,6 +51,18 @@ fn lower_fn(mir: &MirModule, fn_ret_types: &[MirType], f: &mut MirFn, opts: Lowe
 
     // 3. Lower `LiveEnd` to `Drop`, insert overwrite/discard drops, and strip loan markers.
     drops::lower_drops_and_loans(mir, fn_ret_types, f);
+}
+
+fn erase_entry_assumes(f: &mut MirFn) {
+    for bb in &mut f.blocks {
+        bb.stmts.retain(|stmt| {
+            !matches!(
+                stmt,
+                MirStmt::Check { fact, .. }
+                    if matches!(fact.as_ref(), CheckFact::Assert { origin: AssertOrigin::EntryAssume, .. })
+            )
+        });
+    }
 }
 
 fn erase_test_asserts(f: &mut MirFn) {

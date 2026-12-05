@@ -321,6 +321,16 @@ fn walk_ast_type(ty: &TypeExpr, visit: &mut impl FnMut(AstNode<'_>)) {
                 walk_ast_type(r, visit);
             }
         }
+        TypeKind::Ruled { base, rule } => {
+            walk_ast_type(base, visit);
+            match &rule.kind {
+                proto_syntax::ast::TypeRuleKind::Range { lo, hi, .. } => {
+                    walk_ast_expr(lo, visit);
+                    walk_ast_expr(hi, visit);
+                }
+                proto_syntax::ast::TypeRuleKind::Cmp { rhs, .. } => walk_ast_expr(rhs, visit),
+            }
+        }
         TypeKind::Named(_) | TypeKind::Qualified(_) => {}
     }
 }

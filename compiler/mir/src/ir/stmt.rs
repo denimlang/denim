@@ -546,6 +546,26 @@ pub enum CheckKind {
     BorrowDistinct,
 }
 
+/// Origin of an `Assert` check in MIR (`CNT-02`..`CNT-09`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AssertOrigin {
+    /// Ordinary body `assert(...)` or `test assert(...)`.
+    #[default]
+    Body,
+    /// Caller requirement checked at a call site (`CNT-02` param rule / `CNT-04` top `assert`).
+    CallerReq { callee: FnId, req_span: Span },
+    /// Prover-only assumption (function entry req, ruled field/elem read); never emitted at runtime.
+    EntryAssume,
+    /// Callee promise checked at return/exit (`CNT-02`/`CNT-03` return rule / `CNT-04` top `defer assert`).
+    CalleePromise { promise_span: Span },
+    /// Struct field rule or struct `assert(...)` invariant (`CNT-02` / `CNT-06`).
+    StructInvariant { struct_id: StructId, rule_span: Span },
+    /// Element rule check (`[]CodeLen`, `[..]CodeLen`; `CNT-02`).
+    ElemRule { rule_span: Span },
+    /// Top `assert(...)` in a loop body (loop invariant; `CNT-09`).
+    LoopInvariant { header_bb: BlockId },
+}
+
 /// Structured safety fact that a `MirStmt::Check` requires to hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckFact {
@@ -606,10 +626,16 @@ pub enum CheckFact {
     Panic {
         parts: Vec<MirPrintPart>,
     },
-    /// `assert(cond)` or `test assert(cond)` obligation.
+    /// `assert(cond)`, `test assert(cond)`, or contract rule obligation (`CNT-02`..`CNT-09`).
     Assert {
         cond: Operand,
         is_test: bool,
+        /// Optional custom trap message with formatted runtime values (`rule failed: hi >= lo (lo = 3, hi = 1)`).
+        message: Vec<MirPrintPart>,
+        /// True when this check walks a list / calls a looping predicate (`CNT-06`).
+        walks_list: bool,
+        /// Contract origin metadata (blame, entry assumptions, loop invariants).
+        origin: AssertOrigin,
     },
     /// `CHK-08`: two index expressions must be distinct (`lhs != rhs`).
     NotEqual {

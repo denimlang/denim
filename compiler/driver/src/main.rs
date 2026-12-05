@@ -108,6 +108,10 @@ fn check_and_prove_target(
         return Err(target.source_map.render_errors(&errs, short_mode));
     }
     let summary = proto_prove::prove_module(&mut mir);
+    let contract_errors = report::collect_contract_error_diags(&summary, &mir);
+    if !contract_errors.is_empty() {
+        return Err(target.source_map.render_errors(&contract_errors, short_mode));
+    }
     let ghost_errors = proto_lower::check_alloc_none_ghosts(
         &mir,
         proto_lower::LowerOptions {

@@ -154,6 +154,7 @@ impl<'a> Checker<'a> {
             );
         }
 
+        let inferred_elem_rule = self.infer_expr_elem_rule(&hir_val, ctx);
         let local = ctx.declare_with_origin(
             name.name.clone(),
             mutable,
@@ -161,6 +162,7 @@ impl<'a> Checker<'a> {
             name.span,
             LocalOrigin::LocalDecl,
         );
+        ctx.locals[local.0].elem_rule = inferred_elem_rule;
         if mutable {
             ctx.set_decl_span(local, Span::new(stmt_span.start, name.span.end));
         }

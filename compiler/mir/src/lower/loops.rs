@@ -46,7 +46,7 @@ impl FnBuilder<'_, '_> {
             continue_bb: header_bb,
             defer_scope_depth: self.defer_scopes.len(),
         });
-        self.lower_block(body, hir_fn);
+        self.lower_loop_body_with_invariants(body, header_bb, hir_fn);
         self.loop_stack.pop();
         if !self.terminated {
             self.terminate(Terminator::Goto(header_bb));
@@ -74,7 +74,7 @@ impl FnBuilder<'_, '_> {
             continue_bb: header_bb,
             defer_scope_depth: self.defer_scopes.len(),
         });
-        self.lower_block(body, hir_fn);
+        self.lower_loop_body_with_invariants(body, header_bb, hir_fn);
         self.loop_stack.pop();
         if !self.terminated {
             self.terminate(Terminator::Goto(header_bb));
@@ -138,7 +138,7 @@ impl FnBuilder<'_, '_> {
             continue_bb: step_bb,
             defer_scope_depth: self.defer_scopes.len(),
         });
-        self.lower_block(body, hir_fn);
+        self.lower_loop_body_with_invariants(body, header_bb, hir_fn);
         self.loop_stack.pop();
         if !self.terminated {
             self.terminate(Terminator::Goto(step_bb));
@@ -289,11 +289,15 @@ impl FnBuilder<'_, '_> {
                 iter_place,
                 idx_id,
                 len_id,
-                elem_ty,
+                elem_ty.clone(),
                 container,
                 mutable,
                 span,
             );
+            if let Some(erule) = self.expr_elem_rule(iter, hir_fn) {
+                let ep = if mutable { Place::deref(bid, elem_ty.clone()) } else { Place::local(bid, elem_ty.clone()) };
+                self.emit_elem_rule_assume(Operand::Copy(ep), &elem_ty, &erule, hir_fn);
+            }
         }
 
         self.loop_stack.push(LoopTargets {
@@ -301,7 +305,7 @@ impl FnBuilder<'_, '_> {
             continue_bb: step_bb,
             defer_scope_depth: self.defer_scopes.len(),
         });
-        self.lower_block(body, hir_fn);
+        self.lower_loop_body_with_invariants(body, header_bb, hir_fn);
         self.loop_stack.pop();
         if !self.terminated {
             self.terminate(Terminator::Goto(step_bb));

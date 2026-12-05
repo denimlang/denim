@@ -63,7 +63,17 @@ pub enum Item {
     Impl(ImplBlock),
     Const(ConstDecl),
     Global(GlobalDecl),
+    Type(TypeDecl),
     Test(TestDecl),
+}
+
+/// A top-level type alias / ruled type definition (`[pub] type Name = T [rule]`; `CNT-02`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeDecl {
+    pub vis: Visibility,
+    pub name: Ident,
+    pub ty: TypeExpr,
+    pub span: Span,
 }
 
 /// A top-level `test "name" { ... }` block (`CNT-12`).
@@ -122,14 +132,22 @@ pub struct Param {
     pub span: Span,
 }
 
+/// A struct-level `assert(cond)` or `test assert(cond)` invariant (`CNT-06`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructRule {
+    pub is_test: bool,
+    pub cond: Expr,
+    pub span: Span,
+}
+
 /// A struct declaration (`[pub] struct Name { ... }`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructDecl {
     pub vis: Visibility,
     pub name: Ident,
     pub fields: Vec<StructField>,
-    /// Struct-level `assert(cond)` invariant rules (`TYP-25`).
-    pub rules: Vec<Expr>,
+    /// Struct-level `assert(cond)` / `test assert(cond)` invariant rules (`CNT-06`, `TYP-25`).
+    pub rules: Vec<StructRule>,
     pub span: Span,
 }
 
@@ -218,6 +236,32 @@ pub enum TypeKind {
     Weak { inner: Box<TypeExpr> },
     /// A function/closure type (`fn(int, mut []u8) -> bool`).
     Fn(Box<FnType>),
+    /// A type constrained by an inline rule (`int in 0..=100`, `int >= lo`; `CNT-02`).
+    Ruled {
+        base: Box<TypeExpr>,
+        rule: Box<TypeRule>,
+    },
+}
+
+/// An inline rule attached to a type (`in lo..hi`, `in lo..=hi`, `>= lo`; `CNT-02`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeRule {
+    pub kind: TypeRuleKind,
+    pub span: Span,
+}
+
+/// Kinds of inline type rules (`CNT-02`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypeRuleKind {
+    Range {
+        lo: Box<Expr>,
+        hi: Box<Expr>,
+        inclusive: bool,
+    },
+    Cmp {
+        op: BinaryOp,
+        rhs: Box<Expr>,
+    },
 }
 
 /// A function or closure type expression (`fn(T1, mut T2) -> R`).

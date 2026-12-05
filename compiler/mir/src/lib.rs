@@ -4,11 +4,11 @@ pub mod ir;
 pub mod lower;
 
 pub use ir::{
-    BasicBlock, BlockId, CheckFact, CheckKind, FormatKind, IndexContainer, LenContainer, LoanKind,
-    MirCaptureInit, MirClosureCapture, MirConst, MirConstInit, MirEnum, MirEnumVariant, MirField,
-    MirFn, MirFnParamType, MirGlobal, MirLocal, MirLocalId, MirModule, MirPrintPart, MirStmt,
-    MirStruct, MirTest, MirType, Operand, PayloadKind, Place, PlaceBase, Projection, Rvalue,
-    Terminator,
+    AssertOrigin, BasicBlock, BlockId, CheckFact, CheckKind, FormatKind, IndexContainer,
+    LenContainer, LoanKind, MirCaptureInit, MirClosureCapture, MirConst, MirConstInit, MirEnum,
+    MirEnumVariant, MirField, MirFn, MirFnParamType, MirGlobal, MirLocal, MirLocalId, MirModule,
+    MirPrintPart, MirStmt, MirStruct, MirTest, MirType, Operand, PayloadKind, Place, PlaceBase,
+    Projection, Rvalue, Terminator,
 };
 pub use lower::lower;
 pub use proto_sema::{

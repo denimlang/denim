@@ -94,6 +94,8 @@ impl<'a> Checker<'a> {
                     mode: p.mode,
                     name: format!("arg{i}"),
                     ty: p.ty.clone(),
+                    rule: None,
+                    elem_rule: None,
                     span: callee.span,
                 })
                 .collect();

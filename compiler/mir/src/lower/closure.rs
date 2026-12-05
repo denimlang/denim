@@ -54,12 +54,16 @@ impl FnBuilder<'_, '_> {
         let fn_id = FnId(self.base_fn_count + slot_idx);
         self.extra_fns.push(MirFn {
             id: fn_id,
+            vis_pub: false,
             pkg: None,
             name: format!("__closure_{}", fn_id.0),
             owner: None,
             params: Vec::new(),
             param_modes: Vec::new(),
             return_type: MirType::Void,
+            has_declared_return_rule: false,
+            is_std: false,
+            is_test: false,
             locals: Vec::new(),
             blocks: Vec::new(),
             is_closure: true,
@@ -120,12 +124,15 @@ impl FnBuilder<'_, '_> {
             receiver: None,
             params: closure.params.clone(),
             return_type: closure.return_type.clone(),
+            return_rule: None,
+            top_stmt_count: 0,
             locals: closure.locals.clone(),
             body: closure.body.clone(),
             span: closure.span,
         };
         let mut cbuilder = FnBuilder::new(
             &synthetic_hir,
+            self.hir_mod,
             self.source,
             self.structs,
             self.enums,

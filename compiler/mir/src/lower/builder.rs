@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use proto_sema::hir::{HirBlock, HirFn};
-use proto_sema::{BinaryOp, CapKind, IntKind, LocalId, ParamMode, Span, TypeOwner};
+use proto_sema::hir::{HirBlock, HirFn, HirModule, HirStmtKind};
+use proto_sema::{BinaryOp, CapKind, IntKind, LocalId, ParamMode, Span, StructId, TypeOwner};
 
 use crate::ir::{
     BasicBlock, BlockId, CheckFact, CheckKind, IndexContainer, LenContainer, MirEnum, MirFn,
@@ -23,6 +23,10 @@ pub(super) struct LoopTargets {
 #[derive(Clone)]
 pub(super) enum ScopeCleanup {
     Defer(HirBlock),
+    /// Top-of-function `defer assert(...)` promise (`CNT-04`).
+    PromiseDefer(HirBlock),
+    /// `pub mut self` method exit invariant re-check (`CNT-06`).
+    PubSelfInvariant(StructId, Option<Vec<usize>>),
     LiveEnd(MirLocalId),
     LoanEnd(u32),
     ContextPop(CapKind, u32, Option<MirLocalId>, bool),
@@ -33,6 +37,7 @@ pub(super) struct DeferScope {
 }
 
 pub(super) struct FnBuilder<'a, 'b> {
+    pub(super) hir_mod: &'a HirModule,
     pub(super) source: &'a str,
     pub(super) structs: &'a [MirStruct],
     pub(super) enums: &'a [MirEnum],
@@ -63,6 +68,7 @@ pub(super) struct FnBuilder<'a, 'b> {
     /// `(entry_bb, after_bb)` regions for `test assert(...)` so non-test builds skip them entirely.
     pub(super) test_assert_regions: Vec<(BlockId, BlockId)>,
     pub(super) temp_counter: usize,
+    pub(super) in_contract_emit: bool,
     pub(super) current_line: u32,
     pub(super) current_span: Span,
 }
@@ -71,6 +77,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         hir_fn: &HirFn,
+        hir_mod: &'a HirModule,
         source: &'a str,
         structs: &'a [MirStruct],
         enums: &'a [MirEnum],
@@ -81,6 +88,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         next_loan_id: &'b mut u32,
     ) -> Self {
         let mut builder = Self {
+            hir_mod,
             source,
             structs,
             enums,
@@ -106,6 +114,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             call_temp_loans: Vec::new(),
             test_assert_regions: Vec::new(),
             temp_counter: 0,
+            in_contract_emit: false,
             current_line: 0,
             current_span: Span::new(0, 0),
         };
@@ -539,10 +548,23 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 param_cleanups.push(ScopeCleanup::LiveEnd(pid));
             }
         }
+        // `pub mut self` methods re-check struct invariants on every exit (`CNT-06`).
+        if hir_fn.vis == proto_sema::Visibility::Pub
+            && let (Some(TypeOwner::Struct(sid)), Some(recv)) = (hir_fn.owner, hir_fn.receiver)
+            && recv.mutable
+            && self.hir_mod.structs.get(sid.0).is_some_and(|s| s.has_rules)
+        {
+            let touched = Self::collect_mutated_self_fields(&hir_fn.body, sid);
+            if touched.as_ref().is_none_or(|fs| !fs.is_empty()) {
+                param_cleanups.push(ScopeCleanup::PubSelfInvariant(sid, touched));
+            }
+        }
         self.defer_scopes.push(DeferScope {
             cleanups: param_cleanups,
         });
-        self.lower_block(&hir_fn.body, hir_fn);
+        // Seed entry assumptions for param rules, `self` field rules, and top `assert`s.
+        self.emit_fn_entry_assumes(hir_fn);
+        self.lower_fn_body_block(hir_fn);
         self.pop_and_run_scope(hir_fn);
         if !self.terminated {
             if self.return_type == MirType::Void {
@@ -552,14 +574,22 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             }
         }
 
+        let is_std = hir_fn
+            .pkg
+            .as_deref()
+            .is_some_and(|p| p.starts_with("std_"));
         MirFn {
             id: hir_fn.id,
+            vis_pub: hir_fn.vis == proto_sema::Visibility::Pub,
             pkg: hir_fn.pkg.clone(),
             name: hir_fn.name.clone(),
             owner: hir_fn.owner,
             params: self.params,
             param_modes: self.param_modes,
             return_type: self.return_type,
+            has_declared_return_rule: hir_fn.return_rule.is_some(),
+            is_std,
+            is_test: false,
             locals: self.locals,
             blocks: self.blocks,
             is_closure: false,
@@ -570,6 +600,42 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             span: hir_fn.span,
             decl_line: self.line_index.line_of(hir_fn.span.start),
         }
+    }
+
+    fn lower_fn_body_block(&mut self, hir_fn: &HirFn) {
+        self.defer_scopes.push(DeferScope {
+            cleanups: Vec::new(),
+        });
+        let top_n = hir_fn.top_stmt_count.min(hir_fn.body.stmts.len());
+        let has_top_req = hir_fn.body.stmts[..top_n]
+            .iter()
+            .any(|s| matches!(s.kind, HirStmtKind::Assert { is_test: false, .. }));
+        for (idx, stmt) in hir_fn.body.stmts.iter().enumerate() {
+            if self.terminated {
+                break;
+            }
+            if idx < top_n {
+                match &stmt.kind {
+                    HirStmtKind::Assert { is_test: false, .. } => {
+                        // Already checked at every call site and assumed at entry (`CNT-04`).
+                        continue;
+                    }
+                    HirStmtKind::LocalDecl { .. } if has_top_req => {
+                        // Already lowered in `emit_fn_entry_assumes`.
+                        continue;
+                    }
+                    HirStmtKind::Defer(blk) => {
+                        if let Some(scope) = self.defer_scopes.last_mut() {
+                            scope.cleanups.push(ScopeCleanup::PromiseDefer(blk.clone()));
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            self.lower_stmt(stmt, hir_fn);
+        }
+        self.pop_and_run_scope(hir_fn);
     }
 
     pub(super) fn lower_block(&mut self, block: &HirBlock, hir_fn: &HirFn) {
@@ -622,6 +688,24 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             }
             match item {
                 ScopeCleanup::Defer(blk) => self.lower_block(blk, hir_fn),
+                ScopeCleanup::PromiseDefer(blk) => self.lower_promise_defer_block(blk, hir_fn),
+                ScopeCleanup::PubSelfInvariant(sid, touched) => {
+                    if let Some((self_id, is_mut, self_ty)) = self.self_local.clone() {
+                        let place = if is_mut {
+                            Place::deref(self_id, self_ty)
+                        } else {
+                            Place::local(self_id, self_ty)
+                        };
+                        self.emit_struct_checks_for_place(
+                            *sid,
+                            &place,
+                            touched.as_deref(),
+                            None,
+                            hir_fn.span,
+                            hir_fn,
+                        );
+                    }
+                }
                 ScopeCleanup::LiveEnd(lid) => self.emit(MirStmt::LiveEnd { local: *lid }),
                 ScopeCleanup::LoanEnd(id) => self.emit(MirStmt::LoanEnd(*id)),
                 ScopeCleanup::ContextPop(kind, slot_id, prev_holder, prev_alloc_none) => {

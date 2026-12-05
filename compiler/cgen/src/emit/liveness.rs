@@ -509,8 +509,22 @@ fn visit_check_fact(fact: &CheckFact, set: &mut HashSet<MirLocalId>) {
         CheckFact::NegNoOverflow { operand, .. }
         | CheckFact::NonZero { divisor: operand, .. }
         | CheckFact::ShiftInRange { shift: operand, .. }
-        | CheckFact::InIntRange { value: operand, .. }
-        | CheckFact::Assert { cond: operand, .. } => visit_operand(operand, set),
+        | CheckFact::InIntRange { value: operand, .. } => visit_operand(operand, set),
+        CheckFact::Assert {
+            cond,
+            message,
+            origin,
+            ..
+        } => {
+            if *origin != proto_mir::AssertOrigin::EntryAssume {
+                visit_operand(cond, set);
+                for p in message {
+                    if let MirPrintPart::Value { operand, .. } = p {
+                        visit_operand(operand, set);
+                    }
+                }
+            }
+        }
         CheckFact::InBounds { index, len } => {
             visit_operand(index, set);
             visit_operand(len, set);

@@ -1,5 +1,0 @@
-// error-line: 3
-// error-contains: `int in 0..10` is not built yet (M5, CNT-02)
-fn clamp(x: int in 0..10) -> int {
-    return x
-}

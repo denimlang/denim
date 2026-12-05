@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use proto_syntax::Span;
 use proto_syntax::ast::{
     ConstDecl, EnumDecl, Expr, ExprKind, FnDecl, GlobalDecl, ImplBlock, Item, SourceFile,
-    StructDecl,
+    StructDecl, TypeDecl,
 };
 
 use crate::diagnostic::SemaError;
@@ -22,6 +22,7 @@ use super::types::{contains_capability, is_builtin_type_name};
 pub(super) struct CollectedDecls<'src> {
     pub(super) structs: Vec<(usize, StructId, &'src StructDecl)>,
     pub(super) enums: Vec<(usize, EnumId, &'src EnumDecl)>,
+    pub(super) types: Vec<(usize, &'src TypeDecl)>,
     pub(super) consts: Vec<(usize, ConstId, &'src ConstDecl)>,
     pub(super) globals: Vec<(usize, GlobalId, &'src GlobalDecl)>,
     pub(super) free_fns: Vec<(usize, FnId, &'src FnDecl)>,
@@ -35,6 +36,7 @@ impl<'a> Checker<'a> {
         let mut decls = CollectedDecls {
             structs: Vec::new(),
             enums: Vec::new(),
+            types: Vec::new(),
             consts: Vec::new(),
             globals: Vec::new(),
             free_fns: Vec::new(),
@@ -46,6 +48,7 @@ impl<'a> Checker<'a> {
                     Item::Use(_) => {}
                     Item::Struct(s) => self.register_struct_decl(file_idx, s, &mut decls.structs),
                     Item::Enum(e) => self.register_enum_decl(file_idx, e, &mut decls.enums),
+                    Item::Type(t) => self.register_type_decl(file_idx, t, &mut decls.types),
                     Item::Const(c) => self.register_const_decl(file_idx, c, &mut decls.consts),
                     Item::Fn(f) => self.register_fn_decl(file_idx, f, &mut decls.free_fns),
                     Item::Global(g) => self.register_global_decl(file_idx, g, &mut decls.globals),
@@ -114,6 +117,7 @@ impl<'a> Checker<'a> {
                 pkg: self.active_pkg_prefix(),
                 name: s.name.name.clone(),
                 fields: Vec::new(),
+                invariants: Vec::new(),
                 is_resource: false,
                 has_rules: !s.rules.is_empty(),
                 is_copy: true,
@@ -254,6 +258,7 @@ impl<'a> Checker<'a> {
                 receiver: f.receiver,
                 params: Vec::new(),
                 return_type: Type::Void,
+                return_rule: None,
                 span: f.name.span,
             });
             out.push((file_idx, id, f));
@@ -442,6 +447,7 @@ impl<'a> Checker<'a> {
                 receiver: method.receiver,
                 params: Vec::new(),
                 return_type: Type::Void,
+                return_rule: None,
                 span: method.name.span,
             });
             self.resolve_fn_signature(fid, method);
@@ -536,7 +542,7 @@ impl<'a> Checker<'a> {
         let mut fields = Vec::with_capacity(decl.fields.len());
         let mut rule_named: HashSet<String> = HashSet::new();
         for rule in &decl.rules {
-            collect_rule_field_names(rule, &mut rule_named);
+            collect_rule_field_names(&rule.cond, &mut rule_named);
         }
 
         for field in &decl.fields {
@@ -561,6 +567,9 @@ impl<'a> Checker<'a> {
                 vis: field.vis,
                 name: field.name.name.clone(),
                 ty,
+                rule: None,
+                elem_rule: None,
+                rule_deps: Vec::new(),
                 read_only_outside,
                 span: field.name.span,
             });

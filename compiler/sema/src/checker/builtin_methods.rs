@@ -219,26 +219,14 @@ impl<'a> Checker<'a> {
         let (hir_method, params, ret_ty) = match method.name.as_str() {
             "push" => (
                 HirMethod::ListPush,
-                vec![ParamSig {
-                    mutable: false,
-                    mode: ParamMode::Own,
-                    name: "value".to_string(),
-                    ty: elem_ty,
-                    span: method.span,
-                }],
+                vec![ParamSig::plain(ParamMode::Own, "value", elem_ty, method.span)],
                 Type::Void,
             ),
             "try_push" => {
                 let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
                 (
                     HirMethod::ListTryPush,
-                    vec![ParamSig {
-                        mutable: false,
-                        mode: ParamMode::Own,
-                        name: "value".to_string(),
-                        ty: elem_ty,
-                        span: method.span,
-                    }],
+                    vec![ParamSig::plain(ParamMode::Own, "value", elem_ty, method.span)],
                     Type::Result {
                         ok: Box::new(Type::Void),
                         err: Box::new(alloc_err),
@@ -253,37 +241,19 @@ impl<'a> Checker<'a> {
             "clear" => (HirMethod::ListClear, Vec::new(), Type::Void),
             "truncate" => (
                 HirMethod::ListTruncate,
-                vec![ParamSig {
-                    mutable: false,
-                    mode: ParamMode::Read,
-                    name: "new_len".to_string(),
-                    ty: int_ty,
-                    span: method.span,
-                }],
+                vec![ParamSig::plain(ParamMode::Read, "new_len", int_ty, method.span)],
                 Type::Void,
             ),
             "reserve" => (
                 HirMethod::ListReserve,
-                vec![ParamSig {
-                    mutable: false,
-                    mode: ParamMode::Read,
-                    name: "cap".to_string(),
-                    ty: int_ty,
-                    span: method.span,
-                }],
+                vec![ParamSig::plain(ParamMode::Read, "cap", int_ty, method.span)],
                 Type::Void,
             ),
             "try_reserve" => {
                 let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
                 (
                     HirMethod::ListTryReserve,
-                    vec![ParamSig {
-                        mutable: false,
-                        mode: ParamMode::Read,
-                        name: "cap".to_string(),
-                        ty: int_ty,
-                        span: method.span,
-                    }],
+                    vec![ParamSig::plain(ParamMode::Read, "cap", int_ty, method.span)],
                     Type::Result {
                         ok: Box::new(Type::Void),
                         err: Box::new(alloc_err),
@@ -518,6 +488,8 @@ impl<'a> Checker<'a> {
                     mode: ParamMode::Read,
                     name: "value".to_string(),
                     ty: inner_ty,
+                    rule: None,
+                    elem_rule: None,
                     span: method.span,
                 }];
                 let hir_args = self.check_call_args("store", &params, args, span, ctx);
@@ -548,6 +520,8 @@ impl<'a> Checker<'a> {
                     mode: ParamMode::Read,
                     name: "delta".to_string(),
                     ty: inner_ty.clone(),
+                    rule: None,
+                    elem_rule: None,
                     span: method.span,
                 }];
                 let hir_args = self.check_call_args("add", &params, args, span, ctx);
@@ -607,6 +581,8 @@ impl<'a> Checker<'a> {
                     mode: ParamMode::Own,
                     name: "value".to_string(),
                     ty: inner_ty,
+                    rule: None,
+                    elem_rule: None,
                     span: method.span,
                 }];
                 let hir_args = self.check_call_args("set", &params, args, span, ctx);
@@ -626,6 +602,8 @@ impl<'a> Checker<'a> {
                     mode: ParamMode::Own,
                     name: "value".to_string(),
                     ty: inner_ty.clone(),
+                    rule: None,
+                    elem_rule: None,
                     span: method.span,
                 }];
                 let hir_args = self.check_call_args("replace", &params, args, span, ctx);

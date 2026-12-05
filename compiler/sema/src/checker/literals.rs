@@ -138,9 +138,15 @@ impl<'a> Checker<'a> {
                 );
                 hir_error(span)
             }
-            Type::Array { len, elem } => self.check_array_zero_lit(len, elem, fields, span),
+            Type::Array { len, elem } => {
+                let elem_rule = self.extract_elem_rule(ty_expr, &Type::Array { len, elem: elem.clone() }, ctx);
+                self.check_array_zero_lit(len, elem, elem_rule, fields, span)
+            }
             Type::Struct(sid) => self.check_struct_lit(sid, fields, span, ctx),
-            Type::List(elem) => self.check_list_zero_lit(elem, fields, span),
+            Type::List(elem) => {
+                let elem_rule = self.extract_elem_rule(ty_expr, &Type::List(elem.clone()), ctx);
+                self.check_list_zero_lit(elem, elem_rule, fields, span)
+            }
             Type::Option(inner) => {
                 if !fields.is_empty() {
                     let ty_name = self.type_name(&Type::Option(inner));
@@ -186,6 +192,7 @@ impl<'a> Checker<'a> {
         &mut self,
         len: usize,
         elem: Box<Type>,
+        elem_rule: Option<crate::hir::HirRule>,
         fields: &[FieldInit],
         span: Span,
     ) -> HirExpr {
@@ -247,6 +254,7 @@ impl<'a> Checker<'a> {
             kind: HirExprKind::ArrayZero {
                 len,
                 elem: (*elem).clone(),
+                elem_rule: elem_rule.map(Box::new),
             },
             ty: Type::Array { len, elem },
             span,
@@ -406,6 +414,7 @@ impl<'a> Checker<'a> {
     fn check_list_zero_lit(
         &mut self,
         elem: Box<Type>,
+        elem_rule: Option<crate::hir::HirRule>,
         fields: &[FieldInit],
         span: Span,
     ) -> HirExpr {
@@ -437,6 +446,7 @@ impl<'a> Checker<'a> {
         HirExpr {
             kind: HirExprKind::ListZero {
                 elem: (*elem).clone(),
+                elem_rule: elem_rule.map(Box::new),
             },
             ty: Type::List(elem),
             span,

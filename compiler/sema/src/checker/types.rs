@@ -27,6 +27,7 @@ impl<'a> Checker<'a> {
             TypeKind::Weak { inner } => self.wrap_resolved_type(inner, Type::Weak),
             TypeKind::Fn(ft) => self.resolve_fn_type(ft),
             TypeKind::Array { len, elem } => self.resolve_array_type(len, elem),
+            TypeKind::Ruled { base, .. } => self.resolve_type_inner(base, allow_void),
         }
     }
 
@@ -49,6 +50,9 @@ impl<'a> Checker<'a> {
             }
             if let Some(&eid) = exports.enums.get(name) {
                 return Type::Enum(eid);
+            }
+            if let Some(td) = exports.types.get(name) {
+                return td.base_ty.clone();
             }
             if exports.private_names.contains(name) {
                 self.errors.push(
@@ -133,6 +137,8 @@ impl<'a> Checker<'a> {
                     Type::Struct(sid)
                 } else if let Some(&eid) = self.enum_map.get(other) {
                     Type::Enum(eid)
+                } else if let Some(td) = self.type_map.get(other) {
+                    td.base_ty.clone()
                 } else if other == "_" {
                     self.errors.push(
                         SemaError::new(

@@ -1,0 +1,9 @@
+// error-line: 7
+// error-contains: element violates type rule
+type CodeLen = u8 in 0..=15
+
+fn main() {
+    mut cs := [..]CodeLen{}
+    cs.push(20)
+    print("{cs.len}")
+}

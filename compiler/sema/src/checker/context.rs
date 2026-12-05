@@ -5,8 +5,16 @@ use std::collections::{HashMap, HashSet};
 use proto_syntax::Span;
 use proto_syntax::ast::{ConstDecl, ParamMode, Receiver, Visibility};
 
-use crate::hir::{ConstValue, HirCapture, HirLocal};
-use crate::types::{ConstId, LocalId, Type, TypeOwner};
+use crate::hir::{ConstValue, HirCapture, HirLocal, HirReturnRule, HirRule};
+use crate::types::{ConstId, LocalId, StructId, Type, TypeOwner};
+
+#[derive(Debug, Clone)]
+pub(super) struct TypeDefInfo {
+    pub(super) base_ty: Type,
+    pub(super) rule: Option<HirRule>,
+    pub(super) elem_rule: Option<HirRule>,
+    pub(super) span: Span,
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct FnSigInfo {
@@ -17,6 +25,7 @@ pub(super) struct FnSigInfo {
     pub(super) receiver: Option<Receiver>,
     pub(super) params: Vec<ParamSig>,
     pub(super) return_type: Type,
+    pub(super) return_rule: Option<HirReturnRule>,
     pub(super) span: Span,
 }
 
@@ -26,7 +35,23 @@ pub(super) struct ParamSig {
     pub(super) mode: ParamMode,
     pub(super) name: String,
     pub(super) ty: Type,
+    pub(super) rule: Option<HirRule>,
+    pub(super) elem_rule: Option<HirRule>,
     pub(super) span: Span,
+}
+
+impl ParamSig {
+    pub(super) fn plain(mode: ParamMode, name: impl Into<String>, ty: Type, span: Span) -> Self {
+        Self {
+            mutable: mode.is_mut(),
+            mode,
+            name: name.into(),
+            ty,
+            rule: None,
+            elem_rule: None,
+            span,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +114,8 @@ pub(super) struct FnContext {
     pub(super) capture_by_outer: HashMap<LocalId, usize>,
     pub(super) mutated_captures: HashSet<LocalId>,
     pub(super) reported_implicit_return: bool,
+    /// Active struct when type-checking struct field rules or struct `assert(...)` invariants.
+    pub(super) struct_field_scope: Option<StructId>,
 }
 
 impl FnContext {
@@ -115,6 +142,7 @@ impl FnContext {
             capture_by_outer: HashMap::new(),
             mutated_captures: HashSet::new(),
             reported_implicit_return: false,
+            struct_field_scope: None,
         }
     }
 
@@ -211,6 +239,7 @@ impl FnContext {
             mutable,
             mode,
             ty,
+            elem_rule: None,
             span,
         });
         self.local_origins.push(origin);
@@ -239,6 +268,7 @@ impl FnContext {
                 ParamMode::Read
             },
             ty: info.ty.clone(),
+            elem_rule: None,
             span: info.span,
         });
         self.local_origins.push(info.origin);

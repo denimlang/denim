@@ -543,13 +543,7 @@ impl<'a> Checker<'a> {
             let param_sigs: Vec<ParamSig> = params
                 .iter()
                 .enumerate()
-                .map(|(i, p)| ParamSig {
-                    mutable: p.mode.is_mut(),
-                    mode: p.mode,
-                    name: format!("arg{i}"),
-                    ty: p.ty.clone(),
-                    span: field_span,
-                })
+                .map(|(i, p)| ParamSig::plain(p.mode, format!("arg{i}"), p.ty.clone(), field_span))
                 .collect();
             let callee_desc = self.slice(field_span).to_string();
             let hir_args = self.check_call_args(&callee_desc, &param_sigs, args, span, ctx);

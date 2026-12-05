@@ -1,0 +1,11 @@
+// error-line: 10
+// error-contains: call violates requirement of `show`
+type Percent = int in 0..=100
+
+fn show(p: Percent) -> string {
+    return "{p}%"
+}
+
+fn main() {
+    print(show(150))
+}

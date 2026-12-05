@@ -491,33 +491,55 @@ fn check_single_reject_case(case: &RejectCase) -> Result<(), String> {
                 ),
             )
         } else {
-            let _ = proto_prove::prove_module(&mut mir);
-            let ghost_errors = proto_lower::check_alloc_none_ghosts(
-                &mir,
-                proto_lower::LowerOptions {
-                    is_test_build: false,
-                },
-            );
-            if ghost_errors.is_empty() {
-                return Err(format!(
-                    "{} ({}): expected compilation error on line {}, but succeeded",
-                    case.file_name,
-                    case.path.display(),
-                    case.error_line
-                ));
-            }
-            let first_err = ghost_errors
+            let summary = proto_prove::prove_module(&mut mir);
+            if let Some(first_contract) = summary
+                .entries
                 .iter()
+                .filter(|e| e.statically_refuted || e.pub_missing_req.is_some())
                 .min_by_key(|e| e.span.start)
-                .expect("ghost_errors is non-empty");
-            (
-                byte_offset_to_line(&case.source, first_err.span.start),
-                proto_syntax::render_errors(
-                    &case.file_name,
-                    &case.source,
-                    std::slice::from_ref(first_err),
-                ),
-            )
+            {
+                let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+                    .args(["check", case.path.to_str().expect("utf8 path")])
+                    .output()
+                    .expect("run proto check on contract reject test");
+                assert!(
+                    !out.status.success(),
+                    "{}: expected proto check to fail on contract error",
+                    case.file_name
+                );
+                let rendered = String::from_utf8_lossy(&out.stderr).into_owned();
+                (
+                    byte_offset_to_line(&case.source, first_contract.span.start),
+                    rendered,
+                )
+            } else {
+                let ghost_errors = proto_lower::check_alloc_none_ghosts(
+                    &mir,
+                    proto_lower::LowerOptions {
+                        is_test_build: false,
+                    },
+                );
+                if ghost_errors.is_empty() {
+                    return Err(format!(
+                        "{} ({}): expected compilation error on line {}, but succeeded",
+                        case.file_name,
+                        case.path.display(),
+                        case.error_line
+                    ));
+                }
+                let first_err = ghost_errors
+                    .iter()
+                    .min_by_key(|e| e.span.start)
+                    .expect("ghost_errors is non-empty");
+                (
+                    byte_offset_to_line(&case.source, first_err.span.start),
+                    proto_syntax::render_errors(
+                        &case.file_name,
+                        &case.source,
+                        std::slice::from_ref(first_err),
+                    ),
+                )
+            }
         }
     };
 

@@ -1,0 +1,30 @@
+// expect: 10%
+// expect: 6
+// expect: 1
+use std.os
+
+type Percent = int in 0..=100
+
+pub struct Range {
+    pub lo: int
+    pub hi: int >= lo
+}
+
+pub fn clamp(x: int, lo: int, hi: int >= lo) -> int in lo..=hi {
+    return if x < lo then lo else if x > hi then hi else x
+}
+
+pub fn get(xs: []int, i: int) -> int {
+    assert(i >= 0 && i < xs.len)       // requirement
+    return xs[i]                       // proved from it
+}
+
+fn show(p: Percent) -> string { return "{p}%" }
+
+fn main() {
+    n := os.args().len
+    print(show(clamp(n * 10, 0, 100))) // entering Percent: proved by clamp's promise
+    print("{get([4, 5, 6], 2)}")       // requirement proved at the call
+    r := Range{ lo: n, hi: 1 }         // runtime check: stops when n > 1
+    print("{r.hi}")
+}

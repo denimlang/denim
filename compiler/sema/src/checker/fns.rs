@@ -39,6 +39,8 @@ impl<'a> Checker<'a> {
                 mode: p.mode,
                 name: p.name.name.clone(),
                 ty,
+                rule: None,
+                elem_rule: None,
                 span: p.span,
             });
         }
@@ -74,6 +76,7 @@ impl<'a> Checker<'a> {
 
         self.fn_sigs[fid.0].params = params;
         self.fn_sigs[fid.0].return_type = return_type;
+        self.resolve_fn_signature_rules(fid, decl);
     }
 
     pub(super) fn check_main_signature(&mut self, fid: FnId, decl: &FnDecl) {
@@ -123,17 +126,21 @@ impl<'a> Checker<'a> {
                 p.span,
                 LocalOrigin::Param,
             );
+            ctx.locals[local_id.0].elem_rule = p.elem_rule.clone();
             hir_params.push(HirParam {
                 local_id,
                 mutable: p.mutable,
                 mode: p.mode,
                 name: p.name.clone(),
                 ty: p.ty.clone(),
+                rule: p.rule.clone(),
+                elem_rule: p.elem_rule.clone(),
                 span: p.span,
             });
         }
 
         let body = self.check_block(&decl.body, &mut ctx, false);
+        let top_stmt_count = self.analyze_fn_top_contracts(sig.vis, &body, &ctx);
 
         if let Some(info) = self.inferred_err_fns.get(&fid).cloned() {
             self.finalize_inferred_error_fn(decl, &info);
@@ -169,6 +176,8 @@ impl<'a> Checker<'a> {
             receiver: sig.receiver,
             params: hir_params,
             return_type: sig.return_type,
+            return_rule: sig.return_rule,
+            top_stmt_count,
             locals: ctx.locals,
             body,
             span: decl.span,

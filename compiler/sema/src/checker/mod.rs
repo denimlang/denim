@@ -10,6 +10,7 @@ mod closure;
 mod coerce;
 mod const_eval;
 mod context;
+mod contracts;
 mod control_flow;
 mod cycles;
 mod decls;
@@ -41,7 +42,7 @@ use crate::std_lib::StdPkg;
 use crate::types::{ConstId, EnumId, FnId, GlobalId, StructId, Type, TypeOwner};
 
 pub use authority::{AllowedCaps, InferredCaps, PackageReport};
-use context::{ConstInfo, FnSigInfo, GlobalInfo};
+use context::{ConstInfo, FnSigInfo, GlobalInfo, TypeDefInfo};
 use error_sets::InferredErrInfo;
 pub use packages::{PackageInput, WorkspaceOptions, check_workspace, check_workspace_with_options};
 use std_pkgs::PkgExports;
@@ -151,6 +152,8 @@ struct Checker<'a> {
     enum_names: Vec<String>,
     enum_defs: Vec<HirEnum>,
 
+    type_map: HashMap<String, TypeDefInfo>,
+
     const_map: HashMap<String, ConstId>,
     const_infos: Vec<ConstInfo>,
 
@@ -187,6 +190,7 @@ impl<'a> Checker<'a> {
             enum_map: HashMap::new(),
             enum_names: Vec::new(),
             enum_defs: Vec::new(),
+            type_map: HashMap::new(),
             const_map: HashMap::new(),
             const_infos: Vec::new(),
             global_map: HashMap::new(),

@@ -255,6 +255,10 @@ fn split_note_tag(note: &str) -> (&str, &str) {
         ("known", rest.trim())
     } else if let Some(rest) = note.strip_prefix("missing:") {
         ("missing", rest.trim())
+    } else if let Some(rest) = note.strip_prefix("fix:") {
+        ("fix", rest.trim())
+    } else if let Some(rest) = note.strip_prefix("or:") {
+        ("or", rest.trim())
     } else {
         ("note", note)
     }

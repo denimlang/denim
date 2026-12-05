@@ -21,12 +21,22 @@ use proto_sema::FnId;
 pub use domain::{CoreState, Interval, PlaceBaseKey, PlaceKey, Provenance, Sym};
 pub use summary::{FnSummary, ParamNeed, ParamWriteEffect, ReachableSummary};
 
-/// Aggregated check counts (proved vs runtime).
+/// Aggregated check counts (proved vs runtime, plus expensive list-walking checks).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProofCounts {
     pub total_checks: usize,
     pub proved_checks: usize,
     pub runtime_checks: usize,
+    /// Unproved runtime checks that walk a list / call a looping predicate (`CNT-06`).
+    pub runtime_walks_list: usize,
+}
+
+/// CNT-08: Missing requirement info when a `pub fn` leaves an unchecked untouched-param obligation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PubMissingReq {
+    pub missing_fact: String,
+    pub require_code: String,
+    pub handle_code: String,
 }
 
 /// Evaluated numeric facts for one operand of an unproved check (data only).
@@ -67,6 +77,13 @@ pub struct CheckReportEntry {
     pub fact: CheckFact,
     /// `Some(...)` when `!proved` and the check is reachable; `None` when proved or unreachable.
     pub evidence: Option<UnprovedEvidence>,
+    /// True if this check walks a list / calls a looping predicate (`CNT-06`).
+    pub walks_list: bool,
+    /// True if a contract check (`CalleePromise` / `CallerReq` / `StructInvariant` / `ElemRule`)
+    /// is statically refuted (provably always false on a reachable path).
+    pub statically_refuted: bool,
+    /// `Some(...)` when this unproved check triggers the `CNT-08` `pub fn` requirement error.
+    pub pub_missing_req: Option<PubMissingReq>,
 }
 
 /// Module-wide summary returned by [`prove_module`].
@@ -75,6 +92,7 @@ pub struct ProofSummary {
     pub total_checks: usize,
     pub proved_checks: usize,
     pub runtime_checks: usize,
+    pub runtime_walks_list: usize,
     pub entries: Vec<CheckReportEntry>,
 }
 
@@ -86,6 +104,7 @@ impl ProofSummary {
             total_checks: self.total_checks,
             proved_checks: self.proved_checks,
             runtime_checks: self.runtime_checks,
+            runtime_walks_list: self.runtime_walks_list,
         }
     }
 
@@ -100,6 +119,9 @@ impl ProofSummary {
                     counts.proved_checks += 1;
                 } else {
                     counts.runtime_checks += 1;
+                    if entry.walks_list {
+                        counts.runtime_walks_list += 1;
+                    }
                 }
             }
         }
@@ -200,12 +222,14 @@ pub fn prove_module_with_summaries(
     let total_checks = entries.len();
     let proved_checks = entries.iter().filter(|e| e.proved).count();
     let runtime_checks = total_checks - proved_checks;
+    let runtime_walks_list = entries.iter().filter(|e| !e.proved && e.walks_list).count();
 
     (
         ProofSummary {
             total_checks,
             proved_checks,
             runtime_checks,
+            runtime_walks_list,
             entries,
         },
         summaries,

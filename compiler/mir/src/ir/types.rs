@@ -415,6 +415,7 @@ pub struct MirClosureCapture {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirFn {
     pub id: FnId,
+    pub vis_pub: bool,
     pub pkg: Option<String>,
     pub name: String,
     pub owner: Option<TypeOwner>,
@@ -422,6 +423,12 @@ pub struct MirFn {
     /// Passing mode for each entry in `params` (`Read`, `Mut`, or `Own`).
     pub param_modes: Vec<ParamMode>,
     pub return_type: MirType,
+    /// True if this function declares an explicit return rule (`CNT-02` / `CNT-03`).
+    pub has_declared_return_rule: bool,
+    /// True if this function is part of a built-in `std.*` package.
+    pub is_std: bool,
+    /// True if this function is a synthesized `test "name" { ... }` body.
+    pub is_test: bool,
     pub locals: Vec<MirLocal>,
     pub blocks: Vec<BasicBlock>,
     /// True if synthesized from an arrow closure (`EXP-14`).
