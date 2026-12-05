@@ -1,11 +1,13 @@
 //! Lowers `MirModule` into the safe C11 AST (`CFile`).
 
 mod clone;
+mod clone_wrappers;
 mod closure;
 mod const_init;
 mod drops;
 mod eq;
 mod fmt_debug;
+mod fmt_debug_seq;
 mod list_helpers;
 mod liveness;
 mod rc_sync;

@@ -247,17 +247,26 @@ impl<'a> Checker<'a> {
                     continue;
                 }
                 let allow_str = pkg.allowed.format_allow_with(kind);
-                let fix_line =
-                    format!("{manifest_alias} = {{ path = \"{manifest_path}\", allow = [{allow_str}] }}");
-                self.errors.push(
-                    SemaError::new(
-                        format!(
-                            "package `{pkg_name}` uses `{kind}` ({detail}), which is not allowed by `package.toml`"
-                        ),
-                        span,
-                    )
-                    .with_fix(fix_line),
+                let fix_line = format!(
+                    "{manifest_alias} = {{ path = \"{manifest_path}\", allow = [{allow_str}] }}"
                 );
+                let manifest_display = pkg.manifest_path.as_deref().unwrap_or("package.toml");
+                let mut err = SemaError::new(
+                    format!(
+                        "package `{pkg_name}` uses `{kind}` ({detail}), which is not allowed by `{manifest_display}`"
+                    ),
+                    span,
+                );
+                if let (Some(m_path), Some(line)) = (&pkg.manifest_path, pkg.dep_line) {
+                    err = err
+                        .with_external_fix(m_path.clone(), line, fix_line)
+                        .with_hint(format!(
+                            "dependencies must list `{kind}` in `allow` to use it"
+                        ));
+                } else {
+                    err = err.with_fix(fix_line);
+                }
+                self.errors.push(err);
             }
         }
     }
@@ -318,8 +327,8 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
         | StdIntrinsic::StreamRead
         | StdIntrinsic::StreamClose
         | StdIntrinsic::OsArgs
-        | StdIntrinsic::SimDiskAdd
-        | StdIntrinsic::SimDiskFs
+        | StdIntrinsic::FakeDiskAdd
+        | StdIntrinsic::FakeDiskFs
         | StdIntrinsic::MemHeap
         | StdIntrinsic::AllocNone
         | StdIntrinsic::MemArenaNew

@@ -94,10 +94,10 @@ fn m4d_main_inferred_err_prints_enum_name_and_never_fails_hint() {
         &err_pk,
         "\
 use std.fs
-use std.sim
+use std.fake
 
 fn main() -> Result[void, _] {
-    mut disk := sim.Disk{}
+    mut disk := fake.Disk.new()
     disk.add(\"a.txt\", \"hi\")
     with Fs(disk.fs()) {
         _ := fs.read(\"missing.txt\")?
@@ -161,7 +161,7 @@ fn m4d_try_wraps_single_error_and_inferred_set_into_written_enum() {
         &src_path,
         "\
 use std.fs
-use std.sim
+use std.fake
 
 enum E1 { Bad }
 enum E2 { Missing(code: int) }
@@ -196,7 +196,7 @@ fn show(r: Result[int, AppErr]) -> string {
 }
 
 fn main() {
-    mut d := sim.Disk{}
+    mut d := fake.Disk.new()
     d.add(\"x.txt\", \"yes\")
     mut disk_res := \"\"
     with Fs(d.fs()) {
@@ -231,7 +231,7 @@ fn main() {
 
 const TEST_SUITE_SRC: &str = "\
 use std.fs
-use std.sim
+use std.fake
 
 enum E1 { Bad }
 
@@ -242,7 +242,7 @@ fn fail_if(b: bool) -> Result[int, E1] {
 
 test \"passes silently\" {
     print(\"secret-pass-stdout\")
-    mut d := sim.Disk{}
+    mut d := fake.Disk.new()
     d.add(\"k.txt\", \"val\")
     with Fs(d.fs()) {
         s := fs.read(\"k.txt\")?
@@ -275,7 +275,7 @@ fn m4d_test_blocks_filter_capture_err_line_and_ignore_in_run() {
     let src_path = dir.join("suite.pk");
     fs::write(&src_path, TEST_SUITE_SRC).expect("write suite.pk");
 
-    // 1. proto check succeeds even though `std.fs` and `std.sim` are used only in test blocks.
+    // 1. proto check succeeds even though `std.fs` and `std.fake` are used only in test blocks.
     let chk = Command::new(env!("CARGO_BIN_EXE_proto"))
         .args(["check", src_path.to_str().unwrap()])
         .output()
@@ -473,6 +473,8 @@ fn compile_and_run_sanitized(dir: &std::path::Path, src: &str, is_test: bool) ->
             allowed: proto_sema::AllowedCaps::all(),
             dep_alias: None,
             dep_path: None,
+            manifest_path: None,
+            dep_line: None,
             deps: std::collections::HashMap::new(),
             test_deps: std::collections::HashMap::new(),
             files: vec![proto_syntax::parse(src).file],
@@ -582,4 +584,58 @@ fn m4d_exit_test_runs_with_proto_test_proto_run_and_sanitizers() {
     assert_eq!(main_out, "ok=5 one two");
     let _ = compile_and_run_sanitized(&dir, &src, true);
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn m4d_return_result_directly_from_inferred_error_set_fn() {
+    if !clang_available() {
+        return;
+    }
+    let dir = temp_dir("return-result-inferred");
+    let src = "\
+use std.fake
+use std.fs
+
+enum E1 { Empty }
+enum E2 { BadInput }
+
+fn load_only() -> Result[string, _] {
+    return fs.read(\"a.txt\")
+}
+
+fn load_merged(kind: int) -> Result[string, _] {
+    if kind == 0 { return Err(E1.Empty) }
+    if kind == 1 { return fs.read(\"missing.txt\") }
+    if kind == 2 { return load_only() }
+    return Err(E2.BadInput)
+}
+
+fn save_only() -> Result[void, _] {
+    return fs.write(\"b.txt\", \"saved\")
+}
+
+fn describe(kind: int) -> string {
+    return switch load_merged(kind) {
+        case Ok(s): \"ok:{s}\"
+        case Err(E1.Empty): \"empty\"
+        case Err(E2.BadInput): \"bad\"
+        case Err(fs.Error.NotFound): \"notfound\"
+        case Err(fs.Error.PermissionDenied): \"denied\"
+        case Err(fs.Error.Io): \"io\"
+    }
+}
+
+fn main() {
+    mut d := fake.Disk.new()
+    d.add(\"a.txt\", \"hello\")
+    with Fs(d.fs()) {
+        _ := save_only()
+        b := fs.read(\"b.txt\") or \"err\"
+        print(\"{describe(0)} {describe(1)} {describe(2)} {describe(3)} {b}\")
+    }
+}
+";
+    let out = compile_and_run_sanitized(&dir, src, false);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(out, "empty notfound ok:hello bad saved");
 }

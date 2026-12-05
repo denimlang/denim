@@ -21,9 +21,9 @@ fn m4a_main_result_err_prints_enum_name_to_stderr_and_exits_one() {
     let src_path = dir.join("missing.pk");
     let src = "\
 use std.fs
-use std.sim
+use std.fake
 fn main() -> Result[void, fs.Error] {
-    mut disk := sim.Disk{}
+    mut disk := fake.Disk.new()
     disk.add(\"cfg.txt\", \"ok\")
     with Fs(disk.fs()) {
         _ := fs.read(\"nope.txt\")?
@@ -70,7 +70,7 @@ fn m4a_main_int_exit_code_and_with_restore_and_os_var() {
 use std.fs
 use std.io
 use std.os
-use std.sim
+use std.fake
 
 fn read_early(inner: Fs) -> Result[string, fs.Error] {
     with Fs(inner) {
@@ -79,9 +79,9 @@ fn read_early(inner: Fs) -> Result[string, fs.Error] {
 }
 
 fn main() -> int {
-    mut outer := sim.Disk{}
+    mut outer := fake.Disk.new()
     outer.add(\"a.txt\", \"outer\")
-    mut inner := sim.Disk{}
+    mut inner := fake.Disk.new()
     inner.add(\"a.txt\", \"inner\")
     with Fs(outer.fs()) {
         r1 := read_early(inner.fs()) or \"bad\"
@@ -137,12 +137,12 @@ fn m4a_stdout_flushed_before_stderr_when_piped() {
     let src1 = "\
 use std.fs
 use std.io
-use std.sim
+use std.fake
 fn main() -> Result[void, fs.Error] {
     print(\"first\")
     _ := io.stderr().write(\"second\\n\")
     print(\"third\")
-    disk := sim.Disk{}
+    disk := fake.Disk.new()
     with Fs(disk.fs()) {
         _ := fs.read(\"missing.txt\")?
     }

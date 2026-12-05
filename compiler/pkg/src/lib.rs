@@ -9,5 +9,5 @@ pub use lockfile::{
 };
 pub use manifest::{
     AllowCap, ChecksConfig, DepSpec, Manifest, ManifestError, OomMode, PackageMeta, UnprovedMode,
-    parse_manifest, read_manifest,
+    find_quoted_str, format_dep_line, parse_manifest, read_manifest,
 };

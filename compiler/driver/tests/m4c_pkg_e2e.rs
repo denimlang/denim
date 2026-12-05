@@ -650,11 +650,11 @@ fn m4c_authority_allow_enforcement_and_fix_line() {
     fs::write(
         app_dir.join("main.pk"),
         "\
-use std.sim
+use std.fake
 use helper
 
 fn main() {
-    mut disk := sim.Disk{}
+    mut disk := fake.Disk.new()
     disk.add(\"msg.txt\", \"allowed!\")
     with Fs(disk.fs()) {
         text := helper.load(\"msg.txt\") or \"missing\"
@@ -720,11 +720,11 @@ fn m4c_authority_closure_delegation_needs_no_allow() {
         app_dir.join("main.pk"),
         "\
 use std.fs
-use std.sim
+use std.fake
 use helper
 
 fn main() {
-    mut disk := sim.Disk{}
+    mut disk := fake.Disk.new()
     disk.add(\"a.txt\", \"delegated\")
     with Fs(disk.fs()) {
         s := helper.run_cb(() => fs.read(\"a.txt\") or \"none\")

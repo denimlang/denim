@@ -1,4 +1,4 @@
-//! C11 runtime preamble for M4a capabilities, per-package context, and `std.{io,os,fs,sim}`.
+//! C11 runtime preamble for M4a capabilities, per-package context, and `std.{io,os,fs,fake}`.
 
 use crate::c_ast::{CFile, StdRuntimeHelper};
 
@@ -43,11 +43,11 @@ pub(super) fn print_std_runtime(out: &mut String, file: &CFile) {
     print_std_io_helpers(out, file);
     print_std_os_helpers(out, file);
     print_std_fs_helpers(out, file);
-    let any_sim = file.std_helpers.contains(&StdRuntimeHelper::SimDiskAdd)
-        || file.std_helpers.contains(&StdRuntimeHelper::SimDiskFs)
-        || file.std_helpers.contains(&StdRuntimeHelper::SimDiskDrop);
-    if any_sim {
-        print_std_sim_disk_helpers(out, file);
+    let any_fake = file.std_helpers.contains(&StdRuntimeHelper::FakeDiskAdd)
+        || file.std_helpers.contains(&StdRuntimeHelper::FakeDiskFs)
+        || file.std_helpers.contains(&StdRuntimeHelper::FakeDiskDrop);
+    if any_fake {
+        print_std_fake_disk_helpers(out, file);
     }
 }
 
@@ -280,37 +280,37 @@ fn print_std_fs_helpers(out: &mut String, file: &CFile) {
     }
 }
 
-fn print_std_sim_disk_helpers(out: &mut String, file: &CFile) {
+fn print_std_fake_disk_helpers(out: &mut String, file: &CFile) {
     out.push_str(
         "\ntypedef struct {\n\
          \x20\x20\x20\x20proto_rt_str *paths;\n\
          \x20\x20\x20\x20proto_rt_str *vals;\n\
          \x20\x20\x20\x20size_t len;\n\
          \x20\x20\x20\x20size_t cap;\n\
-         } proto_rt_sim_fs_state;\n",
+         } proto_rt_fake_fs_state;\n",
     );
-    let need_write = file.std_helpers.contains(&StdRuntimeHelper::SimDiskAdd)
-        || file.std_helpers.contains(&StdRuntimeHelper::SimDiskFs);
+    let need_write = file.std_helpers.contains(&StdRuntimeHelper::FakeDiskAdd)
+        || file.std_helpers.contains(&StdRuntimeHelper::FakeDiskFs);
     if need_write {
-        print_sim_disk_rw_helpers(out);
+        print_fake_disk_rw_helpers(out);
     }
-    if file.std_helpers.contains(&StdRuntimeHelper::SimDiskAdd) {
+    if file.std_helpers.contains(&StdRuntimeHelper::FakeDiskAdd) {
         out.push_str(
-            "static inline intptr_t proto_rt_sim_disk_add(intptr_t handle, proto_rt_str path, proto_rt_str content) {\n\
-             \x20\x20\x20\x20proto_rt_sim_fs_state *st = (proto_rt_sim_fs_state *)handle;\n\
-             \x20\x20\x20\x20if (st == NULL) { st = (proto_rt_sim_fs_state *)calloc(1, sizeof(proto_rt_sim_fs_state)); }\n\
-             \x20\x20\x20\x20if (st != NULL) { (void)proto_rt_sim_fs_write(st, path, content); }\n\
+            "static inline intptr_t proto_rt_fake_disk_add(intptr_t handle, proto_rt_str path, proto_rt_str content) {\n\
+             \x20\x20\x20\x20proto_rt_fake_fs_state *st = (proto_rt_fake_fs_state *)handle;\n\
+             \x20\x20\x20\x20if (st == NULL) { st = (proto_rt_fake_fs_state *)calloc(1, sizeof(proto_rt_fake_fs_state)); }\n\
+             \x20\x20\x20\x20if (st != NULL) { (void)proto_rt_fake_fs_write(st, path, content); }\n\
              \x20\x20\x20\x20return (intptr_t)st;\n\
              }\n",
         );
     }
-    if file.std_helpers.contains(&StdRuntimeHelper::SimDiskFs) {
+    if file.std_helpers.contains(&StdRuntimeHelper::FakeDiskFs) {
         out.push_str(
-            "static int proto_rt_sim_fs_read(void *ctx, proto_rt_str path, proto_rt_str *out_data) {\n\
-             \x20\x20\x20\x20proto_rt_sim_fs_state *st = (proto_rt_sim_fs_state *)ctx;\n\
+            "static int proto_rt_fake_fs_read(void *ctx, proto_rt_str path, proto_rt_str *out_data) {\n\
+             \x20\x20\x20\x20proto_rt_fake_fs_state *st = (proto_rt_fake_fs_state *)ctx;\n\
              \x20\x20\x20\x20if (st == NULL) { return 1; }\n\
              \x20\x20\x20\x20for (size_t i = 0; i < st->len; i++) {\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20if (proto_rt_sim_str_eq(st->paths[i], path)) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (proto_rt_fake_str_eq(st->paths[i], path)) {\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_str v = st->vals[i];\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t n = v.len > 0 ? (size_t)v.len : 0;\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20void *al = proto_rt_cur_alloc();\n\
@@ -324,16 +324,16 @@ fn print_std_sim_disk_helpers(out: &mut String, file: &CFile) {
              \x20\x20\x20\x20}\n\
              \x20\x20\x20\x20return 1;\n\
              }\n\
-             static const proto_rt_fs_vtable proto_rt_sim_fs_vt = { NULL, proto_rt_sim_fs_read, proto_rt_sim_fs_write };\n\
-             static inline proto_rt_cap_Fs proto_rt_sim_disk_fs(intptr_t handle) {\n\
-             \x20\x20\x20\x20return (proto_rt_cap_Fs){ (void *)handle, &proto_rt_sim_fs_vt };\n\
+             static const proto_rt_fs_vtable proto_rt_fake_fs_vt = { NULL, proto_rt_fake_fs_read, proto_rt_fake_fs_write };\n\
+             static inline proto_rt_cap_Fs proto_rt_fake_disk_fs(intptr_t handle) {\n\
+             \x20\x20\x20\x20return (proto_rt_cap_Fs){ (void *)handle, &proto_rt_fake_fs_vt };\n\
              }\n",
         );
     }
-    if file.std_helpers.contains(&StdRuntimeHelper::SimDiskDrop) {
+    if file.std_helpers.contains(&StdRuntimeHelper::FakeDiskDrop) {
         out.push_str(
-            "static inline void proto_rt_sim_disk_drop(intptr_t handle) {\n\
-             \x20\x20\x20\x20proto_rt_sim_fs_state *st = (proto_rt_sim_fs_state *)handle;\n\
+            "static inline void proto_rt_fake_disk_drop(intptr_t handle) {\n\
+             \x20\x20\x20\x20proto_rt_fake_fs_state *st = (proto_rt_fake_fs_state *)handle;\n\
              \x20\x20\x20\x20if (st == NULL) { return; }\n\
              \x20\x20\x20\x20for (size_t i = 0; i < st->len; i++) {\n\
              \x20\x20\x20\x20\x20\x20\x20\x20free((void *)(uintptr_t)st->paths[i].data);\n\
@@ -347,9 +347,9 @@ fn print_std_sim_disk_helpers(out: &mut String, file: &CFile) {
     }
 }
 
-fn print_sim_disk_rw_helpers(out: &mut String) {
+fn print_fake_disk_rw_helpers(out: &mut String) {
     out.push_str(
-        "static char *proto_rt_sim_dup(proto_rt_str s) {\n\
+        "static char *proto_rt_fake_dup(proto_rt_str s) {\n\
          \x20\x20\x20\x20size_t n = s.len > 0 ? (size_t)s.len : 0;\n\
          \x20\x20\x20\x20char *p = (char *)malloc(n + 1);\n\
          \x20\x20\x20\x20if (p == NULL) { return NULL; }\n\
@@ -357,17 +357,17 @@ fn print_sim_disk_rw_helpers(out: &mut String) {
          \x20\x20\x20\x20p[n] = '\\0';\n\
          \x20\x20\x20\x20return p;\n\
          }\n\
-         static bool proto_rt_sim_str_eq(proto_rt_str a, proto_rt_str b) {\n\
+         static bool proto_rt_fake_str_eq(proto_rt_str a, proto_rt_str b) {\n\
          \x20\x20\x20\x20if (a.len != b.len) { return false; }\n\
          \x20\x20\x20\x20if (a.len <= 0) { return true; }\n\
          \x20\x20\x20\x20return memcmp(a.data, b.data, (size_t)a.len) == 0;\n\
          }\n\
-         static int proto_rt_sim_fs_write(void *ctx, proto_rt_str path, proto_rt_str data) {\n\
-         \x20\x20\x20\x20proto_rt_sim_fs_state *st = (proto_rt_sim_fs_state *)ctx;\n\
+         static int proto_rt_fake_fs_write(void *ctx, proto_rt_str path, proto_rt_str data) {\n\
+         \x20\x20\x20\x20proto_rt_fake_fs_state *st = (proto_rt_fake_fs_state *)ctx;\n\
          \x20\x20\x20\x20if (st == NULL) { return 3; }\n\
          \x20\x20\x20\x20for (size_t i = 0; i < st->len; i++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (proto_rt_sim_str_eq(st->paths[i], path)) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char *nv = proto_rt_sim_dup(data);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (proto_rt_fake_str_eq(st->paths[i], path)) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char *nv = proto_rt_fake_dup(data);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (nv == NULL) { return 3; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20free((void *)(uintptr_t)st->vals[i].data);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20st->vals[i] = (proto_rt_str){ nv, data.len, NULL };\n\
@@ -383,8 +383,8 @@ fn print_sim_disk_rw_helpers(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20if (np == NULL || nv == NULL) { return 3; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20st->cap = ncap;\n\
          \x20\x20\x20\x20}\n\
-         \x20\x20\x20\x20char *kp = proto_rt_sim_dup(path);\n\
-         \x20\x20\x20\x20char *vp = proto_rt_sim_dup(data);\n\
+         \x20\x20\x20\x20char *kp = proto_rt_fake_dup(path);\n\
+         \x20\x20\x20\x20char *vp = proto_rt_fake_dup(data);\n\
          \x20\x20\x20\x20if (kp == NULL || vp == NULL) { free(kp); free(vp); return 3; }\n\
          \x20\x20\x20\x20st->paths[st->len] = (proto_rt_str){ kp, path.len, NULL };\n\
          \x20\x20\x20\x20st->vals[st->len] = (proto_rt_str){ vp, data.len, NULL };\n\

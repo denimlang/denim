@@ -474,6 +474,7 @@ impl<'a> Checker<'a> {
             }
             (Some(expr), _) => {
                 let hir_e = self.check_expr(expr, Some(&expected_ret), ctx);
+                let hir_e = self.try_lift_result_for_inferred_return(hir_e, &expected_ret);
                 let coerced = self.coerce_or_error(hir_e, &expected_ret);
                 HirStmtKind::Return(Some(coerced))
             }

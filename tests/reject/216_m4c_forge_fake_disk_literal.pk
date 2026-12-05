@@ -1,0 +1,7 @@
+// error-line: 6
+// error-contains: cannot construct `fake.Disk` outside its package because field `handle` is private
+use std.fake
+
+fn main() {
+    _ := fake.Disk{}
+}

@@ -119,6 +119,8 @@ pub fn check_package_files(
         allowed: AllowedCaps::all(),
         dep_alias: None,
         dep_path: None,
+        manifest_path: None,
+        dep_line: None,
         deps: HashMap::new(),
         test_deps: HashMap::new(),
         files: files.to_vec(),

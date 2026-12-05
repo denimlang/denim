@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use proto_syntax::{CodeFix, DiagnosticKind, SafeFix, Span, SyntaxError};
+use proto_syntax::{CodeFix, DiagnosticKind, ExternalFix, SafeFix, Span, SyntaxError};
 
 /// A name-resolution or type-checking diagnostic with source span, notes, and a suggested fix.
 ///
@@ -16,7 +16,9 @@ pub struct SemaError {
     pub secondary: Option<(Span, String)>,
     pub notes: Vec<String>,
     pub fix: Option<String>,
+    pub hint: Option<String>,
     pub code_fix: Option<CodeFix>,
+    pub external_fix: Option<ExternalFix>,
     pub safe_fix: Option<SafeFix>,
 }
 
@@ -32,7 +34,9 @@ impl SemaError {
             secondary: None,
             notes: Vec::new(),
             fix: None,
+            hint: None,
             code_fix: None,
+            external_fix: None,
             safe_fix: None,
         }
     }
@@ -48,7 +52,9 @@ impl SemaError {
             secondary: None,
             notes: Vec::new(),
             fix: None,
+            hint: None,
             code_fix: None,
+            external_fix: None,
             safe_fix: None,
         }
     }
@@ -103,11 +109,33 @@ impl SemaError {
         self
     }
 
+    #[must_use]
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
     /// Attaches a single-line code replacement rendered as the corrected line under `fix │`.
     #[must_use]
     pub fn with_code_fix(mut self, span: Span, replacement: impl Into<String>) -> Self {
         self.code_fix = Some(CodeFix {
             span,
+            replacement: replacement.into(),
+        });
+        self
+    }
+
+    /// Attaches a single-line code fix in another file (`fix <file>:<line> │ <replacement>`).
+    #[must_use]
+    pub fn with_external_fix(
+        mut self,
+        file: impl Into<String>,
+        line: usize,
+        replacement: impl Into<String>,
+    ) -> Self {
+        self.external_fix = Some(ExternalFix {
+            file: file.into(),
+            line,
             replacement: replacement.into(),
         });
         self
@@ -139,7 +167,9 @@ impl SemaError {
             secondary: self.secondary.clone(),
             notes: self.notes.clone(),
             fix: self.fix.clone(),
+            hint: self.hint.clone(),
             code_fix: self.code_fix.clone(),
+            external_fix: self.external_fix.clone(),
             safe_fix: self.safe_fix.clone(),
         }
     }
@@ -155,7 +185,9 @@ impl From<SyntaxError> for SemaError {
             secondary: err.secondary,
             notes: err.notes,
             fix: err.fix,
+            hint: err.hint,
             code_fix: err.code_fix,
+            external_fix: err.external_fix,
             safe_fix: err.safe_fix,
         }
     }

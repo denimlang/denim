@@ -1,8 +1,8 @@
 // error-line: 7
 // error-contains: cannot return a view borrowing local `disk`
-use std.sim
+use std.fake
 fn bad() -> Fs {
-    mut disk := sim.Disk{}
+    mut disk := fake.Disk.new()
     disk.add("a.txt", "hi")
     return disk.fs()
 }

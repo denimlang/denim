@@ -73,6 +73,14 @@ pub struct CodeFix {
     pub replacement: String,
 }
 
+/// A single-line code fix in another file, rendered as `fix <file>:<line> │ <replacement>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalFix {
+    pub file: String,
+    pub line: usize,
+    pub replacement: String,
+}
+
 /// A lexing or parsing diagnostic with source spans, optional context notes, and a suggested fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxError {
@@ -83,7 +91,9 @@ pub struct SyntaxError {
     pub secondary: Option<(Span, String)>,
     pub notes: Vec<String>,
     pub fix: Option<String>,
+    pub hint: Option<String>,
     pub code_fix: Option<CodeFix>,
+    pub external_fix: Option<ExternalFix>,
     pub safe_fix: Option<SafeFix>,
 }
 
@@ -99,7 +109,9 @@ impl SyntaxError {
             secondary: None,
             notes: Vec::new(),
             fix: None,
+            hint: None,
             code_fix: None,
+            external_fix: None,
             safe_fix: None,
         }
     }
@@ -115,7 +127,9 @@ impl SyntaxError {
             secondary: None,
             notes: Vec::new(),
             fix: None,
+            hint: None,
             code_fix: None,
+            external_fix: None,
             safe_fix: None,
         }
     }
@@ -131,7 +145,9 @@ impl SyntaxError {
             secondary: None,
             notes: Vec::new(),
             fix: None,
+            hint: None,
             code_fix: None,
+            external_fix: None,
             safe_fix: None,
         }
     }
@@ -190,11 +206,34 @@ impl SyntaxError {
         self
     }
 
+    /// Attaches a prose `hint:` line rendered even when a code `fix │` line is also present.
+    #[must_use]
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
     /// Attaches a single-line code edit shown as the corrected source line under `fix │`.
     #[must_use]
     pub fn with_code_fix(mut self, span: Span, replacement: impl Into<String>) -> Self {
         self.code_fix = Some(CodeFix {
             span,
+            replacement: replacement.into(),
+        });
+        self
+    }
+
+    /// Attaches a single-line code fix in another file (`fix <file>:<line> │ <replacement>`).
+    #[must_use]
+    pub fn with_external_fix(
+        mut self,
+        file: impl Into<String>,
+        line: usize,
+        replacement: impl Into<String>,
+    ) -> Self {
+        self.external_fix = Some(ExternalFix {
+            file: file.into(),
+            line,
             replacement: replacement.into(),
         });
         self

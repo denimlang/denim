@@ -15,10 +15,10 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         Err(code) => return code,
     };
     let path = Path::new(target_arg.as_str());
-    let target = match load_target_for_tests(path) {
+    let target = match load_target_for_tests(path, short_mode) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("proto test: {e}");
+            e.print("proto test");
             return ExitCode::from(1);
         }
     };

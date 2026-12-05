@@ -35,6 +35,10 @@ pub struct PackageInput {
     pub dep_alias: Option<String>,
     /// Raw path string in parent's `[deps]` (e.g. `"../helper"`, for the exact manifest fix line).
     pub dep_path: Option<String>,
+    /// Normalized path of the declaring `package.toml` (e.g. `"package.toml"` or `"../mid/package.toml"`).
+    pub manifest_path: Option<String>,
+    /// 1-based line number of this dependency entry in the declaring `package.toml`.
+    pub dep_line: Option<usize>,
     /// Direct dependencies from `[deps]`: import name -> canonical package name in the workspace.
     pub deps: HashMap<String, String>,
     /// Test-only dependencies from `[test-deps]`: available only inside `test "name" { }` blocks.
@@ -315,7 +319,7 @@ impl<'a> Checker<'a> {
                         format!("unknown standard library package `std.{pkg_name}`"),
                         decl.span,
                     )
-                    .with_fix("available built-in packages are `std.io`, `std.os`, `std.fs`, `std.mem`, and `std.sim`"),
+                    .with_fix("available built-in packages are `std.io`, `std.os`, `std.fs`, `std.mem`, and `std.fake`"),
                 );
                 return;
             };

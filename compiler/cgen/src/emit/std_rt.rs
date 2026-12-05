@@ -95,19 +95,19 @@ impl Emitter<'_> {
                     args: c_args,
                 }
             }
-            StdIntrinsic::SimDiskAdd => {
+            StdIntrinsic::FakeDiskAdd => {
                 self.mark_cap_context_needed();
-                self.std_helpers.insert(StdRuntimeHelper::SimDiskAdd);
+                self.std_helpers.insert(StdRuntimeHelper::FakeDiskAdd);
                 CExpr::Call {
-                    callee: "proto_rt_sim_disk_add".to_string(),
+                    callee: "proto_rt_fake_disk_add".to_string(),
                     args: c_args,
                 }
             }
-            StdIntrinsic::SimDiskFs => {
+            StdIntrinsic::FakeDiskFs => {
                 self.mark_cap_context_needed();
-                self.std_helpers.insert(StdRuntimeHelper::SimDiskFs);
+                self.std_helpers.insert(StdRuntimeHelper::FakeDiskFs);
                 CExpr::Call {
-                    callee: "proto_rt_sim_disk_fs".to_string(),
+                    callee: "proto_rt_fake_disk_fs".to_string(),
                     args: c_args,
                 }
             }

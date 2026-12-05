@@ -73,7 +73,7 @@ test.pk:2:10: cannot create capability `Fs` directly
      2 │     f := Fs{}
        │          ^^^^
   note │ capabilities cannot be forged from nothing
-  hint: use the runtime context or a test fake such as `sim.Fs`
+  hint: use the runtime context or a test fake such as `fake.Disk.new().fs()`
 "
     );
 

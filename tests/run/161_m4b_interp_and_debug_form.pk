@@ -29,7 +29,7 @@
 // expect: stream: p.pos = Point{x: 1, y: 2}
 use std.fs
 use std.io
-use std.sim
+use std.fake
 
 struct Point {
     x: int
@@ -127,7 +127,7 @@ fn main() {
 
     show_fn(add1)
 
-    disk := sim.Disk{}
+    disk := fake.Disk.new()
     cap := disk.fs()
     print("{cap=}")
 

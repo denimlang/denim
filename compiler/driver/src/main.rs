@@ -366,10 +366,10 @@ fn cmd_check(args: &[String]) -> ExitCode {
             Err(code) => return code,
         };
     let path = Path::new(raw_path);
-    let target = match load_target(path) {
+    let target = match load_target(path, short_mode) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("proto check: {e}");
+            e.print("proto check");
             return ExitCode::from(1);
         }
     };
@@ -419,10 +419,10 @@ fn cmd_report(args: &[String]) -> ExitCode {
 
     let (file_str, filter_loc) = parse_report_target(raw_target);
     let path = Path::new(file_str);
-    let target = match load_target(path) {
+    let target = match load_target(path, short_mode) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("proto report: {e}");
+            e.print("proto report");
             return ExitCode::from(1);
         }
     };
@@ -568,10 +568,10 @@ fn cmd_build(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
     let path = Path::new(src_str);
-    let target = match load_target(path) {
+    let target = match load_target(path, short_mode) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("proto build: {e}");
+            e.print("proto build");
             return ExitCode::from(1);
         }
     };
@@ -624,10 +624,10 @@ fn cmd_run(args: &[String]) -> ExitCode {
             Err(code) => return code,
         };
     let path = Path::new(raw_path);
-    let target = match load_target(path) {
+    let target = match load_target(path, short_mode) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("proto run: {e}");
+            e.print("proto run");
             return ExitCode::from(1);
         }
     };
@@ -748,7 +748,7 @@ fn cmd_fmt(args: &[String]) -> ExitCode {
                 }
             }
             Err(errors) => {
-                let file_name = path.display().to_string();
+                let file_name = target::normalize_display_path(path);
                 eprint!("{}", proto_syntax::render_errors(&file_name, &source, &errors));
                 had_error = true;
             }

@@ -9,7 +9,7 @@ use proto_syntax::ast::{
 };
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirEnum, HirEnumField, HirEnumVariant, HirPattern};
+use crate::hir::{HirEnum, HirEnumField, HirEnumVariant, HirExpr, HirExprKind, HirPattern, HirTryKind};
 use crate::types::{EnumId, FnId, Type};
 
 use super::Checker;
@@ -321,31 +321,48 @@ impl<'a> Checker<'a> {
 
         if decl.vis == Visibility::Pub && !info.is_test_block {
             let ok_name = self.type_name(&info.ok_ty);
-            let fix = match member_names.as_slice() {
-                [] => {
-                    if info.ok_ty == Type::Void {
-                        "remove `-> Result[void, _]` because this function never fails".to_string()
-                    } else {
-                        format!("change the return type to `-> {ok_name}`")
-                    }
-                }
-                [only] => format!("write `-> Result[{ok_name}, {only}]`"),
-                many => format!(
-                    "write an explicit error enum holding {} (e.g. `-> Result[{ok_name}, MyError]`)",
-                    many.join(", ")
+            let mut err = SemaError::new(
+                format!(
+                    "`pub fn {}` cannot use inferred error type `Result[{ok_name}, _]`",
+                    decl.name.name
                 ),
-            };
-            self.errors.push(
-                SemaError::new(
-                    format!(
-                        "`pub fn {}` cannot use inferred error type `Result[{ok_name}, _]`",
-                        decl.name.name
-                    ),
-                    info.err_span,
-                )
-                .with_note("public functions must name their error type so callers have a stable contract")
-                .with_fix(fix),
+                info.err_span,
             );
+            match member_names.as_slice() {
+                [] => {
+                    if let Some(rt) = &decl.return_type {
+                        if info.ok_ty == Type::Void {
+                            if let Some(arrow_pos) =
+                                self.source.get(..rt.span.start).and_then(|s| s.rfind("->"))
+                            {
+                                let start = self.source[..arrow_pos].trim_end_matches(' ').len();
+                                err = err.with_code_fix(Span::new(start, rt.span.end), "");
+                            }
+                        } else {
+                            err = err.with_code_fix(rt.span, ok_name.clone());
+                        }
+                    }
+                    err = err.with_hint(
+                        "public functions must name their error type; this function never fails",
+                    );
+                }
+                [only] => {
+                    err = err
+                        .with_code_fix(info.err_span, only.clone())
+                        .with_hint(
+                            "public functions must name their error type so callers have a stable contract",
+                        );
+                }
+                many => {
+                    err = err
+                        .with_code_fix(info.err_span, "MyError")
+                        .with_hint(format!(
+                            "public functions must name their error type so callers have a stable contract; define an enum holding {}",
+                            many.join(", ")
+                        ));
+                }
+            }
+            self.errors.push(err);
         }
     }
 
@@ -621,6 +638,82 @@ impl<'a> Checker<'a> {
             );
         }
         super::expr::hir_error(span)
+    }
+
+    /// When a `Result[T, _]` function returns an expression of type `Result[T, E]` (or another
+    /// inferred error set `Result[T, _]`), adds `E` (or each member) to the function's inferred
+    /// error set and lifts the returned value identically to `return Ok(expr?)`.
+    pub(super) fn try_lift_result_for_inferred_return(
+        &mut self,
+        hir_e: HirExpr,
+        expected_ret: &Type,
+    ) -> HirExpr {
+        let Type::Result {
+            ok: exp_ok,
+            err: exp_err,
+        } = expected_ret
+        else {
+            return hir_e;
+        };
+        let Type::Enum(target_eid) = **exp_err else {
+            return hir_e;
+        };
+        if !self.enum_defs[target_eid.0].is_error_set {
+            return hir_e;
+        }
+        let Type::Result {
+            ok: act_ok,
+            err: act_err,
+        } = hir_e.ty.clone()
+        else {
+            return hir_e;
+        };
+        if act_err == *exp_err || !self.can_assign_or_widen(&act_ok, exp_ok) {
+            return hir_e;
+        }
+
+        let span = hir_e.span;
+        let try_kind = if let Type::Enum(src_eid) = *act_err
+            && self.enum_defs[src_eid.0].is_error_set
+        {
+            let members = self.error_set_member_types(src_eid);
+            let mut variant_map = Vec::with_capacity(members.len());
+            for member_ty in members {
+                variant_map.push(self.add_error_set_member(target_eid, member_ty, span));
+            }
+            HirTryKind::ResultWrapSet {
+                source_enum: src_eid,
+                target_enum: target_eid,
+                variant_map,
+            }
+        } else {
+            let err_ty = (*act_err).clone();
+            let variant_idx = self.add_error_set_member(target_eid, err_ty.clone(), span);
+            HirTryKind::ResultWrap {
+                err_ty,
+                target_enum: target_eid,
+                variant_idx,
+            }
+        };
+
+        let try_expr = HirExpr {
+            kind: HirExprKind::Try {
+                expr: Box::new(hir_e),
+                kind: try_kind,
+            },
+            ty: (*act_ok).clone(),
+            span,
+        };
+        let ok_expr = if **exp_ok == Type::Void {
+            try_expr
+        } else {
+            self.coerce_or_error(try_expr, exp_ok)
+        };
+        HirExpr {
+            kind: HirExprKind::ResultOk(Some(Box::new(ok_expr))),
+            ty: expected_ret.clone(),
+            span,
+        }
     }
 }
 

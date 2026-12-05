@@ -14,7 +14,7 @@ pub use lexer::{LexResult, lex};
 pub use parser::{MAX_NESTING_DEPTH, ParseResult, parse, parse_with_offset};
 pub use render::{render_error, render_error_short, render_errors, render_errors_short};
 pub use source_map::{SourceEntry, SourceMap};
-pub use span::{CodeFix, DiagnosticKind, SafeFix, Span, SyntaxError};
+pub use span::{CodeFix, DiagnosticKind, ExternalFix, SafeFix, Span, SyntaxError};
 pub use token::{Token, TokenKind};
 
 #[cfg(test)]

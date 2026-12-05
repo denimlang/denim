@@ -401,7 +401,7 @@ fn free_print_and_with_context_and_std_imports_work() {
 
     // Wrong capability kind in `with` reports clear mismatch.
     let wrong_swap = check_single_error(
-        "use std.sim\nfn main() {\n    disk := sim.Disk{}\n    with Clock(disk.fs()) {}\n}\n",
+        "use std.fake\nfn main() {\n    disk := fake.Disk.new()\n    with Clock(disk.fs()) {}\n}\n",
     );
     assert!(
         wrong_swap.contains("`with Clock(...)` expects `Clock`, got `Fs`"),

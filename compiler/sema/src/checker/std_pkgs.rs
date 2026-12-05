@@ -62,7 +62,7 @@ impl<'a> Checker<'a> {
         for &(_, sid, decl) in &decls.structs {
             self.resolve_struct_fields(sid, decl);
             if (pkg == StdPkg::Io && decl.name.name == "Stream")
-                || (pkg == StdPkg::Sim && decl.name.name == "Disk")
+                || (pkg == StdPkg::Fake && decl.name.name == "Disk")
                 || (pkg == StdPkg::Mem
                     && matches!(decl.name.name.as_str(), "Arena" | "FixedBuf" | "Limit"))
             {
@@ -234,7 +234,7 @@ impl<'a> Checker<'a> {
                 ],
                 res(Type::Void, local_err()),
             ),
-            StdIntrinsic::SimDiskAdd => (
+            StdIntrinsic::FakeDiskAdd => (
                 vec![
                     p("handle", ParamMode::Read, Type::Int(IntKind::Int)),
                     p("path", ParamMode::Read, Type::String),
@@ -242,7 +242,7 @@ impl<'a> Checker<'a> {
                 ],
                 Type::Int(IntKind::Int),
             ),
-            StdIntrinsic::SimDiskFs => (
+            StdIntrinsic::FakeDiskFs => (
                 vec![p("handle", ParamMode::Read, Type::Int(IntKind::Int))],
                 Type::Cap(CapKind::Fs),
             ),

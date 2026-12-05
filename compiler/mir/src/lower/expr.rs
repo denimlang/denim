@@ -518,7 +518,15 @@ impl FnBuilder<'_, '_> {
             }
             HirExprKind::OptionNone => self.emit_assign(dest, Rvalue::OptionNone),
             HirExprKind::ResultOk(opt_inner) => {
-                let val = opt_inner.as_deref().map(|e| self.lower_expr_move(e, hir_fn));
+                let val = match opt_inner.as_deref() {
+                    Some(e) if e.ty == proto_sema::Type::Void => {
+                        let tmp = self.alloc_temp_no_drop(MirType::Void);
+                        self.lower_expr_into(e, Place::local(tmp, MirType::Void), hir_fn);
+                        None
+                    }
+                    Some(e) => Some(self.lower_expr_move(e, hir_fn)),
+                    None => None,
+                };
                 self.emit_assign(dest, Rvalue::ResultOk(val));
             }
             HirExprKind::ResultErr(inner) => {

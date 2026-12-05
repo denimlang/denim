@@ -95,7 +95,7 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
     let line_label = info.line_no.to_string();
     let parsed_notes: Vec<(&str, &str)> = err.notes.iter().map(|n| split_note_tag(n)).collect();
     let single_line_fix = apply_single_line_fix(source, err);
-    let fix_label = single_line_fix.as_ref().and_then(|fix| {
+    let fix_label = if let Some(fix) = &single_line_fix {
         if fix.deletes_line {
             None
         } else if fix.line_no == info.line_no {
@@ -103,7 +103,11 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
         } else {
             Some(format!("fix {}", fix.line_no))
         }
-    });
+    } else {
+        err.external_fix
+            .as_ref()
+            .map(|ef| format!("fix {}:{}", ef.file, ef.line))
+    };
     let gutter = compute_gutter_width(&line_label, &parsed_notes, fix_label.as_deref());
 
     let _ = writeln!(out, "{line_label:>gutter$} │ {}", info.text);
@@ -119,8 +123,15 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
         } else if let Some(label) = &fix_label {
             let _ = writeln!(out, "{label:>gutter$} │ {}", fix.corrected);
         }
+    } else if let Some(ef) = &err.external_fix
+        && let Some(label) = &fix_label
+    {
+        let _ = writeln!(out, "{label:>gutter$} │ {}", ef.replacement);
     } else if let Some(prose) = &err.fix {
         write_prose_hint(out, prose);
+    }
+    if let Some(hint) = &err.hint {
+        write_prose_hint(out, hint);
     }
 }
 
@@ -148,8 +159,13 @@ fn write_short_diagnostic(out: &mut String, file_name: &str, source: &str, err: 
             let _ = writeln!(out, "  - {orig_trimmed}");
             let _ = writeln!(out, "  + {fixed_trimmed}");
         }
+    } else if let Some(ef) = &err.external_fix {
+        let _ = writeln!(out, "  + {}:{}: {}", ef.file, ef.line, ef.replacement);
     } else if let Some(prose) = &err.fix {
         write_prose_hint(out, prose);
+    }
+    if let Some(hint) = &err.hint {
+        write_prose_hint(out, hint);
     }
 }
 
