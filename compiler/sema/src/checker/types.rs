@@ -7,7 +7,6 @@ use proto_syntax::ast::{Expr, FnType, GenericType, Ident, QualifiedType, TypeExp
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirEnum, HirStruct, is_view_type};
-use crate::std_lib::StdPkg;
 use crate::types::{CapKind, EnumId, FnParamType, IntKind, StructId, Type, TypeOwner};
 
 use super::Checker;
@@ -51,19 +50,27 @@ impl<'a> Checker<'a> {
             if let Some(&eid) = exports.enums.get(name) {
                 return Type::Enum(eid);
             }
-            self.errors.push(
-                SemaError::new(format!("package `{pkg}` has no type `{name}`"), qt.name.span)
-                    .with_fix("check the type name exported by the package"),
-            );
+            if exports.private_names.contains(name) {
+                self.errors.push(
+                    SemaError::new(format!("type `{pkg}.{name}` is private"), qt.name.span)
+                        .with_fix(format!("mark `{name}` as `pub` in package `{pkg}`")),
+                );
+            } else {
+                self.errors.push(
+                    SemaError::new(format!("package `{pkg}` has no type `{name}`"), qt.name.span)
+                        .with_fix("check the type name exported by the package"),
+                );
+            }
             return Type::Error;
         }
-        if StdPkg::from_name(pkg).is_some() {
-            self.report_unimported_std_pkg(pkg, qt.pkg.span);
+        if self.report_unimported_pkg(pkg, qt.pkg.span) {
             return Type::Error;
         }
         self.errors.push(
             SemaError::new(format!("unknown package `{pkg}` in type `{pkg}.{name}`"), span)
-                .with_fix(format!("add `use std.{pkg}` if it is a standard package")),
+                .with_fix(format!(
+                    "add `use {pkg}` (or `use std.{pkg}` for a standard package)"
+                )),
         );
         Type::Error
     }
@@ -126,6 +133,15 @@ impl<'a> Checker<'a> {
                     Type::Struct(sid)
                 } else if let Some(&eid) = self.enum_map.get(other) {
                     Type::Enum(eid)
+                } else if other == "_" {
+                    self.errors.push(
+                        SemaError::new(
+                            "`_` can only be used as the error type in a function return `Result[T, _]`",
+                            ident.span,
+                        )
+                        .with_fix("write an explicit type here"),
+                    );
+                    Type::Error
                 } else {
                     self.errors.push(
                         SemaError::new(format!("unknown type `{other}`"), ident.span).with_fix(

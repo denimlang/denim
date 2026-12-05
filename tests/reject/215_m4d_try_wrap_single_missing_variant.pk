@@ -1,0 +1,19 @@
+// error-line: 14
+// error-contains: `?` cannot return error `E2` from a function returning `AppErr`
+// error-contains: add `E2(err: E2)` to `enum AppErr`
+
+enum E1 { Bad }
+enum E2 { Missing }
+enum AppErr {
+    One(err: E1)
+}
+
+fn fail_two() -> Result[int, E2] { return Err(E2.Missing) }
+
+pub fn wrap() -> Result[int, AppErr] {
+    return Ok(fail_two()?)
+}
+
+fn main() {
+    _ := wrap()
+}

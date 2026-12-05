@@ -11,5 +11,5 @@ pub use stmt::{
 pub use types::{
     BasicBlock, BlockId, MirClosureCapture, MirConst, MirConstInit, MirEnum, MirEnumVariant,
     MirField, MirFn, MirFnParamType, MirGlobal, MirLocal, MirLocalId, MirModule, MirStruct,
-    MirType,
+    MirTest, MirType,
 };

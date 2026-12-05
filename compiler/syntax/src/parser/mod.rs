@@ -31,8 +31,23 @@ pub struct ParseResult {
 /// Lexes and parses `source` into an AST, returning all errors sorted by source position.
 #[must_use]
 pub fn parse(source: &str) -> ParseResult {
-    let lexed = lex(source);
-    let mut parser = Parser::new(source, lexed.tokens, lexed.errors);
+    parse_with_offset(source, 0)
+}
+
+/// Lexes and parses `source`, shifting every token, AST node, and diagnostic span by `base_offset`
+/// so multiple files can share one `SourceMap`.
+#[must_use]
+pub fn parse_with_offset(source: &str, base_offset: usize) -> ParseResult {
+    let mut lexed = lex(source);
+    if base_offset > 0 {
+        for tok in &mut lexed.tokens {
+            tok.span = Span::new(tok.span.start + base_offset, tok.span.end + base_offset);
+        }
+        for err in &mut lexed.errors {
+            shift_error_spans(err, base_offset);
+        }
+    }
+    let mut parser = Parser::new(source, base_offset, lexed.tokens, lexed.errors);
     let file = parser.parse_source_file();
     parser.errors.sort_by_key(|e| (e.span.start, e.span.end));
     ParseResult {
@@ -41,8 +56,22 @@ pub fn parse(source: &str) -> ParseResult {
     }
 }
 
+fn shift_error_spans(err: &mut SyntaxError, offset: usize) {
+    err.span = Span::new(err.span.start + offset, err.span.end + offset);
+    if let Some((sp, _)) = &mut err.secondary {
+        *sp = Span::new(sp.start + offset, sp.end + offset);
+    }
+    if let Some(cf) = &mut err.code_fix {
+        cf.span = Span::new(cf.span.start + offset, cf.span.end + offset);
+    }
+    if let Some(sf) = &mut err.safe_fix {
+        sf.span = Span::new(sf.span.start + offset, sf.span.end + offset);
+    }
+}
+
 struct Parser<'a> {
     source: &'a str,
+    base_offset: usize,
     tokens: Vec<Token>,
     pos: usize,
     errors: Vec<SyntaxError>,
@@ -52,9 +81,10 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(source: &'a str, tokens: Vec<Token>, errors: Vec<SyntaxError>) -> Self {
+    fn new(source: &'a str, base_offset: usize, tokens: Vec<Token>, errors: Vec<SyntaxError>) -> Self {
         Self {
             source,
+            base_offset,
             tokens,
             pos: 0,
             errors,
@@ -65,14 +95,18 @@ impl<'a> Parser<'a> {
     }
 
     fn slice(&self, span: Span) -> &'a str {
-        self.source.get(span.start..span.end).unwrap_or("")
+        let start = span.start.saturating_sub(self.base_offset);
+        let end = span.end.saturating_sub(self.base_offset);
+        self.source.get(start..end).unwrap_or("")
     }
 
     fn has_newline_between(&self, prev_end: usize, next_start: usize) -> bool {
-        if prev_end > next_start || next_start > self.source.len() {
+        let lo = prev_end.saturating_sub(self.base_offset);
+        let hi = next_start.saturating_sub(self.base_offset);
+        if lo > hi || hi > self.source.len() {
             return false;
         }
-        self.source[prev_end..next_start].contains(['\n', '\r'])
+        self.source[lo..hi].contains(['\n', '\r'])
     }
 
     fn current(&self) -> &Token {

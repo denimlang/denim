@@ -569,6 +569,51 @@ impl Emitter<'_> {
         });
     }
 
+    fn build_dbg_error_set_body(
+        &mut self,
+        eid: EnumId,
+        variants: &[(String, Vec<(String, MirType)>)],
+        unused_params: &mut Vec<String>,
+        body: &mut Vec<CStmt>,
+    ) {
+        let w = CExpr::Ident("w".to_string());
+        let v = CExpr::Ident("v".to_string());
+        let tag_kind = self.enum_tag_kind_of(eid);
+        let tag_expr = field_access(v.clone(), "tag");
+        for (v_idx, (_, vfields)) in variants.iter().enumerate() {
+            let mut branch = Vec::new();
+            if let Some((fname, fty)) = vfields.first() {
+                let f_fn = self.ensure_dbg_helper(fty);
+                let v_mem = field_access(field_access(v.clone(), "data"), &format!("v_{v_idx}"));
+                let f_val = field_access(v_mem, &format!("f_{fname}"));
+                branch.push(CStmt::Expr(CExpr::Call {
+                    callee: f_fn,
+                    args: vec![
+                        w.clone(),
+                        f_val,
+                        CExpr::Ident("indent".to_string()),
+                        CExpr::Ident("one_line".to_string()),
+                    ],
+                }));
+            }
+            body.push(CStmt::If {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Eq,
+                    lhs: Box::new(tag_expr.clone()),
+                    rhs: Box::new(CExpr::IntLit(
+                        i128::try_from(v_idx + 1).unwrap_or(1),
+                        tag_kind,
+                    )),
+                },
+                then_body: branch,
+                else_body: Vec::new(),
+            });
+        }
+        if variants.iter().all(|(_, fs)| fs.is_empty()) {
+            unused_params.extend(["w".into(), "indent".into(), "one_line".into()]);
+        }
+    }
+
     fn build_dbg_enum_body(
         &mut self,
         eid: EnumId,
@@ -579,6 +624,7 @@ impl Emitter<'_> {
         let w = CExpr::Ident("w".to_string());
         let v = CExpr::Ident("v".to_string());
         let edef = &self.mir.enums[eid.0];
+        let is_error_set = edef.is_error_set;
         let ename = qualify_type_name(edef.pkg.as_deref(), &edef.name);
         let tag_kind = self.enum_tag_kind_of(eid);
         let variants: Vec<(String, Vec<(String, MirType)>)> = edef
@@ -594,6 +640,10 @@ impl Emitter<'_> {
                 )
             })
             .collect();
+        if is_error_set {
+            self.build_dbg_error_set_body(eid, &variants, unused_params, body);
+            return;
+        }
         self.std_helpers.insert(StdRuntimeHelper::FmtCstr);
         let any_payload = variants.iter().any(|(_, fs)| !fs.is_empty());
         if !any_payload {

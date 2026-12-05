@@ -120,9 +120,9 @@ pub(super) fn rvalue_indexes_zero_array(rv: &Rvalue) -> bool {
     }
 }
 
-pub(super) fn collect_reachable_fns(mir: &MirModule, entry: FnId) -> HashSet<FnId> {
+pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<FnId> {
     let mut reachable = HashSet::new();
-    let mut stack = vec![entry];
+    let mut stack: Vec<FnId> = roots.to_vec();
     for g in &mir.globals {
         stack.push(g.init_fn);
     }

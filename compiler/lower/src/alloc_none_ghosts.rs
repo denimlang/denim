@@ -18,7 +18,7 @@ pub fn check_alloc_none_ghosts(mir: &MirModule, opts: LowerOptions) -> Vec<Synta
     let allocating_fns = compute_allocating_mir_fns(mir);
     let mut errors = Vec::new();
     for f in &mir.functions {
-        if f.pkg.is_some() {
+        if f.pkg.as_deref().is_some_and(|p| p.starts_with("std_")) {
             continue;
         }
         check_fn_alloc_none_ghosts(f, opts, &allocating_fns, &mut errors);

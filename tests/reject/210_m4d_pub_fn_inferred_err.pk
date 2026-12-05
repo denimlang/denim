@@ -1,0 +1,8 @@
+// error-line: 4
+// error-contains: `pub fn bad` cannot use inferred error type `Result[int, _]`
+enum E1 { Bad }
+pub fn bad(x: int) -> Result[int, _] {
+    if x == 0 { return Err(E1.Bad) }
+    return Ok(x)
+}
+fn main() {}

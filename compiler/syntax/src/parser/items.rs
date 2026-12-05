@@ -2,7 +2,7 @@
 
 use crate::ast::{
     ConstDecl, EnumDecl, EnumVariant, EnumVariantField, FnDecl, GlobalDecl, ImplBlock, Item, Param,
-    ParamMode, Receiver, SourceFile, StructDecl, StructField, UseDecl, Visibility,
+    ParamMode, Receiver, SourceFile, StructDecl, StructField, TestDecl, UseDecl, Visibility,
 };
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
@@ -97,6 +97,15 @@ impl Parser<'_> {
             }
             TokenKind::Const => self.parse_const_decl(vis, vis_span).map(Item::Const),
             TokenKind::Mut => self.parse_global_decl(vis, vis_span).map(Item::Global),
+            TokenKind::Ident(s) if s == "test" => {
+                if let Some(ps) = vis_span {
+                    self.push_error(
+                        SyntaxError::new("`test` blocks cannot be marked `pub`", ps)
+                            .with_fix("remove `pub` from `test`"),
+                    );
+                }
+                self.parse_test_decl().map(Item::Test)
+            }
             _ => {
                 self.err_expected(
                     "a top-level declaration (`fn`, `struct`, `enum`, `impl`, `const`, or `mut`)",
@@ -104,6 +113,38 @@ impl Parser<'_> {
                 None
             }
         }
+    }
+
+    fn parse_test_decl(&mut self) -> Option<TestDecl> {
+        let kw = self.advance_span();
+        let (name, name_span) = match self.peek_kind().clone() {
+            TokenKind::StringLit(s) => {
+                let sp = self.advance_span();
+                (s, sp)
+            }
+            _ => {
+                let cur = self.current().clone();
+                self.push_error(
+                    SyntaxError::new(
+                        format!(
+                            "expected test name string after `test`, found {}",
+                            describe_token(&cur.kind)
+                        ),
+                        cur.span,
+                    )
+                    .with_fix("write `test \"my test\" { ... }`"),
+                );
+                return None;
+            }
+        };
+        let body = self.parse_block()?;
+        let span = Span::new(kw.start, body.span.end);
+        Some(TestDecl {
+            name,
+            name_span,
+            body,
+            span,
+        })
     }
 
     fn parse_use_decl(&mut self) -> Option<UseDecl> {
@@ -308,6 +349,7 @@ impl Parser<'_> {
         self.skip_newlines();
 
         let mut fields = Vec::new();
+        let mut rules = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() && !self.depth_exceeded {
             if matches!(
                 self.peek_kind(),
@@ -318,6 +360,26 @@ impl Parser<'_> {
                     | TokenKind::Const
             ) {
                 break;
+            }
+            if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "assert")
+                && matches!(self.peek_kind_at(1), TokenKind::LParen)
+            {
+                self.pos += 1;
+                let lparen = self.expect(&TokenKind::LParen, "`(` after `assert`")?;
+                if let Some(cond) = self.parse_expr_bp(0, true) {
+                    rules.push(cond);
+                }
+                let _ = self.expect_closing(
+                    &TokenKind::RParen,
+                    "`(`",
+                    "`)`",
+                    lparen,
+                    "`assert(` opened here",
+                );
+                if self.eat_span(&TokenKind::Comma).is_some() || self.at(&TokenKind::Newline) {
+                    self.skip_newlines();
+                }
+                continue;
             }
             let field_start = self.current().span.start;
             let field_vis = if self.eat_span(&TokenKind::Pub).is_some() {
@@ -378,6 +440,7 @@ impl Parser<'_> {
             vis,
             name,
             fields,
+            rules,
             span: Span::new(start, rbrace.end),
         })
     }
@@ -532,7 +595,13 @@ impl Parser<'_> {
 
     fn parse_impl_block(&mut self) -> Option<ImplBlock> {
         let kw = self.expect(&TokenKind::Impl, "`impl`")?;
-        let target = self.expect_ident("a type name after `impl`")?;
+        let first = self.expect_ident("a type name after `impl`")?;
+        let (target_pkg, target) = if self.eat_span(&TokenKind::Dot).is_some() {
+            let ty_name = self.expect_ident("a type name after `.`")?;
+            (Some(first), ty_name)
+        } else {
+            (None, first)
+        };
         let lbrace = self.expect(&TokenKind::LBrace, "`{` to start `impl` block")?;
         self.skip_newlines();
 
@@ -590,6 +659,7 @@ impl Parser<'_> {
             "impl block opened here",
         )?;
         Some(ImplBlock {
+            target_pkg,
             target,
             methods,
             span: Span::new(kw.start, rbrace.end),

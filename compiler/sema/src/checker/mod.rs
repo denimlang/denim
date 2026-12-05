@@ -2,6 +2,7 @@
 
 mod access;
 mod alloc_none;
+mod authority;
 mod binary;
 mod builtin_methods;
 mod calls;
@@ -12,12 +13,15 @@ mod context;
 mod control_flow;
 mod cycles;
 mod decls;
+mod error_sets;
 mod exhaustiveness;
 mod expr;
 mod fns;
 mod literals;
 mod methods;
 mod no_zero;
+mod oom_error;
+mod packages;
 mod patterns;
 mod prelude_ops;
 mod purity;
@@ -36,14 +40,19 @@ use crate::hir::{HirEnum, HirEnumVariant, HirModule, HirStruct};
 use crate::std_lib::StdPkg;
 use crate::types::{ConstId, EnumId, FnId, GlobalId, StructId, Type, TypeOwner};
 
+pub use authority::{AllowedCaps, InferredCaps, PackageReport};
 use context::{ConstInfo, FnSigInfo, GlobalInfo};
+use error_sets::InferredErrInfo;
+pub use packages::{PackageInput, WorkspaceOptions, check_workspace, check_workspace_with_options};
 use std_pkgs::PkgExports;
 
-/// Output of semantic analysis on a source file.
+/// Output of semantic analysis on a source file or multi-package workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckResult {
     pub module: HirModule,
     pub errors: Vec<SemaError>,
+    pub hints: Vec<SemaError>,
+    pub pkg_reports: HashMap<String, PackageReport>,
 }
 
 /// Parses and type-checks `source`, returning a typed HIR module and all errors in line order.
@@ -60,23 +69,61 @@ pub fn check(source: &str) -> CheckResult {
                 consts: Vec::new(),
                 globals: Vec::new(),
                 functions: Vec::new(),
+                tests: Vec::new(),
+                entry_fn: None,
             },
             errors,
+            hints: Vec::new(),
+            pkg_reports: HashMap::new(),
         };
     }
     check_ast(source, &parsed.file)
 }
 
+/// Sanitizes a package name into a C-safe identifier prefix (hyphens become `_`).
+#[must_use]
+pub fn sanitize_pkg_c_prefix(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() || out.as_bytes()[0].is_ascii_digit() {
+        out.insert(0, 'p');
+    }
+    out
+}
+
 /// Type-checks an already-parsed AST `file` against `source`.
 #[must_use]
 pub fn check_ast(source: &str, file: &SourceFile) -> CheckResult {
-    let mut checker = Checker::new(source);
-    let module = checker.check_file(file);
-    checker.errors.sort_by_key(|e| (e.span.start, e.span.end));
-    CheckResult {
-        module,
-        errors: checker.errors,
-    }
+    check_package_files(None, source, std::slice::from_ref(file))
+}
+
+/// Type-checks one flat package made of `files` (whose spans index into `source`).
+///
+/// When `pkg_name` is `Some`, all items defined by this package carry a sanitized package
+/// prefix so C symbols are prefixed per package (`TYP-25`).
+#[must_use]
+pub fn check_package_files(
+    pkg_name: Option<&str>,
+    source: &str,
+    files: &[SourceFile],
+) -> CheckResult {
+    let pkg = PackageInput {
+        name: pkg_name.map(ToString::to_string),
+        is_root: true,
+        allowed: AllowedCaps::all(),
+        dep_alias: None,
+        dep_path: None,
+        deps: HashMap::new(),
+        test_deps: HashMap::new(),
+        files: files.to_vec(),
+    };
+    check_workspace(source, &[pkg])
 }
 
 /// Returns `"an"` when `word` starts with a spoken English vowel (e.g. `int`, `i32`, `Option`, `Env`),
@@ -91,6 +138,7 @@ pub(super) fn a_or_an(word: &str) -> &'static str {
 struct Checker<'a> {
     source: &'a str,
     errors: Vec<SemaError>,
+    hints: Vec<SemaError>,
 
     // Collected declarations
     struct_map: HashMap<String, StructId>,
@@ -110,19 +158,27 @@ struct Checker<'a> {
     fn_map: HashMap<String, FnId>,
     method_map: HashMap<(TypeOwner, String), FnId>,
     fn_sigs: Vec<FnSigInfo>,
+    inferred_err_fns: HashMap<FnId, InferredErrInfo>,
     alloc_error_enum: Option<EnumId>,
-    imported_pkgs: HashMap<String, StdPkg>,
-    imported_pkg_decls: Vec<(String, Span)>,
-    used_pkgs: HashSet<String>,
+    std_cache: HashMap<StdPkg, PkgExports>,
+    compiled_pkg_exports: HashMap<String, PkgExports>,
     pkg_exports: HashMap<String, PkgExports>,
     checking_std_pkg: Option<StdPkg>,
+    current_pkg: Option<String>,
+    current_pkg_display: Option<String>,
+    current_pkg_is_root: bool,
+    current_pkg_deps: HashMap<String, String>,
+    current_pkg_test_deps: HashMap<String, String>,
+    active_file_idx: usize,
+    file_used_pkgs: Vec<HashSet<String>>,
 }
 
 impl<'a> Checker<'a> {
-    fn new(source: &'a str) -> Self {
+    fn new(source: &'a str, current_pkg: Option<String>) -> Self {
         Self {
             source,
             errors: Vec::new(),
+            hints: Vec::new(),
             struct_map: HashMap::new(),
             struct_names: Vec::new(),
             struct_defs: Vec::new(),
@@ -136,18 +192,33 @@ impl<'a> Checker<'a> {
             fn_map: HashMap::new(),
             method_map: HashMap::new(),
             fn_sigs: Vec::new(),
+            inferred_err_fns: HashMap::new(),
             alloc_error_enum: None,
-            imported_pkgs: HashMap::new(),
-            imported_pkg_decls: Vec::new(),
-            used_pkgs: HashSet::new(),
+            std_cache: HashMap::new(),
+            compiled_pkg_exports: HashMap::new(),
             pkg_exports: HashMap::new(),
             checking_std_pkg: None,
+            current_pkg,
+            current_pkg_display: None,
+            current_pkg_is_root: true,
+            current_pkg_deps: HashMap::new(),
+            current_pkg_test_deps: HashMap::new(),
+            active_file_idx: 0,
+            file_used_pkgs: Vec::new(),
         }
     }
 
+    pub(super) fn active_pkg_prefix(&self) -> Option<String> {
+        self.checking_std_pkg
+            .map(|p| p.c_prefix().to_string())
+            .or_else(|| self.current_pkg.clone())
+    }
+
     pub(super) fn mark_pkg_used(&mut self, name: &str) {
-        if self.checking_std_pkg.is_none() {
-            self.used_pkgs.insert(name.to_string());
+        if self.checking_std_pkg.is_none()
+            && let Some(set) = self.file_used_pkgs.get_mut(self.active_file_idx)
+        {
+            set.insert(name.to_string());
         }
     }
 
@@ -168,6 +239,7 @@ impl<'a> Checker<'a> {
                 fields: Vec::new(),
                 span: Span::new(0, 0),
             }],
+            is_error_set: false,
             is_copy: true,
             needs_drop: false,
             span: Span::new(0, 0),

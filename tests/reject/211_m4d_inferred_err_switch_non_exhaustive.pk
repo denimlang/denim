@@ -1,0 +1,15 @@
+// error-line: 11
+// error-contains: E2.Missing
+enum E1 { Bad }
+enum E2 { Missing }
+fn inner(x: int) -> Result[int, _] {
+    if x == 0 { return Err(E1.Bad) }
+    if x < 0 { return Err(E2.Missing) }
+    return Ok(x)
+}
+fn main() {
+    _ := switch inner(0) {
+        case Ok(v): v
+        case Err(E1.Bad): 0
+    }
+}

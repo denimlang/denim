@@ -257,6 +257,33 @@ impl<'a> Checker<'a> {
                     .with_fix(format!("write `Err({})`", self.slice(arg.value.span))),
             );
         }
+        if let Type::Enum(errset_eid) = **err
+            && self.is_error_set_enum(errset_eid)
+        {
+            let raw = self.check_expr(&arg.value, None, ctx);
+            if raw.ty.is_error() {
+                return hir_error(span);
+            }
+            let member_ty = raw.ty.clone();
+            let v_idx = self.add_error_set_member(errset_eid, member_ty, arg.span);
+            let wrapped = HirExpr {
+                kind: HirExprKind::EnumVariant {
+                    enum_id: errset_eid,
+                    variant_idx: v_idx,
+                    args: vec![raw],
+                },
+                ty: Type::Enum(errset_eid),
+                span: arg.span,
+            };
+            return HirExpr {
+                kind: HirExprKind::ResultErr(Box::new(wrapped)),
+                ty: Type::Result {
+                    ok: ok.clone(),
+                    err: err.clone(),
+                },
+                span,
+            };
+        }
         let raw = self.check_expr(&arg.value, Some(err), ctx);
         let val = self.coerce_or_error(raw, err);
         HirExpr {
@@ -436,6 +463,58 @@ impl<'a> Checker<'a> {
                 ty: ok_ty,
                 span,
             },
+            Type::Result { err: fn_err, .. }
+                if matches!(**fn_err, Type::Enum(eid) if self.is_error_set_enum(eid)) =>
+            {
+                let Type::Enum(target_enum) = **fn_err else {
+                    unreachable!()
+                };
+                if let Type::Enum(src_enum) = err_ty
+                    && self.is_error_set_enum(src_enum)
+                {
+                    let members = self.error_set_member_types(src_enum);
+                    let mut variant_map = Vec::with_capacity(members.len());
+                    for m_ty in members {
+                        let dst_idx = self.add_error_set_member(target_enum, m_ty, span);
+                        variant_map.push(dst_idx);
+                    }
+                    return HirExpr {
+                        kind: HirExprKind::Try {
+                            expr: Box::new(hir_inner),
+                            kind: HirTryKind::ResultWrapSet {
+                                source_enum: src_enum,
+                                target_enum,
+                                variant_map,
+                            },
+                        },
+                        ty: ok_ty,
+                        span,
+                    };
+                }
+                let variant_idx = self.add_error_set_member(target_enum, err_ty.clone(), span);
+                HirExpr {
+                    kind: HirExprKind::Try {
+                        expr: Box::new(hir_inner),
+                        kind: HirTryKind::ResultWrap {
+                            err_ty,
+                            target_enum,
+                            variant_idx,
+                        },
+                    },
+                    ty: ok_ty,
+                    span,
+                }
+            }
+            Type::Result { err: fn_err, .. }
+                if matches!(**fn_err, Type::Enum(_)) =>
+            {
+                let Type::Enum(target_enum) = **fn_err else {
+                    unreachable!()
+                };
+                self.check_try_wrap_into_written_enum(
+                    hir_inner, ok_ty, err_ty, target_enum, inner_text, span,
+                )
+            }
             Type::Result { err: fn_err, .. } => {
                 let from_name = self.type_name(&err_ty);
                 let to_name = self.type_name(fn_err);

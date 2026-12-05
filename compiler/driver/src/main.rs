@@ -1,6 +1,8 @@
 //! The `proto` command: checks, builds, runs, and reports proofs for proto-lang source files.
 
 mod run_cache;
+mod target;
+mod test_runner;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,6 +12,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use proto_mir::MirModule;
 use proto_prove::{CheckReportEntry, ProofCounts, ProofSummary};
 use proto_syntax::SyntaxError;
+
+use self::target::{LoadedTarget, load_target};
 
 const USAGE: &str = "\
 usage: proto <command> [args]
@@ -25,7 +29,7 @@ commands:
   fix     apply safe single-option fixes (`proto fix file.pk ...`)
   add     add a dependency";
 
-const UNIMPLEMENTED: [&str; 3] = ["new", "test", "add"];
+const UNIMPLEMENTED: [&str; 2] = ["new", "add"];
 
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -38,6 +42,7 @@ fn main() -> ExitCode {
         }
         Some("build") => cmd_build(&args[1..]),
         Some("run") => cmd_run(&args[1..]),
+        Some("test") => test_runner::cmd_test(&args[1..]),
         Some("check") => cmd_check(&args[1..]),
         Some("report") => cmd_report(&args[1..]),
         Some("fmt") => cmd_fmt(&args[1..]),
@@ -59,25 +64,53 @@ struct ProvedModule {
     counts: ProofCounts,
 }
 
-fn check_and_prove(file_name: &str, source: &str, short_mode: bool) -> Result<ProvedModule, String> {
-    let checked = proto_sema::check(source);
-    if !checked.errors.is_empty() {
-        let rendered = if short_mode {
-            proto_sema::render_errors_short(file_name, source, &checked.errors)
-        } else {
-            proto_sema::render_errors(file_name, source, &checked.errors)
-        };
-        return Err(rendered);
+fn check_and_prove_target(
+    target: &LoadedTarget,
+    short_mode: bool,
+    enforce_unproved: bool,
+) -> Result<ProvedModule, String> {
+    if !target.parse_errors.is_empty() {
+        let mut errs = target.parse_errors.clone();
+        errs.sort_by_key(|e| (e.span.start, e.span.end));
+        return Err(target.source_map.render_errors(&errs, short_mode));
     }
-    let mut mir = proto_mir::lower(file_name, source, &checked.module);
+    let source = target.source_map.combined();
+    let oom_error = target
+        .manifest
+        .as_ref()
+        .is_some_and(|m| m.checks.oom == proto_pkg::OomMode::Error);
+    let checked = proto_sema::check_workspace_with_options(
+        source,
+        &target.packages,
+        proto_sema::WorkspaceOptions {
+            oom_error,
+            is_test_build: false,
+        },
+    );
+    if !checked.errors.is_empty() {
+        let errs: Vec<SyntaxError> = checked
+            .errors
+            .iter()
+            .map(proto_sema::SemaError::to_syntax_error)
+            .collect();
+        return Err(target.source_map.render_errors(&errs, short_mode));
+    }
+    if !checked.hints.is_empty() {
+        let hints: Vec<SyntaxError> = checked
+            .hints
+            .iter()
+            .map(proto_sema::SemaError::to_syntax_error)
+            .collect();
+        eprint!("{}", target.source_map.render_errors(&hints, short_mode));
+    }
+    let mut mir = proto_mir::lower(&target.display_name, source, &checked.module);
     let check_errors = proto_check::check_module(source, &mut mir);
     if !check_errors.is_empty() {
-        let rendered = if short_mode {
-            proto_check::render_errors_short(file_name, source, &check_errors)
-        } else {
-            proto_check::render_errors(file_name, source, &check_errors)
-        };
-        return Err(rendered);
+        let errs: Vec<SyntaxError> = check_errors
+            .iter()
+            .map(proto_check::CheckError::to_syntax_error)
+            .collect();
+        return Err(target.source_map.render_errors(&errs, short_mode));
     }
     let summary = proto_prove::prove_module(&mut mir);
     let ghost_errors = proto_lower::check_alloc_none_ghosts(
@@ -87,14 +120,21 @@ fn check_and_prove(file_name: &str, source: &str, short_mode: bool) -> Result<Pr
         },
     );
     if !ghost_errors.is_empty() {
-        let rendered = if short_mode {
-            proto_syntax::render_errors_short(file_name, source, &ghost_errors)
-        } else {
-            proto_syntax::render_errors(file_name, source, &ghost_errors)
-        };
-        return Err(rendered);
+        return Err(target.source_map.render_errors(&ghost_errors, short_mode));
+    }
+    if enforce_unproved
+        && target
+            .manifest
+            .as_ref()
+            .is_some_and(|m| m.checks.unproved == proto_pkg::UnprovedMode::Error)
+    {
+        let unproved_diags = collect_unproved_error_diags(source, &summary, &mir);
+        if !unproved_diags.is_empty() {
+            return Err(target.source_map.render_errors(&unproved_diags, short_mode));
+        }
     }
     let counts = summary.reachable_counts(&mir);
+    sync_lockfile(target, &checked.pkg_reports);
     Ok(ProvedModule {
         mir,
         summary,
@@ -102,15 +142,98 @@ fn check_and_prove(file_name: &str, source: &str, short_mode: bool) -> Result<Pr
     })
 }
 
-fn compile_source_to_c(
-    file_name: &str,
+fn collect_unproved_error_diags(
     source: &str,
+    summary: &ProofSummary,
+    mir: &MirModule,
+) -> Vec<SyntaxError> {
+    let mut entries: Vec<&CheckReportEntry> = summary
+        .reachable_entries(mir)
+        .into_iter()
+        .filter(|e| !e.proved)
+        .collect();
+    entries.sort_by_key(|e| (e.span.start, e.span.end));
+    entries
+        .into_iter()
+        .map(|entry| {
+            let mut diag = entry_to_check_diagnostic(source, entry);
+            diag.kind = proto_syntax::DiagnosticKind::Error;
+            diag.message = format!(
+                "`{}` runs at runtime (`[checks] unproved = \"error\"`)",
+                check_snippet(source, entry)
+            );
+            diag
+        })
+        .collect()
+}
+
+fn sync_lockfile(
+    target: &LoadedTarget,
+    pkg_reports: &std::collections::HashMap<String, proto_sema::PackageReport>,
+) {
+    if target.manifest.is_none() {
+        return;
+    }
+    let Some(ref root_dir) = target.root_dir else {
+        return;
+    };
+    let lock_path = root_dir.join("package.lock");
+    let prev = proto_pkg::read_lockfile(&lock_path);
+
+    let mut packages = Vec::with_capacity(target.lock_meta.len());
+    for meta in &target.lock_meta {
+        let report = pkg_reports.get(&meta.name);
+        let caps = report
+            .map(|r| {
+                r.caps
+                    .to_lockfile_list()
+                    .into_iter()
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pub_fn_allocs = report
+            .map(|r| r.pub_fn_allocs.clone())
+            .unwrap_or_default();
+        packages.push(proto_pkg::LockedPackage {
+            name: meta.name.clone(),
+            version: meta.version.clone(),
+            path: meta.path.clone(),
+            hash: meta.content_hash.clone(),
+            caps,
+            pub_fn_allocs,
+        });
+    }
+
+    let lock = proto_pkg::Lockfile {
+        toolchain: format!("proto {}", env!("CARGO_PKG_VERSION")),
+        packages,
+    };
+
+    if let Some(ref old) = prev {
+        for notice in proto_pkg::diff_dependency_caps(old, &lock) {
+            eprintln!("note: {notice}");
+        }
+    }
+
+    let text = proto_pkg::format_lockfile(&lock);
+    let unchanged = fs::read_to_string(&lock_path)
+        .ok()
+        .is_some_and(|existing| existing == text);
+    if !unchanged {
+        let _ = fs::write(&lock_path, text);
+    }
+}
+
+fn compile_target_to_c(
+    target: &LoadedTarget,
     short_mode: bool,
 ) -> Result<(String, ProofCounts), String> {
-    let mut proved = check_and_prove(file_name, source, short_mode)?;
+    let mut proved = check_and_prove_target(target, short_mode, true)?;
     if proved.mir.entry_fn.is_none() {
         return Err(format!(
-            "{file_name}:1:1: no `main` function\n  hint: add `fn main() {{ ... }}`\n"
+            "{}:1:1: no `main` function\n  hint: add `fn main() {{ ... }}`\n",
+            target.display_name
         ));
     }
     proto_lower::lower_module(
@@ -145,7 +268,7 @@ fn display_target(path: &Path) -> String {
         .map_or_else(|| path.display().to_string(), ToString::to_string)
 }
 
-fn line_col_of(source: &str, byte_offset: usize) -> (u32, u32) {
+pub(crate) fn line_col_of(source: &str, byte_offset: usize) -> (u32, u32) {
     let clamped = byte_offset.min(source.len());
     let prefix = &source.as_bytes()[..clamped];
     let line = prefix.iter().filter(|&&b| b == b'\n').count() + 1;
@@ -238,20 +361,19 @@ fn parse_single_file_args<'a>(
 
 fn cmd_check(args: &[String]) -> ExitCode {
     let (raw_path, short_mode) =
-        match parse_single_file_args("proto check", "proto check [--short] <file.pk>", args) {
+        match parse_single_file_args("proto check", "proto check [--short] <file.pk|dir>", args) {
             Ok(v) => v,
             Err(code) => return code,
         };
     let path = Path::new(raw_path);
-    let source = match fs::read_to_string(path) {
-        Ok(s) => s,
+    let target = match load_target(path) {
+        Ok(t) => t,
         Err(e) => {
-            eprintln!("proto check: cannot read `{}`: {e}", path.display());
+            eprintln!("proto check: {e}");
             return ExitCode::from(1);
         }
     };
-    let file_name = path.display().to_string();
-    let proved = match check_and_prove(&file_name, &source, short_mode) {
+    let proved = match check_and_prove_target(&target, short_mode, true) {
         Ok(p) => p,
         Err(diag) => {
             eprint!("{diag}");
@@ -260,7 +382,7 @@ fn cmd_check(args: &[String]) -> ExitCode {
     };
     println!(
         "checked {}: {}",
-        display_target(path),
+        target.display_name,
         format_counts(proved.counts)
     );
     ExitCode::SUCCESS
@@ -297,15 +419,16 @@ fn cmd_report(args: &[String]) -> ExitCode {
 
     let (file_str, filter_loc) = parse_report_target(raw_target);
     let path = Path::new(file_str);
-    let source = match fs::read_to_string(path) {
-        Ok(s) => s,
+    let target = match load_target(path) {
+        Ok(t) => t,
         Err(e) => {
-            eprintln!("proto report: cannot read `{}`: {e}", path.display());
+            eprintln!("proto report: {e}");
             return ExitCode::from(1);
         }
     };
-    let display_name = display_target(path);
-    let proved = match check_and_prove(&display_name, &source, false) {
+    let display_name = target.display_name.clone();
+    let source = target.source_map.combined().to_string();
+    let proved = match check_and_prove_target(&target, false, false) {
         Ok(p) => p,
         Err(diag) => {
             eprint!("{diag}");
@@ -349,7 +472,11 @@ fn cmd_report(args: &[String]) -> ExitCode {
             .iter()
             .map(|(e, _, _)| entry_to_check_diagnostic(&source, e))
             .collect();
-        print!("{}", proto_syntax::render_errors(&display_name, &source, &diags));
+        if target.source_map.entries().len() == 1 {
+            print!("{}", proto_syntax::render_errors(&display_name, &source, &diags));
+        } else {
+            print!("{}", target.source_map.render_errors(&diags, false));
+        }
         println!();
     }
     println!("{display_name}: {}", format_counts(proved.counts));
@@ -441,20 +568,23 @@ fn cmd_build(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
     let path = Path::new(src_str);
-    let out_path = out_arg.unwrap_or_else(|| {
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("a.out");
-        path.with_file_name(stem)
-    });
-
-    let source = match fs::read_to_string(path) {
-        Ok(s) => s,
+    let target = match load_target(path) {
+        Ok(t) => t,
         Err(e) => {
-            eprintln!("proto build: cannot read `{}`: {e}", path.display());
+            eprintln!("proto build: {e}");
             return ExitCode::from(1);
         }
     };
-    let file_name = display_target(path);
-    let (c_source, counts) = match compile_source_to_c(&file_name, &source, short_mode) {
+    let out_path = out_arg.unwrap_or_else(|| {
+        if path.is_dir() {
+            path.join(&target.display_name)
+        } else {
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("a.out");
+            path.with_file_name(stem)
+        }
+    });
+    let file_name = target.display_name.clone();
+    let (c_source, counts) = match compile_target_to_c(&target, short_mode) {
         Ok(res) => res,
         Err(diag) => {
             eprint!("{diag}");
@@ -489,20 +619,23 @@ fn cmd_build(args: &[String]) -> ExitCode {
 
 fn cmd_run(args: &[String]) -> ExitCode {
     let (raw_path, short_mode) =
-        match parse_single_file_args("proto run", "proto run [--short] <file.pk>", args) {
+        match parse_single_file_args("proto run", "proto run [--short] <file.pk|dir>", args) {
             Ok(v) => v,
             Err(code) => return code,
         };
     let path = Path::new(raw_path);
-    let source = match fs::read_to_string(path) {
-        Ok(s) => s,
+    let target = match load_target(path) {
+        Ok(t) => t,
         Err(e) => {
-            eprintln!("proto run: cannot read `{}`: {e}", path.display());
+            eprintln!("proto run: {e}");
             return ExitCode::from(1);
         }
     };
-    let file_name = path.display().to_string();
-    let cache = match run_cache::RunCacheEntry::for_source(path, &file_name, &source) {
+    let cache = match run_cache::RunCacheEntry::for_source(
+        path,
+        &target.display_name,
+        &target.cache_fingerprint,
+    ) {
         Ok(entry) => entry,
         Err(e) => {
             eprintln!("proto run: cannot prepare cache directory: {e}");
@@ -511,7 +644,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
     };
 
     if !cache.is_fresh() {
-        let (c_source, _) = match compile_source_to_c(&file_name, &source, short_mode) {
+        let (c_source, _) = match compile_target_to_c(&target, short_mode) {
             Ok(res) => res,
             Err(diag) => {
                 eprint!("{diag}");
@@ -703,7 +836,7 @@ fn cmd_fix(args: &[String]) -> ExitCode {
     }
 }
 
-fn compile_c_with_clang(cmd_name: &str, c_path: &Path, bin_path: &Path) -> Result<(), ExitCode> {
+pub(crate) fn compile_c_with_clang(cmd_name: &str, c_path: &Path, bin_path: &Path) -> Result<(), ExitCode> {
     let compile_status = Command::new("clang")
         .args([
             "-std=c11",
@@ -734,7 +867,7 @@ fn compile_c_with_clang(cmd_name: &str, c_path: &Path, bin_path: &Path) -> Resul
     }
 }
 
-fn create_temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
+pub(crate) fn create_temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
     let pid = std::process::id();
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("{prefix}-{pid}-{seq}"));

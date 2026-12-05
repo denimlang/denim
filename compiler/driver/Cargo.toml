@@ -14,6 +14,7 @@ proto-check.workspace = true
 proto-prove.workspace = true
 proto-lower.workspace = true
 proto-cgen.workspace = true
+proto-pkg.workspace = true
 
 [lints]
 workspace = true

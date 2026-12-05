@@ -1,0 +1,15 @@
+// error-line: 13
+// error-contains: `?` is ambiguous
+enum E1 { Bad }
+enum AppErr {
+    First(err: E1)
+    Second(err: E1)
+}
+fn inner(x: int) -> Result[int, E1] {
+    if x == 0 { return Err(E1.Bad) }
+    return Ok(x)
+}
+pub fn wrap(x: int) -> Result[int, AppErr] {
+    return Ok(inner(x)?)
+}
+fn main() {}

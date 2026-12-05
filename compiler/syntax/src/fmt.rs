@@ -94,6 +94,7 @@ fn collect_item_edits(source: &str, item: &Item, edits: &mut Vec<Edit>) {
             }
             collect_expr_edits(source, &g.value, edits);
         }
+        Item::Test(t) => collect_block_edits(source, &t.body, edits),
     }
 }
 

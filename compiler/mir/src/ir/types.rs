@@ -26,13 +26,25 @@ pub struct MirModule {
     pub consts: Vec<MirConst>,
     pub globals: Vec<MirGlobal>,
     pub functions: Vec<MirFn>,
+    pub tests: Vec<MirTest>,
     pub entry_fn: Option<FnId>,
+    /// True when emitting a `proto test` harness binary (`CNT-12`).
+    pub test_harness: bool,
+}
+
+/// A lowered `test "name" { ... }` entry point (`CNT-12`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirTest {
+    pub name: String,
+    pub fn_id: FnId,
+    pub span: Span,
 }
 
 /// A lowered top-level mutable global (`Atomic[T]` or `Lock[T]`, `STM-13`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirGlobal {
     pub id: GlobalId,
+    pub pkg: Option<String>,
     pub name: String,
     pub ty: MirType,
     /// Synthesized zero-arg function that evaluates the global's initial value.
@@ -117,6 +129,8 @@ pub struct MirEnum {
     pub pkg: Option<String>,
     pub name: String,
     pub variants: Vec<MirEnumVariant>,
+    /// True iff this enum was synthesized for an inferred error set `Result[T, _]` (`TYP-14`).
+    pub is_error_set: bool,
     /// Decided by `proto-sema` (`TYP-22`): true iff this enum owns nothing.
     pub is_copy: bool,
     /// Decided by `proto-sema` (`TYP-18`): true iff this enum owns resources needing drop.
@@ -156,6 +170,7 @@ pub struct MirField {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirConst {
     pub id: ConstId,
+    pub pkg: Option<String>,
     pub name: String,
     pub ty: MirType,
     pub init: MirConstInit,

@@ -330,12 +330,7 @@ fn decided_but_unbuilt_syntax_reports_clear_milestone_messages() {
         "{type_cmp}"
     );
 
-    let inferred_err =
-        parse_single_error_rendered("fn f() -> Result[int, _] {\n    return Ok(1)\n}\n");
-    assert!(
-        inferred_err.contains("`Result[T, _]` is not built yet (M4, TYP-14)"),
-        "{inferred_err}"
-    );
+    let _ = parse_ok("fn f() -> Result[int, _] {\n    return Ok(1)\n}\n");
 
     for lit in ["1.5", "1e-3", "1e3", "0x1.8p4", "0x1p-2"] {
         let src = format!("fn f() {{\n    x := {lit}\n}}\n");

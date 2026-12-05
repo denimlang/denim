@@ -70,6 +70,7 @@ pub(super) struct Emitter<'a> {
     pub(super) declared_empty_sentinels: HashSet<String>,
     /// Active closure context while emitting a closure function body.
     pub(super) cur_is_own_closure: bool,
+    pub(super) cur_is_test_fn: bool,
     pub(super) cur_captures: HashMap<MirLocalId, usize>,
     /// Stack-allocated capture structs for borrowing closures in the current function.
     pub(super) cur_extra_locals: Vec<(String, CType)>,
@@ -111,12 +112,18 @@ impl<'a> Emitter<'a> {
         let const_c_names = mir
             .consts
             .iter()
-            .map(|c| format!("proto_c_{}", c.name))
+            .map(|c| match &c.pkg {
+                Some(p) => format!("proto_c_{p}_{}", c.name),
+                None => format!("proto_c_{}", c.name),
+            })
             .collect();
         let global_c_names = mir
             .globals
             .iter()
-            .map(|g| format!("proto_g_{}", g.name))
+            .map(|g| match &g.pkg {
+                Some(p) => format!("proto_g_{p}_{}", g.name),
+                None => format!("proto_g_{}", g.name),
+            })
             .collect();
         Self {
             mir,
@@ -153,6 +160,7 @@ impl<'a> Emitter<'a> {
             empty_sentinels: Vec::new(),
             declared_empty_sentinels: HashSet::new(),
             cur_is_own_closure: false,
+            cur_is_test_fn: false,
             cur_captures: HashMap::new(),
             cur_extra_locals: Vec::new(),
         }
@@ -169,7 +177,13 @@ impl<'a> Emitter<'a> {
         }
 
         // Emit top-level mutable synchronized globals (`Atomic[T]` / `Lock[T]`).
-        let mut mut_globals = Vec::with_capacity(self.mir.globals.len());
+        let mut mut_globals = Vec::with_capacity(self.mir.globals.len() + 1);
+        if self.mir.test_harness && !self.mir.tests.is_empty() {
+            mut_globals.push((
+                "proto_rt_test_err_offset".to_string(),
+                CType::Int(IntKind::U64),
+            ));
+        }
         for g in &self.mir.globals {
             let ty = self.lower_type(&g.ty);
             if matches!(ty, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_)) {
@@ -178,12 +192,16 @@ impl<'a> Emitter<'a> {
             mut_globals.push((self.global_c_names[g.id.0].clone(), ty));
         }
 
-        // When an entry point exists, emit only functions reachable from `main` (and global
-        // initializers, closures, and `FnRef`s) so unused functions never trigger `-Wunused-function`.
-        let reachable_fns = self
-            .mir
-            .entry_fn
-            .map(|entry| collect_reachable_fns(self.mir, entry));
+        // When an entry point (or test harness) exists, emit only reachable functions so unused
+        // functions never trigger `-Wunused-function`.
+        let reachable_fns = if self.mir.test_harness {
+            let roots: Vec<FnId> = self.mir.tests.iter().map(|t| t.fn_id).collect();
+            Some(collect_reachable_fns(self.mir, &roots))
+        } else {
+            self.mir
+                .entry_fn
+                .map(|entry| collect_reachable_fns(self.mir, &[entry]))
+        };
 
         let prototypes = self.collect_fn_prototypes(reachable_fns.as_ref());
 
@@ -198,8 +216,10 @@ impl<'a> Emitter<'a> {
             functions.push(self.emit_fn(f));
         }
 
-        // Emit C entry-point `int main(void)` if the module defines `fn main`.
-        if let Some(entry_id) = self.mir.entry_fn {
+        // Emit C entry-point `int main(...)` for either `proto test` or normal `fn main`.
+        if self.mir.test_harness {
+            functions.push(self.emit_c_test_main_wrapper());
+        } else if let Some(entry_id) = self.mir.entry_fn {
             functions.push(self.emit_c_main_wrapper(entry_id));
         }
 
@@ -308,6 +328,187 @@ impl<'a> Emitter<'a> {
             ret: func.ret.clone(),
         });
         self.eq_helpers.push(func);
+    }
+
+    fn emit_c_test_main_wrapper(&mut self) -> CFn {
+        if self.mir.tests.is_empty() {
+            return main_c_fn(vec![CStmt::Return(Some(CExpr::IntLit(0, IntKind::Int)))], false);
+        }
+        self.needs_stdlib_h = true;
+        self.needs_stdio_h = true;
+        self.needs_inttypes_h = true;
+
+        let mut body = Vec::new();
+        self.emit_main_prologue(&mut body);
+        body.push(CStmt::VarDecl {
+            name: "proto_test_idx".to_string(),
+            ty: CType::CInt,
+            init: CInit::Expr(CExpr::Ternary {
+                cond: Box::new(CExpr::Cmp {
+                    op: crate::c_ast::CCmpOp::Gt,
+                    lhs: Box::new(CExpr::Ident("argc".to_string())),
+                    rhs: Box::new(CExpr::IntLit(1, IntKind::I32)),
+                }),
+                then_expr: Box::new(CExpr::Call {
+                    callee: "atoi".to_string(),
+                    args: vec![CExpr::Index {
+                        arr: Box::new(CExpr::Ident("argv".to_string())),
+                        index: Box::new(CExpr::IntLit(1, IntKind::I32)),
+                    }],
+                }),
+                else_expr: Box::new(CExpr::IntLit(-1, IntKind::I32)),
+            }),
+        });
+        body.push(CStmt::VarDecl {
+            name: "proto_exit".to_string(),
+            ty: CType::CInt,
+            init: CInit::Expr(CExpr::IntLit(0, IntKind::I32)),
+        });
+
+        let tests: Vec<(usize, FnId)> = self
+            .mir
+            .tests
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (i, t.fn_id))
+            .collect();
+        for (idx, fid) in tests {
+            let ret_ty = self.mir.functions[fid.0].return_type.clone();
+            let call = CExpr::Call {
+                callee: self.fn_c_names[fid.0].clone(),
+                args: Vec::new(),
+            };
+            let arm_body = self.emit_one_test_dispatch_arm(&ret_ty, call);
+            body.push(CStmt::If {
+                cond: CExpr::Cmp {
+                    op: crate::c_ast::CCmpOp::Eq,
+                    lhs: Box::new(CExpr::Ident("proto_test_idx".to_string())),
+                    rhs: Box::new(CExpr::IntLit(i128::try_from(idx).unwrap_or(0), IntKind::I32)),
+                },
+                then_body: arm_body,
+                else_body: Vec::new(),
+            });
+        }
+
+        self.emit_main_epilogue(&mut body);
+        body.push(CStmt::Return(Some(CExpr::Ident("proto_exit".to_string()))));
+        main_c_fn(body, true)
+    }
+
+    fn emit_main_prologue(&mut self, body: &mut Vec<CStmt>) {
+        if self.needs_cap_context {
+            body.push(CStmt::Expr(CExpr::Call {
+                callee: "proto_rt_ctx_init".to_string(),
+                args: Vec::new(),
+            }));
+        }
+        if self.needs_argv {
+            body.push(CStmt::Expr(CExpr::Call {
+                callee: "proto_rt_argv_init".to_string(),
+                args: vec![
+                    CExpr::Ident("argc".to_string()),
+                    CExpr::Ident("argv".to_string()),
+                ],
+            }));
+        }
+        for g in &self.mir.globals {
+            let gname = self.global_c_names[g.id.0].clone();
+            let init_fn_name = self.fn_c_names[g.init_fn.0].clone();
+            body.push(CStmt::Assign {
+                lhs: CExpr::Ident(gname),
+                rhs: CExpr::Call {
+                    callee: init_fn_name,
+                    args: Vec::new(),
+                },
+            });
+        }
+    }
+
+    fn emit_main_epilogue(&mut self, body: &mut Vec<CStmt>) {
+        let global_drops: Vec<(String, MirType)> = self
+            .mir
+            .globals
+            .iter()
+            .rev()
+            .filter(|g| self.mir.needs_drop(&g.ty))
+            .map(|g| (self.global_c_names[g.id.0].clone(), g.ty.clone()))
+            .collect();
+        for (gname, gty) in global_drops {
+            let drop_fn = self.ensure_drop_helper(&gty);
+            body.push(CStmt::Expr(CExpr::Call {
+                callee: drop_fn,
+                args: vec![CExpr::AddrOf(Box::new(CExpr::Ident(gname)))],
+            }));
+        }
+        if self.needs_cap_context {
+            body.push(CStmt::Expr(CExpr::Call {
+                callee: "proto_rt_ctx_cleanup".to_string(),
+                args: Vec::new(),
+            }));
+        }
+        if self.needs_argv {
+            body.push(CStmt::Expr(CExpr::Call {
+                callee: "proto_rt_argv_cleanup".to_string(),
+                args: Vec::new(),
+            }));
+        }
+        if self.needs_alloc_fn
+            || self.needs_realloc_fn
+            || self.needs_free_fn
+            || self.needs_cap_context
+        {
+            body.push(CStmt::LeakCheckExit);
+        }
+    }
+
+    fn emit_one_test_dispatch_arm(&mut self, ret_ty: &MirType, call: CExpr) -> Vec<CStmt> {
+        let mut arm = Vec::new();
+        let res_c_ty = self.lower_type(ret_ty);
+        arm.push(CStmt::VarDecl {
+            name: "proto_res".to_string(),
+            ty: res_c_ty,
+            init: CInit::Expr(call),
+        });
+        let err_ty = match ret_ty {
+            MirType::Result { err, .. } => (**err).clone(),
+            _ => MirType::Void,
+        };
+        let mut err_body = vec![
+            CStmt::Expr(CExpr::Call {
+                callee: "fflush".to_string(),
+                args: vec![CExpr::Ident("stdout".to_string())],
+            }),
+            CStmt::FprintfStderr {
+                fmt_parts: vec![
+                    crate::c_ast::CFmtPart::Literal("proto-test-err-offset:%".to_string()),
+                    crate::c_ast::CFmtPart::Macro("PRIu64"),
+                    crate::c_ast::CFmtPart::Literal("\n".to_string()),
+                ],
+                args: vec![CExpr::Ident("proto_rt_test_err_offset".to_string())],
+            },
+        ];
+        self.emit_main_err_print(&err_ty, "proto_res", &mut err_body);
+        err_body.push(CStmt::Assign {
+            lhs: CExpr::Ident("proto_exit".to_string()),
+            rhs: CExpr::IntLit(1, IntKind::I32),
+        });
+        arm.push(CStmt::If {
+            cond: CExpr::Cmp {
+                op: crate::c_ast::CCmpOp::NotEq,
+                lhs: Box::new(field_access(CExpr::Ident("proto_res".to_string()), "tag")),
+                rhs: Box::new(CExpr::IntLit(0, IntKind::U8)),
+            },
+            then_body: err_body,
+            else_body: Vec::new(),
+        });
+        if self.mir.needs_drop(ret_ty) {
+            let drop_fn = self.ensure_drop_helper(ret_ty);
+            arm.push(CStmt::Expr(CExpr::Call {
+                callee: drop_fn,
+                args: vec![CExpr::AddrOf(Box::new(CExpr::Ident("proto_res".to_string())))],
+            }));
+        }
+        arm
     }
 
     fn emit_c_main_wrapper(&mut self, entry_id: FnId) -> CFn {
@@ -515,6 +716,8 @@ impl<'a> Emitter<'a> {
         }
 
         self.cur_is_own_closure = f.is_own_closure;
+        self.cur_is_test_fn = self.mir.test_harness
+            && self.mir.tests.iter().any(|t| t.fn_id == f.id);
         self.cur_captures = capture_map;
         self.cur_extra_locals.clear();
 

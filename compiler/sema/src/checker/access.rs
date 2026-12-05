@@ -5,7 +5,6 @@ use proto_syntax::ast::{Expr, ExprKind, Ident};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirField};
-use crate::std_lib::StdPkg;
 use crate::types::{CapKind, EnumId, IntKind, StdIntrinsic, StructId, Type};
 
 use super::Checker;
@@ -23,28 +22,8 @@ impl<'a> Checker<'a> {
         if let Some(variant_expr) = self.try_check_enum_unit_variant(object, field, span, ctx) {
             return variant_expr;
         }
-        if let ExprKind::Ident(pkg_ident) = &object.kind
-            && ctx.lookup(&pkg_ident.name).is_none()
-            && !ctx.outer_locals.contains_key(&pkg_ident.name)
-            && !self.const_map.contains_key(&pkg_ident.name)
-            && !self.global_map.contains_key(&pkg_ident.name)
-        {
-            if self.pkg_exports.contains_key(&pkg_ident.name) {
-                if pkg_ident.name == "mem" && field.name == "heap" {
-                    self.mark_pkg_used("mem");
-                    return HirExpr {
-                        kind: HirExprKind::StdIntrinsic {
-                            kind: StdIntrinsic::MemHeap,
-                            args: Vec::new(),
-                        },
-                        ty: Type::Cap(CapKind::Alloc),
-                        span,
-                    };
-                }
-            } else if StdPkg::from_name(&pkg_ident.name).is_some() {
-                self.report_unimported_std_pkg(&pkg_ident.name, pkg_ident.span);
-                return hir_error(span);
-            }
+        if let Some(pkg_expr) = self.try_check_pkg_field_access(object, field, span, ctx) {
+            return pkg_expr;
         }
 
         let hir_obj = self.check_expr(object, None, ctx);
@@ -101,6 +80,73 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Resolves `pkg.item` accesses such as `mem.heap` or `helper.MAX`.
+    fn try_check_pkg_field_access(
+        &mut self,
+        object: &Expr,
+        field: &Ident,
+        span: Span,
+        ctx: &FnContext,
+    ) -> Option<HirExpr> {
+        let ExprKind::Ident(pkg_ident) = &object.kind else {
+            return None;
+        };
+        if ctx.lookup(&pkg_ident.name).is_some()
+            || ctx.outer_locals.contains_key(&pkg_ident.name)
+            || self.const_map.contains_key(&pkg_ident.name)
+            || self.global_map.contains_key(&pkg_ident.name)
+        {
+            return None;
+        }
+        if let Some(exports) = self.pkg_exports.get(&pkg_ident.name).cloned() {
+            if pkg_ident.name == "mem" && field.name == "heap" {
+                self.mark_pkg_used("mem");
+                return Some(HirExpr {
+                    kind: HirExprKind::StdIntrinsic {
+                        kind: StdIntrinsic::MemHeap,
+                        args: Vec::new(),
+                    },
+                    ty: Type::Cap(CapKind::Alloc),
+                    span,
+                });
+            }
+            if let Some(&cid) = exports.consts.get(&field.name) {
+                self.mark_pkg_used(&pkg_ident.name);
+                let ty = self.const_infos[cid.0].ty.clone();
+                return Some(HirExpr {
+                    kind: HirExprKind::Const(cid),
+                    ty,
+                    span,
+                });
+            }
+            if exports.private_names.contains(&field.name) {
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{}.{}` is private", pkg_ident.name, field.name),
+                        field.span,
+                    )
+                    .with_fix(format!(
+                        "mark `{}` as `pub` in package `{}`",
+                        field.name, pkg_ident.name
+                    )),
+                );
+                return Some(hir_error(span));
+            }
+            self.errors.push(
+                SemaError::new(
+                    format!("package `{}` has no item `{}`", pkg_ident.name, field.name),
+                    field.span,
+                )
+                .with_fix(format!("check the items exported by `{}`", pkg_ident.name)),
+            );
+            return Some(hir_error(span));
+        }
+        if self.report_unimported_pkg(&pkg_ident.name, pkg_ident.span) {
+            return Some(hir_error(span));
+        }
+        None
+    }
+
     /// Plain enum variant construction: `Color.Red`, `Shape.Point`, `fs.Error.NotFound`.
     fn try_check_enum_unit_variant(
         &mut self,
@@ -128,8 +174,7 @@ impl<'a> Checker<'a> {
                 let &eid = exports.enums.get(&enum_ident.name)?;
                 self.mark_pkg_used(&pkg_ident.name);
                 (eid, format!("{}.{}", pkg_ident.name, enum_ident.name))
-            } else if StdPkg::from_name(&pkg_ident.name).is_some() {
-                self.report_unimported_std_pkg(&pkg_ident.name, pkg_ident.span);
+            } else if self.report_unimported_pkg(&pkg_ident.name, pkg_ident.span) {
                 return Some(hir_error(span));
             } else {
                 return None;
@@ -205,6 +250,19 @@ impl<'a> Checker<'a> {
             .enumerate()
             .find(|(_, f)| f.name == field.name)
         {
+            if sdef.pkg != self.active_pkg_prefix()
+                && fdef.vis != proto_syntax::ast::Visibility::Pub
+            {
+                let sname = self.struct_names[sid.0].clone();
+                let fname = fdef.name.clone();
+                self.errors.push(
+                    SemaError::new(format!("field `{fname}` of `{sname}` is private"), field.span)
+                        .with_fix(format!(
+                            "mark `pub {fname}: ...` in `{sname}`, or use a `pub fn` accessor"
+                        )),
+                );
+                return hir_error(span);
+            }
             let ty = fdef.ty.clone();
             let base = if through_ref {
                 let deref_span = hir_obj.span;

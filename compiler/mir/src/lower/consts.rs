@@ -17,6 +17,7 @@ pub(super) fn lower_const(c: &HirConst, all_consts: &[HirConst]) -> MirConst {
 
     MirConst {
         id: c.id,
+        pkg: c.pkg.clone(),
         name: c.name.clone(),
         ty,
         init,

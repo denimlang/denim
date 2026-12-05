@@ -6,7 +6,11 @@ pub mod hir;
 pub mod std_lib;
 pub mod types;
 
-pub use checker::{CheckResult, check, check_ast};
+pub use checker::{
+    AllowedCaps, CheckResult, InferredCaps, PackageInput, PackageReport, WorkspaceOptions, check,
+    check_ast, check_package_files, check_workspace, check_workspace_with_options,
+    sanitize_pkg_c_prefix,
+};
 pub use diagnostic::{
     SemaError, render_error, render_error_short, render_errors, render_errors_short,
 };

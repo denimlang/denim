@@ -1,0 +1,36 @@
+// expect: ok=5 one two
+enum E1 { Bad }
+enum E2 { Missing }
+enum AppErr {
+    One(err: E1)
+    Two(err: E2)
+}
+
+fn inner(x: int) -> Result[int, _] {
+    if x == 0 { return Err(E1.Bad) }
+    if x < 0 { return Err(E2.Missing) }
+    return Ok(x)
+}
+
+pub fn wrap(x: int) -> Result[int, AppErr] { return Ok(inner(x)?) }
+
+test "wraps and matches" {
+    assert(inner(5)? == 5)
+    ok := switch inner(0) {
+        case Err(E1.Bad): true
+        default: false
+    }
+    assert(ok)
+}
+
+fn describe(r: Result[int, AppErr]) -> string {
+    return switch r {
+        case Ok(v): "ok={v}"
+        case Err(AppErr.One(E1.Bad)): "one"
+        case Err(AppErr.Two(E2.Missing)): "two"
+    }
+}
+
+fn main() {
+    print("{describe(wrap(5))} {describe(wrap(0))} {describe(wrap(-1))}")
+}

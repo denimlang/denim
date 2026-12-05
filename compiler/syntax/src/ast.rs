@@ -63,6 +63,16 @@ pub enum Item {
     Impl(ImplBlock),
     Const(ConstDecl),
     Global(GlobalDecl),
+    Test(TestDecl),
+}
+
+/// A top-level `test "name" { ... }` block (`CNT-12`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub body: Block,
+    pub span: Span,
 }
 
 /// A package import (`use std.fs`, `use helper`; `TYP-25`).
@@ -118,6 +128,8 @@ pub struct StructDecl {
     pub vis: Visibility,
     pub name: Ident,
     pub fields: Vec<StructField>,
+    /// Struct-level `assert(cond)` invariant rules (`TYP-25`).
+    pub rules: Vec<Expr>,
     pub span: Span,
 }
 
@@ -158,6 +170,8 @@ pub struct EnumVariantField {
 /// An `impl TypeName { ... }` block holding methods.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImplBlock {
+    /// Optional package qualifier (e.g. `helper` in `impl helper.Box`) so sema can reject external `impl`s.
+    pub target_pkg: Option<Ident>,
     pub target: Ident,
     pub methods: Vec<FnDecl>,
     pub span: Span,

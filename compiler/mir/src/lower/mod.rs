@@ -19,7 +19,7 @@ use proto_sema::{FnId, ParamMode, Type};
 
 use crate::ir::{
     MirConst, MirEnum, MirEnumVariant, MirField, MirFn, MirFnParamType, MirGlobal, MirModule,
-    MirStruct, MirType,
+    MirStruct, MirTest, MirType,
 };
 
 use self::builder::{DeferScope, FnBuilder, LoopTargets, ScopeCleanup};
@@ -75,6 +75,16 @@ pub fn lower(file_name: impl Into<String>, source: &str, hir: &HirModule) -> Mir
     );
     functions.extend(extra_fns);
 
+    let tests = hir
+        .tests
+        .iter()
+        .map(|t| MirTest {
+            name: t.name.clone(),
+            fn_id: t.fn_id,
+            span: t.span,
+        })
+        .collect();
+
     MirModule {
         file_name,
         structs,
@@ -82,7 +92,9 @@ pub fn lower(file_name: impl Into<String>, source: &str, hir: &HirModule) -> Mir
         consts,
         globals,
         functions,
+        tests,
         entry_fn,
+        test_harness: false,
     }
 }
 
@@ -130,6 +142,7 @@ fn lower_enums(hir: &HirModule) -> Vec<MirEnum> {
                         .collect(),
                 })
                 .collect(),
+            is_error_set: e.is_error_set,
             is_copy: e.is_copy,
             needs_drop: e.needs_drop,
         })
@@ -146,9 +159,9 @@ fn collect_fn_sigs(hir: &HirModule) -> (FnSigs, Option<FnId>) {
     let mut param_modes = HashMap::new();
     let mut receiver_mut = HashMap::new();
     let mut receiver_mode = HashMap::new();
-    let mut entry_fn = None;
+    let mut entry_fn = hir.entry_fn;
     for f in &hir.functions {
-        if f.owner.is_none() && f.name == "main" {
+        if entry_fn.is_none() && f.owner.is_none() && f.name == "main" {
             entry_fn = Some(f.id);
         }
         param_modes.insert(f.id, f.params.iter().map(|p| p.mode).collect());
@@ -195,6 +208,7 @@ fn lower_globals(
         extra_fns.push(init_fn);
         globals.push(MirGlobal {
             id: g.id,
+            pkg: g.pkg.clone(),
             name: g.name.clone(),
             ty: lower_type(&g.ty),
             init_fn: init_fn_id,
@@ -219,7 +233,7 @@ fn lower_global_init_fn(
     let dummy_fn = HirFn {
         id,
         vis: g.vis,
-        pkg: None,
+        pkg: g.pkg.clone(),
         owner: None,
         name: format!("__global_init_{}", g.name),
         receiver: None,

@@ -227,6 +227,19 @@ impl<'a> Checker<'a> {
                 }
             }
             PatWitness::Ctor(ctor, args) => {
+                if let PatCtor::EnumVariant(eid, v_idx) = *ctor
+                    && self.enum_defs[eid.0].is_error_set
+                {
+                    if let Some(arg) = args.first() {
+                        if matches!(arg, PatWitness::Wild)
+                            && let Some(f) = self.enum_defs[eid.0].variants[v_idx].fields.first()
+                        {
+                            return self.format_error_set_member_witness(&f.ty);
+                        }
+                        return self.format_witness(arg);
+                    }
+                    return "_".to_string();
+                }
                 let head = match *ctor {
                     PatCtor::Bool(true) => "true".to_string(),
                     PatCtor::Bool(false) => "false".to_string(),

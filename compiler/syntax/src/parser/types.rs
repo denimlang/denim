@@ -310,15 +310,6 @@ impl Parser<'_> {
                 "type argument list opened here",
             )?;
             let span = Span::new(ident.span.start, rbracket.end);
-            if ident.name == "Result"
-                && args.len() == 2
-                && matches!(&args[1].kind, TypeKind::Named(id) if id.name == "_")
-            {
-                self.push_error(SyntaxError::new(
-                    "`Result[T, _]` is not built yet (M4, TYP-14)",
-                    span,
-                ));
-            }
             Some(TypeExpr {
                 kind: TypeKind::Generic(Box::new(GenericType { name: ident, args })),
                 span,

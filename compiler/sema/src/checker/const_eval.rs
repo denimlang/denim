@@ -1,5 +1,7 @@
 //! Compile-time constant dependency resolution, evaluation, and bounds checking.
 
+use std::collections::HashMap;
+
 use proto_syntax::Span;
 use proto_syntax::ast::{
     BinaryOp, ConstDecl, Expr, ExprKind, StringPart, TypeExpr, TypeKind, UnaryOp,
@@ -11,6 +13,7 @@ use crate::types::{ConstId, IntKind, Type};
 
 use super::Checker;
 use super::context::{EvalState, FnContext, PendingConsts};
+use super::std_pkgs::PkgExports;
 use super::types::contains_capability;
 
 impl<'a> Checker<'a> {
@@ -24,10 +27,10 @@ impl<'a> Checker<'a> {
     pub(super) fn eval_const_decl_int(
         &mut self,
         idx: usize,
-        const_ast: &[(ConstId, &ConstDecl)],
+        const_ast: &[(usize, ConstId, &ConstDecl)],
         state: &mut [EvalState],
     ) -> Option<i128> {
-        let (cid, decl) = const_ast[idx];
+        let (_, cid, decl) = const_ast[idx];
         match state[idx] {
             EvalState::Done => match &self.const_infos[cid.0].const_val {
                 Some(ConstValue::Int(v)) => Some(*v),
@@ -83,18 +86,35 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Ident(id) => {
                 let cid = *self.const_map.get(&id.name)?;
-                let c_kind = if let Some((const_ast, _)) = pending_consts {
-                    Self::declared_int_kind(const_ast[cid.0].1.ty.as_ref())
+                let local_idx = pending_consts
+                    .as_ref()
+                    .and_then(|(const_ast, _)| const_ast.iter().position(|(_, c, _)| *c == cid));
+                let c_kind = if let (Some(l_idx), Some((const_ast, _))) = (local_idx, &pending_consts) {
+                    Self::declared_int_kind(const_ast[l_idx].2.ty.as_ref())
                 } else {
                     self.const_infos[cid.0].ty.as_int()
                 };
-                let v = if let Some((const_ast, state)) = pending_consts {
-                    self.eval_const_decl_int(cid.0, const_ast, state)?
+                let v = if let (Some(l_idx), Some((const_ast, state))) = (local_idx, pending_consts) {
+                    self.eval_const_decl_int(l_idx, const_ast, state)?
                 } else {
                     match &self.const_infos[cid.0].const_val {
                         Some(ConstValue::Int(v)) => *v,
                         _ => return None,
                     }
+                };
+                Some((v, c_kind.or(expected_kind)))
+            }
+            ExprKind::Field { object, field } => {
+                let ExprKind::Ident(pkg_ident) = &object.kind else {
+                    return None;
+                };
+                let exports = self.pkg_exports.get(&pkg_ident.name)?;
+                let &cid = exports.consts.get(&field.name)?;
+                self.mark_pkg_used(&pkg_ident.name);
+                let c_kind = self.const_infos[cid.0].ty.as_int();
+                let v = match &self.const_infos[cid.0].const_val {
+                    Some(ConstValue::Int(v)) => *v,
+                    _ => return None,
                 };
                 Some((v, c_kind.or(expected_kind)))
             }
@@ -161,15 +181,21 @@ impl<'a> Checker<'a> {
         }
     }
 
-    pub(super) fn collect_const_deps(&self, expr: &Expr, deps: &mut Vec<usize>) {
+    pub(super) fn collect_const_deps(
+        &self,
+        expr: &Expr,
+        const_ast: &[(usize, ConstId, &ConstDecl)],
+        deps: &mut Vec<usize>,
+    ) {
         let mut stack = vec![expr];
         while let Some(e) = stack.pop() {
             match &e.kind {
                 ExprKind::Ident(id) => {
                     if let Some(&cid) = self.const_map.get(&id.name)
-                        && !deps.contains(&cid.0)
+                        && let Some(local_idx) = const_ast.iter().position(|(_, c, _)| *c == cid)
+                        && !deps.contains(&local_idx)
                     {
-                        deps.push(cid.0);
+                        deps.push(local_idx);
                     }
                 }
                 ExprKind::Group(inner)
@@ -223,19 +249,21 @@ impl<'a> Checker<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_const_in_order(
         &mut self,
         idx: usize,
-        const_ast: &[(ConstId, &ConstDecl)],
+        const_ast: &[(usize, ConstId, &ConstDecl)],
         declared_const_tys: &[Option<Type>],
         const_deps: &[Vec<usize>],
+        file_imports: &[HashMap<String, PkgExports>],
         state: &mut [EvalState],
         slots: &mut [Option<HirConst>],
     ) {
         match state[idx] {
             EvalState::Done => return,
             EvalState::Visiting => {
-                let (cid, decl) = const_ast[idx];
+                let (_, cid, decl) = const_ast[idx];
                 // Avoid duplicate cycle error if Pass 2a already emitted one for this const.
                 let already_reported = self
                     .errors
@@ -266,11 +294,13 @@ impl<'a> Checker<'a> {
                 const_ast,
                 declared_const_tys,
                 const_deps,
+                file_imports,
                 state,
                 slots,
             );
         }
-        let (cid, decl) = const_ast[idx];
+        let (f_idx, cid, decl) = const_ast[idx];
+        self.activate_file(file_imports, f_idx);
         let hc = self.check_const_decl(cid, decl, declared_const_tys[idx].clone());
         slots[idx] = Some(hc);
         state[idx] = EvalState::Done;
@@ -333,6 +363,7 @@ impl<'a> Checker<'a> {
         HirConst {
             id: cid,
             vis: decl.vis,
+            pkg: self.active_pkg_prefix(),
             name: decl.name.name.clone(),
             ty,
             value: final_ty,

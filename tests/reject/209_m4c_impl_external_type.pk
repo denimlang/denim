@@ -1,0 +1,9 @@
+// error-line: 4
+// error-contains: cannot add `impl` methods to external type `io.Stream`
+use std.io
+impl io.Stream {
+    fn hack(self) -> int {
+        return 1
+    }
+}
+fn main() {}

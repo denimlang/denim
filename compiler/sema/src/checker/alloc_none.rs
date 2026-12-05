@@ -16,9 +16,8 @@ use super::Checker;
 impl<'a> Checker<'a> {
     /// Checks every `with Alloc.none { ... }` block across user functions so allocating
     /// operations or calls to allocating functions fail at compile time.
-    /// Ghost local initializers (read only by `assert` / `test assert`) are deferred to
-    /// the post-prove pass (`CNT-05`).
-    pub(super) fn check_alloc_none_blocks(&mut self, hir_fns: &[HirFn]) {
+    /// Returns the set of `FnId`s inferred to allocate (also recorded in `package.lock`, `CAP-05`).
+    pub(super) fn check_alloc_none_blocks(&mut self, hir_fns: &[HirFn]) -> HashSet<FnId> {
         let mut ghosts_by_fn: HashMap<FnId, HashSet<LocalId>> = HashMap::new();
         for f in hir_fns {
             ghosts_by_fn.insert(f.id, collect_hir_ghost_locals(f));
@@ -27,12 +26,13 @@ impl<'a> Checker<'a> {
         let fn_allocs = self.infer_allocating_fns(hir_fns, &ghosts_by_fn);
 
         for f in hir_fns {
-            if f.pkg.is_some() {
+            if f.pkg.as_deref().is_some_and(|p| p.starts_with("std_")) {
                 continue;
             }
             let ghosts = &ghosts_by_fn[&f.id];
             self.check_block_alloc_none(&f.body, false, ghosts, &fn_allocs);
         }
+        fn_allocs.into_keys().collect()
     }
 
     fn infer_allocating_fns(

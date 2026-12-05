@@ -259,7 +259,10 @@ impl<'a> Checker<'a> {
                     "`.len` is read-only and cannot be changed",
                     expr.span,
                 ))),
-                HirField::StructField(_) => self.check_place_mutability(object, ctx),
+                HirField::StructField(idx) => {
+                    self.check_rule_named_field_write(object, *idx, expr.span)?;
+                    self.check_place_mutability(object, ctx)
+                }
             },
             HirExprKind::Index { object, .. } => self.check_place_mutability(object, ctx),
             HirExprKind::RefDeref(object) => {
@@ -327,5 +330,37 @@ impl<'a> Checker<'a> {
             }
         };
         Box::new(err)
+    }
+
+    fn check_rule_named_field_write(
+        &self,
+        object: &HirExpr,
+        idx: usize,
+        span: Span,
+    ) -> Result<(), Box<SemaError>> {
+        let Type::Struct(sid) = object.ty else {
+            return Ok(());
+        };
+        let sdef = &self.struct_defs[sid.0];
+        if sdef.pkg != self.active_pkg_prefix()
+            && let Some(fdef) = sdef.fields.get(idx)
+            && fdef.read_only_outside
+        {
+            let sname = &self.struct_names[sid.0];
+            return Err(Box::new(
+                SemaError::new(
+                    format!(
+                        "field `{}` of `{sname}` is read-only outside its package",
+                        fdef.name
+                    ),
+                    span,
+                )
+                .with_note(
+                    "a `pub` field named in a struct `assert(...)` rule can be read outside, not mutated",
+                )
+                .with_fix(format!("use a method on `{sname}` to update `{}`", fdef.name)),
+            ));
+        }
+        Ok(())
     }
 }

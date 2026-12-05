@@ -5,7 +5,6 @@ use proto_syntax::ast::{CallArg, Expr, ExprKind, Ident};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirField, HirMethod};
-use crate::std_lib::StdPkg;
 use crate::types::{FnId, Type, TypeOwner};
 
 use super::Checker;
@@ -197,13 +196,31 @@ impl<'a> Checker<'a> {
         if let Some(exports) = self.pkg_exports.get(&pkg_ident.name).cloned() {
             self.mark_pkg_used(&pkg_ident.name);
             let Some(&fid) = exports.fns.get(&method.name) else {
-                self.errors.push(
-                    SemaError::new(
-                        format!("package `{}` has no function `{}`", pkg_ident.name, method.name),
-                        method.span,
-                    )
-                    .with_fix(format!("check the functions exported by `std.{}`", pkg_ident.name)),
-                );
+                if exports.private_names.contains(&method.name) {
+                    self.errors.push(
+                        SemaError::new(
+                            format!("function `{}.{}` is private", pkg_ident.name, method.name),
+                            method.span,
+                        )
+                        .with_fix(format!(
+                            "mark `fn {}` as `pub fn` in package `{}`",
+                            method.name, pkg_ident.name
+                        )),
+                    );
+                } else {
+                    let pkg_label = if exports.is_std {
+                        format!("std.{}", pkg_ident.name)
+                    } else {
+                        pkg_ident.name.clone()
+                    };
+                    self.errors.push(
+                        SemaError::new(
+                            format!("package `{}` has no function `{}`", pkg_ident.name, method.name),
+                            method.span,
+                        )
+                        .with_fix(format!("check the functions exported by `{pkg_label}`")),
+                    );
+                }
                 return Some(hir_error(span));
             };
             let sig = self.fn_sigs[fid.0].clone();
@@ -217,8 +234,7 @@ impl<'a> Checker<'a> {
                 span,
             });
         }
-        if StdPkg::from_name(&pkg_ident.name).is_some() {
-            self.report_unimported_std_pkg(&pkg_ident.name, pkg_ident.span);
+        if self.report_unimported_pkg(&pkg_ident.name, pkg_ident.span) {
             return Some(hir_error(span));
         }
         None
@@ -238,13 +254,27 @@ impl<'a> Checker<'a> {
         }
         if let Some(exports) = self.pkg_exports.get(&pkg_ident.name).cloned() {
             self.mark_pkg_used(&pkg_ident.name);
-            if let Some(&eid) = exports.enums.get(&type_ident.name)
-                && let Some(v_idx) = self.enum_defs[eid.0]
+            if let Some(&eid) = exports.enums.get(&type_ident.name) {
+                if let Some(v_idx) = self.enum_defs[eid.0]
                     .variants
                     .iter()
                     .position(|v| v.name == method.name)
-            {
-                return Some(self.check_enum_variant_ctor(eid, v_idx, args, span, ctx));
+                {
+                    return Some(self.check_enum_variant_ctor(eid, v_idx, args, span, ctx));
+                }
+                if let Some(&fid) = self
+                    .method_map
+                    .get(&(TypeOwner::Enum(eid), method.name.clone()))
+                {
+                    return Some(self.check_associated_fn_call(
+                        &format!("{}.{}", pkg_ident.name, type_ident.name),
+                        method,
+                        fid,
+                        args,
+                        span,
+                        ctx,
+                    ));
+                }
             }
             if let Some(&sid) = exports.structs.get(&type_ident.name)
                 && let Some(&fid) = self
@@ -269,8 +299,7 @@ impl<'a> Checker<'a> {
             ));
             return Some(hir_error(span));
         }
-        if StdPkg::from_name(&pkg_ident.name).is_some() {
-            self.report_unimported_std_pkg(&pkg_ident.name, pkg_ident.span);
+        if self.report_unimported_pkg(&pkg_ident.name, pkg_ident.span) {
             return Some(hir_error(span));
         }
         None
@@ -382,6 +411,18 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         let sig = self.fn_sigs[fid.0].clone();
+        if sig.pkg != self.active_pkg_prefix()
+            && sig.vis != proto_syntax::ast::Visibility::Pub
+        {
+            self.errors.push(
+                SemaError::new(
+                    format!("function `{type_name}.{}` is private", method.name),
+                    method.span,
+                )
+                .with_fix(format!("mark `fn {}` as `pub fn` in its package", method.name)),
+            );
+            return hir_error(span);
+        }
         if sig.receiver.is_some() {
             let art = super::a_or_an(type_name);
             self.errors.push(
@@ -424,6 +465,18 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         if let Some(&fid) = self.method_map.get(&(owner, method.name.clone())) {
             let sig = self.fn_sigs[fid.0].clone();
+            if sig.pkg != self.active_pkg_prefix()
+                && sig.vis != proto_syntax::ast::Visibility::Pub
+            {
+                self.errors.push(
+                    SemaError::new(
+                        format!("method `{}` on `{owner_name}` is private", method.name),
+                        method.span,
+                    )
+                    .with_fix(format!("mark `fn {}` as `pub fn` in its package", method.name)),
+                );
+                return hir_error(span);
+            }
             let Some(recv) = sig.receiver else {
                 self.errors.push(
                     SemaError::new(

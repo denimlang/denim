@@ -1,0 +1,6 @@
+// error-line: 4
+// error-contains: `test` blocks cannot be marked `pub`
+
+pub test "cannot be pub" {
+    assert(true)
+}

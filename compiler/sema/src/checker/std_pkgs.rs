@@ -3,91 +3,63 @@
 use std::collections::HashMap;
 
 use proto_syntax::Span;
-use proto_syntax::ast::{CallArg, Item, ParamMode, SourceFile, UseDecl, Visibility};
+use proto_syntax::ast::{CallArg, ParamMode, SourceFile, Visibility};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirFn};
 use crate::std_lib::StdPkg;
-use crate::types::{CapKind, EnumId, FnId, IntKind, StdIntrinsic, StructId, Type};
+use crate::types::{CapKind, ConstId, EnumId, FnId, IntKind, StdIntrinsic, StructId, Type};
 
 use super::Checker;
 use super::context::{FnContext, ParamSig};
 use super::expr::hir_error;
 
-/// Public items exported by a loaded built-in `std.<pkg>` package.
+/// Public items exported by a loaded package (`std.<pkg>` or manifest dependency).
 #[derive(Debug, Default, Clone)]
 pub(super) struct PkgExports {
     pub(super) fns: HashMap<String, FnId>,
     pub(super) structs: HashMap<String, StructId>,
     pub(super) enums: HashMap<String, EnumId>,
+    pub(super) consts: HashMap<String, ConstId>,
+    pub(super) is_std: bool,
+    pub(super) private_names: std::collections::HashSet<String>,
 }
 
 impl<'a> Checker<'a> {
-    /// Parses and checks every `use std.<pkg>` imported by `file`, returning their HIR functions
-    /// in `FnId` order before user declarations are registered.
-    pub(super) fn load_imported_std_packages(&mut self, file: &SourceFile) -> Vec<HirFn> {
-        let mut std_fns = Vec::new();
-        for item in &file.items {
-            let Item::Use(use_decl) = item else {
-                continue;
-            };
-            self.process_use_decl(use_decl, &mut std_fns);
+    pub(super) fn ensure_std_pkg_loaded(&mut self, pkg: StdPkg, out_fns: &mut Vec<HirFn>) -> PkgExports {
+        if let Some(exports) = self.std_cache.get(&pkg) {
+            return exports.clone();
         }
-        std_fns
+        let parsed = proto_syntax::parse(pkg.source());
+        debug_assert!(
+            parsed.errors.is_empty(),
+            "built-in std.{} failed to parse: {:?}",
+            pkg.name(),
+            parsed.errors
+        );
+        let exports = self.check_std_package(pkg, &parsed.file, out_fns);
+        self.std_cache.insert(pkg, exports.clone());
+        exports
     }
 
-    fn process_use_decl(&mut self, decl: &UseDecl, out_fns: &mut Vec<HirFn>) {
-        if decl.path.len() == 2 && decl.path[0].name == "std" {
-            let pkg_name = &decl.path[1].name;
-            let Some(pkg) = StdPkg::from_name(pkg_name) else {
-                self.errors.push(
-                    SemaError::new(
-                        format!("unknown standard library package `std.{pkg_name}`"),
-                        decl.span,
-                    )
-                    .with_fix("available built-in packages are `std.io`, `std.os`, `std.fs`, `std.mem`, and `std.sim`"),
-                );
-                return;
-            };
-            if self.imported_pkgs.contains_key(pkg.name()) {
-                return;
-            }
-            self.imported_pkgs.insert(pkg.name().to_string(), pkg);
-            self.imported_pkg_decls
-                .push((pkg.name().to_string(), decl.span));
-            let parsed = proto_syntax::parse(pkg.source());
-            debug_assert!(
-                parsed.errors.is_empty(),
-                "built-in std.{} failed to parse: {:?}",
-                pkg.name(),
-                parsed.errors
-            );
-            self.check_std_package(pkg, &parsed.file, out_fns);
-        } else {
-            let path_text: Vec<&str> = decl.path.iter().map(|id| id.name.as_str()).collect();
-            self.errors.push(
-                SemaError::new(
-                    format!(
-                        "`use {}` is not built yet (M4c, TYP-25)",
-                        path_text.join(".")
-                    ),
-                    decl.span,
-                )
-                .with_fix("only built-in `use std.<pkg>` imports are supported today"),
-            );
-        }
-    }
-
-    fn check_std_package(&mut self, pkg: StdPkg, file: &SourceFile, out_fns: &mut Vec<HirFn>) {
+    fn check_std_package(
+        &mut self,
+        pkg: StdPkg,
+        file: &SourceFile,
+        out_fns: &mut Vec<HirFn>,
+    ) -> PkgExports {
         let saved_source = self.source;
         let saved_structs = std::mem::take(&mut self.struct_map);
         let saved_enums = std::mem::take(&mut self.enum_map);
+        let saved_consts = std::mem::take(&mut self.const_map);
+        let saved_globals = std::mem::take(&mut self.global_map);
         let saved_fns = std::mem::take(&mut self.fn_map);
+        let saved_pkg_exports = std::mem::take(&mut self.pkg_exports);
         self.source = pkg.source();
         self.checking_std_pkg = Some(pkg);
 
-        let decls = self.collect_top_level_items(file);
-        for &(sid, decl) in &decls.structs {
+        let decls = self.collect_top_level_items(std::slice::from_ref(file));
+        for &(_, sid, decl) in &decls.structs {
             self.resolve_struct_fields(sid, decl);
             if (pkg == StdPkg::Io && decl.name.name == "Stream")
                 || (pkg == StdPkg::Sim && decl.name.name == "Disk")
@@ -97,58 +69,84 @@ impl<'a> Checker<'a> {
                 self.struct_defs[sid.0].is_resource = true;
             }
         }
-        for &(eid, decl) in &decls.enums {
+        for &(_, eid, decl) in &decls.enums {
             self.resolve_enum_variants(eid, decl);
         }
         crate::hir::compute_copy_and_drop_flags(&mut self.struct_defs, &mut self.enum_defs);
 
-        for &(fid, decl) in &decls.free_fns {
+        for &(_, fid, decl) in &decls.free_fns {
             self.resolve_fn_signature(fid, decl);
         }
-        let method_ast = self.collect_and_resolve_impl_methods(file);
-        let mut exports = PkgExports::default();
+        let method_ast = self.collect_and_resolve_impl_methods(std::slice::from_ref(file));
+        let mut exports = PkgExports {
+            is_std: true,
+            ..PkgExports::default()
+        };
 
-        for &(sid, decl) in &decls.structs {
+        for &(_, sid, decl) in &decls.structs {
             if decl.vis == Visibility::Pub {
                 exports.structs.insert(decl.name.name.clone(), sid);
+            } else {
+                exports.private_names.insert(decl.name.name.clone());
             }
         }
-        for &(eid, decl) in &decls.enums {
+        for &(_, eid, decl) in &decls.enums {
             if decl.vis == Visibility::Pub {
                 exports.enums.insert(decl.name.name.clone(), eid);
+            } else {
+                exports.private_names.insert(decl.name.name.clone());
             }
         }
-        for &(fid, decl) in &decls.free_fns {
+        for &(_, fid, decl) in &decls.free_fns {
             if decl.vis == Visibility::Pub {
                 exports.fns.insert(decl.name.name.clone(), fid);
+            } else {
+                exports.private_names.insert(decl.name.name.clone());
             }
         }
 
-        for (fid, decl) in decls.free_fns.into_iter().chain(method_ast) {
+        for (_, fid, decl) in decls.free_fns.into_iter().chain(method_ast) {
             out_fns.push(self.check_fn_body(fid, decl));
         }
 
-        self.pkg_exports.insert(pkg.name().to_string(), exports);
         self.checking_std_pkg = None;
         self.source = saved_source;
         self.struct_map = saved_structs;
         self.enum_map = saved_enums;
+        self.const_map = saved_consts;
+        self.global_map = saved_globals;
         self.fn_map = saved_fns;
+        self.pkg_exports = saved_pkg_exports;
+        exports
     }
 
-    pub(super) fn report_unused_imports(&mut self) {
-        let decls = self.imported_pkg_decls.clone();
-        for (name, span) in decls {
-            if self.used_pkgs.contains(&name) {
-                continue;
-            }
-            let line_span = full_line_span(self.source, span);
+    pub(super) fn report_unimported_pkg(&mut self, pkg_name: &str, span: Span) -> bool {
+        if self.current_pkg_test_deps.contains_key(pkg_name) {
             self.errors.push(
-                SemaError::new(format!("unused import `std.{name}`"), span)
-                    .with_fix(format!("delete `use std.{name}`"))
-                    .with_safe_fix(line_span, "", format!("removed unused `use std.{name}`")),
+                SemaError::new(
+                    format!(
+                        "package `{pkg_name}` is listed in `[test-deps]` and can only be used inside `test` blocks"
+                    ),
+                    span,
+                )
+                .with_fix(format!(
+                    "move `{pkg_name}` to `[deps]` in `package.toml` or use it inside a `test \"...\" {{ }}` block"
+                )),
             );
+            return true;
         }
+        if self.current_pkg_deps.contains_key(pkg_name) {
+            self.errors.push(
+                SemaError::new(format!("package `{pkg_name}` is not imported"), span)
+                    .with_fix(format!("add `use {pkg_name}` at the top of the file")),
+            );
+            return true;
+        }
+        if StdPkg::from_name(pkg_name).is_some() {
+            self.report_unimported_std_pkg(pkg_name, span);
+            return true;
+        }
+        false
     }
 
     pub(super) fn report_unimported_std_pkg(&mut self, pkg_name: &str, span: Span) {
@@ -271,7 +269,7 @@ impl<'a> Checker<'a> {
     }
 }
 
-fn full_line_span(source: &str, span: Span) -> Span {
+pub(super) fn full_line_span(source: &str, span: Span) -> Span {
     let bytes = source.as_bytes();
     let start = span.start.min(bytes.len());
     let line_start = bytes[..start]

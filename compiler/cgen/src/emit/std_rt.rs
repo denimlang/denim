@@ -520,7 +520,6 @@ impl Emitter<'_> {
         res_ident: &str,
         out: &mut Vec<CStmt>,
     ) {
-        self.needs_stdio_h = true;
         let err_val = field_access(
             field_access(
                 field_access(CExpr::Ident(res_ident.to_string()), "data"),
@@ -528,9 +527,61 @@ impl Emitter<'_> {
             ),
             "f_0",
         );
+        self.emit_main_err_val_print(err_ty, err_val, out);
+    }
+
+    fn emit_main_err_set_print(
+        &mut self,
+        eid: proto_mir::EnumId,
+        edef: &proto_mir::MirEnum,
+        err_val: CExpr,
+        out: &mut Vec<CStmt>,
+    ) {
+        let tag_expr = field_access(err_val.clone(), "tag");
+        let tag_k = self.enum_tag_kind_of(eid);
+        let mut chain: Vec<CStmt> = Vec::new();
+        for (v_idx, variant) in edef.variants.iter().enumerate().rev() {
+            let mut then_body = Vec::new();
+            if let Some(f0) = variant.fields.first() {
+                let inner_val = field_access(
+                    field_access(
+                        field_access(err_val.clone(), "data"),
+                        &format!("v_{v_idx}"),
+                    ),
+                    &format!("f_{}", f0.name),
+                );
+                self.emit_main_err_val_print(&f0.ty, inner_val, &mut then_body);
+            }
+            chain = vec![CStmt::If {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Eq,
+                    lhs: Box::new(tag_expr.clone()),
+                    rhs: Box::new(CExpr::IntLit(
+                        i128::try_from(v_idx + 1).unwrap_or(1),
+                        tag_k,
+                    )),
+                },
+                then_body,
+                else_body: chain,
+            }];
+        }
+        out.extend(chain);
+    }
+
+    fn emit_main_err_val_print(
+        &mut self,
+        err_ty: &MirType,
+        err_val: CExpr,
+        out: &mut Vec<CStmt>,
+    ) {
+        self.needs_stdio_h = true;
         match err_ty {
             MirType::Enum(eid) => {
-                let edef = &self.mir.enums[eid.0];
+                let edef = self.mir.enums[eid.0].clone();
+                if edef.is_error_set {
+                    self.emit_main_err_set_print(*eid, &edef, err_val, out);
+                    return;
+                }
                 let display_enum = match &edef.pkg {
                     Some(pkg) => format!("{}.{}", pkg.strip_prefix("std_").unwrap_or(pkg), edef.name),
                     None => edef.name.clone(),

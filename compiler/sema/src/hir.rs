@@ -16,6 +16,16 @@ pub struct HirModule {
     pub consts: Vec<HirConst>,
     pub globals: Vec<HirGlobal>,
     pub functions: Vec<HirFn>,
+    pub tests: Vec<HirTest>,
+    pub entry_fn: Option<FnId>,
+}
+
+/// A compiled `test "name" { ... }` entry point (`CNT-12`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirTest {
+    pub name: String,
+    pub fn_id: FnId,
+    pub span: Span,
 }
 
 /// A resolved top-level mutable global (`Atomic`/`Lock`, `STM-13`).
@@ -23,6 +33,8 @@ pub struct HirModule {
 pub struct HirGlobal {
     pub id: GlobalId,
     pub vis: Visibility,
+    /// Package prefix for named packages; `None` for single-file programs without a manifest.
+    pub pkg: Option<String>,
     pub name: String,
     pub ty: Type,
     pub value: HirExpr,
@@ -40,6 +52,8 @@ pub struct HirStruct {
     pub fields: Vec<HirFieldDef>,
     /// True for runtime-owned resource handles like `io.Stream` that close on drop.
     pub is_resource: bool,
+    /// True if this struct declares any `assert(...)` invariant rule (`TYP-25`).
+    pub has_rules: bool,
     /// True iff this struct owns nothing and copies freely (`TYP-22`).
     pub is_copy: bool,
     /// True iff this struct owns resources that need cleanup on drop (`TYP-18`).
@@ -53,6 +67,8 @@ pub struct HirFieldDef {
     pub vis: Visibility,
     pub name: String,
     pub ty: Type,
+    /// True if this `pub` field is named in a struct rule and therefore read-only outside its package (`TYP-25`).
+    pub read_only_outside: bool,
     pub span: Span,
 }
 
@@ -65,6 +81,8 @@ pub struct HirEnum {
     pub pkg: Option<String>,
     pub name: String,
     pub variants: Vec<HirEnumVariant>,
+    /// True iff this enum was synthesized for an inferred error set `Result[T, _]` (`TYP-14`).
+    pub is_error_set: bool,
     /// True iff this enum owns nothing and copies freely (`TYP-22`).
     pub is_copy: bool,
     /// True iff this enum owns resources that need cleanup on drop (`TYP-18`).
@@ -101,6 +119,8 @@ pub enum ConstValue {
 pub struct HirConst {
     pub id: ConstId,
     pub vis: Visibility,
+    /// Package prefix for named packages; `None` for single-file programs without a manifest.
+    pub pkg: Option<String>,
     pub name: String,
     pub ty: Type,
     pub value: HirExpr,
@@ -271,7 +291,21 @@ pub enum HirPattern {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HirTryKind {
     Option,
-    Result { err_ty: Type },
+    Result {
+        err_ty: Type,
+    },
+    /// Wraps a single incoming error `err_ty` into `target_enum`'s 1-field variant `variant_idx`.
+    ResultWrap {
+        err_ty: Type,
+        target_enum: EnumId,
+        variant_idx: usize,
+    },
+    /// Maps each variant `i` of an inferred error-set `source_enum` into `target_enum`'s variant `variant_map[i]`.
+    ResultWrapSet {
+        source_enum: EnumId,
+        target_enum: EnumId,
+        variant_map: Vec<usize>,
+    },
 }
 
 /// Fallback branch of an `or` expression in typed HIR.

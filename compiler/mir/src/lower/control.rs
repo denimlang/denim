@@ -3,10 +3,11 @@
 use proto_sema::hir::{
     HirBlock, HirExpr, HirFn, HirIfExpr, HirOrFallback, HirStringPart, HirTryKind,
 };
-use proto_sema::{BinaryOp, IntKind, LocalId, ParamMode, Span};
+use proto_sema::{BinaryOp, EnumId, IntKind, LocalId, ParamMode, Span};
 
 use crate::ir::{
-    BlockId, CheckFact, CheckKind, MirType, Operand, PayloadKind, Place, Rvalue, Terminator,
+    BlockId, CheckFact, CheckKind, MirLocalId, MirType, Operand, PayloadKind, Place, Rvalue,
+    Terminator,
 };
 
 use super::{DeferScope, FnBuilder, lower_type};
@@ -62,11 +63,15 @@ impl FnBuilder<'_, '_> {
         let src_place = self.lower_as_addressable_place(inner, hir_fn);
         let ok_tag = match kind {
             HirTryKind::Option => 1,
-            HirTryKind::Result { .. } => 0,
+            HirTryKind::Result { .. }
+            | HirTryKind::ResultWrap { .. }
+            | HirTryKind::ResultWrapSet { .. } => 0,
         };
         let (ok_bb, fail_bb) = self.emit_ok_tag_branch(&src_place, ok_tag);
 
         self.switch_to(fail_bb);
+        self.current_span = inner.span;
+        self.current_line = self.line_index.line_of(inner.span.start);
         self.lower_try_fail_path(&src_place, kind, hir_fn);
 
         // Success path: unwrap payload into `dest` (if non-void).
@@ -74,7 +79,9 @@ impl FnBuilder<'_, '_> {
         if dest.ty != MirType::Void {
             let payload_kind = match kind {
                 HirTryKind::Option => PayloadKind::OptionSome,
-                HirTryKind::Result { .. } => PayloadKind::ResultOk,
+                HirTryKind::Result { .. }
+                | HirTryKind::ResultWrap { .. }
+                | HirTryKind::ResultWrapSet { .. } => PayloadKind::ResultOk,
             };
             let move_ok = !dest.ty.is_copy(self.structs, self.enums);
             self.emit_assign(
@@ -90,7 +97,7 @@ impl FnBuilder<'_, '_> {
     }
 
     fn lower_try_fail_path(&mut self, src_place: &Place, kind: &HirTryKind, hir_fn: &HirFn) {
-        // Failure path: propagate None or Err(e) directly out of the enclosing function.
+        // Failure path: propagate None or Err(e) (wrapping if needed) out of the enclosing function.
         let ret_ty = self.return_type.clone();
         let ret_tmp = self.alloc_temp_no_drop(ret_ty.clone());
         match kind {
@@ -99,22 +106,41 @@ impl FnBuilder<'_, '_> {
             }
             HirTryKind::Result { err_ty } => {
                 let mir_err_ty = lower_type(err_ty);
-                let move_err = !mir_err_ty.is_copy(self.structs, self.enums);
-                let err_tmp = self.alloc_temp_no_drop(mir_err_ty.clone());
-                self.emit_assign(
-                    Place::local(err_tmp, mir_err_ty.clone()),
-                    Rvalue::ReadPayload {
-                        place: src_place.clone(),
-                        kind: PayloadKind::ResultErr,
-                        field_idx: 0,
-                        move_out: move_err,
-                    },
-                );
-                let err_op = self.operand_for_move(Place::local(err_tmp, mir_err_ty));
+                let err_op = self.read_try_err_payload(src_place, &mir_err_ty);
                 self.emit_assign(
                     Place::local(ret_tmp, ret_ty.clone()),
                     Rvalue::ResultErr(err_op),
                 );
+            }
+            HirTryKind::ResultWrap {
+                err_ty,
+                target_enum,
+                variant_idx,
+            } => {
+                let mir_err_ty = lower_type(err_ty);
+                let err_op = self.read_try_err_payload(src_place, &mir_err_ty);
+                let target_ty = MirType::Enum(*target_enum);
+                let wrapped = self.alloc_temp_no_drop(target_ty.clone());
+                self.emit_assign(
+                    Place::local(wrapped, target_ty.clone()),
+                    Rvalue::EnumLit {
+                        enum_id: *target_enum,
+                        variant_idx: *variant_idx,
+                        args: vec![err_op],
+                    },
+                );
+                let wrapped_op = self.operand_for_move(Place::local(wrapped, target_ty));
+                self.emit_assign(
+                    Place::local(ret_tmp, ret_ty.clone()),
+                    Rvalue::ResultErr(wrapped_op),
+                );
+            }
+            HirTryKind::ResultWrapSet {
+                source_enum,
+                target_enum,
+                variant_map,
+            } => {
+                self.lower_try_wrap_set(src_place, *source_enum, *target_enum, variant_map, ret_tmp);
             }
         }
         if self.has_any_cleanups() {
@@ -125,6 +151,121 @@ impl FnBuilder<'_, '_> {
             let ret_op = self.operand_for_move(Place::local(ret_tmp, ret_ty));
             self.terminate(Terminator::Return(Some(ret_op)));
         }
+    }
+
+    fn read_try_err_payload(&mut self, src_place: &Place, mir_err_ty: &MirType) -> Operand {
+        let move_err = !mir_err_ty.is_copy(self.structs, self.enums);
+        let err_tmp = self.alloc_temp_no_drop(mir_err_ty.clone());
+        self.emit_assign(
+            Place::local(err_tmp, mir_err_ty.clone()),
+            Rvalue::ReadPayload {
+                place: src_place.clone(),
+                kind: PayloadKind::ResultErr,
+                field_idx: 0,
+                move_out: move_err,
+            },
+        );
+        self.operand_for_move(Place::local(err_tmp, mir_err_ty.clone()))
+    }
+
+    fn lower_try_wrap_set(
+        &mut self,
+        src_place: &Place,
+        source_enum: EnumId,
+        target_enum: EnumId,
+        variant_map: &[usize],
+        ret_tmp: MirLocalId,
+    ) {
+        if variant_map.is_empty() {
+            self.terminate(Terminator::Unreachable);
+            return;
+        }
+        let src_err_ty = MirType::Enum(source_enum);
+        let move_src = !src_err_ty.is_copy(self.structs, self.enums);
+        let src_err_tmp = self.alloc_temp_no_drop(src_err_ty.clone());
+        let src_err_place = Place::local(src_err_tmp, src_err_ty);
+        self.emit_assign(
+            src_err_place.clone(),
+            Rvalue::ReadPayload {
+                place: src_place.clone(),
+                kind: PayloadKind::ResultErr,
+                field_idx: 0,
+                move_out: move_src,
+            },
+        );
+
+        let int_ty = MirType::Int(IntKind::Int);
+        let tag_tmp = self.alloc_temp(int_ty.clone());
+        self.emit_assign(
+            Place::local(tag_tmp, int_ty.clone()),
+            Rvalue::ReadTag(src_err_place.clone()),
+        );
+
+        let join_bb = self.new_block();
+        let ret_ty = self.return_type.clone();
+        let target_ty = MirType::Enum(target_enum);
+
+        for (src_idx, &dst_idx) in variant_map.iter().enumerate() {
+            let next_bb = if src_idx + 1 == variant_map.len() {
+                None
+            } else {
+                let arm = self.new_block();
+                let next = self.new_block();
+                let cmp = self.alloc_temp(MirType::Bool);
+                self.emit_assign(
+                    Place::local(cmp, MirType::Bool),
+                    Rvalue::Binary {
+                        op: BinaryOp::Eq,
+                        lhs: Operand::Copy(Place::local(tag_tmp, int_ty.clone())),
+                        rhs: Operand::ConstInt(i128::try_from(src_idx).unwrap_or(0), IntKind::Int),
+                        operand_ty: int_ty.clone(),
+                        result_ty: MirType::Bool,
+                    },
+                );
+                self.terminate_branch(Operand::Copy(Place::local(cmp, MirType::Bool)), arm, next);
+                self.switch_to(arm);
+                Some(next)
+            };
+
+            let member_ty = self.enums[source_enum.0].variants[src_idx].fields[0]
+                .ty
+                .clone();
+            let move_member = !member_ty.is_copy(self.structs, self.enums);
+            let member_tmp = self.alloc_temp_no_drop(member_ty.clone());
+            self.emit_assign(
+                Place::local(member_tmp, member_ty.clone()),
+                Rvalue::ReadPayload {
+                    place: src_err_place.clone(),
+                    kind: PayloadKind::Enum {
+                        enum_id: source_enum,
+                        variant_idx: src_idx,
+                    },
+                    field_idx: 0,
+                    move_out: move_member,
+                },
+            );
+            let member_op = self.operand_for_move(Place::local(member_tmp, member_ty));
+            let wrapped = self.alloc_temp_no_drop(target_ty.clone());
+            self.emit_assign(
+                Place::local(wrapped, target_ty.clone()),
+                Rvalue::EnumLit {
+                    enum_id: target_enum,
+                    variant_idx: dst_idx,
+                    args: vec![member_op],
+                },
+            );
+            let wrapped_op = self.operand_for_move(Place::local(wrapped, target_ty.clone()));
+            self.emit_assign(
+                Place::local(ret_tmp, ret_ty.clone()),
+                Rvalue::ResultErr(wrapped_op),
+            );
+            self.terminate(Terminator::Goto(join_bb));
+
+            if let Some(nb) = next_bb {
+                self.switch_to(nb);
+            }
+        }
+        self.switch_to(join_bb);
     }
 
     pub(super) fn lower_or_expr(

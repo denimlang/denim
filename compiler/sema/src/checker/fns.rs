@@ -44,7 +44,31 @@ impl<'a> Checker<'a> {
         }
 
         let return_type = match &decl.return_type {
-            Some(rt) => self.resolve_type(rt),
+            Some(rt) => {
+                if let Some((ok_ast, err_span)) = super::error_sets::split_inferred_result_type(rt) {
+                    let ok_ty = self.resolve_type_inner(ok_ast, true);
+                    if ok_ty.is_error() {
+                        Type::Error
+                    } else {
+                        let errset_eid = self.alloc_inferred_error_enum(fid, err_span);
+                        self.inferred_err_fns.insert(
+                            fid,
+                            super::error_sets::InferredErrInfo {
+                                enum_id: errset_eid,
+                                ok_ty: ok_ty.clone(),
+                                err_span,
+                                is_test_block: false,
+                            },
+                        );
+                        Type::Result {
+                            ok: Box::new(ok_ty),
+                            err: Box::new(Type::Enum(errset_eid)),
+                        }
+                    }
+                } else {
+                    self.resolve_type(rt)
+                }
+            }
             None => Type::Void,
         };
 
@@ -110,6 +134,10 @@ impl<'a> Checker<'a> {
         }
 
         let body = self.check_block(&decl.body, &mut ctx, false);
+
+        if let Some(info) = self.inferred_err_fns.get(&fid).cloned() {
+            self.finalize_inferred_error_fn(decl, &info);
+        }
 
         if !ctx.reported_implicit_return {
             self.report_unused_locals(&ctx);

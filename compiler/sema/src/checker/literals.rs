@@ -261,6 +261,46 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         let sdef = self.struct_defs[sid.0].clone();
+        if sdef.pkg != self.active_pkg_prefix() {
+            let is_empty_sim_disk = sdef.pkg.as_deref() == Some("std_sim")
+                && sdef.name == "Disk"
+                && fields.is_empty();
+            if !is_empty_sim_disk {
+                let sname = self.struct_names[sid.0].clone();
+                if let Some(priv_field) = sdef
+                    .fields
+                    .iter()
+                    .find(|f| f.vis != proto_syntax::ast::Visibility::Pub)
+                {
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "cannot construct `{sname}` outside its package because field `{}` is private",
+                                priv_field.name
+                            ),
+                            span,
+                        )
+                        .with_note(
+                            "external `S{...}` literals are allowed only when every field of `S` is `pub`",
+                        )
+                        .with_fix("use a constructor function from the package"),
+                    );
+                    return hir_error(span);
+                }
+                if sdef.has_rules {
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "cannot construct `{sname}` with `{{...}}` outside its package because it has a struct rule"
+                            ),
+                            span,
+                        )
+                        .with_fix("use a constructor function from the package"),
+                    );
+                    return hir_error(span);
+                }
+            }
+        }
         let mut seen: HashMap<String, Span> = HashMap::new();
         let mut init_fields = Vec::with_capacity(fields.len());
 

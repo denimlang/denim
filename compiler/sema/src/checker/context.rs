@@ -53,7 +53,7 @@ pub(super) struct OuterLocalInfo {
     pub(super) origin: LocalOrigin,
 }
 
-pub(super) type PendingConsts<'a, 'b> = (&'b [(ConstId, &'a ConstDecl)], &'b mut [EvalState]);
+pub(super) type PendingConsts<'a, 'b> = (&'b [(usize, ConstId, &'a ConstDecl)], &'b mut [EvalState]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EvalState {

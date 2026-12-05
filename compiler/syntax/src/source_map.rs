@@ -1,0 +1,154 @@
+//! Multi-file source concatenation and span-to-file diagnostic mapping (`TYP-25`).
+
+use crate::render::{render_error, render_error_short};
+use crate::span::{CodeFix, SafeFix, Span, SyntaxError};
+
+/// One source file inside a `SourceMap`, occupying `[start, end)` in `combined`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceEntry {
+    pub name: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Concatenates multiple `.pk` files with disjoint byte ranges so downstream compiler
+/// passes (`sema`, `mir`, `check`, `prove`, `lower`) use plain `Span` offsets while
+/// every diagnostic maps back to its exact file name and 1-based line/column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceMap {
+    combined: String,
+    entries: Vec<SourceEntry>,
+}
+
+impl SourceMap {
+    /// Creates a `SourceMap` for a single source file at offset 0.
+    #[must_use]
+    pub fn single(name: impl Into<String>, source: impl Into<String>) -> Self {
+        let combined = source.into();
+        let len = combined.len();
+        Self {
+            combined,
+            entries: vec![SourceEntry {
+                name: name.into(),
+                start: 0,
+                end: len,
+            }],
+        }
+    }
+
+    /// Concatenates `(file_name, source)` pairs separated by `'\n'`.
+    #[must_use]
+    pub fn from_files(files: Vec<(String, String)>) -> Self {
+        let mut combined = String::new();
+        let mut entries = Vec::with_capacity(files.len());
+        for (idx, (name, src)) in files.into_iter().enumerate() {
+            if idx > 0 {
+                combined.push('\n');
+            }
+            let start = combined.len();
+            combined.push_str(&src);
+            let end = combined.len();
+            entries.push(SourceEntry { name, start, end });
+        }
+        Self { combined, entries }
+    }
+
+    /// The concatenated virtual source text covering every file in the map.
+    #[must_use]
+    pub fn combined(&self) -> &str {
+        &self.combined
+    }
+
+    /// All file entries in order.
+    #[must_use]
+    pub fn entries(&self) -> &[SourceEntry] {
+        &self.entries
+    }
+
+    /// Slices the original source text of `entry`.
+    #[must_use]
+    pub fn slice_entry(&self, entry: &SourceEntry) -> &str {
+        &self.combined[entry.start..entry.end]
+    }
+
+    /// Finds the file entry containing `byte_offset`.
+    #[must_use]
+    pub fn file_for_offset(&self, byte_offset: usize) -> &SourceEntry {
+        for entry in &self.entries {
+            if byte_offset >= entry.start && byte_offset <= entry.end {
+                return entry;
+            }
+        }
+        self.entries
+            .last()
+            .expect("SourceMap always has at least one entry")
+    }
+
+    /// Renders a slice of errors with each error localized to its own file name and line numbers.
+    #[must_use]
+    pub fn render_errors(&self, errors: &[SyntaxError], short_mode: bool) -> String {
+        let mut sorted: Vec<&SyntaxError> = errors.iter().collect();
+        sorted.sort_by_key(|e| (e.span.start, e.span.end));
+        let mut out = String::new();
+        for (idx, err) in sorted.iter().enumerate() {
+            if idx > 0 {
+                out.push('\n');
+            }
+            out.push_str(&self.render_one(err, short_mode));
+        }
+        out
+    }
+
+    /// Renders a single error localized to its own file.
+    #[must_use]
+    pub fn render_one(&self, err: &SyntaxError, short_mode: bool) -> String {
+        let entry = self.file_for_offset(err.span.start);
+        let file_src = self.slice_entry(entry);
+        let local = localize_error(err, entry);
+        if short_mode {
+            render_error_short(&entry.name, file_src, &local)
+        } else {
+            render_error(&entry.name, file_src, &local)
+        }
+    }
+}
+
+fn localize_span(span: Span, entry: &SourceEntry) -> Span {
+    let start = span.start.saturating_sub(entry.start).min(entry.end - entry.start);
+    let end = span.end.saturating_sub(entry.start).min(entry.end - entry.start);
+    Span::new(start, end.max(start))
+}
+
+fn localize_error(err: &SyntaxError, entry: &SourceEntry) -> SyntaxError {
+    let mut local = err.clone();
+    local.span = localize_span(err.span, entry);
+    local.secondary = err.secondary.as_ref().and_then(|(sp, msg)| {
+        if sp.start >= entry.start && sp.end <= entry.end {
+            Some((localize_span(*sp, entry), msg.clone()))
+        } else {
+            None
+        }
+    });
+    local.code_fix = err.code_fix.as_ref().and_then(|cf| {
+        if cf.span.start >= entry.start && cf.span.end <= entry.end {
+            Some(CodeFix {
+                span: localize_span(cf.span, entry),
+                replacement: cf.replacement.clone(),
+            })
+        } else {
+            None
+        }
+    });
+    local.safe_fix = err.safe_fix.as_ref().and_then(|sf| {
+        if sf.span.start >= entry.start && sf.span.end <= entry.end {
+            Some(SafeFix {
+                span: localize_span(sf.span, entry),
+                replacement: sf.replacement.clone(),
+                description: sf.description.clone(),
+            })
+        } else {
+            None
+        }
+    });
+    local
+}

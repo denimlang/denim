@@ -172,7 +172,11 @@ impl<'a> Checker<'a> {
                 self.check_result_pattern(qualifier, name, args, pat.span, ok, err, ctx)
             }
             Type::Enum(eid) => {
-                self.check_enum_variant_pattern(*eid, (pkg, qualifier), name, args, pat.span, ctx)
+                if self.is_error_set_enum(*eid) {
+                    self.check_error_set_pattern(*eid, pat, pkg, qualifier, name, args, ctx)
+                } else {
+                    self.check_enum_variant_pattern(*eid, (pkg, qualifier), name, args, pat.span, ctx)
+                }
             }
             Type::Int(k) => {
                 if qualifier.is_some() || args.is_some() {
@@ -222,6 +226,9 @@ impl<'a> Checker<'a> {
                 HirPattern::ResultOk(None)
             }
             Type::Enum(eid) => {
+                if self.is_error_set_enum(*eid) {
+                    return self.declare_pattern_binding(name, ty.clone(), ctx);
+                }
                 if let Some(v_idx) = self.enum_defs[eid.0]
                     .variants
                     .iter()
@@ -408,7 +415,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_enum_variant_pattern(
+    pub(super) fn check_enum_variant_pattern(
         &mut self,
         eid: EnumId,
         qual: (Option<&Ident>, Option<&Ident>),
@@ -428,7 +435,9 @@ impl<'a> Checker<'a> {
                 None => q.name.clone(),
             };
             let matches_name = full_q == ename
-                || (pkg.is_none() && q.name == self.enum_defs[eid.0].name && self.enum_defs[eid.0].pkg.is_none());
+                || (pkg.is_none()
+                    && q.name == self.enum_defs[eid.0].name
+                    && self.enum_defs[eid.0].pkg == self.active_pkg_prefix());
             if !matches_name {
                 self.errors.push(
                     SemaError::new(format!("`{full_q}` does not match enum `{ename}`"), q.span)

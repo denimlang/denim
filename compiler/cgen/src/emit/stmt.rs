@@ -98,6 +98,20 @@ impl Emitter<'_> {
         true
     }
 
+    fn record_test_err_offset(
+        &self,
+        rvalue: &Rvalue,
+        span: proto_sema::Span,
+        out: &mut Vec<CStmt>,
+    ) {
+        if self.cur_is_test_fn && matches!(rvalue, Rvalue::ResultErr(_)) {
+            out.push(CStmt::Assign {
+                lhs: CExpr::Ident("proto_rt_test_err_offset".to_string()),
+                rhs: CExpr::IntLit(i128::try_from(span.start).unwrap_or(0), IntKind::U64),
+            });
+        }
+    }
+
     pub(super) fn emit_stmt(
         &mut self,
         f: &MirFn,
@@ -110,9 +124,10 @@ impl Emitter<'_> {
             MirStmt::Assign {
                 place,
                 rvalue,
+                span,
                 line,
-                ..
             } => {
+                self.record_test_err_offset(rvalue, *span, out);
                 let effective_line = if *line > 0 { *line } else { cur_line };
                 self.emit_assign_stmt(f, place, rvalue, effective_line, live_locals, out);
             }

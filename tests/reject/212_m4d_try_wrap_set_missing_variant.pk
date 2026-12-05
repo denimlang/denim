@@ -1,0 +1,16 @@
+// error-line: 14
+// error-contains: missing variant for `E2`
+enum E1 { Bad }
+enum E2 { Missing }
+enum AppErr {
+    One(err: E1)
+}
+fn inner(x: int) -> Result[int, _] {
+    if x == 0 { return Err(E1.Bad) }
+    if x < 0 { return Err(E2.Missing) }
+    return Ok(x)
+}
+pub fn wrap(x: int) -> Result[int, AppErr] {
+    return Ok(inner(x)?)
+}
+fn main() {}
