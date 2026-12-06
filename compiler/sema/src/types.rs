@@ -10,11 +10,16 @@ pub struct StructId(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EnumId(pub usize);
 
-/// Owner of an `impl` method (`struct` or `enum`).
+/// Identifier of a user-defined `distinct` type within a module (`TYP-19`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DistinctId(pub usize);
+
+/// Owner of an `impl` method (`struct`, `enum`, or `distinct` type).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TypeOwner {
     Struct(StructId),
     Enum(EnumId),
+    Distinct(DistinctId),
 }
 
 /// Identifier of a function or method within a module.
@@ -404,6 +409,8 @@ pub enum StdIntrinsic {
     OsVar,
     FsRead,
     FsWrite,
+    FsList,
+    ProcRun,
     FakeDiskAdd,
     FakeDiskFs,
     MemHeap,
@@ -433,6 +440,8 @@ impl StdIntrinsic {
             "__rt_os_var" => Some(Self::OsVar),
             "__rt_fs_read" => Some(Self::FsRead),
             "__rt_fs_write" => Some(Self::FsWrite),
+            "__rt_fs_list" => Some(Self::FsList),
+            "__rt_proc_run" => Some(Self::ProcRun),
             "__rt_fake_disk_add" => Some(Self::FakeDiskAdd),
             "__rt_fake_disk_fs" => Some(Self::FakeDiskFs),
             "__rt_mem_heap" => Some(Self::MemHeap),
@@ -451,8 +460,8 @@ impl StdIntrinsic {
     }
 }
 
-/// Resolved types in M1/M2/M3/M4.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Resolved types in M1/M2/M3/M4/M5.
+#[derive(Debug, Clone)]
 pub enum Type {
     Int(IntKind),
     Bool,
@@ -460,7 +469,10 @@ pub enum Type {
     Void,
     /// Diverging type produced by `panic(...)` and diverging blocks; coerces to any type.
     Never,
-    Array { len: usize, elem: Box<Type> },
+    Array {
+        len: usize,
+        elem: Box<Type>,
+    },
     View(Box<Type>),
     /// Growable owned heap list (`[..]T`, `TYP-10`).
     List(Box<Type>),
@@ -480,46 +492,118 @@ pub enum Type {
     },
     Struct(StructId),
     Enum(EnumId),
+    /// Distinct user type (`type Name = distinct T [rule]`, `TYP-19`).
+    Distinct(DistinctId),
+    /// Transparent type alias (`type Name = T [rule]`, `TYP-19`): equal to `target`,
+    /// but keeps the source alias name for diagnostics.
+    Alias {
+        name: String,
+        target: Box<Type>,
+    },
     Option(Box<Type>),
-    Result { ok: Box<Type>, err: Box<Type> },
+    Result {
+        ok: Box<Type>,
+        err: Box<Type>,
+    },
     /// Built-in capability handle (`Fs`, `Net`, `Proc`, `Vars`, `Clock`, `Random`, `Alloc`).
     Cap(CapKind),
     /// Poison type emitted after an error to prevent cascading diagnostics.
     Error,
 }
 
+impl PartialEq for Type {
+    fn eq(&self, other: &Self) -> bool {
+        let other = other.peel_alias();
+        match self.peel_alias() {
+            Self::Int(a) => matches!(other, Self::Int(b) if a == b),
+            Self::Bool => matches!(other, Self::Bool),
+            Self::String => matches!(other, Self::String),
+            Self::Void => matches!(other, Self::Void),
+            Self::Never => matches!(other, Self::Never),
+            Self::Array { len: l1, elem: e1 } => {
+                matches!(other, Self::Array { len: l2, elem: e2 } if l1 == l2 && e1 == e2)
+            }
+            Self::View(a) => matches!(other, Self::View(b) if a == b),
+            Self::List(a) => matches!(other, Self::List(b) if a == b),
+            Self::Ref(a) => matches!(other, Self::Ref(b) if a == b),
+            Self::Weak(a) => matches!(other, Self::Weak(b) if a == b),
+            Self::Atomic(a) => matches!(other, Self::Atomic(b) if a == b),
+            Self::Lock(a) => matches!(other, Self::Lock(b) if a == b),
+            Self::Fn {
+                is_mut: m1,
+                params: p1,
+                ret: r1,
+            } => matches!(
+                other,
+                Self::Fn {
+                    is_mut: m2,
+                    params: p2,
+                    ret: r2,
+                } if m1 == m2 && p1 == p2 && r1 == r2
+            ),
+            Self::Struct(a) => matches!(other, Self::Struct(b) if a == b),
+            Self::Enum(a) => matches!(other, Self::Enum(b) if a == b),
+            Self::Distinct(a) => matches!(other, Self::Distinct(b) if a == b),
+            Self::Alias { .. } => unreachable!("peel_alias strips outer Alias"),
+            Self::Option(a) => matches!(other, Self::Option(b) if a == b),
+            Self::Result { ok: o1, err: e1 } => {
+                matches!(other, Self::Result { ok: o2, err: e2 } if o1 == o2 && e1 == e2)
+            }
+            Self::Cap(a) => matches!(other, Self::Cap(b) if a == b),
+            Self::Error => matches!(other, Self::Error),
+        }
+    }
+}
+
+impl Eq for Type {}
+
 impl Type {
+    /// Strips any outer transparent `Type::Alias` wrappers (`TYP-19`).
     #[must_use]
-    pub const fn is_error(&self) -> bool {
-        matches!(self, Self::Error)
+    pub fn peel_alias(&self) -> &Self {
+        let mut cur = self;
+        while let Self::Alias { target, .. } = cur {
+            cur = target;
+        }
+        cur
     }
 
     #[must_use]
-    pub const fn is_never(&self) -> bool {
-        matches!(self, Self::Never)
+    pub fn is_error(&self) -> bool {
+        matches!(self.peel_alias(), Self::Error)
     }
 
     #[must_use]
-    pub const fn is_capability(&self) -> bool {
-        matches!(self, Self::Cap(_))
+    pub fn is_never(&self) -> bool {
+        matches!(self.peel_alias(), Self::Never)
     }
 
     #[must_use]
-    pub const fn is_printable(&self) -> bool {
-        matches!(self, Self::Int(_) | Self::Bool | Self::String)
+    pub fn is_capability(&self) -> bool {
+        matches!(self.peel_alias(), Self::Cap(_))
     }
 
     #[must_use]
-    pub const fn as_int(&self) -> Option<IntKind> {
-        match self {
+    pub fn is_printable(&self) -> bool {
+        matches!(self.peel_alias(), Self::Int(_) | Self::Bool | Self::String)
+    }
+
+    #[must_use]
+    pub fn as_int(&self) -> Option<IntKind> {
+        match self.peel_alias() {
             Self::Int(k) => Some(*k),
             _ => None,
         }
     }
 
-    /// Formats this type using struct and enum names.
+    /// Formats this type using struct, enum, distinct, and alias names.
     #[must_use]
-    pub fn display(&self, struct_names: &[String], enum_names: &[String]) -> String {
+    pub fn display(
+        &self,
+        struct_names: &[String],
+        enum_names: &[String],
+        distinct_names: &[String],
+    ) -> String {
         match self {
             Self::Int(k) => k.name().to_string(),
             Self::Bool => "bool".to_string(),
@@ -527,14 +611,35 @@ impl Type {
             Self::Void => "void".to_string(),
             Self::Never => "never".to_string(),
             Self::Array { len, elem } => {
-                format!("[{len}]{}", elem.display(struct_names, enum_names))
+                format!(
+                    "[{len}]{}",
+                    elem.display(struct_names, enum_names, distinct_names)
+                )
             }
-            Self::View(elem) => format!("[]{}", elem.display(struct_names, enum_names)),
-            Self::List(elem) => format!("[..]{}", elem.display(struct_names, enum_names)),
-            Self::Ref(inner) => format!("ref {}", inner.display(struct_names, enum_names)),
-            Self::Weak(inner) => format!("weak {}", inner.display(struct_names, enum_names)),
-            Self::Atomic(inner) => format!("Atomic[{}]", inner.display(struct_names, enum_names)),
-            Self::Lock(inner) => format!("Lock[{}]", inner.display(struct_names, enum_names)),
+            Self::View(elem) => format!(
+                "[]{}",
+                elem.display(struct_names, enum_names, distinct_names)
+            ),
+            Self::List(elem) => format!(
+                "[..]{}",
+                elem.display(struct_names, enum_names, distinct_names)
+            ),
+            Self::Ref(inner) => format!(
+                "ref {}",
+                inner.display(struct_names, enum_names, distinct_names)
+            ),
+            Self::Weak(inner) => format!(
+                "weak {}",
+                inner.display(struct_names, enum_names, distinct_names)
+            ),
+            Self::Atomic(inner) => format!(
+                "Atomic[{}]",
+                inner.display(struct_names, enum_names, distinct_names)
+            ),
+            Self::Lock(inner) => format!(
+                "Lock[{}]",
+                inner.display(struct_names, enum_names, distinct_names)
+            ),
             Self::Fn {
                 is_mut,
                 params,
@@ -549,16 +654,19 @@ impl Type {
                             ParamMode::Mut => "mut ",
                             ParamMode::Own => "own ",
                         };
-                        format!("{prefix}{}", p.ty.display(struct_names, enum_names))
+                        format!(
+                            "{prefix}{}",
+                            p.ty.display(struct_names, enum_names, distinct_names)
+                        )
                     })
                     .collect();
-                if matches!(ret.as_ref(), Self::Void) {
+                if matches!(ret.peel_alias(), Self::Void) {
                     format!("{fn_prefix}({})", ps.join(", "))
                 } else {
                     format!(
                         "{fn_prefix}({}) -> {}",
                         ps.join(", "),
-                        ret.display(struct_names, enum_names)
+                        ret.display(struct_names, enum_names, distinct_names)
                     )
                 }
             }
@@ -570,11 +678,19 @@ impl Type {
                 .get(id.0)
                 .cloned()
                 .unwrap_or_else(|| format!("<enum #{}>", id.0)),
-            Self::Option(inner) => format!("Option[{}]", inner.display(struct_names, enum_names)),
+            Self::Distinct(id) => distinct_names
+                .get(id.0)
+                .cloned()
+                .unwrap_or_else(|| format!("<distinct #{}>", id.0)),
+            Self::Alias { name, .. } => name.clone(),
+            Self::Option(inner) => format!(
+                "Option[{}]",
+                inner.display(struct_names, enum_names, distinct_names)
+            ),
             Self::Result { ok, err } => format!(
                 "Result[{}, {}]",
-                ok.display(struct_names, enum_names),
-                err.display(struct_names, enum_names)
+                ok.display(struct_names, enum_names, distinct_names),
+                err.display(struct_names, enum_names, distinct_names)
             ),
             Self::Cap(kind) => kind.name().to_string(),
             Self::Error => "<error>".to_string(),

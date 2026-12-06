@@ -72,13 +72,25 @@ pub(super) fn print_type(out: &mut String, ty: &CType) {
             }
             out.push('*');
         }
+        CType::ConstPtr(inner) => {
+            out.push_str("const ");
+            print_type(out, inner);
+            if !ends_with_ptr(inner) {
+                out.push(' ');
+            }
+            out.push('*');
+        }
     }
 }
 
 pub(super) fn ends_with_ptr(ty: &CType) -> bool {
     matches!(
         ty,
-        CType::ConstCharPtr | CType::CharPtrPtr | CType::VoidPtr | CType::Ptr(_)
+        CType::ConstCharPtr
+            | CType::CharPtrPtr
+            | CType::VoidPtr
+            | CType::Ptr(_)
+            | CType::ConstPtr(_)
     )
 }
 
@@ -102,7 +114,8 @@ pub(super) fn print_zero_init(out: &mut String, ty: &CType) {
         | CType::CharPtrPtr
         | CType::VoidPtr
         | CType::DropFnPtr
-        | CType::Ptr(_) => {
+        | CType::Ptr(_)
+        | CType::ConstPtr(_) => {
             out.push_str("NULL");
         }
         CType::Named(_) => out.push_str("{0}"),
@@ -117,11 +130,11 @@ fn print_struct_fields(out: &mut String, fields: &[(String, CType)]) {
     }
 }
 
-fn print_tagged_union_body(out: &mut String, variants: &[(String, Vec<(String, CType)>)]) {
+fn print_tagged_body(out: &mut String, keyword: &str, variants: &[(String, Vec<(String, CType)>)]) {
     if variants.is_empty() {
         return;
     }
-    out.push_str("    union {\n");
+    let _ = writeln!(out, "    {keyword} {{");
     for (vname, fields) in variants {
         out.push_str("        struct { ");
         for (fname, fty) in fields {
@@ -198,7 +211,12 @@ pub(super) fn print_typedef(out: &mut String, td: &CTypedef) {
         }
         CTypedefKind::TaggedUnion { tag_kind, variants } => {
             let _ = writeln!(out, "typedef struct {{\n    {} tag;", c_int_type(*tag_kind));
-            print_tagged_union_body(out, variants);
+            print_tagged_body(out, "union", variants);
+            let _ = writeln!(out, "}} {};", td.name);
+        }
+        CTypedefKind::TaggedStruct { tag_kind, variants } => {
+            let _ = writeln!(out, "typedef struct {{\n    {} tag;", c_int_type(*tag_kind));
+            print_tagged_body(out, "struct", variants);
             let _ = writeln!(out, "}} {};", td.name);
         }
         CTypedefKind::ForwardTaggedUnion { tag_kind, variants } => {
@@ -208,7 +226,7 @@ pub(super) fn print_typedef(out: &mut String, td: &CTypedef) {
                 td.name,
                 c_int_type(*tag_kind)
             );
-            print_tagged_union_body(out, variants);
+            print_tagged_body(out, "union", variants);
             out.push_str("};\n");
         }
     }

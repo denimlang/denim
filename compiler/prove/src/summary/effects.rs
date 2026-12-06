@@ -10,15 +10,16 @@ use proto_mir::{
 use crate::check::eval_operand;
 use crate::domain::{AbsState, CoreState, FnEnv, PlaceBaseKey, PlaceKey, Sym, SymLeaf};
 
-use super::{FnSummary, MAX_ENTRY_SNAPSHOTS, ParamNeed, ParamWriteEffect, SumSym, collect_type_leaves};
+use super::{
+    FnSummary, MAX_ENTRY_SNAPSHOTS, ParamNeed, ParamWriteEffect, SumSym, collect_type_leaves,
+};
 
 /// Returns which non-`mut` parameters are ever written or addr-taken inside `func`.
 #[must_use]
 pub fn find_mutated_value_params(func: &MirFn, env: &FnEnv<'_>) -> BTreeSet<MirLocalId> {
     let mut mutated = BTreeSet::new();
     for &pid in &func.params {
-        if !matches!(func.locals[pid.0].ty, MirType::Ptr(_))
-            && env.addr_taken_locals.contains(&pid)
+        if !matches!(func.locals[pid.0].ty, MirType::Ptr(_)) && env.addr_taken_locals.contains(&pid)
         {
             mutated.insert(pid);
         }

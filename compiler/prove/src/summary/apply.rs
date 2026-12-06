@@ -161,7 +161,11 @@ fn snapshot_pre_args(
     env: &FnEnv<'_>,
 ) -> BTreeMap<SumSym, Sym> {
     let mut needed_pre = BTreeSet::new();
-    collect_summary_syms(rs, |s| matches!(s, SumSym::ParamPre { .. }), &mut needed_pre);
+    collect_summary_syms(
+        rs,
+        |s| matches!(s, SumSym::ParamPre { .. }),
+        &mut needed_pre,
+    );
 
     let mut pre_map: BTreeMap<SumSym, Sym> = BTreeMap::new();
     let AbsState::Live { core, .. } = state else {
@@ -378,7 +382,8 @@ fn instantiate_ret_variants(
                     vc_core.forget_matching(|s| matches!(s, Sym::CallPre { .. }));
                     let projected = vc_core.project_anchored(Sym::is_payload);
                     if !projected.is_empty() {
-                        vf.entries.insert(variant, VariantState::Reachable(projected));
+                        vf.entries
+                            .insert(variant, VariantState::Reachable(projected));
                     }
                 }
             }
@@ -441,7 +446,8 @@ fn invalidate_call_conservative(
         match arg {
             Operand::AddrOf(place) => {
                 invalidate_write(state, place, env);
-                if matches!(place.base, PlaceBase::Deref(_)) || PlaceKey::from_place(place).is_none()
+                if matches!(place.base, PlaceBase::Deref(_))
+                    || PlaceKey::from_place(place).is_none()
                 {
                     invalidate_all_derefs_and_addr_taken(state, env);
                 }
@@ -568,7 +574,9 @@ fn resolve_pre_arg(
 
     if !is_mut_param && fields.is_empty() {
         match (arg, leaf) {
-            (Operand::ConstInt(v, k), SymLeaf::Value) => return Some(pre_const_int(snap_idx, *v, *k)),
+            (Operand::ConstInt(v, k), SymLeaf::Value) => {
+                return Some(pre_const_int(snap_idx, *v, *k));
+            }
             (Operand::ConstString(s), SymLeaf::Len) => return Some(pre_const_str_len(snap_idx, s)),
             (Operand::ConstRef(cid), _) => {
                 if let Some(c) = env.module.consts.get(cid.0) {

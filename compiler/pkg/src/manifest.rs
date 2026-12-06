@@ -143,7 +143,10 @@ pub fn format_dep_line(alias: &str, raw_path: &str, allow: &BTreeSet<AllowCap>) 
     if allow.is_empty() {
         format!("{alias} = {{ path = \"{raw_path}\" }}")
     } else {
-        let caps: Vec<String> = allow.iter().map(|c| format!("\"{}\"", c.as_str())).collect();
+        let caps: Vec<String> = allow
+            .iter()
+            .map(|c| format!("\"{}\"", c.as_str()))
+            .collect();
         format!(
             "{alias} = {{ path = \"{raw_path}\", allow = [{}] }}",
             caps.join(", ")
@@ -170,12 +173,12 @@ pub fn parse_manifest(path: &str, source: &str) -> Result<Manifest, ManifestErro
         if !matches!(key.as_str(), "package" | "deps" | "test-deps" | "checks") {
             let hit = find_key_in_section(source, None, key);
             let span = hit.map_or((0, 0), |h| h.key_span);
-            return Err(
-                ManifestError::new(path, format!("unknown key `{key}` in `package.toml`"), span)
-                    .with_hint(
-                        "valid sections are `[package]`, `[deps]`, `[test-deps]`, and `[checks]`",
-                    ),
-            );
+            return Err(ManifestError::new(
+                path,
+                format!("unknown key `{key}` in `package.toml`"),
+                span,
+            )
+            .with_hint("valid sections are `[package]`, `[deps]`, `[test-deps]`, and `[checks]`"));
         }
     }
 
@@ -205,16 +208,22 @@ fn parse_package_section(
     };
     let Some(tbl) = val.as_table() else {
         let span = find_key_in_section(source, None, "package").map_or((0, 0), |h| h.line_span);
-        return Err(ManifestError::new(path, "`[package]` must be a table", span));
+        return Err(ManifestError::new(
+            path,
+            "`[package]` must be a table",
+            span,
+        ));
     };
     for key in tbl.keys() {
         if !matches!(key.as_str(), "name" | "version") {
-            let span = find_key_in_section(source, Some("package"), key)
-                .map_or((0, 0), |h| h.key_span);
-            return Err(
-                ManifestError::new(path, format!("unknown key `{key}` in `[package]`"), span)
-                    .with_hint("valid keys in `[package]` are `name` and `version`"),
-            );
+            let span =
+                find_key_in_section(source, Some("package"), key).map_or((0, 0), |h| h.key_span);
+            return Err(ManifestError::new(
+                path,
+                format!("unknown key `{key}` in `[package]`"),
+                span,
+            )
+            .with_hint("valid keys in `[package]` are `name` and `version`"));
         }
     }
     let name = match tbl.get("name") {
@@ -222,10 +231,12 @@ fn parse_package_section(
         Some(_) => {
             let hit = find_key_in_section(source, Some("package"), "name");
             let val_span = hit.map_or((0, 0), |h| find_val_span(source, h.line_span));
-            return Err(
-                ManifestError::new(path, "`[package].name` must be a non-empty string", val_span)
-                    .with_code_fix(val_span, "\"app\""),
-            );
+            return Err(ManifestError::new(
+                path,
+                "`[package].name` must be a non-empty string",
+                val_span,
+            )
+            .with_code_fix(val_span, "\"app\""));
         }
         None => {
             let span = find_section_header(source, "package").map_or((0, 0), |h| h.line_span);
@@ -245,14 +256,12 @@ fn parse_package_section(
         Some(_) => {
             let hit = find_key_in_section(source, Some("package"), "version");
             let val_span = hit.map_or((0, 0), |h| find_val_span(source, h.line_span));
-            return Err(
-                ManifestError::new(
-                    path,
-                    "`[package].version` must be a non-empty string",
-                    val_span,
-                )
-                .with_code_fix(val_span, "\"0.1.0\""),
-            );
+            return Err(ManifestError::new(
+                path,
+                "`[package].version` must be a non-empty string",
+                val_span,
+            )
+            .with_code_fix(val_span, "\"0.1.0\""));
         }
     };
     Ok(PackageMeta { name, version })
@@ -276,7 +285,8 @@ fn validate_pkg_name(
     let first_ok = chars
         .next()
         .is_some_and(|c| c.is_ascii_lowercase() || c == '_');
-    let rest_ok = chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    let rest_ok =
+        chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
     if !first_ok || !rest_ok {
         let suggested = sanitize_pkg_name(name);
         let repl = if quoted {
@@ -412,7 +422,15 @@ fn parse_dep_entry(
             ));
         }
     };
-    let allow = parse_allow_list(path, source, section, dep_name, &raw_path, line_span, tbl.get("allow"))?;
+    let allow = parse_allow_list(
+        path,
+        source,
+        section,
+        dep_name,
+        &raw_path,
+        line_span,
+        tbl.get("allow"),
+    )?;
     Ok(DepSpec {
         name: dep_name.to_string(),
         path: PathBuf::from(&raw_path),
@@ -455,7 +473,10 @@ fn parse_allow_list(
             format!("`[{section}].{dep_name}.allow` must be an array of capability names"),
             span,
         )
-        .with_code_fix(line_span, format_dep_line(dep_name, raw_path, &BTreeSet::new())));
+        .with_code_fix(
+            line_span,
+            format_dep_line(dep_name, raw_path, &BTreeSet::new()),
+        ));
     };
     for elem in arr {
         let Some(name) = elem.as_str() else {
@@ -499,12 +520,14 @@ fn parse_checks_section(
     };
     for key in tbl.keys() {
         if !matches!(key.as_str(), "unproved" | "oom") {
-            let span = find_key_in_section(source, Some("checks"), key)
-                .map_or((0, 0), |h| h.key_span);
-            return Err(
-                ManifestError::new(path, format!("unknown key `{key}` in `[checks]`"), span)
-                    .with_hint("valid keys in `[checks]` are `unproved` and `oom`"),
-            );
+            let span =
+                find_key_in_section(source, Some("checks"), key).map_or((0, 0), |h| h.key_span);
+            return Err(ManifestError::new(
+                path,
+                format!("unknown key `{key}` in `[checks]`"),
+                span,
+            )
+            .with_hint("valid keys in `[checks]` are `unproved` and `oom`"));
         }
     }
     if let Some(u) = tbl.get("unproved") {
@@ -732,7 +755,10 @@ oom = "error"
         let err = parse_manifest("package.toml", dep).unwrap_err();
         assert!(err.message.contains("unknown key `version`"), "{err}");
         assert_eq!(&dep[err.span.0..err.span.1], "version");
-        assert_eq!(err.code_fix().map(|(_, r)| r), Some("h = { path = \"../h\" }"));
+        assert_eq!(
+            err.code_fix().map(|(_, r)| r),
+            Some("h = { path = \"../h\" }")
+        );
 
         let chk = "[package]\nname = \"a\"\n[checks]\nstrict = true\n";
         let err = parse_manifest("package.toml", chk).unwrap_err();
@@ -745,7 +771,8 @@ oom = "error"
         let reg = "[package]\nname = \"a\"\n[deps]\nhttp = \"1.0\"\n";
         let err = parse_manifest("package.toml", reg).unwrap_err();
         assert!(
-            err.message.contains("registry dependencies are not built yet"),
+            err.message
+                .contains("registry dependencies are not built yet"),
             "{err}"
         );
         assert_eq!(

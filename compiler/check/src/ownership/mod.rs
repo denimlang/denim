@@ -81,7 +81,8 @@ pub(crate) fn check_fn_ownership(
     }
 
     let view_live_before = compute_view_holder_liveness(&mir.functions[fn_idx]);
-    let in_states = compute_block_entry_states(source, mir, &mir.functions[fn_idx], &view_live_before);
+    let in_states =
+        compute_block_entry_states(source, mir, &mir.functions[fn_idx], &view_live_before);
     let closure_mut_captures = collect_closure_mut_captures(&mir.functions[fn_idx]);
     let place_borrows = collect_place_borrows(mir, &mir.functions[fn_idx]);
 
@@ -121,7 +122,10 @@ fn compute_block_entry_states(
         let mut cur_line = line_of_offset(source, func.span.start);
         for (stmt_idx, stmt) in func.blocks[bb_id.0].stmts.iter().enumerate() {
             expire_dead_view_loans(&mut state, &view_live_before[bb_id.0][stmt_idx]);
-            let pos = Pos { bb: bb_id, stmt_idx };
+            let pos = Pos {
+                bb: bb_id,
+                stmt_idx,
+            };
             step_state_only(mir, func, stmt, pos, &mut state, &mut cur_line, source);
         }
         if let Some(term_live) = view_live_before[bb_id.0].last() {
@@ -174,14 +178,29 @@ fn verify_all_blocks(
                 cur_line = l;
             }
             let span = exact_stmt_span(source, stmt, cur_line);
-            let pos = Pos { bb: bb_id, stmt_idx };
+            let pos = Pos {
+                bb: bb_id,
+                stmt_idx,
+            };
             chk08_scratch.clear();
+            let stmt_is_call = match stmt {
+                MirStmt::Call { .. } | MirStmt::CallIndirect { .. } => true,
+                MirStmt::Assign { rvalue, .. } => {
+                    matches!(
+                        rvalue.as_ref(),
+                        Rvalue::ListLit { .. } | Rvalue::TryListLit { .. }
+                    )
+                }
+                _ => false,
+            };
             let mut ctx = VerifyCtx {
                 mir,
                 func,
                 closure_mut_captures,
                 place_borrows,
                 state: &mut state,
+                moved_in_stmt: HashSet::new(),
+                stmt_is_call,
                 reported: &mut reported,
                 errors,
                 chk08_out: &mut chk08_scratch,
@@ -226,7 +245,11 @@ fn verify_terminator(
         bb: bb_id,
         stmt_idx: bb.stmts.len(),
     };
-    let term_line = if bb.term_line > 0 { bb.term_line } else { cur_line };
+    let term_line = if bb.term_line > 0 {
+        bb.term_line
+    } else {
+        cur_line
+    };
     let term_span = effective_span(source, bb.term_span, term_line);
     let mut unused_chk = Vec::new();
     let mut ctx = VerifyCtx {
@@ -235,6 +258,8 @@ fn verify_terminator(
         closure_mut_captures,
         place_borrows,
         state,
+        moved_in_stmt: HashSet::new(),
+        stmt_is_call: false,
         reported,
         errors,
         chk08_out: &mut unused_chk,
@@ -344,7 +369,10 @@ fn record_operand_move(
         && let PlaceBase::Local(id) = p.base
         && !func.locals[id.0].is_temp
     {
-        state.moved.entry(id).or_insert(MoveInfo { span, line, pos });
+        state
+            .moved
+            .entry(id)
+            .or_insert(MoveInfo { span, line, pos });
     }
 }
 
@@ -384,7 +412,15 @@ fn record_rvalue_moves(
             move_out: true,
             ..
         } => {
-            record_operand_move(mir, func, &Operand::Move(place.clone()), pos, span, line, state);
+            record_operand_move(
+                mir,
+                func,
+                &Operand::Move(place.clone()),
+                pos,
+                span,
+                line,
+                state,
+            );
         }
         Rvalue::MakeClosure {
             is_own: true,

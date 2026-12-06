@@ -8,7 +8,7 @@ use crate::ir::{
     MirType, Operand, Place, PlaceBase, Rvalue,
 };
 
-use super::{FnBuilder, lower_type};
+use super::FnBuilder;
 
 impl FnBuilder<'_, '_> {
     pub(super) fn lower_closure_into(&mut self, closure: &HirClosure, dest: Place, hir_fn: &HirFn) {
@@ -20,13 +20,13 @@ impl FnBuilder<'_, '_> {
                 .iter()
                 .map(|p| MirFnParamType {
                     mode: p.mode,
-                    ty: lower_type(&p.ty),
+                    ty: self.lower_ty(&p.ty),
                 })
                 .collect(),
-            ret: Box::new(lower_type(&closure.return_type)),
+            ret: Box::new(self.lower_ty(&closure.return_type)),
         };
 
-        let (capture_inits, pending_loans) = self.prepare_closure_captures(closure);
+        let (capture_inits, pending_loans) = self.prepare_closure_captures(closure, hir_fn);
         let mir_fn = self.build_closure_fn(fn_id, closure, hir_fn);
         self.extra_fns[slot_idx] = mir_fn;
 
@@ -78,19 +78,21 @@ impl FnBuilder<'_, '_> {
     }
 
     fn prepare_closure_captures(
-        &self,
+        &mut self,
         closure: &HirClosure,
+        hir_fn: &HirFn,
     ) -> (Vec<MirCaptureInit>, Vec<(Place, bool, Span)>) {
         let mut capture_inits = Vec::with_capacity(closure.captures.len());
         let mut pending_loans = Vec::new();
         for cap in &closure.captures {
             let (outer_mir_id, outer_is_deref) = self.hir_local_map[&cap.outer_local];
-            let cap_ty = lower_type(&cap.ty);
+            let cap_ty = self.lower_ty(&cap.ty);
             let outer_place = if outer_is_deref {
                 Place::deref(outer_mir_id, cap_ty.clone())
             } else {
                 Place::local(outer_mir_id, cap_ty.clone())
             };
+            self.emit_dirty_struct_checks_for_place(&outer_place, cap.span, hir_fn);
             let operand = if closure.is_own {
                 self.operand_for_move(outer_place.clone())
             } else {
@@ -140,13 +142,14 @@ impl FnBuilder<'_, '_> {
             self.fn_sigs,
             self.base_fn_count,
             self.extra_fns,
+            self.wrapper_map,
             self.next_loan_id,
         );
         // Bind captured locals inside the closure function (by pointer for borrowing closures,
         // by value for `own` closures).
         let mut mir_captures = Vec::with_capacity(closure.captures.len());
         for cap in &closure.captures {
-            let cap_ty = lower_type(&cap.ty);
+            let cap_ty = cbuilder.lower_ty(&cap.ty);
             let by_ptr = !closure.is_own;
             let local_ty = if by_ptr {
                 MirType::Ptr(Box::new(cap_ty.clone()))
@@ -159,12 +162,29 @@ impl FnBuilder<'_, '_> {
                 false,
                 false,
                 cap.mutable,
-                if cap.mutable { ParamMode::Mut } else { ParamMode::Read },
+                if cap.mutable {
+                    ParamMode::Mut
+                } else {
+                    ParamMode::Read
+                },
                 false,
                 None,
                 cap.span,
             );
-            cbuilder.hir_local_map.insert(cap.inner_local, (mir_cap_id, by_ptr));
+            cbuilder
+                .hir_local_map
+                .insert(cap.inner_local, (mir_cap_id, by_ptr));
+            if by_ptr && cap.mutable {
+                cbuilder.mut_exit_roots.insert(mir_cap_id);
+            }
+            if let proto_sema::Type::Struct(sid) = cap.ty {
+                let cap_place = if by_ptr {
+                    Place::deref(mir_cap_id, cap_ty.clone())
+                } else {
+                    Place::local(mir_cap_id, cap_ty.clone())
+                };
+                cbuilder.emit_struct_entry_assumes(sid, &cap_place, &synthetic_hir);
+            }
             mir_captures.push(MirClosureCapture {
                 local: mir_cap_id,
                 name: cap.name.clone(),

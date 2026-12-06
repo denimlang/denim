@@ -1,3 +1,4 @@
+// spec: EXP-10, TYP-13
 // expect: a=25 b=-1
 fn find(xs: []int, target: int) -> Option[int] {
     for i in 0..xs.len {

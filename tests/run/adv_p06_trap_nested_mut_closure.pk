@@ -1,5 +1,6 @@
-// trap: adv_p06_trap_nested_mut_closure.pk:8
-// trap-contains: index out of bounds
+// spec: CHK-04, CHK-11, EXP-14
+// trap: adv_p06_trap_nested_mut_closure.pk:9
+// trap-contains: is out of bounds for length
 fn run(f: mut fn()) { f() }
 fn main() {
     mut x := 0

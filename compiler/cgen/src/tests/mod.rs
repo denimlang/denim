@@ -1,3 +1,5 @@
+//! Shared C11 compile/run test harness and C emission snapshots for `proto-cgen`.
+
 mod leaks;
 mod m1;
 mod m2;
@@ -48,7 +50,14 @@ pub(super) fn compile_to_c_proved(
         render_errors(file_name, src, &checked.errors)
     );
     let mut mir = lower(file_name, src, &checked.module);
-    let summary = proto_prove::prove_module(&mut mir);
+    let (mut summary, cert) = proto_prove::prove_module_with_cert(&mut mir);
+    let report = proto_certify::certify_module(&mut mir, &cert);
+    assert_eq!(
+        report.rejected_checks, 0,
+        "certify rejected checks in `{file_name}`: {:?}",
+        report.rejections
+    );
+    summary.sync_certified(&mir);
     (emit_c(&mir), summary)
 }
 
@@ -65,7 +74,13 @@ pub(super) fn compile_m3_to_c(file_name: &str, src: &str, is_test_build: bool) -
         check_errs.is_empty(),
         "unexpected check errors in `{file_name}`:\n{check_errs:?}"
     );
-    let _ = proto_prove::prove_module(&mut mir);
+    let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
+    let report = proto_certify::certify_module(&mut mir, &cert);
+    assert_eq!(
+        report.rejected_checks, 0,
+        "certify rejected checks in `{file_name}`: {:?}",
+        report.rejections
+    );
     proto_lower::lower_module(&mut mir, proto_lower::LowerOptions { is_test_build });
     emit_c(&mir)
 }
@@ -119,11 +134,7 @@ pub(super) fn build_and_run_c(tag: &str, c_source: &str) -> Option<Output> {
     Some(run)
 }
 
-pub(super) fn build_and_run_c_mode(
-    tag: &str,
-    c_source: &str,
-    check_leaks: bool,
-) -> Option<Output> {
+pub(super) fn build_and_run_c_mode(tag: &str, c_source: &str, check_leaks: bool) -> Option<Output> {
     if !clang_available() {
         eprintln!("skipping `{tag}`: clang not found");
         return None;
@@ -174,18 +185,62 @@ pub(super) fn build_and_run_c_mode(
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn snapshot_emitted_c_for_m1_sum_program() {
     let c = compile_to_c("sum.pk", M1_SUM_PROGRAM);
     insta::assert_snapshot!(c, @r#"
+    #if defined(__linux__) && !defined(_GNU_SOURCE)
+    #define _GNU_SOURCE
+    #endif
     #include <inttypes.h>
+    #include <stdarg.h>
     #include <stdbool.h>
     #include <stdint.h>
     #include <stdio.h>
     #include <stdlib.h>
+    #if defined(__has_include)
+    #if __has_include(<execinfo.h>)
+    #include <execinfo.h>
+    #if defined(__APPLE__)
+    #include <mach-o/dyld.h>
+    #elif __has_include(<dlfcn.h>)
+    #include <dlfcn.h>
+    #endif
+    #endif
+    #endif
 
-    static _Noreturn void proto_rt_trap(const char *file, int32_t line, const char *msg) {
+    static _Noreturn void proto_rt_trap(const char *file, int32_t line, const char *fmt, ...) {
+        va_list ap;
         (void)fflush(stdout);
-        fprintf(stderr, "%s:%d: trap: %s\n", file, (int)line, msg);
+        fprintf(stderr, "%s:%d: trap: ", file, (int)line);
+        va_start(ap, fmt);
+        vfprintf(stderr, fmt, ap);
+        va_end(ap);
+        fputc('\n', stderr);
+    #if defined(__has_include)
+    #if __has_include(<execinfo.h>)
+        if (getenv("PROTO_TRAP_FRAMES") != NULL) {
+            void *frames[64];
+            int n = backtrace(frames, 64);
+            uintptr_t base = 0;
+    #if defined(__APPLE__)
+            base = (uintptr_t)_dyld_get_image_header(0);
+    #elif __has_include(<dlfcn.h>)
+            static const int proto_rt_anchor = 0;
+            Dl_info info;
+            if (dladdr(&proto_rt_anchor, &info) != 0) {
+                base = (uintptr_t)info.dli_fbase;
+            }
+    #endif
+            fprintf(stderr, "proto-trap-frames: 0x%" PRIxPTR, base);
+            for (int i = 0; i < n; i++) {
+                fprintf(stderr, " 0x%" PRIxPTR, (uintptr_t)frames[i]);
+            }
+            fputc('\n', stderr);
+        }
+    #endif
+    #endif
+        (void)fflush(stderr);
         exit(1);
     }
 
@@ -198,10 +253,10 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     static inline intptr_t proto_rt_check_add_int(intptr_t a, intptr_t b, const char *file, int32_t line) {
     #ifdef PROTO_HAS_OVERFLOW_BUILTINS
         intptr_t out = 0;
-        if (__builtin_add_overflow(a, b, &out)) { proto_rt_trap(file, line, "integer overflow"); }
+        if (__builtin_add_overflow(a, b, &out)) { proto_rt_trap(file, line, "%" PRId64 " + %" PRId64 " overflows int", (int64_t)a, (int64_t)b); }
         return out;
     #else
-        if ((b > 0 && a > INTPTR_MAX - b) || (b < 0 && a < INTPTR_MIN - b)) { proto_rt_trap(file, line, "integer overflow"); }
+        if ((b > 0 && a > INTPTR_MAX - b) || (b < 0 && a < INTPTR_MIN - b)) { proto_rt_trap(file, line, "%" PRId64 " + %" PRId64 " overflows int", (int64_t)a, (int64_t)b); }
         return (intptr_t)((uintptr_t)a + (uintptr_t)b);
     #endif
     }
@@ -213,17 +268,25 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         intptr_t v_i_1 = 0;
         intptr_t _t0 = 0;
         bool _t1 = false;
+    #line 2 "sum.pk"
         v_total_0 = 0;
+    #line 3 "sum.pk"
         v_i_1 = 0;
+    #line 3 "sum.pk"
         _t0 = 10;
     bb1:
+    #line 3 "sum.pk"
         _t1 = (v_i_1 < _t0);
+    #line 3 "sum.pk"
         if (_t1) { goto bb2; } else { goto bb4; }
     bb2:
+    #line 4 "sum.pk"
         v_total_0 = proto_rt_check_add_int(v_total_0, v_i_1, "sum.pk", 4);
+    #line 3 "sum.pk"
         v_i_1 = proto_rt_check_add_int(v_i_1, 1, "sum.pk", 3);
         goto bb1;
     bb4:
+    #line 3 "sum.pk"
         printf("sum is %" PRIdPTR "\n", v_total_0);
         return;
     }

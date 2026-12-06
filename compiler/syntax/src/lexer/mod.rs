@@ -428,8 +428,8 @@ impl<'a> Lexer<'a> {
             }
         }
         let text = &self.source[start..self.pos];
-        let kind = TokenKind::keyword_from_str(text)
-            .unwrap_or_else(|| TokenKind::Ident(text.to_string()));
+        let kind =
+            TokenKind::keyword_from_str(text).unwrap_or_else(|| TokenKind::Ident(text.to_string()));
         if self.at_line_start
             && matches!(
                 kind,

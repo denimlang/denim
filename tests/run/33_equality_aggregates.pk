@@ -1,3 +1,4 @@
+// spec: TYP-16
 // expect: s=true,true str=true,true e=true,true o=true,true r=true,true
 struct Pair {
     a: int

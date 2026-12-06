@@ -46,6 +46,33 @@ pub(super) fn exact_stmt_span(source: &str, stmt: &MirStmt, cur_line: u32) -> Sp
     effective_span(source, raw, cur_line)
 }
 
+pub(super) fn report_moved_twice_in_call(
+    ctx: &mut VerifyCtx<'_>,
+    name: &str,
+    span: Span,
+    line: u32,
+) {
+    let (msg, fix) = if ctx.stmt_is_call {
+        (
+            format!("`{name}` is moved twice in this call"),
+            format!("call `{name}.clone()` for one of the arguments"),
+        )
+    } else {
+        (
+            format!("`{name}` is moved twice in this expression"),
+            format!("call `{name}.clone()` for one of the uses"),
+        )
+    };
+    let err = CheckError::new(msg, span).with_fix(fix);
+    push_unique(
+        ctx.errors,
+        ctx.reported,
+        line,
+        format!("use_after_move_{name}"),
+        err,
+    );
+}
+
 pub(super) fn report_use_after_move(
     ctx: &mut VerifyCtx<'_>,
     name: &str,
@@ -53,7 +80,28 @@ pub(super) fn report_use_after_move(
     line: u32,
     cur_pos: Pos,
     origin: MoveInfo,
+    moved_in_same_stmt: bool,
 ) {
+    if moved_in_same_stmt {
+        let noun = if ctx.stmt_is_call {
+            "call"
+        } else {
+            "expression"
+        };
+        let err = CheckError::new(
+            format!("`{name}` is moved and also used in this {noun}"),
+            span,
+        )
+        .with_fix(format!("call `{name}.clone()` before moving `{name}`"));
+        push_unique(
+            ctx.errors,
+            ctx.reported,
+            line,
+            format!("use_after_move_{name}"),
+            err,
+        );
+        return;
+    }
     let from_prev_pass = (origin.pos.bb == cur_pos.bb && origin.pos.stmt_idx >= cur_pos.stmt_idx)
         || (origin.pos.bb != cur_pos.bb
             && origin.line >= line
@@ -133,7 +181,9 @@ pub(super) fn loan_conflict_fix(
             format!("use {holder_desc} inside the `with mut` block, or move this after the block")
         }
         (LoanKind::With, false) => {
-            format!("move this after the `with` block, or copy what you need from `{target_name}` first")
+            format!(
+                "move this after the `with` block, or copy what you need from `{target_name}` first"
+            )
         }
         (LoanKind::For, true) => {
             format!("mutate {holder_desc} inside the `for mut` loop, or move this after the loop")
@@ -145,7 +195,9 @@ pub(super) fn loan_conflict_fix(
             format!("mutate {holder_desc} inside the `case`, or move this after the `switch`")
         }
         (LoanKind::Switch, false) => {
-            format!("move this after the `switch`, or copy what you need from `{target_name}` first")
+            format!(
+                "move this after the `switch`, or copy what you need from `{target_name}` first"
+            )
         }
         (LoanKind::Closure, _) if holder_loc.is_temp => format!(
             "copy what you need from `{target_name}` before the call, or mutate `{target_name}` after the call"
@@ -181,17 +233,23 @@ pub(super) fn check_loans_for_access(
                 let target_name = place_display(ctx.mir, ctx.func, &loan.target);
                 if ctx.func.locals[loan.holder.0].is_temp
                     && loan.line == line
-                    && ctx.reported.contains(&(line, format!("alias_call_{target_name}")))
+                    && ctx
+                        .reported
+                        .contains(&(line, format!("alias_call_{target_name}")))
                 {
                     continue;
                 }
                 let holder_desc = describe_loan_holder(ctx.func, loan);
                 let msg = if is_write && loan.mutable {
-                    format!("cannot mutate `{target_name}` while it is mutably borrowed by {holder_desc}")
+                    format!(
+                        "cannot mutate `{target_name}` while it is mutably borrowed by {holder_desc}"
+                    )
                 } else if is_write {
                     format!("cannot mutate `{target_name}` while it is borrowed by {holder_desc}")
                 } else {
-                    format!("cannot read `{target_name}` while it is mutably borrowed by {holder_desc}")
+                    format!(
+                        "cannot read `{target_name}` while it is mutably borrowed by {holder_desc}"
+                    )
                 };
                 let fix = loan_conflict_fix(ctx.func, loan, &target_name, line);
                 push_unique(
@@ -226,6 +284,7 @@ pub(super) fn check_loans_for_access(
                         line,
                         fact: Box::new(CheckFact::NotEqual { lhs, rhs }),
                         proved: false,
+                        certified: false,
                     });
                 }
             }

@@ -41,7 +41,7 @@ enum OverlapKind {
 
 impl<'a> Checker<'a> {
     fn all_ctors_for_type(&self, ty: &Type) -> Option<Vec<PatCtor>> {
-        match ty {
+        match self.peel_distinct(ty) {
             Type::Bool => Some(vec![PatCtor::Bool(true), PatCtor::Bool(false)]),
             Type::Option(_) => Some(vec![PatCtor::OptionSome, PatCtor::OptionNone]),
             Type::Result { .. } => Some(vec![PatCtor::ResultOk, PatCtor::ResultErr]),
@@ -55,7 +55,7 @@ impl<'a> Checker<'a> {
     }
 
     fn ctor_field_types(&self, ctor: PatCtor, ty: &Type) -> Vec<Type> {
-        match (ctor, ty) {
+        match (ctor, self.peel_distinct(ty)) {
             (PatCtor::Bool(_) | PatCtor::OptionNone, _) => Vec::new(),
             (PatCtor::OptionSome, Type::Option(inner)) => vec![(**inner).clone()],
             (PatCtor::ResultOk, Type::Result { ok, .. }) => {
@@ -157,7 +157,7 @@ impl<'a> Checker<'a> {
                 Vec::new()
             };
         }
-        if let Type::Int(k) = tys[0]
+        if let Some(k) = self.underlying_int_kind(&tys[0])
             && k != IntKind::Int
         {
             let segs = split_int_intervals(k.min_value(), k.max_value(), matrix);

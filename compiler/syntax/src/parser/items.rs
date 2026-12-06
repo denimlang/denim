@@ -122,11 +122,18 @@ impl Parser<'_> {
         let start = vis_span.map_or(kw.start, |s| s.start);
         let name = self.expect_ident("a type name after `type`")?;
         self.expect(&TokenKind::Eq, "`=` after type name")?;
+        // Contextual `distinct` right after `type Name =` (`LEX-03`, `TYP-19`).
+        let is_distinct = matches!(self.peek_kind(), TokenKind::Ident(s) if s == "distinct")
+            && !matches!(self.peek_kind_at(1), TokenKind::Dot);
+        if is_distinct {
+            self.advance();
+        }
         let ty = self.parse_type()?;
         let span = Span::new(start, ty.span.end);
         Some(TypeDecl {
             vis,
             name,
+            is_distinct,
             ty,
             span,
         })
@@ -213,8 +220,13 @@ impl Parser<'_> {
             "parameter list opened here",
         )?;
 
-        let return_type = if self.eat_span(&TokenKind::Arrow).is_some() {
-            Some(self.parse_type()?)
+        let ret_err_start = self.errors.len();
+        let return_type = if let Some(arrow) = self.eat_span(&TokenKind::Arrow) {
+            if self.try_eat_unit_return_type(arrow).is_some() {
+                None
+            } else {
+                Some(self.parse_type()?)
+            }
         } else if !self.at(&TokenKind::LBrace)
             && matches!(
                 self.peek_kind(),
@@ -232,7 +244,9 @@ impl Parser<'_> {
             None
         };
 
+        let body_tok_start = self.pos;
         let body = self.parse_block()?;
+        self.downgrade_option_unit_fix_if_body_uses_option(ret_err_start, body_tok_start, self.pos);
         let span = Span::new(start, body.span.end);
         Some(FnDecl {
             vis,
@@ -298,7 +312,11 @@ impl Parser<'_> {
         (receiver, params, had_error)
     }
 
-    fn parse_receiver_param(&mut self, allow_receiver: bool, first: bool) -> (Option<Receiver>, usize) {
+    fn parse_receiver_param(
+        &mut self,
+        allow_receiver: bool,
+        first: bool,
+    ) -> (Option<Receiver>, usize) {
         let start = self.current().span.start;
         let mode = self.eat_param_mode();
         let self_span = self.advance_span();
@@ -354,11 +372,7 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_struct_decl(
-        &mut self,
-        vis: Visibility,
-        vis_span: Option<Span>,
-    ) -> Option<StructDecl> {
+    fn parse_struct_decl(&mut self, vis: Visibility, vis_span: Option<Span>) -> Option<StructDecl> {
         let kw = self.expect(&TokenKind::Struct, "`struct`")?;
         let start = vis_span.map_or(kw.start, |s| s.start);
         let name = self.expect_ident("a struct name")?;
@@ -393,7 +407,10 @@ impl Parser<'_> {
                 self.skip_newlines();
                 continue;
             };
-            if self.expect(&TokenKind::Colon, "`:` before field type").is_none() {
+            if self
+                .expect(&TokenKind::Colon, "`:` before field type")
+                .is_none()
+            {
                 self.sync_to_statement_end();
                 self.skip_newlines();
                 continue;
@@ -478,11 +495,7 @@ impl Parser<'_> {
         })
     }
 
-    fn parse_enum_decl(
-        &mut self,
-        vis: Visibility,
-        vis_span: Option<Span>,
-    ) -> Option<EnumDecl> {
+    fn parse_enum_decl(&mut self, vis: Visibility, vis_span: Option<Span>) -> Option<EnumDecl> {
         let kw = self.expect(&TokenKind::Enum, "`enum`")?;
         let start = vis_span.map_or(kw.start, |s| s.start);
         let name = self.expect_ident("an enum name")?;
@@ -531,13 +544,8 @@ impl Parser<'_> {
         if self.aborted_by_unclosed && !self.at(&TokenKind::RBrace) {
             return None;
         }
-        let rbrace = self.expect_closing(
-            &TokenKind::RBrace,
-            "`{`",
-            "`}`",
-            lbrace,
-            "enum opened here",
-        )?;
+        let rbrace =
+            self.expect_closing(&TokenKind::RBrace, "`{`", "`}`", lbrace, "enum opened here")?;
         Some(EnumDecl {
             vis,
             name,
@@ -558,7 +566,10 @@ impl Parser<'_> {
                 payload_err = true;
                 break;
             };
-            if self.expect(&TokenKind::Colon, "`:` before field type").is_none() {
+            if self
+                .expect(&TokenKind::Colon, "`:` before field type")
+                .is_none()
+            {
                 payload_err = true;
                 break;
             }
@@ -699,11 +710,7 @@ impl Parser<'_> {
         })
     }
 
-    fn parse_const_decl(
-        &mut self,
-        vis: Visibility,
-        vis_span: Option<Span>,
-    ) -> Option<ConstDecl> {
+    fn parse_const_decl(&mut self, vis: Visibility, vis_span: Option<Span>) -> Option<ConstDecl> {
         let kw = self.expect(&TokenKind::Const, "`const`")?;
         let start = vis_span.map_or(kw.start, |s| s.start);
         let name = self.expect_ident("a constant name")?;
@@ -726,11 +733,7 @@ impl Parser<'_> {
         })
     }
 
-    fn parse_global_decl(
-        &mut self,
-        vis: Visibility,
-        vis_span: Option<Span>,
-    ) -> Option<GlobalDecl> {
+    fn parse_global_decl(&mut self, vis: Visibility, vis_span: Option<Span>) -> Option<GlobalDecl> {
         let kw = self.expect(&TokenKind::Mut, "`mut`")?;
         let start = vis_span.map_or(kw.start, |s| s.start);
         let name = self.expect_ident("a global name")?;

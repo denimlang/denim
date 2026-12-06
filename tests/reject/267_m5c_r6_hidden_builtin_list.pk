@@ -1,0 +1,7 @@
+// spec: CNT-10, TYP-25
+// error-line: 6
+// error-contains: `list` here is the local from line 5, which hides the built-in
+fn main() {
+    list := 5
+    _ := list(1, 2)
+}

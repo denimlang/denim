@@ -1,0 +1,12 @@
+// spec: TYP-19, EXP-04, CNT-02
+// error-line: 11
+// error-contains: `0` does not satisfy `Port` (`Port in 1..=65535`)
+type Port = distinct u16 in 1..=65535
+
+fn connect(p: Port) {
+    _ := p
+}
+
+fn main() {
+    connect(0)
+}

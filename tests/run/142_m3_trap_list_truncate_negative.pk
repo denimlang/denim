@@ -1,3 +1,4 @@
+// spec: TYP-10
 // trap: 142_m3_trap_list_truncate_negative.pk
 // trap-contains: negative
 fn trunc(mut xs: [..]int, n: int) {

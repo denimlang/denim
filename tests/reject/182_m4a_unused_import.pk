@@ -1,4 +1,5 @@
-// error-line: 4
+// spec: STM-08, TYP-25
+// error-line: 5
 // error-contains: unused import `std.fs`
 // error-contains: hint: delete this line
 use std.fs

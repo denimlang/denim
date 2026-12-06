@@ -472,7 +472,12 @@ fn build_dbg_seq_loop_body(
                 call_nl_indent(w, child_ind.clone()),
                 CStmt::Expr(CExpr::Call {
                     callee: elem_fn.to_string(),
-                    args: vec![w.clone(), elem_expr.clone(), child_ind, CExpr::BoolLit(false)],
+                    args: vec![
+                        w.clone(),
+                        elem_expr.clone(),
+                        child_ind,
+                        CExpr::BoolLit(false),
+                    ],
                 }),
                 call_fmt_cstr(w, ","),
             ],
@@ -565,7 +570,12 @@ fn build_dbg_packed_seq_loop_body(
                 },
                 CStmt::Expr(CExpr::Call {
                     callee: elem_fn.to_string(),
-                    args: vec![w.clone(), elem_expr.clone(), child_ind, CExpr::BoolLit(true)],
+                    args: vec![
+                        w.clone(),
+                        elem_expr.clone(),
+                        child_ind,
+                        CExpr::BoolLit(true),
+                    ],
                 }),
                 call_fmt_cstr(w, ","),
                 CStmt::Assign {
@@ -603,10 +613,7 @@ fn emit_dbg_seq_tail(w: &CExpr, n_id: &CExpr, show_id: &CExpr, body: &mut Vec<CS
             CStmt::If {
                 cond: CExpr::Ident("one_line".to_string()),
                 then_body: vec![call_fmt_cstr(w, ", ... ")],
-                else_body: vec![
-                    call_nl_indent(w, indent_plus_4()),
-                    call_fmt_cstr(w, "... "),
-                ],
+                else_body: vec![call_nl_indent(w, indent_plus_4()), call_fmt_cstr(w, "... ")],
             },
             call_fmt_int(w, more_expr, IntKind::Int),
             call_fmt_cstr(w, " more"),

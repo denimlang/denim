@@ -1,3 +1,5 @@
+//! End-to-end C11 codegen tests for M2 enums, `Option`/`Result`, `?`/`or`, nested patterns, and niches.
+
 use super::{build_and_run_c, compile_to_c};
 
 #[test]
@@ -533,10 +535,7 @@ fn measure_shape_area_o2_instructions() {
         "static intptr_t proto_fn_shape_area(",
         "intptr_t proto_fn_shape_area(",
     );
-    let dir = std::env::temp_dir().join(format!(
-        "proto-shape-bench-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("proto-shape-bench-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let c_path = dir.join("shape.c");
     let s_path = dir.join("shape.s");
@@ -579,9 +578,10 @@ fn measure_shape_area_o2_instructions() {
         }
     }
     eprintln!("shape_area -O2 (with checks): {} instructions", insns.len());
+    // Value-bearing overflow traps pass both operands into the 3 cold trap blocks (hot path unchanged).
     assert!(
-        !insns.is_empty() && insns.len() <= 34,
-        "expected shape_area -O2 <= 34 instructions with checks on, got {}:\n{}",
+        !insns.is_empty() && insns.len() <= 44,
+        "expected shape_area -O2 <= 44 instructions with checks on, got {}:\n{}",
         insns.len(),
         insns.join("\n")
     );

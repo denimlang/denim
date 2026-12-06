@@ -1,3 +1,4 @@
+// spec: CAP-05, STM-10
 // expect: sum=42
 use std.mem
 

@@ -1,4 +1,5 @@
-// error-line: 4
+// spec: EXP-04, TYP-01
+// error-line: 5
 // error-contains: does not fit in `int`
 fn main() {
     _ := 2147483648

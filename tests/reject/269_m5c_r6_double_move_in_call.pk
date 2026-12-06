@@ -1,0 +1,10 @@
+// spec: CNT-10, EXP-14
+// error-line: 9
+// error-contains: `a` is moved twice in this call
+fn two(own x: [..]int, own y: [..]int) -> int {
+    return x.len + y.len
+}
+fn main() {
+    a := list(1, 2)
+    _ := two(own a, own a)
+}

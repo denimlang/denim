@@ -11,9 +11,7 @@ use proto_mir::{MirLocalId, MirModule};
 use proto_prove::{CheckReportEntry, ProofCounts, ProofSummary};
 use proto_syntax::SyntaxError;
 
-use self::render_check::{
-    ReportCtx, build_unproved_report, collect_temp_len_names, describe_fact,
-};
+use self::render_check::{ReportCtx, build_unproved_report, collect_temp_len_names, describe_fact};
 
 /// A single known fact formatted with its 1-based source line (if any).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +25,7 @@ pub(crate) struct KnownFact {
 pub(crate) struct FormattedReport {
     pub fact_desc: String,
     pub reason: Option<String>,
+    pub full_reason: Option<String>,
     pub known: Vec<KnownFact>,
     pub missing: Option<String>,
     pub fixes: Vec<String>,
@@ -46,6 +45,7 @@ pub(crate) fn format_entry(mir: &MirModule, entry: &CheckReportEntry) -> Formatt
         return FormattedReport {
             fact_desc,
             reason: None,
+            full_reason: None,
             known: Vec::new(),
             missing: None,
             fixes: Vec::new(),
@@ -55,6 +55,7 @@ pub(crate) fn format_entry(mir: &MirModule, entry: &CheckReportEntry) -> Formatt
     FormattedReport {
         fact_desc,
         reason: Some(rep.reason),
+        full_reason: rep.full_reason,
         known: rep.known,
         missing: rep.missing,
         fixes: rep.fixes,
@@ -73,6 +74,45 @@ pub(crate) fn check_snippet<'a>(
         .unwrap_or(fact_desc)
 }
 
+fn source_line_at(source: &str, byte_offset: usize) -> &str {
+    let mut pos = byte_offset.min(source.len());
+    while pos > 0 && !source.is_char_boundary(pos) {
+        pos -= 1;
+    }
+    let start = source[..pos].rfind('\n').map_or(0, |i| i + 1);
+    let end = source[start..]
+        .find('\n')
+        .map_or(source.len(), |i| start + i);
+    source[start..end].trim_end_matches('\r')
+}
+
+pub(crate) fn format_known_facts(known: &[KnownFact]) -> Vec<String> {
+    known
+        .iter()
+        .map(|k| match k.line {
+            Some(line) => format!("{} (line {line})", k.text),
+            None => k.text.clone(),
+        })
+        .collect()
+}
+
+pub(crate) fn filter_missing_fact(
+    source: &str,
+    entry: &CheckReportEntry,
+    missing: Option<&str>,
+) -> Option<String> {
+    let missing = missing?;
+    let src_line = source_line_at(source, entry.span.start);
+    let restates_assert = matches!(entry.fact, proto_mir::CheckFact::Assert { .. })
+        && src_line.contains("assert(")
+        && src_line.contains(missing);
+    if restates_assert {
+        None
+    } else {
+        Some(missing.to_string())
+    }
+}
+
 pub(crate) fn entry_to_check_diagnostic(
     source: &str,
     mir: &MirModule,
@@ -80,23 +120,18 @@ pub(crate) fn entry_to_check_diagnostic(
 ) -> SyntaxError {
     let fmt = format_entry(mir, entry);
     let snippet = check_snippet(source, entry, &fmt.fact_desc);
-    let mut diag = SyntaxError::check(format!("`{snippet}` runs at runtime"), entry.span);
-    if let Some(reason) = &fmt.reason {
-        diag = diag.with_label(reason.clone());
+    let headline = fmt
+        .full_reason
+        .clone()
+        .or_else(|| fmt.reason.clone())
+        .unwrap_or_else(|| format!("`{snippet}` runs at runtime"));
+    let mut diag =
+        SyntaxError::check(headline, entry.span).with_context(format!("in {}", entry.fn_name));
+    for known in format_known_facts(&fmt.known) {
+        diag = diag.with_known(known);
     }
-    if !fmt.known.is_empty() {
-        let formatted: Vec<String> = fmt
-            .known
-            .iter()
-            .map(|k| match k.line {
-                Some(line) => format!("{} (line {line})", k.text),
-                None => k.text.clone(),
-            })
-            .collect();
-        diag = diag.with_known(formatted.join(", "));
-    }
-    if let Some(missing) = &fmt.missing {
-        diag = diag.with_missing(missing.clone());
+    if let Some(missing) = filter_missing_fact(source, entry, fmt.missing.as_deref()) {
+        diag = diag.with_missing(missing);
     }
     if !fmt.fixes.is_empty() {
         diag = diag.with_fix(fmt.fixes.join("\n"));
@@ -118,13 +153,9 @@ pub(crate) fn collect_unproved_error_diags(
     entries
         .into_iter()
         .map(|entry| {
-            let fmt = format_entry(mir, entry);
-            let snippet = check_snippet(source, entry, &fmt.fact_desc).to_string();
             let mut diag = entry_to_check_diagnostic(source, mir, entry);
             diag.kind = proto_syntax::DiagnosticKind::Error;
-            diag.message = format!(
-                "`{snippet}` runs at runtime (`[checks] unproved = \"error\"`)"
-            );
+            diag.message = format!("{} (`[checks] unproved = \"error\"`)", diag.message);
             diag
         })
         .collect()
@@ -157,7 +188,10 @@ pub(crate) fn collect_contract_error_diags(
 }
 
 fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> SyntaxError {
-    let proto_mir::CheckFact::Assert { origin, .. } = &entry.fact else {
+    let proto_mir::CheckFact::Assert {
+        origin, message, ..
+    } = &entry.fact
+    else {
         return SyntaxError::new("contract rule is always violated", entry.span);
     };
     match origin {
@@ -172,15 +206,18 @@ fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> Syn
             d
         }
         proto_mir::AssertOrigin::CallerReq { callee, req_span } => {
-            let cname = mir
-                .functions
-                .get(callee.0)
-                .map_or_else(|| "callee".to_string(), |f| f.display_name(&mir.structs, &mir.enums));
-            SyntaxError::new(
-                format!("call violates requirement of `{cname}`"),
-                entry.span,
-            )
-            .with_secondary(*req_span, "requirement declared here")
+            let cname = mir.functions.get(callee.0).map_or_else(
+                || "callee".to_string(),
+                |f| f.display_name_with_distincts(&mir.structs, &mir.enums, &mir.distincts),
+            );
+            let headline = match extract_contract_rule_text(message) {
+                Some(rule_text) => {
+                    format!("call violates requirement of `{cname}`: `{rule_text}`")
+                }
+                None => format!("call violates requirement of `{cname}`"),
+            };
+            SyntaxError::new(headline, entry.span)
+                .with_secondary(*req_span, "requirement declared here")
         }
         proto_mir::AssertOrigin::StructInvariant {
             struct_id,
@@ -190,11 +227,8 @@ fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> Syn
                 .structs
                 .get(struct_id.0)
                 .map_or_else(|| "struct".to_string(), |s| s.name.clone());
-            SyntaxError::new(
-                format!("value violates rule on `{sname}`"),
-                entry.span,
-            )
-            .with_secondary(*rule_span, "rule declared here")
+            SyntaxError::new(format!("value violates rule on `{sname}`"), entry.span)
+                .with_secondary(*rule_span, "rule declared here")
         }
         proto_mir::AssertOrigin::ElemRule { rule_span } => {
             SyntaxError::new("element violates type rule", entry.span)
@@ -202,6 +236,21 @@ fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> Syn
         }
         _ => SyntaxError::new("contract rule is always violated", entry.span),
     }
+}
+
+fn extract_contract_rule_text(message: &[proto_mir::MirPrintPart]) -> Option<&str> {
+    let proto_mir::MirPrintPart::Literal(lit) = message.first()? else {
+        return None;
+    };
+    for prefix in ["requirement failed: ", "rule failed: ", "promise failed: "] {
+        if let Some(rest) = lit.strip_prefix(prefix) {
+            let text = rest.split(" (").next().unwrap_or(rest).trim();
+            if !text.is_empty() && !matches!(text, "requirement" | "rule" | "promise") {
+                return Some(text);
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn format_counts(counts: ProofCounts) -> String {

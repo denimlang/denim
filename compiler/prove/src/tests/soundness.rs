@@ -1,3 +1,5 @@
+//! Prover soundness tests for aliasing invalidation, wrapping arithmetic, slices, and nested loops.
+
 use proto_mir::{CheckKind, MirStmt};
 
 use super::{checks_in_fn, prove_src};
@@ -52,7 +54,10 @@ fn aliased_mut_params(mut x: int, mut y: int, a: []int) -> int {
 
     // `preserved_for_fixed_local_across_call`: `i` is fixed and never addr-taken -> `a[i]` IS proved!
     let pf = checks_in_fn(&summary, "preserved_for_fixed_local_across_call");
-    assert!(pf.iter().all(|e| e.proved), "fixed local should survive call: {pf:#?}");
+    assert!(
+        pf.iter().all(|e| e.proved),
+        "fixed local should survive call: {pf:#?}"
+    );
 
     // `invalidated_by_mut_bool_stale`: `i` changed after `ok` was computed -> `a[i]` MUST NOT be proved!
     let st = checks_in_fn(&summary, "invalidated_by_mut_bool_stale");
@@ -106,7 +111,10 @@ fn option_match_dead_panic() -> int {
     let op = checks_in_fn(&summary, "option_match_dead_panic");
     assert_eq!(op.len(), 1);
     assert_eq!(op[0].kind, CheckKind::Panic);
-    assert!(op[0].proved, "Some(42) matching None branch should be proved unreachable");
+    assert!(
+        op[0].proved,
+        "Some(42) matching None branch should be proved unreachable"
+    );
 }
 
 #[test]
@@ -178,9 +186,7 @@ fn read_at(c: Cursor, buf: []u8) -> u8 {
     );
 }
 
-#[test]
-fn soundness_wrapping_loops_negation_shifts_and_unsigned_sub() {
-    let src = "\
+const WRAP_NEG_SHIFT_SRC: &str = "\
 fn wrapping_loop_must_not_prove_unreachable_panic() -> w8 {
     mut x := w8(250)
     for _ in 0..10 {
@@ -250,26 +256,67 @@ fn shl_unsafe(a: i32, b: u8, s: int) -> i32 {
     return r
 }
 ";
-    let (_, summary) = prove_src("edge_soundness_arith.pk", src);
+
+#[test]
+fn soundness_wrapping_loops_negation_shifts_and_unsigned_sub() {
+    let (_, summary) = prove_src("edge_soundness_arith.pk", WRAP_NEG_SHIFT_SRC);
 
     let wl = checks_in_fn(&summary, "wrapping_loop_must_not_prove_unreachable_panic");
     assert!(
         wl.iter().any(|e| e.kind == CheckKind::Panic && !e.proved),
         "wrapping loop must NOT prove panic unreachable: {wl:#?}"
     );
-    assert!(checks_in_fn(&summary, "neg_min_i8_unsafe").iter().all(|e| !e.proved));
-    assert!(checks_in_fn(&summary, "neg_min_i8_safe").iter().all(|e| e.proved));
-    assert!(checks_in_fn(&summary, "neg_int_safe_gt_i32_min").iter().all(|e| e.proved));
-    assert!(checks_in_fn(&summary, "neg_int_unsafe_ge_i32_min").iter().all(|e| !e.proved));
-    assert!(checks_in_fn(&summary, "sub_u8_unsafe").iter().all(|e| !e.proved));
-    assert!(checks_in_fn(&summary, "sub_u8_safe").iter().all(|e| e.proved));
     assert!(
-        checks_in_fn(&summary, "shl_boundaries").iter().all(|e| e.proved),
-        "valid shift boundaries should be proved"
+        checks_in_fn(&summary, "neg_min_i8_unsafe")
+            .iter()
+            .all(|e| !e.proved)
+    );
+    assert!(
+        checks_in_fn(&summary, "neg_min_i8_safe")
+            .iter()
+            .all(|e| e.proved)
+    );
+    assert!(
+        checks_in_fn(&summary, "neg_int_safe_gt_i32_min")
+            .iter()
+            .all(|e| e.proved)
+    );
+    assert!(
+        checks_in_fn(&summary, "neg_int_unsafe_ge_i32_min")
+            .iter()
+            .all(|e| !e.proved)
+    );
+    assert!(
+        checks_in_fn(&summary, "sub_u8_unsafe")
+            .iter()
+            .all(|e| !e.proved)
+    );
+    assert!(
+        checks_in_fn(&summary, "sub_u8_safe")
+            .iter()
+            .all(|e| e.proved)
+    );
+    let sb = checks_in_fn(&summary, "shl_boundaries");
+    assert!(
+        sb.iter()
+            .filter(|e| e.kind == CheckKind::ShiftRange)
+            .all(|e| e.proved),
+        "shift-range checks in shl_boundaries should stay proved: {sb:#?}"
+    );
+    // Gap 4 (variable `<<`, M5d): ShlNoOverflow with a non-constant shift stays at runtime
+    // until certify supports variable shift bounds.
+    assert_eq!(
+        sb.iter()
+            .filter(|e| e.kind == CheckKind::Overflow && !e.proved)
+            .count(),
+        2,
+        "variable-shift ShlNoOverflow checks must stay runtime until M5d: {sb:#?}"
     );
     let su = checks_in_fn(&summary, "shl_unsafe");
     assert_eq!(
-        su.iter().filter(|e| e.kind == CheckKind::Overflow && !e.proved).count(),
+        su.iter()
+            .filter(|e| e.kind == CheckKind::Overflow && !e.proved)
+            .count(),
         2,
         "both overflowing shifts must remain unproved: {su:#?}"
     );
@@ -330,7 +377,10 @@ fn for_mut_array_alias_write_invalidates_deref() -> int {
 
     let is = checks_in_fn(&summary, "inclusive_slice_safe_and_unsafe");
     assert_eq!(is.len(), 3);
-    assert!(is[0].proved, "a[0..=n] with 0 <= n < a.len should be proved");
+    assert!(
+        is[0].proved,
+        "a[0..=n] with 0 <= n < a.len should be proved"
+    );
     assert!(is[1].proved, "sub[n] with sub = a[0..=n] should be proved");
     assert!(!is[2].proved, "a[0..=n] with n <= a.len must NOT be proved");
     assert!(
@@ -338,11 +388,17 @@ fn for_mut_array_alias_write_invalidates_deref() -> int {
             .iter()
             .all(|e| e.proved)
     );
-    assert!(checks_in_fn(&summary, "mut_param_while_loop").iter().all(|e| e.proved));
+    assert!(
+        checks_in_fn(&summary, "mut_param_while_loop")
+            .iter()
+            .all(|e| e.proved)
+    );
 
     let alias = checks_in_fn(&summary, "for_mut_array_alias_write_invalidates_deref");
     assert!(
-        alias.iter().any(|e| e.kind == CheckKind::DivZero && !e.proved),
+        alias
+            .iter()
+            .any(|e| e.kind == CheckKind::DivZero && !e.proved),
         "arr[0] = 0 must invalidate Deref(x): {alias:#?}"
     );
 }
@@ -417,10 +473,7 @@ fn embedded_nul_string_len_sound(b: int) -> int {
     );
     let rev = checks_in_fn(&summary, "reversed_inclusive_slice_not_proved");
     assert_eq!(rev.len(), 1);
-    assert!(
-        !rev[0].proved,
-        "a[2..=1] must NOT be proved safe: {rev:#?}"
-    );
+    assert!(!rev[0].proved, "a[2..=1] must NOT be proved safe: {rev:#?}");
     assert!(
         checks_in_fn(&summary, "embedded_nul_string_len_sound")
             .iter()
@@ -429,4 +482,3 @@ fn embedded_nul_string_len_sound(b: int) -> int {
         checks_in_fn(&summary, "embedded_nul_string_len_sound")
     );
 }
-

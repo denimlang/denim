@@ -208,7 +208,9 @@ fn record_variant_payload_field(
                     .place_key()
                     .is_some_and(|pk| pk.overlaps_write(ctx.dest_pk))
                 {
-                    ok &= ctx.vc_core.add_eq_offset(psym.clone(), src_sym.clone(), 0, ctx.env);
+                    ok &= ctx
+                        .vc_core
+                        .add_eq_offset(psym.clone(), src_sym.clone(), 0, ctx.env);
                 }
                 for (ds, c) in &ctx.core.diseqs_const {
                     if ok && ds == &src_sym {
@@ -316,7 +318,9 @@ fn record_variant_struct_field(ctx: &mut VariantBuildCtx<'_>, field_idx: usize, 
             let mut ok = ctx.vc_core.tighten_interval(&psym, iv, ctx.env);
             if ok
                 && let Some((src, off)) = ff.eq
-                && !src.place_key().is_some_and(|pk| pk.overlaps_write(ctx.dest_pk))
+                && !src
+                    .place_key()
+                    .is_some_and(|pk| pk.overlaps_write(ctx.dest_pk))
             {
                 ok &= ctx.vc_core.add_eq_offset(psym.clone(), src, off, ctx.env);
             }
@@ -351,6 +355,10 @@ fn compute_post_aggregate(
         Rvalue::ArrayToView { len, .. } => {
             PostAggregate::LenExact(i128::try_from(*len).unwrap_or(0))
         }
+        Rvalue::ListLit { elems, .. } => {
+            PostAggregate::LenExact(i128::try_from(elems.len()).unwrap_or(0))
+        }
+        Rvalue::ListZero { .. } => PostAggregate::LenExact(0),
         Rvalue::Slice {
             place: base_place,
             container,
@@ -371,40 +379,65 @@ fn compute_post_aggregate(
                 PostAggregate::None
             }
         }
-        Rvalue::Use(Operand::Copy(src_place)) => {
-            compute_copy_aggregate_post(core, variants, dest_pk, place, src_place, env)
+        Rvalue::Use(Operand::Copy(src_place))
+        | Rvalue::ListClone {
+            place: src_place, ..
         }
+        | Rvalue::ValueClone {
+            place: src_place, ..
+        }
+        | Rvalue::CloneIn {
+            place: src_place, ..
+        } => compute_copy_aggregate_post(core, variants, dest_pk, place, src_place, env),
         Rvalue::StructLit { struct_id, fields } => {
             compute_struct_lit_post(core, *struct_id, fields, env)
         }
-        Rvalue::OptionNone => build_tag_post(core, dest_pk, &place.ty, PayloadVariant::OptionNone, &[], env),
-        Rvalue::OptionSome(op) => {
-            build_tag_post(core, dest_pk, &place.ty, PayloadVariant::OptionSome, &[op], env)
-        }
+        Rvalue::OptionNone => build_tag_post(
+            core,
+            dest_pk,
+            &place.ty,
+            PayloadVariant::OptionNone,
+            &[],
+            env,
+        ),
+        Rvalue::OptionSome(op) => build_tag_post(
+            core,
+            dest_pk,
+            &place.ty,
+            PayloadVariant::OptionSome,
+            &[op],
+            env,
+        ),
         Rvalue::ResultOk(opt_op) => {
             let ops: Vec<&Operand> = opt_op.iter().collect();
-            build_tag_post(core, dest_pk, &place.ty, PayloadVariant::ResultOk, &ops, env)
+            build_tag_post(
+                core,
+                dest_pk,
+                &place.ty,
+                PayloadVariant::ResultOk,
+                &ops,
+                env,
+            )
         }
-        Rvalue::ResultErr(op) => {
-            build_tag_post(core, dest_pk, &place.ty, PayloadVariant::ResultErr, &[op], env)
-        }
+        Rvalue::ResultErr(op) => build_tag_post(
+            core,
+            dest_pk,
+            &place.ty,
+            PayloadVariant::ResultErr,
+            &[op],
+            env,
+        ),
         Rvalue::EnumLit {
             enum_id,
             variant_idx,
             args,
         } => {
             let ops: Vec<&Operand> = args.iter().collect();
-            build_tag_post(
-                core,
-                dest_pk,
-                &place.ty,
-                PayloadVariant::Enum {
-                    enum_id: enum_id.0,
-                    variant_idx: *variant_idx,
-                },
-                &ops,
-                env,
-            )
+            let v = PayloadVariant::Enum {
+                enum_id: enum_id.0,
+                variant_idx: *variant_idx,
+            };
+            build_tag_post(core, dest_pk, &place.ty, v, &ops, env)
         }
         Rvalue::ReadPayload {
             place: src_place,
@@ -412,13 +445,7 @@ fn compute_post_aggregate(
             field_idx,
             ..
         } => compute_read_payload_aggregate_post(
-            variants,
-            dest_pk,
-            &place.ty,
-            src_place,
-            *kind,
-            *field_idx,
-            env,
+            variants, dest_pk, &place.ty, src_place, *kind, *field_idx, env,
         ),
         _ => PostAggregate::None,
     }
@@ -451,7 +478,9 @@ fn compute_slice_post(
     if inclusive {
         iv = iv.add(Interval::exact(1));
     }
-    iv = iv.intersect(Interval::at_least(0)).unwrap_or(Interval::at_least(0));
+    iv = iv
+        .intersect(Interval::at_least(0))
+        .unwrap_or(Interval::at_least(0));
     let eq_offset = if let (Some(cs), Some(es)) = (s.iv.as_exact(), e.sym.clone()) {
         let bonus = i128::from(inclusive);
         bonus.checked_sub(cs).map(|off| (es, off))
@@ -562,7 +591,9 @@ fn compute_struct_lit_post(
                 continue;
             }
             match fdef.ty {
-                MirType::Int(_) => field_facts.push(FieldFact::int(vec![fidx], Interval::exact(0), None)),
+                MirType::Int(_) => {
+                    field_facts.push(FieldFact::int(vec![fidx], Interval::exact(0), None))
+                }
                 MirType::View { .. } | MirType::String => {
                     field_facts.push(FieldFact::len(vec![fidx], Interval::exact(0)));
                 }
@@ -649,7 +680,13 @@ fn compute_read_payload_aggregate_post(
                         SymLeaf::Value => {
                             let mut upper_diffs = Vec::new();
                             let mut lower_diffs = Vec::new();
-                            collect_payload_diffs(vc, sym, dest_pk, &mut upper_diffs, &mut lower_diffs);
+                            collect_payload_diffs(
+                                vc,
+                                sym,
+                                dest_pk,
+                                &mut upper_diffs,
+                                &mut lower_diffs,
+                            );
                             field_facts.push(FieldFact {
                                 path: subfields.clone(),
                                 int_iv: Some(iv),

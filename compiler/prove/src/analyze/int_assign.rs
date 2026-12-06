@@ -357,7 +357,13 @@ fn compute_int_read_payload(
                     out.neq_consts.push(*c);
                 }
             }
-            collect_payload_diffs(vc, &psym, dest_pk, &mut out.upper_diffs, &mut out.lower_diffs);
+            collect_payload_diffs(
+                vc,
+                &psym,
+                dest_pk,
+                &mut out.upper_diffs,
+                &mut out.lower_diffs,
+            );
             out
         }
         None => ComputedInt::top(),
@@ -490,6 +496,10 @@ fn compute_int_binary(
         BinaryOp::Add => compute_int_add(core, dest_sym, dest_k, &a, &b, env),
         BinaryOp::Sub => compute_int_sub(core, dest_sym, dest_k, &a, &b, env),
         BinaryOp::Mul => {
+            // Gap 4 (M5d): linear certify tracks `a * b` only when one side is a compile-time constant.
+            if !is_const_int_op(lhs, env) && !is_const_int_op(rhs, env) {
+                return ComputedInt::top();
+            }
             let math_iv = a.iv.mul(b.iv);
             if dest_k.is_wrapping()
                 && !(math_iv.lo.is_some_and(|l| l >= 0)
@@ -533,9 +543,20 @@ fn compute_int_binary(
             out
         }
         BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::Shr | BinaryOp::Shl => {
-            compute_int_bitwise_shift(dest_k, op, &a, &b)
+            compute_int_bitwise_shift(dest_k, op, &a, &b, is_const_int_op(rhs, env))
         }
         _ => ComputedInt::top(),
+    }
+}
+
+fn is_const_int_op(op: &Operand, env: &FnEnv<'_>) -> bool {
+    match op {
+        Operand::ConstInt(..) => true,
+        Operand::ConstRef(cid) => matches!(
+            env.module.consts.get(cid.0).map(|c| &c.init),
+            Some(proto_mir::MirConstInit::Int(..))
+        ),
+        _ => false,
     }
 }
 
@@ -636,6 +657,7 @@ fn compute_int_bitwise_shift(
     op: BinaryOp,
     a: &crate::check::OperandVal,
     b: &crate::check::OperandVal,
+    rhs_is_const: bool,
 ) -> ComputedInt {
     match op {
         BinaryOp::BitAnd => {
@@ -698,6 +720,10 @@ fn compute_int_bitwise_shift(
             }
         }
         BinaryOp::Shl => {
+            // Gap 4 (M5d): linear certify only models `a << k` for compile-time constant `k`.
+            if !rhs_is_const {
+                return ComputedInt::top();
+            }
             if let (Some(al), Some(ah), Some(bl), Some(bh)) = (a.iv.lo, a.iv.hi, b.iv.lo, b.iv.hi)
                 && bl >= 0
                 && bh < i128::from(dest_k.bit_width())

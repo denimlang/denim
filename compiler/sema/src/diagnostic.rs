@@ -159,6 +159,7 @@ impl SemaError {
     pub fn to_syntax_error(&self) -> SyntaxError {
         SyntaxError {
             kind: self.kind,
+            context: None,
             message: self.message.clone(),
             span: self.span,
             label: self.label.clone(),

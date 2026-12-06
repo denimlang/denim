@@ -1,0 +1,12 @@
+// spec: TYP-19
+// error-line: 11
+// error-contains: expected `Bytes`, got `int`
+type Bytes = [..]u8
+
+fn take(b: Bytes) {
+    _ := b
+}
+
+fn main() {
+    take(42)
+}

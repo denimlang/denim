@@ -1,4 +1,5 @@
-// error-line: 14
+// spec: TYP-17
+// error-line: 15
 // error-contains: `inner` has no value
 enum Mode {
     Fast

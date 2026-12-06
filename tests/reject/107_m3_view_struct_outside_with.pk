@@ -1,4 +1,5 @@
-// error-line: 8
+// spec: STM-09, TYP-09
+// error-line: 9
 // error-contains: view struct `Reader` cannot be stored in ordinary local `r`
 struct Reader {
     buf: []int

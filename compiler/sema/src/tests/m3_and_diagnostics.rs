@@ -1,3 +1,5 @@
+//! Semantic tests for M3 constructs, hints, non-cascading diagnostics, `defer`, and enum zero-value rules.
+
 use crate::{DiagnosticKind, SemaError, Span, render_error};
 
 use super::{check_ok, check_single_error};
@@ -17,7 +19,8 @@ fn sema_hints_render_as_hint_and_never_warning() {
 
     let rendered = render_error("test.pk", src, &hint);
     assert!(
-        rendered.starts_with("test.pk:1:1: hint: `count_lines` always returns a value in `0..=t.len`"),
+        rendered
+            .starts_with("test.pk:1:1: hint: `count_lines` always returns a value in `0..=t.len`"),
         "expected `hint:` prefix:\n{rendered}"
     );
     assert!(
@@ -67,8 +70,7 @@ fn single_sema_mistakes_do_not_cascade() {
     assert!(err_switch_unknown.contains("unknown variable `missing`"));
 
     // Unknown parameter type used in return -> 1 error (no type mismatch cascade)
-    let err_unknown_param_ty =
-        check_single_error("fn f(x: Missing) -> int {\n    return x\n}\n");
+    let err_unknown_param_ty = check_single_error("fn f(x: Missing) -> int {\n    return x\n}\n");
     assert!(err_unknown_param_ty.contains("unknown type `Missing`"));
 }
 
@@ -119,8 +121,9 @@ fn main() {
         rendered,
         "\
 test.pk:9:10: `mode` has no value
-     9 │     s := S{}
-       │          ^^^ `mode` is a `Mode`, and a `Mode` has no empty value
+    9 │ s := S{}
+      │      ─── `mode` is a `Mode`, and a `Mode` has no empty value
+
   hint: give it one of:
           S{ mode: Mode.Fast }
           S{ mode: Mode.Slow }
@@ -163,7 +166,10 @@ fn main() {
 }
 ",
     );
-    assert!(arr.contains("test.pk:9:11: `[2]S{}` has no empty value"), "{arr}");
+    assert!(
+        arr.contains("test.pk:9:11: `[2]S{}` has no empty value"),
+        "{arr}"
+    );
     assert!(
         arr.contains("[S{ mode: Mode.Fast }, S{ mode: Mode.Fast }]"),
         "{arr}"
@@ -278,6 +284,7 @@ fn main() {
     );
 }
 
+// spec: STM-15
 #[test]
 fn checks_stm15_defer_control_flow_rules() {
     // Valid defer with inner loop break/continue
@@ -369,8 +376,7 @@ fn shape_area(o: Option[Shape]) -> int {
         "{view_lit}"
     );
 
-    let tuple_err =
-        check_single_error("fn main() {\n    values := (2, 4)\n    _ := values\n}\n");
+    let tuple_err = check_single_error("fn main() {\n    values := (2, 4)\n    _ := values\n}\n");
     assert!(
         tuple_err.contains("there are no tuples; use a struct"),
         "{tuple_err}"
@@ -380,7 +386,7 @@ fn shape_area(o: Option[Shape]) -> int {
         "fn run(f: mut fn()) { f() }\nfn main() {\n    mut x := 0\n    run(() => { x = 9 })\n    _ := x\n}\n",
     );
     assert!(
-        closure_fix.contains("fix │     run(mut () => { x = 9 })")
+        closure_fix.contains("fix │ run(mut () => { x = 9 })")
             && !closure_fix.contains("mut (...) => ..."),
         "{closure_fix}"
     );
@@ -407,4 +413,118 @@ fn free_print_and_with_context_and_std_imports_work() {
         wrong_swap.contains("`with Clock(...)` expects `Clock`, got `Fs`"),
         "{wrong_swap}"
     );
+}
+
+// spec: EXP-12
+#[test]
+fn if_then_else_in_stmt_position_reports_missing_return() {
+    let res_err = check_single_error(
+        "\
+fn test_fn(x: int, y: int) -> Result[string, _] {
+    if x == y then Err(\"SAME!\") else Ok(\"DIFF!\")
+}
+",
+    );
+    assert_eq!(
+        res_err,
+        "test.pk:2:5: `if x == y then Err(\"SAME!\") else Ok(\"DIFF!\")` is computed but not returned\n\
+         \x20   2 │ if x == y then Err(\"SAME!\") else Ok(\"DIFF!\")\n\
+         \x20 fix │ return if x == y then Err(\"SAME!\") else Ok(\"DIFF!\")\n"
+    );
+
+    let int_err = check_single_error(
+        "\
+fn choose(x: int, y: int) -> int {
+    if x == y then 1 else 2
+}
+",
+    );
+    assert_eq!(
+        int_err,
+        "test.pk:2:5: `if x == y then 1 else 2` is computed but not returned\n\
+         \x20   2 │ if x == y then 1 else 2\n\
+         \x20 fix │ return if x == y then 1 else 2\n"
+    );
+
+    let void_err = check_single_error(
+        "\
+fn a() {}
+fn b() {}
+fn main() {
+    if true then a() else b()
+}
+",
+    );
+    assert_eq!(
+        void_err,
+        "test.pk:4:5: `if ... then` is a value expression, not a statement\n\
+         \x20   4 │ if true then a() else b()\n\
+         \x20 fix │ if true { a() } else { b() }\n"
+    );
+
+    // R1(a): void `if ... then` inside a value-returning function reports the void message,
+    // not two `expected int, got void` errors.
+    let void_in_int_fn = check_single_error(
+        "\
+fn g() {}
+fn h() {}
+fn f(c: bool) -> int {
+    if c then g() else h()
+    return 0
+}
+",
+    );
+    assert_eq!(
+        void_in_int_fn,
+        "test.pk:4:5: `if ... then` is a value expression, not a statement\n\
+         \x20   4 │ if c then g() else h()\n\
+         \x20 fix │ if c { g() } else { h() }\n"
+    );
+
+    // R1(b): non-last `if ... then` in a value-returning function is unused, with no `return` fix.
+    let earlier_if_err = check_single_error(
+        "\
+fn f(x: int) -> int {
+    if x > 0 then 1 else 2
+    return 3
+}
+",
+    );
+    assert_eq!(
+        earlier_if_err,
+        "test.pk:2:5: this value is computed and never used\n\
+         \x20   2 │ if x > 0 then 1 else 2\n"
+    );
+}
+
+#[test]
+fn failed_call_still_marks_arguments_used() {
+    let err = check_single_error(
+        "\
+fn main() {
+    x := 7
+    d := nope(x)
+    _ := d
+}
+",
+    );
+    assert_eq!(
+        err,
+        "test.pk:3:10: unknown function `nope`\n\
+         \x20   3 │ d := nope(x)\n\
+         \x20     │      ────\n\
+         \n\
+         \x20 hint: define `fn nope(...) { ... }` or check the spelling\n"
+    );
+
+    // Even when `d` itself is not referenced afterward, only the unknown function error is reported.
+    let err_no_discard = check_single_error(
+        "\
+fn main() {
+    x := 7
+    d := nope(x)
+}
+",
+    );
+    assert_eq!(err_no_discard, err);
 }

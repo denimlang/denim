@@ -1,4 +1,5 @@
-// error-line: 4
+// spec: TYP-07
+// error-line: 5
 // error-contains: array length must be known at compile time
 fn f(n: int) {
     _ := [n]int{}

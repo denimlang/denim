@@ -603,10 +603,7 @@ impl Emitter<'_> {
                     let fdrop = self.ensure_drop_helper(fty);
                     v_stmts.push(CStmt::Expr(CExpr::Call {
                         callee: fdrop,
-                        args: vec![CExpr::AddrOf(Box::new(field_access(
-                            v_mem.clone(),
-                            fname,
-                        )))],
+                        args: vec![CExpr::AddrOf(Box::new(field_access(v_mem.clone(), fname)))],
                     }));
                 }
             }
@@ -668,10 +665,8 @@ impl Emitter<'_> {
             }
             OptionLayout::Tagged => {
                 let tag_expr = field_access_ptr(p_id.clone(), "tag");
-                let some_val = field_access(
-                    field_access(field_access_ptr(p_id, "data"), "some"),
-                    "f_0",
-                );
+                let some_val =
+                    field_access(field_access(field_access_ptr(p_id, "data"), "some"), "f_0");
                 body.push(CStmt::If {
                     cond: CExpr::Cmp {
                         op: CCmpOp::Eq,

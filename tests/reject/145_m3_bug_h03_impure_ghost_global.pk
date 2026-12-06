@@ -1,4 +1,5 @@
-// error-line: 9
+// spec: CNT-05
+// error-line: 10
 // error-contains: ghost variable `g`
 mut COUNT: Atomic[int] = Atomic.new(0)
 fn bump_global() -> int {

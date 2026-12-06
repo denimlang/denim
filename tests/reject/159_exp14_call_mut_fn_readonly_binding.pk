@@ -1,4 +1,5 @@
-// error-line: 7
+// spec: EXP-14
+// error-line: 8
 // error-contains: cannot call `mut fn` value `f` without a `mut` binding
 // error-contains: mut f :=
 fn main() {

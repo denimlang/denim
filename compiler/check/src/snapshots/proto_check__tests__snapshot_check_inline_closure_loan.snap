@@ -3,6 +3,7 @@ source: compiler/check/src/tests.rs
 expression: rendered
 ---
 test.pk:13:32: cannot mutate `xs` while it is borrowed by the closure on line 13
-    13 │     _ := combine(() => xs.len, mutate(mut xs))
-       │                                ^^^^^^^^^^^^^^ borrowed by the closure on line 13
+   13 │ _ := combine(() => xs.len, mutate(mut xs))
+      │                            ────────────── borrowed by the closure on line 13
+
   hint: copy what you need from `xs` before the call, or mutate `xs` after the call

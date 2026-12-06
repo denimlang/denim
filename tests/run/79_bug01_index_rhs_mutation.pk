@@ -1,3 +1,4 @@
+// spec: EXP-07, STM-03
 // expect: 42 10000
 // expect: 52 10000
 fn bump(mut i: int) -> int {

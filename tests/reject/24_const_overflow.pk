@@ -1,3 +1,4 @@
-// error-line: 3
+// spec: CHK-10
+// error-line: 4
 // error-contains: overflows `u8`
 const BAD: u8 = 200 + 100

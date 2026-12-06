@@ -1,6 +1,7 @@
-// error-line: 8
+// spec: TYP-09
+// error-line: 9
 // error-contains: cannot mutate `xs` while it is borrowed by `v`
-// error-contains: `v` is still used on line 9
+// error-contains: `v` is still used on line 10
 fn main() {
     mut xs := [..]int{}
     xs.push(1)

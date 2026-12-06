@@ -10,6 +10,7 @@ mod fmt_debug;
 mod fmt_debug_seq;
 mod list_helpers;
 mod liveness;
+mod opt;
 mod rc_sync;
 mod rvalue;
 mod std_rt;
@@ -19,7 +20,7 @@ mod types;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use proto_mir::{
-    BlockId, EnumId, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, Terminator, TypeOwner,
+    BlockId, EnumId, MirFn, MirLocalId, MirModule, MirType, Operand, Terminator, TypeOwner,
 };
 use proto_sema::{ConstId, FnId, IntKind, StructId};
 
@@ -65,16 +66,21 @@ pub(super) struct Emitter<'a> {
     pub(super) eq_helpers: Vec<CFn>,
     pub(super) declared_rt_helpers: HashSet<String>,
     pub(super) fn_c_names: Vec<String>,
+    pub(super) const_ptr_params: Vec<Vec<bool>>,
     pub(super) const_c_names: Vec<String>,
     pub(super) global_c_names: Vec<String>,
     pub(super) referenced_consts: HashSet<ConstId>,
     pub(super) empty_sentinels: Vec<(String, CType)>,
     pub(super) declared_empty_sentinels: HashSet<String>,
+    /// Active source file for the current function / statement (`MirModule::resolve_loc`).
+    pub(super) cur_file: String,
     /// Active closure context while emitting a closure function body.
     pub(super) cur_is_own_closure: bool,
     pub(super) cur_is_test_fn: bool,
     pub(super) cur_captures: HashMap<MirLocalId, usize>,
-    /// Stack-allocated capture structs for borrowing closures in the current function.
+    pub(super) cur_const_ptr_params: HashSet<MirLocalId>,
+    pub(super) cur_const_aliases: HashMap<MirLocalId, ConstId>,
+    /// Stack-allocated capture structs and argument temporaries in the current function.
     pub(super) cur_extra_locals: Vec<(String, CType)>,
 }
 
@@ -107,6 +113,15 @@ impl<'a> Emitter<'a> {
                             f.name
                         )
                     }
+                    Some(TypeOwner::Distinct(did)) => {
+                        let tname = &mir.distincts[did.0].name;
+                        format!(
+                            "proto_fn_{pkg_pfx}{}{tname}_{}{}",
+                            tname.len(),
+                            f.name.len(),
+                            f.name
+                        )
+                    }
                     None => format!("proto_fn_{pkg_pfx}{}", f.name),
                 }
             })
@@ -127,6 +142,7 @@ impl<'a> Emitter<'a> {
                 None => format!("proto_g_{}", g.name),
             })
             .collect();
+        let const_ptr_params = opt::compute_const_ptr_params(mir);
         Self {
             mir,
             helpers: BTreeSet::new(),
@@ -156,14 +172,18 @@ impl<'a> Emitter<'a> {
             eq_helpers: Vec::new(),
             declared_rt_helpers: HashSet::new(),
             fn_c_names,
+            const_ptr_params,
             const_c_names,
             global_c_names,
             referenced_consts: HashSet::new(),
             empty_sentinels: Vec::new(),
             declared_empty_sentinels: HashSet::new(),
+            cur_file: mir.file_name.clone(),
             cur_is_own_closure: false,
             cur_is_test_fn: false,
             cur_captures: HashMap::new(),
+            cur_const_ptr_params: HashSet::new(),
+            cur_const_aliases: HashMap::new(),
             cur_extra_locals: Vec::new(),
         }
     }
@@ -282,9 +302,15 @@ impl<'a> Emitter<'a> {
             if f.is_closure {
                 params.push(("proto_env".to_string(), CType::VoidPtr));
             }
-            for &pid in &f.params {
+            for (idx, &pid) in f.params.iter().enumerate() {
                 let loc = &f.locals[pid.0];
-                params.push((local_c_name(loc), self.lower_type(&loc.ty)));
+                let base_ty = self.lower_type(&loc.ty);
+                let param_ty = if self.const_ptr_params[f.id.0][idx] {
+                    CType::ConstPtr(Box::new(base_ty))
+                } else {
+                    base_ty
+                };
+                params.push((local_c_name(loc), param_ty));
             }
             let ret = self.lower_type(&f.return_type);
             prototypes.push(CFnProto {
@@ -334,7 +360,10 @@ impl<'a> Emitter<'a> {
 
     fn emit_c_test_main_wrapper(&mut self) -> CFn {
         if self.mir.tests.is_empty() {
-            return main_c_fn(vec![CStmt::Return(Some(CExpr::IntLit(0, IntKind::Int)))], false);
+            return main_c_fn(
+                vec![CStmt::Return(Some(CExpr::IntLit(0, IntKind::Int)))],
+                false,
+            );
         }
         self.needs_stdlib_h = true;
         self.needs_stdio_h = true;
@@ -385,7 +414,10 @@ impl<'a> Emitter<'a> {
                 cond: CExpr::Cmp {
                     op: crate::c_ast::CCmpOp::Eq,
                     lhs: Box::new(CExpr::Ident("proto_test_idx".to_string())),
-                    rhs: Box::new(CExpr::IntLit(i128::try_from(idx).unwrap_or(0), IntKind::I32)),
+                    rhs: Box::new(CExpr::IntLit(
+                        i128::try_from(idx).unwrap_or(0),
+                        IntKind::I32,
+                    )),
                 },
                 then_body: arm_body,
                 else_body: Vec::new(),
@@ -507,7 +539,9 @@ impl<'a> Emitter<'a> {
             let drop_fn = self.ensure_drop_helper(ret_ty);
             arm.push(CStmt::Expr(CExpr::Call {
                 callee: drop_fn,
-                args: vec![CExpr::AddrOf(Box::new(CExpr::Ident("proto_res".to_string())))],
+                args: vec![CExpr::AddrOf(Box::new(CExpr::Ident(
+                    "proto_res".to_string(),
+                )))],
             }));
         }
         arm
@@ -677,14 +711,23 @@ impl<'a> Emitter<'a> {
         if f.is_closure {
             params.push(("proto_env".to_string(), CType::VoidPtr));
         }
-        for &pid in &f.params {
+        let mut const_ptr_set = HashSet::new();
+        for (idx, &pid) in f.params.iter().enumerate() {
             let loc = &f.locals[pid.0];
-            params.push((local_c_name(loc), self.lower_type(&loc.ty)));
+            let base_ty = self.lower_type(&loc.ty);
+            let param_ty = if self.const_ptr_params[f.id.0][idx] {
+                const_ptr_set.insert(pid);
+                CType::ConstPtr(Box::new(base_ty))
+            } else {
+                base_ty
+            };
+            params.push((local_c_name(loc), param_ty));
         }
         let ret = self.lower_type(&f.return_type);
 
         let referenced_blocks = collect_referenced_blocks(f);
         let live_locals = collect_live_locals(f);
+        let const_aliases = opt::compute_const_ref_aliases(self.mir, f);
 
         let mut capture_map = HashMap::new();
         for (idx, cap) in f.closure_captures.iter().enumerate() {
@@ -708,7 +751,10 @@ impl<'a> Emitter<'a> {
                 if !live_locals.contains(&loc.id) {
                     unused_params.push(local_c_name(loc));
                 }
-            } else if live_locals.contains(&loc.id) && loc.ty != MirType::Void {
+            } else if live_locals.contains(&loc.id)
+                && loc.ty != MirType::Void
+                && !const_aliases.contains_key(&loc.id)
+            {
                 let c_ty = self.lower_type(&loc.ty);
                 if matches!(c_ty, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_)) {
                     self.needs_stddef_h = true;
@@ -717,10 +763,13 @@ impl<'a> Emitter<'a> {
             }
         }
 
+        self.cur_file = self.mir.resolve_loc(f.span, 1, f.span).0.to_string();
         self.cur_is_own_closure = f.is_own_closure;
-        self.cur_is_test_fn = self.mir.test_harness
-            && self.mir.tests.iter().any(|t| t.fn_id == f.id);
+        self.cur_is_test_fn =
+            self.mir.test_harness && self.mir.tests.iter().any(|t| t.fn_id == f.id);
         self.cur_captures = capture_map;
+        self.cur_const_ptr_params = const_ptr_set;
+        self.cur_const_aliases = const_aliases;
         self.cur_extra_locals.clear();
 
         let mut body = Vec::new();
@@ -741,6 +790,8 @@ impl<'a> Emitter<'a> {
 
         self.cur_is_own_closure = false;
         self.cur_captures.clear();
+        self.cur_const_ptr_params.clear();
+        self.cur_const_aliases.clear();
 
         CFn {
             is_static: true,
@@ -775,20 +826,32 @@ impl<'a> Emitter<'a> {
             let mut stmt_idx = 0;
             while stmt_idx < bb.stmts.len() {
                 let stmt = &bb.stmts[stmt_idx];
-                match stmt {
-                    MirStmt::Assign { line, .. } | MirStmt::Check { line, .. } if *line > 0 => {
-                        cur_line = *line;
-                    }
-                    _ => {}
+                let (stmt_span, raw_line) = stmt.loc();
+                let (resolved_file, resolved_line) =
+                    self.mir.resolve_loc(stmt_span, raw_line, f.span);
+                if resolved_line > 0 {
+                    self.cur_file = resolved_file.to_string();
+                    cur_line = resolved_line;
                 }
-                if let Some(next_stmt) = bb.stmts.get(stmt_idx + 1)
-                    && self.try_emit_fused_checked_arith(f, stmt, next_stmt, live_locals, body)
-                {
-                    stmt_idx += 2;
-                    continue;
+                let before = body.len();
+                let consumed = if let Some(next_stmt) = bb.stmts.get(stmt_idx + 1)
+                    && self.try_emit_fused_checked_arith(
+                        f,
+                        stmt,
+                        next_stmt,
+                        cur_line,
+                        live_locals,
+                        body,
+                    ) {
+                    2
+                } else {
+                    self.emit_stmt(f, stmt, cur_line, live_locals, body);
+                    1
+                };
+                if body.len() > before && cur_line > 0 {
+                    stamp_line_directives(body, before, &self.cur_file, cur_line);
                 }
-                self.emit_stmt(f, stmt, cur_line, live_locals, body);
-                stmt_idx += 1;
+                stmt_idx += consumed;
             }
 
             let next_bb = BlockId(idx + 1);
@@ -802,8 +865,19 @@ impl<'a> Emitter<'a> {
                     cond,
                     then_bb,
                     else_bb,
-                    ..
+                    line,
                 } => {
+                    if *line > 0 {
+                        let (bf, bl) = self.mir.resolve_loc(f.span, *line, f.span);
+                        if bl > 0 {
+                            self.cur_file = bf.to_string();
+                            cur_line = bl;
+                            body.push(CStmt::LineDirective {
+                                file: self.cur_file.clone(),
+                                line: cur_line,
+                            });
+                        }
+                    }
                     let cond_c = self.emit_operand(f, cond);
                     body.push(CStmt::IfGoto {
                         cond: cond_c,
@@ -824,7 +898,7 @@ impl<'a> Emitter<'a> {
                     {
                         self.needs_trap = true;
                         body.push(CStmt::Trap {
-                            file: self.mir.file_name.clone(),
+                            file: self.cur_file.clone(),
                             line: cur_line,
                             message: "reached unreachable code".to_string(),
                         });
@@ -832,6 +906,37 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
+    }
+}
+
+fn stamp_line_directives(body: &mut Vec<CStmt>, from: usize, file: &str, line: u32) {
+    let tail = body.split_off(from);
+    for mut stmt in tail {
+        stamp_nested_line_directives(&mut stmt, file, line);
+        if !matches!(stmt, CStmt::Label(_) | CStmt::LineDirective { .. }) {
+            body.push(CStmt::LineDirective {
+                file: file.to_string(),
+                line,
+            });
+        }
+        body.push(stmt);
+    }
+}
+
+fn stamp_nested_line_directives(stmt: &mut CStmt, file: &str, line: u32) {
+    match stmt {
+        CStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            stamp_line_directives(then_body, 0, file, line);
+            stamp_line_directives(else_body, 0, file, line);
+        }
+        CStmt::While { body, .. } => {
+            stamp_line_directives(body, 0, file, line);
+        }
+        _ => {}
     }
 }
 
@@ -887,9 +992,8 @@ pub(super) fn zero_expr_for_type(ty: &CType) -> CExpr {
         | CType::CharPtrPtr
         | CType::VoidPtr
         | CType::DropFnPtr
-        | CType::Ptr(_) => {
-            CExpr::Ident("NULL".to_string())
-        }
+        | CType::Ptr(_)
+        | CType::ConstPtr(_) => CExpr::Ident("NULL".to_string()),
         CType::Named(_) => CExpr::CompoundLit {
             ty: ty.clone(),
             init: Box::new(CInit::Zero),
@@ -902,7 +1006,10 @@ pub(super) fn alloc_err_expr(res_c_ty: CType) -> CExpr {
     CExpr::CompoundLit {
         ty: res_c_ty,
         init: Box::new(CInit::StructFields(vec![
-            ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::U8))),
+            (
+                "tag".to_string(),
+                CInit::Expr(CExpr::IntLit(1, IntKind::U8)),
+            ),
             (
                 "data".to_string(),
                 CInit::StructFields(vec![(

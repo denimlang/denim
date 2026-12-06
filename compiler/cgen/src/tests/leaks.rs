@@ -1,3 +1,5 @@
+//! Leak-counter self-tests and release-mode codegen omission tests for `proto-cgen`.
+
 use std::fs;
 use std::process::Command;
 use std::sync::atomic::Ordering;
@@ -33,7 +35,10 @@ fn main() {
         "proto_fn_main();\n    { void *leaked = proto_rt_alloc(32); (void)leaked; }",
         1,
     );
-    assert_ne!(leaked_c, c, "failed to inject intentional leak into main wrapper");
+    assert_ne!(
+        leaked_c, c,
+        "failed to inject intentional leak into main wrapper"
+    );
 
     let pid = std::process::id();
     let seq = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -65,7 +70,9 @@ fn main() {
         String::from_utf8_lossy(&compile.stderr)
     );
 
-    let run = Command::new(&bin_path).output().expect("run leak self-test");
+    let run = Command::new(&bin_path)
+        .output()
+        .expect("run leak self-test");
     let _ = fs::remove_dir_all(&dir);
     assert!(
         !run.status.success(),

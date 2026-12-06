@@ -1,0 +1,13 @@
+// spec: TYP-19
+// error-line: 12
+// error-contains: expected `[]int`, got `Row`
+type Row = distinct [..]int
+
+fn sum_view(xs: []int) -> int {
+    return xs.len
+}
+
+fn main() {
+    r := Row([..]int{})
+    _ := sum_view(r)
+}

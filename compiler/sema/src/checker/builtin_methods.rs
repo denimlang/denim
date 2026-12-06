@@ -45,7 +45,10 @@ impl<'a> Checker<'a> {
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        if matches!(method.name.as_str(), "clone" | "try_clone" | "clone_in" | "try_clone_in") {
+        if matches!(
+            method.name.as_str(),
+            "clone" | "try_clone" | "clone_in" | "try_clone_in"
+        ) {
             return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
         }
         self.report_missing_method(&hir_recv, hir_recv.span, method, args);
@@ -86,7 +89,10 @@ impl<'a> Checker<'a> {
                         ),
                         span,
                     )
-                    .with_fix(format!("pass an allocator such as `x.{}(mem.heap)`", method.name)),
+                    .with_fix(format!(
+                        "pass an allocator such as `x.{}(mem.heap)`",
+                        method.name
+                    )),
                 );
                 return hir_error(span);
             }
@@ -114,25 +120,29 @@ impl<'a> Checker<'a> {
         } else {
             self.check_call_args(&method.name, &[], args, span, ctx)
         };
+        let clone_ty = match self.peel_distinct(&recv_ty) {
+            Type::View(elem) => Type::List(elem.clone()),
+            _ => recv_ty,
+        };
         let (hir_method, ty) = match (needs_alloc_arg, fallible) {
-            (false, false) => (HirMethod::ValueClone, recv_ty),
+            (false, false) => (HirMethod::ValueClone, clone_ty),
             (false, true) => {
                 let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
                 (
                     HirMethod::ValueTryClone,
                     Type::Result {
-                        ok: Box::new(recv_ty),
+                        ok: Box::new(clone_ty),
                         err: Box::new(alloc_err),
                     },
                 )
             }
-            (true, false) => (HirMethod::CloneIn, recv_ty),
+            (true, false) => (HirMethod::CloneIn, clone_ty),
             (true, true) => {
                 let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
                 (
                     HirMethod::TryCloneIn,
                     Type::Result {
-                        ok: Box::new(recv_ty),
+                        ok: Box::new(clone_ty),
                         err: Box::new(alloc_err),
                     },
                 )
@@ -159,8 +169,11 @@ impl<'a> Checker<'a> {
         let name = if fallible { "ref.try_new" } else { "ref.new" };
         if args.len() != 1 {
             self.errors.push(
-                SemaError::new(format!("`{name}` expects 1 argument, got {}", args.len()), span)
-                    .with_fix(format!("call `{name}(value)`")),
+                SemaError::new(
+                    format!("`{name}` expects 1 argument, got {}", args.len()),
+                    span,
+                )
+                .with_fix(format!("call `{name}(value)`")),
             );
             return hir_error(span);
         }
@@ -170,7 +183,12 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         }
         let inner_ty = inner.ty.clone();
-        if crate::hir::is_view_type(&inner_ty, &self.struct_defs, &self.enum_defs) {
+        if crate::hir::is_view_type(
+            &inner_ty,
+            &self.struct_defs,
+            &self.enum_defs,
+            &self.distinct_defs,
+        ) {
             let ty_name = self.type_name(&inner_ty);
             self.errors.push(
                 SemaError::new(
@@ -219,14 +237,24 @@ impl<'a> Checker<'a> {
         let (hir_method, params, ret_ty) = match method.name.as_str() {
             "push" => (
                 HirMethod::ListPush,
-                vec![ParamSig::plain(ParamMode::Own, "value", elem_ty, method.span)],
+                vec![ParamSig::plain(
+                    ParamMode::Own,
+                    "value",
+                    elem_ty,
+                    method.span,
+                )],
                 Type::Void,
             ),
             "try_push" => {
                 let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
                 (
                     HirMethod::ListTryPush,
-                    vec![ParamSig::plain(ParamMode::Own, "value", elem_ty, method.span)],
+                    vec![ParamSig::plain(
+                        ParamMode::Own,
+                        "value",
+                        elem_ty,
+                        method.span,
+                    )],
                     Type::Result {
                         ok: Box::new(Type::Void),
                         err: Box::new(alloc_err),
@@ -241,7 +269,12 @@ impl<'a> Checker<'a> {
             "clear" => (HirMethod::ListClear, Vec::new(), Type::Void),
             "truncate" => (
                 HirMethod::ListTruncate,
-                vec![ParamSig::plain(ParamMode::Read, "new_len", int_ty, method.span)],
+                vec![ParamSig::plain(
+                    ParamMode::Read,
+                    "new_len",
+                    int_ty,
+                    method.span,
+                )],
                 Type::Void,
             ),
             "reserve" => (
@@ -295,21 +328,21 @@ impl<'a> Checker<'a> {
                     ),
                     span,
                 )
-                .with_note("an `own` closure uniquely owns its captured environment")
                 .with_fix("wrap the closure in `ref` or avoid cloning the list"),
             );
         }
+        let recv_ty = hir_recv.ty.clone();
         let (method, ty) = if fallible {
             let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
             (
                 HirMethod::ListTryClone,
                 Type::Result {
-                    ok: Box::new(Type::List(Box::new(elem_ty))),
+                    ok: Box::new(recv_ty),
                     err: Box::new(alloc_err),
                 },
             )
         } else {
-            (HirMethod::ListClone, Type::List(Box::new(elem_ty)))
+            (HirMethod::ListClone, recv_ty)
         };
         HirExpr {
             kind: HirExprKind::MethodCall {
@@ -335,55 +368,30 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         if method.name == "clone" {
             let hir_args = self.check_call_args("clone", &[], args, span, ctx);
+            let recv_ty = hir_recv.ty.clone();
             return HirExpr {
                 kind: HirExprKind::MethodCall {
                     receiver: Box::new(hir_recv),
                     method: HirMethod::RefClone,
                     args: hir_args,
                 },
-                ty: Type::Ref(Box::new(inner_ty)),
+                ty: recv_ty,
                 span,
             };
         }
         if matches!(method.name.as_str(), "clone_in" | "try_clone_in") {
             return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
         }
-        if let Type::Struct(sid) = inner_ty
-            && self
-                .method_map
-                .contains_key(&(TypeOwner::Struct(sid), method.name.clone()))
+        if let Some((owner, owner_name, deref_ty)) = self.ref_inner_method_owner(&inner_ty, method)
         {
-            let sname = self.struct_names[sid.0].clone();
             let deref = HirExpr {
                 kind: HirExprKind::RefDeref(Box::new(hir_recv)),
-                ty: Type::Struct(sid),
+                ty: deref_ty,
                 span: recv_span,
             };
             return self.check_owner_method_call(
-                TypeOwner::Struct(sid),
-                &sname,
-                deref,
-                recv_span,
-                method,
-                args,
-                span,
-                ctx,
-            );
-        }
-        if let Type::Enum(eid) = inner_ty
-            && self
-                .method_map
-                .contains_key(&(TypeOwner::Enum(eid), method.name.clone()))
-        {
-            let ename = self.enum_names[eid.0].clone();
-            let deref = HirExpr {
-                kind: HirExprKind::RefDeref(Box::new(hir_recv)),
-                ty: Type::Enum(eid),
-                span: recv_span,
-            };
-            return self.check_owner_method_call(
-                TypeOwner::Enum(eid),
-                &ename,
+                owner,
+                &owner_name,
                 deref,
                 recv_span,
                 method,
@@ -394,7 +402,12 @@ impl<'a> Checker<'a> {
         }
         if method.name == "get" {
             let hir_args = self.check_call_args("get", &[], args, span, ctx);
-            if !is_copy_type(&inner_ty, &self.struct_defs, &self.enum_defs) {
+            if !is_copy_type(
+                &inner_ty,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
+            ) {
                 let name = self.type_name(&inner_ty);
                 self.errors.push(
                     SemaError::new(
@@ -417,6 +430,36 @@ impl<'a> Checker<'a> {
         }
         self.report_missing_method(&hir_recv, recv_span, method, args);
         hir_error(span)
+    }
+
+    fn ref_inner_method_owner(
+        &self,
+        inner_ty: &Type,
+        method: &Ident,
+    ) -> Option<(TypeOwner, String, Type)> {
+        let (owner, name, deref_ty) = match inner_ty.peel_alias() {
+            Type::Struct(sid) => (
+                TypeOwner::Struct(*sid),
+                self.struct_names[sid.0].clone(),
+                Type::Struct(*sid),
+            ),
+            Type::Enum(eid) => (
+                TypeOwner::Enum(*eid),
+                self.enum_names[eid.0].clone(),
+                Type::Enum(*eid),
+            ),
+            Type::Distinct(did) => (
+                TypeOwner::Distinct(*did),
+                self.distinct_names[did.0].clone(),
+                Type::Distinct(*did),
+            ),
+            _ => return None,
+        };
+        if self.method_map.contains_key(&(owner, method.name.clone())) {
+            Some((owner, name, deref_ty))
+        } else {
+            None
+        }
     }
 
     pub(super) fn check_weak_method_call(
@@ -554,7 +597,12 @@ impl<'a> Checker<'a> {
         match method.name.as_str() {
             "get" => {
                 let hir_args = self.check_call_args("get", &[], args, span, ctx);
-                if !is_copy_type(&inner_ty, &self.struct_defs, &self.enum_defs) {
+                if !is_copy_type(
+                    &inner_ty,
+                    &self.struct_defs,
+                    &self.enum_defs,
+                    &self.distinct_defs,
+                ) {
                     let name = self.type_name(&inner_ty);
                     self.errors.push(
                         SemaError::new(

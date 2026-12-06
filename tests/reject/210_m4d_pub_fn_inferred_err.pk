@@ -1,4 +1,5 @@
-// error-line: 6
+// spec: TYP-14
+// error-line: 7
 // error-contains: `pub fn bad` cannot use inferred error type `Result[int, _]`
 // error-contains: fix │ pub fn bad(x: int) -> Result[int, E1] {
 // error-contains: hint: public functions must name their error type

@@ -1,4 +1,5 @@
-// error-line: 8
+// spec: STM-08
+// error-line: 9
 // error-contains: this `Result` is ignored
 fn parse() -> Result[int, string] {
     return Ok(1)

@@ -9,8 +9,8 @@ use crate::types::{EnumId, Type};
 
 use super::Checker;
 use super::context::FnContext;
-use super::expr::hir_error;
 use super::control_flow::block_always_leaves;
+use super::expr::hir_error;
 
 impl<'a> Checker<'a> {
     pub(super) fn check_enum_variant_ctor(
@@ -74,10 +74,7 @@ impl<'a> Checker<'a> {
             if arg.mutable {
                 self.errors.push(
                     SemaError::new(
-                        format!(
-                            "`{ename}.{}` does not take a `mut` argument",
-                            vdef.name
-                        ),
+                        format!("`{ename}.{}` does not take a `mut` argument", vdef.name),
                         arg.span,
                     )
                     .with_fix(format!("write `{}`", self.slice(arg.value.span))),
@@ -123,7 +120,7 @@ impl<'a> Checker<'a> {
                     .with_fix(format!("write `Some({})`", self.slice(arg.value.span))),
             );
         }
-        let exp_inner = match expected {
+        let exp_inner = match expected.map(Type::peel_alias) {
             Some(Type::Option(inner)) => Some(inner.as_ref()),
             _ => None,
         };
@@ -161,7 +158,7 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        let Some(Type::Result { ok, err }) = expected else {
+        let Some(Type::Result { ok, err }) = expected.map(Type::peel_alias) else {
             self.errors.push(
                 SemaError::new("cannot tell the error type for `Ok` here", span).with_fix(
                     "use `Ok(...)` where a `Result[T, E]` is expected, such as a function returning `-> Result[T, E]`",
@@ -231,7 +228,7 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        let Some(Type::Result { ok, err }) = expected else {
+        let Some(Type::Result { ok, err }) = expected.map(Type::peel_alias) else {
             self.errors.push(
                 SemaError::new("cannot tell the success type for `Err` here", span).with_fix(
                     "use `Err(...)` where a `Result[T, E]` is expected, such as a function returning `-> Result[T, E]`",
@@ -383,7 +380,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    pub(super) fn check_try_expr(&mut self, inner: &Expr, span: Span, ctx: &mut FnContext) -> HirExpr {
+    pub(super) fn check_try_expr(
+        &mut self,
+        inner: &Expr,
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
         let hir_inner = self.check_expr(inner, None, ctx);
         if ctx.defer_depth > 0 {
             self.errors.push(
@@ -399,9 +401,9 @@ impl<'a> Checker<'a> {
 
         let fn_ret = ctx.return_type.clone();
         let inner_text = self.slice(inner.span);
-        match &hir_inner.ty {
+        match hir_inner.ty.peel_alias() {
             Type::Option(ok_ty) => {
-                if !matches!(fn_ret, Type::Option(_) | Type::Error) {
+                if !matches!(fn_ret.peel_alias(), Type::Option(_) | Type::Error) {
                     let ret_name = self.type_name(&fn_ret);
                     self.errors.push(
                         SemaError::new(
@@ -454,7 +456,7 @@ impl<'a> Checker<'a> {
         inner_text: &str,
         span: Span,
     ) -> HirExpr {
-        match fn_ret {
+        match fn_ret.peel_alias() {
             Type::Result { err: fn_err, .. } if **fn_err == err_ty => HirExpr {
                 kind: HirExprKind::Try {
                     expr: Box::new(hir_inner),
@@ -463,8 +465,7 @@ impl<'a> Checker<'a> {
                 ty: ok_ty,
                 span,
             },
-            Type::Result { err: fn_err, .. }
-                if matches!(**fn_err, Type::Enum(eid) if self.is_error_set_enum(eid)) =>
+            Type::Result { err: fn_err, .. } if matches!(**fn_err, Type::Enum(eid) if self.is_error_set_enum(eid)) =>
             {
                 let Type::Enum(target_enum) = **fn_err else {
                     unreachable!()
@@ -505,14 +506,17 @@ impl<'a> Checker<'a> {
                     span,
                 }
             }
-            Type::Result { err: fn_err, .. }
-                if matches!(**fn_err, Type::Enum(_)) =>
-            {
+            Type::Result { err: fn_err, .. } if matches!(**fn_err, Type::Enum(_)) => {
                 let Type::Enum(target_enum) = **fn_err else {
                     unreachable!()
                 };
                 self.check_try_wrap_into_written_enum(
-                    hir_inner, ok_ty, err_ty, target_enum, inner_text, span,
+                    hir_inner,
+                    ok_ty,
+                    err_ty,
+                    target_enum,
+                    inner_text,
+                    span,
                 )
             }
             Type::Result { err: fn_err, .. } => {
@@ -525,7 +529,6 @@ impl<'a> Checker<'a> {
                         ),
                         span,
                     )
-                    .with_note("`?` passes errors up unchanged and does not convert them")
                     .with_fix(format!("write `{inner_text} or e {{ return Err(...) }}`")),
                 );
                 hir_error(span)
@@ -581,11 +584,11 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         }
 
-        let (ok_ty, opt_err_ty) = match &hir_inner.ty {
+        let (ok_ty, opt_err_ty) = match hir_inner.ty.peel_alias() {
             Type::Option(t) => ((**t).clone(), None),
             Type::Result { ok, err } => ((**ok).clone(), Some((**err).clone())),
-            other => {
-                let found = self.type_name(other);
+            _ => {
+                let found = self.type_name(&hir_inner.ty);
                 self.errors.push(
                     SemaError::new(
                         format!("`or` only works on `Option` or `Result`, got `{found}`"),
@@ -648,12 +651,7 @@ impl<'a> Checker<'a> {
         if let Some(bind_ident) = binding {
             if let Some(err_ty) = opt_err_ty {
                 if bind_ident.name != "_" {
-                    let lid = ctx.declare(
-                        bind_ident.name.clone(),
-                        false,
-                        err_ty,
-                        bind_ident.span,
-                    );
+                    let lid = ctx.declare(bind_ident.name.clone(), false, err_ty, bind_ident.span);
                     err_local = Some(lid);
                 }
             } else {
@@ -668,12 +666,8 @@ impl<'a> Checker<'a> {
                     .with_fix("write `or { ... }` without an error name"),
                 );
                 if bind_ident.name != "_" {
-                    let lid = ctx.declare(
-                        bind_ident.name.clone(),
-                        false,
-                        Type::Error,
-                        bind_ident.span,
-                    );
+                    let lid =
+                        ctx.declare(bind_ident.name.clone(), false, Type::Error, bind_ident.span);
                     ctx.mark_used(lid);
                 }
             }
@@ -688,9 +682,7 @@ impl<'a> Checker<'a> {
                     "`or` block must leave with `return`, `break`, `continue`, or `panic`",
                     body.span,
                 )
-                .with_fix(
-                    "end the block with `return`, `break`, `continue`, or `panic(...)`",
-                ),
+                .with_fix("end the block with `return`, `break`, `continue`, or `panic(...)`"),
             );
         }
 

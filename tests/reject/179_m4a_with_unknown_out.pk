@@ -1,4 +1,5 @@
-// error-line: 4
+// spec: CAP-04, STM-10
+// error-line: 5
 // error-contains: `Out` is not a capability kind
 fn main() {
     with Out(0) {

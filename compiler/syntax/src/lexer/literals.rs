@@ -123,7 +123,11 @@ impl Lexer<'_> {
         let Some(exp_idx) = raw.bytes().position(|b| matches!(b, b'e' | b'E')) else {
             return false;
         };
-        if exp_idx == 0 || !raw[..exp_idx].bytes().all(|b| b.is_ascii_digit() || b == b'_') {
+        if exp_idx == 0
+            || !raw[..exp_idx]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'_')
+        {
             return false;
         }
         let after_exp = &raw[exp_idx + 1..];
@@ -250,8 +254,7 @@ impl Lexer<'_> {
         };
         self.errors.push(
             SyntaxError::new("leading zero in number", span)
-                .with_note("C reads a leading zero as octal, so it is not allowed here")
-                .with_fix(fix),
+                .with_fix(format!("C reads a leading zero as octal; {fix}")),
         );
     }
 
@@ -305,8 +308,7 @@ impl Lexer<'_> {
         let span = Span::new(start, self.pos);
         if !closed {
             self.errors.push(
-                SyntaxError::new("unclosed character literal", span)
-                    .with_fix("add a closing `'`"),
+                SyntaxError::new("unclosed character literal", span).with_fix("add a closing `'`"),
             );
             self.push(TokenKind::CharLit(byte_val.unwrap_or(0)), start);
             return;
@@ -469,8 +471,7 @@ impl Lexer<'_> {
                 '\n' | '\r' => {
                     self.errors.push(
                         SyntaxError::new("unclosed string", Span::new(start, cur))
-                            .with_note("strings cannot span multiple lines")
-                            .with_fix("add a closing `\"`"),
+                            .with_fix("strings cannot span multiple lines; add a closing `\"`"),
                     );
                     let kind = string_end_token(continuing_interp, content);
                     self.at_line_start = false;

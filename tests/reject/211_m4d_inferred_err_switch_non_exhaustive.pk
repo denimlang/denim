@@ -1,4 +1,5 @@
-// error-line: 11
+// spec: STM-07, TYP-14
+// error-line: 12
 // error-contains: E2.Missing
 enum E1 { Bad }
 enum E2 { Missing }

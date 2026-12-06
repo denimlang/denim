@@ -1,0 +1,12 @@
+// spec: TYP-19
+// error-line: 7
+// error-contains: cannot mix `UserId` and `u64` with `+`
+type UserId = distinct u64
+
+fn bad(id: UserId, raw: u64) -> UserId {
+    return id + raw
+}
+
+fn main() {
+    _ := bad(UserId(1), u64(2))
+}

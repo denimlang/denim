@@ -1,4 +1,5 @@
-// error-line: 4
+// spec: TYP-09
+// error-line: 5
 // error-contains: enum variant cannot store view type
 enum Wrap {
     Held(v: []int)

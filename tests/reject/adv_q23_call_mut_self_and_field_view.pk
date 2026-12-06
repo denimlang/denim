@@ -1,4 +1,5 @@
-// error-line: 13
+// spec: CHK-08, STM-09
+// error-line: 14
 // error-contains: cannot both read and mutate `s` in the same call
 struct S { xs: [..]int }
 impl S {

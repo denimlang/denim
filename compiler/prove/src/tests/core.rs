@@ -1,3 +1,5 @@
+//! Core Layer 1 prover tests for loops, guards, division, target independence, and post-check narrowing.
+
 use proto_mir::CheckKind;
 
 use super::{checks_in_fn, prove_src};
@@ -181,7 +183,10 @@ fn unsafe_div(a: int, b: int) -> int {
     // `div_nonzero_only`: b != 0 proves NonZero, but NOT DivNoOverflow (a could be INT_MIN, b could be -1)!
     let dno = checks_in_fn(&summary, "div_nonzero_only");
     assert!(dno.iter().any(|e| e.kind == CheckKind::DivZero && e.proved));
-    assert!(dno.iter().any(|e| e.kind == CheckKind::Overflow && !e.proved));
+    assert!(
+        dno.iter()
+            .any(|e| e.kind == CheckKind::Overflow && !e.proved)
+    );
 
     // `div_branch_join_nonzero`: d in {2, -3} -> nonzero, and a >= 0 -> no overflow!
     for e in checks_in_fn(&summary, "div_branch_join_nonzero") {
@@ -197,6 +202,7 @@ fn unsafe_div(a: int, b: int) -> int {
     assert!(ud.iter().all(|e| !e.proved && e.evidence.is_some()));
 }
 
+// spec: CHK-10
 #[test]
 fn int_target_independence_soundness_never_assumes_32bit_for_unknown_int() {
     let src = "\
@@ -256,12 +262,21 @@ fn int_conv_post_check_does_not_assume_i32(x: i64) -> i32 {
 
     // `1 << 30` fits in 32-bit `int` (and every wider `int`) -> BOTH ShiftRange and ShlNoOverflow proved!
     let s30 = checks_in_fn(&summary, "int_shift_30");
-    assert!(s30.iter().all(|e| e.proved), "1 << 30 should be proved: {s30:#?}");
+    assert!(
+        s30.iter().all(|e| e.proved),
+        "1 << 30 should be proved: {s30:#?}"
+    );
 
     // `1 << 31` overflows 32-bit `int` -> ShiftRange proved (31 < 32), ShlNoOverflow NOT proved!
     let s31 = checks_in_fn(&summary, "int_shift_31_overflow");
-    assert!(s31.iter().any(|e| e.kind == CheckKind::ShiftRange && e.proved));
-    assert!(s31.iter().any(|e| e.kind == CheckKind::Overflow && !e.proved));
+    assert!(
+        s31.iter()
+            .any(|e| e.kind == CheckKind::ShiftRange && e.proved)
+    );
+    assert!(
+        s31.iter()
+            .any(|e| e.kind == CheckKind::Overflow && !e.proved)
+    );
 
     // After `x >> s` on `int`, `s` could be 40 on 64-bit, or actually wait: 40 still fits in i32,
     // wait: `s` is `int`, on 64-bit `s` could be 40 which fits in i32, what about `u8`? No, 40 fits in u8 too.
@@ -398,4 +413,3 @@ fn after_fixed_loop() -> int {
         "expected narrowing to prove post-loop index: {afl:#?}"
     );
 }
-

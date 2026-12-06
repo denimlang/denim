@@ -1,4 +1,5 @@
-// error-line: 8
+// spec: EXP-14
+// error-line: 9
 // error-contains: closure changes captured variable `x` and must be marked `mut`
 fn test_fn(some_fn: fn()) {
     some_fn()

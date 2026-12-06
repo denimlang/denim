@@ -84,7 +84,12 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(source: &'a str, base_offset: usize, tokens: Vec<Token>, errors: Vec<SyntaxError>) -> Self {
+    fn new(
+        source: &'a str,
+        base_offset: usize,
+        tokens: Vec<Token>,
+        errors: Vec<SyntaxError>,
+    ) -> Self {
         Self {
             source,
             base_offset,

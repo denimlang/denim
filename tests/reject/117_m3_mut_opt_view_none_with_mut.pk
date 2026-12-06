@@ -1,4 +1,5 @@
-// error-line: 7
+// spec: EXP-09, TYP-09
+// error-line: 8
 // error-contains: nothing can change when passing `None`, so remove `mut`
 fn fill(mut opt: Option[[]int]) {
     _ := opt

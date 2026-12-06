@@ -1,3 +1,4 @@
+// spec: EXP-14
 // expect: own_nested=42 borrow_nested=42
 fn call_it(f: fn() -> int) -> int {
     return f()

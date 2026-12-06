@@ -15,6 +15,7 @@ insta.workspace = true
 proto-check.workspace = true
 proto-lower.workspace = true
 proto-prove.workspace = true
+proto-certify.workspace = true
 
 [lints]
 workspace = true

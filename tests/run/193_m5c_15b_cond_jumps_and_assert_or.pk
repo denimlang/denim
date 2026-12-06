@@ -1,0 +1,38 @@
+// spec: CHK-12, CNT-04, EXP-07
+// expect: 30 60 1 true false
+fn pick(xs: []int, i: int) -> int {
+    if i >= 0 && i < xs.len {
+        return xs[i]
+    }
+    return -1
+}
+
+fn sum_while(xs: []int) -> int {
+    mut i := 0
+    mut s := 0
+    for i >= 0 && i < xs.len && xs[i] > 0 {
+        s += xs[i]
+        i += 1
+    }
+    return s
+}
+
+fn check_or(xs: []int, i: int) -> int {
+    if i < 0 || i >= xs.len {
+        return 0
+    }
+    assert(i >= 0 && i < xs.len)
+    assert(xs[i] == 10 || xs[i] == 20 || xs[i] == 30)
+    return 1
+}
+
+fn main() {
+    xs := [10, 20, 30]
+    a := pick(xs, 2)
+    b := sum_while(xs)
+    c := check_or(xs, 1)
+    v1 := a > 0 && b == 60
+    bad_idx := 99
+    v2 := a < 0 && xs[bad_idx] == 0
+    print("{a} {b} {c} {v1} {v2}")
+}

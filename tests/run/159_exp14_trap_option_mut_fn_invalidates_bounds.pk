@@ -1,5 +1,6 @@
-// trap: 159_exp14_trap_option_mut_fn_invalidates_bounds.pk:14
-// trap-contains: index out of bounds
+// spec: CHK-04, EXP-14
+// trap: 159_exp14_trap_option_mut_fn_invalidates_bounds.pk:15
+// trap-contains: is out of bounds for length
 fn main() {
     mut x := 0
     mut opt := Some(own (mut v: int) => {

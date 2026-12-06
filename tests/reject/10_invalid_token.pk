@@ -1,4 +1,5 @@
-// error-line: 4
+// spec: LEX-10
+// error-line: 5
 // error-contains: unrecognized character
 fn main() {
     _ := @

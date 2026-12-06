@@ -1,4 +1,5 @@
-// error-line: 5
+// spec: EXP-12
+// error-line: 6
 // error-contains: cannot be used as a value
 // error-contains: if a > 0 then 1 else 2
 fn f(a: int) -> int {

@@ -1,4 +1,5 @@
-// error-line: 7
+// spec: TYP-18
+// error-line: 8
 // error-contains: use of moved value `opt`
 fn main() {
     opt := Some(ref 42)

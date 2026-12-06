@@ -115,15 +115,7 @@ pub(super) fn print_expr(out: &mut String, expr: &CExpr) {
             cond,
             then_expr,
             else_expr,
-        } => {
-            out.push('(');
-            print_expr(out, cond);
-            out.push_str(" ? ");
-            print_expr(out, then_expr);
-            out.push_str(" : ");
-            print_expr(out, else_expr);
-            out.push(')');
-        }
+        } => print_ternary(out, cond, then_expr, else_expr),
         CExpr::CastToCInt(inner) => print_wrapped(out, "(int)(", inner, ")"),
         CExpr::CastToSize(inner) => print_wrapped(out, "(size_t)(", inner, ")"),
         CExpr::SliceConstruct {
@@ -133,8 +125,26 @@ pub(super) fn print_expr(out: &mut String, expr: &CExpr) {
             start,
             end,
             inclusive,
-        } => print_slice_construct(out, view_ty, data_ptr, empty_sentinel, start, end, *inclusive),
+        } => print_slice_construct(
+            out,
+            view_ty,
+            data_ptr,
+            empty_sentinel,
+            start,
+            end,
+            *inclusive,
+        ),
     }
+}
+
+fn print_ternary(out: &mut String, cond: &CExpr, then_expr: &CExpr, else_expr: &CExpr) {
+    out.push('(');
+    print_expr(out, cond);
+    out.push_str(" ? ");
+    print_expr(out, then_expr);
+    out.push_str(" : ");
+    print_expr(out, else_expr);
+    out.push(')');
 }
 
 fn print_paren_infix(out: &mut String, lhs: &CExpr, op: &str, rhs: &CExpr) {
@@ -164,12 +174,7 @@ fn print_call_args(out: &mut String, args: &[CExpr]) {
 
 fn print_int_op_expr(out: &mut String, expr: &CExpr) {
     match expr {
-        CExpr::Bitwise {
-            op,
-            lhs,
-            rhs,
-            kind,
-        } => {
+        CExpr::Bitwise { op, lhs, rhs, kind } => {
             let op_s = match op {
                 CBitOp::And => "&",
                 CBitOp::Or => "|",
@@ -185,7 +190,11 @@ fn print_int_op_expr(out: &mut String, expr: &CExpr) {
         CExpr::WrapNeg { kind, expr: inner } => {
             let dst = c_int_type(*kind);
             let uty = c_unsigned_for(*kind);
-            let promo = if kind.bit_width() < 32 { "uint32_t" } else { uty };
+            let promo = if kind.bit_width() < 32 {
+                "uint32_t"
+            } else {
+                uty
+            };
             let _ = write!(out, "({dst})(({promo})0 - ");
             print_unsigned_promo(out, inner, *kind);
             out.push(')');

@@ -4,10 +4,19 @@ pub enum Error {
     Io
 }
 
+pub struct DirEntry {
+    pub name: string
+    pub is_dir: bool
+}
+
 pub fn read(path: string) -> Result[string, Error] {
     return __rt_fs_read(path)
 }
 
 pub fn write(path: string, data: string) -> Result[void, Error] {
     return __rt_fs_write(path, data)
+}
+
+pub fn list(path: string) -> Result[[..]DirEntry, Error] {
+    return __rt_fs_list(path)
 }

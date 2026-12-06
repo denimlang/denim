@@ -83,7 +83,8 @@ pub fn extract_fn_summary(
             continue;
         };
 
-        let path_sum = extract_return_path_summary(&ctx, opt_ret.as_ref(), &core, &bools, &variants);
+        let path_sum =
+            extract_return_path_summary(&ctx, opt_ret.as_ref(), &core, &bools, &variants);
         combined = Some(match combined {
             None => path_sum,
             Some(prev) => prev.join(&path_sum, func, env.module),
@@ -161,8 +162,10 @@ fn map_return_operand(
                     }
                 }
                 Operand::ConstString(s) => {
-                    out.const_ret_iv =
-                        Some((ret_sum, Interval::exact(i128::try_from(s.len()).unwrap_or(0))));
+                    out.const_ret_iv = Some((
+                        ret_sum,
+                        Interval::exact(i128::try_from(s.len()).unwrap_or(0)),
+                    ));
                 }
                 Operand::ConstRef(cid) => {
                     if let Some(c) = ctx.env.module.consts.get(cid.0)
@@ -183,7 +186,13 @@ fn map_return_operand(
             {
                 let mut leaves = Vec::new();
                 let mut prefix = Vec::new();
-                collect_type_leaves(&ctx.func.return_type, ctx.env.module, &mut prefix, 0, &mut leaves);
+                collect_type_leaves(
+                    &ctx.func.return_type,
+                    ctx.env.module,
+                    &mut prefix,
+                    0,
+                    &mut leaves,
+                );
                 for (fields, leaf) in leaves {
                     let mut fpk = ret_pk.clone();
                     fpk.fields.extend_from_slice(&fields);
@@ -219,10 +228,13 @@ fn map_return_tagged(
     out: &mut ReturnPathOut,
 ) {
     let tag_sym = Sym::Tag(ret_pk.clone());
-    out.post_map.entry(tag_sym.clone()).or_default().push(SumSym::Ret {
-        fields: Vec::new(),
-        leaf: SymLeaf::Tag,
-    });
+    out.post_map
+        .entry(tag_sym.clone())
+        .or_default()
+        .push(SumSym::Ret {
+            fields: Vec::new(),
+            leaf: SymLeaf::Tag,
+        });
     let tag_iv = core.interval_of(&tag_sym, ctx.env);
     let vf = variants.get(ret_pk);
     for v in variants_of_type(&ctx.func.return_type, ctx.env.module) {
@@ -239,7 +251,8 @@ fn map_return_tagged(
                 let vfacts =
                     extract_variant_payload_facts(ret_pk, v, vc, core, base_map, ctx.func, ctx.env);
                 if !vfacts.is_empty() {
-                    out.ret_variants.insert(v, VariantSummary::Reachable(vfacts));
+                    out.ret_variants
+                        .insert(v, VariantSummary::Reachable(vfacts));
                 }
             }
             None => {}
@@ -310,13 +323,13 @@ fn build_param_sym_map(ctx: &ReturnExtractCtx<'_>) -> BTreeMap<Sym, Vec<SumSym>>
                         base: PlaceBaseKey::Deref(pid.0),
                         fields: fields.clone(),
                     };
-                    map.entry(Sym::from_place_leaf(pk, leaf))
-                        .or_default()
-                        .push(SumSym::ParamPost {
+                    map.entry(Sym::from_place_leaf(pk, leaf)).or_default().push(
+                        SumSym::ParamPost {
                             param_idx: pidx,
                             fields,
                             leaf,
-                        });
+                        },
+                    );
                 }
             } else if ctx.mutated_val_params.contains(&pid) {
                 let entry_sym = Sym::EntryParam {
@@ -434,9 +447,7 @@ fn collect_variant_payload_map(
     variant: PayloadVariant,
     vc: &CoreState,
 ) -> BTreeMap<Sym, SumSym> {
-    let matches_target = |s: &Sym| {
-        matches!(s, Sym::Payload { place, variant: v, .. } if place == ret_pk && *v == variant)
-    };
+    let matches_target = |s: &Sym| matches!(s, Sym::Payload { place, variant: v, .. } if place == ret_pk && *v == variant);
     let mut payload_syms: BTreeSet<Sym> = BTreeSet::new();
     for s in vc.intervals.keys() {
         if matches_target(s) {

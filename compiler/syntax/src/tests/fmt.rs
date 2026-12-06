@@ -1,5 +1,8 @@
+//! Formatter round-trip and `EXP-15` comma/newline preservation tests for `proto-syntax`.
+
 use crate::parse;
 
+// spec: EXP-15
 #[test]
 fn parses_exp15_newlines_in_decls_and_commas_in_values_with_fmt() {
     let src = "\
@@ -66,7 +69,11 @@ fn parse(
     let bad = "fn f() {\n    xs := [\n        1\n        2\n    ]\n}\n";
     let res = parse(bad);
     assert_eq!(res.errors.len(), 1);
-    let sf = res.errors[0].fix.as_ref().filter(|f| f.safe).expect("safe fix");
+    let sf = res.errors[0]
+        .fix
+        .as_ref()
+        .filter(|f| f.safe)
+        .expect("safe fix");
     assert_eq!(sf.code, ",");
     assert_eq!(sf.description.as_deref(), Some("added \",\""));
 }

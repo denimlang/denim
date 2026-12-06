@@ -10,32 +10,39 @@ use crate::ir::{
     Terminator,
 };
 
-use super::{DeferScope, FnBuilder, lower_type};
+use super::{DeferScope, FnBuilder};
 
 impl FnBuilder<'_, '_> {
     pub(super) fn lower_if_expr(&mut self, ie: &HirIfExpr, dest: Place, hir_fn: &HirFn) {
         let join_bb = self.new_block();
         let mut any_reaches_join = false;
+        let mut joined_dirty = std::collections::HashMap::new();
 
         for br in &ie.branches {
             self.current_line = self.line_index.line_of(br.cond.span.start);
-            let cond = self.lower_expr_operand(&br.cond, hir_fn);
-            if self.terminated {
-                break;
-            }
             let then_bb = self.new_block();
             let next_bb = self.new_block();
-            self.terminate_branch(cond, then_bb, next_bb);
+            let out = self.lower_cond_branch(&br.cond, then_bb, next_bb, hir_fn);
 
-            self.switch_to(then_bb);
-            self.current_line = self.line_index.line_of(br.value.span.start);
-            self.lower_expr_into(&br.value, dest.clone(), hir_fn);
-            if !self.terminated {
-                any_reaches_join = true;
-                self.terminate(Terminator::Goto(join_bb));
+            if out.reaches_true {
+                self.switch_to(then_bb);
+                self.dirty_structs = out.true_dirty;
+                self.current_line = self.line_index.line_of(br.value.span.start);
+                self.lower_expr_into(&br.value, dest.clone(), hir_fn);
+                if !self.terminated {
+                    any_reaches_join = true;
+                    Self::merge_dirty_structs(&mut joined_dirty, &self.dirty_structs);
+                    self.terminate(Terminator::Goto(join_bb));
+                }
             }
 
-            self.switch_to(next_bb);
+            if out.reaches_false {
+                self.switch_to(next_bb);
+                self.dirty_structs = out.false_dirty;
+            } else {
+                self.terminated = true;
+                break;
+            }
         }
 
         if !self.terminated {
@@ -43,11 +50,13 @@ impl FnBuilder<'_, '_> {
             self.lower_expr_into(&ie.else_expr, dest, hir_fn);
             if !self.terminated {
                 any_reaches_join = true;
+                Self::merge_dirty_structs(&mut joined_dirty, &self.dirty_structs);
                 self.terminate(Terminator::Goto(join_bb));
             }
         }
 
         self.switch_to(join_bb);
+        self.dirty_structs = joined_dirty;
         if !any_reaches_join {
             self.terminated = true;
         }
@@ -105,7 +114,7 @@ impl FnBuilder<'_, '_> {
                 self.emit_assign(Place::local(ret_tmp, ret_ty.clone()), Rvalue::OptionNone);
             }
             HirTryKind::Result { err_ty } => {
-                let mir_err_ty = lower_type(err_ty);
+                let mir_err_ty = self.lower_ty(err_ty);
                 let err_op = self.read_try_err_payload(src_place, &mir_err_ty);
                 self.emit_assign(
                     Place::local(ret_tmp, ret_ty.clone()),
@@ -117,7 +126,7 @@ impl FnBuilder<'_, '_> {
                 target_enum,
                 variant_idx,
             } => {
-                let mir_err_ty = lower_type(err_ty);
+                let mir_err_ty = self.lower_ty(err_ty);
                 let err_op = self.read_try_err_payload(src_place, &mir_err_ty);
                 let target_ty = MirType::Enum(*target_enum);
                 let wrapped = self.alloc_temp_no_drop(target_ty.clone());
@@ -140,7 +149,13 @@ impl FnBuilder<'_, '_> {
                 target_enum,
                 variant_map,
             } => {
-                self.lower_try_wrap_set(src_place, *source_enum, *target_enum, variant_map, ret_tmp);
+                self.lower_try_wrap_set(
+                    src_place,
+                    *source_enum,
+                    *target_enum,
+                    variant_map,
+                    ret_tmp,
+                );
             }
         }
         if self.has_any_cleanups() {
@@ -302,6 +317,7 @@ impl FnBuilder<'_, '_> {
         self.terminate(Terminator::Goto(join_bb));
 
         self.switch_to(fail_bb);
+        let pre_fail_dirty = self.dirty_structs.clone();
         match fallback {
             HirOrFallback::Default(def_expr) => {
                 self.lower_expr_into(def_expr, dest, hir_fn);
@@ -315,6 +331,7 @@ impl FnBuilder<'_, '_> {
         }
 
         self.switch_to(join_bb);
+        Self::merge_dirty_structs(&mut self.dirty_structs, &pre_fail_dirty);
     }
 
     fn lower_or_fallback_block(
@@ -330,7 +347,7 @@ impl FnBuilder<'_, '_> {
         });
         if let Some(lid) = err_local {
             let info = &hir_fn.locals[lid.0];
-            let err_ty = lower_type(&info.ty);
+            let err_ty = self.lower_ty(&info.ty);
             let mir_id = self.alloc_local_full(
                 info.name.clone(),
                 err_ty.clone(),
@@ -394,7 +411,11 @@ impl FnBuilder<'_, '_> {
 
     pub(super) fn lower_panic_expr(&mut self, parts: &[HirStringPart], span: Span, hir_fn: &HirFn) {
         let mir_parts = self.lower_fmt_parts(parts, hir_fn);
-        self.emit_check(CheckKind::Panic, span, CheckFact::Panic { parts: mir_parts });
+        self.emit_check(
+            CheckKind::Panic,
+            span,
+            CheckFact::Panic { parts: mir_parts },
+        );
         self.terminate(Terminator::Unreachable);
     }
 }

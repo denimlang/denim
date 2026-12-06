@@ -1,0 +1,51 @@
+// spec: TYP-05, TYP-08
+// expect: 6 91 93 0 0 11 4952
+struct Holder {
+    s: string
+}
+
+fn parse(js: []u8) -> int {
+    return js.len
+}
+
+fn first_or_zero(bs: []u8) -> int {
+    if bs.len == 0 {
+        return 0
+    }
+    return int(bs[0])
+}
+
+fn last_or_zero(bs: []u8) -> int {
+    if bs.len == 0 {
+        return 0
+    }
+    return int(bs[bs.len - 1])
+}
+
+fn opt_len(maybe: Option[[]u8]) -> int {
+    switch maybe {
+        case Some(bs):
+            return bs.len
+        case None:
+            return 0
+    }
+}
+
+fn slice_edges(bs: []u8) -> int {
+    sub := bs[1..5]
+    return int(sub[0]) * 100 + int(sub[sub.len - 1])
+}
+
+fn main() {
+    n := parse("[1, 2]")
+    f := first_or_zero("[1, 2]")
+    l := last_or_zero("[1, 2]")
+    e := parse("")
+    h := Holder{}
+    z := parse(h.s)
+    v := 42
+    dyn_s := "value is {v}"
+    dn := opt_len(Some(dyn_s))
+    se := slice_edges("012345")
+    print("{n} {f} {l} {e} {z} {dn} {se}")
+}

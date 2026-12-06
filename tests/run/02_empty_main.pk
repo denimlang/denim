@@ -1,3 +1,4 @@
+// spec: CAP-01, LEX-01
 // expect-empty
 fn main() {
 }

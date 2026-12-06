@@ -3,8 +3,8 @@
 use proto_syntax::Span;
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirExpr, HirExprKind, HirField};
-use crate::types::{LocalId, Type};
+use crate::hir::{HirExpr, HirExprKind, HirField, is_copy_type};
+use crate::types::{IntKind, LocalId, Type};
 
 use super::Checker;
 use super::context::{FnContext, LocalOrigin};
@@ -16,10 +16,10 @@ enum CoerceOutcome {
 }
 
 impl<'a> Checker<'a> {
-    pub(super) fn type_is_or_opt_view(ty: &Type) -> bool {
-        match ty {
+    pub(super) fn type_is_or_opt_view(&self, ty: &Type) -> bool {
+        match self.peel_distinct(ty) {
             Type::View(_) => true,
-            Type::Option(inner) => matches!(inner.as_ref(), Type::View(_)),
+            Type::Option(inner) => matches!(self.peel_distinct(inner), Type::View(_)),
             _ => false,
         }
     }
@@ -35,9 +35,11 @@ impl<'a> Checker<'a> {
             | HirExprKind::Index { object, .. }
             | HirExprKind::Slice { object, .. }
             | HirExprKind::ArrayToView(object)
-            | HirExprKind::ListToView(object)
             | HirExprKind::RefDeref(object)
             | HirExprKind::OptionSome(object) => self.expr_is_writable_view_source(object, ctx),
+            HirExprKind::ListToView(object) => {
+                object.ty != Type::String && self.expr_is_writable_view_source(object, ctx)
+            }
             HirExprKind::If(ie) => {
                 ie.branches
                     .iter()
@@ -60,11 +62,19 @@ impl<'a> Checker<'a> {
         if let (Some(a), Some(b)) = (from.as_int(), to.as_int()) {
             return a.can_widen_to(b);
         }
-        if let (Type::Array { elem: a, .. } | Type::List(a), Type::View(b)) = (from, to) {
+        if let (Type::Array { elem: a, .. } | Type::List(a), Type::View(b)) =
+            (from.peel_alias(), to.peel_alias())
+        {
             return a == b;
         }
+        if matches!(
+            (from.peel_alias(), to.peel_alias()),
+            (Type::String, Type::View(b)) if *b.peel_alias() == Type::Int(IntKind::U8)
+        ) {
+            return true;
+        }
         matches!(
-            (from, to),
+            (from.peel_alias(), to.peel_alias()),
             (
                 Type::Fn {
                     is_mut: false,
@@ -80,9 +90,16 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// Attempts view (`[N]T`/`[..]T` -> `[]T`) or function (`fn` -> `mut fn`) coercion.
-    fn try_coerce_view_or_fn(&mut self, expr: HirExpr, expected: &Type) -> CoerceOutcome {
-        if let (Type::Array { elem: from_el, .. }, Type::View(to_el)) = (&expr.ty, expected)
+    /// Attempts view (`[N]T`/`[..]T` -> `[]T`, and read-only `string` -> `[]u8`)
+    /// or function (`fn` -> `mut fn`) coercion.
+    fn try_coerce_view_or_fn(
+        &mut self,
+        expr: HirExpr,
+        expected: &Type,
+        allow_string_to_u8_view: bool,
+    ) -> CoerceOutcome {
+        if let (Type::Array { elem: from_el, .. }, Type::View(to_el)) =
+            (expr.ty.peel_alias(), expected.peel_alias())
             && from_el == to_el
         {
             let span = expr.span;
@@ -92,8 +109,20 @@ impl<'a> Checker<'a> {
                 span,
             });
         }
-        if let (Type::List(from_el), Type::View(to_el)) = (&expr.ty, expected)
+        if let (Type::List(from_el), Type::View(to_el)) =
+            (expr.ty.peel_alias(), expected.peel_alias())
             && from_el == to_el
+        {
+            let span = expr.span;
+            return CoerceOutcome::Handled(HirExpr {
+                kind: HirExprKind::ListToView(Box::new(expr)),
+                ty: expected.clone(),
+                span,
+            });
+        }
+        if allow_string_to_u8_view
+            && expr.ty == Type::String
+            && matches!(expected.peel_alias(), Type::View(to_el) if **to_el == Type::Int(IntKind::U8))
         {
             let span = expr.span;
             return CoerceOutcome::Handled(HirExpr {
@@ -115,7 +144,7 @@ impl<'a> Checker<'a> {
                 params: to_p,
                 ret: to_r,
             },
-        ) = (&expr.ty, expected)
+        ) = (expr.ty.peel_alias(), expected.peel_alias())
             && from_p == to_p
             && from_r == to_r
         {
@@ -135,7 +164,7 @@ impl<'a> Checker<'a> {
                 params: to_p,
                 ret: to_r,
             },
-        ) = (&expr.ty, expected)
+        ) = (expr.ty.peel_alias(), expected.peel_alias())
             && from_p == to_p
             && from_r == to_r
         {
@@ -165,7 +194,7 @@ impl<'a> Checker<'a> {
             return wrap_widen(expr, from, to);
         }
 
-        let expr = match self.try_coerce_view_or_fn(expr, expected) {
+        let expr = match self.try_coerce_view_or_fn(expr, expected, true) {
             CoerceOutcome::Handled(coerced) => return coerced,
             CoerceOutcome::Unchanged(orig) => orig,
         };
@@ -178,13 +207,64 @@ impl<'a> Checker<'a> {
             expr.span,
         )
         .with_label(format!("expected `{exp_name}` here"));
-        if let (Type::Int(_), Type::Int(to)) = (&expr.ty, expected) {
+        if let (Some(_), Some(to)) = (expr.ty.as_int(), expected.as_int()) {
             let fix = if to.is_wrapping() {
-                format!("write `{}({expr_text})` for a wrapping conversion", to.name())
+                format!(
+                    "write `{}({expr_text})` for a wrapping conversion",
+                    to.name()
+                )
             } else {
-                format!("write `{}({expr_text})` for a checked conversion", to.name())
+                format!(
+                    "write `{}({expr_text})` for a checked conversion",
+                    to.name()
+                )
             };
             err = err.with_fix(fix);
+        } else if matches!(expected.peel_alias(), Type::List(_))
+            && matches!(expr.ty.peel_alias(), Type::Array { len, .. } if *len > 0)
+            && matches!(expr.kind, HirExprKind::ArrayLit(_))
+        {
+            if let Some(inner) = expr_text
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+            {
+                let inner = inner.trim();
+                let replacement = format!("list({inner})");
+                err = if expr_text.contains('\n') {
+                    err.with_hint(format!("write `{replacement}` to allocate a list"))
+                } else {
+                    err.with_code_fix(expr.span, replacement)
+                };
+            }
+        } else if self.distinct_id_of(&expr.ty).is_some()
+            && let Type::View(to_el) = expected.peel_alias()
+            && matches!(
+                self.peel_distinct(&expr.ty),
+                Type::List(from_el) | Type::Array { elem: from_el, .. } if from_el == to_el
+            )
+        {
+            err = err.with_fix(format!("take a read-only view with `{expr_text}[..]`"));
+        } else if (self.distinct_id_of(&expr.ty).is_some()
+            || self.distinct_id_of(expected).is_some())
+            && (self.peel_distinct(&expr.ty) == self.peel_distinct(expected)
+                || (self.underlying_int_kind(&expr.ty).is_some()
+                    && self.underlying_int_kind(expected).is_some()))
+        {
+            let needs_own = !is_copy_type(
+                &expr.ty,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
+            ) && matches!(
+                expr.kind,
+                HirExprKind::Local(_) | HirExprKind::SelfRef | HirExprKind::Field { .. }
+            );
+            let arg_hint = if needs_own {
+                format!("own {expr_text}")
+            } else {
+                expr_text
+            };
+            err = err.with_fix(format!("convert explicitly with `{exp_name}({arg_hint})`"));
         }
 
         self.errors.push(err);
@@ -198,7 +278,20 @@ impl<'a> Checker<'a> {
             return expr;
         }
 
-        let expr = match self.try_coerce_view_or_fn(expr, expected) {
+        if expr.ty == Type::String
+            && matches!(expected.peel_alias(), Type::View(el) if **el == Type::Int(IntKind::U8))
+        {
+            self.errors.push(
+                SemaError::new(
+                    "cannot pass `string` as `mut []u8`; string bytes are read-only",
+                    expr.span,
+                )
+                .with_fix("use a read-only `[]u8` parameter or copy into a `mut [..]u8`"),
+            );
+            return hir_error(expr.span);
+        }
+
+        let expr = match self.try_coerce_view_or_fn(expr, expected, false) {
             CoerceOutcome::Handled(coerced) => return coerced,
             CoerceOutcome::Unchanged(orig) => orig,
         };
@@ -210,7 +303,6 @@ impl<'a> Checker<'a> {
                 format!("`mut` argument expects exact type `{exp_name}`, got `{found_name}`"),
                 expr.span,
             )
-            .with_note("a `mut` argument is changed in place, so its type must match exactly")
             .with_fix(format!("pass a `mut` variable of type `{exp_name}`")),
         );
         hir_error(expr.span)
@@ -275,7 +367,6 @@ impl<'a> Checker<'a> {
                             ),
                             expr.span,
                         )
-                        .with_note("an `own` closure uniquely owns its captured environment")
                         .with_fix("avoid mutating a `ref` containing a closure, or wrap the closure in its own `ref`"),
                     ));
                 }
@@ -355,10 +446,10 @@ impl<'a> Checker<'a> {
                     ),
                     span,
                 )
-                .with_note(
-                    "a `pub` field named in a struct `assert(...)` rule can be read outside, not mutated",
-                )
-                .with_fix(format!("use a method on `{sname}` to update `{}`", fdef.name)),
+                .with_fix(format!(
+                    "use a method on `{sname}` to update `{}`",
+                    fdef.name
+                )),
             ));
         }
         Ok(())

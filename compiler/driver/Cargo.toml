@@ -12,9 +12,13 @@ proto-sema.workspace = true
 proto-mir.workspace = true
 proto-check.workspace = true
 proto-prove.workspace = true
+proto-certify.workspace = true
 proto-lower.workspace = true
 proto-cgen.workspace = true
 proto-pkg.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
 
 [lints]
 workspace = true

@@ -92,19 +92,32 @@ impl SourceMap {
         let mut out = String::new();
         for (idx, err) in sorted.iter().enumerate() {
             if idx > 0 {
-                out.push('\n');
+                if !short_mode
+                    && matches!(sorted[idx - 1].kind, crate::span::DiagnosticKind::Check)
+                    && matches!(err.kind, crate::span::DiagnosticKind::Check)
+                {
+                    out.push_str("\n\n");
+                } else {
+                    out.push('\n');
+                }
             }
             out.push_str(&self.render_one(err, short_mode));
         }
         out
     }
 
+    /// Localizes `err` to the [`SourceEntry`] containing its primary span.
+    #[must_use]
+    pub fn localize_error_with_entry(&self, err: &SyntaxError) -> (&SourceEntry, SyntaxError) {
+        let entry = self.file_for_offset(err.span.start);
+        (entry, localize_error(err, entry))
+    }
+
     /// Renders a single error localized to its own file.
     #[must_use]
     pub fn render_one(&self, err: &SyntaxError, short_mode: bool) -> String {
-        let entry = self.file_for_offset(err.span.start);
+        let (entry, local) = self.localize_error_with_entry(err);
         let file_src = self.slice_entry(entry);
-        let local = localize_error(err, entry);
         if short_mode {
             render_error_short(&entry.name, file_src, &local)
         } else {
@@ -114,8 +127,14 @@ impl SourceMap {
 }
 
 fn localize_span(span: Span, entry: &SourceEntry) -> Span {
-    let start = span.start.saturating_sub(entry.start).min(entry.end - entry.start);
-    let end = span.end.saturating_sub(entry.start).min(entry.end - entry.start);
+    let start = span
+        .start
+        .saturating_sub(entry.start)
+        .min(entry.end - entry.start);
+    let end = span
+        .end
+        .saturating_sub(entry.start)
+        .min(entry.end - entry.start);
     Span::new(start, end.max(start))
 }
 

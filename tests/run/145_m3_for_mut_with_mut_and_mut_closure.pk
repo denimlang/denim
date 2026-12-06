@@ -1,3 +1,4 @@
+// spec: EXP-14, STM-09
 // expect: for_mut=20,40,60 with_mut=99 closure_mut=60
 fn run_each(xs: []int, f: mut fn(int)) {
     for x in xs {

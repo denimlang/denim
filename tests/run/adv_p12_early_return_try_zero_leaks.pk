@@ -1,3 +1,4 @@
+// spec: EXP-10, TYP-18
 // expect: -1
 fn f(ok: bool) -> Result[int, int] {
     mut a := [..]int{}

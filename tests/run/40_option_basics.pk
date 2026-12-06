@@ -1,3 +1,4 @@
+// spec: EXP-13, TYP-13
 // expect: found=20 missing=-1 pair=30
 struct Entry {
     key: int

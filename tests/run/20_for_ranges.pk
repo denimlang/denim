@@ -1,3 +1,4 @@
+// spec: LEX-04, STM-05
 // expect: excl=45 incl=55 empty=0 neg=0 ticks=4
 fn main() {
     mut excl := 0

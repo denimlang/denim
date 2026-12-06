@@ -1,4 +1,5 @@
-// error-line: 6
+// spec: CAP-01
+// error-line: 7
 // error-contains: holds a capability
 struct Forge { r: Result[Fs, int] }
 

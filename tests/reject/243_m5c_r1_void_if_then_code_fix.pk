@@ -1,0 +1,10 @@
+// spec: EXP-12
+// error-line: 9
+// error-contains: `if ... then` is a value expression, not a statement
+// error-contains: fix │ if c { g() } else { h() }
+fn g() {}
+fn h() {}
+fn main() {
+    c := true
+    if c then g() else h()
+}

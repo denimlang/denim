@@ -1,3 +1,4 @@
+// spec: CNT-05
 // expect: res=11 early=5
 fn checked_inc(x: int) -> int {
     old := x

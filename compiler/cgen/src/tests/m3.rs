@@ -1,3 +1,5 @@
+//! End-to-end C11 codegen tests for M3 ownership, drops, closures, `test assert`, and leak-checked corpus cases.
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -8,6 +10,7 @@ use crate::emit_c;
 
 use super::{build_and_run_c_mode, clang_available, compile_m3_to_c};
 
+// spec: CNT-07
 #[test]
 fn end_to_end_test_assert_erased_in_release_and_traps_in_test_build() {
     let src = "\
@@ -36,7 +39,10 @@ fn main() {
     // Test build: `test assert` and ghost `snap` remain active, so `-5` traps!
     let c_test = compile_m3_to_c("test_assert_mode.pk", src, true);
     if let Some(out) = build_and_run_c_mode("test-assert-testbuild", &c_test, true) {
-        assert!(!out.status.success(), "test build should trap on failing test assert");
+        assert!(
+            !out.status.success(),
+            "test build should trap on failing test assert"
+        );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
             stderr.contains("test_assert_mode.pk:3: trap: assertion failed"),
@@ -103,7 +109,11 @@ fn run_m3_corpus_case(path: &std::path::Path) {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
 
-    for marker in ["AddressSanitizer", "UndefinedBehaviorSanitizer", "runtime error:"] {
+    for marker in [
+        "AddressSanitizer",
+        "UndefinedBehaviorSanitizer",
+        "runtime error:",
+    ] {
         assert!(
             !stderr.contains(marker),
             "sanitizer error `{marker}` in `{file_name}`:\nstderr:\n{stderr}\nC:\n{c}"
@@ -182,8 +192,19 @@ fn main() {
         render_errors("mut_loans.pk", src, &checked.errors)
     );
     let mut mir = lower("mut_loans.pk", src, &checked.module);
-    let _ = proto_prove::prove_module(&mut mir);
-    proto_lower::lower_module(&mut mir, proto_lower::LowerOptions { is_test_build: false });
+    let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
+    let report = proto_certify::certify_module(&mut mir, &cert);
+    assert_eq!(
+        report.rejected_checks, 0,
+        "certify rejected checks: {:?}",
+        report.rejections
+    );
+    proto_lower::lower_module(
+        &mut mir,
+        proto_lower::LowerOptions {
+            is_test_build: false,
+        },
+    );
     let c = emit_c(&mir);
     let Some(out) = build_and_run_c_mode("m3-mut-loans", &c, true) else {
         return;
@@ -231,8 +252,19 @@ fn main() {
     let mut mir = lower("bag_move.pk", src, &checked.module);
     let check_errs = proto_check::check_module(src, &mut mir);
     assert!(check_errs.is_empty(), "check errors: {check_errs:?}");
-    let _ = proto_prove::prove_module(&mut mir);
-    proto_lower::lower_module(&mut mir, proto_lower::LowerOptions { is_test_build: false });
+    let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
+    let report = proto_certify::certify_module(&mut mir, &cert);
+    assert_eq!(
+        report.rejected_checks, 0,
+        "certify rejected checks: {:?}",
+        report.rejections
+    );
+    proto_lower::lower_module(
+        &mut mir,
+        proto_lower::LowerOptions {
+            is_test_build: false,
+        },
+    );
     let c = emit_c(&mir);
     let Some(out) = build_and_run_c_mode("m3-bag-move", &c, true) else {
         return;

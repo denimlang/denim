@@ -11,7 +11,9 @@ use proto_sema::FnId;
 pub(super) fn rvalue_has_side_effect(rv: &Rvalue) -> bool {
     matches!(
         rv,
-        Rvalue::ListPop { .. }
+        Rvalue::ListLit { .. }
+            | Rvalue::TryListLit { .. }
+            | Rvalue::ListPop { .. }
             | Rvalue::ListTryPush { .. }
             | Rvalue::ListTryReserve { .. }
             | Rvalue::AtomicAdd { .. }
@@ -79,10 +81,16 @@ pub(super) fn rvalue_indexes_zero_array(rv: &Rvalue) -> bool {
         | Rvalue::LockGet { place, .. } => place_indexes_zero_array(place),
         Rvalue::ListTryPush { place, value, .. }
         | Rvalue::LockReplace { place, value, .. }
-        | Rvalue::CloneIn { place, alloc: value, .. }
-        | Rvalue::TryCloneIn { place, alloc: value, .. } => {
-            place_indexes_zero_array(place) || operand_indexes_zero_array(value)
+        | Rvalue::CloneIn {
+            place,
+            alloc: value,
+            ..
         }
+        | Rvalue::TryCloneIn {
+            place,
+            alloc: value,
+            ..
+        } => place_indexes_zero_array(place) || operand_indexes_zero_array(value),
         Rvalue::ListTryReserve { place, cap, .. } => {
             place_indexes_zero_array(place) || operand_indexes_zero_array(cap)
         }
@@ -97,10 +105,10 @@ pub(super) fn rvalue_indexes_zero_array(rv: &Rvalue) -> bool {
                 || operand_indexes_zero_array(end)
         }
         Rvalue::ArrayLit { elems, .. }
+        | Rvalue::ListLit { elems, .. }
+        | Rvalue::TryListLit { elems, .. }
         | Rvalue::EnumLit { args: elems, .. }
-        | Rvalue::StdIntrinsic { args: elems, .. } => {
-            elems.iter().any(operand_indexes_zero_array)
-        }
+        | Rvalue::StdIntrinsic { args: elems, .. } => elems.iter().any(operand_indexes_zero_array),
         Rvalue::StructLit { fields, .. } => {
             fields.iter().any(|(_, op)| operand_indexes_zero_array(op))
         }
@@ -169,7 +177,9 @@ pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<
                             }
                         }
                     }
-                    MirStmt::Check { fact, proved, .. } if !*proved => {
+                    MirStmt::Check {
+                        fact, certified, ..
+                    } if !*certified => {
                         if let CheckFact::Panic { parts } = fact.as_ref() {
                             for p in parts {
                                 if let MirPrintPart::Value { operand, .. } = p {
@@ -230,7 +240,10 @@ fn collect_rvalue_fn_refs(rv: &Rvalue, reachable: &HashSet<FnId>, stack: &mut Ve
             collect_operand_fn_refs(lhs, reachable, stack);
             collect_operand_fn_refs(rhs, reachable, stack);
         }
-        Rvalue::ArrayLit { elems, .. } | Rvalue::EnumLit { args: elems, .. } => {
+        Rvalue::ArrayLit { elems, .. }
+        | Rvalue::ListLit { elems, .. }
+        | Rvalue::TryListLit { elems, .. }
+        | Rvalue::EnumLit { args: elems, .. } => {
             for e in elems {
                 collect_operand_fn_refs(e, reachable, stack);
             }
@@ -308,8 +321,10 @@ fn seed_stmt_liveness(
                 visit_rvalue(rvalue, live);
             }
         }
-        MirStmt::Check { fact, proved, .. } => {
-            if !*proved {
+        MirStmt::Check {
+            fact, certified, ..
+        } => {
+            if !*certified {
                 visit_check_fact(fact, live);
             }
         }
@@ -443,6 +458,8 @@ fn visit_rvalue(rv: &Rvalue, set: &mut HashSet<MirLocalId>) {
             visit_operand(end, set);
         }
         Rvalue::ArrayLit { elems, .. }
+        | Rvalue::ListLit { elems, .. }
+        | Rvalue::TryListLit { elems, .. }
         | Rvalue::EnumLit { args: elems, .. }
         | Rvalue::StdIntrinsic { args: elems, .. } => {
             for e in elems {
@@ -455,6 +472,12 @@ fn visit_rvalue(rv: &Rvalue, set: &mut HashSet<MirLocalId>) {
             }
         }
         Rvalue::ArrayZero { .. } | Rvalue::ListZero { .. } | Rvalue::OptionNone => {}
+        _ => visit_place_or_closure_rvalue(rv, set),
+    }
+}
+
+fn visit_place_or_closure_rvalue(rv: &Rvalue, set: &mut HashSet<MirLocalId>) {
+    match rv {
         Rvalue::ReadTag(place)
         | Rvalue::ReadPayload { place, .. }
         | Rvalue::AddrOfPayload { place, .. }
@@ -473,18 +496,26 @@ fn visit_rvalue(rv: &Rvalue, set: &mut HashSet<MirLocalId>) {
         | Rvalue::LockGet { place, .. } => visit_place(place, set),
         Rvalue::ListTryPush { place, value, .. }
         | Rvalue::LockReplace { place, value, .. }
-        | Rvalue::CloneIn { place, alloc: value, .. }
-        | Rvalue::TryCloneIn { place, alloc: value, .. } => {
+        | Rvalue::CloneIn {
+            place,
+            alloc: value,
+            ..
+        }
+        | Rvalue::TryCloneIn {
+            place,
+            alloc: value,
+            ..
+        }
+        | Rvalue::ListTryReserve {
+            place, cap: value, ..
+        }
+        | Rvalue::AtomicAdd {
+            place,
+            delta: value,
+            ..
+        } => {
             visit_place(place, set);
             visit_operand(value, set);
-        }
-        Rvalue::ListTryReserve { place, cap, .. } => {
-            visit_place(place, set);
-            visit_operand(cap, set);
-        }
-        Rvalue::AtomicAdd { place, delta, .. } => {
-            visit_place(place, set);
-            visit_operand(delta, set);
         }
         Rvalue::MakeClosure { captures, .. } => {
             for c in captures {
@@ -494,6 +525,7 @@ fn visit_rvalue(rv: &Rvalue, set: &mut HashSet<MirLocalId>) {
         Rvalue::Format { .. } => {
             rv.visit_format_operands(|op| visit_operand(op, set));
         }
+        _ => {}
     }
 }
 
@@ -507,7 +539,9 @@ fn visit_check_fact(fact: &CheckFact, set: &mut HashSet<MirLocalId>) {
             visit_operand(rhs, set);
         }
         CheckFact::NegNoOverflow { operand, .. }
-        | CheckFact::NonZero { divisor: operand, .. }
+        | CheckFact::NonZero {
+            divisor: operand, ..
+        }
         | CheckFact::ShiftInRange { shift: operand, .. }
         | CheckFact::InIntRange { value: operand, .. } => visit_operand(operand, set),
         CheckFact::Assert {

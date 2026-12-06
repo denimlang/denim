@@ -1,3 +1,5 @@
+//! End-to-end C11 codegen tests for M1 constructs, shifts, dead-code omission, and symbol mangling.
+
 use super::{M1_SUM_PROGRAM, build_and_run_c, compile_to_c};
 
 #[test]
@@ -286,11 +288,23 @@ fn main() {
 }
 ";
     let c = compile_to_c("method_names.pk", src);
-    assert!(c.contains("proto_fn_1A_1b("), "expected length-prefixed A.b:\n{c}");
+    assert!(
+        c.contains("proto_fn_1A_1b("),
+        "expected length-prefixed A.b:\n{c}"
+    );
     assert!(c.contains("proto_fn_A_b("), "expected plain fn A_b:\n{c}");
-    assert!(c.contains("proto_fn_3A_B_1c("), "expected length-prefixed A_B.c:\n{c}");
-    assert!(c.contains("proto_fn_1A_3B_c("), "expected length-prefixed A.B_c:\n{c}");
-    assert!(!c.contains("proto_m_"), "legacy proto_m_ prefix must be removed:\n{c}");
+    assert!(
+        c.contains("proto_fn_3A_B_1c("),
+        "expected length-prefixed A_B.c:\n{c}"
+    );
+    assert!(
+        c.contains("proto_fn_1A_3B_c("),
+        "expected length-prefixed A.B_c:\n{c}"
+    );
+    assert!(
+        !c.contains("proto_m_"),
+        "legacy proto_m_ prefix must be removed:\n{c}"
+    );
 
     let Some(out) = build_and_run_c("method-names-coexist", &c) else {
         return;
@@ -300,8 +314,5 @@ fn main() {
         "program failed:\nstderr: {}\nC:\n{c}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        "101 30 202 103\n"
-    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "101 30 202 103\n");
 }

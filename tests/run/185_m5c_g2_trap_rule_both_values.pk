@@ -1,0 +1,13 @@
+// spec: CHK-09, CNT-02
+// trap: 185_m5c_g2_trap_rule_both_values.pk:12
+// trap-contains: rule failed: hi >= lo (hi = 0, lo = 10)
+use std.os
+
+pub fn clamp(x: int, lo: int, hi: int >= lo) -> int in lo..=hi {
+    return if x < lo then lo else if x > hi then hi else x
+}
+
+fn main() {
+    lo := os.args().len * 10
+    print("{clamp(5, lo, 0)}")
+}

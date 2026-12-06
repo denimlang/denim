@@ -1,5 +1,6 @@
-// trap: 122_chk13_trap_recursion_oob.pk:20
-// trap-contains: array index out of bounds
+// spec: CHK-13
+// trap: 122_chk13_trap_recursion_oob.pk:21
+// trap-contains: is out of bounds for length
 fn ping(n: int) -> int {
     if n <= 0 {
         return 0

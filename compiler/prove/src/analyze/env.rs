@@ -259,7 +259,9 @@ fn scan_rvalue_addr_of(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
     }
 }
 
-pub(super) fn compute_liveness(func: &MirFn) -> (Vec<HashSet<MirLocalId>>, Vec<HashSet<MirLocalId>>) {
+pub(crate) fn compute_liveness(
+    func: &MirFn,
+) -> (Vec<HashSet<MirLocalId>>, Vec<HashSet<MirLocalId>>) {
     let n = func.blocks.len();
     let mut live_in: Vec<HashSet<MirLocalId>> = vec![HashSet::new(); n];
 

@@ -1,8 +1,8 @@
 //! Pratt expression parser, postfix operations, calls, and primary expressions.
 
 use crate::ast::{
-    BinaryOp, CallArg, Expr, ExprKind, OrFallback, ParamMode, QualifiedType, TypeExpr, TypeKind,
-    UnaryOp,
+    BinaryOp, CallArg, Expr, ExprKind, OrFallback, ParamMode, QualifiedType, TypeConvExpr,
+    TypeExpr, TypeKind, UnaryOp,
 };
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
@@ -28,6 +28,9 @@ impl Parser<'_> {
         let mut lhs = match self.peek_kind() {
             TokenKind::LParen if !self.looks_like_paren_closure(0) => {
                 let lparen = self.advance_span();
+                if let Some(rparen) = self.eat_span(&TokenKind::RParen) {
+                    return self.report_unit_value_error(lparen, rparen);
+                }
                 if !self.enter_nesting(lparen) {
                     return None;
                 }
@@ -81,16 +84,15 @@ impl Parser<'_> {
             if self.depth_exceeded {
                 return None;
             }
-            if self.at(&TokenKind::Or) {
-                if OR_LEFT_BP < min_bp {
-                    break;
-                }
-                let span = self.current().span;
-                if !self.bump_chain_depth(&mut chain_depth, span) {
+            if self.at(&TokenKind::Or) && OR_LEFT_BP >= min_bp {
+                if !self.bump_chain_depth(&mut chain_depth, self.current().span) {
                     return None;
                 }
                 lhs = self.parse_or_rhs(lhs, OR_LEFT_BP, allow_struct_lit)?;
                 continue;
+            }
+            if self.at(&TokenKind::Or) {
+                break;
             }
             if self.at(&TokenKind::Question) {
                 return self.parse_ternary_error(lhs, allow_struct_lit);
@@ -105,13 +107,13 @@ impl Parser<'_> {
             let Some((op, left_bp, right_bp)) = infix_binding_power(self.peek_kind()) else {
                 break;
             };
-            if left_bp < min_bp {
-                break;
-            }
-            let op_span = self.advance_span();
-            if !self.bump_chain_depth(&mut chain_depth, op_span) {
+            if left_bp < min_bp || !self.bump_chain_depth(&mut chain_depth, self.current().span) {
+                if left_bp < min_bp {
+                    break;
+                }
                 return None;
             }
+            self.advance_span();
             let rhs = self.parse_expr_bp(right_bp, allow_struct_lit)?;
             let span = Span::new(lhs.span.start, rhs.span.end);
             lhs = Expr {
@@ -402,6 +404,31 @@ impl Parser<'_> {
                 }
                 TokenKind::Dot => expr = self.parse_dot_postfix(expr)?,
                 TokenKind::LParen => {
+                    if let ExprKind::Ident(id) = &expr.kind
+                        && id.name == "Ok"
+                        && matches!(self.peek_kind_at(1), TokenKind::LParen)
+                        && matches!(self.peek_kind_at(2), TokenKind::RParen)
+                        && matches!(self.peek_kind_at(3), TokenKind::RParen)
+                    {
+                        let outer_lp = self.advance_span();
+                        let inner_lp = self.advance_span();
+                        let inner_rp = self.advance_span();
+                        let outer_rp = self.advance_span();
+                        let inner_span = Span::new(inner_lp.start, inner_rp.end);
+                        self.push_error(
+                            SyntaxError::new("`Ok()` takes no value", inner_span)
+                                .with_code_fix(Span::new(outer_lp.end, outer_rp.start), ""),
+                        );
+                        let span = Span::new(expr.span.start, outer_rp.end);
+                        expr = Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(expr),
+                                args: Vec::new(),
+                            },
+                            span,
+                        };
+                        continue;
+                    }
                     let (args, end) = self.parse_call_args()?;
                     let span = Span::new(expr.span.start, end);
                     expr = Expr {
@@ -471,6 +498,15 @@ impl Parser<'_> {
         })
     }
 
+    #[cold]
+    #[inline(never)]
+    fn report_unit_value_error(&mut self, lparen: Span, rparen: Span) -> Option<Expr> {
+        let unit_span = Span::new(lparen.start, rparen.end);
+        self.push_error(SyntaxError::new("`()` is not a value here", unit_span));
+        None
+    }
+
+    #[cold]
     #[inline(never)]
     fn parse_tuple_error(&mut self, lparen: Span, inner: Option<Expr>) -> Option<Expr> {
         let mut end = inner.as_ref().map_or(lparen.end, |e| e.span.end);
@@ -507,7 +543,7 @@ impl Parser<'_> {
         self.maybe_parse_postfix(base)
     }
 
-    fn parse_call_args(&mut self) -> Option<(Vec<CallArg>, usize)> {
+    pub(super) fn parse_call_args(&mut self) -> Option<(Vec<CallArg>, usize)> {
         let lparen = self.expect(&TokenKind::LParen, "`(`")?;
         if !self.enter_nesting(lparen) {
             return None;
@@ -564,14 +600,19 @@ impl Parser<'_> {
         if self.depth_exceeded {
             return None;
         }
-        let rparen = self.expect_closing(
-            &TokenKind::RParen,
-            "`(`",
-            "`)`",
-            lparen,
-            "call opened here",
-        )?;
+        let rparen =
+            self.expect_closing(&TokenKind::RParen, "`(`", "`)`", lparen, "call opened here")?;
         Some((args, rparen.end))
+    }
+
+    #[inline(never)]
+    pub(super) fn parse_type_conv(&mut self, ty: TypeExpr) -> Option<Expr> {
+        let start = ty.span.start;
+        let (args, end) = self.parse_call_args()?;
+        Some(Expr {
+            kind: ExprKind::TypeConv(Box::new(TypeConvExpr { ty, args })),
+            span: Span::new(start, end),
+        })
     }
 
     #[inline(never)]
@@ -669,12 +710,40 @@ impl Parser<'_> {
         let saved_err_len = self.errors.len();
         let saved_depth_exceeded = self.depth_exceeded;
         let saved_aborted = self.aborted_by_unclosed;
-        if allow_struct_lit
+        let is_builtin_generic = matches!(
+            self.peek_kind(),
+            TokenKind::Ident(s) if matches!(s.as_str(), "Option" | "Result" | "Atomic" | "Lock")
+        );
+        let is_generic_list_call = matches!(
+            self.peek_kind(),
+            TokenKind::Ident(s) if matches!(s.as_str(), "list" | "try_list")
+        );
+        if (allow_struct_lit || is_builtin_generic || is_generic_list_call)
             && matches!(self.peek_kind_at(1), TokenKind::LBracket)
             && let Some(gen_ty) = self.parse_named_or_generic_type()
-            && self.at(&TokenKind::LBrace)
         {
-            return self.parse_struct_lit_body(gen_ty);
+            if allow_struct_lit && self.at(&TokenKind::LBrace) {
+                return self.parse_struct_lit_body(gen_ty);
+            }
+            if is_builtin_generic && self.at(&TokenKind::LParen) {
+                return self.parse_type_conv(gen_ty);
+            }
+            if is_generic_list_call
+                && self.errors.len() == saved_err_len
+                && self.at(&TokenKind::LParen)
+                && let TypeKind::Generic(g) = gen_ty.kind
+            {
+                let (args, end) = self.parse_call_args()?;
+                let span = Span::new(g.name.span.start, end);
+                return Some(Expr {
+                    kind: ExprKind::GenericCall(Box::new(crate::ast::GenericCallExpr {
+                        callee: g.name,
+                        type_args: g.args,
+                        args,
+                    })),
+                    span,
+                });
+            }
         }
         self.pos = saved_pos;
         self.errors.truncate(saved_err_len);

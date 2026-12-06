@@ -1,3 +1,5 @@
+//! Rejection and diagnostic-ordering tests for M1 type, condition, control-flow, and capability errors.
+
 use crate::{check, render_errors};
 
 use super::check_single_error;
@@ -9,8 +11,9 @@ fn rejects_non_bool_conditions_and_wrong_not_operators() {
         rendered,
         "\
 test.pk:2:8: `if` condition must be `bool`, got `int`
-     2 │     if x {
-       │        ^
+    2 │ if x {
+      │    ─
+
   hint: write `if x != 0`
 "
     );
@@ -50,8 +53,9 @@ fn main() {
         rendered,
         "\
 test.pk:7:12: `Point` has no method `double`, but a function `double(...)` exists
-     7 │     _ := p.double()
-       │            ^^^^^^
+    7 │ _ := p.double()
+      │        ──────
+
   hint: write `double(p)`
 "
     );
@@ -70,9 +74,9 @@ fn main() {
         rendered,
         "\
 test.pk:2:10: cannot create capability `Fs` directly
-     2 │     f := Fs{}
-       │          ^^^^
-  note │ capabilities cannot be forged from nothing
+    2 │ f := Fs{}
+      │      ────
+
   hint: use the runtime context or a test fake such as `fake.Disk.new().fs()`
 "
     );
@@ -84,22 +88,15 @@ test.pk:2:10: cannot create capability `Fs` directly
     );
 
     // Invalid `main` signature
-    assert!(
-        check_single_error("fn main(x: int) {}\n")
-            .contains("`main` takes no parameters")
-    );
+    assert!(check_single_error("fn main(x: int) {}\n").contains("`main` takes no parameters"));
     assert!(
         check_single_error("fn main() -> string {\n    return \"hi\"\n}\n")
             .contains("`main` cannot return `string`")
     );
 
     // `Env` and `Out` are removed in M4a
-    assert!(
-        check_single_error("fn f(x: Env) { _ := x }\n").contains("unknown type `Env`")
-    );
-    assert!(
-        check_single_error("fn f(x: Out) { _ := x }\n").contains("unknown type `Out`")
-    );
+    assert!(check_single_error("fn f(x: Env) { _ := x }\n").contains("unknown type `Env`"));
+    assert!(check_single_error("fn f(x: Out) { _ := x }\n").contains("unknown type `Out`"));
 }
 
 #[test]

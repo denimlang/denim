@@ -1,4 +1,5 @@
-// error-line: 11
+// spec: TYP-18
+// error-line: 12
 // error-contains: moved in the previous pass of the loop
 fn take(own xs: [..]int) -> int {
     return xs.len

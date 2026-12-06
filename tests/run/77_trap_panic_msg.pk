@@ -1,4 +1,5 @@
-// trap: 77_trap_panic_msg.pk:5
+// spec: CHK-07
+// trap: 77_trap_panic_msg.pk:6
 // trap-contains: bad value: -5
 fn check_val(x: int) -> int {
     if x < 0 {

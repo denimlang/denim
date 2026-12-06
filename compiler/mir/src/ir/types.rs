@@ -4,7 +4,8 @@ use std::collections::HashSet;
 
 use proto_sema::hir::ConstValue;
 use proto_sema::{
-    CapKind, ConstId, EnumId, FnId, GlobalId, IntKind, ParamMode, Span, StructId, TypeOwner,
+    CapKind, ConstId, DistinctId, EnumId, FnId, GlobalId, IntKind, ParamMode, Span, StructId,
+    TypeOwner,
 };
 
 use super::stmt::{MirStmt, Terminator};
@@ -17,12 +18,25 @@ pub struct BlockId(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MirLocalId(pub usize);
 
+/// Source file range inside a concatenated `SourceMap` (`TYP-25`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirSourceFile {
+    pub name: String,
+    pub start: usize,
+    pub end: usize,
+    /// 1-based line number in the combined source where this file starts.
+    pub start_line: u32,
+}
+
 /// A lowered MIR module ready for checking, lowering, or C code generation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirModule {
     pub file_name: String,
+    /// Per-file byte/line ranges when lowered from a multi-file `SourceMap` (empty for single-file).
+    pub source_files: Vec<MirSourceFile>,
     pub structs: Vec<MirStruct>,
     pub enums: Vec<MirEnum>,
+    pub distincts: Vec<MirDistinct>,
     pub consts: Vec<MirConst>,
     pub globals: Vec<MirGlobal>,
     pub functions: Vec<MirFn>,
@@ -52,6 +66,34 @@ pub struct MirGlobal {
 }
 
 impl MirModule {
+    /// Resolves `(span, combined_line)` (falling back to `fn_span` for synthetic statements)
+    /// into its true source file name and 1-based file-local line number.
+    #[must_use]
+    pub fn resolve_loc(&self, span: Span, combined_line: u32, fn_span: Span) -> (&str, u32) {
+        if self.source_files.is_empty() {
+            return (&self.file_name, combined_line);
+        }
+        let offset = if span.start != 0 || span.end != 0 {
+            span.start
+        } else {
+            fn_span.start
+        };
+        let entry = self
+            .source_files
+            .iter()
+            .find(|f| offset >= f.start && offset <= f.end)
+            .or_else(|| self.source_files.last());
+        let Some(f) = entry else {
+            return (&self.file_name, combined_line);
+        };
+        let local_line = if combined_line >= f.start_line && combined_line > 0 {
+            combined_line - f.start_line + 1
+        } else {
+            combined_line
+        };
+        (&f.name, local_line)
+    }
+
     /// Returns `true` if `ty` owns nothing and copies freely (`TYP-22`),
     /// reading the `is_copy` flags decided by `proto-sema`.
     #[must_use]
@@ -97,18 +139,22 @@ impl MirModule {
                 if !vs.insert(*sid) {
                     return false;
                 }
-                self.structs
-                    .get(sid.0)
-                    .is_some_and(|s| s.fields.iter().any(|f| self.is_view_type_inner(&f.ty, vs, ve)))
+                self.structs.get(sid.0).is_some_and(|s| {
+                    s.fields
+                        .iter()
+                        .any(|f| self.is_view_type_inner(&f.ty, vs, ve))
+                })
             }
             MirType::Enum(eid) => {
                 if !ve.insert(*eid) {
                     return false;
                 }
                 self.enums.get(eid.0).is_some_and(|e| {
-                    e.variants
-                        .iter()
-                        .any(|v| v.fields.iter().any(|f| self.is_view_type_inner(&f.ty, vs, ve)))
+                    e.variants.iter().any(|v| {
+                        v.fields
+                            .iter()
+                            .any(|f| self.is_view_type_inner(&f.ty, vs, ve))
+                    })
                 })
             }
             _ => false,
@@ -206,6 +252,14 @@ impl MirModule {
         }
         reachable
     }
+}
+
+/// Metadata for a lowered `type Name = distinct T` declaration (used for method naming/mangling).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirDistinct {
+    pub id: DistinctId,
+    pub pkg: Option<String>,
+    pub name: String,
 }
 
 /// A lowered enum layout (tagged union).
@@ -317,18 +371,33 @@ pub enum MirType {
     Bool,
     String,
     Void,
-    Array { len: usize, elem: Box<MirType> },
-    View { elem: Box<MirType> },
+    Array {
+        len: usize,
+        elem: Box<MirType>,
+    },
+    View {
+        elem: Box<MirType>,
+    },
     /// Growable owned heap list (`[..]T`, `TYP-10`).
-    List { elem: Box<MirType> },
+    List {
+        elem: Box<MirType>,
+    },
     /// ARC-managed shared reference (`ref T`, `TYP-19`).
-    Ref { inner: Box<MirType> },
+    Ref {
+        inner: Box<MirType>,
+    },
     /// Non-owning weak reference (`weak T`, `TYP-19`).
-    Weak { inner: Box<MirType> },
+    Weak {
+        inner: Box<MirType>,
+    },
     /// Atomic scalar cell (`Atomic[T]`, `STM-13`).
-    Atomic { inner: Box<MirType> },
+    Atomic {
+        inner: Box<MirType>,
+    },
     /// Mutex-guarded interior cell (`Lock[T]`, `STM-13` / `TYP-19`).
-    Lock { inner: Box<MirType> },
+    Lock {
+        inner: Box<MirType>,
+    },
     /// Function or closure value (`fn(...) -> R` or `mut fn(...) -> R`, `EXP-14`).
     Fn {
         is_mut: bool,
@@ -338,7 +407,10 @@ pub enum MirType {
     Struct(StructId),
     Enum(EnumId),
     Option(Box<MirType>),
-    Result { ok: Box<MirType>, err: Box<MirType> },
+    Result {
+        ok: Box<MirType>,
+        err: Box<MirType>,
+    },
     /// Mutable borrow pointer used for `mut` parameters, `mut self`, and `for mut` bindings.
     Ptr(Box<MirType>),
     /// Built-in capability handle (`Fs`, `Net`, `Proc`, `Vars`, `Clock`, `Random`, `Alloc`).
@@ -369,9 +441,7 @@ impl MirType {
             | Self::Fn { .. }
             | Self::Cap(_) => false,
             Self::Array { elem, .. } | Self::Option(elem) => elem.is_copy(structs, enums),
-            Self::Result { ok, err } => {
-                ok.is_copy(structs, enums) && err.is_copy(structs, enums)
-            }
+            Self::Result { ok, err } => ok.is_copy(structs, enums) && err.is_copy(structs, enums),
             Self::Struct(sid) => structs.get(sid.0).is_none_or(|s| s.is_copy),
             Self::Enum(eid) => enums.get(eid.0).is_none_or(|e| e.is_copy),
         }
@@ -451,6 +521,17 @@ impl MirFn {
     /// Human-readable name for user-facing reports and diagnostics (never `__closure_N`).
     #[must_use]
     pub fn display_name(&self, structs: &[MirStruct], enums: &[MirEnum]) -> String {
+        self.display_name_with_distincts(structs, enums, &[])
+    }
+
+    /// Human-readable name including `distinct` type owners (`TYP-19`).
+    #[must_use]
+    pub fn display_name_with_distincts(
+        &self,
+        structs: &[MirStruct],
+        enums: &[MirEnum],
+        distincts: &[MirDistinct],
+    ) -> String {
         if self.is_closure {
             return format!("the closure on line {}", self.decl_line);
         }
@@ -462,6 +543,10 @@ impl MirFn {
         match self.owner {
             Some(TypeOwner::Struct(sid)) => format!("{}.{}", structs[sid.0].name, self.name),
             Some(TypeOwner::Enum(eid)) => format!("{}.{}", enums[eid.0].name, self.name),
+            Some(TypeOwner::Distinct(did)) => distincts.get(did.0).map_or_else(
+                || self.name.clone(),
+                |d| format!("{}.{}", d.name, self.name),
+            ),
             None => self.name.clone(),
         }
     }

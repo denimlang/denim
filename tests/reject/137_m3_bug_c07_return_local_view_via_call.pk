@@ -1,4 +1,5 @@
-// error-line: 6
+// spec: TYP-09
+// error-line: 7
 // error-contains: cannot return a view borrowing local `a`
 fn id(xs: []int) -> []int { return xs }
 fn bad() -> []int {

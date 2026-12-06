@@ -8,9 +8,7 @@ use proto_syntax::ast::{
 };
 
 use crate::diagnostic::SemaError;
-use crate::hir::{
-    HirBlock, HirExpr, HirPattern, HirStmt, HirStmtKind, HirSwitch, HirSwitchCase,
-};
+use crate::hir::{HirBlock, HirExpr, HirPattern, HirStmt, HirStmtKind, HirSwitch, HirSwitchCase};
 use crate::types::{LocalId, Type};
 
 use super::Checker;
@@ -38,7 +36,7 @@ impl<'a> Checker<'a> {
             !scrut_ty.is_error() && self.check_place_mutability(&scrutinee, ctx).is_ok();
 
         let switchable = matches!(
-            scrut_ty,
+            self.peel_distinct(&scrut_ty),
             Type::Enum(_)
                 | Type::Option(_)
                 | Type::Result { .. }
@@ -145,9 +143,9 @@ impl<'a> Checker<'a> {
                     );
                 } else {
                     self.errors.push(
-                        SemaError::new("unreachable switch case", def_span)
-                            .with_note("earlier cases already cover every case")
-                            .with_fix("remove this `default:`"),
+                        SemaError::new("unreachable switch case", def_span).with_fix(
+                            "earlier cases already cover every case; remove this `default:`",
+                        ),
                     );
                 }
             }
@@ -186,8 +184,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                     if pats.len() > 1 {
-                        for lid in locals_before..ctx.locals.len() {
-                            let loc = &ctx.locals[lid];
+                        for (lid, loc) in ctx.locals.iter().enumerate().skip(locals_before) {
                             first_bindings.push((loc.name.clone(), LocalId(lid), loc.ty.clone()));
                         }
                     }
@@ -308,8 +305,7 @@ impl<'a> Checker<'a> {
                 };
                 self.errors.push(
                     SemaError::new("unreachable switch case", pat_span)
-                        .with_note("earlier cases already cover every case in this pattern")
-                        .with_fix(fix),
+                        .with_fix(format!("earlier cases already cover this pattern; {fix}")),
                 );
             }
         } else if let Some(prev_idx) = state

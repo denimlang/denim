@@ -1,3 +1,4 @@
+// spec: CNT-12, EXP-10, TYP-14
 // expect: ok=5 one two
 enum E1 { Bad }
 enum E2 { Missing }

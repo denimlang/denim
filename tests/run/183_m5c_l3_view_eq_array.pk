@@ -1,0 +1,29 @@
+// spec: TYP-16
+// expect: true true false false true false false true true true true
+const PNG_MAGIC: [8]u8 = [137, 80, 78, 71, 13, 10, 26, 10]
+
+fn check_prefix(data: []u8, n: int, expected: [4]u8) -> bool {
+    if n < 0 || n > data.len {
+        return false
+    }
+    return data[0..n] == expected
+}
+
+fn main() {
+    data := [u8(137), 80, 78, 71, 13, 10, 26, 10, 0, 1]
+    bad := [u8(137), 80, 78, 71, 13, 10, 26, 99]
+    prefix := [u8(137), 80, 78, 71]
+
+    a := data[0..8] == PNG_MAGIC
+    b := PNG_MAGIC == data[0..8]
+    c := data[0..8] != PNG_MAGIC
+    d := data[0..8] == bad
+    e := bad != data[0..8]
+    f := data[0..4] == PNG_MAGIC
+    g := PNG_MAGIC == data[0..4]
+    h := data[0..4] != PNG_MAGIC
+    i := check_prefix(data, 4, prefix)
+    j := data[0..4] == [137, 80, 78, 71]
+    k := data[0..0] == []
+    print("{a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k}")
+}

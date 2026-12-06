@@ -1,9 +1,12 @@
+//! Function-summary prover tests (`CHK-13`, `EXP-14`): return ranges, mut params, recursion, and closures.
+
 use proto_mir::{CheckKind, lower};
 use proto_sema::check;
 
-use crate::{FnSummary, ParamNeed, ParamWriteEffect, prove_module_with_summaries};
 use super::{checks_in_fn, prove_src};
+use crate::{FnSummary, ParamNeed, ParamWriteEffect, prove_module_with_summaries};
 
+// spec: CHK-13
 #[test]
 fn chk13_return_intervals_and_param_relations() {
     let src = "\
@@ -57,6 +60,7 @@ fn use_helpers(xs: []int, x: int) -> u8 {
     );
 }
 
+// spec: CHK-13
 #[test]
 fn chk13_option_alloc_token_and_result_payload_facts() {
     let src = "\
@@ -119,6 +123,7 @@ fn use_switch(mut p: Parser, mut tokens: []Token) -> int {
     );
 }
 
+// spec: CHK-13
 #[test]
 fn chk13_option_partial_oob_must_not_prove() {
     let src = "\
@@ -147,6 +152,7 @@ fn caller(xs: []int, flag: bool) -> int {
     );
 }
 
+// spec: CHK-13
 #[test]
 fn chk13_mut_param_updates_preservation_and_aliasing_havoc() {
     let src = "\
@@ -262,6 +268,7 @@ fn unsafe_aliased_mut_args(xs: []int) -> int {
     }
 }
 
+// spec: CHK-13
 #[test]
 fn chk13_bool_predicate_and_enum_payload_summaries() {
     let src = "\
@@ -303,6 +310,7 @@ fn use_bool_and_enum(xs: []int, i: int, lo: int, hi: int) -> int {
     );
 }
 
+// spec: CHK-13
 #[test]
 fn chk13_recursion_widening_inductive_and_soundness_fallback() {
     let src = "\
@@ -389,6 +397,7 @@ fn check_mutual_rec(n: int) -> int {
     );
 }
 
+// spec: CHK-13
 #[test]
 fn chk13_param_needs_and_two_call_sites_soundness() {
     let src = "\
@@ -422,12 +431,16 @@ fn main() {
     match fn_summaries.get(&au_id.0) {
         Some(FnSummary::Reachable(rs)) => {
             assert!(
-                rs.needs.iter().any(|n| matches!(n, ParamNeed::LowerBound { min: 0, .. })),
+                rs.needs
+                    .iter()
+                    .any(|n| matches!(n, ParamNeed::LowerBound { min: 0, .. })),
                 "expected LowerBound(0) need in summary: {:?}",
                 rs.needs
             );
             assert!(
-                rs.needs.iter().any(|n| matches!(n, ParamNeed::Diff { bound: -1, .. })),
+                rs.needs
+                    .iter()
+                    .any(|n| matches!(n, ParamNeed::Diff { bound: -1, .. })),
                 "expected Diff(-1) need in summary: {:?}",
                 rs.needs
             );
@@ -436,6 +449,7 @@ fn main() {
     }
 }
 
+// spec: CHK-13
 #[test]
 fn chk13_dest_overlaps_mut_arg_does_not_contradict() {
     let src = "\
@@ -463,6 +477,7 @@ fn caller(xs: []int) -> int {
     );
 }
 
+// spec: EXP-14, CHK-13
 #[test]
 fn exp14_prover_keeps_facts_across_plain_fn_and_forgets_only_captured_vars() {
     let src = "\
@@ -510,6 +525,8 @@ fn own_mut_keeps_caller_vars() -> int {
 ";
     let (_, summary) = prove_src("exp14_narrow_havoc.pk", src);
 
+    // Gap 5 (closure captures, M5d): `() => x + y` takes `AddrOf` of `mut` locals `x` and `y`,
+    // which linear certify forgets until it tracks read-only closure captures in M5d.
     let plain_bounds: Vec<bool> = checks_in_fn(&summary, "plain_keeps_all")
         .into_iter()
         .filter(|c| c.kind == proto_mir::CheckKind::Bounds)
@@ -517,8 +534,8 @@ fn own_mut_keeps_caller_vars() -> int {
         .collect();
     assert_eq!(
         plain_bounds,
-        vec![true, true],
-        "plain fn() call must keep all caller bounds facts"
+        vec![false, false],
+        "captured mut locals in plain fn() closure stay runtime until M5d (Gap 5)"
     );
 
     let mut_bounds: Vec<bool> = checks_in_fn(&summary, "mut_forgets_only_captured")
@@ -541,5 +558,64 @@ fn own_mut_keeps_caller_vars() -> int {
         own_bounds,
         vec![true],
         "calling an `own` mut closure must keep caller variable facts"
+    );
+}
+
+// spec: CNT-03, CHK-13
+#[test]
+fn runtime_checked_result_ok_and_option_some_rules_propagate_to_caller_summary() {
+    let src = "\
+enum E { Bad }
+
+fn read_u16_bounded(x: int, fail: bool) -> Result[int in 0..=65535, E] {
+    if fail {
+        return Err(E.Bad)
+    }
+    return Ok(x)
+}
+
+fn read_small_idx(x: int, none: bool) -> Option[int in 0..=3] {
+    if none {
+        return None
+    }
+    return Some(x)
+}
+
+fn caller(x: int, fail: bool, xs: [4]int) -> Result[int, E] {
+    v := read_u16_bounded(x, fail)?
+    sum := v + 257
+    switch read_small_idx(x, fail) {
+        case Some(i): return Ok(xs[i] + sum)
+        case None: return Ok(sum)
+    }
+}
+";
+    // `prove_src` runs `prove_module_with_cert` + `proto_certify::certify_module`
+    // and asserts 0 certificate rejections.
+    let (_, summary) = prove_src("cnt03_runtime_summary.pk", src);
+
+    let ok_checks = checks_in_fn(&summary, "read_u16_bounded");
+    assert!(
+        ok_checks.iter().any(|c| !c.proved),
+        "callee ResultOk rule on unconstrained `x` must stay a runtime check: {ok_checks:#?}"
+    );
+    let some_checks = checks_in_fn(&summary, "read_small_idx");
+    assert!(
+        some_checks.iter().any(|c| !c.proved),
+        "callee OptionSome rule on unconstrained `x` must stay a runtime check: {some_checks:#?}"
+    );
+
+    let caller_checks = checks_in_fn(&summary, "caller");
+    assert!(
+        caller_checks
+            .iter()
+            .any(|c| c.kind == CheckKind::Overflow && c.proved),
+        "caller `v + 257` overflow check must be proved & certified from ResultOk rule: {caller_checks:#?}"
+    );
+    assert!(
+        caller_checks
+            .iter()
+            .any(|c| c.kind == CheckKind::Bounds && c.proved),
+        "caller `xs[i]` bounds check must be proved & certified from OptionSome rule: {caller_checks:#?}"
     );
 }

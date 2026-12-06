@@ -1,13 +1,16 @@
 //! ARC/destructor insertion, overwrite drops, and ghost / `test assert` erasure (`TYP-18`, `CNT-05`).
 
 mod alloc_none_ghosts;
+mod delete_checks;
 mod drops;
 mod ghosts;
 
 #[cfg(test)]
 mod tests;
 
-use proto_mir::{AssertOrigin, CheckFact, CheckKind, MirFn, MirModule, MirStmt, MirType, Terminator};
+use proto_mir::{
+    AssertOrigin, CheckFact, CheckKind, MirFn, MirModule, MirStmt, MirType, Terminator,
+};
 
 pub use alloc_none_ghosts::check_alloc_none_ghosts;
 
@@ -46,8 +49,11 @@ fn lower_fn(mir: &MirModule, fn_ret_types: &[MirType], f: &mut MirFn, opts: Lowe
         erase_test_asserts(f);
     }
 
-    // 2. Erase ghost locals only when no remaining unproved runtime assert depends on them.
+    // 2. Erase ghost locals only when no remaining uncertified runtime assert depends on them.
     ghosts::erase_proved_ghosts(f);
+
+    // 2b. Delete ONLY checks certified by `proto-certify` (`proved` alone deletes nothing).
+    delete_checks::delete_certified_checks(f);
 
     // 3. Lower `LiveEnd` to `Drop`, insert overwrite/discard drops, and strip loan markers.
     drops::lower_drops_and_loans(mir, fn_ret_types, f);

@@ -1,3 +1,4 @@
+// spec: CHK-13
 // expect: elem=30 plen=2
 fn in_bounds(xs: []int, i: int) -> bool {
     return i >= 0 && i < xs.len

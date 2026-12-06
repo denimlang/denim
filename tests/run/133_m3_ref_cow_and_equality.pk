@@ -1,3 +1,4 @@
+// spec: TYP-19, TYP-23
 // expect: eq=true same_diff=false same_clone=true
 // expect: cow_orig=10 cow_mut=99 cow_same=false
 // expect: unique_val=200 unique_same=true

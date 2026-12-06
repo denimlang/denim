@@ -37,9 +37,11 @@ use proto_syntax::Span;
 use proto_syntax::ast::{SourceFile, Visibility};
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirEnum, HirEnumVariant, HirModule, HirStruct};
+use crate::hir::{HirDistinct, HirEnum, HirEnumVariant, HirModule, HirStruct};
 use crate::std_lib::StdPkg;
-use crate::types::{ConstId, EnumId, FnId, GlobalId, StructId, Type, TypeOwner};
+use crate::types::{
+    ConstId, DistinctId, EnumId, FnId, GlobalId, IntKind, StructId, Type, TypeOwner,
+};
 
 pub use authority::{AllowedCaps, InferredCaps, PackageReport};
 use context::{ConstInfo, FnSigInfo, GlobalInfo, TypeDefInfo};
@@ -67,6 +69,7 @@ pub fn check(source: &str) -> CheckResult {
             module: HirModule {
                 structs: Vec::new(),
                 enums: Vec::new(),
+                distincts: Vec::new(),
                 consts: Vec::new(),
                 globals: Vec::new(),
                 functions: Vec::new(),
@@ -152,6 +155,9 @@ struct Checker<'a> {
     enum_names: Vec<String>,
     enum_defs: Vec<HirEnum>,
 
+    distinct_names: Vec<String>,
+    distinct_defs: Vec<HirDistinct>,
+
     type_map: HashMap<String, TypeDefInfo>,
 
     const_map: HashMap<String, ConstId>,
@@ -190,6 +196,8 @@ impl<'a> Checker<'a> {
             enum_map: HashMap::new(),
             enum_names: Vec::new(),
             enum_defs: Vec::new(),
+            distinct_names: Vec::new(),
+            distinct_defs: Vec::new(),
             type_map: HashMap::new(),
             const_map: HashMap::new(),
             const_infos: Vec::new(),
@@ -259,13 +267,38 @@ impl<'a> Checker<'a> {
     }
 
     fn type_name(&self, ty: &Type) -> String {
-        ty.display(&self.struct_names, &self.enum_names)
+        ty.display(&self.struct_names, &self.enum_names, &self.distinct_names)
+    }
+
+    /// Peels both transparent aliases and `distinct` wrappers to the concrete representation type.
+    pub(super) fn peel_distinct<'t>(&'t self, ty: &'t Type) -> &'t Type {
+        let peeled = ty.peel_alias();
+        if let Type::Distinct(did) = peeled
+            && let Some(d) = self.distinct_defs.get(did.0)
+        {
+            return d.repr_ty.peel_alias();
+        }
+        peeled
+    }
+
+    /// Returns the underlying `IntKind` for plain integers, aliases of integers, and `distinct` integers.
+    pub(super) fn underlying_int_kind(&self, ty: &Type) -> Option<IntKind> {
+        self.peel_distinct(ty).as_int()
+    }
+
+    /// Returns `Some(did)` if `ty` (after peeling transparent aliases) is a `distinct` type.
+    pub(super) fn distinct_id_of(&self, ty: &Type) -> Option<DistinctId> {
+        match ty.peel_alias() {
+            Type::Distinct(did) => Some(*did),
+            _ => None,
+        }
     }
 
     fn owner_type(owner: TypeOwner) -> Type {
         match owner {
             TypeOwner::Struct(sid) => Type::Struct(sid),
             TypeOwner::Enum(eid) => Type::Enum(eid),
+            TypeOwner::Distinct(did) => Type::Distinct(did),
         }
     }
 }

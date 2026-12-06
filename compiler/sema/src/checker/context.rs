@@ -6,10 +6,12 @@ use proto_syntax::Span;
 use proto_syntax::ast::{ConstDecl, ParamMode, Receiver, Visibility};
 
 use crate::hir::{ConstValue, HirCapture, HirLocal, HirReturnRule, HirRule};
-use crate::types::{ConstId, LocalId, StructId, Type, TypeOwner};
+use crate::types::{ConstId, DistinctId, LocalId, StructId, Type, TypeOwner};
 
 #[derive(Debug, Clone)]
 pub(super) struct TypeDefInfo {
+    pub(super) display_name: String,
+    pub(super) distinct_id: Option<DistinctId>,
     pub(super) base_ty: Type,
     pub(super) rule: Option<HirRule>,
     pub(super) elem_rule: Option<HirRule>,
@@ -78,7 +80,8 @@ pub(super) struct OuterLocalInfo {
     pub(super) origin: LocalOrigin,
 }
 
-pub(super) type PendingConsts<'a, 'b> = (&'b [(usize, ConstId, &'a ConstDecl)], &'b mut [EvalState]);
+pub(super) type PendingConsts<'a, 'b> =
+    (&'b [(usize, ConstId, &'a ConstDecl)], &'b mut [EvalState]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EvalState {
@@ -187,17 +190,15 @@ impl FnContext {
         self.scopes.last().and_then(|s| s.get(name).copied())
     }
 
-    pub(super) fn declare(
-        &mut self,
-        name: String,
-        mutable: bool,
-        ty: Type,
-        span: Span,
-    ) -> LocalId {
+    pub(super) fn declare(&mut self, name: String, mutable: bool, ty: Type, span: Span) -> LocalId {
         self.declare_with_mode(
             name,
             mutable,
-            if mutable { ParamMode::Mut } else { ParamMode::Read },
+            if mutable {
+                ParamMode::Mut
+            } else {
+                ParamMode::Read
+            },
             ty,
             span,
             LocalOrigin::Other,
@@ -215,7 +216,11 @@ impl FnContext {
         self.declare_with_mode(
             name,
             mutable,
-            if mutable { ParamMode::Mut } else { ParamMode::Read },
+            if mutable {
+                ParamMode::Mut
+            } else {
+                ParamMode::Read
+            },
             ty,
             span,
             origin,

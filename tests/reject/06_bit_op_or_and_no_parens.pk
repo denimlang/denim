@@ -1,4 +1,5 @@
-// error-line: 4
+// spec: EXP-02
+// error-line: 5
 // error-contains: parentheses required
 fn mix(a: u32, b: u32, c: u32) -> u32 {
     return a | b & c

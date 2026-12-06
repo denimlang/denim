@@ -1,4 +1,5 @@
-// error-line: 10
+// spec: CHK-08
+// error-line: 11
 // error-contains: cannot pass `a` as `mut` more than once in the same call
 fn swap(mut x: int, mut y: int) {
     tmp := x

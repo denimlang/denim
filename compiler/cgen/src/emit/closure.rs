@@ -164,7 +164,15 @@ impl Emitter<'_> {
         for (i, pty) in param_mir_tys.iter().enumerate() {
             let pname = format!("a_{i}");
             params.push((pname.clone(), self.lower_type(pty)));
-            call_args.push(CExpr::Ident(pname));
+            let pass_const_ptr = self.const_ptr_params[fid.0]
+                .get(i)
+                .copied()
+                .unwrap_or(false);
+            if pass_const_ptr {
+                call_args.push(CExpr::AddrOf(Box::new(CExpr::Ident(pname))));
+            } else {
+                call_args.push(CExpr::Ident(pname));
+            }
         }
         let call = CExpr::Call {
             callee: target_name,
@@ -212,7 +220,10 @@ fn build_closure_env_alloc_stmts(
                 ty: env_ptr_ty.clone(),
                 expr: Box::new(CExpr::Call {
                     callee: "proto_rt_a_alloc".to_string(),
-                    args: vec![CExpr::Ident("al".to_string()), CExpr::SizeOf(env_ty.clone())],
+                    args: vec![
+                        CExpr::Ident("al".to_string()),
+                        CExpr::SizeOf(env_ty.clone()),
+                    ],
                 }),
             }),
         });

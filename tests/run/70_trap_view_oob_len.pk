@@ -1,5 +1,6 @@
-// trap: 70_trap_view_oob_len.pk:4
-// trap-contains: array index out of bounds
+// spec: CHK-04
+// trap: 70_trap_view_oob_len.pk:5
+// trap-contains: is out of bounds for length
 fn at(xs: []int, idx: int) -> int {
     return xs[idx]
 }

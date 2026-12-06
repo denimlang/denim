@@ -1,4 +1,5 @@
-// error-line: 3
+// spec: STM-06
+// error-line: 4
 // error-contains: can reach the end without returning
 fn f(x: int) -> int {
     if x > 0 {

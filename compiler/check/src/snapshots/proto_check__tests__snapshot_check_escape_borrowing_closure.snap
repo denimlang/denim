@@ -3,7 +3,6 @@ source: compiler/check/src/tests.rs
 expression: rendered
 ---
 test.pk:3:5: cannot return a borrowing closure
-     3 │     return () => x + 1
-       │     ^^^^^^^^^^^^^^^^^^
-  note │ borrowing closures hold temporary references to local variables
+    3 │ return () => x + 1
+
   hint: write `own (...) => ...` to move its captures

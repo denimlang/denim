@@ -140,7 +140,8 @@ impl VariantFacts {
                 VariantState::Reachable(core) => {
                     let remapped = remap_core_payload_place(core, src_pk, dst_pk);
                     if !remapped.is_empty() {
-                        out.entries.insert(variant, VariantState::Reachable(remapped));
+                        out.entries
+                            .insert(variant, VariantState::Reachable(remapped));
                     }
                 }
             }
@@ -366,9 +367,7 @@ impl AbsState {
                     return false;
                 };
                 let loc = &env.func.locals[lid.0];
-                loc.is_temp
-                    && !live_locals.contains(&lid)
-                    && !env.addr_taken_locals.contains(&lid)
+                loc.is_temp && !live_locals.contains(&lid) && !env.addr_taken_locals.contains(&lid)
             };
             core.forget_matching(is_dead_temp);
             for bf in bools.values_mut() {
@@ -391,22 +390,12 @@ impl AbsState {
 
     #[must_use]
     pub fn join(&self, other: &Self, env: &FnEnv<'_>) -> Self {
-        self.combine(
-            other,
-            env,
-            |a, b| a.join(b, env),
-            |a, b| a.join(b, env),
-        )
+        self.combine(other, env, |a, b| a.join(b, env), |a, b| a.join(b, env))
     }
 
     #[must_use]
     pub fn widen(&self, next: &Self, env: &FnEnv<'_>) -> Self {
-        self.combine(
-            next,
-            env,
-            |a, b| a.widen(b, env),
-            |a, b| a.widen(b, env),
-        )
+        self.combine(next, env, |a, b| a.widen(b, env), |a, b| a.widen(b, env))
     }
 
     fn combine(

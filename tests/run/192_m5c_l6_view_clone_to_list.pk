@@ -1,0 +1,33 @@
+// spec: TYP-10, CAP-05
+// expect: 2 30 3 hi world
+use std.mem
+
+fn keep(own xs: [..]int) -> int {
+    mut s := 0
+    for x in xs {
+        s += x
+    }
+    return s
+}
+
+fn try_copy(v: []int) -> Result[[..]int, _] {
+    return v.try_clone()
+}
+
+fn main() {
+    arr := [10, 20, 30]
+    v := arr[0..2]
+    cloned := v.clone()
+    total := keep(arr[0..2].clone())
+    tried := try_copy(arr[..]) or [..]int{}
+
+    arena := mem.Arena.new(4096)
+    mut escaped := [..]string{}
+    with Alloc(arena) {
+        words := list("hi", "world")
+        wv := words[..]
+        escaped = wv.clone_in(mem.heap)
+    }
+
+    print("{cloned.len} {total} {tried.len} {escaped[0]} {escaped[1]}")
+}

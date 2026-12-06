@@ -1,3 +1,4 @@
+// spec: STM-13
 // expect: atom=0,5,12 wrap=0 flag=true
 // expect: lock_int=42 old_len=2 new_len=1
 mut COUNTER: Atomic[int] = Atomic.new(0)

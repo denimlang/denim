@@ -8,7 +8,7 @@ use crate::ir::{
     Rvalue, Terminator,
 };
 
-use super::{DeferScope, FnBuilder, lower_type};
+use super::{DeferScope, FnBuilder};
 
 struct PatternBindCtx<'a> {
     scrut_root: &'a Place,
@@ -25,8 +25,11 @@ impl FnBuilder<'_, '_> {
         let scrut_is_mut = sw.scrutinee_is_mut && !scrut_is_temp;
         let join_bb = self.new_block();
         let mut any_reaches_join = false;
+        let entry_dirty = self.dirty_structs.clone();
+        let mut join_dirty = std::collections::HashMap::new();
 
         for (idx, case) in sw.cases.iter().enumerate() {
+            self.dirty_structs = entry_dirty.clone();
             let is_last = idx + 1 == sw.cases.len();
             let (reached, next_bb) = if case.patterns.len() == 1 {
                 self.lower_single_pattern_case(
@@ -51,7 +54,10 @@ impl FnBuilder<'_, '_> {
                     hir_fn,
                 )
             };
-            any_reaches_join |= reached;
+            if reached {
+                any_reaches_join = true;
+                Self::merge_dirty_structs(&mut join_dirty, &self.dirty_structs);
+            }
             if let Some(nbb) = next_bb {
                 self.switch_to(nbb);
             } else {
@@ -60,6 +66,7 @@ impl FnBuilder<'_, '_> {
         }
 
         self.switch_to(join_bb);
+        self.dirty_structs = join_dirty;
         if !any_reaches_join {
             self.terminated = true;
         }
@@ -128,7 +135,11 @@ impl FnBuilder<'_, '_> {
         hir_fn: &HirFn,
     ) -> (bool, Option<BlockId>) {
         let body_bb = self.new_block();
-        let next_case_bb = if is_last { None } else { Some(self.new_block()) };
+        let next_case_bb = if is_last {
+            None
+        } else {
+            Some(self.new_block())
+        };
         let prealloc_ids =
             self.prealloc_pattern_bindings(&case.patterns[0], hir_fn, scrut_is_temp, scrut_is_mut);
 
@@ -275,7 +286,7 @@ impl FnBuilder<'_, '_> {
             HirPattern::Binding(lid) => {
                 if !self.hir_local_map.contains_key(lid) {
                     let info = &hir_fn.locals[lid.0];
-                    let base_ty = lower_type(&info.ty);
+                    let base_ty = self.lower_ty(&info.ty);
                     let by_ptr = !scrut_is_temp && scrut_is_mut && info.mutable;
                     let mir_ty = if by_ptr {
                         MirType::Ptr(Box::new(base_ty))
@@ -321,11 +332,15 @@ impl FnBuilder<'_, '_> {
 
     fn payload_type(&self, place_ty: &MirType, kind: PayloadKind, field_idx: usize) -> MirType {
         match (kind, place_ty) {
-            (PayloadKind::Enum { enum_id, variant_idx }, _) => {
-                self.enums[enum_id.0].variants[variant_idx].fields[field_idx]
-                    .ty
-                    .clone()
-            }
+            (
+                PayloadKind::Enum {
+                    enum_id,
+                    variant_idx,
+                },
+                _,
+            ) => self.enums[enum_id.0].variants[variant_idx].fields[field_idx]
+                .ty
+                .clone(),
             (PayloadKind::OptionSome, MirType::Option(inner)) => (**inner).clone(),
             (PayloadKind::ResultOk, MirType::Result { ok, .. }) => (**ok).clone(),
             (PayloadKind::ResultErr, MirType::Result { err, .. }) => (**err).clone(),
@@ -543,7 +558,8 @@ impl FnBuilder<'_, '_> {
     ) {
         let root_is_temp =
             matches!(ctx.scrut_root.base, PlaceBase::Local(id) if self.locals[id.0].is_temp);
-        let (mir_id, mir_ty, by_ptr, _) = self.resolve_pattern_binding_local(ctx, lid, root_is_temp);
+        let (mir_id, mir_ty, by_ptr, _) =
+            self.resolve_pattern_binding_local(ctx, lid, root_is_temp);
         bound_ids.push(mir_id);
         if by_ptr {
             self.emit_ref_cow_if_needed(place);
@@ -662,7 +678,7 @@ impl FnBuilder<'_, '_> {
         root_is_temp: bool,
     ) -> (MirLocalId, MirType, bool, MirType) {
         let info = &ctx.hir_fn.locals[lid.0];
-        let ty = lower_type(&info.ty);
+        let ty = self.lower_ty(&info.ty);
         let by_ptr = !root_is_temp && ctx.scrut_is_mut && info.mutable;
         let mir_ty = if by_ptr {
             MirType::Ptr(Box::new(ty.clone()))

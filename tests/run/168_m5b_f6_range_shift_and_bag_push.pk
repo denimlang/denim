@@ -1,0 +1,62 @@
+// spec: CNT-06
+// expect: 12..15
+// expect: 7..10
+// expect: 20..25
+// expect: 2,42
+pub struct Range {
+    pub lo: int
+    pub hi: int >= lo
+}
+
+fn fix_pair(mut a: int, mut b: int) {
+    if a > b {
+        t := a
+        a = b
+        b = t
+    }
+}
+
+impl Range {
+    pub fn shift(mut self, d: int) {
+        self.lo += d
+        self.hi += d
+    }
+
+    pub fn set_unordered(mut self, a: int, b: int) {
+        self.lo = a
+        self.hi = b
+        fix_pair(mut self.lo, mut self.hi)
+    }
+}
+
+pub struct Bag {
+    items: [..]int
+    count: int
+    assert(count == items.len)
+}
+
+impl Bag {
+    pub fn push_one(mut self, x: int) {
+        self.items.push(x)
+        self.count += 1
+    }
+
+    pub fn summary(self) -> string {
+        return "{self.count},{self.items[self.count - 1]}"
+    }
+}
+
+fn main() {
+    mut r := Range{ lo: 2, hi: 5 }
+    r.shift(10)
+    print("{r.lo}..{r.hi}")
+    r.shift(-5)
+    print("{r.lo}..{r.hi}")
+    r.set_unordered(25, 20)
+    print("{r.lo}..{r.hi}")
+
+    mut b := Bag{ items: [..]int{}, count: 0 }
+    b.push_one(10)
+    b.push_one(42)
+    print("{b.summary()}")
+}

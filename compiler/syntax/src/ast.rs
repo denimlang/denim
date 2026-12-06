@@ -67,11 +67,12 @@ pub enum Item {
     Test(TestDecl),
 }
 
-/// A top-level type alias / ruled type definition (`[pub] type Name = T [rule]`; `CNT-02`).
+/// A top-level type alias / distinct / ruled type definition (`[pub] type Name = [distinct] T [rule]`; `TYP-19`, `CNT-02`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeDecl {
     pub vis: Visibility,
     pub name: Ident,
+    pub is_distinct: bool,
     pub ty: TypeExpr,
     pub span: Span,
 }
@@ -222,10 +223,7 @@ pub enum TypeKind {
     /// A parameterized type (`Option[int]`, `Result[int, ParseError]`, `Result[void, string]`).
     Generic(Box<GenericType>),
     /// A fixed-size array type (`[4]int`, `[MAX_BITS + 1]u16`).
-    Array {
-        len: Box<Expr>,
-        elem: Box<TypeExpr>,
-    },
+    Array { len: Box<Expr>, elem: Box<TypeExpr> },
     /// A borrowed slice/view type (`[]int`, `[]u8`).
     View { elem: Box<TypeExpr> },
     /// A growable owned list type (`[..]int`, `[..]u8`).
@@ -336,10 +334,7 @@ pub enum StmtKind {
     /// Scoped context override: `with Kind(value) { ... }` (`STM-10`, `CAP-04`).
     WithContext(Box<WithContextStmt>),
     /// `assert(cond)` or `test assert(cond)` (`CNT-05` / M3).
-    Assert {
-        is_test: bool,
-        cond: Box<Expr>,
-    },
+    Assert { is_test: bool, cond: Box<Expr> },
     /// `return [expr]`
     Return(Option<Expr>),
     /// `break`
@@ -595,6 +590,10 @@ pub enum ExprKind {
         ty: TypeExpr,
         fields: Vec<FieldInit>,
     },
+    /// Explicit type conversion with a compound type target: `[..]int(own r)`, `[4]u8(a)` (`TYP-19`).
+    TypeConv(Box<TypeConvExpr>),
+    /// Explicit generic call: `list[u8](0x89, 0x50)`, `try_list[int](1, 2)` (`TYP-10`, `EXP-16`).
+    GenericCall(Box<GenericCallExpr>),
     /// `if cond then a else b` used as a value expression.
     If(Box<IfExpr>),
     /// `switch expr { case ...: expr ... }` used as an expression.
@@ -612,6 +611,21 @@ pub enum ExprKind {
     Weak(Box<Expr>),
     /// Arrow closure: `x => expr`, `(a, b) => { ... }`, `own (x) => ...` (`EXP-14`).
     Closure(Box<ClosureExpr>),
+}
+
+/// Explicit conversion with a non-identifier type target: `[..]int(own r)`, `[4]u8(a)` (`TYP-19`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeConvExpr {
+    pub ty: TypeExpr,
+    pub args: Vec<CallArg>,
+}
+
+/// Explicit generic call: `list[T](e0, ...)`, `try_list[T](e0, ...)` (`TYP-10`, `EXP-16`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenericCallExpr {
+    pub callee: Ident,
+    pub type_args: Vec<TypeExpr>,
+    pub args: Vec<CallArg>,
 }
 
 /// An arrow closure expression (`EXP-14`).
@@ -647,7 +661,10 @@ pub enum StringPart {
     Literal(String),
     Expr(Expr),
     /// Debug interpolation `{expr=}` (`LEX-12`): prints `<text> = <value>`.
-    DebugExpr { expr: Expr, text: String },
+    DebugExpr {
+        expr: Expr,
+        text: String,
+    },
 }
 
 /// One argument in a function or method call.

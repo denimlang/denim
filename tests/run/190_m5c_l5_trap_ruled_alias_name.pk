@@ -1,0 +1,15 @@
+// spec: TYP-19, CNT-02
+// trap: 190_m5c_l5_trap_ruled_alias_name.pk:9
+// trap-contains: rule failed: Percent in 0..=100
+use std.os
+
+type Percent = int in 0..=100
+
+fn make(x: int) -> Percent {
+    return x
+}
+
+fn main() {
+    p := make(os.args().len * 101)
+    print("{p}")
+}

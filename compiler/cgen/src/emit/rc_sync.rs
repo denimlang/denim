@@ -538,7 +538,10 @@ fn build_ref_try_new_body(
         CStmt::Return(Some(CExpr::CompoundLit {
             ty: res_c_ty.clone(),
             init: Box::new(CInit::StructFields(vec![
-                ("tag".to_string(), CInit::Expr(CExpr::IntLit(0, IntKind::U8))),
+                (
+                    "tag".to_string(),
+                    CInit::Expr(CExpr::IntLit(0, IntKind::U8)),
+                ),
                 (
                     "data".to_string(),
                     CInit::StructFields(vec![(

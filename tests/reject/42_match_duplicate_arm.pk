@@ -1,4 +1,5 @@
-// error-line: 11
+// spec: STM-07
+// error-line: 12
 // error-contains: unreachable switch case
 enum Color {
     Red

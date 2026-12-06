@@ -24,6 +24,7 @@ use crate::domain::{
 pub use apply::apply_call_summary;
 pub use effects::{build_entry_state, collect_param_needs_for_check, find_mutated_value_params};
 pub use extract::extract_fn_summary;
+pub use scc::CallScc;
 pub use scc::compute_call_sccs;
 
 /// Maximum number of relational difference edges kept in a single `SummaryFacts`.
@@ -288,10 +289,7 @@ impl SummaryFacts {
         let explicit = self.diffs.get(&(x.clone(), y.clone())).copied();
         let ix = self.interval_of(x, func, module);
         let iy = self.interval_of(y, func, module);
-        let from_iv = ix
-            .hi
-            .zip(iy.lo)
-            .and_then(|(xh, yl)| xh.checked_sub(yl));
+        let from_iv = ix.hi.zip(iy.lo).and_then(|(xh, yl)| xh.checked_sub(yl));
         match (explicit, from_iv) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (Some(a), None) | (None, Some(a)) => Some(a),
@@ -307,11 +305,7 @@ impl SummaryFacts {
         self.diseqs_const.contains(&(x.clone(), c))
     }
 
-    pub(super) fn collect_syms(
-        &self,
-        pred: impl Fn(&SumSym) -> bool,
-        out: &mut BTreeSet<SumSym>,
-    ) {
+    pub(super) fn collect_syms(&self, pred: impl Fn(&SumSym) -> bool, out: &mut BTreeSet<SumSym>) {
         for s in self.intervals.keys() {
             if pred(s) {
                 out.insert(s.clone());
@@ -504,10 +498,22 @@ fn opt_facts_subset(
 /// Parameter-only precondition inferred from an unproved safety check inside a function.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ParamNeed {
-    LowerBound { sym: SumSym, min: i128 },
-    UpperBound { sym: SumSym, max: i128 },
-    Diff { lhs: SumSym, rhs: SumSym, bound: i128 },
-    NonZero { sym: SumSym },
+    LowerBound {
+        sym: SumSym,
+        min: i128,
+    },
+    UpperBound {
+        sym: SumSym,
+        max: i128,
+    },
+    Diff {
+        lhs: SumSym,
+        rhs: SumSym,
+        bound: i128,
+    },
+    NonZero {
+        sym: SumSym,
+    },
 }
 
 /// Layer 1 summary of a reachable returning function.

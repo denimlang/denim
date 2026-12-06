@@ -1,3 +1,4 @@
+// spec: CAP-05, STM-10
 // expect: kept_call=7
 // expect: filled_len=3
 // expect: closure_count=2

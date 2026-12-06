@@ -1,8 +1,8 @@
 //! Type expression parsing.
 
 use crate::ast::{
-    BinaryOp, ExprKind, FnType, FnTypeParam, GenericType, ParamMode, QualifiedType, TypeExpr,
-    TypeKind, TypeRule, TypeRuleKind,
+    BinaryOp, ExprKind, FnType, FnTypeParam, GenericType, Ident, ParamMode, QualifiedType,
+    TypeExpr, TypeKind, TypeRule, TypeRuleKind,
 };
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
@@ -33,9 +33,7 @@ impl Parser<'_> {
                     self.parse_list_or_array_type(lbracket)
                 }
             }
-            TokenKind::Ident(_)
-                if !matches!(self.peek_kind(), TokenKind::Ident(s) if (s == "ref" || s == "weak") && can_start_type(self.peek_kind_at(1))) =>
-            {
+            TokenKind::Ident(_) if !matches!(self.peek_kind(), TokenKind::Ident(s) if (s == "ref" || s == "weak") && can_start_type(self.peek_kind_at(1))) => {
                 self.parse_named_or_generic_type()
             }
             _ => self.parse_special_type(),
@@ -73,8 +71,11 @@ impl Parser<'_> {
                 };
             }
             self.push_error(
-                SyntaxError::new("expected a bounded range after `in` in type rule", rule_span)
-                    .with_fix("write `in lo..hi` or `in lo..=hi`"),
+                SyntaxError::new(
+                    "expected a bounded range after `in` in type rule",
+                    rule_span,
+                )
+                .with_fix("write `in lo..hi` or `in lo..=hi`"),
             );
             return ty;
         }
@@ -177,6 +178,20 @@ impl Parser<'_> {
             }
             TokenKind::LParen => {
                 let lparen = self.advance_span();
+                if let Some(rparen) = self.eat_span(&TokenKind::RParen) {
+                    let unit_span = Span::new(lparen.start, rparen.end);
+                    self.push_error(
+                        SyntaxError::new("the empty type is written `void`, not `()`", unit_span)
+                            .with_code_fix(unit_span, "void"),
+                    );
+                    return Some(TypeExpr {
+                        kind: TypeKind::Named(Ident {
+                            name: "void".to_string(),
+                            span: unit_span,
+                        }),
+                        span: unit_span,
+                    });
+                }
                 let mut end = lparen.end;
                 while !self.at(&TokenKind::RParen)
                     && !self.at_eof()
@@ -259,10 +274,14 @@ impl Parser<'_> {
             lparen,
             "function type opened here",
         )?;
-        let (return_type, end) = if self.eat_span(&TokenKind::Arrow).is_some() {
-            let ret = self.parse_type()?;
-            let e = ret.span.end;
-            (Some(ret), e)
+        let (return_type, end) = if let Some(arrow) = self.eat_span(&TokenKind::Arrow) {
+            if let Some(unit_end) = self.try_eat_unit_return_type(arrow) {
+                (None, unit_end)
+            } else {
+                let ret = self.parse_type()?;
+                let e = ret.span.end;
+                (Some(ret), e)
+            }
         } else {
             (None, rparen.end)
         };
@@ -288,6 +307,30 @@ impl Parser<'_> {
             });
         }
         if let Some(lbracket) = self.eat_span(&TokenKind::LBracket) {
+            if ident.name == "Option"
+                && matches!(self.peek_kind(), TokenKind::LParen)
+                && matches!(self.peek_kind_at(1), TokenKind::RParen)
+                && matches!(self.peek_kind_at(2), TokenKind::RBracket)
+            {
+                let _ = self.advance_span();
+                let _ = self.advance_span();
+                let rb = self.advance_span();
+                let full_span = Span::new(ident.span.start, rb.end);
+                self.push_error(
+                    SyntaxError::new(
+                        "`Option[()]` can only say \"present or not\"; use `bool`",
+                        full_span,
+                    )
+                    .with_code_fix(full_span, "bool"),
+                );
+                return Some(TypeExpr {
+                    kind: TypeKind::Named(Ident {
+                        name: "bool".to_string(),
+                        span: full_span,
+                    }),
+                    span: full_span,
+                });
+            }
             let mut args = Vec::new();
             let mut arg_err = false;
             while !self.at(&TokenKind::RBracket)
@@ -337,6 +380,88 @@ impl Parser<'_> {
                 kind: TypeKind::Named(ident),
                 span,
             })
+        }
+    }
+
+    /// Diagnoses a Rust-style `-> ()` empty return type and offers a code fix removing it.
+    pub(super) fn try_eat_unit_return_type(&mut self, arrow: Span) -> Option<usize> {
+        if !matches!(self.peek_kind(), TokenKind::LParen)
+            || !matches!(self.peek_kind_at(1), TokenKind::RParen)
+        {
+            return None;
+        }
+        let _lp = self.advance_span();
+        let rp = self.advance_span();
+        let ret_span = Span::new(arrow.start, rp.end);
+        let fix_start = self.source[..arrow.start].trim_end_matches(' ').len();
+        self.push_error(
+            SyntaxError::new("functions that return nothing omit `-> ()`", ret_span)
+                .with_code_fix(Span::new(fix_start, rp.end), ""),
+        );
+        Some(rp.end)
+    }
+
+    /// Replaces the `Option[()]` -> `bool` code fix with a plain hint when the body uses `None` or
+    /// `Some(...)`, since replacing only the return type would leave the body invalid. Also
+    /// suppresses redundant `` `()` is not a value here `` errors on `Some(())` in that body.
+    pub(super) fn downgrade_option_unit_fix_if_body_uses_option(
+        &mut self,
+        ret_err_start: usize,
+        body_tok_start: usize,
+        body_tok_end: usize,
+    ) {
+        let end = body_tok_end.min(self.tokens.len());
+        let start = body_tok_start.min(end);
+        let mut body_uses_option = false;
+        let mut some_unit_spans = Vec::new();
+        for (i, tok) in self.tokens[start..end].iter().enumerate() {
+            let abs = start + i;
+            match &tok.kind {
+                TokenKind::Ident(s) if s == "None" => body_uses_option = true,
+                TokenKind::Ident(s) if s == "Some" => {
+                    if matches!(
+                        self.tokens.get(abs + 1).map(|t| &t.kind),
+                        Some(TokenKind::LParen)
+                    ) {
+                        body_uses_option = true;
+                        if let (Some(inner_lp), Some(inner_rp), Some(outer_rp)) = (
+                            self.tokens.get(abs + 2),
+                            self.tokens.get(abs + 3),
+                            self.tokens.get(abs + 4),
+                        ) && matches!(inner_lp.kind, TokenKind::LParen)
+                            && matches!(inner_rp.kind, TokenKind::RParen)
+                            && matches!(outer_rp.kind, TokenKind::RParen)
+                        {
+                            some_unit_spans.push(Span::new(inner_lp.span.start, inner_rp.span.end));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !body_uses_option {
+            return;
+        }
+        let err_start = ret_err_start.min(self.errors.len());
+        let mut option_unit_fired = false;
+        for err in &mut self.errors[err_start..] {
+            if err.message == "`Option[()]` can only say \"present or not\"; use `bool`" {
+                option_unit_fired = true;
+                err.fix = None;
+                err.hint = Some(
+                    "change the return type to `bool` and return `true` or `false`".to_string(),
+                );
+            }
+        }
+        if option_unit_fired && !some_unit_spans.is_empty() {
+            let mut idx = 0usize;
+            self.errors.retain(|err| {
+                let keep = idx < err_start
+                    || err.message != "`()` is not a value here"
+                    || !some_unit_spans.contains(&err.span);
+                idx += 1;
+                keep
+            });
         }
     }
 }

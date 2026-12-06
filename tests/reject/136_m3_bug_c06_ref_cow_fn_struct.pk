@@ -1,4 +1,5 @@
-// error-line: 12
+// spec: EXP-14, TYP-19
+// error-line: 13
 // error-contains: copy-on-write
 struct Runner {
     id: int

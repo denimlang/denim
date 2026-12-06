@@ -1,3 +1,4 @@
+// spec: LEX-12
 // expect: plain=hi 7 true fs.Error.NotFound
 // expect: p.pos = Point{x: 1, y: 2}
 // expect: s = Shape.Rect(w: 3, h: 4)

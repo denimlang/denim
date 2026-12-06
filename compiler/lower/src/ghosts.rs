@@ -128,8 +128,10 @@ fn collect_stmt_liveness(
     deps: &mut Vec<(MirLocalId, HashSet<MirLocalId>)>,
 ) {
     match stmt {
-        MirStmt::Check { fact, proved, .. } => {
-            if !*proved {
+        MirStmt::Check {
+            fact, certified, ..
+        } => {
+            if !*certified {
                 collect_fact_locals(fact, runtime_live);
             }
         }
@@ -240,7 +242,6 @@ fn strip_erased_ghost_stmts(
     erasable: &HashSet<MirLocalId>,
     erased_ghost_lines: &HashSet<u32>,
 ) {
-
     for bb in &mut f.blocks {
         bb.stmts.retain(|stmt| match stmt {
             MirStmt::Assign { place, .. } | MirStmt::Drop { place, .. }
@@ -324,8 +325,16 @@ fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
         | Rvalue::LockGet { place, .. } => collect_place_locals(place, out),
         Rvalue::ListTryPush { place, value, .. }
         | Rvalue::LockReplace { place, value, .. }
-        | Rvalue::CloneIn { place, alloc: value, .. }
-        | Rvalue::TryCloneIn { place, alloc: value, .. } => {
+        | Rvalue::CloneIn {
+            place,
+            alloc: value,
+            ..
+        }
+        | Rvalue::TryCloneIn {
+            place,
+            alloc: value,
+            ..
+        } => {
             collect_place_locals(place, out);
             collect_operand_locals(value, out);
         }
@@ -351,6 +360,8 @@ fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
         }
         Rvalue::EnumLit { args, .. }
         | Rvalue::ArrayLit { elems: args, .. }
+        | Rvalue::ListLit { elems: args, .. }
+        | Rvalue::TryListLit { elems: args, .. }
         | Rvalue::StdIntrinsic { args, .. } => {
             for op in args {
                 collect_operand_locals(op, out);

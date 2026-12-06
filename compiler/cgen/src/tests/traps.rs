@@ -1,3 +1,5 @@
+//! End-to-end runtime trap tests for overflow, bounds, division by zero, shifts, `panic`, and conversions.
+
 use super::{build_and_run_c, compile_to_c, compile_to_c_proved};
 
 #[test]
@@ -18,7 +20,7 @@ fn main() {
         assert!(!out.status.success(), "expected runtime i32 overflow trap");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("overflow_i32.pk:2: trap: integer overflow"),
+            stderr.contains("overflow_i32.pk:2: trap: 2147483647 + 1 overflows i32"),
             "unexpected stderr: {stderr}"
         );
     }
@@ -42,7 +44,7 @@ fn main() {
         assert!(!out.status.success(), "expected runtime int overflow trap");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("overflow_int.pk:2: trap: integer overflow"),
+            stderr.contains("overflow_int.pk:2: trap:") && stderr.contains("overflows int"),
             "unexpected stderr: {stderr}"
         );
     }
@@ -91,7 +93,7 @@ fn main() {
     assert!(!out.status.success(), "expected runtime bounds trap");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("bounds.pk:2: trap: array index out of bounds"),
+        stderr.contains("bounds.pk:2: trap: index 3 is out of bounds for length 3"),
         "unexpected stderr: {stderr}"
     );
 }
@@ -136,10 +138,13 @@ fn main() {
     let Some(out) = build_and_run_c("trap-shl-u8", &c) else {
         return;
     };
-    assert!(!out.status.success(), "expected runtime u8 shift overflow trap");
+    assert!(
+        !out.status.success(),
+        "expected runtime u8 shift overflow trap"
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("shl_u8.pk:2: trap: integer overflow"),
+        stderr.contains("shl_u8.pk:2: trap: 200 << 1 overflows u8"),
         "unexpected stderr: {stderr}"
     );
 }
@@ -158,10 +163,13 @@ fn main() {
 ";
     let c_i32 = compile_to_c("shl_i32.pk", src_i32);
     if let Some(out) = build_and_run_c("trap-shl-i32", &c_i32) {
-        assert!(!out.status.success(), "expected runtime i32 shift overflow trap");
+        assert!(
+            !out.status.success(),
+            "expected runtime i32 shift overflow trap"
+        );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("shl_i32.pk:2: trap: integer overflow"),
+            stderr.contains("shl_i32.pk:2: trap: 1 << 31 overflows i32"),
             "unexpected stderr: {stderr}"
         );
     }
@@ -182,10 +190,13 @@ fn main() {
 ";
     let c_int = compile_to_c("shl_int.pk", src_int);
     if let Some(out) = build_and_run_c("trap-shl-int", &c_int) {
-        assert!(!out.status.success(), "expected runtime int shift overflow trap");
+        assert!(
+            !out.status.success(),
+            "expected runtime int shift overflow trap"
+        );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("shl_int.pk:2: trap: integer overflow"),
+            stderr.contains("shl_int.pk:2: trap: 1 << ") && stderr.contains("overflows int"),
             "unexpected stderr: {stderr}"
         );
     }
@@ -331,7 +342,9 @@ fn main() {
             assert!(!out.status.success(), "expected int->i32 conversion trap");
             let stderr = String::from_utf8_lossy(&out.stderr);
             assert!(
-                stderr.contains("int_to_i32_trap.pk:2: trap: integer conversion out of range"),
+                stderr.contains(
+                    "int_to_i32_trap.pk:2: trap: integer conversion 2147483657 is out of range for i32"
+                ),
                 "unexpected stderr: {stderr}"
             );
         }
@@ -466,7 +479,7 @@ fn main() {
     print(\"{bad(arr, 3)}\")
 }
 ",
-            "trap: slice bounds out of range",
+            "trap: slice bounds 0..=3 out of range for length 3",
         ),
     ];
 
@@ -631,7 +644,7 @@ fn main() {
     assert!(!trap_out.status.success(), "expected overflow trap");
     let stderr = String::from_utf8_lossy(&trap_out.stderr);
     assert!(
-        stderr.contains("fallback_trap.pk:2: trap: integer overflow"),
+        stderr.contains("fallback_trap.pk:2: trap: 100000 * 100000 overflows i32"),
         "unexpected trap stderr:\n{stderr}"
     );
 }

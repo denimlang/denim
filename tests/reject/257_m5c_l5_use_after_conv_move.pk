@@ -1,0 +1,15 @@
+// spec: TYP-19, TYP-18
+// error-line: 14
+// error-contains: moved
+type Row = distinct [..]int
+
+fn keep(own xs: [..]int) -> int {
+    return xs.len
+}
+
+fn main() {
+    mut r := Row([..]int{})
+    r.push(1)
+    _ := keep([..]int(own r))
+    print("{r.len}")
+}

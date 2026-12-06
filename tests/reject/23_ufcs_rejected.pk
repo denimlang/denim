@@ -1,4 +1,5 @@
-// error-line: 11
+// spec: TYP-11
+// error-line: 12
 // error-contains: has no method `double`, but a function `double(...)` exists
 struct Point { x: int }
 

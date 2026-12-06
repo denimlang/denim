@@ -1,3 +1,4 @@
+// spec: EXP-10
 // expect: ok=13 e1=1 e2=2
 enum StepErr {
     Stage1

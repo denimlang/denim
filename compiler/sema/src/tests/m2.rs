@@ -1,3 +1,5 @@
+//! Semantic checks for M2 enums, `switch` exhaustiveness, `?`/`or`, and unused `Result` diagnostics.
+
 use super::{check_ok, check_single_error};
 
 #[test]
@@ -99,11 +101,14 @@ fn f(s: Shape) -> int {
 ",
     );
     assert!(
-        err_enum.contains("`switch` does not cover all cases: missing `Shape.Point`, `Shape.Rect(_, _)`"),
+        err_enum.contains(
+            "`switch` does not cover all cases: missing `Shape.Point`, `Shape.Rect(_, _)`"
+        ),
         "unexpected error:\n{err_enum}"
     );
     assert!(
-        err_enum.contains("  hint: add `case Shape.Point:`, `case Shape.Rect(_, _):`, or `default:`"),
+        err_enum
+            .contains("  hint: add `case Shape.Point:`, `case Shape.Rect(_, _):`, or `default:`"),
         "missing concrete case stubs:\n{err_enum}"
     );
 
@@ -211,7 +216,8 @@ fn f(opt: Option[int]) -> int {
 ",
     );
     assert!(
-        err_no_leave.contains("`or` block must leave with `return`, `break`, `continue`, or `panic`"),
+        err_no_leave
+            .contains("`or` block must leave with `return`, `break`, `continue`, or `panic`"),
         "unexpected error:\n{err_no_leave}"
     );
 

@@ -1,5 +1,8 @@
+//! Constant-evaluation and compile-time bounds, overflow, shift, and division-by-zero tests for `proto-sema`.
+
 use super::{check_ok, check_single_error};
 
+// spec: CHK-10, CHK-01, TYP-01
 #[test]
 fn rejects_constant_overflow_and_int_above_32_bits() {
     // Literal above 2^31 - 1 as `int` -> suggests `i64`
@@ -8,10 +11,10 @@ fn rejects_constant_overflow_and_int_above_32_bits() {
         rendered,
         "\
 test.pk:2:10: `2147483648` does not fit in `int` (-2147483648..=2147483647)
-     2 │     x := 2147483648
-       │          ^^^^^^^^^^
-  note │ `int` is only guaranteed to be 32 bits
-  hint: write `i64(2147483648)`
+    2 │ x := 2147483648
+      │      ──────────
+
+  hint: `int` is only guaranteed to be 32 bits; write `i64(2147483648)`
 "
     );
 
@@ -21,17 +24,15 @@ test.pk:2:10: `2147483648` does not fit in `int` (-2147483648..=2147483647)
         sum_overflow,
         "\
 test.pk:1:13: constant overflows `int` (-2147483648..=2147483647)
-     1 │ const BIG = 2000000000 + 2000000000
-       │             ^^^^^^^^^^^^^^^^^^^^^^^
-  note │ `int` is only guaranteed to be 32 bits
-  hint: use `i64`
+    1 │ const BIG = 2000000000 + 2000000000
+      │             ───────────────────────
+
+  hint: `int` is only guaranteed to be 32 bits; use `i64`
 "
     );
 
     // Constant overflow on fixed-width `u8`, unary `-` on `i8::MIN`, constant conversion, and `1 << 31` on `int`
-    assert!(
-        check_single_error("const BAD: u8 = 200 + 100\n").contains("constant overflows `u8`")
-    );
+    assert!(check_single_error("const BAD: u8 = 200 + 100\n").contains("constant overflows `u8`"));
     assert!(
         check_single_error("const MIN: i8 = -128\nfn f() -> i8 {\n    return -MIN\n}\n")
             .contains("constant overflows `i8`")
@@ -40,9 +41,7 @@ test.pk:1:13: constant overflows `int` (-2147483648..=2147483647)
         check_single_error("const BIG = 300\nfn f() -> u8 {\n    return u8(BIG)\n}\n")
             .contains("`300` does not fit in `u8`")
     );
-    assert!(
-        check_single_error("fn f() -> int {\n    return 1 << 31\n}\n").contains("  hint: use `i64`")
-    );
+    assert!(check_single_error("fn f() -> int {\n    return 1 << 31\n}\n").contains("use `i64`"));
 
     // Positive boundaries: 32-bit int extremes, i64 above 2^31 - 1, wrapping w8 constant rollover, u32(1) << 31
     let ok_src = "\
@@ -63,6 +62,7 @@ fn main() {
     let _ = check_ok(ok_src);
 }
 
+// spec: CHK-10, CHK-03
 #[test]
 fn rejects_constant_shift_counts_out_of_range() {
     let rendered = check_single_error("fn f(x: int) -> int {\n    return x << 32\n}\n");
@@ -70,10 +70,10 @@ fn rejects_constant_shift_counts_out_of_range() {
         rendered,
         "\
 test.pk:2:17: shift count `32` is too large for `int` (32 bits)
-     2 │     return x << 32
-       │                 ^^
-  note │ `int` is only guaranteed to be 32 bits
-  hint: use a shift count in `0..32`, or use `i64`
+    2 │ return x << 32
+      │             ──
+
+  hint: `int` is only guaranteed to be 32 bits; use a shift count in `0..32`, or use `i64`
 "
     );
 
@@ -106,6 +106,7 @@ fn ok(b: u8, x: int, y: i64) {
     );
 }
 
+// spec: CHK-10, CHK-02
 #[test]
 fn rejects_division_or_remainder_by_constant_zero() {
     let rendered = check_single_error("fn f(x: int) -> int {\n    return x / 0\n}\n");
@@ -113,8 +114,9 @@ fn rejects_division_or_remainder_by_constant_zero() {
         rendered,
         "\
 test.pk:2:16: division by zero
-     2 │     return x / 0
-       │                ^
+    2 │ return x / 0
+      │            ─
+
   hint: use a non-zero divisor
 "
     );
@@ -131,14 +133,13 @@ test.pk:2:16: division by zero
         check_single_error("const Z = 0\nfn f(x: int) -> int {\n    return x % Z\n}\n")
             .contains("remainder by zero")
     );
-    assert!(
-        check_single_error("fn f(mut x: int) {\n    x /= 0\n}\n").contains("division by zero")
-    );
+    assert!(check_single_error("fn f(mut x: int) {\n    x /= 0\n}\n").contains("division by zero"));
     assert!(
         check_single_error("fn f(mut x: int) {\n    x %= 0\n}\n").contains("remainder by zero")
     );
 }
 
+// spec: CHK-10, CHK-04, CHK-05
 #[test]
 fn rejects_constant_index_and_slice_out_of_fixed_array_bounds() {
     let rendered =
@@ -147,8 +148,9 @@ fn rejects_constant_index_and_slice_out_of_fixed_array_bounds() {
         rendered,
         "\
 test.pk:3:14: index `3` is past the end of this array (length 3)
-     3 │     return a[3]
-       │              ^
+    3 │ return a[3]
+      │          ─
+
   hint: use an index in `0..3`
 "
     );
@@ -198,8 +200,8 @@ fn rejects_unused_expression_statements() {
         rendered,
         "\
 test.pk:2:5: this value is computed and never used
-     2 │     1 + 2
-       │     ^^^^^
+    2 │ 1 + 2
+
   hint: bind it with `_ := 1 + 2` or remove it
 "
     );

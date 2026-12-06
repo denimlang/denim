@@ -11,6 +11,10 @@ use super::Checker;
 use super::context::{FnContext, ParamSig};
 use super::expr::hir_error;
 
+fn is_clone_method(name: &str) -> bool {
+    matches!(name, "clone" | "try_clone" | "clone_in" | "try_clone_in")
+}
+
 impl<'a> Checker<'a> {
     pub(super) fn check_method_call(
         &mut self,
@@ -31,48 +35,37 @@ impl<'a> Checker<'a> {
 
         let hir_recv = self.check_expr(receiver, None, ctx);
         if hir_recv.ty.is_error() {
+            self.mark_call_args_used(args, ctx);
             return hir_error(span);
         }
 
-        match &hir_recv.ty {
+        let err_before = self.errors.len();
+        let res = match hir_recv.ty.peel_alias().clone() {
             Type::String => self.check_string_method_call(hir_recv, method, args, span, ctx),
             Type::List(elem) => {
-                let elem_ty = (**elem).clone();
-                self.check_list_method_call(hir_recv, elem_ty, method, args, span, ctx)
+                self.check_list_method_call(hir_recv, *elem, method, args, span, ctx)
             }
             Type::Ref(inner) => {
-                let inner_ty = (**inner).clone();
-                self.check_ref_method_call(
-                    hir_recv,
-                    inner_ty,
-                    receiver.span,
-                    method,
-                    args,
-                    span,
-                    ctx,
-                )
+                self.check_ref_method_call(hir_recv, *inner, receiver.span, method, args, span, ctx)
             }
             Type::Weak(inner) => {
-                let inner_ty = (**inner).clone();
-                self.check_weak_method_call(hir_recv, inner_ty, method, args, span, ctx)
+                self.check_weak_method_call(hir_recv, *inner, method, args, span, ctx)
             }
             Type::Atomic(inner) => {
-                let inner_ty = (**inner).clone();
-                self.check_atomic_method_call(hir_recv, inner_ty, method, args, span, ctx)
+                self.check_atomic_method_call(hir_recv, *inner, method, args, span, ctx)
             }
             Type::Lock(inner) => {
-                let inner_ty = (**inner).clone();
-                self.check_lock_method_call(hir_recv, inner_ty, method, args, span, ctx)
+                self.check_lock_method_call(hir_recv, *inner, method, args, span, ctx)
             }
             Type::Struct(sid) => {
-                let owner = TypeOwner::Struct(*sid);
-                if matches!(method.name.as_str(), "clone" | "try_clone" | "clone_in" | "try_clone_in")
+                let owner = TypeOwner::Struct(sid);
+                if is_clone_method(&method.name)
                     && !self.method_map.contains_key(&(owner, method.name.clone()))
                 {
                     return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
                 }
                 if let Some(fmt_write) =
-                    self.try_check_stream_write_fmt(*sid, &hir_recv, method, args, span, ctx)
+                    self.try_check_stream_write_fmt(sid, &hir_recv, method, args, span, ctx)
                 {
                     return fmt_write;
                 }
@@ -89,8 +82,8 @@ impl<'a> Checker<'a> {
                 )
             }
             Type::Enum(eid) => {
-                let owner = TypeOwner::Enum(*eid);
-                if matches!(method.name.as_str(), "clone" | "try_clone" | "clone_in" | "try_clone_in")
+                let owner = TypeOwner::Enum(eid);
+                if is_clone_method(&method.name)
                     && !self.method_map.contains_key(&(owner, method.name.clone()))
                 {
                     return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
@@ -107,11 +100,72 @@ impl<'a> Checker<'a> {
                     ctx,
                 )
             }
+            Type::Distinct(did) => self.check_distinct_method_call(
+                did,
+                hir_recv,
+                receiver.span,
+                method,
+                args,
+                span,
+                ctx,
+            ),
             _ => {
-                if matches!(method.name.as_str(), "clone" | "try_clone" | "clone_in" | "try_clone_in") {
+                if is_clone_method(&method.name) {
                     return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
                 }
+                self.mark_call_args_used(args, ctx);
                 self.report_missing_method(&hir_recv, receiver.span, method, args);
+                hir_error(span)
+            }
+        };
+        self.maybe_annotate_hidden_pkg(err_before, receiver, method.span, "has no method", ctx);
+        res
+    }
+
+    /// Dispatches methods on a `distinct` type (`TYP-19`): own `impl` methods first, then
+    /// built-in methods of the underlying representation (never `impl` methods of a user base).
+    #[allow(clippy::too_many_arguments)]
+    fn check_distinct_method_call(
+        &mut self,
+        did: crate::types::DistinctId,
+        hir_recv: HirExpr,
+        recv_span: Span,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let owner = TypeOwner::Distinct(did);
+        if self.method_map.contains_key(&(owner, method.name.clone())) {
+            let dname = self.distinct_names[did.0].clone();
+            return self.check_owner_method_call(
+                owner, &dname, hir_recv, recv_span, method, args, span, ctx,
+            );
+        }
+        let repr = self.distinct_defs[did.0].repr_ty.clone();
+        match repr {
+            Type::String => self.check_string_method_call(hir_recv, method, args, span, ctx),
+            Type::List(elem) => {
+                self.check_list_method_call(hir_recv, *elem, method, args, span, ctx)
+            }
+            Type::Ref(inner) => {
+                self.check_ref_method_call(hir_recv, *inner, recv_span, method, args, span, ctx)
+            }
+            Type::Weak(inner) => {
+                self.check_weak_method_call(hir_recv, *inner, method, args, span, ctx)
+            }
+            Type::Atomic(inner) => {
+                self.check_atomic_method_call(hir_recv, *inner, method, args, span, ctx)
+            }
+            Type::Lock(inner) => {
+                self.check_lock_method_call(hir_recv, *inner, method, args, span, ctx)
+            }
+            _ => {
+                if is_clone_method(&method.name) {
+                    return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
+                }
+                self.mark_call_args_used(args, ctx);
+                self.report_missing_method(&hir_recv, recv_span, method, args);
                 hir_error(span)
             }
         }
@@ -195,6 +249,11 @@ impl<'a> Checker<'a> {
         }
         if let Some(exports) = self.pkg_exports.get(&pkg_ident.name).cloned() {
             self.mark_pkg_used(&pkg_ident.name);
+            if !exports.fns.contains_key(&method.name)
+                && let Some(td) = exports.types.get(&method.name)
+            {
+                return Some(self.check_type_def_conversion(&method.name, td, args, span, ctx));
+            }
             let Some(&fid) = exports.fns.get(&method.name) else {
                 if exports.private_names.contains(&method.name) {
                     self.errors.push(
@@ -215,12 +274,16 @@ impl<'a> Checker<'a> {
                     };
                     self.errors.push(
                         SemaError::new(
-                            format!("package `{}` has no function `{}`", pkg_ident.name, method.name),
+                            format!(
+                                "package `{}` has no function `{}`",
+                                pkg_ident.name, method.name
+                            ),
                             method.span,
                         )
                         .with_fix(format!("check the functions exported by `{pkg_label}`")),
                     );
                 }
+                self.mark_call_args_used(args, ctx);
                 return Some(hir_error(span));
             };
             let sig = self.fn_sigs[fid.0].clone();
@@ -235,6 +298,7 @@ impl<'a> Checker<'a> {
             });
         }
         if self.report_unimported_pkg(&pkg_ident.name, pkg_ident.span) {
+            self.mark_call_args_used(args, ctx);
             return Some(hir_error(span));
         }
         None
@@ -290,6 +354,38 @@ impl<'a> Checker<'a> {
                     ctx,
                 ));
             }
+            if let Some(td) = exports.types.get(&type_ident.name) {
+                let target_owner = if let Some(did) = td.distinct_id {
+                    Some(TypeOwner::Distinct(did))
+                } else {
+                    match td.base_ty.peel_alias() {
+                        Type::Struct(sid) => Some(TypeOwner::Struct(*sid)),
+                        Type::Enum(eid) => Some(TypeOwner::Enum(*eid)),
+                        Type::Distinct(did) => Some(TypeOwner::Distinct(*did)),
+                        _ => None,
+                    }
+                };
+                if let Some(TypeOwner::Enum(eid)) = target_owner
+                    && let Some(v_idx) = self.enum_defs[eid.0]
+                        .variants
+                        .iter()
+                        .position(|v| v.name == method.name)
+                {
+                    return Some(self.check_enum_variant_ctor(eid, v_idx, args, span, ctx));
+                }
+                if let Some(owner) = target_owner
+                    && let Some(&fid) = self.method_map.get(&(owner, method.name.clone()))
+                {
+                    return Some(self.check_associated_fn_call(
+                        &format!("{}.{}", pkg_ident.name, type_ident.name),
+                        method,
+                        fid,
+                        args,
+                        span,
+                        ctx,
+                    ));
+                }
+            }
             self.errors.push(SemaError::new(
                 format!(
                     "`{}.{}` has no function named `{}`",
@@ -300,6 +396,7 @@ impl<'a> Checker<'a> {
             return Some(hir_error(span));
         }
         if self.report_unimported_pkg(&pkg_ident.name, pkg_ident.span) {
+            self.mark_call_args_used(args, ctx);
             return Some(hir_error(span));
         }
         None
@@ -379,7 +476,10 @@ impl<'a> Checker<'a> {
             else {
                 self.errors.push(
                     SemaError::new(
-                        format!("`{}` has no function named `{}`", type_ident.name, method.name),
+                        format!(
+                            "`{}` has no function named `{}`",
+                            type_ident.name, method.name
+                        ),
                         method.span,
                     )
                     .with_fix(format!(
@@ -387,6 +487,7 @@ impl<'a> Checker<'a> {
                         method.name, type_ident.name
                     )),
                 );
+                self.mark_call_args_used(args, ctx);
                 return Some(hir_error(span));
             };
             return Some(self.check_associated_fn_call(
@@ -398,7 +499,62 @@ impl<'a> Checker<'a> {
                 ctx,
             ));
         }
+        if let Some(td) = self.type_map.get(&type_ident.name).cloned() {
+            return self.try_check_type_def_static_call(
+                &type_ident.name,
+                &td,
+                method,
+                args,
+                span,
+                ctx,
+            );
+        }
         None
+    }
+
+    fn try_check_type_def_static_call(
+        &mut self,
+        type_name: &str,
+        td: &super::context::TypeDefInfo,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> Option<HirExpr> {
+        let target_owner = if let Some(did) = td.distinct_id {
+            Some(TypeOwner::Distinct(did))
+        } else {
+            match td.base_ty.peel_alias() {
+                Type::Struct(sid) => Some(TypeOwner::Struct(*sid)),
+                Type::Enum(eid) => Some(TypeOwner::Enum(*eid)),
+                Type::Distinct(did) => Some(TypeOwner::Distinct(*did)),
+                _ => None,
+            }
+        };
+        if let Some(TypeOwner::Enum(eid)) = target_owner
+            && let Some(v_idx) = self.enum_defs[eid.0]
+                .variants
+                .iter()
+                .position(|v| v.name == method.name)
+        {
+            return Some(self.check_enum_variant_ctor(eid, v_idx, args, span, ctx));
+        }
+        let owner = target_owner?;
+        let Some(&fid) = self.method_map.get(&(owner, method.name.clone())) else {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{type_name}` has no function named `{}`", method.name),
+                    method.span,
+                )
+                .with_fix(format!(
+                    "define `fn {}(...)` inside `impl {type_name}`",
+                    method.name
+                )),
+            );
+            self.mark_call_args_used(args, ctx);
+            return Some(hir_error(span));
+        };
+        Some(self.check_associated_fn_call(type_name, method, fid, args, span, ctx))
     }
 
     fn check_associated_fn_call(
@@ -411,15 +567,16 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         let sig = self.fn_sigs[fid.0].clone();
-        if sig.pkg != self.active_pkg_prefix()
-            && sig.vis != proto_syntax::ast::Visibility::Pub
-        {
+        if sig.pkg != self.active_pkg_prefix() && sig.vis != proto_syntax::ast::Visibility::Pub {
             self.errors.push(
                 SemaError::new(
                     format!("function `{type_name}.{}` is private", method.name),
                     method.span,
                 )
-                .with_fix(format!("mark `fn {}` as `pub fn` in its package", method.name)),
+                .with_fix(format!(
+                    "mark `fn {}` as `pub fn` in its package",
+                    method.name
+                )),
             );
             return hir_error(span);
         }
@@ -465,15 +622,17 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         if let Some(&fid) = self.method_map.get(&(owner, method.name.clone())) {
             let sig = self.fn_sigs[fid.0].clone();
-            if sig.pkg != self.active_pkg_prefix()
-                && sig.vis != proto_syntax::ast::Visibility::Pub
+            if sig.pkg != self.active_pkg_prefix() && sig.vis != proto_syntax::ast::Visibility::Pub
             {
                 self.errors.push(
                     SemaError::new(
                         format!("method `{}` on `{owner_name}` is private", method.name),
                         method.span,
                     )
-                    .with_fix(format!("mark `fn {}` as `pub fn` in its package", method.name)),
+                    .with_fix(format!(
+                        "mark `fn {}` as `pub fn` in its package",
+                        method.name
+                    )),
                 );
                 return hir_error(span);
             }
@@ -494,12 +653,14 @@ impl<'a> Checker<'a> {
             if recv.mutable
                 && let Err(err) = self.check_place_mutability(&hir_recv, ctx)
             {
-                self.errors.push(
-                    (*err).with_note(format!(
+                let mut err = *err;
+                if err.hint.is_none() {
+                    err = err.with_hint(format!(
                         "method `{}` changes `self` and needs `mut self`",
                         method.name
-                    )),
-                );
+                    ));
+                }
+                self.errors.push(err);
             }
             if recv.mutable {
                 self.mark_capture_mutated(&hir_recv, ctx);
@@ -556,6 +717,7 @@ impl<'a> Checker<'a> {
                 span,
             }
         } else {
+            self.mark_call_args_used(args, ctx);
             self.report_missing_method(&hir_recv, recv_span, method, args);
             hir_error(span)
         }

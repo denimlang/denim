@@ -10,7 +10,7 @@ pub use stmt::{
     Rvalue, Terminator,
 };
 pub use types::{
-    BasicBlock, BlockId, MirClosureCapture, MirConst, MirConstInit, MirEnum, MirEnumVariant,
-    MirField, MirFn, MirFnParamType, MirGlobal, MirLocal, MirLocalId, MirModule, MirStruct,
-    MirTest, MirType,
+    BasicBlock, BlockId, MirClosureCapture, MirConst, MirConstInit, MirDistinct, MirEnum,
+    MirEnumVariant, MirField, MirFn, MirFnParamType, MirGlobal, MirLocal, MirLocalId, MirModule,
+    MirSourceFile, MirStruct, MirTest, MirType,
 };

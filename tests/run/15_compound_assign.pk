@@ -1,3 +1,4 @@
+// spec: LEX-10, STM-03
 // expect: x=11 f=18 arr=30
 struct Acc {
     val: int

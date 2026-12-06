@@ -1,4 +1,5 @@
-// error-line: 5
+// spec: CAP-05, STM-10
+// error-line: 6
 // error-contains: not allowed inside `with Alloc.none`
 fn main() {
     with Alloc.none {

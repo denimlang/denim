@@ -1,0 +1,44 @@
+// spec: TYP-19, LEX-03
+// expect: 17 2 7 9
+struct Point {
+    x: int
+    y: int
+}
+
+type UserId = u64
+type Bytes = [..]u8
+type Pt = Point
+
+fn take_u64(x: u64) -> u64 {
+    return x + 1
+}
+
+fn take_id(id: UserId) -> UserId {
+    return id + 2
+}
+
+fn take_list(xs: [..]u8) -> int {
+    return xs.len
+}
+
+fn take_bytes(b: Bytes) -> int {
+    return take_list(b)
+}
+
+fn sum_point(p: Point) -> int {
+    return p.x + p.y
+}
+
+fn main() {
+    id := UserId(10)
+    raw := take_u64(id)
+    out := take_id(raw) + 4
+    mut bs := Bytes{}
+    bs.push(1)
+    bs.push(2)
+    n := take_bytes(bs)
+    p := Pt{ x: 3, y: 4 }
+    s := sum_point(p)
+    distinct := 9
+    print("{out} {n} {s} {distinct}")
+}

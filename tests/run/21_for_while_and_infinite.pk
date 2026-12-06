@@ -1,3 +1,4 @@
+// spec: STM-05
 // expect: while=15 inf=25
 fn main() {
     mut n := 5

@@ -130,7 +130,13 @@ pub(super) fn check_pub_missing_req(
     untouched: &HashSet<MirLocalId>,
     len_temps: &std::collections::HashMap<MirLocalId, (MirLocalId, String)>,
 ) -> Option<PubMissingReq> {
-    if !func.vis_pub || func.is_std || func.is_test || func.is_closure || func.is_global_init || func.name == "main" {
+    if !func.vis_pub
+        || func.is_std
+        || func.is_test
+        || func.is_closure
+        || func.is_global_init
+        || func.name == "main"
+    {
         return None;
     }
 

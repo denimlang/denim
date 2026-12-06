@@ -1,0 +1,569 @@
+//! Trap call-stack symbolization and `known`/`missing` rendering (`spec/checks.md`).
+//!
+//! Under `proto run` and `proto test`, the compiled binary receives `PROTO_TRAP_FRAMES=1`.
+//! On a trap, `proto_rt_trap` prints one marked `proto-trap-frames:` line with the image load
+//! address and `backtrace()` return addresses. This module symbolizes each `addr - 1` (with
+//! inlined frames via `atos` on macOS, else `llvm-symbolizer` or `addr2line`), maps `proto_fn_*`
+//! back to Proto function and package names, marks `← called from your code`, and appends
+//! `known`/`missing` lines from `report`. If no symbolizer is available, it prints the first
+//! trap line only.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::Command;
+
+use proto_mir::{CheckKind, MirFn, MirModule, TypeOwner};
+use proto_prove::CheckReportEntry;
+
+use crate::ProvedModule;
+use crate::report;
+use crate::target::LoadedTarget;
+
+/// Env var enabling raw frame address output in `proto_rt_trap`.
+pub(crate) const TRAP_FRAMES_ENV: &str = "PROTO_TRAP_FRAMES";
+
+const TRAP_FRAMES_PREFIX: &str = "proto-trap-frames: ";
+
+struct RawFrame {
+    c_symbol: String,
+    file: Option<String>,
+    line: Option<u32>,
+}
+
+struct FnMeta {
+    proto_name: String,
+    file: String,
+    pkg: Option<String>,
+    pkg_version: Option<String>,
+}
+
+struct DisplayFrame {
+    proto_name: String,
+    file: String,
+    line: u32,
+    pkg: Option<String>,
+    pkg_version: Option<String>,
+}
+
+/// Processes child `stderr` from `proto run` or `proto test`.
+///
+/// Strips any `proto-trap-frames:` marker line. If a trap occurred and a symbolizer is
+/// available, appends the formatted Proto call stack and prover `known`/`missing` lines.
+pub(crate) fn format_trap_stderr(
+    bin_path: &Path,
+    target: &LoadedTarget,
+    proved: Option<&ProvedModule>,
+    raw_stderr: &str,
+) -> String {
+    let mut visible_lines: Vec<&str> = Vec::new();
+    let mut frames_line: Option<&str> = None;
+    for line in raw_stderr.lines() {
+        if let Some(rest) = line.strip_prefix(TRAP_FRAMES_PREFIX) {
+            frames_line = Some(rest.trim());
+        } else {
+            visible_lines.push(line);
+        }
+    }
+
+    let mut out = String::new();
+    for line in &visible_lines {
+        out.push_str(line);
+        out.push('\n');
+    }
+
+    let Some(raw_addrs) = frames_line else {
+        return out;
+    };
+    let Some((base, pcs)) = parse_frames_line(raw_addrs) else {
+        return out;
+    };
+    let addrs: Vec<u64> = pcs.into_iter().map(|pc| pc.saturating_sub(1)).collect();
+    let Some(raw_frames) = symbolize_addresses(bin_path, base, &addrs) else {
+        return out;
+    };
+
+    let fn_index = build_fn_index(target, proved.map(|p| &p.mir));
+    let mut frames = resolve_proto_frames(&raw_frames, &fn_index);
+    if frames.is_empty() {
+        return out;
+    }
+
+    // Align the innermost frame's location with the exact trap line if DWARF reported 0.
+    let trap_loc = visible_lines.iter().rev().find_map(|l| parse_trap_line(l));
+    if let Some((trap_file, trap_line, _)) = &trap_loc
+        && frames[0].line == 0
+    {
+        frames[0].file = (*trap_file).to_string();
+        frames[0].line = *trap_line;
+    }
+
+    append_formatted_frames(&mut out, &frames);
+    if let (Some(pm), Some((trap_file, trap_line, trap_msg))) = (proved, trap_loc) {
+        let pkg_label = frames[0]
+            .pkg
+            .as_deref()
+            .map(|p| format_pkg_label(p, frames[0].pkg_version.as_deref()));
+        append_known_missing(
+            &mut out,
+            pm,
+            trap_file,
+            trap_line,
+            trap_msg,
+            pkg_label.as_deref(),
+        );
+    }
+    out
+}
+
+fn parse_frames_line(rest: &str) -> Option<(u64, Vec<u64>)> {
+    let mut parts = rest.split_whitespace();
+    let base = parse_hex_u64(parts.next()?)?;
+    let mut pcs = Vec::new();
+    for tok in parts {
+        if let Some(v) = parse_hex_u64(tok) {
+            pcs.push(v);
+        }
+    }
+    (!pcs.is_empty()).then_some((base, pcs))
+}
+
+fn parse_hex_u64(s: &str) -> Option<u64> {
+    let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))?;
+    u64::from_str_radix(hex, 16).ok()
+}
+
+fn parse_trap_line(line: &str) -> Option<(&str, u32, &str)> {
+    let (loc, msg) = line.split_once(": trap: ")?;
+    let (file, line_str) = loc.rsplit_once(':')?;
+    let line_num = line_str.parse::<u32>().ok()?;
+    Some((file, line_num, msg))
+}
+
+fn symbolize_addresses(bin_path: &Path, base: u64, addrs: &[u64]) -> Option<Vec<RawFrame>> {
+    #[cfg(target_os = "macos")]
+    {
+        symbolize_with_atos(bin_path, base, addrs)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        symbolize_with_llvm_symbolizer(bin_path, base, addrs)
+            .or_else(|| symbolize_with_addr2line(bin_path, base, addrs))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn symbolize_with_atos(bin_path: &Path, base: u64, addrs: &[u64]) -> Option<Vec<RawFrame>> {
+    let mut cmd = Command::new("atos");
+    cmd.arg("-o")
+        .arg(bin_path)
+        .arg("-l")
+        .arg(format!("0x{base:x}"))
+        .arg("-inlineFrames");
+    for &addr in addrs {
+        cmd.arg(format!("0x{addr:x}"));
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut frames = Vec::new();
+    for line in stdout.lines() {
+        if let Some(frame) = parse_atos_line(line) {
+            frames.push(frame);
+        }
+    }
+    Some(frames)
+}
+
+#[cfg(target_os = "macos")]
+fn parse_atos_line(line: &str) -> Option<RawFrame> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with("0x") {
+        return None;
+    }
+    let (sym_part, rest) = trimmed.split_once(" (in ")?;
+    let c_symbol = sym_part
+        .split(" + ")
+        .next()
+        .unwrap_or(sym_part)
+        .trim()
+        .trim_start_matches('_')
+        .to_string();
+    let (file, line_num) = parse_trailing_file_line(rest);
+    Some(RawFrame {
+        c_symbol,
+        file,
+        line: line_num,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn parse_trailing_file_line(rest: &str) -> (Option<String>, Option<u32>) {
+    let Some(open) = rest.rfind('(') else {
+        return (None, None);
+    };
+    let Some(close) = rest[open..].find(')') else {
+        return (None, None);
+    };
+    let inner = &rest[open + 1..open + close];
+    let Some((file, line_s)) = inner.rsplit_once(':') else {
+        return (None, None);
+    };
+    let Ok(line_num) = line_s.parse::<u32>() else {
+        return (None, None);
+    };
+    (Some(file.to_string()), Some(line_num))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn symbolize_with_llvm_symbolizer(
+    bin_path: &Path,
+    base: u64,
+    addrs: &[u64],
+) -> Option<Vec<RawFrame>> {
+    let mut cmd = Command::new("llvm-symbolizer");
+    cmd.args([
+        "--inlining=true",
+        "--demangle=false",
+        "--output-style=LLVM",
+        "-e",
+    ])
+    .arg(bin_path);
+    for &addr in addrs {
+        let rel = if base > 0 && addr >= base {
+            addr - base
+        } else {
+            addr
+        };
+        cmd.arg(format!("0x{rel:x}"));
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(parse_pair_symbolizer_output(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn symbolize_with_addr2line(bin_path: &Path, base: u64, addrs: &[u64]) -> Option<Vec<RawFrame>> {
+    let mut cmd = Command::new("addr2line");
+    cmd.args(["-f", "-i", "-e"]).arg(bin_path);
+    for &addr in addrs {
+        let rel = if base > 0 && addr >= base {
+            addr - base
+        } else {
+            addr
+        };
+        cmd.arg(format!("0x{rel:x}"));
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(parse_pair_symbolizer_output(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn parse_pair_symbolizer_output(stdout: &str) -> Vec<RawFrame> {
+    let mut frames = Vec::new();
+    let mut lines = stdout.lines().filter(|l| !l.trim().is_empty());
+    while let (Some(sym_line), Some(loc_line)) = (lines.next(), lines.next()) {
+        let c_symbol = sym_line.trim().trim_start_matches('_').to_string();
+        if c_symbol == "??" {
+            continue;
+        }
+        let loc_clean = loc_line.split_whitespace().next().unwrap_or(loc_line);
+        let parts: Vec<&str> = loc_clean.split(':').collect();
+        let (file, line) = if parts.len() >= 2 && parts[0] != "??" {
+            (Some(parts[0].to_string()), parts[1].parse::<u32>().ok())
+        } else {
+            (None, None)
+        };
+        frames.push(RawFrame {
+            c_symbol,
+            file,
+            line,
+        });
+    }
+    frames
+}
+
+fn build_fn_index(target: &LoadedTarget, mir: Option<&MirModule>) -> HashMap<String, FnMeta> {
+    let mut map = HashMap::new();
+    let Some(mir) = mir else {
+        return map;
+    };
+    let root_pkg = target
+        .packages
+        .iter()
+        .find(|p| p.is_root)
+        .and_then(|p| p.name.as_deref());
+    let versions: HashMap<&str, Option<&str>> = target
+        .lock_meta
+        .iter()
+        .map(|m| (m.name.as_str(), m.version.as_deref()))
+        .collect();
+    let test_names: HashMap<proto_sema::FnId, &str> = mir
+        .tests
+        .iter()
+        .map(|t| (t.fn_id, t.name.as_str()))
+        .collect();
+
+    for f in &mir.functions {
+        let c_name = c_fn_name(mir, f);
+        let file = mir.resolve_loc(f.span, 1, f.span).0.to_string();
+        let dep_pkg = f.pkg.as_deref().filter(|p| root_pkg != Some(*p));
+        let proto_name = if let Some(tname) = test_names.get(&f.id) {
+            format!("test \"{tname}\"")
+        } else {
+            let base = f.display_name_with_distincts(&mir.structs, &mir.enums, &mir.distincts);
+            match dep_pkg {
+                Some(pkg) => format!("{pkg}.{base}"),
+                None => base,
+            }
+        };
+        let pkg_version = dep_pkg
+            .and_then(|p| versions.get(p).copied().flatten())
+            .map(ToString::to_string);
+        map.insert(
+            c_name,
+            FnMeta {
+                proto_name,
+                file,
+                pkg: dep_pkg.map(ToString::to_string),
+                pkg_version,
+            },
+        );
+    }
+    map
+}
+
+fn c_fn_name(mir: &MirModule, f: &MirFn) -> String {
+    let pkg_pfx = f
+        .pkg
+        .as_deref()
+        .map_or_else(String::new, |p| format!("{p}_"));
+    match f.owner {
+        Some(TypeOwner::Struct(sid)) => {
+            let tname = &mir.structs[sid.0].name;
+            format!(
+                "proto_fn_{pkg_pfx}{}{tname}_{}{}",
+                tname.len(),
+                f.name.len(),
+                f.name
+            )
+        }
+        Some(TypeOwner::Enum(eid)) => {
+            let tname = &mir.enums[eid.0].name;
+            format!(
+                "proto_fn_{pkg_pfx}{}{tname}_{}{}",
+                tname.len(),
+                f.name.len(),
+                f.name
+            )
+        }
+        Some(TypeOwner::Distinct(did)) => {
+            let tname = &mir.distincts[did.0].name;
+            format!(
+                "proto_fn_{pkg_pfx}{}{tname}_{}{}",
+                tname.len(),
+                f.name.len(),
+                f.name
+            )
+        }
+        None => format!("proto_fn_{pkg_pfx}{}", f.name),
+    }
+}
+
+fn resolve_proto_frames(raw: &[RawFrame], fn_index: &HashMap<String, FnMeta>) -> Vec<DisplayFrame> {
+    let mut out: Vec<DisplayFrame> = Vec::new();
+    for rf in raw {
+        if !rf.c_symbol.starts_with("proto_fn_") {
+            continue;
+        }
+        let (proto_name, file, pkg, pkg_version) = if let Some(meta) = fn_index.get(&rf.c_symbol) {
+            (
+                meta.proto_name.clone(),
+                meta.file.clone(),
+                meta.pkg.clone(),
+                meta.pkg_version.clone(),
+            )
+        } else {
+            let name = rf
+                .c_symbol
+                .strip_prefix("proto_fn_")
+                .unwrap_or(&rf.c_symbol)
+                .to_string();
+            let file = rf.file.clone().unwrap_or_default();
+            (name, file, None, None)
+        };
+        let line = rf.line.unwrap_or(0);
+        if out.last().is_some_and(|prev| {
+            prev.proto_name == proto_name && prev.file == file && prev.line == line
+        }) {
+            continue;
+        }
+        out.push(DisplayFrame {
+            proto_name,
+            file,
+            line,
+            pkg,
+            pkg_version,
+        });
+    }
+    out
+}
+
+fn format_pkg_label(pkg: &str, version: Option<&str>) -> String {
+    match version {
+        Some(v) if !v.is_empty() => format!("{pkg} {v}"),
+        _ => pkg.to_string(),
+    }
+}
+
+fn append_formatted_frames(out: &mut String, frames: &[DisplayFrame]) {
+    let in_dep = frames.first().is_some_and(|f| f.pkg.is_some());
+    let locs: Vec<String> = frames
+        .iter()
+        .map(|f| format!("{}:{}", f.file, f.line))
+        .collect();
+    let max_fn_w = frames.iter().map(|f| f.proto_name.len()).max().unwrap_or(0);
+    let max_loc_w = locs.iter().map(String::len).max().unwrap_or(0);
+
+    let mut marked_caller = false;
+    for (frame, loc) in frames.iter().zip(locs.iter()) {
+        let suffix = if let Some(pkg) = frame.pkg.as_deref() {
+            format!(
+                "package {}",
+                format_pkg_label(pkg, frame.pkg_version.as_deref())
+            )
+        } else if in_dep && !marked_caller {
+            marked_caller = true;
+            "← called from your code".to_string()
+        } else {
+            String::new()
+        };
+        if suffix.is_empty() {
+            out.push_str(&format!(
+                "  in {:<fn_w$}  {loc}\n",
+                frame.proto_name,
+                fn_w = max_fn_w
+            ));
+        } else {
+            out.push_str(&format!(
+                "  in {:<fn_w$}  {loc:<loc_w$}  {suffix}\n",
+                frame.proto_name,
+                fn_w = max_fn_w,
+                loc_w = max_loc_w
+            ));
+        }
+    }
+}
+
+fn append_known_missing(
+    out: &mut String,
+    proved: &ProvedModule,
+    trap_file: &str,
+    trap_line: u32,
+    trap_msg: &str,
+    dep_pkg_label: Option<&str>,
+) {
+    let Some(entry) = find_trapping_entry(proved, trap_file, trap_line, trap_msg) else {
+        return;
+    };
+    let rep = report::format_entry(&proved.mir, entry);
+    let fn_span = proved.mir.functions[entry.fn_id.0].span;
+    for kf in &rep.known {
+        if let Some(raw_line) = kf.line {
+            let (_, local_line) = proved.mir.resolve_loc(entry.span, raw_line, fn_span);
+            out.push_str(&format!("  known    {} (line {local_line})\n", kf.text));
+        } else {
+            out.push_str(&format!("  known    {}\n", kf.text));
+        }
+    }
+    if let Some(missing) = rep.missing {
+        if let Some(pkg_label) = dep_pkg_label {
+            out.push_str(&format!(
+                "  missing  {missing}   (unproved in {pkg_label})\n"
+            ));
+        } else {
+            out.push_str(&format!("  missing  {missing}\n"));
+        }
+    }
+}
+
+fn find_trapping_entry<'a>(
+    proved: &'a ProvedModule,
+    trap_file: &str,
+    trap_line: u32,
+    trap_msg: &str,
+) -> Option<&'a CheckReportEntry> {
+    let expected_kind = trap_msg_kind(trap_msg);
+    let mut kind_match = None;
+    let mut fallback = None;
+    for entry in &proved.summary.entries {
+        if entry.proved {
+            continue;
+        }
+        let fn_span = proved.mir.functions[entry.fn_id.0].span;
+        let (file, line) = proved.mir.resolve_loc(entry.span, entry.line, fn_span);
+        if line != trap_line || file != trap_file {
+            continue;
+        }
+        if expected_kind.is_none_or(|k| k == entry.kind) {
+            if assert_entry_matches_trap_msg(entry, trap_msg) {
+                return Some(entry);
+            }
+            if kind_match.is_none() {
+                kind_match = Some(entry);
+            }
+        }
+        if fallback.is_none() {
+            fallback = Some(entry);
+        }
+    }
+    kind_match.or(fallback)
+}
+
+fn assert_entry_matches_trap_msg(entry: &CheckReportEntry, trap_msg: &str) -> bool {
+    let proto_mir::CheckFact::Assert { message, .. } = &entry.fact else {
+        return false;
+    };
+    let Some(proto_mir::MirPrintPart::Literal(lit)) = message.first() else {
+        return false;
+    };
+    if message.len() == 1 {
+        trap_msg == lit
+    } else {
+        trap_msg.starts_with(lit.as_str())
+    }
+}
+
+fn trap_msg_kind(msg: &str) -> Option<CheckKind> {
+    if msg.contains("is out of bounds for length") || msg.starts_with("slice bounds ") {
+        Some(CheckKind::Bounds)
+    } else if msg.contains(" overflows ") {
+        Some(CheckKind::Overflow)
+    } else if msg == "division by zero" || msg == "remainder by zero" {
+        Some(CheckKind::DivZero)
+    } else if msg.starts_with("shift count ") {
+        Some(CheckKind::ShiftRange)
+    } else if msg.starts_with("integer conversion ") {
+        Some(CheckKind::ConvRange)
+    } else if msg.starts_with("aliasing mutable borrow:") {
+        Some(CheckKind::BorrowDistinct)
+    } else if msg.starts_with("rule failed:")
+        || msg.starts_with("requirement failed:")
+        || msg.starts_with("promise failed:")
+        || msg.starts_with("assertion failed")
+    {
+        Some(CheckKind::Assert)
+    } else {
+        None
+    }
+}

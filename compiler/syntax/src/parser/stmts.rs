@@ -1,7 +1,8 @@
 //! Block and statement parsing (`if`, `for`, `defer`, `with`, `assert`, locals, assignments).
 
 use crate::ast::{
-    AssignOp, Block, ForKind, ForStmt, IfBranch, IfStmt, Stmt, StmtKind, WithContextStmt, WithStmt,
+    AssignOp, Block, Expr, ExprKind, ForKind, ForStmt, IfBranch, IfStmt, Stmt, StmtKind,
+    WithContextStmt, WithStmt,
 };
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
@@ -61,13 +62,7 @@ impl Parser<'_> {
 
     pub(super) fn parse_stmt_in_block(&mut self) -> Option<Stmt> {
         match self.peek_kind() {
-            TokenKind::If => self.parse_if_stmt().map(|if_stmt| {
-                let span = if_stmt.span;
-                Stmt {
-                    kind: StmtKind::If(if_stmt),
-                    span,
-                }
-            }),
+            TokenKind::If => self.parse_if_stmt_or_expr(),
             TokenKind::For => self.parse_for_stmt().map(|for_stmt| {
                 let span = for_stmt.span;
                 Stmt {
@@ -200,6 +195,29 @@ impl Parser<'_> {
                 kind: StmtKind::Return(None),
                 span: kw,
             })
+        } else if matches!(self.peek_kind(), TokenKind::LParen)
+            && matches!(self.peek_kind_at(1), TokenKind::RParen)
+            && matches!(
+                self.peek_kind_at(2),
+                TokenKind::Newline
+                    | TokenKind::RBrace
+                    | TokenKind::Case
+                    | TokenKind::Default
+                    | TokenKind::Eof
+            )
+        {
+            let lp = self.advance_span();
+            let rp = self.advance_span();
+            let unit_span = Span::new(lp.start, rp.end);
+            let full_span = Span::new(kw.start, rp.end);
+            self.push_error(
+                SyntaxError::new("there is no `()` value; use bare `return`", unit_span)
+                    .with_code_fix(full_span, "return"),
+            );
+            Some(Stmt {
+                kind: StmtKind::Return(None),
+                span: full_span,
+            })
         } else {
             let expr = self.parse_expr_checked(true)?;
             let span = Span::new(kw.start, expr.span.end);
@@ -243,7 +261,7 @@ impl Parser<'_> {
                 .with_fix("write `} else {` on one line"),
         );
         if self.at(&TokenKind::If) {
-            let _ = self.parse_if_stmt();
+            let _ = self.parse_if_stmt_or_expr();
         } else if self.at(&TokenKind::LBrace) {
             self.skip_balanced_braces();
         }
@@ -321,13 +339,29 @@ impl Parser<'_> {
         let name_text = self.slice(name_span).to_string();
         let start = mut_span.map_or(name_span.start, |s| s.start);
         let _ = self.eat_span(&TokenKind::Colon);
+        let unit_ty_span = if matches!(self.peek_kind(), TokenKind::LParen)
+            && matches!(self.peek_kind_at(1), TokenKind::RParen)
+        {
+            let lp = self.advance_span();
+            let rp = self.advance_span();
+            Some(Span::new(lp.start, rp.end))
+        } else {
+            None
+        };
         let err_before = self.errors.len();
-        let ty_end = self.parse_type().map_or(name_span.end, |t| t.span.end);
+        let ty_end = if let Some(u) = unit_ty_span {
+            u.end
+        } else {
+            self.parse_type().map_or(name_span.end, |t| t.span.end)
+        };
         self.errors.truncate(err_before);
         let mut full_end = ty_end;
+        let mut has_val = false;
+        let mut val_is_call = false;
         let val_text = if self.eat_span(&TokenKind::Eq).is_some()
             || self.eat_span(&TokenKind::ColonEq).is_some()
         {
+            let val_pos = self.pos;
             let val_start = self.current().span.start;
             let mut val_end = val_start;
             let mut paren = 0usize;
@@ -347,17 +381,29 @@ impl Parser<'_> {
                 }
                 val_end = self.advance_span().end;
             }
+            let end_pos = self.pos;
             full_end = val_end.max(ty_end);
             let s = self.slice(Span::new(val_start, val_end)).trim();
             if s.is_empty() {
                 "value".to_string()
             } else {
+                has_val = true;
+                if unit_ty_span.is_some() && s != "()" {
+                    val_is_call = self.slice_is_call_expr(val_pos, end_pos);
+                }
                 s.to_string()
             }
         } else {
             self.sync_to_statement_end();
             "value".to_string()
         };
+
+        if let Some(unit_span) = unit_ty_span
+            && (!has_val || val_text == "()" || val_is_call)
+        {
+            self.push_unit_var_decl_error(unit_span, Span::new(start, full_end), has_val, val_text);
+            return;
+        }
 
         let fix = if is_mut {
             format!("write `mut {name_text} := {val_text}`")
@@ -605,16 +651,27 @@ impl Parser<'_> {
             _ => "x".to_string(),
         };
 
-        if self.eat_span(&TokenKind::Colon).is_some()
-            && let Some(ty) = self.parse_type()
-        {
-            stmt_end = ty.span.end;
+        let mut unit_ty_span = None;
+        if self.eat_span(&TokenKind::Colon).is_some() {
+            if matches!(self.peek_kind(), TokenKind::LParen)
+                && matches!(self.peek_kind_at(1), TokenKind::RParen)
+            {
+                let lp = self.advance_span();
+                let rp = self.advance_span();
+                stmt_end = rp.end;
+                unit_ty_span = Some(Span::new(lp.start, rp.end));
+            } else if let Some(ty) = self.parse_type() {
+                stmt_end = ty.span.end;
+            }
         }
 
         let mut has_val = false;
+        let mut val_span = None;
+        let mut val_is_call = false;
         let val_text = if self.eat_span(&TokenKind::Eq).is_some()
             || self.eat_span(&TokenKind::ColonEq).is_some()
         {
+            let val_pos = self.pos;
             let val_start = self.current().span.start;
             let mut val_end = val_start;
             while !matches!(
@@ -623,18 +680,45 @@ impl Parser<'_> {
             ) {
                 val_end = self.advance_span().end;
             }
+            let end_pos = self.pos;
             let s = self.slice(Span::new(val_start, val_end)).trim();
             if s.is_empty() {
                 "value".to_string()
             } else {
                 has_val = true;
                 stmt_end = val_end;
+                val_span = Some(Span::new(val_start, val_end));
+                if unit_ty_span.is_some() && s != "()" {
+                    val_is_call = self.slice_is_call_expr(val_pos, end_pos);
+                }
                 s.to_string()
             }
         } else {
             self.sync_to_statement_end();
             "value".to_string()
         };
+
+        if let Some(unit_span) = unit_ty_span
+            && (!has_val || val_text == "()" || val_is_call)
+        {
+            self.push_unit_var_decl_error(
+                unit_span,
+                Span::new(kw_span.start, stmt_end),
+                has_val,
+                val_text,
+            );
+            return;
+        }
+        if has_val && val_text == "()" {
+            let span = val_span.unwrap_or(kw_span);
+            self.push_unit_var_decl_error(
+                span,
+                Span::new(kw_span.start, stmt_end),
+                false,
+                val_text,
+            );
+            return;
+        }
 
         let code = if is_mut {
             format!("mut {name_text} := {val_text}")
@@ -649,6 +733,47 @@ impl Parser<'_> {
             err = err.with_hint(format!("write `{code}`"));
         }
         self.push_error(err);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_unit_var_decl_error(
+        &mut self,
+        unit_span: Span,
+        stmt_span: Span,
+        has_val: bool,
+        val_text: String,
+    ) {
+        let mut err = SyntaxError::new(
+            "there is no `()` type; `void` cannot be stored in a variable",
+            unit_span,
+        );
+        if has_val && val_text != "()" && !val_text.contains('\n') {
+            err = err.with_code_fix(stmt_span, val_text);
+        } else {
+            err = err.with_hint("remove this binding");
+        }
+        self.push_error(err);
+    }
+
+    fn slice_is_call_expr(&mut self, val_pos: usize, end_pos: usize) -> bool {
+        let saved = (
+            self.pos,
+            self.errors.len(),
+            self.depth,
+            self.depth_exceeded,
+            self.aborted_by_unclosed,
+        );
+        self.pos = val_pos;
+        let is_call = self.parse_expr_bp(0, true).is_some_and(|e| {
+            self.pos == end_pos && self.errors.len() == saved.1 && expr_is_void_call(&e)
+        });
+        self.pos = saved.0;
+        self.errors.truncate(saved.1);
+        self.depth = saved.2;
+        self.depth_exceeded = saved.3;
+        self.aborted_by_unclosed = saved.4;
+        is_call
     }
 
     fn looks_like_while_loop(&self) -> bool {
@@ -697,9 +822,26 @@ impl Parser<'_> {
 
     /// Parses `if ... { ... } else if ... { ... } else { ... }` iteratively in a loop
     /// so thousands of chained `else if` branches never overflow the call stack.
-    fn parse_if_stmt(&mut self) -> Option<IfStmt> {
+    /// If `if <cond>` is followed by `then`, parses it as a value `if ... then ... else ...`
+    /// expression statement so sema can report the missing `return` cleanly.
+    fn parse_if_stmt_or_expr(&mut self) -> Option<Stmt> {
         let first_kw = self.expect(&TokenKind::If, "`if`")?;
-        let cond = self.parse_expr_checked(false)?;
+        let cond = self.parse_expr_bp(0, false)?;
+        if self.at(&TokenKind::Then) {
+            if !self.enter_nesting(first_kw) {
+                return None;
+            }
+            let expr = self.parse_if_expr_after_cond(first_kw, cond, true);
+            self.leave_nesting();
+            let expr = expr?;
+            self.check_bitwise_parens(&expr);
+            let span = expr.span;
+            return Some(Stmt {
+                kind: StmtKind::Expr(expr),
+                span,
+            });
+        }
+        self.check_bitwise_parens(&cond);
         let body = self.parse_block()?;
         let first_span = Span::new(first_kw.start, body.span.end);
         let mut end = body.span.end;
@@ -729,10 +871,14 @@ impl Parser<'_> {
             }
         }
 
-        Some(IfStmt {
-            branches,
-            else_block,
-            span: Span::new(first_kw.start, end),
+        let span = Span::new(first_kw.start, end);
+        Some(Stmt {
+            kind: StmtKind::If(IfStmt {
+                branches,
+                else_block,
+                span,
+            }),
+            span,
         })
     }
 
@@ -769,6 +915,14 @@ impl Parser<'_> {
         let body = self.parse_block()?;
         let span = Span::new(kw.start, body.span.end);
         Some(ForStmt { kind, body, span })
+    }
+}
+
+fn expr_is_void_call(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Call { .. } | ExprKind::MethodCall { .. } => true,
+        ExprKind::Try(inner) => expr_is_void_call(inner),
+        _ => false,
     }
 }
 

@@ -73,6 +73,37 @@ impl<'a> Checker<'a> {
             .map(|(v, _)| v)
     }
 
+    fn try_eval_const_int_call(
+        &mut self,
+        callee: &Expr,
+        arg: &Expr,
+        pending_consts: Option<PendingConsts<'_, '_>>,
+    ) -> Option<(i128, Option<IntKind>)> {
+        let ExprKind::Ident(id) = &callee.kind else {
+            return None;
+        };
+        let (target_k, rule) = if let Some(k) = IntKind::from_name(&id.name) {
+            (k, None)
+        } else {
+            let td = self.type_map.get(&id.name)?;
+            (self.underlying_int_kind(&td.base_ty)?, td.rule.clone())
+        };
+        let (v, _) = self.try_eval_const_int_typed(arg, Some(target_k), pending_consts)?;
+        let conv = if target_k.is_wrapping() {
+            target_k.wrap_value(v)
+        } else if target_k.fits_i128(v) {
+            v
+        } else {
+            return None;
+        };
+        if let Some(r) = &rule
+            && self.eval_const_rule_violation(r, conv)
+        {
+            return None;
+        }
+        Some((conv, Some(target_k)))
+    }
+
     fn try_eval_const_int_typed(
         &mut self,
         expr: &Expr,
@@ -89,12 +120,14 @@ impl<'a> Checker<'a> {
                 let local_idx = pending_consts
                     .as_ref()
                     .and_then(|(const_ast, _)| const_ast.iter().position(|(_, c, _)| *c == cid));
-                let c_kind = if let (Some(l_idx), Some((const_ast, _))) = (local_idx, &pending_consts) {
-                    Self::declared_int_kind(const_ast[l_idx].2.ty.as_ref())
-                } else {
-                    self.const_infos[cid.0].ty.as_int()
-                };
-                let v = if let (Some(l_idx), Some((const_ast, state))) = (local_idx, pending_consts) {
+                let c_kind =
+                    if let (Some(l_idx), Some((const_ast, _))) = (local_idx, &pending_consts) {
+                        Self::declared_int_kind(const_ast[l_idx].2.ty.as_ref())
+                    } else {
+                        self.const_infos[cid.0].ty.as_int()
+                    };
+                let v = if let (Some(l_idx), Some((const_ast, state))) = (local_idx, pending_consts)
+                {
                     self.eval_const_decl_int(l_idx, const_ast, state)?
                 } else {
                     match &self.const_infos[cid.0].const_val {
@@ -119,23 +152,7 @@ impl<'a> Checker<'a> {
                 Some((v, c_kind.or(expected_kind)))
             }
             ExprKind::Call { callee, args } if args.len() == 1 => {
-                let ExprKind::Ident(id) = &callee.kind else {
-                    return None;
-                };
-                let target_k = IntKind::from_name(&id.name)?;
-                let (v, _) = self.try_eval_const_int_typed(
-                    &args[0].value,
-                    Some(target_k),
-                    pending_consts,
-                )?;
-                let conv = if target_k.is_wrapping() {
-                    target_k.wrap_value(v)
-                } else if target_k.fits_i128(v) {
-                    v
-                } else {
-                    return None;
-                };
-                Some((conv, Some(target_k)))
+                self.try_eval_const_int_call(callee, &args[0].value, pending_consts)
             }
             ExprKind::Unary { op, expr: inner } => {
                 let (v, inner_k) =
@@ -170,7 +187,9 @@ impl<'a> Checker<'a> {
                     (l, r)
                 };
                 let k = match (lk, rk, expected_kind) {
-                    (Some(a_k), Some(b_k), _) => IntKind::common_widened(a_k, b_k).or(expected_kind),
+                    (Some(a_k), Some(b_k), _) => {
+                        IntKind::common_widened(a_k, b_k).or(expected_kind)
+                    }
                     (Some(k), None, _) | (None, Some(k), _) => Some(k),
                     (None, None, ek) => ek,
                 };
@@ -233,6 +252,11 @@ impl<'a> Checker<'a> {
                 ExprKind::StructLit { fields, .. } => {
                     for f in fields.iter().rev() {
                         stack.push(&f.value);
+                    }
+                }
+                ExprKind::TypeConv(tc) => {
+                    for arg in tc.args.iter().rev() {
+                        stack.push(&arg.value);
                     }
                 }
                 ExprKind::StringInterp(parts) => {
@@ -313,14 +337,13 @@ impl<'a> Checker<'a> {
         declared_ty: Option<Type>,
     ) -> HirConst {
         if let Some(ref ty) = declared_ty
-            && contains_capability(ty, &self.struct_defs, &self.enum_defs)
+            && contains_capability(ty, &self.struct_defs, &self.enum_defs, &self.distinct_defs)
         {
             self.errors.push(
                 SemaError::new(
                     format!("`{}` cannot be stored in a `const`", self.type_name(ty)),
                     decl.name.span,
                 )
-                .with_note("capabilities cannot be stored in `const`")
                 .with_fix("use the runtime context or pass the capability as a parameter"),
             );
         }
@@ -339,13 +362,14 @@ impl<'a> Checker<'a> {
         };
 
         let ty = final_ty.ty.clone();
-        if contains_capability(&ty, &self.struct_defs, &self.enum_defs) && decl.ty.is_none() {
+        if contains_capability(&ty, &self.struct_defs, &self.enum_defs, &self.distinct_defs)
+            && decl.ty.is_none()
+        {
             self.errors.push(
                 SemaError::new(
                     format!("`{}` cannot be stored in a `const`", self.type_name(&ty)),
                     decl.name.span,
                 )
-                .with_note("capabilities cannot be stored in `const`")
                 .with_fix("use the runtime context or pass the capability as a parameter"),
             );
         }
@@ -386,6 +410,7 @@ impl<'a> Checker<'a> {
             HirExprKind::Error => false,
             HirExprKind::Widen { expr: inner, .. }
             | HirExprKind::Convert { expr: inner, .. }
+            | HirExprKind::DistinctCast(inner)
             | HirExprKind::Unary { expr: inner, .. }
             | HirExprKind::OptionSome(inner)
             | HirExprKind::ResultErr(inner) => self.validate_const_expr(inner, const_name),
@@ -452,6 +477,7 @@ impl<'a> Checker<'a> {
             HirExprKind::IntLit(v) => Some(ConstValue::Int(*v)),
             HirExprKind::BoolLit(b) => Some(ConstValue::Bool(*b)),
             HirExprKind::StringLit(s) => Some(ConstValue::String(s.clone())),
+            HirExprKind::DistinctCast(inner) => self.eval_hir_const_value(inner),
             HirExprKind::Const(cid) => self.const_infos[cid.0].const_val.clone(),
             HirExprKind::Unary {
                 op: UnaryOp::Not,
@@ -506,7 +532,9 @@ impl<'a> Checker<'a> {
                 Some(ConstValue::Int(v)) => Some(*v),
                 _ => None,
             },
-            HirExprKind::Widen { expr: inner, .. } => self.eval_hir_const_int(inner),
+            HirExprKind::Widen { expr: inner, .. } | HirExprKind::DistinctCast(inner) => {
+                self.eval_hir_const_int(inner)
+            }
             HirExprKind::Convert {
                 expr: inner, to, ..
             } => {
@@ -521,7 +549,7 @@ impl<'a> Checker<'a> {
             }
             HirExprKind::Unary { op, expr: inner } => {
                 let v = self.eval_hir_const_int(inner)?;
-                let k = expr.ty.as_int()?;
+                let k = self.underlying_int_kind(&expr.ty)?;
                 match op {
                     UnaryOp::Neg => v.checked_neg(),
                     UnaryOp::BitNot => {
@@ -537,7 +565,7 @@ impl<'a> Checker<'a> {
             HirExprKind::Binary { op, lhs, rhs } => {
                 let a = self.eval_hir_const_int(lhs)?;
                 let b = self.eval_hir_const_int(rhs)?;
-                let k = expr.ty.as_int()?;
+                let k = self.underlying_int_kind(&expr.ty)?;
                 if k.is_wrapping() {
                     return eval_wrapping_binary_int(*op, k, a, b);
                 }
@@ -592,9 +620,7 @@ impl<'a> Checker<'a> {
             span,
         );
         if kind == IntKind::Int {
-            err = err
-                .with_note("`int` is only guaranteed to be 32 bits")
-                .with_fix("use `i64`");
+            err = err.with_fix("`int` is only guaranteed to be 32 bits; use `i64`");
         } else if matches!(kind, IntKind::I64 | IntKind::U64) {
             err = err.with_fix("reduce the value or use `w64`");
         } else {
@@ -611,29 +637,30 @@ impl<'a> Checker<'a> {
         let width = lhs_kind.bit_width();
         if shift < 0 {
             self.errors.push(
-                SemaError::new(format!("shift count `{shift}` cannot be negative"), rhs.span)
-                    .with_fix(format!("use a shift count in `0..{width}`")),
+                SemaError::new(
+                    format!("shift count `{shift}` cannot be negative"),
+                    rhs.span,
+                )
+                .with_fix(format!("use a shift count in `0..{width}`")),
             );
             return false;
         }
         if shift >= i128::from(width) {
             let fix = if lhs_kind == IntKind::Int {
-                "use a shift count in `0..32`, or use `i64`".to_string()
+                "`int` is only guaranteed to be 32 bits; use a shift count in `0..32`, or use `i64`"
+                    .to_string()
             } else if width < 64 {
                 format!("use a shift count in `0..{width}` or widen the left value")
             } else {
                 "use a shift count in `0..64`".to_string()
             };
-            let mut err = SemaError::new(
+            let err = SemaError::new(
                 format!(
                     "shift count `{shift}` is too large for `{}` ({width} bits)",
                     lhs_kind.name()
                 ),
                 rhs.span,
             );
-            if lhs_kind == IntKind::Int {
-                err = err.with_note("`int` is only guaranteed to be 32 bits");
-            }
             self.errors.push(err.with_fix(fix));
             return false;
         }

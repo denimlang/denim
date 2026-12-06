@@ -15,32 +15,57 @@ use crate::hir::{
     HirStringPart, HirSwitch,
 };
 
+/// A node visited by [`walk_block_nodes`] and [`walk_expr_nodes`].
+pub enum HirNode<'a> {
+    Stmt(&'a HirStmt),
+    Expr(&'a HirExpr),
+}
+
 /// Visits every `HirExpr` nested inside `block` in pre-order.
 pub fn walk_block_exprs(block: &HirBlock, visit: &mut impl FnMut(&HirExpr)) {
-    for stmt in &block.stmts {
-        walk_stmt_exprs(stmt, visit);
-    }
+    walk_block_nodes(block, &mut |node| {
+        if let HirNode::Expr(e) = node {
+            visit(e);
+        }
+    });
 }
 
 /// Visits `expr` and every nested `HirExpr` inside it in pre-order.
 pub fn walk_expr(expr: &HirExpr, visit: &mut impl FnMut(&HirExpr)) {
-    visit(expr);
+    walk_expr_nodes(expr, &mut |node| {
+        if let HirNode::Expr(e) = node {
+            visit(e);
+        }
+    });
+}
+
+/// Visits every `HirStmt` and `HirExpr` nested inside `block` in pre-order.
+pub fn walk_block_nodes(block: &HirBlock, visit: &mut impl FnMut(HirNode<'_>)) {
+    for stmt in &block.stmts {
+        walk_stmt_nodes(stmt, visit);
+    }
+}
+
+/// Visits `expr` and every nested `HirStmt` and `HirExpr` inside it in pre-order.
+pub fn walk_expr_nodes(expr: &HirExpr, visit: &mut impl FnMut(HirNode<'_>)) {
+    visit(HirNode::Expr(expr));
     match &expr.kind {
         HirExprKind::StdIntrinsic { args, .. } | HirExprKind::Call { args, .. } => {
             walk_call_args(args, visit);
         }
         HirExprKind::MethodCall { receiver, args, .. } => {
-            walk_expr(receiver, visit);
+            walk_expr_nodes(receiver, visit);
             walk_call_args(args, visit);
         }
         HirExprKind::CallIndirect { callee, args } => {
-            walk_expr(callee, visit);
+            walk_expr_nodes(callee, visit);
             walk_call_args(args, visit);
         }
-        HirExprKind::Closure(c) => walk_block_exprs(&c.body, visit),
+        HirExprKind::Closure(c) => walk_block_nodes(&c.body, visit),
         HirExprKind::Unary { expr: e, .. }
         | HirExprKind::Widen { expr: e, .. }
         | HirExprKind::Convert { expr: e, .. }
+        | HirExprKind::DistinctCast(e)
         | HirExprKind::ArrayToView(e)
         | HirExprKind::ListToView(e)
         | HirExprKind::Ref(e)
@@ -52,58 +77,60 @@ pub fn walk_expr(expr: &HirExpr, visit: &mut impl FnMut(&HirExpr)) {
         | HirExprKind::Field { object: e, .. }
         | HirExprKind::OptionSome(e)
         | HirExprKind::ResultErr(e)
-        | HirExprKind::Try { expr: e, .. } => walk_expr(e, visit),
-        HirExprKind::ResultOk(Some(e)) => walk_expr(e, visit),
+        | HirExprKind::Try { expr: e, .. }
+        | HirExprKind::ResultOk(Some(e)) => walk_expr_nodes(e, visit),
         HirExprKind::Binary { lhs, rhs, .. }
         | HirExprKind::RefSame { lhs, rhs }
         | HirExprKind::Index {
             object: lhs,
             index: rhs,
         } => {
-            walk_expr(lhs, visit);
-            walk_expr(rhs, visit);
+            walk_expr_nodes(lhs, visit);
+            walk_expr_nodes(rhs, visit);
         }
         HirExprKind::Slice {
             object, start, end, ..
         } => {
-            walk_expr(object, visit);
+            walk_expr_nodes(object, visit);
             if let Some(s) = start {
-                walk_expr(s, visit);
+                walk_expr_nodes(s, visit);
             }
             if let Some(e) = end {
-                walk_expr(e, visit);
+                walk_expr_nodes(e, visit);
             }
         }
-        HirExprKind::ArrayLit(es) | HirExprKind::EnumVariant { args: es, .. } => {
+        HirExprKind::ArrayLit(es)
+        | HirExprKind::ListLit { elems: es, .. }
+        | HirExprKind::EnumVariant { args: es, .. } => {
             for e in es {
-                walk_expr(e, visit);
+                walk_expr_nodes(e, visit);
             }
         }
         HirExprKind::StructLit { fields, .. } => {
             for (_, e) in fields {
-                walk_expr(e, visit);
+                walk_expr_nodes(e, visit);
             }
         }
         HirExprKind::StringInterp(parts)
         | HirExprKind::Print { parts }
         | HirExprKind::Panic { parts } => walk_parts_exprs(parts, visit),
         HirExprKind::StreamWriteFmt { receiver, parts } => {
-            walk_expr(receiver, visit);
+            walk_expr_nodes(receiver, visit);
             walk_parts_exprs(parts, visit);
         }
         HirExprKind::If(ife) => {
             for b in &ife.branches {
-                walk_expr(&b.cond, visit);
-                walk_expr(&b.value, visit);
+                walk_expr_nodes(&b.cond, visit);
+                walk_expr_nodes(&b.value, visit);
             }
-            walk_expr(&ife.else_expr, visit);
+            walk_expr_nodes(&ife.else_expr, visit);
         }
         HirExprKind::Switch(sw) => walk_switch_exprs(sw, visit),
         HirExprKind::Or { expr: e, fallback } => {
-            walk_expr(e, visit);
+            walk_expr_nodes(e, visit);
             match fallback.as_ref() {
-                HirOrFallback::Default(d) => walk_expr(d, visit),
-                HirOrFallback::Block { body, .. } => walk_block_exprs(body, visit),
+                HirOrFallback::Default(d) => walk_expr_nodes(d, visit),
+                HirOrFallback::Block { body, .. } => walk_block_nodes(body, visit),
             }
         }
         HirExprKind::IntLit(_)
@@ -122,76 +149,77 @@ pub fn walk_expr(expr: &HirExpr, visit: &mut impl FnMut(&HirExpr)) {
     }
 }
 
-fn walk_stmt_exprs(stmt: &HirStmt, visit: &mut impl FnMut(&HirExpr)) {
+fn walk_stmt_nodes(stmt: &HirStmt, visit: &mut impl FnMut(HirNode<'_>)) {
+    visit(HirNode::Stmt(stmt));
     match &stmt.kind {
         HirStmtKind::LocalDecl { value, .. } | HirStmtKind::Expr(value) => {
-            walk_expr(value, visit);
+            walk_expr_nodes(value, visit);
         }
         HirStmtKind::Assign { target, value, .. } => {
-            walk_expr(target, visit);
-            walk_expr(value, visit);
+            walk_expr_nodes(target, visit);
+            walk_expr_nodes(value, visit);
         }
         HirStmtKind::If {
             branches,
             else_block,
         } => {
             for b in branches {
-                walk_expr(&b.cond, visit);
-                walk_block_exprs(&b.body, visit);
+                walk_expr_nodes(&b.cond, visit);
+                walk_block_nodes(&b.body, visit);
             }
             if let Some(eb) = else_block {
-                walk_block_exprs(eb, visit);
+                walk_block_nodes(eb, visit);
             }
         }
         HirStmtKind::For { kind, body } => {
             match kind {
                 HirForKind::Infinite => {}
-                HirForKind::While(c) => walk_expr(c, visit),
+                HirForKind::While(c) => walk_expr_nodes(c, visit),
                 HirForKind::ForRange { start, end, .. } => {
-                    walk_expr(start, visit);
-                    walk_expr(end, visit);
+                    walk_expr_nodes(start, visit);
+                    walk_expr_nodes(end, visit);
                 }
-                HirForKind::ForEach { iter, .. } => walk_expr(iter, visit),
+                HirForKind::ForEach { iter, .. } => walk_expr_nodes(iter, visit),
             }
-            walk_block_exprs(body, visit);
+            walk_block_nodes(body, visit);
         }
         HirStmtKind::Switch(sw) => walk_switch_exprs(sw, visit),
-        HirStmtKind::Defer(b) => walk_block_exprs(b, visit),
+        HirStmtKind::Defer(b) => walk_block_nodes(b, visit),
         HirStmtKind::With { value, body, .. } | HirStmtKind::WithContext { value, body, .. } => {
-            walk_expr(value, visit);
-            walk_block_exprs(body, visit);
+            walk_expr_nodes(value, visit);
+            walk_block_nodes(body, visit);
         }
-        HirStmtKind::Assert { cond, .. } => walk_expr(cond, visit),
+        HirStmtKind::Assert { cond, .. } => walk_expr_nodes(cond, visit),
         HirStmtKind::Return(opt) => {
             if let Some(e) = opt {
-                walk_expr(e, visit);
+                walk_expr_nodes(e, visit);
             }
         }
         HirStmtKind::Break | HirStmtKind::Continue => {}
     }
 }
 
-fn walk_switch_exprs(sw: &HirSwitch, visit: &mut impl FnMut(&HirExpr)) {
-    walk_expr(&sw.scrutinee, visit);
+fn walk_switch_exprs(sw: &HirSwitch, visit: &mut impl FnMut(HirNode<'_>)) {
+    walk_expr_nodes(&sw.scrutinee, visit);
     for c in &sw.cases {
-        walk_block_exprs(&c.body, visit);
+        walk_block_nodes(&c.body, visit);
         if let Some(v) = &c.value {
-            walk_expr(v, visit);
+            walk_expr_nodes(v, visit);
         }
     }
 }
 
-fn walk_parts_exprs(parts: &[HirStringPart], visit: &mut impl FnMut(&HirExpr)) {
+fn walk_parts_exprs(parts: &[HirStringPart], visit: &mut impl FnMut(HirNode<'_>)) {
     for p in parts {
         if let HirStringPart::Expr(e) | HirStringPart::DebugExpr { expr: e, .. } = p {
-            walk_expr(e, visit);
+            walk_expr_nodes(e, visit);
         }
     }
 }
 
-fn walk_call_args(args: &[HirCallArg], visit: &mut impl FnMut(&HirExpr)) {
+fn walk_call_args(args: &[HirCallArg], visit: &mut impl FnMut(HirNode<'_>)) {
     for a in args {
-        walk_expr(&a.value, visit);
+        walk_expr_nodes(&a.value, visit);
     }
 }
 
@@ -199,6 +227,19 @@ enum AstNode<'a> {
     Expr(&'a Expr),
     Pat(&'a Pattern),
     Ty(&'a TypeExpr),
+}
+
+/// Visits every identifier referenced inside `expr` (including nested subexpressions).
+pub fn walk_ast_expr_idents(expr: &Expr, visit: &mut impl FnMut(&str, proto_syntax::Span)) {
+    walk_ast_expr(expr, &mut |node| {
+        if let AstNode::Expr(e) = node {
+            match &e.kind {
+                ExprKind::Ident(id) => visit(&id.name, id.span),
+                ExprKind::GenericCall(gc) => visit(&gc.callee.name, gc.callee.span),
+                _ => {}
+            }
+        }
+    });
 }
 
 /// Visits every AST `Expr` inside `block` in pre-order.
@@ -213,11 +254,15 @@ pub fn walk_ast_block_exprs(block: &Block, visit: &mut impl FnMut(&Expr)) {
 /// Collects every identifier (or qualified package prefix in types/patterns) referenced in `block`.
 pub fn collect_ast_block_idents(block: &Block, out: &mut HashSet<String>) {
     walk_ast_block_nodes(block, &mut |node| match node {
-        AstNode::Expr(expr) => {
-            if let ExprKind::Ident(id) = &expr.kind {
+        AstNode::Expr(expr) => match &expr.kind {
+            ExprKind::Ident(id) => {
                 out.insert(id.name.clone());
             }
-        }
+            ExprKind::GenericCall(gc) => {
+                out.insert(gc.callee.name.clone());
+            }
+            _ => {}
+        },
         AstNode::Pat(pat) => {
             if let PatternKind::Variant { pkg: Some(p), .. } = &pat.kind {
                 out.insert(p.name.clone());
@@ -294,7 +339,10 @@ fn walk_ast_stmt(stmt: &Stmt, visit: &mut impl FnMut(AstNode<'_>)) {
 
 fn walk_ast_pattern(pat: &Pattern, visit: &mut impl FnMut(AstNode<'_>)) {
     visit(AstNode::Pat(pat));
-    if let PatternKind::Variant { args: Some(sub), .. } = &pat.kind {
+    if let PatternKind::Variant {
+        args: Some(sub), ..
+    } = &pat.kind
+    {
         for s in sub {
             walk_ast_pattern(s, visit);
         }
@@ -378,6 +426,20 @@ fn walk_ast_expr(expr: &Expr, visit: &mut impl FnMut(AstNode<'_>)) {
                 walk_ast_expr(&f.value, visit);
             }
         }
+        ExprKind::TypeConv(tc) => {
+            walk_ast_type(&tc.ty, visit);
+            for arg in &tc.args {
+                walk_ast_expr(&arg.value, visit);
+            }
+        }
+        ExprKind::GenericCall(gc) => {
+            for ty in &gc.type_args {
+                walk_ast_type(ty, visit);
+            }
+            for arg in &gc.args {
+                walk_ast_expr(&arg.value, visit);
+            }
+        }
         ExprKind::ArrayLit(es) => {
             for e in es {
                 walk_ast_expr(e, visit);
@@ -390,20 +452,7 @@ fn walk_ast_expr(expr: &Expr, visit: &mut impl FnMut(AstNode<'_>)) {
             }
             walk_ast_expr(&ife.else_expr, visit);
         }
-        ExprKind::Switch(sw) => {
-            walk_ast_expr(&sw.scrutinee, visit);
-            for c in &sw.cases {
-                if let SwitchCaseHeader::Patterns(pats) = &c.header {
-                    for p in pats {
-                        walk_ast_pattern(p, visit);
-                    }
-                }
-                match &c.body {
-                    SwitchCaseBody::Stmts(b) => walk_ast_block_nodes(b, visit),
-                    SwitchCaseBody::Expr(e) => walk_ast_expr(e, visit),
-                }
-            }
-        }
+        ExprKind::Switch(sw) => walk_ast_switch(sw, visit),
         ExprKind::Or { expr: e, fallback } => {
             walk_ast_expr(e, visit);
             match fallback.as_ref() {
@@ -423,5 +472,20 @@ fn walk_ast_expr(expr: &Expr, visit: &mut impl FnMut(AstNode<'_>)) {
             }
         }
         _ => {}
+    }
+}
+
+fn walk_ast_switch(sw: &proto_syntax::ast::SwitchExpr, visit: &mut impl FnMut(AstNode<'_>)) {
+    walk_ast_expr(&sw.scrutinee, visit);
+    for c in &sw.cases {
+        if let SwitchCaseHeader::Patterns(pats) = &c.header {
+            for p in pats {
+                walk_ast_pattern(p, visit);
+            }
+        }
+        match &c.body {
+            SwitchCaseBody::Stmts(b) => walk_ast_block_nodes(b, visit),
+            SwitchCaseBody::Expr(e) => walk_ast_expr(e, visit),
+        }
     }
 }

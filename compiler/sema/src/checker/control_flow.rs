@@ -22,7 +22,8 @@ fn stmt_always_returns(stmt: &HirStmt) -> bool {
         HirStmtKind::Switch(sw) => {
             !sw.cases.is_empty()
                 && sw.cases.iter().all(|c| {
-                    block_always_returns(&c.body) || c.value.as_ref().is_some_and(|v| v.ty.is_never())
+                    block_always_returns(&c.body)
+                        || c.value.as_ref().is_some_and(|v| v.ty.is_never())
                 })
         }
         HirStmtKind::For {
@@ -56,7 +57,8 @@ fn stmt_always_leaves(stmt: &HirStmt) -> bool {
         HirStmtKind::Switch(sw) => {
             !sw.cases.is_empty()
                 && sw.cases.iter().all(|c| {
-                    block_always_leaves(&c.body) || c.value.as_ref().is_some_and(|v| v.ty.is_never())
+                    block_always_leaves(&c.body)
+                        || c.value.as_ref().is_some_and(|v| v.ty.is_never())
                 })
         }
         HirStmtKind::For {
@@ -123,10 +125,9 @@ fn expr_has_break(expr: &HirExpr) -> bool {
         }
         HirExprKind::Switch(sw) => {
             expr_has_break(&sw.scrutinee)
-                || sw
-                    .cases
-                    .iter()
-                    .any(|c| block_has_break(&c.body) || c.value.as_ref().is_some_and(expr_has_break))
+                || sw.cases.iter().any(|c| {
+                    block_has_break(&c.body) || c.value.as_ref().is_some_and(expr_has_break)
+                })
         }
         _ => false,
     }

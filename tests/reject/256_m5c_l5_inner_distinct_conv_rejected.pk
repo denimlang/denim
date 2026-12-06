@@ -1,0 +1,12 @@
+// spec: TYP-19
+// error-line: 7
+// error-contains: cannot convert `[..]UserId` to `[..]u64`
+type UserId = distinct u64
+
+fn bad(own ids: [..]UserId) -> [..]u64 {
+    return [..]u64(own ids)
+}
+
+fn main() {
+    _ := bad([..]UserId{})
+}

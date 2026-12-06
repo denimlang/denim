@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 
 use proto_sema::IntKind;
 
-use crate::c_ast::{CFile, RuntimeHelper};
+use crate::c_ast::{CFile, RuntimeHelper, StdRuntimeHelper};
 
 use self::decl::{
     c_int_type, c_type_suffix, c_unsigned_for, print_decl, print_fn, print_global, print_proto,
@@ -74,12 +74,31 @@ pub fn print_c_file(file: &CFile) -> String {
 }
 
 fn print_includes(out: &mut String, file: &CFile) {
+    let needs_fs_list = file.std_helpers.contains(&StdRuntimeHelper::FsList);
+    let needs_proc_run = file.std_helpers.contains(&StdRuntimeHelper::ProcRun);
+    if file.needs_trap {
+        out.push_str(
+            "#if defined(__linux__) && !defined(_GNU_SOURCE)\n\
+             #define _GNU_SOURCE\n\
+             #endif\n",
+        );
+    }
+    if needs_fs_list || needs_proc_run {
+        out.push_str(
+            "#if !defined(_POSIX_C_SOURCE) && !defined(__APPLE__)\n\
+             #define _POSIX_C_SOURCE 200809L\n\
+             #endif\n",
+        );
+    }
     // Includes (alphabetical, minimal)
     if file.needs_errno_h {
         out.push_str("#include <errno.h>\n");
     }
-    if file.needs_inttypes_h {
+    if file.needs_inttypes_h || file.needs_trap || !file.helpers.is_empty() {
         out.push_str("#include <inttypes.h>\n");
+    }
+    if file.needs_trap {
+        out.push_str("#include <stdarg.h>\n");
     }
     out.push_str("#include <stdbool.h>\n");
     let needs_alloc = runtime_mem::needs_alloc_runtime(file);
@@ -87,16 +106,42 @@ fn print_includes(out: &mut String, file: &CFile) {
         out.push_str("#include <stddef.h>\n");
     }
     out.push_str("#include <stdint.h>\n");
-    if file.needs_stdio_h {
+    if file.needs_stdio_h || file.needs_trap {
         out.push_str("#include <stdio.h>\n");
     } else if needs_alloc {
         out.push_str("#ifdef PROTO_CHECK_LEAKS\n#include <stdio.h>\n#endif\n");
     }
-    if file.needs_stdlib_h || needs_alloc {
+    if file.needs_stdlib_h || file.needs_trap || needs_alloc {
         out.push_str("#include <stdlib.h>\n");
     }
     if file.needs_string_h || needs_alloc {
         out.push_str("#include <string.h>\n");
+    }
+    if needs_fs_list {
+        out.push_str("#include <dirent.h>\n#include <sys/stat.h>\n");
+    }
+    if needs_proc_run {
+        out.push_str(
+            "#include <fcntl.h>\n\
+             #include <poll.h>\n\
+             #include <signal.h>\n\
+             #include <sys/wait.h>\n\
+             #include <unistd.h>\n",
+        );
+    }
+    if file.needs_trap {
+        out.push_str(
+            "#if defined(__has_include)\n\
+             #if __has_include(<execinfo.h>)\n\
+             #include <execinfo.h>\n\
+             #if defined(__APPLE__)\n\
+             #include <mach-o/dyld.h>\n\
+             #elif __has_include(<dlfcn.h>)\n\
+             #include <dlfcn.h>\n\
+             #endif\n\
+             #endif\n\
+             #endif\n",
+        );
     }
 }
 
@@ -104,9 +149,38 @@ fn print_runtime_preamble(out: &mut String, file: &CFile) {
     // Runtime trap & checked helpers (emitted only when used)
     if file.needs_trap {
         out.push_str(
-            "\nstatic _Noreturn void proto_rt_trap(const char *file, int32_t line, const char *msg) {\n\
+            "\nstatic _Noreturn void proto_rt_trap(const char *file, int32_t line, const char *fmt, ...) {\n\
+             \x20\x20\x20\x20va_list ap;\n\
              \x20\x20\x20\x20(void)fflush(stdout);\n\
-             \x20\x20\x20\x20fprintf(stderr, \"%s:%d: trap: %s\\n\", file, (int)line, msg);\n\
+             \x20\x20\x20\x20fprintf(stderr, \"%s:%d: trap: \", file, (int)line);\n\
+             \x20\x20\x20\x20va_start(ap, fmt);\n\
+             \x20\x20\x20\x20vfprintf(stderr, fmt, ap);\n\
+             \x20\x20\x20\x20va_end(ap);\n\
+             \x20\x20\x20\x20fputc('\\n', stderr);\n\
+             #if defined(__has_include)\n\
+             #if __has_include(<execinfo.h>)\n\
+             \x20\x20\x20\x20if (getenv(\"PROTO_TRAP_FRAMES\") != NULL) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20void *frames[64];\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20int n = backtrace(frames, 64);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20uintptr_t base = 0;\n\
+             #if defined(__APPLE__)\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20base = (uintptr_t)_dyld_get_image_header(0);\n\
+             #elif __has_include(<dlfcn.h>)\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20static const int proto_rt_anchor = 0;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20Dl_info info;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (dladdr(&proto_rt_anchor, &info) != 0) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20base = (uintptr_t)info.dli_fbase;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+             #endif\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20fprintf(stderr, \"proto-trap-frames: 0x%\" PRIxPTR, base);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20for (int i = 0; i < n; i++) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20fprintf(stderr, \" 0x%\" PRIxPTR, (uintptr_t)frames[i]);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20fputc('\\n', stderr);\n\
+             \x20\x20\x20\x20}\n\
+             #endif\n\
+             #endif\n\
+             \x20\x20\x20\x20(void)fflush(stderr);\n\
              \x20\x20\x20\x20exit(1);\n\
              }\n",
         );
@@ -230,10 +304,11 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             let ty = c_int_type(k);
             let suf = c_type_suffix(k);
             let min_s = signed_min_expr(k).unwrap_or("INT32_MIN");
+            let tname = k.name();
             let _ = write!(
                 out,
                 "static inline void proto_rt_check_div_overflow_{suf}({ty} a, {ty} b, const char *file, int32_t line) {{\n\
-                 \x20\x20\x20\x20if (a == {min_s} && b == ({ty})-1) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
+                 \x20\x20\x20\x20if (a == {min_s} && b == ({ty})-1) {{ proto_rt_trap(file, line, \"%\" PRId64 \" / %\" PRId64 \" overflows {tname}\", (int64_t)a, (int64_t)b); }}\n\
                  }}\n"
             );
         }
@@ -243,7 +318,7 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
         RuntimeHelper::CheckBounds => {
             out.push_str(
                 "static inline void proto_rt_check_bounds(intptr_t idx, intptr_t len, const char *file, int32_t line) {\n\
-                 \x20\x20\x20\x20if (idx < 0 || idx >= len) { proto_rt_trap(file, line, \"array index out of bounds\"); }\n\
+                 \x20\x20\x20\x20if (idx < 0 || idx >= len) { proto_rt_trap(file, line, \"index %\" PRId64 \" is out of bounds for length %\" PRId64, (int64_t)idx, (int64_t)len); }\n\
                  }\n",
             );
         }
@@ -251,9 +326,9 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             out.push_str(
                 "static inline void proto_rt_check_slice(intptr_t start, intptr_t end, intptr_t len, bool inclusive, const char *file, int32_t line) {\n\
                  \x20\x20\x20\x20if (inclusive) {\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end >= len) { proto_rt_trap(file, line, \"slice bounds out of range\"); }\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end >= len) { proto_rt_trap(file, line, \"slice bounds %\" PRId64 \"..=%\" PRId64 \" out of range for length %\" PRId64, (int64_t)start, (int64_t)end, (int64_t)len); }\n\
                  \x20\x20\x20\x20} else {\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end > len) { proto_rt_trap(file, line, \"slice bounds out of range\"); }\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end > len) { proto_rt_trap(file, line, \"slice bounds %\" PRId64 \"..%\" PRId64 \" out of range for length %\" PRId64, (int64_t)start, (int64_t)end, (int64_t)len); }\n\
                  \x20\x20\x20\x20}\n\
                  }\n",
             );
@@ -268,11 +343,32 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
         RuntimeHelper::CheckBorrowDistinct => {
             out.push_str(
                 "static inline void proto_rt_check_borrow_distinct(intptr_t lhs, intptr_t rhs, const char *file, int32_t line) {\n\
-                 \x20\x20\x20\x20if (lhs == rhs) { proto_rt_trap(file, line, \"aliasing mutable borrow: indices must be distinct\"); }\n\
+                 \x20\x20\x20\x20if (lhs == rhs) { proto_rt_trap(file, line, \"aliasing mutable borrow: indices %\" PRId64 \" and %\" PRId64 \" must be distinct\", (int64_t)lhs, (int64_t)rhs); }\n\
                  }\n",
             );
         }
     }
+}
+
+const fn int_fmt_cast(k: IntKind) -> (&'static str, &'static str) {
+    if k.is_unsigned() {
+        ("PRIu64", "(uint64_t)")
+    } else {
+        ("PRId64", "(int64_t)")
+    }
+}
+
+fn binop_overflow_trap(op: &str, k: IntKind) -> String {
+    let sym = match op {
+        "add" => "+",
+        "sub" => "-",
+        _ => "*",
+    };
+    let (fmt, cast) = int_fmt_cast(k);
+    let tname = k.name();
+    format!(
+        "proto_rt_trap(file, line, \"%\" {fmt} \" {sym} %\" {fmt} \" overflows {tname}\", {cast}a, {cast}b)"
+    )
 }
 
 fn print_checked_neg_helper(out: &mut String, k: IntKind) {
@@ -280,6 +376,9 @@ fn print_checked_neg_helper(out: &mut String, k: IntKind) {
     let uty = c_unsigned_for(k);
     let suf = c_type_suffix(k);
     let min_s = signed_min_expr(k).unwrap_or("INT32_MIN");
+    let tname = k.name();
+    let trap =
+        format!("proto_rt_trap(file, line, \"-(%\" PRId64 \") overflows {tname}\", (int64_t)a)");
     let neg_expr = if k.bit_width() < 32 {
         format!("({ty})((uint32_t)0 - (uint32_t)({uty})a)")
     } else {
@@ -290,10 +389,10 @@ fn print_checked_neg_helper(out: &mut String, k: IntKind) {
         "static inline {ty} proto_rt_check_neg_{suf}({ty} a, const char *file, int32_t line) {{\n\
          #ifdef PROTO_HAS_OVERFLOW_BUILTINS\n\
          \x20\x20\x20\x20{ty} out = 0;\n\
-         \x20\x20\x20\x20if (__builtin_sub_overflow(({ty})0, a, &out)) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
+         \x20\x20\x20\x20if (__builtin_sub_overflow(({ty})0, a, &out)) {{ {trap}; }}\n\
          \x20\x20\x20\x20return out;\n\
          #else\n\
-         \x20\x20\x20\x20if (a == {min_s}) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
+         \x20\x20\x20\x20if (a == {min_s}) {{ {trap}; }}\n\
          \x20\x20\x20\x20return {neg_expr};\n\
          #endif\n\
          }}\n"
@@ -303,24 +402,24 @@ fn print_checked_neg_helper(out: &mut String, k: IntKind) {
 fn print_checked_binop_helper(out: &mut String, op: &str, k: IntKind) {
     let ty = c_int_type(k);
     let suf = c_type_suffix(k);
+    let trap = binop_overflow_trap(op, k);
     let _ = write!(
         out,
         "static inline {ty} proto_rt_check_{op}_{suf}({ty} a, {ty} b, const char *file, int32_t line) {{\n\
          #ifdef PROTO_HAS_OVERFLOW_BUILTINS\n\
          \x20\x20\x20\x20{ty} out = 0;\n\
-         \x20\x20\x20\x20if (__builtin_{op}_overflow(a, b, &out)) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
+         \x20\x20\x20\x20if (__builtin_{op}_overflow(a, b, &out)) {{ {trap}; }}\n\
          \x20\x20\x20\x20return out;\n\
          #else\n"
     );
-    print_checked_binop_fallback(out, op, k);
+    print_checked_binop_fallback(out, op, k, &trap);
     out.push_str("#endif\n}\n");
 }
 
-fn print_checked_binop_fallback(out: &mut String, op: &str, k: IntKind) {
+fn print_checked_binop_fallback(out: &mut String, op: &str, k: IntKind, trap: &str) {
     let ty = c_int_type(k);
     let uty = c_unsigned_for(k);
     let max_s = int_max_expr(k);
-    let trap = "proto_rt_trap(file, line, \"integer overflow\")";
     if k.is_unsigned() {
         match op {
             "add" if k.bit_width() < 32 => {
@@ -396,11 +495,12 @@ fn print_checked_binop_fallback(out: &mut String, op: &str, k: IntKind) {
 
 fn print_shift_range_helper(out: &mut String, k: IntKind) {
     let suf = c_type_suffix(k);
+    let tname = k.name();
     if k == IntKind::Int {
         let _ = write!(
             out,
             "static inline void proto_rt_check_shift_range_{suf}(int64_t b, const char *file, int32_t line) {{\n\
-             \x20\x20\x20\x20if (b < 0 || b >= (int64_t)(sizeof(intptr_t) * 8)) {{ proto_rt_trap(file, line, \"shift count out of range\"); }}\n\
+             \x20\x20\x20\x20if (b < 0 || b >= (int64_t)(sizeof(intptr_t) * 8)) {{ proto_rt_trap(file, line, \"shift count %\" PRId64 \" is out of range for {tname} (0..%\" PRId64 \")\", b, (int64_t)(sizeof(intptr_t) * 8)); }}\n\
              }}\n"
         );
     } else {
@@ -408,7 +508,7 @@ fn print_shift_range_helper(out: &mut String, k: IntKind) {
         let _ = write!(
             out,
             "static inline void proto_rt_check_shift_range_{suf}(int64_t b, const char *file, int32_t line) {{\n\
-             \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ proto_rt_trap(file, line, \"shift count out of range\"); }}\n\
+             \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ proto_rt_trap(file, line, \"shift count %\" PRId64 \" is out of range for {tname} (0..{width})\", b); }}\n\
              }}\n"
         );
     }
@@ -418,6 +518,11 @@ fn print_shl_overflow_helper(out: &mut String, k: IntKind) {
     let ty = c_int_type(k);
     let uty = c_unsigned_for(k);
     let suf = c_type_suffix(k);
+    let (fmt, cast) = int_fmt_cast(k);
+    let tname = k.name();
+    let trap = format!(
+        "proto_rt_trap(file, line, \"%\" {fmt} \" << %\" PRId64 \" overflows {tname}\", {cast}a, b)"
+    );
     if k == IntKind::Int {
         let _ = write!(
             out,
@@ -425,10 +530,10 @@ fn print_shl_overflow_helper(out: &mut String, k: IntKind) {
              \x20\x20\x20\x20uintptr_t ua = (uintptr_t)a;\n\
              \x20\x20\x20\x20uintptr_t limit = (uintptr_t)1 << ((unsigned)(sizeof(intptr_t) * 8 - 1) - (unsigned)b);\n\
              \x20\x20\x20\x20if (a >= 0) {{\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20if (ua >= limit) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (ua >= limit) {{ {trap}; }}\n\
              \x20\x20\x20\x20}} else {{\n\
              \x20\x20\x20\x20\x20\x20\x20\x20uintptr_t mag = (uintptr_t)0 - ua;\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20if (mag > limit) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (mag > limit) {{ {trap}; }}\n\
              \x20\x20\x20\x20}}\n\
              }}\n"
         );
@@ -441,7 +546,7 @@ fn print_shl_overflow_helper(out: &mut String, k: IntKind) {
             out,
             "static inline void proto_rt_check_shl_overflow_{suf}({ty} a, int64_t b, const char *file, int32_t line) {{\n\
              \x20\x20\x20\x20{ty} res = ({ty})(({promo})a << (unsigned)b);\n\
-             \x20\x20\x20\x20if (({ty})(res >> (unsigned)b) != a) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
+             \x20\x20\x20\x20if (({ty})(res >> (unsigned)b) != a) {{ {trap}; }}\n\
              }}\n"
         );
     } else {
@@ -462,10 +567,10 @@ fn print_shl_overflow_helper(out: &mut String, k: IntKind) {
              \x20\x20\x20\x20{promo} ua = {ua_init};\n\
              \x20\x20\x20\x20{promo} limit = ({promo})1 << ({max_shift}U - (unsigned)b);\n\
              \x20\x20\x20\x20if (a >= 0) {{\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20if (ua >= limit) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (ua >= limit) {{ {trap}; }}\n\
              \x20\x20\x20\x20}} else {{\n\
              \x20\x20\x20\x20\x20\x20\x20\x20{promo} mag = {mag_init};\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20if (mag > limit) {{ proto_rt_trap(file, line, \"integer overflow\"); }}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (mag > limit) {{ {trap}; }}\n\
              \x20\x20\x20\x20}}\n\
              }}\n"
         );
@@ -476,55 +581,55 @@ fn print_check_convert_helper(out: &mut String, from: IntKind, to: IntKind) {
     let from_ty = c_int_type(from);
     let from_s = c_type_suffix(from);
     let to_s = c_type_suffix(to);
+    let (fmt, cast) = int_fmt_cast(from);
+    let to_name = to.name();
+    let trap = format!(
+        "proto_rt_trap(file, line, \"integer conversion %\" {fmt} \" is out of range for {to_name}\", {cast}v)"
+    );
     let mut checks = String::new();
     if from == IntKind::Int {
         if to.is_unsigned() {
-            checks.push_str(
-                "    if (v < 0) { proto_rt_trap(file, line, \"integer conversion out of range\"); }\n",
-            );
+            let _ = writeln!(checks, "    if (v < 0) {{ {trap}; }}");
         } else if to.min_value() > i64::MIN as i128 {
             let mut min_lit = String::new();
             print_int_lit(&mut min_lit, to.min_value(), IntKind::I64);
-            let _ = writeln!(
-                checks,
-                "    if ((int64_t)v < {min_lit}) {{ proto_rt_trap(file, line, \"integer conversion out of range\"); }}"
-            );
+            let _ = writeln!(checks, "    if ((int64_t)v < {min_lit}) {{ {trap}; }}");
         }
         if to.max_value() < i64::MAX as i128 {
             let mut max_lit = String::new();
             print_int_lit(&mut max_lit, to.max_value(), IntKind::I64);
-            let _ = writeln!(
-                checks,
-                "    if ((int64_t)v > {max_lit}) {{ proto_rt_trap(file, line, \"integer conversion out of range\"); }}"
-            );
+            let _ = writeln!(checks, "    if ((int64_t)v > {max_lit}) {{ {trap}; }}");
         }
     } else if to == IntKind::Int {
         if from.is_signed() {
             if from.possible_min_value() < to.min_value() {
-                checks.push_str("    if ((int64_t)v < (int64_t)INTPTR_MIN) { proto_rt_trap(file, line, \"integer conversion out of range\"); }\n");
+                let _ = writeln!(
+                    checks,
+                    "    if ((int64_t)v < (int64_t)INTPTR_MIN) {{ {trap}; }}"
+                );
             }
             if from.possible_max_value() > to.max_value() {
-                checks.push_str("    if ((int64_t)v > (int64_t)INTPTR_MAX) { proto_rt_trap(file, line, \"integer conversion out of range\"); }\n");
+                let _ = writeln!(
+                    checks,
+                    "    if ((int64_t)v > (int64_t)INTPTR_MAX) {{ {trap}; }}"
+                );
             }
         } else if from.possible_max_value() > to.max_value() {
-            checks.push_str("    if ((uint64_t)v > (uint64_t)INTPTR_MAX) { proto_rt_trap(file, line, \"integer conversion out of range\"); }\n");
+            let _ = writeln!(
+                checks,
+                "    if ((uint64_t)v > (uint64_t)INTPTR_MAX) {{ {trap}; }}"
+            );
         }
     } else {
         if from.min_value() < to.min_value() {
             let mut min_lit = String::new();
             print_int_lit(&mut min_lit, to.min_value(), from);
-            let _ = writeln!(
-                checks,
-                "    if (v < {min_lit}) {{ proto_rt_trap(file, line, \"integer conversion out of range\"); }}"
-            );
+            let _ = writeln!(checks, "    if (v < {min_lit}) {{ {trap}; }}");
         }
         if from.max_value() > to.max_value() {
             let mut max_lit = String::new();
             print_int_lit(&mut max_lit, to.max_value(), from);
-            let _ = writeln!(
-                checks,
-                "    if (v > {max_lit}) {{ proto_rt_trap(file, line, \"integer conversion out of range\"); }}"
-            );
+            let _ = writeln!(checks, "    if (v > {max_lit}) {{ {trap}; }}");
         }
     }
     let _ = write!(

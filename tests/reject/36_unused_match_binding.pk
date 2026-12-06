@@ -1,4 +1,5 @@
-// error-line: 5
+// spec: STM-08
+// error-line: 6
 // error-contains: unused local variable `h`
 fn f(x: Option[int]) -> int {
     return switch x {

@@ -5,8 +5,8 @@ use proto_sema::{FnId, ParamMode, Span};
 
 use crate::ir::{MirPrintPart, MirStmt, MirType, Operand, Place};
 
+use super::FnBuilder;
 use super::places::expr_may_mutate;
-use super::{FnBuilder, lower_type};
 
 impl FnBuilder<'_, '_> {
     pub(super) fn lower_direct_call(
@@ -22,17 +22,27 @@ impl FnBuilder<'_, '_> {
         let lowered_args = self.lower_call_args(callee, args, hir_fn);
         let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
         if !self.terminated {
+            for op in &lowered_args {
+                self.emit_dirty_struct_checks_for_operand(op, span, hir_fn);
+            }
+        }
+        if !self.terminated {
             self.emit_call_site_requirements(callee, None, &lowered_args, args, span, hir_fn);
         }
         if !self.terminated {
             self.emit(MirStmt::Call {
                 dest,
                 callee,
-                args: lowered_args,
+                args: lowered_args.clone(),
                 arg_spans,
                 span,
                 line: self.current_line,
             });
+            for op in &lowered_args {
+                if let Operand::AddrOf(p) = op {
+                    self.mark_place_write_for_structs(p, span, hir_fn);
+                }
+            }
         }
         for loan_id in temp_loans.into_iter().rev() {
             self.emit(MirStmt::LoanEnd(loan_id));
@@ -50,26 +60,35 @@ impl FnBuilder<'_, '_> {
         self.call_temp_loans.push(Vec::new());
         let arg_spans: Vec<Span> = args.iter().map(|a| a.span).collect();
         let callee_op = self.lower_callee_operand(callee, hir_fn);
-        let (param_modes, ret_ty) = match lower_type(&callee.ty) {
-            MirType::Fn { params, ret, .. } => (
-                params.into_iter().map(|p| p.mode).collect::<Vec<_>>(),
-                *ret,
-            ),
+        let (param_modes, ret_ty) = match self.lower_ty(&callee.ty) {
+            MirType::Fn { params, ret, .. } => {
+                (params.into_iter().map(|p| p.mode).collect::<Vec<_>>(), *ret)
+            }
             _ => (Vec::new(), MirType::Void),
         };
         let lowered_args = self.lower_indirect_call_args(&param_modes, args, hir_fn);
         let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
         if !self.terminated {
+            for op in &lowered_args {
+                self.emit_dirty_struct_checks_for_operand(op, span, hir_fn);
+            }
+        }
+        if !self.terminated {
             self.emit(MirStmt::CallIndirect {
                 dest,
                 callee: callee_op,
-                args: lowered_args,
+                args: lowered_args.clone(),
                 arg_spans,
                 arg_modes: param_modes,
                 ret_ty,
                 span,
                 line: self.current_line,
             });
+            for op in &lowered_args {
+                if let Operand::AddrOf(p) = op {
+                    self.mark_place_write_for_structs(p, span, hir_fn);
+                }
+            }
             for loan_id in temp_loans.into_iter().rev() {
                 self.emit(MirStmt::LoanEnd(loan_id));
             }
@@ -94,6 +113,11 @@ impl FnBuilder<'_, '_> {
         lowered_args.extend(self.lower_call_args(fid, args, hir_fn));
         let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
         if !self.terminated {
+            for op in &lowered_args {
+                self.emit_dirty_struct_checks_for_operand(op, span, hir_fn);
+            }
+        }
+        if !self.terminated {
             self.emit_call_site_requirements(
                 fid,
                 Some(&lowered_args[0]),
@@ -107,11 +131,16 @@ impl FnBuilder<'_, '_> {
             self.emit(MirStmt::Call {
                 dest: None,
                 callee: fid,
-                args: lowered_args,
+                args: lowered_args.clone(),
                 arg_spans,
                 span,
                 line: self.current_line,
             });
+            for op in &lowered_args {
+                if let Operand::AddrOf(p) = op {
+                    self.mark_place_write_for_structs(p, span, hir_fn);
+                }
+            }
         }
         for loan_id in temp_loans.into_iter().rev() {
             self.emit(MirStmt::LoanEnd(loan_id));
@@ -133,7 +162,12 @@ impl FnBuilder<'_, '_> {
             let _ = self.call_temp_loans.pop();
             return;
         }
-        let recv_op = if !self.fn_sigs.receiver_mut.get(&fid).copied().unwrap_or(false)
+        let recv_op = if !self
+            .fn_sigs
+            .receiver_mut
+            .get(&fid)
+            .copied()
+            .unwrap_or(false)
             && args.iter().any(|a| expr_may_mutate(&a.value))
         {
             self.snapshot_operand_if_mutable_place(raw_recv)
@@ -147,6 +181,12 @@ impl FnBuilder<'_, '_> {
         lowered_args.push(recv_op);
         lowered_args.extend(self.lower_call_args(fid, args, hir_fn));
         let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
+        if self.terminated {
+            return;
+        }
+        for op in &lowered_args {
+            self.emit_dirty_struct_checks_for_operand(op, span, hir_fn);
+        }
         if self.terminated {
             return;
         }
@@ -164,11 +204,16 @@ impl FnBuilder<'_, '_> {
         self.emit(MirStmt::Call {
             dest: Some(dest),
             callee: fid,
-            args: lowered_args,
+            args: lowered_args.clone(),
             arg_spans,
             span,
             line: self.current_line,
         });
+        for op in &lowered_args {
+            if let Operand::AddrOf(p) = op {
+                self.mark_place_write_for_structs(p, span, hir_fn);
+            }
+        }
         for loan_id in temp_loans.into_iter().rev() {
             self.emit(MirStmt::LoanEnd(loan_id));
         }
@@ -285,12 +330,11 @@ impl FnBuilder<'_, '_> {
                         HirStringPart::DebugExpr { text, .. } => Some(text.clone()),
                         _ => None,
                     };
-                    let ty = lower_type(&e.ty);
+                    let ty = self.lower_ty(&e.ty);
                     // Borrow non-Copy places in place so formatting fields/elements
                     // (e.g. `print("{p.items=}")`) never moves ownership out of the place,
                     // while Copy places copy into a temp so NLL can end their borrow early.
-                    let op = if !ty.is_copy(self.structs, self.enums)
-                        && is_borrowable_place_expr(e)
+                    let op = if !ty.is_copy(self.structs, self.enums) && is_borrowable_place_expr(e)
                     {
                         Operand::Copy(self.lower_place(e, hir_fn))
                     } else {

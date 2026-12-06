@@ -3,6 +3,7 @@
 mod builder;
 mod calls;
 mod closure;
+mod conds;
 mod consts;
 mod contracts;
 mod control;
@@ -15,12 +16,12 @@ mod switch;
 
 use std::collections::HashMap;
 
-use proto_sema::hir::{HirBlock, HirFn, HirGlobal, HirModule, HirStmt, HirStmtKind};
+use proto_sema::hir::{HirBlock, HirDistinct, HirFn, HirGlobal, HirModule, HirStmt, HirStmtKind};
 use proto_sema::{FnId, ParamMode, Type};
 
 use crate::ir::{
-    MirConst, MirEnum, MirEnumVariant, MirField, MirFn, MirFnParamType, MirGlobal, MirModule,
-    MirStruct, MirTest, MirType,
+    MirConst, MirDistinct, MirEnum, MirEnumVariant, MirField, MirFn, MirFnParamType, MirGlobal,
+    MirModule, MirStruct, MirTest, MirType,
 };
 
 use self::builder::{DeferScope, FnBuilder, LoopTargets, ScopeCleanup};
@@ -33,15 +34,17 @@ pub fn lower(file_name: impl Into<String>, source: &str, hir: &HirModule) -> Mir
     let file_name = file_name.into();
     let structs = lower_structs(hir);
     let enums = lower_enums(hir);
+    let distincts = lower_distincts(hir);
     let consts: Vec<MirConst> = hir
         .consts
         .iter()
-        .map(|c| lower_const(c, &hir.consts))
+        .map(|c| lower_const(c, &hir.consts, &hir.distincts))
         .collect();
     let (fn_sigs, entry_fn) = collect_fn_sigs(hir);
 
     let base_fn_count = hir.functions.len();
     let mut extra_fns: Vec<MirFn> = Vec::new();
+    let mut wrapper_map: HashMap<FnId, FnId> = HashMap::new();
     let mut next_loan_id: u32 = 1;
 
     let test_fn_ids: std::collections::HashSet<FnId> = hir.tests.iter().map(|t| t.fn_id).collect();
@@ -59,6 +62,7 @@ pub fn lower(file_name: impl Into<String>, source: &str, hir: &HirModule) -> Mir
                 &fn_sigs,
                 base_fn_count,
                 &mut extra_fns,
+                &mut wrapper_map,
                 &mut next_loan_id,
             );
             let mut mf = builder.lower_fn(f);
@@ -78,6 +82,7 @@ pub fn lower(file_name: impl Into<String>, source: &str, hir: &HirModule) -> Mir
         &fn_sigs,
         base_fn_count,
         &mut extra_fns,
+        &mut wrapper_map,
         &mut next_loan_id,
     );
     functions.extend(extra_fns);
@@ -94,8 +99,10 @@ pub fn lower(file_name: impl Into<String>, source: &str, hir: &HirModule) -> Mir
 
     MirModule {
         file_name,
+        source_files: Vec::new(),
         structs,
         enums,
+        distincts,
         consts,
         globals,
         functions,
@@ -117,7 +124,7 @@ fn lower_structs(hir: &HirModule) -> Vec<MirStruct> {
                 .iter()
                 .map(|f| MirField {
                     name: f.name.clone(),
-                    ty: lower_type(&f.ty),
+                    ty: lower_type(&f.ty, &hir.distincts),
                 })
                 .collect(),
             is_resource: s.is_resource,
@@ -144,7 +151,7 @@ fn lower_enums(hir: &HirModule) -> Vec<MirEnum> {
                         .iter()
                         .map(|f| MirField {
                             name: f.name.clone(),
-                            ty: lower_type(&f.ty),
+                            ty: lower_type(&f.ty, &hir.distincts),
                         })
                         .collect(),
                 })
@@ -152,6 +159,17 @@ fn lower_enums(hir: &HirModule) -> Vec<MirEnum> {
             is_error_set: e.is_error_set,
             is_copy: e.is_copy,
             needs_drop: e.needs_drop,
+        })
+        .collect()
+}
+
+fn lower_distincts(hir: &HirModule) -> Vec<MirDistinct> {
+    hir.distincts
+        .iter()
+        .map(|d| MirDistinct {
+            id: d.id,
+            pkg: d.pkg.clone(),
+            name: d.name.clone(),
         })
         .collect()
 }
@@ -195,11 +213,35 @@ fn lower_globals(
     fn_sigs: &FnSigs,
     base_fn_count: usize,
     extra_fns: &mut Vec<MirFn>,
+    wrapper_map: &mut HashMap<FnId, FnId>,
     next_loan_id: &mut u32,
 ) -> Vec<MirGlobal> {
     let mut globals = Vec::with_capacity(hir.globals.len());
     for g in &hir.globals {
-        let init_fn_id = FnId(base_fn_count + extra_fns.len());
+        let slot_idx = extra_fns.len();
+        let init_fn_id = FnId(base_fn_count + slot_idx);
+        extra_fns.push(MirFn {
+            id: init_fn_id,
+            vis_pub: false,
+            pkg: g.pkg.clone(),
+            name: format!("__global_init_{}", g.name),
+            owner: None,
+            params: Vec::new(),
+            param_modes: Vec::new(),
+            return_type: MirType::Void,
+            has_declared_return_rule: false,
+            is_std: false,
+            is_test: false,
+            locals: Vec::new(),
+            blocks: Vec::new(),
+            is_closure: false,
+            is_own_closure: false,
+            closure_captures: Vec::new(),
+            is_global_init: true,
+            test_assert_regions: Vec::new(),
+            span: g.span,
+            decl_line: line_index.line_of(g.span.start),
+        });
         let init_fn = lower_global_init_fn(
             init_fn_id,
             g,
@@ -211,14 +253,15 @@ fn lower_globals(
             fn_sigs,
             base_fn_count,
             extra_fns,
+            wrapper_map,
             next_loan_id,
         );
-        extra_fns.push(init_fn);
+        extra_fns[slot_idx] = init_fn;
         globals.push(MirGlobal {
             id: g.id,
             pkg: g.pkg.clone(),
             name: g.name.clone(),
-            ty: lower_type(&g.ty),
+            ty: lower_type(&g.ty, &hir.distincts),
             init_fn: init_fn_id,
         });
     }
@@ -237,6 +280,7 @@ fn lower_global_init_fn(
     fn_sigs: &FnSigs,
     base_fn_count: usize,
     extra_fns: &mut Vec<MirFn>,
+    wrapper_map: &mut HashMap<FnId, FnId>,
     next_loan_id: &mut u32,
 ) -> MirFn {
     let dummy_fn = HirFn {
@@ -270,6 +314,7 @@ fn lower_global_init_fn(
         fn_sigs,
         base_fn_count,
         extra_fns,
+        wrapper_map,
         next_loan_id,
     );
     let mut mir_fn = builder.lower_fn(&dummy_fn);
@@ -294,12 +339,14 @@ impl LineIndex {
 
     /// Returns the 1-based line number for `byte_offset`.
     pub(super) fn line_of(&self, byte_offset: usize) -> u32 {
-        let idx = self.line_starts.partition_point(|&start| start <= byte_offset);
+        let idx = self
+            .line_starts
+            .partition_point(|&start| start <= byte_offset);
         u32::try_from(idx.max(1)).unwrap_or(u32::MAX)
     }
 }
 
-pub(super) fn lower_type(ty: &Type) -> MirType {
+pub(super) fn lower_type(ty: &Type, distincts: &[HirDistinct]) -> MirType {
     match ty {
         Type::Int(k) => MirType::Int(*k),
         Type::Bool => MirType::Bool,
@@ -307,25 +354,25 @@ pub(super) fn lower_type(ty: &Type) -> MirType {
         Type::Void | Type::Never | Type::Error => MirType::Void,
         Type::Array { len, elem } => MirType::Array {
             len: *len,
-            elem: Box::new(lower_type(elem)),
+            elem: Box::new(lower_type(elem, distincts)),
         },
         Type::View(elem) => MirType::View {
-            elem: Box::new(lower_type(elem)),
+            elem: Box::new(lower_type(elem, distincts)),
         },
         Type::List(elem) => MirType::List {
-            elem: Box::new(lower_type(elem)),
+            elem: Box::new(lower_type(elem, distincts)),
         },
         Type::Ref(inner) => MirType::Ref {
-            inner: Box::new(lower_type(inner)),
+            inner: Box::new(lower_type(inner, distincts)),
         },
         Type::Weak(inner) => MirType::Weak {
-            inner: Box::new(lower_type(inner)),
+            inner: Box::new(lower_type(inner, distincts)),
         },
         Type::Atomic(inner) => MirType::Atomic {
-            inner: Box::new(lower_type(inner)),
+            inner: Box::new(lower_type(inner, distincts)),
         },
         Type::Lock(inner) => MirType::Lock {
-            inner: Box::new(lower_type(inner)),
+            inner: Box::new(lower_type(inner, distincts)),
         },
         Type::Fn {
             is_mut,
@@ -337,17 +384,21 @@ pub(super) fn lower_type(ty: &Type) -> MirType {
                 .iter()
                 .map(|p| MirFnParamType {
                     mode: p.mode,
-                    ty: lower_type(&p.ty),
+                    ty: lower_type(&p.ty, distincts),
                 })
                 .collect(),
-            ret: Box::new(lower_type(ret)),
+            ret: Box::new(lower_type(ret, distincts)),
         },
         Type::Struct(id) => MirType::Struct(*id),
         Type::Enum(id) => MirType::Enum(*id),
-        Type::Option(inner) => MirType::Option(Box::new(lower_type(inner))),
+        Type::Distinct(did) => distincts
+            .get(did.0)
+            .map_or(MirType::Void, |d| lower_type(&d.repr_ty, distincts)),
+        Type::Alias { target, .. } => lower_type(target, distincts),
+        Type::Option(inner) => MirType::Option(Box::new(lower_type(inner, distincts))),
         Type::Result { ok, err } => MirType::Result {
-            ok: Box::new(lower_type(ok)),
-            err: Box::new(lower_type(err)),
+            ok: Box::new(lower_type(ok, distincts)),
+            err: Box::new(lower_type(err, distincts)),
         },
         Type::Cap(kind) => MirType::Cap(*kind),
     }

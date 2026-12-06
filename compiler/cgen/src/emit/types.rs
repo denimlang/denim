@@ -144,7 +144,10 @@ impl Emitter<'_> {
                 CExpr::CompoundLit {
                     ty: c_ty,
                     init: Box::new(CInit::StructFields(vec![
-                        ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::U8))),
+                        (
+                            "tag".to_string(),
+                            CInit::Expr(CExpr::IntLit(1, IntKind::U8)),
+                        ),
                         (
                             "data".to_string(),
                             CInit::StructFields(vec![(
@@ -173,8 +176,14 @@ impl Emitter<'_> {
                 CExpr::CompoundLit {
                     ty: c_ty,
                     init: Box::new(CInit::StructFields(vec![
-                        ("data".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
-                        ("len".to_string(), CInit::Expr(CExpr::IntLit(0, IntKind::Int))),
+                        (
+                            "data".to_string(),
+                            CInit::Expr(CExpr::Ident("NULL".to_string())),
+                        ),
+                        (
+                            "len".to_string(),
+                            CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
+                        ),
                     ])),
                 }
             }
@@ -183,9 +192,18 @@ impl Emitter<'_> {
                 CExpr::CompoundLit {
                     ty: c_ty,
                     init: Box::new(CInit::StructFields(vec![
-                        ("fn".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
-                        ("env".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
-                        ("drop".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+                        (
+                            "fn".to_string(),
+                            CInit::Expr(CExpr::Ident("NULL".to_string())),
+                        ),
+                        (
+                            "env".to_string(),
+                            CInit::Expr(CExpr::Ident("NULL".to_string())),
+                        ),
+                        (
+                            "drop".to_string(),
+                            CInit::Expr(CExpr::Ident("NULL".to_string())),
+                        ),
                     ])),
                 }
             }
@@ -326,10 +344,13 @@ impl Emitter<'_> {
             MirType::Result { ok, err } => self.lower_result_type(ty, ok, err),
             MirType::Array { len, elem } => {
                 let elem_c = self.lower_type(elem);
-                self.ensure_named_typedef(ty, CTypedefKind::FixedArray {
-                    elem: elem_c,
-                    len: *len,
-                })
+                self.ensure_named_typedef(
+                    ty,
+                    CTypedefKind::FixedArray {
+                        elem: elem_c,
+                        len: *len,
+                    },
+                )
             }
             MirType::View { elem } => {
                 let elem_c = self.lower_type(elem);
@@ -404,13 +425,22 @@ impl Emitter<'_> {
         if *err != MirType::Void {
             members.push(("err".to_string(), vec![("f_0".to_string(), err_c)]));
         }
-        self.ensure_named_typedef(
-            ty,
+        let use_struct = *ok != MirType::Void
+            && *err != MirType::Void
+            && super::opt::approx_type_bytes(self.mir, ok, 0) <= 8
+            && super::opt::approx_type_bytes(self.mir, err, 0) <= 8;
+        let kind = if use_struct {
+            CTypedefKind::TaggedStruct {
+                tag_kind: IntKind::U8,
+                variants: members,
+            }
+        } else {
             CTypedefKind::TaggedUnion {
                 tag_kind: IntKind::U8,
                 variants: members,
-            },
-        )
+            }
+        };
+        self.ensure_named_typedef(ty, kind)
     }
 
     fn lower_fn_type(&mut self, ty: &MirType, params: &[MirFnParamType], ret: &MirType) -> CType {

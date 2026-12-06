@@ -1,3 +1,4 @@
+// spec: TYP-19
 // expect: alive=10 child=20 dead=false
 struct Node {
     val: int

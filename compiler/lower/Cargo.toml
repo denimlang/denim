@@ -13,6 +13,7 @@ proto-syntax.workspace = true
 [dev-dependencies]
 proto-check.workspace = true
 proto-prove.workspace = true
+proto-certify.workspace = true
 proto-sema.workspace = true
 
 [lints]

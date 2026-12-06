@@ -31,7 +31,8 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         }
 
-        match &hir_obj.ty {
+        let err_before = self.errors.len();
+        let res = match self.peel_distinct(&hir_obj.ty).clone() {
             Type::Array { .. } | Type::View(_) | Type::List(_) | Type::String => {
                 if field.name == "len" {
                     HirExpr {
@@ -54,8 +55,10 @@ impl<'a> Checker<'a> {
                     hir_error(span)
                 }
             }
-            Type::Ref(inner) => match **inner {
-                Type::Struct(sid) => self.check_struct_field_access(hir_obj, sid, true, field, span),
+            Type::Ref(inner) => match self.peel_distinct(&inner).clone() {
+                Type::Struct(sid) => {
+                    self.check_struct_field_access(hir_obj, sid, true, field, span)
+                }
                 _ => {
                     let ty_name = self.type_name(&hir_obj.ty);
                     self.errors.push(SemaError::new(
@@ -65,19 +68,18 @@ impl<'a> Checker<'a> {
                     hir_error(span)
                 }
             },
-            Type::Struct(sid) => {
-                let sid = *sid;
-                self.check_struct_field_access(hir_obj, sid, false, field, span)
-            }
-            other => {
-                let ty_name = self.type_name(other);
+            Type::Struct(sid) => self.check_struct_field_access(hir_obj, sid, false, field, span),
+            _ => {
+                let ty_name = self.type_name(&hir_obj.ty);
                 self.errors.push(SemaError::new(
                     format!("`{ty_name}` has no field `{}`", field.name),
                     field.span,
                 ));
                 hir_error(span)
             }
-        }
+        };
+        self.maybe_annotate_hidden_pkg(err_before, object, field.span, "has no field", ctx);
+        res
     }
 
     /// Resolves `pkg.item` accesses such as `mem.heap` or `helper.MAX`.
@@ -119,6 +121,27 @@ impl<'a> Checker<'a> {
                     span,
                 });
             }
+            if let Some(&fid) = exports.fns.get(&field.name) {
+                self.mark_pkg_used(&pkg_ident.name);
+                let sig = &self.fn_sigs[fid.0];
+                let fn_ty = Type::Fn {
+                    is_mut: false,
+                    params: sig
+                        .params
+                        .iter()
+                        .map(|p| crate::types::FnParamType {
+                            mode: p.mode,
+                            ty: p.ty.clone(),
+                        })
+                        .collect(),
+                    ret: Box::new(sig.return_type.clone()),
+                };
+                return Some(HirExpr {
+                    kind: HirExprKind::FnRef(fid),
+                    ty: fn_ty,
+                    span,
+                });
+            }
             if exports.private_names.contains(&field.name) {
                 self.errors.push(
                     SemaError::new(
@@ -156,11 +179,21 @@ impl<'a> Checker<'a> {
         ctx: &FnContext,
     ) -> Option<HirExpr> {
         let (eid, display_name) = if let ExprKind::Ident(type_ident) = &object.kind {
-            if ctx.lookup(&type_ident.name).is_some() || self.const_map.contains_key(&type_ident.name)
+            if ctx.lookup(&type_ident.name).is_some()
+                || self.const_map.contains_key(&type_ident.name)
             {
                 return None;
             }
-            let &eid = self.enum_map.get(&type_ident.name)?;
+            let eid = if let Some(&eid) = self.enum_map.get(&type_ident.name) {
+                eid
+            } else if let Some(td) = self.type_map.get(&type_ident.name)
+                && td.distinct_id.is_none()
+                && let Type::Enum(eid) = td.base_ty.peel_alias()
+            {
+                *eid
+            } else {
+                return None;
+            };
             (eid, type_ident.name.clone())
         } else if let ExprKind::Field {
             object: pkg_expr,
@@ -207,11 +240,8 @@ impl<'a> Checker<'a> {
                     format!("{count} arguments")
                 };
                 self.errors.push(
-                    SemaError::new(
-                        format!("`{type_name}.{}` needs {arg_s}", field.name),
-                        span,
-                    )
-                    .with_fix(format!("write `{type_name}.{}(...)`", field.name)),
+                    SemaError::new(format!("`{type_name}.{}` needs {arg_s}", field.name), span)
+                        .with_fix(format!("write `{type_name}.{}(...)`", field.name)),
                 );
                 return hir_error(span);
             }
@@ -256,10 +286,13 @@ impl<'a> Checker<'a> {
                 let sname = self.struct_names[sid.0].clone();
                 let fname = fdef.name.clone();
                 self.errors.push(
-                    SemaError::new(format!("field `{fname}` of `{sname}` is private"), field.span)
-                        .with_fix(format!(
-                            "mark `pub {fname}: ...` in `{sname}`, or use a `pub fn` accessor"
-                        )),
+                    SemaError::new(
+                        format!("field `{fname}` of `{sname}` is private"),
+                        field.span,
+                    )
+                    .with_fix(format!(
+                        "mark `pub {fname}: ...` in `{sname}`, or use a `pub fn` accessor"
+                    )),
                 );
                 return hir_error(span);
             }
@@ -292,6 +325,43 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(super) fn local_decl_span(name: &str, ctx: &FnContext) -> Option<Span> {
+        if let Some(lid) = ctx.lookup(name) {
+            return Some(ctx.locals[lid.0].span);
+        }
+        ctx.outer_locals.get(name).map(|o| o.span)
+    }
+
+    pub(super) fn maybe_annotate_hidden_pkg(
+        &mut self,
+        err_before: usize,
+        expr: &Expr,
+        member_span: Span,
+        needle: &str,
+        ctx: &FnContext,
+    ) {
+        if self.errors.len() > err_before
+            && let Some(err) = self.errors.get(err_before)
+            && err.span == member_span
+            && err.message.contains(needle)
+            && let ExprKind::Ident(id) = &expr.kind
+            && self.pkg_exports.contains_key(&id.name)
+            && let Some(decl_span) = Self::local_decl_span(&id.name, ctx)
+        {
+            self.mark_pkg_used(&id.name);
+            let orig = self.errors[err_before].clone();
+            self.errors[err_before] = orig
+                .with_secondary(
+                    decl_span,
+                    format!(
+                        "`{}` here is the local from line {{line}}, which hides package `{}`",
+                        id.name, id.name
+                    ),
+                )
+                .with_hint("rename the local");
+        }
+    }
+
     pub(super) fn check_index_or_slice_expr(
         &mut self,
         object: &Expr,
@@ -304,14 +374,16 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         }
 
-        let (fixed_len, elem_ty) = match &hir_obj.ty {
-            Type::Array { len, elem } => (Some(*len), (**elem).clone()),
-            Type::View(elem) | Type::List(elem) => (None, (**elem).clone()),
-            other => {
-                let ty_name = self.type_name(other);
+        let (fixed_len, elem_ty, is_view_base) = match self.peel_distinct(&hir_obj.ty).clone() {
+            Type::Array { len, elem } => (Some(len), *elem, false),
+            Type::View(elem) => (None, *elem, true),
+            Type::List(elem) => (None, *elem, false),
+            _ => {
+                let ty_name = self.type_name(&hir_obj.ty);
                 self.errors.push(
-                    SemaError::new(format!("cannot index into `{ty_name}`"), object.span)
-                        .with_fix("only arrays `[N]T`, lists `[..]T`, and views `[]T` can be indexed"),
+                    SemaError::new(format!("cannot index into `{ty_name}`"), object.span).with_fix(
+                        "only arrays `[N]T`, lists `[..]T`, and views `[]T` can be indexed",
+                    ),
                 );
                 return hir_error(span);
             }
@@ -343,6 +415,11 @@ impl<'a> Checker<'a> {
                 );
             }
 
+            let slice_ty = if is_view_base && self.distinct_id_of(&hir_obj.ty).is_some() {
+                hir_obj.ty.clone()
+            } else {
+                Type::View(Box::new(elem_ty))
+            };
             return HirExpr {
                 kind: HirExprKind::Slice {
                     object: Box::new(hir_obj),
@@ -350,7 +427,7 @@ impl<'a> Checker<'a> {
                     end: h_end,
                     inclusive: *inclusive,
                 },
-                ty: Type::View(Box::new(elem_ty)),
+                ty: slice_ty,
                 span,
             };
         }
@@ -374,7 +451,8 @@ impl<'a> Checker<'a> {
                 } else {
                     format!("use an index in `0..{arr_len}`")
                 };
-                self.errors.push(SemaError::new(msg, index.span).with_fix(fix));
+                self.errors
+                    .push(SemaError::new(msg, index.span).with_fix(fix));
             }
         }
 

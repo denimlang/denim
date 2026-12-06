@@ -1,4 +1,5 @@
-// error-line: 6
+// spec: TYP-25
+// error-line: 7
 // error-contains: cannot construct `fake.Disk` outside its package because field `handle` is private
 use std.fake
 

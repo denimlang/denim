@@ -1,5 +1,6 @@
-// trap: 121_chk13_trap_mut_param_invalidates_guard.pk:11
-// trap-contains: array index out of bounds
+// spec: CHK-13
+// trap: 121_chk13_trap_mut_param_invalidates_guard.pk:12
+// trap-contains: is out of bounds for length
 fn overwrite_idx(mut idx: int, next_val: int) {
     idx = next_val
 }

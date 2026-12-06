@@ -1,0 +1,10 @@
+// spec: TYP-07, TYP-10
+// error-line: 9
+// error-contains: expected `[..]int`, got empty array `[]`
+fn keep(own xs: [..]int) -> int {
+    return xs.len
+}
+
+fn main() {
+    _ := keep([])
+}

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use proto_sema::hir::{HirBlock, HirFn, HirModule, HirStmtKind};
-use proto_sema::{BinaryOp, CapKind, IntKind, LocalId, ParamMode, Span, StructId, TypeOwner};
+use proto_sema::{BinaryOp, CapKind, FnId, IntKind, LocalId, ParamMode, Span, TypeOwner};
 
 use crate::ir::{
     BasicBlock, BlockId, CheckFact, CheckKind, IndexContainer, LenContainer, MirEnum, MirFn,
@@ -20,13 +20,42 @@ pub(super) struct LoopTargets {
     pub(super) defer_scope_depth: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum DirtyFields {
+    Fields(Vec<usize>),
+    All,
+}
+
+impl DirtyFields {
+    pub(super) fn merge(&mut self, other: &Self) {
+        match (self, other) {
+            (Self::All, _) => {}
+            (s, Self::All) => *s = Self::All,
+            (Self::Fields(a), Self::Fields(b)) => {
+                for &f in b {
+                    if !a.contains(&f) {
+                        a.push(f);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn as_slice(&self) -> Option<&[usize]> {
+        match self {
+            Self::Fields(fs) => Some(fs.as_slice()),
+            Self::All => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) enum ScopeCleanup {
     Defer(HirBlock),
     /// Top-of-function `defer assert(...)` promise (`CNT-04`).
     PromiseDefer(HirBlock),
-    /// `pub mut self` method exit invariant re-check (`CNT-06`).
-    PubSelfInvariant(StructId, Option<Vec<usize>>),
+    /// Checks dirty `mut` struct parameters/captures on function exit (`CNT-06`).
+    MutParamInvariants,
     LiveEnd(MirLocalId),
     LoanEnd(u32),
     ContextPop(CapKind, u32, Option<MirLocalId>, bool),
@@ -45,6 +74,7 @@ pub(super) struct FnBuilder<'a, 'b> {
     pub(super) fn_sigs: &'a FnSigs,
     pub(super) base_fn_count: usize,
     pub(super) extra_fns: &'b mut Vec<MirFn>,
+    pub(super) wrapper_map: &'b mut HashMap<FnId, FnId>,
     pub(super) next_loan_id: &'b mut u32,
 
     pub(super) locals: Vec<MirLocal>,
@@ -69,6 +99,14 @@ pub(super) struct FnBuilder<'a, 'b> {
     pub(super) test_assert_regions: Vec<(BlockId, BlockId)>,
     pub(super) temp_counter: usize,
     pub(super) in_contract_emit: bool,
+    /// Locally mutated struct roots `(root_local, field_prefix) -> dirty fields` (`CNT-06`).
+    pub(super) dirty_structs: HashMap<(MirLocalId, Vec<usize>), DirtyFields>,
+    /// `mut` parameter / `mut` capture locals whose dirty structs must be checked on function exit.
+    pub(super) mut_exit_roots: HashSet<MirLocalId>,
+    /// Pointer locals bound to container elements (`for mut`), whose writes check structs immediately.
+    pub(super) container_ptr_locals: HashSet<MirLocalId>,
+    /// `with mut` pointer locals mapped to their underlying target place.
+    pub(super) with_mut_targets: HashMap<MirLocalId, Place>,
     pub(super) current_line: u32,
     pub(super) current_span: Span,
 }
@@ -85,6 +123,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         fn_sigs: &'a FnSigs,
         base_fn_count: usize,
         extra_fns: &'b mut Vec<MirFn>,
+        wrapper_map: &'b mut HashMap<FnId, FnId>,
         next_loan_id: &'b mut u32,
     ) -> Self {
         let mut builder = Self {
@@ -96,6 +135,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             fn_sigs,
             base_fn_count,
             extra_fns,
+            wrapper_map,
             next_loan_id,
             locals: Vec::new(),
             immutable_locals: HashSet::new(),
@@ -103,7 +143,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             param_modes: Vec::new(),
             hir_local_map: HashMap::new(),
             self_local: None,
-            return_type: lower_type(&hir_fn.return_type),
+            return_type: lower_type(&hir_fn.return_type, &hir_mod.distincts),
             blocks: Vec::new(),
             current_bb: BlockId(0),
             terminated: false,
@@ -115,6 +155,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             test_assert_regions: Vec::new(),
             temp_counter: 0,
             in_contract_emit: false,
+            dirty_structs: HashMap::new(),
+            mut_exit_roots: HashSet::new(),
+            container_ptr_locals: HashSet::new(),
+            with_mut_targets: HashMap::new(),
             current_line: 0,
             current_span: Span::new(0, 0),
         };
@@ -131,6 +175,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             let owner_ty = match owner {
                 TypeOwner::Struct(sid) => MirType::Struct(sid),
                 TypeOwner::Enum(eid) => MirType::Enum(eid),
+                TypeOwner::Distinct(did) => lower_type(
+                    &self.hir_mod.distincts[did.0].repr_ty,
+                    &self.hir_mod.distincts,
+                ),
             };
             let param_ty = if recv.mutable {
                 MirType::Ptr(Box::new(owner_ty.clone()))
@@ -155,7 +203,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
 
         // Add explicit parameters.
         for p in &hir_fn.params {
-            let base_ty = lower_type(&p.ty);
+            let base_ty = self.lower_ty(&p.ty);
             // Every `mut` parameter (including `[]T` views) is passed by pointer so both
             // element mutations and view rebinding (`v = other`) update the caller's variable.
             let by_ptr = p.mutable;
@@ -182,6 +230,22 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             self.param_modes.push(p.mode);
             self.hir_local_map.insert(p.local_id, (id, by_ptr));
         }
+    }
+
+    pub(super) fn lower_ty(&self, ty: &proto_sema::Type) -> MirType {
+        lower_type(ty, &self.hir_mod.distincts)
+    }
+
+    pub(super) fn distinct_rule_for_ty(
+        &self,
+        ty: &proto_sema::Type,
+    ) -> Option<(String, proto_sema::hir::HirRule)> {
+        if let proto_sema::Type::Distinct(did) = ty.peel_alias() {
+            let d = self.hir_mod.distincts.get(did.0)?;
+            let rule = d.rule.clone()?;
+            return Some((d.name.clone(), rule));
+        }
+        None
     }
 
     pub(super) fn fresh_loan_id(&mut self) -> u32 {
@@ -339,7 +403,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         Some(s)
     }
 
-    fn operand_source_name(&self, op: &Operand) -> Option<String> {
+    pub(super) fn operand_source_name(&self, op: &Operand) -> Option<String> {
         match op {
             Operand::Copy(p) | Operand::Move(p) => self.place_source_name(p),
             Operand::ConstInt(v, _) => Some(v.to_string()),
@@ -399,6 +463,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             line,
             fact: Box::new(fact),
             proved: false,
+            certified: false,
         });
     }
 
@@ -544,20 +609,20 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         // Outer function scope holds `own` parameters so they drop at function exit.
         let mut param_cleanups = Vec::new();
         for (&pid, &mode) in self.params.iter().zip(self.param_modes.iter()) {
-            if mode == ParamMode::Own && self.locals[pid.0].ty.needs_drop(self.structs, self.enums) {
+            if mode == ParamMode::Own && self.locals[pid.0].ty.needs_drop(self.structs, self.enums)
+            {
                 param_cleanups.push(ScopeCleanup::LiveEnd(pid));
             }
         }
-        // `pub mut self` methods re-check struct invariants on every exit (`CNT-06`).
-        if hir_fn.vis == proto_sema::Visibility::Pub
-            && let (Some(TypeOwner::Struct(sid)), Some(recv)) = (hir_fn.owner, hir_fn.receiver)
-            && recv.mutable
-            && self.hir_mod.structs.get(sid.0).is_some_and(|s| s.has_rules)
-        {
-            let touched = Self::collect_mutated_self_fields(&hir_fn.body, sid);
-            if touched.as_ref().is_none_or(|fs| !fs.is_empty()) {
-                param_cleanups.push(ScopeCleanup::PubSelfInvariant(sid, touched));
+        // Every `mut` parameter (including `mut self`, private or `pub`) must leave with its
+        // struct rules holding (`CNT-06`). Push before user defers so defers run first.
+        for (&pid, &mode) in self.params.iter().zip(self.param_modes.iter()) {
+            if mode == ParamMode::Mut {
+                self.mut_exit_roots.insert(pid);
             }
+        }
+        if !self.mut_exit_roots.is_empty() {
+            param_cleanups.push(ScopeCleanup::MutParamInvariants);
         }
         self.defer_scopes.push(DeferScope {
             cleanups: param_cleanups,
@@ -574,10 +639,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             }
         }
 
-        let is_std = hir_fn
-            .pkg
-            .as_deref()
-            .is_some_and(|p| p.starts_with("std_"));
+        let is_std = hir_fn.pkg.as_deref().is_some_and(|p| p.starts_with("std_"));
         MirFn {
             id: hir_fn.id,
             vis_pub: hir_fn.vis == proto_sema::Visibility::Pub,
@@ -689,22 +751,8 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             match item {
                 ScopeCleanup::Defer(blk) => self.lower_block(blk, hir_fn),
                 ScopeCleanup::PromiseDefer(blk) => self.lower_promise_defer_block(blk, hir_fn),
-                ScopeCleanup::PubSelfInvariant(sid, touched) => {
-                    if let Some((self_id, is_mut, self_ty)) = self.self_local.clone() {
-                        let place = if is_mut {
-                            Place::deref(self_id, self_ty)
-                        } else {
-                            Place::local(self_id, self_ty)
-                        };
-                        self.emit_struct_checks_for_place(
-                            *sid,
-                            &place,
-                            touched.as_deref(),
-                            None,
-                            hir_fn.span,
-                            hir_fn,
-                        );
-                    }
+                ScopeCleanup::MutParamInvariants => {
+                    self.emit_mut_param_exit_struct_checks(hir_fn);
                 }
                 ScopeCleanup::LiveEnd(lid) => self.emit(MirStmt::LiveEnd { local: *lid }),
                 ScopeCleanup::LoanEnd(id) => self.emit(MirStmt::LoanEnd(*id)),

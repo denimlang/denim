@@ -130,7 +130,9 @@ fn collect_type_edits(source: &str, ty: &TypeExpr, edits: &mut Vec<Edit>) {
             collect_expr_edits(source, len, edits);
             collect_type_edits(source, elem, edits);
         }
-        TypeKind::View { elem } | TypeKind::List { elem } => collect_type_edits(source, elem, edits),
+        TypeKind::View { elem } | TypeKind::List { elem } => {
+            collect_type_edits(source, elem, edits)
+        }
         TypeKind::Ref { inner } | TypeKind::Weak { inner } => {
             collect_type_edits(source, inner, edits);
         }
@@ -235,20 +237,7 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
         | ExprKind::Field { object: inner, .. } => {
             collect_expr_edits(source, inner, edits);
         }
-        ExprKind::Closure(cl) => {
-            for p in &cl.params {
-                if let Some(ty) = &p.ty {
-                    collect_type_edits(source, ty, edits);
-                }
-            }
-            if let Some(ret) = &cl.return_type {
-                collect_type_edits(source, ret, edits);
-            }
-            match &cl.body {
-                ClosureBody::Expr(e) => collect_expr_edits(source, e, edits),
-                ClosureBody::Block(b) => collect_block_edits(source, b, edits),
-            }
-        }
+        ExprKind::Closure(cl) => collect_closure_edits(source, cl, edits),
         ExprKind::Binary { lhs, rhs, .. } => {
             collect_expr_edits(source, lhs, edits);
             collect_expr_edits(source, rhs, edits);
@@ -290,6 +279,16 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
                 push_multiline_trailing_comma(source, last.span.end, expr.span.end, edits);
             }
         }
+        ExprKind::TypeConv(tc) => {
+            collect_type_edits(source, &tc.ty, edits);
+            collect_call_arg_edits(source, &tc.args, expr.span.end, edits);
+        }
+        ExprKind::GenericCall(gc) => {
+            for ty in &gc.type_args {
+                collect_type_edits(source, ty, edits);
+            }
+            collect_call_arg_edits(source, &gc.args, expr.span.end, edits);
+        }
         ExprKind::If(ie) => {
             for br in &ie.branches {
                 collect_expr_edits(source, &br.cond, edits);
@@ -306,13 +305,31 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
                 }
             }
         }
-        ExprKind::Or { expr: inner, fallback } => {
+        ExprKind::Or {
+            expr: inner,
+            fallback,
+        } => {
             collect_expr_edits(source, inner, edits);
             match fallback.as_ref() {
                 OrFallback::Default(def) => collect_expr_edits(source, def, edits),
                 OrFallback::Block { body, .. } => collect_block_edits(source, body, edits),
             }
         }
+    }
+}
+
+fn collect_closure_edits(source: &str, cl: &crate::ast::ClosureExpr, edits: &mut Vec<Edit>) {
+    for p in &cl.params {
+        if let Some(ty) = &p.ty {
+            collect_type_edits(source, ty, edits);
+        }
+    }
+    if let Some(ret) = &cl.return_type {
+        collect_type_edits(source, ret, edits);
+    }
+    match &cl.body {
+        ClosureBody::Expr(e) => collect_expr_edits(source, e, edits),
+        ClosureBody::Block(b) => collect_block_edits(source, b, edits),
     }
 }
 

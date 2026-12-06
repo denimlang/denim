@@ -6,6 +6,7 @@ pub enum StdPkg {
     Io,
     Os,
     Fs,
+    Proc,
     Fake,
     Mem,
 }
@@ -18,6 +19,7 @@ impl StdPkg {
             "io" => Some(Self::Io),
             "os" => Some(Self::Os),
             "fs" => Some(Self::Fs),
+            "proc" => Some(Self::Proc),
             "fake" => Some(Self::Fake),
             "mem" => Some(Self::Mem),
             _ => None,
@@ -31,6 +33,7 @@ impl StdPkg {
             Self::Io => "io",
             Self::Os => "os",
             Self::Fs => "fs",
+            Self::Proc => "proc",
             Self::Fake => "fake",
             Self::Mem => "mem",
         }
@@ -43,6 +46,7 @@ impl StdPkg {
             Self::Io => "std_io",
             Self::Os => "std_os",
             Self::Fs => "std_fs",
+            Self::Proc => "std_proc",
             Self::Fake => "std_fake",
             Self::Mem => "std_mem",
         }
@@ -55,6 +59,7 @@ impl StdPkg {
             Self::Io => include_str!("../../../std/io/io.pk"),
             Self::Os => include_str!("../../../std/os/os.pk"),
             Self::Fs => include_str!("../../../std/fs/fs.pk"),
+            Self::Proc => include_str!("../../../std/proc/proc.pk"),
             Self::Fake => include_str!("../../../std/fake/fake.pk"),
             Self::Mem => include_str!("../../../std/mem/mem.pk"),
         }

@@ -1,4 +1,5 @@
-// error-line: 5
+// spec: CAP-07, STM-08
+// error-line: 6
 // error-contains: this `Result` is ignored and its error would be lost
 use std.io
 fn main() {

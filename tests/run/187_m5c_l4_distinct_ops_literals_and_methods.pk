@@ -1,0 +1,58 @@
+// spec: TYP-19, LEX-03, EXP-04, CNT-02
+// expect: true 7 12 79 3 10 20 2 30
+type UserId = distinct u64
+type Flags = distinct u32
+type Port = distinct u16 in 1..=65535
+type MyBytes = distinct [..]u8
+
+impl UserId {
+    fn is_admin(self) -> bool {
+        return self == 1
+    }
+
+    fn zero() -> UserId {
+        return 0
+    }
+}
+
+fn lookup(id: UserId) -> UserId {
+    return id + 4
+}
+
+fn prev_port(p: Port) -> Port {
+    if p > 1 {
+        return p - 1
+    }
+    return p
+}
+
+fn clone_my_bytes(b: MyBytes) -> MyBytes {
+    return b.clone()
+}
+
+fn main() {
+    admin := UserId(1)
+    is_adm := admin.is_admin() && UserId.zero() == 0
+    mut id := lookup(3)
+    id += 0
+    mut fl := Flags(3)
+    fl = fl << 2
+    p := prev_port(80)
+    mut cnt := 0
+    for i in UserId(0)..3 {
+        if i >= 0 {
+            cnt += 1
+        }
+    }
+    mut bs := MyBytes{}
+    bs.push(10)
+    bs.push(20)
+    bs2 := clone_my_bytes(bs)
+    mut total := 0
+    for x in bs2 {
+        total += int(x)
+    }
+    first := bs[0]
+    popped := bs.pop() or 0
+    print("{is_adm} {id} {fl} {p} {cnt} {first} {popped} {bs2.len} {total}")
+}

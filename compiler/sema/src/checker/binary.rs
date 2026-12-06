@@ -1,7 +1,7 @@
 //! Binary expression type-checking, integer pair widening, and equality checks.
 
 use proto_syntax::Span;
-use proto_syntax::ast::{BinaryOp, Expr};
+use proto_syntax::ast::{BinaryOp, Expr, ExprKind};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, contains_fn_or_sync_type};
@@ -38,7 +38,8 @@ impl<'a> Checker<'a> {
             | BinaryOp::BitOr
             | BinaryOp::BitXor => self.check_arith_binary(op, lhs, rhs, span, expected, ctx),
             BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
-                let (h_lhs, h_rhs, res_ty) = self.check_int_pair(lhs, rhs, None, op.as_str(), ctx);
+                let (h_lhs, h_rhs, res_ty) =
+                    self.check_int_pair_with_expected(lhs, rhs, None, op.as_str(), ctx);
                 if res_ty.is_error() {
                     return hir_error(span);
                 }
@@ -65,9 +66,16 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         let h_lhs = self.check_expr(lhs, Some(&Type::Bool), ctx);
-        let h_rhs = self.check_expr(rhs, Some(&Type::Bool), ctx);
+        let target_bool_ty = if self.distinct_id_of(&h_lhs.ty).is_some()
+            && *self.peel_distinct(&h_lhs.ty) == Type::Bool
+        {
+            h_lhs.ty.clone()
+        } else {
+            Type::Bool
+        };
+        let h_rhs = self.check_expr(rhs, Some(&target_bool_ty), ctx);
         let mut had_err = h_lhs.ty.is_error() || h_rhs.ty.is_error();
-        if !h_lhs.ty.is_error() && !h_lhs.ty.is_never() && h_lhs.ty != Type::Bool {
+        if !h_lhs.ty.is_error() && !h_lhs.ty.is_never() && h_lhs.ty != target_bool_ty {
             had_err = true;
             let found = self.type_name(&h_lhs.ty);
             self.errors.push(
@@ -78,15 +86,16 @@ impl<'a> Checker<'a> {
                 .with_fix("use a `bool` expression"),
             );
         }
-        if !h_rhs.ty.is_error() && !h_rhs.ty.is_never() && h_rhs.ty != Type::Bool {
+        if !h_rhs.ty.is_error() && !h_rhs.ty.is_never() && h_rhs.ty != target_bool_ty {
             had_err = true;
             let found = self.type_name(&h_rhs.ty);
+            let exp = self.type_name(&target_bool_ty);
             self.errors.push(
                 SemaError::new(
-                    format!("`{}` expects `bool`, got `{found}`", op.as_str()),
+                    format!("`{}` expects `{exp}`, got `{found}`", op.as_str()),
                     rhs.span,
                 )
-                .with_fix("use a `bool` expression"),
+                .with_fix(format!("use a `{exp}` expression")),
             );
         }
         if had_err {
@@ -95,7 +104,7 @@ impl<'a> Checker<'a> {
         let res_ty = if h_lhs.ty.is_never() {
             Type::Never
         } else {
-            Type::Bool
+            target_bool_ty
         };
         HirExpr {
             kind: HirExprKind::Binary {
@@ -118,7 +127,8 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         let hint = expected.and_then(Type::as_int);
-        let mut h_lhs = self.check_expr(lhs, hint.map(Type::Int).as_ref(), ctx);
+        let lhs_exp = expected.filter(|t| self.underlying_int_kind(t).is_some());
+        let mut h_lhs = self.check_expr(lhs, lhs_exp, ctx);
         let h_rhs = self.check_expr(rhs, None, ctx);
 
         if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
@@ -135,7 +145,7 @@ impl<'a> Checker<'a> {
                 span,
             };
         }
-        let Some(lhs_k) = h_lhs.ty.as_int() else {
+        let Some(lhs_k) = self.underlying_int_kind(&h_lhs.ty) else {
             let found = self.type_name(&h_lhs.ty);
             self.errors.push(SemaError::new(
                 format!(
@@ -155,16 +165,19 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         }
 
-        // Destination-directed widening before shifting:
+        let is_distinct_lhs = self.distinct_id_of(&h_lhs.ty).is_some();
+        // Destination-directed widening before shifting (only for non-distinct ints):
         // e.g. `self.hold |= input[pos] << count` widens `u8` to `u32` before `<<`.
-        let result_k = if let Some(dst) = hint
+        let (result_k, res_ty) = if is_distinct_lhs {
+            (lhs_k, h_lhs.ty.clone())
+        } else if let Some(dst) = hint
             && lhs_k != dst
             && lhs_k.can_widen_to(dst)
         {
             h_lhs = wrap_widen(h_lhs, lhs_k, dst);
-            dst
+            (dst, Type::Int(dst))
         } else {
-            lhs_k
+            (lhs_k, Type::Int(lhs_k))
         };
 
         if !self.check_const_shift_count(result_k, &h_rhs) {
@@ -189,7 +202,7 @@ impl<'a> Checker<'a> {
                 lhs: Box::new(h_lhs),
                 rhs: Box::new(h_rhs),
             },
-            ty: Type::Int(result_k),
+            ty: res_ty,
             span,
         }
     }
@@ -203,14 +216,13 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        let hint = expected.and_then(Type::as_int);
-        let (h_lhs, h_rhs, res_ty) = self.check_int_pair(lhs, rhs, hint, op.as_str(), ctx);
+        let (h_lhs, h_rhs, res_ty) =
+            self.check_int_pair_with_expected(lhs, rhs, expected, op.as_str(), ctx);
         if res_ty.is_error() {
             return hir_error(span);
         }
 
-        if matches!(op, BinaryOp::Div | BinaryOp::Rem)
-            && self.eval_hir_const_int(&h_rhs) == Some(0)
+        if matches!(op, BinaryOp::Div | BinaryOp::Rem) && self.eval_hir_const_int(&h_rhs) == Some(0)
         {
             let msg = if op == BinaryOp::Div {
                 "division by zero"
@@ -222,7 +234,7 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         }
 
-        if let Some(res_k) = res_ty.as_int()
+        if let Some(res_k) = self.underlying_int_kind(&res_ty)
             && !res_k.is_wrapping()
             && matches!(
                 op,
@@ -321,34 +333,32 @@ impl<'a> Checker<'a> {
                 );
                 return hir_error(span);
             }
-        } else if h_lhs.ty != h_rhs.ty {
-            let lt = self.type_name(&h_lhs.ty);
-            let rt = self.type_name(&h_rhs.ty);
-            self.errors
-                .push(SemaError::new(format!("cannot compare `{lt}` and `{rt}`"), span));
-            return hir_error(span);
-        } else if h_lhs.ty.is_capability() || h_lhs.ty == Type::Void {
-            let lt = self.type_name(&h_lhs.ty);
-            self.errors.push(SemaError::new(
-                format!("values of type `{lt}` cannot be compared"),
-                span,
-            ));
-            return hir_error(span);
-        } else if let Some(kind_desc) =
-            contains_fn_or_sync_type(&h_lhs.ty, &self.struct_defs, &self.enum_defs)
-        {
-            let fix = if kind_desc == "function or closure" {
-                "remove the equality comparison on functions or closures"
-            } else {
-                "compare the inner values using `.get()` or `.load()`"
+        } else if matches!(
+            (h_lhs.ty.peel_alias(), h_rhs.ty.peel_alias()),
+            (Type::View(ve), Type::Array { elem: ae, .. }) if ve == ae
+        ) {
+            let rhs_span = h_rhs.span;
+            h_rhs = HirExpr {
+                kind: HirExprKind::ArrayToView(Box::new(h_rhs)),
+                ty: h_lhs.ty.clone(),
+                span: rhs_span,
             };
-            self.errors.push(
-                SemaError::new(
-                    format!("values of {kind_desc} type cannot be compared with `==` or `!=`"),
-                    span,
-                )
-                .with_fix(fix),
-            );
+        } else if matches!(
+            (h_lhs.ty.peel_alias(), h_rhs.ty.peel_alias()),
+            (Type::Array { elem: ae, .. }, Type::View(ve)) if ae == ve
+        ) {
+            let lhs_span = h_lhs.span;
+            h_lhs = HirExpr {
+                kind: HirExprKind::ArrayToView(Box::new(h_lhs)),
+                ty: h_rhs.ty.clone(),
+                span: lhs_span,
+            };
+        } else if h_lhs.ty != h_rhs.ty {
+            self.report_cannot_compare(&h_lhs.ty, &h_rhs.ty, rhs.span, span);
+            return hir_error(span);
+        }
+
+        if !self.check_type_comparable(&h_lhs.ty, span) {
             return hir_error(span);
         }
 
@@ -363,24 +373,78 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_type_comparable(&mut self, ty: &Type, span: Span) -> bool {
+        let repr = self.peel_distinct(ty);
+        if repr.is_capability() || *repr == Type::Void {
+            let lt = self.type_name(ty);
+            self.errors.push(SemaError::new(
+                format!("values of type `{lt}` cannot be compared"),
+                span,
+            ));
+            return false;
+        }
+        if let Some(kind_desc) =
+            contains_fn_or_sync_type(ty, &self.struct_defs, &self.enum_defs, &self.distinct_defs)
+        {
+            let fix = if kind_desc == "function or closure" {
+                "remove the equality comparison on functions or closures"
+            } else {
+                "compare the inner values using `.get()` or `.load()`"
+            };
+            self.errors.push(
+                SemaError::new(
+                    format!("values of {kind_desc} type cannot be compared with `==` or `!=`"),
+                    span,
+                )
+                .with_fix(fix),
+            );
+            return false;
+        }
+        true
+    }
+
+    fn report_cannot_compare(&mut self, lhs_ty: &Type, rhs_ty: &Type, rhs_span: Span, span: Span) {
+        let lt = self.type_name(lhs_ty);
+        let rt = self.type_name(rhs_ty);
+        let mut err = SemaError::new(format!("cannot compare `{lt}` and `{rt}`"), span);
+        if (self.distinct_id_of(lhs_ty).is_some() || self.distinct_id_of(rhs_ty).is_some())
+            && (self.peel_distinct(lhs_ty) == self.peel_distinct(rhs_ty)
+                || (self.underlying_int_kind(lhs_ty).is_some()
+                    && self.underlying_int_kind(rhs_ty).is_some()))
+        {
+            let rhs_text = self.slice(rhs_span);
+            err = err.with_fix(format!("convert one side first, e.g. `{lt}({rhs_text})`"));
+        }
+        self.errors.push(err);
+    }
+
     fn check_equality_operands(
         &mut self,
         lhs: &Expr,
         rhs: &Expr,
         ctx: &mut FnContext,
     ) -> (HirExpr, HirExpr) {
-        let lhs_needs_hint = is_untyped_int_expr(lhs) || needs_expected_type_hint(lhs);
-        let rhs_needs_hint = is_untyped_int_expr(rhs) || needs_expected_type_hint(rhs);
+        let lhs_arr = matches!(lhs.kind, ExprKind::ArrayLit(_));
+        let rhs_arr = matches!(rhs.kind, ExprKind::ArrayLit(_));
+        let lhs_needs_hint = is_untyped_int_expr(lhs) || needs_expected_type_hint(lhs) || lhs_arr;
+        let rhs_needs_hint = is_untyped_int_expr(rhs) || needs_expected_type_hint(rhs) || rhs_arr;
 
         if lhs_needs_hint && !rhs_needs_hint {
             let r = self.check_expr(rhs, None, ctx);
-            let l = if let Some(k) = r.ty.as_int() {
+            let l = if let Some(did) = self.distinct_id_of(&r.ty)
+                && self.distinct_defs[did.0].repr_ty.as_int().is_some()
+                && is_untyped_int_expr(lhs)
+            {
+                self.check_expr(lhs, Some(&Type::Distinct(did)), ctx)
+            } else if let Some(k) = r.ty.as_int() {
                 if literal_fits_kind(lhs, k) {
                     self.check_expr(lhs, Some(&Type::Int(k)), ctx)
                 } else {
                     self.check_expr(lhs, None, ctx)
                 }
-            } else if needs_expected_type_hint(lhs) {
+            } else if needs_expected_type_hint(lhs)
+                || (lhs_arr && matches!(r.ty.peel_alias(), Type::View(_)))
+            {
                 self.check_expr(lhs, Some(&r.ty), ctx)
             } else {
                 self.check_expr(lhs, None, ctx)
@@ -388,13 +452,20 @@ impl<'a> Checker<'a> {
             (l, r)
         } else if rhs_needs_hint && !lhs_needs_hint {
             let l = self.check_expr(lhs, None, ctx);
-            let r = if let Some(k) = l.ty.as_int() {
+            let r = if let Some(did) = self.distinct_id_of(&l.ty)
+                && self.distinct_defs[did.0].repr_ty.as_int().is_some()
+                && is_untyped_int_expr(rhs)
+            {
+                self.check_expr(rhs, Some(&Type::Distinct(did)), ctx)
+            } else if let Some(k) = l.ty.as_int() {
                 if literal_fits_kind(rhs, k) {
                     self.check_expr(rhs, Some(&Type::Int(k)), ctx)
                 } else {
                     self.check_expr(rhs, None, ctx)
                 }
-            } else if needs_expected_type_hint(rhs) {
+            } else if needs_expected_type_hint(rhs)
+                || (rhs_arr && matches!(l.ty.peel_alias(), Type::View(_)))
+            {
                 self.check_expr(rhs, Some(&l.ty), ctx)
             } else {
                 self.check_expr(rhs, None, ctx)
@@ -408,8 +479,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Type-checks two integer operands, applying untyped literal adoption and
-    /// destination-directed widening when `hint` is provided.
+    /// Type-checks two integer (or `distinct` integer) operands with an optional expected type hint.
     pub(super) fn check_int_pair(
         &mut self,
         lhs: &Expr,
@@ -418,29 +488,66 @@ impl<'a> Checker<'a> {
         op_desc: &str,
         ctx: &mut FnContext,
     ) -> (HirExpr, HirExpr, Type) {
+        let hint_ty = hint.map(Type::Int);
+        self.check_int_pair_with_expected(lhs, rhs, hint_ty.as_ref(), op_desc, ctx)
+    }
+
+    fn check_int_pair_operands(
+        &mut self,
+        lhs: &Expr,
+        rhs: &Expr,
+        hint: Option<IntKind>,
+        hint_ty: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> (HirExpr, HirExpr) {
         let lhs_untyped = is_untyped_int_expr(lhs);
         let rhs_untyped = is_untyped_int_expr(rhs);
-        let hint_ty = hint.map(Type::Int);
-
-        let (mut h_lhs, mut h_rhs) = if lhs_untyped && rhs_untyped {
-            let l = self.check_expr(lhs, hint_ty.as_ref(), ctx);
-            let r = self.check_expr(rhs, hint_ty.as_ref(), ctx);
-            (l, r)
+        if lhs_untyped && rhs_untyped {
+            (
+                self.check_expr(lhs, hint_ty, ctx),
+                self.check_expr(rhs, hint_ty, ctx),
+            )
         } else if lhs_untyped {
-            let r = self.check_expr(rhs, hint_ty.as_ref(), ctx);
-            let target_k = choose_literal_target(lhs, r.ty.as_int(), hint);
-            let l = self.check_expr(lhs, target_k.map(Type::Int).as_ref(), ctx);
+            let r = self.check_expr(rhs, hint_ty, ctx);
+            let l = if let Some(did) = self.distinct_id_of(&r.ty)
+                && self.distinct_defs[did.0].repr_ty.as_int().is_some()
+            {
+                self.check_expr(lhs, Some(&Type::Distinct(did)), ctx)
+            } else {
+                let target_k = choose_literal_target(lhs, r.ty.as_int(), hint);
+                self.check_expr(lhs, target_k.map(Type::Int).as_ref(), ctx)
+            };
             (l, r)
         } else if rhs_untyped {
-            let l = self.check_expr(lhs, hint_ty.as_ref(), ctx);
-            let target_k = choose_literal_target(rhs, l.ty.as_int(), hint);
-            let r = self.check_expr(rhs, target_k.map(Type::Int).as_ref(), ctx);
+            let l = self.check_expr(lhs, hint_ty, ctx);
+            let r = if let Some(did) = self.distinct_id_of(&l.ty)
+                && self.distinct_defs[did.0].repr_ty.as_int().is_some()
+            {
+                self.check_expr(rhs, Some(&Type::Distinct(did)), ctx)
+            } else {
+                let target_k = choose_literal_target(rhs, l.ty.as_int(), hint);
+                self.check_expr(rhs, target_k.map(Type::Int).as_ref(), ctx)
+            };
             (l, r)
         } else {
-            let l = self.check_expr(lhs, hint_ty.as_ref(), ctx);
-            let r = self.check_expr(rhs, hint_ty.as_ref(), ctx);
-            (l, r)
-        };
+            (
+                self.check_expr(lhs, hint_ty, ctx),
+                self.check_expr(rhs, hint_ty, ctx),
+            )
+        }
+    }
+
+    fn check_int_pair_with_expected(
+        &mut self,
+        lhs: &Expr,
+        rhs: &Expr,
+        expected: Option<&Type>,
+        op_desc: &str,
+        ctx: &mut FnContext,
+    ) -> (HirExpr, HirExpr, Type) {
+        let hint = expected.and_then(Type::as_int);
+        let hint_ty = expected.filter(|t| self.underlying_int_kind(t).is_some());
+        let (mut h_lhs, mut h_rhs) = self.check_int_pair_operands(lhs, rhs, hint, hint_ty, ctx);
 
         if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
             return (h_lhs, h_rhs, Type::Error);
@@ -449,20 +556,46 @@ impl<'a> Checker<'a> {
             return (h_lhs, h_rhs, Type::Never);
         }
 
-        let Some(lk) = h_lhs.ty.as_int() else {
+        if self.underlying_int_kind(&h_lhs.ty).is_none() {
             let found = self.type_name(&h_lhs.ty);
             self.errors.push(SemaError::new(
                 format!("`{op_desc}` expects integers, got `{found}`"),
                 lhs.span,
             ));
             return (h_lhs, h_rhs, Type::Error);
-        };
-        let Some(rk) = h_rhs.ty.as_int() else {
+        }
+        if self.underlying_int_kind(&h_rhs.ty).is_none() {
             let found = self.type_name(&h_rhs.ty);
             self.errors.push(SemaError::new(
                 format!("`{op_desc}` expects integers, got `{found}`"),
                 rhs.span,
             ));
+            return (h_lhs, h_rhs, Type::Error);
+        }
+
+        // Distinct integer types operate only with values of the exact same distinct type (`TYP-19`).
+        if self.distinct_id_of(&h_lhs.ty).is_some() || self.distinct_id_of(&h_rhs.ty).is_some() {
+            if h_lhs.ty == h_rhs.ty {
+                let res_ty = h_lhs.ty.clone();
+                return (h_lhs, h_rhs, res_ty);
+            }
+            let lt = self.type_name(&h_lhs.ty);
+            let rt = self.type_name(&h_rhs.ty);
+            let rhs_text = self.slice(rhs.span);
+            self.errors.push(
+                SemaError::new(
+                    format!("cannot mix `{lt}` and `{rt}` with `{op_desc}`"),
+                    lhs.span.merge(rhs.span),
+                )
+                .with_fix(format!("convert one side first, e.g. `{lt}({rhs_text})`")),
+            );
+            return (h_lhs, h_rhs, Type::Error);
+        }
+
+        let Some(lk) = h_lhs.ty.as_int() else {
+            return (h_lhs, h_rhs, Type::Error);
+        };
+        let Some(rk) = h_rhs.ty.as_int() else {
             return (h_lhs, h_rhs, Type::Error);
         };
 

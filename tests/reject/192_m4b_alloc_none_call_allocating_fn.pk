@@ -1,4 +1,5 @@
-// error-line: 11
+// spec: CAP-05, STM-10
+// error-line: 12
 // error-contains: not allowed inside `with Alloc.none`
 fn make_one() -> [..]int {
     mut xs := [..]int{}

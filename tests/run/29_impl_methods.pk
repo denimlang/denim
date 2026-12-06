@@ -1,3 +1,4 @@
+// spec: EXP-09, TYP-11
 // expect: v1=0 v2=15 v3=0
 struct Counter {
     n: int

@@ -7,9 +7,17 @@ use std::process::{Command, ExitCode};
 use proto_syntax::SyntaxError;
 
 use crate::target::{LoadedTarget, load_target_for_tests};
-use crate::{compile_c_with_clang, create_temp_dir, line_col_of};
+use crate::{
+    ProvedModule, compile_c_with_clang, create_temp_dir, has_help_flag, line_col_of, trap,
+};
+
+const TEST_USAGE: &str = "proto test [--short] [path] [filter]";
 
 pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
+    if has_help_flag(args) {
+        println!("usage: {TEST_USAGE}");
+        return ExitCode::SUCCESS;
+    }
     let (target_arg, filter, short_mode) = match parse_test_args(args) {
         Ok(v) => v,
         Err(code) => return code,
@@ -23,7 +31,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         }
     };
 
-    let (c_source, test_names) = match compile_tests_to_c(&target, short_mode) {
+    let (c_source, test_names, proved) = match compile_tests_to_c(&target, short_mode) {
         Ok(v) => v,
         Err(diag) => {
             eprint!("{diag}");
@@ -65,7 +73,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         if let Err(code) = compile_c_with_clang("proto test", &c_path, &bin_path) {
             return code;
         }
-        run_selected_tests(&bin_path, &target, &selected)
+        run_selected_tests(&bin_path, &target, &proved, &selected)
     })();
 
     let _ = fs::remove_dir_all(&tmp_dir);
@@ -79,9 +87,7 @@ fn parse_test_args(args: &[String]) -> Result<(String, Option<String>, bool), Ex
         match arg.as_str() {
             "--short" => short_mode = true,
             a if a.starts_with('-') => {
-                eprintln!(
-                    "proto test: unknown flag `{a}`\n\nusage: proto test [--short] [path] [filter]"
-                );
+                eprintln!("proto test: unknown flag `{a}`\n\nusage: {TEST_USAGE}");
                 return Err(ExitCode::from(2));
             }
             a => positionals.push(a),
@@ -96,13 +102,9 @@ fn parse_test_args(args: &[String]) -> Result<(String, Option<String>, bool), Ex
                 Ok((".".to_string(), Some((*only).to_string()), short_mode))
             }
         }
-        [path, filter] => Ok((
-            (*path).to_string(),
-            Some((*filter).to_string()),
-            short_mode,
-        )),
+        [path, filter] => Ok(((*path).to_string(), Some((*filter).to_string()), short_mode)),
         _ => {
-            eprintln!("proto test: too many arguments\n\nusage: proto test [--short] [path] [filter]");
+            eprintln!("proto test: too many arguments\n\nusage: {TEST_USAGE}");
             Err(ExitCode::from(2))
         }
     }
@@ -111,7 +113,7 @@ fn parse_test_args(args: &[String]) -> Result<(String, Option<String>, bool), Ex
 fn compile_tests_to_c(
     target: &LoadedTarget,
     short_mode: bool,
-) -> Result<(String, Vec<String>), String> {
+) -> Result<(String, Vec<String>, ProvedModule), String> {
     if !target.parse_errors.is_empty() {
         let mut errs = target.parse_errors.clone();
         errs.sort_by_key(|e| (e.span.start, e.span.end));
@@ -147,6 +149,7 @@ fn compile_tests_to_c(
         eprint!("{}", target.source_map.render_errors(&hints, short_mode));
     }
     let mut mir = proto_mir::lower(&target.display_name, source, &checked.module);
+    mir.source_files = crate::mir_source_files(&target.source_map);
     let check_errors = proto_check::check_module(source, &mut mir);
     if !check_errors.is_empty() {
         let errs: Vec<SyntaxError> = check_errors
@@ -155,11 +158,14 @@ fn compile_tests_to_c(
             .collect();
         return Err(target.source_map.render_errors(&errs, short_mode));
     }
-    let summary = proto_prove::prove_module(&mut mir);
+    let summary = crate::prove_and_certify(&mut mir, true)?;
     let contract_errors = crate::report::collect_contract_error_diags(&summary, &mir);
     if !contract_errors.is_empty() {
-        return Err(target.source_map.render_errors(&contract_errors, short_mode));
+        return Err(target
+            .source_map
+            .render_errors(&contract_errors, short_mode));
     }
+    let counts = summary.reachable_counts(&mir);
     let test_opts = proto_lower::LowerOptions {
         is_test_build: true,
     };
@@ -170,18 +176,32 @@ fn compile_tests_to_c(
     proto_lower::lower_module(&mut mir, test_opts);
     mir.test_harness = true;
     let test_names = mir.tests.iter().map(|t| t.name.clone()).collect();
-    Ok((proto_cgen::emit_c(&mir), test_names))
+    let c_source = proto_cgen::emit_c(&mir);
+    Ok((
+        c_source,
+        test_names,
+        ProvedModule {
+            mir,
+            summary,
+            counts,
+        },
+    ))
 }
 
 fn run_selected_tests(
     bin_path: &Path,
     target: &LoadedTarget,
+    proved: &ProvedModule,
     selected: &[(usize, &str)],
 ) -> ExitCode {
     let mut passed = 0usize;
     let mut failed = 0usize;
     for &(idx, name) in selected {
-        let out = match Command::new(bin_path).arg(idx.to_string()).output() {
+        let out = match Command::new(bin_path)
+            .arg(idx.to_string())
+            .env(trap::TRAP_FRAMES_ENV, "1")
+            .output()
+        {
             Ok(o) => o,
             Err(e) => {
                 println!("FAIL {name}");
@@ -195,7 +215,7 @@ fn run_selected_tests(
             passed += 1;
         } else {
             println!("FAIL {name}");
-            print_failed_test_output(target, &out.stdout, &out.stderr);
+            print_failed_test_output(bin_path, target, proved, &out.stdout, &out.stderr);
             failed += 1;
         }
     }
@@ -207,17 +227,29 @@ fn run_selected_tests(
     }
 }
 
-fn print_failed_test_output(target: &LoadedTarget, stdout: &[u8], stderr: &[u8]) {
+fn print_failed_test_output(
+    bin_path: &Path,
+    target: &LoadedTarget,
+    proved: &ProvedModule,
+    stdout: &[u8],
+    stderr: &[u8],
+) {
     let stderr_str = String::from_utf8_lossy(stderr);
     let mut err_offset: Option<usize> = None;
-    let mut visible_stderr = Vec::new();
+    let mut filtered_stderr = String::new();
     for line in stderr_str.lines() {
         if let Some(rest) = line.strip_prefix("proto-test-err-offset:") {
             err_offset = rest.trim().parse::<usize>().ok();
         } else {
-            visible_stderr.push(line);
+            filtered_stderr.push_str(line);
+            filtered_stderr.push('\n');
         }
     }
+    let formatted_stderr = if filtered_stderr.contains("proto-trap-frames: ") {
+        trap::format_trap_stderr(bin_path, target, Some(proved), &filtered_stderr)
+    } else {
+        filtered_stderr
+    };
     if let Some(off) = err_offset {
         let entry = target.source_map.file_for_offset(off);
         let local_off = off.saturating_sub(entry.start);
@@ -231,9 +263,9 @@ fn print_failed_test_output(target: &LoadedTarget, stdout: &[u8], stderr: &[u8])
             println!("    {line}");
         }
     }
-    if !visible_stderr.is_empty() {
+    if !formatted_stderr.is_empty() {
         println!("  stderr:");
-        for line in visible_stderr {
+        for line in formatted_stderr.lines() {
             println!("    {line}");
         }
     }

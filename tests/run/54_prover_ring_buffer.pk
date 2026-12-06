@@ -1,3 +1,4 @@
+// spec: CHK-11
 // expect: out=10,20,30,40 len=0
 struct Ring {
     data: [4]int

@@ -1,3 +1,4 @@
+// spec: STM-07
 // expect: sum=15 stopped=2
 enum Cmd {
     Add(n: int)

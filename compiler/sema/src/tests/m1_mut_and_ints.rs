@@ -1,3 +1,5 @@
+//! Mutability, call-site `mut`, closure capture, and integer conversion rejection tests for `proto-sema`.
+
 use super::check_single_error;
 
 #[test]
@@ -13,9 +15,9 @@ fn main() {
         rendered,
         "\
 test.pk:3:5: `x` is fixed and cannot be changed
-     3 │     x = 2
-       │     ^ declared without `mut` on line 2
- fix 2 │     mut x := 1
+    3 │ x = 2
+      │ ─ declared without `mut` on line 2
+fix 2 │ mut x := 1
 "
     );
 }
@@ -36,8 +38,9 @@ impl Counter {
         rendered,
         "\
 test.pk:5:9: `self` is fixed and cannot be changed
-     5 │         self.n += 1
-       │         ^^^^ declared as `self` without `mut` on line 4
+    5 │ self.n += 1
+      │ ──── declared as `self` without `mut` on line 4
+
   hint: change the parameter to `mut self`
 "
     );
@@ -60,7 +63,7 @@ fn main() {
     let rendered = check_single_error(src);
     assert!(rendered.contains("`c` is fixed and cannot be changed"));
     assert!(rendered.contains("method `inc` changes `self` and needs `mut self`"));
-    assert!(rendered.contains("fix 8 │     mut c := Counter{}"));
+    assert!(rendered.contains("fix 8 │ mut c := Counter{}"));
 }
 
 #[test]
@@ -80,9 +83,9 @@ fn main() {
         rendered,
         "\
 test.pk:6:9: `inc` changes its argument `x`, so mark it `mut` here
-     6 │     inc(n)
-       │         ^ parameter declared `mut` on line 1
-   fix │     inc(mut n)
+    6 │ inc(n)
+      │     ─ parameter declared `mut` on line 1
+  fix │ inc(mut n)
 "
     );
 
@@ -98,7 +101,7 @@ fn main() {
 ";
     let rendered_extra = check_single_error(extra_mut);
     assert!(rendered_extra.contains("`read` does not change `x`, so remove `mut` here"));
-    assert!(rendered_extra.contains("fix │     _ := read(n)"));
+    assert!(rendered_extra.contains("fix │ _ := read(n)"));
 
     // Passing immutable variable as `mut`
     let imm_mut = "\
@@ -169,8 +172,9 @@ fn f(x: i64) -> i32 {
         rendered,
         "\
 test.pk:2:12: expected `i32`, got `i64`
-     2 │     return x
-       │            ^ expected `i32` here
+    2 │ return x
+      │        ─ expected `i32` here
+
   hint: write `i32(x)` for a checked conversion
 "
     );
@@ -231,8 +235,8 @@ test.pk:2:12: expected `i32`, got `i64`
         mismatch,
         "\
 test.pk:2:12: expected `int`, got `bool`
-     2 │     return true
-       │            ^^^^ expected `int` here
+    2 │ return true
+      │        ──── expected `int` here
 "
     );
 }
@@ -254,9 +258,9 @@ fn main() {
         rendered,
         "\
 test.pk:6:21: `n` is fixed and cannot be changed
-     6 │     run(mut () => { n = 4 })
-       │                     ^ declared without `mut` on line 5
- fix 5 │     mut n := 3
+    6 │ run(mut () => { n = 4 })
+      │                 ─ declared without `mut` on line 5
+fix 5 │ mut n := 3
 "
     );
     assert!(!rendered.contains("mark the parameter"));

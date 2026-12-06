@@ -1,5 +1,6 @@
-// trap: 120_chk13_trap_summary_partial_oob.pk:17
-// trap-contains: array index out of bounds
+// spec: CHK-13
+// trap: 120_chk13_trap_summary_partial_oob.pk:18
+// trap-contains: is out of bounds for length
 fn maybe_idx(xs: []int, bad: bool) -> Option[int] {
     if xs.len == 0 {
         return None

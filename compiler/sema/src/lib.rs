@@ -15,12 +15,14 @@ pub use checker::{
 pub use diagnostic::{
     SemaError, render_error, render_error_short, render_errors, render_errors_short,
 };
-pub use hir::{HirModule, is_copy_type, is_view_struct, is_view_type, type_needs_drop};
-pub use proto_syntax::{DiagnosticKind, Span};
+pub use hir::{
+    HirDistinct, HirModule, is_copy_type, is_view_struct, is_view_type, type_needs_drop,
+};
 pub use proto_syntax::ast::{AssignOp, BinaryOp, ParamMode, UnaryOp, Visibility};
+pub use proto_syntax::{DiagnosticKind, Span};
 pub use types::{
-    CapKind, ConstId, EnumId, FnId, FnParamType, GlobalId, IntKind, LocalId, StdIntrinsic,
-    StructId, Type, TypeOwner,
+    CapKind, ConstId, DistinctId, EnumId, FnId, FnParamType, GlobalId, IntKind, LocalId,
+    StdIntrinsic, StructId, Type, TypeOwner,
 };
 
 #[cfg(test)]

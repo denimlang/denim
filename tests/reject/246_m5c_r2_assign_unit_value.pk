@@ -1,0 +1,6 @@
+// spec: TYP-14
+// error-line: 5
+// error-contains: `()` is not a value here
+fn main() {
+    x := ()
+}

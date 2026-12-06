@@ -1,3 +1,4 @@
+// spec: CHK-11
 // expect: d1=5 d2=0 m1=2 m2=-1
 fn safe_div(a: int, b: int) -> int {
     if b != 0 {

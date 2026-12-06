@@ -41,6 +41,7 @@ impl LoadError {
 #[allow(dead_code)]
 pub(crate) struct LoadedTarget {
     pub display_name: String,
+    pub target_file_label: Option<String>,
     pub root_dir: Option<PathBuf>,
     pub manifest: Option<Manifest>,
     pub cache_fingerprint: String,
@@ -137,13 +138,58 @@ pub(crate) fn load_target_for_tests(
     load_target_inner(path, true, short_mode)
 }
 
+/// Loads `path` using `stdin_source` as its file contents (without reading `path` from disk).
+/// Its parent folder still decides whether it belongs to a `package.toml` package.
+pub(crate) fn load_target_with_stdin(
+    path: &Path,
+    stdin_source: String,
+    short_mode: bool,
+) -> Result<LoadedTarget, LoadError> {
+    if path.is_dir() {
+        return Err(LoadError::Message(format!(
+            "`--stdin` requires a file path, not directory `{}`",
+            normalize_display_path(path)
+        )));
+    }
+    let file_label = normalize_display_path(path);
+    if let Some(parent) = path.parent() {
+        let parent_dir = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if parent_dir.join("package.toml").is_file() {
+            let file_name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| LoadError::Message(format!("invalid file path `{file_label}`")))?
+                .to_string();
+            let mut loaded = load_workspace_from_dir(
+                parent_dir,
+                false,
+                short_mode,
+                Some(StdinOverride {
+                    file_name,
+                    label: file_label.clone(),
+                    content: stdin_source,
+                }),
+            )?;
+            loaded.target_file_label = Some(file_label);
+            return Ok(loaded);
+        }
+    }
+    Ok(load_single_file_from_source(path, file_label, stdin_source))
+}
+
 fn load_target_inner(
     path: &Path,
     include_test_deps: bool,
     short_mode: bool,
 ) -> Result<LoadedTarget, LoadError> {
     if path.is_dir() {
-        return load_workspace_from_dir(path, include_test_deps, short_mode);
+        let mut loaded = load_workspace_from_dir(path, include_test_deps, short_mode, None)?;
+        loaded.target_file_label = Some(normalize_display_path(path));
+        return Ok(loaded);
     }
     if let Some(parent) = path.parent() {
         let parent_dir = if parent.as_os_str().is_empty() {
@@ -152,7 +198,10 @@ fn load_target_inner(
             parent
         };
         if parent_dir.join("package.toml").is_file() {
-            return load_workspace_from_dir(parent_dir, include_test_deps, short_mode);
+            let mut loaded =
+                load_workspace_from_dir(parent_dir, include_test_deps, short_mode, None)?;
+            loaded.target_file_label = Some(normalize_display_path(path));
+            return Ok(loaded);
         }
     }
     load_single_file(path)
@@ -162,13 +211,17 @@ fn load_single_file(path: &Path) -> Result<LoadedTarget, LoadError> {
     let file_label = normalize_display_path(path);
     let source = fs::read_to_string(path)
         .map_err(|e| LoadError::Message(format!("cannot read `{file_label}`: {e}")))?;
+    Ok(load_single_file_from_source(path, file_label, source))
+}
+
+fn load_single_file_from_source(path: &Path, file_label: String, source: String) -> LoadedTarget {
     let display_name = path
         .file_name()
         .and_then(|s| s.to_str())
         .map_or_else(|| file_label.clone(), ToString::to_string);
     let parsed = proto_syntax::parse_with_offset(&source, 0);
     let cache_fingerprint = source.clone();
-    let source_map = SourceMap::single(file_label, source);
+    let source_map = SourceMap::single(file_label.clone(), source);
     let pkg = PackageInput {
         name: None,
         is_root: true,
@@ -181,8 +234,9 @@ fn load_single_file(path: &Path) -> Result<LoadedTarget, LoadError> {
         test_deps: HashMap::new(),
         files: vec![parsed.file],
     };
-    Ok(LoadedTarget {
+    LoadedTarget {
         display_name,
+        target_file_label: Some(file_label),
         root_dir: None,
         manifest: None,
         cache_fingerprint,
@@ -190,7 +244,7 @@ fn load_single_file(path: &Path) -> Result<LoadedTarget, LoadError> {
         packages: vec![pkg],
         lock_meta: Vec::new(),
         parse_errors: parsed.errors,
-    })
+    }
 }
 
 /// Where a dependency was declared in its parent `package.toml` (for CNT-10 diagnostics and fixes).
@@ -232,8 +286,15 @@ struct ReadManifest {
     pkg_name: String,
 }
 
+struct StdinOverride {
+    file_name: String,
+    label: String,
+    content: String,
+}
+
 struct WorkspaceLoader {
     short_mode: bool,
+    stdin_override: Option<StdinOverride>,
     visiting: Vec<(PathBuf, String)>,
     visited: HashMap<PathBuf, String>,
     claimed_names: HashMap<String, PathBuf>,
@@ -244,9 +305,10 @@ struct WorkspaceLoader {
 }
 
 impl WorkspaceLoader {
-    fn new(short_mode: bool) -> Self {
+    fn new(short_mode: bool, stdin_override: Option<StdinOverride>) -> Self {
         Self {
             short_mode,
+            stdin_override,
             visiting: Vec::new(),
             visited: HashMap::new(),
             claimed_names: HashMap::new(),
@@ -266,8 +328,9 @@ impl WorkspaceLoader {
         parent_decl: Option<&ParentDepDecl>,
     ) -> Result<String, LoadError> {
         let dir_label = normalize_display_path(dir);
-        let canon = fs::canonicalize(dir)
-            .map_err(|e| LoadError::Message(format!("cannot access directory `{dir_label}`: {e}")))?;
+        let canon = fs::canonicalize(dir).map_err(|e| {
+            LoadError::Message(format!("cannot access directory `{dir_label}`: {e}"))
+        })?;
 
         if let Some(name) = self.visited.get(&canon) {
             if let Some(rp) = self.raw_pkgs.iter_mut().find(|p| p.name == *name) {
@@ -303,9 +366,11 @@ impl WorkspaceLoader {
 
         self.visiting.push((canon.clone(), pkg_name.clone()));
 
-        let loaded_deps = if let (Some(m), Some(raw), Some(m_label)) =
-            (manifest.as_ref(), manifest_raw.as_deref(), manifest_label.as_deref())
-        {
+        let loaded_deps = if let (Some(m), Some(raw), Some(m_label)) = (
+            manifest.as_ref(),
+            manifest_raw.as_deref(),
+            manifest_label.as_deref(),
+        ) {
             self.load_pkg_deps(
                 dir,
                 m,
@@ -322,7 +387,12 @@ impl WorkspaceLoader {
         };
 
         let file_start = self.all_files.len();
-        collect_folder_pk_files(dir, &mut self.all_files)?;
+        let override_ref = if is_root {
+            self.stdin_override.as_ref()
+        } else {
+            None
+        };
+        collect_folder_pk_files(dir, override_ref, &mut self.all_files)?;
         let file_end = self.all_files.len();
 
         let content_hash = hash_pkg_files(
@@ -491,8 +561,9 @@ fn load_workspace_from_dir(
     dir: &Path,
     include_test_deps: bool,
     short_mode: bool,
+    stdin_override: Option<StdinOverride>,
 ) -> Result<LoadedTarget, LoadError> {
-    let mut loader = WorkspaceLoader::new(short_mode);
+    let mut loader = WorkspaceLoader::new(short_mode, stdin_override);
     let root_name = loader.load_pkg(dir, true, include_test_deps, AllowedCaps::all(), None)?;
 
     let source_map = SourceMap::from_files(loader.all_files);
@@ -511,7 +582,11 @@ fn load_workspace_from_dir(
         lock_meta.push(LockPkgMeta {
             name: rp.name.clone(),
             version: rp.version,
-            path: if rp.is_root { None } else { rp.dep_path.clone() },
+            path: if rp.is_root {
+                None
+            } else {
+                rp.dep_path.clone()
+            },
             content_hash: rp.content_hash,
         });
         packages.push(PackageInput {
@@ -537,6 +612,7 @@ fn load_workspace_from_dir(
 
     Ok(LoadedTarget {
         display_name: root_name,
+        target_file_label: None,
         root_dir: Some(dir.to_path_buf()),
         manifest: loader.root_manifest,
         cache_fingerprint: fingerprint,
@@ -547,26 +623,47 @@ fn load_workspace_from_dir(
     })
 }
 
-fn collect_folder_pk_files(dir: &Path, out: &mut Vec<(String, String)>) -> Result<(), LoadError> {
+fn collect_folder_pk_files(
+    dir: &Path,
+    stdin_override: Option<&StdinOverride>,
+    out: &mut Vec<(String, String)>,
+) -> Result<(), LoadError> {
     let dir_label = normalize_display_path(dir);
-    let mut pk_paths: Vec<PathBuf> = Vec::new();
+    let mut pk_entries: Vec<(String, Option<PathBuf>)> = Vec::new();
     let entries = fs::read_dir(dir)
         .map_err(|e| LoadError::Message(format!("cannot read directory `{dir_label}`: {e}")))?;
     for entry in entries {
         let entry = entry
             .map_err(|e| LoadError::Message(format!("cannot read directory `{dir_label}`: {e}")))?;
         let p = entry.path();
-        if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("pk") {
-            pk_paths.push(p);
+        if p.is_file()
+            && p.extension().and_then(|e| e.to_str()) == Some("pk")
+            && let Some(fname) = p.file_name().and_then(|s| s.to_str())
+        {
+            pk_entries.push((fname.to_string(), Some(p)));
         }
     }
-    pk_paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
-    if pk_paths.is_empty() {
+    if let Some(ov) = stdin_override
+        && !pk_entries.iter().any(|(name, _)| name == &ov.file_name)
+    {
+        pk_entries.push((ov.file_name.clone(), None));
+    }
+    pk_entries.sort_by(|a, b| a.0.cmp(&b.0));
+    if pk_entries.is_empty() {
         return Err(LoadError::Message(format!(
             "no `.pk` files found in `{dir_label}`"
         )));
     }
-    for p in &pk_paths {
+    for (fname, path_opt) in &pk_entries {
+        if let Some(ov) = stdin_override
+            && fname == &ov.file_name
+        {
+            out.push((ov.label.clone(), ov.content.clone()));
+            continue;
+        }
+        let p = path_opt
+            .as_ref()
+            .expect("non-overridden entry always has a disk path");
         let label = normalize_display_path(p);
         let content = fs::read_to_string(p)
             .map_err(|e| LoadError::Message(format!("cannot read `{label}`: {e}")))?;

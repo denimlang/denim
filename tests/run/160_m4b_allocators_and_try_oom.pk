@@ -1,3 +1,4 @@
+// spec: CAP-05, STM-10
 // expect: arena_msg=hello 42
 // expect: arena_ref=99
 // expect: fixed_oom=true

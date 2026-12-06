@@ -1,3 +1,4 @@
+// spec: TYP-15
 // expect: false true 7
 fn short_and(b: bool) -> bool {
     return b && panic("boom")

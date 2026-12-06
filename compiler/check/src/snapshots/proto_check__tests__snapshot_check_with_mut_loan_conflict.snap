@@ -3,6 +3,7 @@ source: compiler/check/src/tests.rs
 expression: rendered
 ---
 test.pk:5:14: cannot read `a` while it is mutably borrowed by `x`
-     5 │         _ := a[0]
-       │              ^^^^ borrowed by `x` on line 3
+    5 │ _ := a[0]
+      │      ──── borrowed by `x` on line 3
+
   hint: use `x` inside the `with mut` block, or move this after the block

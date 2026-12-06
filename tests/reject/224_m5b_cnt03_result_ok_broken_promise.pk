@@ -1,4 +1,5 @@
-// error-line: 7
+// spec: CNT-03
+// error-line: 8
 // error-contains: `bad` breaks its promised return/exit rule
 enum E { Fail }
 

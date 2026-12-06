@@ -1,3 +1,4 @@
+// spec: LEX-07, LEX-08
 // expect: n=42 ok=true name=proto sum=7
 // expect: {literal} 100% "quoted" \slash
 fn main() {

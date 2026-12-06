@@ -1,3 +1,4 @@
+// spec: EXP-14, TYP-18
 // expect: 1
 fn make() -> fn() -> int {
     mut xs := [..]int{}

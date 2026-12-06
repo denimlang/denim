@@ -1,3 +1,5 @@
+//! Acceptance tests for M1 constructs, destination widening, zero values, and typed HIR construction.
+
 use crate::hir::{HirExprKind, HirForKind, HirStmtKind, HirStringPart};
 use crate::{IntKind, Type};
 

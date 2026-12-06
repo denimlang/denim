@@ -1,4 +1,5 @@
-// error-line: 14
+// spec: EXP-10
+// error-line: 15
 // error-contains: `?` cannot return error `E2` from a function returning `AppErr`
 // error-contains: add `E2(err: E2)` to `enum AppErr`
 

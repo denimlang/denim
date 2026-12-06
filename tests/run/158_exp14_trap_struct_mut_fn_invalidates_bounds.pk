@@ -1,5 +1,6 @@
-// trap: 158_exp14_trap_struct_mut_fn_invalidates_bounds.pk:16
-// trap-contains: index out of bounds
+// spec: CHK-04, EXP-14
+// trap: 158_exp14_trap_struct_mut_fn_invalidates_bounds.pk:17
+// trap-contains: is out of bounds for length
 struct Runner {
     cb: mut fn(mut int)
 }

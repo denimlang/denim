@@ -23,13 +23,13 @@ impl Emitter<'_> {
         f: &MirFn,
         check_stmt: &MirStmt,
         next_stmt: &MirStmt,
+        cur_line: u32,
         live_locals: &HashSet<MirLocalId>,
         out: &mut Vec<CStmt>,
     ) -> bool {
         let MirStmt::Check {
-            line,
             fact,
-            proved: false,
+            certified: false,
             ..
         } = check_stmt
         else {
@@ -64,8 +64,8 @@ impl Emitter<'_> {
                     args: vec![
                         self.emit_operand(f, lhs),
                         self.emit_operand(f, rhs),
-                        CExpr::StringLit(self.mir.file_name.clone()),
-                        CExpr::IntLit(i128::from(*line), IntKind::I32),
+                        CExpr::StringLit(self.cur_file.clone()),
+                        CExpr::IntLit(i128::from(cur_line), IntKind::I32),
                     ],
                 }
             }
@@ -82,8 +82,8 @@ impl Emitter<'_> {
                     callee: format!("proto_rt_check_neg_{}", kind.name()),
                     args: vec![
                         self.emit_operand(f, operand),
-                        CExpr::StringLit(self.mir.file_name.clone()),
-                        CExpr::IntLit(i128::from(*line), IntKind::I32),
+                        CExpr::StringLit(self.cur_file.clone()),
+                        CExpr::IntLit(i128::from(cur_line), IntKind::I32),
                     ],
                 }
             }
@@ -125,37 +125,23 @@ impl Emitter<'_> {
                 place,
                 rvalue,
                 span,
-                line,
-            } => {
-                self.record_test_err_offset(rvalue, *span, out);
-                let effective_line = if *line > 0 { *line } else { cur_line };
-                self.emit_assign_stmt(f, place, rvalue, effective_line, live_locals, out);
-            }
-            MirStmt::Check {
-                line,
-                fact,
-                proved,
                 ..
             } => {
-                if !*proved {
-                    self.emit_check_stmt(f, *line, fact, out);
+                self.record_test_err_offset(rvalue, *span, out);
+                self.emit_assign_stmt(f, place, rvalue, cur_line, live_locals, out);
+            }
+            MirStmt::Check {
+                fact, certified, ..
+            } => {
+                if !*certified {
+                    self.emit_check_stmt(f, cur_line, fact, out);
                 }
             }
             MirStmt::Call {
                 dest, callee, args, ..
-            } => {
-                let c_args = args.iter().map(|a| self.emit_operand(f, a)).collect();
-                let call = CExpr::Call {
-                    callee: self.fn_c_names[callee.0].clone(),
-                    args: c_args,
-                };
-                self.emit_call_result(f, dest.as_ref(), call, live_locals, out);
-            }
+            } => self.emit_call_stmt(f, dest.as_ref(), *callee, args, live_locals, out),
             MirStmt::CallIndirect {
-                dest,
-                callee,
-                args,
-                ..
+                dest, callee, args, ..
             } => self.emit_call_indirect_stmt(f, dest.as_ref(), callee, args, live_locals, out),
             MirStmt::ListPush { .. }
             | MirStmt::ListClear { .. }
@@ -190,7 +176,7 @@ impl Emitter<'_> {
                     callee: helper,
                     args: vec![
                         CExpr::AddrOf(Box::new(p_expr)),
-                        CExpr::StringLit(self.mir.file_name.clone()),
+                        CExpr::StringLit(self.cur_file.clone()),
                         CExpr::IntLit(i128::from(cur_line), IntKind::I32),
                     ],
                 }));
@@ -215,7 +201,9 @@ impl Emitter<'_> {
                 slot_id,
                 ..
             } => self.emit_context_push(f, *kind, value, *slot_id, out),
-            MirStmt::ContextPop { kind, slot_id, .. } => self.emit_context_pop(*kind, *slot_id, out),
+            MirStmt::ContextPop { kind, slot_id, .. } => {
+                self.emit_context_pop(*kind, *slot_id, out)
+            }
             MirStmt::Print { parts } => self.emit_print_stmt(f, parts, out),
         }
     }
@@ -234,10 +222,7 @@ impl Emitter<'_> {
         if !self.cur_extra_locals.iter().any(|(n, _)| n == &save_name) {
             self.cur_extra_locals.push((save_name.clone(), cap_ty));
         }
-        let slot_expr = field_access(
-            CExpr::Ident("proto_rt_ctx".to_string()),
-            kind.field_name(),
-        );
+        let slot_expr = field_access(CExpr::Ident("proto_rt_ctx".to_string()), kind.field_name());
         let val_expr = self.emit_operand(f, value);
         out.push(CStmt::Assign {
             lhs: CExpr::Ident(save_name),
@@ -252,10 +237,7 @@ impl Emitter<'_> {
     fn emit_context_pop(&mut self, kind: proto_mir::CapKind, slot_id: u32, out: &mut Vec<CStmt>) {
         self.mark_cap_context_needed();
         let save_name = format!("proto_ctx_save_{slot_id}");
-        let slot_expr = field_access(
-            CExpr::Ident("proto_rt_ctx".to_string()),
-            kind.field_name(),
-        );
+        let slot_expr = field_access(CExpr::Ident("proto_rt_ctx".to_string()), kind.field_name());
         out.push(CStmt::Assign {
             lhs: slot_expr,
             rhs: CExpr::Ident(save_name),
@@ -287,6 +269,12 @@ impl Emitter<'_> {
         live_locals: &HashSet<MirLocalId>,
         out: &mut Vec<CStmt>,
     ) {
+        if place.projections.is_empty()
+            && let PlaceBase::Local(id) = place.base
+            && self.cur_const_aliases.contains_key(&id)
+        {
+            return;
+        }
         if let Rvalue::Format { kind, parts } = rvalue {
             let dest = (!self.is_dead_plain_local(place, live_locals)).then_some(place);
             self.emit_fmt_assign(f, dest, kind, parts, effective_line, out);
@@ -304,9 +292,9 @@ impl Emitter<'_> {
             self.needs_stdio_h = true;
             self.needs_stdlib_h = true;
             out.push(CStmt::Trap {
-                file: self.mir.file_name.clone(),
+                file: self.cur_file.clone(),
                 line: effective_line,
-                message: "array index out of bounds".to_string(),
+                message: "index out of bounds for length 0".to_string(),
             });
             return;
         }
@@ -342,12 +330,18 @@ impl Emitter<'_> {
         let env_name = self.ensure_closure_env_type(fn_id);
         let env_ty = CType::Named(env_name);
         let cenv_name = format!("proto_cenv_{}", self.cur_extra_locals.len());
-        self.cur_extra_locals.push((cenv_name.clone(), env_ty.clone()));
+        self.cur_extra_locals
+            .push((cenv_name.clone(), env_ty.clone()));
 
         let cap_fields: Vec<(String, CInit)> = captures
             .iter()
             .enumerate()
-            .map(|(i, c)| (format!("cap_{i}"), CInit::Expr(self.emit_operand(f, &c.operand))))
+            .map(|(i, c)| {
+                (
+                    format!("cap_{i}"),
+                    CInit::Expr(self.emit_operand(f, &c.operand)),
+                )
+            })
             .collect();
         out.push(CStmt::Assign {
             lhs: CExpr::Ident(cenv_name.clone()),
@@ -372,7 +366,10 @@ impl Emitter<'_> {
                             expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(cenv_name)))),
                         }),
                     ),
-                    ("drop".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+                    (
+                        "drop".to_string(),
+                        CInit::Expr(CExpr::Ident("NULL".to_string())),
+                    ),
                 ])),
             },
         });
@@ -386,28 +383,24 @@ impl Emitter<'_> {
         {
             return;
         }
-        if let CheckFact::Assert {
-            cond,
-            message,
-            ..
-        } = fact
+        if let CheckFact::Assert { cond, message, .. } = fact
             && !message.is_empty()
         {
+            self.needs_trap = true;
             self.needs_stdio_h = true;
             self.needs_stdlib_h = true;
             let trap_stmt = if message.len() == 1
                 && let MirPrintPart::Literal(msg) = &message[0]
             {
-                self.needs_trap = true;
                 CStmt::Trap {
-                    file: self.mir.file_name.clone(),
+                    file: self.cur_file.clone(),
                     line,
                     message: msg.clone(),
                 }
             } else {
                 let (fmt_parts, args) = self.build_fmt_parts(f, message, false);
                 CStmt::TrapFmt {
-                    file: self.mir.file_name.clone(),
+                    file: self.cur_file.clone(),
                     line,
                     fmt_parts,
                     args,
@@ -422,21 +415,21 @@ impl Emitter<'_> {
             return;
         }
         if let CheckFact::Panic { parts } = fact {
+            self.needs_trap = true;
             self.needs_stdio_h = true;
             self.needs_stdlib_h = true;
             if parts.len() == 1
                 && let MirPrintPart::Literal(msg) = &parts[0]
             {
-                self.needs_trap = true;
                 out.push(CStmt::Trap {
-                    file: self.mir.file_name.clone(),
+                    file: self.cur_file.clone(),
                     line,
                     message: msg.clone(),
                 });
             } else {
                 let (fmt_parts, args) = self.build_fmt_parts(f, parts, false);
                 out.push(CStmt::TrapFmt {
-                    file: self.mir.file_name.clone(),
+                    file: self.cur_file.clone(),
                     line,
                     fmt_parts,
                     args,
@@ -446,6 +439,34 @@ impl Emitter<'_> {
             let check = self.emit_check(f, line, fact);
             out.push(CStmt::Check(Box::new(check)));
         }
+    }
+
+    fn emit_call_stmt(
+        &mut self,
+        f: &MirFn,
+        dest: Option<&Place>,
+        callee: proto_sema::FnId,
+        args: &[Operand],
+        live_locals: &HashSet<MirLocalId>,
+        out: &mut Vec<CStmt>,
+    ) {
+        let mut c_args = Vec::with_capacity(args.len());
+        for (i, a) in args.iter().enumerate() {
+            let pass_const_ptr = self.const_ptr_params[callee.0]
+                .get(i)
+                .copied()
+                .unwrap_or(false);
+            if pass_const_ptr {
+                c_args.push(self.emit_const_ptr_call_arg(f, callee, i, a, out));
+            } else {
+                c_args.push(self.emit_operand(f, a));
+            }
+        }
+        let call = CExpr::Call {
+            callee: self.fn_c_names[callee.0].clone(),
+            args: c_args,
+        };
+        self.emit_call_result(f, dest, call, live_locals, out);
     }
 
     fn emit_call_indirect_stmt(
@@ -496,10 +517,8 @@ impl Emitter<'_> {
                 place,
                 elem_ty,
                 value,
-                line,
                 ..
             } => {
-                let effective_line = if *line > 0 { *line } else { cur_line };
                 let helper = self.ensure_list_push_helper(elem_ty);
                 let p_expr = self.emit_place(f, place);
                 let v_expr = self.emit_operand(f, value);
@@ -508,8 +527,8 @@ impl Emitter<'_> {
                     args: vec![
                         CExpr::AddrOf(Box::new(p_expr)),
                         v_expr,
-                        CExpr::StringLit(self.mir.file_name.clone()),
-                        CExpr::IntLit(i128::from(effective_line), IntKind::I32),
+                        CExpr::StringLit(self.cur_file.clone()),
+                        CExpr::IntLit(i128::from(cur_line), IntKind::I32),
                     ],
                 }));
             }
@@ -525,10 +544,8 @@ impl Emitter<'_> {
                 place,
                 elem_ty,
                 new_len,
-                line,
                 ..
             } => {
-                let effective_line = if *line > 0 { *line } else { cur_line };
                 let helper = self.ensure_list_truncate_helper(elem_ty);
                 let p_expr = self.emit_place(f, place);
                 let len_expr = self.emit_operand(f, new_len);
@@ -537,8 +554,8 @@ impl Emitter<'_> {
                     args: vec![
                         CExpr::AddrOf(Box::new(p_expr)),
                         len_expr,
-                        CExpr::StringLit(self.mir.file_name.clone()),
-                        CExpr::IntLit(i128::from(effective_line), IntKind::I32),
+                        CExpr::StringLit(self.cur_file.clone()),
+                        CExpr::IntLit(i128::from(cur_line), IntKind::I32),
                     ],
                 }));
             }
@@ -546,10 +563,8 @@ impl Emitter<'_> {
                 place,
                 elem_ty,
                 cap,
-                line,
                 ..
             } => {
-                let effective_line = if *line > 0 { *line } else { cur_line };
                 let helper = self.ensure_list_reserve_helper(elem_ty);
                 let p_expr = self.emit_place(f, place);
                 let cap_expr = self.emit_operand(f, cap);
@@ -558,8 +573,8 @@ impl Emitter<'_> {
                     args: vec![
                         CExpr::AddrOf(Box::new(p_expr)),
                         cap_expr,
-                        CExpr::StringLit(self.mir.file_name.clone()),
-                        CExpr::IntLit(i128::from(effective_line), IntKind::I32),
+                        CExpr::StringLit(self.cur_file.clone()),
+                        CExpr::IntLit(i128::from(cur_line), IntKind::I32),
                     ],
                 }));
             }
@@ -629,7 +644,7 @@ impl Emitter<'_> {
     }
 
     fn emit_check(&mut self, f: &MirFn, line: u32, fact: &CheckFact) -> CCheck {
-        let file = self.mir.file_name.clone();
+        let file = self.cur_file.clone();
         match fact {
             CheckFact::ArithNoOverflow { op, kind, lhs, rhs } => {
                 let (wop, helper) = match op {
@@ -669,10 +684,8 @@ impl Emitter<'_> {
             }
             CheckFact::ShlNoOverflow { kind, lhs, rhs } => {
                 self.helpers.insert(RuntimeHelper::CheckShlOverflow(*kind));
-                let rhs_unsigned64 = matches!(
-                    operand_int_kind(f, rhs),
-                    Some(IntKind::U64 | IntKind::W64)
-                );
+                let rhs_unsigned64 =
+                    matches!(operand_int_kind(f, rhs), Some(IntKind::U64 | IntKind::W64));
                 CCheck::ShlOverflow {
                     kind: *kind,
                     lhs: self.emit_operand(f, lhs),
@@ -800,9 +813,73 @@ impl Emitter<'_> {
         CExpr::Ident(local_c_name(&f.locals[id.0]))
     }
 
+    fn emit_const_ptr_call_arg(
+        &mut self,
+        f: &MirFn,
+        callee: proto_sema::FnId,
+        arg_idx: usize,
+        op: &Operand,
+        out: &mut Vec<CStmt>,
+    ) -> CExpr {
+        match op {
+            Operand::Copy(place) | Operand::Move(place) => {
+                // Forward an existing `const T *` or `mut` `T *` parameter without dereferencing.
+                if place.projections.is_empty() {
+                    if let PlaceBase::Local(id) = place.base
+                        && self.cur_const_ptr_params.contains(&id)
+                    {
+                        return self.emit_local_base(f, id);
+                    }
+                    if let PlaceBase::Deref(id) = place.base {
+                        return self.emit_local_base(f, id);
+                    }
+                }
+                let safe_direct = matches!(place.base, PlaceBase::Local(_) | PlaceBase::Deref(_))
+                    && !place
+                        .projections
+                        .iter()
+                        .any(|p| matches!(p, Projection::RefDeref { .. }));
+                if safe_direct {
+                    let p_expr = self.emit_place(f, place);
+                    return CExpr::AddrOf(Box::new(p_expr));
+                }
+            }
+            Operand::ConstRef(cid) => {
+                self.referenced_consts.insert(*cid);
+                return CExpr::AddrOf(Box::new(CExpr::Ident(self.const_c_names[cid.0].clone())));
+            }
+            _ => {}
+        }
+        // Fallback (e.g. `PlaceBase::Global` or `Projection::RefDeref`): materialize
+        // a caller-side copy so mutations to globals or shared refs cannot alias.
+        let callee_fn = &self.mir.functions[callee.0];
+        let param_ty = callee_fn.locals[callee_fn.params[arg_idx].0].ty.clone();
+        let c_ty = self.lower_type(&param_ty);
+        let tmp_name = format!("_proto_carg_{}", self.cur_extra_locals.len());
+        self.cur_extra_locals.push((tmp_name.clone(), c_ty));
+        let val_expr = self.emit_operand(f, op);
+        out.push(CStmt::Assign {
+            lhs: CExpr::Ident(tmp_name.clone()),
+            rhs: val_expr,
+        });
+        CExpr::AddrOf(Box::new(CExpr::Ident(tmp_name)))
+    }
+
     pub(super) fn emit_place(&mut self, f: &MirFn, place: &Place) -> CExpr {
         let mut cur = match place.base {
-            PlaceBase::Local(id) => self.emit_local_base(f, id),
+            PlaceBase::Local(id) => {
+                if let Some(&cid) = self.cur_const_aliases.get(&id) {
+                    self.referenced_consts.insert(cid);
+                    CExpr::Ident(self.const_c_names[cid.0].clone())
+                } else {
+                    let base = self.emit_local_base(f, id);
+                    if self.cur_const_ptr_params.contains(&id) {
+                        CExpr::Deref(Box::new(base))
+                    } else {
+                        base
+                    }
+                }
+            }
             PlaceBase::Deref(id) => CExpr::Deref(Box::new(self.emit_local_base(f, id))),
             PlaceBase::Global(gid) => CExpr::Ident(self.global_c_names[gid.0].clone()),
         };
@@ -814,8 +891,10 @@ impl Emitter<'_> {
                     field_idx,
                     ..
                 } => {
-                    let fname =
-                        format!("f_{}", self.mir.structs[struct_id.0].fields[*field_idx].name);
+                    let fname = format!(
+                        "f_{}",
+                        self.mir.structs[struct_id.0].fields[*field_idx].name
+                    );
                     cur = field_access(cur, &fname);
                 }
                 Projection::Index {
@@ -892,12 +971,29 @@ impl Emitter<'_> {
                     ty: c_fn_ty,
                     init: Box::new(CInit::StructFields(vec![
                         ("fn".to_string(), CInit::Expr(CExpr::Ident(thunk_name))),
-                        ("env".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
-                        ("drop".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+                        (
+                            "env".to_string(),
+                            CInit::Expr(CExpr::Ident("NULL".to_string())),
+                        ),
+                        (
+                            "drop".to_string(),
+                            CInit::Expr(CExpr::Ident("NULL".to_string())),
+                        ),
                     ])),
                 }
             }
         }
+    }
+}
+
+fn cast_int_lit(expr: CExpr, to: IntKind) -> CExpr {
+    if matches!(expr, CExpr::IntLit(_, _)) {
+        CExpr::IntCast {
+            expr: Box::new(expr),
+            to,
+        }
+    } else {
+        expr
     }
 }
 
@@ -919,17 +1015,17 @@ fn push_int_fmt_part(
         IntKind::I32 => {
             fmt_parts.push(CFmtPart::Literal("%".to_string()));
             fmt_parts.push(CFmtPart::Macro("PRId32"));
-            args.push(expr);
+            args.push(cast_int_lit(expr, IntKind::I32));
         }
         IntKind::Int => {
             fmt_parts.push(CFmtPart::Literal("%".to_string()));
             fmt_parts.push(CFmtPart::Macro("PRIdPTR"));
-            args.push(expr);
+            args.push(cast_int_lit(expr, IntKind::Int));
         }
         IntKind::I64 => {
             fmt_parts.push(CFmtPart::Literal("%".to_string()));
             fmt_parts.push(CFmtPart::Macro("PRId64"));
-            args.push(expr);
+            args.push(cast_int_lit(expr, IntKind::I64));
         }
         IntKind::U8 | IntKind::U16 | IntKind::W8 | IntKind::W16 => {
             fmt_parts.push(CFmtPart::Literal("%".to_string()));
@@ -942,12 +1038,12 @@ fn push_int_fmt_part(
         IntKind::U32 | IntKind::W32 => {
             fmt_parts.push(CFmtPart::Literal("%".to_string()));
             fmt_parts.push(CFmtPart::Macro("PRIu32"));
-            args.push(expr);
+            args.push(cast_int_lit(expr, IntKind::U32));
         }
         IntKind::U64 | IntKind::W64 => {
             fmt_parts.push(CFmtPart::Literal("%".to_string()));
             fmt_parts.push(CFmtPart::Macro("PRIu64"));
-            args.push(expr);
+            args.push(cast_int_lit(expr, IntKind::U64));
         }
     }
 }

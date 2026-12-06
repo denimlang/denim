@@ -31,12 +31,13 @@ impl FnBuilder<'_, '_> {
                 }
                 if !self.terminated {
                     self.emit(MirStmt::ListPush {
-                        place,
+                        place: place.clone(),
                         elem_ty,
                         value: val,
                         span,
                         line: self.current_line,
                     });
+                    self.mark_place_write_for_structs(&place, span, hir_fn);
                 }
                 true
             }
@@ -45,11 +46,12 @@ impl FnBuilder<'_, '_> {
                 self.emit_ref_cow_if_needed(&place);
                 let elem_ty = list_elem_ty(&place.ty);
                 self.emit(MirStmt::ListClear {
-                    place,
+                    place: place.clone(),
                     elem_ty,
                     span,
                     line: self.current_line,
                 });
+                self.mark_place_write_for_structs(&place, span, hir_fn);
                 true
             }
             HirMethod::ListTruncate => {
@@ -59,12 +61,13 @@ impl FnBuilder<'_, '_> {
                 let new_len = self.lower_expr_operand(&args[0].value, hir_fn);
                 if !self.terminated {
                     self.emit(MirStmt::ListTruncate {
-                        place,
+                        place: place.clone(),
                         elem_ty,
                         new_len,
                         span,
                         line: self.current_line,
                     });
+                    self.mark_place_write_for_structs(&place, span, hir_fn);
                 }
                 true
             }
@@ -212,19 +215,27 @@ impl FnBuilder<'_, '_> {
                     self.emit_assign(
                         dest,
                         Rvalue::ListTryPush {
-                            place,
+                            place: place.clone(),
                             elem_ty,
                             value,
                             err_enum,
                         },
                     );
+                    self.mark_place_write_for_structs(&place, self.current_span, hir_fn);
                 }
             }
             HirMethod::ListPop => {
                 let place = self.lower_place(receiver, hir_fn);
                 self.emit_ref_cow_if_needed(&place);
                 let elem_ty = list_elem_ty(&place.ty);
-                self.emit_assign(dest, Rvalue::ListPop { place, elem_ty });
+                self.emit_assign(
+                    dest,
+                    Rvalue::ListPop {
+                        place: place.clone(),
+                        elem_ty,
+                    },
+                );
+                self.mark_place_write_for_structs(&place, self.current_span, hir_fn);
             }
             HirMethod::ListTryReserve => {
                 let place = self.lower_place(receiver, hir_fn);
@@ -275,6 +286,7 @@ impl FnBuilder<'_, '_> {
         hir_fn: &HirFn,
     ) {
         let place = self.lower_as_addressable_place(receiver, hir_fn);
+        self.emit_dirty_struct_checks_for_place(&place, self.current_span, hir_fn);
         let ty = place.ty.clone();
         match method {
             HirMethod::ValueClone => {
@@ -383,9 +395,17 @@ impl FnBuilder<'_, '_> {
                 if !self.terminated
                     && let MirType::Struct(sid) = inner_ty
                     && self.hir_mod.structs.get(sid.0).is_some_and(|s| s.has_rules)
-                    && let crate::ir::Operand::Copy(ref vp) | crate::ir::Operand::Move(ref vp) = value
+                    && let crate::ir::Operand::Copy(ref vp) | crate::ir::Operand::Move(ref vp) =
+                        value
                 {
-                    self.emit_struct_checks_for_place(sid, vp, None, None, self.current_span, hir_fn);
+                    self.emit_struct_checks_for_place(
+                        sid,
+                        vp,
+                        None,
+                        None,
+                        self.current_span,
+                        hir_fn,
+                    );
                 }
                 if !self.terminated {
                     self.emit_assign(

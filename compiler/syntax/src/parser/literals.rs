@@ -16,10 +16,8 @@ impl Parser<'_> {
             return None;
         }
         let start = start_tok.span.start;
-        let mut open_brace_span = Span::new(
-            start_tok.span.end.saturating_sub(1),
-            start_tok.span.end,
-        );
+        let mut open_brace_span =
+            Span::new(start_tok.span.end.saturating_sub(1), start_tok.span.end);
         let TokenKind::InterpStart(first_lit) = start_tok.kind else {
             unreachable!()
         };
@@ -202,20 +200,29 @@ impl Parser<'_> {
                 is_mut = true;
                 let pair = Span::new(own_span.start, mut_span.end);
                 self.push_error(
-                    SyntaxError::new("write `mut own`, not `own mut`", pair)
-                        .with_safe_fix(pair, "mut own", "reordered `own mut` to `mut own`"),
+                    SyntaxError::new("write `mut own`, not `own mut`", pair).with_safe_fix(
+                        pair,
+                        "mut own",
+                        "reordered `own mut` to `mut own`",
+                    ),
                 );
             }
         }
 
         let params = self.parse_closure_params()?;
-        let return_type = if self.eat_span(&TokenKind::Arrow).is_some() {
-            Some(self.parse_type()?)
+        let ret_err_start = self.errors.len();
+        let return_type = if let Some(arrow) = self.eat_span(&TokenKind::Arrow) {
+            if self.try_eat_unit_return_type(arrow).is_some() {
+                None
+            } else {
+                Some(self.parse_type()?)
+            }
         } else {
             None
         };
 
         self.expect(&TokenKind::FatArrow, "`=>` in closure")?;
+        let body_tok_start = self.pos;
         let (body, end) = if self.at(&TokenKind::LBrace) {
             let blk = self.parse_block()?;
             let e = blk.span.end;
@@ -225,6 +232,7 @@ impl Parser<'_> {
             let e = expr.span.end;
             (ClosureBody::Expr(Box::new(expr)), e)
         };
+        self.downgrade_option_unit_fix_if_body_uses_option(ret_err_start, body_tok_start, self.pos);
         let span = Span::new(start, end);
         Some(Expr {
             kind: ExprKind::Closure(Box::new(ClosureExpr {
@@ -342,47 +350,57 @@ impl Parser<'_> {
             let saved_err_len = self.errors.len();
             let saved_depth_exceeded = self.depth_exceeded;
             let saved_aborted = self.aborted_by_unclosed;
-            if let Some(elem_ty) = self.parse_type()
-                && self.at(&TokenKind::LBrace)
-            {
-                let elem_text = self.slice(elem_ty.span).to_string();
-                let ty_span = Span::new(lbracket.start, elem_ty.span.end);
-                let list_ty = TypeExpr {
-                    kind: TypeKind::List {
-                        elem: Box::new(elem_ty),
-                    },
-                    span: ty_span,
-                };
-                let body = self.parse_struct_lit_body(list_ty);
-                let err_span = body.as_ref().map_or(ty_span, |e| e.span);
-                let what = if matches!(
-                    elem_text.as_str(),
-                    "int"
-                        | "i8"
-                        | "i16"
-                        | "i32"
-                        | "i64"
-                        | "u8"
-                        | "u16"
-                        | "u32"
-                        | "u64"
-                        | "w8"
-                        | "w16"
-                        | "w32"
-                        | "w64"
-                ) {
-                    "numbers"
-                } else {
-                    "elements"
-                };
-                self.push_error(
-                    SyntaxError::new(
-                        format!("`[]{elem_text}` is a view and can't hold its own {what}"),
-                        err_span,
-                    )
-                    .with_fix(format!("use `[..]{elem_text}{{}}`")),
-                );
-                return body;
+            if let Some(elem_ty) = self.parse_type() {
+                if self.at(&TokenKind::LParen) {
+                    let ty_span = Span::new(lbracket.start, elem_ty.span.end);
+                    let view_ty = TypeExpr {
+                        kind: TypeKind::View {
+                            elem: Box::new(elem_ty),
+                        },
+                        span: ty_span,
+                    };
+                    return self.parse_type_conv(view_ty);
+                }
+                if self.at(&TokenKind::LBrace) {
+                    let elem_text = self.slice(elem_ty.span).to_string();
+                    let ty_span = Span::new(lbracket.start, elem_ty.span.end);
+                    let list_ty = TypeExpr {
+                        kind: TypeKind::List {
+                            elem: Box::new(elem_ty),
+                        },
+                        span: ty_span,
+                    };
+                    let body = self.parse_struct_lit_body(list_ty);
+                    let err_span = body.as_ref().map_or(ty_span, |e| e.span);
+                    let what = if matches!(
+                        elem_text.as_str(),
+                        "int"
+                            | "i8"
+                            | "i16"
+                            | "i32"
+                            | "i64"
+                            | "u8"
+                            | "u16"
+                            | "u32"
+                            | "u64"
+                            | "w8"
+                            | "w16"
+                            | "w32"
+                            | "w64"
+                    ) {
+                        "numbers"
+                    } else {
+                        "elements"
+                    };
+                    self.push_error(
+                        SyntaxError::new(
+                            format!("`[]{elem_text}` is a view and can't hold its own {what}"),
+                            err_span,
+                        )
+                        .with_fix(format!("use `[..]{elem_text}{{}}`")),
+                    );
+                    return body;
+                }
             }
             self.pos = saved_pos;
             self.errors.truncate(saved_err_len);
@@ -407,6 +425,9 @@ impl Parser<'_> {
             },
             span: ty_span,
         };
+        if self.at(&TokenKind::LParen) {
+            return self.parse_type_conv(list_ty);
+        }
         self.parse_struct_lit_body(list_ty)
     }
 
@@ -475,13 +496,13 @@ impl Parser<'_> {
         first: Expr,
         rbracket: Span,
     ) -> Option<Expr> {
-        if matches!(self.peek_kind(), TokenKind::Ident(_) | TokenKind::LBracket) {
+        if can_start_type(self.peek_kind()) {
             let saved_pos = self.pos;
             let saved_err_len = self.errors.len();
             let saved_depth_exceeded = self.depth_exceeded;
             let saved_aborted = self.aborted_by_unclosed;
             if let Some(elem_ty) = self.parse_type()
-                && self.at(&TokenKind::LBrace)
+                && (self.at(&TokenKind::LBrace) || self.at(&TokenKind::LParen))
             {
                 let ty_span = Span::new(lbracket.start, elem_ty.span.end);
                 let arr_ty = TypeExpr {
@@ -491,6 +512,9 @@ impl Parser<'_> {
                     },
                     span: ty_span,
                 };
+                if self.at(&TokenKind::LParen) {
+                    return self.parse_type_conv(arr_ty);
+                }
                 return self.parse_struct_lit_body(arr_ty);
             }
             self.pos = saved_pos;

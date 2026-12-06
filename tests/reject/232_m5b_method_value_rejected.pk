@@ -1,0 +1,18 @@
+// error-line: 16
+// error-contains: has no field `at`
+struct Box {
+    xs: [3]int
+}
+
+impl Box {
+    fn at(self, i: int) -> int {
+        assert(i >= 0 && i < self.xs.len)
+        return self.xs[i]
+    }
+}
+
+fn main() {
+    b := Box{ xs: [1, 2, 3] }
+    f := b.at
+    _ = f
+}

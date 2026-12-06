@@ -34,11 +34,10 @@ pub fn assume_check_fact(state: &mut AbsState, fact: &CheckFact, env: &FnEnv<'_>
             if *to != IntKind::Int && !to.is_wrapping() {
                 let v = eval_operand(core, value, env);
                 let target_iv = Interval::range(to.min_value(), to.max_value());
-                v.sym
-                    .as_ref()
-                    .map_or_else(|| v.iv.intersect(target_iv).is_some(), |vs| {
-                        core.tighten_interval(vs, target_iv, env)
-                    })
+                v.sym.as_ref().map_or_else(
+                    || v.iv.intersect(target_iv).is_some(),
+                    |vs| core.tighten_interval(vs, target_iv, env),
+                )
             } else {
                 true
             }
@@ -47,11 +46,10 @@ pub fn assume_check_fact(state: &mut AbsState, fact: &CheckFact, env: &FnEnv<'_>
             if *kind != IntKind::Int && kind.is_signed() {
                 let x = eval_operand(core, operand, env);
                 let valid = Interval::at_least(kind.min_value() + 1);
-                x.sym
-                    .as_ref()
-                    .map_or_else(|| x.iv.intersect(valid).is_some(), |xs| {
-                        core.tighten_interval(xs, valid, env)
-                    })
+                x.sym.as_ref().map_or_else(
+                    || x.iv.intersect(valid).is_some(),
+                    |xs| core.tighten_interval(xs, valid, env),
+                )
             } else {
                 true
             }

@@ -1,0 +1,10 @@
+// spec: TYP-19
+// error-line: 9
+// error-contains: take a read-only view with `r[..]`
+type Row = distinct [..]int
+
+fn main() {
+    r := Row([..]int{})
+    // Explicit `[]int(r)` cannot convert a distinct list to a view; suggest `r[..]`.
+    _ := []int(r)
+}

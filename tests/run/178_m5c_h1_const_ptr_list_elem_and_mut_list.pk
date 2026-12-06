@@ -1,0 +1,32 @@
+// spec: EXP-07
+// expect: 10 20 30 40
+// expect: 91 92 93 94
+struct Big {
+    a: i64
+    b: i64
+    c: i64
+    d: i64
+}
+
+fn use_both(x: Big, mut ws: [..]Big) {
+    ws.clear()
+    for i in 0..32 {
+        ws.push(Big{ a: 91 + i64(i), b: 92 + i64(i), c: 93 + i64(i), d: 94 + i64(i) })
+    }
+    print("{x.a} {x.b} {x.c} {x.d}")
+}
+
+fn use_both_rev(mut ws: [..]Big, x: Big) {
+    ws.clear()
+    for i in 0..32 {
+        ws.push(Big{ a: 1 + i64(i), b: 2 + i64(i), c: 3 + i64(i), d: 4 + i64(i) })
+    }
+    print("{x.a} {x.b} {x.c} {x.d}")
+}
+
+fn main() {
+    mut ws := [..]Big{}
+    ws.push(Big{ a: 10, b: 20, c: 30, d: 40 })
+    use_both(ws[0], mut ws)
+    use_both_rev(mut ws, ws[0])
+}

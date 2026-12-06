@@ -3,13 +3,12 @@ source: compiler/check/src/tests.rs
 expression: rendered
 ---
 test.pk:6:1: cannot return view type `Reader` from `bad_return`
-     6 │ fn bad_return(data: []int) -> Reader {
-       │ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  note │ functions may only return read-only `[]T` or `Option[[]T]`; view structs cannot be returned
+    6 │ fn bad_return(data: []int) -> Reader {
+
   hint: return an owned type such as `[..]T`, or pass a view struct into a `with` block
 
 test.pk:11:5: view struct `Reader` cannot be stored in ordinary local `r`
-    11 │     r := Reader{buf: data, pos: 0}
-       │     ^
-  note │ view structs hold temporary borrows and can only exist as parameters or in `with`
+   11 │ r := Reader{buf: data, pos: 0}
+      │ ─
+
   hint: bind it with `with r := Reader{...} { ... }`

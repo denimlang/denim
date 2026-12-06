@@ -1,5 +1,6 @@
-// trap: 62_trap_unsigned_underflow.pk:4
-// trap-contains: integer overflow
+// spec: CHK-01, TYP-02
+// trap: 62_trap_unsigned_underflow.pk:5
+// trap-contains: overflows 
 fn sub_u8(a: u8, b: u8) -> u8 {
     return a - b
 }

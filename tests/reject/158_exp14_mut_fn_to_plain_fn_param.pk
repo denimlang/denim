@@ -1,4 +1,5 @@
-// error-line: 9
+// spec: EXP-14
+// error-line: 10
 // error-contains: cannot pass a `mut fn` closure to plain `fn()` parameter `f`
 // error-contains: f: mut fn()
 fn run(f: fn()) {

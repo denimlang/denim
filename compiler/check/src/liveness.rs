@@ -331,8 +331,16 @@ pub(crate) fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) 
         | Rvalue::LockGet { place, .. } => collect_place_locals(place, out),
         Rvalue::ListTryPush { place, value, .. }
         | Rvalue::LockReplace { place, value, .. }
-        | Rvalue::CloneIn { place, alloc: value, .. }
-        | Rvalue::TryCloneIn { place, alloc: value, .. } => {
+        | Rvalue::CloneIn {
+            place,
+            alloc: value,
+            ..
+        }
+        | Rvalue::TryCloneIn {
+            place,
+            alloc: value,
+            ..
+        } => {
             collect_place_locals(place, out);
             collect_operand_locals(value, out);
         }
@@ -352,6 +360,8 @@ pub(crate) fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) 
             collect_operand_locals(end, out);
         }
         Rvalue::ArrayLit { elems, .. }
+        | Rvalue::ListLit { elems, .. }
+        | Rvalue::TryListLit { elems, .. }
         | Rvalue::EnumLit { args: elems, .. }
         | Rvalue::StdIntrinsic { args: elems, .. } => {
             for e in elems {
@@ -386,7 +396,9 @@ pub(crate) fn collect_fact_locals(fact: &CheckFact, out: &mut HashSet<MirLocalId
             collect_operand_locals(rhs, out);
         }
         CheckFact::NegNoOverflow { operand, .. }
-        | CheckFact::NonZero { divisor: operand, .. }
+        | CheckFact::NonZero {
+            divisor: operand, ..
+        }
         | CheckFact::ShiftInRange { shift: operand, .. }
         | CheckFact::InIntRange { value: operand, .. } => collect_operand_locals(operand, out),
         CheckFact::Assert { cond, message, .. } => {

@@ -2,33 +2,46 @@
 
 use proto_syntax::Span;
 use proto_syntax::ast::{
-    AssignOp, Block, Expr, ExprKind, ForKind, ForStmt, Ident, IfStmt, Stmt, StmtKind,
+    AssignOp, Block, Expr, ExprKind, ForKind, ForStmt, Ident, IfExpr, IfStmt, Stmt, StmtKind,
     WithContextStmt, WithStmt,
 };
 
 use crate::diagnostic::SemaError;
-use crate::hir::{
-    HirBlock, HirExpr, HirExprKind, HirForKind, HirIfBranch, HirStmt, HirStmtKind,
-};
+use crate::hir::{HirBlock, HirExpr, HirExprKind, HirForKind, HirIfBranch, HirStmt, HirStmtKind};
 use crate::types::{CapKind, Type};
 
 use super::Checker;
 use super::context::{FnContext, LocalOrigin};
-use super::expr::hir_error;
+use super::expr::{hir_error, is_untyped_int_expr, needs_expected_type_hint};
 
 impl<'a> Checker<'a> {
+    pub(super) fn check_fn_body_block(&mut self, block: &Block, ctx: &mut FnContext) -> HirBlock {
+        self.check_block_inner(block, ctx, false, true)
+    }
+
     pub(super) fn check_block(
         &mut self,
         block: &Block,
         ctx: &mut FnContext,
         new_scope: bool,
     ) -> HirBlock {
+        self.check_block_inner(block, ctx, new_scope, false)
+    }
+
+    fn check_block_inner(
+        &mut self,
+        block: &Block,
+        ctx: &mut FnContext,
+        new_scope: bool,
+        is_fn_body: bool,
+    ) -> HirBlock {
         if new_scope {
             ctx.push_scope();
         }
+        let last_idx = block.stmts.len().saturating_sub(1);
         let mut stmts = Vec::with_capacity(block.stmts.len());
-        for stmt in &block.stmts {
-            stmts.push(self.check_stmt(stmt, ctx));
+        for (idx, stmt) in block.stmts.iter().enumerate() {
+            stmts.push(self.check_stmt(stmt, ctx, is_fn_body && idx == last_idx));
         }
         if new_scope {
             ctx.pop_scope();
@@ -39,7 +52,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_stmt(&mut self, stmt: &Stmt, ctx: &mut FnContext) -> HirStmt {
+    fn check_stmt(&mut self, stmt: &Stmt, ctx: &mut FnContext, is_last_fn_stmt: bool) -> HirStmt {
         let kind = match &stmt.kind {
             StmtKind::LocalDecl {
                 mutable,
@@ -74,11 +87,13 @@ impl<'a> Checker<'a> {
                 }
             }
             StmtKind::Return(opt_expr) => self.check_return_stmt(opt_expr.as_ref(), stmt.span, ctx),
-            StmtKind::Break => self.check_loop_jump_stmt("break", HirStmtKind::Break, stmt.span, ctx),
+            StmtKind::Break => {
+                self.check_loop_jump_stmt("break", HirStmtKind::Break, stmt.span, ctx)
+            }
             StmtKind::Continue => {
                 self.check_loop_jump_stmt("continue", HirStmtKind::Continue, stmt.span, ctx)
             }
-            StmtKind::Expr(expr) => self.check_expr_stmt(expr, ctx),
+            StmtKind::Expr(expr) => self.check_expr_stmt(expr, is_last_fn_stmt, ctx),
         };
 
         HirStmt {
@@ -141,16 +156,18 @@ impl<'a> Checker<'a> {
         };
 
         if mutable
-            && Self::type_is_or_opt_view(&ty)
+            && self.type_is_or_opt_view(&ty)
             && !self.expr_is_writable_view_source(&hir_val, ctx)
         {
             self.errors.push(
-                SemaError::new(format!("cannot bind read-only view to `mut {}`", name.name), stmt_span)
-                    .with_note("writable `mut` views require a `mut` source buffer; returned views are always read-only")
-                    .with_fix(format!(
-                        "declare `{}` without `mut`, or slice a `mut` variable",
-                        name.name
-                    )),
+                SemaError::new(
+                    format!("cannot bind read-only view to `mut {}`", name.name),
+                    stmt_span,
+                )
+                .with_fix(format!(
+                    "declare `{}` without `mut`, or slice a `mut` variable",
+                    name.name
+                )),
             );
         }
 
@@ -229,7 +246,7 @@ impl<'a> Checker<'a> {
             AssignOp::Assign => {
                 let v = self.check_expr(value, Some(target_ty), ctx);
                 let coerced = self.coerce_or_error(v, target_ty);
-                if Self::type_is_or_opt_view(target_ty)
+                if self.type_is_or_opt_view(target_ty)
                     && !self.expr_is_writable_view_source(&coerced, ctx)
                 {
                     self.errors.push(
@@ -237,14 +254,14 @@ impl<'a> Checker<'a> {
                             "cannot assign a read-only view to a `mut` view variable",
                             value.span,
                         )
-                        .with_note("writable `mut` views require a `mut` source buffer; returned views are always read-only")
                         .with_fix("assign a slice of a `mut` buffer, or use a read-only binding"),
                     );
                 }
                 coerced
             }
             AssignOp::ShlAssign | AssignOp::ShrAssign => {
-                if !target_ty.is_error() && target_ty.as_int().is_none() {
+                let target_int = self.underlying_int_kind(target_ty);
+                if !target_ty.is_error() && target_int.is_none() {
                     self.errors.push(SemaError::new(
                         format!(
                             "`{}` only works on integers, got `{}`",
@@ -264,7 +281,7 @@ impl<'a> Checker<'a> {
                             ),
                             value.span,
                         ));
-                    } else if let Some(target_k) = target_ty.as_int() {
+                    } else if let Some(target_k) = target_int {
                         self.check_const_shift_count(target_k, &rhs);
                     }
                 }
@@ -278,7 +295,7 @@ impl<'a> Checker<'a> {
             | AssignOp::BitAndAssign
             | AssignOp::BitOrAssign
             | AssignOp::BitXorAssign => {
-                if !target_ty.is_error() && target_ty.as_int().is_none() {
+                if !target_ty.is_error() && self.underlying_int_kind(target_ty).is_none() {
                     self.errors.push(SemaError::new(
                         format!(
                             "`{}` only works on integers, got `{}`",
@@ -386,7 +403,8 @@ impl<'a> Checker<'a> {
         } else {
             hir_val
         };
-        let value = if !hir_val.ty.is_error() && !hir_val.ty.is_never() && hir_val.ty != expected_ty {
+        let value = if !hir_val.ty.is_error() && !hir_val.ty.is_never() && hir_val.ty != expected_ty
+        {
             let found = self.type_name(&hir_val.ty);
             self.errors.push(
                 SemaError::new(
@@ -506,64 +524,165 @@ impl<'a> Checker<'a> {
         kind
     }
 
-    fn check_expr_stmt(&mut self, expr: &Expr, ctx: &mut FnContext) -> HirStmtKind {
+    fn check_expr_stmt(
+        &mut self,
+        expr: &Expr,
+        is_last_fn_stmt: bool,
+        ctx: &mut FnContext,
+    ) -> HirStmtKind {
         let errs_before = self.errors.len();
-        let hir_e = self.check_expr(expr, None, ctx);
-        if self.errors.len() == errs_before && !hir_e.ty.is_error() {
-            let expr_text = self.slice(expr.span).to_string();
-            if matches!(hir_e.ty, Type::Result { .. }) {
-                self.errors.push(
-                    SemaError::new(
-                        "this `Result` is ignored and its error would be lost",
-                        expr.span,
-                    )
-                    .with_fix(format!(
-                        "handle it with `?`, `or`, or `switch`, or discard it with `_ := {expr_text}`"
-                    )),
-                );
-            } else {
-                let allowed_stmt = matches!(
-                    hir_e.kind,
-                    HirExprKind::Call { .. }
-                        | HirExprKind::CallIndirect { .. }
-                        | HirExprKind::MethodCall { .. }
-                        | HirExprKind::Print { .. }
-                        | HirExprKind::StdIntrinsic { .. }
-                        | HirExprKind::Panic { .. }
-                        | HirExprKind::Switch(_)
-                        | HirExprKind::Error
-                ) || (matches!(
-                    hir_e.kind,
-                    HirExprKind::Try { .. } | HirExprKind::Or { .. }
-                ) && matches!(hir_e.ty, Type::Void | Type::Never | Type::Error));
-                if !allowed_stmt {
-                    let looks_like_return = !matches!(ctx.return_type, Type::Void | Type::Error)
-                        && !hir_e.ty.is_error()
-                        && !hir_e.ty.is_never()
-                        && self.can_assign_or_widen(&hir_e.ty, &ctx.return_type);
-                    if looks_like_return {
-                        if !ctx.reported_implicit_return {
-                            ctx.reported_implicit_return = true;
-                            self.errors.push(
-                                SemaError::new(
-                                    format!("`{expr_text}` is computed but not returned"),
-                                    expr.span,
-                                )
-                                .with_fix(format!("write `return {expr_text}`")),
-                            );
-                        }
-                    } else if !ctx.reported_implicit_return {
-                        self.errors.push(
-                            SemaError::new("this value is computed and never used", expr.span)
-                                .with_fix(format!(
-                                    "bind it with `_ := {expr_text}` or remove it"
-                                )),
-                        );
-                    }
-                }
+        let expected = match &expr.kind {
+            ExprKind::If(ie)
+                if is_last_fn_stmt
+                    && !matches!(ctx.return_type, Type::Void | Type::Error)
+                    && if_expr_wants_expected(ie) =>
+            {
+                Some(ctx.return_type.clone())
             }
+            _ => None,
+        };
+        let hir_e = self.check_expr(expr, expected.as_ref(), ctx);
+        if self.errors.len() == errs_before && !hir_e.ty.is_error() {
+            self.report_unused_expr_stmt(expr, &hir_e, is_last_fn_stmt, ctx);
         }
         HirStmtKind::Expr(hir_e)
+    }
+
+    fn report_unused_expr_stmt(
+        &mut self,
+        expr: &Expr,
+        hir_e: &HirExpr,
+        is_last_fn_stmt: bool,
+        ctx: &mut FnContext,
+    ) {
+        let expr_text = self.slice(expr.span).to_string();
+        if let ExprKind::If(ie) = &expr.kind {
+            self.report_unused_if_expr_stmt(ie, expr.span, &expr_text, hir_e, is_last_fn_stmt, ctx);
+            return;
+        }
+        if matches!(hir_e.ty, Type::Result { .. }) {
+            self.errors.push(
+                SemaError::new(
+                    "this `Result` is ignored and its error would be lost",
+                    expr.span,
+                )
+                .with_fix(format!(
+                    "handle it with `?`, `or`, or `switch`, or discard it with `_ := {expr_text}`"
+                )),
+            );
+            return;
+        }
+        let allowed_stmt =
+            matches!(
+                hir_e.kind,
+                HirExprKind::Call { .. }
+                    | HirExprKind::CallIndirect { .. }
+                    | HirExprKind::MethodCall { .. }
+                    | HirExprKind::Print { .. }
+                    | HirExprKind::StdIntrinsic { .. }
+                    | HirExprKind::Panic { .. }
+                    | HirExprKind::Switch(_)
+                    | HirExprKind::Error
+            ) || (matches!(hir_e.kind, HirExprKind::Try { .. } | HirExprKind::Or { .. })
+                && matches!(hir_e.ty, Type::Void | Type::Never | Type::Error));
+        if allowed_stmt {
+            return;
+        }
+        let looks_like_return = !matches!(ctx.return_type, Type::Void | Type::Error)
+            && !hir_e.ty.is_error()
+            && !hir_e.ty.is_never()
+            && self.can_assign_or_widen(&hir_e.ty, &ctx.return_type);
+        if looks_like_return {
+            if !ctx.reported_implicit_return {
+                ctx.reported_implicit_return = true;
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{expr_text}` is computed but not returned"),
+                        expr.span,
+                    )
+                    .with_fix(format!("write `return {expr_text}`")),
+                );
+            }
+        } else if !ctx.reported_implicit_return {
+            self.errors.push(
+                SemaError::new("this value is computed and never used", expr.span)
+                    .with_fix(format!("bind it with `_ := {expr_text}` or remove it")),
+            );
+        }
+    }
+
+    fn report_unused_if_expr_stmt(
+        &mut self,
+        ie: &IfExpr,
+        span: Span,
+        expr_text: &str,
+        hir_e: &HirExpr,
+        is_last_fn_stmt: bool,
+        ctx: &mut FnContext,
+    ) {
+        if hir_e.ty == Type::Void {
+            let mut err =
+                SemaError::new("`if ... then` is a value expression, not a statement", span);
+            let fix = self.format_if_expr_as_stmt(ie);
+            if !expr_text.contains('\n') {
+                err = err.with_code_fix(span, fix);
+            } else {
+                err = err.with_fix(format!("write `{fix}`"));
+            }
+            self.errors.push(err);
+            return;
+        }
+        let can_return = is_last_fn_stmt
+            && !matches!(ctx.return_type, Type::Void | Type::Error)
+            && !hir_e.ty.is_never()
+            && self.can_assign_or_widen(&hir_e.ty, &ctx.return_type);
+        if can_return {
+            if !ctx.reported_implicit_return {
+                ctx.reported_implicit_return = true;
+                let mut err =
+                    SemaError::new(format!("`{expr_text}` is computed but not returned"), span);
+                if !expr_text.contains('\n') {
+                    err = err.with_code_fix(span, format!("return {expr_text}"));
+                } else {
+                    err = err.with_fix(format!("write `return {expr_text}`"));
+                }
+                self.errors.push(err);
+            }
+            return;
+        }
+        if matches!(hir_e.ty, Type::Result { .. }) {
+            self.errors.push(
+                SemaError::new(
+                    "this `Result` is ignored and its error would be lost",
+                    span,
+                )
+                .with_fix(format!(
+                    "handle it with `?`, `or`, or `switch`, or discard it with `_ := {expr_text}`"
+                )),
+            );
+            return;
+        }
+        if !ctx.reported_implicit_return {
+            self.errors.push(SemaError::new(
+                "this value is computed and never used",
+                span,
+            ));
+        }
+    }
+
+    fn format_if_expr_as_stmt(&self, ie: &IfExpr) -> String {
+        let mut out = String::new();
+        for (i, br) in ie.branches.iter().enumerate() {
+            if i > 0 {
+                out.push_str(" else ");
+            }
+            let cond = self.slice(br.cond.span).trim();
+            let val = self.slice(br.value.span).trim();
+            out.push_str(&format!("if {cond} {{ {val} }}"));
+        }
+        let else_val = self.slice(ie.else_expr.span).trim();
+        out.push_str(&format!(" else {{ {else_val} }}"));
+        out
     }
 
     fn check_if_stmt(&mut self, if_stmt: &IfStmt, ctx: &mut FnContext) -> HirStmtKind {
@@ -677,7 +796,10 @@ impl<'a> Checker<'a> {
         if mutable {
             self.errors.push(
                 SemaError::new(
-                    format!("cannot mark range loop variable `{}` as `mut`", binding.name),
+                    format!(
+                        "cannot mark range loop variable `{}` as `mut`",
+                        binding.name
+                    ),
                     binding.span,
                 )
                 .with_fix(format!("write `for {} in ...`", binding.name)),
@@ -735,11 +857,11 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirStmtKind {
         let hir_iter = self.check_expr(iter, None, ctx);
-        let elem_ty = match &hir_iter.ty {
-            Type::Array { elem, .. } | Type::View(elem) | Type::List(elem) => (**elem).clone(),
+        let elem_ty = match self.peel_distinct(&hir_iter.ty).clone() {
+            Type::Array { elem, .. } | Type::View(elem) | Type::List(elem) => *elem,
             Type::Error => Type::Error,
-            other => {
-                let ty_name = self.type_name(other);
+            _ => {
+                let ty_name = self.type_name(&hir_iter.ty);
                 self.errors.push(
                     SemaError::new(format!("cannot loop over `{ty_name}`"), iter.span).with_fix(
                         "loop over a range `a..b`, an array `[N]T`, a list `[..]T`, or a view `[]T`",
@@ -782,4 +904,24 @@ impl<'a> Checker<'a> {
             body,
         }
     }
+}
+
+fn expr_wants_expected_hint(expr: &Expr) -> bool {
+    if needs_expected_type_hint(expr) || is_untyped_int_expr(expr) {
+        return true;
+    }
+    match &expr.kind {
+        ExprKind::ArrayLit(elems) => elems.is_empty(),
+        ExprKind::If(inner) => if_expr_wants_expected(inner),
+        ExprKind::Switch(_) => true,
+        ExprKind::Group(inner) => expr_wants_expected_hint(inner),
+        _ => false,
+    }
+}
+
+fn if_expr_wants_expected(ie: &IfExpr) -> bool {
+    ie.branches
+        .iter()
+        .any(|b| expr_wants_expected_hint(&b.value))
+        || expr_wants_expected_hint(&ie.else_expr)
 }

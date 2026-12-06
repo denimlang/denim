@@ -1,4 +1,5 @@
-// error-line: 7
+// spec: EXP-14
+// error-line: 8
 // error-contains: borrowing closure cannot escape into outer variable `cb`
 fn work() -> int {
     mut cb := mut own (v: int) => v

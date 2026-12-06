@@ -1,4 +1,5 @@
-// error-line: 7
+// spec: TYP-09
+// error-line: 8
 // error-contains: cannot return a view borrowing local `disk`
 use std.fake
 fn bad() -> Fs {

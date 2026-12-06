@@ -1,4 +1,5 @@
-// error-line: 6
+// spec: STM-15
+// error-line: 7
 // error-contains: `break` is not allowed inside `defer`
 fn main() {
     for i in 0..3 {

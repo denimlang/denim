@@ -11,6 +11,9 @@
 //!   - `// error-line: <1-based line>` (line of the first diagnostic, lowest `span.start`)
 //!   - `// error-contains: <substring>` (substring expected in the rendered first diagnostic)
 
+mod common;
+
+use common::clang_runs as clang_available;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -54,6 +57,7 @@ struct RunCase {
     path: PathBuf,
     file_name: String,
     source: String,
+    spec_tags: Vec<String>,
     expectation: RunExpectation,
 }
 
@@ -62,6 +66,7 @@ struct RejectCase {
     path: PathBuf,
     file_name: String,
     source: String,
+    spec_tags: Vec<String>,
     error_line: usize,
     error_contains: Vec<String>,
 }
@@ -122,13 +127,6 @@ fn collect_pk_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
-fn clang_available() -> bool {
-    Command::new("clang")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
 fn byte_offset_to_line(source: &str, byte_offset: usize) -> usize {
     let clamped = byte_offset.min(source.len());
     source.as_bytes()[..clamped]
@@ -136,6 +134,31 @@ fn byte_offset_to_line(source: &str, byte_offset: usize) -> usize {
         .filter(|&&b| b == b'\n')
         .count()
         + 1
+}
+
+fn parse_spec_tags(source: &str) -> Vec<String> {
+    let Some(first_line) = source.lines().next() else {
+        return Vec::new();
+    };
+    let Some(rest) = first_line.trim_start().strip_prefix("// spec:") else {
+        return Vec::new();
+    };
+    rest.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn format_failure_with_spec_tags(spec_tags: &[String], err: String) -> String {
+    if spec_tags.is_empty() {
+        return err;
+    }
+    let tag_text = format!("fails {}", spec_tags.join(", "));
+    match err.split_once('\n') {
+        Some((first, rest)) => format!("{first} ({tag_text})\n{rest}"),
+        None => format!("{err} ({tag_text})"),
+    }
 }
 
 fn parse_run_case(path: PathBuf) -> Result<RunCase, String> {
@@ -215,10 +238,13 @@ fn parse_run_case(path: PathBuf) -> Result<RunCase, String> {
         },
     };
 
+    let spec_tags = parse_spec_tags(&source);
+
     Ok(RunCase {
         path,
         file_name,
         source,
+        spec_tags,
         expectation,
     })
 }
@@ -260,18 +286,21 @@ fn parse_reject_case(path: PathBuf) -> Result<RejectCase, String> {
         }
     }
 
-    let error_line = error_line
-        .ok_or_else(|| format!("{file_name}: missing `// error-line:` directive"))?;
+    let error_line =
+        error_line.ok_or_else(|| format!("{file_name}: missing `// error-line:` directive"))?;
     if error_contains.is_empty() {
         return Err(format!(
             "{file_name}: missing `// error-contains:` directive"
         ));
     }
 
+    let spec_tags = parse_spec_tags(&source);
+
     Ok(RejectCase {
         path,
         file_name,
         source,
+        spec_tags,
         error_line,
         error_contains,
     })
@@ -306,7 +335,15 @@ fn compile_to_c_pair(
         },
     );
     let c_unproved = proto_cgen::emit_c(&mir_unproved);
-    let summary = proto_prove::prove_module(&mut mir);
+    let (mut summary, cert) = proto_prove::prove_module_with_cert(&mut mir);
+    let cert_report = proto_certify::certify_module(&mut mir, &cert);
+    if cert_report.rejected_checks > 0 {
+        return Err(format!(
+            "certify rejected {} check(s) in `{file_name}`: {:?}",
+            cert_report.rejected_checks, cert_report.rejections
+        ));
+    }
+    summary.sync_certified(&mir);
     let ghost_errors = proto_lower::check_alloc_none_ghosts(
         &mir,
         proto_lower::LowerOptions {
@@ -359,8 +396,12 @@ fn compile_and_run_c(tag: &str, c_source: &str) -> Result<Output, String> {
     if !cfg!(target_os = "macos") {
         cmd.env("ASAN_OPTIONS", "detect_leaks=1");
     }
-    cmd.output()
-        .map_err(|e| format!("failed to run compiled binary `{}`: {e}", bin_path.display()))
+    cmd.output().map_err(|e| {
+        format!(
+            "failed to run compiled binary `{}`: {e}",
+            bin_path.display()
+        )
+    })
 }
 
 fn check_no_sanitizer_errors(file_name: &str, stderr: &str) -> Result<(), String> {
@@ -377,8 +418,13 @@ fn check_no_sanitizer_errors(file_name: &str, stderr: &str) -> Result<(), String
 /// Compiles and runs a single `tests/run/*.pk` case against the provided C source and checks its expectation.
 fn run_single_case(case: &RunCase, tag_suffix: &str, c_source: &str) -> Result<Output, String> {
     let tag = format!("{}-{tag_suffix}", case.file_name);
-    let output = compile_and_run_c(&tag, c_source)
-        .map_err(|e| format!("{} [{tag_suffix}] ({}): {e}", case.file_name, case.path.display()))?;
+    let output = compile_and_run_c(&tag, c_source).map_err(|e| {
+        format!(
+            "{} [{tag_suffix}] ({}): {e}",
+            case.file_name,
+            case.path.display()
+        )
+    })?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
@@ -461,6 +507,68 @@ fn run_soundness_gate(case: &RunCase) -> Result<proto_prove::ProofCounts, String
     Ok(counts)
 }
 
+fn find_post_check_reject_error(
+    case: &RejectCase,
+    mir: &mut proto_mir::MirModule,
+) -> Result<(usize, String), String> {
+    let (mut summary, cert) = proto_prove::prove_module_with_cert(mir);
+    let cert_report = proto_certify::certify_module(mir, &cert);
+    if cert_report.rejected_checks != 0 {
+        return Err(format!(
+            "{}: certify rejected {} check(s): {:?}",
+            case.file_name, cert_report.rejected_checks, cert_report.rejections
+        ));
+    }
+    summary.sync_certified(mir);
+    if let Some(first_contract) = summary
+        .entries
+        .iter()
+        .filter(|e| e.statically_refuted || e.pub_missing_req.is_some())
+        .min_by_key(|e| e.span.start)
+    {
+        let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+            .args(["check", case.path.to_str().expect("utf8 path")])
+            .output()
+            .expect("run proto check on contract reject test");
+        if out.status.success() {
+            return Err(format!(
+                "{}: expected proto check to fail on contract error",
+                case.file_name
+            ));
+        }
+        return Ok((
+            byte_offset_to_line(&case.source, first_contract.span.start),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ));
+    }
+    let ghost_errors = proto_lower::check_alloc_none_ghosts(
+        mir,
+        proto_lower::LowerOptions {
+            is_test_build: false,
+        },
+    );
+    if ghost_errors.is_empty() {
+        return Err(format!(
+            "{} ({}): expected compilation error on line {}, but succeeded",
+            case.file_name,
+            case.path.display(),
+            case.error_line
+        ));
+    }
+    let first_err = ghost_errors
+        .iter()
+        .min_by_key(|e| e.span.start)
+        .expect("ghost_errors is non-empty");
+    Ok((
+        byte_offset_to_line(&case.source, first_err.span.start),
+        proto_syntax::render_errors(
+            &case.file_name,
+            &case.source,
+            std::slice::from_ref(first_err),
+        ),
+    ))
+}
+
 /// Verifies a single `tests/reject/*.pk` case fails compilation at the expected first-error line and phrase.
 fn check_single_reject_case(case: &RejectCase) -> Result<(), String> {
     let checked = proto_sema::check(&case.source);
@@ -491,55 +599,7 @@ fn check_single_reject_case(case: &RejectCase) -> Result<(), String> {
                 ),
             )
         } else {
-            let summary = proto_prove::prove_module(&mut mir);
-            if let Some(first_contract) = summary
-                .entries
-                .iter()
-                .filter(|e| e.statically_refuted || e.pub_missing_req.is_some())
-                .min_by_key(|e| e.span.start)
-            {
-                let out = Command::new(env!("CARGO_BIN_EXE_proto"))
-                    .args(["check", case.path.to_str().expect("utf8 path")])
-                    .output()
-                    .expect("run proto check on contract reject test");
-                assert!(
-                    !out.status.success(),
-                    "{}: expected proto check to fail on contract error",
-                    case.file_name
-                );
-                let rendered = String::from_utf8_lossy(&out.stderr).into_owned();
-                (
-                    byte_offset_to_line(&case.source, first_contract.span.start),
-                    rendered,
-                )
-            } else {
-                let ghost_errors = proto_lower::check_alloc_none_ghosts(
-                    &mir,
-                    proto_lower::LowerOptions {
-                        is_test_build: false,
-                    },
-                );
-                if ghost_errors.is_empty() {
-                    return Err(format!(
-                        "{} ({}): expected compilation error on line {}, but succeeded",
-                        case.file_name,
-                        case.path.display(),
-                        case.error_line
-                    ));
-                }
-                let first_err = ghost_errors
-                    .iter()
-                    .min_by_key(|e| e.span.start)
-                    .expect("ghost_errors is non-empty");
-                (
-                    byte_offset_to_line(&case.source, first_err.span.start),
-                    proto_syntax::render_errors(
-                        &case.file_name,
-                        &case.source,
-                        std::slice::from_ref(first_err),
-                    ),
-                )
-            }
+            find_post_check_reject_error(case, &mut mir)?
         }
     };
 
@@ -606,7 +666,8 @@ fn corpus_run_tests() {
                             proved_checks.fetch_add(counts.proved_checks, Ordering::Relaxed);
                         }
                         Err(err) => {
-                            failures.lock().expect("lock failures").push(err);
+                            let formatted = format_failure_with_spec_tags(&case.spec_tags, err);
+                            failures.lock().expect("lock failures").push(formatted);
                         }
                     }
                 }
@@ -658,7 +719,7 @@ fn corpus_reject_tests() {
             }
         };
         if let Err(e) = check_single_reject_case(&case) {
-            failures.push(e);
+            failures.push(format_failure_with_spec_tags(&case.spec_tags, e));
         }
     }
 
@@ -764,7 +825,13 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
                     proto_check::render_errors(file_name, &source, &check_errors),
                 )
             } else {
-                let _ = proto_prove::prove_module(&mut mir);
+                let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
+                let cert_report = proto_certify::certify_module(&mut mir, &cert);
+                assert_eq!(
+                    cert_report.rejected_checks, 0,
+                    "{file_name}: certify rejected checks: {:?}",
+                    cert_report.rejections
+                );
                 let ghost_errors = proto_lower::check_alloc_none_ghosts(
                     &mir,
                     proto_lower::LowerOptions {
@@ -809,4 +876,34 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
         violations.len(),
         violations.join("\n\n")
     );
+}
+
+#[test]
+fn corpus_spec_tags_parse_and_format_failure_output() {
+    let src = concat!(
+        "// spec: CNT-06, CHK-09\n",
+        "// expect: ok\n",
+        "fn main() {}\n",
+    );
+    let tags = parse_spec_tags(src);
+    assert_eq!(tags, vec!["CNT-06", "CHK-09"]);
+
+    // Only the first line is parsed as a corpus spec tag.
+    let second_line_only = concat!("// expect: ok\n", "// spec: CNT-06\n", "fn main() {}\n",);
+    assert!(parse_spec_tags(second_line_only).is_empty());
+
+    let multi = format_failure_with_spec_tags(
+        &tags,
+        "10_demo.pk [prover-off]: stdout mismatch\nexpected: \"ok\"".to_string(),
+    );
+    assert_eq!(
+        multi,
+        "10_demo.pk [prover-off]: stdout mismatch (fails CNT-06, CHK-09)\nexpected: \"ok\""
+    );
+
+    let single = format_failure_with_spec_tags(&tags, "10_demo.pk: failed".to_string());
+    assert_eq!(single, "10_demo.pk: failed (fails CNT-06, CHK-09)");
+
+    let untagged = format_failure_with_spec_tags(&[], "10_demo.pk: failed".to_string());
+    assert_eq!(untagged, "10_demo.pk: failed");
 }

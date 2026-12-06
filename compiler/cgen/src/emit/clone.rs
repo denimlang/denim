@@ -46,6 +46,42 @@ impl Emitter<'_> {
         fn_name
     }
 
+    /// Emits `bool proto_rt_try_clone_view_to_list_<E>(View<E> src, void *alloc, List<E> *out)`
+    /// (`TYP-10`: `view.clone()`, `try_clone()`, `clone_in(alloc)` return `[..]T`).
+    pub(super) fn ensure_try_clone_view_to_list_helper(&mut self, elem: &MirType) -> String {
+        let fn_name = format!("proto_rt_try_clone_view_to_list_{}", self.type_mangle(elem));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let view_ty = MirType::View {
+            elem: Box::new(elem.clone()),
+        };
+        let list_ty = MirType::List {
+            elem: Box::new(elem.clone()),
+        };
+        let view_c_ty = self.lower_type(&view_ty);
+        let list_c_ty = self.lower_type(&list_ty);
+        let src_id = CExpr::Ident("src".to_string());
+        let out_id = CExpr::Ident("out".to_string());
+        let mut body = Vec::new();
+        self.build_try_clone_list_body(elem, &list_c_ty, src_id, out_id, &mut body);
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![
+                ("src".to_string(), view_c_ty),
+                ("alloc".to_string(), CType::VoidPtr),
+                ("out".to_string(), CType::Ptr(Box::new(list_c_ty))),
+            ],
+            ret: CType::Bool,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
     fn build_try_clone_non_copy_body(
         &mut self,
         ty: &MirType,
@@ -309,8 +345,14 @@ impl Emitter<'_> {
             init: CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
         });
         let i_id = CExpr::Ident("i".to_string());
-        let loop_body =
-            self.build_try_clone_list_loop_body(elem, src_data, &nd_id, &i_id, &al_id, &alloc_bytes);
+        let loop_body = self.build_try_clone_list_loop_body(
+            elem,
+            src_data,
+            &nd_id,
+            &i_id,
+            &al_id,
+            &alloc_bytes,
+        );
         body.push(CStmt::While {
             cond: CExpr::Cmp {
                 op: CCmpOp::Lt,
@@ -319,23 +361,7 @@ impl Emitter<'_> {
             },
             body: loop_body,
         });
-        body.push(CStmt::Assign {
-            lhs: field_access_ptr(out_id.clone(), "data"),
-            rhs: nd_id,
-        });
-        body.push(CStmt::Assign {
-            lhs: field_access_ptr(out_id.clone(), "len"),
-            rhs: src_len.clone(),
-        });
-        body.push(CStmt::Assign {
-            lhs: field_access_ptr(out_id.clone(), "cap"),
-            rhs: src_len,
-        });
-        body.push(CStmt::Assign {
-            lhs: field_access_ptr(out_id, "alloc"),
-            rhs: al_id,
-        });
-        body.push(CStmt::Return(Some(CExpr::BoolLit(true))));
+        push_cloned_list_writeback(body, out_id, nd_id, src_len, al_id);
     }
 
     fn build_try_clone_list_loop_body(
@@ -591,6 +617,32 @@ impl Emitter<'_> {
             }
         }
     }
+}
+
+fn push_cloned_list_writeback(
+    body: &mut Vec<CStmt>,
+    out_id: CExpr,
+    nd_id: CExpr,
+    src_len: CExpr,
+    al_id: CExpr,
+) {
+    body.push(CStmt::Assign {
+        lhs: field_access_ptr(out_id.clone(), "data"),
+        rhs: nd_id,
+    });
+    body.push(CStmt::Assign {
+        lhs: field_access_ptr(out_id.clone(), "len"),
+        rhs: src_len.clone(),
+    });
+    body.push(CStmt::Assign {
+        lhs: field_access_ptr(out_id.clone(), "cap"),
+        rhs: src_len,
+    });
+    body.push(CStmt::Assign {
+        lhs: field_access_ptr(out_id, "alloc"),
+        rhs: al_id,
+    });
+    body.push(CStmt::Return(Some(CExpr::BoolLit(true))));
 }
 
 fn build_resolve_alloc_decl() -> CStmt {

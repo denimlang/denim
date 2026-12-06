@@ -1,5 +1,0 @@
----
-triple:          'arm64-apple-darwin'
-binary-path:     '/Users/ariya/nim-lang-notes/proto-lang/tests/run/134_m3_weak_graph_no_leak.bin'
-relocations:     []
-...

@@ -1,3 +1,5 @@
+//! Semantic tests for `switch`/`case` nested patterns, duplicate/unreachable arms, unused bindings, and `STM-14` ranges.
+
 use super::{check_ok, check_single_error};
 
 #[test]
@@ -152,7 +154,7 @@ fn main() {
         "unexpected error:\n{err_local}"
     );
     assert!(
-        err_local.contains("fix │     _ := 42"),
+        err_local.contains("fix │ _ := 42"),
         "missing fix:\n{err_local}"
     );
 
@@ -184,7 +186,7 @@ fn f(x: Option[int]) -> int {
         "unexpected error:\n{err_switch_bind}"
     );
     assert!(
-        err_switch_bind.contains("fix │     case Some(_): 1"),
+        err_switch_bind.contains("fix │ case Some(_): 1"),
         "missing fix:\n{err_switch_bind}"
     );
 
@@ -203,7 +205,7 @@ fn f(r: Result[int, string]) -> int {
         "unexpected error:\n{err_or_bind}"
     );
     assert!(
-        err_or_bind.contains("fix │     v := r or _ {"),
+        err_or_bind.contains("fix │ v := r or _ {"),
         "missing fix:\n{err_or_bind}"
     );
 }
@@ -258,6 +260,7 @@ fn main() {
     );
 }
 
+// spec: STM-14
 #[test]
 fn checks_stm14_switch_constants_ranges_and_strings() {
     // Exhaustive u8 without default

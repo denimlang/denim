@@ -1,3 +1,4 @@
+// spec: CHK-08
 // expect: ints=20,10 lists=2,1
 fn swap_int(mut a: int, mut b: int) {
     t := a

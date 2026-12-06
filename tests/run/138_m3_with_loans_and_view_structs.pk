@@ -1,3 +1,4 @@
+// spec: STM-09, STM-14, TYP-09
 // expect: with_ro=6 view_struct=6 opt_mut=77 opt_ro=77
 struct SpanView {
     data: []int

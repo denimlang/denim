@@ -1,6 +1,7 @@
-// error-line: 13
+// spec: TYP-09
+// error-line: 14
 // error-contains: cannot mutate `g` while it is borrowed by `v`
-// error-contains: `v` is still used on line 15
+// error-contains: `v` is still used on line 16
 fn main() {
     mut g := [..][..]int{}
     mut r := [..]int{}

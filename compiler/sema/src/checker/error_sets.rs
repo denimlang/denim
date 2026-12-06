@@ -6,7 +6,9 @@ use proto_syntax::Span;
 use proto_syntax::ast::{ExprKind, FnDecl, Ident, Pattern, TypeExpr, TypeKind, Visibility};
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirEnum, HirEnumField, HirEnumVariant, HirExpr, HirExprKind, HirPattern, HirTryKind};
+use crate::hir::{
+    HirEnum, HirEnumField, HirEnumVariant, HirExpr, HirExprKind, HirPattern, HirTryKind,
+};
 use crate::hir_walk::walk_ast_block_exprs;
 use crate::types::{EnumId, FnId, Type};
 
@@ -150,30 +152,28 @@ impl<'a> Checker<'a> {
             .collect()
     }
 
-    pub(super) fn finalize_inferred_error_fn(
-        &mut self,
-        decl: &FnDecl,
-        info: &InferredErrInfo,
-    ) {
+    pub(super) fn finalize_inferred_error_fn(&mut self, decl: &FnDecl, info: &InferredErrInfo) {
         let members = self.error_set_member_types(info.enum_id);
         let member_names: Vec<String> = members.iter().map(|t| self.type_name(t)).collect();
 
         if members.is_empty() {
             // Keep C11 tagged union valid with one placeholder variant, and emit the TYP-14 hint.
-            self.enum_defs[info.enum_id.0].variants.push(HirEnumVariant {
-                name: "Never".to_string(),
-                fields: Vec::new(),
-                span: info.err_span,
-            });
+            self.enum_defs[info.enum_id.0]
+                .variants
+                .push(HirEnumVariant {
+                    name: "Never".to_string(),
+                    fields: Vec::new(),
+                    span: info.err_span,
+                });
             self.enum_names[info.enum_id.0] = "never".to_string();
             if !info.is_test_block && decl.vis != Visibility::Pub {
                 let ok_name = self.type_name(&info.ok_ty);
-                let hint_span = decl
-                    .return_type
-                    .as_ref()
-                    .map_or(decl.name.span, |t| t.span);
+                let hint_span = decl.return_type.as_ref().map_or(decl.name.span, |t| t.span);
                 let suggestion = if info.ok_ty == Type::Void {
-                    format!("`{}` never fails; remove `-> Result[void, _]`", decl.name.name)
+                    format!(
+                        "`{}` never fails; remove `-> Result[void, _]`",
+                        decl.name.name
+                    )
                 } else {
                     format!("`{}` never fails; return `{ok_name}`", decl.name.name)
                 };
@@ -183,7 +183,11 @@ impl<'a> Checker<'a> {
             self.enum_names[info.enum_id.0] = member_names.join(" | ");
         }
 
-        crate::hir::compute_copy_and_drop_flags(&mut self.struct_defs, &mut self.enum_defs);
+        crate::hir::compute_copy_and_drop_flags(
+            &mut self.struct_defs,
+            &mut self.enum_defs,
+            &mut self.distinct_defs,
+        );
 
         if decl.vis == Visibility::Pub && !info.is_test_block {
             let ok_name = self.type_name(&info.ok_ty);
@@ -317,7 +321,9 @@ impl<'a> Checker<'a> {
                 format!("`{}` does not match any error in `{set_desc}`", name.name),
                 pat.span,
             )
-            .with_fix(format!("qualify with the error enum name from `{set_desc}`")),
+            .with_fix(format!(
+                "qualify with the error enum name from `{set_desc}`"
+            )),
         );
         HirPattern::Wildcard
     }
@@ -365,7 +371,13 @@ impl<'a> Checker<'a> {
             && self.is_error_set_enum(src_enum)
         {
             return self.check_try_wrap_set_into_enum(
-                hir_inner, ok_ty, src_enum, target_enum, &to_name, inner_text, span,
+                hir_inner,
+                ok_ty,
+                src_enum,
+                target_enum,
+                &to_name,
+                inner_text,
+                span,
             );
         }
 
@@ -388,7 +400,12 @@ impl<'a> Checker<'a> {
         if matches.len() > 1 {
             let vnames: Vec<String> = matches
                 .iter()
-                .map(|&i| format!("{to_name}.{}", self.enum_defs[target_enum.0].variants[i].name))
+                .map(|&i| {
+                    format!(
+                        "{to_name}.{}",
+                        self.enum_defs[target_enum.0].variants[i].name
+                    )
+                })
                 .collect();
             self.errors.push(
                 SemaError::new(
@@ -446,7 +463,10 @@ impl<'a> Checker<'a> {
                     let vnames = many
                         .iter()
                         .map(|&i| {
-                            format!("{to_name}.{}", self.enum_defs[target_enum.0].variants[i].name)
+                            format!(
+                                "{to_name}.{}",
+                                self.enum_defs[target_enum.0].variants[i].name
+                            )
                         })
                         .collect();
                     ambiguous.push((self.type_name(m_ty), vnames));

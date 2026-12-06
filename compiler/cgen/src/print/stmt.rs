@@ -64,7 +64,10 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize) {
             push_indent(out, indent);
             out.push_str("if (");
             print_cond_expr(out, cond);
-            let _ = writeln!(out, ") {{ goto {then_label}; }} else {{ goto {else_label}; }}");
+            let _ = writeln!(
+                out,
+                ") {{ goto {then_label}; }} else {{ goto {else_label}; }}"
+            );
         }
         CStmt::If {
             cond,
@@ -98,7 +101,7 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize) {
             push_indent(out, indent);
             out.push_str("proto_rt_trap(");
             print_c_string(out, file);
-            let _ = write!(out, ", {line}, ");
+            let _ = write!(out, ", {line}, \"%s\", ");
             print_c_string(out, message);
             out.push_str(");\n");
         }
@@ -115,18 +118,25 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize) {
             print_init(out, init);
             out.push_str(";\n");
         }
-        CStmt::LeakCheckExit => {
-            out.push_str(
-                "#ifdef PROTO_CHECK_LEAKS\n\
-                 \x20\x20\x20\x20if (proto_rt_live_allocs != 0) {\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20(void)fflush(stdout);\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20fprintf(stderr, \"proto leak check failed: %lld allocation(s) not freed\\n\", (long long)proto_rt_live_allocs);\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20return 99;\n\
-                 \x20\x20\x20\x20}\n\
-                 #endif\n",
-            );
+        CStmt::LineDirective { file, line } => {
+            let _ = write!(out, "#line {line} ");
+            print_c_string(out, file);
+            out.push('\n');
         }
+        CStmt::LeakCheckExit => print_leak_check_exit(out),
     }
+}
+
+fn print_leak_check_exit(out: &mut String) {
+    out.push_str(
+        "#ifdef PROTO_CHECK_LEAKS\n\
+         \x20\x20\x20\x20if (proto_rt_live_allocs != 0) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20(void)fflush(stdout);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20fprintf(stderr, \"proto leak check failed: %lld allocation(s) not freed\\n\", (long long)proto_rt_live_allocs);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return 99;\n\
+         \x20\x20\x20\x20}\n\
+         #endif\n",
+    );
 }
 
 fn print_fmt_call(
@@ -194,20 +204,15 @@ fn print_trap_fmt_stmt(
     indent: usize,
 ) {
     push_indent(out, indent);
-    out.push_str("(void)fflush(stdout);\n");
-    push_indent(out, indent);
-    out.push_str("fprintf(stderr, \"%s:%d: trap: \" ");
-    print_fmt_parts(out, fmt_parts);
-    out.push_str(" \"\\n\", ");
+    out.push_str("proto_rt_trap(");
     print_c_string(out, file);
-    let _ = write!(out, ", (int){line}");
+    let _ = write!(out, ", {line}, ");
+    print_fmt_parts(out, fmt_parts);
     for arg in args {
         out.push_str(", ");
         print_expr(out, arg);
     }
     out.push_str(");\n");
-    push_indent(out, indent);
-    out.push_str("exit(1);\n");
 }
 
 fn print_fmt_parts(out: &mut String, parts: &[CFmtPart]) {
@@ -329,9 +334,9 @@ fn print_check(out: &mut String, check: &CCheck) {
             print_expr(out, rhs);
             print_check_loc_suffix(out, file, *line);
         }
-        CCheck::ShiftRange { .. }
-        | CCheck::ShlOverflow { .. }
-        | CCheck::ConvRange { .. } => print_shift_or_conv_check(out, check),
+        CCheck::ShiftRange { .. } | CCheck::ShlOverflow { .. } | CCheck::ConvRange { .. } => {
+            print_shift_or_conv_check(out, check)
+        }
         CCheck::Bounds { .. }
         | CCheck::SliceBounds { .. }
         | CCheck::Assert { .. }

@@ -3,7 +3,7 @@
 use proto_mir::{MirFn, MirType, Operand, StdIntrinsic};
 use proto_sema::IntKind;
 
-use crate::c_ast::{CCmpOp, CExpr, CFmtPart, CFn, CInit, CStmt, CType, StdRuntimeHelper};
+use crate::c_ast::{CCmpOp, CExpr, CFmtPart, CFn, CInit, CStmt, CType, CWrapOp, StdRuntimeHelper};
 
 use super::{Emitter, field_access, field_access_ptr};
 
@@ -77,23 +77,11 @@ impl Emitter<'_> {
                     args: c_args,
                 }
             }
-            StdIntrinsic::FsRead => {
-                self.mark_cap_context_needed();
-                self.std_helpers.insert(StdRuntimeHelper::FsRead);
-                let helper = self.ensure_fs_read_wrapper(ret_ty);
-                CExpr::Call {
-                    callee: helper,
-                    args: c_args,
-                }
-            }
-            StdIntrinsic::FsWrite => {
-                self.mark_cap_context_needed();
-                self.std_helpers.insert(StdRuntimeHelper::FsWrite);
-                let helper = self.ensure_fs_write_wrapper(ret_ty);
-                CExpr::Call {
-                    callee: helper,
-                    args: c_args,
-                }
+            StdIntrinsic::FsRead
+            | StdIntrinsic::FsWrite
+            | StdIntrinsic::FsList
+            | StdIntrinsic::ProcRun => {
+                self.emit_fs_or_proc_intrinsic(f, kind, args, c_args, ret_ty)
             }
             StdIntrinsic::FakeDiskAdd => {
                 self.mark_cap_context_needed();
@@ -122,6 +110,51 @@ impl Emitter<'_> {
             | StdIntrinsic::MemLimitNew
             | StdIntrinsic::MemLimitAlloc
             | StdIntrinsic::MemLimitUsed => self.emit_mem_intrinsic_rvalue(kind, c_args),
+        }
+    }
+
+    fn emit_fs_or_proc_intrinsic(
+        &mut self,
+        f: &MirFn,
+        kind: StdIntrinsic,
+        args: &[Operand],
+        c_args: Vec<CExpr>,
+        ret_ty: &MirType,
+    ) -> CExpr {
+        self.mark_cap_context_needed();
+        let callee = match kind {
+            StdIntrinsic::FsRead => {
+                self.std_helpers.insert(StdRuntimeHelper::FsRead);
+                self.ensure_fs_read_wrapper(ret_ty)
+            }
+            StdIntrinsic::FsWrite => {
+                self.std_helpers.insert(StdRuntimeHelper::FsWrite);
+                self.ensure_fs_write_wrapper(ret_ty)
+            }
+            StdIntrinsic::FsList => {
+                self.needs_alloc_fn = true;
+                self.needs_free_fn = true;
+                self.std_helpers.insert(StdRuntimeHelper::FsList);
+                self.ensure_fs_list_wrapper(ret_ty)
+            }
+            StdIntrinsic::ProcRun => {
+                self.needs_alloc_fn = true;
+                self.needs_free_fn = true;
+                self.std_helpers.insert(StdRuntimeHelper::ProcRun);
+                let cmd_ty = match &args[0] {
+                    Operand::Copy(p) | Operand::Move(p) => match p.base {
+                        proto_mir::PlaceBase::Local(id) => f.locals[id.0].ty.clone(),
+                        _ => unreachable!("__rt_proc_run arg is always a local Cmd"),
+                    },
+                    _ => unreachable!("__rt_proc_run arg is always a local Cmd"),
+                };
+                self.ensure_proc_run_wrapper(&cmd_ty, ret_ty)
+            }
+            _ => unreachable!("unexpected fs/proc intrinsic: {kind:?}"),
+        };
+        CExpr::Call {
+            callee,
+            args: c_args,
         }
     }
 
@@ -185,7 +218,10 @@ impl Emitter<'_> {
         CExpr::CompoundLit {
             ty: c_ty,
             init: Box::new(CInit::StructFields(vec![
-                ("f_fd".to_string(), CInit::Expr(CExpr::IntLit(fd, IntKind::Int))),
+                (
+                    "f_fd".to_string(),
+                    CInit::Expr(CExpr::IntLit(fd, IntKind::Int)),
+                ),
                 ("f_owned".to_string(), CInit::Expr(CExpr::BoolLit(false))),
             ])),
         }
@@ -294,10 +330,7 @@ impl Emitter<'_> {
             name: fn_name.clone(),
             params: vec![("s".to_string(), stream_ty)],
             ret: res_ty.clone(),
-            locals: vec![
-                ("rc".to_string(), CType::CInt),
-                ("res".to_string(), res_ty),
-            ],
+            locals: vec![("rc".to_string(), CType::CInt), ("res".to_string(), res_ty)],
             unused_params: Vec::new(),
             body,
         });
@@ -328,8 +361,14 @@ impl Emitter<'_> {
                 then_body: vec![CStmt::Return(Some(CExpr::CompoundLit {
                     ty: view_ty.clone(),
                     init: Box::new(CInit::StructFields(vec![
-                        ("data".to_string(), CInit::Expr(CExpr::Ident("proto_rt_argv_buf".to_string()))),
-                        ("len".to_string(), CInit::Expr(CExpr::Ident("proto_rt_argv_len".to_string()))),
+                        (
+                            "data".to_string(),
+                            CInit::Expr(CExpr::Ident("proto_rt_argv_buf".to_string())),
+                        ),
+                        (
+                            "len".to_string(),
+                            CInit::Expr(CExpr::Ident("proto_rt_argv_len".to_string())),
+                        ),
                     ])),
                 }))],
                 else_body: Vec::new(),
@@ -337,8 +376,14 @@ impl Emitter<'_> {
             CStmt::Return(Some(CExpr::CompoundLit {
                 ty: view_ty.clone(),
                 init: Box::new(CInit::StructFields(vec![
-                    ("data".to_string(), CInit::Expr(CExpr::AddrOf(Box::new(CExpr::Ident(sentinel))))),
-                    ("len".to_string(), CInit::Expr(CExpr::IntLit(0, IntKind::Int))),
+                    (
+                        "data".to_string(),
+                        CInit::Expr(CExpr::AddrOf(Box::new(CExpr::Ident(sentinel)))),
+                    ),
+                    (
+                        "len".to_string(),
+                        CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
+                    ),
                 ])),
             })),
         ];
@@ -503,7 +548,73 @@ impl Emitter<'_> {
                 ("data".to_string(), str_ty),
             ],
             ret: res_ty.clone(),
+            locals: vec![("rc".to_string(), CType::CInt), ("res".to_string(), res_ty)],
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    fn ensure_fs_list_wrapper(&mut self, ret_ty: &MirType) -> String {
+        let fn_name = format!("proto_rt_wrap_fs_list_{}", self.type_mangle(ret_ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let MirType::Result { ok, .. } = ret_ty else {
+            unreachable!("__rt_fs_list returns Result[[..]DirEntry, Error]");
+        };
+        let MirType::List { elem } = ok.as_ref() else {
+            unreachable!("__rt_fs_list Ok payload is [..]DirEntry");
+        };
+        let res_ty = self.lower_type(ret_ty);
+        let str_ty = self.lower_type(&MirType::String);
+        let elem_ty = self.lower_type(elem);
+        let body = build_fs_list_wrapper_body(&elem_ty);
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: true,
+            name: fn_name.clone(),
+            params: vec![("path".to_string(), str_ty)],
+            ret: res_ty.clone(),
             locals: vec![
+                (
+                    "items".to_string(),
+                    CType::Ptr(Box::new(CType::Named("proto_rt_dir_entry".to_string()))),
+                ),
+                ("n".to_string(), CType::Int(IntKind::Int)),
+                ("al".to_string(), CType::VoidPtr),
+                ("rc".to_string(), CType::CInt),
+                ("data".to_string(), CType::Ptr(Box::new(elem_ty))),
+                ("i".to_string(), CType::Int(IntKind::Int)),
+                ("res".to_string(), res_ty),
+            ],
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    fn ensure_proc_run_wrapper(&mut self, cmd_ty: &MirType, ret_ty: &MirType) -> String {
+        let fn_name = format!("proto_rt_wrap_proc_run_{}", self.type_mangle(ret_ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let cmd_c_ty = self.lower_type(cmd_ty);
+        let res_ty = self.lower_type(ret_ty);
+        let str_ty = self.lower_type(&MirType::String);
+        let body = build_proc_run_wrapper_body();
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: true,
+            name: fn_name.clone(),
+            params: vec![("cmd".to_string(), cmd_c_ty)],
+            ret: res_ty.clone(),
+            locals: vec![
+                ("has_dir".to_string(), CType::Bool),
+                ("dir_val".to_string(), str_ty.clone()),
+                ("status".to_string(), CType::Int(IntKind::Int)),
+                ("out_s".to_string(), str_ty.clone()),
+                ("err_s".to_string(), str_ty),
                 ("rc".to_string(), CType::CInt),
                 ("res".to_string(), res_ty),
             ],
@@ -544,10 +655,7 @@ impl Emitter<'_> {
             let mut then_body = Vec::new();
             if let Some(f0) = variant.fields.first() {
                 let inner_val = field_access(
-                    field_access(
-                        field_access(err_val.clone(), "data"),
-                        &format!("v_{v_idx}"),
-                    ),
+                    field_access(field_access(err_val.clone(), "data"), &format!("v_{v_idx}")),
                     &format!("f_{}", f0.name),
                 );
                 self.emit_main_err_val_print(&f0.ty, inner_val, &mut then_body);
@@ -556,10 +664,7 @@ impl Emitter<'_> {
                 cond: CExpr::Cmp {
                     op: CCmpOp::Eq,
                     lhs: Box::new(tag_expr.clone()),
-                    rhs: Box::new(CExpr::IntLit(
-                        i128::try_from(v_idx + 1).unwrap_or(1),
-                        tag_k,
-                    )),
+                    rhs: Box::new(CExpr::IntLit(i128::try_from(v_idx + 1).unwrap_or(1), tag_k)),
                 },
                 then_body,
                 else_body: chain,
@@ -568,12 +673,7 @@ impl Emitter<'_> {
         out.extend(chain);
     }
 
-    fn emit_main_err_val_print(
-        &mut self,
-        err_ty: &MirType,
-        err_val: CExpr,
-        out: &mut Vec<CStmt>,
-    ) {
+    fn emit_main_err_val_print(&mut self, err_ty: &MirType, err_val: CExpr, out: &mut Vec<CStmt>) {
         self.needs_stdio_h = true;
         match err_ty {
             MirType::Enum(eid) => {
@@ -583,7 +683,9 @@ impl Emitter<'_> {
                     return;
                 }
                 let display_enum = match &edef.pkg {
-                    Some(pkg) => format!("{}.{}", pkg.strip_prefix("std_").unwrap_or(pkg), edef.name),
+                    Some(pkg) => {
+                        format!("{}.{}", pkg.strip_prefix("std_").unwrap_or(pkg), edef.name)
+                    }
                     None => edef.name.clone(),
                 };
                 let tag_expr = field_access(err_val, "tag");
@@ -602,7 +704,10 @@ impl Emitter<'_> {
                         cond: CExpr::Cmp {
                             op: CCmpOp::Eq,
                             lhs: Box::new(tag_expr.clone()),
-                            rhs: Box::new(CExpr::IntLit(i128::try_from(v_idx + 1).unwrap_or(1), tag_k)),
+                            rhs: Box::new(CExpr::IntLit(
+                                i128::try_from(v_idx + 1).unwrap_or(1),
+                                tag_k,
+                            )),
                         },
                         then_body,
                         else_body: chain,
@@ -613,7 +718,9 @@ impl Emitter<'_> {
             MirType::Struct(sid) => {
                 let sdef = &self.mir.structs[sid.0];
                 let display = match &sdef.pkg {
-                    Some(pkg) => format!("{}.{}", pkg.strip_prefix("std_").unwrap_or(pkg), sdef.name),
+                    Some(pkg) => {
+                        format!("{}.{}", pkg.strip_prefix("std_").unwrap_or(pkg), sdef.name)
+                    }
                     None => sdef.name.clone(),
                 };
                 out.push(CStmt::FprintfStderr {
@@ -718,6 +825,291 @@ fn build_int_result_wrapper_body(_res_ty: &CType, callee: &str, args: Vec<CExpr>
                         ),
                         "tag",
                     ),
+                    rhs: CExpr::IntCast {
+                        to: IntKind::U8,
+                        expr: Box::new(rc_id),
+                    },
+                },
+            ],
+        },
+        CStmt::Return(Some(res_id)),
+    ]
+}
+
+fn build_fs_list_copy_body(elem_ty: &CType, err_tag_lhs: &CExpr) -> Vec<CStmt> {
+    let res_id = CExpr::Ident("res".to_string());
+    let items_id = CExpr::Ident("items".to_string());
+    let n_id = CExpr::Ident("n".to_string());
+    let al_id = CExpr::Ident("al".to_string());
+    let data_id = CExpr::Ident("data".to_string());
+    let i_id = CExpr::Ident("i".to_string());
+    let item_i = CExpr::Index {
+        arr: Box::new(items_id.clone()),
+        index: Box::new(i_id.clone()),
+    };
+    let data_i = CExpr::Index {
+        arr: Box::new(data_id.clone()),
+        index: Box::new(i_id.clone()),
+    };
+    vec![
+        CStmt::Assign {
+            lhs: data_id.clone(),
+            rhs: CExpr::Cast {
+                ty: CType::Ptr(Box::new(elem_ty.clone())),
+                expr: Box::new(CExpr::Call {
+                    callee: "proto_rt_a_alloc".to_string(),
+                    args: vec![
+                        al_id.clone(),
+                        CExpr::SizeMul(
+                            Box::new(CExpr::CastToSize(Box::new(n_id.clone()))),
+                            Box::new(CExpr::SizeOf(elem_ty.clone())),
+                        ),
+                    ],
+                }),
+            },
+        },
+        CStmt::If {
+            cond: CExpr::Cmp {
+                op: CCmpOp::Eq,
+                lhs: Box::new(data_id),
+                rhs: Box::new(CExpr::Ident("NULL".to_string())),
+            },
+            then_body: vec![
+                CStmt::Expr(CExpr::Call {
+                    callee: "proto_rt_dir_entries_free".to_string(),
+                    args: vec![items_id, CExpr::CastToSize(Box::new(n_id.clone())), al_id],
+                }),
+                CStmt::Assign {
+                    lhs: field_access(res_id.clone(), "tag"),
+                    rhs: CExpr::IntLit(1, IntKind::U8),
+                },
+                CStmt::Assign {
+                    lhs: err_tag_lhs.clone(),
+                    rhs: CExpr::IntLit(3, IntKind::U8),
+                },
+                CStmt::Return(Some(res_id)),
+            ],
+            else_body: Vec::new(),
+        },
+        CStmt::While {
+            cond: CExpr::Cmp {
+                op: CCmpOp::Lt,
+                lhs: Box::new(i_id.clone()),
+                rhs: Box::new(n_id),
+            },
+            body: vec![
+                CStmt::Assign {
+                    lhs: field_access(data_i.clone(), "f_name"),
+                    rhs: field_access(item_i.clone(), "name"),
+                },
+                CStmt::Assign {
+                    lhs: field_access(data_i, "f_is_dir"),
+                    rhs: field_access(item_i, "is_dir"),
+                },
+                CStmt::Assign {
+                    lhs: i_id.clone(),
+                    rhs: CExpr::WrapArith {
+                        op: CWrapOp::Add,
+                        kind: IntKind::Int,
+                        lhs: Box::new(i_id),
+                        rhs: Box::new(CExpr::IntLit(1, IntKind::Int)),
+                    },
+                },
+            ],
+        },
+    ]
+}
+
+fn build_fs_list_wrapper_body(elem_ty: &CType) -> Vec<CStmt> {
+    let res_id = CExpr::Ident("res".to_string());
+    let rc_id = CExpr::Ident("rc".to_string());
+    let items_id = CExpr::Ident("items".to_string());
+    let n_id = CExpr::Ident("n".to_string());
+    let al_id = CExpr::Ident("al".to_string());
+    let data_id = CExpr::Ident("data".to_string());
+    let err_tag_lhs = field_access(
+        field_access(
+            field_access(field_access(res_id.clone(), "data"), "err"),
+            "f_0",
+        ),
+        "tag",
+    );
+    let ok_list = field_access(
+        field_access(field_access(res_id.clone(), "data"), "ok"),
+        "f_0",
+    );
+    let copy_body = build_fs_list_copy_body(elem_ty, &err_tag_lhs);
+    vec![
+        CStmt::Assign {
+            lhs: rc_id.clone(),
+            rhs: CExpr::Call {
+                callee: "proto_rt_fs_list_raw".to_string(),
+                args: vec![
+                    CExpr::Ident("path".to_string()),
+                    CExpr::AddrOf(Box::new(items_id.clone())),
+                    CExpr::AddrOf(Box::new(n_id.clone())),
+                    CExpr::AddrOf(Box::new(al_id.clone())),
+                ],
+            },
+        },
+        CStmt::If {
+            cond: CExpr::Cmp {
+                op: CCmpOp::Eq,
+                lhs: Box::new(rc_id.clone()),
+                rhs: Box::new(CExpr::IntLit(0, IntKind::I32)),
+            },
+            then_body: vec![
+                CStmt::If {
+                    cond: CExpr::Cmp {
+                        op: CCmpOp::Gt,
+                        lhs: Box::new(n_id.clone()),
+                        rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
+                    },
+                    then_body: copy_body,
+                    else_body: Vec::new(),
+                },
+                CStmt::Expr(CExpr::Call {
+                    callee: "free".to_string(),
+                    args: vec![items_id],
+                }),
+                CStmt::Assign {
+                    lhs: field_access(res_id.clone(), "tag"),
+                    rhs: CExpr::IntLit(0, IntKind::U8),
+                },
+                CStmt::Assign {
+                    lhs: field_access(ok_list.clone(), "data"),
+                    rhs: data_id,
+                },
+                CStmt::Assign {
+                    lhs: field_access(ok_list.clone(), "len"),
+                    rhs: n_id.clone(),
+                },
+                CStmt::Assign {
+                    lhs: field_access(ok_list.clone(), "cap"),
+                    rhs: n_id.clone(),
+                },
+                CStmt::Assign {
+                    lhs: field_access(ok_list, "alloc"),
+                    rhs: CExpr::Ternary {
+                        cond: Box::new(CExpr::Cmp {
+                            op: CCmpOp::Gt,
+                            lhs: Box::new(n_id),
+                            rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
+                        }),
+                        then_expr: Box::new(al_id),
+                        else_expr: Box::new(CExpr::Ident("NULL".to_string())),
+                    },
+                },
+            ],
+            else_body: vec![
+                CStmt::Assign {
+                    lhs: field_access(res_id.clone(), "tag"),
+                    rhs: CExpr::IntLit(1, IntKind::U8),
+                },
+                CStmt::Assign {
+                    lhs: err_tag_lhs,
+                    rhs: CExpr::IntCast {
+                        to: IntKind::U8,
+                        expr: Box::new(rc_id),
+                    },
+                },
+            ],
+        },
+        CStmt::Return(Some(res_id)),
+    ]
+}
+
+fn build_proc_run_wrapper_body() -> Vec<CStmt> {
+    let cmd_id = CExpr::Ident("cmd".to_string());
+    let has_dir_id = CExpr::Ident("has_dir".to_string());
+    let dir_val_id = CExpr::Ident("dir_val".to_string());
+    let status_id = CExpr::Ident("status".to_string());
+    let out_s_id = CExpr::Ident("out_s".to_string());
+    let err_s_id = CExpr::Ident("err_s".to_string());
+    let rc_id = CExpr::Ident("rc".to_string());
+    let res_id = CExpr::Ident("res".to_string());
+    let ok_val = field_access(
+        field_access(field_access(res_id.clone(), "data"), "ok"),
+        "f_0",
+    );
+    let err_tag = field_access(
+        field_access(
+            field_access(field_access(res_id.clone(), "data"), "err"),
+            "f_0",
+        ),
+        "tag",
+    );
+    vec![
+        CStmt::Assign {
+            lhs: has_dir_id.clone(),
+            rhs: CExpr::Cmp {
+                op: CCmpOp::NotEq,
+                lhs: Box::new(field_access(field_access(cmd_id.clone(), "f_dir"), "tag")),
+                rhs: Box::new(CExpr::IntLit(0, IntKind::U8)),
+            },
+        },
+        CStmt::If {
+            cond: has_dir_id.clone(),
+            then_body: vec![CStmt::Assign {
+                lhs: dir_val_id.clone(),
+                rhs: field_access(
+                    field_access(
+                        field_access(field_access(cmd_id.clone(), "f_dir"), "data"),
+                        "some",
+                    ),
+                    "f_0",
+                ),
+            }],
+            else_body: Vec::new(),
+        },
+        CStmt::Assign {
+            lhs: rc_id.clone(),
+            rhs: CExpr::Call {
+                callee: "proto_rt_proc_run_raw".to_string(),
+                args: vec![
+                    field_access(cmd_id.clone(), "f_bin"),
+                    field_access(field_access(cmd_id.clone(), "f_args"), "data"),
+                    field_access(field_access(cmd_id.clone(), "f_args"), "len"),
+                    has_dir_id,
+                    dir_val_id,
+                    field_access(cmd_id, "f_input"),
+                    CExpr::AddrOf(Box::new(status_id.clone())),
+                    CExpr::AddrOf(Box::new(out_s_id.clone())),
+                    CExpr::AddrOf(Box::new(err_s_id.clone())),
+                ],
+            },
+        },
+        CStmt::If {
+            cond: CExpr::Cmp {
+                op: CCmpOp::Eq,
+                lhs: Box::new(rc_id.clone()),
+                rhs: Box::new(CExpr::IntLit(0, IntKind::I32)),
+            },
+            then_body: vec![
+                CStmt::Assign {
+                    lhs: field_access(res_id.clone(), "tag"),
+                    rhs: CExpr::IntLit(0, IntKind::U8),
+                },
+                CStmt::Assign {
+                    lhs: field_access(ok_val.clone(), "f_status"),
+                    rhs: status_id,
+                },
+                CStmt::Assign {
+                    lhs: field_access(ok_val.clone(), "f_stdout"),
+                    rhs: out_s_id,
+                },
+                CStmt::Assign {
+                    lhs: field_access(ok_val, "f_stderr"),
+                    rhs: err_s_id,
+                },
+            ],
+            else_body: vec![
+                CStmt::Assign {
+                    lhs: field_access(res_id.clone(), "tag"),
+                    rhs: CExpr::IntLit(1, IntKind::U8),
+                },
+                CStmt::Assign {
+                    lhs: err_tag,
                     rhs: CExpr::IntCast {
                         to: IntKind::U8,
                         expr: Box::new(rc_id),

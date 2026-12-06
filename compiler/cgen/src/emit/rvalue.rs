@@ -6,7 +6,7 @@ use proto_mir::{
 };
 use proto_sema::IntKind;
 
-use crate::c_ast::{CBitOp, CCmpOp, CDivOp, CExpr, CInit, CShiftOp, CWrapOp};
+use crate::c_ast::{CBitOp, CCmpOp, CDivOp, CExpr, CInit, CShiftOp, CType, CWrapOp};
 
 use super::types::OptionLayout;
 use super::{Emitter, field_access};
@@ -60,6 +60,8 @@ impl Emitter<'_> {
             Rvalue::ArrayToView { .. }
             | Rvalue::ListToView { .. }
             | Rvalue::ListZero { .. }
+            | Rvalue::ListLit { .. }
+            | Rvalue::TryListLit { .. }
             | Rvalue::ListPop { .. }
             | Rvalue::ListClone { .. }
             | Rvalue::ListTryClone { .. }
@@ -222,7 +224,11 @@ impl Emitter<'_> {
         line: u32,
     ) -> CExpr {
         match rv {
-            Rvalue::ArrayToView { place, len, elem_ty } => {
+            Rvalue::ArrayToView {
+                place,
+                len,
+                elem_ty,
+            } => {
                 let view_ty = self.lower_type(dest_ty);
                 let data_init = if *len == 0 {
                     let sentinel = self.ensure_empty_view_sentinel(elem_ty);
@@ -246,31 +252,7 @@ impl Emitter<'_> {
                 }
             }
             Rvalue::ListToView { place, elem_ty } => {
-                let view_ty = self.lower_type(dest_ty);
-                let list_expr = self.emit_place(f, place);
-                let data_f = field_access(list_expr.clone(), "data");
-                let sentinel = self.ensure_empty_view_sentinel(elem_ty);
-                self.needs_stddef_h = true;
-                CExpr::CompoundLit {
-                    ty: view_ty,
-                    init: Box::new(CInit::StructFields(vec![
-                        (
-                            "data".to_string(),
-                            CInit::Expr(CExpr::Ternary {
-                                cond: Box::new(CExpr::Cmp {
-                                    op: CCmpOp::NotEq,
-                                    lhs: Box::new(data_f.clone()),
-                                    rhs: Box::new(CExpr::Ident("NULL".to_string())),
-                                }),
-                                then_expr: Box::new(data_f),
-                                else_expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(
-                                    sentinel,
-                                )))),
-                            }),
-                        ),
-                        ("len".to_string(), CInit::Expr(field_access(list_expr, "len"))),
-                    ])),
-                }
+                self.emit_list_to_view_rvalue(f, place, elem_ty, dest_ty)
             }
             Rvalue::ListZero { .. } => {
                 let list_ty = self.lower_type(dest_ty);
@@ -281,9 +263,18 @@ impl Emitter<'_> {
                 CExpr::CompoundLit {
                     ty: list_ty,
                     init: Box::new(CInit::StructFields(vec![
-                        ("data".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
-                        ("len".to_string(), CInit::Expr(CExpr::IntLit(0, IntKind::Int))),
-                        ("cap".to_string(), CInit::Expr(CExpr::IntLit(0, IntKind::Int))),
+                        (
+                            "data".to_string(),
+                            CInit::Expr(CExpr::Ident("NULL".to_string())),
+                        ),
+                        (
+                            "len".to_string(),
+                            CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
+                        ),
+                        (
+                            "cap".to_string(),
+                            CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
+                        ),
                         (
                             "alloc".to_string(),
                             CInit::Expr(CExpr::Call {
@@ -294,7 +285,9 @@ impl Emitter<'_> {
                     ])),
                 }
             }
-            Rvalue::ListPop { .. }
+            Rvalue::ListLit { .. }
+            | Rvalue::TryListLit { .. }
+            | Rvalue::ListPop { .. }
             | Rvalue::ListClone { .. }
             | Rvalue::ListTryClone { .. }
             | Rvalue::ListTryPush { .. }
@@ -313,8 +306,99 @@ impl Emitter<'_> {
         }
     }
 
+    fn emit_list_to_view_rvalue(
+        &mut self,
+        f: &MirFn,
+        place: &Place,
+        elem_ty: &MirType,
+        dest_ty: &MirType,
+    ) -> CExpr {
+        let view_ty = self.lower_type(dest_ty);
+        let list_expr = self.emit_place(f, place);
+        let data_f = field_access(list_expr.clone(), "data");
+        let then_data = if place.ty == MirType::String {
+            CExpr::Cast {
+                ty: CType::Ptr(Box::new(self.lower_type(elem_ty))),
+                expr: Box::new(data_f.clone()),
+            }
+        } else {
+            data_f.clone()
+        };
+        let sentinel = self.ensure_empty_view_sentinel(elem_ty);
+        self.needs_stddef_h = true;
+        CExpr::CompoundLit {
+            ty: view_ty,
+            init: Box::new(CInit::StructFields(vec![
+                (
+                    "data".to_string(),
+                    CInit::Expr(CExpr::Ternary {
+                        cond: Box::new(CExpr::Cmp {
+                            op: CCmpOp::NotEq,
+                            lhs: Box::new(data_f),
+                            rhs: Box::new(CExpr::Ident("NULL".to_string())),
+                        }),
+                        then_expr: Box::new(then_data),
+                        else_expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(sentinel)))),
+                    }),
+                ),
+                (
+                    "len".to_string(),
+                    CInit::Expr(field_access(list_expr, "len")),
+                ),
+            ])),
+        }
+    }
+
+    fn emit_list_lit_items(&mut self, f: &MirFn, elem_ty: &MirType, elems: &[Operand]) -> CExpr {
+        let arr_mir_ty = MirType::Array {
+            len: elems.len(),
+            elem: Box::new(elem_ty.clone()),
+        };
+        let arr_c_ty = self.lower_type(&arr_mir_ty);
+        let elem_inits = elems
+            .iter()
+            .map(|e| CInit::Expr(self.emit_operand(f, e)))
+            .collect();
+        let arr_lit = CExpr::CompoundLit {
+            ty: arr_c_ty,
+            init: Box::new(CInit::StructFields(vec![(
+                "data".to_string(),
+                CInit::ArrayElems(elem_inits),
+            )])),
+        };
+        field_access(arr_lit, "data")
+    }
+
     fn emit_list_op_rvalue(&mut self, f: &MirFn, rv: &Rvalue, line: u32) -> CExpr {
         match rv {
+            Rvalue::ListLit { elem_ty, elems } => {
+                let helper = self.ensure_list_lit_helper(elem_ty);
+                let items = self.emit_list_lit_items(f, elem_ty, elems);
+                CExpr::Call {
+                    callee: helper,
+                    args: vec![
+                        items,
+                        CExpr::IntLit(i128::try_from(elems.len()).unwrap_or(0), IntKind::Int),
+                        CExpr::StringLit(self.cur_file.clone()),
+                        CExpr::IntLit(i128::from(line), IntKind::I32),
+                    ],
+                }
+            }
+            Rvalue::TryListLit {
+                elem_ty,
+                elems,
+                err_enum,
+            } => {
+                let helper = self.ensure_try_list_lit_helper(elem_ty, *err_enum);
+                let items = self.emit_list_lit_items(f, elem_ty, elems);
+                CExpr::Call {
+                    callee: helper,
+                    args: vec![
+                        items,
+                        CExpr::IntLit(i128::try_from(elems.len()).unwrap_or(0), IntKind::Int),
+                    ],
+                }
+            }
             Rvalue::ListPop { place, elem_ty } => {
                 let helper = self.ensure_list_pop_helper(elem_ty);
                 let p_expr = self.emit_place(f, place);
@@ -333,7 +417,7 @@ impl Emitter<'_> {
                     callee: helper,
                     args: vec![
                         p_expr,
-                        CExpr::StringLit(self.mir.file_name.clone()),
+                        CExpr::StringLit(self.cur_file.clone()),
                         CExpr::IntLit(i128::from(line), IntKind::I32),
                     ],
                 }
@@ -378,7 +462,7 @@ impl Emitter<'_> {
                     args: vec![
                         CExpr::AddrOf(Box::new(p_expr)),
                         cap_expr,
-                        CExpr::StringLit(self.mir.file_name.clone()),
+                        CExpr::StringLit(self.cur_file.clone()),
                         CExpr::IntLit(i128::from(line), IntKind::I32),
                     ],
                 }
@@ -430,7 +514,7 @@ impl Emitter<'_> {
                     callee: helper,
                     args: vec![
                         p_expr,
-                        CExpr::StringLit(self.mir.file_name.clone()),
+                        CExpr::StringLit(self.cur_file.clone()),
                         CExpr::IntLit(i128::from(line), IntKind::I32),
                     ],
                 }
@@ -456,7 +540,7 @@ impl Emitter<'_> {
                     args: vec![
                         p_expr,
                         a_expr,
-                        CExpr::StringLit(self.mir.file_name.clone()),
+                        CExpr::StringLit(self.cur_file.clone()),
                         CExpr::IntLit(i128::from(line), IntKind::I32),
                     ],
                 }
@@ -494,7 +578,7 @@ impl Emitter<'_> {
                     callee: helper,
                     args: vec![
                         v_expr,
-                        CExpr::StringLit(self.mir.file_name.clone()),
+                        CExpr::StringLit(self.cur_file.clone()),
                         CExpr::IntLit(i128::from(line), IntKind::I32),
                     ],
                 }
@@ -555,13 +639,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn emit_sync_rvalue(
-        &mut self,
-        f: &MirFn,
-        rv: &Rvalue,
-        dest_ty: &MirType,
-        line: u32,
-    ) -> CExpr {
+    fn emit_sync_rvalue(&mut self, f: &MirFn, rv: &Rvalue, dest_ty: &MirType, line: u32) -> CExpr {
         match rv {
             Rvalue::AtomicNew { value, .. } | Rvalue::LockNew { value, .. } => {
                 let c_ty = self.lower_type(dest_ty);
@@ -588,7 +666,7 @@ impl Emitter<'_> {
                 let d_expr = self.emit_operand(f, delta);
                 let mut args = vec![CExpr::AddrOf(Box::new(p_expr)), d_expr];
                 if !kind.is_wrapping() {
-                    args.push(CExpr::StringLit(self.mir.file_name.clone()));
+                    args.push(CExpr::StringLit(self.cur_file.clone()));
                     args.push(CExpr::IntLit(i128::from(line), IntKind::I32));
                 }
                 CExpr::Call {
@@ -633,8 +711,14 @@ impl Emitter<'_> {
                         "fn".to_string(),
                         CInit::Expr(CExpr::Ident(self.fn_c_names[fn_id.0].clone())),
                     ),
-                    ("env".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
-                    ("drop".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+                    (
+                        "env".to_string(),
+                        CInit::Expr(CExpr::Ident("NULL".to_string())),
+                    ),
+                    (
+                        "drop".to_string(),
+                        CInit::Expr(CExpr::Ident("NULL".to_string())),
+                    ),
                 ])),
             }
         } else {
@@ -643,7 +727,7 @@ impl Emitter<'_> {
                 .iter()
                 .map(|c| self.emit_operand(f, &c.operand))
                 .collect();
-            args.push(CExpr::StringLit(self.mir.file_name.clone()));
+            args.push(CExpr::StringLit(self.cur_file.clone()));
             args.push(CExpr::IntLit(i128::from(line), IntKind::I32));
             CExpr::Call {
                 callee: mk_fn,
@@ -707,12 +791,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn emit_option_or_result_rvalue(
-        &mut self,
-        f: &MirFn,
-        rv: &Rvalue,
-        dest_ty: &MirType,
-    ) -> CExpr {
+    fn emit_option_or_result_rvalue(&mut self, f: &MirFn, rv: &Rvalue, dest_ty: &MirType) -> CExpr {
         match rv {
             Rvalue::OptionSome(val) => {
                 let val_c = self.emit_operand(f, val);
@@ -746,7 +825,10 @@ impl Emitter<'_> {
                 CExpr::CompoundLit {
                     ty: res_ty,
                     init: Box::new(CInit::StructFields(vec![
-                        ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::U8))),
+                        (
+                            "tag".to_string(),
+                            CInit::Expr(CExpr::IntLit(1, IntKind::U8)),
+                        ),
                         (
                             "data".to_string(),
                             CInit::StructFields(vec![(

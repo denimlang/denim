@@ -1,4 +1,5 @@
-// error-line: 4
+// spec: CHK-03
+// error-line: 5
 // error-contains: shift count `32` is too large for `int`
 fn f(x: int) -> int {
     return x << 32

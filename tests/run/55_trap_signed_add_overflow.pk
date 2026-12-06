@@ -1,5 +1,6 @@
-// trap: 55_trap_signed_add_overflow.pk:4
-// trap-contains: integer overflow
+// spec: CHK-01
+// trap: 55_trap_signed_add_overflow.pk:5
+// trap-contains: overflows 
 fn add_i32(a: i32, b: i32) -> i32 {
     return a + b
 }

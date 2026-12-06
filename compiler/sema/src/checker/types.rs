@@ -6,7 +6,7 @@ use proto_syntax::Span;
 use proto_syntax::ast::{Expr, FnType, GenericType, Ident, QualifiedType, TypeExpr, TypeKind};
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirEnum, HirStruct, is_view_type};
+use crate::hir::{HirDistinct, HirEnum, HirStruct, is_view_type};
 use crate::types::{CapKind, EnumId, FnParamType, IntKind, StructId, Type, TypeOwner};
 
 use super::Checker;
@@ -52,7 +52,16 @@ impl<'a> Checker<'a> {
                 return Type::Enum(eid);
             }
             if let Some(td) = exports.types.get(name) {
-                return td.base_ty.clone();
+                if let Some(did) = td.distinct_id {
+                    return Type::Distinct(did);
+                }
+                if td.base_ty.is_error() {
+                    return Type::Error;
+                }
+                return Type::Alias {
+                    name: format!("{pkg}.{name}"),
+                    target: Box::new(td.base_ty.clone()),
+                };
             }
             if exports.private_names.contains(name) {
                 self.errors.push(
@@ -61,8 +70,11 @@ impl<'a> Checker<'a> {
                 );
             } else {
                 self.errors.push(
-                    SemaError::new(format!("package `{pkg}` has no type `{name}`"), qt.name.span)
-                        .with_fix("check the type name exported by the package"),
+                    SemaError::new(
+                        format!("package `{pkg}` has no type `{name}`"),
+                        qt.name.span,
+                    )
+                    .with_fix("check the type name exported by the package"),
                 );
             }
             return Type::Error;
@@ -71,10 +83,13 @@ impl<'a> Checker<'a> {
             return Type::Error;
         }
         self.errors.push(
-            SemaError::new(format!("unknown package `{pkg}` in type `{pkg}.{name}`"), span)
-                .with_fix(format!(
-                    "add `use {pkg}` (or `use std.{pkg}` for a standard package)"
-                )),
+            SemaError::new(
+                format!("unknown package `{pkg}` in type `{pkg}.{name}`"),
+                span,
+            )
+            .with_fix(format!(
+                "add `use {pkg}` (or `use std.{pkg}` for a standard package)"
+            )),
         );
         Type::Error
     }
@@ -138,7 +153,16 @@ impl<'a> Checker<'a> {
                 } else if let Some(&eid) = self.enum_map.get(other) {
                     Type::Enum(eid)
                 } else if let Some(td) = self.type_map.get(other) {
-                    td.base_ty.clone()
+                    if let Some(did) = td.distinct_id {
+                        Type::Distinct(did)
+                    } else if td.base_ty.is_error() {
+                        Type::Error
+                    } else {
+                        Type::Alias {
+                            name: td.display_name.clone(),
+                            target: Box::new(td.base_ty.clone()),
+                        }
+                    }
                 } else if other == "_" {
                     self.errors.push(
                         SemaError::new(
@@ -192,13 +216,15 @@ impl<'a> Checker<'a> {
                 let inner = self.resolve_type_inner(&gty.args[0], false);
                 if inner.is_error() {
                     Type::Error
-                } else if matches!(inner, Type::Int(_) | Type::Bool) {
+                } else if matches!(self.peel_distinct(&inner), Type::Int(_) | Type::Bool) {
                     Type::Atomic(Box::new(inner))
                 } else {
                     let name = self.type_name(&inner);
                     self.errors.push(
                         SemaError::new(
-                            format!("`Atomic` only supports integer types and `bool`, got `{name}`"),
+                            format!(
+                                "`Atomic` only supports integer types and `bool`, got `{name}`"
+                            ),
                             gty.args[0].span,
                         )
                         .with_fix(format!("use `Lock[{name}]` for non-scalar shared state")),
@@ -333,14 +359,13 @@ impl<'a> Checker<'a> {
             self.check_type_container_rules(&ty, span);
         }
         for (span, ty) in enum_view_checks {
-            if is_view_type(&ty, &self.struct_defs, &self.enum_defs) {
+            if is_view_type(&ty, &self.struct_defs, &self.enum_defs, &self.distinct_defs) {
                 let name = self.type_name(&ty);
                 self.errors.push(
                     SemaError::new(
                         format!("enum variant cannot store view type `{name}`"),
                         span,
                     )
-                    .with_note("views are temporary borrows and cannot be stored in enums")
                     .with_fix("use an owned type instead of a view, or use `Option[[]T]`"),
                 );
             }
@@ -353,7 +378,7 @@ impl<'a> Checker<'a> {
         seen_mut: bool,
         visiting: &mut HashSet<(TypeOwner, bool)>,
     ) -> bool {
-        match ty {
+        match ty.peel_alias() {
             Type::Weak(_) => false,
             Type::Fn { .. } => seen_mut,
             Type::Lock(inner) | Type::Atomic(inner) => {
@@ -387,6 +412,12 @@ impl<'a> Checker<'a> {
                         .any(|f| self.type_can_reach_mut_fn(&f.ty, seen_mut, visiting))
                 })
             }
+            Type::Distinct(did) => {
+                if !visiting.insert((TypeOwner::Distinct(*did), seen_mut)) {
+                    return false;
+                }
+                self.type_can_reach_mut_fn(&self.distinct_defs[did.0].repr_ty, seen_mut, visiting)
+            }
             _ => false,
         }
     }
@@ -398,12 +429,8 @@ impl<'a> Checker<'a> {
         self.type_contains_unboxed_fn_inner(ty, &mut visiting)
     }
 
-    fn type_contains_unboxed_fn_inner(
-        &self,
-        ty: &Type,
-        visiting: &mut HashSet<TypeOwner>,
-    ) -> bool {
-        match ty {
+    fn type_contains_unboxed_fn_inner(&self, ty: &Type, visiting: &mut HashSet<TypeOwner>) -> bool {
+        match ty.peel_alias() {
             Type::Fn { .. } => true,
             Type::Ref(_) | Type::Weak(_) => false,
             Type::List(inner)
@@ -435,24 +462,39 @@ impl<'a> Checker<'a> {
                         .any(|f| self.type_contains_unboxed_fn_inner(&f.ty, visiting))
                 })
             }
+            Type::Distinct(did) => {
+                if !visiting.insert(TypeOwner::Distinct(*did)) {
+                    return false;
+                }
+                self.type_contains_unboxed_fn_inner(&self.distinct_defs[did.0].repr_ty, visiting)
+            }
             _ => false,
         }
     }
 
     pub(super) fn check_type_container_rules(&mut self, ty: &Type, span: Span) {
-        match ty {
+        match ty.peel_alias() {
             Type::List(inner) => {
-                if is_view_type(inner, &self.struct_defs, &self.enum_defs) {
+                if is_view_type(
+                    inner,
+                    &self.struct_defs,
+                    &self.enum_defs,
+                    &self.distinct_defs,
+                ) {
                     let name = self.type_name(inner);
                     self.errors.push(
                         SemaError::new(
                             format!("list `[..]{name}` cannot store view type `{name}`"),
                             span,
                         )
-                        .with_note("views are temporary borrows and cannot be stored in owned containers")
                         .with_fix("use an owned type instead of a view"),
                     );
-                } else if contains_capability(inner, &self.struct_defs, &self.enum_defs) {
+                } else if contains_capability(
+                    inner,
+                    &self.struct_defs,
+                    &self.enum_defs,
+                    &self.distinct_defs,
+                ) {
                     self.errors.push(
                         SemaError::new("list `[..]T` cannot store a capability", span)
                             .with_fix("pass capabilities explicitly as parameters"),
@@ -464,7 +506,12 @@ impl<'a> Checker<'a> {
             Type::Ref(inner) => self.check_ref_or_weak_container_rules(inner, true, span),
             Type::Weak(inner) => self.check_ref_or_weak_container_rules(inner, false, span),
             Type::Lock(inner) => {
-                if is_view_type(inner, &self.struct_defs, &self.enum_defs) {
+                if is_view_type(
+                    inner,
+                    &self.struct_defs,
+                    &self.enum_defs,
+                    &self.distinct_defs,
+                ) {
                     let name = self.type_name(inner);
                     self.errors.push(
                         SemaError::new(
@@ -473,7 +520,12 @@ impl<'a> Checker<'a> {
                         )
                         .with_fix("use an owned type inside `Lock`"),
                     );
-                } else if contains_capability(inner, &self.struct_defs, &self.enum_defs) {
+                } else if contains_capability(
+                    inner,
+                    &self.struct_defs,
+                    &self.enum_defs,
+                    &self.distinct_defs,
+                ) {
                     self.errors.push(
                         SemaError::new("`Lock` cannot store a capability", span)
                             .with_fix("pass capabilities explicitly as parameters"),
@@ -483,15 +535,16 @@ impl<'a> Checker<'a> {
                 }
             }
             Type::Array { elem, .. } => {
-                if is_view_type(elem, &self.struct_defs, &self.enum_defs) {
+                if is_view_type(
+                    elem,
+                    &self.struct_defs,
+                    &self.enum_defs,
+                    &self.distinct_defs,
+                ) {
                     let name = self.type_name(elem);
                     self.errors.push(
-                        SemaError::new(
-                            format!("array cannot store view type `{name}`"),
-                            span,
-                        )
-                        .with_note("views are temporary borrows and cannot be stored in arrays")
-                        .with_fix("use an owned type instead of a view"),
+                        SemaError::new(format!("array cannot store view type `{name}`"), span)
+                            .with_fix("use an owned type instead of a view"),
                     );
                 } else {
                     self.check_type_container_rules(elem, span);
@@ -504,23 +557,36 @@ impl<'a> Checker<'a> {
                 self.check_type_container_rules(ok, span);
                 self.check_type_container_rules(err, span);
             }
+            Type::Distinct(did) => {
+                let repr = self.distinct_defs[did.0].repr_ty.clone();
+                self.check_type_container_rules(&repr, span);
+            }
             _ => {}
         }
     }
 
     fn check_ref_or_weak_container_rules(&mut self, inner: &Type, is_ref: bool, span: Span) {
         let kw = if is_ref { "ref" } else { "weak" };
-        if is_view_type(inner, &self.struct_defs, &self.enum_defs) {
+        if is_view_type(
+            inner,
+            &self.struct_defs,
+            &self.enum_defs,
+            &self.distinct_defs,
+        ) {
             let name = self.type_name(inner);
             self.errors.push(
                 SemaError::new(
                     format!("`{kw} {name}` cannot store view type `{name}`"),
                     span,
                 )
-                .with_note("views are temporary borrows and cannot be stored in `ref` or `weak`")
                 .with_fix("use an owned type instead of a view"),
             );
-        } else if contains_capability(inner, &self.struct_defs, &self.enum_defs) {
+        } else if contains_capability(
+            inner,
+            &self.struct_defs,
+            &self.enum_defs,
+            &self.distinct_defs,
+        ) {
             self.errors.push(
                 SemaError::new(format!("`{kw}` cannot store a capability"), span)
                     .with_fix("pass capabilities explicitly as parameters"),
@@ -534,7 +600,6 @@ impl<'a> Checker<'a> {
                     ),
                     span,
                 )
-                .with_note("an `own` closure inside a `Lock` can capture this `ref` and keep it alive forever")
                 .with_fix("break the cycle with `weak` or store nodes in a `Pool`"),
             );
         } else {
@@ -577,20 +642,33 @@ pub(super) fn is_builtin_type_name(name: &str) -> bool {
     )
 }
 
-pub(super) fn contains_capability(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool {
+pub(super) fn contains_capability(
+    ty: &Type,
+    structs: &[HirStruct],
+    enums: &[HirEnum],
+    distincts: &[HirDistinct],
+) -> bool {
     let mut visited_structs = HashSet::new();
     let mut visited_enums = HashSet::new();
-    contains_capability_inner(ty, structs, enums, &mut visited_structs, &mut visited_enums)
+    contains_capability_inner(
+        ty,
+        structs,
+        enums,
+        distincts,
+        &mut visited_structs,
+        &mut visited_enums,
+    )
 }
 
 fn contains_capability_inner(
     ty: &Type,
     structs: &[HirStruct],
     enums: &[HirEnum],
+    distincts: &[HirDistinct],
     visited_structs: &mut HashSet<StructId>,
     visited_enums: &mut HashSet<EnumId>,
 ) -> bool {
-    match ty {
+    match ty.peel_alias() {
         Type::Cap(_) => true,
         Type::Array { elem, .. }
         | Type::View(elem)
@@ -599,12 +677,30 @@ fn contains_capability_inner(
         | Type::Weak(elem)
         | Type::Lock(elem)
         | Type::Atomic(elem)
-        | Type::Option(elem) => {
-            contains_capability_inner(elem, structs, enums, visited_structs, visited_enums)
-        }
+        | Type::Option(elem) => contains_capability_inner(
+            elem,
+            structs,
+            enums,
+            distincts,
+            visited_structs,
+            visited_enums,
+        ),
         Type::Result { ok, err } => {
-            contains_capability_inner(ok, structs, enums, visited_structs, visited_enums)
-                || contains_capability_inner(err, structs, enums, visited_structs, visited_enums)
+            contains_capability_inner(
+                ok,
+                structs,
+                enums,
+                distincts,
+                visited_structs,
+                visited_enums,
+            ) || contains_capability_inner(
+                err,
+                structs,
+                enums,
+                distincts,
+                visited_structs,
+                visited_enums,
+            )
         }
         Type::Struct(sid) => {
             if !visited_structs.insert(*sid) {
@@ -616,6 +712,7 @@ fn contains_capability_inner(
                         &f.ty,
                         structs,
                         enums,
+                        distincts,
                         visited_structs,
                         visited_enums,
                     )
@@ -633,6 +730,7 @@ fn contains_capability_inner(
                             &f.ty,
                             structs,
                             enums,
+                            distincts,
                             visited_structs,
                             visited_enums,
                         )
@@ -640,6 +738,16 @@ fn contains_capability_inner(
                 })
             })
         }
+        Type::Distinct(did) => distincts.get(did.0).is_some_and(|d| {
+            contains_capability_inner(
+                &d.repr_ty,
+                structs,
+                enums,
+                distincts,
+                visited_structs,
+                visited_enums,
+            )
+        }),
         _ => false,
     }
 }

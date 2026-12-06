@@ -1,5 +1,6 @@
-// trap: adv_p20_trap_test_assert_does_not_prove.pk:14
-// trap-contains: index out of bounds
+// spec: CHK-04, CNT-07
+// trap: adv_p20_trap_test_assert_does_not_prove.pk:15
+// trap-contains: is out of bounds for length
 fn unknown(n: int) -> int {
     mut h := w32(7)
     for k in 0..n {

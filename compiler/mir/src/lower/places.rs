@@ -8,14 +8,14 @@ use crate::ir::{
     Rvalue,
 };
 
-use super::{FnBuilder, lower_type};
+use super::FnBuilder;
 
 impl FnBuilder<'_, '_> {
     pub(super) fn lower_place(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Place {
         match &expr.kind {
             HirExprKind::Local(lid) => {
                 let (mir_id, is_deref) = self.hir_local_map[lid];
-                let ty = lower_type(&expr.ty);
+                let ty = self.lower_ty(&expr.ty);
                 if is_deref {
                     Place::deref(mir_id, ty)
                 } else {
@@ -25,11 +25,11 @@ impl FnBuilder<'_, '_> {
             HirExprKind::Global(gid) => Place {
                 base: PlaceBase::Global(*gid),
                 projections: Vec::new(),
-                ty: lower_type(&expr.ty),
+                ty: self.lower_ty(&expr.ty),
             },
             HirExprKind::RefDeref(inner) => {
                 let mut base = self.lower_as_addressable_place(inner, hir_fn);
-                let inner_ty = lower_type(&expr.ty);
+                let inner_ty = self.lower_ty(&expr.ty);
                 base.projections.push(Projection::RefDeref {
                     inner_ty: inner_ty.clone(),
                 });
@@ -78,7 +78,7 @@ impl FnBuilder<'_, '_> {
                     }
                     MirType::View { elem } => (IndexContainer::View, (**elem).clone()),
                     MirType::List { elem } => (IndexContainer::List, (**elem).clone()),
-                    _ => (IndexContainer::View, lower_type(&expr.ty)),
+                    _ => (IndexContainer::View, self.lower_ty(&expr.ty)),
                 };
                 let len_op = self.container_len_operand(&base, container);
                 self.emit_check(
@@ -113,7 +113,7 @@ impl FnBuilder<'_, '_> {
             }
             | HirExprKind::Index { .. } => self.lower_place(expr, hir_fn),
             _ => {
-                let ty = lower_type(&expr.ty);
+                let ty = self.lower_ty(&expr.ty);
                 let src_name = self.source_expr_for_span(expr.span);
                 let temp = self.alloc_temp_named(ty.clone(), src_name);
                 let place = Place::local(temp, ty);
@@ -175,7 +175,7 @@ impl FnBuilder<'_, '_> {
             }
             HirExprKind::Local(lid) => {
                 if let Some(&(mir_id, is_deref)) = self.hir_local_map.get(lid) {
-                    let base_ty = lower_type(&hir_fn.locals[lid.0].ty);
+                    let base_ty = self.lower_ty(&hir_fn.locals[lid.0].ty);
                     let p = if is_deref {
                         Place::deref(mir_id, base_ty)
                     } else {
@@ -319,6 +319,7 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
         HirExprKind::Unary { expr: inner, .. }
         | HirExprKind::Widen { expr: inner, .. }
         | HirExprKind::Convert { expr: inner, .. }
+        | HirExprKind::DistinctCast(inner)
         | HirExprKind::ArrayToView(inner)
         | HirExprKind::ListToView(inner)
         | HirExprKind::Ref(inner)
@@ -341,9 +342,9 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
                 || start.as_deref().is_some_and(expr_may_mutate)
                 || end.as_deref().is_some_and(expr_may_mutate)
         }
-        HirExprKind::ArrayLit(elems) | HirExprKind::EnumVariant { args: elems, .. } => {
-            elems.iter().any(expr_may_mutate)
-        }
+        HirExprKind::ArrayLit(elems)
+        | HirExprKind::ListLit { elems, .. }
+        | HirExprKind::EnumVariant { args: elems, .. } => elems.iter().any(expr_may_mutate),
         HirExprKind::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_may_mutate(e)),
         HirExprKind::StringInterp(parts) => parts.iter().any(|p| match p {
             HirStringPart::Expr(e) | HirStringPart::DebugExpr { expr: e, .. } => expr_may_mutate(e),

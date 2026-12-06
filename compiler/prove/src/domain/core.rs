@@ -97,10 +97,7 @@ impl CoreState {
         let explicit = self.diffs.get(&(x.clone(), y.clone())).copied();
         let ix = self.interval_of(x, env);
         let iy = self.interval_of(y, env);
-        let from_iv = ix
-            .hi
-            .zip(iy.lo)
-            .and_then(|(xh, yl)| xh.checked_sub(yl));
+        let from_iv = ix.hi.zip(iy.lo).and_then(|(xh, yl)| xh.checked_sub(yl));
         match (explicit, from_iv) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (Some(a), None) | (None, Some(a)) => Some(a),
@@ -128,7 +125,8 @@ impl CoreState {
         {
             return true;
         }
-        self.diseqs_sym.contains(&ordered_pair(x.clone(), y.clone()))
+        self.diseqs_sym
+            .contains(&ordered_pair(x.clone(), y.clone()))
     }
 
     /// Tightens `sym`'s interval by intersecting with `iv`, propagating along `diffs`.
@@ -232,7 +230,11 @@ impl CoreState {
         if x == y {
             return c >= 0;
         }
-        if c == 0 && self.diseqs_sym.contains(&ordered_pair(x.clone(), y.clone())) {
+        if c == 0
+            && self
+                .diseqs_sym
+                .contains(&ordered_pair(x.clone(), y.clone()))
+        {
             c = -1;
         }
         if let Some(&old) = self.diffs.get(&(x.clone(), y.clone()))
@@ -256,7 +258,11 @@ impl CoreState {
         if w.checked_add(rev).is_some_and(|sum| sum < 0) {
             return true;
         }
-        w == 0 && rev == 0 && self.diseqs_sym.contains(&ordered_pair(u.clone(), v.clone()))
+        w == 0
+            && rev == 0
+            && self
+                .diseqs_sym
+                .contains(&ordered_pair(u.clone(), v.clone()))
     }
 
     fn build_transitive_diff_edges(
@@ -268,7 +274,12 @@ impl CoreState {
         let mut incoming: Vec<(Sym, i128, u32)> = Vec::new();
         let mut outgoing: Vec<(Sym, i128, u32)> = Vec::new();
         for ((u, v), &w) in &self.diffs {
-            let l = self.prov.diff_line.get(&(u.clone(), v.clone())).copied().unwrap_or(0);
+            let l = self
+                .prov
+                .diff_line
+                .get(&(u.clone(), v.clone()))
+                .copied()
+                .unwrap_or(0);
             if v == x && u != y {
                 incoming.push((u.clone(), w, l));
             }
@@ -279,7 +290,9 @@ impl CoreState {
 
         let cur_l = self.prov.cur_line;
         let mut new_edges: Vec<(Sym, Sym, i128, u32)> = Vec::with_capacity(
-            1 + incoming.len() + outgoing.len() + incoming.len().saturating_mul(outgoing.len()).min(64),
+            1 + incoming.len()
+                + outgoing.len()
+                + incoming.len().saturating_mul(outgoing.len()).min(64),
         );
         new_edges.push((x.clone(), y.clone(), c, cur_l));
         for &(ref u, c1, l1) in &incoming {
@@ -332,7 +345,11 @@ impl CoreState {
                 }
                 continue;
             }
-            if w == 0 && self.diseqs_sym.contains(&ordered_pair(u.clone(), v.clone())) {
+            if w == 0
+                && self
+                    .diseqs_sym
+                    .contains(&ordered_pair(u.clone(), v.clone()))
+            {
                 w = -1;
             }
             if self.diff_contradicts_reverse(&u, &v, w) {
@@ -576,6 +593,8 @@ impl CoreState {
         self.prov.hi_line.retain(|s, _| !pred(s));
         self.prov.diff_line.retain(|(u, v), _| !pred(u) && !pred(v));
         self.prov.diseq_const_line.retain(|(s, _), _| !pred(s));
-        self.prov.diseq_sym_line.retain(|(a, b), _| !pred(a) && !pred(b));
+        self.prov
+            .diseq_sym_line
+            .retain(|(a, b), _| !pred(a) && !pred(b));
     }
 }

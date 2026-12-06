@@ -210,7 +210,6 @@ fn check_ghost_stmt_purity(
                         ),
                         effective_span(source, *stmt_span, *cur_line),
                     )
-                    .with_note("ghost values are erased when their `assert` is proved, so their initializer must be pure")
                     .with_fix(format!(
                         "keep `{}` pure, or move the impure operation into a separate statement",
                         loc.name
@@ -267,7 +266,6 @@ fn check_ghost_stmt_purity(
                         ),
                         effective_span(source, *stmt_span, *cur_line),
                     )
-                    .with_note("ghost values are erased when their `assert` is proved")
                     .with_fix("call a pure named function to compute the ghost value"),
                 );
             }
@@ -325,8 +323,9 @@ fn check_ghost_call_purity(
                 ),
                 effective_span(source, stmt_span, cur_line),
             )
-            .with_note("ghost values are erased when their `assert` is proved; functions touching globals, `mut` params, closures, or capabilities are impure")
-            .with_fix("call a pure function to compute the ghost value, or use its result in real code"),
+            .with_fix(
+                "call a pure function to compute the ghost value, or use its result in real code",
+            ),
         );
     }
 }
@@ -480,7 +479,10 @@ fn rvalue_is_impure(rv: &Rvalue) -> bool {
             | Rvalue::AtomicAdd { .. }
             | Rvalue::LockReplace { .. }
             | Rvalue::StdIntrinsic { .. }
-            | Rvalue::Format { kind: proto_mir::FormatKind::StreamWrite { .. }, .. }
+            | Rvalue::Format {
+                kind: proto_mir::FormatKind::StreamWrite { .. },
+                ..
+            }
     )
 }
 

@@ -1,15 +1,17 @@
 //! Expression lowering into operands, moves, and destination places.
 
-use proto_sema::hir::{HirExpr, HirExprKind, HirField, HirFn};
-use proto_sema::{BinaryOp, EnumId, IntKind, Span, StructId, UnaryOp};
+use proto_sema::hir::{
+    ConstValue, HirConst, HirExpr, HirExprKind, HirField, HirFn, HirRule, HirRuleKind,
+};
+use proto_sema::{BinaryOp, EnumId, IntKind, Span, StructId, Type, UnaryOp};
 
 use crate::ir::{
-    CheckFact, CheckKind, IndexContainer, LenContainer, MirLocalId, MirType, Operand, Place,
-    Rvalue, Terminator,
+    AssertOrigin, CheckFact, CheckKind, IndexContainer, LenContainer, MirLocalId, MirType, Operand,
+    Place, PlaceBase, Rvalue, Terminator,
 };
 
+use super::FnBuilder;
 use super::places::expr_may_mutate;
-use super::{FnBuilder, lower_type};
 
 impl FnBuilder<'_, '_> {
     pub(super) fn lower_expr_move(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Operand {
@@ -26,13 +28,14 @@ impl FnBuilder<'_, '_> {
             HirExprKind::BoolLit(b) => Operand::ConstBool(*b),
             HirExprKind::StringLit(s) => Operand::ConstString(s.clone()),
             HirExprKind::Const(cid) => Operand::ConstRef(*cid),
-            HirExprKind::FnRef(fid) => Operand::FnRef(*fid),
+            HirExprKind::FnRef(fid) => self.lower_fn_ref_operand(*fid),
             HirExprKind::Local(_) | HirExprKind::SelfRef => {
                 let p = self.lower_place(expr, hir_fn);
+                self.emit_dirty_struct_checks_for_place(&p, expr.span, hir_fn);
                 self.operand_for_move(p)
             }
             _ => {
-                let ty = lower_type(&expr.ty);
+                let ty = self.lower_ty(&expr.ty);
                 let src_name = self.source_expr_for_span(expr.span);
                 let temp = self.alloc_temp_named(ty.clone(), src_name);
                 let dest = Place::local(temp, ty);
@@ -56,12 +59,14 @@ impl FnBuilder<'_, '_> {
             HirExprKind::BoolLit(b) => Operand::ConstBool(*b),
             HirExprKind::StringLit(s) => Operand::ConstString(s.clone()),
             HirExprKind::Const(cid) => Operand::ConstRef(*cid),
-            HirExprKind::FnRef(fid) => Operand::FnRef(*fid),
+            HirExprKind::FnRef(fid) => self.lower_fn_ref_operand(*fid),
             HirExprKind::Local(_) | HirExprKind::SelfRef | HirExprKind::Global(_) => {
-                Operand::Copy(self.lower_place(expr, hir_fn))
+                let p = self.lower_place(expr, hir_fn);
+                self.emit_dirty_struct_checks_for_place(&p, expr.span, hir_fn);
+                Operand::Copy(p)
             }
             _ => {
-                let ty = lower_type(&expr.ty);
+                let ty = self.lower_ty(&expr.ty);
                 let src_name = self.source_expr_for_span(expr.span);
                 let temp = self.alloc_temp_named(ty.clone(), src_name);
                 let dest = Place::local(temp, ty);
@@ -94,21 +99,14 @@ impl FnBuilder<'_, '_> {
             HirExprKind::Unary { op, expr: inner } => {
                 self.lower_unary_expr(*op, inner, expr, dest, hir_fn);
             }
-            HirExprKind::Binary {
-                op: BinaryOp::And,
-                lhs,
-                rhs,
-            } => self.lower_short_circuit_and(lhs, rhs, dest, hir_fn),
-            HirExprKind::Binary {
-                op: BinaryOp::Or,
-                lhs,
-                rhs,
-            } => self.lower_short_circuit_or(lhs, rhs, dest, hir_fn),
-            HirExprKind::Binary { op, lhs, rhs } => {
-                self.lower_binary_expr(*op, lhs, rhs, expr.span, dest, hir_fn);
-            }
+            HirExprKind::Binary { op, lhs, rhs } => match op {
+                BinaryOp::And => self.lower_short_circuit_and(lhs, rhs, dest, hir_fn),
+                BinaryOp::Or => self.lower_short_circuit_or(lhs, rhs, dest, hir_fn),
+                _ => self.lower_binary_expr(*op, lhs, rhs, expr, dest, hir_fn),
+            },
             HirExprKind::Widen { .. }
             | HirExprKind::Convert { .. }
+            | HirExprKind::DistinctCast(_)
             | HirExprKind::ArrayToView(_)
             | HirExprKind::ListToView(_)
             | HirExprKind::ListZero { .. } => self.lower_conversion_expr(expr, dest, hir_fn),
@@ -145,6 +143,7 @@ impl FnBuilder<'_, '_> {
                 args,
             } => self.lower_method_call_into(dest, receiver, *method, args, expr.span, hir_fn),
             HirExprKind::ArrayLit(_)
+            | HirExprKind::ListLit { .. }
             | HirExprKind::ArrayZero { .. }
             | HirExprKind::StructLit { .. }
             | HirExprKind::EnumVariant { .. }
@@ -154,10 +153,16 @@ impl FnBuilder<'_, '_> {
             | HirExprKind::ResultErr(_) => self.lower_aggregate_expr(expr, dest, hir_fn),
             HirExprKind::If(ie) => self.lower_if_expr(ie, dest, hir_fn),
             HirExprKind::Switch(sw) => {
-                let opt_dest = if dest.ty == MirType::Void { None } else { Some(dest) };
+                let opt_dest = if dest.ty == MirType::Void {
+                    None
+                } else {
+                    Some(dest)
+                };
                 self.lower_switch(sw, opt_dest, hir_fn);
             }
-            HirExprKind::Try { expr: inner, kind } => self.lower_try_expr(inner, kind, dest, hir_fn),
+            HirExprKind::Try { expr: inner, kind } => {
+                self.lower_try_expr(inner, kind, dest, hir_fn)
+            }
             HirExprKind::Or {
                 expr: inner,
                 fallback,
@@ -182,7 +187,7 @@ impl FnBuilder<'_, '_> {
     fn lower_leaf_or_field_expr(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
         match &expr.kind {
             HirExprKind::IntLit(v) => {
-                let k = expr.ty.as_int().unwrap_or(IntKind::Int);
+                let k = self.lower_ty(&expr.ty).as_int().unwrap_or(IntKind::Int);
                 self.emit_assign(dest, Rvalue::Use(Operand::ConstInt(*v, k)));
             }
             HirExprKind::BoolLit(b) => {
@@ -195,7 +200,8 @@ impl FnBuilder<'_, '_> {
                 self.emit_assign(dest, Rvalue::Use(Operand::ConstRef(*cid)));
             }
             HirExprKind::FnRef(fid) => {
-                self.emit_assign(dest, Rvalue::Use(Operand::FnRef(*fid)));
+                let op = self.lower_fn_ref_operand(*fid);
+                self.emit_assign(dest, Rvalue::Use(op));
             }
             HirExprKind::Local(_)
             | HirExprKind::SelfRef
@@ -207,29 +213,14 @@ impl FnBuilder<'_, '_> {
                 ..
             } => {
                 let src = self.lower_place(expr, hir_fn);
-                let op = self.operand_for_move(src.clone());
+                self.emit_dirty_struct_checks_for_place(&src, expr.span, hir_fn);
+                let op = self.operand_for_move(src);
                 self.emit_assign(dest.clone(), Rvalue::Use(op));
                 if let HirExprKind::Index { object, .. } = &expr.kind
                     && let Some(erule) = self.expr_elem_rule(object, hir_fn)
                 {
                     let dty = dest.ty.clone();
                     self.emit_elem_rule_assume(Operand::Copy(dest), &dty, &erule, hir_fn);
-                } else if !self.in_contract_emit
-                    && let HirExprKind::Field {
-                        object,
-                        field: HirField::StructField(_),
-                    } = &expr.kind
-                    && let proto_sema::Type::Struct(sid) = object.ty
-                    && self.hir_mod.structs.get(sid.0).is_some_and(|s| s.has_rules)
-                    && !(matches!(object.kind, HirExprKind::SelfRef)
-                        && hir_fn.owner == Some(proto_sema::TypeOwner::Struct(sid))
-                        && hir_fn.vis == proto_sema::Visibility::Private
-                        && hir_fn.receiver.is_some_and(|r| r.mutable))
-                {
-                    let mut obj_place = src;
-                    let _ = obj_place.projections.pop();
-                    obj_place.ty = MirType::Struct(sid);
-                    self.emit_struct_field_assumes(sid, &obj_place, hir_fn);
                 }
             }
             HirExprKind::Field {
@@ -258,7 +249,7 @@ impl FnBuilder<'_, '_> {
         hir_fn: &HirFn,
     ) {
         let operand = self.lower_expr_operand(inner, hir_fn);
-        let ty = lower_type(&expr.ty);
+        let ty = self.lower_ty(&expr.ty);
         if op == UnaryOp::Neg
             && let Some(k) = ty.as_int()
             && !k.is_wrapping()
@@ -272,7 +263,23 @@ impl FnBuilder<'_, '_> {
                 },
             );
         }
-        self.emit_assign(dest, Rvalue::Unary { op, operand, ty });
+        if let Some((dname, rule)) = self.distinct_rule_for_ty(&expr.ty) {
+            self.assign_and_check_subset_rule(
+                dest,
+                Rvalue::Unary {
+                    op,
+                    operand,
+                    ty: ty.clone(),
+                },
+                &ty,
+                &dname,
+                &rule,
+                expr.span,
+                hir_fn,
+            );
+        } else {
+            self.emit_assign(dest, Rvalue::Unary { op, operand, ty });
+        }
     }
 
     fn lower_short_circuit_and(
@@ -292,6 +299,7 @@ impl FnBuilder<'_, '_> {
         self.terminate_branch(lhs_op, rhs_bb, false_bb);
 
         self.switch_to(rhs_bb);
+        let pre_rhs_dirty = self.dirty_structs.clone();
         let rhs_op = self.lower_expr_operand(rhs, hir_fn);
         if !self.terminated {
             self.emit_assign(dest.clone(), Rvalue::Use(rhs_op));
@@ -303,6 +311,7 @@ impl FnBuilder<'_, '_> {
         self.terminate(Terminator::Goto(join_bb));
 
         self.switch_to(join_bb);
+        Self::merge_dirty_structs(&mut self.dirty_structs, &pre_rhs_dirty);
     }
 
     fn lower_short_circuit_or(
@@ -326,6 +335,7 @@ impl FnBuilder<'_, '_> {
         self.terminate(Terminator::Goto(join_bb));
 
         self.switch_to(rhs_bb);
+        let pre_rhs_dirty = self.dirty_structs.clone();
         let rhs_op = self.lower_expr_operand(rhs, hir_fn);
         if !self.terminated {
             self.emit_assign(dest, Rvalue::Use(rhs_op));
@@ -333,6 +343,7 @@ impl FnBuilder<'_, '_> {
         }
 
         self.switch_to(join_bb);
+        Self::merge_dirty_structs(&mut self.dirty_structs, &pre_rhs_dirty);
     }
 
     fn lower_binary_expr(
@@ -340,13 +351,14 @@ impl FnBuilder<'_, '_> {
         op: BinaryOp,
         lhs: &HirExpr,
         rhs: &HirExpr,
-        span: Span,
+        expr: &HirExpr,
         dest: Place,
         hir_fn: &HirFn,
     ) {
+        let span = expr.span;
         let is_cmp_borrow = matches!(op, BinaryOp::Eq | BinaryOp::NotEq);
         let lower_side = |b: &mut Self, e: &HirExpr| -> Operand {
-            let ty = lower_type(&e.ty);
+            let ty = b.lower_ty(&e.ty);
             if is_cmp_borrow
                 && !ty.is_copy(b.structs, b.enums)
                 && super::calls::is_borrowable_place_expr(e)
@@ -369,8 +381,41 @@ impl FnBuilder<'_, '_> {
         if self.terminated {
             return;
         }
-        let operand_ty = lower_type(&lhs.ty);
-        self.emit_checked_binary(dest, op, lhs_op, rhs_op, operand_ty, span);
+        let operand_ty = self.lower_ty(&lhs.ty);
+        if let Some((dname, rule)) = self.distinct_rule_for_ty(&expr.ty) {
+            let dest_is_plain_local =
+                dest.projections.is_empty() && matches!(dest.base, PlaceBase::Local(_));
+            let res_ty = self.lower_ty(&expr.ty);
+            let check_place = if dest_is_plain_local {
+                self.emit_checked_binary(dest.clone(), op, lhs_op, rhs_op, operand_ty, span);
+                dest.clone()
+            } else {
+                let tmp = self.alloc_temp(res_ty.clone());
+                let tp = Place::local(tmp, res_ty.clone());
+                self.emit_checked_binary(tp.clone(), op, lhs_op, rhs_op, operand_ty, span);
+                tp
+            };
+            if !self.terminated {
+                let val_op = Operand::Copy(check_place.clone());
+                let msg = self.build_rule_message(&dname, val_op.clone(), &res_ty, &rule, hir_fn);
+                self.emit_rule_check(
+                    val_op,
+                    &res_ty,
+                    &rule,
+                    msg,
+                    AssertOrigin::Body,
+                    false,
+                    false,
+                    span,
+                    hir_fn,
+                );
+                if !dest_is_plain_local && !self.terminated {
+                    self.emit_assign(dest, Rvalue::Use(Operand::Copy(check_place)));
+                }
+            }
+        } else {
+            self.emit_checked_binary(dest, op, lhs_op, rhs_op, operand_ty, span);
+        }
     }
 
     fn lower_conversion_expr(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
@@ -394,27 +439,20 @@ impl FnBuilder<'_, '_> {
                 expr: inner,
                 from,
                 to,
+                rule,
             } => {
-                let operand = self.lower_expr_operand(inner, hir_fn);
-                if from.needs_runtime_conv_check(*to) {
-                    self.emit_check(
-                        CheckKind::ConvRange,
-                        expr.span,
-                        CheckFact::InIntRange {
-                            value: operand.clone(),
-                            from: *from,
-                            to: *to,
-                        },
-                    );
-                }
-                self.emit_assign(
+                self.lower_convert_into(
+                    inner,
+                    *from,
+                    *to,
+                    rule.as_deref(),
                     dest,
-                    Rvalue::Convert {
-                        operand,
-                        from: *from,
-                        to: *to,
-                    },
+                    expr.span,
+                    hir_fn,
                 );
+            }
+            HirExprKind::DistinctCast(inner) => {
+                self.lower_expr_into(inner, dest, hir_fn);
             }
             HirExprKind::ArrayToView(inner) => {
                 let place = self.lower_as_addressable_place(inner, hir_fn);
@@ -422,12 +460,20 @@ impl FnBuilder<'_, '_> {
                     MirType::Array { len, elem } => (*len, (**elem).clone()),
                     _ => (0, MirType::Int(IntKind::Int)),
                 };
-                self.emit_assign(dest, Rvalue::ArrayToView { place, len, elem_ty });
+                self.emit_assign(
+                    dest,
+                    Rvalue::ArrayToView {
+                        place,
+                        len,
+                        elem_ty,
+                    },
+                );
             }
             HirExprKind::ListToView(inner) => {
                 let place = self.lower_as_addressable_place(inner, hir_fn);
                 let elem_ty = match &place.ty {
                     MirType::List { elem } => (**elem).clone(),
+                    MirType::String => MirType::Int(IntKind::U8),
                     _ => MirType::Int(IntKind::Int),
                 };
                 self.emit_assign(dest, Rvalue::ListToView { place, elem_ty });
@@ -435,7 +481,7 @@ impl FnBuilder<'_, '_> {
             HirExprKind::ListZero { elem, .. } => self.emit_assign(
                 dest,
                 Rvalue::ListZero {
-                    elem_ty: lower_type(elem),
+                    elem_ty: self.lower_ty(elem),
                 },
             ),
             _ => unreachable!("unexpected expr kind in lower_conversion_expr"),
@@ -445,14 +491,14 @@ impl FnBuilder<'_, '_> {
     fn lower_handle_alloc_expr(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
         match &expr.kind {
             HirExprKind::Ref(inner) => {
-                let inner_ty = lower_type(&inner.ty);
+                let inner_ty = self.lower_ty(&inner.ty);
                 let value = self.lower_expr_move(inner, hir_fn);
                 if !self.terminated {
                     self.emit_assign(dest, Rvalue::RefNew { inner_ty, value });
                 }
             }
             HirExprKind::RefTryNew(inner) => {
-                let inner_ty = lower_type(&inner.ty);
+                let inner_ty = self.lower_ty(&inner.ty);
                 let err_enum = match &dest.ty {
                     MirType::Result { err, .. } => match err.as_ref() {
                         MirType::Enum(eid) => *eid,
@@ -481,7 +527,7 @@ impl FnBuilder<'_, '_> {
                 self.emit_assign(dest, Rvalue::WeakNew { place, inner_ty });
             }
             HirExprKind::RefSame { lhs, rhs } => {
-                let inner_ty = match lower_type(&lhs.ty) {
+                let inner_ty = match self.lower_ty(&lhs.ty) {
                     MirType::Ref { inner } => *inner,
                     other => other,
                 };
@@ -499,14 +545,14 @@ impl FnBuilder<'_, '_> {
                 }
             }
             HirExprKind::AtomicNew(inner) => {
-                let inner_ty = lower_type(&inner.ty);
+                let inner_ty = self.lower_ty(&inner.ty);
                 let value = self.lower_expr_operand(inner, hir_fn);
                 if !self.terminated {
                     self.emit_assign(dest, Rvalue::AtomicNew { inner_ty, value });
                 }
             }
             HirExprKind::LockNew(inner) => {
-                let inner_ty = lower_type(&inner.ty);
+                let inner_ty = self.lower_ty(&inner.ty);
                 let value = self.lower_expr_move(inner, hir_fn);
                 if !self.terminated {
                     self.emit_assign(dest, Rvalue::LockNew { inner_ty, value });
@@ -519,12 +565,15 @@ impl FnBuilder<'_, '_> {
     fn lower_aggregate_expr(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
         match &expr.kind {
             HirExprKind::ArrayLit(elems) => self.lower_array_lit(elems, dest, hir_fn),
+            HirExprKind::ListLit { elems, fallible } => {
+                self.lower_list_lit(elems, *fallible, dest, hir_fn);
+            }
             HirExprKind::ArrayZero {
                 len,
                 elem,
                 elem_rule,
             } => {
-                let elem_ty = lower_type(elem);
+                let elem_ty = self.lower_ty(elem);
                 if let Some(erule) = elem_rule
                     && *len > 0
                     && let Some(k) = elem_ty.as_int()
@@ -659,6 +708,50 @@ impl FnBuilder<'_, '_> {
         );
     }
 
+    fn lower_list_lit(&mut self, elems: &[HirExpr], fallible: bool, dest: Place, hir_fn: &HirFn) {
+        let (elem_ty, err_enum) = match &dest.ty {
+            MirType::List { elem } => ((**elem).clone(), None),
+            MirType::Result { ok, err } => {
+                let elem = match ok.as_ref() {
+                    MirType::List { elem } => (**elem).clone(),
+                    _ => MirType::Int(IntKind::Int),
+                };
+                let eid = match err.as_ref() {
+                    MirType::Enum(eid) => Some(*eid),
+                    _ => None,
+                };
+                (elem, eid)
+            }
+            _ => (MirType::Int(IntKind::Int), None),
+        };
+        let mut lowered = Vec::with_capacity(elems.len());
+        for (i, e) in elems.iter().enumerate() {
+            let op = self.lower_expr_move(e, hir_fn);
+            if self.terminated {
+                return;
+            }
+            let op = if elems[i + 1..].iter().any(expr_may_mutate) {
+                self.snapshot_operand_if_mutable_place(op)
+            } else {
+                op
+            };
+            lowered.push(op);
+        }
+        let rv = if fallible {
+            Rvalue::TryListLit {
+                elem_ty,
+                elems: lowered,
+                err_enum: err_enum.unwrap_or(proto_sema::EnumId(0)),
+            }
+        } else {
+            Rvalue::ListLit {
+                elem_ty,
+                elems: lowered,
+            }
+        };
+        self.emit_assign(dest, rv);
+    }
+
     fn lower_struct_lit(
         &mut self,
         struct_id: StructId,
@@ -722,4 +815,189 @@ impl FnBuilder<'_, '_> {
             },
         );
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_convert_into(
+        &mut self,
+        inner: &HirExpr,
+        from: IntKind,
+        to: IntKind,
+        rule: Option<&(String, HirRule)>,
+        dest: Place,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        let operand = self.lower_expr_operand(inner, hir_fn);
+        if self.terminated {
+            return;
+        }
+        let Some((type_name, rule)) = rule else {
+            if from.needs_runtime_conv_check(to) {
+                self.emit_check(
+                    CheckKind::ConvRange,
+                    span,
+                    CheckFact::InIntRange {
+                        value: operand.clone(),
+                        from,
+                        to,
+                    },
+                );
+            }
+            self.emit_assign(dest, Rvalue::Convert { operand, from, to });
+            return;
+        };
+
+        let to_ty = MirType::Int(to);
+
+        // Same type or lossless widen: convert first (no ConvRange needed), then check the rule.
+        if from == to || from.can_widen_to(to) {
+            let rv = if from == to {
+                Rvalue::Use(operand)
+            } else {
+                Rvalue::Widen { operand, from, to }
+            };
+            self.assign_and_check_subset_rule(dest, rv, &to_ty, type_name, rule, span, hir_fn);
+            return;
+        }
+
+        // Narrowing/cross-sign non-wrapping conversion with a constant range rule whose endpoints
+        // fit in `from`: check the rule in `from` first so `ConvRange` is automatically proved
+        // away and out-of-range values trap with `rule failed: ...`.
+        if !to.is_wrapping()
+            && let Some(adapted) = adapt_const_range_rule(rule, from, &self.hir_mod.consts)
+        {
+            let from_ty = MirType::Int(from);
+            let msg =
+                self.build_rule_message(type_name, operand.clone(), &from_ty, &adapted, hir_fn);
+            self.emit_rule_check(
+                operand.clone(),
+                &from_ty,
+                &adapted,
+                msg,
+                AssertOrigin::Body,
+                false,
+                false,
+                span,
+                hir_fn,
+            );
+            if self.terminated {
+                return;
+            }
+            if from.needs_runtime_conv_check(to) {
+                self.emit_check(
+                    CheckKind::ConvRange,
+                    span,
+                    CheckFact::InIntRange {
+                        value: operand.clone(),
+                        from,
+                        to,
+                    },
+                );
+            }
+            self.emit_assign(dest, Rvalue::Convert { operand, from, to });
+            return;
+        }
+
+        // Fallback (wrapping target, one-sided comparison rule, or range endpoints outside `from`).
+        if from.needs_runtime_conv_check(to) {
+            self.emit_check(
+                CheckKind::ConvRange,
+                span,
+                CheckFact::InIntRange {
+                    value: operand.clone(),
+                    from,
+                    to,
+                },
+            );
+        }
+        self.assign_and_check_subset_rule(
+            dest,
+            Rvalue::Convert { operand, from, to },
+            &to_ty,
+            type_name,
+            rule,
+            span,
+            hir_fn,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assign_and_check_subset_rule(
+        &mut self,
+        dest: Place,
+        rv: Rvalue,
+        to_ty: &MirType,
+        type_name: &str,
+        rule: &HirRule,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        let dest_is_plain_local =
+            dest.projections.is_empty() && matches!(dest.base, PlaceBase::Local(_));
+        let check_place = if dest_is_plain_local {
+            self.emit_assign(dest.clone(), rv);
+            dest.clone()
+        } else {
+            let tmp = self.alloc_temp(to_ty.clone());
+            let tp = Place::local(tmp, to_ty.clone());
+            self.emit_assign(tp.clone(), rv);
+            tp
+        };
+        let val_op = Operand::Copy(check_place.clone());
+        let msg = self.build_rule_message(type_name, val_op.clone(), to_ty, rule, hir_fn);
+        self.emit_rule_check(
+            val_op,
+            to_ty,
+            rule,
+            msg,
+            AssertOrigin::Body,
+            false,
+            false,
+            span,
+            hir_fn,
+        );
+        if !dest_is_plain_local && !self.terminated {
+            self.emit_assign(dest, Rvalue::Use(Operand::Copy(check_place)));
+        }
+    }
+}
+
+fn eval_hir_const_int_simple(expr: &HirExpr, consts: &[HirConst]) -> Option<i128> {
+    match &expr.kind {
+        HirExprKind::IntLit(v) => Some(*v),
+        HirExprKind::Const(cid) => match consts.get(cid.0).and_then(|c| c.const_val.as_ref()) {
+            Some(ConstValue::Int(v)) => Some(*v),
+            _ => None,
+        },
+        HirExprKind::Widen { expr: inner, .. } => eval_hir_const_int_simple(inner, consts),
+        _ => None,
+    }
+}
+
+fn adapt_const_range_rule(rule: &HirRule, from: IntKind, consts: &[HirConst]) -> Option<HirRule> {
+    let HirRuleKind::Range { lo, hi, inclusive } = &rule.kind else {
+        return None;
+    };
+    let lo_v = eval_hir_const_int_simple(lo, consts)?;
+    let hi_v = eval_hir_const_int_simple(hi, consts)?;
+    if !from.fits_i128(lo_v) || !from.fits_i128(hi_v) {
+        return None;
+    }
+    Some(HirRule {
+        kind: HirRuleKind::Range {
+            lo: Box::new(HirExpr {
+                kind: HirExprKind::IntLit(lo_v),
+                ty: Type::Int(from),
+                span: lo.span,
+            }),
+            hi: Box::new(HirExpr {
+                kind: HirExprKind::IntLit(hi_v),
+                ty: Type::Int(from),
+                span: hi.span,
+            }),
+            inclusive: *inclusive,
+        },
+        text: rule.text.clone(),
+        span: rule.span,
+    })
 }

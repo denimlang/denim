@@ -1,3 +1,4 @@
+// spec: EXP-05, EXP-06
 // expect: sum=300 hold=4660 wide=2147483747 narrow=200
 fn sum_bytes(a: u8, b: u8) -> int {
     return a + b

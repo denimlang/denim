@@ -84,7 +84,8 @@ pub fn read_lockfile(path: &Path) -> Option<Lockfile> {
 
 /// Parses `package.lock` TOML text into a [`Lockfile`].
 pub fn parse_lockfile(source: &str) -> Result<Lockfile, String> {
-    let table: toml::Table = toml::from_str(source).map_err(|e| format!("invalid lockfile: {e}"))?;
+    let table: toml::Table =
+        toml::from_str(source).map_err(|e| format!("invalid lockfile: {e}"))?;
     let toolchain = table
         .get("toolchain")
         .and_then(toml::Value::as_str)

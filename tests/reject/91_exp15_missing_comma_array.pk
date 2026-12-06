@@ -1,4 +1,5 @@
-// error-line: 6
+// spec: EXP-15
+// error-line: 7
 // error-contains: missing `,` between array elements
 fn main() {
     xs := [

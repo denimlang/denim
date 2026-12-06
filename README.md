@@ -42,7 +42,7 @@ Structs hold only data; methods live beside them in `impl`. `mut` marks anything
 
 ```rust
 fn heal(mut p: Player, amount: int) {
-    p.hp = min(p.hp + amount, p.max_hp)
+    p.hp = math.min(p.hp + amount, p.max_hp)
 }
 
 for mut p in game.players {
@@ -53,6 +53,8 @@ for mut p in game.players {
 Mutation appears in both the signature and the call site, so every change is visible where it happens.
 
 ```rust
+use std.fs
+
 pub fn load_settings(path: string) -> Result[Settings, IoError] {
     text := fs.read(path)?        // return error on failure
     return parse_settings(text)
@@ -65,7 +67,7 @@ No hidden exceptions: fallible functions return `Result`, `?` propagates errors,
 
 ```rust
 fn clamp(x: int, lo: int, hi: int >= lo) -> int in lo..=hi {
-    return min(max(x, lo), hi)
+    return if x < lo then lo else if x > hi then hi else x
 }
 
 type Percent = int in 0..=100

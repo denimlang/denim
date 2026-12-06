@@ -28,7 +28,10 @@ pub(super) enum Overlap {
     Disjoint,
     Same,
     /// Diverge at an index projection on the same container (`a[i]` vs `a[j]`).
-    IndexedPair { lhs: Operand, rhs: Operand },
+    IndexedPair {
+        lhs: Operand,
+        rhs: Operand,
+    },
 }
 
 /// Maps local IDs holding mutating borrowing closures to the outer places they mutate.
@@ -377,12 +380,17 @@ pub(super) fn check_pair_conflict(ctx: &mut VerifyCtx<'_>, a: &Access, b: &Acces
                 };
             let mut err = CheckError::new(msg, primary.span)
                 .with_label(primary_label)
-                .with_note("one writer per place keeps views and references valid")
                 .with_fix("copy what you need into a local first, or pass two different places");
             if secondary.span != primary.span {
                 err = err.with_secondary(secondary.span, secondary_label);
             }
-            push_unique(ctx.errors, ctx.reported, primary.line, format!("alias_call_{name}"), err);
+            push_unique(
+                ctx.errors,
+                ctx.reported,
+                primary.line,
+                format!("alias_call_{name}"),
+                err,
+            );
         }
         Overlap::IndexedPair { lhs, rhs } => {
             if operands_statically_equal(ctx.func, &lhs, &rhs) {
@@ -410,6 +418,7 @@ pub(super) fn check_pair_conflict(ctx: &mut VerifyCtx<'_>, a: &Access, b: &Acces
                     line: a.line,
                     fact: Box::new(CheckFact::NotEqual { lhs, rhs }),
                     proved: false,
+                    certified: false,
                 });
             }
         }
@@ -434,19 +443,14 @@ pub(super) fn places_overlap(_func: &MirFn, a: &Place, b: &Place) -> Overlap {
     let mut dynamic_pair: Option<(Operand, Operand)> = None;
     for i in 0..min_len {
         match (&a.projections[i], &b.projections[i]) {
-            (
-                Projection::Field { field_idx: fa, .. },
-                Projection::Field { field_idx: fb, .. },
-            ) if fa != fb => return Overlap::Disjoint,
-            (
-                Projection::Field { .. },
-                Projection::Field { .. },
-            )
+            (Projection::Field { field_idx: fa, .. }, Projection::Field { field_idx: fb, .. })
+                if fa != fb =>
+            {
+                return Overlap::Disjoint;
+            }
+            (Projection::Field { .. }, Projection::Field { .. })
             | (Projection::RefDeref { .. }, Projection::RefDeref { .. }) => {}
-            (
-                Projection::Index { index: ia, .. },
-                Projection::Index { index: ib, .. },
-            ) => {
+            (Projection::Index { index: ia, .. }, Projection::Index { index: ib, .. }) => {
                 if let (Operand::ConstInt(ca, _), Operand::ConstInt(cb, _)) = (ia, ib) {
                     if ca != cb {
                         return Overlap::Disjoint;

@@ -1,4 +1,5 @@
-// error-line: 5
+// spec: EXP-14
+// error-line: 6
 // error-contains: closure changes captured variable `n` and must be marked `mut`
 fn make_counter(start: int) -> mut fn() -> int {
     mut n := start

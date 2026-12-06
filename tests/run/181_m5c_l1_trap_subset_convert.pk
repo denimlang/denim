@@ -1,0 +1,16 @@
+// spec: CHK-09, CNT-02, TYP-19
+// trap: 181_m5c_l1_trap_subset_convert.pk:9
+// trap-contains: rule failed: Digit in 0..=9
+use std.os
+
+type Digit = u8 in 0..=9
+
+fn make_digit(x: int) -> u8 {
+    return Digit(x)
+}
+
+fn main() {
+    n := os.args().len + 10
+    d := make_digit(n)
+    print("{d}")
+}

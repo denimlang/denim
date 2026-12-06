@@ -10,12 +10,12 @@ use proto_mir::{
 use crate::{CheckError, push_unique};
 
 use super::borrows::{
-    Access, check_call_aliasing_and_uses, check_pair_conflict, operand_place, places_overlap,
-    Overlap,
+    Access, Overlap, check_call_aliasing_and_uses, check_pair_conflict, operand_place,
+    places_overlap,
 };
 use super::diag::{
     check_loans_for_access, describe_loan_holder, describe_loan_secondary, find_conflicting_loan,
-    loan_conflict_fix, place_display, report_use_after_move,
+    loan_conflict_fix, place_display, report_moved_twice_in_call, report_use_after_move,
 };
 use super::{ActiveLoan, FlowState, MoveInfo, Pos, clear_moved_if_plain_local};
 
@@ -25,6 +25,8 @@ pub(super) struct VerifyCtx<'a> {
     pub closure_mut_captures: &'a HashMap<MirLocalId, Vec<Place>>,
     pub place_borrows: &'a HashMap<MirLocalId, Vec<Place>>,
     pub state: &'a mut FlowState,
+    pub moved_in_stmt: HashSet<MirLocalId>,
+    pub stmt_is_call: bool,
     pub reported: &'a mut HashSet<(u32, String)>,
     pub errors: &'a mut Vec<CheckError>,
     pub chk08_out: &'a mut Vec<MirStmt>,
@@ -64,7 +66,17 @@ pub(super) fn verify_and_step_stmt(
             arg_spans,
             arg_modes,
             ..
-        } => verify_call_indirect(ctx, dest.as_ref(), callee, args, arg_spans, arg_modes, pos, span, line),
+        } => verify_call_indirect(
+            ctx,
+            dest.as_ref(),
+            callee,
+            args,
+            arg_spans,
+            arg_modes,
+            pos,
+            span,
+            line,
+        ),
         MirStmt::ListPush { place, value, .. } => {
             check_place_access(ctx, place, true, pos, span, line);
             check_operand_use(ctx, value, pos, span, line);
@@ -258,7 +270,9 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
             move_out: true,
             ..
         } => check_operand_use(ctx, &Operand::Move(place.clone()), pos, span, line),
-        Rvalue::AddrOfPayload { place, .. } => check_place_access(ctx, place, true, pos, span, line),
+        Rvalue::AddrOfPayload { place, .. } => {
+            check_place_access(ctx, place, true, pos, span, line)
+        }
         Rvalue::ArrayToView { place, .. }
         | Rvalue::ListToView { place, .. }
         | Rvalue::ReadTag(place)
@@ -296,6 +310,8 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         }
         Rvalue::EnumLit { args, .. }
         | Rvalue::ArrayLit { elems: args, .. }
+        | Rvalue::ListLit { elems: args, .. }
+        | Rvalue::TryListLit { elems: args, .. }
         | Rvalue::StdIntrinsic { args, .. } => {
             for op in args {
                 check_operand_use(ctx, op, pos, span, line);
@@ -312,7 +328,9 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
                 }
             }
         }
-        Rvalue::Format { .. } => rv.visit_format_operands(|op| check_operand_use(ctx, op, pos, span, line)),
+        Rvalue::Format { .. } => {
+            rv.visit_format_operands(|op| check_operand_use(ctx, op, pos, span, line))
+        }
         Rvalue::ListPop { .. }
         | Rvalue::ArrayZero { .. }
         | Rvalue::ListZero { .. }
@@ -331,10 +349,14 @@ fn check_fact_uses(ctx: &mut VerifyCtx<'_>, fact: &CheckFact, pos: Pos, span: Sp
             check_operand_use(ctx, rhs, pos, span, line);
         }
         CheckFact::NegNoOverflow { operand, .. }
-        | CheckFact::NonZero { divisor: operand, .. }
+        | CheckFact::NonZero {
+            divisor: operand, ..
+        }
         | CheckFact::ShiftInRange { shift: operand, .. }
         | CheckFact::InIntRange { value: operand, .. }
-        | CheckFact::Assert { cond: operand, .. } => check_operand_use(ctx, operand, pos, span, line),
+        | CheckFact::Assert { cond: operand, .. } => {
+            check_operand_use(ctx, operand, pos, span, line)
+        }
         CheckFact::InBounds { index, len } => {
             check_operand_use(ctx, index, pos, span, line);
             check_operand_use(ctx, len, pos, span, line);
@@ -376,12 +398,22 @@ pub(super) fn check_operand_use(
 }
 
 fn check_move_place(ctx: &mut VerifyCtx<'_>, p: &Place, pos: Pos, span: Span, line: u32) {
+    if p.projections.is_empty()
+        && let PlaceBase::Local(id) = p.base
+        && !ctx.mir.is_copy_type(&p.ty)
+        && ctx.moved_in_stmt.contains(&id)
+    {
+        report_moved_twice_in_call(ctx, &ctx.func.locals[id.0].name, span, line);
+        return;
+    }
     check_place_access(ctx, p, false, pos, span, line);
     if ctx.mir.is_copy_type(&p.ty) {
         return;
     }
     match p.base {
-        PlaceBase::Local(id) if p.projections.is_empty() => check_move_local(ctx, id, p, pos, span, line),
+        PlaceBase::Local(id) if p.projections.is_empty() => {
+            check_move_local(ctx, id, p, pos, span, line)
+        }
         PlaceBase::Deref(id) => {
             let loc = &ctx.func.locals[id.0];
             let (msg, fix) = if loc.is_temp {
@@ -467,9 +499,15 @@ fn check_move_local(
             ctx.reported,
             line,
             format!("move_borrowed_param_{}", loc.name),
-            CheckError::new(format!("cannot move out of borrowed parameter `{}`", loc.name), span)
-                .with_secondary(loc.decl_span, "parameter is borrowed (not `own`) here")
-                .with_fix(format!("mark the parameter `own {}` or call `{}.clone()`", loc.name, loc.name)),
+            CheckError::new(
+                format!("cannot move out of borrowed parameter `{}`", loc.name),
+                span,
+            )
+            .with_secondary(loc.decl_span, "parameter is borrowed (not `own`) here")
+            .with_fix(format!(
+                "mark the parameter `own {}` or call `{}.clone()`",
+                loc.name, loc.name
+            )),
         );
         return;
     }
@@ -479,13 +517,20 @@ fn check_move_local(
             ctx.reported,
             line,
             format!("move_borrowed_binding_{}", loc.name),
-            CheckError::new(format!("cannot move out of borrowed binding `{}`", loc.name), span)
-                .with_secondary(loc.decl_span, "borrowed here")
-                .with_fix(format!("call `{}.clone()` instead", loc.name)),
+            CheckError::new(
+                format!("cannot move out of borrowed binding `{}`", loc.name),
+                span,
+            )
+            .with_secondary(loc.decl_span, "borrowed here")
+            .with_fix(format!("call `{}.clone()` instead", loc.name)),
         );
         return;
     }
-    ctx.state.moved.entry(id).or_insert(MoveInfo { span, line, pos });
+    ctx.moved_in_stmt.insert(id);
+    ctx.state
+        .moved
+        .entry(id)
+        .or_insert(MoveInfo { span, line, pos });
 }
 
 pub(super) fn check_place_access(
@@ -499,7 +544,15 @@ pub(super) fn check_place_access(
     if let PlaceBase::Local(id) | PlaceBase::Deref(id) = place.base
         && let Some(&origin) = ctx.state.moved.get(&id)
     {
-        report_use_after_move(ctx, &ctx.func.locals[id.0].name, span, line, pos, origin);
+        report_use_after_move(
+            ctx,
+            &ctx.func.locals[id.0].name,
+            span,
+            line,
+            pos,
+            origin,
+            ctx.moved_in_stmt.contains(&id),
+        );
         return;
     }
     for proj in &place.projections {
@@ -508,7 +561,15 @@ pub(super) fn check_place_access(
             && let PlaceBase::Local(id) | PlaceBase::Deref(id) = idx_p.base
             && let Some(&origin) = ctx.state.moved.get(&id)
         {
-            report_use_after_move(ctx, &ctx.func.locals[id.0].name, span, line, pos, origin);
+            report_use_after_move(
+                ctx,
+                &ctx.func.locals[id.0].name,
+                span,
+                line,
+                pos,
+                origin,
+                ctx.moved_in_stmt.contains(&id),
+            );
         }
     }
     check_loans_for_access(ctx, place, is_write, span, line);
@@ -516,17 +577,19 @@ pub(super) fn check_place_access(
 
 /// Reading `.len` of a container conflicts only with whole-container mutable loans (`H-04`),
 /// not element-level loans like `with mut p := xs[i]`.
-fn check_place_len_access(
-    ctx: &mut VerifyCtx<'_>,
-    place: &Place,
-    pos: Pos,
-    span: Span,
-    line: u32,
-) {
+fn check_place_len_access(ctx: &mut VerifyCtx<'_>, place: &Place, pos: Pos, span: Span, line: u32) {
     if let PlaceBase::Local(id) | PlaceBase::Deref(id) = place.base
         && let Some(&origin) = ctx.state.moved.get(&id)
     {
-        report_use_after_move(ctx, &ctx.func.locals[id.0].name, span, line, pos, origin);
+        report_use_after_move(
+            ctx,
+            &ctx.func.locals[id.0].name,
+            span,
+            line,
+            pos,
+            origin,
+            ctx.moved_in_stmt.contains(&id),
+        );
         return;
     }
     let access_root = match place.base {
@@ -556,7 +619,9 @@ fn check_place_len_access(
                 line,
                 format!("loan_conflict_{}_len", loan.loan_id),
                 CheckError::new(
-                    format!("cannot read `{target_name}` while it is mutably borrowed by {holder_desc}"),
+                    format!(
+                        "cannot read `{target_name}` while it is mutably borrowed by {holder_desc}"
+                    ),
                     span,
                 )
                 .with_secondary(loan.span, describe_loan_secondary(ctx.func, loan))

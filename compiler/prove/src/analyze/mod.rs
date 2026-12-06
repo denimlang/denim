@@ -11,7 +11,9 @@ mod transfer;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use proto_mir::{AssertOrigin, BlockId, CheckFact, MirFn, MirLocalId, MirModule, MirStmt, Terminator};
+use proto_mir::{
+    AssertOrigin, BlockId, CheckFact, MirFn, MirLocalId, MirModule, MirStmt, Terminator,
+};
 
 use crate::CheckReportEntry;
 use crate::check::{check_fact, collect_unproved_evidence};
@@ -21,12 +23,13 @@ use crate::summary::{
     find_mutated_value_params,
 };
 
+pub(crate) use env::compute_liveness;
 pub use transfer::{
     invalidate_all_derefs_and_addr_taken, invalidate_place_key, invalidate_write, transfer_stmt,
 };
 
 use branch::transfer_terminator;
-use env::{build_fn_env, compute_liveness};
+use env::build_fn_env;
 
 /// Number of visits to a loop header before back-edge widening engages.
 /// 4 visits allow exact joins so loop relations and counters (`count <= i`) settle
@@ -49,13 +52,16 @@ pub fn analyze_fn(
     summaries: &BTreeMap<usize, FnSummary>,
 ) -> (Vec<AbsState>, FnSummary) {
     if func.blocks.is_empty() {
-        return (Vec::new(), FnSummary::Bottom);
+        return (Vec::new(), FnSummary::top(func));
     }
 
     let env = build_fn_env(module, func);
     let (rpo_blocks, rpo_idx, loop_headers) = compute_rpo_and_headers(func);
     let (locals_in, bools_in) = compute_liveness(func);
-    let live = BlockLiveness { locals_in, bools_in };
+    let live = BlockLiveness {
+        locals_in,
+        bools_in,
+    };
     let entry_state = build_entry_state(func, &env);
 
     let mut in_states = run_ascending_fixpoint(
@@ -191,8 +197,8 @@ fn run_certified_narrowing(
         candidate = step_synchronous(func, entry_state, &candidate, live, env, summaries);
     }
     let verified = step_synchronous(func, entry_state, &candidate, live, env, summaries);
-    let is_post_fixpoint = (0..func.blocks.len())
-        .all(|i| verified[i].is_subset_of(&candidate[i], env));
+    let is_post_fixpoint =
+        (0..func.blocks.len()).all(|i| verified[i].is_subset_of(&candidate[i], env));
     if is_post_fixpoint {
         candidate
     } else {
@@ -407,11 +413,8 @@ fn compute_rpo_and_headers(
     }
 
     postorder.reverse();
-    let rpo_idx: BTreeMap<BlockId, usize> = postorder
-        .iter()
-        .enumerate()
-        .map(|(i, &b)| (b, i))
-        .collect();
+    let rpo_idx: BTreeMap<BlockId, usize> =
+        postorder.iter().enumerate().map(|(i, &b)| (b, i)).collect();
 
     let mut loop_headers = HashSet::new();
     for &bb in &postorder {

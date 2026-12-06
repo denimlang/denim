@@ -1,6 +1,8 @@
+//! Unit tests for LIFO drop insertion, overwrite-drop temporaries, and ghost / `test assert` erasure.
+
 use proto_check::check_module;
 use proto_mir::{CheckKind, MirModule, MirStmt, PlaceBase, lower};
-use proto_prove::prove_module;
+use proto_prove::prove_module_with_cert;
 use proto_sema::{check, render_errors};
 
 use crate::{LowerOptions, lower_module};
@@ -19,7 +21,13 @@ fn compile_and_lower(src: &str, run_prove: bool, opts: LowerOptions) -> MirModul
         "unexpected check errors: {check_errs:?}"
     );
     if run_prove {
-        let _ = prove_module(&mut mir);
+        let (_, cert) = prove_module_with_cert(&mut mir);
+        let report = proto_certify::certify_module(&mut mir, &cert);
+        assert_eq!(
+            report.rejected_checks, 0,
+            "certify rejected checks: {:?}",
+            report.rejections
+        );
     }
     lower_module(&mut mir, opts);
     mir
@@ -43,6 +51,7 @@ fn has_assign_to_local(mir: &MirModule, name: &str) -> bool {
     })
 }
 
+// spec: TYP-18
 #[test]
 fn lifo_drop_insertion_and_loan_stripping() {
     let src = "\
@@ -125,6 +134,7 @@ fn main() {
     );
 }
 
+// spec: CNT-07
 #[test]
 fn test_assert_erased_in_non_test_build_and_kept_in_test_build() {
     let src = "\
@@ -184,6 +194,7 @@ fn main() {
     );
 }
 
+// spec: CNT-05
 #[test]
 fn ghost_local_erased_when_assert_proved_or_test_erased_and_kept_when_unproved() {
     let src_proved = "\
@@ -270,6 +281,7 @@ fn main() {
     );
 }
 
+// spec: TYP-22, TYP-18
 #[test]
 fn struct_holding_option_array_of_list_struct_is_move_and_needs_drop_everywhere() {
     let src = "\
@@ -315,16 +327,22 @@ fn main() {
         &proto_sema::Type::Struct(hir_outer.id),
         &checked.module.structs,
         &checked.module.enums,
+        &checked.module.distincts,
     ));
     assert!(proto_sema::type_needs_drop(
         &proto_sema::Type::Struct(hir_outer.id),
         &checked.module.structs,
         &checked.module.enums,
+        &checked.module.distincts,
     ));
 
     // 2. MIR: flags come straight from sema; `LiveEnd` is emitted for `o`.
     let mut mir = lower("nested.pk", src, &checked.module);
-    let mir_s = mir.structs.iter().find(|s| s.name == "S").expect("MirStruct S");
+    let mir_s = mir
+        .structs
+        .iter()
+        .find(|s| s.name == "S")
+        .expect("MirStruct S");
     let mir_outer = mir
         .structs
         .iter()
@@ -368,4 +386,93 @@ fn main() {
         })
     });
     assert!(has_drop, "lowering must insert Drop for Outer local `o`");
+}
+
+// spec: CHK-12
+#[test]
+fn delete_checks_keeps_proved_uncertified_and_deletes_certified() {
+    let src = "\
+fn at(xs: [4]int, i: int) -> int {
+    if i >= 0 && i < 4 {
+        return xs[i]
+    }
+    return 0
+}
+";
+    let checked = check(src);
+    assert!(
+        checked.errors.is_empty(),
+        "unexpected sema errors:\n{}",
+        render_errors("test.pk", src, &checked.errors)
+    );
+    let mut mir = lower("test.pk", src, &checked.module);
+    let check_errs = check_module(src, &mut mir);
+    assert!(check_errs.is_empty(), "check errors: {check_errs:?}");
+
+    let (_, cert) = prove_module_with_cert(&mut mir);
+    let count_bounds = |m: &MirModule| -> usize {
+        m.functions[0]
+            .blocks
+            .iter()
+            .flat_map(|bb| &bb.stmts)
+            .filter(|s| {
+                matches!(
+                    s,
+                    MirStmt::Check {
+                        kind: CheckKind::Bounds,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+
+    // Prover marked the bounds check `proved: true`, while `certified` is still `false`.
+    let has_proved_uncertified = mir.functions[0].blocks.iter().any(|bb| {
+        bb.stmts.iter().any(|s| {
+            matches!(
+                s,
+                MirStmt::Check {
+                    kind: CheckKind::Bounds,
+                    proved: true,
+                    certified: false,
+                    ..
+                }
+            )
+        })
+    });
+    assert!(
+        has_proved_uncertified,
+        "prover should mark xs[i] bounds check proved=true, certified=false"
+    );
+
+    // Lowering without certification MUST keep `proved: true, certified: false` checks.
+    let mut uncertified_mir = mir.clone();
+    lower_module(
+        &mut uncertified_mir,
+        LowerOptions {
+            is_test_build: false,
+        },
+    );
+    assert_eq!(
+        count_bounds(&uncertified_mir),
+        1,
+        "lowering must never delete a check that is only proved, not certified"
+    );
+
+    // After `proto-certify` certifies the check, lowering deletes it.
+    let report = proto_certify::certify_module(&mut mir, &cert);
+    assert_eq!(report.rejected_checks, 0);
+    assert!(report.certified_checks >= 1);
+    lower_module(
+        &mut mir,
+        LowerOptions {
+            is_test_build: false,
+        },
+    );
+    assert_eq!(
+        count_bounds(&mir),
+        0,
+        "lowering must delete certified checks"
+    );
 }

@@ -1,0 +1,7 @@
+// spec: TYP-14
+// error-line: 5
+// error-contains: functions that return nothing omit `-> ()`
+// error-contains: fn f() {
+fn f() -> () {
+    return
+}

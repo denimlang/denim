@@ -1,4 +1,5 @@
-// trap: 78_trap_or_panic.pk:12
+// spec: CHK-07
+// trap: 78_trap_or_panic.pk:13
 // trap-contains: failed with -7
 fn parse_pos(x: int) -> Result[int, int] {
     if x < 0 {

@@ -1,3 +1,4 @@
+// spec: CHK-09, CNT-02, CNT-04, CNT-06
 // expect: 10%
 // expect: 6
 // expect: 1

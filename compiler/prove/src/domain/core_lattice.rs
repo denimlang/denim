@@ -218,7 +218,11 @@ impl CoreState {
     pub fn meet_with(&mut self, other: &Self, env: &FnEnv<'_>) -> bool {
         let saved_line = self.prov.cur_line;
         for (s, &iv) in &other.intervals {
-            let line = other.prov.lo_line.get(s).or_else(|| other.prov.hi_line.get(s));
+            let line = other
+                .prov
+                .lo_line
+                .get(s)
+                .or_else(|| other.prov.hi_line.get(s));
             self.prov.cur_line = prov_line(line, saved_line);
             if !self.tighten_interval(s, iv, env) {
                 self.prov.cur_line = saved_line;
@@ -255,7 +259,9 @@ impl CoreState {
         }
         self.prov.cur_line = saved_line;
         for (s, def) in &other.expr_defs {
-            self.expr_defs.entry(s.clone()).or_insert_with(|| def.clone());
+            self.expr_defs
+                .entry(s.clone())
+                .or_insert_with(|| def.clone());
         }
         true
     }

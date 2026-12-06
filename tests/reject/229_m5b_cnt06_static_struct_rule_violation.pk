@@ -1,4 +1,5 @@
-// error-line: 9
+// spec: CNT-06
+// error-line: 10
 // error-contains: value violates rule on `Range`
 pub struct Range {
     pub lo: int

@@ -339,17 +339,29 @@ impl Parser<'_> {
         if !self.enter_nesting(first_kw) {
             return None;
         }
-        let res = self.parse_if_expr_inner(first_kw, allow_struct_lit);
+        let res = match self.parse_expr_bp(0, false) {
+            Some(cond) => self.parse_if_expr_after_cond(first_kw, cond, allow_struct_lit),
+            None => None,
+        };
         self.leave_nesting();
         res
     }
 
-    fn parse_if_expr_inner(&mut self, first_kw: Span, allow_struct_lit: bool) -> Option<Expr> {
+    pub(super) fn parse_if_expr_after_cond(
+        &mut self,
+        first_kw: Span,
+        first_cond: Expr,
+        allow_struct_lit: bool,
+    ) -> Option<Expr> {
         let mut branches = Vec::new();
         let mut cur_kw = first_kw;
+        let mut next_cond = Some(first_cond);
 
         loop {
-            let cond = self.parse_expr_bp(0, false)?;
+            let cond = match next_cond.take() {
+                Some(c) => c,
+                None => self.parse_expr_bp(0, false)?,
+            };
             if self.at(&TokenKind::LBrace) {
                 self.report_braced_if_as_value(cur_kw, &cond);
                 return None;

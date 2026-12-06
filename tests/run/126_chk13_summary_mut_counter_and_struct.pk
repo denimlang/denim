@@ -1,3 +1,4 @@
+// spec: CHK-13
 // expect: vals=20,30 swapped=10
 struct Cursor {
     pos: int

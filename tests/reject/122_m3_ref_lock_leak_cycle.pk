@@ -1,4 +1,5 @@
-// error-line: 5
+// spec: TYP-19
+// error-line: 6
 // error-contains: can form a reference cycle through `ref` and `Lock`
 struct BadNode {
     val: int

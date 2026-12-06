@@ -16,13 +16,7 @@ struct EqVariant {
 }
 
 impl Emitter<'_> {
-    fn emit_tagged_eq(
-        &mut self,
-        ty: &MirType,
-        lhs: CExpr,
-        rhs: CExpr,
-        negate: bool,
-    ) -> CExpr {
+    fn emit_tagged_eq(&mut self, ty: &MirType, lhs: CExpr, rhs: CExpr, negate: bool) -> CExpr {
         if let MirType::Enum(eid) = ty
             && self.mir.enums[eid.0]
                 .variants
@@ -599,13 +593,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn emit_struct_eq(
-        &mut self,
-        sid: StructId,
-        lhs: CExpr,
-        rhs: CExpr,
-        negate: bool,
-    ) -> CExpr {
+    fn emit_struct_eq(&mut self, sid: StructId, lhs: CExpr, rhs: CExpr, negate: bool) -> CExpr {
         let mir_ty = MirType::Struct(sid);
         let fn_name = self.ensure_struct_eq_helper(sid, &mir_ty);
         let call = CExpr::Call {
@@ -745,12 +733,7 @@ impl Emitter<'_> {
         ]
     }
 
-    fn ensure_array_eq_helper(
-        &mut self,
-        len: usize,
-        elem: &MirType,
-        mir_ty: &MirType,
-    ) -> String {
+    fn ensure_array_eq_helper(&mut self, len: usize, elem: &MirType, mir_ty: &MirType) -> String {
         let fn_name = format!("proto_rt_eq_{}", self.type_mangle(mir_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
@@ -787,13 +770,7 @@ impl Emitter<'_> {
         fn_name
     }
 
-    fn emit_view_eq(
-        &mut self,
-        elem: &MirType,
-        lhs: CExpr,
-        rhs: CExpr,
-        negate: bool,
-    ) -> CExpr {
+    fn emit_view_eq(&mut self, elem: &MirType, lhs: CExpr, rhs: CExpr, negate: bool) -> CExpr {
         let mir_ty = MirType::View {
             elem: Box::new(elem.clone()),
         };

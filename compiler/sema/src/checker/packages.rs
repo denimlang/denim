@@ -9,7 +9,9 @@ use proto_syntax::Span;
 use proto_syntax::ast::{Item, SourceFile, TestDecl, UseDecl, Visibility};
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirConst, HirExpr, HirExprKind, HirFn, HirGlobal, HirModule, HirStmt, HirStmtKind, HirTest};
+use crate::hir::{
+    HirConst, HirExpr, HirExprKind, HirFn, HirGlobal, HirModule, HirStmt, HirStmtKind, HirTest,
+};
 use crate::std_lib::StdPkg;
 use crate::types::{FnId, Type};
 
@@ -131,6 +133,7 @@ impl<'a> Checker<'a> {
             HirModule {
                 structs: self.struct_defs.clone(),
                 enums: self.enum_defs.clone(),
+                distincts: self.distinct_defs.clone(),
                 consts: all_consts,
                 globals: all_globals,
                 functions: all_functions,
@@ -170,11 +173,8 @@ impl<'a> Checker<'a> {
             self.eval_const_decl_int(idx, &decls.consts, &mut const_eval_state);
         }
 
-        // Pass 2a.5: Resolve `type Name = T [rule]` definitions so structs/fns can use them.
-        for &(f_idx, decl) in &decls.types {
-            self.activate_file(&file_imports, f_idx);
-            self.resolve_type_decl(decl);
-        }
+        // Pass 2a.5: Resolve `type Name = [distinct] T [rule]` definitions so structs/fns can use them.
+        self.resolve_all_type_decls(&decls.types, &file_imports);
 
         // Pass 2b: Resolve struct fields and enum variants, then refresh copy/drop flags.
         for &(f_idx, sid, decl) in &decls.structs {
@@ -185,7 +185,11 @@ impl<'a> Checker<'a> {
             self.activate_file(&file_imports, f_idx);
             self.resolve_enum_variants(eid, decl);
         }
-        crate::hir::compute_copy_and_drop_flags(&mut self.struct_defs, &mut self.enum_defs);
+        crate::hir::compute_copy_and_drop_flags(
+            &mut self.struct_defs,
+            &mut self.enum_defs,
+            &mut self.distinct_defs,
+        );
 
         // Pass 2c: Resolve declared constant types.
         let declared_const_tys = self.resolve_const_declared_types(&decls.consts, &file_imports);
@@ -199,7 +203,8 @@ impl<'a> Checker<'a> {
                 *entry_fn = Some(fid);
             }
         }
-        let method_ast = self.collect_and_resolve_impl_methods_with_imports(&pkg.files, &file_imports);
+        let method_ast =
+            self.collect_and_resolve_impl_methods_with_imports(&pkg.files, &file_imports);
 
         // Pass 2e & 2f: Check constants and synchronized globals.
         let pkg_consts = self.check_all_consts(&decls.consts, &declared_const_tys, &file_imports);
@@ -441,8 +446,11 @@ impl<'a> Checker<'a> {
             };
             let line_span = full_line_span(self.source, rec.span);
             self.errors.push(
-                SemaError::new(format!("unused import `{display}`"), rec.span)
-                    .with_safe_fix(line_span, "", format!("removed unused `use {display}`")),
+                SemaError::new(format!("unused import `{display}`"), rec.span).with_safe_fix(
+                    line_span,
+                    "",
+                    format!("removed unused `use {display}`"),
+                ),
             );
         }
     }

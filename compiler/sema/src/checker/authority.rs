@@ -161,7 +161,8 @@ impl<'a> Checker<'a> {
             }
             if f.vis == Visibility::Pub {
                 let display = self.format_pub_fn_name(f);
-                rep.pub_fn_allocs.insert(display, allocating_fns.contains(&f.id));
+                rep.pub_fn_allocs
+                    .insert(display, allocating_fns.contains(&f.id));
             }
         }
 
@@ -187,6 +188,9 @@ impl<'a> Checker<'a> {
         match f.owner {
             Some(TypeOwner::Struct(sid)) => format!("{}.{}", self.struct_defs[sid.0].name, f.name),
             Some(TypeOwner::Enum(eid)) => format!("{}.{}", self.enum_defs[eid.0].name, f.name),
+            Some(TypeOwner::Distinct(did)) => {
+                format!("{}.{}", self.distinct_defs[did.0].name, f.name)
+            }
             None => f.name.clone(),
         }
     }
@@ -315,8 +319,9 @@ fn infer_fn_caps(hir_fns: &[HirFn]) -> HashMap<FnId, InferredCaps> {
 fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
     let mut c = InferredCaps::default();
     match kind {
-        StdIntrinsic::FsRead => c.fs_read = true,
+        StdIntrinsic::FsRead | StdIntrinsic::FsList => c.fs_read = true,
         StdIntrinsic::FsWrite => c.fs_write = true,
+        StdIntrinsic::ProcRun => c.proc = true,
         StdIntrinsic::OsVar => c.vars = true,
         StdIntrinsic::IoStdout
         | StdIntrinsic::IoStderr

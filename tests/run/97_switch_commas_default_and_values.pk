@@ -1,3 +1,4 @@
+// spec: EXP-13, STM-07
 // expect: cls=1,1,2,0 bind=5,9,0 nest=1,1,0 inline=42,-1 stmt=11,22
 enum Color {
     Red

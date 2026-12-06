@@ -1,5 +1,6 @@
-// trap: 160_exp14_trap_defer_mut_closure_invalidates_bounds.pk:10
-// trap-contains: index out of bounds
+// spec: CHK-04, EXP-14, STM-15
+// trap: 160_exp14_trap_defer_mut_closure_invalidates_bounds.pk:11
+// trap-contains: is out of bounds for length
 fn run(f: mut fn()) {
     f()
 }

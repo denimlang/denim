@@ -1,3 +1,4 @@
+// spec: EXP-14
 // expect: opt=true indexed=15
 fn none_fn() -> Option[fn() -> int] {
     return None

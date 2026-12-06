@@ -1,4 +1,5 @@
-// error-line: 4
+// spec: EXP-12
+// error-line: 5
 // error-contains: requires an `else` branch
 fn f(a: int) -> int {
     x := if a > 0 then 1

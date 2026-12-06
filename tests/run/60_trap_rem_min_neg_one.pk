@@ -1,5 +1,6 @@
-// trap: 60_trap_rem_min_neg_one.pk:4
-// trap-contains: integer overflow
+// spec: CHK-01
+// trap: 60_trap_rem_min_neg_one.pk:5
+// trap-contains: overflows 
 fn rem_i32(a: i32, b: i32) -> i32 {
     return a % b
 }

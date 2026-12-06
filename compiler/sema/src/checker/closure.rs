@@ -9,8 +9,8 @@ use crate::types::{FnParamType, Type};
 
 use super::Checker;
 use super::context::{FnContext, LocalOrigin};
-use super::expr::hir_error;
 use super::control_flow::block_always_returns;
+use super::expr::hir_error;
 
 impl<'a> Checker<'a> {
     pub(super) fn check_closure_expr(
@@ -19,7 +19,7 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         outer_ctx: &mut FnContext,
     ) -> HirExpr {
-        let (exp_params, exp_ret) = match expected {
+        let (exp_params, exp_ret) = match expected.map(Type::peel_alias) {
             Some(Type::Fn { params, ret, .. }) => (Some(params.as_slice()), Some(ret.as_ref())),
             _ => (None, None),
         };
@@ -200,7 +200,7 @@ impl<'a> Checker<'a> {
                 )
             }
             ClosureBody::Block(blk) => {
-                let hblk = self.check_block(blk, inner_ctx, false);
+                let hblk = self.check_fn_body_block(blk, inner_ctx);
                 if !matches!(target_ret, Type::Void | Type::Error) && !block_always_returns(&hblk) {
                     let rname = self.type_name(&target_ret);
                     self.errors.push(
@@ -208,7 +208,9 @@ impl<'a> Checker<'a> {
                             format!("closure can reach the end without returning `{rname}`"),
                             closure.span,
                         )
-                        .with_fix(format!("add `return ...` returning `{rname}` on every path")),
+                        .with_fix(format!(
+                            "add `return ...` returning `{rname}` on every path"
+                        )),
                     );
                 }
                 (hblk, target_ret)
@@ -295,8 +297,8 @@ impl<'a> Checker<'a> {
         let action = if is_call { "call" } else { "pass" };
         match &expr.kind {
             HirExprKind::Local(lid) => {
-                let is_fn_param = ctx.local_origins[lid.0] == LocalOrigin::Param
-                    && !ctx.is_captured_local(*lid);
+                let is_fn_param =
+                    ctx.local_origins[lid.0] == LocalOrigin::Param && !ctx.is_captured_local(*lid);
                 if !is_fn_param && !ctx.locals[lid.0].mutable {
                     let name = ctx.locals[lid.0].name.clone();
                     self.errors.push(

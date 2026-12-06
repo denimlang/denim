@@ -62,15 +62,11 @@ impl Parser<'_> {
                     }
                 }
                 ExprKind::Call { callee, args } => {
-                    for arg in args.iter().rev() {
-                        stack.push(&arg.value);
-                    }
+                    stack.extend(args.iter().rev().map(|a| &a.value));
                     stack.push(callee);
                 }
                 ExprKind::MethodCall { receiver, args, .. } => {
-                    for arg in args.iter().rev() {
-                        stack.push(&arg.value);
-                    }
+                    stack.extend(args.iter().rev().map(|a| &a.value));
                     stack.push(receiver);
                 }
                 ExprKind::Field { object, .. } => stack.push(object),
@@ -78,16 +74,12 @@ impl Parser<'_> {
                     stack.push(index);
                     stack.push(object);
                 }
-                ExprKind::ArrayLit(elems) => {
-                    for elem in elems.iter().rev() {
-                        stack.push(elem);
-                    }
-                }
+                ExprKind::ArrayLit(elems) => stack.extend(elems.iter().rev()),
                 ExprKind::StructLit { fields, .. } => {
-                    for f in fields.iter().rev() {
-                        stack.push(&f.value);
-                    }
+                    stack.extend(fields.iter().rev().map(|f| &f.value));
                 }
+                ExprKind::TypeConv(tc) => stack.extend(tc.args.iter().rev().map(|a| &a.value)),
+                ExprKind::GenericCall(gc) => stack.extend(gc.args.iter().rev().map(|a| &a.value)),
                 ExprKind::StringInterp(parts) => {
                     for part in parts.iter().rev() {
                         if let StringPart::Expr(e) | StringPart::DebugExpr { expr: e, .. } = part {
@@ -137,8 +129,7 @@ impl Parser<'_> {
                     format!("parentheses required when combining `{p}` and `{ch}`"),
                     full_span,
                 )
-                .with_note(format!("C reads this as `{c_reads}`"))
-                .with_fix(fix),
+                .with_fix(format!("C reads this as `{c_reads}`; {fix}")),
             );
             return true;
         }
@@ -170,8 +161,7 @@ impl Parser<'_> {
                     format!("parentheses required when combining `{ch}` and `{p}`"),
                     full_span,
                 )
-                .with_note(format!("C reads this as `{c_reads}`"))
-                .with_fix(fix),
+                .with_fix(format!("C reads this as `{c_reads}`; {fix}")),
             );
             return true;
         }

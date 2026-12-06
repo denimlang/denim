@@ -33,7 +33,12 @@ impl Emitter<'_> {
     }
 
     /// Emits `MirStmt::Print` using `proto_rt_fmt_writer` writing directly to `stdout` (no alloc).
-    pub(super) fn emit_fmt_print(&mut self, f: &MirFn, parts: &[MirPrintPart], out: &mut Vec<CStmt>) {
+    pub(super) fn emit_fmt_print(
+        &mut self,
+        f: &MirFn,
+        parts: &[MirPrintPart],
+        out: &mut Vec<CStmt>,
+    ) {
         self.mark_fmt_writer_needed();
         self.std_helpers.insert(StdRuntimeHelper::FmtStdout);
         self.std_helpers.insert(StdRuntimeHelper::FmtCstr);
@@ -98,7 +103,7 @@ impl Emitter<'_> {
                         callee: "proto_rt_cur_alloc".to_string(),
                         args: Vec::new(),
                     },
-                    CExpr::StringLit(self.mir.file_name.clone()),
+                    CExpr::StringLit(self.cur_file.clone()),
                     CExpr::IntLit(i128::from(line), IntKind::I32),
                 ],
             },
@@ -144,7 +149,10 @@ impl Emitter<'_> {
         let ok_lit = CExpr::CompoundLit {
             ty: res_ty.clone(),
             init: Box::new(CInit::StructFields(vec![
-                ("tag".to_string(), CInit::Expr(CExpr::IntLit(0, IntKind::U8))),
+                (
+                    "tag".to_string(),
+                    CInit::Expr(CExpr::IntLit(0, IntKind::U8)),
+                ),
                 (
                     "data".to_string(),
                     CInit::StructFields(vec![(
@@ -160,7 +168,10 @@ impl Emitter<'_> {
         let err_lit = CExpr::CompoundLit {
             ty: res_ty,
             init: Box::new(CInit::StructFields(vec![
-                ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::U8))),
+                (
+                    "tag".to_string(),
+                    CInit::Expr(CExpr::IntLit(1, IntKind::U8)),
+                ),
                 (
                     "data".to_string(),
                     CInit::StructFields(vec![(
@@ -205,8 +216,10 @@ impl Emitter<'_> {
 
     fn alloc_fmt_writer_local(&mut self) -> String {
         let name = format!("proto_fmt_w_{}", self.cur_extra_locals.len());
-        self.cur_extra_locals
-            .push((name.clone(), CType::Named("proto_rt_fmt_writer".to_string())));
+        self.cur_extra_locals.push((
+            name.clone(),
+            CType::Named("proto_rt_fmt_writer".to_string()),
+        ));
         name
     }
 
@@ -338,13 +351,7 @@ impl Emitter<'_> {
         let mut locals = Vec::new();
         let mut unused_params = Vec::new();
         let mut body = Vec::new();
-        self.build_dbg_body(
-            ty,
-            &fn_name,
-            &mut locals,
-            &mut unused_params,
-            &mut body,
-        );
+        self.build_dbg_body(ty, &fn_name, &mut locals, &mut unused_params, &mut body);
         self.eq_helpers.push(CFn {
             is_static: true,
             is_inline: false,

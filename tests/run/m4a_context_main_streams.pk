@@ -1,3 +1,4 @@
+// spec: CAP-02, CAP-04, CAP-07, STM-10
 // expect: ok argc=1
 use std.fs
 use std.io

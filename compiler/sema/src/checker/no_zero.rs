@@ -41,7 +41,7 @@ impl<'a> Checker<'a> {
         ty: &Type,
         visited: &mut HashSet<StructId>,
     ) -> Option<NoZeroReason> {
-        match ty {
+        match ty.peel_alias() {
             Type::Enum(eid) => Some(NoZeroReason {
                 leaf: NoZeroLeaf::Enum(*eid),
                 steps: Vec::new(),
@@ -99,7 +99,22 @@ impl<'a> Checker<'a> {
                 leaf: NoZeroLeaf::NonZeroable(self.type_name(ty)),
                 steps: Vec::new(),
             }),
-            Type::Atomic(inner) | Type::Lock(inner) => self.find_no_zero_value_inner(inner, visited),
+            Type::Atomic(inner) | Type::Lock(inner) => {
+                self.find_no_zero_value_inner(inner, visited)
+            }
+            Type::Distinct(did) => {
+                let ddef = self.distinct_defs.get(did.0)?;
+                if let Some(rule) = &ddef.rule
+                    && self.eval_const_rule_violation(rule, 0)
+                {
+                    return Some(NoZeroReason {
+                        leaf: NoZeroLeaf::NonZeroable(self.type_name(ty)),
+                        steps: Vec::new(),
+                    });
+                }
+                self.find_no_zero_value_inner(&ddef.repr_ty, visited)
+            }
+            Type::Alias { .. } => unreachable!("peeled above"),
         }
     }
 

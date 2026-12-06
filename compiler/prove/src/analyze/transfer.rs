@@ -37,20 +37,7 @@ pub fn transfer_stmt(
             if let AbsState::Live { core, .. } = state {
                 core.prov.cur_line = *line;
             }
-            // Invalidate list len when mutating a list via `ListPop`/`ListTryPush`.
-            match rvalue.as_ref() {
-                Rvalue::ListPop { place: lp, .. } | Rvalue::ListTryPush { place: lp, .. } => {
-                    invalidate_write(state, lp, env);
-                }
-                Rvalue::StdIntrinsic { args, .. } => {
-                    for arg in args {
-                        if let Operand::AddrOf(p) = arg {
-                            invalidate_write(state, p, env);
-                        }
-                    }
-                }
-                _ => {}
-            }
+            invalidate_rvalue_side_effects(state, rvalue, env);
             transfer_assign(state, place, rvalue, env);
         }
         MirStmt::Check { fact, line, .. } => {
@@ -127,22 +114,41 @@ pub fn transfer_stmt(
     }
 }
 
+fn invalidate_rvalue_side_effects(state: &mut AbsState, rvalue: &Rvalue, env: &FnEnv<'_>) {
+    match rvalue {
+        Rvalue::ListPop { place: lp, .. } | Rvalue::ListTryPush { place: lp, .. } => {
+            invalidate_write(state, lp, env);
+        }
+        Rvalue::StdIntrinsic { args, .. } => {
+            for arg in args {
+                if let Operand::AddrOf(p) = arg {
+                    invalidate_write(state, p, env);
+                }
+            }
+        }
+        // Gap 5 (M5d): linear certify forgets every place passed by address in `MakeClosure`.
+        Rvalue::MakeClosure { captures, .. } => {
+            for cap in captures {
+                if let Operand::AddrOf(p) = &cap.operand {
+                    invalidate_write(state, p, env);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn invalidate_mut_fn_operand(state: &mut AbsState, op: &Operand, env: &FnEnv<'_>) {
     let p = match op {
         Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => p,
         _ => return,
     };
     if p.projections.is_empty()
-        && let PlaceBase::Local(id) = p.base
+        && let PlaceBase::Local(_) = p.base
         && matches!(p.ty, MirType::Fn { is_mut: true, .. })
     {
-        if let Some(Some(places)) = env.closure_mut_targets.get(&id) {
-            for target in places {
-                invalidate_write(state, target, env);
-            }
-        } else {
-            invalidate_all_derefs_and_addr_taken(state, env);
-        }
+        // Gap 5 (M5d): linear certify uses coarse invalidation on `mut fn` calls until it tracks captures.
+        invalidate_all_derefs_and_addr_taken(state, env);
     } else if mir_type_contains_mut_fn(env.module, &p.ty) {
         invalidate_all_derefs_and_addr_taken(state, env);
     }

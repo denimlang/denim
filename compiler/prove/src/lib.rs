@@ -9,16 +9,23 @@
 #![forbid(unsafe_code)]
 
 mod analyze;
+mod cert;
 mod check;
 mod domain;
+mod recipe;
+pub mod store;
 mod summary;
 
 use std::collections::{BTreeMap, HashSet};
 
-use proto_mir::{CheckFact, CheckKind, MirModule, Span};
+use proto_certify::linear::{
+    LinearBlockCert, LinearFnCert, LinearModuleCert, LinearSummary, SummaryLookup,
+};
+use proto_mir::{AssertOrigin, CheckFact, CheckKind, MirModule, MirStmt, Span};
 use proto_sema::FnId;
 
 pub use domain::{CoreState, Interval, PlaceBaseKey, PlaceKey, Provenance, Sym};
+pub use store::{ProofStore, ProofStoreStats};
 pub use summary::{FnSummary, ParamNeed, ParamWriteEffect, ReachableSummary};
 
 /// Aggregated check counts (proved vs runtime, plus expensive list-walking checks).
@@ -153,13 +160,73 @@ impl ProofSummary {
             None => self.entries.iter().collect(),
         }
     }
+
+    /// Synchronizes `entry.proved` and summary totals with actual `MirStmt::Check.certified`
+    /// flags after `proto_certify::certify_module` has run, so rejected checks are always
+    /// reported as runtime checks.
+    pub fn sync_certified(&mut self, mir: &MirModule) {
+        let mut idx = 0usize;
+        for func in &mir.functions {
+            for bb in &func.blocks {
+                for stmt in &bb.stmts {
+                    if let MirStmt::Check {
+                        certified, fact, ..
+                    } = stmt
+                    {
+                        if matches!(
+                            fact.as_ref(),
+                            CheckFact::Assert {
+                                origin: AssertOrigin::EntryAssume,
+                                ..
+                            }
+                        ) {
+                            continue;
+                        }
+                        if let Some(entry) = self.entries.get_mut(idx) {
+                            entry.proved = *certified;
+                        }
+                        idx += 1;
+                    }
+                }
+            }
+        }
+        self.total_checks = self.entries.len();
+        self.proved_checks = self.entries.iter().filter(|e| e.proved).count();
+        self.runtime_checks = self.total_checks - self.proved_checks;
+        self.runtime_walks_list = self
+            .entries
+            .iter()
+            .filter(|e| !e.proved && e.walks_list)
+            .count();
+    }
 }
 
 /// Runs the Layer 1 prover over every function in `mir` in bottom-up SCC order
 /// (CHK-13 private function summaries), marking provably safe `MirStmt::Check`
-/// nodes as `proved = true` in place.
+/// nodes as `proved = true` in place (`certified` stays `false` until `proto-certify` runs).
 pub fn prove_module(mir: &mut MirModule) -> ProofSummary {
-    prove_module_with_summaries(mir).0
+    prove_module_inner(mir, false, None, true).0
+}
+
+/// Runs the Layer 1 prover over `mir` and returns both the [`ProofSummary`] and
+/// the unverified [`LinearModuleCert`] to be checked by `proto-certify` (`CHK-12`).
+pub fn prove_module_with_cert(mir: &mut MirModule) -> (ProofSummary, LinearModuleCert) {
+    let (summary, _, module_cert) = prove_module_inner(mir, true, None, true);
+    (summary, module_cert)
+}
+
+/// Runs the Layer 1 prover over `mir` backed by `store` (`CHK-12` proof store).
+///
+/// Cached certificates skip prover search only; callers must still pass the returned
+/// [`LinearModuleCert`] to `proto-certify::certify_module`. When `need_evidence` is `false`,
+/// cache hits also skip Layer 1 evidence gathering for runtime checks.
+pub fn prove_module_with_store(
+    mir: &mut MirModule,
+    store: &mut ProofStore,
+    need_evidence: bool,
+) -> (ProofSummary, LinearModuleCert) {
+    let (summary, _, module_cert) = prove_module_inner(mir, true, Some(store), need_evidence);
+    (summary, module_cert)
 }
 
 /// Runs the Layer 1 prover over `mir` and returns both the [`ProofSummary`] and
@@ -167,58 +234,78 @@ pub fn prove_module(mir: &mut MirModule) -> ProofSummary {
 pub fn prove_module_with_summaries(
     mir: &mut MirModule,
 ) -> (ProofSummary, BTreeMap<usize, FnSummary>) {
+    let (summary, summaries, _) = prove_module_inner(mir, false, None, true);
+    (summary, summaries)
+}
+
+struct ProveState<'a> {
+    mir: &'a MirModule,
+    fn_names: Vec<String>,
+    sccs: Vec<summary::CallScc>,
+    fn_to_scc: BTreeMap<usize, usize>,
+    analyzed_sccs: Vec<bool>,
+    summaries: BTreeMap<usize, FnSummary>,
+    linear_sums: BTreeMap<usize, LinearSummary>,
+    entries_by_fn: Vec<Vec<CheckReportEntry>>,
+    fn_certs: BTreeMap<usize, LinearFnCert>,
+    build_certs: bool,
+    need_evidence: bool,
+}
+
+fn prove_module_inner(
+    mir: &mut MirModule,
+    build_certs: bool,
+    mut store: Option<&mut ProofStore>,
+    need_evidence: bool,
+) -> (ProofSummary, BTreeMap<usize, FnSummary>, LinearModuleCert) {
     let fn_names: Vec<String> = mir
         .functions
         .iter()
-        .map(|f| f.display_name(&mir.structs, &mir.enums))
+        .map(|f| f.display_name_with_distincts(&mir.structs, &mir.enums, &mir.distincts))
         .collect();
-
-    // Split borrow by temporarily taking `functions` out of `mir` while `analyze` reads
-    // `structs`, `enums`, `consts`, and `entry_fn` from `mir`.
     let mut functions = std::mem::take(&mut mir.functions);
     let sccs = summary::compute_call_sccs(&functions);
-    let mut summaries: BTreeMap<usize, FnSummary> = BTreeMap::new();
-    let mut entries_by_fn: Vec<Vec<CheckReportEntry>> = vec![Vec::new(); functions.len()];
-    let entry_fn = mir.entry_fn;
-
-    for scc in sccs {
-        if !scc.is_cyclic {
-            let idx = scc.members[0];
-            let (in_states, fn_sum) = analyze::analyze_fn(mir, &functions[idx], &summaries);
-            entries_by_fn[idx] = analyze::discharge_fn(
-                mir,
-                fn_names[idx].clone(),
-                &mut functions[idx],
-                &in_states,
-                &summaries,
-            );
-            if entry_fn != Some(functions[idx].id) {
-                summaries.insert(functions[idx].id.0, fn_sum);
-            }
-            continue;
+    let scc_order: Vec<Vec<usize>> = sccs.iter().map(|s| s.members.clone()).collect();
+    let mut fn_to_scc = BTreeMap::new();
+    for (scc_i, scc) in sccs.iter().enumerate() {
+        for &idx in &scc.members {
+            fn_to_scc.insert(functions[idx].id.0, scc_i);
         }
+    }
+    let analyzed_sccs = vec![false; sccs.len()];
+    let mut ps = ProveState {
+        mir,
+        fn_names,
+        sccs,
+        fn_to_scc,
+        analyzed_sccs,
+        summaries: BTreeMap::new(),
+        linear_sums: BTreeMap::new(),
+        entries_by_fn: vec![Vec::new(); functions.len()],
+        fn_certs: BTreeMap::new(),
+        build_certs,
+        need_evidence,
+    };
 
-        prove_cyclic_scc(
-            mir,
-            &mut functions,
-            &fn_names,
-            &scc.members,
-            &mut summaries,
-            &mut entries_by_fn,
-        );
-
-        if let Some(eid) = entry_fn {
-            summaries.remove(&eid.0);
+    for scc_i in 0..ps.sccs.len() {
+        if !ps.sccs[scc_i].is_cyclic {
+            prove_single_scc(&mut ps, &mut functions, scc_i, store.as_deref_mut());
+        } else {
+            prove_cyclic_scc_with_store(&mut ps, &mut functions, scc_i, store.as_deref_mut());
         }
     }
 
+    let ProveState {
+        entries_by_fn,
+        summaries,
+        fn_certs,
+        ..
+    } = ps;
     mir.functions = functions;
-
     let mut entries = Vec::new();
     for fn_entries in entries_by_fn {
         entries.extend(fn_entries);
     }
-
     let total_checks = entries.len();
     let proved_checks = entries.iter().filter(|e| e.proved).count();
     let runtime_checks = total_checks - proved_checks;
@@ -233,16 +320,433 @@ pub fn prove_module_with_summaries(
             entries,
         },
         summaries,
+        LinearModuleCert {
+            scc_order,
+            functions: fn_certs,
+        },
     )
 }
 
+fn prove_single_scc(
+    ps: &mut ProveState<'_>,
+    functions: &mut [proto_mir::MirFn],
+    scc_i: usize,
+    mut store: Option<&mut ProofStore>,
+) {
+    let idx = ps.sccs[scc_i].members[0];
+    let entry_fn = ps.mir.entry_fn;
+    let store_key = store.as_deref().map(|s| {
+        store::key::compute_fn_key(
+            ps.mir,
+            &functions[idx],
+            functions,
+            entry_fn,
+            &ps.linear_sums,
+            s.prover_version(),
+        )
+    });
+
+    if let (Some(key), Some(s)) = (&store_key, store.as_deref_mut())
+        && let Some(mut certs) = s.load(key)
+        && certs.len() == 1
+    {
+        let fc = certs.remove(0);
+        apply_cached_single_fn(ps, functions, scc_i, idx, fc);
+        return;
+    }
+
+    ensure_prereq_summaries(ps, functions, scc_i);
+    let (in_states, fn_sum) = analyze::analyze_fn(ps.mir, &functions[idx], &ps.summaries);
+    ps.entries_by_fn[idx] = analyze::discharge_fn(
+        ps.mir,
+        ps.fn_names[idx].clone(),
+        &mut functions[idx],
+        &in_states,
+        &ps.summaries,
+    );
+    ps.analyzed_sccs[scc_i] = true;
+    let sum_opt = if entry_fn != Some(functions[idx].id) {
+        ps.summaries.insert(functions[idx].id.0, fn_sum);
+        ps.summaries.get(&functions[idx].id.0)
+    } else {
+        None
+    };
+    if ps.build_certs {
+        let cand = sum_opt.and_then(|s| cert::conv_linear_summary(&functions[idx], s));
+        let empty_group = BTreeMap::new();
+        let lookup = SummaryLookup {
+            group: &empty_group,
+            certified: &ps.linear_sums,
+        };
+        let (fc, _) =
+            cert::build_linear_fn_cert(ps.mir, &functions[idx], &in_states, cand, &lookup);
+        if let Some(ls) = &fc.summary {
+            ps.linear_sums.insert(functions[idx].id.0, ls.clone());
+        }
+        if let (Some(key), Some(s)) = (&store_key, store)
+            && !has_contract_errors(&ps.entries_by_fn[idx])
+        {
+            s.save(key, std::slice::from_ref(&fc));
+        }
+        ps.fn_certs.insert(idx, fc);
+    }
+}
+
+fn apply_cached_single_fn(
+    ps: &mut ProveState<'_>,
+    functions: &mut [proto_mir::MirFn],
+    scc_i: usize,
+    idx: usize,
+    fc: LinearFnCert,
+) {
+    let has_unproved = fn_has_unproved_checks(&functions[idx], &fc);
+    if !ps.need_evidence || !has_unproved {
+        ps.entries_by_fn[idx] =
+            apply_cert_to_fn_without_analysis(&mut functions[idx], &ps.fn_names[idx], &fc);
+    } else {
+        ensure_prereq_summaries(ps, functions, scc_i);
+        let (in_states, fn_sum) = analyze::analyze_fn(ps.mir, &functions[idx], &ps.summaries);
+        let mut entries = analyze::discharge_fn(
+            ps.mir,
+            ps.fn_names[idx].clone(),
+            &mut functions[idx],
+            &in_states,
+            &ps.summaries,
+        );
+        sync_fn_and_entries_to_cert(&mut functions[idx], &mut entries, &fc);
+        ps.entries_by_fn[idx] = entries;
+        if ps.mir.entry_fn != Some(functions[idx].id) {
+            ps.summaries.insert(functions[idx].id.0, fn_sum);
+        }
+        ps.analyzed_sccs[scc_i] = true;
+    }
+    if ps.mir.entry_fn != Some(functions[idx].id)
+        && let Some(ls) = &fc.summary
+    {
+        ps.linear_sums.insert(functions[idx].id.0, ls.clone());
+    }
+    ps.fn_certs.insert(idx, fc);
+}
+
+fn prove_cyclic_scc_with_store(
+    ps: &mut ProveState<'_>,
+    functions: &mut [proto_mir::MirFn],
+    scc_i: usize,
+    mut store: Option<&mut ProofStore>,
+) {
+    let members = ps.sccs[scc_i].members.clone();
+    let entry_fn = ps.mir.entry_fn;
+    let store_key = store.as_deref().map(|s| {
+        store::key::compute_scc_key(
+            ps.mir,
+            &members,
+            functions,
+            entry_fn,
+            &ps.linear_sums,
+            s.prover_version(),
+        )
+    });
+
+    if let (Some(key), Some(s)) = (&store_key, store.as_deref_mut())
+        && let Some(certs) = s.load(key)
+        && certs.len() == members.len()
+    {
+        apply_cached_cyclic_scc(ps, functions, scc_i, &members, certs);
+        return;
+    }
+
+    ensure_prereq_summaries(ps, functions, scc_i);
+    prove_cyclic_scc(
+        ps.mir,
+        functions,
+        &ps.fn_names,
+        &members,
+        entry_fn,
+        ps.build_certs,
+        &mut ps.summaries,
+        &mut ps.linear_sums,
+        &mut ps.entries_by_fn,
+        &mut ps.fn_certs,
+    );
+    ps.analyzed_sccs[scc_i] = true;
+    if let Some(eid) = entry_fn {
+        ps.summaries.remove(&eid.0);
+    }
+    if let (Some(key), Some(s)) = (&store_key, store)
+        && members
+            .iter()
+            .all(|&idx| !has_contract_errors(&ps.entries_by_fn[idx]))
+    {
+        let bundle: Vec<LinearFnCert> = members
+            .iter()
+            .filter_map(|&idx| ps.fn_certs.get(&idx).cloned())
+            .collect();
+        if bundle.len() == members.len() {
+            s.save(key, &bundle);
+        }
+    }
+}
+
+fn apply_cached_cyclic_scc(
+    ps: &mut ProveState<'_>,
+    functions: &mut [proto_mir::MirFn],
+    scc_i: usize,
+    members: &[usize],
+    certs: Vec<LinearFnCert>,
+) {
+    let any_unproved = members
+        .iter()
+        .zip(&certs)
+        .any(|(&idx, fc)| fn_has_unproved_checks(&functions[idx], fc));
+    if ps.need_evidence && any_unproved {
+        ensure_prereq_summaries(ps, functions, scc_i);
+        let mut dummy_sums = BTreeMap::new();
+        let mut dummy_certs = BTreeMap::new();
+        prove_cyclic_scc(
+            ps.mir,
+            functions,
+            &ps.fn_names,
+            members,
+            ps.mir.entry_fn,
+            false,
+            &mut ps.summaries,
+            &mut dummy_sums,
+            &mut ps.entries_by_fn,
+            &mut dummy_certs,
+        );
+        ps.analyzed_sccs[scc_i] = true;
+        if let Some(eid) = ps.mir.entry_fn {
+            ps.summaries.remove(&eid.0);
+        }
+        for (&idx, fc) in members.iter().zip(certs) {
+            sync_fn_and_entries_to_cert(&mut functions[idx], &mut ps.entries_by_fn[idx], &fc);
+            if ps.mir.entry_fn != Some(functions[idx].id)
+                && let Some(ls) = &fc.summary
+            {
+                ps.linear_sums.insert(functions[idx].id.0, ls.clone());
+            }
+            ps.fn_certs.insert(idx, fc);
+        }
+        return;
+    }
+
+    for (&idx, fc) in members.iter().zip(certs) {
+        ps.entries_by_fn[idx] =
+            apply_cert_to_fn_without_analysis(&mut functions[idx], &ps.fn_names[idx], &fc);
+        if ps.mir.entry_fn != Some(functions[idx].id)
+            && let Some(ls) = &fc.summary
+        {
+            ps.linear_sums.insert(functions[idx].id.0, ls.clone());
+        }
+        ps.fn_certs.insert(idx, fc);
+    }
+}
+
+fn ensure_prereq_summaries(ps: &mut ProveState<'_>, functions: &[proto_mir::MirFn], scc_i: usize) {
+    let mut needed = Vec::new();
+    let mut stack = vec![scc_i];
+    let mut visited = HashSet::new();
+    visited.insert(scc_i);
+    while let Some(cur) = stack.pop() {
+        for &idx in &ps.sccs[cur].members {
+            for bb in &functions[idx].blocks {
+                for stmt in &bb.stmts {
+                    if let MirStmt::Call { callee, .. } = stmt
+                        && let Some(&dep) = ps.fn_to_scc.get(&callee.0)
+                        && dep < scc_i
+                        && !ps.analyzed_sccs[dep]
+                        && visited.insert(dep)
+                    {
+                        needed.push(dep);
+                        stack.push(dep);
+                    }
+                }
+            }
+        }
+    }
+    needed.sort_unstable();
+    for dep in needed {
+        if ps.analyzed_sccs[dep] {
+            continue;
+        }
+        let members = ps.sccs[dep].members.clone();
+        if !ps.sccs[dep].is_cyclic {
+            let idx = members[0];
+            let (_, fn_sum) = analyze::analyze_fn(ps.mir, &functions[idx], &ps.summaries);
+            if ps.mir.entry_fn != Some(functions[idx].id) {
+                ps.summaries.insert(functions[idx].id.0, fn_sum);
+            }
+        } else {
+            compute_cyclic_summaries_only(ps.mir, functions, &members, &mut ps.summaries);
+            if let Some(eid) = ps.mir.entry_fn {
+                ps.summaries.remove(&eid.0);
+            }
+        }
+        ps.analyzed_sccs[dep] = true;
+    }
+}
+
+fn compute_cyclic_summaries_only(
+    mir: &MirModule,
+    functions: &[proto_mir::MirFn],
+    members: &[usize],
+    summaries: &mut BTreeMap<usize, FnSummary>,
+) {
+    for &idx in members {
+        summaries.insert(functions[idx].id.0, FnSummary::Bottom);
+    }
+    let s1: Vec<FnSummary> = members
+        .iter()
+        .map(|&idx| analyze::analyze_fn(mir, &functions[idx], summaries).1)
+        .collect();
+    for (&idx, sum) in members.iter().zip(&s1) {
+        summaries.insert(functions[idx].id.0, sum.clone());
+    }
+    let s2: Vec<FnSummary> = members
+        .iter()
+        .map(|&idx| analyze::analyze_fn(mir, &functions[idx], summaries).1)
+        .collect();
+    let sw: Vec<FnSummary> = members
+        .iter()
+        .zip(s1.iter().zip(&s2))
+        .map(|(&idx, (a, b))| a.widen(b, &functions[idx], mir))
+        .collect();
+    for (&idx, sum) in members.iter().zip(&sw) {
+        summaries.insert(functions[idx].id.0, sum.clone());
+    }
+    let all_verified = members.iter().zip(&sw).all(|(&idx, s_widen)| {
+        let (_, s_check) = analyze::analyze_fn(mir, &functions[idx], summaries);
+        s_check.is_subset_of(s_widen, &functions[idx], mir)
+    });
+    if !all_verified {
+        for &idx in members {
+            summaries.insert(functions[idx].id.0, FnSummary::top(&functions[idx]));
+        }
+    }
+}
+
+fn has_contract_errors(entries: &[CheckReportEntry]) -> bool {
+    entries
+        .iter()
+        .any(|e| e.statically_refuted || e.pub_missing_req.is_some())
+}
+
+fn is_entry_assume(fact: &CheckFact) -> bool {
+    matches!(
+        fact,
+        CheckFact::Assert {
+            origin: AssertOrigin::EntryAssume,
+            ..
+        }
+    )
+}
+
+fn cert_proves_check(fc: &LinearFnCert, bi: usize, si: usize) -> bool {
+    matches!(fc.blocks.get(bi), Some(LinearBlockCert::Dead)) || fc.checks.contains_key(&(bi, si))
+}
+
+fn fn_has_unproved_checks(func: &proto_mir::MirFn, fc: &LinearFnCert) -> bool {
+    for (bi, bb) in func.blocks.iter().enumerate() {
+        for (si, stmt) in bb.stmts.iter().enumerate() {
+            if let MirStmt::Check { fact, .. } = stmt
+                && !is_entry_assume(fact)
+                && !cert_proves_check(fc, bi, si)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn apply_cert_to_fn_without_analysis(
+    func: &mut proto_mir::MirFn,
+    fn_name: &str,
+    fc: &LinearFnCert,
+) -> Vec<CheckReportEntry> {
+    let mut entries = Vec::new();
+    for (bi, bb) in func.blocks.iter_mut().enumerate() {
+        for (si, stmt) in bb.stmts.iter_mut().enumerate() {
+            let MirStmt::Check {
+                kind,
+                span,
+                line,
+                fact,
+                proved,
+                ..
+            } = stmt
+            else {
+                continue;
+            };
+            if is_entry_assume(fact) {
+                *proved = true;
+                continue;
+            }
+            let is_proved = cert_proves_check(fc, bi, si);
+            *proved = is_proved;
+            let walks_list = matches!(
+                fact.as_ref(),
+                CheckFact::Assert {
+                    is_test: false,
+                    walks_list: true,
+                    ..
+                }
+            );
+            entries.push(CheckReportEntry {
+                fn_id: func.id,
+                fn_name: fn_name.to_string(),
+                line: *line,
+                span: *span,
+                kind: *kind,
+                proved: is_proved,
+                fact: (**fact).clone(),
+                evidence: None,
+                walks_list,
+                statically_refuted: false,
+                pub_missing_req: None,
+            });
+        }
+    }
+    entries
+}
+
+fn sync_fn_and_entries_to_cert(
+    func: &mut proto_mir::MirFn,
+    entries: &mut [CheckReportEntry],
+    fc: &LinearFnCert,
+) {
+    let mut entry_idx = 0;
+    for (bi, bb) in func.blocks.iter_mut().enumerate() {
+        for (si, stmt) in bb.stmts.iter_mut().enumerate() {
+            let MirStmt::Check { fact, proved, .. } = stmt else {
+                continue;
+            };
+            if is_entry_assume(fact) {
+                *proved = true;
+                continue;
+            }
+            let is_proved = cert_proves_check(fc, bi, si);
+            *proved = is_proved;
+            if let Some(entry) = entries.get_mut(entry_idx) {
+                entry.proved = is_proved;
+            }
+            entry_idx += 1;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn prove_cyclic_scc(
     mir: &MirModule,
     functions: &mut [proto_mir::MirFn],
     fn_names: &[String],
     members: &[usize],
+    entry_fn: Option<FnId>,
+    build_certs: bool,
     summaries: &mut BTreeMap<usize, FnSummary>,
+    linear_sums: &mut BTreeMap<usize, LinearSummary>,
     entries_by_fn: &mut [Vec<CheckReportEntry>],
+    fn_certs: &mut BTreeMap<usize, LinearFnCert>,
 ) {
     // Pass 1 (S_0 = Bottom): discover base-case summaries.
     for &idx in members {
@@ -278,11 +782,9 @@ fn prove_cyclic_scc(
     let all_verified = members
         .iter()
         .zip(pass3.iter().zip(&sw))
-        .all(|(&idx, ((_, s_check), s_widen))| {
-            s_check.is_subset_of(s_widen, &functions[idx], mir)
-        });
+        .all(|(&idx, ((_, s_check), s_widen))| s_check.is_subset_of(s_widen, &functions[idx], mir));
 
-    if all_verified {
+    let member_states: Vec<Vec<domain::AbsState>> = if all_verified {
         for (&idx, (in_states, _)) in members.iter().zip(&pass3) {
             entries_by_fn[idx] = analyze::discharge_fn(
                 mir,
@@ -292,11 +794,13 @@ fn prove_cyclic_scc(
                 summaries,
             );
         }
+        pass3.into_iter().map(|(st, _)| st).collect()
     } else {
         // Did not stabilize soundly in 1 widening round: fall back to unconstrained `Top`.
         for &idx in members {
             summaries.insert(functions[idx].id.0, FnSummary::top(&functions[idx]));
         }
+        let mut states = Vec::with_capacity(members.len());
         for &idx in members {
             let (in_states, _) = analyze::analyze_fn(mir, &functions[idx], summaries);
             entries_by_fn[idx] = analyze::discharge_fn(
@@ -306,7 +810,83 @@ fn prove_cyclic_scc(
                 &in_states,
                 summaries,
             );
+            states.push(in_states);
         }
+        states
+    };
+
+    if build_certs {
+        build_cyclic_scc_certs(
+            mir,
+            functions,
+            members,
+            entry_fn,
+            &member_states,
+            summaries,
+            linear_sums,
+            fn_certs,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_cyclic_scc_certs(
+    mir: &MirModule,
+    functions: &[proto_mir::MirFn],
+    members: &[usize],
+    entry_fn: Option<FnId>,
+    member_states: &[Vec<domain::AbsState>],
+    summaries: &BTreeMap<usize, FnSummary>,
+    linear_sums: &mut BTreeMap<usize, LinearSummary>,
+    fn_certs: &mut BTreeMap<usize, LinearFnCert>,
+) {
+    let mut cand_sums: BTreeMap<usize, LinearSummary> = BTreeMap::new();
+    for &idx in members {
+        if entry_fn == Some(functions[idx].id) {
+            continue;
+        }
+        if let Some(sum) = summaries.get(&functions[idx].id.0)
+            && let Some(ls) = cert::conv_linear_summary(&functions[idx], sum)
+        {
+            cand_sums.insert(functions[idx].id.0, ls);
+        }
+    }
+
+    loop {
+        let group_refs: BTreeMap<usize, &LinearSummary> =
+            cand_sums.iter().map(|(&id, s)| (id, s)).collect();
+        let lookup = SummaryLookup {
+            group: &group_refs,
+            certified: linear_sums,
+        };
+        let mut built: Vec<(usize, LinearFnCert)> = Vec::with_capacity(members.len());
+        let mut all_intact = true;
+        for (&idx, states) in members.iter().zip(member_states) {
+            let cand = cand_sums.get(&functions[idx].id.0).cloned();
+            let (fc, intact) =
+                cert::build_linear_fn_cert(mir, &functions[idx], states, cand, &lookup);
+            if !intact {
+                all_intact = false;
+            }
+            built.push((idx, fc));
+        }
+        if all_intact {
+            for (idx, fc) in built {
+                if let Some(ls) = &fc.summary {
+                    linear_sums.insert(functions[idx].id.0, ls.clone());
+                }
+                fn_certs.insert(idx, fc);
+            }
+            return;
+        }
+        // Shrink candidate summaries to only what survived return-edge verification and retry.
+        let mut next_cands = BTreeMap::new();
+        for (idx, fc) in built {
+            if let Some(ls) = fc.summary {
+                next_cands.insert(functions[idx].id.0, ls);
+            }
+        }
+        cand_sums = next_cands;
     }
 }
 

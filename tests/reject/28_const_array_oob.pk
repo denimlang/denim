@@ -1,4 +1,5 @@
-// error-line: 5
+// spec: CHK-04
+// error-line: 6
 // error-contains: past the end of this array
 fn f() -> int {
     a := [10, 20, 30]

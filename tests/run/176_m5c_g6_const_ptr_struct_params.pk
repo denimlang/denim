@@ -1,0 +1,55 @@
+// expect: 20
+// expect: 20
+// expect: 20
+// expect: 100
+// expect: 25
+struct Big {
+    xs: [32]int
+}
+
+const C_BIG: Big = Big{ xs: [32]int{} }
+
+fn sum_edge(b: Big) -> int {
+    return b.xs[0] + b.xs[31]
+}
+
+fn forward_sum(b: Big) -> int {
+    return sum_edge(b)
+}
+
+fn call_via_fn_val(f: fn(Big) -> int, b: Big) -> int {
+    return f(b)
+}
+
+fn read_ref_while_mutating_clone(b: Big, mut r2: ref Big) -> int {
+    before := b.xs[0]
+    r2.xs[0] = 999
+    after := b.xs[0]
+    return before + after
+}
+
+fn read_beside_mut_closure(b: Big, mut f: mut fn()) -> int {
+    a := b.xs[0]
+    f()
+    return a + b.xs[31]
+}
+
+fn main() {
+    mut local := Big{ xs: [32]int{} }
+    local.xs[0] = 7
+    local.xs[31] = 13
+    print("{sum_edge(local)}")
+    print("{forward_sum(local)}")
+    print("{call_via_fn_val(sum_edge, local)}")
+
+    mut r1 := ref Big{ xs: [32]int{} }
+    r1.xs[0] = 50
+    mut r2 := r1.clone()
+    print("{read_ref_while_mutating_clone(r1.get(), mut r2)}")
+
+    mut count := 0
+    mut bump := mut () => {
+        count += 5
+    }
+    print("{read_beside_mut_closure(local, mut bump) + count + sum_edge(C_BIG)}")
+}

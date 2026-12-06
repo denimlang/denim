@@ -17,7 +17,8 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let mut found = Vec::new();
-            walk_block_exprs(&f.body, &mut |expr| match &expr.kind {
+            walk_block_exprs(&f.body, &mut |expr| {
+                match &expr.kind {
                 HirExprKind::MethodCall { method, .. } => match method {
                     HirMethod::ListPush => found.push((
                         expr.span,
@@ -41,6 +42,13 @@ impl<'a> Checker<'a> {
                     )),
                     _ => {}
                 },
+                HirExprKind::ListLit {
+                    fallible: false, ..
+                } => found.push((
+                    expr.span,
+                    "`list(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                    "use `try_list(...)?` instead",
+                )),
                 HirExprKind::Ref(_) => found.push((
                     expr.span,
                     "`ref` allocation stops on out-of-memory (`[checks] oom = \"error\"`)",
@@ -57,6 +65,7 @@ impl<'a> Checker<'a> {
                     "use a borrowing closure or pass captured values explicitly",
                 )),
                 _ => {}
+            }
             });
             for (span, msg, fix) in found {
                 self.errors.push(SemaError::new(msg, span).with_fix(fix));

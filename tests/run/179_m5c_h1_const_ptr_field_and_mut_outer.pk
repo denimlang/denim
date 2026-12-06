@@ -1,0 +1,34 @@
+// spec: EXP-07
+// expect: 11
+// expect: 777
+struct Big {
+    a: i64
+    b: i64
+    c: i64
+    d: i64
+}
+
+struct Outer {
+    inner: Big
+    tag: i64
+}
+
+fn use_both(x: Big, mut o: Outer) {
+    o.inner.a = 777
+    o.inner.b = 888
+    print("{x.a}")
+}
+
+fn use_both_rev(mut o: Outer, x: Big) {
+    o.inner.a = 999
+    print("{x.a}")
+}
+
+fn main() {
+    mut o := Outer{
+        inner: Big{ a: 11, b: 22, c: 33, d: 44 },
+        tag: 1,
+    }
+    use_both(o.inner, mut o)
+    use_both_rev(mut o, o.inner)
+}

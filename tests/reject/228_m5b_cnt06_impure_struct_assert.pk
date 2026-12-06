@@ -1,4 +1,5 @@
-// error-line: 12
+// spec: CNT-06
+// error-line: 13
 // error-contains: `assert` cannot call impure function `bump`
 mut COUNTER: Atomic[int] = Atomic.new(0)
 

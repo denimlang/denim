@@ -8,7 +8,7 @@ use crate::ir::{
     MirType, Operand, Place, PlaceBase, Projection, Rvalue, Terminator,
 };
 
-use super::{FnBuilder, LoopTargets, lower_type};
+use super::{FnBuilder, LoopTargets};
 
 impl FnBuilder<'_, '_> {
     pub(super) fn lower_for_stmt(
@@ -56,6 +56,7 @@ impl FnBuilder<'_, '_> {
     }
 
     fn lower_while_loop(&mut self, cond_expr: &HirExpr, body: &HirBlock, hir_fn: &HirFn) {
+        self.premark_loop_struct_writes(Some(cond_expr), body);
         let header_bb = self.new_block();
         let body_bb = self.new_block();
         let exit_bb = self.new_block();
@@ -63,24 +64,29 @@ impl FnBuilder<'_, '_> {
 
         self.switch_to(header_bb);
         self.current_line = self.line_index.line_of(cond_expr.span.start);
-        let cond = self.lower_expr_operand(cond_expr, hir_fn);
-        if !self.terminated {
-            self.terminate_branch(cond, body_bb, exit_bb);
+        let cond_out = self.lower_cond_branch(cond_expr, body_bb, exit_bb, hir_fn);
+
+        if cond_out.reaches_true {
+            self.switch_to(body_bb);
+            self.dirty_structs = cond_out.true_dirty;
+            self.loop_stack.push(LoopTargets {
+                break_bb: exit_bb,
+                continue_bb: header_bb,
+                defer_scope_depth: self.defer_scopes.len(),
+            });
+            self.lower_loop_body_with_invariants(body, header_bb, hir_fn);
+            self.loop_stack.pop();
+            if !self.terminated {
+                self.terminate(Terminator::Goto(header_bb));
+            }
         }
 
-        self.switch_to(body_bb);
-        self.loop_stack.push(LoopTargets {
-            break_bb: exit_bb,
-            continue_bb: header_bb,
-            defer_scope_depth: self.defer_scopes.len(),
-        });
-        self.lower_loop_body_with_invariants(body, header_bb, hir_fn);
-        self.loop_stack.pop();
-        if !self.terminated {
-            self.terminate(Terminator::Goto(header_bb));
+        let mut exit_dirty = self.dirty_structs.clone();
+        if cond_out.reaches_false {
+            Self::merge_dirty_structs(&mut exit_dirty, &cond_out.false_dirty);
         }
-
         self.switch_to(exit_bb);
+        self.dirty_structs = exit_dirty;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -95,7 +101,7 @@ impl FnBuilder<'_, '_> {
         hir_fn: &HirFn,
     ) {
         let info = &hir_fn.locals[binding.0];
-        let elem_ty = lower_type(&info.ty);
+        let elem_ty = self.lower_ty(&info.ty);
         let elem_k = elem_ty.as_int().unwrap_or(IntKind::Int);
         let bind_id = self.alloc_local(info.name.clone(), elem_ty.clone(), false, false);
         self.hir_local_map.insert(binding, (bind_id, false));
@@ -103,7 +109,10 @@ impl FnBuilder<'_, '_> {
         let end_id = self.alloc_temp_named(elem_ty.clone(), end_name);
 
         let start_op = self.lower_expr_operand(start, hir_fn);
-        self.emit_assign(Place::local(bind_id, elem_ty.clone()), Rvalue::Use(start_op));
+        self.emit_assign(
+            Place::local(bind_id, elem_ty.clone()),
+            Rvalue::Use(start_op),
+        );
         let end_op = self.lower_expr_operand(end, hir_fn);
         self.emit_assign(Place::local(end_id, elem_ty.clone()), Rvalue::Use(end_op));
 
@@ -115,7 +124,11 @@ impl FnBuilder<'_, '_> {
 
         self.switch_to(header_bb);
         let cond_id = self.alloc_temp(MirType::Bool);
-        let cmp_op = if inclusive { BinaryOp::LtEq } else { BinaryOp::Lt };
+        let cmp_op = if inclusive {
+            BinaryOp::LtEq
+        } else {
+            BinaryOp::Lt
+        };
         self.emit_assign(
             Place::local(cond_id, MirType::Bool),
             Rvalue::Binary {
@@ -145,15 +158,7 @@ impl FnBuilder<'_, '_> {
         }
 
         self.emit_for_range_step(
-            step_bb,
-            header_bb,
-            exit_bb,
-            bind_id,
-            end_id,
-            &elem_ty,
-            elem_k,
-            inclusive,
-            span,
+            step_bb, header_bb, exit_bb, bind_id, end_id, &elem_ty, elem_k, inclusive, span,
         );
         self.switch_to(exit_bb);
     }
@@ -228,7 +233,9 @@ impl FnBuilder<'_, '_> {
         let (container, len_container, elem_ty) = for_each_container_info(&iter_place.ty);
 
         let int_ty = MirType::Int(IntKind::Int);
-        let len_name = self.place_source_name(&iter_place).map(|p| format!("{p}.len"));
+        let len_name = self
+            .place_source_name(&iter_place)
+            .map(|p| format!("{p}.len"));
         let len_id = self.alloc_temp_named(int_ty.clone(), len_name);
         self.emit_assign(
             Place::local(len_id, int_ty.clone()),
@@ -264,22 +271,7 @@ impl FnBuilder<'_, '_> {
         self.terminate(Terminator::Goto(header_bb));
 
         self.switch_to(header_bb);
-        let cond_id = self.alloc_temp(MirType::Bool);
-        self.emit_assign(
-            Place::local(cond_id, MirType::Bool),
-            Rvalue::Binary {
-                op: BinaryOp::Lt,
-                lhs: Operand::Copy(Place::local(idx_id, int_ty.clone())),
-                rhs: Operand::Copy(Place::local(len_id, int_ty.clone())),
-                operand_ty: int_ty.clone(),
-                result_ty: MirType::Bool,
-            },
-        );
-        self.terminate_branch(
-            Operand::Copy(Place::local(cond_id, MirType::Bool)),
-            body_bb,
-            exit_bb,
-        );
+        self.emit_idx_lt_branch(idx_id, len_id, body_bb, exit_bb);
 
         self.switch_to(body_bb);
         if let Some(bid) = bind_id {
@@ -295,7 +287,11 @@ impl FnBuilder<'_, '_> {
                 span,
             );
             if let Some(erule) = self.expr_elem_rule(iter, hir_fn) {
-                let ep = if mutable { Place::deref(bid, elem_ty.clone()) } else { Place::local(bid, elem_ty.clone()) };
+                let ep = if mutable {
+                    Place::deref(bid, elem_ty.clone())
+                } else {
+                    Place::local(bid, elem_ty.clone())
+                };
                 self.emit_elem_rule_assume(Operand::Copy(ep), &elem_ty, &erule, hir_fn);
             }
         }
@@ -352,6 +348,32 @@ impl FnBuilder<'_, '_> {
         self.emit(MirStmt::LoanEnd(for_loan_id));
     }
 
+    fn emit_idx_lt_branch(
+        &mut self,
+        idx_id: MirLocalId,
+        len_id: MirLocalId,
+        body_bb: BlockId,
+        exit_bb: BlockId,
+    ) {
+        let int_ty = MirType::Int(IntKind::Int);
+        let cond_id = self.alloc_temp(MirType::Bool);
+        self.emit_assign(
+            Place::local(cond_id, MirType::Bool),
+            Rvalue::Binary {
+                op: BinaryOp::Lt,
+                lhs: Operand::Copy(Place::local(idx_id, int_ty.clone())),
+                rhs: Operand::Copy(Place::local(len_id, int_ty.clone())),
+                operand_ty: int_ty,
+                result_ty: MirType::Bool,
+            },
+        );
+        self.terminate_branch(
+            Operand::Copy(Place::local(cond_id, MirType::Bool)),
+            body_bb,
+            exit_bb,
+        );
+    }
+
     fn alloc_for_each_binding(
         &mut self,
         binding: LocalId,
@@ -369,12 +391,18 @@ impl FnBuilder<'_, '_> {
             false,
             false,
             mutable,
-            if mutable { ParamMode::Mut } else { ParamMode::Read },
+            if mutable {
+                ParamMode::Mut
+            } else {
+                ParamMode::Read
+            },
             false,
             None,
             info.span,
         );
-        if !mutable {
+        if mutable {
+            self.container_ptr_locals.insert(id);
+        } else {
             self.locals[id.0].is_borrowed = true;
         }
         self.hir_local_map.insert(binding, (id, mutable));

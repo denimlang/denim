@@ -1,0 +1,6 @@
+// spec: STM-01, TYP-14
+// error-line: 5
+// error-contains: there is no `()` type; `void` cannot be stored in a variable
+fn main() {
+    let x: () = work()
+}

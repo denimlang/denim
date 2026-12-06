@@ -51,6 +51,8 @@ pub enum StdRuntimeHelper {
     OsVar,
     FsRead,
     FsWrite,
+    FsList,
+    ProcRun,
     FakeDiskAdd,
     FakeDiskFs,
     FakeDiskDrop,
@@ -114,17 +116,35 @@ pub enum CTypedefKind {
         tag_kind: IntKind,
         variants: Vec<(String, Vec<(String, CType)>)>,
     },
+    /// Same layout path as `TaggedUnion` (`tag` + `data.<v>.f_0`), using a
+    /// `struct` instead of a `union` for small `Result[T, E]` payloads so
+    /// C11 compound literals never leave union tail padding that triggers
+    /// stack-protector/zeroing overhead in clang.
+    TaggedStruct {
+        tag_kind: IntKind,
+        variants: Vec<(String, Vec<(String, CType)>)>,
+    },
     /// Body of a forward-declared tagged union `typedef struct Name Name;`.
     ForwardTaggedUnion {
         tag_kind: IntKind,
         variants: Vec<(String, Vec<(String, CType)>)>,
     },
-    FixedArray { elem: CType, len: usize },
-    View { elem: CType },
+    FixedArray {
+        elem: CType,
+        len: usize,
+    },
+    View {
+        elem: CType,
+    },
     /// Growable heap list (`T *data; intptr_t len; intptr_t cap;`).
-    List { elem: CType },
+    List {
+        elem: CType,
+    },
     /// Closure / function value (`ret (*fn)(void *, params...); void *env; void (*drop)(void *);`).
-    FnStruct { params: Vec<CType>, ret: CType },
+    FnStruct {
+        params: Vec<CType>,
+        ret: CType,
+    },
     EmptyMarker,
     ForwardEmptyMarker,
 }
@@ -176,6 +196,7 @@ pub enum CType {
     DropFnPtr,
     Named(String),
     Ptr(Box<CType>),
+    ConstPtr(Box<CType>),
 }
 
 /// Safe C11 statements.
@@ -230,6 +251,11 @@ pub enum CStmt {
         name: String,
         ty: CType,
         init: CInit,
+    },
+    /// C preprocessor `#line <line> "<file>"` directive emitted before a statement's C.
+    LineDirective {
+        file: String,
+        line: u32,
     },
     /// Guarded `#ifdef PROTO_CHECK_LEAKS` leak check emitted at normal exit of `main`.
     LeakCheckExit,

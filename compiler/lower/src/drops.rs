@@ -436,8 +436,7 @@ fn initial_zero_locals(f: &MirFn, bb0_has_preds: bool) -> HashSet<MirLocalId> {
     if bb0_has_preds {
         return HashSet::new();
     }
-    let capture_locals: HashSet<MirLocalId> =
-        f.closure_captures.iter().map(|c| c.local).collect();
+    let capture_locals: HashSet<MirLocalId> = f.closure_captures.iter().map(|c| c.local).collect();
     f.locals
         .iter()
         .filter(|loc| !loc.is_param && !capture_locals.contains(&loc.id))
@@ -506,7 +505,8 @@ fn collect_non_owning_fn_locals(f: &MirFn) -> HashSet<MirLocalId> {
     for bb in &f.blocks {
         for stmt in &bb.stmts {
             match stmt {
-                MirStmt::Call { dest: Some(d), .. } | MirStmt::CallIndirect { dest: Some(d), .. } => {
+                MirStmt::Call { dest: Some(d), .. }
+                | MirStmt::CallIndirect { dest: Some(d), .. } => {
                     if let PlaceBase::Local(id) = d.base {
                         non_owning.remove(&id);
                     }
@@ -700,8 +700,16 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
         | Rvalue::LockGet { place, .. } => place_mentions_local_or_indirection(place, target),
         Rvalue::ListTryPush { place, value, .. }
         | Rvalue::LockReplace { place, value, .. }
-        | Rvalue::CloneIn { place, alloc: value, .. }
-        | Rvalue::TryCloneIn { place, alloc: value, .. } => {
+        | Rvalue::CloneIn {
+            place,
+            alloc: value,
+            ..
+        }
+        | Rvalue::TryCloneIn {
+            place,
+            alloc: value,
+            ..
+        } => {
             place_mentions_local_or_indirection(place, target)
                 || operand_mentions_local_or_indirection(value, target)
         }
@@ -725,6 +733,8 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
             .any(|(_, op)| operand_mentions_local_or_indirection(op, target)),
         Rvalue::EnumLit { args, .. }
         | Rvalue::ArrayLit { elems: args, .. }
+        | Rvalue::ListLit { elems: args, .. }
+        | Rvalue::TryListLit { elems: args, .. }
         | Rvalue::StdIntrinsic { args, .. } => args
             .iter()
             .any(|op| operand_mentions_local_or_indirection(op, target)),

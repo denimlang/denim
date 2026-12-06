@@ -189,27 +189,46 @@ impl Parser<'_> {
         };
         let mut end = name.span.end;
         let args = if let Some(lparen) = self.eat_span(&TokenKind::LParen) {
-            let mut subpats = Vec::new();
-            while !self.at(&TokenKind::RParen)
-                && !self.at_eof()
-                && !self.at_item_start()
-                && !self.depth_exceeded
+            if pkg.is_none()
+                && qualifier.is_none()
+                && name.name == "Ok"
+                && matches!(self.peek_kind(), TokenKind::LParen)
+                && matches!(self.peek_kind_at(1), TokenKind::RParen)
+                && matches!(self.peek_kind_at(2), TokenKind::RParen)
             {
-                let pat = self.parse_pattern()?;
-                subpats.push(pat);
-                if self.eat_span(&TokenKind::Comma).is_none() {
-                    break;
+                let inner_lp = self.advance_span();
+                let inner_rp = self.advance_span();
+                let outer_rp = self.advance_span();
+                let inner_span = Span::new(inner_lp.start, inner_rp.end);
+                self.push_error(
+                    SyntaxError::new("`Ok()` takes no value", inner_span)
+                        .with_code_fix(Span::new(lparen.end, outer_rp.start), ""),
+                );
+                end = outer_rp.end;
+                Some(Vec::new())
+            } else {
+                let mut subpats = Vec::new();
+                while !self.at(&TokenKind::RParen)
+                    && !self.at_eof()
+                    && !self.at_item_start()
+                    && !self.depth_exceeded
+                {
+                    let pat = self.parse_pattern()?;
+                    subpats.push(pat);
+                    if self.eat_span(&TokenKind::Comma).is_none() {
+                        break;
+                    }
                 }
+                let rparen = self.expect_closing(
+                    &TokenKind::RParen,
+                    "`(`",
+                    "`)`",
+                    lparen,
+                    "pattern arguments opened here",
+                )?;
+                end = rparen.end;
+                Some(subpats)
             }
-            let rparen = self.expect_closing(
-                &TokenKind::RParen,
-                "`(`",
-                "`)`",
-                lparen,
-                "pattern arguments opened here",
-            )?;
-            end = rparen.end;
-            Some(subpats)
         } else {
             None
         };

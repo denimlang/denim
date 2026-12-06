@@ -1,4 +1,5 @@
-// trap: 140_m3_trap_assert_fails.pk:8
+// spec: CHK-09, CNT-04
+// trap: 140_m3_trap_assert_fails.pk:9
 // trap-contains: requirement failed: x > 0
 fn check_pos(x: int) {
     assert(x > 0)

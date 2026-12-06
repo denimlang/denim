@@ -34,7 +34,9 @@ pub(super) fn refine_with_loop_invariants(
     let mut changed = false;
 
     for (header_bb, body_bbs) in &inv_headers {
-        let Some(inv_core) = extract_header_invariant(func, *header_bb, body_bbs, &candidate, env, summaries) else {
+        let Some(inv_core) =
+            extract_header_invariant(func, *header_bb, body_bbs, &candidate, env, summaries)
+        else {
             continue;
         };
         if let AbsState::Live { core, .. } = &mut candidate[header_bb.0] {
@@ -54,8 +56,7 @@ pub(super) fn refine_with_loop_invariants(
     for _ in 0..3 {
         let stepped = step_synchronous(func, entry_state, &propagated, live, env, summaries);
         // Check if `stepped` is already a post-fixpoint of `propagated`!
-        let is_pfp = (0..func.blocks.len())
-            .all(|i| stepped[i].is_subset_of(&propagated[i], env));
+        let is_pfp = (0..func.blocks.len()).all(|i| stepped[i].is_subset_of(&propagated[i], env));
         if is_pfp {
             return propagated;
         }
@@ -74,8 +75,8 @@ pub(super) fn refine_with_loop_invariants(
     }
 
     let verified = step_synchronous(func, entry_state, &propagated, live, env, summaries);
-    let is_post_fixpoint = (0..func.blocks.len())
-        .all(|i| verified[i].is_subset_of(&propagated[i], env));
+    let is_post_fixpoint =
+        (0..func.blocks.len()).all(|i| verified[i].is_subset_of(&propagated[i], env));
     if is_post_fixpoint {
         propagated
     } else {

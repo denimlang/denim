@@ -1,4 +1,5 @@
-// error-line: 6
+// spec: TYP-09
+// error-line: 7
 // error-contains: cannot bind read-only view to `mut opt`
 fn some_view(xs: []int) -> Option[[]int] { return Some(xs) }
 fn main() {

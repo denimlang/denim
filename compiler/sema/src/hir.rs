@@ -4,8 +4,8 @@ use proto_syntax::Span;
 use proto_syntax::ast::{AssignOp, BinaryOp, ParamMode, Receiver, UnaryOp, Visibility};
 
 use crate::types::{
-    CapKind, ConstId, EnumId, FnId, GlobalId, IntKind, LocalId, StdIntrinsic, StructId, Type,
-    TypeOwner,
+    CapKind, ConstId, DistinctId, EnumId, FnId, GlobalId, IntKind, LocalId, StdIntrinsic, StructId,
+    Type, TypeOwner,
 };
 
 /// A fully resolved and type-checked module.
@@ -13,11 +13,31 @@ use crate::types::{
 pub struct HirModule {
     pub structs: Vec<HirStruct>,
     pub enums: Vec<HirEnum>,
+    pub distincts: Vec<HirDistinct>,
     pub consts: Vec<HirConst>,
     pub globals: Vec<HirGlobal>,
     pub functions: Vec<HirFn>,
     pub tests: Vec<HirTest>,
     pub entry_fn: Option<FnId>,
+}
+
+/// A resolved `type Name = distinct T [rule]` declaration (`TYP-19`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirDistinct {
+    pub id: DistinctId,
+    pub vis: Visibility,
+    /// Package prefix for named packages; `None` for single-file programs without a manifest.
+    pub pkg: Option<String>,
+    pub name: String,
+    /// Immediate base type (peeled of aliases; may be another `Distinct`).
+    pub base_ty: Type,
+    /// Concrete underlying representation type (peeled of both aliases and nested `Distinct`s).
+    pub repr_ty: Type,
+    pub rule: Option<HirRule>,
+    pub elem_rule: Option<HirRule>,
+    pub is_copy: bool,
+    pub needs_drop: bool,
+    pub span: Span,
 }
 
 /// A compiled `test "name" { ... }` entry point (`CNT-12`).
@@ -340,7 +360,10 @@ pub enum HirPattern {
     Binding(LocalId),
     BoolLit(bool),
     /// Inclusive integer range (`lo == hi` for a single integer/character constant).
-    IntRange { lo: i128, hi: i128 },
+    IntRange {
+        lo: i128,
+        hi: i128,
+    },
     /// String constant pattern (`"help"`).
     StringLit(String),
     EnumVariant {
@@ -447,12 +470,16 @@ pub enum HirExprKind {
         from: IntKind,
         to: IntKind,
     },
-    /// Explicit checked or wrapping integer conversion (`u16(x)`, `w32(x)`, `u32(h)`).
+    /// Explicit checked or wrapping integer conversion (`u16(x)`, `w32(x)`, `Digit(x)`).
     Convert {
         expr: Box<HirExpr>,
         from: IntKind,
         to: IntKind,
+        /// Optional subset-type rule (`TYP-19`, e.g., `Digit(x)`) checked in one step.
+        rule: Option<Box<(String, HirRule)>>,
     },
+    /// Zero-cost representation-preserving cast between a `distinct` type and its base (`TYP-19`).
+    DistinctCast(Box<HirExpr>),
     /// Zero-copy coercion from fixed array `[N]T` to view `[]T`.
     ArrayToView(Box<HirExpr>),
     /// Zero-copy coercion from growable list `[..]T` to view `[]T`.
@@ -512,6 +539,11 @@ pub enum HirExprKind {
         inclusive: bool,
     },
     ArrayLit(Vec<HirExpr>),
+    /// Built-in `list(e0, ...)` or `try_list(e0, ...)` heap list constructor (`TYP-10`, `CAP-05`).
+    ListLit {
+        elems: Vec<HirExpr>,
+        fallible: bool,
+    },
     /// Struct literal with unspecified fields zero-initialized.
     StructLit {
         struct_id: StructId,
@@ -579,7 +611,10 @@ pub enum HirStringPart {
     Literal(String),
     Expr(HirExpr),
     /// Debug interpolation `{expr=}` (`LEX-12`): prints `<text> = <value>`.
-    DebugExpr { text: String, expr: HirExpr },
+    DebugExpr {
+        text: String,
+        expr: HirExpr,
+    },
 }
 
 /// A typed arrow closure (`EXP-14`).
@@ -654,36 +689,96 @@ pub enum HirField {
     Len,
 }
 
-/// Decides copy-vs-move (`TYP-22`) and drop-need (`TYP-18`) once per struct and enum
+/// Decides copy-vs-move (`TYP-22`) and drop-need (`TYP-18`) once per struct, enum, and distinct
 /// declaration after all fields and variants are resolved, storing both flags on each
-/// `HirStruct` and `HirEnum` so MIR and lowering read them without re-walking declarations.
-pub(crate) fn compute_copy_and_drop_flags(structs: &mut [HirStruct], enums: &mut [HirEnum]) {
+/// declaration so MIR and lowering read them without re-walking declarations.
+pub(crate) fn compute_copy_and_drop_flags(
+    structs: &mut [HirStruct],
+    enums: &mut [HirEnum],
+    distincts: &mut [HirDistinct],
+) {
     let struct_copy: Vec<bool> = (0..structs.len())
         .map(|i| {
             let mut vs = std::collections::HashSet::new();
             let mut ve = std::collections::HashSet::new();
-            compute_type_is_copy(&Type::Struct(StructId(i)), structs, enums, &mut vs, &mut ve)
+            compute_type_is_copy(
+                &Type::Struct(StructId(i)),
+                structs,
+                enums,
+                distincts,
+                &mut vs,
+                &mut ve,
+            )
         })
         .collect();
     let enum_copy: Vec<bool> = (0..enums.len())
         .map(|i| {
             let mut vs = std::collections::HashSet::new();
             let mut ve = std::collections::HashSet::new();
-            compute_type_is_copy(&Type::Enum(EnumId(i)), structs, enums, &mut vs, &mut ve)
+            compute_type_is_copy(
+                &Type::Enum(EnumId(i)),
+                structs,
+                enums,
+                distincts,
+                &mut vs,
+                &mut ve,
+            )
+        })
+        .collect();
+    let distinct_copy: Vec<bool> = (0..distincts.len())
+        .map(|i| {
+            let mut vs = std::collections::HashSet::new();
+            let mut ve = std::collections::HashSet::new();
+            compute_type_is_copy(
+                &distincts[i].repr_ty,
+                structs,
+                enums,
+                distincts,
+                &mut vs,
+                &mut ve,
+            )
         })
         .collect();
     let struct_drop: Vec<bool> = (0..structs.len())
         .map(|i| {
             let mut vs = std::collections::HashSet::new();
             let mut ve = std::collections::HashSet::new();
-            compute_type_needs_drop(&Type::Struct(StructId(i)), structs, enums, &mut vs, &mut ve)
+            compute_type_needs_drop(
+                &Type::Struct(StructId(i)),
+                structs,
+                enums,
+                distincts,
+                &mut vs,
+                &mut ve,
+            )
         })
         .collect();
     let enum_drop: Vec<bool> = (0..enums.len())
         .map(|i| {
             let mut vs = std::collections::HashSet::new();
             let mut ve = std::collections::HashSet::new();
-            compute_type_needs_drop(&Type::Enum(EnumId(i)), structs, enums, &mut vs, &mut ve)
+            compute_type_needs_drop(
+                &Type::Enum(EnumId(i)),
+                structs,
+                enums,
+                distincts,
+                &mut vs,
+                &mut ve,
+            )
+        })
+        .collect();
+    let distinct_drop: Vec<bool> = (0..distincts.len())
+        .map(|i| {
+            let mut vs = std::collections::HashSet::new();
+            let mut ve = std::collections::HashSet::new();
+            compute_type_needs_drop(
+                &distincts[i].repr_ty,
+                structs,
+                enums,
+                distincts,
+                &mut vs,
+                &mut ve,
+            )
         })
         .collect();
     for ((s, copy), drop) in structs.iter_mut().zip(struct_copy).zip(struct_drop) {
@@ -694,16 +789,21 @@ pub(crate) fn compute_copy_and_drop_flags(structs: &mut [HirStruct], enums: &mut
         e.is_copy = copy;
         e.needs_drop = drop;
     }
+    for ((d, copy), drop) in distincts.iter_mut().zip(distinct_copy).zip(distinct_drop) {
+        d.is_copy = copy;
+        d.needs_drop = drop;
+    }
 }
 
 fn compute_type_needs_drop(
     ty: &Type,
     structs: &[HirStruct],
     enums: &[HirEnum],
+    distincts: &[HirDistinct],
     visited_s: &mut std::collections::HashSet<StructId>,
     visited_e: &mut std::collections::HashSet<EnumId>,
 ) -> bool {
-    match ty {
+    match ty.peel_alias() {
         Type::String
         | Type::List(_)
         | Type::Ref(_)
@@ -711,11 +811,11 @@ fn compute_type_needs_drop(
         | Type::Fn { .. }
         | Type::Cap(_) => true,
         Type::Lock(inner) | Type::Array { elem: inner, .. } | Type::Option(inner) => {
-            compute_type_needs_drop(inner, structs, enums, visited_s, visited_e)
+            compute_type_needs_drop(inner, structs, enums, distincts, visited_s, visited_e)
         }
         Type::Result { ok, err } => {
-            compute_type_needs_drop(ok, structs, enums, visited_s, visited_e)
-                || compute_type_needs_drop(err, structs, enums, visited_s, visited_e)
+            compute_type_needs_drop(ok, structs, enums, distincts, visited_s, visited_e)
+                || compute_type_needs_drop(err, structs, enums, distincts, visited_s, visited_e)
         }
         Type::Struct(sid) => {
             if !visited_s.insert(*sid) {
@@ -723,9 +823,11 @@ fn compute_type_needs_drop(
             }
             structs.get(sid.0).is_some_and(|s| {
                 s.is_resource
-                    || s.fields
-                        .iter()
-                        .any(|f| compute_type_needs_drop(&f.ty, structs, enums, visited_s, visited_e))
+                    || s.fields.iter().any(|f| {
+                        compute_type_needs_drop(
+                            &f.ty, structs, enums, distincts, visited_s, visited_e,
+                        )
+                    })
             })
         }
         Type::Enum(eid) => {
@@ -735,11 +837,16 @@ fn compute_type_needs_drop(
             enums.get(eid.0).is_some_and(|e| {
                 e.variants.iter().any(|v| {
                     v.fields.iter().any(|f| {
-                        compute_type_needs_drop(&f.ty, structs, enums, visited_s, visited_e)
+                        compute_type_needs_drop(
+                            &f.ty, structs, enums, distincts, visited_s, visited_e,
+                        )
                     })
                 })
             })
         }
+        Type::Distinct(did) => distincts.get(did.0).is_some_and(|d| {
+            compute_type_needs_drop(&d.repr_ty, structs, enums, distincts, visited_s, visited_e)
+        }),
         _ => false,
     }
 }
@@ -748,16 +855,12 @@ fn compute_type_is_copy(
     ty: &Type,
     structs: &[HirStruct],
     enums: &[HirEnum],
+    distincts: &[HirDistinct],
     visited_s: &mut std::collections::HashSet<StructId>,
     visited_e: &mut std::collections::HashSet<EnumId>,
 ) -> bool {
-    match ty {
-        Type::Int(_)
-        | Type::Bool
-        | Type::Void
-        | Type::Never
-        | Type::View(_)
-        | Type::Error => true,
+    match ty.peel_alias() {
+        Type::Int(_) | Type::Bool | Type::Void | Type::Never | Type::View(_) | Type::Error => true,
         Type::String
         | Type::List(_)
         | Type::Ref(_)
@@ -767,11 +870,11 @@ fn compute_type_is_copy(
         | Type::Fn { .. }
         | Type::Cap(_) => false,
         Type::Array { elem, .. } | Type::Option(elem) => {
-            compute_type_is_copy(elem, structs, enums, visited_s, visited_e)
+            compute_type_is_copy(elem, structs, enums, distincts, visited_s, visited_e)
         }
         Type::Result { ok, err } => {
-            compute_type_is_copy(ok, structs, enums, visited_s, visited_e)
-                && compute_type_is_copy(err, structs, enums, visited_s, visited_e)
+            compute_type_is_copy(ok, structs, enums, distincts, visited_s, visited_e)
+                && compute_type_is_copy(err, structs, enums, distincts, visited_s, visited_e)
         }
         Type::Struct(sid) => {
             if !visited_s.insert(*sid) {
@@ -779,9 +882,9 @@ fn compute_type_is_copy(
             }
             structs.get(sid.0).is_none_or(|s| {
                 !s.is_resource
-                    && s.fields
-                        .iter()
-                        .all(|f| compute_type_is_copy(&f.ty, structs, enums, visited_s, visited_e))
+                    && s.fields.iter().all(|f| {
+                        compute_type_is_copy(&f.ty, structs, enums, distincts, visited_s, visited_e)
+                    })
             })
         }
         Type::Enum(eid) => {
@@ -790,27 +893,31 @@ fn compute_type_is_copy(
             }
             enums.get(eid.0).is_none_or(|e| {
                 e.variants.iter().all(|v| {
-                    v.fields
-                        .iter()
-                        .all(|f| compute_type_is_copy(&f.ty, structs, enums, visited_s, visited_e))
+                    v.fields.iter().all(|f| {
+                        compute_type_is_copy(&f.ty, structs, enums, distincts, visited_s, visited_e)
+                    })
                 })
             })
         }
+        Type::Distinct(did) => distincts.get(did.0).is_none_or(|d| {
+            compute_type_is_copy(&d.repr_ty, structs, enums, distincts, visited_s, visited_e)
+        }),
+        Type::Alias { .. } => unreachable!("peeled above"),
     }
 }
 
 /// Returns `true` if `ty` owns nothing and copies freely (`TYP-22`).
 ///
-/// Reads the precomputed `is_copy` flag stored on `HirStruct` and `HirEnum` declarations.
+/// Reads the precomputed `is_copy` flag stored on `HirStruct`, `HirEnum`, and `HirDistinct`.
 #[must_use]
-pub fn is_copy_type(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool {
-    match ty {
-        Type::Int(_)
-        | Type::Bool
-        | Type::Void
-        | Type::Never
-        | Type::View(_)
-        | Type::Error => true,
+pub fn is_copy_type(
+    ty: &Type,
+    structs: &[HirStruct],
+    enums: &[HirEnum],
+    distincts: &[HirDistinct],
+) -> bool {
+    match ty.peel_alias() {
+        Type::Int(_) | Type::Bool | Type::Void | Type::Never | Type::View(_) | Type::Error => true,
         Type::String
         | Type::List(_)
         | Type::Ref(_)
@@ -819,21 +926,31 @@ pub fn is_copy_type(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool
         | Type::Lock(_)
         | Type::Fn { .. }
         | Type::Cap(_) => false,
-        Type::Array { elem, .. } | Type::Option(elem) => is_copy_type(elem, structs, enums),
+        Type::Array { elem, .. } | Type::Option(elem) => {
+            is_copy_type(elem, structs, enums, distincts)
+        }
         Type::Result { ok, err } => {
-            is_copy_type(ok, structs, enums) && is_copy_type(err, structs, enums)
+            is_copy_type(ok, structs, enums, distincts)
+                && is_copy_type(err, structs, enums, distincts)
         }
         Type::Struct(sid) => structs.get(sid.0).is_none_or(|s| s.is_copy),
         Type::Enum(eid) => enums.get(eid.0).is_none_or(|e| e.is_copy),
+        Type::Distinct(did) => distincts.get(did.0).is_none_or(|d| d.is_copy),
+        Type::Alias { .. } => unreachable!("peeled above"),
     }
 }
 
 /// Returns `true` if `ty` owns resources that need cleanup on drop (`TYP-18`).
 ///
-/// Reads the precomputed `needs_drop` flag stored on `HirStruct` and `HirEnum` declarations.
+/// Reads the precomputed `needs_drop` flag stored on `HirStruct`, `HirEnum`, and `HirDistinct`.
 #[must_use]
-pub fn type_needs_drop(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool {
-    match ty {
+pub fn type_needs_drop(
+    ty: &Type,
+    structs: &[HirStruct],
+    enums: &[HirEnum],
+    distincts: &[HirDistinct],
+) -> bool {
+    match ty.peel_alias() {
         Type::String
         | Type::List(_)
         | Type::Ref(_)
@@ -841,33 +958,48 @@ pub fn type_needs_drop(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> b
         | Type::Fn { .. }
         | Type::Cap(_) => true,
         Type::Lock(inner) | Type::Array { elem: inner, .. } | Type::Option(inner) => {
-            type_needs_drop(inner, structs, enums)
+            type_needs_drop(inner, structs, enums, distincts)
         }
         Type::Result { ok, err } => {
-            type_needs_drop(ok, structs, enums) || type_needs_drop(err, structs, enums)
+            type_needs_drop(ok, structs, enums, distincts)
+                || type_needs_drop(err, structs, enums, distincts)
         }
         Type::Struct(sid) => structs.get(sid.0).is_some_and(|s| s.needs_drop),
         Type::Enum(eid) => enums.get(eid.0).is_some_and(|e| e.needs_drop),
+        Type::Distinct(did) => distincts.get(did.0).is_some_and(|d| d.needs_drop),
         _ => false,
     }
 }
 
 /// Returns `true` if `ty` is a view `[]T` or contains any view transitively (`TYP-09`).
 #[must_use]
-pub fn is_view_type(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> bool {
+pub fn is_view_type(
+    ty: &Type,
+    structs: &[HirStruct],
+    enums: &[HirEnum],
+    distincts: &[HirDistinct],
+) -> bool {
     let mut visited_s = std::collections::HashSet::new();
     let mut visited_e = std::collections::HashSet::new();
-    is_view_type_inner(ty, structs, enums, &mut visited_s, &mut visited_e)
+    is_view_type_inner(
+        ty,
+        structs,
+        enums,
+        distincts,
+        &mut visited_s,
+        &mut visited_e,
+    )
 }
 
 fn is_view_type_inner(
     ty: &Type,
     structs: &[HirStruct],
     enums: &[HirEnum],
+    distincts: &[HirDistinct],
     visited_s: &mut std::collections::HashSet<StructId>,
     visited_e: &mut std::collections::HashSet<EnumId>,
 ) -> bool {
-    match ty {
+    match ty.peel_alias() {
         Type::View(_) => true,
         Type::Array { elem, .. }
         | Type::Option(elem)
@@ -875,19 +1007,21 @@ fn is_view_type_inner(
         | Type::Ref(elem)
         | Type::Weak(elem)
         | Type::Lock(elem)
-        | Type::Atomic(elem) => is_view_type_inner(elem, structs, enums, visited_s, visited_e),
+        | Type::Atomic(elem) => {
+            is_view_type_inner(elem, structs, enums, distincts, visited_s, visited_e)
+        }
         Type::Result { ok, err } => {
-            is_view_type_inner(ok, structs, enums, visited_s, visited_e)
-                || is_view_type_inner(err, structs, enums, visited_s, visited_e)
+            is_view_type_inner(ok, structs, enums, distincts, visited_s, visited_e)
+                || is_view_type_inner(err, structs, enums, distincts, visited_s, visited_e)
         }
         Type::Struct(sid) => {
             if !visited_s.insert(*sid) {
                 return false;
             }
             structs.get(sid.0).is_some_and(|s| {
-                s.fields
-                    .iter()
-                    .any(|f| is_view_type_inner(&f.ty, structs, enums, visited_s, visited_e))
+                s.fields.iter().any(|f| {
+                    is_view_type_inner(&f.ty, structs, enums, distincts, visited_s, visited_e)
+                })
             })
         }
         Type::Enum(eid) => {
@@ -896,38 +1030,59 @@ fn is_view_type_inner(
             }
             enums.get(eid.0).is_some_and(|e| {
                 e.variants.iter().any(|v| {
-                    v.fields
-                        .iter()
-                        .any(|f| is_view_type_inner(&f.ty, structs, enums, visited_s, visited_e))
+                    v.fields.iter().any(|f| {
+                        is_view_type_inner(&f.ty, structs, enums, distincts, visited_s, visited_e)
+                    })
                 })
             })
         }
+        Type::Distinct(did) => distincts.get(did.0).is_some_and(|d| {
+            is_view_type_inner(&d.repr_ty, structs, enums, distincts, visited_s, visited_e)
+        }),
         _ => false,
     }
 }
 
 /// Returns `true` if struct `sid` is a view struct (holds a `[]T` directly or transitively; `TYP-09`).
 #[must_use]
-pub fn is_view_struct(sid: StructId, structs: &[HirStruct], enums: &[HirEnum]) -> bool {
-    is_view_type(&Type::Struct(sid), structs, enums)
+pub fn is_view_struct(
+    sid: StructId,
+    structs: &[HirStruct],
+    enums: &[HirEnum],
+    distincts: &[HirDistinct],
+) -> bool {
+    is_view_type(&Type::Struct(sid), structs, enums, distincts)
 }
 
 /// Returns `true` if `ty` contains a function/closure type (`TYP-23`, disallowed in `==`).
 #[must_use]
-pub fn contains_fn_or_sync_type(ty: &Type, structs: &[HirStruct], enums: &[HirEnum]) -> Option<&'static str> {
+pub fn contains_fn_or_sync_type(
+    ty: &Type,
+    structs: &[HirStruct],
+    enums: &[HirEnum],
+    distincts: &[HirDistinct],
+) -> Option<&'static str> {
     let mut visited_s = std::collections::HashSet::new();
     let mut visited_e = std::collections::HashSet::new();
-    contains_fn_or_sync_inner(ty, structs, enums, &mut visited_s, &mut visited_e)
+    contains_fn_or_sync_inner(
+        ty,
+        structs,
+        enums,
+        distincts,
+        &mut visited_s,
+        &mut visited_e,
+    )
 }
 
 fn contains_fn_or_sync_inner(
     ty: &Type,
     structs: &[HirStruct],
     enums: &[HirEnum],
+    distincts: &[HirDistinct],
     visited_s: &mut std::collections::HashSet<StructId>,
     visited_e: &mut std::collections::HashSet<EnumId>,
 ) -> Option<&'static str> {
-    match ty {
+    match ty.peel_alias() {
         Type::Fn { .. } => Some("function or closure"),
         Type::Lock(_) => Some("`Lock`"),
         Type::Atomic(_) => Some("`Atomic`"),
@@ -936,10 +1091,13 @@ fn contains_fn_or_sync_inner(
         | Type::List(elem)
         | Type::Ref(elem)
         | Type::Weak(elem)
-        | Type::Option(elem) => contains_fn_or_sync_inner(elem, structs, enums, visited_s, visited_e),
+        | Type::Option(elem) => {
+            contains_fn_or_sync_inner(elem, structs, enums, distincts, visited_s, visited_e)
+        }
         Type::Result { ok, err } => {
-            contains_fn_or_sync_inner(ok, structs, enums, visited_s, visited_e)
-                .or_else(|| contains_fn_or_sync_inner(err, structs, enums, visited_s, visited_e))
+            contains_fn_or_sync_inner(ok, structs, enums, distincts, visited_s, visited_e).or_else(
+                || contains_fn_or_sync_inner(err, structs, enums, distincts, visited_s, visited_e),
+            )
         }
         Type::Struct(sid) => {
             if !visited_s.insert(*sid) {
@@ -947,7 +1105,9 @@ fn contains_fn_or_sync_inner(
             }
             let s = structs.get(sid.0)?;
             for f in &s.fields {
-                if let Some(k) = contains_fn_or_sync_inner(&f.ty, structs, enums, visited_s, visited_e) {
+                if let Some(k) = contains_fn_or_sync_inner(
+                    &f.ty, structs, enums, distincts, visited_s, visited_e,
+                ) {
                     return Some(k);
                 }
             }
@@ -960,14 +1120,18 @@ fn contains_fn_or_sync_inner(
             let e = enums.get(eid.0)?;
             for v in &e.variants {
                 for f in &v.fields {
-                    if let Some(k) =
-                        contains_fn_or_sync_inner(&f.ty, structs, enums, visited_s, visited_e)
-                    {
+                    if let Some(k) = contains_fn_or_sync_inner(
+                        &f.ty, structs, enums, distincts, visited_s, visited_e,
+                    ) {
                         return Some(k);
                     }
                 }
             }
             None
+        }
+        Type::Distinct(did) => {
+            let d = distincts.get(did.0)?;
+            contains_fn_or_sync_inner(&d.repr_ty, structs, enums, distincts, visited_s, visited_e)
         }
         _ => None,
     }

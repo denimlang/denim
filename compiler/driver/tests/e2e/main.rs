@@ -1,0 +1,20 @@
+//! End-to-end tests that drive the `proto` binary, one module per topic.
+//!
+//! Put a new test in the topic module it belongs to; add a module here only for a new topic.
+
+#[path = "../common/mod.rs"]
+mod common;
+
+mod alloc;
+mod cli;
+mod contracts;
+mod diagnostics;
+mod error_sets;
+mod fix;
+mod language;
+mod lockfile_checks;
+mod packages;
+mod reports;
+mod requirements;
+mod run_and_traps;
+mod test_blocks;

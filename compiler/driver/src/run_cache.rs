@@ -19,7 +19,11 @@ pub(crate) struct RunCacheEntry {
 
 impl RunCacheEntry {
     /// Resolves the cache location and computes the path key and content hash for `source_path`.
-    pub(crate) fn for_source(source_path: &Path, file_name: &str, source: &str) -> std::io::Result<Self> {
+    pub(crate) fn for_source(
+        source_path: &Path,
+        file_name: &str,
+        source: &str,
+    ) -> std::io::Result<Self> {
         let dir = resolve_cache_dir()?;
         let abs = fs::canonicalize(source_path).unwrap_or_else(|_| {
             if source_path.is_absolute() {
@@ -39,15 +43,18 @@ impl RunCacheEntry {
         let bin_path = dir.join(bin_name);
         let stamp_path = dir.join(format!("{path_key}.hash"));
         let exe_stamp = compiler_exe_stamp();
-        let content_hash = fnv1a_128_hex(&[
+        let mut chunks: Vec<&[u8]> = vec![
             env!("CARGO_PKG_VERSION").as_bytes(),
             b"\0",
             exe_stamp.as_bytes(),
             b"\0",
-            file_name.as_bytes(),
-            b"\0",
-            source.as_bytes(),
-        ]);
+        ];
+        for flag in crate::CLANG_BUILD_FLAGS {
+            chunks.push(flag.as_bytes());
+            chunks.push(b"\0");
+        }
+        chunks.extend_from_slice(&[file_name.as_bytes(), b"\0", source.as_bytes()]);
+        let content_hash = fnv1a_128_hex(&chunks);
         Ok(Self {
             dir,
             bin_path,
@@ -66,10 +73,26 @@ impl RunCacheEntry {
     /// Atomically replaces the cached binary and updates its content hash stamp.
     pub(crate) fn commit(&self, tmp_bin: &Path) -> std::io::Result<()> {
         fs::rename(tmp_bin, &self.bin_path)?;
-        let tmp_stamp = self.stamp_path.with_extension(format!("hash.tmp-{}", std::process::id()));
+        let tmp_dsym = dsym_path_for(tmp_bin);
+        if tmp_dsym.exists() {
+            let dst_dsym = dsym_path_for(&self.bin_path);
+            let _ = fs::remove_dir_all(&dst_dsym);
+            if fs::rename(&tmp_dsym, &dst_dsym).is_err() {
+                let _ = fs::remove_dir_all(&tmp_dsym);
+            }
+        }
+        let tmp_stamp = self
+            .stamp_path
+            .with_extension(format!("hash.tmp-{}", std::process::id()));
         fs::write(&tmp_stamp, &self.content_hash)?;
         fs::rename(&tmp_stamp, &self.stamp_path)
     }
+}
+
+fn dsym_path_for(bin: &Path) -> PathBuf {
+    let mut os = bin.as_os_str().to_os_string();
+    os.push(".dSYM");
+    PathBuf::from(os)
 }
 
 fn resolve_cache_dir() -> std::io::Result<PathBuf> {
@@ -95,6 +118,8 @@ fn resolve_cache_dir() -> std::io::Result<PathBuf> {
 fn default_platform_cache_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         let home = env::var_os("HOME")?;
+
+        // TODO: Why does the args first arg is a cache name?
         return Some(PathBuf::from(home).join("Library/Caches/proto/run"));
     }
     if let Ok(xdg) = env::var("XDG_CACHE_HOME")

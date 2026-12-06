@@ -1,0 +1,21 @@
+// spec: EXP-14, STM-09
+// error-line: 20
+// error-contains: borrowed
+struct Big {
+    xs: [32]int
+}
+
+fn read_and_call(b: Big, mut f: mut fn()) -> int {
+    before := b.xs[0]
+    f()
+    return before + b.xs[0]
+}
+
+fn main() {
+    mut b := Big{ xs: [32]int{} }
+    b.xs[0] = 10
+    mut f := mut () => {
+        b.xs[0] = 99
+    }
+    print("{read_and_call(b, mut f)}")
+}

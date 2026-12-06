@@ -1,5 +1,6 @@
-// trap: adv_p05_trap_stored_mut_closure.pk:9
-// trap-contains: index out of bounds
+// spec: CHK-04, CHK-11, EXP-14
+// trap: adv_p05_trap_stored_mut_closure.pk:10
+// trap-contains: is out of bounds for length
 fn main() {
     mut x := 0
     a := [1, 2, 3]

@@ -1,3 +1,4 @@
+// spec: TYP-05, TYP-17
 // expect: 0 true []
 // expect: 0 true []
 // expect: 1 0 true

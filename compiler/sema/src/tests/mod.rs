@@ -1,3 +1,5 @@
+//! Shared test helpers for `proto-sema`.
+
 mod const_checks;
 mod m1_accept;
 mod m1_errors;

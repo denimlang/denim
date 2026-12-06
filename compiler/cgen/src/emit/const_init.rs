@@ -13,7 +13,10 @@ impl Emitter<'_> {
         self.ensure_str_type();
         self.needs_stddef_h = true;
         CInit::StructFields(vec![
-            ("data".to_string(), CInit::Expr(CExpr::StringLit(s.to_string()))),
+            (
+                "data".to_string(),
+                CInit::Expr(CExpr::StringLit(s.to_string())),
+            ),
             (
                 "len".to_string(),
                 CInit::Expr(CExpr::IntLit(
@@ -21,7 +24,10 @@ impl Emitter<'_> {
                     IntKind::Int,
                 )),
             ),
-            ("alloc".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+            (
+                "alloc".to_string(),
+                CInit::Expr(CExpr::Ident("NULL".to_string())),
+            ),
         ])
     }
 
@@ -94,7 +100,10 @@ impl Emitter<'_> {
                     _ => ty,
                 };
                 CInit::StructFields(vec![
-                    ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::U8))),
+                    (
+                        "tag".to_string(),
+                        CInit::Expr(CExpr::IntLit(1, IntKind::U8)),
+                    ),
                     (
                         "data".to_string(),
                         CInit::StructFields(vec![(
@@ -120,16 +129,31 @@ impl Emitter<'_> {
                 OptionLayout::NullView => {
                     self.needs_stddef_h = true;
                     return CInit::StructFields(vec![
-                        ("data".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
-                        ("len".to_string(), CInit::Expr(CExpr::IntLit(0, IntKind::Int))),
+                        (
+                            "data".to_string(),
+                            CInit::Expr(CExpr::Ident("NULL".to_string())),
+                        ),
+                        (
+                            "len".to_string(),
+                            CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
+                        ),
                     ]);
                 }
                 OptionLayout::NullFn => {
                     self.needs_stddef_h = true;
                     return CInit::StructFields(vec![
-                        ("fn".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
-                        ("env".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
-                        ("drop".to_string(), CInit::Expr(CExpr::Ident("NULL".to_string()))),
+                        (
+                            "fn".to_string(),
+                            CInit::Expr(CExpr::Ident("NULL".to_string())),
+                        ),
+                        (
+                            "env".to_string(),
+                            CInit::Expr(CExpr::Ident("NULL".to_string())),
+                        ),
+                        (
+                            "drop".to_string(),
+                            CInit::Expr(CExpr::Ident("NULL".to_string())),
+                        ),
                     ]);
                 }
                 OptionLayout::EnumNiche(enum_id) => {
@@ -158,7 +182,10 @@ impl Emitter<'_> {
                 }
                 OptionLayout::Tagged => {
                     return CInit::StructFields(vec![
-                        ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::U8))),
+                        (
+                            "tag".to_string(),
+                            CInit::Expr(CExpr::IntLit(1, IntKind::U8)),
+                        ),
                         (
                             "data".to_string(),
                             CInit::StructFields(vec![(
@@ -174,12 +201,18 @@ impl Emitter<'_> {
             }
         }
         CInit::StructFields(vec![
-            ("tag".to_string(), CInit::Expr(CExpr::IntLit(1, IntKind::U8))),
+            (
+                "tag".to_string(),
+                CInit::Expr(CExpr::IntLit(1, IntKind::U8)),
+            ),
             (
                 "data".to_string(),
                 CInit::StructFields(vec![(
                     "some".to_string(),
-                    CInit::StructFields(vec![("f_0".to_string(), self.lower_const_init(inner, ty))]),
+                    CInit::StructFields(vec![(
+                        "f_0".to_string(),
+                        self.lower_const_init(inner, ty),
+                    )]),
                 )]),
             ),
         ])

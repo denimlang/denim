@@ -1,0 +1,264 @@
+//! Translates MIR `CheckFact` obligations into linear goals (`certify-linear.md`).
+
+use proto_mir::{CheckFact, MirModule, MirType, Operand};
+use proto_sema::{BinaryOp, IntKind};
+
+use super::facts::{Affine, FactBank, Ineq, int_kind_bounds_ineqs};
+use super::recipe::{NeProof, Recipe, check_dead, check_ne_proof, check_recipe};
+use super::vars::{BaseVar, PlacePath, Var};
+
+/// Linear proof goal for one `MirStmt::Check`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Goal {
+    /// Every inequality in the list must be met.
+    All(Vec<Ineq>),
+    /// One of the listed disjunctive branches must be met (certificate chooses `branch`).
+    Any(Vec<Ineq>),
+    /// The program point must be proved unreachable (`0 <= -1`).
+    Dead,
+}
+
+/// Certificate payload for one deleted `MirStmt::Check`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckCert {
+    /// Selected disjunct index for `NonZero`, `NotEqual`, or `DivNoOverflow` (`0` otherwise).
+    pub branch: usize,
+    /// One recipe per inequality required by the goal (or one contradiction recipe for `Panic`).
+    pub recipes: Vec<Recipe>,
+    /// Optional disequality proof for `NonZero` or `NotEqual` goals.
+    pub ne_proof: Option<NeProof>,
+}
+
+impl CheckCert {
+    #[must_use]
+    pub const fn all(recipes: Vec<Recipe>) -> Self {
+        Self {
+            branch: 0,
+            recipes,
+            ne_proof: None,
+        }
+    }
+
+    #[must_use]
+    pub fn choice(branch: usize, recipe: Recipe) -> Self {
+        Self {
+            branch,
+            recipes: vec![recipe],
+            ne_proof: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn ne(proof: NeProof) -> Self {
+        Self {
+            branch: 0,
+            recipes: Vec::new(),
+            ne_proof: Some(proof),
+        }
+    }
+}
+
+/// Resolves a MIR operand into an affine expression (`var` or integer/bool constant) using `bank`.
+#[must_use]
+pub fn operand_affine(bank: &FactBank, op: &Operand, mir: &MirModule) -> Option<Affine> {
+    match op {
+        Operand::ConstInt(v, _) => Some(Affine::constant(*v)),
+        Operand::ConstBool(b) => Some(Affine::constant(i128::from(*b))),
+        Operand::ConstRef(cid) => match &mir.consts.get(cid.0)?.init {
+            proto_mir::MirConstInit::Int(v, _) => Some(Affine::constant(*v)),
+            proto_mir::MirConstInit::Bool(b) => Some(Affine::constant(i128::from(*b))),
+            _ => None,
+        },
+        Operand::Copy(place) | Operand::Move(place) => {
+            if !matches!(place.ty, MirType::Int(_) | MirType::Bool) {
+                return None;
+            }
+            let path = PlacePath::from_place(place)?;
+            let var = bank.current_var(&BaseVar::place_val(path));
+            Some(Affine::var(var))
+        }
+        Operand::ConstString(_) | Operand::AddrOf(_) | Operand::FnRef(_) => None,
+    }
+}
+
+/// Extracts an integer constant from `op`, if it is a compile-time integer constant.
+#[must_use]
+pub fn operand_const_int(op: &Operand, mir: &MirModule) -> Option<i128> {
+    match op {
+        Operand::ConstInt(v, _) => Some(*v),
+        Operand::ConstRef(cid) => match &mir.consts.get(cid.0)?.init {
+            proto_mir::MirConstInit::Int(v, _) => Some(*v),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Builds the linear `Goal` for `fact` at the current state of `bank`.
+/// Returns `None` when the check cannot be expressed in linear arithmetic (stays at runtime).
+#[must_use]
+pub fn check_goal(bank: &FactBank, fact: &CheckFact, mir: &MirModule) -> Option<Goal> {
+    match fact {
+        CheckFact::InBounds { index, len } => {
+            let i = operand_affine(bank, index, mir)?;
+            let n = operand_affine(bank, len, mir)?;
+            Some(Goal::All(vec![Affine::constant(0).le(&i)?, i.lt(&n)?]))
+        }
+        CheckFact::SliceInBounds {
+            start,
+            end,
+            len,
+            inclusive,
+        } => {
+            let s = operand_affine(bank, start, mir)?;
+            let e = operand_affine(bank, end, mir)?;
+            let n = operand_affine(bank, len, mir)?;
+            let end_bound = if *inclusive { e.lt(&n)? } else { e.le(&n)? };
+            Some(Goal::All(vec![
+                Affine::constant(0).le(&s)?,
+                s.le(&e)?,
+                end_bound,
+            ]))
+        }
+        CheckFact::ArithNoOverflow { op, kind, lhs, rhs } => {
+            arith_overflow_goal(bank, *op, *kind, lhs, rhs, mir)
+        }
+        CheckFact::NegNoOverflow { kind, operand } => {
+            let a = operand_affine(bank, operand, mir)?;
+            Some(Goal::All(vec![signed_min_plus_one(*kind)?.le(&a)?]))
+        }
+        CheckFact::NonZero { divisor, .. } => {
+            let b = operand_affine(bank, divisor, mir)?;
+            Some(Goal::Any(vec![
+                b.le(&Affine::constant(-1))?,
+                Affine::constant(1).le(&b)?,
+            ]))
+        }
+        CheckFact::NotEqual { lhs, rhs } => {
+            let a = operand_affine(bank, lhs, mir)?;
+            let b = operand_affine(bank, rhs, mir)?;
+            Some(Goal::Any(vec![a.lt(&b)?, b.lt(&a)?]))
+        }
+        CheckFact::DivNoOverflow { kind, lhs, rhs } => {
+            let a = operand_affine(bank, lhs, mir)?;
+            let b = operand_affine(bank, rhs, mir)?;
+            Some(Goal::Any(vec![
+                signed_min_plus_one(*kind)?.le(&a)?,
+                b.le(&Affine::constant(-2))?,
+                Affine::constant(0).le(&b)?,
+            ]))
+        }
+        CheckFact::ShiftInRange { kind, shift } => {
+            let s = operand_affine(bank, shift, mir)?;
+            let max_shift = i128::from(kind.bit_width()).checked_sub(1)?;
+            Some(Goal::All(vec![
+                Affine::constant(0).le(&s)?,
+                s.le(&Affine::constant(max_shift))?,
+            ]))
+        }
+        CheckFact::ShlNoOverflow { kind, lhs, rhs } => {
+            let k = operand_const_int(rhs, mir)?;
+            if !(0..126).contains(&k) {
+                return None;
+            }
+            let factor = 1i128.checked_shl(u32::try_from(k).ok()?)?;
+            let shifted = operand_affine(bank, lhs, mir)?.checked_scale(factor)?;
+            Some(Goal::All(int_kind_bounds_ineqs(&shifted, *kind)))
+        }
+        CheckFact::InIntRange { value, to, .. } => {
+            let v = operand_affine(bank, value, mir)?;
+            Some(Goal::All(int_kind_bounds_ineqs(&v, *to)))
+        }
+        CheckFact::Assert { cond, .. } => {
+            let b = operand_affine(bank, cond, mir)?;
+            Some(Goal::All(vec![Affine::constant(1).le(&b)?]))
+        }
+        CheckFact::Panic { .. } => Some(Goal::Dead),
+    }
+}
+
+fn signed_min_plus_one(kind: IntKind) -> Option<Affine> {
+    if kind == IntKind::Int {
+        Affine::var(Var::min_int()).checked_add(&Affine::constant(1))
+    } else {
+        Some(Affine::constant(kind.min_value().checked_add(1)?))
+    }
+}
+
+fn arith_overflow_goal(
+    bank: &FactBank,
+    op: BinaryOp,
+    kind: IntKind,
+    lhs: &Operand,
+    rhs: &Operand,
+    mir: &MirModule,
+) -> Option<Goal> {
+    let a = operand_affine(bank, lhs, mir)?;
+    let b = operand_affine(bank, rhs, mir)?;
+    let result = match op {
+        BinaryOp::Add => a.checked_add(&b)?,
+        BinaryOp::Sub => a.checked_sub(&b)?,
+        BinaryOp::Mul => {
+            if let Some(k) = operand_const_int(lhs, mir) {
+                b.checked_scale(k)?
+            } else {
+                a.checked_scale(operand_const_int(rhs, mir)?)?
+            }
+        }
+        _ => return None,
+    };
+    Some(Goal::All(int_kind_bounds_ineqs(&result, kind)))
+}
+
+/// Verifies that `cert` satisfies `fact` at the current state of `bank`.
+#[must_use]
+pub fn verify_check_cert(
+    bank: &FactBank,
+    fact: &CheckFact,
+    cert: &CheckCert,
+    mir: &MirModule,
+) -> bool {
+    if let Some(ne_proof) = &cert.ne_proof {
+        return match fact {
+            CheckFact::NonZero { divisor, .. } => operand_affine(bank, divisor, mir)
+                .is_some_and(|b| check_ne_proof(bank, &b, &Affine::constant(0), ne_proof)),
+            CheckFact::NotEqual { lhs, rhs } => operand_affine(bank, lhs, mir).is_some_and(|a| {
+                operand_affine(bank, rhs, mir)
+                    .is_some_and(|b| check_ne_proof(bank, &a, &b, ne_proof))
+            }),
+            _ => false,
+        };
+    }
+    let Some(goal) = check_goal(bank, fact, mir) else {
+        // Even an un-expressible check (e.g. non-linear `x * y`) may be discharged if the
+        // current path itself is dead (`0 <= -1`).
+        return cert.recipes.len() == 1 && check_dead(bank, &cert.recipes[0]);
+    };
+    match goal {
+        Goal::All(ineqs) => {
+            if cert.recipes.len() == 1 && check_dead(bank, &cert.recipes[0]) {
+                return true;
+            }
+            if cert.recipes.len() != ineqs.len() {
+                return false;
+            }
+            ineqs
+                .iter()
+                .zip(cert.recipes.iter())
+                .all(|(ineq, recipe)| check_recipe(bank, recipe, ineq))
+        }
+        Goal::Any(branches) => {
+            if cert.recipes.len() != 1 {
+                return false;
+            }
+            if check_dead(bank, &cert.recipes[0]) {
+                return true;
+            }
+            let Some(chosen) = branches.get(cert.branch) else {
+                return false;
+            };
+            check_recipe(bank, &cert.recipes[0], chosen)
+        }
+        Goal::Dead => cert.recipes.len() == 1 && check_dead(bank, &cert.recipes[0]),
+    }
+}

@@ -1,3 +1,4 @@
+// spec: CHK-11
 // expect: sum=150 max=50
 fn sum_and_max(xs: []int) -> int {
     mut sum := 0

@@ -12,11 +12,11 @@ impl Parser<'_> {
     #[inline(never)]
     pub(super) fn err_nesting_too_deep(&mut self, span: Span) {
         self.errors.push(
-            SyntaxError::new("nesting is too deep", span)
-                .with_note(format!(
-                    "maximum nesting depth of {MAX_NESTING_DEPTH} exceeded"
-                ))
-                .with_fix("simplify or split this expression or block"),
+            SyntaxError::new(
+                format!("nesting is too deep (maximum {MAX_NESTING_DEPTH})"),
+                span,
+            )
+            .with_fix("simplify or split this expression or block"),
         );
         self.depth_exceeded = true;
     }

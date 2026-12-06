@@ -1,4 +1,5 @@
-// error-line: 20
+// spec: CAP-05
+// error-line: 21
 // error-contains: cannot leave the arena block
 use std.mem
 

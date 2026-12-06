@@ -1,4 +1,5 @@
-// error-line: 10
+// spec: LEX-12
+// error-line: 11
 // error-contains: cannot format `Point` inside a string
 // error-contains: print("{p=}")
 struct Point {

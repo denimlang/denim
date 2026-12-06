@@ -1,19 +1,23 @@
 //! Lowering top-level constants and compile-time constant expressions.
 
-use proto_sema::hir::{ConstValue, HirConst, HirExpr, HirExprKind};
+use proto_sema::hir::{ConstValue, HirConst, HirDistinct, HirExpr, HirExprKind};
 use proto_sema::{BinaryOp, IntKind, Type, UnaryOp};
 
 use crate::ir::{MirConst, MirConstInit, MirType};
 
 use super::lower_type;
 
-pub(super) fn lower_const(c: &HirConst, all_consts: &[HirConst]) -> MirConst {
-    let ty = lower_type(&c.ty);
+pub(super) fn lower_const(
+    c: &HirConst,
+    all_consts: &[HirConst],
+    distincts: &[HirDistinct],
+) -> MirConst {
+    let ty = lower_type(&c.ty, distincts);
     let init = c
         .const_val
         .as_ref()
         .and_then(|cv| MirConstInit::from_const_value(cv, &ty))
-        .unwrap_or_else(|| lower_const_expr(&c.value, &ty, all_consts));
+        .unwrap_or_else(|| lower_const_expr(&c.value, &ty, all_consts, distincts));
 
     MirConst {
         id: c.id,
@@ -165,7 +169,12 @@ fn eval_const_str_mir(expr: &HirExpr, all_consts: &[HirConst]) -> Option<String>
     }
 }
 
-fn lower_const_expr(expr: &HirExpr, ty: &MirType, all_consts: &[HirConst]) -> MirConstInit {
+fn lower_const_expr(
+    expr: &HirExpr,
+    ty: &MirType,
+    all_consts: &[HirConst],
+    distincts: &[HirDistinct],
+) -> MirConstInit {
     match &expr.kind {
         HirExprKind::IntLit(v) => MirConstInit::Int(*v, ty.as_int().unwrap_or(IntKind::Int)),
         HirExprKind::BoolLit(b) => MirConstInit::Bool(*b),
@@ -177,16 +186,21 @@ fn lower_const_expr(expr: &HirExpr, ty: &MirType, all_consts: &[HirConst]) -> Mi
                 {
                     return init;
                 }
-                return lower_const_expr(&c.value, ty, all_consts);
+                return lower_const_expr(&c.value, ty, all_consts, distincts);
             }
             MirConstInit::Int(0, IntKind::Int)
         }
-        HirExprKind::Widen { expr: inner, to, .. }
-        | HirExprKind::Convert { expr: inner, to, .. } => {
+        HirExprKind::DistinctCast(inner) => lower_const_expr(inner, ty, all_consts, distincts),
+        HirExprKind::Widen {
+            expr: inner, to, ..
+        }
+        | HirExprKind::Convert {
+            expr: inner, to, ..
+        } => {
             if let Some(v) = eval_const_int_mir(expr, all_consts) {
                 MirConstInit::Int(v, *to)
             } else {
-                lower_const_expr(inner, &MirType::Int(*to), all_consts)
+                lower_const_expr(inner, &MirType::Int(*to), all_consts, distincts)
             }
         }
         HirExprKind::Unary { .. } | HirExprKind::Binary { .. } => {
@@ -202,11 +216,16 @@ fn lower_const_expr(expr: &HirExpr, ty: &MirType, all_consts: &[HirConst]) -> Mi
             }
             MirConstInit::Int(0, IntKind::Int)
         }
-        _ => lower_const_aggregate(expr, ty, all_consts),
+        _ => lower_const_aggregate(expr, ty, all_consts, distincts),
     }
 }
 
-fn lower_const_aggregate(expr: &HirExpr, ty: &MirType, all_consts: &[HirConst]) -> MirConstInit {
+fn lower_const_aggregate(
+    expr: &HirExpr,
+    ty: &MirType,
+    all_consts: &[HirConst],
+    distincts: &[HirDistinct],
+) -> MirConstInit {
     match &expr.kind {
         HirExprKind::ArrayLit(elems) => {
             let elem_ty = match ty {
@@ -215,7 +234,7 @@ fn lower_const_aggregate(expr: &HirExpr, ty: &MirType, all_consts: &[HirConst]) 
             };
             let lowered = elems
                 .iter()
-                .map(|e| lower_const_expr(e, &elem_ty, all_consts))
+                .map(|e| lower_const_expr(e, &elem_ty, all_consts, distincts))
                 .collect();
             MirConstInit::Array {
                 elem_ty,
@@ -224,12 +243,17 @@ fn lower_const_aggregate(expr: &HirExpr, ty: &MirType, all_consts: &[HirConst]) 
         }
         HirExprKind::ArrayZero { len, elem, .. } => MirConstInit::ArrayZero {
             len: *len,
-            elem_ty: lower_type(elem),
+            elem_ty: lower_type(elem, distincts),
         },
         HirExprKind::StructLit { struct_id, fields } => {
             let lowered = fields
                 .iter()
-                .map(|(idx, e)| (*idx, lower_const_expr(e, &lower_type(&e.ty), all_consts)))
+                .map(|(idx, e)| {
+                    (
+                        *idx,
+                        lower_const_expr(e, &lower_type(&e.ty, distincts), all_consts, distincts),
+                    )
+                })
                 .collect();
             MirConstInit::Struct {
                 struct_id: *struct_id,
@@ -243,7 +267,7 @@ fn lower_const_aggregate(expr: &HirExpr, ty: &MirType, all_consts: &[HirConst]) 
         } => {
             let lowered = args
                 .iter()
-                .map(|a| lower_const_expr(a, &lower_type(&a.ty), all_consts))
+                .map(|a| lower_const_expr(a, &lower_type(&a.ty, distincts), all_consts, distincts))
                 .collect();
             MirConstInit::EnumVariant {
                 enum_id: *enum_id,
@@ -254,9 +278,11 @@ fn lower_const_aggregate(expr: &HirExpr, ty: &MirType, all_consts: &[HirConst]) 
         HirExprKind::OptionSome(inner) => {
             let inner_ty = match ty {
                 MirType::Option(t) => (**t).clone(),
-                _ => lower_type(&inner.ty),
+                _ => lower_type(&inner.ty, distincts),
             };
-            MirConstInit::OptionSome(Box::new(lower_const_expr(inner, &inner_ty, all_consts)))
+            MirConstInit::OptionSome(Box::new(lower_const_expr(
+                inner, &inner_ty, all_consts, distincts,
+            )))
         }
         HirExprKind::OptionNone => MirConstInit::OptionNone,
         HirExprKind::ResultOk(opt_inner) => {
@@ -267,15 +293,17 @@ fn lower_const_aggregate(expr: &HirExpr, ty: &MirType, all_consts: &[HirConst]) 
             MirConstInit::ResultOk(
                 opt_inner
                     .as_deref()
-                    .map(|e| Box::new(lower_const_expr(e, &ok_ty, all_consts))),
+                    .map(|e| Box::new(lower_const_expr(e, &ok_ty, all_consts, distincts))),
             )
         }
         HirExprKind::ResultErr(inner) => {
             let err_ty = match ty {
                 MirType::Result { err, .. } => (**err).clone(),
-                _ => lower_type(&inner.ty),
+                _ => lower_type(&inner.ty, distincts),
             };
-            MirConstInit::ResultErr(Box::new(lower_const_expr(inner, &err_ty, all_consts)))
+            MirConstInit::ResultErr(Box::new(lower_const_expr(
+                inner, &err_ty, all_consts, distincts,
+            )))
         }
         _ => MirConstInit::Int(0, IntKind::Int),
     }

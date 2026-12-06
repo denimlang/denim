@@ -1,0 +1,23 @@
+pub struct Cmd {
+    pub bin: string
+    pub args: [..]string
+    pub dir: Option[string]
+    pub input: string
+}
+
+pub struct Output {
+    pub status: int
+    pub stdout: string
+    pub stderr: string
+}
+
+pub enum Error {
+    NotFound
+    NotPermitted
+    FailedToStart
+    OutOfMemory
+}
+
+pub fn run(cmd: Cmd) -> Result[Output, Error] {
+    return __rt_proc_run(cmd)
+}

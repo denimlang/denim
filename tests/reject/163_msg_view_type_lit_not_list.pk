@@ -1,4 +1,5 @@
-// error-line: 5
+// spec: TYP-08, TYP-10
+// error-line: 6
 // error-contains: `[]int` is a view and can't hold its own numbers
 // error-contains: [..]int{}
 fn main() {

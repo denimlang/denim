@@ -27,7 +27,11 @@ pub(super) struct PkgExports {
 }
 
 impl<'a> Checker<'a> {
-    pub(super) fn ensure_std_pkg_loaded(&mut self, pkg: StdPkg, out_fns: &mut Vec<HirFn>) -> PkgExports {
+    pub(super) fn ensure_std_pkg_loaded(
+        &mut self,
+        pkg: StdPkg,
+        out_fns: &mut Vec<HirFn>,
+    ) -> PkgExports {
         if let Some(exports) = self.std_cache.get(&pkg) {
             return exports.clone();
         }
@@ -74,7 +78,11 @@ impl<'a> Checker<'a> {
         for &(_, eid, decl) in &decls.enums {
             self.resolve_enum_variants(eid, decl);
         }
-        crate::hir::compute_copy_and_drop_flags(&mut self.struct_defs, &mut self.enum_defs);
+        crate::hir::compute_copy_and_drop_flags(
+            &mut self.struct_defs,
+            &mut self.enum_defs,
+            &mut self.distinct_defs,
+        );
 
         for &(_, fid, decl) in &decls.free_fns {
             self.resolve_fn_signature(fid, decl);
@@ -154,11 +162,8 @@ impl<'a> Checker<'a> {
 
     pub(super) fn report_unimported_std_pkg(&mut self, pkg_name: &str, span: Span) {
         self.errors.push(
-            SemaError::new(
-                format!("package `std.{pkg_name}` is not imported"),
-                span,
-            )
-            .with_fix(format!("add `use std.{pkg_name}` at the top of the file")),
+            SemaError::new(format!("package `std.{pkg_name}` is not imported"), span)
+                .with_fix(format!("add `use std.{pkg_name}` at the top of the file")),
         );
     }
 
@@ -194,8 +199,26 @@ impl<'a> Checker<'a> {
             elem_rule: None,
             span,
         };
-        let io_stream = || self.struct_map.get("Stream").copied().map_or(Type::Error, Type::Struct);
-        let local_err = || self.enum_map.get("Error").copied().map_or(Type::Error, Type::Enum);
+        let r = |name: &str, ty: Type| p(name, ParamMode::Read, ty);
+        let int_ty = Type::Int(IntKind::Int);
+        let io_stream = || {
+            self.struct_map
+                .get("Stream")
+                .copied()
+                .map_or(Type::Error, Type::Struct)
+        };
+        let local_err = || {
+            self.enum_map
+                .get("Error")
+                .copied()
+                .map_or(Type::Error, Type::Enum)
+        };
+        let local_struct = |name: &str| {
+            self.struct_map
+                .get(name)
+                .copied()
+                .map_or(Type::Error, Type::Struct)
+        };
         let res = |ok: Type, err: Type| Type::Result {
             ok: Box::new(ok),
             err: Box::new(err),
@@ -206,18 +229,19 @@ impl<'a> Checker<'a> {
                 (Vec::new(), io_stream())
             }
             StdIntrinsic::StreamWrite => (
-                vec![
-                    p("fd", ParamMode::Read, Type::Int(IntKind::Int)),
-                    p("data", ParamMode::Read, Type::String),
-                ],
-                res(Type::Int(IntKind::Int), local_err()),
+                vec![r("fd", int_ty.clone()), r("data", Type::String)],
+                res(int_ty, local_err()),
             ),
             StdIntrinsic::StreamRead => (
                 vec![
-                    p("fd", ParamMode::Read, Type::Int(IntKind::Int)),
-                    p("buf", ParamMode::Mut, Type::View(Box::new(Type::Int(IntKind::U8)))),
+                    r("fd", int_ty.clone()),
+                    p(
+                        "buf",
+                        ParamMode::Mut,
+                        Type::View(Box::new(Type::Int(IntKind::U8))),
+                    ),
                 ],
-                res(Type::Int(IntKind::Int), local_err()),
+                res(int_ty, local_err()),
             ),
             StdIntrinsic::StreamClose => (
                 vec![p("stream", ParamMode::Own, io_stream())],
@@ -225,51 +249,47 @@ impl<'a> Checker<'a> {
             ),
             StdIntrinsic::OsArgs => (Vec::new(), Type::View(Box::new(Type::String))),
             StdIntrinsic::OsVar => (
-                vec![p("name", ParamMode::Read, Type::String)],
+                vec![r("name", Type::String)],
                 Type::Option(Box::new(Type::String)),
             ),
             StdIntrinsic::FsRead => (
-                vec![p("path", ParamMode::Read, Type::String)],
+                vec![r("path", Type::String)],
                 res(Type::String, local_err()),
             ),
             StdIntrinsic::FsWrite => (
-                vec![
-                    p("path", ParamMode::Read, Type::String),
-                    p("data", ParamMode::Read, Type::String),
-                ],
+                vec![r("path", Type::String), r("data", Type::String)],
                 res(Type::Void, local_err()),
+            ),
+            StdIntrinsic::FsList => (
+                vec![r("path", Type::String)],
+                res(Type::List(Box::new(local_struct("DirEntry"))), local_err()),
+            ),
+            StdIntrinsic::ProcRun => (
+                vec![r("cmd", local_struct("Cmd"))],
+                res(local_struct("Output"), local_err()),
             ),
             StdIntrinsic::FakeDiskAdd => (
                 vec![
-                    p("handle", ParamMode::Read, Type::Int(IntKind::Int)),
-                    p("path", ParamMode::Read, Type::String),
-                    p("content", ParamMode::Read, Type::String),
+                    r("handle", int_ty.clone()),
+                    r("path", Type::String),
+                    r("content", Type::String),
                 ],
-                Type::Int(IntKind::Int),
+                int_ty,
             ),
-            StdIntrinsic::FakeDiskFs => (
-                vec![p("handle", ParamMode::Read, Type::Int(IntKind::Int))],
-                Type::Cap(CapKind::Fs),
-            ),
-            StdIntrinsic::MemHeap | StdIntrinsic::AllocNone => (Vec::new(), Type::Cap(CapKind::Alloc)),
-            StdIntrinsic::MemArenaNew | StdIntrinsic::MemFixedNew | StdIntrinsic::MemLimitNew => (
-                vec![p("cap", ParamMode::Read, Type::Int(IntKind::Int))],
-                Type::Int(IntKind::Int),
-            ),
+            StdIntrinsic::FakeDiskFs => (vec![r("handle", int_ty)], Type::Cap(CapKind::Fs)),
+            StdIntrinsic::MemHeap | StdIntrinsic::AllocNone => {
+                (Vec::new(), Type::Cap(CapKind::Alloc))
+            }
+            StdIntrinsic::MemArenaNew | StdIntrinsic::MemFixedNew | StdIntrinsic::MemLimitNew => {
+                (vec![r("cap", int_ty.clone())], int_ty)
+            }
             StdIntrinsic::MemArenaAlloc
             | StdIntrinsic::MemFixedAlloc
-            | StdIntrinsic::MemLimitAlloc => (
-                vec![p("handle", ParamMode::Read, Type::Int(IntKind::Int))],
-                Type::Cap(CapKind::Alloc),
-            ),
-            StdIntrinsic::MemArenaReset | StdIntrinsic::MemFixedReset => (
-                vec![p("handle", ParamMode::Read, Type::Int(IntKind::Int))],
-                Type::Void,
-            ),
-            StdIntrinsic::MemLimitUsed => (
-                vec![p("handle", ParamMode::Read, Type::Int(IntKind::Int))],
-                Type::Int(IntKind::Int),
-            ),
+            | StdIntrinsic::MemLimitAlloc => (vec![r("handle", int_ty)], Type::Cap(CapKind::Alloc)),
+            StdIntrinsic::MemArenaReset | StdIntrinsic::MemFixedReset => {
+                (vec![r("handle", int_ty)], Type::Void)
+            }
+            StdIntrinsic::MemLimitUsed => (vec![r("handle", int_ty.clone())], int_ty),
         }
     }
 }

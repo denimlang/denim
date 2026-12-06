@@ -1,0 +1,7 @@
+// spec: TYP-10, EXP-14
+// error-line: 6
+// error-contains: `list` moves `a`, so mark it `own` here
+fn main() {
+    a := list(1, 2)
+    _ := list(a)
+}

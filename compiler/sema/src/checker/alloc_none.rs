@@ -9,7 +9,7 @@ use crate::hir::{
     HirBlock, HirExpr, HirExprKind, HirFn, HirForKind, HirMethod, HirOrFallback, HirStmt,
     HirStmtKind, HirStringPart, is_copy_type,
 };
-use crate::types::{FnId, LocalId, StdIntrinsic};
+use crate::types::{FnId, LocalId, StdIntrinsic, Type};
 
 use super::Checker;
 
@@ -123,11 +123,12 @@ impl<'a> Checker<'a> {
                 .find_alloc_in_expr(&sw.scrutinee, ghosts, fn_allocs)
                 .or_else(|| {
                     sw.cases.iter().find_map(|c| {
-                        self.find_alloc_in_block(&c.body, ghosts, fn_allocs).or_else(|| {
-                            c.value
-                                .as_ref()
-                                .and_then(|v| self.find_alloc_in_expr(v, ghosts, fn_allocs))
-                        })
+                        self.find_alloc_in_block(&c.body, ghosts, fn_allocs)
+                            .or_else(|| {
+                                c.value
+                                    .as_ref()
+                                    .and_then(|v| self.find_alloc_in_expr(v, ghosts, fn_allocs))
+                            })
                     })
                 }),
             HirStmtKind::Defer(b) => self.find_alloc_in_block(b, ghosts, fn_allocs),
@@ -172,6 +173,11 @@ impl<'a> Checker<'a> {
         fn_allocs: &HashMap<FnId, (Span, String)>,
     ) -> Option<String> {
         match &expr.kind {
+            HirExprKind::ListLit { fallible, .. } => Some(if *fallible {
+                "`try_list(...)` allocation".to_string()
+            } else {
+                "`list(...)` allocation".to_string()
+            }),
             HirExprKind::Ref(_) => Some("`ref` allocation".to_string()),
             HirExprKind::RefTryNew(_) => Some("`ref.try_new` allocation".to_string()),
             HirExprKind::StringInterp(_) => Some("string interpolation".to_string()),
@@ -180,6 +186,8 @@ impl<'a> Checker<'a> {
             }
             HirExprKind::StdIntrinsic { kind, .. } => match kind {
                 StdIntrinsic::FsRead => Some("`fs.read` allocation".to_string()),
+                StdIntrinsic::FsList => Some("`fs.list` allocation".to_string()),
+                StdIntrinsic::ProcRun => Some("`proc.run` allocation".to_string()),
                 StdIntrinsic::MemArenaNew => Some("`mem.Arena.new` allocation".to_string()),
                 StdIntrinsic::MemFixedNew => Some("`mem.FixedBuf.new` allocation".to_string()),
                 StdIntrinsic::MemLimitNew => Some("`mem.Limit.new` allocation".to_string()),
@@ -187,7 +195,10 @@ impl<'a> Checker<'a> {
             },
             HirExprKind::Call { callee, .. } => {
                 if fn_allocs.contains_key(callee) {
-                    Some(format!("call to allocating function `{}`", self.fn_sigs[callee.0].name))
+                    Some(format!(
+                        "call to allocating function `{}`",
+                        self.fn_sigs[callee.0].name
+                    ))
                 } else {
                     None
                 }
@@ -205,7 +216,13 @@ impl<'a> Checker<'a> {
                 | HirMethod::ValueTryClone
                 | HirMethod::CloneIn
                 | HirMethod::TryCloneIn
-                    if !is_copy_type(&receiver.ty, &self.struct_defs, &self.enum_defs) =>
+                    if matches!(self.peel_distinct(&receiver.ty), Type::View(_))
+                        || !is_copy_type(
+                            &receiver.ty,
+                            &self.struct_defs,
+                            &self.enum_defs,
+                            &self.distinct_defs,
+                        ) =>
                 {
                     Some("`.clone()` allocation".to_string())
                 }
@@ -420,7 +437,13 @@ fn collect_hir_ghost_locals(f: &HirFn) -> HashSet<LocalId> {
     let mut assert_reads = HashSet::new();
     let mut real_reads = HashSet::new();
     let mut decl_inits: HashMap<LocalId, &HirExpr> = HashMap::new();
-    collect_block_reads(&f.body, false, &mut assert_reads, &mut real_reads, &mut decl_inits);
+    collect_block_reads(
+        &f.body,
+        false,
+        &mut assert_reads,
+        &mut real_reads,
+        &mut decl_inits,
+    );
     // Transitively mark any local read by a real local's initializer as real.
     let mut changed = true;
     while changed {
@@ -480,7 +503,10 @@ fn collect_block_reads<'a>(
                 else_block,
             } => {
                 for b in branches {
-                    collect_expr_local_reads(&b.cond, pick_set(in_assert, assert_reads, real_reads));
+                    collect_expr_local_reads(
+                        &b.cond,
+                        pick_set(in_assert, assert_reads, real_reads),
+                    );
                     collect_block_reads(&b.body, in_assert, assert_reads, real_reads, decl_inits);
                 }
                 if let Some(eb) = else_block {
@@ -501,7 +527,10 @@ fn collect_block_reads<'a>(
                 collect_block_reads(body, in_assert, assert_reads, real_reads, decl_inits);
             }
             HirStmtKind::Switch(sw) => {
-                collect_expr_local_reads(&sw.scrutinee, pick_set(in_assert, assert_reads, real_reads));
+                collect_expr_local_reads(
+                    &sw.scrutinee,
+                    pick_set(in_assert, assert_reads, real_reads),
+                );
                 for c in &sw.cases {
                     collect_block_reads(&c.body, in_assert, assert_reads, real_reads, decl_inits);
                     if let Some(v) = &c.value {
@@ -594,7 +623,9 @@ fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a HirExpr)) {
                 f(&a.value);
             }
         }
-        HirExprKind::ArrayLit(elems) | HirExprKind::EnumVariant { args: elems, .. } => {
+        HirExprKind::ArrayLit(elems)
+        | HirExprKind::ListLit { elems, .. }
+        | HirExprKind::EnumVariant { args: elems, .. } => {
             for e in elems {
                 f(e);
             }

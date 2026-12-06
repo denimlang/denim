@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use proto_syntax::Span;
-use proto_syntax::ast::{Expr, FieldInit, TypeExpr};
+use proto_syntax::ast::{Expr, ExprKind, FieldInit, TypeExpr};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirStruct, is_view_type};
@@ -22,57 +22,36 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        let (expected_len, expected_elem) = match expected {
+        let (expected_len, expected_elem) = match expected.map(Type::peel_alias) {
             Some(Type::Array { len, elem }) => (Some(*len), Some(elem.as_ref())),
             Some(Type::View(elem)) => (None, Some(elem.as_ref())),
             _ => (None, None),
         };
 
         if elems.is_empty() {
-            if let Some(el_ty) = expected_elem {
-                if let Some(exp_len) = expected_len
-                    && exp_len != 0
-                {
-                    self.errors.push(
-                        SemaError::new(
-                            format!("expected {exp_len} elements, got empty array `[]`"),
-                            span,
-                        )
-                        .with_fix(format!(
-                            "write `[{exp_len}]{}{{}}` for a zero-filled array",
-                            self.type_name(el_ty)
-                        )),
-                    );
-                    return hir_error(span);
-                }
-                return HirExpr {
-                    kind: HirExprKind::ArrayLit(Vec::new()),
-                    ty: Type::Array {
-                        len: 0,
-                        elem: Box::new(el_ty.clone()),
-                    },
-                    span,
-                };
-            }
-            self.errors.push(
-                SemaError::new("cannot tell the element type of empty array `[]`", span)
-                    .with_fix("write `[0]int{}` with an explicit type"),
-            );
-            return hir_error(span);
+            return self.check_empty_array_lit(span, expected, expected_len, expected_elem);
         }
 
         if let Some(exp_len) = expected_len
             && elems.len() != exp_len
         {
+            let noun = if exp_len == 1 { "element" } else { "elements" };
             self.errors.push(
                 SemaError::new(
-                    format!("expected {exp_len} elements, got {}", elems.len()),
+                    format!("expected {exp_len} {noun}, got {}", elems.len()),
                     span,
                 )
                 .with_fix(format!(
-                    "provide {exp_len} elements or change the array length"
+                    "provide {exp_len} {noun} or change the array length"
                 )),
             );
+            return hir_error(span);
+        }
+
+        if expected_len.is_none()
+            && expected_elem.is_none()
+            && self.try_report_jagged_array_lit(elems, span, ctx)
+        {
             return hir_error(span);
         }
 
@@ -97,11 +76,17 @@ impl<'a> Checker<'a> {
         }
 
         let final_elem = elem_ty.unwrap_or(Type::Error);
-        if !final_elem.is_error() && is_view_type(&final_elem, &self.struct_defs, &self.enum_defs) {
+        if !final_elem.is_error()
+            && is_view_type(
+                &final_elem,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
+            )
+        {
             let name = self.type_name(&final_elem);
             self.errors.push(
                 SemaError::new(format!("array cannot store view type `{name}`"), span)
-                    .with_note("views are temporary borrows and cannot be stored in arrays")
                     .with_fix("use an owned type instead of a view"),
             );
             return hir_error(span);
@@ -116,6 +101,127 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Detects jagged nested array literals like `[[4], [5, 6]]` and reports them with a
+    /// `fix │ list(list(4), list(5, 6))` code fix (`TYP-07`, `TYP-10`).
+    fn check_empty_array_lit(
+        &mut self,
+        span: Span,
+        expected: Option<&Type>,
+        expected_len: Option<usize>,
+        expected_elem: Option<&Type>,
+    ) -> HirExpr {
+        if let Some(Type::List(el)) = expected.map(Type::peel_alias) {
+            let el_name = self.type_name(el);
+            self.errors.push(
+                SemaError::new(
+                    format!("expected `[..]{el_name}`, got empty array `[]`"),
+                    span,
+                )
+                .with_code_fix(span, format!("[..]{el_name}{{}}")),
+            );
+            return hir_error(span);
+        }
+        if let Some(el_ty) = expected_elem {
+            if let Some(exp_len) = expected_len
+                && exp_len != 0
+            {
+                let noun = if exp_len == 1 { "element" } else { "elements" };
+                self.errors.push(
+                    SemaError::new(
+                        format!("expected {exp_len} {noun}, got empty array `[]`"),
+                        span,
+                    )
+                    .with_fix(format!(
+                        "write `[{exp_len}]{}{{}}` for a zero-filled array",
+                        self.type_name(el_ty)
+                    )),
+                );
+                return hir_error(span);
+            }
+            return HirExpr {
+                kind: HirExprKind::ArrayLit(Vec::new()),
+                ty: Type::Array {
+                    len: 0,
+                    elem: Box::new(el_ty.clone()),
+                },
+                span,
+            };
+        }
+        self.errors.push(
+            SemaError::new("cannot tell the element type of empty array `[]`", span)
+                .with_fix("write `[0]int{}` with an explicit type"),
+        );
+        hir_error(span)
+    }
+
+    fn try_report_jagged_array_lit(
+        &mut self,
+        elems: &[Expr],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> bool {
+        let Some(ExprKind::ArrayLit(first)) = elems.first().map(|e| &e.kind) else {
+            return false;
+        };
+        if !elems
+            .iter()
+            .all(|e| matches!(e.kind, ExprKind::ArrayLit(_)))
+        {
+            return false;
+        }
+        let first_len = first.len();
+        let Some(bad_row) = elems
+            .iter()
+            .skip(1)
+            .find(|e| matches!(&e.kind, ExprKind::ArrayLit(row) if row.len() != first_len))
+        else {
+            return false;
+        };
+        let ExprKind::ArrayLit(bad_elems) = &bad_row.kind else {
+            return false;
+        };
+        for elem in elems {
+            crate::hir_walk::walk_ast_expr_idents(elem, &mut |name, _| {
+                if let Some(lid) = ctx.lookup(name) {
+                    ctx.mark_used(lid);
+                }
+            });
+        }
+        let list_fix = self.format_array_lit_as_list(elems);
+        let noun = if first_len == 1 {
+            "element"
+        } else {
+            "elements"
+        };
+        let mut err = SemaError::new(
+            format!("expected {first_len} {noun}, got {}", bad_elems.len()),
+            bad_row.span,
+        );
+        err = if self.slice(span).contains('\n') {
+            err.with_hint(format!(
+                "bracket literals `[...]` are fixed-size arrays; use `{list_fix}` for a jagged list"
+            ))
+        } else {
+            err.with_code_fix(span, list_fix).with_hint(
+                "bracket literals `[...]` are fixed-size arrays, so every row must have the same length",
+            )
+        };
+        self.errors.push(err);
+        true
+    }
+
+    fn format_array_lit_as_list(&self, elems: &[Expr]) -> String {
+        let parts: Vec<String> = elems
+            .iter()
+            .map(|e| match &e.kind {
+                ExprKind::ArrayLit(inner) if inner.is_empty() => "[..]T{}".to_string(),
+                ExprKind::ArrayLit(inner) => self.format_array_lit_as_list(inner),
+                _ => self.slice(e.span).to_string(),
+            })
+            .collect();
+        format!("list({})", parts.join(", "))
+    }
+
     pub(super) fn check_struct_or_array_zero_lit(
         &mut self,
         ty_expr: &TypeExpr,
@@ -128,46 +234,75 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         }
 
-        match resolved_ty {
+        let outer_ty = resolved_ty.clone();
+        match resolved_ty.peel_alias().clone() {
             Type::Cap(_) => {
-                let name = self.type_name(&resolved_ty);
+                let name = self.type_name(&outer_ty);
                 self.errors.push(
                     SemaError::new(format!("cannot create capability `{name}` directly"), span)
-                        .with_note("capabilities cannot be forged from nothing")
-                        .with_fix("use the runtime context or a test fake such as `fake.Disk.new().fs()`"),
+                        .with_fix(
+                            "use the runtime context or a test fake such as `fake.Disk.new().fs()`",
+                        ),
                 );
                 hir_error(span)
             }
             Type::Array { len, elem } => {
-                let elem_rule = self.extract_elem_rule(ty_expr, &Type::Array { len, elem: elem.clone() }, ctx);
-                self.check_array_zero_lit(len, elem, elem_rule, fields, span)
+                let elem_rule = self.extract_elem_rule(
+                    ty_expr,
+                    &Type::Array {
+                        len,
+                        elem: elem.clone(),
+                    },
+                    ctx,
+                );
+                let mut res = self.check_array_zero_lit(len, elem, elem_rule, fields, span);
+                if !res.ty.is_error() {
+                    res.ty = outer_ty;
+                }
+                res
             }
-            Type::Struct(sid) => self.check_struct_lit(sid, fields, span, ctx),
+            Type::Struct(sid) => {
+                let mut res = self.check_struct_lit(sid, fields, span, ctx);
+                if !res.ty.is_error() {
+                    res.ty = outer_ty;
+                }
+                res
+            }
             Type::List(elem) => {
                 let elem_rule = self.extract_elem_rule(ty_expr, &Type::List(elem.clone()), ctx);
-                self.check_list_zero_lit(elem, elem_rule, fields, span)
+                let mut res = self.check_list_zero_lit(elem, elem_rule, fields, span);
+                if !res.ty.is_error() {
+                    res.ty = outer_ty;
+                }
+                res
             }
-            Type::Option(inner) => {
+            Type::Option(_inner) => {
                 if !fields.is_empty() {
-                    let ty_name = self.type_name(&Type::Option(inner));
+                    let ty_name = self.type_name(&outer_ty);
                     self.errors.push(
-                        SemaError::new(format!("`{ty_name}{{}}` cannot have fields"), fields[0].span)
-                            .with_fix("write `None` or `Some(...)`"),
+                        SemaError::new(
+                            format!("`{ty_name}{{}}` cannot have fields"),
+                            fields[0].span,
+                        )
+                        .with_fix("write `None` or `Some(...)`"),
                     );
                     return hir_error(span);
                 }
                 HirExpr {
                     kind: HirExprKind::OptionNone,
-                    ty: Type::Option(inner),
+                    ty: outer_ty,
                     span,
                 }
             }
+            Type::Distinct(did) => {
+                self.check_distinct_zero_or_struct_lit(did, outer_ty, fields, span, ctx)
+            }
             Type::Enum(eid) => {
                 let name = self.enum_names[eid.0].clone();
-                let example = self.enum_defs[eid.0]
-                    .variants
-                    .first()
-                    .map_or_else(|| format!("{name}.Variant"), |v| format!("{name}.{}", v.name));
+                let example = self.enum_defs[eid.0].variants.first().map_or_else(
+                    || format!("{name}.Variant"),
+                    |v| format!("{name}.{}", v.name),
+                );
                 self.errors.push(
                     SemaError::new(
                         format!("cannot create enum `{name}` with `{name}{{}}`"),
@@ -177,11 +312,87 @@ impl<'a> Checker<'a> {
                 );
                 hir_error(span)
             }
-            other => {
-                let name = self.type_name(&other);
+            _ => {
+                let name = self.type_name(&outer_ty);
                 self.errors.push(
                     SemaError::new(format!("cannot create `{name}` with `{{...}}`"), span)
                         .with_fix("use `T{...}` with a struct or `[N]T{}` for a zero-filled array"),
+                );
+                hir_error(span)
+            }
+        }
+    }
+
+    fn check_distinct_zero_or_struct_lit(
+        &mut self,
+        did: crate::types::DistinctId,
+        outer_ty: Type,
+        fields: &[FieldInit],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let repr = self.distinct_defs[did.0].repr_ty.clone();
+        let elem_rule = self.distinct_defs[did.0].elem_rule.clone();
+        let rule = self.distinct_defs[did.0].rule.clone();
+        match repr {
+            Type::Struct(sid) => {
+                let mut res = self.check_struct_lit(sid, fields, span, ctx);
+                if !res.ty.is_error() {
+                    res.ty = outer_ty;
+                }
+                res
+            }
+            Type::Array { len, elem } => {
+                let mut res = self.check_array_zero_lit(len, elem, elem_rule, fields, span);
+                if !res.ty.is_error() {
+                    res.ty = outer_ty;
+                }
+                res
+            }
+            Type::List(elem) => {
+                let mut res = self.check_list_zero_lit(elem, elem_rule, fields, span);
+                if !res.ty.is_error() {
+                    res.ty = outer_ty;
+                }
+                res
+            }
+            Type::Option(_) if fields.is_empty() => HirExpr {
+                kind: HirExprKind::OptionNone,
+                ty: outer_ty,
+                span,
+            },
+            Type::Int(_) if fields.is_empty() => {
+                if let Some(r) = &rule
+                    && self.eval_const_rule_violation(r, 0)
+                {
+                    let name = self.type_name(&outer_ty);
+                    self.errors.push(SemaError::new(
+                        format!("`0` does not satisfy `{name}` (`{}`)", r.text),
+                        span,
+                    ));
+                    return hir_error(span);
+                }
+                HirExpr {
+                    kind: HirExprKind::IntLit(0),
+                    ty: outer_ty,
+                    span,
+                }
+            }
+            Type::Bool if fields.is_empty() => HirExpr {
+                kind: HirExprKind::BoolLit(false),
+                ty: outer_ty,
+                span,
+            },
+            Type::String if fields.is_empty() => HirExpr {
+                kind: HirExprKind::StringLit(String::new()),
+                ty: outer_ty,
+                span,
+            },
+            _ => {
+                let name = self.type_name(&outer_ty);
+                self.errors.push(
+                    SemaError::new(format!("cannot create `{name}` with `{{...}}`"), span)
+                        .with_fix(format!("construct a value with `{name}(...)`")),
                 );
                 hir_error(span)
             }
@@ -206,7 +417,12 @@ impl<'a> Checker<'a> {
             );
             return hir_error(span);
         }
-        if contains_capability(&elem, &self.struct_defs, &self.enum_defs) {
+        if contains_capability(
+            &elem,
+            &self.struct_defs,
+            &self.enum_defs,
+            &self.distinct_defs,
+        ) {
             self.errors.push(
                 SemaError::new(
                     "cannot zero-initialize an array containing a capability",
@@ -238,10 +454,7 @@ impl<'a> Checker<'a> {
                         }
                     })
                     .collect();
-                format!(
-                    "give explicit elements, e.g.:\n  {}",
-                    lines.join("\n  ")
-                )
+                format!("give explicit elements, e.g.:\n  {}", lines.join("\n  "))
             };
             self.errors.push(
                 SemaError::new(format!("`{arr_desc}` has no empty value"), span)
@@ -283,9 +496,6 @@ impl<'a> Checker<'a> {
                             priv_field.name
                         ),
                         span,
-                    )
-                    .with_note(
-                        "external `S{...}` literals are allowed only when every field of `S` is `pub`",
                     )
                     .with_fix("use a constructor function from the package"),
                 );
@@ -372,7 +582,12 @@ impl<'a> Checker<'a> {
             if seen.contains_key(&fdef.name) {
                 continue;
             }
-            if contains_capability(&fdef.ty, &self.struct_defs, &self.enum_defs) {
+            if contains_capability(
+                &fdef.ty,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
+            ) {
                 self.errors.push(
                     SemaError::new(
                         format!(
@@ -381,7 +596,10 @@ impl<'a> Checker<'a> {
                         ),
                         span,
                     )
-                    .with_fix(format!("add `{}: ...` to `{}{{...}}`", fdef.name, sdef.name)),
+                    .with_fix(format!(
+                        "add `{}: ...` to `{}{{...}}`",
+                        fdef.name, sdef.name
+                    )),
                 );
             } else if let Some(reason) = self.find_no_zero_value(&fdef.ty) {
                 let (label, cases) = self.describe_no_zero_field(&fdef.name, &fdef.ty, &reason);
@@ -401,10 +619,7 @@ impl<'a> Checker<'a> {
                             }
                         })
                         .collect();
-                    err = err.with_fix(format!(
-                        "give it one of:\n  {}",
-                        fix_lines.join("\n  ")
-                    ));
+                    err = err.with_fix(format!("give it one of:\n  {}", fix_lines.join("\n  ")));
                 }
                 self.errors.push(err);
             }
@@ -428,7 +643,12 @@ impl<'a> Checker<'a> {
             );
             return hir_error(span);
         }
-        if is_view_type(&elem, &self.struct_defs, &self.enum_defs) {
+        if is_view_type(
+            &elem,
+            &self.struct_defs,
+            &self.enum_defs,
+            &self.distinct_defs,
+        ) {
             let name = self.type_name(&elem);
             self.errors.push(
                 SemaError::new(format!("list `[..]{name}` cannot store a view type"), span)
@@ -436,7 +656,12 @@ impl<'a> Checker<'a> {
             );
             return hir_error(span);
         }
-        if contains_capability(&elem, &self.struct_defs, &self.enum_defs) {
+        if contains_capability(
+            &elem,
+            &self.struct_defs,
+            &self.enum_defs,
+            &self.distinct_defs,
+        ) {
             self.errors.push(
                 SemaError::new("list cannot store a capability", span)
                     .with_fix("pass capabilities explicitly instead of storing them in a list"),

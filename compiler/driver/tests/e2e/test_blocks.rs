@@ -1,0 +1,292 @@
+//! `test` blocks and `proto test`: filtering, test-only dependencies, exit test.
+
+use crate::common::{clang_available, compile_and_run_sanitized, temp_dir};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+const TEST_SUITE_SRC: &str = "\
+use std.fs
+use std.fake
+
+enum E1 { Bad }
+
+fn fail_if(b: bool) -> Result[int, E1] {
+    if b { return Err(E1.Bad) }
+    return Ok(42)
+}
+
+test \"passes silently\" {
+    print(\"secret-pass-stdout\")
+    mut d := fake.Disk.new()
+    d.add(\"k.txt\", \"val\")
+    with Fs(d.fs()) {
+        s := fs.read(\"k.txt\")?
+        assert(s == \"val\")
+    }
+    v := fail_if(false)?
+    assert(v == 42)
+}
+
+test \"fails via try\" {
+    print(\"fail-stdout-marker\")
+    _ := fail_if(true)?
+}
+
+test \"fails via assert\" {
+    test assert(1 == 2)
+}
+
+fn main() {
+    print(\"main-ran\")
+}
+";
+
+// spec: CNT-12
+#[test]
+fn m4d_test_blocks_filter_capture_err_line_and_ignore_in_run() {
+    if !clang_available() {
+        return;
+    }
+    let dir = temp_dir("test-blocks");
+    let src_path = dir.join("suite.pk");
+    fs::write(&src_path, TEST_SUITE_SRC).expect("write suite.pk");
+
+    // 1. proto check succeeds even though `std.fs` and `std.fake` are used only in test blocks.
+    let chk = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .args(["check", src_path.to_str().unwrap()])
+        .output()
+        .expect("proto check");
+    assert!(
+        chk.status.success(),
+        "proto check must allow test-only imports:\n{}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    // 2. proto run ignores test blocks (including failing ones) and runs main().
+    let run = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .args(["run", src_path.to_str().unwrap()])
+        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .output()
+        .expect("proto run");
+    assert!(
+        run.status.success(),
+        "proto run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "main-ran");
+
+    // 3. proto test with substring filter runs only the passing test and hides its stdout.
+    let filtered = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .args(["test", src_path.to_str().unwrap(), "passes"])
+        .output()
+        .expect("proto test filtered");
+    let f_out = String::from_utf8_lossy(&filtered.stdout);
+    assert!(
+        filtered.status.success(),
+        "filtered proto test failed:\nstdout:\n{f_out}\nstderr:\n{}",
+        String::from_utf8_lossy(&filtered.stderr)
+    );
+    assert!(f_out.contains("ok   passes silently"), "got:\n{f_out}");
+    assert!(f_out.contains("1 passed, 0 failed"), "got:\n{f_out}");
+    assert!(
+        !f_out.contains("secret-pass-stdout"),
+        "passing test stdout must stay hidden:\n{f_out}"
+    );
+
+    // 4. proto test (all) shows stdout + stderr + exact Err line (line 25) ONLY on failure.
+    let all = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .args(["test", src_path.to_str().unwrap()])
+        .output()
+        .expect("proto test all");
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(all.status.code(), Some(1));
+    let a_out = String::from_utf8_lossy(&all.stdout);
+    assert!(a_out.contains("ok   passes silently"), "got:\n{a_out}");
+    assert!(a_out.contains("FAIL fails via try"), "got:\n{a_out}");
+    assert!(a_out.contains("FAIL fails via assert"), "got:\n{a_out}");
+    assert!(a_out.contains("1 passed, 2 failed"), "got:\n{a_out}");
+    assert!(
+        !a_out.contains("secret-pass-stdout"),
+        "passing test stdout leaked:\n{a_out}"
+    );
+    assert!(
+        a_out.contains("fail-stdout-marker"),
+        "failing test stdout missing:\n{a_out}"
+    );
+    assert!(
+        a_out.contains("failed at ") && a_out.contains(":25"),
+        "expected failing Err line 25, got:\n{a_out}"
+    );
+    assert!(
+        a_out.contains("error: E1.Bad"),
+        "expected E1.Bad on failing test, got:\n{a_out}"
+    );
+}
+
+// spec: CNT-12
+#[test]
+fn m4d_test_deps_available_only_in_test_blocks() {
+    if !clang_available() {
+        return;
+    }
+    let dir = temp_dir("test-deps");
+    let mock_dir = dir.join("mock");
+    let app_dir = dir.join("app");
+    fs::create_dir_all(&mock_dir).expect("mkdir mock");
+    fs::create_dir_all(&app_dir).expect("mkdir app");
+
+    fs::write(
+        mock_dir.join("package.toml"),
+        "[package]\nname = \"mock\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write mock package.toml");
+    fs::write(
+        mock_dir.join("lib.pk"),
+        "pub fn magic() -> int {\n    return 99\n}\n",
+    )
+    .expect("write mock/lib.pk");
+
+    fs::write(
+        app_dir.join("package.toml"),
+        "\
+[package]
+name = \"app\"
+version = \"0.1.0\"
+
+[test-deps]
+mock = { path = \"../mock\" }
+",
+    )
+    .expect("write app package.toml");
+    fs::write(
+        app_dir.join("main.pk"),
+        "\
+use mock
+
+test \"uses test dep\" {
+    assert(mock.magic() == 99)
+}
+
+fn main() {
+    print(\"app-ok\")
+}
+",
+    )
+    .expect("write app/main.pk");
+
+    // proto run succeeds (test-only `use mock` is allowed and not unused).
+    let run = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .args(["run", app_dir.to_str().unwrap()])
+        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .output()
+        .expect("proto run app");
+    assert!(
+        run.status.success(),
+        "proto run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "app-ok");
+
+    // proto test succeeds using `[test-deps]`.
+    let tst = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .args(["test", app_dir.to_str().unwrap()])
+        .output()
+        .expect("proto test app");
+    assert!(
+        tst.status.success(),
+        "proto test failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&tst.stdout),
+        String::from_utf8_lossy(&tst.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&tst.stdout).contains("1 passed, 0 failed"),
+        "got:\n{}",
+        String::from_utf8_lossy(&tst.stdout)
+    );
+
+    // Using a `[test-deps]` package inside non-test code must be rejected in BOTH check and test.
+    fs::write(
+        app_dir.join("main.pk"),
+        "\
+use mock
+
+fn main() {
+    print(\"{mock.magic()}\")
+}
+",
+    )
+    .expect("overwrite app/main.pk");
+
+    let chk_bad = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .args(["check", app_dir.to_str().unwrap()])
+        .output()
+        .expect("proto check bad");
+    assert!(!chk_bad.status.success(), "expected check failure");
+    let chk_err = String::from_utf8_lossy(&chk_bad.stderr);
+    assert!(
+        chk_err.contains("only be used inside `test` blocks"),
+        "expected test-deps error in check, got:\n{chk_err}"
+    );
+
+    let tst_bad = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .args(["test", app_dir.to_str().unwrap()])
+        .output()
+        .expect("proto test bad");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(!tst_bad.status.success(), "expected test failure");
+    let tst_err = String::from_utf8_lossy(&tst_bad.stderr);
+    assert!(
+        tst_err.contains("only be used inside `test` blocks"),
+        "expected test-deps error in test, got:\n{tst_err}"
+    );
+}
+
+// spec: TYP-14, EXP-10, CNT-12
+#[test]
+fn m4d_exit_test_runs_with_proto_test_proto_run_and_sanitizers() {
+    if !clang_available() {
+        return;
+    }
+    let exit_pk =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/run/m4d_errors_and_tests.pk");
+    assert!(exit_pk.is_file(), "missing {}", exit_pk.display());
+    let dir = temp_dir("exit-san");
+
+    // 1. Run via `proto test`.
+    let tst = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .args(["test", exit_pk.to_str().unwrap()])
+        .output()
+        .expect("proto test exit");
+    let tst_out = String::from_utf8_lossy(&tst.stdout);
+    assert!(
+        tst.status.success(),
+        "proto test failed:\nstdout:\n{tst_out}\nstderr:\n{}",
+        String::from_utf8_lossy(&tst.stderr)
+    );
+    assert!(
+        tst_out.contains("ok   wraps and matches"),
+        "got:\n{tst_out}"
+    );
+    assert!(tst_out.contains("1 passed, 0 failed"), "got:\n{tst_out}");
+
+    // 2. Run via `proto run`.
+    let run = Command::new(env!("CARGO_BIN_EXE_proto"))
+        .args(["run", exit_pk.to_str().unwrap()])
+        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .output()
+        .expect("proto run exit");
+    assert!(
+        run.status.success(),
+        "proto run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok=5 one two");
+
+    // 3. Compile & run both normal binary and test harness binary under ASan/UBSan + leak check.
+    let src = fs::read_to_string(&exit_pk).expect("read m4d_errors_and_tests.pk");
+    let main_out = compile_and_run_sanitized(&dir, &src, false);
+    assert_eq!(main_out, "ok=5 one two");
+    let _ = compile_and_run_sanitized(&dir, &src, true);
+    let _ = fs::remove_dir_all(&dir);
+}

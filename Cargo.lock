@@ -15,6 +15,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "codemap"
+version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "syn",
+]
+
+[[package]]
 name = "console"
 version = "0.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -126,10 +134,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "proto-certify"
+version = "0.0.0"
+dependencies = [
+ "proto-mir",
+ "proto-sema",
+]
+
+[[package]]
 name = "proto-cgen"
 version = "0.0.0"
 dependencies = [
  "insta",
+ "proto-certify",
  "proto-check",
  "proto-lower",
  "proto-mir",
@@ -142,6 +159,7 @@ name = "proto-check"
 version = "0.0.0"
 dependencies = [
  "insta",
+ "proto-certify",
  "proto-mir",
  "proto-prove",
  "proto-sema",
@@ -152,6 +170,8 @@ dependencies = [
 name = "proto-driver"
 version = "0.0.0"
 dependencies = [
+ "insta",
+ "proto-certify",
  "proto-cgen",
  "proto-check",
  "proto-lower",
@@ -166,6 +186,7 @@ dependencies = [
 name = "proto-lower"
 version = "0.0.0"
 dependencies = [
+ "proto-certify",
  "proto-check",
  "proto-mir",
  "proto-prove",
@@ -191,6 +212,7 @@ dependencies = [
 name = "proto-prove"
 version = "0.0.0"
 dependencies = [
+ "proto-certify",
  "proto-mir",
  "proto-sema",
 ]

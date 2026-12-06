@@ -1,4 +1,5 @@
-// error-line: 4
+// spec: LEX-11
+// error-line: 5
 // error-contains: `'ab'` is not one byte
 fn main() {
     x := 'ab'

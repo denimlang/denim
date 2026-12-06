@@ -4,10 +4,7 @@ use crate::c_ast::{CFile, StdRuntimeHelper};
 
 /// Returns whether this C file needs the allocator header/dispatch helpers (`proto_rt_a_*`).
 pub(super) fn needs_alloc_runtime(file: &CFile) -> bool {
-    file.needs_alloc_fn
-        || file.needs_realloc_fn
-        || file.needs_free_fn
-        || file.needs_cap_context
+    file.needs_alloc_fn || file.needs_realloc_fn || file.needs_free_fn || file.needs_cap_context
 }
 
 /// Prints `proto_rt_alloc_hdr` and `proto_rt_alloc_vtable` forward declarations before cap structs.

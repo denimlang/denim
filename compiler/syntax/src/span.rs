@@ -93,6 +93,7 @@ impl Fix {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxError {
     pub kind: DiagnosticKind,
+    pub context: Option<String>,
     pub message: String,
     pub span: Span,
     pub label: Option<String>,
@@ -108,6 +109,7 @@ impl SyntaxError {
     pub fn new(message: impl Into<String>, span: Span) -> Self {
         Self {
             kind: DiagnosticKind::Error,
+            context: None,
             message: message.into(),
             span,
             label: None,
@@ -123,6 +125,7 @@ impl SyntaxError {
     pub fn hint(message: impl Into<String>, span: Span) -> Self {
         Self {
             kind: DiagnosticKind::Hint,
+            context: None,
             message: message.into(),
             span,
             label: None,
@@ -138,6 +141,7 @@ impl SyntaxError {
     pub fn check(message: impl Into<String>, span: Span) -> Self {
         Self {
             kind: DiagnosticKind::Check,
+            context: None,
             message: message.into(),
             span,
             label: None,
@@ -158,6 +162,13 @@ impl SyntaxError {
     #[must_use]
     pub const fn is_hint(&self) -> bool {
         matches!(self.kind, DiagnosticKind::Hint)
+    }
+
+    /// Attaches a short context prefix rendered between location and message (e.g. `"in main"`).
+    #[must_use]
+    pub fn with_context(mut self, context: impl Into<String>) -> Self {
+        self.context = Some(context.into());
+        self
     }
 
     /// Attaches a primary label message displayed beside the carets.

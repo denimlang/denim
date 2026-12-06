@@ -1,3 +1,4 @@
+// spec: TYP-08
 // expect: 9 1 77
 fn swap_view(mut v: []int, mut other: []int) {
     v = other

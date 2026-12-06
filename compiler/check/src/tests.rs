@@ -1,3 +1,5 @@
+//! Ownership, move, view/loan, aliasing, ghost, and diagnostic snapshot tests for `proto-check`.
+
 use proto_mir::{CheckKind, MirStmt};
 
 use crate::{check_module, render_errors};
@@ -15,6 +17,7 @@ fn check_src(src: &str) -> (proto_mir::MirModule, Vec<crate::CheckError>, String
     (mir, errs, rendered)
 }
 
+// spec: TYP-18
 #[test]
 fn rejects_use_after_move_with_move_line() {
     let src = "\
@@ -37,6 +40,7 @@ fn main() {
     );
 }
 
+// spec: TYP-22, TYP-18
 #[test]
 fn allows_copy_types_and_reinit_after_move() {
     let src = "\
@@ -91,6 +95,7 @@ fn test_branch(flag: bool) -> int {
     );
 }
 
+// spec: TYP-09
 #[test]
 fn rejects_view_struct_outside_with_and_returning_view_struct() {
     let src = "\
@@ -109,14 +114,21 @@ fn bad_local(data: []int) -> int {
 }
 ";
     let (_, errs, rendered) = check_src(src);
-    assert!(errs.len() >= 2, "expected 2 view struct errors, got:\n{rendered}");
-    assert!(rendered.contains("cannot return view type `Reader`"), "got:\n{rendered}");
+    assert!(
+        errs.len() >= 2,
+        "expected 2 view struct errors, got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("cannot return view type `Reader`"),
+        "got:\n{rendered}"
+    );
     assert!(
         rendered.contains("view struct `Reader` cannot be stored in ordinary local `r`"),
         "got:\n{rendered}"
     );
 }
 
+// spec: TYP-09
 #[test]
 fn allows_view_struct_in_with_and_returned_param_view() {
     let src = "\
@@ -149,6 +161,7 @@ fn run(data: []u8) -> int {
     assert!(errs.is_empty(), "unexpected errors:\n{rendered}");
 }
 
+// spec: TYP-09
 #[test]
 fn rejects_returning_view_of_local_array() {
     let src = "\
@@ -165,6 +178,7 @@ fn dangling() -> []int {
     );
 }
 
+// spec: EXP-14
 #[test]
 fn rejects_escaping_borrowing_closure_and_allows_own_closure() {
     let src = "\
@@ -186,11 +200,21 @@ fn good_own(k: int) -> fn(int) -> int {
 }
 ";
     let (_, errs, rendered) = check_src(src);
-    assert!(errs.len() >= 2, "expected 2 borrowing closure errors:\n{rendered}");
-    assert!(rendered.contains("cannot return a borrowing closure"), "got:\n{rendered}");
-    assert!(rendered.contains("cannot store a borrowing closure"), "got:\n{rendered}");
+    assert!(
+        errs.len() >= 2,
+        "expected 2 borrowing closure errors:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("cannot return a borrowing closure"),
+        "got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("cannot store a borrowing closure"),
+        "got:\n{rendered}"
+    );
 }
 
+// spec: STM-09
 #[test]
 fn enforces_with_mut_one_writer_and_call_aliasing() {
     let src = "\
@@ -226,6 +250,7 @@ fn bad_call() {
     );
 }
 
+// spec: CHK-08
 #[test]
 fn emits_and_proves_chk08_borrow_distinct_for_indexed_swap() {
     let src = "\
@@ -250,9 +275,23 @@ fn swap_unproved(mut xs: []int, i: int, j: int) {
     let (mut mir, errs, rendered) = check_src(src);
     assert!(errs.is_empty(), "unexpected errors:\n{rendered}");
 
-    let _summary = proto_prove::prove_module(&mut mir);
-    let proved_fn = mir.functions.iter().find(|f| f.name == "swap_proved").unwrap();
-    let unproved_fn = mir.functions.iter().find(|f| f.name == "swap_unproved").unwrap();
+    let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
+    let report = proto_certify::certify_module(&mut mir, &cert);
+    assert_eq!(
+        report.rejected_checks, 0,
+        "certify rejected checks: {:?}",
+        report.rejections
+    );
+    let proved_fn = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "swap_proved")
+        .unwrap();
+    let unproved_fn = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "swap_unproved")
+        .unwrap();
 
     let proved_chk08: Vec<bool> = proved_fn
         .blocks
@@ -289,6 +328,7 @@ fn swap_unproved(mut xs: []int, i: int, j: int) {
     );
 }
 
+// spec: CNT-05
 #[test]
 fn detects_ghost_locals_and_rejects_impure_ghosts() {
     let good = "\
@@ -302,7 +342,10 @@ fn f(xs: []int) -> int {
     assert!(errs.is_empty(), "unexpected errors:\n{rendered}");
     let f = &mir.functions[0];
     let n_loc = f.locals.iter().find(|l| l.name == "n").unwrap();
-    assert!(n_loc.is_ghost, "local `n` read only by assert must be marked ghost");
+    assert!(
+        n_loc.is_ghost,
+        "local `n` read only by assert must be marked ghost"
+    );
 
     let bad = "\
 fn bump(mut x: int) -> int {
@@ -325,6 +368,7 @@ fn g() -> int {
     );
 }
 
+// spec: CNT-07
 #[test]
 fn plain_assert_proves_downstream_but_test_assert_never_does() {
     let src = "\
@@ -340,10 +384,24 @@ fn with_test_assert(xs: []int, i: int) -> int {
 ";
     let (mut mir, errs, rendered) = check_src(src);
     assert!(errs.is_empty(), "unexpected errors:\n{rendered}");
-    let _ = proto_prove::prove_module(&mut mir);
+    let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
+    let report = proto_certify::certify_module(&mut mir, &cert);
+    assert_eq!(
+        report.rejected_checks, 0,
+        "certify rejected checks: {:?}",
+        report.rejections
+    );
 
-    let f_assert = mir.functions.iter().find(|f| f.name == "with_assert").unwrap();
-    let f_test = mir.functions.iter().find(|f| f.name == "with_test_assert").unwrap();
+    let f_assert = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "with_assert")
+        .unwrap();
+    let f_test = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "with_test_assert")
+        .unwrap();
 
     let bounds_after_assert: Vec<bool> = f_assert
         .blocks
@@ -372,7 +430,11 @@ fn with_test_assert(xs: []int, i: int) -> int {
         })
         .collect();
 
-    assert_eq!(bounds_after_assert, vec![true], "plain assert must prove downstream index");
+    assert_eq!(
+        bounds_after_assert,
+        vec![true],
+        "plain assert must prove downstream index"
+    );
     assert_eq!(
         bounds_after_test_assert,
         vec![false],
@@ -696,6 +758,7 @@ fn bad(mut out: []int) {
     insta::assert_snapshot!(rendered);
 }
 
+// spec: CNT-05
 #[test]
 fn snapshot_check_impure_ghost() {
     let src = "\
@@ -716,6 +779,7 @@ fn bad() -> int {
     insta::assert_snapshot!(rendered);
 }
 
+// spec: TYP-22, TYP-18
 #[test]
 fn struct_holding_list_in_option_in_array_is_move_everywhere() {
     // 1. Sema rejects passing `Bag` without `own` (proves sema sees `Bag` as non-copy).
@@ -735,10 +799,9 @@ fn main() {
 ";
     let sema_err = proto_sema::check(missing_own_src);
     assert!(
-        sema_err
-            .errors
-            .iter()
-            .any(|e| e.message.contains("takes ownership of `b`, so mark it `own`")),
+        sema_err.errors.iter().any(|e| e
+            .message
+            .contains("takes ownership of `b`, so mark it `own`")),
         "expected sema missing-`own` error for Bag, got: {:?}",
         sema_err.errors
     );
@@ -771,6 +834,7 @@ fn main() {
         &proto_sema::Type::Struct(sema.module.structs[0].id),
         &sema.module.structs,
         &sema.module.enums,
+        &sema.module.distincts,
     ));
 
     let mut mir = proto_mir::lower("bag.pk", use_after_move_src, &sema.module);
@@ -798,7 +862,8 @@ fn main() {
 
     let errs = check_module(use_after_move_src, &mut mir);
     assert!(
-        errs.iter().any(|e| e.message.contains("use of moved value `b`")),
+        errs.iter()
+            .any(|e| e.message.contains("use of moved value `b`")),
         "proto-check must reject use-after-move for Bag, got: {errs:?}"
     );
 }

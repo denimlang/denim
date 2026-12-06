@@ -1,4 +1,5 @@
-// error-line: 5
+// spec: LEX-09
+// error-line: 6
 // error-contains: unclosed
 fn main() {
     _ := (1 + 2

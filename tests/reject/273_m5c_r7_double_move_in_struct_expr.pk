@@ -1,0 +1,13 @@
+// spec: EXP-14, CNT-10
+// error-line: 11
+// error-contains: `a` is moved twice in this expression
+struct P {
+    a: [..]int
+    b: [..]int
+}
+
+fn main() {
+    a := list(1, 2)
+    p := P{a: a, b: a}
+    print("{p.a.len}")
+}

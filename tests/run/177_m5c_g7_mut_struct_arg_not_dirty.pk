@@ -1,0 +1,30 @@
+// spec: CNT-06
+// expect: 3
+struct Counter {
+    n: int in 0..=10
+}
+
+fn step(mut c: Counter) {
+    if c.n < 10 {
+        c.n += 1
+    }
+}
+
+fn peek(c: Counter, xs: [11]int) -> int {
+    return xs[c.n]
+}
+
+fn run_loop(xs: [11]int) -> int {
+    mut c := Counter{ n: 0 }
+    mut last := 0
+    for _ in 0..3 {
+        step(mut c)
+        last = peek(c, xs)
+    }
+    return last
+}
+
+fn main() {
+    xs := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    print("{run_loop(xs)}")
+}

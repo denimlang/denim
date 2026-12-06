@@ -47,7 +47,8 @@ impl<'a> Checker<'a> {
 
         let return_type = match &decl.return_type {
             Some(rt) => {
-                if let Some((ok_ast, err_span)) = super::error_sets::split_inferred_result_type(rt) {
+                if let Some((ok_ast, err_span)) = super::error_sets::split_inferred_result_type(rt)
+                {
                     let ok_ty = self.resolve_type_inner(ok_ast, true);
                     if ok_ty.is_error() {
                         Type::Error
@@ -103,9 +104,7 @@ impl<'a> Checker<'a> {
                         "`main` cannot return `{}`",
                         self.type_name(&sig.return_type)
                     ),
-                    decl.return_type
-                        .as_ref()
-                        .map_or(decl.name.span, |t| t.span),
+                    decl.return_type.as_ref().map_or(decl.name.span, |t| t.span),
                 )
                 .with_fix("use `fn main()`, `fn main() -> int`, or `fn main() -> Result[void, E]`"),
             );
@@ -139,8 +138,12 @@ impl<'a> Checker<'a> {
             });
         }
 
-        let body = self.check_block(&decl.body, &mut ctx, false);
-        let top_stmt_count = self.analyze_fn_top_contracts(sig.vis, &body, &ctx);
+        let body = self.check_fn_body_block(&decl.body, &mut ctx);
+        let top_stmt_count = if sig.owner.is_none() && sig.name == "main" {
+            0
+        } else {
+            self.analyze_fn_top_contracts(sig.vis, &body, &ctx)
+        };
 
         if let Some(info) = self.inferred_err_fns.get(&fid).cloned() {
             self.finalize_inferred_error_fn(decl, &info);
@@ -195,14 +198,18 @@ impl<'a> Checker<'a> {
                     format!("unused local variable `{}`", local.name),
                     local.span,
                 );
-                if local.name.starts_with('_') {
-                    err = err.with_note("only `_` discards; a leading `_` is part of the name");
-                }
                 if !ctx.local_written[idx] && ctx.local_origins[idx] != LocalOrigin::ForMut {
                     err = err.with_safe_fix(
                         ctx.local_decl_spans[idx],
                         "_",
                         format!("renamed `{}` to `_`", local.name),
+                    );
+                    if local.name.starts_with('_') {
+                        err = err.with_hint("only `_` discards; a leading `_` is part of the name");
+                    }
+                } else if local.name.starts_with('_') {
+                    err = err.with_hint(
+                        "name it `_` (only `_` discards; a leading `_` is part of the name)",
                     );
                 } else {
                     err = err.with_hint("name it `_`");

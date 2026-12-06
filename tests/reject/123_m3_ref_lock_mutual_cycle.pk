@@ -1,4 +1,5 @@
-// error-line: 4
+// spec: TYP-19
+// error-line: 5
 // error-contains: can form a reference cycle through `ref` and `Lock`
 struct A {
     b: Lock[Option[ref B]]

@@ -1,4 +1,5 @@
-// error-line: 3
+// spec: TYP-09, TYP-14
+// error-line: 4
 // error-contains: Result[[]int, int]
 fn make_res(a: []int) -> Result[[]int, int] {
     return Ok(a)

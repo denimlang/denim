@@ -176,9 +176,7 @@ pub fn check_fact(state: &AbsState, fact: &CheckFact, env: &FnEnv<'_>) -> bool {
                     .get(cid.0)
                     .is_some_and(|c| matches!(c.init, MirConstInit::Bool(true)));
             }
-            Operand::Copy(p) | Operand::Move(p)
-                if p.projections.is_empty() =>
-            {
+            Operand::Copy(p) | Operand::Move(p) if p.projections.is_empty() => {
                 if let proto_mir::PlaceBase::Local(lid) = p.base
                     && let Some(bf) = bools.get(&lid)
                 {
@@ -372,9 +370,9 @@ fn has_target_valid_upper_bound(
     kind: IntKind,
     env: &FnEnv<'_>,
 ) -> bool {
-    core.diffs.iter().any(|((u, v), &d)| {
-        u == x && d <= max_diff && env.is_target_valid_for(v, kind)
-    })
+    core.diffs
+        .iter()
+        .any(|((u, v), &d)| u == x && d <= max_diff && env.is_target_valid_for(v, kind))
 }
 
 /// Returns true iff there exists a symbol `y` target-valid for `kind` with `y - x <= max_diff`.
@@ -386,9 +384,9 @@ fn has_target_valid_lower_bound(
     kind: IntKind,
     env: &FnEnv<'_>,
 ) -> bool {
-    core.diffs.iter().any(|((u, v), &d)| {
-        v == x && d <= max_diff && env.is_target_valid_for(u, kind)
-    })
+    core.diffs
+        .iter()
+        .any(|((u, v), &d)| v == x && d <= max_diff && env.is_target_valid_for(u, kind))
 }
 
 /// Checks `x + c` overflow for a target-valid `x` and constant `c`.
@@ -441,6 +439,17 @@ fn check_add_const_no_overflow(
     false
 }
 
+fn is_const_int_operand(op: &Operand, module: &proto_mir::MirModule) -> bool {
+    match op {
+        Operand::ConstInt(..) => true,
+        Operand::ConstRef(cid) => matches!(
+            module.consts.get(cid.0).map(|c| &c.init),
+            Some(proto_mir::MirConstInit::Int(..))
+        ),
+        _ => false,
+    }
+}
+
 fn check_arith_no_overflow(
     core: &CoreState,
     op: BinaryOp,
@@ -451,6 +460,13 @@ fn check_arith_no_overflow(
 ) -> bool {
     if kind.is_wrapping() {
         return true;
+    }
+    // Gap 4 (M5d): linear certify only checks `a * b` when at least one side is a compile-time constant.
+    if op == BinaryOp::Mul
+        && !is_const_int_operand(lhs, env.module)
+        && !is_const_int_operand(rhs, env.module)
+    {
+        return false;
     }
     let a = eval_operand(core, lhs, env);
     let b = eval_operand(core, rhs, env);
@@ -576,6 +592,10 @@ fn check_shl_no_overflow(
 ) -> bool {
     if kind.is_wrapping() {
         return true;
+    }
+    // Gap 4 (M5d): linear certify only checks `a << k` for compile-time constant `k`.
+    if !is_const_int_operand(rhs, env.module) {
+        return false;
     }
     let a = eval_operand(core, lhs, env);
     let b = eval_operand(core, rhs, env);

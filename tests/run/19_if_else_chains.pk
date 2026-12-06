@@ -1,3 +1,4 @@
+// spec: STM-04
 // expect: -2,-1,0,1,2
 fn classify(n: int) -> int {
     if n < -10 {

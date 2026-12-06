@@ -1,3 +1,4 @@
+// spec: CHK-13
 // expect: r=20 x=3
 fn rec_steps(n: int) -> int {
     if n <= 0 {

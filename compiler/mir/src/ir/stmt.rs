@@ -76,9 +76,7 @@ pub enum Projection {
         container: IndexContainer,
     },
     /// Dereference of a `ref T` handle to access inner fields/value (`TYP-19`).
-    RefDeref {
-        inner_ty: MirType,
-    },
+    RefDeref { inner_ty: MirType },
 }
 
 /// A value operand used by MIR statements and terminators.
@@ -193,6 +191,18 @@ pub enum Rvalue {
     /// Empty growable list literal `[..]T{}`.
     ListZero {
         elem_ty: MirType,
+    },
+    /// Built-in `list(e0, ...)` constructor (`TYP-10`): single allocation of capacity `elems.len()`, traps on OOM.
+    ListLit {
+        elem_ty: MirType,
+        elems: Vec<Operand>,
+    },
+    /// Built-in `try_list(e0, ...)` constructor (`TYP-10`, `CAP-05`): returns `Result[[..]T, AllocError]`,
+    /// freeing moved `elems` in reverse order on OOM.
+    TryListLit {
+        elem_ty: MirType,
+        elems: Vec<Operand>,
+        err_enum: EnumId,
     },
     /// `xs.pop()` -> `Option[T]`.
     ListPop {
@@ -359,6 +369,8 @@ impl Rvalue {
         matches!(
             self,
             Self::ListZero { .. }
+                | Self::ListLit { .. }
+                | Self::TryListLit { .. }
                 | Self::RefNew { .. }
                 | Self::RefTryNew { .. }
                 | Self::ListClone { .. }
@@ -366,7 +378,7 @@ impl Rvalue {
                 | Self::ValueClone { .. }
                 | Self::ValueTryClone { .. }
                 | Self::StdIntrinsic {
-                    kind: StdIntrinsic::FsRead,
+                    kind: StdIntrinsic::FsRead | StdIntrinsic::FsList | StdIntrinsic::ProcRun,
                     ..
                 }
                 | Self::MakeClosure { is_own: true, .. }
@@ -405,7 +417,9 @@ impl Rvalue {
                 visit(start);
                 visit(end);
             }
-            Self::ArrayLit { elems, .. } => elems.iter().for_each(visit),
+            Self::ArrayLit { elems, .. }
+            | Self::ListLit { elems, .. }
+            | Self::TryListLit { elems, .. } => elems.iter().for_each(visit),
             Self::StructLit { fields, .. } => fields.iter().for_each(|(_, op)| visit(op)),
             Self::EnumLit { args, .. } | Self::StdIntrinsic { args, .. } => {
                 args.iter().for_each(visit);
@@ -492,7 +506,10 @@ impl Rvalue {
                     visit_op(op, &mut f);
                 }
             }
-            Self::EnumLit { args, .. } | Self::ArrayLit { elems: args, .. } => {
+            Self::EnumLit { args, .. }
+            | Self::ArrayLit { elems: args, .. }
+            | Self::ListLit { elems: args, .. }
+            | Self::TryListLit { elems: args, .. } => {
                 for op in args {
                     visit_op(op, &mut f);
                 }
@@ -559,7 +576,10 @@ pub enum AssertOrigin {
     /// Callee promise checked at return/exit (`CNT-02`/`CNT-03` return rule / `CNT-04` top `defer assert`).
     CalleePromise { promise_span: Span },
     /// Struct field rule or struct `assert(...)` invariant (`CNT-02` / `CNT-06`).
-    StructInvariant { struct_id: StructId, rule_span: Span },
+    StructInvariant {
+        struct_id: StructId,
+        rule_span: Span,
+    },
     /// Element rule check (`[]CodeLen`, `[..]CodeLen`; `CNT-02`).
     ElemRule { rule_span: Span },
     /// Top `assert(...)` in a loop body (loop invariant; `CNT-09`).
@@ -577,10 +597,7 @@ pub enum CheckFact {
         rhs: Operand,
     },
     /// `-operand` fits in `kind` (`operand != MIN`).
-    NegNoOverflow {
-        kind: IntKind,
-        operand: Operand,
-    },
+    NegNoOverflow { kind: IntKind, operand: Operand },
     /// `!(lhs == MIN && rhs == -1)` for signed `/` or `%`.
     DivNoOverflow {
         kind: IntKind,
@@ -600,15 +617,9 @@ pub enum CheckFact {
         is_rem: bool,
     },
     /// `0 <= shift && shift < kind.bit_width()`.
-    ShiftInRange {
-        kind: IntKind,
-        shift: Operand,
-    },
+    ShiftInRange { kind: IntKind, shift: Operand },
     /// `0 <= index && index < len`.
-    InBounds {
-        index: Operand,
-        len: Operand,
-    },
+    InBounds { index: Operand, len: Operand },
     /// Slice bounds within `0..=len` (`0 <= start <= hi <= len`).
     SliceInBounds {
         start: Operand,
@@ -623,9 +634,7 @@ pub enum CheckFact {
         to: IntKind,
     },
     /// Unreachable / explicit `panic("...")` obligation.
-    Panic {
-        parts: Vec<MirPrintPart>,
-    },
+    Panic { parts: Vec<MirPrintPart> },
     /// `assert(cond)`, `test assert(cond)`, or contract rule obligation (`CNT-02`..`CNT-09`).
     Assert {
         cond: Operand,
@@ -638,10 +647,7 @@ pub enum CheckFact {
         origin: AssertOrigin,
     },
     /// `CHK-08`: two index expressions must be distinct (`lhs != rhs`).
-    NotEqual {
-        lhs: Operand,
-        rhs: Operand,
-    },
+    NotEqual { lhs: Operand, rhs: Operand },
 }
 
 impl CheckFact {
@@ -705,6 +711,7 @@ pub enum MirStmt {
         line: u32,
         fact: Box<CheckFact>,
         proved: bool,
+        certified: bool,
     },
     Call {
         dest: Option<Place>,
@@ -817,6 +824,33 @@ pub enum MirStmt {
     Print {
         parts: Vec<MirPrintPart>,
     },
+}
+
+impl MirStmt {
+    /// Returns this statement's `(span, combined_line)`, or `(0..0, 0)` for synthetic statements.
+    #[must_use]
+    pub const fn loc(&self) -> (Span, u32) {
+        match self {
+            Self::Assign { span, line, .. }
+            | Self::Check { span, line, .. }
+            | Self::Call { span, line, .. }
+            | Self::CallIndirect { span, line, .. }
+            | Self::ListPush { span, line, .. }
+            | Self::ListClear { span, line, .. }
+            | Self::ListTruncate { span, line, .. }
+            | Self::ListReserve { span, line, .. }
+            | Self::AtomicStore { span, line, .. }
+            | Self::LockSet { span, line, .. }
+            | Self::LoanStart { span, line, .. } => (*span, *line),
+            Self::RefCow { .. }
+            | Self::LoanEnd(_)
+            | Self::LiveEnd { .. }
+            | Self::Drop { .. }
+            | Self::ContextPush { .. }
+            | Self::ContextPop { .. }
+            | Self::Print { .. } => (Span::new(0, 0), 0),
+        }
+    }
 }
 
 /// Control-flow terminator at the end of a `BasicBlock`.

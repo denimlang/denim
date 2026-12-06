@@ -1,17 +1,17 @@
 //! Statement lowering (`:=`, assignments, `if`, `with`, `defer`, `assert`, `return`, jumps).
 
 use proto_sema::hir::{
-    HirBlock, HirExpr, HirExprKind, HirField, HirFn, HirIfBranch, HirMethod, HirStmt, HirStmtKind,
+    HirBlock, HirExpr, HirExprKind, HirFn, HirIfBranch, HirMethod, HirStmt, HirStmtKind,
 };
-use proto_sema::{AssignOp, LocalId, ParamMode, Span, Type, TypeOwner, Visibility};
+use proto_sema::{AssignOp, LocalId, ParamMode, Span};
 
 use crate::ir::{
-    AssertOrigin, BlockId, CheckFact, CheckKind, LoanKind, MirLocalId, MirPrintPart, MirStmt,
-    MirType, Operand, Place, Rvalue, Terminator,
+    AssertOrigin, BlockId, CheckKind, LoanKind, MirLocalId, MirStmt, MirType, Operand, Place,
+    Rvalue, Terminator,
 };
 
 use super::places::{assign_to_binary, expr_may_mutate};
-use super::{DeferScope, FnBuilder, ScopeCleanup, lower_type};
+use super::{DeferScope, FnBuilder, ScopeCleanup};
 
 impl FnBuilder<'_, '_> {
     pub(super) fn lower_stmt(&mut self, stmt: &HirStmt, hir_fn: &HirFn) {
@@ -72,7 +72,7 @@ impl FnBuilder<'_, '_> {
 
     pub(super) fn lower_local_decl(&mut self, local: LocalId, value: &HirExpr, hir_fn: &HirFn) {
         let info = &hir_fn.locals[local.0];
-        let ty = lower_type(&info.ty);
+        let ty = self.lower_ty(&info.ty);
         if info.name == "_" {
             self.lower_expr_stmt(value, hir_fn);
             return;
@@ -142,9 +142,36 @@ impl FnBuilder<'_, '_> {
                 return;
             }
             let ty = place.ty.clone();
-            self.emit_checked_binary(place.clone(), bin_op, lhs, rhs, ty, span);
+            if let Some((dname, rule)) = self.distinct_rule_for_ty(&target.ty) {
+                let tmp = self.alloc_temp(ty.clone());
+                let tp = Place::local(tmp, ty.clone());
+                self.emit_checked_binary(tp.clone(), bin_op, lhs, rhs, ty.clone(), span);
+                if !self.terminated {
+                    let val_op = Operand::Copy(tp.clone());
+                    let msg = self.build_rule_message(&dname, val_op.clone(), &ty, &rule, hir_fn);
+                    self.emit_rule_check(
+                        val_op,
+                        &ty,
+                        &rule,
+                        msg,
+                        crate::ir::AssertOrigin::Body,
+                        false,
+                        false,
+                        span,
+                        hir_fn,
+                    );
+                    if !self.terminated {
+                        self.emit_assign(place.clone(), Rvalue::Use(Operand::Copy(tp)));
+                    }
+                }
+            } else {
+                self.emit_checked_binary(place.clone(), bin_op, lhs, rhs, ty, span);
+            }
         }
         if !self.terminated {
+            if op == AssignOp::Assign {
+                self.clear_dirty_structs_under(&place);
+            }
             self.emit_post_assign_contract_checks(target, &place, span, hir_fn);
         }
     }
@@ -168,32 +195,9 @@ impl FnBuilder<'_, '_> {
                 hir_fn,
             );
         }
-        // Incremental struct invariant re-check on field write `s.f = val` (`CNT-06`).
-        // Private `mut self` methods may temporarily break & restore `self`; `pub mut self` checks on exit.
-        if let HirExprKind::Field {
-            object,
-            field: HirField::StructField(f_idx),
-        } = &target.kind
-            && let Type::Struct(sid) = object.ty
-            && self.hir_mod.structs.get(sid.0).is_some_and(|s| s.has_rules)
-        {
-            let is_self_in_method = matches!(object.kind, HirExprKind::SelfRef)
-                && hir_fn.owner == Some(TypeOwner::Struct(sid))
-                && (hir_fn.vis == Visibility::Private || hir_fn.receiver.is_some_and(|r| r.mutable));
-            if !is_self_in_method {
-                let mut struct_place = place.clone();
-                let _ = struct_place.projections.pop();
-                struct_place.ty = MirType::Struct(sid);
-                self.emit_struct_checks_for_place(
-                    sid,
-                    &struct_place,
-                    Some(&[*f_idx]),
-                    None,
-                    span,
-                    hir_fn,
-                );
-            }
-        }
+        // Struct rules (`CNT-06`): container/ref/global writes check immediately;
+        // local/parameter field writes mark the enclosing struct dirty until a boundary.
+        self.mark_place_write_for_structs(place, span, hir_fn);
     }
 
     fn lower_if_stmt(
@@ -204,33 +208,42 @@ impl FnBuilder<'_, '_> {
     ) {
         let join_bb = self.new_block();
         let mut any_reaches_join = false;
+        let mut join_dirty = std::collections::HashMap::new();
 
         for (idx, br) in branches.iter().enumerate() {
             self.current_line = self.line_index.line_of(br.cond.span.start);
-            let cond = self.lower_expr_operand(&br.cond, hir_fn);
-            if self.terminated {
-                break;
-            }
             let then_bb = self.new_block();
             let is_last = idx + 1 == branches.len();
             let next_bb = if is_last && else_block.is_none() {
-                any_reaches_join = true;
                 join_bb
             } else {
                 self.new_block()
             };
 
-            self.terminate_branch(cond, then_bb, next_bb);
+            let out = self.lower_cond_branch(&br.cond, then_bb, next_bb, hir_fn);
 
-            self.switch_to(then_bb);
-            self.lower_block(&br.body, hir_fn);
-            if !self.terminated {
-                any_reaches_join = true;
-                self.terminate(Terminator::Goto(join_bb));
+            if out.reaches_true {
+                self.switch_to(then_bb);
+                self.dirty_structs = out.true_dirty;
+                self.lower_block(&br.body, hir_fn);
+                if !self.terminated {
+                    any_reaches_join = true;
+                    Self::merge_dirty_structs(&mut join_dirty, &self.dirty_structs);
+                    self.terminate(Terminator::Goto(join_bb));
+                }
             }
 
-            if !is_last || else_block.is_some() {
+            if is_last && else_block.is_none() {
+                if out.reaches_false {
+                    any_reaches_join = true;
+                    Self::merge_dirty_structs(&mut join_dirty, &out.false_dirty);
+                }
+            } else if out.reaches_false {
                 self.switch_to(next_bb);
+                self.dirty_structs = out.false_dirty;
+            } else {
+                self.terminated = true;
+                break;
             }
         }
 
@@ -240,11 +253,13 @@ impl FnBuilder<'_, '_> {
             self.lower_block(eb, hir_fn);
             if !self.terminated {
                 any_reaches_join = true;
+                Self::merge_dirty_structs(&mut join_dirty, &self.dirty_structs);
                 self.terminate(Terminator::Goto(join_bb));
             }
         }
 
         self.switch_to(join_bb);
+        self.dirty_structs = join_dirty;
         if !any_reaches_join {
             self.terminated = true;
         }
@@ -259,7 +274,7 @@ impl FnBuilder<'_, '_> {
         hir_fn: &HirFn,
     ) {
         let info = &hir_fn.locals[local.0];
-        let base_ty = lower_type(&info.ty);
+        let base_ty = self.lower_ty(&info.ty);
         let is_struct_lit = matches!(value.kind, HirExprKind::StructLit { .. });
         let by_ptr = mutable && !is_struct_lit;
         let mir_ty = if by_ptr {
@@ -273,7 +288,11 @@ impl FnBuilder<'_, '_> {
             false,
             false,
             mutable,
-            if mutable { ParamMode::Mut } else { ParamMode::Read },
+            if mutable {
+                ParamMode::Mut
+            } else {
+                ParamMode::Read
+            },
             true,
             None,
             info.span,
@@ -317,6 +336,7 @@ impl FnBuilder<'_, '_> {
             line: self.current_line,
         });
         self.push_loan_end(loan_id);
+        self.with_mut_targets.insert(mir_id, target_place.clone());
         self.emit_assign(
             Place::local(mir_id, mir_ty),
             Rvalue::Use(Operand::AddrOf(target_place)),
@@ -367,6 +387,7 @@ impl FnBuilder<'_, '_> {
         // Read-only place loan: `with s := place { ... }`
         self.locals[mir_id.0].is_borrowed = true;
         let target_place = self.lower_as_addressable_place(value, hir_fn);
+        self.emit_dirty_struct_checks_for_place(&target_place, value.span, hir_fn);
         let loan_id = self.fresh_loan_id();
         self.emit(MirStmt::LoanStart {
             loan_id,
@@ -523,31 +544,21 @@ impl FnBuilder<'_, '_> {
                 cond,
             } = &stmt.kind
             {
-                self.current_line = self.line_index.line_of(stmt.span.start);
-                self.current_span = stmt.span;
-                let cond_op = self.lower_expr_operand(cond, hir_fn);
-                if !self.terminated {
-                    let cond_text = self
-                        .source
-                        .get(cond.span.start..cond.span.end)
-                        .unwrap_or("promise")
-                        .trim();
-                    self.emit_check(
-                        CheckKind::Assert,
-                        stmt.span,
-                        CheckFact::Assert {
-                            cond: cond_op,
-                            is_test: false,
-                            message: vec![MirPrintPart::Literal(format!(
-                                "promise failed: {cond_text}"
-                            ))],
-                            walks_list: false,
-                            origin: AssertOrigin::CalleePromise {
-                                promise_span: stmt.span,
-                            },
-                        },
-                    );
-                }
+                let spec = super::conds::AssertSpec {
+                    prefix: "promise failed",
+                    kind: CheckKind::Assert,
+                    is_test: false,
+                    walks_list: false,
+                    origin: AssertOrigin::CalleePromise {
+                        promise_span: stmt.span,
+                    },
+                    check_span: stmt.span,
+                    use_part_span: true,
+                    emit_message: true,
+                    strip_self: false,
+                    fallback_text: "promise",
+                };
+                self.lower_assert_cond(cond, &spec, hir_fn);
             } else {
                 self.lower_stmt(stmt, hir_fn);
             }
@@ -564,6 +575,8 @@ impl FnBuilder<'_, '_> {
         self.defer_scopes.push(DeferScope {
             cleanups: Vec::new(),
         });
+        self.premark_loop_struct_writes(None, body);
+        let pre_loop_dirty = self.dirty_structs.clone();
         let mut in_leading_asserts = true;
         for stmt in &body.stmts {
             if self.terminated {
@@ -575,80 +588,65 @@ impl FnBuilder<'_, '_> {
                     cond,
                 } = &stmt.kind
             {
-                self.current_line = self.line_index.line_of(stmt.span.start);
-                self.current_span = stmt.span;
-                let cond_op = self.lower_expr_operand(cond, hir_fn);
-                if !self.terminated {
-                    self.emit_check(
-                        CheckKind::Assert,
-                        stmt.span,
-                        CheckFact::Assert {
-                            cond: cond_op,
-                            is_test: false,
-                            message: Vec::new(),
-                            walks_list: false,
-                            origin: AssertOrigin::LoopInvariant { header_bb },
-                        },
-                    );
-                }
+                let spec = super::conds::AssertSpec {
+                    prefix: "assertion failed",
+                    kind: CheckKind::Assert,
+                    is_test: false,
+                    walks_list: false,
+                    origin: AssertOrigin::LoopInvariant { header_bb },
+                    check_span: stmt.span,
+                    use_part_span: true,
+                    emit_message: true,
+                    strip_self: false,
+                    fallback_text: "assertion",
+                };
+                self.lower_assert_cond(cond, &spec, hir_fn);
                 continue;
             }
             in_leading_asserts = false;
             self.lower_stmt(stmt, hir_fn);
         }
         self.pop_and_run_scope(hir_fn);
+        // Preserve any dirtiness established before/across loop iterations (a loop may run 0 or N times).
+        Self::merge_dirty_structs(&mut self.dirty_structs, &pre_loop_dirty);
     }
 
     fn lower_assert_stmt(&mut self, is_test: bool, cond: &HirExpr, span: Span, hir_fn: &HirFn) {
+        let spec = super::conds::AssertSpec {
+            prefix: "assertion failed",
+            kind: if is_test {
+                CheckKind::TestAssert
+            } else {
+                CheckKind::Assert
+            },
+            is_test,
+            walks_list: false,
+            origin: AssertOrigin::Body,
+            check_span: span,
+            use_part_span: true,
+            emit_message: true,
+            strip_self: false,
+            fallback_text: "assertion",
+        };
         if is_test {
             let test_entry_bb = self.new_block();
             let after_bb = self.new_block();
             self.terminate(Terminator::Goto(test_entry_bb));
             self.switch_to(test_entry_bb);
-            let cond_op = self.lower_expr_operand(cond, hir_fn);
+            self.lower_assert_cond(cond, &spec, hir_fn);
             if !self.terminated {
-                self.emit_check(
-                    CheckKind::TestAssert,
-                    span,
-                    CheckFact::Assert {
-                        cond: cond_op,
-                        is_test: true,
-                        message: Vec::new(),
-                        walks_list: false,
-                        origin: AssertOrigin::Body,
-                    },
-                );
                 self.terminate(Terminator::Goto(after_bb));
             }
             self.test_assert_regions.push((test_entry_bb, after_bb));
             self.switch_to(after_bb);
         } else {
-            let cond_op = self.lower_expr_operand(cond, hir_fn);
-            if !self.terminated {
-                self.emit_check(
-                    CheckKind::Assert,
-                    span,
-                    CheckFact::Assert {
-                        cond: cond_op,
-                        is_test: false,
-                        message: Vec::new(),
-                        walks_list: false,
-                        origin: AssertOrigin::Body,
-                    },
-                );
-            }
+            self.lower_assert_cond(cond, &spec, hir_fn);
         }
     }
 
     fn lower_return_stmt(&mut self, opt_expr: Option<&HirExpr>, hir_fn: &HirFn) {
         let ret_span = self.current_span;
-        let mut op = opt_expr.map(|e| self.lower_expr_move(e, hir_fn));
-        if !self.terminated
-            && let Some(ref ret_op) = op
-            && hir_fn.return_rule.is_some()
-        {
-            self.emit_return_rule_check(ret_op, opt_expr, ret_span, hir_fn);
-        }
+        let mut op = self.lower_return_value_with_checks(opt_expr, ret_span, hir_fn);
         if !self.terminated && self.has_any_cleanups() {
             // Evaluate and move return value BEFORE running defers/drops so defer
             // mutations or destructors cannot overwrite or free the returned value.

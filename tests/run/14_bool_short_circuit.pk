@@ -1,3 +1,4 @@
+// spec: EXP-01, EXP-07, LEX-06, TYP-04
 // expect: a=false b=true c=true d=false
 fn safe_div_gt(n: int, d: int) -> bool {
     return (d != 0) && ((n / d) > 2)

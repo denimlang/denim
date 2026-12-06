@@ -1,0 +1,6 @@
+// spec: CHK-09, CNT-04
+// trap: 164_m5b_trap_main_top_assert.pk:5
+// trap-contains: assertion failed
+fn main() {
+    assert(1 == 2)
+}

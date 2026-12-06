@@ -3,6 +3,7 @@ source: compiler/check/src/tests.rs
 expression: rendered
 ---
 test.pk:11:22: cannot move out of a field or element of `b`
-    11 │     _ := consume(own b.xs)
-       │                      ^^^^
+   11 │ _ := consume(own b.xs)
+      │                  ────
+
   hint: call `.clone()` or `.pop()` instead

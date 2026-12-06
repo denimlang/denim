@@ -1,0 +1,5 @@
+// error-line: 3
+// error-contains: there are no tuples; use a struct
+fn f() -> (int, int) {
+    return 0
+}

@@ -1,4 +1,5 @@
-// error-line: 6
+// spec: LEX-04, STM-08
+// error-line: 7
 // error-contains: unused local variable `_test`
 // error-contains: only `_` discards; a leading `_` is part of the name
 fn main() {

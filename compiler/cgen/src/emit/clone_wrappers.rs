@@ -57,10 +57,8 @@ impl Emitter<'_> {
         if *err != MirType::Void {
             let err_clone = self.ensure_try_clone_val_helper(err);
             let src_err = field_access(field_access(field_access(src_id, "data"), "err"), "f_0");
-            let out_err = field_access(
-                field_access(field_access_ptr(out_id, "data"), "err"),
-                "f_0",
-            );
+            let out_err =
+                field_access(field_access(field_access_ptr(out_id, "data"), "err"), "f_0");
             err_body.push(CStmt::If {
                 cond: CExpr::BoolNot(Box::new(CExpr::Call {
                     callee: err_clone,
@@ -127,10 +125,7 @@ impl Emitter<'_> {
                 continue;
             }
             let mut v_stmts = Vec::new();
-            let src_v = field_access(
-                field_access(src_id.clone(), "data"),
-                &format!("v_{v_idx}"),
-            );
+            let src_v = field_access(field_access(src_id.clone(), "data"), &format!("v_{v_idx}"));
             let out_v = field_access(
                 field_access_ptr(out_id.clone(), "data"),
                 &format!("v_{v_idx}"),
@@ -288,13 +283,20 @@ impl Emitter<'_> {
         }
         self.needs_trap = true;
         self.needs_stddef_h = true;
-        let c_ty = self.lower_type(ty);
-        let try_fn = self.ensure_try_clone_val_helper(ty);
+        let src_c_ty = self.lower_type(ty);
+        let (out_ty, try_fn) = match ty {
+            MirType::View { elem } => (
+                MirType::List { elem: elem.clone() },
+                self.ensure_try_clone_view_to_list_helper(elem),
+            ),
+            _ => (ty.clone(), self.ensure_try_clone_val_helper(ty)),
+        };
+        let out_c_ty = self.lower_type(&out_ty);
         let body = vec![
             CStmt::VarDecl {
                 name: "out".to_string(),
-                ty: c_ty.clone(),
-                init: CInit::Expr(zero_expr_for_type(&c_ty)),
+                ty: out_c_ty.clone(),
+                init: CInit::Expr(zero_expr_for_type(&out_c_ty)),
             },
             CStmt::If {
                 cond: CExpr::BoolNot(Box::new(CExpr::Call {
@@ -322,11 +324,11 @@ impl Emitter<'_> {
             is_inline: false,
             name: fn_name.clone(),
             params: vec![
-                ("src".to_string(), c_ty.clone()),
+                ("src".to_string(), src_c_ty),
                 ("file".to_string(), CType::ConstCharPtr),
                 ("line".to_string(), CType::Int(IntKind::I32)),
             ],
-            ret: c_ty,
+            ret: out_c_ty,
             locals: Vec::new(),
             unused_params: Vec::new(),
             body,
@@ -352,13 +354,20 @@ impl Emitter<'_> {
         }
         self.needs_trap = true;
         self.needs_stddef_h = true;
-        let c_ty = self.lower_type(ty);
-        let try_fn = self.ensure_try_clone_val_helper(ty);
+        let src_c_ty = self.lower_type(ty);
+        let (out_ty, try_fn) = match ty {
+            MirType::View { elem } => (
+                MirType::List { elem: elem.clone() },
+                self.ensure_try_clone_view_to_list_helper(elem),
+            ),
+            _ => (ty.clone(), self.ensure_try_clone_val_helper(ty)),
+        };
+        let out_c_ty = self.lower_type(&out_ty);
         let body = vec![
             CStmt::VarDecl {
                 name: "out".to_string(),
-                ty: c_ty.clone(),
-                init: CInit::Expr(zero_expr_for_type(&c_ty)),
+                ty: out_c_ty.clone(),
+                init: CInit::Expr(zero_expr_for_type(&out_c_ty)),
             },
             CStmt::If {
                 cond: CExpr::BoolNot(Box::new(CExpr::Call {
@@ -386,12 +395,12 @@ impl Emitter<'_> {
             is_inline: false,
             name: fn_name.clone(),
             params: vec![
-                ("src".to_string(), c_ty.clone()),
+                ("src".to_string(), src_c_ty),
                 ("alloc".to_string(), CType::VoidPtr),
                 ("file".to_string(), CType::ConstCharPtr),
                 ("line".to_string(), CType::Int(IntKind::I32)),
             ],
-            ret: c_ty,
+            ret: out_c_ty,
             locals: Vec::new(),
             unused_params: Vec::new(),
             body,
@@ -404,20 +413,31 @@ impl Emitter<'_> {
         ty: &MirType,
         err_enum: EnumId,
     ) -> String {
-        let fn_name = format!("proto_rt_try_clone_{}_e{}", self.type_mangle(ty), err_enum.0);
+        let fn_name = format!(
+            "proto_rt_try_clone_{}_e{}",
+            self.type_mangle(ty),
+            err_enum.0
+        );
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
         self.needs_stddef_h = true;
-        let c_ty = self.lower_type(ty);
+        let src_c_ty = self.lower_type(ty);
+        let (out_ty, try_fn) = match ty {
+            MirType::View { elem } => (
+                MirType::List { elem: elem.clone() },
+                self.ensure_try_clone_view_to_list_helper(elem),
+            ),
+            _ => (ty.clone(), self.ensure_try_clone_val_helper(ty)),
+        };
+        let out_c_ty = self.lower_type(&out_ty);
         let res_mir_ty = MirType::Result {
-            ok: Box::new(ty.clone()),
+            ok: Box::new(out_ty),
             err: Box::new(MirType::Enum(err_enum)),
         };
         let res_c_ty = self.lower_type(&res_mir_ty);
-        let try_fn = self.ensure_try_clone_val_helper(ty);
         let body = build_try_clone_res_body(
-            &c_ty,
+            &out_c_ty,
             &res_c_ty,
             try_fn,
             CExpr::Ident("NULL".to_string()),
@@ -426,7 +446,7 @@ impl Emitter<'_> {
             is_static: true,
             is_inline: false,
             name: fn_name.clone(),
-            params: vec![("src".to_string(), c_ty)],
+            params: vec![("src".to_string(), src_c_ty)],
             ret: res_c_ty,
             locals: Vec::new(),
             unused_params: Vec::new(),
@@ -435,11 +455,7 @@ impl Emitter<'_> {
         fn_name
     }
 
-    pub(super) fn ensure_try_clone_in_helper(
-        &mut self,
-        ty: &MirType,
-        err_enum: EnumId,
-    ) -> String {
+    pub(super) fn ensure_try_clone_in_helper(&mut self, ty: &MirType, err_enum: EnumId) -> String {
         let fn_name = format!(
             "proto_rt_try_clone_in_{}_e{}",
             self.type_mangle(ty),
@@ -449,15 +465,22 @@ impl Emitter<'_> {
             return fn_name;
         }
         self.needs_stddef_h = true;
-        let c_ty = self.lower_type(ty);
+        let src_c_ty = self.lower_type(ty);
+        let (out_ty, try_fn) = match ty {
+            MirType::View { elem } => (
+                MirType::List { elem: elem.clone() },
+                self.ensure_try_clone_view_to_list_helper(elem),
+            ),
+            _ => (ty.clone(), self.ensure_try_clone_val_helper(ty)),
+        };
+        let out_c_ty = self.lower_type(&out_ty);
         let res_mir_ty = MirType::Result {
-            ok: Box::new(ty.clone()),
+            ok: Box::new(out_ty),
             err: Box::new(MirType::Enum(err_enum)),
         };
         let res_c_ty = self.lower_type(&res_mir_ty);
-        let try_fn = self.ensure_try_clone_val_helper(ty);
         let body = build_try_clone_res_body(
-            &c_ty,
+            &out_c_ty,
             &res_c_ty,
             try_fn,
             CExpr::Ident("alloc".to_string()),
@@ -467,7 +490,7 @@ impl Emitter<'_> {
             is_inline: false,
             name: fn_name.clone(),
             params: vec![
-                ("src".to_string(), c_ty),
+                ("src".to_string(), src_c_ty),
                 ("alloc".to_string(), CType::VoidPtr),
             ],
             ret: res_c_ty,
@@ -506,7 +529,10 @@ fn build_try_clone_res_body(
         CStmt::Return(Some(CExpr::CompoundLit {
             ty: res_c_ty.clone(),
             init: Box::new(CInit::StructFields(vec![
-                ("tag".to_string(), CInit::Expr(CExpr::IntLit(0, IntKind::I32))),
+                (
+                    "tag".to_string(),
+                    CInit::Expr(CExpr::IntLit(0, IntKind::I32)),
+                ),
                 (
                     "data".to_string(),
                     CInit::StructFields(vec![(

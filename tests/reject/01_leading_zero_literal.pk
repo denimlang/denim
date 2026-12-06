@@ -1,4 +1,5 @@
-// error-line: 4
+// spec: LEX-05
+// error-line: 5
 // error-contains: leading zero
 fn main() {
     _ := 0755

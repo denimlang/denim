@@ -1,4 +1,5 @@
-// trap: 90_bug15_trap_zero_len_array_index.pk:6
+// spec: CHK-04
+// trap: 90_bug15_trap_zero_len_array_index.pk:7
 fn id(x: int) -> int { return x }
 
 fn main() {

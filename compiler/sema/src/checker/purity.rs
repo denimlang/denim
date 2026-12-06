@@ -16,7 +16,12 @@ use super::types::contains_capability;
 
 impl<'a> Checker<'a> {
     pub(super) fn check_assert_purity(&mut self, expr: &HirExpr) {
-        if contains_capability(&expr.ty, &self.struct_defs, &self.enum_defs) {
+        if contains_capability(
+            &expr.ty,
+            &self.struct_defs,
+            &self.enum_defs,
+            &self.distinct_defs,
+        ) {
             self.errors.push(
                 SemaError::new("`assert` cannot use capabilities", expr.span)
                     .with_fix("remove capability access from the `assert` condition"),
@@ -27,6 +32,7 @@ impl<'a> Checker<'a> {
             HirExprKind::Unary { expr: inner, .. }
             | HirExprKind::Widen { expr: inner, .. }
             | HirExprKind::Convert { expr: inner, .. }
+            | HirExprKind::DistinctCast(inner)
             | HirExprKind::ArrayToView(inner)
             | HirExprKind::ListToView(inner)
             | HirExprKind::Ref(inner)
@@ -49,9 +55,6 @@ impl<'a> Checker<'a> {
             HirExprKind::Global(_) => {
                 self.errors.push(
                     SemaError::new("`assert` cannot access mutable global state", expr.span)
-                        .with_note(
-                            "touching an `Atomic` or `Lock` global makes an expression impure",
-                        )
                         .with_fix("read the global into a local variable before the `assert`"),
                 );
             }
@@ -69,8 +72,9 @@ impl<'a> Checker<'a> {
                         "`assert` cannot call a `fn(...)` value or closure",
                         expr.span,
                     )
-                    .with_note("function values and closures may mutate captured state")
-                    .with_fix("compute the value before the `assert` or call a pure named function"),
+                    .with_fix(
+                        "compute the value before the `assert` or call a pure named function",
+                    ),
                 );
                 self.check_assert_purity(callee);
                 for a in args {
@@ -213,7 +217,13 @@ impl<'a> Checker<'a> {
         for f in functions {
             let mut is_dir_impure = f.receiver.is_some_and(|r| r.mutable)
                 || f.params.iter().any(|p| {
-                    p.mutable || contains_capability(&p.ty, &self.struct_defs, &self.enum_defs)
+                    p.mutable
+                        || contains_capability(
+                            &p.ty,
+                            &self.struct_defs,
+                            &self.enum_defs,
+                            &self.distinct_defs,
+                        )
                 });
             let mut called = Vec::new();
             Self::scan_block_impurity(&f.body, &mut is_dir_impure, &mut called);
@@ -486,7 +496,6 @@ impl<'a> Checker<'a> {
                             format!("`assert` cannot call impure function `{name}`"),
                             expr.span,
                         )
-                        .with_note("functions that touch mutable globals, `mut` parameters, closures, or capabilities are impure")
                         .with_fix(format!("call `{name}` into a local variable before the `assert`, or use a pure function")),
                     );
                 }

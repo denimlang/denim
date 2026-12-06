@@ -1,4 +1,5 @@
-// error-line: 4
+// spec: CAP-01, CAP-04
+// error-line: 5
 // error-contains: cannot create capability `Net` directly
 fn main() {
     x := Net{}

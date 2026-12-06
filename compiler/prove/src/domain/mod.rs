@@ -434,7 +434,12 @@ impl<'a> FnEnv<'a> {
 
 /// Returns true if a value of type `container` may inline-contain a sub-object of type `needle`.
 #[must_use]
-pub fn type_contains(container: &MirType, needle: &MirType, module: &MirModule, depth: usize) -> bool {
+pub fn type_contains(
+    container: &MirType,
+    needle: &MirType,
+    module: &MirModule,
+    depth: usize,
+) -> bool {
     if container == needle {
         return true;
     }
@@ -475,7 +480,10 @@ pub fn types_may_overlap(a: &MirType, b: &MirType, module: &MirModule) -> bool {
 #[must_use]
 pub fn type_may_contain_len(ty: &MirType, module: &MirModule) -> bool {
     type_may_contain_pred(ty, module, 8, &|t| {
-        matches!(t, MirType::View { .. } | MirType::List { .. } | MirType::String)
+        matches!(
+            t,
+            MirType::View { .. } | MirType::List { .. } | MirType::String
+        )
     })
 }
 
@@ -483,7 +491,10 @@ pub fn type_may_contain_len(ty: &MirType, module: &MirModule) -> bool {
 #[must_use]
 pub fn type_may_contain_tag(ty: &MirType, module: &MirModule) -> bool {
     type_may_contain_pred(ty, module, 8, &|t| {
-        matches!(t, MirType::Enum(_) | MirType::Option(_) | MirType::Result { .. })
+        matches!(
+            t,
+            MirType::Enum(_) | MirType::Option(_) | MirType::Result { .. }
+        )
     })
 }
 

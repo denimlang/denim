@@ -1,3 +1,5 @@
+//! Parser unit tests for declarations, statements, control flow, enums, generics, `switch`, and `defer`.
+
 use crate::ast::{
     AssignOp, BinaryOp, Expr, ExprKind, ForKind, Item, OrFallback, Stmt, StmtKind, StringPart,
     TypeKind, Visibility,
@@ -566,6 +568,7 @@ fn check(opt: Option[int], res: Result[void, string]) -> Result[int, string] {
     assert!(matches!(&f.body.stmts[7].kind, StmtKind::Switch(_)));
 }
 
+// spec: EXP-12, STM-07
 #[test]
 fn parses_nested_switch_patterns_and_if_then() {
     let src = "\

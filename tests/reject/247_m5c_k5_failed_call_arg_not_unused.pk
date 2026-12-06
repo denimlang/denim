@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: unknown function `nope`
+fn main() {
+    x := 7
+    d := nope(x)
+}

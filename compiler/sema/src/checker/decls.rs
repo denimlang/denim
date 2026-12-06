@@ -60,7 +60,7 @@ impl<'a> Checker<'a> {
         decls
     }
 
-    fn format_decl_display_name(&self, name: &str) -> String {
+    pub(super) fn format_decl_display_name(&self, name: &str) -> String {
         if let Some(pkg) = self.checking_std_pkg {
             return format!("{}.{name}", pkg.name());
         }
@@ -98,10 +98,22 @@ impl<'a> Checker<'a> {
                 .with_secondary(prev_span, "enum defined here")
                 .with_fix("choose a different name"),
             );
+        } else if let Some(prev_td) = self.type_map.get(&s.name.name) {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{}` is already defined as a type", s.name.name),
+                    s.name.span,
+                )
+                .with_secondary(prev_td.span, "type defined here")
+                .with_fix("choose a different name"),
+            );
         } else if is_builtin_type_name(&s.name.name) {
             self.errors.push(
                 SemaError::new(
-                    format!("`{}` is a built-in type and cannot be redefined", s.name.name),
+                    format!(
+                        "`{}` is a built-in type and cannot be redefined",
+                        s.name.name
+                    ),
                     s.name.span,
                 )
                 .with_fix("choose a different struct name"),
@@ -154,10 +166,22 @@ impl<'a> Checker<'a> {
                 .with_secondary(prev_span, "struct defined here")
                 .with_fix("choose a different name"),
             );
+        } else if let Some(prev_td) = self.type_map.get(&e.name.name) {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{}` is already defined as a type", e.name.name),
+                    e.name.span,
+                )
+                .with_secondary(prev_td.span, "type defined here")
+                .with_fix("choose a different name"),
+            );
         } else if is_builtin_type_name(&e.name.name) {
             self.errors.push(
                 SemaError::new(
-                    format!("`{}` is a built-in type and cannot be redefined", e.name.name),
+                    format!(
+                        "`{}` is a built-in type and cannot be redefined",
+                        e.name.name
+                    ),
                     e.name.span,
                 )
                 .with_fix("choose a different enum name"),
@@ -378,7 +402,6 @@ impl<'a> Checker<'a> {
                     format!("cannot add `impl` methods to external type `{full}`"),
                     span,
                 )
-                .with_note("`impl` is only allowed on types defined in your own package")
                 .with_fix(format!(
                     "write a helper function or wrap `{full}` in a local struct"
                 )),
@@ -389,6 +412,13 @@ impl<'a> Checker<'a> {
             TypeOwner::Struct(sid)
         } else if let Some(&eid) = self.enum_map.get(&imp.target.name) {
             TypeOwner::Enum(eid)
+        } else if let Some(td) = self.type_map.get(&imp.target.name).cloned() {
+            if let Some(did) = td.distinct_id {
+                TypeOwner::Distinct(did)
+            } else {
+                self.report_impl_on_alias(&imp.target, &td);
+                return;
+            }
         } else if is_builtin_type_name(&imp.target.name) {
             self.errors.push(
                 SemaError::new(
@@ -398,7 +428,6 @@ impl<'a> Checker<'a> {
                     ),
                     imp.target.span,
                 )
-                .with_note("`impl` is only allowed on types defined in your own package")
                 .with_fix("write a plain function or wrap the type in a local struct"),
             );
             return;
@@ -502,8 +531,43 @@ impl<'a> Checker<'a> {
                     return true;
                 }
             }
+            TypeOwner::Distinct(_) => {}
         }
         false
+    }
+
+    fn report_impl_on_alias(
+        &mut self,
+        target: &proto_syntax::ast::Ident,
+        td: &super::context::TypeDefInfo,
+    ) {
+        let local_target = match td.base_ty.peel_alias() {
+            Type::Struct(sid) if self.struct_defs[sid.0].pkg == self.active_pkg_prefix() => {
+                Some(self.struct_defs[sid.0].name.clone())
+            }
+            Type::Enum(eid) if self.enum_defs[eid.0].pkg == self.active_pkg_prefix() => {
+                Some(self.enum_defs[eid.0].name.clone())
+            }
+            Type::Distinct(did) if self.distinct_defs[did.0].pkg == self.active_pkg_prefix() => {
+                Some(self.distinct_defs[did.0].name.clone())
+            }
+            _ => None,
+        };
+        let mut err = SemaError::new(
+            format!("cannot add `impl` methods to type alias `{}`", target.name),
+            target.span,
+        )
+        .with_secondary(td.span, "alias defined here");
+        if let Some(base_name) = local_target {
+            err = err.with_code_fix(target.span, base_name);
+        } else {
+            let base = self.type_name(&td.base_ty);
+            err = err.with_hint(format!(
+                "make `{}` a distinct type with `type {} = distinct {base}`, or write a plain function",
+                target.name, target.name
+            ));
+        }
+        self.errors.push(err);
     }
 
     pub(super) fn check_all_consts(
@@ -660,7 +724,12 @@ impl<'a> Checker<'a> {
         let final_ty = declared_ty.unwrap_or_else(|| val.ty.clone());
 
         if !final_ty.is_error() {
-            if contains_capability(&final_ty, &self.struct_defs, &self.enum_defs) {
+            if contains_capability(
+                &final_ty,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
+            ) {
                 self.errors.push(
                     SemaError::new(
                         format!(
@@ -669,7 +738,6 @@ impl<'a> Checker<'a> {
                         ),
                         decl.span,
                     )
-                    .with_note("capabilities cannot be stored in top-level `mut` globals")
                     .with_fix("remove the global and swap or pass the capability locally"),
                 );
             } else if !matches!(final_ty, Type::Atomic(_) | Type::Lock(_)) {
@@ -682,7 +750,6 @@ impl<'a> Checker<'a> {
                         ),
                         decl.span,
                     )
-                    .with_note("unsynchronized mutable globals are not allowed")
                     .with_fix(format!(
                         "wrap it in `Atomic[{ty_name}]` or `Lock[{ty_name}]`, or use `const` if it does not change"
                     )),

@@ -1,10 +1,14 @@
 //! Function call checking, integer conversions, call-site argument modes, and static built-in constructors.
 
 use proto_syntax::Span;
-use proto_syntax::ast::{CallArg, Expr, ExprKind, ParamMode};
+use proto_syntax::ast::{
+    BinaryOp, CallArg, Expr, ExprKind, GenericCallExpr, ParamMode, TypeExpr, TypeKind, UnaryOp,
+};
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirCallArg, HirExpr, HirExprKind, is_copy_type, is_view_type};
+use crate::hir::{
+    HirCallArg, HirExpr, HirExprKind, HirRule, HirRuleKind, is_copy_type, is_view_type,
+};
 use crate::types::{IntKind, StdIntrinsic, Type};
 
 use super::Checker;
@@ -21,67 +25,23 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        if let ExprKind::Ident(ident) = &callee.kind {
-            // Explicit checked/wrapping integer conversion: `u16(x)`, `w32(x)`, `int(x)`, ...
-            if let Some(target_k) = IntKind::from_name(&ident.name) {
-                return self.check_int_conversion(target_k, args, span, ctx);
-            }
-
-            // Prelude constructors and built-in `panic` / `print`
-            match ident.name.as_str() {
-                "Some" => return self.check_prelude_some(args, span, expected, ctx),
-                "Ok" => return self.check_prelude_ok(args, span, expected, ctx),
-                "Err" => return self.check_prelude_err(args, span, expected, ctx),
-                "panic" => return self.check_panic_call(args, span, ctx),
-                "print" => return self.check_print_call(args, span, ctx),
-                _ => {}
-            }
-
-            // Compiler-internal runtime intrinsics (callable only inside `std/` packages).
-            if self.checking_std_pkg.is_some()
-                && let Some(kind) = StdIntrinsic::from_name(&ident.name)
-            {
-                return self.check_std_intrinsic_call(kind, args, span, ctx);
-            }
-
-            // Direct call to a free function (if not shadowed by a local closure variable).
-            if ctx.lookup(&ident.name).is_none()
-                && !ctx.outer_locals.contains_key(&ident.name)
-                && let Some(&fid) = self.fn_map.get(&ident.name)
-            {
-                let sig = self.fn_sigs[fid.0].clone();
-                let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
-                return HirExpr {
-                    kind: HirExprKind::Call {
-                        callee: fid,
-                        args: hir_args,
-                    },
-                    ty: sig.return_type,
-                    span,
-                };
-            }
-            if ctx.lookup(&ident.name).is_none() && !ctx.outer_locals.contains_key(&ident.name) {
-                self.errors.push(
-                    SemaError::new(format!("unknown function `{}`", ident.name), ident.span)
-                        .with_fix(format!(
-                            "define `fn {}(...) {{ ... }}` or check the spelling",
-                            ident.name
-                        )),
-                );
-                return hir_error(span);
-            }
+        if let ExprKind::Ident(ident) = &callee.kind
+            && let Some(res) = self.try_check_ident_call(ident, args, span, expected, ctx)
+        {
+            return res;
         }
 
         // Indirect call through a `fn(...) -> R` value / closure.
         let h_callee = self.check_expr(callee, None, ctx);
         if h_callee.ty.is_error() {
+            self.mark_call_args_used(args, ctx);
             return hir_error(span);
         }
         if let Type::Fn {
             is_mut,
             params,
             ret,
-        } = h_callee.ty.clone()
+        } = h_callee.ty.peel_alias().clone()
         {
             if is_mut {
                 self.check_mut_fn_binding(&h_callee, callee.span, true, ctx);
@@ -110,15 +70,133 @@ impl<'a> Checker<'a> {
                 span,
             }
         } else {
+            self.mark_call_args_used(args, ctx);
             let found = self.type_name(&h_callee.ty);
-            self.errors.push(
-                SemaError::new(
-                    format!("cannot call value of type `{found}`"),
-                    callee.span,
-                )
-                .with_fix("only functions, closures, and integer conversions can be called"),
-            );
+            let err = if let ExprKind::Ident(id) = &callee.kind
+                && matches!(id.name.as_str(), "list" | "try_list" | "print" | "panic")
+                && let Some(decl_span) = Self::local_decl_span(&id.name, ctx)
+            {
+                SemaError::new(format!("cannot call value of type `{found}`"), callee.span)
+                    .with_secondary(
+                        decl_span,
+                        format!(
+                            "`{}` here is the local from line {{line}}, which hides the built-in",
+                            id.name
+                        ),
+                    )
+                    .with_hint("rename the local")
+            } else {
+                SemaError::new(format!("cannot call value of type `{found}`"), callee.span)
+                    .with_fix("only functions, closures, and conversions can be called")
+            };
+            self.errors.push(err);
             hir_error(span)
+        }
+    }
+
+    fn try_check_ident_call(
+        &mut self,
+        ident: &proto_syntax::ast::Ident,
+        args: &[CallArg],
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> Option<HirExpr> {
+        // Explicit checked/wrapping integer conversion: `u16(x)`, `w32(x)`, `int(x)`, ...
+        if let Some(target_k) = IntKind::from_name(&ident.name) {
+            return Some(self.check_int_conversion(target_k, args, span, ctx));
+        }
+
+        let is_local =
+            ctx.lookup(&ident.name).is_some() || ctx.outer_locals.contains_key(&ident.name);
+
+        // Explicit conversion into a `type` / distinct / subset type (`Digit(x)`, `UserId(x)`, `TYP-19`).
+        if !is_local && let Some(td) = self.type_map.get(&ident.name).cloned() {
+            return Some(self.check_type_def_conversion(&ident.name, &td, args, span, ctx));
+        }
+
+        // Explicit conversion back from a `distinct` type to a non-int base (`string(x)`, `bool(x)`, `Point(x)`).
+        if !is_local
+            && !self.fn_map.contains_key(&ident.name)
+            && let Some(target_ty) = self.lookup_distinct_cast_target(&ident.name)
+        {
+            return Some(self.check_distinct_repr_conversion(
+                &ident.name,
+                target_ty,
+                args,
+                span,
+                ctx,
+            ));
+        }
+
+        // Built-in `list(...)` / `try_list(...)` (shadowable by a local variable, `TYP-10`, `TYP-25`).
+        if !is_local && matches!(ident.name.as_str(), "list" | "try_list") {
+            return Some(self.check_list_builtin_call(
+                &ident.name,
+                None,
+                args,
+                span,
+                expected,
+                ctx,
+            ));
+        }
+
+        // Prelude constructors and built-in `panic` / `print` (shadowable by locals, `TYP-25`).
+        match ident.name.as_str() {
+            "Some" => return Some(self.check_prelude_some(args, span, expected, ctx)),
+            "Ok" => return Some(self.check_prelude_ok(args, span, expected, ctx)),
+            "Err" => return Some(self.check_prelude_err(args, span, expected, ctx)),
+            "panic" if !is_local => return Some(self.check_panic_call(args, span, ctx)),
+            "print" if !is_local => return Some(self.check_print_call(args, span, ctx)),
+            _ => {}
+        }
+
+        // Compiler-internal runtime intrinsics (callable only inside `std/` packages).
+        if self.checking_std_pkg.is_some()
+            && let Some(kind) = StdIntrinsic::from_name(&ident.name)
+        {
+            return Some(self.check_std_intrinsic_call(kind, args, span, ctx));
+        }
+
+        if is_local {
+            return None;
+        }
+
+        // Direct call to a free function (if not shadowed by a local closure variable).
+        if let Some(&fid) = self.fn_map.get(&ident.name) {
+            let sig = self.fn_sigs[fid.0].clone();
+            let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
+            return Some(HirExpr {
+                kind: HirExprKind::Call {
+                    callee: fid,
+                    args: hir_args,
+                },
+                ty: sig.return_type,
+                span,
+            });
+        }
+
+        self.mark_call_args_used(args, ctx);
+        self.errors.push(
+            SemaError::new(format!("unknown function `{}`", ident.name), ident.span).with_fix(
+                format!(
+                    "define `fn {}(...) {{ ... }}` or check the spelling",
+                    ident.name
+                ),
+            ),
+        );
+        Some(hir_error(span))
+    }
+
+    pub(super) fn mark_call_args_used(&self, args: &[CallArg], ctx: &mut FnContext) {
+        for arg in args {
+            crate::hir_walk::walk_ast_expr_idents(&arg.value, &mut |name, id_span| {
+                if let Some(lid) = ctx.lookup(name) {
+                    ctx.mark_used(lid);
+                } else {
+                    let _ = ctx.capture_outer(name, id_span);
+                }
+            });
         }
     }
 
@@ -130,6 +208,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         if args.len() != 1 {
+            self.mark_call_args_used(args, ctx);
             self.errors.push(
                 SemaError::new(
                     format!(
@@ -169,7 +248,7 @@ impl<'a> Checker<'a> {
         if hir_arg.ty.is_error() {
             return hir_error(span);
         }
-        let Some(from) = hir_arg.ty.as_int() else {
+        let Some(from) = self.underlying_int_kind(&hir_arg.ty) else {
             let found = self.type_name(&hir_arg.ty);
             self.errors.push(
                 SemaError::new(
@@ -182,7 +261,14 @@ impl<'a> Checker<'a> {
         };
 
         if from == target {
-            return hir_arg;
+            if hir_arg.ty == Type::Int(target) {
+                return hir_arg;
+            }
+            return HirExpr {
+                kind: HirExprKind::DistinctCast(Box::new(hir_arg)),
+                ty: Type::Int(target),
+                span,
+            };
         }
         if !target.is_wrapping()
             && let Some(v) = self.eval_hir_const_int(&hir_arg)
@@ -197,9 +283,7 @@ impl<'a> Checker<'a> {
                 span,
             );
             if target == IntKind::Int {
-                err = err
-                    .with_note("`int` is only guaranteed to be 32 bits")
-                    .with_fix("use `i64`");
+                err = err.with_fix("`int` is only guaranteed to be 32 bits; use `i64`");
             } else {
                 err = err.with_fix("use a wider integer type");
             }
@@ -211,9 +295,569 @@ impl<'a> Checker<'a> {
                 expr: Box::new(hir_arg),
                 from,
                 to: target,
+                rule: None,
             },
             ty: Type::Int(target),
             span,
+        }
+    }
+
+    fn lookup_distinct_cast_target(&self, name: &str) -> Option<Type> {
+        match name {
+            "string" => Some(Type::String),
+            "bool" => Some(Type::Bool),
+            _ => {
+                if let Some(&sid) = self.struct_map.get(name) {
+                    Some(Type::Struct(sid))
+                } else {
+                    self.enum_map.get(name).copied().map(Type::Enum)
+                }
+            }
+        }
+    }
+
+    pub(super) fn check_type_def_conversion(
+        &mut self,
+        type_name: &str,
+        td: &super::context::TypeDefInfo,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if td.base_ty.is_error() {
+            self.mark_call_args_used(args, ctx);
+            return hir_error(span);
+        }
+        let result_ty = if let Some(did) = td.distinct_id {
+            Type::Distinct(did)
+        } else {
+            Type::Alias {
+                name: td.display_name.clone(),
+                target: Box::new(td.base_ty.clone()),
+            }
+        };
+        if let Some(target) = self.underlying_int_kind(&td.base_ty) {
+            if let Some(rule) = &td.rule {
+                return self
+                    .check_subset_conversion(type_name, target, result_ty, rule, args, span, ctx);
+            }
+            let mut conv = self.check_int_conversion(target, args, span, ctx);
+            if !conv.ty.is_error() {
+                conv.ty = result_ty;
+            }
+            return conv;
+        }
+        self.check_distinct_repr_conversion(type_name, result_ty, args, span, ctx)
+    }
+
+    pub(super) fn check_type_conv_expr(
+        &mut self,
+        ty_ast: &TypeExpr,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let target_ty = self.resolve_type(ty_ast);
+        if target_ty.is_error() {
+            self.mark_call_args_used(args, ctx);
+            return hir_error(span);
+        }
+        let target_name = self.type_name(&target_ty);
+        self.check_distinct_repr_conversion(&target_name, target_ty, args, span, ctx)
+    }
+
+    pub(super) fn check_generic_call_expr(
+        &mut self,
+        gc: &GenericCallExpr,
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let is_local =
+            ctx.lookup(&gc.callee.name).is_some() || ctx.outer_locals.contains_key(&gc.callee.name);
+        if is_local {
+            // `TYP-25` / `EXP-16`: a local hides the built-in `list`/`try_list`; re-parse `list[i](x)` as index + call
+            // only when `i` resolves to a value (not a type name like `u8`).
+            if gc.type_args.len() == 1
+                && let TypeKind::Named(idx_ident) = &gc.type_args[0].kind
+                && (ctx.lookup(&idx_ident.name).is_some()
+                    || ctx.outer_locals.contains_key(&idx_ident.name)
+                    || self.const_map.contains_key(&idx_ident.name)
+                    || self.global_map.contains_key(&idx_ident.name))
+            {
+                let idx_expr = Expr {
+                    kind: ExprKind::Index {
+                        object: Box::new(Expr {
+                            kind: ExprKind::Ident(gc.callee.clone()),
+                            span: gc.callee.span,
+                        }),
+                        index: Box::new(Expr {
+                            kind: ExprKind::Ident(idx_ident.clone()),
+                            span: idx_ident.span,
+                        }),
+                    },
+                    span: Span::new(gc.callee.span.start, gc.type_args[0].span.end),
+                };
+                return self.check_call_expr(&idx_expr, &gc.args, span, expected, ctx);
+            }
+            self.mark_call_args_used(&gc.args, ctx);
+            let mut err = SemaError::new(
+                format!("cannot pass type arguments to local `{}`", gc.callee.name),
+                gc.callee.span,
+            );
+            if let Some(decl_span) = Self::local_decl_span(&gc.callee.name, ctx) {
+                err = err
+                    .with_secondary(
+                        decl_span,
+                        format!(
+                            "`{}` here is the local from line {{line}}, which hides the built-in",
+                            gc.callee.name
+                        ),
+                    )
+                    .with_hint("rename the local");
+            }
+            self.errors.push(err);
+            return hir_error(span);
+        }
+        if gc.type_args.len() != 1 {
+            self.mark_call_args_used(&gc.args, ctx);
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`{}` takes 1 type argument, got {}",
+                        gc.callee.name,
+                        gc.type_args.len()
+                    ),
+                    span,
+                )
+                .with_fix(format!("write `{}[T](...)`", gc.callee.name)),
+            );
+            return hir_error(span);
+        }
+        let explicit_ty = self.resolve_type(&gc.type_args[0]);
+        self.check_list_builtin_call(
+            &gc.callee.name,
+            Some(explicit_ty),
+            &gc.args,
+            span,
+            expected,
+            ctx,
+        )
+    }
+
+    fn check_list_builtin_call(
+        &mut self,
+        name: &str,
+        explicit_elem: Option<Type>,
+        args: &[CallArg],
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let fallible = name == "try_list";
+        let expected_elem = if let Some(t) = explicit_elem {
+            if t.is_error() {
+                self.mark_call_args_used(args, ctx);
+                return hir_error(span);
+            }
+            Some(t)
+        } else if !fallible {
+            match expected.map(Type::peel_alias) {
+                Some(Type::List(el)) => Some(el.as_ref().clone()),
+                _ => None,
+            }
+        } else {
+            match expected.map(Type::peel_alias) {
+                Some(Type::Result { ok, .. }) => match ok.peel_alias() {
+                    Type::List(el) => Some(el.as_ref().clone()),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+
+        if args.is_empty() {
+            let err = SemaError::new(format!("`{name}()` takes at least one element"), span);
+            let err = if let Some(el_ty) = expected_elem.as_ref() {
+                err.with_code_fix(span, format!("[..]{}{{}}", self.type_name(el_ty)))
+            } else {
+                err.with_hint("write the element type: `[..]int{}`")
+            };
+            self.errors.push(err);
+            return hir_error(span);
+        }
+
+        let Some((hir_elems, final_elem)) =
+            self.check_list_builtin_args(name, args, expected_elem, ctx)
+        else {
+            return hir_error(span);
+        };
+        if !self.validate_list_elem_type(&final_elem, span) {
+            return hir_error(span);
+        }
+
+        let list_ty = Type::List(Box::new(final_elem));
+        let ty = if fallible {
+            let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
+            Type::Result {
+                ok: Box::new(list_ty),
+                err: Box::new(alloc_err),
+            }
+        } else {
+            list_ty
+        };
+        HirExpr {
+            kind: HirExprKind::ListLit {
+                elems: hir_elems,
+                fallible,
+            },
+            ty,
+            span,
+        }
+    }
+
+    fn check_list_builtin_args(
+        &mut self,
+        name: &str,
+        args: &[CallArg],
+        mut elem_ty: Option<Type>,
+        ctx: &mut FnContext,
+    ) -> Option<(Vec<HirExpr>, Type)> {
+        let mut hir_elems = Vec::with_capacity(args.len());
+        let mut had_error = false;
+        for arg in args {
+            let arg_text = self.slice(arg.value.span).to_string();
+            if arg.mutable {
+                let mut err = SemaError::new(
+                    format!("`{name}` does not change its argument, so remove `mut` here"),
+                    arg.span,
+                );
+                err = if arg_text.contains('\n') {
+                    err.with_hint(format!("write `{arg_text}`"))
+                } else {
+                    err.with_code_fix(arg.span, &arg_text)
+                };
+                self.errors.push(err);
+            }
+            let checked = self.check_expr(&arg.value, elem_ty.as_ref(), ctx);
+            if checked.ty.is_error() {
+                had_error = true;
+                continue;
+            }
+            let elem_expr = match &elem_ty {
+                None => {
+                    elem_ty = Some(checked.ty.clone());
+                    checked
+                }
+                Some(target) => self.coerce_or_error(checked, target),
+            };
+            if elem_expr.ty.is_error() {
+                had_error = true;
+                continue;
+            }
+            let is_copy = is_copy_type(
+                &elem_expr.ty,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
+            );
+            if !is_copy
+                && arg.mode != ParamMode::Own
+                && matches!(
+                    elem_expr.kind,
+                    HirExprKind::Local(_) | HirExprKind::SelfRef | HirExprKind::Field { .. }
+                )
+            {
+                let mut err = SemaError::new(
+                    format!("`{name}` moves `{arg_text}`, so mark it `own` here"),
+                    arg.span,
+                );
+                err = if arg_text.contains('\n') {
+                    err.with_hint(format!("write `own {arg_text}`"))
+                } else {
+                    err.with_code_fix(arg.span, format!("own {arg_text}"))
+                };
+                self.errors.push(err);
+            }
+            hir_elems.push(elem_expr);
+        }
+        if had_error {
+            return None;
+        }
+        Some((hir_elems, elem_ty.unwrap_or(Type::Error)))
+    }
+
+    fn validate_list_elem_type(&mut self, elem: &Type, span: Span) -> bool {
+        if elem.is_error() {
+            return false;
+        }
+        if elem.peel_alias() == &Type::Void {
+            self.errors
+                .push(SemaError::new("list cannot store `void` elements", span));
+            return false;
+        }
+        if is_view_type(
+            elem,
+            &self.struct_defs,
+            &self.enum_defs,
+            &self.distinct_defs,
+        ) {
+            let tname = self.type_name(elem);
+            self.errors.push(
+                SemaError::new(format!("list cannot store view type `{tname}`"), span)
+                    .with_fix("use an owned type instead of a view"),
+            );
+            return false;
+        }
+        if contains_capability(
+            elem,
+            &self.struct_defs,
+            &self.enum_defs,
+            &self.distinct_defs,
+        ) {
+            let tname = self.type_name(elem);
+            self.errors.push(SemaError::new(
+                format!("list cannot store capability type `{tname}`"),
+                span,
+            ));
+            return false;
+        }
+        true
+    }
+
+    fn check_distinct_repr_conversion(
+        &mut self,
+        target_name: &str,
+        target_ty: Type,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if args.len() != 1 {
+            self.mark_call_args_used(args, ctx);
+            self.errors.push(
+                SemaError::new(
+                    format!("`{target_name}` takes 1 argument, but got {}", args.len()),
+                    span,
+                )
+                .with_fix(format!("write `{target_name}(value)`")),
+            );
+            return hir_error(span);
+        }
+        let arg = &args[0];
+        if arg.mutable {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{target_name}` does not change its argument, so do not write `mut`"),
+                    arg.span,
+                )
+                .with_fix(format!(
+                    "write `{target_name}({})`",
+                    self.slice(arg.value.span)
+                )),
+            );
+        }
+        let target_repr = self.peel_distinct(&target_ty).clone();
+        let hir_arg = self.check_expr(&arg.value, Some(&target_repr), ctx);
+        if hir_arg.ty.is_error() {
+            return hir_error(span);
+        }
+        let arg_repr = self.peel_distinct(&hir_arg.ty).clone();
+        if arg_repr != target_repr {
+            let found = self.type_name(&hir_arg.ty);
+            let hint = if let Type::View(to_el) = &target_repr
+                && matches!(
+                    &arg_repr,
+                    Type::List(from_el) | Type::Array { elem: from_el, .. } if from_el == to_el
+                ) {
+                let arg_text = self.slice(arg.value.span);
+                format!("take a read-only view with `{arg_text}[..]`")
+            } else {
+                format!(
+                    "`{target_name}` expects a value with underlying type `{}`",
+                    self.type_name(&target_repr)
+                )
+            };
+            self.errors.push(
+                SemaError::new(
+                    format!("cannot convert `{found}` to `{target_name}`"),
+                    arg.span,
+                )
+                .with_fix(hint),
+            );
+            return hir_error(span);
+        }
+        if !is_copy_type(
+            &hir_arg.ty,
+            &self.struct_defs,
+            &self.enum_defs,
+            &self.distinct_defs,
+        ) && arg.mode != ParamMode::Own
+            && matches!(
+                hir_arg.kind,
+                HirExprKind::Local(_) | HirExprKind::SelfRef | HirExprKind::Field { .. }
+            )
+        {
+            let arg_text = self.slice(arg.value.span);
+            self.errors.push(
+                SemaError::new(
+                    format!("`{target_name}` moves `{arg_text}`, so write `own`"),
+                    arg.span,
+                )
+                .with_code_fix(arg.span, format!("own {arg_text}")),
+            );
+        }
+        HirExpr {
+            kind: HirExprKind::DistinctCast(Box::new(hir_arg)),
+            ty: target_ty,
+            span,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_subset_conversion(
+        &mut self,
+        type_name: &str,
+        target: IntKind,
+        result_ty: Type,
+        rule: &HirRule,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if args.len() != 1 {
+            self.mark_call_args_used(args, ctx);
+            self.errors.push(
+                SemaError::new(
+                    format!("`{type_name}` takes 1 argument, but got {}", args.len()),
+                    span,
+                )
+                .with_fix(format!("write `{type_name}(value)`")),
+            );
+            return hir_error(span);
+        }
+        let arg = &args[0];
+        if arg.mutable {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{type_name}` does not change its argument, so do not write `mut`"),
+                    arg.span,
+                )
+                .with_fix(format!(
+                    "write `{type_name}({})`",
+                    self.slice(arg.value.span)
+                )),
+            );
+        }
+
+        if let Some(raw_v) = extract_untyped_int_lit(&arg.value) {
+            return self.check_const_subset_value(type_name, target, result_ty, rule, raw_v, span);
+        }
+
+        let hir_arg = self.check_expr(&arg.value, None, ctx);
+        if hir_arg.ty.is_error() {
+            return hir_error(span);
+        }
+        let Some(from) = self.underlying_int_kind(&hir_arg.ty) else {
+            let found = self.type_name(&hir_arg.ty);
+            self.errors.push(
+                SemaError::new(
+                    format!("cannot convert `{found}` to `{type_name}`"),
+                    arg.span,
+                )
+                .with_fix("only integer types can be converted this way"),
+            );
+            return hir_error(span);
+        };
+
+        if let Some(raw_v) = self.eval_hir_const_int(&hir_arg) {
+            return self.check_const_subset_value(type_name, target, result_ty, rule, raw_v, span);
+        }
+
+        HirExpr {
+            kind: HirExprKind::Convert {
+                expr: Box::new(hir_arg),
+                from,
+                to: target,
+                rule: Some(Box::new((type_name.to_string(), rule.clone()))),
+            },
+            ty: result_ty,
+            span,
+        }
+    }
+
+    fn check_const_subset_value(
+        &mut self,
+        type_name: &str,
+        target: IntKind,
+        result_ty: Type,
+        rule: &HirRule,
+        raw_v: i128,
+        span: Span,
+    ) -> HirExpr {
+        let checked_v = if target.is_wrapping() {
+            target.wrap_value(raw_v)
+        } else {
+            raw_v
+        };
+        if self.eval_const_rule_violation(rule, checked_v) {
+            self.errors.push(SemaError::new(
+                format!(
+                    "`{checked_v}` does not satisfy `{type_name}` (`{}`)",
+                    rule.text
+                ),
+                span,
+            ));
+            return hir_error(span);
+        }
+        if !target.is_wrapping() && !target.fits_i128(raw_v) {
+            self.errors.push(SemaError::new(
+                format!(
+                    "`{raw_v}` does not fit in `{}` ({})",
+                    target.name(),
+                    target.range_desc()
+                ),
+                span,
+            ));
+            return hir_error(span);
+        }
+        HirExpr {
+            kind: HirExprKind::IntLit(checked_v),
+            ty: result_ty,
+            span,
+        }
+    }
+
+    pub(super) fn eval_const_rule_violation(&self, rule: &HirRule, v: i128) -> bool {
+        match &rule.kind {
+            HirRuleKind::Range { lo, hi, inclusive } => {
+                if let (Some(lo_v), Some(hi_v)) =
+                    (self.eval_hir_const_int(lo), self.eval_hir_const_int(hi))
+                {
+                    let ok = if *inclusive {
+                        v >= lo_v && v <= hi_v
+                    } else {
+                        v >= lo_v && v < hi_v
+                    };
+                    return !ok;
+                }
+                false
+            }
+            HirRuleKind::Cmp { op, rhs } => {
+                if let Some(r) = self.eval_hir_const_int(rhs) {
+                    let ok = match op {
+                        BinaryOp::Lt => v < r,
+                        BinaryOp::LtEq => v <= r,
+                        BinaryOp::Gt => v > r,
+                        BinaryOp::GtEq => v >= r,
+                        BinaryOp::Eq => v == r,
+                        BinaryOp::NotEq => v != r,
+                        _ => return false,
+                    };
+                    return !ok;
+                }
+                false
+            }
         }
     }
 
@@ -233,10 +877,7 @@ impl<'a> Checker<'a> {
             };
             self.errors.push(
                 SemaError::new(
-                    format!(
-                        "`{callee_name}` takes {expected_s}, but got {}",
-                        args.len()
-                    ),
+                    format!("`{callee_name}` takes {expected_s}, but got {}", args.len()),
                     call_span,
                 )
                 .with_fix(format!("pass {expected_s} to `{callee_name}`")),
@@ -264,21 +905,25 @@ impl<'a> Checker<'a> {
                 continue;
             }
 
-            self.check_call_arg_mode(callee_name, param, arg, &arg_text);
-
             let checked = if param.mode == ParamMode::Mut {
                 let raw = self.check_expr(&arg.value, None, ctx);
-                if !raw.ty.is_error()
-                    && arg.mutable
-                    && let Err(err) = self.check_place_mutability(&raw, ctx)
-                {
-                    self.errors.push(*err);
-                }
-                if arg.mutable {
-                    self.mark_capture_mutated(&raw, ctx);
+                let is_string_to_mut_u8_view = raw.ty == Type::String
+                    && matches!(param.ty.peel_alias(), Type::View(el) if **el == Type::Int(IntKind::U8));
+                if !is_string_to_mut_u8_view {
+                    self.check_call_arg_mode(callee_name, param, arg, &arg_text);
+                    if !raw.ty.is_error()
+                        && arg.mutable
+                        && let Err(err) = self.check_place_mutability(&raw, ctx)
+                    {
+                        self.errors.push(*err);
+                    }
+                    if arg.mutable {
+                        self.mark_capture_mutated(&raw, ctx);
+                    }
                 }
                 self.coerce_mut_arg_or_error(raw, &param.ty)
             } else {
+                self.check_call_arg_mode(callee_name, param, arg, &arg_text);
                 self.check_non_mut_call_arg_value(callee_name, param, arg, &arg_text, ctx)
             };
 
@@ -307,7 +952,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> Option<HirCallArg> {
         let is_mut_opt_view = param.mode == ParamMode::Mut
-            && matches!(&param.ty, Type::Option(inner) if matches!(inner.as_ref(), Type::View(_)));
+            && matches!(param.ty.peel_alias(), Type::Option(inner) if matches!(inner.peel_alias(), Type::View(_)));
         if !is_mut_opt_view {
             return None;
         }
@@ -356,7 +1001,10 @@ impl<'a> Checker<'a> {
                 unreachable!()
             };
             let inner_raw = self.check_expr(&some_args[0].value, None, ctx);
-            if !inner_raw.ty.is_error()
+            let is_string_to_mut_u8_view = inner_raw.ty == Type::String
+                && matches!(inner_view_ty.as_ref(), Type::View(el) if **el == Type::Int(IntKind::U8));
+            if !is_string_to_mut_u8_view
+                && !inner_raw.ty.is_error()
                 && let Err(err) = self.check_place_mutability(&inner_raw, ctx)
             {
                 self.errors.push(*err);
@@ -469,7 +1117,12 @@ impl<'a> Checker<'a> {
         // `EXP-14` / `TYP-18`: named non-copy variables passed to `own` params require call-site `own`.
         if param.mode == ParamMode::Own
             && !raw.ty.is_error()
-            && !is_copy_type(&raw.ty, &self.struct_defs, &self.enum_defs)
+            && !is_copy_type(
+                &raw.ty,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
+            )
             && matches!(raw.kind, HirExprKind::Local(_) | HirExprKind::SelfRef)
             && arg.mode != ParamMode::Own
         {
@@ -596,6 +1249,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         if args.len() != 1 {
+            self.mark_call_args_used(args, ctx);
             self.errors.push(
                 SemaError::new(
                     format!("`Atomic.new` takes 1 argument, but got {}", args.len()),
@@ -635,6 +1289,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         if args.len() != 1 {
+            self.mark_call_args_used(args, ctx);
             self.errors.push(
                 SemaError::new(
                     format!("`Lock.new` takes 1 argument, but got {}", args.len()),
@@ -648,7 +1303,12 @@ impl<'a> Checker<'a> {
         if val.ty.is_error() {
             return hir_error(span);
         }
-        if is_view_type(&val.ty, &self.struct_defs, &self.enum_defs) {
+        if is_view_type(
+            &val.ty,
+            &self.struct_defs,
+            &self.enum_defs,
+            &self.distinct_defs,
+        ) {
             let name = self.type_name(&val.ty);
             self.errors.push(
                 SemaError::new(
@@ -659,7 +1319,12 @@ impl<'a> Checker<'a> {
             );
             return hir_error(span);
         }
-        if contains_capability(&val.ty, &self.struct_defs, &self.enum_defs) {
+        if contains_capability(
+            &val.ty,
+            &self.struct_defs,
+            &self.enum_defs,
+            &self.distinct_defs,
+        ) {
             self.errors.push(
                 SemaError::new("cannot store a capability inside `Lock`", args[0].span)
                     .with_fix("pass capabilities explicitly as parameters"),
@@ -672,5 +1337,27 @@ impl<'a> Checker<'a> {
             ty: Type::Lock(Box::new(inner)),
             span,
         }
+    }
+}
+
+fn extract_untyped_int_lit(expr: &Expr) -> Option<i128> {
+    match &expr.kind {
+        ExprKind::IntLit(v) => i128::try_from(*v).ok(),
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => {
+            if let ExprKind::IntLit(mag) = inner.kind {
+                if mag == (i128::MAX as u128) + 1 {
+                    Some(i128::MIN)
+                } else {
+                    i128::try_from(mag).ok().and_then(i128::checked_neg)
+                }
+            } else {
+                None
+            }
+        }
+        ExprKind::Group(inner) => extract_untyped_int_lit(inner),
+        _ => None,
     }
 }

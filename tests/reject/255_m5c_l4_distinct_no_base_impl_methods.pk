@@ -1,0 +1,23 @@
+// spec: TYP-19
+// error-line: 17
+// error-contains: `Pt2` has no method `get`
+struct Point {
+    x: int
+}
+
+impl Point {
+    fn get(self) -> int {
+        return self.x
+    }
+}
+
+type Pt2 = distinct Point
+
+fn bad(p: Pt2) -> int {
+    return p.get()
+}
+
+fn main() {
+    p := Pt2{ x: 1 }
+    _ := bad(p)
+}

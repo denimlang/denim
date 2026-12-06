@@ -1,3 +1,5 @@
+//! Syntax error recovery, recursion-limit, reserved-keyword, and `CNT-10` diagnostic rendering tests.
+
 use crate::ast::Item;
 use crate::{
     DiagnosticKind, Span, SyntaxError, parse, render_error, render_error_short, render_errors,
@@ -37,8 +39,7 @@ fn nesting_limit_allows_256_and_rejects_deeper_in_debug_build() {
         ")".repeat(1000)
     );
     let rendered = parse_single_error_rendered(&deep_parens);
-    assert!(rendered.contains("nesting is too deep"));
-    assert!(rendered.contains("maximum nesting depth of 256 exceeded"));
+    assert!(rendered.contains("nesting is too deep (maximum 256)"));
 
     // 500 nested if blocks fail cleanly with 1 error.
     let mut deep_blocks = String::from("fn f() {\n");
@@ -94,6 +95,7 @@ fn unclosed_delimiters_give_one_error_and_recover_for_next_fn() {
     }
 }
 
+// spec: LEX-03
 #[test]
 fn rejects_all_reserved_keywords_as_variable_names() {
     for kw in ["or", "own", "use", "with", "unsafe", "enum", "type"] {
@@ -154,10 +156,10 @@ fn diagnostic_kinds_render_only_error_and_hint_never_warning() {
     );
     assert!(!rendered_err.contains("error:"));
     assert!(!rendered_err.contains("┌─"));
-    assert!(rendered_err.contains("known │ pos < buf.len (line 9)"));
-    assert!(rendered_err.contains("missing │ pos + n < buf.len"));
+    assert!(rendered_err.contains("      known    pos < buf.len (line 9)"));
+    assert!(rendered_err.contains("      missing  pos + n < buf.len"));
     assert!(
-        rendered_err.contains("  hint: if pos + n >= buf.len { return Err(ParseError.Short) }")
+        rendered_err.contains("\n  hint: if pos + n >= buf.len { return Err(ParseError.Short) }")
     );
 }
 
@@ -199,22 +201,23 @@ fn single_syntax_mistakes_do_not_cascade() {
         err_sq.contains("unclosed character literal"),
         "unexpected:\n{err_sq}"
     );
-    assert!(err_sq.contains("add a closing `'`"), "missing fix:\n{err_sq}");
+    assert!(
+        err_sq.contains("add a closing `'`"),
+        "missing fix:\n{err_sq}"
+    );
 }
 
 #[test]
 fn parses_typed_local_error_with_clear_fix() {
     let err = parse_single_error_rendered("fn f() {\n    o: Option[int] = Some(9)\n}\n");
-    assert!(
-        err.contains("local variables do not take a type"),
-        "{err}"
-    );
+    assert!(err.contains("local variables do not take a type"), "{err}");
     assert!(err.contains("  hint: write `o := Some(9)`"), "{err}");
 
     let err_mut = parse_single_error_rendered("fn f() {\n    mut n: int = 1\n}\n");
     assert!(err_mut.contains("  hint: write `mut n := 1`"), "{err_mut}");
 }
 
+// spec: CNT-10
 #[test]
 fn cnt10_full_and_short_diff_layout_with_secondary_and_code_fix() {
     let mut lines: Vec<&str> = vec!["// pad"; 12];
@@ -228,7 +231,10 @@ fn cnt10_full_and_short_diff_layout_with_secondary_and_code_fix() {
         "`top` cannot leave the arena block",
         Span::new(line12_top, line12_top + 3),
     )
-    .with_secondary(Span::new(line6_off, line6_off + 3), "allocated in the arena")
+    .with_secondary(
+        Span::new(line6_off, line6_off + 3),
+        "allocated in the arena",
+    )
     .with_code_fix(
         Span::new(line12_top, line12_top + 3),
         "top.clone_in(mem.heap)",
@@ -239,9 +245,9 @@ fn cnt10_full_and_short_diff_layout_with_secondary_and_code_fix() {
         full,
         "\
 app.pk:12:11: `top` cannot leave the arena block
-    12 │     best: top,
-       │           ^^^ allocated in the arena on line 6
-   fix │     best: top.clone_in(mem.heap),
+   12 │ best: top,
+      │       ─── allocated in the arena on line 6
+  fix │ best: top.clone_in(mem.heap),
 "
     );
 
@@ -276,9 +282,9 @@ fn cross_line_fix_shows_target_line_number_and_widens_gutter() {
         render_error("app.pk", &src, &err),
         "\
 app.pk:12:5: `n` is fixed and cannot be changed
-    12 │     n = 4
-       │     ^ declared without `mut` on line 11
-fix 11 │     mut n := 3
+    12 │ n = 4
+       │ ─ declared without `mut` on line 11
+fix 11 │ mut n := 3
 "
     );
 
@@ -303,9 +309,9 @@ fix 11 │     mut n := 3
         render_error("app.pk", &long_src, &long_err),
         "\
 app.pk:101:5: `n` is fixed and cannot be changed
-    101 │     n = 4
-        │     ^ declared without `mut` on line 100
-fix 100 │     mut n := 3
+    101 │ n = 4
+        │ ─ declared without `mut` on line 100
+fix 100 │ mut n := 3
 "
     );
 }
@@ -315,12 +321,18 @@ fn decided_but_unbuilt_syntax_reports_clear_milestone_messages() {
     let alloc_none = parse_ok("fn f() {\n    with Alloc.none { x := 1 }\n}\n");
     assert_eq!(alloc_none.items.len(), 1);
 
-    let with_kind = parse_ok("use std.fs\nfn f(c: Clock) -> Result[void, fs.Error] {\n    with Clock(c) { _ := fs.read(\"x\")? }\n    return Ok()\n}\n");
+    let with_kind = parse_ok(
+        "use std.fs\nfn f(c: Clock) -> Result[void, fs.Error] {\n    with Clock(c) { _ := fs.read(\"x\")? }\n    return Ok()\n}\n",
+    );
     assert_eq!(with_kind.items.len(), 2);
 
-    let _ = parse_ok("type Percent = int in 0..=100\nfn f(x: int in 0..10) -> int {\n    return x\n}\n");
+    let _ = parse_ok(
+        "type Percent = int in 0..=100\nfn f(x: int in 0..10) -> int {\n    return x\n}\n",
+    );
     let _ = parse_ok("fn f(lo: int, hi: int >= lo) -> int in lo..=hi {\n    return hi\n}\n");
-    let _ = parse_ok("fn parse(tokens: []int) -> Result[int in 0..=tokens.len, int] {\n    return Ok(0)\n}\n");
+    let _ = parse_ok(
+        "fn parse(tokens: []int) -> Result[int in 0..=tokens.len, int] {\n    return Ok(0)\n}\n",
+    );
     let _ = parse_ok("struct S {\n    x: int\n    assert(x >= 0)\n    test assert(x < 100)\n}\n");
 
     let _ = parse_ok("fn f() -> Result[int, _] {\n    return Ok(1)\n}\n");
@@ -335,5 +347,7 @@ fn decided_but_unbuilt_syntax_reports_clear_milestone_messages() {
     }
 
     // Ranges like `0..10` and `0..=10` must NOT be misread as floats.
-    let _ = parse_ok("fn f() {\n    for i in 0..10 {\n        _ := i\n    }\n    for j in 0..=5 {\n        _ := j\n    }\n}\n");
+    let _ = parse_ok(
+        "fn f() {\n    for i in 0..10 {\n        _ := i\n    }\n    for j in 0..=5 {\n        _ := j\n    }\n}\n",
+    );
 }

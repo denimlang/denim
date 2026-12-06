@@ -24,7 +24,7 @@ impl<'a> Checker<'a> {
         match &pat.kind {
             PatternKind::Wildcard => HirPattern::Wildcard,
             PatternKind::BoolLit(b) => {
-                if *ty == Type::Bool {
+                if *self.peel_distinct(ty) == Type::Bool {
                     HirPattern::BoolLit(*b)
                 } else {
                     self.errors.push(
@@ -44,7 +44,7 @@ impl<'a> Checker<'a> {
                 }
             }
             PatternKind::IntLit { .. } | PatternKind::NegConst(_) => {
-                if let Type::Int(k) = *ty {
+                if let Some(k) = self.underlying_int_kind(ty) {
                     if let Some(val) = self.resolve_pattern_int_const(pat, k) {
                         HirPattern::IntRange { lo: val, hi: val }
                     } else {
@@ -63,7 +63,7 @@ impl<'a> Checker<'a> {
                 }
             }
             PatternKind::StringLit(s) => {
-                if *ty == Type::String {
+                if *self.peel_distinct(ty) == Type::String {
                     HirPattern::StringLit(s.clone())
                 } else {
                     let ty_name = self.type_name(ty);
@@ -108,7 +108,7 @@ impl<'a> Checker<'a> {
         span: Span,
         ty: &Type,
     ) -> HirPattern {
-        let Type::Int(k) = *ty else {
+        let Some(k) = self.underlying_int_kind(ty) else {
             let ty_name = self.type_name(ty);
             self.errors.push(
                 SemaError::new(format!("range pattern does not match `{ty_name}`"), span)
@@ -164,23 +164,30 @@ impl<'a> Checker<'a> {
             return self.check_bare_sub_pattern(name, pat.span, ty, ctx);
         }
 
-        match ty {
+        match self.peel_distinct(ty).clone() {
             Type::Option(inner) => {
-                self.check_option_pattern(qualifier, name, args, pat.span, inner, ctx)
+                self.check_option_pattern(qualifier, name, args, pat.span, &inner, ctx)
             }
             Type::Result { ok, err } => {
-                self.check_result_pattern(qualifier, name, args, pat.span, ok, err, ctx)
+                self.check_result_pattern(qualifier, name, args, pat.span, &ok, &err, ctx)
             }
             Type::Enum(eid) => {
-                if self.is_error_set_enum(*eid) {
-                    self.check_error_set_pattern(*eid, pat, pkg, qualifier, name, args, ctx)
+                if self.is_error_set_enum(eid) {
+                    self.check_error_set_pattern(eid, pat, pkg, qualifier, name, args, ctx)
                 } else {
-                    self.check_enum_variant_pattern(*eid, (pkg, qualifier), name, args, pat.span, ctx)
+                    self.check_enum_variant_pattern(
+                        eid,
+                        (pkg, qualifier),
+                        name,
+                        args,
+                        pat.span,
+                        ctx,
+                    )
                 }
             }
             Type::Int(k) => {
                 if qualifier.is_some() || args.is_some() {
-                    let ty_name = k.name();
+                    let ty_name = self.type_name(ty);
                     self.errors.push(
                         SemaError::new(
                             format!("`{}` cannot match a value of type `{ty_name}`", name.name),
@@ -192,15 +199,15 @@ impl<'a> Checker<'a> {
                     );
                     return HirPattern::Wildcard;
                 }
-                if let Some(v) = self.resolve_pattern_int_const(pat, *k) {
+                if let Some(v) = self.resolve_pattern_int_const(pat, k) {
                     HirPattern::IntRange { lo: v, hi: v }
                 } else {
                     HirPattern::Wildcard
                 }
             }
             Type::String => self.check_string_const_pattern(qualifier, name, args, pat.span),
-            other => {
-                let ty_name = self.type_name(other);
+            _ => {
+                let ty_name = self.type_name(ty);
                 self.errors.push(
                     SemaError::new(
                         format!("`{}` cannot match a value of type `{ty_name}`", name.name),
@@ -528,7 +535,10 @@ impl<'a> Checker<'a> {
                 let cty = self.type_name(&cinfo.ty);
                 self.errors.push(
                     SemaError::new(
-                        format!("constant `{}` has type `{cty}`, expected `string`", name.name),
+                        format!(
+                            "constant `{}` has type `{cty}`, expected `string`",
+                            name.name
+                        ),
                         span,
                     )
                     .with_fix("use a `string` literal or `string` constant"),
@@ -583,9 +593,9 @@ impl<'a> Checker<'a> {
                 pat.span,
             );
             if kind == IntKind::Int {
-                err = err
-                    .with_note("`int` is only guaranteed to be 32 bits")
-                    .with_fix("use `i64` or a 32-bit value");
+                err = err.with_fix(
+                    "`int` is only guaranteed to be 32 bits; use `i64` or a 32-bit value",
+                );
             } else {
                 err = err.with_fix(format!("use a value in `{}`", kind.range_desc()));
             }
@@ -665,7 +675,10 @@ impl<'a> Checker<'a> {
                     format!("unknown constant `{}` in `case`", ident.name),
                     ident.span,
                 )
-                .with_fix(format!("define `const {} = ...` or use a literal", ident.name)),
+                .with_fix(format!(
+                    "define `const {} = ...` or use a literal",
+                    ident.name
+                )),
             );
             return None;
         };

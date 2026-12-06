@@ -1,4 +1,5 @@
-// trap: 64_trap_rem_zero.pk:4
+// spec: CHK-02
+// trap: 64_trap_rem_zero.pk:5
 // trap-contains: remainder by zero
 fn modulo(a: int, b: int) -> int {
     return a % b

@@ -1,3 +1,4 @@
+// spec: CHK-13
 // expect: ok=0,2,5 next=3
 struct Token {
     start: int

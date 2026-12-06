@@ -1,3 +1,4 @@
+// spec: LEX-04, STM-01, STM-02
 // expect: inner=200 outer=10 acc=15
 fn compute(x: int) -> int {
     return x * 2

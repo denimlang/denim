@@ -1,0 +1,13 @@
+// spec: CHK-09, CNT-06
+// trap: 169_m5b_f6_trap_list_elem_write.pk:11
+// trap-contains: rule failed: n in 0..=3
+pub struct Win {
+    pub n: int in 0..=3
+}
+
+fn main() {
+    mut ws := [..]Win{}
+    ws.push(Win{ n: 1 })
+    ws[0].n = 1000
+    print("{ws[0].n}")
+}

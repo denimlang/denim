@@ -1,6 +1,7 @@
-// error-line: 14
+// spec: CAP-05
+// error-line: 15
 // error-contains: cannot leave the arena block
-// error-contains: allocated in the arena on line 14
+// error-contains: allocated in the arena on line 15
 use std.mem
 
 fn main() {

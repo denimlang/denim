@@ -1,3 +1,4 @@
+// spec: STM-08, TYP-14
 // expect: r1=10 r2=-5 v1=true v2=false
 enum CheckErr {
     TooSmall(v: int)

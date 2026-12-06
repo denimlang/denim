@@ -1,3 +1,4 @@
+// spec: STM-06
 // expect: found=3 missing=-1
 fn binary_search(xs: []int, target: int) -> int {
     mut lo := 0

@@ -1,3 +1,4 @@
+// spec: STM-11, TYP-05
 // expect: hello 5 true
 const GREETING: string = "hello"
 const ALIAS = GREETING

@@ -40,16 +40,21 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn collect_value_deps(ty: &Type, out: &mut Vec<TypeOwner>) {
-        match ty {
+    fn collect_value_deps(&self, ty: &Type, out: &mut Vec<TypeOwner>) {
+        match ty.peel_alias() {
             Type::Struct(sid) => out.push(TypeOwner::Struct(*sid)),
             Type::Enum(eid) => out.push(TypeOwner::Enum(*eid)),
+            Type::Distinct(did) => {
+                if let Some(d) = self.distinct_defs.get(did.0) {
+                    self.collect_value_deps(&d.repr_ty, out);
+                }
+            }
             Type::Array { elem, .. } | Type::Option(elem) | Type::Lock(elem) => {
-                Self::collect_value_deps(elem, out)
+                self.collect_value_deps(elem, out);
             }
             Type::Result { ok, err } => {
-                Self::collect_value_deps(ok, out);
-                Self::collect_value_deps(err, out);
+                self.collect_value_deps(ok, out);
+                self.collect_value_deps(err, out);
             }
             _ => {}
         }
@@ -65,6 +70,7 @@ impl<'a> Checker<'a> {
         match owner {
             TypeOwner::Struct(sid) => s_state[sid.0] = EvalState::Visiting,
             TypeOwner::Enum(eid) => e_state[eid.0] = EvalState::Visiting,
+            TypeOwner::Distinct(_) => return,
         }
 
         let member_types: Vec<(Span, Type)> = match owner {
@@ -78,15 +84,17 @@ impl<'a> Checker<'a> {
                 .iter()
                 .flat_map(|v| v.fields.iter().map(|f| (f.span, f.ty.clone())))
                 .collect(),
+            TypeOwner::Distinct(_) => Vec::new(),
         };
 
         for (span, ty) in member_types {
             let mut deps = Vec::new();
-            Self::collect_value_deps(&ty, &mut deps);
+            self.collect_value_deps(&ty, &mut deps);
             for dep in deps {
                 let dep_state = match dep {
                     TypeOwner::Struct(sid) => s_state[sid.0],
                     TypeOwner::Enum(eid) => e_state[eid.0],
+                    TypeOwner::Distinct(_) => EvalState::Done,
                 };
                 match dep_state {
                     EvalState::Visiting => {
@@ -96,6 +104,9 @@ impl<'a> Checker<'a> {
                                     ("struct", self.struct_names[sid.0].clone())
                                 }
                                 TypeOwner::Enum(eid) => ("enum", self.enum_names[eid.0].clone()),
+                                TypeOwner::Distinct(did) => {
+                                    ("type", self.distinct_names[did.0].clone())
+                                }
                             };
                             self.errors.push(
                                 SemaError::new(
@@ -121,6 +132,7 @@ impl<'a> Checker<'a> {
         match owner {
             TypeOwner::Struct(sid) => s_state[sid.0] = EvalState::Done,
             TypeOwner::Enum(eid) => e_state[eid.0] = EvalState::Done,
+            TypeOwner::Distinct(_) => {}
         }
     }
 
@@ -132,20 +144,20 @@ impl<'a> Checker<'a> {
     /// with no `weak` breaking the cycle.
     pub(super) fn check_ref_leak_cycles(&mut self) {
         let mut edges: HashMap<TypeOwner, Vec<(TypeOwner, bool, bool, Span)>> = HashMap::new();
-        for sid in 0..self.struct_defs.len() {
+        for (sid, sdef) in self.struct_defs.iter().enumerate() {
             let owner = TypeOwner::Struct(StructId(sid));
             let mut out = Vec::new();
-            for field in &self.struct_defs[sid].fields {
-                Self::collect_ref_cycle_edges(&field.ty, false, false, field.span, &mut out);
+            for field in &sdef.fields {
+                self.collect_ref_cycle_edges(&field.ty, false, false, field.span, &mut out);
             }
             edges.insert(owner, out);
         }
-        for eid in 0..self.enum_defs.len() {
+        for (eid, edef) in self.enum_defs.iter().enumerate() {
             let owner = TypeOwner::Enum(EnumId(eid));
             let mut out = Vec::new();
-            for v in &self.enum_defs[eid].variants {
+            for v in &edef.variants {
                 for field in &v.fields {
-                    Self::collect_ref_cycle_edges(&field.ty, false, false, field.span, &mut out);
+                    self.collect_ref_cycle_edges(&field.ty, false, false, field.span, &mut out);
                 }
             }
             edges.insert(owner, out);
@@ -183,6 +195,7 @@ impl<'a> Checker<'a> {
                     let name = match start {
                         TypeOwner::Struct(sid) => self.struct_names[sid.0].clone(),
                         TypeOwner::Enum(eid) => self.enum_names[eid.0].clone(),
+                        TypeOwner::Distinct(did) => self.distinct_names[did.0].clone(),
                     };
                     self.errors.push(
                         SemaError::new(
@@ -190,9 +203,6 @@ impl<'a> Checker<'a> {
                                 "`{name}` can form a reference cycle through `ref` and `Lock` that would leak memory"
                             ),
                             first_span,
-                        )
-                        .with_note(
-                            "read-only `ref` cannot form a cycle, but a mutable cell (`Lock`/`Atomic`) inside a `ref` cycle can keep objects alive forever",
                         )
                         .with_fix(format!(
                             "use `weak {name}` on the back-pointer to break the cycle, or store nodes in a `Pool`"
@@ -214,36 +224,42 @@ impl<'a> Checker<'a> {
     }
 
     fn collect_ref_cycle_edges(
+        &self,
         ty: &Type,
         seen_ref: bool,
         seen_mut: bool,
         span: Span,
         out: &mut Vec<(TypeOwner, bool, bool, Span)>,
     ) {
-        match ty {
+        match ty.peel_alias() {
             // `weak` breaks strong reference cycles.
             Type::Weak(_) => {}
             Type::Ref(inner) => {
-                Self::collect_ref_cycle_edges(inner, true, seen_mut, span, out);
+                self.collect_ref_cycle_edges(inner, true, seen_mut, span, out);
             }
             Type::Lock(inner) | Type::Atomic(inner) => {
-                Self::collect_ref_cycle_edges(inner, seen_ref, true, span, out);
+                self.collect_ref_cycle_edges(inner, seen_ref, true, span, out);
             }
             Type::List(inner)
             | Type::Array { elem: inner, .. }
             | Type::Option(inner)
             | Type::View(inner) => {
-                Self::collect_ref_cycle_edges(inner, seen_ref, seen_mut, span, out);
+                self.collect_ref_cycle_edges(inner, seen_ref, seen_mut, span, out);
             }
             Type::Result { ok, err } => {
-                Self::collect_ref_cycle_edges(ok, seen_ref, seen_mut, span, out);
-                Self::collect_ref_cycle_edges(err, seen_ref, seen_mut, span, out);
+                self.collect_ref_cycle_edges(ok, seen_ref, seen_mut, span, out);
+                self.collect_ref_cycle_edges(err, seen_ref, seen_mut, span, out);
             }
             Type::Struct(sid) => {
                 out.push((TypeOwner::Struct(*sid), seen_ref, seen_mut, span));
             }
             Type::Enum(eid) => {
                 out.push((TypeOwner::Enum(*eid), seen_ref, seen_mut, span));
+            }
+            Type::Distinct(did) => {
+                if let Some(d) = self.distinct_defs.get(did.0) {
+                    self.collect_ref_cycle_edges(&d.repr_ty, seen_ref, seen_mut, span, out);
+                }
             }
             _ => {}
         }
