@@ -105,7 +105,12 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    fn lower_try_fail_path(&mut self, src_place: &Place, kind: &HirTryKind, hir_fn: &HirFn) {
+    pub(super) fn lower_try_fail_path(
+        &mut self,
+        src_place: &Place,
+        kind: &HirTryKind,
+        hir_fn: &HirFn,
+    ) {
         // Failure path: propagate None or Err(e) (wrapping if needed) out of the enclosing function.
         let ret_ty = self.return_type.clone();
         let ret_tmp = self.alloc_temp_no_drop(ret_ty.clone());
@@ -344,6 +349,7 @@ impl FnBuilder<'_, '_> {
     ) {
         self.defer_scopes.push(DeferScope {
             cleanups: Vec::new(),
+            depth: self.current_scope_depth().saturating_add(1),
         });
         if let Some(lid) = err_local {
             let info = &hir_fn.locals[lid.0];
@@ -381,7 +387,11 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    fn emit_ok_tag_branch(&mut self, src_place: &Place, ok_tag: i128) -> (BlockId, BlockId) {
+    pub(super) fn emit_ok_tag_branch(
+        &mut self,
+        src_place: &Place,
+        ok_tag: i128,
+    ) -> (BlockId, BlockId) {
         let int_ty = MirType::Int(IntKind::Int);
         let tag_id = self.alloc_temp(int_ty.clone());
         self.emit_assign(

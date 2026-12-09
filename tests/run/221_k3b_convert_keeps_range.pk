@@ -1,0 +1,29 @@
+// K3(b): integer conversions preserve the known range (`u8(sym)` with `sym < 16` is `< 16`).
+// expect: 12 12 7
+
+type CodeLen = u8 in 0..=15
+
+fn to_code_len(sym: u16) -> CodeLen {
+    if sym < 16 {
+        b := u8(sym)
+        assert(b < 16)
+        return CodeLen(b)
+    }
+    return CodeLen(0)
+}
+
+fn table_lookup(sym: u16, tbl: [16]int) -> int {
+    if sym < 16 {
+        idx := int(u8(sym))
+        return tbl[idx]
+    }
+    return -1
+}
+
+fn main() {
+    cl := to_code_len(u16(12))
+    mut tbl := [16]int{}
+    tbl[12] = 7
+    v := table_lookup(u16(12), tbl)
+    print("{int(cl)} {int(u8(cl))} {v}")
+}

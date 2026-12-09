@@ -1,0 +1,45 @@
+// Multi-block loop invariant with `if` and `?` inside the loop body (CNT-09).
+// expect: 1
+
+enum E { Stop }
+
+fn next_step(flag: bool) -> Result[int in 0..=1, E] {
+    if flag {
+        return Err(E.Stop)
+    }
+    return Ok(1)
+}
+
+fn scan(xs: []u8) -> Result[int >= 0, E] {
+    mut code := 0
+    mut first := 0
+    mut i := 0
+    for i < xs.len {
+        assert(code >= first)
+        assert(first >= 0)
+        if code > 10000 || first > 10000 {
+            return Err(E.Stop)
+        }
+        step := next_step(xs[i] == 0)?
+        if xs[i] > 10 {
+            if code == first {
+                code = code + step
+            } else {
+                first = first + 1
+            }
+        } else {
+            code = code + step
+        }
+        i += 1
+    }
+    return Ok(code - first)
+}
+
+fn main() {
+    xs := [u8(5), u8(20), u8(3)]
+    r := scan(xs) or {
+        print("-1")
+        return
+    }
+    print("{r}")
+}

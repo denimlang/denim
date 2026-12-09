@@ -1,75 +1,516 @@
 //! Static `[checks] oom = "error"` pass (`CAP-05`, `CNT-12`, outside the trusted core).
 //!
-//! Rejects plain stopping allocations (`push`, `reserve`, `clone`, `clone_in`, `ref x`,
-//! capturing `own` closures, and allocating string interpolation) and suggests the
-//! fallible `try_` twin for each.
+//! Infers per function whether it may stop on out-of-memory (a stopping allocation in its
+//! body or in a function it calls; `try_` forms and `Result`-folding std calls do not count)
+//! and rejects stopping operations and calls in the root package.
+
+use std::collections::{HashMap, HashSet};
+
+use proto_syntax::Span;
+use proto_syntax::ast::Visibility;
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirExprKind, HirFn, HirMethod};
-use crate::hir_walk::walk_block_exprs;
+use crate::hir::{
+    HirBlock, HirExpr, HirExprKind, HirFn, HirForKind, HirMethod, HirOrFallback, HirStmt,
+    HirStmtKind, is_copy_type,
+};
+use crate::types::{FnId, LocalId, Type, TypeOwner};
 
-use super::Checker;
+use super::alloc_none::{collect_hir_ghost_locals, for_each_child_expr};
+use super::packages::PackageInput;
+use super::{Checker, sanitize_pkg_c_prefix};
 
 impl<'a> Checker<'a> {
-    pub(super) fn check_oom_error_mode(&mut self, hir_fns: &[HirFn]) {
+    pub(super) fn check_oom_error_mode(&mut self, packages: &[PackageInput], hir_fns: &[HirFn]) {
+        let mut ghosts_by_fn: HashMap<FnId, HashSet<LocalId>> = HashMap::new();
         for f in hir_fns {
-            if f.pkg.as_deref().is_some_and(|p| p.starts_with("std_")) {
+            ghosts_by_fn.insert(f.id, collect_hir_ghost_locals(f));
+        }
+
+        let stopping_fns = self.infer_oom_stopping_fns(hir_fns, &ghosts_by_fn);
+        let root_pkg = packages
+            .iter()
+            .find(|p| p.is_root)
+            .and_then(|p| p.name.as_deref().map(sanitize_pkg_c_prefix));
+        let pkg_display: HashMap<String, String> = packages
+            .iter()
+            .filter_map(|p| {
+                let name = p.name.as_ref()?;
+                Some((sanitize_pkg_c_prefix(name), name.clone()))
+            })
+            .collect();
+
+        for f in hir_fns {
+            if f.pkg != root_pkg {
                 continue;
             }
-            let mut found = Vec::new();
-            walk_block_exprs(&f.body, &mut |expr| {
-                match &expr.kind {
-                HirExprKind::MethodCall { method, .. } => match method {
-                    HirMethod::ListPush => found.push((
-                        expr.span,
-                        "`.push(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
-                        "use `.try_push(...)?` instead",
-                    )),
-                    HirMethod::ListReserve => found.push((
-                        expr.span,
-                        "`.reserve(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
-                        "use `.try_reserve(...)?` instead",
-                    )),
-                    HirMethod::ListClone | HirMethod::ValueClone => found.push((
-                        expr.span,
-                        "`.clone()` stops on out-of-memory (`[checks] oom = \"error\"`)",
-                        "use `.try_clone()?` instead",
-                    )),
-                    HirMethod::CloneIn => found.push((
-                        expr.span,
-                        "`.clone_in(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
-                        "use `.try_clone_in(...)?` instead",
-                    )),
-                    _ => {}
-                },
-                HirExprKind::ListLit {
-                    fallible: false, ..
-                } => found.push((
-                    expr.span,
-                    "`list(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
-                    "use `try_list(...)?` instead",
-                )),
-                HirExprKind::Ref(_) => found.push((
-                    expr.span,
-                    "`ref` allocation stops on out-of-memory (`[checks] oom = \"error\"`)",
-                    "use `ref.try_new(...)?` instead",
-                )),
-                HirExprKind::StringInterp(_) => found.push((
-                    expr.span,
-                    "string interpolation allocates and stops on out-of-memory (`[checks] oom = \"error\"`)",
-                    "format directly with `print(\"...\")` or `stream.write(\"...\")?`",
-                )),
-                HirExprKind::Closure(c) if c.is_own && !c.captures.is_empty() => found.push((
-                    expr.span,
-                    "`own` closure with captures allocates and stops on out-of-memory (`[checks] oom = \"error\"`)",
-                    "use a borrowing closure or pass captured values explicitly",
-                )),
-                _ => {}
+            let ghosts = &ghosts_by_fn[&f.id];
+            self.check_block_oom(&f.body, &root_pkg, ghosts, &stopping_fns, &pkg_display);
+        }
+    }
+
+    fn infer_oom_stopping_fns(
+        &self,
+        hir_fns: &[HirFn],
+        ghosts_by_fn: &HashMap<FnId, HashSet<LocalId>>,
+    ) -> HashSet<FnId> {
+        let mut stopping: HashSet<FnId> = HashSet::new();
+        for _ in 0..=hir_fns.len() {
+            let mut changed = false;
+            for f in hir_fns {
+                if stopping.contains(&f.id) {
+                    continue;
+                }
+                let ghosts = &ghosts_by_fn[&f.id];
+                if self.block_may_stop_on_oom(&f.body, ghosts, &stopping) {
+                    stopping.insert(f.id);
+                    changed = true;
+                }
             }
-            });
-            for (span, msg, fix) in found {
-                self.errors.push(SemaError::new(msg, span).with_fix(fix));
+            if !changed {
+                break;
             }
+        }
+        stopping
+    }
+
+    fn block_may_stop_on_oom(
+        &self,
+        block: &HirBlock,
+        ghosts: &HashSet<LocalId>,
+        stopping: &HashSet<FnId>,
+    ) -> bool {
+        block
+            .stmts
+            .iter()
+            .any(|stmt| self.stmt_may_stop_on_oom(stmt, ghosts, stopping))
+    }
+
+    fn stmt_may_stop_on_oom(
+        &self,
+        stmt: &HirStmt,
+        ghosts: &HashSet<LocalId>,
+        stopping: &HashSet<FnId>,
+    ) -> bool {
+        match &stmt.kind {
+            HirStmtKind::LocalDecl { local, value, .. } => {
+                !ghosts.contains(local) && self.expr_may_stop_on_oom(value, ghosts, stopping)
+            }
+            HirStmtKind::Assign { target, value, .. } => {
+                self.expr_may_stop_on_oom(target, ghosts, stopping)
+                    || self.expr_may_stop_on_oom(value, ghosts, stopping)
+            }
+            HirStmtKind::If {
+                branches,
+                else_block,
+            } => {
+                branches.iter().any(|b| {
+                    self.expr_may_stop_on_oom(&b.cond, ghosts, stopping)
+                        || self.block_may_stop_on_oom(&b.body, ghosts, stopping)
+                }) || else_block
+                    .as_ref()
+                    .is_some_and(|eb| self.block_may_stop_on_oom(eb, ghosts, stopping))
+            }
+            HirStmtKind::For { kind, body } => {
+                let head = match kind {
+                    HirForKind::Infinite => false,
+                    HirForKind::While(c) => self.expr_may_stop_on_oom(c, ghosts, stopping),
+                    HirForKind::ForRange { start, end, .. } => {
+                        self.expr_may_stop_on_oom(start, ghosts, stopping)
+                            || self.expr_may_stop_on_oom(end, ghosts, stopping)
+                    }
+                    HirForKind::ForEach { iter, .. } | HirForKind::ForCursor { iter, .. } => {
+                        self.expr_may_stop_on_oom(iter, ghosts, stopping)
+                    }
+                };
+                head || self.block_may_stop_on_oom(body, ghosts, stopping)
+            }
+            HirStmtKind::Switch(sw) => {
+                self.expr_may_stop_on_oom(&sw.scrutinee, ghosts, stopping)
+                    || sw.cases.iter().any(|c| {
+                        self.block_may_stop_on_oom(&c.body, ghosts, stopping)
+                            || c.value
+                                .as_ref()
+                                .is_some_and(|v| self.expr_may_stop_on_oom(v, ghosts, stopping))
+                    })
+            }
+            HirStmtKind::Defer(b) => self.block_may_stop_on_oom(b, ghosts, stopping),
+            HirStmtKind::With { value, body, .. }
+            | HirStmtKind::WithContext { value, body, .. } => {
+                self.expr_may_stop_on_oom(value, ghosts, stopping)
+                    || self.block_may_stop_on_oom(body, ghosts, stopping)
+            }
+            HirStmtKind::Assert { .. } | HirStmtKind::Break | HirStmtKind::Continue => false,
+            HirStmtKind::Return(opt) => opt
+                .as_ref()
+                .is_some_and(|e| self.expr_may_stop_on_oom(e, ghosts, stopping)),
+            HirStmtKind::Expr(e) => self.expr_may_stop_on_oom(e, ghosts, stopping),
+        }
+    }
+
+    fn expr_may_stop_on_oom(
+        &self,
+        expr: &HirExpr,
+        ghosts: &HashSet<LocalId>,
+        stopping: &HashSet<FnId>,
+    ) -> bool {
+        if self.expr_directly_stops_on_oom(expr, stopping) {
+            return true;
+        }
+        let mut found = false;
+        for_each_child_expr(expr, &mut |child| {
+            if !found {
+                found = self.expr_may_stop_on_oom(child, ghosts, stopping);
+            }
+        });
+        if found {
+            return true;
+        }
+        match &expr.kind {
+            HirExprKind::Closure(c) => self.block_may_stop_on_oom(&c.body, ghosts, stopping),
+            HirExprKind::Or { fallback, .. } => match fallback.as_ref() {
+                HirOrFallback::Block { body, .. } => {
+                    self.block_may_stop_on_oom(body, ghosts, stopping)
+                }
+                HirOrFallback::Default(_) => false,
+            },
+            HirExprKind::Switch(sw) => sw
+                .cases
+                .iter()
+                .any(|c| self.block_may_stop_on_oom(&c.body, ghosts, stopping)),
+            _ => false,
+        }
+    }
+
+    fn expr_directly_stops_on_oom(&self, expr: &HirExpr, stopping: &HashSet<FnId>) -> bool {
+        match &expr.kind {
+            HirExprKind::ListLit {
+                fallible: false, ..
+            }
+            | HirExprKind::Ref(_)
+            | HirExprKind::StringInterp(_)
+            | HirExprKind::BuilderWriteFmt {
+                fallible: false, ..
+            } => true,
+            HirExprKind::Closure(c) => c.is_own && !c.captures.is_empty(),
+            HirExprKind::Call { callee, .. } => stopping.contains(callee),
+            HirExprKind::MethodCall {
+                receiver, method, ..
+            } => match method {
+                HirMethod::ListPush
+                | HirMethod::ListReserve
+                | HirMethod::ListClone
+                | HirMethod::RefMakeMut => true,
+                HirMethod::ValueClone | HirMethod::CloneIn => {
+                    self.clone_receiver_allocates(receiver)
+                }
+                HirMethod::User(callee) => stopping.contains(callee),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn clone_receiver_allocates(&self, receiver: &HirExpr) -> bool {
+        matches!(self.peel_distinct(&receiver.ty), Type::View(_))
+            || !is_copy_type(
+                &receiver.ty,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
+            )
+    }
+
+    fn check_block_oom(
+        &mut self,
+        block: &HirBlock,
+        root_pkg: &Option<String>,
+        ghosts: &HashSet<LocalId>,
+        stopping: &HashSet<FnId>,
+        pkg_display: &HashMap<String, String>,
+    ) {
+        for stmt in &block.stmts {
+            self.check_stmt_oom(stmt, root_pkg, ghosts, stopping, pkg_display);
+        }
+    }
+
+    fn check_stmt_oom(
+        &mut self,
+        stmt: &HirStmt,
+        root_pkg: &Option<String>,
+        ghosts: &HashSet<LocalId>,
+        stopping: &HashSet<FnId>,
+        pkg_display: &HashMap<String, String>,
+    ) {
+        match &stmt.kind {
+            HirStmtKind::LocalDecl { local, value, .. } => {
+                if !ghosts.contains(local) {
+                    self.check_expr_oom(value, root_pkg, ghosts, stopping, pkg_display);
+                }
+            }
+            HirStmtKind::Assign { target, value, .. } => {
+                self.check_expr_oom(target, root_pkg, ghosts, stopping, pkg_display);
+                self.check_expr_oom(value, root_pkg, ghosts, stopping, pkg_display);
+            }
+            HirStmtKind::If {
+                branches,
+                else_block,
+            } => {
+                for b in branches {
+                    self.check_expr_oom(&b.cond, root_pkg, ghosts, stopping, pkg_display);
+                    self.check_block_oom(&b.body, root_pkg, ghosts, stopping, pkg_display);
+                }
+                if let Some(eb) = else_block {
+                    self.check_block_oom(eb, root_pkg, ghosts, stopping, pkg_display);
+                }
+            }
+            HirStmtKind::For { kind, body } => {
+                match kind {
+                    HirForKind::Infinite => {}
+                    HirForKind::While(c) => {
+                        self.check_expr_oom(c, root_pkg, ghosts, stopping, pkg_display);
+                    }
+                    HirForKind::ForRange { start, end, .. } => {
+                        self.check_expr_oom(start, root_pkg, ghosts, stopping, pkg_display);
+                        self.check_expr_oom(end, root_pkg, ghosts, stopping, pkg_display);
+                    }
+                    HirForKind::ForEach { iter, .. } | HirForKind::ForCursor { iter, .. } => {
+                        self.check_expr_oom(iter, root_pkg, ghosts, stopping, pkg_display);
+                    }
+                }
+                self.check_block_oom(body, root_pkg, ghosts, stopping, pkg_display);
+            }
+            HirStmtKind::Switch(sw) => {
+                self.check_expr_oom(&sw.scrutinee, root_pkg, ghosts, stopping, pkg_display);
+                for c in &sw.cases {
+                    self.check_block_oom(&c.body, root_pkg, ghosts, stopping, pkg_display);
+                    if let Some(v) = &c.value {
+                        self.check_expr_oom(v, root_pkg, ghosts, stopping, pkg_display);
+                    }
+                }
+            }
+            HirStmtKind::Defer(b) => {
+                self.check_block_oom(b, root_pkg, ghosts, stopping, pkg_display);
+            }
+            HirStmtKind::With { value, body, .. }
+            | HirStmtKind::WithContext { value, body, .. } => {
+                self.check_expr_oom(value, root_pkg, ghosts, stopping, pkg_display);
+                self.check_block_oom(body, root_pkg, ghosts, stopping, pkg_display);
+            }
+            HirStmtKind::Assert { .. } | HirStmtKind::Break | HirStmtKind::Continue => {}
+            HirStmtKind::Return(Some(e)) | HirStmtKind::Expr(e) => {
+                self.check_expr_oom(e, root_pkg, ghosts, stopping, pkg_display);
+            }
+            HirStmtKind::Return(None) => {}
+        }
+    }
+
+    fn check_expr_oom(
+        &mut self,
+        expr: &HirExpr,
+        root_pkg: &Option<String>,
+        ghosts: &HashSet<LocalId>,
+        stopping: &HashSet<FnId>,
+        pkg_display: &HashMap<String, String>,
+    ) {
+        if let Some(err) = self.oom_error_for_expr(expr, root_pkg, stopping, pkg_display) {
+            self.errors.push(err);
+        }
+        let mut children = Vec::new();
+        for_each_child_expr(expr, &mut |c| children.push(c));
+        for child in children {
+            self.check_expr_oom(child, root_pkg, ghosts, stopping, pkg_display);
+        }
+        match &expr.kind {
+            HirExprKind::Closure(c) => {
+                self.check_block_oom(&c.body, root_pkg, ghosts, stopping, pkg_display);
+            }
+            HirExprKind::Or { fallback, .. } => {
+                if let HirOrFallback::Block { body, .. } = fallback.as_ref() {
+                    self.check_block_oom(body, root_pkg, ghosts, stopping, pkg_display);
+                }
+            }
+            HirExprKind::Switch(sw) => {
+                for c in &sw.cases {
+                    self.check_block_oom(&c.body, root_pkg, ghosts, stopping, pkg_display);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn oom_error_for_expr(
+        &self,
+        expr: &HirExpr,
+        root_pkg: &Option<String>,
+        stopping: &HashSet<FnId>,
+        pkg_display: &HashMap<String, String>,
+    ) -> Option<SemaError> {
+        let mk = |msg: &str, fix: &str| SemaError::new(msg, expr.span).with_fix(fix);
+        match &expr.kind {
+            HirExprKind::MethodCall {
+                receiver, method, ..
+            } => match method {
+                HirMethod::ListPush => Some(mk(
+                    "`.push(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                    "use `.try_push(...)?` instead",
+                )),
+                HirMethod::ListReserve => Some(mk(
+                    "`.reserve(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                    "use `.try_reserve(...)?` instead",
+                )),
+                HirMethod::ListClone => Some(mk(
+                    "`.clone()` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                    "use `.try_clone()?` instead",
+                )),
+                HirMethod::ValueClone if self.clone_receiver_allocates(receiver) => Some(mk(
+                    "`.clone()` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                    "use `.try_clone()?` instead",
+                )),
+                HirMethod::CloneIn if self.clone_receiver_allocates(receiver) => Some(mk(
+                    "`.clone_in(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                    "use `.try_clone_in(...)?` instead",
+                )),
+                HirMethod::RefMakeMut => Some(mk(
+                    "`.make_mut()` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                    "use `.try_make_mut()?` instead",
+                )),
+                HirMethod::User(callee) if stopping.contains(callee) => {
+                    self.oom_error_for_callee(*callee, expr.span, root_pkg, stopping, pkg_display)
+                }
+                _ => None,
+            },
+            HirExprKind::Call { callee, .. } if stopping.contains(callee) => {
+                self.oom_error_for_callee(*callee, expr.span, root_pkg, stopping, pkg_display)
+            }
+            HirExprKind::ListLit {
+                fallible: false, ..
+            } => Some(mk(
+                "`list(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use `try_list(...)?` instead",
+            )),
+            HirExprKind::Ref(_) => Some(mk(
+                "`ref` allocation stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use `ref.try_new(...)?` instead",
+            )),
+            HirExprKind::BuilderWriteFmt {
+                fallible: false, ..
+            } => Some(mk(
+                "`.write(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use `.try_write(...)?` instead",
+            )),
+            HirExprKind::StringInterp(_) => Some(mk(
+                "string interpolation allocates and stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use `strings.Builder` with `b.try_write(\"...\")?`, or format directly with `print(\"...\")` / `stream.write(\"...\")?`",
+            )),
+            HirExprKind::Closure(c) if c.is_own && !c.captures.is_empty() => Some(mk(
+                "`own` closure with captures allocates and stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use a borrowing closure or pass captured values explicitly",
+            )),
+            _ => None,
+        }
+    }
+
+    fn oom_error_for_callee(
+        &self,
+        callee: FnId,
+        span: Span,
+        root_pkg: &Option<String>,
+        stopping: &HashSet<FnId>,
+        pkg_display: &HashMap<String, String>,
+    ) -> Option<SemaError> {
+        let sig = &self.fn_sigs[callee.0];
+        if &sig.pkg == root_pkg {
+            return None;
+        }
+        if let Some(try_name) = self.find_try_twin(callee, stopping) {
+            return Some(self.format_try_twin_error(callee, &try_name, span, pkg_display));
+        }
+        let qual = self.format_callee_name(callee, pkg_display);
+        let msg = format!("`{qual}` may stop on out-of-memory (`[checks] oom = \"error\"`)");
+        let is_strings_builder_helper = sig.pkg.as_deref() == Some("std_strings")
+            && sig.owner.is_none()
+            && matches!(sig.name.as_str(), "join" | "replace" | "repeat");
+        if is_strings_builder_helper {
+            Some(
+                SemaError::new(msg, span)
+                    .with_fix("use `strings.Builder` with `b.try_write(...)?` instead"),
+            )
+        } else {
+            Some(SemaError::new(msg, span))
+        }
+    }
+
+    fn find_try_twin(&self, callee: FnId, stopping: &HashSet<FnId>) -> Option<String> {
+        let sig = &self.fn_sigs[callee.0];
+        let try_name = format!("try_{}", sig.name);
+        let twin_id = if let Some(owner) = sig.owner {
+            self.method_map.get(&(owner, try_name.clone())).copied()
+        } else {
+            self.fn_sigs.iter().enumerate().find_map(|(i, s)| {
+                (s.owner.is_none() && s.pkg == sig.pkg && s.name == try_name).then_some(FnId(i))
+            })
+        }?;
+        let twin_sig = &self.fn_sigs[twin_id.0];
+        if twin_sig.vis == Visibility::Pub && !stopping.contains(&twin_id) {
+            Some(try_name)
+        } else {
+            None
+        }
+    }
+
+    fn format_try_twin_error(
+        &self,
+        callee: FnId,
+        try_name: &str,
+        span: Span,
+        pkg_display: &HashMap<String, String>,
+    ) -> SemaError {
+        let sig = &self.fn_sigs[callee.0];
+        if sig.receiver.is_some() {
+            SemaError::new(
+                format!(
+                    "`.{}(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                    sig.name
+                ),
+                span,
+            )
+            .with_fix(format!("use `.{try_name}(...)?` instead"))
+        } else {
+            let qual = self.format_callee_name(callee, pkg_display);
+            let try_qual = match qual.rsplit_once('.') {
+                Some((prefix, _)) => format!("{prefix}.{try_name}"),
+                None => try_name.to_string(),
+            };
+            SemaError::new(
+                format!("`{qual}(...)` stops on out-of-memory (`[checks] oom = \"error\"`)"),
+                span,
+            )
+            .with_fix(format!("use `{try_qual}(...)?` instead"))
+        }
+    }
+
+    fn format_callee_name(&self, callee: FnId, pkg_display: &HashMap<String, String>) -> String {
+        let sig = &self.fn_sigs[callee.0];
+        let pkg_name = sig.pkg.as_deref().and_then(|p| {
+            if let Some(rest) = p.strip_prefix("std_") {
+                (rest != "core").then_some(rest)
+            } else {
+                Some(pkg_display.get(p).map_or(p, String::as_str))
+            }
+        });
+        let owner_name = sig.owner.map(|o| match o {
+            TypeOwner::Struct(sid) => self.struct_names[sid.0].as_str(),
+            TypeOwner::Enum(eid) => self.enum_names[eid.0].as_str(),
+            TypeOwner::Distinct(did) => self.distinct_names[did.0].as_str(),
+            TypeOwner::BuiltinString => "string",
+            TypeOwner::BuiltinBytes => "[]u8",
+        });
+        match (pkg_name, owner_name) {
+            (Some(p), Some(o)) => format!("{p}.{o}.{}", sig.name),
+            (Some(p), None) => format!("{p}.{}", sig.name),
+            (None, Some(o)) => format!("{o}.{}", sig.name),
+            (None, None) => sig.name.clone(),
         }
     }
 }

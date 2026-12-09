@@ -1,9 +1,3 @@
-//! The trusted MIR meaning table (`certify-linear.md`).
-//!
-//! This is the only module in the linear checker that interprets MIR statements,
-//! rvalues, and terminators. Every row translates one MIR construct into linear
-//! facts (unguarded or guarded) about versioned integer variables.
-
 use std::collections::BTreeSet;
 
 use proto_mir::{
@@ -17,10 +11,6 @@ use super::goals::{operand_affine, operand_const_int};
 use super::summary::{SummaryLookup, apply_call, is_mut_fn_operand};
 use super::vars::{BaseVar, PlacePath, Var, VarLeaf, deref_mir_type, payload_tag};
 
-/// Builds the entry `FactBank` for `func`:
-/// - `MAXINT`/`MININT` axioms (loaded by `FactBank::new`)
-/// - type ranges for every parameter (and its fields/len/tag)
-/// - `EntryParam` snapshots equal to each parameter's initial value/len/tag
 #[must_use]
 pub fn build_entry_bank(func: &MirFn, mir: &MirModule) -> FactBank {
     let mut bank = FactBank::new();
@@ -104,7 +94,6 @@ fn bind_entry_param_snapshots(
     }
 }
 
-/// Collects every local index whose address is taken anywhere in `func` (for `CallIndirect` on `mut fn`).
 #[must_use]
 pub fn collect_addr_taken_locals(func: &MirFn) -> BTreeSet<usize> {
     let mut out = BTreeSet::new();
@@ -139,7 +128,6 @@ fn record_addr_of(op: &Operand, out: &mut BTreeSet<usize>) {
     }
 }
 
-/// Applies one MIR statement to `bank`.
 pub fn step_stmt(
     bank: &mut FactBank,
     stmt: &MirStmt,
@@ -165,7 +153,6 @@ pub fn step_stmt(
         MirStmt::ListReserve { .. }
         | MirStmt::AtomicStore { .. }
         | MirStmt::LockSet { .. }
-        | MirStmt::RefCow { .. }
         | MirStmt::LoanStart { .. }
         | MirStmt::LoanEnd(_)
         | MirStmt::LiveEnd { .. }
@@ -176,8 +163,6 @@ pub fn step_stmt(
     }
 }
 
-/// Applies one MIR terminator to `bank`, returning `(successor_bb, edge_bank)` pairs.
-/// `Return` and `Unreachable` are handled directly by the verifier.
 #[must_use]
 pub fn step_terminator_edges(
     bank: FactBank,
@@ -218,8 +203,6 @@ pub fn step_terminator_edges(
     }
 }
 
-/// Adds the post-check linear facts that hold after `MirStmt::Check` passes.
-/// `test assert` adds nothing (`certify-linear.md`).
 pub fn assume_check_fact(bank: &mut FactBank, fact: &CheckFact, mir: &MirModule) {
     if matches!(fact, CheckFact::Assert { is_test: true, .. }) {
         return;
@@ -262,7 +245,6 @@ pub fn assume_check_fact(bank: &mut FactBank, fact: &CheckFact, mir: &MirModule)
         super::goals::Goal::Dead => {
             bank.add_contradiction();
         }
-        // Disjunctive goals (`DivNoOverflow`) are not a single linear fact.
         super::goals::Goal::Any(_) => {}
     }
 }
@@ -308,11 +290,9 @@ fn step_list_truncate(bank: &mut FactBank, place: &Place, new_len_op: &Operand, 
     if let Some(n) = n_aff {
         let old_aff = Affine::var(old_len);
         let new_aff = Affine::var(new_len);
-        // guard `n <= old_len`: `new_len = n`
         if let (Some(g), Some(eq)) = (n.le(&old_aff), new_aff.eq_ineq(&n)) {
             bank.add_guarded(vec![g], eq, true);
         }
-        // guard `n >= old_len`: `new_len = old_len`
         if let (Some(g), Some(eq)) = (old_aff.le(&n), new_aff.eq_ineq(&old_aff)) {
             bank.add_guarded(vec![g], eq, true);
         }
@@ -363,7 +343,6 @@ fn step_call_indirect(
 }
 
 fn step_assign(bank: &mut FactBank, place: &Place, rvalue: &Rvalue, mir: &MirModule) {
-    // Capture any side-effecting places passed by address or mutated before stepping.
     let dst_path = PlacePath::from_place(place);
     match rvalue {
         Rvalue::Use(op) => step_use(bank, dst_path.as_ref(), &place.ty, op, mir),
@@ -584,7 +563,6 @@ fn step_use(
                 reset_dst(bank, Some(dst), dst_ty, mir);
                 return;
             };
-            // Snapshot every source leaf/payload BEFORE forgetting `dst` (handles self-copy).
             let pairs = collect_copy_source_vars(bank, &src_path, dst, dst_ty, mir, 0);
             reset_dst(bank, Some(dst), dst_ty, mir);
             for (dst_base, src_var) in pairs {
@@ -622,7 +600,6 @@ fn collect_copy_source_vars(
         MirType::Option(_) | MirType::Result { .. } | MirType::Enum(_) => {
             let s = bank.current_var(&BaseVar::place_tag(src_path.clone()));
             pairs.push((BaseVar::place_tag(dst_path.clone()), s));
-            // Also copy every known payload variable rooted at `src_path`.
             for base in bank.known_vars() {
                 if let BaseVar::Payload {
                     path,
@@ -795,16 +772,7 @@ fn step_binary(
         BinaryOp::Rem => step_rem(bank, &p, &a, &b),
         BinaryOp::BitAnd => step_bitand(bank, &p, &a, &b),
         BinaryOp::Shr => step_shr(bank, &p, &a, &b, rhs_const),
-        BinaryOp::Shl => {
-            if let Some(k) = rhs_const
-                && (0..126).contains(&k)
-                && let Ok(ku) = u32::try_from(k)
-                && let Some(factor) = 1i128.checked_shl(ku)
-                && let Some(shifted) = a.checked_scale(factor)
-            {
-                emit_arith_eq(bank, &p, &shifted, wrapping);
-            }
-        }
+        BinaryOp::Shl => step_shl(bank, &p, &a, &b, rhs_const, operand_ty.as_int()),
         BinaryOp::BitOr | BinaryOp::BitXor => {
             if let (Some(ga), Some(gb), Some(p_ge0)) = (
                 Affine::constant(0).le(&a),
@@ -917,6 +885,59 @@ fn step_bitand(bank: &mut FactBank, p: &Affine, a: &Affine, b: &Affine) {
         if let Some(p_le_a) = p.le(a) {
             bank.add_guarded(vec![a_ge0], p_le_a, false);
         }
+    }
+}
+
+fn step_shl(
+    bank: &mut FactBank,
+    p: &Affine,
+    a: &Affine,
+    b: &Affine,
+    rhs_const: Option<i128>,
+    kind: Option<IntKind>,
+) {
+    let wrapping = kind.filter(|k| k.is_wrapping());
+    if let Some(k) = rhs_const
+        && (0..126).contains(&k)
+        && let Ok(ku) = u32::try_from(k)
+        && let Some(factor) = 1i128.checked_shl(ku)
+        && let Some(shifted) = a.checked_scale(factor)
+    {
+        emit_arith_eq(bank, p, &shifted, wrapping);
+        return;
+    }
+    let Some(k) = kind else {
+        return;
+    };
+    let (Some(a_ge0), Some(b_ge0), Some(a_le_p)) = (
+        Affine::constant(0).le(a),
+        Affine::constant(0).le(b),
+        a.le(p),
+    ) else {
+        return;
+    };
+    for upper in 0..k.bit_width() {
+        let Some(factor) = 1i128.checked_shl(upper) else {
+            break;
+        };
+        let Some(scaled_a) = a.checked_scale(factor) else {
+            continue;
+        };
+        let Some(b_le_upper) = b.le(&Affine::constant(i128::from(upper))) else {
+            continue;
+        };
+        let Some(p_le_scaled) = p.le(&scaled_a) else {
+            continue;
+        };
+        let mut guards = vec![a_ge0.clone(), b_ge0.clone(), b_le_upper];
+        if let Some(wkind) = wrapping {
+            let Some(no_wrap) = scaled_a.le(&Affine::constant(wkind.max_value())) else {
+                continue;
+            };
+            guards.push(no_wrap);
+        }
+        bank.add_guarded(guards.clone(), a_le_p.clone(), false);
+        bank.add_guarded(guards, p_le_scaled, false);
     }
 }
 

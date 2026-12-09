@@ -125,6 +125,8 @@ pub struct HirStruct {
     pub invariants: Vec<HirStructInvariant>,
     /// True for runtime-owned resource handles like `io.Stream` that close on drop.
     pub is_resource: bool,
+    /// True for one-level cursor structs (`Split`, `Lines`, `PathParts`; `TYP-05`).
+    pub is_cursor: bool,
     /// True if this struct declares any field rule or `assert(...)` invariant rule (`CNT-06`, `TYP-25`).
     pub has_rules: bool,
     /// True iff this struct owns nothing and copies freely (`TYP-22`).
@@ -202,6 +204,8 @@ pub struct HirConst {
     pub pkg: Option<String>,
     pub name: String,
     pub ty: Type,
+    /// Optional element rule (`CNT-02`) on a `const` array (e.g. `[29]ExtraBits`).
+    pub elem_rule: Option<HirRule>,
     pub value: HirExpr,
     pub const_val: Option<ConstValue>,
     pub span: Span,
@@ -223,6 +227,8 @@ pub struct HirFn {
     pub return_rule: Option<HirReturnRule>,
     /// Number of leading statements forming "the top" (`assert`, `defer assert`, top ghosts; `CNT-04`).
     pub top_stmt_count: usize,
+    /// True if this function directly contains a loop or transitively calls one (`CNT-06`).
+    pub has_loop: bool,
     pub locals: Vec<HirLocal>,
     pub body: HirBlock,
     pub span: Span,
@@ -434,6 +440,13 @@ pub enum HirForKind {
         mutable: bool,
         iter: HirExpr,
     },
+    ForCursor {
+        binding: LocalId,
+        iter: HirExpr,
+        start_fn: FnId,
+        next_fn: FnId,
+        elem_ty: Type,
+    },
 }
 
 /// A typed expression.
@@ -592,6 +605,12 @@ pub enum HirExprKind {
         receiver: Box<HirExpr>,
         parts: Vec<HirStringPart>,
     },
+    /// Streamed formatted write into `strings.Builder` (`CAP-05`, `LEX-12`, no temp string).
+    BuilderWriteFmt {
+        receiver: Box<HirExpr>,
+        parts: Vec<HirStringPart>,
+        fallible: bool,
+    },
     /// Compiler-internal runtime intrinsic (only inside `std/` packages).
     StdIntrinsic {
         kind: StdIntrinsic,
@@ -672,6 +691,8 @@ pub enum HirMethod {
     TryCloneIn,
     RefClone,
     RefGet,
+    RefMakeMut,
+    RefTryMakeMut,
     WeakUpgrade,
     WeakClone,
     AtomicLoad,

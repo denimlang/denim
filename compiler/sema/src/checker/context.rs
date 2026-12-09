@@ -60,6 +60,7 @@ impl ParamSig {
 pub(super) struct ConstInfo {
     pub(super) name: String,
     pub(super) ty: Type,
+    pub(super) elem_rule: Option<HirRule>,
     pub(super) const_val: Option<ConstValue>,
     pub(super) span: Span,
 }
@@ -76,6 +77,7 @@ pub(super) struct OuterLocalInfo {
     pub(super) outer_local: LocalId,
     pub(super) ty: Type,
     pub(super) mutable: bool,
+    pub(super) readonly_view: bool,
     pub(super) span: Span,
     pub(super) origin: LocalOrigin,
 }
@@ -119,6 +121,13 @@ pub(super) struct FnContext {
     pub(super) reported_implicit_return: bool,
     /// Active struct when type-checking struct field rules or struct `assert(...)` invariants.
     pub(super) struct_field_scope: Option<StructId>,
+    /// Span of the outermost `make_mut()` / `try_make_mut()` call allowed as a `with mut` target.
+    pub(super) allowing_make_mut_span: Option<Span>,
+    /// True while directly inside a non-`mem.heap` `with Alloc(a)` block (`TYP-10`).
+    pub(super) in_scoped_alloc: bool,
+    /// Mutable locals holding a view stored in a container (`for mut`, `switch` on `Result`/`enum`):
+    /// the slot may be rebound, but elements behind the view stay read-only (`TYP-09`).
+    pub(super) readonly_view_locals: HashSet<LocalId>,
 }
 
 impl FnContext {
@@ -146,6 +155,9 @@ impl FnContext {
             mutated_captures: HashSet::new(),
             reported_implicit_return: false,
             struct_field_scope: None,
+            allowing_make_mut_span: None,
+            in_scoped_alloc: false,
+            readonly_view_locals: HashSet::new(),
         }
     }
 
@@ -160,6 +172,7 @@ impl FnContext {
                         outer_local: lid,
                         ty: loc.ty.clone(),
                         mutable: loc.mutable,
+                        readonly_view: self.readonly_view_locals.contains(&lid),
                         span: loc.span,
                         origin: self.local_origins[lid.0],
                     },
@@ -277,6 +290,9 @@ impl FnContext {
             span: info.span,
         });
         self.local_origins.push(info.origin);
+        if info.readonly_view {
+            self.readonly_view_locals.insert(inner_id);
+        }
         self.local_used.push(true);
         self.local_written.push(false);
         self.local_decl_spans.push(info.span);

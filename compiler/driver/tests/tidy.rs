@@ -1,4 +1,4 @@
-//! Workspace hygiene checks: formatting (`cargo fmt --check`) and spec decision tags.
+//! Workspace hygiene checks: formatting (`cargo fmt --check`), trusted core report, and spec decision tags.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -48,10 +48,145 @@ fn tidy_cargo_fmt_check() {
     );
 }
 
+fn is_non_test_rust_file(path: &Path) -> bool {
+    if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+        return false;
+    }
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if name == "tests.rs" || name.starts_with("tests_") {
+        return false;
+    }
+    !path.components().any(|c| c.as_os_str() == "tests")
+}
+
+fn count_non_test_rust_lines(path: &Path) -> usize {
+    if path.is_file() {
+        return fs::read_to_string(path)
+            .expect("read source file")
+            .lines()
+            .count();
+    }
+    let mut files = Vec::new();
+    collect_source_files(path, &mut files);
+    files
+        .into_iter()
+        .filter(|p| is_non_test_rust_file(p))
+        .map(|p| {
+            fs::read_to_string(&p)
+                .expect("read source file")
+                .lines()
+                .count()
+        })
+        .sum()
+}
+
+fn count_rust_fn_lines(path: &Path, fn_name: &str) -> usize {
+    let content = fs::read_to_string(path).expect("read source file");
+    let needle = format!("fn {fn_name}(");
+    let mut lines = content.lines();
+    let Some(first_line) = lines.find(|line| line.contains(&needle)) else {
+        return 0;
+    };
+    let indent = first_line.len() - first_line.trim_start().len();
+    let mut count = 1;
+    for line in lines {
+        count += 1;
+        let cur_indent = line.len() - line.trim_start().len();
+        if cur_indent == indent && line.trim() == "}" {
+            return count;
+        }
+    }
+    0
+}
+
+#[test]
+fn tidy_trusted_core_report() {
+    let root = workspace_root();
+    let check_lines = count_non_test_rust_lines(&root.join("compiler/check/src"));
+    let certify_lines = count_non_test_rust_lines(&root.join("compiler/certify/src"));
+    let lower_del_path = root.join("compiler/lower/src/delete_checks.rs");
+    let lower_del_lines = count_non_test_rust_lines(&lower_del_path);
+    let forall_path = root.join("compiler/mir/src/lower/contracts/forall.rs");
+    let elems_path = root.join("compiler/mir/src/lower/contracts/elems.rs");
+    let lower_lib_path = root.join("compiler/lower/src/lib.rs");
+    let const_eval_path = root.join("compiler/sema/src/checker/const_eval.rs");
+    let forall_lines = count_non_test_rust_lines(&forall_path);
+    let elems_lines = count_non_test_rust_lines(&elems_path);
+    let lower_lib_lines = count_non_test_rust_lines(&lower_lib_path);
+    let const_array_rule_lines =
+        count_rust_fn_lines(&const_eval_path, "infer_const_int_array_elem_rule");
+    let assume_total = forall_lines + elems_lines + lower_lib_lines + const_array_rule_lines;
+    let prove_lines = count_non_test_rust_lines(&root.join("compiler/prove/src"));
+    let core_total = check_lines + certify_lines + lower_del_lines;
+
+    eprintln!(
+        "tidy: trusted core = {core_total} lines (check: {check_lines}, certify: {certify_lines}, lower/delete_checks.rs: {lower_del_lines}); assumption sources = {assume_total} lines (mir/lower/contracts/forall.rs: {forall_lines}, mir/lower/contracts/elems.rs: {elems_lines}, lower/src/lib.rs: {lower_lib_lines}, sema/checker/const_eval.rs::infer_const_int_array_elem_rule: {const_array_rule_lines}); prove (untrusted): {prove_lines} lines"
+    );
+
+    assert!(check_lines > 0, "expected non-empty compiler/check/src");
+    assert!(certify_lines > 0, "expected non-empty compiler/certify/src");
+    assert!(
+        lower_del_lines > 0,
+        "expected non-empty compiler/lower/src/delete_checks.rs"
+    );
+    assert!(
+        forall_lines > 0,
+        "expected non-empty compiler/mir/src/lower/contracts/forall.rs"
+    );
+    assert!(
+        elems_lines > 0,
+        "expected non-empty compiler/mir/src/lower/contracts/elems.rs"
+    );
+    assert!(
+        lower_lib_lines > 0,
+        "expected non-empty compiler/lower/src/lib.rs"
+    );
+    assert!(
+        const_array_rule_lines > 0,
+        "expected non-empty infer_const_int_array_elem_rule in compiler/sema/src/checker/const_eval.rs"
+    );
+    assert!(prove_lines > 0, "expected non-empty compiler/prove/src");
+
+    for crate_name in ["check", "certify", "lower", "mir", "sema"] {
+        let manifest = fs::read_to_string(root.join(format!("compiler/{crate_name}/Cargo.toml")))
+            .expect("read trusted-core Cargo.toml");
+        let deps_section = manifest
+            .split("[dependencies]")
+            .nth(1)
+            .and_then(|rest| rest.split("\n[").next())
+            .unwrap_or("");
+        assert!(
+            !deps_section.contains("proto-prove"),
+            "trusted-core / assumption-source crate `compiler/{crate_name}` must not depend on `proto-prove` in [dependencies]"
+        );
+    }
+
+    let del_src = fs::read_to_string(&lower_del_path).expect("read delete_checks.rs");
+    assert!(
+        del_src.contains("certified: true") && !del_src.contains("proved: true"),
+        "compiler/lower/src/delete_checks.rs must delete only `certified: true` checks"
+    );
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SpecTagUse {
     location: String,
+    is_run_test: bool,
     tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpecStatus {
+    Built,
+    Building,
+    Decided,
+    Open,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SpecDecision {
+    status: SpecStatus,
+    spec_file: String,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -71,21 +206,29 @@ fn is_valid_spec_id(s: &str) -> bool {
         && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn heading_is_built(title_and_status: &str) -> bool {
+fn heading_status(title_and_status: &str) -> SpecStatus {
     let candidates = [
-        (title_and_status.find("(`built`"), true),
-        (title_and_status.find("(`decided`"), false),
-        (title_and_status.find("(`open`"), false),
+        (title_and_status.find("(`built`"), SpecStatus::Built),
+        (title_and_status.find("(`building`"), SpecStatus::Building),
+        (title_and_status.find("(`decided`"), SpecStatus::Decided),
+        (title_and_status.find("(`open`"), SpecStatus::Open),
     ];
     candidates
         .into_iter()
-        .filter_map(|(pos, built)| pos.map(|idx| (idx, built)))
+        .filter_map(|(pos, status)| pos.map(|idx| (idx, status)))
         .min_by_key(|(idx, _)| *idx)
-        .is_some_and(|(_, built)| built)
+        .map_or(SpecStatus::Open, |(_, status)| status)
 }
 
-/// Parses `## <ID>: ... (<status>)` headings into `ID -> is_built`.
-fn parse_spec_decisions(content: &str, out: &mut BTreeMap<String, bool>) {
+fn heading_is_built(title_and_status: &str) -> bool {
+    matches!(
+        heading_status(title_and_status),
+        SpecStatus::Built | SpecStatus::Building
+    )
+}
+
+/// Parses `## <ID>: ... (<status>)` headings into `ID -> SpecDecision`.
+fn parse_spec_decisions(spec_file: &str, content: &str, out: &mut BTreeMap<String, SpecDecision>) {
     for line in content.lines() {
         let Some(rest) = line.strip_prefix("## ") else {
             continue;
@@ -97,11 +240,22 @@ fn parse_spec_decisions(content: &str, out: &mut BTreeMap<String, bool>) {
         if !is_valid_spec_id(id) {
             continue;
         }
-        out.insert(id.to_string(), heading_is_built(title_and_status));
+        let status = heading_status(title_and_status);
+        debug_assert_eq!(
+            heading_is_built(title_and_status),
+            matches!(status, SpecStatus::Built | SpecStatus::Building)
+        );
+        out.insert(
+            id.to_string(),
+            SpecDecision {
+                status,
+                spec_file: spec_file.to_string(),
+            },
+        );
     }
 }
 
-fn load_spec_decisions(spec_dir: &Path) -> BTreeMap<String, bool> {
+fn load_spec_decisions(spec_dir: &Path) -> BTreeMap<String, SpecDecision> {
     let mut entries: Vec<PathBuf> = fs::read_dir(spec_dir)
         .unwrap_or_else(|e| panic!("failed to read spec dir `{}`: {e}", spec_dir.display()))
         .filter_map(|e| e.ok().map(|d| d.path()))
@@ -112,7 +266,11 @@ fn load_spec_decisions(spec_dir: &Path) -> BTreeMap<String, bool> {
     let mut decisions = BTreeMap::new();
     for path in entries {
         let content = fs::read_to_string(&path).expect("read spec markdown");
-        parse_spec_decisions(&content, &mut decisions);
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown.md");
+        parse_spec_decisions(&format!("spec/{file_name}"), &content, &mut decisions);
     }
     decisions
 }
@@ -128,6 +286,10 @@ fn parse_spec_tag_comment(line: &str) -> Option<Vec<String>> {
     Some(tags)
 }
 
+fn is_run_test_path(rel_path: &str) -> bool {
+    rel_path.starts_with("tests/run/") || rel_path.starts_with("compiler/driver/tests/")
+}
+
 fn extract_pk_spec_tags(rel_path: &str, content: &str, out: &mut Vec<SpecTagUse>) {
     let Some(first_line) = content.lines().next() else {
         return;
@@ -135,6 +297,7 @@ fn extract_pk_spec_tags(rel_path: &str, content: &str, out: &mut Vec<SpecTagUse>
     if let Some(tags) = parse_spec_tag_comment(first_line) {
         out.push(SpecTagUse {
             location: format!("{rel_path}:1"),
+            is_run_test: is_run_test_path(rel_path),
             tags,
         });
     }
@@ -156,6 +319,7 @@ fn followed_by_test_attr(lines: &[&str], start_idx: usize) -> bool {
 
 fn extract_rs_spec_tags(rel_path: &str, content: &str, out: &mut Vec<SpecTagUse>) {
     let lines: Vec<&str> = content.lines().collect();
+    let is_run_test = is_run_test_path(rel_path);
     for (idx, line) in lines.iter().enumerate() {
         let Some(tags) = parse_spec_tag_comment(line) else {
             continue;
@@ -163,6 +327,7 @@ fn extract_rs_spec_tags(rel_path: &str, content: &str, out: &mut Vec<SpecTagUse>
         if followed_by_test_attr(&lines, idx + 1) {
             out.push(SpecTagUse {
                 location: format!("{rel_path}:{}", idx + 1),
+                is_run_test,
                 tags,
             });
         }
@@ -170,7 +335,7 @@ fn extract_rs_spec_tags(rel_path: &str, content: &str, out: &mut Vec<SpecTagUse>
 }
 
 fn validate_spec_tags(
-    decisions: &BTreeMap<String, bool>,
+    decisions: &BTreeMap<String, SpecDecision>,
     tag_uses: &[SpecTagUse],
 ) -> SpecTagReport {
     let mut report = SpecTagReport::default();
@@ -188,19 +353,31 @@ fn validate_spec_tags(
                 None => report
                     .errors
                     .push(format!("{}: unknown spec ID `{tag}`", use_site.location)),
-                Some(&is_built) => {
+                Some(dec) => {
                     seen_ids.insert(tag.clone());
-                    if !is_built {
+                    if dec.status != SpecStatus::Built {
                         *report.tagged_not_built.entry(tag.clone()).or_insert(0) += 1;
+                    }
+                    if use_site.is_run_test
+                        && !matches!(dec.status, SpecStatus::Built | SpecStatus::Building)
+                    {
+                        report.errors.push(format!(
+                            "{}: run test names unbuilt rule `{tag}` (mark `{tag}` `building` in {}, or untag the test)",
+                            use_site.location, dec.spec_file
+                        ));
                     }
                 }
             }
         }
     }
 
-    for (id, &is_built) in decisions {
-        if is_built && !seen_ids.contains(id) {
+    for (id, dec) in decisions {
+        if dec.status == SpecStatus::Built && !seen_ids.contains(id) {
             report.untagged_built.push(id.clone());
+            report.errors.push(format!(
+                "{}: `built` rule `{id}` is named by no test (add `// spec: {id}` to a test or mark `{id}` `decided` in {})",
+                dec.spec_file, dec.spec_file
+            ));
         }
     }
 
@@ -301,24 +478,66 @@ fn tidy_spec_tag_validation_unit() {
     let spec_md = concat!(
         "## LEX-01: Source encoding (`built`)\n",
         "## CNT-05: Ghost values (`built` 2026-12-04, M3; extra M4)\n",
-        "## CNT-06: Struct invariants (`decided` 2026-12-04, M5)\n",
-        "## CNT-10: Diagnostics (`decided` 2026-12-04, M5; Layer 1 report `built`)\n",
+        "## CNT-06: Struct invariants (`building` 2026-12-04, M5)\n",
+        "## CNT-10: Diagnostics (`building` 2026-12-04, M5; Layer 1 report `built`)\n",
+        "## TYP-21: Floats (`decided` 2026-12-04, M6)\n",
         "## CNT-11: Success-only promises (`open`)\n",
         "## Non-decision Heading\n",
     );
     let mut decisions = BTreeMap::new();
-    parse_spec_decisions(spec_md, &mut decisions);
-    assert_eq!(decisions.get("LEX-01"), Some(&true));
-    assert_eq!(decisions.get("CNT-05"), Some(&true));
-    assert_eq!(decisions.get("CNT-06"), Some(&false));
-    assert_eq!(decisions.get("CNT-10"), Some(&false));
-    assert_eq!(decisions.get("CNT-11"), Some(&false));
-    assert_eq!(decisions.len(), 5);
+    parse_spec_decisions("spec/contracts.md", spec_md, &mut decisions);
+    assert_eq!(
+        decisions.get("LEX-01").map(|d| d.status),
+        Some(SpecStatus::Built)
+    );
+    assert_eq!(
+        decisions.get("CNT-05").map(|d| d.status),
+        Some(SpecStatus::Built)
+    );
+    assert_eq!(
+        decisions.get("CNT-06").map(|d| d.status),
+        Some(SpecStatus::Building)
+    );
+    assert_eq!(
+        decisions.get("CNT-10").map(|d| d.status),
+        Some(SpecStatus::Building)
+    );
+    assert_eq!(
+        decisions.get("TYP-21").map(|d| d.status),
+        Some(SpecStatus::Decided)
+    );
+    assert_eq!(
+        decisions.get("CNT-11").map(|d| d.status),
+        Some(SpecStatus::Open)
+    );
+    assert_eq!(decisions.len(), 6);
+    assert!(heading_is_built("(`built`)"));
+    assert!(heading_is_built("(`building`, M5)"));
+    assert!(!heading_is_built("(`decided`, M6)"));
+    assert!(!heading_is_built("(`open`)"));
 
     let mut uses = Vec::new();
+    // Run test naming `built` + `building` passes; `building` with no tests also passes.
     extract_pk_spec_tags(
         "tests/run/ok.pk",
         concat!("// spec: CNT-05, CNT-06\n", "fn main() {}\n"),
+        &mut uses,
+    );
+    // Reject test may name `decided` / `open` unbuilt rules.
+    extract_pk_spec_tags(
+        "tests/reject/unbuilt_float.pk",
+        "// spec: TYP-21\nfn main() {}\n",
+        &mut uses,
+    );
+    // Run tests (tests/run/ and compiler/driver/tests/) naming `decided` or `open` fail.
+    extract_pk_spec_tags(
+        "tests/run/bad_open.pk",
+        "// spec: CNT-11\nfn main() {}\n",
+        &mut uses,
+    );
+    extract_rs_spec_tags(
+        "compiler/driver/tests/e2e/bad_decided.rs",
+        "// spec: TYP-21\n#[test]\nfn bad_e2e_tag() {}\n",
         &mut uses,
     );
     extract_pk_spec_tags(
@@ -343,11 +562,54 @@ fn tidy_spec_tag_validation_unit() {
     assert_eq!(
         report.errors,
         vec![
+            "tests/run/bad_open.pk:1: run test names unbuilt rule `CNT-11` (mark `CNT-11` `building` in spec/contracts.md, or untag the test)".to_string(),
+            "compiler/driver/tests/e2e/bad_decided.rs:1: run test names unbuilt rule `TYP-21` (mark `TYP-21` `building` in spec/contracts.md, or untag the test)".to_string(),
             "tests/run/empty.pk:1: empty `// spec:` tag list".to_string(),
             "compiler/foo/src/tests.rs:1: unknown spec ID `BOGUS-99`".to_string(),
+            "spec/contracts.md: `built` rule `LEX-01` is named by no test (add `// spec: LEX-01` to a test or mark `LEX-01` `decided` in spec/contracts.md)".to_string(),
         ]
     );
     assert_eq!(report.untagged_built, vec!["LEX-01".to_string()]);
     assert_eq!(report.tagged_not_built.get("CNT-06"), Some(&1));
     assert!(!report.tagged_not_built.contains_key("CNT-05"));
+    assert!(!report.tagged_not_built.contains_key("CNT-10"));
+}
+
+#[test]
+fn tidy_spec_tag_building_and_reject_paths_unit() {
+    let mut decisions = BTreeMap::new();
+    parse_spec_decisions(
+        "spec/types.md",
+        "## TYP-19: Distinct (`building`)\n## TYP-21: Floats (`decided`)\n",
+        &mut decisions,
+    );
+    parse_spec_decisions(
+        "spec/contracts.md",
+        "## CNT-05: Ghost (`built`)\n## CNT-11: Promises (`open`)\n",
+        &mut decisions,
+    );
+
+    let mut uses = Vec::new();
+    // E2E run test naming `building` passes cleanly, and reject test satisfies `built` (b).
+    extract_rs_spec_tags(
+        "compiler/driver/tests/e2e/ok.rs",
+        "// spec: TYP-19\n#[test]\nfn e2e_building_ok() {}\n",
+        &mut uses,
+    );
+    extract_pk_spec_tags(
+        "tests/reject/reject_covers_built_and_open.pk",
+        "// spec: CNT-05, CNT-11, TYP-21\nfn main() {}\n",
+        &mut uses,
+    );
+
+    let report = validate_spec_tags(&decisions, &uses);
+    assert!(
+        report.errors.is_empty(),
+        "expected e2e `building` + reject `built`/`open`/`decided` to pass, got:\n{:?}",
+        report.errors
+    );
+    assert!(report.untagged_built.is_empty());
+    assert_eq!(report.tagged_not_built.get("TYP-19"), Some(&1));
+    assert_eq!(report.tagged_not_built.get("CNT-11"), Some(&1));
+    assert_eq!(report.tagged_not_built.get("TYP-21"), Some(&1));
 }

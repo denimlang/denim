@@ -1,0 +1,16 @@
+// spec: TYP-09
+// error-line: 10
+// error-contains: cannot return
+fn first_two(a: [4]int) -> []int {
+    return a[0..2]
+}
+
+fn bad() -> []int {
+    arr := [1, 2, 3, 4]
+    return first_two(arr)
+}
+
+fn main() {
+    v := bad()
+    print("{v[0]}")
+}

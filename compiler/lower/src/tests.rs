@@ -1,11 +1,11 @@
 //! Unit tests for LIFO drop insertion, overwrite-drop temporaries, and ghost / `test assert` erasure.
 
 use proto_check::check_module;
-use proto_mir::{CheckKind, MirModule, MirStmt, PlaceBase, lower};
+use proto_mir::{AssertOrigin, CheckFact, CheckKind, MirModule, MirStmt, PlaceBase, lower};
 use proto_prove::prove_module_with_cert;
 use proto_sema::{check, render_errors};
 
-use crate::{LowerOptions, lower_module};
+use crate::{LowerOptions, lower_module, lower_module_safety_net};
 
 fn compile_and_lower(src: &str, run_prove: bool, opts: LowerOptions) -> MirModule {
     let checked = check(src);
@@ -34,7 +34,10 @@ fn compile_and_lower(src: &str, run_prove: bool, opts: LowerOptions) -> MirModul
 }
 
 fn has_assign_to_local(mir: &MirModule, name: &str) -> bool {
-    let f = &mir.functions[0];
+    has_assign_to_local_in(&mir.functions[0], name)
+}
+
+fn has_assign_to_local_in(f: &proto_mir::MirFn, name: &str) -> bool {
     let local_id = f
         .locals
         .iter()
@@ -474,5 +477,176 @@ fn at(xs: [4]int, i: int) -> int {
         count_bounds(&mir),
         0,
         "lowering must delete certified checks"
+    );
+}
+
+const SAFETY_NET_TEST_SRC: &str = "\
+const WEIGHTS: [3]u8 = [1, 2, 3]
+
+struct Node {
+    parent: int >= -1
+}
+
+fn parents_before(nodes: []Node) -> bool {
+    for i in 0..nodes.len {
+        if nodes[i].parent >= i {
+            return false
+        }
+    }
+    return true
+}
+
+fn read_all(nodes: []Node, i: int in 0..nodes.len, j: int in 0..3) -> int {
+    assert(parents_before(nodes))
+    old_j := j
+    defer assert(old_j >= 0)
+    test assert(1 == 2)
+    p := nodes[i].parent
+    assert(p < i)
+    w := int(WEIGHTS[j])
+    assert(w <= 3)
+    return w
+}
+";
+
+// spec: CHK-09, CHK-12
+#[test]
+fn safety_net_keeps_certified_checks_ghosts_and_entry_assumes_as_runtime_asserts() {
+    let src = SAFETY_NET_TEST_SRC;
+    let checked = check(src);
+    assert!(
+        checked.errors.is_empty(),
+        "unexpected sema errors:\n{}",
+        render_errors("test.pk", src, &checked.errors)
+    );
+    let mut mir = lower("test.pk", src, &checked.module);
+    let check_errs = check_module(src, &mut mir);
+    assert!(check_errs.is_empty(), "check errors: {check_errs:?}");
+
+    let (_, cert) = prove_module_with_cert(&mut mir);
+    let report = proto_certify::certify_module(&mut mir, &cert);
+    assert_eq!(
+        report.rejected_checks, 0,
+        "rejections: {:?}",
+        report.rejections
+    );
+
+    let read_fn = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "read_all")
+        .expect("read_all");
+    assert!(
+        !read_fn.entry_assume_regions.is_empty(),
+        "expected forall.rs entry_assume_regions in read_all"
+    );
+    let pre_entry_assumes = read_fn
+        .blocks
+        .iter()
+        .flat_map(|bb| &bb.stmts)
+        .filter(|s| {
+            matches!(
+                s,
+                MirStmt::Check { fact, .. }
+                    if matches!(fact.as_ref(), CheckFact::Assert { origin: AssertOrigin::EntryAssume, .. })
+            )
+        })
+        .count();
+    assert!(
+        pre_entry_assumes >= 2,
+        "expected elems.rs + forall.rs EntryAssume checks before lowering, got {pre_entry_assumes}"
+    );
+
+    let mut normal = mir.clone();
+    lower_module(
+        &mut normal,
+        LowerOptions {
+            is_test_build: false,
+        },
+    );
+    let normal_fn = normal
+        .functions
+        .iter()
+        .find(|f| f.name == "read_all")
+        .unwrap();
+    let normal_checks = normal_fn
+        .blocks
+        .iter()
+        .flat_map(|bb| &bb.stmts)
+        .filter(|s| matches!(s, MirStmt::Check { .. }))
+        .count();
+    assert_eq!(
+        normal_checks, 0,
+        "normal lowering deletes certified checks and entry assumes"
+    );
+    assert!(
+        !has_assign_to_local_in(normal_fn, "old_j"),
+        "normal lowering erases proved ghost `old_j`"
+    );
+
+    let mut net = mir.clone();
+    lower_module_safety_net(
+        &mut net,
+        LowerOptions {
+            is_test_build: false,
+        },
+    );
+    assert_safety_net_checks(&net, pre_entry_assumes, false);
+    let net_fn = net.functions.iter().find(|f| f.name == "read_all").unwrap();
+    assert!(
+        has_assign_to_local_in(net_fn, "old_j"),
+        "safety net must keep ghost `old_j` alive for its kept proved assert"
+    );
+
+    let mut net_test = mir;
+    lower_module_safety_net(
+        &mut net_test,
+        LowerOptions {
+            is_test_build: true,
+        },
+    );
+    assert_safety_net_checks(&net_test, pre_entry_assumes, true);
+}
+
+fn assert_safety_net_checks(mir: &MirModule, pre_entry_assumes: usize, expect_test_assert: bool) {
+    let f = mir.functions.iter().find(|f| f.name == "read_all").unwrap();
+    let checks: Vec<&MirStmt> = f
+        .blocks
+        .iter()
+        .flat_map(|bb| &bb.stmts)
+        .filter(|s| matches!(s, MirStmt::Check { .. }))
+        .collect();
+    assert!(
+        checks.len() >= pre_entry_assumes + 2,
+        "safety net must keep certified checks and EntryAssume asserts, got {}",
+        checks.len()
+    );
+    assert!(
+        checks.iter().all(|s| matches!(
+            s,
+            MirStmt::Check {
+                certified: false,
+                ..
+            }
+        )),
+        "safety net must mark all kept checks uncertified"
+    );
+    let has_test_assert = checks.iter().any(|s| {
+        matches!(
+            s,
+            MirStmt::Check {
+                kind: CheckKind::TestAssert,
+                ..
+            }
+        )
+    });
+    assert_eq!(has_test_assert, expect_test_assert);
+    assert!(
+        checks.iter().all(|s| !matches!(
+            s,
+            MirStmt::Check { fact, .. }
+                if matches!(fact.as_ref(), CheckFact::Assert { origin: AssertOrigin::EntryAssume, .. })
+        )),
+        "safety net must promote EntryAssume checks to runtime Body asserts"
     );
 }

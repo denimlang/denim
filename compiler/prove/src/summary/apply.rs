@@ -8,6 +8,7 @@ use proto_sema::{FnId, IntKind};
 use crate::analyze::{
     invalidate_all_derefs_and_addr_taken, invalidate_place_key, invalidate_write,
 };
+use crate::check::eval_operand;
 use crate::domain::{
     AbsState, BoolFacts, CoreState, FnEnv, Interval, PlaceBaseKey, PlaceKey, Sym, SymLeaf,
     VariantFacts, VariantState, type_may_contain_len, type_may_contain_tag, types_may_overlap,
@@ -38,10 +39,18 @@ pub fn apply_call_summary(
         invalidate_call_conservative(state, dest, args, env);
         return;
     };
-    let FnSummary::Reachable(rs) = summary else {
+    let FnSummary::Reachable(base_rs) = summary else {
         // Callee has no reachable returning path -> continuation is unreachable.
         *state = AbsState::Bottom;
         return;
+    };
+    let rs = match select_const_spec(base_rs, state, args, env) {
+        Some(FnSummary::Bottom) => {
+            *state = AbsState::Bottom;
+            return;
+        }
+        Some(FnSummary::Reachable(spec_rs)) => spec_rs,
+        None => base_rs,
     };
     if rs.mut_writes.len() != args.len() {
         invalidate_call_conservative(state, dest, args, env);
@@ -86,6 +95,31 @@ pub fn apply_call_summary(
     state.forget_matching(|s| matches!(s, Sym::CallPre { .. }));
 }
 
+fn select_const_spec<'a>(
+    base_rs: &'a ReachableSummary,
+    state: &AbsState,
+    args: &[Operand],
+    env: &FnEnv<'_>,
+) -> Option<&'a FnSummary> {
+    if base_rs.const_specs.is_empty() {
+        return None;
+    }
+    let AbsState::Live { core, .. } = state else {
+        return None;
+    };
+    let mut best: Option<(usize, &'a FnSummary)> = None;
+    for (spec_args, spec_sum) in &base_rs.const_specs {
+        let matched = spec_args.iter().all(|&(param_idx, val)| {
+            args.get(param_idx)
+                .is_some_and(|op| eval_operand(core, op, env).iv.as_exact() == Some(val))
+        });
+        if matched && best.is_none_or(|(len, _)| spec_args.len() > len) {
+            best = Some((spec_args.len(), spec_sum));
+        }
+    }
+    best.map(|(_, s)| s)
+}
+
 fn resolve_mut_args_and_aliasing<'a>(
     rs: &ReachableSummary,
     args: &'a [Operand],
@@ -117,7 +151,7 @@ fn resolve_mut_args_and_aliasing<'a>(
                 continue;
             }
             let may_overlap = match &pks[j] {
-                None => true,
+                None => places[j].is_none_or(|pj| place_key_may_alias_place(pki, pj, env)),
                 Some(pkj) => place_keys_may_alias(pki, pkj, env),
             };
             if may_overlap {
@@ -225,8 +259,9 @@ fn invalidate_mut_args(
             match arg {
                 Operand::AddrOf(place) => {
                     invalidate_write(state, place, env);
-                    if matches!(place.base, PlaceBase::Deref(_))
-                        || PlaceKey::from_place(place).is_none()
+                    if !is_pure_indexed_place(place)
+                        && (matches!(place.base, PlaceBase::Deref(_))
+                            || PlaceKey::from_place(place).is_none())
                     {
                         invalidate_all_derefs_and_addr_taken(state, env);
                     }
@@ -446,8 +481,9 @@ fn invalidate_call_conservative(
         match arg {
             Operand::AddrOf(place) => {
                 invalidate_write(state, place, env);
-                if matches!(place.base, PlaceBase::Deref(_))
-                    || PlaceKey::from_place(place).is_none()
+                if !is_pure_indexed_place(place)
+                    && (matches!(place.base, PlaceBase::Deref(_))
+                        || PlaceKey::from_place(place).is_none())
                 {
                     invalidate_all_derefs_and_addr_taken(state, env);
                 }
@@ -460,6 +496,35 @@ fn invalidate_call_conservative(
     }
     if let Some(d) = dest {
         invalidate_write(state, d, env);
+    }
+}
+
+fn is_pure_indexed_place(place: &Place) -> bool {
+    if matches!(place.base, PlaceBase::Global(_)) {
+        return false;
+    }
+    let mut saw_index = false;
+    for proj in &place.projections {
+        match proj {
+            proto_mir::Projection::Index { .. } => saw_index = true,
+            proto_mir::Projection::RefDeref { .. } => return false,
+            proto_mir::Projection::Field { .. } => {}
+        }
+    }
+    saw_index
+}
+
+fn place_key_may_alias_place(pk: &PlaceKey, place: &Place, env: &FnEnv<'_>) -> bool {
+    if !is_pure_indexed_place(place) {
+        return true;
+    }
+    let elem_ty = place.projections.iter().find_map(|proj| match proj {
+        proto_mir::Projection::Index { elem_ty, .. } => Some(elem_ty),
+        _ => None,
+    });
+    match (env.place_type(pk), elem_ty) {
+        (Some(ta), Some(tb)) => types_may_overlap(ta, tb, env.module),
+        _ => true,
     }
 }
 
@@ -478,9 +543,11 @@ fn place_keys_may_alias(a: &PlaceKey, b: &PlaceKey, env: &FnEnv<'_>) -> bool {
                 _ => true,
             }
         }
-        (PlaceBaseKey::Deref(_), PlaceBaseKey::Local(l))
-        | (PlaceBaseKey::Local(l), PlaceBaseKey::Deref(_)) => {
-            if !env.addr_taken_locals.contains(&MirLocalId(l)) {
+        (PlaceBaseKey::Deref(d), PlaceBaseKey::Local(l))
+        | (PlaceBaseKey::Local(l), PlaceBaseKey::Deref(d)) => {
+            if env.func.params.contains(&MirLocalId(d))
+                || !env.addr_taken_locals.contains(&MirLocalId(l))
+            {
                 return false;
             }
             match (env.place_type(a), env.place_type(b)) {
@@ -505,12 +572,13 @@ fn invalidate_elem_write_aliases(state: &mut AbsState, elem_ty: &MirType, env: &
         if !is_indirect_or_addr {
             return false;
         }
+        let type_overlaps = env
+            .place_type(spk)
+            .is_none_or(|st| types_may_overlap(elem_ty, st, env.module));
         match s {
-            Sym::Len(_) => may_len,
-            Sym::Tag(_) | Sym::Payload { .. } => may_tag,
-            Sym::Place(_) => env
-                .place_type(spk)
-                .is_none_or(|st| types_may_overlap(elem_ty, st, env.module)),
+            Sym::Len(_) => may_len && type_overlaps,
+            Sym::Tag(_) | Sym::Payload { .. } => may_tag && type_overlaps,
+            Sym::Place(_) => type_overlaps,
             Sym::EntryParam { .. } | Sym::CallPre { .. } => false,
         }
     });

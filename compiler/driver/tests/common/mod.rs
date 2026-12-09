@@ -207,7 +207,16 @@ pub fn proto_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_proto"))
 }
 
-/// clang flags for compiling emitted C with AddressSanitizer and UBSan.
+/// Command for the built `proto` binary with the per-user proof store disabled (`PROTO_PROOF_STORE_DIR=off`)
+/// and strict certificate verification enabled (`PROTO_STRICT_CERTIFY=1`).
+pub fn proto_cmd() -> Command {
+    let mut cmd = Command::new(proto_bin());
+    cmd.env("PROTO_PROOF_STORE_DIR", "off");
+    cmd.env("PROTO_STRICT_CERTIFY", "1");
+    cmd
+}
+
+/// clang flags for compiling emitted C with AddressSanitizer, UBSan, and runtime leak checks.
 pub const CLANG_SAN_FLAGS: &[&str] = &[
     "-std=c11",
     "-Wall",
@@ -217,16 +226,16 @@ pub const CLANG_SAN_FLAGS: &[&str] = &[
     "-fno-strict-aliasing",
     "-fsanitize=undefined,address",
     "-fno-omit-frame-pointer",
+    "-DPROTO_CHECK_LEAKS",
 ];
 
 /// Builds `src` with `proto build --emit-c`, compiles the emitted C with sanitizers, and runs
 /// both binaries. Returns `(emitted C text, plain run output, sanitized run output)`.
 pub fn build_emit_and_run_san(src: &Path, dir: &Path, stem: &str) -> (String, Output, Output) {
-    let proto = env!("CARGO_BIN_EXE_proto");
     let c_out = dir.join(format!("{stem}.c"));
     let bin = dir.join(stem);
     let san_bin = dir.join(format!("{stem}_san"));
-    let build = Command::new(proto)
+    let build = proto_cmd()
         .args([
             "build",
             src.to_str().unwrap(),
@@ -279,6 +288,7 @@ pub fn compile_and_run_sanitized(dir: &std::path::Path, src: &str, is_test: bool
         proto_sema::WorkspaceOptions {
             oom_error: false,
             is_test_build: is_test,
+            std_offsets: Vec::new(),
         },
     );
     assert!(

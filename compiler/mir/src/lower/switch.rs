@@ -19,17 +19,37 @@ struct PatternBindCtx<'a> {
 
 impl FnBuilder<'_, '_> {
     pub(super) fn lower_switch(&mut self, sw: &HirSwitch, dest: Option<Place>, hir_fn: &HirFn) {
+        self.lower_switch_inner(sw, dest, false, hir_fn);
+    }
+
+    pub(super) fn lower_switch_tail(&mut self, sw: &HirSwitch, hir_fn: &HirFn) {
+        self.lower_switch_inner(sw, None, true, hir_fn);
+    }
+
+    fn lower_switch_inner(
+        &mut self,
+        sw: &HirSwitch,
+        dest: Option<Place>,
+        tail_continue: bool,
+        hir_fn: &HirFn,
+    ) {
         let scrut_place = self.lower_as_addressable_place(&sw.scrutinee, hir_fn);
         let scrut_is_temp =
             matches!(scrut_place.base, PlaceBase::Local(id) if self.locals[id.0].is_temp);
         let scrut_is_mut = sw.scrutinee_is_mut && !scrut_is_temp;
-        let join_bb = self.new_block();
+        let join_bb = if tail_continue {
+            BlockId(0)
+        } else {
+            self.new_block()
+        };
         let mut any_reaches_join = false;
         let entry_dirty = self.dirty_structs.clone();
+        let saved_reads = self.imm_index_reads.len();
         let mut join_dirty = std::collections::HashMap::new();
 
         for (idx, case) in sw.cases.iter().enumerate() {
             self.dirty_structs = entry_dirty.clone();
+            self.imm_index_reads.truncate(saved_reads);
             let is_last = idx + 1 == sw.cases.len();
             let (reached, next_bb) = if case.patterns.len() == 1 {
                 self.lower_single_pattern_case(
@@ -40,6 +60,7 @@ impl FnBuilder<'_, '_> {
                     scrut_is_mut,
                     dest.as_ref(),
                     join_bb,
+                    tail_continue,
                     hir_fn,
                 )
             } else {
@@ -51,6 +72,7 @@ impl FnBuilder<'_, '_> {
                     scrut_is_mut,
                     dest.as_ref(),
                     join_bb,
+                    tail_continue,
                     hir_fn,
                 )
             };
@@ -65,6 +87,12 @@ impl FnBuilder<'_, '_> {
             }
         }
 
+        self.imm_index_reads.truncate(saved_reads);
+        if tail_continue {
+            Self::merge_dirty_structs(&mut self.dirty_structs, &join_dirty);
+            self.terminated = true;
+            return;
+        }
         self.switch_to(join_bb);
         self.dirty_structs = join_dirty;
         if !any_reaches_join {
@@ -82,6 +110,7 @@ impl FnBuilder<'_, '_> {
         scrut_is_mut: bool,
         dest: Option<&Place>,
         join_bb: BlockId,
+        tail_continue: bool,
         hir_fn: &HirFn,
     ) -> (bool, Option<BlockId>) {
         let pat = &case.patterns[0];
@@ -102,6 +131,7 @@ impl FnBuilder<'_, '_> {
 
         self.defer_scopes.push(DeferScope {
             cleanups: Vec::new(),
+            depth: self.current_scope_depth().saturating_add(1),
         });
         let mut bound_ids = Vec::new();
         let ctx = PatternBindCtx {
@@ -118,7 +148,7 @@ impl FnBuilder<'_, '_> {
             scrut_is_mut,
             &bound_ids,
         );
-        let reached = self.finish_switch_arm_body(case, dest, join_bb, hir_fn);
+        let reached = self.finish_switch_arm_body(case, dest, join_bb, tail_continue, hir_fn);
         (reached, next_bb)
     }
 
@@ -132,6 +162,7 @@ impl FnBuilder<'_, '_> {
         scrut_is_mut: bool,
         dest: Option<&Place>,
         join_bb: BlockId,
+        tail_continue: bool,
         hir_fn: &HirFn,
     ) -> (bool, Option<BlockId>) {
         let body_bb = self.new_block();
@@ -186,6 +217,7 @@ impl FnBuilder<'_, '_> {
         self.switch_to(body_bb);
         self.defer_scopes.push(DeferScope {
             cleanups: Vec::new(),
+            depth: self.current_scope_depth().saturating_add(1),
         });
         self.start_switch_loan_if_needed(
             case,
@@ -194,7 +226,7 @@ impl FnBuilder<'_, '_> {
             scrut_is_mut,
             &prealloc_ids,
         );
-        let reached = self.finish_switch_arm_body(case, dest, join_bb, hir_fn);
+        let reached = self.finish_switch_arm_body(case, dest, join_bb, tail_continue, hir_fn);
         let next_bb = if fell_through_unconditional {
             None
         } else {
@@ -231,9 +263,14 @@ impl FnBuilder<'_, '_> {
         case: &HirSwitchCase,
         dest: Option<&Place>,
         join_bb: BlockId,
+        tail_continue: bool,
         hir_fn: &HirFn,
     ) -> bool {
-        self.lower_block(&case.body, hir_fn);
+        if tail_continue {
+            self.lower_loop_tail_block(&case.body, hir_fn);
+        } else {
+            self.lower_block(&case.body, hir_fn);
+        }
         let mut val_tmp_place: Option<Place> = None;
         if !self.terminated
             && let (Some(d), Some(val)) = (dest, &case.value)
@@ -246,6 +283,10 @@ impl FnBuilder<'_, '_> {
         }
         self.pop_and_run_scope(hir_fn);
         if !self.terminated {
+            if tail_continue {
+                self.emit_loop_back_edge(hir_fn);
+                return true;
+            }
             if let (Some(d), Some(tmp_place)) = (dest, val_tmp_place) {
                 let op = self.operand_for_move(tmp_place);
                 self.emit_assign(d.clone(), Rvalue::Use(op));
@@ -307,6 +348,7 @@ impl FnBuilder<'_, '_> {
                     if !scrut_is_temp && !by_ptr {
                         self.locals[mir_id.0].is_borrowed = true;
                     }
+                    self.locals[mir_id.0].decl_depth = self.current_scope_depth().saturating_add(1);
                     self.hir_local_map.insert(*lid, (mir_id, by_ptr));
                     out.push(mir_id);
                 }
@@ -562,7 +604,6 @@ impl FnBuilder<'_, '_> {
             self.resolve_pattern_binding_local(ctx, lid, root_is_temp);
         bound_ids.push(mir_id);
         if by_ptr {
-            self.emit_ref_cow_if_needed(place);
             self.emit_assign(
                 Place::local(mir_id, mir_ty),
                 Rvalue::Use(Operand::AddrOf(place.clone())),
@@ -595,7 +636,6 @@ impl FnBuilder<'_, '_> {
         }
         let sub_ty = self.payload_type(&place.ty, kind, field_idx);
         if !root_is_temp && ctx.scrut_is_mut {
-            self.emit_ref_cow_if_needed(place);
             let ptr_ty = MirType::Ptr(Box::new(sub_ty.clone()));
             let sub_tmp = self.alloc_temp_no_drop(ptr_ty.clone());
             self.emit_assign(
@@ -644,7 +684,6 @@ impl FnBuilder<'_, '_> {
             self.resolve_pattern_binding_local(ctx, lid, root_is_temp);
         bound_ids.push(mir_id);
         if by_ptr {
-            self.emit_ref_cow_if_needed(place);
             self.emit_assign(
                 Place::local(mir_id, mir_ty),
                 Rvalue::AddrOfPayload {

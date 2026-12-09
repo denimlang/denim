@@ -2,10 +2,9 @@
 
 use crate::common::temp_dir;
 use std::fs;
-use std::process::Command;
 
 fn run_proto_check(app_dir: &std::path::Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_proto"))
+    crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check")
@@ -242,4 +241,368 @@ fn main() {
         "try_ forms should pass under oom=error:\n{}",
         String::from_utf8_lossy(&ok.stderr)
     );
+}
+
+fn write_strict_unproved_pkg(app_dir: &std::path::Path, main_src: &str) {
+    fs::create_dir_all(app_dir).expect("app");
+    fs::write(
+        app_dir.join("package.toml"),
+        "[package]\nname = \"term_test\"\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("manifest");
+    fs::write(app_dir.join("main.pk"), main_src).expect("main.pk");
+}
+
+const TERM_PROVED_SRC: &str = "\
+fn count_down(n: int) -> int {
+    assert(n >= 0)
+    mut x := n
+    mut last := 0
+    for x > 0 {
+        last = x
+        x -= 1
+    }
+    return last
+}
+
+fn count_up(n: int) -> int {
+    assert(n >= 0)
+    mut i := 0
+    for i < n {
+        i += 1
+    }
+    return i
+}
+
+fn shrink_saved(lo0: int, hi0: int) -> int {
+    assert(lo0 >= 0)
+    assert(lo0 <= hi0)
+    mut lo := lo0
+    mut hi := hi0
+    for lo < hi {
+        size := hi - lo
+        if (hi - lo) % 2 == 0 {
+            lo += 1
+        } else {
+            hi -= 1
+        }
+        assert(hi - lo < size)
+    }
+    return lo
+}
+
+fn walk_pair_if(rows: int, cols: int) -> int {
+    assert(rows >= 0)
+    assert(cols >= 0)
+    mut i := rows
+    mut j := cols
+    mut last := 0
+    for i > 0 || j > 0 {
+        if j > 0 {
+            j -= 1
+            last = 1
+        } else {
+            i -= 1
+            j = cols
+            last = 2
+        }
+    }
+    return last
+}
+
+fn walk_pair_switch(rows: int, cols: int) -> int {
+    assert(rows >= 0)
+    assert(cols >= 0)
+    mut i := rows
+    mut j := cols
+    mut last := 0
+    for i > 0 || j > 0 {
+        switch j {
+        case 0:
+            i -= 1
+            j = cols
+            last = 2
+        default:
+            j -= 1
+            last = 1
+        }
+    }
+    return last
+}
+
+fn main() {
+    a := count_down(5)
+    b := count_up(7)
+    c := shrink_saved(2, 9)
+    d := walk_pair_if(3, 4)
+    e := walk_pair_switch(3, 4)
+    print(\"{a} {b} {c} {d} {e}\")
+}
+";
+
+// spec: CNT-09, CHK-12
+#[test]
+fn m5d_20_termination_proved_counter_saved_measure_and_pair_under_san() {
+    let dir = temp_dir("m5d-20-term-ok");
+    let app_dir = dir.join("app");
+    write_strict_unproved_pkg(&app_dir, TERM_PROVED_SRC);
+
+    let c_path = dir.join("term_ok.c");
+    let bin = dir.join("term_ok_bin");
+    let build = crate::common::proto_cmd()
+        .args([
+            "build",
+            app_dir.to_str().unwrap(),
+            "--emit-c",
+            c_path.to_str().unwrap(),
+            "-o",
+            bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("proto build --emit-c");
+    assert!(
+        build.status.success(),
+        "proved termination loops must pass under unproved=error:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let c_code = fs::read_to_string(&c_path).expect("read emitted C");
+    assert!(
+        !c_code.contains("_tm"),
+        "erased termination ghost locals must not remain in C:\n{c_code}"
+    );
+    assert!(
+        !c_code.contains("proto_size"),
+        "erased explicit saved measure ghost local must not remain in C:\n{c_code}"
+    );
+    assert!(
+        !c_code.contains("proto_rt_check_assert"),
+        "certified termination checks must be deleted from C:\n{c_code}"
+    );
+
+    let san_bin = dir.join("term_ok_san");
+    let cc = std::process::Command::new("clang")
+        .args(crate::common::CLANG_SAN_FLAGS)
+        .args([c_path.to_str().unwrap(), "-o", san_bin.to_str().unwrap()])
+        .output()
+        .expect("clang with sanitizers");
+    assert!(
+        cc.status.success(),
+        "clang sanitizer build failed:\n{}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    let run = std::process::Command::new(&san_bin)
+        .output()
+        .expect("run term_ok_san");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        run.status.success(),
+        "sanitized run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "1 7 5 1 1");
+}
+
+const TERM_REJECT_CASES: [(&str, &str, &str); 5] = [
+    (
+        "early-continue",
+        "\
+fn bad_continue(n: int) -> int {
+    assert(n >= 0)
+    mut x := n
+    for x > 0 {
+        if x == 3 {
+            continue
+        }
+        x -= 1
+    }
+    return x
+}
+fn main() {
+    print(\"{bad_continue(5)}\")
+}
+",
+        "for x > 0 {",
+    ),
+    (
+        "no-lower-bound",
+        "\
+fn no_lower_bound(n: int) -> int {
+    mut x := n
+    for true {
+        x -= 1
+    }
+    return x
+}
+fn main() {
+    print(\"{no_lower_bound(5)}\")
+}
+",
+        "for true {",
+    ),
+    (
+        "no-lower-bound-no-overflow",
+        "\
+fn no_lower_bound_safe(n: int) -> int {
+    assert(n >= -100 && n <= 100)
+    mut x := n
+    for true {
+        if x < -1000 {
+            break
+        }
+        x -= 1
+    }
+    return x
+}
+fn main() {
+    print(\"{no_lower_bound_safe(5)}\")
+}
+",
+        "for true {",
+    ),
+    (
+        "cond-bump",
+        "\
+fn bump(mut x: int) -> bool {
+    assert(x >= 0)
+    if x < 100 {
+        x += 1
+        return true
+    }
+    return false
+}
+fn bad_cond_bump() -> int {
+    mut x := 5
+    for bump(mut x) {
+        x -= 1
+    }
+    return x
+}
+fn main() {
+    print(\"{bad_cond_bump()}\")
+}
+",
+        "for bump(mut x) {",
+    ),
+    (
+        "no-measure-infinite",
+        "\
+fn poll(mut n: int) -> bool {
+    if n <= 0 {
+        return true
+    }
+    n -= 1
+    return false
+}
+fn no_measure() -> int {
+    mut n := 3
+    for {
+        if poll(mut n) {
+            break
+        }
+    }
+    return n
+}
+fn main() {
+    print(\"{no_measure()}\")
+}
+",
+        "for {",
+    ),
+];
+
+// spec: CNT-09, CHK-12
+#[test]
+fn m5d_20_termination_rejects_bad_continue_unbounded_cond_bump_and_missing() {
+    for (label, src, expected_needle) in TERM_REJECT_CASES {
+        let dir = temp_dir(&format!("m5d-20-rej-{label}"));
+        let app_dir = dir.join("app");
+        write_strict_unproved_pkg(&app_dir, src);
+        let out = run_proto_check(&app_dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            !out.status.success(),
+            "case `{label}` must be rejected under unproved=error, but succeeded"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("unproved = \"error\"")
+                && err.contains("assert could fail")
+                && err.contains(expected_needle),
+            "case `{label}` expected termination assert error on `{expected_needle}`, got:\n{err}"
+        );
+    }
+}
+
+// spec: CNT-09, CHK-12
+#[test]
+fn m5d_20_infinite_for_loop_compiles_and_runs_in_default_mode() {
+    let dir = temp_dir("m5d-20-default-infinite");
+    let src_path = dir.join("event_loop.pk");
+    let bin = dir.join("event_loop_bin");
+    fs::write(
+        &src_path,
+        "\
+fn poll(mut ticks: int) -> bool {
+    if ticks >= 3 {
+        return true
+    }
+    ticks += 1
+    return false
+}
+
+fn main() {
+    mut ticks := 0
+    for {
+        if poll(mut ticks) {
+            break
+        }
+    }
+    print(\"{ticks}\")
+}
+",
+    )
+    .expect("event_loop.pk");
+
+    let c_path = dir.join("event_loop.c");
+    let build = crate::common::proto_cmd()
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--emit-c",
+            c_path.to_str().unwrap(),
+            "-o",
+            bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("emit-c");
+    assert!(
+        build.status.success(),
+        "default mode must compile `for {{}}`:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let c_code = fs::read_to_string(&c_path).expect("read emitted C");
+    assert!(
+        !c_code.contains("_tm"),
+        "default mode must not emit termination locals:\n{c_code}"
+    );
+
+    let san_bin = dir.join("event_loop_san");
+    let cc = std::process::Command::new("clang")
+        .args(crate::common::CLANG_SAN_FLAGS)
+        .args([c_path.to_str().unwrap(), "-o", san_bin.to_str().unwrap()])
+        .output()
+        .expect("clang with sanitizers");
+    assert!(
+        cc.status.success(),
+        "clang sanitizer build failed:\n{}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    let run = std::process::Command::new(&san_bin).output().expect("run");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        run.status.success(),
+        "sanitized run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "3");
 }

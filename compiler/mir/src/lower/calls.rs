@@ -46,6 +46,7 @@ impl FnBuilder<'_, '_> {
         }
         for loan_id in temp_loans.into_iter().rev() {
             self.emit(MirStmt::LoanEnd(loan_id));
+            self.release_active_mut_loan(loan_id);
         }
     }
 
@@ -91,6 +92,11 @@ impl FnBuilder<'_, '_> {
             }
             for loan_id in temp_loans.into_iter().rev() {
                 self.emit(MirStmt::LoanEnd(loan_id));
+                self.release_active_mut_loan(loan_id);
+            }
+        } else {
+            for loan_id in temp_loans {
+                self.release_active_mut_loan(loan_id);
             }
         }
     }
@@ -144,6 +150,7 @@ impl FnBuilder<'_, '_> {
         }
         for loan_id in temp_loans.into_iter().rev() {
             self.emit(MirStmt::LoanEnd(loan_id));
+            self.release_active_mut_loan(loan_id);
         }
     }
 
@@ -159,7 +166,9 @@ impl FnBuilder<'_, '_> {
         self.call_temp_loans.push(Vec::new());
         let raw_recv = self.lower_method_receiver(fid, receiver, hir_fn);
         if self.terminated {
-            let _ = self.call_temp_loans.pop();
+            for loan_id in self.call_temp_loans.pop().unwrap_or_default() {
+                self.release_active_mut_loan(loan_id);
+            }
             return;
         }
         let recv_op = if !self
@@ -182,12 +191,18 @@ impl FnBuilder<'_, '_> {
         lowered_args.extend(self.lower_call_args(fid, args, hir_fn));
         let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
         if self.terminated {
+            for loan_id in temp_loans {
+                self.release_active_mut_loan(loan_id);
+            }
             return;
         }
         for op in &lowered_args {
             self.emit_dirty_struct_checks_for_operand(op, span, hir_fn);
         }
         if self.terminated {
+            for loan_id in temp_loans {
+                self.release_active_mut_loan(loan_id);
+            }
             return;
         }
         self.emit_call_site_requirements(
@@ -199,6 +214,9 @@ impl FnBuilder<'_, '_> {
             hir_fn,
         );
         if self.terminated {
+            for loan_id in temp_loans {
+                self.release_active_mut_loan(loan_id);
+            }
             return;
         }
         self.emit(MirStmt::Call {
@@ -216,6 +234,7 @@ impl FnBuilder<'_, '_> {
         }
         for loan_id in temp_loans.into_iter().rev() {
             self.emit(MirStmt::LoanEnd(loan_id));
+            self.release_active_mut_loan(loan_id);
         }
     }
 
@@ -247,7 +266,6 @@ impl FnBuilder<'_, '_> {
         match mode {
             ParamMode::Mut => {
                 let place = self.lower_place(receiver, hir_fn);
-                self.emit_ref_cow_if_needed(&place);
                 Operand::AddrOf(place)
             }
             ParamMode::Own => self.lower_expr_move(receiver, hir_fn),
@@ -301,7 +319,6 @@ impl FnBuilder<'_, '_> {
         match mode {
             ParamMode::Mut => {
                 let place = self.lower_as_addressable_place(&arg.value, hir_fn);
-                self.emit_ref_cow_if_needed(&place);
                 Operand::AddrOf(place)
             }
             ParamMode::Own => self.lower_expr_move(&arg.value, hir_fn),
@@ -368,7 +385,11 @@ impl FnBuilder<'_, '_> {
     pub(super) fn lower_print_parts(&mut self, parts: &[HirStringPart], hir_fn: &HirFn) {
         let out = self.lower_fmt_parts(parts, hir_fn);
         if !self.terminated {
-            self.emit(MirStmt::Print { parts: out });
+            self.emit(MirStmt::Print {
+                parts: out,
+                span: self.current_span,
+                line: self.current_line,
+            });
         }
     }
 
@@ -405,6 +426,32 @@ impl FnBuilder<'_, '_> {
                 dest,
                 crate::ir::Rvalue::Format {
                     kind: crate::ir::FormatKind::StreamWrite { stream, ret_ty },
+                    parts: mir_parts,
+                },
+            );
+        }
+    }
+
+    pub(super) fn lower_builder_write_fmt(
+        &mut self,
+        receiver: &HirExpr,
+        parts: &[HirStringPart],
+        fallible: bool,
+        dest: Place,
+        hir_fn: &HirFn,
+    ) {
+        let b_place = self.lower_place(receiver, hir_fn);
+        let mir_parts = self.lower_fmt_parts(parts, hir_fn);
+        if !self.terminated {
+            let ret_ty = dest.ty.clone();
+            self.emit_assign(
+                dest,
+                crate::ir::Rvalue::Format {
+                    kind: crate::ir::FormatKind::BuilderWrite {
+                        builder: Operand::AddrOf(b_place),
+                        fallible,
+                        ret_ty,
+                    },
                     parts: mir_parts,
                 },
             );

@@ -1,6 +1,6 @@
 //! Semantic tests for `switch`/`case` nested patterns, duplicate/unreachable arms, unused bindings, and `STM-14` ranges.
 
-use super::{check_ok, check_single_error};
+use super::{check, check_ok, check_single_error, check_single_hint};
 
 #[test]
 fn accepts_and_checks_nested_patterns() {
@@ -141,24 +141,25 @@ fn f(r: Result[int, E]) -> int {
 }
 
 #[test]
-fn rejects_unused_locals_match_bindings_and_or_bindings() {
-    let err_local = check_single_error(
+fn hints_unused_locals_for_switch_and_or_bindings_with_no_false_err_unused() {
+    let hint_local = check_single_hint(
         "\
 fn main() {
     x := 42
 }
 ",
     );
-    assert!(
-        err_local.contains("unused local variable `x`"),
-        "unexpected error:\n{err_local}"
-    );
-    assert!(
-        err_local.contains("fix │ _ := 42"),
-        "missing fix:\n{err_local}"
+    assert_eq!(
+        hint_local,
+        "\
+test.pk:2:5: hint: unused local variable `x`
+    2 │ x := 42
+      │ ─
+  fix │ _ := 42
+"
     );
 
-    let err_write_only = check_single_error(
+    let hint_write_only = check_single_hint(
         "\
 fn main() {
     mut x := 1
@@ -166,12 +167,36 @@ fn main() {
 }
 ",
     );
-    assert!(
-        err_write_only.contains("unused local variable `x`"),
-        "unexpected error:\n{err_write_only}"
+    assert_eq!(
+        hint_write_only,
+        "\
+test.pk:2:9: hint: unused local variable `x`
+    2 │ mut x := 1
+      │     ─
+
+  hint: name it `_`
+"
     );
 
-    let err_switch_bind = check_single_error(
+    let hint_for_bind = check_single_hint(
+        "\
+fn main() {
+    for i in 0..5 {
+    }
+}
+",
+    );
+    assert_eq!(
+        hint_for_bind,
+        "\
+test.pk:2:9: hint: unused local variable `i`
+    2 │ for i in 0..5 {
+      │     ─
+  fix │ for _ in 0..5 {
+"
+    );
+
+    let hint_switch_bind = check_single_hint(
         "\
 fn f(x: Option[int]) -> int {
     return switch x {
@@ -181,16 +206,17 @@ fn f(x: Option[int]) -> int {
 }
 ",
     );
-    assert!(
-        err_switch_bind.contains("unused local variable `h`"),
-        "unexpected error:\n{err_switch_bind}"
-    );
-    assert!(
-        err_switch_bind.contains("fix │ case Some(_): 1"),
-        "missing fix:\n{err_switch_bind}"
+    assert_eq!(
+        hint_switch_bind,
+        "\
+test.pk:3:15: hint: unused local variable `h`
+    3 │ case Some(h): 1
+      │           ─
+  fix │ case Some(_): 1
+"
     );
 
-    let err_or_bind = check_single_error(
+    let hint_or_bind = check_single_hint(
         "\
 fn f(r: Result[int, string]) -> int {
     v := r or e {
@@ -200,14 +226,43 @@ fn f(r: Result[int, string]) -> int {
 }
 ",
     );
-    assert!(
-        err_or_bind.contains("unused local variable `e`"),
-        "unexpected error:\n{err_or_bind}"
+    assert_eq!(
+        hint_or_bind,
+        "\
+test.pk:2:15: hint: unused local variable `e`
+    2 │ v := r or e {
+      │           ─
+  fix │ v := r or _ {
+"
     );
-    assert!(
-        err_or_bind.contains("fix │ v := r or _ {"),
-        "missing fix:\n{err_or_bind}"
+
+    // Regression guard for R12(2): broken `Err(e).clone_in(mem.heap)` must NOT emit unused `e`.
+}
+
+#[test]
+fn err_clone_in_bad_fix_does_not_mark_err_local_unused() {
+    let res = check(
+        "\
+use std.mem
+enum E { Msg(s: string) }
+fn f(r: Result[int, E]) -> Result[int, E] {
+    arena := mem.Arena.new(64)
+    with Alloc(arena) {
+        n := r or e { return Err(e).clone_in(mem.heap) }
+        return Ok(n)
+    }
+}
+",
     );
+    assert_eq!(res.errors.len(), 1, "{:?}", res.errors);
+    assert!(
+        res.errors[0]
+            .message
+            .contains("cannot tell the success type for `Err` here"),
+        "{:?}",
+        res.errors
+    );
+    assert!(res.hints.is_empty(), "false hint: {:?}", res.hints);
 }
 
 #[test]

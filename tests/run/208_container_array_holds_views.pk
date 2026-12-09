@@ -1,0 +1,12 @@
+// spec: TYP-09
+// expect: 1:4:2:3
+fn pair_views(buf: []int) -> [2][]int {
+    return [buf[0..2], buf[2..4]]
+}
+
+fn main() {
+    arr := [1, 2, 3, 4]
+    mut pair := pair_views(arr)
+    pair[1] = arr[1..3]
+    print("{pair[0][0]}:{arr[3]}:{pair[1][0]}:{pair[1][1]}")
+}

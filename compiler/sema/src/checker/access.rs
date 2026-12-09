@@ -68,6 +68,19 @@ impl<'a> Checker<'a> {
                     hir_error(span)
                 }
             },
+            Type::Struct(sid) if self.struct_defs[sid.0].is_cursor && field.name == "len" => {
+                let obj_text = self.slice(object.span).to_string();
+                let ty_name = self.type_name(&hir_obj.ty);
+                self.errors.push(
+                    SemaError::new(format!("cursor `{ty_name}` has no `.len`"), field.span)
+                        .with_safe_fix(
+                            object.span,
+                            format!("{obj_text}.list()"),
+                            "added `.list()` to take `.len` of cursor",
+                        ),
+                );
+                hir_error(span)
+            }
             Type::Struct(sid) => self.check_struct_field_access(hir_obj, sid, false, field, span),
             _ => {
                 let ty_name = self.type_name(&hir_obj.ty);
@@ -362,6 +375,19 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn report_cursor_index(&mut self, hir_obj: &HirExpr, obj_span: Span, span: Span) -> HirExpr {
+        let obj_text = self.slice(obj_span).to_string();
+        let ty_name = self.type_name(&hir_obj.ty);
+        self.errors.push(
+            SemaError::new(format!("cannot index into cursor `{ty_name}`"), span).with_safe_fix(
+                obj_span,
+                format!("{obj_text}.list()"),
+                "added `.list()` to index cursor",
+            ),
+        );
+        hir_error(span)
+    }
+
     pub(super) fn check_index_or_slice_expr(
         &mut self,
         object: &Expr,
@@ -374,20 +400,27 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         }
 
-        let (fixed_len, elem_ty, is_view_base) = match self.peel_distinct(&hir_obj.ty).clone() {
-            Type::Array { len, elem } => (Some(len), *elem, false),
-            Type::View(elem) => (None, *elem, true),
-            Type::List(elem) => (None, *elem, false),
-            _ => {
-                let ty_name = self.type_name(&hir_obj.ty);
-                self.errors.push(
-                    SemaError::new(format!("cannot index into `{ty_name}`"), object.span).with_fix(
-                        "only arrays `[N]T`, lists `[..]T`, and views `[]T` can be indexed",
-                    ),
-                );
-                return hir_error(span);
-            }
-        };
+        let is_range = matches!(index.kind, ExprKind::Range { .. });
+        let (fixed_len, elem_ty, is_view_base, is_string_base) =
+            match self.peel_distinct(&hir_obj.ty).clone() {
+                Type::Array { len, elem } => (Some(len), *elem, false, false),
+                Type::View(elem) => (None, *elem, true, false),
+                Type::List(elem) => (None, *elem, false, false),
+                Type::String if is_range => (None, Type::Int(IntKind::U8), true, true),
+                Type::Struct(sid) if self.struct_defs[sid.0].is_cursor => {
+                    return self.report_cursor_index(&hir_obj, object.span, span);
+                }
+                _ => {
+                    let ty_name = self.type_name(&hir_obj.ty);
+                    self.errors.push(
+                        SemaError::new(format!("cannot index into `{ty_name}`"), object.span)
+                            .with_fix(
+                                "only arrays `[N]T`, lists `[..]T`, and views `[]T` can be indexed",
+                            ),
+                    );
+                    return hir_error(span);
+                }
+            };
 
         if let ExprKind::Range {
             start,
@@ -415,7 +448,13 @@ impl<'a> Checker<'a> {
                 );
             }
 
-            let slice_ty = if is_view_base && self.distinct_id_of(&hir_obj.ty).is_some() {
+            let slice_ty = if is_string_base {
+                if self.distinct_id_of(&hir_obj.ty).is_some() {
+                    hir_obj.ty.clone()
+                } else {
+                    Type::String
+                }
+            } else if is_view_base && self.distinct_id_of(&hir_obj.ty).is_some() {
                 hir_obj.ty.clone()
             } else {
                 Type::View(Box::new(elem_ty))
@@ -436,24 +475,8 @@ impl<'a> Checker<'a> {
         let h_idx = self.check_expr(index, Some(&int_ty), ctx);
         let coerced_idx = self.coerce_or_error(h_idx, &int_ty);
 
-        if let Some(arr_len) = fixed_len
-            && let Some(idx_val) = self.eval_hir_const_int(&coerced_idx)
-        {
-            let len_i128 = i128::try_from(arr_len).unwrap_or(i128::MAX);
-            if idx_val < 0 || idx_val >= len_i128 {
-                let msg = if idx_val < 0 {
-                    format!("index `{idx_val}` cannot be negative")
-                } else {
-                    format!("index `{idx_val}` is past the end of this array (length {arr_len})")
-                };
-                let fix = if arr_len == 0 {
-                    "this array is empty and has no elements".to_string()
-                } else {
-                    format!("use an index in `0..{arr_len}`")
-                };
-                self.errors
-                    .push(SemaError::new(msg, index.span).with_fix(fix));
-            }
+        if let Some(arr_len) = fixed_len {
+            self.check_const_index_bounds(arr_len, &coerced_idx, index.span);
         }
 
         HirExpr {
@@ -463,6 +486,27 @@ impl<'a> Checker<'a> {
             },
             ty: elem_ty,
             span,
+        }
+    }
+
+    fn check_const_index_bounds(&mut self, arr_len: usize, coerced_idx: &HirExpr, idx_span: Span) {
+        let Some(idx_val) = self.eval_hir_const_int(coerced_idx) else {
+            return;
+        };
+        let len_i128 = i128::try_from(arr_len).unwrap_or(i128::MAX);
+        if idx_val < 0 || idx_val >= len_i128 {
+            let msg = if idx_val < 0 {
+                format!("index `{idx_val}` cannot be negative")
+            } else {
+                format!("index `{idx_val}` is past the end of this array (length {arr_len})")
+            };
+            let fix = if arr_len == 0 {
+                "this array is empty and has no elements".to_string()
+            } else {
+                format!("use an index in `0..{arr_len}`")
+            };
+            self.errors
+                .push(SemaError::new(msg, idx_span).with_fix(fix));
         }
     }
 }

@@ -1,5 +1,3 @@
-//! Per-statement ownership, move, and active-loan verification.
-
 use std::collections::{HashMap, HashSet};
 
 use proto_mir::{
@@ -24,6 +22,7 @@ pub(super) struct VerifyCtx<'a> {
     pub func: &'a MirFn,
     pub closure_mut_captures: &'a HashMap<MirLocalId, Vec<Place>>,
     pub place_borrows: &'a HashMap<MirLocalId, Vec<Place>>,
+    pub mut_borrowed_places: &'a HashMap<MirLocalId, Vec<Place>>,
     pub state: &'a mut FlowState,
     pub moved_in_stmt: HashSet<MirLocalId>,
     pub stmt_is_call: bool,
@@ -81,7 +80,7 @@ pub(super) fn verify_and_step_stmt(
             check_place_access(ctx, place, true, pos, span, line);
             check_operand_use(ctx, value, pos, span, line);
         }
-        MirStmt::ListClear { place, .. } | MirStmt::RefCow { place, .. } => {
+        MirStmt::ListClear { place, .. } => {
             check_place_access(ctx, place, true, pos, span, line);
         }
         MirStmt::ListTruncate { place, new_len, .. } => {
@@ -123,7 +122,7 @@ pub(super) fn verify_and_step_stmt(
             ctx.state.loans.remove(id);
         }
         MirStmt::Check { fact, .. } => check_fact_uses(ctx, fact, pos, span, line),
-        MirStmt::Print { parts } => {
+        MirStmt::Print { parts, .. } => {
             for part in parts {
                 if let MirPrintPart::Value { operand, .. } = part {
                     check_operand_use(ctx, operand, pos, span, line);
@@ -149,6 +148,7 @@ fn verify_assign(
             rvalue,
             Rvalue::MakeClosure { is_own: false, .. }
                 | Rvalue::AddrOfPayload { .. }
+                | Rvalue::RefMakeMut { .. }
                 | Rvalue::ReadPayload {
                     move_out: false,
                     ..
@@ -211,7 +211,8 @@ fn verify_call_indirect(
             };
             let arg_is_write = matches!(arg, Operand::AddrOf(_));
             let mut expanded = vec![arg_place.clone()];
-            if arg_place.projections.is_empty()
+            if (arg_place.projections.is_empty()
+                || !crate::views::owns_nothing(ctx.mir, &arg_place.ty))
                 && let PlaceBase::Local(aid) | PlaceBase::Deref(aid) = arg_place.base
                 && let Some(bps) = ctx.place_borrows.get(&aid)
             {
@@ -285,6 +286,8 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         | Rvalue::ListTryClone { place, .. }
         | Rvalue::ValueClone { place, .. }
         | Rvalue::ValueTryClone { place, .. }
+        | Rvalue::CloneIn { place, .. }
+        | Rvalue::TryCloneIn { place, .. }
         | Rvalue::RefClone { place, .. }
         | Rvalue::RefGet { place, .. }
         | Rvalue::WeakNew { place, .. }
@@ -292,9 +295,8 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         | Rvalue::WeakClone { place, .. }
         | Rvalue::AtomicLoad { place, .. }
         | Rvalue::LockGet { place, .. } => check_place_access(ctx, place, false, pos, span, line),
-        Rvalue::CloneIn { place, alloc, .. } | Rvalue::TryCloneIn { place, alloc, .. } => {
-            check_place_access(ctx, place, false, pos, span, line);
-            check_operand_use(ctx, alloc, pos, span, line);
+        Rvalue::RefMakeMut { place, .. } | Rvalue::RefTryMakeMut { place, .. } => {
+            check_place_access(ctx, place, true, pos, span, line);
         }
         Rvalue::Slice {
             place, start, end, ..
@@ -475,7 +477,7 @@ fn check_move_local(
     if loc.is_temp {
         return;
     }
-    if let Some(loan) = find_conflicting_loan(ctx.state, p, true) {
+    if let Some(loan) = find_conflicting_loan(ctx.mir, ctx.state, p, ctx.place_borrows, true) {
         let name = &loc.name;
         let holder_desc = describe_loan_holder(ctx.func, loan);
         let fix = loan_conflict_fix(ctx.func, loan, name, line);
@@ -575,8 +577,6 @@ pub(super) fn check_place_access(
     check_loans_for_access(ctx, place, is_write, span, line);
 }
 
-/// Reading `.len` of a container conflicts only with whole-container mutable loans (`H-04`),
-/// not element-level loans like `with mut p := xs[i]`.
 fn check_place_len_access(ctx: &mut VerifyCtx<'_>, place: &Place, pos: Pos, span: Span, line: u32) {
     if let PlaceBase::Local(id) | PlaceBase::Deref(id) = place.base
         && let Some(&origin) = ctx.state.moved.get(&id)

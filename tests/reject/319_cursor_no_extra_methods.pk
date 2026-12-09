@@ -1,0 +1,7 @@
+// spec: TYP-05
+// error-line: 6
+// error-contains: has no method
+fn main() {
+    parts := "a,b".split(",")
+    _ := parts.clone()
+}

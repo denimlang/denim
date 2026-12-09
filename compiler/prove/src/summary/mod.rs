@@ -18,7 +18,7 @@ use proto_mir::{MirFn, MirModule, MirType};
 
 use crate::domain::{
     Interval, PayloadVariant, SymLeaf, leaf_bounds_for_type, resolve_field_chain,
-    resolve_payload_field_type, type_may_contain_len, type_may_contain_tag,
+    resolve_payload_field_type,
 };
 
 pub use apply::apply_call_summary;
@@ -169,41 +169,22 @@ impl ParamWriteEffect {
     pub(super) fn record_elem_write(
         &mut self,
         elem_ty: MirType,
-        prefix_fields: &[usize],
-        module: &MirModule,
+        _prefix_fields: &[usize],
+        _module: &MirModule,
     ) {
-        let affects_meta =
-            type_may_contain_len(&elem_ty, module) || type_may_contain_tag(&elem_ty, module);
+        // Writing an element (`out[i] = v`) never changes the container's own `.len` or tag.
         match self {
             Self::Full => {}
             Self::Unchanged => {
-                let mut written_fields = BTreeSet::new();
-                let mut len_or_tag_written = false;
-                if affects_meta {
-                    if prefix_fields.is_empty() {
-                        len_or_tag_written = true;
-                    } else {
-                        written_fields.insert(prefix_fields.to_vec());
-                    }
-                }
                 *self = Self::Partial {
-                    written_fields,
-                    len_or_tag_written,
+                    written_fields: BTreeSet::new(),
+                    len_or_tag_written: false,
                     elem_written_types: vec![elem_ty],
                 };
             }
             Self::Partial {
-                written_fields,
-                len_or_tag_written,
-                elem_written_types,
+                elem_written_types, ..
             } => {
-                if affects_meta {
-                    if prefix_fields.is_empty() {
-                        *len_or_tag_written = true;
-                    } else {
-                        written_fields.insert(prefix_fields.to_vec());
-                    }
-                }
                 if !elem_written_types.contains(&elem_ty) {
                     elem_written_types.push(elem_ty);
                 }
@@ -525,6 +506,7 @@ pub struct ReachableSummary {
     pub ret_variants: BTreeMap<PayloadVariant, VariantSummary>,
     pub ret_bool: Option<BoolSummary>,
     pub needs: BTreeSet<ParamNeed>,
+    pub const_specs: BTreeMap<Vec<(usize, i128)>, FnSummary>,
 }
 
 /// Layer 1 summary of a private function.
@@ -562,6 +544,7 @@ impl FnSummary {
             ret_variants: BTreeMap::new(),
             ret_bool: None,
             needs: BTreeSet::new(),
+            const_specs: BTreeMap::new(),
         }))
     }
 
@@ -614,6 +597,7 @@ impl FnSummary {
                     ret_variants,
                     ret_bool,
                     needs,
+                    const_specs: BTreeMap::new(),
                 }))
             }
         }

@@ -1,0 +1,36 @@
+// spec: TYP-09, EXP-14
+// expect: 10:20:30:60
+struct Bag {
+    xs: [..]int
+}
+
+impl Bag {
+    fn take(own self) -> Bag {
+        return self
+    }
+}
+
+fn pass_through(own xs: [..]int) -> [..]int {
+    return xs
+}
+
+fn sum_local_view(own xs: [..]int) -> int {
+    v := xs[..]
+    mut total := 0
+    for x in v {
+        total += x
+    }
+    return total
+}
+
+fn copy_view(own xs: [..]int) -> [..]int {
+    return xs[..].clone()
+}
+
+fn main() {
+    a := pass_through(list(10, 20))
+    b := Bag{ xs: list(20, 30) }.take()
+    c := copy_view(list(30, 40))
+    s := sum_local_view(list(10, 20, 30))
+    print("{a[0]}:{b.xs[0]}:{c[0]}:{s}")
+}

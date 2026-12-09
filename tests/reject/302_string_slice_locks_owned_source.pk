@@ -1,0 +1,9 @@
+// spec: TYP-05
+// error-line: 7
+// error-contains: borrowed
+fn main() {
+    mut s := "{1}hello"
+    v := s[0..3]
+    s = "world"
+    print(v)
+}

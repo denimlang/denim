@@ -441,32 +441,37 @@ fn print_cap_ctx_init(out: &mut String, has_fs_list: bool, has_proc_run: bool) {
 }
 
 fn print_std_io_helpers(out: &mut String, file: &CFile) {
-    let any_io = file.std_helpers.contains(&StdRuntimeHelper::StreamWrite)
-        || file.std_helpers.contains(&StdRuntimeHelper::StreamRead)
-        || file.std_helpers.contains(&StdRuntimeHelper::StreamClose)
-        || file.std_helpers.contains(&StdRuntimeHelper::StreamDrop);
-    if !any_io {
-        return;
+    let needs_write_all = file.std_helpers.contains(&StdRuntimeHelper::StreamWrite)
+        || file.std_helpers.contains(&StdRuntimeHelper::FmtStdout)
+        || file.needs_fmt_stream;
+    if needs_write_all {
+        out.push_str(
+            "\nstatic inline bool proto_rt_write_all(int fd, const void *buf, size_t n, intptr_t *out_n) {\n\
+             \x20\x20\x20\x20const uint8_t *p = (const uint8_t *)buf;\n\
+             \x20\x20\x20\x20size_t total = 0;\n\
+             \x20\x20\x20\x20while (total < n) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20ssize_t w = write(fd, p + total, n - total);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (w > 0) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20total += (size_t)w;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20} else if (w < 0 && errno == EINTR) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20continue;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20} else {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (out_n != NULL) { *out_n = (intptr_t)total; }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return false;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+             \x20\x20\x20\x20}\n\
+             \x20\x20\x20\x20if (out_n != NULL) { *out_n = (intptr_t)total; }\n\
+             \x20\x20\x20\x20return true;\n\
+             }\n",
+        );
     }
-    out.push_str(
-        "\nstatic inline FILE *proto_rt_stream_file(intptr_t fd) {\n\
-         \x20\x20\x20\x20if (fd == 0) { return stdin; }\n\
-         \x20\x20\x20\x20if (fd == 1) { return stdout; }\n\
-         \x20\x20\x20\x20if (fd == 2) { return stderr; }\n\
-         \x20\x20\x20\x20return NULL;\n\
-         }\n",
-    );
     if file.std_helpers.contains(&StdRuntimeHelper::StreamWrite) {
         out.push_str(
-            "static inline int proto_rt_stream_write_raw(intptr_t fd, proto_rt_str data, intptr_t *out_n) {\n\
+            "static inline int proto_rt_stream_write_raw(intptr_t fd, const uint8_t *data, intptr_t len, intptr_t *out_n) {\n\
              \x20\x20\x20\x20if (fd < 0) { return 2; }\n\
-             \x20\x20\x20\x20FILE *f = proto_rt_stream_file(fd);\n\
-             \x20\x20\x20\x20if (f == NULL || fd == 0) { return 3; }\n\
-             \x20\x20\x20\x20if (fd == 2) { (void)fflush(stdout); }\n\
-             \x20\x20\x20\x20size_t n = data.len > 0 ? (size_t)data.len : 0;\n\
-             \x20\x20\x20\x20size_t wrote = (n > 0 && data.data != NULL) ? fwrite(data.data, 1, n, f) : 0;\n\
-             \x20\x20\x20\x20if (wrote != n && ferror(f)) { return 1; }\n\
-             \x20\x20\x20\x20*out_n = (intptr_t)wrote;\n\
+             \x20\x20\x20\x20if (fd == 0) { return 3; }\n\
+             \x20\x20\x20\x20size_t n = (len > 0 && data != NULL) ? (size_t)len : 0;\n\
+             \x20\x20\x20\x20if (!proto_rt_write_all((int)fd, data, n, out_n)) { return 1; }\n\
              \x20\x20\x20\x20return 0;\n\
              }\n",
         );
@@ -475,11 +480,13 @@ fn print_std_io_helpers(out: &mut String, file: &CFile) {
         out.push_str(
             "static inline int proto_rt_stream_read_raw(intptr_t fd, uint8_t *buf, intptr_t len, intptr_t *out_n) {\n\
              \x20\x20\x20\x20if (fd < 0) { return 2; }\n\
-             \x20\x20\x20\x20FILE *f = proto_rt_stream_file(fd);\n\
-             \x20\x20\x20\x20if (f == NULL || fd != 0) { return 3; }\n\
-             \x20\x20\x20\x20size_t n = len > 0 ? (size_t)len : 0;\n\
-             \x20\x20\x20\x20size_t got = (n > 0 && buf != NULL) ? fread(buf, 1, n, f) : 0;\n\
-             \x20\x20\x20\x20if (got == 0 && ferror(f)) { return 1; }\n\
+             \x20\x20\x20\x20if (fd == 1 || fd == 2) { return 3; }\n\
+             \x20\x20\x20\x20if (len <= 0 || buf == NULL) { *out_n = 0; return 0; }\n\
+             \x20\x20\x20\x20ssize_t got = 0;\n\
+             \x20\x20\x20\x20do {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20got = read((int)fd, buf, (size_t)len);\n\
+             \x20\x20\x20\x20} while (got < 0 && errno == EINTR);\n\
+             \x20\x20\x20\x20if (got < 0) { return 1; }\n\
              \x20\x20\x20\x20*out_n = (intptr_t)got;\n\
              \x20\x20\x20\x20return 0;\n\
              }\n",
@@ -491,10 +498,7 @@ fn print_std_io_helpers(out: &mut String, file: &CFile) {
         out.push_str(
             "static inline int proto_rt_stream_close_raw(intptr_t fd, bool owned) {\n\
              \x20\x20\x20\x20if (fd < 0) { return 2; }\n\
-             \x20\x20\x20\x20FILE *f = proto_rt_stream_file(fd);\n\
-             \x20\x20\x20\x20if (f == NULL) { return 0; }\n\
-             \x20\x20\x20\x20if (owned) { return fclose(f) == 0 ? 0 : 1; }\n\
-             \x20\x20\x20\x20if (fd == 1 || fd == 2) { (void)fflush(f); }\n\
+             \x20\x20\x20\x20if (owned) { return close((int)fd) == 0 ? 0 : 1; }\n\
              \x20\x20\x20\x20return 0;\n\
              }\n",
         );

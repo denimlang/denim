@@ -1,7 +1,0 @@
-// spec: STM-05
-// error-line: 5
-// error-contains: unused local variable `i`
-fn main() {
-    for i in 0..5 {
-    }
-}

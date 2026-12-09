@@ -4,8 +4,7 @@ use proto_sema::hir::{HirExpr, HirExprKind, HirField, HirFn, HirStringPart};
 use proto_sema::{AssignOp, BinaryOp, StructId, Type};
 
 use crate::ir::{
-    CheckFact, CheckKind, IndexContainer, MirStmt, MirType, Operand, Place, PlaceBase, Projection,
-    Rvalue,
+    CheckFact, CheckKind, IndexContainer, MirType, Operand, Place, PlaceBase, Projection, Rvalue,
 };
 
 use super::FnBuilder;
@@ -123,24 +122,6 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    pub(super) fn emit_ref_cow_if_needed(&mut self, place: &Place) {
-        for (idx, proj) in place.projections.iter().enumerate() {
-            if let Projection::RefDeref { inner_ty } = proj {
-                let ref_place = Place {
-                    base: place.base,
-                    projections: place.projections[..idx].to_vec(),
-                    ty: MirType::Ref {
-                        inner: Box::new(inner_ty.clone()),
-                    },
-                };
-                self.emit(MirStmt::RefCow {
-                    place: ref_place,
-                    inner_ty: inner_ty.clone(),
-                });
-            }
-        }
-    }
-
     pub(super) fn is_view_or_opt_view(&self, ty: &MirType) -> bool {
         match ty {
             MirType::View { .. } | MirType::Cap(_) => true,
@@ -201,9 +182,13 @@ impl FnBuilder<'_, '_> {
             HirExprKind::Field {
                 object,
                 field: HirField::StructField(_),
-            }
-            | HirExprKind::Index { object, .. } => {
+            } => {
                 self.collect_view_borrow_places(object, hir_fn, out);
+            }
+            HirExprKind::Index { object, .. } => {
+                if !matches!(expr.ty.peel_alias(), Type::View(_)) {
+                    self.collect_view_borrow_places(object, hir_fn, out);
+                }
             }
             HirExprKind::Call { args, .. } | HirExprKind::CallIndirect { args, .. } => {
                 for a in args {
@@ -308,6 +293,7 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
         | HirExprKind::Try { .. }
         | HirExprKind::Print { .. }
         | HirExprKind::StreamWriteFmt { .. }
+        | HirExprKind::BuilderWriteFmt { .. }
         | HirExprKind::StdIntrinsic { .. }
         | HirExprKind::Panic { .. } => true,
         HirExprKind::If(ie) => {

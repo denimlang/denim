@@ -1,0 +1,14 @@
+// spec: TYP-05
+// error-line: 9
+// error-contains: cannot return a view borrowing local `buf`
+
+use std.utf8
+
+fn bad() -> Result[string, utf8.Error] {
+    buf := [u8(104), u8(105)]
+    return buf.utf8()
+}
+
+fn main() {
+    _ := bad()
+}

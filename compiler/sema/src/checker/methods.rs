@@ -15,6 +15,15 @@ fn is_clone_method(name: &str) -> bool {
     matches!(name, "clone" | "try_clone" | "clone_in" | "try_clone_in")
 }
 
+fn is_bytes_view_method(ty: &Type, name: &str) -> bool {
+    matches!(name, "utf8" | "raw_str")
+        && matches!(
+            ty,
+            Type::View(el) | Type::Array { elem: el, .. }
+                if *el.peel_alias() == Type::Int(crate::types::IntKind::U8)
+        )
+}
+
 impl<'a> Checker<'a> {
     pub(super) fn check_method_call(
         &mut self,
@@ -41,6 +50,9 @@ impl<'a> Checker<'a> {
 
         let err_before = self.errors.len();
         let res = match hir_recv.ty.peel_alias().clone() {
+            ty if is_bytes_view_method(&ty, &method.name) => {
+                self.check_bytes_method_call(hir_recv, method, args, span, ctx)
+            }
             Type::String => self.check_string_method_call(hir_recv, method, args, span, ctx),
             Type::List(elem) => {
                 self.check_list_method_call(hir_recv, *elem, method, args, span, ctx)
@@ -59,13 +71,14 @@ impl<'a> Checker<'a> {
             }
             Type::Struct(sid) => {
                 let owner = TypeOwner::Struct(sid);
-                if is_clone_method(&method.name)
+                if !self.struct_defs[sid.0].is_cursor
+                    && is_clone_method(&method.name)
                     && !self.method_map.contains_key(&(owner, method.name.clone()))
                 {
                     return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
                 }
                 if let Some(fmt_write) =
-                    self.try_check_stream_write_fmt(sid, &hir_recv, method, args, span, ctx)
+                    self.try_check_fmt_write_method(sid, &hir_recv, method, args, span, ctx)
                 {
                     return fmt_write;
                 }
@@ -144,6 +157,9 @@ impl<'a> Checker<'a> {
         }
         let repr = self.distinct_defs[did.0].repr_ty.clone();
         match repr {
+            ty if is_bytes_view_method(&ty, &method.name) => {
+                self.check_bytes_method_call(hir_recv, method, args, span, ctx)
+            }
             Type::String => self.check_string_method_call(hir_recv, method, args, span, ctx),
             Type::List(elem) => {
                 self.check_list_method_call(hir_recv, *elem, method, args, span, ctx)
@@ -169,6 +185,19 @@ impl<'a> Checker<'a> {
                 hir_error(span)
             }
         }
+    }
+
+    fn try_check_fmt_write_method(
+        &mut self,
+        sid: crate::types::StructId,
+        hir_recv: &HirExpr,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> Option<HirExpr> {
+        self.try_check_stream_write_fmt(sid, hir_recv, method, args, span, ctx)
+            .or_else(|| self.try_check_builder_write_fmt(sid, hir_recv, method, args, span, ctx))
     }
 
     fn try_check_stream_write_fmt(
@@ -204,6 +233,55 @@ impl<'a> Checker<'a> {
             kind: HirExprKind::StreamWriteFmt {
                 receiver: Box::new(hir_recv.clone()),
                 parts: hir_parts,
+            },
+            ty: ret_ty,
+            span,
+        })
+    }
+
+    fn try_check_builder_write_fmt(
+        &mut self,
+        sid: crate::types::StructId,
+        hir_recv: &HirExpr,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> Option<HirExpr> {
+        let fallible = match method.name.as_str() {
+            "write" => false,
+            "try_write" => true,
+            _ => return None,
+        };
+        if self.struct_defs[sid.0].pkg.as_deref() != Some("std_strings")
+            || self.struct_defs[sid.0].name != "Builder"
+            || args.len() != 1
+            || args[0].mutable
+            || args[0].mode != proto_syntax::ast::ParamMode::Read
+        {
+            return None;
+        }
+        let ExprKind::StringInterp(parts) = &args[0].value.kind else {
+            return None;
+        };
+        let &fid = self
+            .method_map
+            .get(&(TypeOwner::Struct(sid), method.name.clone()))?;
+        let ret_ty = self.fn_sigs[fid.0].return_type.clone();
+        if let Err(err) = self.check_place_mutability(hir_recv, ctx) {
+            self.errors.push(*err);
+        }
+        self.mark_capture_mutated(hir_recv, ctx);
+        let interp = self.check_string_interp_expr(parts, args[0].value.span, ctx);
+        let hir_parts = match interp.kind {
+            HirExprKind::StringInterp(ps) => ps,
+            _ => Vec::new(),
+        };
+        Some(HirExpr {
+            kind: HirExprKind::BuilderWriteFmt {
+                receiver: Box::new(hir_recv.clone()),
+                parts: hir_parts,
+                fallible,
             },
             ty: ret_ty,
             span,

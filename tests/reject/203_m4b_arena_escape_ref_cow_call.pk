@@ -1,19 +1,21 @@
 // spec: CAP-05
-// error-line: 19
+// error-line: 21
 // error-contains: cannot leave the arena block
 use std.mem
 
 struct Counter {
-    x: int
+    xs: [..]int
 }
 
 fn bump(mut r: ref Counter) {
-    r.x = 2
+    with mut s := r.make_mut() {
+        s.xs = list(2)
+    }
 }
 
 fn main() {
     arena := mem.Arena.new(1024)
-    mut r := ref Counter{ x: 1 }
+    mut r := ref Counter{ xs: list(1) }
     other := r.clone()
     with Alloc(arena) {
         bump(mut r)

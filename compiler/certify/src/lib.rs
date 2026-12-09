@@ -1,9 +1,3 @@
-//! Trusted linear-arithmetic certificate checker (`proto-certify`, `CHK-12`):
-//! 1. Entry state implies `blocks[0]`.
-//! 2. Each CFG edge meets its target block's linear state via checked `i128` recipes.
-//! 3. Each `MirStmt::Check { proved: true }` meets its linear goal at that program point.
-//! 4. Function summaries verify bottom-up in SCC order.
-
 #![forbid(unsafe_code)]
 
 pub mod linear;

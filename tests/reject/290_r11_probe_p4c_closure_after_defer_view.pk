@@ -1,0 +1,11 @@
+// spec: TYP-09, EXP-14
+// error-line: 10
+// error-contains: borrowing closure cannot escape into outer variable `f`
+// error-contains: `v` declared on line 9
+fn main() {
+    mut f := () => 0
+    defer { print("{f()}") }
+    xs := list(5, 6, 7)
+    v := xs[0..3]
+    f = () => v[2]
+}

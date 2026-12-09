@@ -172,6 +172,8 @@ struct Checker<'a> {
     inferred_err_fns: HashMap<FnId, InferredErrInfo>,
     alloc_error_enum: Option<EnumId>,
     std_cache: HashMap<StdPkg, PkgExports>,
+    std_offsets: HashMap<StdPkg, usize>,
+    deferred_std_fns: Vec<crate::hir::HirFn>,
     compiled_pkg_exports: HashMap<String, PkgExports>,
     pkg_exports: HashMap<String, PkgExports>,
     checking_std_pkg: Option<StdPkg>,
@@ -209,6 +211,8 @@ impl<'a> Checker<'a> {
             inferred_err_fns: HashMap::new(),
             alloc_error_enum: None,
             std_cache: HashMap::new(),
+            std_offsets: HashMap::new(),
+            deferred_std_fns: Vec::new(),
             compiled_pkg_exports: HashMap::new(),
             pkg_exports: HashMap::new(),
             checking_std_pkg: None,
@@ -299,6 +303,8 @@ impl<'a> Checker<'a> {
             TypeOwner::Struct(sid) => Type::Struct(sid),
             TypeOwner::Enum(eid) => Type::Enum(eid),
             TypeOwner::Distinct(did) => Type::Distinct(did),
+            TypeOwner::BuiltinString => Type::String,
+            TypeOwner::BuiltinBytes => Type::View(Box::new(Type::Int(IntKind::U8))),
         }
     }
 }

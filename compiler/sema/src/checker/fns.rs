@@ -181,6 +181,7 @@ impl<'a> Checker<'a> {
             return_type: sig.return_type,
             return_rule: sig.return_rule,
             top_stmt_count,
+            has_loop: false,
             locals: ctx.locals,
             body,
             span: decl.span,
@@ -194,7 +195,7 @@ impl<'a> Checker<'a> {
                 && local.name != "_"
                 && !local.ty.is_error()
             {
-                let mut err = SemaError::new(
+                let mut err = SemaError::hint(
                     format!("unused local variable `{}`", local.name),
                     local.span,
                 );
@@ -214,7 +215,7 @@ impl<'a> Checker<'a> {
                 } else {
                     err = err.with_hint("name it `_`");
                 }
-                self.errors.push(err);
+                self.hints.push(err);
             }
         }
     }

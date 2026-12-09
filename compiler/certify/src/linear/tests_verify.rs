@@ -50,7 +50,7 @@ fn mk_local(id: usize, name: &str, ty: MirType, is_param: bool) -> MirLocal {
         is_ghost: false,
         is_with_loan: false,
         is_borrowed: false,
-        scope_depth: 0,
+        decl_depth: 0,
         source_expr: None,
         decl_span: Span::new(0, 0),
         decl_line: 1,
@@ -96,6 +96,7 @@ fn mk_fn(
         closure_captures: Vec::new(),
         is_global_init: false,
         test_assert_regions: Vec::new(),
+        entry_assume_regions: Vec::new(),
         span: Span::new(0, 0),
         decl_line: 1,
     }

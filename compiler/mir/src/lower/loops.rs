@@ -19,8 +19,8 @@ impl FnBuilder<'_, '_> {
         hir_fn: &HirFn,
     ) {
         match kind {
-            HirForKind::Infinite => self.lower_infinite_loop(body, hir_fn),
-            HirForKind::While(cond_expr) => self.lower_while_loop(cond_expr, body, hir_fn),
+            HirForKind::Infinite => self.lower_infinite_loop(body, span, hir_fn),
+            HirForKind::While(cond_expr) => self.lower_while_loop(cond_expr, body, span, hir_fn),
             HirForKind::ForRange {
                 binding,
                 start,
@@ -32,52 +32,98 @@ impl FnBuilder<'_, '_> {
                 mutable,
                 iter,
             } => self.lower_for_each(*binding, *mutable, iter, body, span, hir_fn),
+            HirForKind::ForCursor {
+                binding,
+                iter,
+                start_fn,
+                next_fn,
+                elem_ty,
+            } => self.lower_for_cursor(
+                *binding, iter, *start_fn, *next_fn, elem_ty, body, span, hir_fn,
+            ),
         }
     }
 
-    fn lower_infinite_loop(&mut self, body: &HirBlock, hir_fn: &HirFn) {
+    fn lower_infinite_loop(&mut self, body: &HirBlock, span: Span, hir_fn: &HirFn) {
+        let term_plan = self
+            .should_check_termination()
+            .then(|| self.plan_loop_termination(None, body, span, hir_fn));
         let header_bb = self.new_block();
         let exit_bb = self.new_block();
         self.terminate(Terminator::Goto(header_bb));
 
         self.switch_to(header_bb);
+        if let Some(ref plan) = term_plan {
+            self.capture_loop_term_saved(plan);
+        }
         self.loop_stack.push(LoopTargets {
             break_bb: exit_bb,
             continue_bb: header_bb,
             defer_scope_depth: self.defer_scopes.len(),
+            term_plan: term_plan.clone(),
         });
         self.lower_loop_body_with_invariants(body, header_bb, hir_fn);
         self.loop_stack.pop();
         if !self.terminated {
-            self.terminate(Terminator::Goto(header_bb));
+            if let Some(ref plan) = term_plan {
+                self.emit_loop_term_check(plan);
+            }
+            if !self.terminated {
+                self.terminate(Terminator::Goto(header_bb));
+            }
         }
 
         self.switch_to(exit_bb);
     }
 
-    fn lower_while_loop(&mut self, cond_expr: &HirExpr, body: &HirBlock, hir_fn: &HirFn) {
+    fn lower_while_loop(
+        &mut self,
+        cond_expr: &HirExpr,
+        body: &HirBlock,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
         self.premark_loop_struct_writes(Some(cond_expr), body);
+        let term_plan = self
+            .should_check_termination()
+            .then(|| self.plan_loop_termination(Some(cond_expr), body, span, hir_fn));
         let header_bb = self.new_block();
         let body_bb = self.new_block();
         let exit_bb = self.new_block();
         self.terminate(Terminator::Goto(header_bb));
 
         self.switch_to(header_bb);
+        if let Some(ref plan) = term_plan
+            && plan.capture_before_cond
+        {
+            self.capture_loop_term_saved(plan);
+        }
         self.current_line = self.line_index.line_of(cond_expr.span.start);
         let cond_out = self.lower_cond_branch(cond_expr, body_bb, exit_bb, hir_fn);
 
         if cond_out.reaches_true {
             self.switch_to(body_bb);
             self.dirty_structs = cond_out.true_dirty;
+            if let Some(ref plan) = term_plan
+                && !plan.capture_before_cond
+            {
+                self.capture_loop_term_saved(plan);
+            }
             self.loop_stack.push(LoopTargets {
                 break_bb: exit_bb,
                 continue_bb: header_bb,
                 defer_scope_depth: self.defer_scopes.len(),
+                term_plan: term_plan.clone(),
             });
             self.lower_loop_body_with_invariants(body, header_bb, hir_fn);
             self.loop_stack.pop();
             if !self.terminated {
-                self.terminate(Terminator::Goto(header_bb));
+                if let Some(ref plan) = term_plan {
+                    self.emit_loop_term_check(plan);
+                }
+                if !self.terminated {
+                    self.terminate(Terminator::Goto(header_bb));
+                }
             }
         }
 
@@ -150,6 +196,7 @@ impl FnBuilder<'_, '_> {
             break_bb: exit_bb,
             continue_bb: step_bb,
             defer_scope_depth: self.defer_scopes.len(),
+            term_plan: None,
         });
         self.lower_loop_body_with_invariants(body, header_bb, hir_fn);
         self.loop_stack.pop();
@@ -210,6 +257,104 @@ impl FnBuilder<'_, '_> {
         self.terminate(Terminator::Goto(header_bb));
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn lower_for_cursor(
+        &mut self,
+        binding: LocalId,
+        iter: &HirExpr,
+        start_fn: proto_sema::FnId,
+        next_fn: proto_sema::FnId,
+        elem_ty: &proto_sema::Type,
+        body: &HirBlock,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        let iter_place = self.lower_as_addressable_place(iter, hir_fn);
+        let cursor_ty = iter_place.ty.clone();
+        let mir_elem_ty = self.lower_ty(elem_ty);
+        let opt_ty = MirType::Option(Box::new(mir_elem_ty.clone()));
+        let int_ty = MirType::Int(IntKind::Int);
+        let line = self.line_index.line_of(span.start);
+
+        let cur_id = self.alloc_temp(cursor_ty.clone());
+        self.emit(MirStmt::Call {
+            dest: Some(Place::local(cur_id, cursor_ty.clone())),
+            callee: start_fn,
+            args: vec![Operand::Copy(iter_place)],
+            arg_spans: vec![iter.span],
+            span,
+            line,
+        });
+
+        let opt_id = self.alloc_temp(opt_ty.clone());
+        let bind_id = self.alloc_for_each_binding(binding, false, &mir_elem_ty, hir_fn);
+
+        let header_bb = self.new_block();
+        let body_bb = self.new_block();
+        let exit_bb = self.new_block();
+        self.terminate(Terminator::Goto(header_bb));
+
+        self.switch_to(header_bb);
+        self.emit(MirStmt::Call {
+            dest: Some(Place::local(opt_id, opt_ty.clone())),
+            callee: next_fn,
+            args: vec![Operand::AddrOf(Place::local(cur_id, cursor_ty))],
+            arg_spans: vec![span],
+            span,
+            line,
+        });
+        let tag_id = self.alloc_temp(int_ty.clone());
+        self.emit_assign(
+            Place::local(tag_id, int_ty.clone()),
+            Rvalue::ReadTag(Place::local(opt_id, opt_ty.clone())),
+        );
+        let is_some_id = self.alloc_temp(MirType::Bool);
+        self.emit_assign(
+            Place::local(is_some_id, MirType::Bool),
+            Rvalue::Binary {
+                op: BinaryOp::NotEq,
+                lhs: Operand::Copy(Place::local(tag_id, int_ty.clone())),
+                rhs: Operand::ConstInt(0, IntKind::Int),
+                operand_ty: int_ty,
+                result_ty: MirType::Bool,
+            },
+        );
+        self.terminate(Terminator::Branch {
+            cond: Operand::Copy(Place::local(is_some_id, MirType::Bool)),
+            then_bb: body_bb,
+            else_bb: exit_bb,
+            line,
+        });
+
+        self.switch_to(body_bb);
+        if let Some(bid) = bind_id {
+            let move_out = !mir_elem_ty.is_copy(self.structs, self.enums);
+            self.emit_assign(
+                Place::local(bid, mir_elem_ty),
+                Rvalue::ReadPayload {
+                    place: Place::local(opt_id, opt_ty),
+                    kind: crate::ir::PayloadKind::OptionSome,
+                    field_idx: 0,
+                    move_out,
+                },
+            );
+        }
+
+        self.loop_stack.push(LoopTargets {
+            break_bb: exit_bb,
+            continue_bb: header_bb,
+            defer_scope_depth: self.defer_scopes.len(),
+            term_plan: None,
+        });
+        self.lower_loop_body_with_invariants(body, header_bb, hir_fn);
+        self.loop_stack.pop();
+        if !self.terminated {
+            self.terminate(Terminator::Goto(header_bb));
+        }
+
+        self.switch_to(exit_bb);
+    }
+
     fn lower_for_each(
         &mut self,
         binding: LocalId,
@@ -220,9 +365,6 @@ impl FnBuilder<'_, '_> {
         hir_fn: &HirFn,
     ) {
         let iter_place = self.lower_as_addressable_place(iter, hir_fn);
-        if mutable {
-            self.emit_ref_cow_if_needed(&iter_place);
-        }
         let extra_view_targets = if matches!(iter_place.base, PlaceBase::Local(id) if self.locals[id.0].is_temp)
             || matches!(iter_place.ty, MirType::View { .. })
         {
@@ -230,6 +372,7 @@ impl FnBuilder<'_, '_> {
         } else {
             Vec::new()
         };
+        let iter_is_dirty = self.place_touches_dirty(&iter_place);
         let (container, len_container, elem_ty) = for_each_container_info(&iter_place.ty);
 
         let int_ty = MirType::Int(IntKind::Int);
@@ -286,7 +429,7 @@ impl FnBuilder<'_, '_> {
                 mutable,
                 span,
             );
-            if let Some(erule) = self.expr_elem_rule(iter, hir_fn) {
+            if !iter_is_dirty && let Some(erule) = self.expr_elem_rule(iter, hir_fn) {
                 let ep = if mutable {
                     Place::deref(bid, elem_ty.clone())
                 } else {
@@ -300,6 +443,7 @@ impl FnBuilder<'_, '_> {
             break_bb: exit_bb,
             continue_bb: step_bb,
             defer_scope_depth: self.defer_scopes.len(),
+            term_plan: None,
         });
         self.lower_loop_body_with_invariants(body, header_bb, hir_fn);
         self.loop_stack.pop();
@@ -344,8 +488,10 @@ impl FnBuilder<'_, '_> {
         self.switch_to(exit_bb);
         for lid in extra_for_loans.into_iter().rev() {
             self.emit(MirStmt::LoanEnd(lid));
+            self.release_active_mut_loan(lid);
         }
         self.emit(MirStmt::LoanEnd(for_loan_id));
+        self.release_active_mut_loan(for_loan_id);
     }
 
     fn emit_idx_lt_branch(
@@ -405,6 +551,7 @@ impl FnBuilder<'_, '_> {
         } else {
             self.locals[id.0].is_borrowed = true;
         }
+        self.locals[id.0].decl_depth = self.current_scope_depth().saturating_add(1);
         self.hir_local_map.insert(binding, (id, mutable));
         Some(id)
     }

@@ -15,7 +15,7 @@ use super::super::FnBuilder;
 use super::super::builder::DirtyFields;
 
 impl FnBuilder<'_, '_> {
-    fn resolve_with_mut_place(&self, place: &Place) -> Place {
+    pub(in crate::lower) fn resolve_with_mut_place(&self, place: &Place) -> Place {
         if let PlaceBase::Deref(id) = place.base
             && let Some(target) = self.with_mut_targets.get(&id)
         {
@@ -83,6 +83,41 @@ impl FnBuilder<'_, '_> {
         }
     }
 
+    /// If `place` directly writes a field with a value rule on a struct behind an indirect
+    /// projection (`Index`, `RefDeref`, `Global`, or indirect `with mut`/`for mut` pointer),
+    /// returns `(struct_id, enclosing_struct_place, field_idx)`.
+    pub(in crate::lower) fn indirect_ruled_field_target(
+        &self,
+        place: &Place,
+    ) -> Option<(StructId, Place, usize)> {
+        let (last, prefix) = place.projections.split_last()?;
+        let Projection::Field {
+            struct_id,
+            field_idx,
+            ..
+        } = last
+        else {
+            return None;
+        };
+        let behind_indirect = self.place_base_is_indirect(place.base)
+            || prefix
+                .iter()
+                .any(|p| matches!(p, Projection::Index { .. } | Projection::RefDeref { .. }));
+        if !behind_indirect {
+            return None;
+        }
+        let sdef = self.hir_mod.structs.get(struct_id.0)?;
+        if !sdef.has_rules || sdef.fields.get(*field_idx)?.rule.is_none() {
+            return None;
+        }
+        let struct_place = Place {
+            base: place.base,
+            projections: prefix.to_vec(),
+            ty: MirType::Struct(*struct_id),
+        };
+        Some((*struct_id, struct_place, *field_idx))
+    }
+
     /// Records a write to `place` for `CNT-06` struct rules:
     /// - Writes to a ruled struct behind an index, `ref`, `for mut` container pointer, or global
     ///   are checked immediately (incrementally for the mutated field) through `place` itself
@@ -92,6 +127,16 @@ impl FnBuilder<'_, '_> {
     pub(in crate::lower) fn mark_place_write_for_structs(
         &mut self,
         place: &Place,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        self.mark_place_write_for_structs_inner(place, false, span, hir_fn);
+    }
+
+    pub(in crate::lower) fn mark_place_write_for_structs_inner(
+        &mut self,
+        place: &Place,
+        skip_inner_field_rule: bool,
         span: Span,
         hir_fn: &HirFn,
     ) {
@@ -149,11 +194,20 @@ impl FnBuilder<'_, '_> {
         }
 
         // Check container/ref/global struct writes immediately, innermost struct first.
-        for (sid, splace, f_idx) in immediate_checks.into_iter().rev() {
+        for (rev_idx, (sid, splace, f_idx)) in immediate_checks.into_iter().rev().enumerate() {
             if self.terminated {
                 break;
             }
-            self.emit_struct_checks_for_place(sid, &splace, Some(&[f_idx]), None, span, hir_fn);
+            let skip = (rev_idx == 0 && skip_inner_field_rule).then_some(f_idx);
+            self.emit_struct_checks_for_place_inner(
+                sid,
+                &splace,
+                Some(&[f_idx]),
+                skip,
+                None,
+                span,
+                hir_fn,
+            );
         }
     }
 
@@ -163,6 +217,7 @@ impl FnBuilder<'_, '_> {
         prefix: Vec<usize>,
         field_idx: usize,
     ) {
+        self.invalidate_imm_reads_for_root_prefix(root, &prefix);
         self.dirty_structs
             .entry((root, prefix))
             .and_modify(|d| d.merge(&DirtyFields::Fields(vec![field_idx])))
@@ -174,7 +229,47 @@ impl FnBuilder<'_, '_> {
         root: MirLocalId,
         prefix: Vec<usize>,
     ) {
+        self.invalidate_imm_reads_for_root_prefix(root, &prefix);
         self.dirty_structs.insert((root, prefix), DirtyFields::All);
+    }
+
+    /// Returns `true` if `place`, any enclosing struct of it, or any field inside it is dirty
+    /// under `CNT-06`.
+    pub(in crate::lower) fn place_touches_dirty(&self, place: &Place) -> bool {
+        if self.dirty_structs.is_empty() {
+            return false;
+        }
+        let resolved = self.resolve_with_mut_place(place);
+        let Some((root, p_fields)) = place_root_and_leading_fields(&resolved) else {
+            return false;
+        };
+        self.dirty_structs.keys().any(|(r, dirty_prefix)| {
+            *r == root
+                && (dirty_prefix.starts_with(&p_fields) || p_fields.starts_with(dirty_prefix))
+        })
+    }
+
+    /// Returns `true` if two places share a root local and one's leading field chain is a prefix
+    /// of the other's.
+    pub(in crate::lower) fn places_overlap(&self, a: &Place, b: &Place) -> bool {
+        let ra = self.resolve_with_mut_place(a);
+        let rb = self.resolve_with_mut_place(b);
+        let Some((root_a, fields_a)) = place_root_and_leading_fields(&ra) else {
+            return false;
+        };
+        let Some((root_b, fields_b)) = place_root_and_leading_fields(&rb) else {
+            return false;
+        };
+        root_a == root_b && (fields_a.starts_with(&fields_b) || fields_b.starts_with(&fields_a))
+    }
+
+    /// Returns `true` if `place`, any enclosing struct of it, or any field/element inside it
+    /// has an active mutable loan (`with mut`, `for mut`, `mut` view slice, `make_mut`, or `mut`
+    /// closure capture).
+    pub(in crate::lower) fn place_is_mutably_lent(&self, place: &Place) -> bool {
+        self.active_mut_loans
+            .iter()
+            .any(|(_, target)| self.places_overlap(place, target))
     }
 
     /// Clears dirty entries at or under `place` when `place` is wholesale overwritten by a valid value.
@@ -271,6 +366,41 @@ impl FnBuilder<'_, '_> {
                 break;
             }
             self.emit_dirty_entry_check(root, &prefix, &dirty, hir_fn.span, hir_fn);
+        }
+    }
+
+    /// Checks any dirty structs inside a `with mut s := r.make_mut()` block on a non-trap exit (`CNT-06`).
+    pub(in crate::lower) fn emit_with_make_mut_exit_struct_checks(
+        &mut self,
+        local: MirLocalId,
+        end_span: Span,
+        hir_fn: &HirFn,
+    ) {
+        if self.dirty_structs.is_empty() {
+            return;
+        }
+        let mut entries: Vec<((MirLocalId, Vec<usize>), DirtyFields)> = self
+            .dirty_structs
+            .iter()
+            .filter(|((r, _), _)| *r == local)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        entries.sort_by(|a, b| {
+            b.0.1
+                .len()
+                .cmp(&a.0.1.len())
+                .then_with(|| a.0.1.cmp(&b.0.1))
+        });
+        let check_span = if self.current_span.end > self.current_span.start {
+            self.current_span
+        } else {
+            end_span
+        };
+        for ((root, prefix), dirty) in entries {
+            if self.terminated {
+                break;
+            }
+            self.emit_dirty_entry_check(root, &prefix, &dirty, check_span, hir_fn);
         }
     }
 
@@ -416,6 +546,8 @@ impl FnBuilder<'_, '_> {
                         | HirMethod::ListTruncate
                         | HirMethod::ListReserve
                         | HirMethod::ListTryReserve
+                        | HirMethod::RefMakeMut
+                        | HirMethod::RefTryMakeMut
                         | HirMethod::User(_)
                 );
                 if mutates {
@@ -534,7 +666,7 @@ impl FnBuilder<'_, '_> {
         // `mut` call argument or `mut self` method receiver is checked at callee exit,
         // so it returns whole and only enclosing ancestor structs (above) can be dirty.
         // C-interop (C7 / CFI-05): extern/C callees skip proto's exit checks, so when
-        // C calls are implemented (M7), whole-struct `mut` arguments to extern/C callees
+        // C calls are implemented (M8), whole-struct `mut` arguments to extern/C callees
         // must pass `mark_target_self = true` (stay dirty) and be re-checked on return.
         if mark_target_self
             && !hit_indirect
@@ -557,6 +689,23 @@ fn place_root_and_field_prefix(place: &Place) -> Option<(MirLocalId, Vec<usize>)
         match p {
             Projection::Field { field_idx, .. } => prefix.push(*field_idx),
             Projection::Index { .. } | Projection::RefDeref { .. } => return None,
+        }
+    }
+    Some((root, prefix))
+}
+
+pub(in crate::lower) fn place_root_and_leading_fields(
+    place: &Place,
+) -> Option<(MirLocalId, Vec<usize>)> {
+    let root = match place.base {
+        PlaceBase::Local(id) | PlaceBase::Deref(id) => id,
+        PlaceBase::Global(_) => return None,
+    };
+    let mut prefix = Vec::new();
+    for p in &place.projections {
+        match p {
+            Projection::Field { field_idx, .. } => prefix.push(*field_idx),
+            Projection::Index { .. } | Projection::RefDeref { .. } => break,
         }
     }
     Some((root, prefix))

@@ -337,11 +337,10 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Ensures `[..]T`, `ref T`, `weak T`, `Lock[T]`, `enum`, and `[N]T` in struct/enum definitions
-    /// never hold views (including view structs) or capabilities (`TYP-09`, `TYP-10`, `TYP-19`).
+    /// Ensures `ref T`, `weak T`, `Lock[T]` never hold views, and containers never hold
+    /// capabilities (`TYP-09`, `TYP-10`, `TYP-19`).
     pub(super) fn check_storable_container_fields(&mut self) {
         let mut checks: Vec<(Span, Type)> = Vec::new();
-        let mut enum_view_checks: Vec<(Span, Type)> = Vec::new();
         for s in &self.struct_defs {
             for f in &s.fields {
                 checks.push((f.span, f.ty.clone()));
@@ -351,24 +350,11 @@ impl<'a> Checker<'a> {
             for v in &e.variants {
                 for f in &v.fields {
                     checks.push((f.span, f.ty.clone()));
-                    enum_view_checks.push((f.span, f.ty.clone()));
                 }
             }
         }
         for (span, ty) in checks {
             self.check_type_container_rules(&ty, span);
-        }
-        for (span, ty) in enum_view_checks {
-            if is_view_type(&ty, &self.struct_defs, &self.enum_defs, &self.distinct_defs) {
-                let name = self.type_name(&ty);
-                self.errors.push(
-                    SemaError::new(
-                        format!("enum variant cannot store view type `{name}`"),
-                        span,
-                    )
-                    .with_fix("use an owned type instead of a view, or use `Option[[]T]`"),
-                );
-            }
         }
     }
 
@@ -472,24 +458,60 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Returns true if `ty` contains any `weak T` handle (`TYP-10`: `clone_in` / `try_clone_in`
+    /// cannot copy `weak` handles into another allocator).
+    pub(super) fn type_contains_weak(&self, ty: &Type) -> bool {
+        let mut visiting = HashSet::new();
+        self.type_contains_weak_inner(ty, &mut visiting)
+    }
+
+    fn type_contains_weak_inner(&self, ty: &Type, visiting: &mut HashSet<TypeOwner>) -> bool {
+        match ty.peel_alias() {
+            Type::Weak(_) => true,
+            Type::Ref(inner)
+            | Type::List(inner)
+            | Type::Array { elem: inner, .. }
+            | Type::Option(inner)
+            | Type::View(inner)
+            | Type::Lock(inner)
+            | Type::Atomic(inner) => self.type_contains_weak_inner(inner, visiting),
+            Type::Result { ok, err } => {
+                self.type_contains_weak_inner(ok, visiting)
+                    || self.type_contains_weak_inner(err, visiting)
+            }
+            Type::Struct(sid) => {
+                if !visiting.insert(TypeOwner::Struct(*sid)) {
+                    return false;
+                }
+                self.struct_defs[sid.0]
+                    .fields
+                    .iter()
+                    .any(|f| self.type_contains_weak_inner(&f.ty, visiting))
+            }
+            Type::Enum(eid) => {
+                if !visiting.insert(TypeOwner::Enum(*eid)) {
+                    return false;
+                }
+                self.enum_defs[eid.0].variants.iter().any(|v| {
+                    v.fields
+                        .iter()
+                        .any(|f| self.type_contains_weak_inner(&f.ty, visiting))
+                })
+            }
+            Type::Distinct(did) => {
+                if !visiting.insert(TypeOwner::Distinct(*did)) {
+                    return false;
+                }
+                self.type_contains_weak_inner(&self.distinct_defs[did.0].repr_ty, visiting)
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn check_type_container_rules(&mut self, ty: &Type, span: Span) {
         match ty.peel_alias() {
             Type::List(inner) => {
-                if is_view_type(
-                    inner,
-                    &self.struct_defs,
-                    &self.enum_defs,
-                    &self.distinct_defs,
-                ) {
-                    let name = self.type_name(inner);
-                    self.errors.push(
-                        SemaError::new(
-                            format!("list `[..]{name}` cannot store view type `{name}`"),
-                            span,
-                        )
-                        .with_fix("use an owned type instead of a view"),
-                    );
-                } else if contains_capability(
+                if contains_capability(
                     inner,
                     &self.struct_defs,
                     &self.enum_defs,
@@ -535,20 +557,7 @@ impl<'a> Checker<'a> {
                 }
             }
             Type::Array { elem, .. } => {
-                if is_view_type(
-                    elem,
-                    &self.struct_defs,
-                    &self.enum_defs,
-                    &self.distinct_defs,
-                ) {
-                    let name = self.type_name(elem);
-                    self.errors.push(
-                        SemaError::new(format!("array cannot store view type `{name}`"), span)
-                            .with_fix("use an owned type instead of a view"),
-                    );
-                } else {
-                    self.check_type_container_rules(elem, span);
-                }
+                self.check_type_container_rules(elem, span);
             }
             Type::View(elem) | Type::Option(elem) => {
                 self.check_type_container_rules(elem, span);

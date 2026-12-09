@@ -1,0 +1,26 @@
+// spec: TYP-09
+// expect: 20:99
+fn opt_slice(buf: []int) -> Option[[]int] {
+    if buf.len >= 2 {
+        return Some(buf[1..2])
+    }
+    return None
+}
+
+fn main() {
+    mut arr := [10, 20, 30]
+    ro := opt_slice(arr)
+    mut a := 0
+    switch ro {
+        case Some(v):
+            a = v[0]
+        case None:
+    }
+    mut mo := Some(arr[0..2])
+    switch mo {
+        case Some(v):
+            v[1] = 99
+        case None:
+    }
+    print("{a}:{arr[1]}")
+}

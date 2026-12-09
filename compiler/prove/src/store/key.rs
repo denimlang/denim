@@ -22,11 +22,20 @@ pub fn compute_fn_key(
     functions: &[MirFn],
     entry_fn: Option<FnId>,
     linear_sums: &BTreeMap<usize, LinearSummary>,
+    const_specs: &[Vec<(usize, i128)>],
     prover_version: &str,
 ) -> String {
     let mut ctx = KeyBuilder::new(mir, prover_version);
     ctx.h.write_u8(0); // single function key
     ctx.hash_fn_body(func, entry_fn == Some(func.id));
+    ctx.h.write_usize(const_specs.len());
+    for spec in const_specs {
+        ctx.h.write_usize(spec.len());
+        for &(pidx, val) in spec {
+            ctx.h.write_usize(pidx);
+            ctx.h.write_i128(val);
+        }
+    }
     ctx.hash_referenced_items(functions, &[], linear_sums);
     ctx.h.finish_hex()
 }
@@ -570,6 +579,7 @@ impl<'a> KeyBuilder<'a> {
             }
             IndexContainer::View => self.h.write_u8(1),
             IndexContainer::List => self.h.write_u8(2),
+            IndexContainer::String => self.h.write_u8(3),
         }
     }
 
@@ -926,22 +936,19 @@ impl<'a> KeyBuilder<'a> {
                 self.hash_operand(value);
                 self.note_enum(*err_enum);
             }
-            Rvalue::CloneIn { place, ty, alloc } => {
+            Rvalue::CloneIn { place, ty } => {
                 self.h.write_u8(30);
                 self.hash_place(place);
                 self.hash_type(ty);
-                self.hash_operand(alloc);
             }
             Rvalue::TryCloneIn {
                 place,
                 ty,
-                alloc,
                 err_enum,
             } => {
                 self.h.write_u8(31);
                 self.hash_place(place);
                 self.hash_type(ty);
-                self.hash_operand(alloc);
                 self.note_enum(*err_enum);
             }
             Rvalue::RefNew { inner_ty, value }
@@ -966,6 +973,16 @@ impl<'a> KeyBuilder<'a> {
                 self.hash_operand(value);
                 self.note_enum(*err_enum);
             }
+            Rvalue::RefTryMakeMut {
+                place,
+                inner_ty,
+                err_enum,
+            } => {
+                self.h.write_u8(50);
+                self.hash_place(place);
+                self.hash_type(inner_ty);
+                self.note_enum(*err_enum);
+            }
             _ => self.hash_rvalue_runtime(rv),
         }
     }
@@ -974,6 +991,7 @@ impl<'a> KeyBuilder<'a> {
         match rv {
             Rvalue::RefClone { place, inner_ty }
             | Rvalue::RefGet { place, inner_ty }
+            | Rvalue::RefMakeMut { place, inner_ty }
             | Rvalue::WeakNew { place, inner_ty }
             | Rvalue::WeakUpgrade { place, inner_ty }
             | Rvalue::WeakClone { place, inner_ty }
@@ -986,6 +1004,7 @@ impl<'a> KeyBuilder<'a> {
                     Rvalue::WeakUpgrade { .. } => 39,
                     Rvalue::WeakClone { .. } => 40,
                     Rvalue::AtomicLoad { .. } => 41,
+                    Rvalue::RefMakeMut { .. } => 49,
                     _ => 42,
                 };
                 self.h.write_u8(tag);
@@ -1051,17 +1070,31 @@ impl<'a> KeyBuilder<'a> {
             }
             Rvalue::Format { kind, parts } => {
                 self.h.write_u8(48);
-                match kind {
-                    FormatKind::String => self.h.write_u8(0),
-                    FormatKind::StreamWrite { stream, ret_ty } => {
-                        self.h.write_u8(1);
-                        self.hash_operand(stream);
-                        self.hash_type(ret_ty);
-                    }
-                }
+                self.hash_format_kind(kind);
                 self.hash_print_parts(parts);
             }
             _ => unreachable!("handled in hash_rvalue / hash_rvalue_rest"),
+        }
+    }
+
+    fn hash_format_kind(&mut self, kind: &FormatKind) {
+        match kind {
+            FormatKind::String => self.h.write_u8(0),
+            FormatKind::StreamWrite { stream, ret_ty } => {
+                self.h.write_u8(1);
+                self.hash_operand(stream);
+                self.hash_type(ret_ty);
+            }
+            FormatKind::BuilderWrite {
+                builder,
+                fallible,
+                ret_ty,
+            } => {
+                self.h.write_u8(2);
+                self.hash_operand(builder);
+                self.h.write_bool(*fallible);
+                self.hash_type(ret_ty);
+            }
         }
     }
 
@@ -1268,17 +1301,8 @@ impl<'a> KeyBuilder<'a> {
                 self.hash_type(elem_ty);
                 self.hash_operand(value);
             }
-            MirStmt::ListClear { place, elem_ty, .. }
-            | MirStmt::RefCow {
-                place,
-                inner_ty: elem_ty,
-            } => {
-                let tag = if matches!(stmt, MirStmt::ListClear { .. }) {
-                    7
-                } else {
-                    8
-                };
-                self.h.write_u8(tag);
+            MirStmt::ListClear { place, elem_ty, .. } => {
+                self.h.write_u8(7);
                 self.hash_place(place);
                 self.hash_type(elem_ty);
             }

@@ -1,0 +1,14 @@
+// spec: TYP-05
+// error-line: 9
+// error-contains: cannot return a view borrowing local `local`
+
+use std.path
+
+fn bad() -> string {
+    local := "a/b/c.txt".clone()
+    return path.of(local).parent().str()
+}
+
+fn main() {
+    print(bad())
+}

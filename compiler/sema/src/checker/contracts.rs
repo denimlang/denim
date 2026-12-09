@@ -506,12 +506,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Pass 4 helper: marks struct invariants whose condition transitively calls a looping
-    /// function so runtime build counts report `(N walk a list)` (`CNT-06`).
-    pub(super) fn compute_struct_invariant_walks_list(&mut self, functions: &[HirFn]) {
+    /// Pass 4 helper: marks looping functions and struct invariants whose condition transitively
+    /// calls a looping function so runtime build counts report `(N walk a list)` (`CNT-06`).
+    pub(super) fn compute_struct_invariant_walks_list(&mut self, functions: &mut [HirFn]) {
         let mut has_loop: HashSet<FnId> = HashSet::new();
         let mut call_graph: HashMap<FnId, Vec<FnId>> = HashMap::new();
-        for f in functions {
+        for f in functions.iter() {
             let mut direct_loop = false;
             let mut callees = Vec::new();
             collect_loops_and_calls(&f.body, &mut direct_loop, &mut callees);
@@ -531,6 +531,9 @@ impl<'a> Checker<'a> {
             if !changed {
                 break;
             }
+        }
+        for f in functions.iter_mut() {
+            f.has_loop = has_loop.contains(&f.id);
         }
         for s in &mut self.struct_defs {
             for inv in &mut s.invariants {
@@ -605,6 +608,10 @@ impl<'a> Checker<'a> {
                 elem_rule.as_deref().cloned()
             }
             HirExprKind::Local(lid) => ctx.locals.get(lid.0).and_then(|l| l.elem_rule.clone()),
+            HirExprKind::Const(cid) => self
+                .const_infos
+                .get(cid.0)
+                .and_then(|c| c.elem_rule.clone()),
             HirExprKind::Field {
                 object,
                 field: HirField::StructField(field_idx),

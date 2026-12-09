@@ -70,7 +70,7 @@ impl<'a> Checker<'a> {
         match owner {
             TypeOwner::Struct(sid) => s_state[sid.0] = EvalState::Visiting,
             TypeOwner::Enum(eid) => e_state[eid.0] = EvalState::Visiting,
-            TypeOwner::Distinct(_) => return,
+            TypeOwner::Distinct(_) | TypeOwner::BuiltinString | TypeOwner::BuiltinBytes => return,
         }
 
         let member_types: Vec<(Span, Type)> = match owner {
@@ -84,7 +84,9 @@ impl<'a> Checker<'a> {
                 .iter()
                 .flat_map(|v| v.fields.iter().map(|f| (f.span, f.ty.clone())))
                 .collect(),
-            TypeOwner::Distinct(_) => Vec::new(),
+            TypeOwner::Distinct(_) | TypeOwner::BuiltinString | TypeOwner::BuiltinBytes => {
+                Vec::new()
+            }
         };
 
         for (span, ty) in member_types {
@@ -94,7 +96,9 @@ impl<'a> Checker<'a> {
                 let dep_state = match dep {
                     TypeOwner::Struct(sid) => s_state[sid.0],
                     TypeOwner::Enum(eid) => e_state[eid.0],
-                    TypeOwner::Distinct(_) => EvalState::Done,
+                    TypeOwner::Distinct(_) | TypeOwner::BuiltinString | TypeOwner::BuiltinBytes => {
+                        EvalState::Done
+                    }
                 };
                 match dep_state {
                     EvalState::Visiting => {
@@ -107,6 +111,8 @@ impl<'a> Checker<'a> {
                                 TypeOwner::Distinct(did) => {
                                     ("type", self.distinct_names[did.0].clone())
                                 }
+                                TypeOwner::BuiltinString => ("type", "string".to_string()),
+                                TypeOwner::BuiltinBytes => ("type", "[]u8".to_string()),
                             };
                             self.errors.push(
                                 SemaError::new(
@@ -132,7 +138,7 @@ impl<'a> Checker<'a> {
         match owner {
             TypeOwner::Struct(sid) => s_state[sid.0] = EvalState::Done,
             TypeOwner::Enum(eid) => e_state[eid.0] = EvalState::Done,
-            TypeOwner::Distinct(_) => {}
+            TypeOwner::Distinct(_) | TypeOwner::BuiltinString | TypeOwner::BuiltinBytes => {}
         }
     }
 
@@ -196,6 +202,8 @@ impl<'a> Checker<'a> {
                         TypeOwner::Struct(sid) => self.struct_names[sid.0].clone(),
                         TypeOwner::Enum(eid) => self.enum_names[eid.0].clone(),
                         TypeOwner::Distinct(did) => self.distinct_names[did.0].clone(),
+                        TypeOwner::BuiltinString => "string".to_string(),
+                        TypeOwner::BuiltinBytes => "[]u8".to_string(),
                     };
                     self.errors.push(
                         SemaError::new(

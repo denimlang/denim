@@ -2,7 +2,7 @@
 
 use crate::{DiagnosticKind, SemaError, Span, render_error};
 
-use super::{check_ok, check_single_error};
+use super::{check_ok, check_single_error, check_single_hint};
 
 #[test]
 fn sema_hints_render_as_hint_and_never_warning() {
@@ -28,6 +28,83 @@ fn sema_hints_render_as_hint_and_never_warning() {
         "must never emit `warning:` or `help:`:\n{rendered}"
     );
     assert!(rendered.contains("  hint: write `-> int in 0..=t.len` so callers can use it"));
+}
+
+#[test]
+fn std_hints_suppressed_and_std_spans_name_std_file() {
+    let user_src = "\
+use std.io
+
+fn main() -> Result[void, io.Error] {
+    mut buf := [8]u8{}
+    _ := io.stdin().read(mut buf)?
+    return Ok()
+}
+";
+    let mut sm = proto_syntax::SourceMap::single("echo.pk", user_src);
+    let io_offset = sm.push_file(crate::StdPkg::Io.file_name(), crate::StdPkg::Io.source());
+    let parsed = proto_syntax::parse_with_offset(user_src, 0);
+    assert!(parsed.errors.is_empty());
+    let pkg = crate::PackageInput {
+        name: None,
+        is_root: true,
+        allowed: crate::AllowedCaps::all(),
+        dep_alias: None,
+        dep_path: None,
+        manifest_path: None,
+        dep_line: None,
+        deps: std::collections::HashMap::new(),
+        test_deps: std::collections::HashMap::new(),
+        files: vec![parsed.file],
+    };
+    let res = crate::check_workspace_with_options(
+        sm.combined(),
+        &[pkg],
+        crate::WorkspaceOptions {
+            oom_error: false,
+            is_test_build: false,
+            std_offsets: vec![(crate::StdPkg::Io, io_offset)],
+        },
+    );
+    assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
+    assert!(
+        res.hints.is_empty(),
+        "hints from std code must never be emitted: {:?}",
+        res.hints
+    );
+
+    let read_fn = res
+        .module
+        .functions
+        .iter()
+        .find(|f| f.pkg.as_deref() == Some("std_io") && f.name.ends_with("read"))
+        .expect("Stream.read lowered in HIR");
+    let assert_stmt = read_fn
+        .body
+        .stmts
+        .iter()
+        .find(|s| matches!(s.kind, crate::hir::HirStmtKind::Assert { .. }))
+        .expect("assert in Stream.read");
+    assert!(
+        assert_stmt.span.start >= io_offset,
+        "std span {:?} must start at or after io_offset {io_offset}",
+        assert_stmt.span
+    );
+
+    let diag = proto_syntax::SyntaxError::new("std diagnostic", assert_stmt.span);
+    let rendered = sm.render_errors(std::slice::from_ref(&diag), false);
+    assert!(
+        rendered.contains("std/io/io.pk:20:9:")
+            && rendered.contains("assert(n >= 0 && n <= len)")
+            && !rendered.contains("echo.pk"),
+        "expected std file name and source line:\n{rendered}"
+    );
+    let rendered_override =
+        sm.render_errors_with_override(std::slice::from_ref(&diag), Some("echo.pk"), false);
+    assert!(
+        rendered_override.contains("std/io/io.pk:20:9:") && !rendered_override.contains("echo.pk"),
+        "first-entry override must not relabel std files:\n{rendered_override}"
+    );
 }
 
 #[test]
@@ -362,9 +439,11 @@ fn shape_area(o: Option[Shape]) -> int {
         "{missing_ret}"
     );
 
-    let leading_under = check_single_error("fn main() {\n    x := 1\n    _test := x\n}\n");
+    let leading_under = check_single_hint("fn main() {\n    x := 1\n    _test := x\n}\n");
     assert!(
-        leading_under.contains("only `_` discards; a leading `_` is part of the name"),
+        leading_under.contains("hint: unused local variable `_test`")
+            && leading_under.contains("fix │ _ := x")
+            && leading_under.contains("only `_` discards; a leading `_` is part of the name"),
         "{leading_under}"
     );
 

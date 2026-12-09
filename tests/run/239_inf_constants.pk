@@ -1,0 +1,45 @@
+// Item 19 (CHK-12, inflate.md): plain integer const-table min/max bounds (obligations 29, 31, 43).
+// expect: 18 1 5 13
+
+const LEN_EXTRA: [29]u8 = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+]
+
+const DIST_BASE: [30]u16 = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+    257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+]
+
+const DIST_EXTRA: [30]u8 = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+    7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+]
+
+const CL_ORDER: [19]u8 = [
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+]
+
+fn take_bits(need: int in 0..=16) -> int {
+    return need
+}
+
+fn check_tables(li: int in 0..29, di: int in 0..30, ncode: int in 0..=19, out: []u8, at: int in 0..=out.len) -> int {
+    e1 := take_bits(int(LEN_EXTRA[li]))
+    e2 := take_bits(int(DIST_EXTRA[di]))
+    d := int(DIST_BASE[di])
+    mut cl := [19]u8{}
+    for i in 0..ncode {
+        cl[int(CL_ORDER[i])] = u8(i)
+    }
+    if d <= at && at < out.len {
+        _ := out[at - d]
+    }
+    return int(cl[18]) + d + e1 + e2
+}
+
+fn main() {
+    buf := [u8(1), 2, 3, 4]
+    _ := check_tables(24, 29, 19, buf, 2)
+    print("{int(CL_ORDER[2])} {int(DIST_BASE[0])} {int(LEN_EXTRA[24])} {int(DIST_EXTRA[29])}")
+}

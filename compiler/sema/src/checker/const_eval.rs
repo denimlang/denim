@@ -348,6 +348,7 @@ impl<'a> Checker<'a> {
             );
         }
 
+        let errors_before = self.errors.len();
         let mut ctx = FnContext::new(None, None, Type::Void);
         let value = self.check_expr(&decl.value, declared_ty.as_ref(), &mut ctx);
         let final_ty = match declared_ty {
@@ -380,8 +381,20 @@ impl<'a> Checker<'a> {
         } else {
             None
         };
+        let mut elem_rule = decl
+            .ty
+            .as_ref()
+            .and_then(|ty_ast| self.extract_elem_rule(ty_ast, &ty, &mut ctx));
+        if is_valid_const && self.errors.len() == errors_before {
+            if let Some(ref rule) = elem_rule {
+                self.validate_const_elem_rule(&final_ty, rule);
+            } else {
+                elem_rule = self.infer_const_int_array_elem_rule(&final_ty, &ty, decl.span);
+            }
+        }
 
         self.const_infos[cid.0].ty = ty.clone();
+        self.const_infos[cid.0].elem_rule = elem_rule.clone();
         self.const_infos[cid.0].const_val = const_val.clone();
 
         HirConst {
@@ -390,9 +403,124 @@ impl<'a> Checker<'a> {
             pkg: self.active_pkg_prefix(),
             name: decl.name.name.clone(),
             ty,
+            elem_rule,
             value: final_ty,
             const_val,
             span: decl.span,
+        }
+    }
+
+    fn infer_const_int_array_elem_rule(
+        &self,
+        expr: &HirExpr,
+        ty: &Type,
+        span: Span,
+    ) -> Option<crate::hir::HirRule> {
+        let Type::Array { elem, len } = ty.peel_alias() else {
+            return None;
+        };
+        if *len == 0 {
+            return None;
+        }
+        let Type::Int(k) = elem.peel_alias() else {
+            return None;
+        };
+        if k.is_wrapping() {
+            return None;
+        }
+        let (min_v, max_v) = match &expr.kind {
+            HirExprKind::ArrayLit(elems) if !elems.is_empty() => {
+                let mut lo = i128::MAX;
+                let mut hi = i128::MIN;
+                for e in elems {
+                    let ConstValue::Int(v) = self.eval_hir_const_value(e)? else {
+                        return None;
+                    };
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+                (lo, hi)
+            }
+            HirExprKind::ArrayZero { .. } => (0, 0),
+            _ => return None,
+        };
+        if *k != IntKind::Int && min_v == k.min_value() && max_v == k.max_value() {
+            return None;
+        }
+        let elem_ty = Type::Int(*k);
+        let lo_expr = HirExpr {
+            kind: HirExprKind::IntLit(min_v),
+            ty: elem_ty.clone(),
+            span,
+        };
+        let hi_expr = HirExpr {
+            kind: HirExprKind::IntLit(max_v),
+            ty: elem_ty,
+            span,
+        };
+        Some(crate::hir::HirRule {
+            kind: crate::hir::HirRuleKind::Range {
+                lo: Box::new(lo_expr),
+                hi: Box::new(hi_expr),
+                inclusive: true,
+            },
+            text: format!("element in {min_v}..={max_v}"),
+            span,
+        })
+    }
+
+    fn validate_const_elem_rule(&mut self, expr: &HirExpr, rule: &crate::hir::HirRule) {
+        match &expr.kind {
+            HirExprKind::ArrayLit(elems) => {
+                for elem in elems {
+                    if let Some(ConstValue::Int(v)) = self.eval_hir_const_value(elem) {
+                        self.check_const_int_against_rule(v, rule, elem.span);
+                    }
+                }
+            }
+            HirExprKind::ArrayZero { .. } => {
+                self.check_const_int_against_rule(0, rule, expr.span);
+            }
+            _ => {}
+        }
+    }
+
+    fn check_const_int_against_rule(&mut self, v: i128, rule: &crate::hir::HirRule, span: Span) {
+        let ok = match &rule.kind {
+            crate::hir::HirRuleKind::Cmp { op, rhs } => {
+                let Some(ConstValue::Int(r)) = self.eval_hir_const_value(rhs) else {
+                    return;
+                };
+                match op {
+                    BinaryOp::Lt => v < r,
+                    BinaryOp::LtEq => v <= r,
+                    BinaryOp::Gt => v > r,
+                    BinaryOp::GtEq => v >= r,
+                    BinaryOp::Eq => v == r,
+                    _ => return,
+                }
+            }
+            crate::hir::HirRuleKind::Range { lo, hi, inclusive } => {
+                let (Some(ConstValue::Int(l)), Some(ConstValue::Int(h))) =
+                    (self.eval_hir_const_value(lo), self.eval_hir_const_value(hi))
+                else {
+                    return;
+                };
+                if *inclusive {
+                    v >= l && v <= h
+                } else {
+                    v >= l && v < h
+                }
+            }
+        };
+        if !ok {
+            self.errors.push(
+                SemaError::new(
+                    format!("constant value `{v}` violates rule `{}`", rule.text),
+                    span,
+                )
+                .with_fix(format!("use a value that satisfies `{}`", rule.text)),
+            );
         }
     }
 

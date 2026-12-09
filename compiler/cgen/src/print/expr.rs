@@ -125,6 +125,7 @@ pub(super) fn print_expr(out: &mut String, expr: &CExpr) {
             start,
             end,
             inclusive,
+            is_string,
         } => print_slice_construct(
             out,
             view_ty,
@@ -133,6 +134,7 @@ pub(super) fn print_expr(out: &mut String, expr: &CExpr) {
             start,
             end,
             *inclusive,
+            *is_string,
         ),
     }
 }
@@ -247,6 +249,7 @@ fn print_int_op_expr(out: &mut String, expr: &CExpr) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn print_slice_construct(
     out: &mut String,
     view_ty: &CType,
@@ -255,10 +258,19 @@ fn print_slice_construct(
     start: &CExpr,
     end: &CExpr,
     inclusive: bool,
+    is_string: bool,
 ) {
     out.push('(');
     print_type(out, view_ty);
-    if matches!(data_ptr, CExpr::Ident(name) if name == "NULL") {
+    if is_string {
+        out.push_str("){ .data = ((");
+        print_expr(out, data_ptr);
+        out.push_str(") != NULL ? (");
+        print_expr(out, data_ptr);
+        out.push_str(") + (");
+        print_expr(out, start);
+        out.push_str(") : \"\"), .len = ");
+    } else if matches!(data_ptr, CExpr::Ident(name) if name == "NULL") {
         let _ = write!(out, "){{ .data = &{empty_sentinel}, .len = ");
     } else {
         out.push_str("){ .data = ((");
@@ -282,7 +294,11 @@ fn print_slice_construct(
         print_expr(out, start);
         out.push(')');
     }
-    out.push_str(" }");
+    if is_string {
+        out.push_str(", .alloc = NULL }");
+    } else {
+        out.push_str(" }");
+    }
 }
 
 pub(super) fn print_int_lit(out: &mut String, val: i128, k: IntKind) {

@@ -90,7 +90,9 @@ fn main() {
         bump()
         mut inner_r := ref Counter{ x: 1 }
         alias_r := inner_r.clone()
-        inner_r.x = 2
+        with mut s := inner_r.make_mut() {
+            s.x = 2
+        }
         _ := alias_r
         kept_ref = inner_r.clone_in(mem.heap)
         kept_enum = Payload.List(own make_val(5).clone_in(mem.heap))

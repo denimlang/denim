@@ -1,18 +1,23 @@
 // spec: CAP-05
-// error-line: 9
+// error-line: 14
 // error-contains: cannot leave the arena block
+// error-contains: stored function value
 use std.mem
 
-fn run_in_arena(mut cb: mut fn()) {
+struct Runner {
+    cb: mut fn()
+}
+
+fn run_in_arena(mut r: Runner) {
     arena := mem.Arena.new(1024)
     with Alloc(arena) {
-        cb()
+        r.cb()
     }
 }
 
 fn main() {
     mut n := 0
-    mut f := mut () => { n += 1 }
-    run_in_arena(mut f)
-    _ := n
+    r := Runner{ cb: mut own () => { n += 1 } }
+    mut mr := r
+    run_in_arena(mut mr)
 }

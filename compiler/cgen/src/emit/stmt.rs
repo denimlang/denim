@@ -169,18 +169,6 @@ impl Emitter<'_> {
                     args: vec![CExpr::AddrOf(Box::new(p_expr)), v_expr],
                 }));
             }
-            MirStmt::RefCow { place, inner_ty } => {
-                let helper = self.ensure_ref_cow_helper(inner_ty);
-                let p_expr = self.emit_place(f, place);
-                out.push(CStmt::Expr(CExpr::Call {
-                    callee: helper,
-                    args: vec![
-                        CExpr::AddrOf(Box::new(p_expr)),
-                        CExpr::StringLit(self.cur_file.clone()),
-                        CExpr::IntLit(i128::from(cur_line), IntKind::I32),
-                    ],
-                }));
-            }
             MirStmt::Drop { place, ty } => {
                 if !self.mir.needs_drop(ty) {
                     return;
@@ -204,7 +192,7 @@ impl Emitter<'_> {
             MirStmt::ContextPop { kind, slot_id, .. } => {
                 self.emit_context_pop(*kind, *slot_id, out)
             }
-            MirStmt::Print { parts } => self.emit_print_stmt(f, parts, out),
+            MirStmt::Print { parts, .. } => self.emit_print_stmt(f, parts, out),
         }
     }
 
@@ -251,13 +239,7 @@ impl Emitter<'_> {
     }
 
     fn emit_print_stmt(&mut self, f: &MirFn, parts: &[MirPrintPart], out: &mut Vec<CStmt>) {
-        if Self::print_needs_fmt_writer(parts) {
-            self.emit_fmt_print(f, parts, out);
-        } else {
-            self.needs_stdio_h = true;
-            let (fmt_parts, args) = self.build_fmt_parts(f, parts, true);
-            out.push(CStmt::Printf { fmt_parts, args });
-        }
+        self.emit_fmt_print(f, parts, out);
     }
 
     fn emit_assign_stmt(
@@ -904,7 +886,8 @@ impl Emitter<'_> {
                     let data_expr = match container {
                         IndexContainer::FixedArray(_)
                         | IndexContainer::View
-                        | IndexContainer::List => field_access(cur, "data"),
+                        | IndexContainer::List
+                        | IndexContainer::String => field_access(cur, "data"),
                     };
                     cur = CExpr::Index {
                         arr: Box::new(data_expr),

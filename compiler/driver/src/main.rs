@@ -104,6 +104,7 @@ fn run_check_pipeline(
         proto_sema::WorkspaceOptions {
             oom_error,
             is_test_build: false,
+            std_offsets: target.std_offsets.clone(),
         },
     );
     let hints: Vec<SyntaxError> = checked
@@ -123,13 +124,24 @@ fn run_check_pipeline(
             proved: None,
         });
     }
-    let mut mir = proto_mir::lower(&target.display_name, source, &checked.module);
+    let unproved_is_error = target
+        .manifest
+        .as_ref()
+        .is_some_and(|m| m.checks.unproved == proto_pkg::UnprovedMode::Error);
+    let mut mir = proto_mir::lower_with_options(
+        &target.display_name,
+        source,
+        &checked.module,
+        proto_mir::LowerOptions {
+            check_termination: unproved_is_error,
+        },
+    );
     mir.source_files = mir_source_files(&target.source_map);
     let check_errors = proto_check::check_module(source, &mut mir);
     if !check_errors.is_empty() {
         let errors: Vec<SyntaxError> = check_errors
             .iter()
-            .map(proto_check::CheckError::to_syntax_error)
+            .map(|e| report::check_error_to_syntax_error(source, e))
             .collect();
         return Ok(CheckOutcome {
             errors,
@@ -137,10 +149,6 @@ fn run_check_pipeline(
             proved: None,
         });
     }
-    let unproved_is_error = target
-        .manifest
-        .as_ref()
-        .is_some_and(|m| m.checks.unproved == proto_pkg::UnprovedMode::Error);
     let need_evidence = force_evidence || !enforce_unproved || unproved_is_error;
     let summary = prove_and_certify(&mut mir, need_evidence)?;
     let counts = summary.reachable_counts(&mir);
@@ -305,6 +313,10 @@ fn sync_lockfile(
     }
 }
 
+pub(crate) fn safety_net_enabled() -> bool {
+    std::env::var_os("PROTO_SAFETY_NET").is_some()
+}
+
 fn compile_target_to_c(
     target: &LoadedTarget,
     short_mode: bool,
@@ -316,12 +328,14 @@ fn compile_target_to_c(
             target.display_name
         ));
     }
-    proto_lower::lower_module(
-        &mut proved.mir,
-        proto_lower::LowerOptions {
-            is_test_build: false,
-        },
-    );
+    let opts = proto_lower::LowerOptions {
+        is_test_build: false,
+    };
+    if safety_net_enabled() {
+        proto_lower::lower_module_safety_net(&mut proved.mir, opts);
+    } else {
+        proto_lower::lower_module(&mut proved.mir, opts);
+    }
     Ok((proto_cgen::emit_c(&proved.mir), proved.counts))
 }
 
@@ -510,32 +524,34 @@ fn cmd_check(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn source_map_line_col(source_map: &proto_syntax::SourceMap, byte_offset: usize) -> (u32, u32) {
+    let entry = source_map.file_for_offset(byte_offset);
+    line_col_of(
+        source_map.slice_entry(entry),
+        byte_offset.saturating_sub(entry.start),
+    )
+}
+
+fn render_report_diags(target: &LoadedTarget, diags: &[SyntaxError]) {
+    let first_override = (target.user_file_count == 1).then_some(target.display_name.as_str());
+    print!(
+        "{}",
+        target
+            .source_map
+            .render_errors_with_override(diags, first_override, false)
+    );
+}
+
 fn cmd_report(args: &[String]) -> ExitCode {
     if has_help_flag(args) {
         println!("usage: {REPORT_USAGE}");
         return ExitCode::SUCCESS;
     }
-    let mut short_mode = false;
-    let mut target_arg: Option<&str> = None;
-    for arg in args {
-        match arg.as_str() {
-            "--short" => short_mode = true,
-            a if a.starts_with('-') => {
-                eprintln!("proto report: unknown flag `{a}`\n\nusage: {REPORT_USAGE}");
-                return ExitCode::from(2);
-            }
-            a if target_arg.is_none() => target_arg = Some(a),
-            other => {
-                eprintln!("proto report: unexpected argument `{other}`\n\nusage: {REPORT_USAGE}");
-                return ExitCode::from(2);
-            }
-        }
-    }
-
-    let Some(raw_target) = target_arg else {
-        eprintln!("proto report: missing source file\n\nusage: {REPORT_USAGE}");
-        return ExitCode::from(2);
-    };
+    let (raw_target, short_mode) =
+        match parse_single_file_args("proto report", REPORT_USAGE, args, None) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
 
     let (file_str, filter_loc) = parse_report_target(raw_target);
     let path = Path::new(file_str);
@@ -548,13 +564,26 @@ fn cmd_report(args: &[String]) -> ExitCode {
     };
     let display_name = target.display_name.clone();
     let source = target.source_map.combined().to_string();
-    let proved = match check_and_prove_target(&target, false, false) {
-        Ok(p) => p,
+    let outcome = match run_check_pipeline(&target, false, false, false) {
+        Ok(o) => o,
         Err(diag) => {
             eprint!("{diag}");
             return ExitCode::from(1);
         }
     };
+    if !outcome.errors.is_empty() {
+        if !outcome.hints.is_empty() {
+            eprint!("{}", target.source_map.render_errors(&outcome.hints, false));
+        }
+        eprint!(
+            "{}",
+            target.source_map.render_errors(&outcome.errors, false)
+        );
+        return ExitCode::from(1);
+    }
+    let proved = outcome
+        .proved
+        .expect("check pipeline with no errors always produces a proved module");
 
     let mut unproved: Vec<(&CheckReportEntry, u32, u32)> = proved
         .summary
@@ -562,53 +591,55 @@ fn cmd_report(args: &[String]) -> ExitCode {
         .into_iter()
         .filter(|e| !e.proved)
         .map(|e| {
-            let (line, col) = line_col_of(&source, e.span.start);
+            let (line, col) = source_map_line_col(&target.source_map, e.span.start);
             (e, line, col)
         })
         .collect();
-    unproved.sort_by_key(|(e, line, col)| (*line, *col, e.span.end));
+    unproved.sort_by_key(|(e, _, _)| (e.span.start, e.span.end));
 
     if let Some((want_line, want_col)) = filter_loc {
-        let matched: Vec<SyntaxError> = unproved
-            .iter()
-            .filter(|(_, line, col)| *line == want_line && *col == want_col)
-            .map(|(e, _, _)| report::entry_to_check_diagnostic(&source, &proved.mir, e))
+        let mut matched: Vec<SyntaxError> = outcome
+            .hints
+            .into_iter()
+            .filter(|h| {
+                source_map_line_col(&target.source_map, h.span.start) == (want_line, want_col)
+            })
             .collect();
+        matched.extend(
+            unproved
+                .iter()
+                .filter(|(_, line, col)| *line == want_line && *col == want_col)
+                .map(|(e, _, _)| report::entry_to_check_diagnostic(&source, &proved.mir, e)),
+        );
         if matched.is_empty() {
             eprintln!("proto report: no unproved check at `{display_name}:{want_line}:{want_col}`");
             return ExitCode::from(1);
         }
-        print!(
-            "{}",
-            proto_syntax::render_errors(&display_name, &source, &matched)
-        );
+        render_report_diags(&target, &matched);
         return ExitCode::SUCCESS;
     }
 
     if short_mode {
         report::print_short_report(
             &display_name,
-            &source,
+            &target.source_map,
+            target.user_file_count > 1,
             &proved.mir,
             proved.counts,
             &unproved,
+            &outcome.hints,
         );
         return ExitCode::SUCCESS;
     }
 
-    if !unproved.is_empty() {
-        let diags: Vec<SyntaxError> = unproved
+    let mut diags: Vec<SyntaxError> = outcome.hints;
+    diags.extend(
+        unproved
             .iter()
-            .map(|(e, _, _)| report::entry_to_check_diagnostic(&source, &proved.mir, e))
-            .collect();
-        if target.source_map.entries().len() == 1 {
-            print!(
-                "{}",
-                proto_syntax::render_errors(&display_name, &source, &diags)
-            );
-        } else {
-            print!("{}", target.source_map.render_errors(&diags, false));
-        }
+            .map(|(e, _, _)| report::entry_to_check_diagnostic(&source, &proved.mir, e)),
+    );
+    if !diags.is_empty() {
+        render_report_diags(&target, &diags);
         println!();
     }
     println!("{display_name}: {}", report::format_counts(proved.counts));
@@ -773,11 +804,12 @@ fn cmd_run(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let cache = match run_cache::RunCacheEntry::for_source(
-        path,
-        &target.display_name,
-        &target.cache_fingerprint,
-    ) {
+    let cache_fp = if safety_net_enabled() {
+        format!("{}-safety-net", target.cache_fingerprint)
+    } else {
+        target.cache_fingerprint.clone()
+    };
+    let cache = match run_cache::RunCacheEntry::for_source(path, &target.display_name, &cache_fp) {
         Ok(entry) => entry,
         Err(e) => {
             eprintln!("proto run: cannot prepare cache directory: {e}");
@@ -1006,6 +1038,7 @@ fn cmd_fix(args: &[String]) -> ExitCode {
             let mut fixes: Vec<(proto_syntax::Span, String, String)> = checked
                 .errors
                 .into_iter()
+                .chain(checked.hints)
                 .filter_map(|e| {
                     let f = e.fix.filter(|f| f.safe)?;
                     let sp = f.span()?;
@@ -1018,15 +1051,15 @@ fn cmd_fix(args: &[String]) -> ExitCode {
             }
             fixes.sort_by_key(|(sp, _, _)| (sp.start, sp.end));
 
-            // Keep only non-overlapping edits within bounds of `current`.
+            // Keep only non-overlapping edits within bounds of `current` (also deduplicating
+            // repeated zero-length insertions at the same offset, e.g. multiple writes to one local).
             let mut selected: Vec<(proto_syntax::Span, String, String)> = Vec::new();
-            let mut last_end = 0usize;
+            let mut last_span: Option<proto_syntax::Span> = None;
             for (sp, code, desc) in fixes {
-                if sp.start <= sp.end
-                    && sp.end <= current.len()
-                    && (selected.is_empty() || sp.start >= last_end)
-                {
-                    last_end = sp.end;
+                let overlaps = last_span
+                    .is_some_and(|p| sp.start < p.end || (sp.start == p.start && sp.end == p.end));
+                if sp.start <= sp.end && sp.end <= current.len() && !overlaps {
+                    last_span = Some(sp);
                     selected.push((sp, code, desc));
                 }
             }

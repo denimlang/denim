@@ -15,24 +15,12 @@ impl Emitter<'_> {
     /// Marks runtime headers needed when `proto_rt_fmt_writer` is emitted.
     pub(super) fn mark_fmt_writer_needed(&mut self) {
         self.needs_fmt_writer = true;
-        self.needs_stdio_h = true;
-        self.needs_inttypes_h = true;
         self.needs_string_h = true;
         self.needs_stddef_h = true;
-        self.ensure_str_type();
     }
 
-    /// Returns `true` if `print(...)` needs `proto_rt_fmt_writer` (debug `{expr=}` or enum `{e}`).
-    pub(super) fn print_needs_fmt_writer(parts: &[MirPrintPart]) -> bool {
-        parts.iter().any(|p| match p {
-            MirPrintPart::Literal(_) => false,
-            MirPrintPart::Value {
-                ty, debug_label, ..
-            } => debug_label.is_some() || matches!(ty, MirType::Enum(_)),
-        })
-    }
-
-    /// Emits `MirStmt::Print` using `proto_rt_fmt_writer` writing directly to `stdout` (no alloc).
+    /// Emits `MirStmt::Print` using `proto_rt_fmt_writer` backed by a fixed stack buffer
+    /// written directly to fd 1 via `write(2)` (never allocates, `CAP-07`).
     pub(super) fn emit_fmt_print(
         &mut self,
         f: &MirFn,
@@ -40,20 +28,34 @@ impl Emitter<'_> {
         out: &mut Vec<CStmt>,
     ) {
         self.mark_fmt_writer_needed();
+        self.needs_unistd_h = true;
+        self.needs_errno_h = true;
         self.std_helpers.insert(StdRuntimeHelper::FmtStdout);
-        self.std_helpers.insert(StdRuntimeHelper::FmtCstr);
         let w_name = self.alloc_fmt_writer_local();
+        let buf_name = self.alloc_io_buf_local();
         let w_id = CExpr::Ident(w_name);
+        let buf_data = field_access(CExpr::Ident(buf_name), "data");
         out.push(CStmt::Assign {
             lhs: w_id.clone(),
             rhs: CExpr::Call {
                 callee: "proto_rt_fmt_writer_stdout".to_string(),
-                args: Vec::new(),
+                args: vec![buf_data, CExpr::IntLit(1024, IntKind::U64)],
             },
         });
         let w_ptr = CExpr::AddrOf(Box::new(w_id));
         self.emit_fmt_parts_to_writer(f, parts, &w_ptr, out);
-        out.push(call_fmt_cstr(&w_ptr, "\n"));
+        out.push(CStmt::Expr(CExpr::Call {
+            callee: "proto_rt_fmt_write_bytes".to_string(),
+            args: vec![
+                w_ptr.clone(),
+                CExpr::StringLit("\n".to_string()),
+                CExpr::IntLit(1, IntKind::U64),
+            ],
+        }));
+        out.push(CStmt::Expr(CExpr::Call {
+            callee: "proto_rt_fmt_flush".to_string(),
+            args: vec![w_ptr],
+        }));
     }
 
     /// Emits `MirStmt::Assign` whose RHS is `Rvalue::Format` (`String` or `StreamWrite`).
@@ -76,6 +78,13 @@ impl Emitter<'_> {
             FormatKind::StreamWrite { stream, ret_ty } => {
                 self.emit_fmt_stream_assign(f, dest, stream, ret_ty, parts, out);
             }
+            FormatKind::BuilderWrite {
+                builder,
+                fallible,
+                ret_ty,
+            } => {
+                self.emit_fmt_builder_assign(f, dest, builder, *fallible, ret_ty, parts, line, out);
+            }
         }
     }
 
@@ -88,6 +97,7 @@ impl Emitter<'_> {
         out: &mut Vec<CStmt>,
     ) {
         self.needs_fmt_str = true;
+        self.ensure_str_type();
         self.needs_realloc_fn = true;
         self.needs_trap = true;
         self.needs_stdlib_h = true;
@@ -130,18 +140,30 @@ impl Emitter<'_> {
         out: &mut Vec<CStmt>,
     ) {
         self.needs_fmt_stream = true;
+        self.needs_unistd_h = true;
+        self.needs_errno_h = true;
         let w_name = self.alloc_fmt_writer_local();
+        let buf_name = self.alloc_io_buf_local();
         let w_id = CExpr::Ident(w_name);
+        let buf_data = field_access(CExpr::Ident(buf_name), "data");
         let s_expr = self.emit_operand(f, stream);
         out.push(CStmt::Assign {
             lhs: w_id.clone(),
             rhs: CExpr::Call {
                 callee: "proto_rt_fmt_writer_stream".to_string(),
-                args: vec![field_access(s_expr, "f_fd")],
+                args: vec![
+                    field_access(s_expr, "f_fd"),
+                    buf_data,
+                    CExpr::IntLit(1024, IntKind::U64),
+                ],
             },
         });
         let w_ptr = CExpr::AddrOf(Box::new(w_id.clone()));
         self.emit_fmt_parts_to_writer(f, parts, &w_ptr, out);
+        out.push(CStmt::Expr(CExpr::Call {
+            callee: "proto_rt_fmt_flush".to_string(),
+            args: vec![w_ptr],
+        }));
         let Some(place) = dest else { return };
         let res_ty = self.lower_type(ret_ty);
         let lhs = self.emit_place(f, place);
@@ -207,6 +229,124 @@ impl Emitter<'_> {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn emit_fmt_builder_assign(
+        &mut self,
+        f: &MirFn,
+        dest: Option<&Place>,
+        builder: &proto_mir::Operand,
+        fallible: bool,
+        ret_ty: &MirType,
+        parts: &[MirPrintPart],
+        line: u32,
+        out: &mut Vec<CStmt>,
+    ) {
+        self.needs_fmt_builder = true;
+        self.needs_realloc_fn = true;
+        self.needs_stddef_h = true;
+        self.std_helpers.insert(StdRuntimeHelper::CurAlloc);
+        if !fallible {
+            self.needs_trap = true;
+            self.needs_stdlib_h = true;
+        }
+        let w_name = self.alloc_fmt_writer_local();
+        let w_id = CExpr::Ident(w_name);
+        let b_expr = self.emit_operand(f, builder);
+        let buf_expr = field_access_ptr(b_expr, "f_buf");
+        out.push(CStmt::Assign {
+            lhs: w_id.clone(),
+            rhs: CExpr::Call {
+                callee: "proto_rt_fmt_writer_builder".to_string(),
+                args: vec![
+                    CExpr::Cast {
+                        ty: CType::VoidPtr,
+                        expr: Box::new(field_access(buf_expr.clone(), "data")),
+                    },
+                    CExpr::CastToSize(Box::new(field_access(buf_expr.clone(), "len"))),
+                    CExpr::CastToSize(Box::new(field_access(buf_expr.clone(), "cap"))),
+                    field_access(buf_expr.clone(), "alloc"),
+                    CExpr::BoolLit(fallible),
+                    CExpr::StringLit(self.cur_file.clone()),
+                    CExpr::IntLit(i128::from(line), IntKind::I32),
+                ],
+            },
+        });
+        let w_ptr = CExpr::AddrOf(Box::new(w_id.clone()));
+        self.emit_fmt_parts_to_writer(f, parts, &w_ptr, out);
+        self.emit_fmt_builder_writeback(f, dest, &buf_expr, &w_id, fallible, ret_ty, out);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_fmt_builder_writeback(
+        &mut self,
+        f: &MirFn,
+        dest: Option<&Place>,
+        buf_expr: &CExpr,
+        w_id: &CExpr,
+        fallible: bool,
+        ret_ty: &MirType,
+        out: &mut Vec<CStmt>,
+    ) {
+        out.push(CStmt::Assign {
+            lhs: field_access(buf_expr.clone(), "data"),
+            rhs: CExpr::Cast {
+                ty: CType::Ptr(Box::new(CType::Int(IntKind::U8))),
+                expr: Box::new(field_access(w_id.clone(), "buf")),
+            },
+        });
+        out.push(CStmt::Assign {
+            lhs: field_access(buf_expr.clone(), "len"),
+            rhs: CExpr::IntCast {
+                expr: Box::new(field_access(w_id.clone(), "len")),
+                to: IntKind::Int,
+            },
+        });
+        out.push(CStmt::Assign {
+            lhs: field_access(buf_expr.clone(), "cap"),
+            rhs: CExpr::IntCast {
+                expr: Box::new(field_access(w_id.clone(), "cap")),
+                to: IntKind::Int,
+            },
+        });
+        out.push(CStmt::If {
+            cond: CExpr::Cmp {
+                op: CCmpOp::NotEq,
+                lhs: Box::new(field_access(w_id.clone(), "buf")),
+                rhs: Box::new(CExpr::Ident("NULL".to_string())),
+            },
+            then_body: vec![CStmt::Assign {
+                lhs: field_access(buf_expr.clone(), "alloc"),
+                rhs: field_access(w_id.clone(), "alloc"),
+            }],
+            else_body: Vec::new(),
+        });
+        if !fallible {
+            return;
+        }
+        let Some(place) = dest else { return };
+        let res_ty = self.lower_type(ret_ty);
+        let ok_lit = CExpr::CompoundLit {
+            ty: res_ty.clone(),
+            init: Box::new(CInit::StructFields(vec![(
+                "tag".to_string(),
+                CInit::Expr(CExpr::IntLit(0, IntKind::U8)),
+            )])),
+        };
+        let err_lit = super::alloc_err_expr(res_ty);
+        out.push(CStmt::Assign {
+            lhs: self.emit_place(f, place),
+            rhs: CExpr::Ternary {
+                cond: Box::new(CExpr::Cmp {
+                    op: CCmpOp::Eq,
+                    lhs: Box::new(field_access(w_id.clone(), "err")),
+                    rhs: Box::new(CExpr::IntLit(0, IntKind::I32)),
+                }),
+                then_expr: Box::new(ok_lit),
+                else_expr: Box::new(err_lit),
+            },
+        });
+    }
+
     fn err_type_of_result(&mut self, ret_ty: &MirType) -> CType {
         match ret_ty {
             MirType::Result { err, .. } => self.lower_type(err),
@@ -220,6 +360,15 @@ impl Emitter<'_> {
             name.clone(),
             CType::Named("proto_rt_fmt_writer".to_string()),
         ));
+        name
+    }
+
+    fn alloc_io_buf_local(&mut self) -> String {
+        let name = "proto_io_buf".to_string();
+        if !self.cur_extra_locals.iter().any(|(n, _)| n == &name) {
+            self.cur_extra_locals
+                .push((name.clone(), CType::Named("proto_rt_io_buf".to_string())));
+        }
         name
     }
 
@@ -291,6 +440,7 @@ impl Emitter<'_> {
                 }));
             }
             MirType::String => {
+                self.ensure_str_type();
                 self.std_helpers.insert(StdRuntimeHelper::FmtStr);
                 out.push(CStmt::Expr(CExpr::Call {
                     callee: "proto_rt_fmt_str".to_string(),
@@ -373,6 +523,11 @@ impl Emitter<'_> {
         }
     }
 
+    fn mark_fmt_quoted(&mut self) {
+        self.ensure_str_type();
+        self.std_helpers.insert(StdRuntimeHelper::FmtQuoted);
+    }
+
     fn build_dbg_body(
         &mut self,
         ty: &MirType,
@@ -398,7 +553,7 @@ impl Emitter<'_> {
                 }));
             }
             MirType::String => {
-                self.std_helpers.insert(StdRuntimeHelper::FmtQuoted);
+                self.mark_fmt_quoted();
                 unused_params.extend(["indent".into(), "one_line".into()]);
                 body.push(CStmt::Expr(CExpr::Call {
                     callee: "proto_rt_fmt_quoted".to_string(),

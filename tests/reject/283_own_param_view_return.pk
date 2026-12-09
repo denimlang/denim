@@ -1,0 +1,14 @@
+// spec: TYP-09, EXP-14
+// error-line: 6
+// error-contains: the parameter is dropped when the function returns
+// error-contains: return the list itself or a copy
+fn bad(own xs: [..]int) -> []int {
+    return xs[..]
+}
+
+fn main() {
+    v := bad(list(1, 2, 3))
+    junk := list(7, 7, 7, 7)
+    _ := junk
+    print("{v[0]}")
+}

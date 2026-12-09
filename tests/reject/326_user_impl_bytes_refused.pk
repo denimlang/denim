@@ -1,0 +1,11 @@
+// spec: TYP-11
+// error-line: 5
+// error-contains: cannot add `impl` methods to built-in type `[]u8`
+
+impl []u8 {
+    pub fn shout(self) -> int {
+        return self.len
+    }
+}
+
+fn main() {}

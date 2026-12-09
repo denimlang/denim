@@ -1,6 +1,6 @@
 // spec: TYP-21
 // error-line: 5
-// error-contains: float literals are not built yet (M6, TYP-21)
+// error-contains: float literals are not built yet (M7, TYP-21)
 fn main() {
     x := 1.5
     _ := x

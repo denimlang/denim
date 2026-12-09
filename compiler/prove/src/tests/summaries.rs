@@ -619,3 +619,95 @@ fn caller(x: int, fail: bool, xs: [4]int) -> Result[int, E] {
         "caller `xs[i]` bounds check must be proved & certified from OptionSome rule: {caller_checks:#?}"
     );
 }
+
+#[test]
+fn const_args_narrow_private_fn_bits_and_two_arg_fn() {
+    let src = "\
+enum E { Out }
+type CodeLen = u8 in 0..=15
+struct BitReader {
+    input: []u8
+    pos: int >= 0
+    hold: w32
+    count: int in 0..=7
+    assert(pos <= input.len)
+}
+impl BitReader {
+    fn bits(mut self, need: int in 0..=16) -> Result[int in 0..=65535, E] {
+        mut val := self.hold
+        mut count := self.count
+        mut pos := self.pos
+        for count < need {
+            if pos >= self.input.len {
+                return Err(E.Out)
+            }
+            val = val | (w32(self.input[pos]) << count)
+            pos += 1
+            count += 8
+        }
+        self.hold = val >> need
+        self.count = count - need
+        self.pos = pos
+        mask := (w32(1) << need) - 1
+        return Ok(int(u32(val & mask)))
+    }
+}
+fn combine(a: int in 0..=10, b: int in 0..=10) -> int {
+    return a * 2 + b
+}
+fn caller(mut r: BitReader) -> Result[int, E] {
+    ncode := r.bits(4)? + 4
+    arr := [19]u8{}
+    mut sum := 0
+    for i in 0..ncode {
+        v := CodeLen(u8(r.bits(3)?))
+        sum = int(arr[i]) + int(v)
+    }
+    x := combine(2, 3)
+    assert(x == 7)
+    return Ok(sum + x)
+}
+";
+    let (_, summary) = prove_src("const_args_narrow.pk", src);
+    let caller_checks = checks_in_fn(&summary, "caller");
+    assert!(
+        caller_checks.iter().all(|c| c.proved),
+        "expected all caller checks proved & certified, got:\n{caller_checks:#?}"
+    );
+}
+
+#[test]
+fn puff_caller_slice_bounds_certified() {
+    let puff_src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/ports/puff/puff.pk"),
+    )
+    .expect("read puff.pk");
+    let src = format!(
+        "{puff_src}\n\
+fn run_case(input: []u8, cap: int in 1..=256) {{\n\
+    mut out := [256]u8{{}}\n\
+    mut slice := out[0..cap]\n\
+    switch puff(mut slice, input) {{\n\
+        case Ok(n):\n\
+            mut sum := 0\n\
+            for i in 0..n {{\n\
+                sum = (sum * 31 + int(slice[i])) % 1000003\n\
+            }}\n\
+            print(\"ok:{{n}}:{{sum}}\")\n\
+        case Err(_):\n\
+            print(\"err\")\n\
+    }}\n\
+}}\n"
+    );
+    let checked = proto_sema::check(&src);
+    assert!(checked.errors.is_empty());
+    let mut mir = proto_mir::lower("puff_caller.pk", &src, &checked.module);
+    let (mut summary, cert) = crate::prove_module_with_cert(&mut mir);
+    let report = proto_certify::certify_module(&mut mir, &cert);
+    summary.sync_certified(&mir);
+    assert!(
+        report.rejections.is_empty(),
+        "expected puff caller to certify cleanly, got: {:?}",
+        report.rejections
+    );
+}

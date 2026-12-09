@@ -1,0 +1,27 @@
+// Item 19 (CHK-12, inflate.md): bit-vector mask and shift inference (obligation 8, 37, 53).
+// expect: 5 7 513 10
+
+fn extract_bits(val: w32, need: int in 0..=16) -> int in 0..=65535 {
+    mask := (w32(1) << need) - 1
+    return int(u32(val & mask))
+}
+
+fn mask_signed(n: int, mask: int in 0..=255) -> int in 0..=255 {
+    masked := n & mask
+    assert(masked >= 0 && masked <= mask)
+    return masked
+}
+
+fn shift_right_and_pack(a: u8, b: u8, x: int in 0..=100, shift: int in 0..=4) -> int {
+    shr_var := x >> shift
+    assert(shr_var >= 0 && shr_var <= x)
+    packed := u16(a) | (u16(b) << 8)
+    return int(packed)
+}
+
+fn main() {
+    b1 := extract_bits(w32(0x15), 3)
+    b2 := mask_signed(-9, 15)
+    b3 := shift_right_and_pack(1, 2, 40, 2)
+    print("{b1} {b2} {b3} {40 >> 2}")
+}

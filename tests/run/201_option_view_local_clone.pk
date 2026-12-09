@@ -1,0 +1,56 @@
+// spec: TYP-09, TYP-10
+// expect: clone=1,3 clone_in=2 none=none top=10,20
+use std.mem
+
+fn copy_top_view() -> [..]int {
+    xs := list(10, 20)
+    v := xs[..]
+    return v.clone()
+}
+
+fn copy_top_view_heap() -> [..]int {
+    mut arena := mem.Arena.new(4096)
+    mut out := [..]int{}
+    with Alloc(arena) {
+        xs := list(10, 20)
+        v := xs[..]
+        out = v.clone_in(mem.heap)
+    }
+    arena.reset()
+    return out
+}
+
+fn no_view() -> Option[[]int] {
+    return None
+}
+
+fn main() {
+    ys := list(1, 2, 3)
+    o := Some(ys[..])
+    c1 := o.clone()
+    c2 := o.clone_in(mem.heap)
+    empty := no_view()
+    c3 := empty.clone()
+
+    mut a := 0
+    mut b := 0
+    switch c1 {
+    case Some(v):
+        a = v[0]
+        b = v[2]
+    default:
+    }
+    mut mid := 0
+    switch c2 {
+    case Some(v): mid = v[1]
+    default:
+    }
+    mut tag := "some"
+    switch c3 {
+    case Some(_): tag = "some"
+    default: tag = "none"
+    }
+    t1 := copy_top_view()
+    t2 := copy_top_view_heap()
+    print("clone={a},{b} clone_in={mid} none={tag} top={t1[0]},{t2[1]}")
+}

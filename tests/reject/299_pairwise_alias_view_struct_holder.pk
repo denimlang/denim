@@ -1,0 +1,26 @@
+// spec: TYP-09, EXP-14
+// error-line: 24
+// error-contains: cannot both read and mutate `src` in the same call
+struct Holder {
+    v: []int,
+}
+
+impl Holder {
+    fn put(mut self, own v: []int) {
+        self = Holder{ v: v }
+    }
+}
+
+fn clash(mut xs: [..]int, h: Holder) {
+    xs.push(99)
+    print("{h.v[0]}")
+}
+
+fn main() {
+    base := list(0)
+    mut src := list(1, 2, 3)
+    with mut h := Holder{ v: base[..] } {
+        h.put(own src[..])
+        clash(mut src, h)
+    }
+}

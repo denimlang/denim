@@ -23,6 +23,28 @@ impl FnBuilder<'_, '_> {
         span: Span,
         hir_fn: &HirFn,
     ) {
+        self.emit_struct_checks_for_place_inner(
+            sid,
+            struct_place,
+            changed_fields,
+            None,
+            init_exprs,
+            span,
+            hir_fn,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::lower) fn emit_struct_checks_for_place_inner(
+        &mut self,
+        sid: StructId,
+        struct_place: &Place,
+        changed_fields: Option<&[usize]>,
+        skip_field_rule: Option<usize>,
+        init_exprs: Option<&[(usize, HirExpr)]>,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
         let sdef = &self.hir_mod.structs[sid.0];
         if !sdef.has_rules {
             return;
@@ -31,9 +53,7 @@ impl FnBuilder<'_, '_> {
         let prev_in = self.in_contract_emit;
         self.in_contract_emit = true;
         let saved_self = self.self_local.clone();
-        // Bind `self_local` to `struct_place` so `SelfRef.field` reads `struct_place.field`.
-        let temp_self = self.bind_place_as_self(struct_place, struct_ty);
-        self.self_local = Some(temp_self);
+        let mut bound_self = false;
 
         let saved_span = self.current_span;
         let saved_line = self.current_line;
@@ -54,11 +74,19 @@ impl FnBuilder<'_, '_> {
             }
             let f_ty = self.lower_ty(&fdef.ty);
             let f_place = Self::field_place(struct_place, sid, f_idx, f_ty.clone());
-            if let Some(ref rule) = fdef.rule {
+            if skip_field_rule != Some(f_idx)
+                && let Some(ref rule) = fdef.rule
+            {
+                if !bound_self && !fdef.rule_deps.is_empty() {
+                    self.self_local =
+                        Some(self.bind_place_as_self(struct_place, struct_ty.clone()));
+                    bound_self = true;
+                }
                 let msg = self.build_struct_field_rule_message(
                     sid,
                     struct_place,
                     f_idx,
+                    None,
                     rule,
                     &fdef.rule_deps,
                     hir_fn,
@@ -91,8 +119,72 @@ impl FnBuilder<'_, '_> {
         }
 
         // 2. Whole-struct `assert(...)` and `test assert(...)` invariants.
-        self.emit_struct_inv_checks(sid, changed_fields, span, hir_fn);
+        if !sdef.invariants.is_empty() {
+            if !bound_self {
+                self.self_local = Some(self.bind_place_as_self(struct_place, struct_ty));
+            }
+            self.emit_struct_inv_checks(sid, changed_fields, span, hir_fn);
+        }
 
+        self.self_local = saved_self;
+        self.in_contract_emit = prev_in;
+        self.current_span = saved_span;
+        self.current_line = saved_line;
+    }
+
+    /// Checks a single struct field's own `fdef.rule` on `val_op` before storing into an
+    /// indirect struct field (`tokens[i].size = sz + 1`), so the prover sees the value and
+    /// a trap leaves the old element untouched.
+    pub(in crate::lower) fn emit_pre_store_struct_field_rule(
+        &mut self,
+        sid: StructId,
+        struct_place: &Place,
+        field_idx: usize,
+        val_op: &Operand,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        let sdef = &self.hir_mod.structs[sid.0];
+        let Some(fdef) = sdef.fields.get(field_idx) else {
+            return;
+        };
+        let Some(ref rule) = fdef.rule else {
+            return;
+        };
+        let f_ty = self.lower_ty(&fdef.ty);
+        let prev_in = self.in_contract_emit;
+        self.in_contract_emit = true;
+        let saved_self = self.self_local.clone();
+        let saved_span = self.current_span;
+        let saved_line = self.current_line;
+        self.current_span = span;
+        self.current_line = self.line_index.line_of(span.start);
+        if !fdef.rule_deps.is_empty() {
+            self.self_local = Some(self.bind_place_as_self(struct_place, MirType::Struct(sid)));
+        }
+        let msg = self.build_struct_field_rule_message(
+            sid,
+            struct_place,
+            field_idx,
+            Some(val_op),
+            rule,
+            &fdef.rule_deps,
+            hir_fn,
+        );
+        self.emit_rule_check(
+            val_op.clone(),
+            &f_ty,
+            rule,
+            msg,
+            AssertOrigin::StructInvariant {
+                struct_id: sid,
+                rule_span: rule.span,
+            },
+            false,
+            false,
+            span,
+            hir_fn,
+        );
         self.self_local = saved_self;
         self.in_contract_emit = prev_in;
         self.current_span = saved_span;
@@ -195,6 +287,7 @@ impl FnBuilder<'_, '_> {
         sid: StructId,
         struct_place: &Place,
         field_idx: usize,
+        override_val: Option<&Operand>,
         rule: &HirRule,
         deps: &[usize],
         hir_fn: &HirFn,
@@ -204,7 +297,9 @@ impl FnBuilder<'_, '_> {
             shown_indices.push(field_idx);
         }
         shown_indices.sort_unstable();
-        let mut values = self.collect_struct_scalar_fields(sid, struct_place, &shown_indices);
+        let override_pair = override_val.map(|op| (field_idx, op));
+        let mut values =
+            self.collect_struct_scalar_fields(sid, struct_place, &shown_indices, override_pair);
         self.collect_rule_ref_values(rule, hir_fn, &mut values);
         format_rule_failure_message(&rule.text, values)
     }
@@ -214,6 +309,7 @@ impl FnBuilder<'_, '_> {
         sid: StructId,
         struct_place: &Place,
         field_indices: &[usize],
+        override_field: Option<(usize, &Operand)>,
     ) -> Vec<RuleMsgValue> {
         let sdef = &self.hir_mod.structs[sid.0];
         let mut values = Vec::new();
@@ -225,8 +321,15 @@ impl FnBuilder<'_, '_> {
                 continue;
             }
             let f_ty = self.lower_ty(&fdef.ty);
-            let f_place = Self::field_place(struct_place, sid, idx, f_ty.clone());
-            values.push((fdef.name.clone(), Operand::Copy(f_place), f_ty));
+            let op = if let Some((ov_idx, ov_op)) = override_field
+                && ov_idx == idx
+            {
+                ov_op.clone()
+            } else {
+                let f_place = Self::field_place(struct_place, sid, idx, f_ty.clone());
+                Operand::Copy(f_place)
+            };
+            values.push((fdef.name.clone(), op, f_ty));
         }
         values
     }
@@ -271,7 +374,13 @@ impl FnBuilder<'_, '_> {
             }
         }
         for inv in &sdef.invariants {
-            if !inv.is_test && !inv.walks_list && !expr_has_call(&inv.cond) {
+            if inv.is_test {
+                continue;
+            }
+            if self.try_register_forall_assert(&inv.cond, hir_fn) {
+                continue;
+            }
+            if !inv.walks_list && !expr_has_call(&inv.cond) {
                 let spec = crate::lower::conds::AssertSpec {
                     prefix: "rule failed",
                     kind: CheckKind::Assert,
@@ -292,7 +401,7 @@ impl FnBuilder<'_, '_> {
     }
 }
 
-fn expr_has_call(expr: &HirExpr) -> bool {
+pub(super) fn expr_has_call(expr: &HirExpr) -> bool {
     match &expr.kind {
         HirExprKind::Call { .. }
         | HirExprKind::CallIndirect { .. }

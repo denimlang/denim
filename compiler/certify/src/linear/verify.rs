@@ -1,16 +1,3 @@
-//! Module-level linear certificate verifier (`certify-linear.md`).
-//!
-//! Checks each function in bottom-up SCC order:
-//! 1. Entry: `entry_bank` implies `blocks[0]`.
-//! 2. Edges: stepping every statement and terminator meets each successor block's state.
-//! 3. Deleted checks: each `MirStmt::Check { proved: true }` meets its linear goal.
-//! 4. Summaries: write effects hold and each `Return` edge meets the summary's promises.
-//!
-//! Performance invariant: never copies or scans whole-program collections inside a
-//! per-function or per-block loop. Group candidate summaries live in a small separate map
-//! checked before the already-certified summary table; certified summaries are updated
-//! only after the entire SCC verifies.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use proto_mir::{AssertOrigin, CheckFact, MirFn, MirModule, MirStmt, Terminator};
@@ -27,23 +14,16 @@ use super::summary::{
 };
 use super::vars::Var;
 
-/// Block-entry invariant claimed by a function certificate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinearBlockCert {
-    /// Block is unreachable from function entry (every incoming edge must prove `0 <= -1`).
     Dead,
-    /// Block is reachable and its entry satisfies all listed guarded linear facts.
     Live(Vec<StateFact>),
 }
 
-/// Proof for one CFG edge (or function entry) meeting the target block's `LinearBlockCert`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EdgeCert {
-    /// Used when target block is `Dead`: proves the edge itself is dead (`0 <= -1`).
     pub dead_proof: Option<Recipe>,
-    /// Used when target block is `Live(facts)`: one `FactProof` per target `StateFact`.
     pub fact_proofs: Vec<FactProof>,
-    /// Used when target block is `Live`: one `NeProof` per target `StateNe` in `block_ne`.
     pub ne_proofs: Vec<NeProof>,
 }
 
@@ -76,37 +56,24 @@ impl EdgeCert {
     }
 }
 
-/// Linear certificate for one MIR function.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinearFnCert {
-    /// One entry state per basic block in `func.blocks`.
     pub blocks: Vec<LinearBlockCert>,
-    /// Optional block-entry disequality (`StateNe`) facts keyed by basic-block index.
     pub block_ne: BTreeMap<usize, Vec<StateNe>>,
-    /// Proof that function entry implies `blocks[0]`.
     pub entry_edge: EdgeCert,
-    /// Proofs for every CFG edge `(src_bb, dst_bb)`.
     pub edges: BTreeMap<(usize, usize), EdgeCert>,
-    /// Proofs for `Terminator::Unreachable` blocks (proving the block is dead at the terminator).
     pub unreachable_proofs: BTreeMap<usize, Recipe>,
-    /// Proofs for each `MirStmt::Check { proved: true }` keyed by `(bb_idx, stmt_idx)`.
     pub checks: BTreeMap<(usize, usize), CheckCert>,
-    /// Proofs for each `Terminator::Return` block against `summary`.
     pub returns: BTreeMap<usize, ReturnCert>,
-    /// Optional function summary claimed by this function.
     pub summary: Option<LinearSummary>,
 }
 
-/// Linear certificate for an entire MIR module.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinearModuleCert {
-    /// Bottom-up SCC ordering of function indices in `mir.functions`.
     pub scc_order: Vec<Vec<usize>>,
-    /// Per-function linear certificates keyed by index into `mir.functions`.
     pub functions: BTreeMap<usize, LinearFnCert>,
 }
 
-/// One rejection reported by [`certify_linear_module`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinearCertRejection {
     pub fn_id: FnId,
@@ -114,7 +81,6 @@ pub struct LinearCertRejection {
     pub reason: String,
 }
 
-/// Aggregate result of [`certify_linear_module`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinearCertReport {
     pub certified_checks: usize,
@@ -128,7 +94,6 @@ struct FnVerdict {
     summary_ok: bool,
 }
 
-/// Independently verifies `cert` against `mir`, marking `certified = true` ONLY on verified checks.
 pub fn certify_linear_module(mir: &mut MirModule, cert: &LinearModuleCert) -> LinearCertReport {
     let mut report = LinearCertReport::default();
     let mut certified_sums: BTreeMap<usize, LinearSummary> = BTreeMap::new();
@@ -177,8 +142,6 @@ fn certify_group(
     certified_sums: &mut BTreeMap<usize, LinearSummary>,
     report: &mut LinearCertReport,
 ) {
-    // Keep this SCC group's candidate summaries in a small separate map.
-    // Never clone `certified_sums` and never insert into `certified_sums` before the group passes.
     let mut group_sums: BTreeMap<usize, &LinearSummary> = BTreeMap::new();
     for &fn_idx in members {
         if let Some(sum) = cert
@@ -206,7 +169,6 @@ fn certify_group(
     }
 
     if !group_sums.is_empty() && !all_summaries_ok {
-        // Re-verify the SCC without assuming any unverified summary from the cycle.
         let empty_group = BTreeMap::new();
         let fallback = SummaryLookup {
             group: &empty_group,
@@ -255,7 +217,6 @@ fn verify_fn(
         return fail("block count mismatch".to_string());
     }
 
-    // 1. Entry check: parameter type bounds + EntryParam snapshots must entail blocks[0].
     let mut entry_bank = build_entry_bank(func, mir);
     let entry_ne = fc.block_ne.get(&0).map_or(&[][..], Vec::as_slice);
     if entry_bank.version_overflow
@@ -272,11 +233,9 @@ fn verify_fn(
     let addr_taken = collect_addr_taken_locals(func);
     let mut ok_checks = BTreeSet::new();
 
-    // 2. Step each block, verify checks, edges, returns, and unreachable terminators.
     for (bi, bb) in func.blocks.iter().enumerate() {
         let mut bank = match &fc.blocks[bi] {
             LinearBlockCert::Dead => {
-                // Dead block: every check inside is vacuously discharged; outgoing edges are dead.
                 for (si, stmt) in bb.stmts.iter().enumerate() {
                     if is_certifiable_check(stmt) {
                         ok_checks.insert((bi, si));
@@ -373,7 +332,6 @@ fn verify_block_terminator(
     Ok(())
 }
 
-/// Builds a fresh block-entry `FactBank` from the block's claimed state facts and `!=` facts.
 #[must_use]
 pub fn load_block_bank(state_facts: &[StateFact], state_ne: &[StateNe]) -> FactBank {
     let mut bank = FactBank::new();
@@ -433,7 +391,6 @@ fn verify_edge(
     }
 }
 
-/// True if `stmt` is a prover-discharged `MirStmt::Check` that requires certification.
 #[must_use]
 pub fn is_certifiable_check(stmt: &MirStmt) -> bool {
     matches!(
@@ -500,7 +457,6 @@ fn apply_verdict(
     }
 }
 
-/// Test hook (`M5c` item 18): corrupts the first block-state fact in `cert` so verification rejects it.
 pub fn corrupt_first_linear_fact(cert: &mut LinearModuleCert) -> bool {
     for fc in cert.functions.values_mut() {
         for blk in &mut fc.blocks {

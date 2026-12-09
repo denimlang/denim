@@ -1,0 +1,244 @@
+use std.strings
+
+fn is_sep(b: u8) -> bool {
+    return b == 47 || b == 92
+}
+
+fn is_ascii_alpha(b: u8) -> bool {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+fn has_drive_prefix(b: []u8) -> bool {
+    return b.len >= 2 && is_ascii_alpha(b[0]) && b[1] == 58
+}
+
+fn root_len(s: string) -> int {
+    b := []u8(s)
+    if has_drive_prefix(b) {
+        if b.len >= 3 && is_sep(b[2]) {
+            return 3
+        }
+        return 2
+    }
+    if b.len >= 1 && is_sep(b[0]) {
+        return 1
+    }
+    return 0
+}
+
+fn is_abs(s: string) -> bool {
+    return root_len(s) > 0
+}
+
+fn trim_trailing_seps(s: string) -> string {
+    r := root_len(s)
+    b := []u8(s)
+    mut end := b.len
+    for end > r && is_sep(b[end - 1]) {
+        end -= 1
+    }
+    if end <= s.len {
+        return s[0..end]
+    }
+    return s[..]
+}
+
+fn find_ext_dot(n: string) -> Option[int] {
+    if n.len == 0 || n == "." || n == ".." {
+        return None
+    }
+    b := []u8(n)
+    mut i := b.len
+    for i > 1 {
+        i -= 1
+        if b[i] == 46 {
+            return Some(i)
+        }
+    }
+    return None
+}
+
+fn choose_sep(a: string) -> u8 {
+    b := []u8(a)
+    mut saw_backslash := false
+    mut i := 0
+    for i < b.len {
+        if b[i] == 47 {
+            return 47
+        }
+        if b[i] == 92 {
+            saw_backslash = true
+        }
+        i += 1
+    }
+    if saw_backslash {
+        return 92
+    }
+    return 47
+}
+
+pub struct Path {
+    raw: string
+}
+
+pub fn of(s: string) -> Path {
+    return Path{ raw: s[..] }
+}
+
+pub struct PathParts {
+    rest: string
+}
+
+impl PathParts {
+    fn start(self) -> PathParts {
+        return PathParts{ rest: self.rest[..] }
+    }
+
+    fn next(mut self) -> Option[string] {
+        n := self.rest.len
+        b := []u8(self.rest[..])
+        mut i := 0
+        for i < b.len && i < n && is_sep(b[i]) {
+            i += 1
+        }
+        if i >= b.len || i >= n {
+            self.rest = self.rest[n..n]
+            return None
+        }
+        mut j := i
+        for j < b.len && j < n && !is_sep(b[j]) {
+            j += 1
+        }
+        piece := self.rest[i..j]
+        mut k := j
+        for k < b.len && k < n && is_sep(b[k]) {
+            k += 1
+        }
+        self.rest = self.rest[k..n]
+        return Some(piece)
+    }
+
+    pub fn list(self) -> [..]string {
+        mut out := [..]string{}
+        mut cur := self.start()
+        for {
+            switch cur.next() {
+                case Some(item):
+                    out.push(item[..])
+                case None:
+                    break
+            }
+        }
+        return out
+    }
+
+    pub fn try_list(self) -> Result[[..]string, AllocError] {
+        mut out := [..]string{}
+        mut cur := self.start()
+        for {
+            switch cur.next() {
+                case Some(item):
+                    out.try_push(item[..])?
+                case None:
+                    break
+            }
+        }
+        return Ok(out)
+    }
+}
+
+impl Path {
+    pub fn str(self) -> string {
+        return self.raw[..]
+    }
+
+    pub fn parent(self) -> Path {
+        trimmed := trim_trailing_seps(self.raw[..])
+        r := root_len(trimmed)
+        b := []u8(trimmed)
+        if b.len <= r {
+            return Path{ raw: trimmed[..] }
+        }
+        mut i := b.len
+        for i > r && !is_sep(b[i - 1]) {
+            i -= 1
+        }
+        for i > r && is_sep(b[i - 1]) {
+            i -= 1
+        }
+        if i <= trimmed.len {
+            return Path{ raw: trimmed[0..i] }
+        }
+        return Path{ raw: trimmed[..] }
+    }
+
+    pub fn parts(self) -> PathParts {
+        return PathParts{ rest: self.raw[..] }
+    }
+
+    pub fn name(self) -> string {
+        trimmed := trim_trailing_seps(self.raw[..])
+        r := root_len(trimmed)
+        b := []u8(trimmed)
+        if b.len <= r {
+            return trimmed[0..0]
+        }
+        mut i := b.len
+        for i > r && !is_sep(b[i - 1]) {
+            i -= 1
+        }
+        if i <= trimmed.len {
+            return trimmed[i..trimmed.len]
+        }
+        return trimmed[0..0]
+    }
+
+    pub fn stem(self) -> string {
+        n := self.name()
+        switch find_ext_dot(n) {
+            case Some(dot):
+                if dot >= 0 && dot <= n.len {
+                    return n[0..dot]
+                }
+                return n[..]
+            case None:
+                return n[..]
+        }
+    }
+
+    pub fn ext(self) -> string {
+        n := self.name()
+        switch find_ext_dot(n) {
+            case Some(dot):
+                if dot >= 0 && dot + 1 <= n.len {
+                    return n[dot + 1..n.len]
+                }
+                return n[0..0]
+            case None:
+                return n[0..0]
+        }
+    }
+
+    pub fn join(self, other: string) -> string {
+        return join(self.raw[..], other)
+    }
+}
+
+pub fn join(a: string, b: string) -> string {
+    if b.len == 0 {
+        return a.clone()
+    }
+    if is_abs(b) || a.len == 0 {
+        return b.clone()
+    }
+    mut out := strings.Builder{}
+    out.write(a)
+    ab := []u8(a)
+    if ab.len > 0 && !is_sep(ab[ab.len - 1]) {
+        if !(ab.len == 2 && has_drive_prefix(ab)) {
+            out.write_byte(choose_sep(a))
+        }
+    }
+    out.write(b)
+    return out.finish()
+}

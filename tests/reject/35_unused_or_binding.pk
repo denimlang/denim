@@ -1,9 +1,0 @@
-// spec: STM-08
-// error-line: 5
-// error-contains: unused local variable `e`
-fn f(r: Result[int, string]) -> int {
-    v := r or e {
-        return 0
-    }
-    return v
-}

@@ -9,10 +9,12 @@ mod ghosts;
 mod tests;
 
 use proto_mir::{
-    AssertOrigin, CheckFact, CheckKind, MirFn, MirModule, MirStmt, MirType, Terminator,
+    AssertOrigin, CheckFact, CheckKind, MirFn, MirModule, MirPrintPart, MirStmt, MirType,
+    Terminator,
 };
 
 pub use alloc_none_ghosts::check_alloc_none_ghosts;
+pub use ghosts::kept_ghost_locals_for_check;
 
 /// Options controlling MIR lowering (`proto-lower`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -30,19 +32,41 @@ pub struct LowerOptions {
 /// 5. Drops discarded owning return values from calls with `dest: None`.
 /// 6. Strips borrow-checker-only `LoanStart` / `LoanEnd` markers.
 pub fn lower_module(mir: &mut MirModule, opts: LowerOptions) {
+    lower_module_inner(mir, opts, false);
+}
+
+/// Safety-net lowering (`C9`): keeps all proved/certified checks and all `EntryAssume` checks
+/// (including `elems.rs`, `forall.rs`, and `structs.rs` assumptions) as runtime asserts.
+pub fn lower_module_safety_net(mir: &mut MirModule, opts: LowerOptions) {
+    lower_module_inner(mir, opts, true);
+}
+
+fn lower_module_inner(mir: &mut MirModule, opts: LowerOptions, safety_net: bool) {
     let mut functions = std::mem::take(&mut mir.functions);
     let fn_ret_types: Vec<MirType> = functions.iter().map(|f| f.return_type.clone()).collect();
 
     for f in &mut functions {
-        lower_fn(mir, &fn_ret_types, f, opts);
+        lower_fn(mir, &fn_ret_types, f, opts, safety_net);
     }
 
     mir.functions = functions;
 }
 
-fn lower_fn(mir: &MirModule, fn_ret_types: &[MirType], f: &mut MirFn, opts: LowerOptions) {
-    // 0. Strip prover-only `EntryAssume` checks (never run at runtime; callers check requirements).
-    erase_entry_assumes(f);
+fn lower_fn(
+    mir: &MirModule,
+    fn_ret_types: &[MirType],
+    f: &mut MirFn,
+    opts: LowerOptions,
+    safety_net: bool,
+) {
+    // 0. Strip prover-only `EntryAssume` checks in normal builds; in safety-net mode,
+    //    turn certified checks and `EntryAssume`s into runtime checks so every assumption
+    //    is executed on every run.
+    if safety_net {
+        keep_checks_and_assumes_as_runtime(f);
+    } else {
+        erase_entry_assumes(f);
+    }
 
     // 1. Erase entire `test assert` regions (condition evaluation + checks) in non-test builds (`H-02`).
     if !opts.is_test_build {
@@ -53,13 +77,44 @@ fn lower_fn(mir: &MirModule, fn_ret_types: &[MirType], f: &mut MirFn, opts: Lowe
     ghosts::erase_proved_ghosts(f);
 
     // 2b. Delete ONLY checks certified by `proto-certify` (`proved` alone deletes nothing).
-    delete_checks::delete_certified_checks(f);
+    if !safety_net {
+        delete_checks::delete_certified_checks(f);
+    }
 
     // 3. Lower `LiveEnd` to `Drop`, insert overwrite/discard drops, and strip loan markers.
     drops::lower_drops_and_loans(mir, fn_ret_types, f);
 }
 
+fn keep_checks_and_assumes_as_runtime(f: &mut MirFn) {
+    for bb in &mut f.blocks {
+        for stmt in &mut bb.stmts {
+            if let MirStmt::Check {
+                certified, fact, ..
+            } = stmt
+            {
+                *certified = false;
+                if let CheckFact::Assert {
+                    origin, message, ..
+                } = fact.as_mut()
+                    && *origin == AssertOrigin::EntryAssume
+                {
+                    *origin = AssertOrigin::Body;
+                    if message.is_empty() {
+                        message.push(MirPrintPart::Literal("assumption failed".to_string()));
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn erase_entry_assumes(f: &mut MirFn) {
+    for &(entry_bb, after_bb) in &f.entry_assume_regions {
+        if let Some(bb) = f.blocks.get_mut(entry_bb.0) {
+            bb.stmts.clear();
+            bb.terminator = Terminator::Goto(after_bb);
+        }
+    }
     for bb in &mut f.blocks {
         bb.stmts.retain(|stmt| {
             !matches!(

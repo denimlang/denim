@@ -77,6 +77,8 @@ impl Emitter<'_> {
             | Rvalue::RefTryNew { .. }
             | Rvalue::RefClone { .. }
             | Rvalue::RefGet { .. }
+            | Rvalue::RefMakeMut { .. }
+            | Rvalue::RefTryMakeMut { .. }
             | Rvalue::RefSame { .. }
             | Rvalue::WeakNew { .. }
             | Rvalue::WeakClone { .. }
@@ -129,6 +131,18 @@ impl Emitter<'_> {
     ) -> CExpr {
         let lhs_c = self.emit_operand(f, lhs);
         let rhs_c = self.emit_operand(f, rhs);
+        let is_const_c = match &lhs_c {
+            CExpr::IntLit(..) | CExpr::BoolLit(_) => true,
+            CExpr::Ident(name) => name.starts_with("proto_c_"),
+            _ => false,
+        };
+        if lhs_c == rhs_c && is_const_c && matches!(operand_ty, MirType::Int(_) | MirType::Bool) {
+            match op {
+                BinaryOp::Eq | BinaryOp::LtEq | BinaryOp::GtEq => return CExpr::BoolLit(true),
+                BinaryOp::NotEq | BinaryOp::Lt | BinaryOp::Gt => return CExpr::BoolLit(false),
+                _ => {}
+            }
+        }
         match op {
             BinaryOp::Eq | BinaryOp::NotEq => {
                 let negate = op == BinaryOp::NotEq;
@@ -212,7 +226,8 @@ impl Emitter<'_> {
                 lhs: Box::new(lhs_c),
                 rhs: Box::new(rhs_c),
             },
-            BinaryOp::And | BinaryOp::Or => CExpr::BoolLit(false),
+            BinaryOp::And => CExpr::LogicalAnd(Box::new(lhs_c), Box::new(rhs_c)),
+            BinaryOp::Or => CExpr::LogicalOr(Box::new(lhs_c), Box::new(rhs_c)),
         }
     }
 
@@ -484,11 +499,19 @@ impl Emitter<'_> {
             unreachable!("only Slice dispatched here");
         };
         let view_ty = self.lower_type(dest_ty);
-        let empty_sentinel = self.ensure_empty_view_sentinel(elem_ty);
+        let is_string = *container == IndexContainer::String;
+        let empty_sentinel = if is_string {
+            String::new()
+        } else {
+            self.ensure_empty_view_sentinel(elem_ty)
+        };
         self.needs_stddef_h = true;
         let data_ptr = match container {
             IndexContainer::FixedArray(0) => CExpr::Ident("NULL".to_string()),
-            IndexContainer::FixedArray(_) | IndexContainer::View | IndexContainer::List => {
+            IndexContainer::FixedArray(_)
+            | IndexContainer::View
+            | IndexContainer::List
+            | IndexContainer::String => {
                 let base_expr = self.emit_place(f, place);
                 field_access(base_expr, "data")
             }
@@ -502,6 +525,7 @@ impl Emitter<'_> {
             start: Box::new(start_c),
             end: Box::new(end_c),
             inclusive: *inclusive,
+            is_string,
         }
     }
 
@@ -531,15 +555,21 @@ impl Emitter<'_> {
                     args: vec![p_expr],
                 }
             }
-            Rvalue::CloneIn { place, ty, alloc } => {
+            Rvalue::CloneIn { place, ty } => {
+                self.needs_alloc_fn = true;
                 let helper = self.ensure_clone_in_helper(ty);
                 let p_expr = self.emit_place(f, place);
-                let a_expr = field_access(self.emit_operand(f, alloc), "ctx");
+                let heap_alloc = CExpr::Cast {
+                    ty: CType::VoidPtr,
+                    expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(
+                        "proto_rt_heap_hdr".to_string(),
+                    )))),
+                };
                 CExpr::Call {
                     callee: helper,
                     args: vec![
                         p_expr,
-                        a_expr,
+                        heap_alloc,
                         CExpr::StringLit(self.cur_file.clone()),
                         CExpr::IntLit(i128::from(line), IntKind::I32),
                     ],
@@ -548,15 +578,20 @@ impl Emitter<'_> {
             Rvalue::TryCloneIn {
                 place,
                 ty,
-                alloc,
                 err_enum,
             } => {
+                self.needs_alloc_fn = true;
                 let helper = self.ensure_try_clone_in_helper(ty, *err_enum);
                 let p_expr = self.emit_place(f, place);
-                let a_expr = field_access(self.emit_operand(f, alloc), "ctx");
+                let heap_alloc = CExpr::Cast {
+                    ty: CType::VoidPtr,
+                    expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(
+                        "proto_rt_heap_hdr".to_string(),
+                    )))),
+                };
                 CExpr::Call {
                     callee: helper,
-                    args: vec![p_expr, a_expr],
+                    args: vec![p_expr, heap_alloc],
                 }
             }
             _ => unreachable!("only clone rvalues dispatched here"),
@@ -608,6 +643,30 @@ impl Emitter<'_> {
                 name: "val".to_string(),
                 via_ptr: true,
             },
+            Rvalue::RefMakeMut { place, inner_ty } => {
+                let helper = self.ensure_ref_make_mut_helper(inner_ty);
+                let p_expr = self.emit_place(f, place);
+                CExpr::Call {
+                    callee: helper,
+                    args: vec![
+                        CExpr::AddrOf(Box::new(p_expr)),
+                        CExpr::StringLit(self.cur_file.clone()),
+                        CExpr::IntLit(i128::from(line), IntKind::I32),
+                    ],
+                }
+            }
+            Rvalue::RefTryMakeMut {
+                place,
+                inner_ty,
+                err_enum,
+            } => {
+                let helper = self.ensure_ref_try_make_mut_helper(inner_ty, *err_enum);
+                let p_expr = self.emit_place(f, place);
+                CExpr::Call {
+                    callee: helper,
+                    args: vec![CExpr::AddrOf(Box::new(p_expr))],
+                }
+            }
             Rvalue::RefSame { lhs, rhs, .. } => CExpr::Cmp {
                 op: CCmpOp::Eq,
                 lhs: Box::new(self.emit_operand(f, lhs)),

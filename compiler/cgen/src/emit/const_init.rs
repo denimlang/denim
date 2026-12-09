@@ -3,7 +3,7 @@
 use proto_mir::{EnumId, MirConstInit, MirType};
 use proto_sema::IntKind;
 
-use crate::c_ast::{CExpr, CInit};
+use crate::c_ast::{CExpr, CInit, CType};
 
 use super::Emitter;
 use super::types::OptionLayout;
@@ -12,6 +12,7 @@ impl Emitter<'_> {
     pub(super) fn str_lit_init(&mut self, s: &str) -> CInit {
         self.ensure_str_type();
         self.needs_stddef_h = true;
+        self.needs_static_str_alloc = true;
         CInit::StructFields(vec![
             (
                 "data".to_string(),
@@ -26,7 +27,12 @@ impl Emitter<'_> {
             ),
             (
                 "alloc".to_string(),
-                CInit::Expr(CExpr::Ident("NULL".to_string())),
+                CInit::Expr(CExpr::Cast {
+                    ty: CType::VoidPtr,
+                    expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(
+                        "proto_rt_static_str_hdr".to_string(),
+                    )))),
+                }),
             ),
         ])
     }

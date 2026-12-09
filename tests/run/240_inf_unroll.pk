@@ -1,0 +1,48 @@
+// Item 19 (CHK-12, inflate.md): bounded fixed-pass loop unrolling (obligations 15, 24).
+// expect: 2 7
+
+const MAX_BITS = 15
+
+fn check_complete(count: [MAX_BITS + 1]u16) -> int {
+    mut left := 1
+    for len in 1..=MAX_BITS {
+        left = left * 2 - int(count[len])
+        if left < 0 {
+            return -1
+        }
+    }
+    return left
+}
+
+fn decode_code(count: [MAX_BITS + 1]u16, bits: [MAX_BITS + 1]u8) -> int {
+    mut code := 0
+    mut first := 0
+    for len in 1..=MAX_BITS {
+        assert(code >= first)
+        bit := int(bits[len] & 1)
+        code += bit
+        cnt := int(count[len])
+        if code - first < cnt {
+            return len
+        }
+        first = (first + cnt) * 2
+        code *= 2
+    }
+    return -1
+}
+
+fn main() {
+    mut count := [MAX_BITS + 1]u16{}
+    count[1] = 1
+    count[2] = 1
+    count[3] = 2
+    mut bits := [MAX_BITS + 1]u8{}
+    bits[1] = 1
+    bits[2] = 1
+    bits[3] = 0
+    mut complete := [MAX_BITS + 1]u16{}
+    complete[1] = 2
+    c := check_complete(complete)
+    let_len := decode_code(count, bits)
+    print("{c + 2} {let_len + 4}")
+}

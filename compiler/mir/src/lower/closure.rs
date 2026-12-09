@@ -71,6 +71,7 @@ impl FnBuilder<'_, '_> {
             closure_captures: Vec::new(),
             is_global_init: false,
             test_assert_regions: Vec::new(),
+            entry_assume_regions: Vec::new(),
             span: closure.span,
             decl_line: self.line_index.line_of(closure.span.start),
         });
@@ -128,6 +129,7 @@ impl FnBuilder<'_, '_> {
             return_type: closure.return_type.clone(),
             return_rule: None,
             top_stmt_count: 0,
+            has_loop: false,
             locals: closure.locals.clone(),
             body: closure.body.clone(),
             span: closure.span,
@@ -145,6 +147,7 @@ impl FnBuilder<'_, '_> {
             self.wrapper_map,
             self.next_loan_id,
         );
+        cbuilder.check_termination = self.check_termination;
         // Bind captured locals inside the closure function (by pointer for borrowing closures,
         // by value for `own` closures).
         let mut mir_captures = Vec::with_capacity(closure.captures.len());

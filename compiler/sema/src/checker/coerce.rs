@@ -29,16 +29,21 @@ impl<'a> Checker<'a> {
     pub(super) fn expr_is_writable_view_source(&self, expr: &HirExpr, ctx: &FnContext) -> bool {
         match &expr.kind {
             HirExprKind::Error | HirExprKind::OptionNone => true,
-            HirExprKind::Local(lid) => ctx.locals[lid.0].mutable,
+            HirExprKind::Local(lid) => {
+                ctx.locals[lid.0].mutable && !ctx.readonly_view_locals.contains(lid)
+            }
             HirExprKind::SelfRef => ctx.receiver.is_some_and(|r| r.mutable),
+            HirExprKind::Index { object, .. } => {
+                !self.type_is_or_opt_view(&expr.ty)
+                    && self.expr_is_writable_view_source(object, ctx)
+            }
             HirExprKind::Field { object, .. }
-            | HirExprKind::Index { object, .. }
             | HirExprKind::Slice { object, .. }
             | HirExprKind::ArrayToView(object)
-            | HirExprKind::RefDeref(object)
             | HirExprKind::OptionSome(object) => self.expr_is_writable_view_source(object, ctx),
             HirExprKind::ListToView(object) => {
-                object.ty != Type::String && self.expr_is_writable_view_source(object, ctx)
+                *object.ty.peel_alias() != Type::String
+                    && self.expr_is_writable_view_source(object, ctx)
             }
             HirExprKind::If(ie) => {
                 ie.branches
@@ -265,10 +270,35 @@ impl<'a> Checker<'a> {
                 expr_text
             };
             err = err.with_fix(format!("convert explicitly with `{exp_name}({arg_hint})`"));
+        } else if let Some(hidden_name) = self.hidden_cast_type_name(&expr.ty)
+            && Self::is_hidden_builtin_callable(&hidden_name)
+            && let Some(decl) = self.hidden_builtin_type_decl(&hidden_name)
+            && (matches!(expr.kind, HirExprKind::DistinctCast(_))
+                || expr_text
+                    .trim_start()
+                    .strip_prefix(hidden_name.as_str())
+                    .is_some_and(|rest| rest.trim_start().starts_with('(')))
+        {
+            err = Self::annotate_hidden_builtin_type(
+                err,
+                &hidden_name,
+                &format!("{hidden_name}(...)"),
+                Some(decl),
+            );
         }
 
         self.errors.push(err);
         hir_error(expr.span)
+    }
+
+    fn hidden_cast_type_name(&self, ty: &Type) -> Option<String> {
+        match ty {
+            Type::Enum(eid) => Some(self.enum_defs[eid.0].name.clone()),
+            Type::Struct(sid) => Some(self.struct_defs[sid.0].name.clone()),
+            Type::Distinct(did) => Some(self.distinct_defs[did.0].name.clone()),
+            Type::Alias { name, .. } => Some(name.clone()),
+            _ => None,
+        }
     }
 
     /// Coercion rules for `mut` call-site arguments: exact type match or `[N]T` -> `[]T`
@@ -306,6 +336,26 @@ impl<'a> Checker<'a> {
             .with_fix(format!("pass a `mut` variable of type `{exp_name}`")),
         );
         hir_error(expr.span)
+    }
+
+    pub(super) fn hir_expr_ref_deref_target(&self, expr: &HirExpr) -> Option<String> {
+        match &expr.kind {
+            HirExprKind::RefDeref(object) => {
+                let raw = self.slice(object.span).trim();
+                Some(if raw.is_empty() || raw.contains('\n') {
+                    "r".to_string()
+                } else {
+                    raw.to_string()
+                })
+            }
+            HirExprKind::Field { object, .. }
+            | HirExprKind::Index { object, .. }
+            | HirExprKind::Slice { object, .. }
+            | HirExprKind::ArrayToView(object)
+            | HirExprKind::ListToView(object)
+            | HirExprKind::OptionSome(object) => self.hir_expr_ref_deref_target(object),
+            _ => None,
+        }
     }
 
     pub(super) fn check_place_mutability(
@@ -356,21 +406,37 @@ impl<'a> Checker<'a> {
                     self.check_place_mutability(object, ctx)
                 }
             },
-            HirExprKind::Index { object, .. } => self.check_place_mutability(object, ctx),
-            HirExprKind::RefDeref(object) => {
-                if self.type_contains_unboxed_fn(&expr.ty) {
+            HirExprKind::Index { object, .. } => {
+                self.check_place_mutability(object, ctx)?;
+                if matches!(self.peel_distinct(&object.ty), Type::View(_))
+                    && !self.expr_is_writable_view_source(object, ctx)
+                {
                     return Err(Box::new(
-                        SemaError::new(
-                            format!(
-                                "cannot mutate through `ref {}` because it contains a `fn(...)` value that cannot be cloned for copy-on-write",
-                                self.type_name(&expr.ty)
+                        SemaError::new("cannot write through a read-only view", expr.span)
+                            .with_fix(
+                                "stored views in containers are read-only; copy with `.clone()` to edit",
                             ),
-                            expr.span,
-                        )
-                        .with_fix("avoid mutating a `ref` containing a closure, or wrap the closure in its own `ref`"),
                     ));
                 }
-                self.check_place_mutability(object, ctx)
+                Ok(())
+            }
+            HirExprKind::RefDeref(object) => {
+                let ref_raw = self.slice(object.span).trim();
+                let target = if ref_raw.is_empty() || ref_raw.contains('\n') {
+                    "r"
+                } else {
+                    ref_raw
+                };
+                Err(Box::new(
+                    SemaError::new(
+                        format!(
+                            "cannot mutate through `ref {}` because `ref` is read-only",
+                            self.type_name(&expr.ty)
+                        ),
+                        expr.span,
+                    )
+                    .with_fix(format!("use `with mut s := {target}.make_mut() {{ ... }}`")),
+                ))
             }
             HirExprKind::Global(gid) => {
                 let info = &self.global_infos[gid.0];
@@ -413,9 +479,11 @@ impl<'a> Checker<'a> {
                 local.name,
                 self.type_name(&local.ty)
             )),
-            LocalOrigin::LocalDecl => {
-                err.with_code_fix(Span::new(local.span.start, local.span.start), "mut ")
-            }
+            LocalOrigin::LocalDecl => err.with_safe_fix(
+                Span::new(local.span.start, local.span.start),
+                "mut ",
+                format!("added `mut` to `{}`", local.name),
+            ),
             LocalOrigin::ForMut | LocalOrigin::Other => {
                 err.with_fix(format!("declare it with `mut {} := ...`", local.name))
             }

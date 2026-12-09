@@ -40,7 +40,7 @@ fn main() {
     fs::write(&src_path, src).expect("write sample.pk");
 
     // 1. `proto check` prints one quiet line with check counts.
-    let check_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let check_out = crate::common::proto_cmd()
         .arg("check")
         .arg(&src_path)
         .output()
@@ -57,7 +57,7 @@ fn main() {
     );
 
     // 2. `proto build` produces a working executable and ends with the quiet summary line.
-    let build_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let build_out = crate::common::proto_cmd()
         .arg("build")
         .arg(&src_path)
         .arg("-o")
@@ -81,7 +81,7 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&exec_out.stdout), "20 2\n");
 
     // 3. `proto report` lists unproved checks in the CNT-10 layout.
-    let report_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let report_out = crate::common::proto_cmd()
         .arg("report")
         .arg(&src_path)
         .output()
@@ -111,8 +111,7 @@ fn main() {
 #[test]
 fn m5a_help_lists_only_built_commands_and_unknown_rejects_unbuilt() {
     common::install_e2e_spec_tag_panic_hook();
-    let proto = env!("CARGO_BIN_EXE_proto");
-    let out = Command::new(proto)
+    let out = crate::common::proto_cmd()
         .arg("--help")
         .output()
         .expect("proto --help");
@@ -136,7 +135,7 @@ fn m5a_help_lists_only_built_commands_and_unknown_rejects_unbuilt() {
     }
 
     for removed in ["new", "add"] {
-        let bad = Command::new(proto)
+        let bad = crate::common::proto_cmd()
             .arg(removed)
             .output()
             .expect("run removed command");
@@ -161,8 +160,7 @@ fn m5a_build_emit_c_writes_c_file_and_builds_runnable_binary() {
     )
     .expect("write hello.pk");
 
-    let proto = env!("CARGO_BIN_EXE_proto");
-    let build = Command::new(proto)
+    let build = crate::common::proto_cmd()
         .args([
             "build",
             src.to_str().unwrap(),
@@ -193,7 +191,7 @@ fn m5a_build_emit_c_writes_c_file_and_builds_runnable_binary() {
     assert!(run.status.success(), "built binary failed");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
 
-    let missing_arg = Command::new(proto)
+    let missing_arg = crate::common::proto_cmd()
         .args(["build", src.to_str().unwrap(), "--emit-c"])
         .output()
         .expect("proto build --emit-c missing arg");
@@ -233,8 +231,7 @@ test "compute sum" {
     )
     .expect("write app.pk");
 
-    let proto = env!("CARGO_BIN_EXE_proto");
-    let build = Command::new(proto)
+    let build = crate::common::proto_cmd()
         .args(["build", src.to_str().unwrap(), "-o", bin.to_str().unwrap()])
         .output()
         .expect("proto build");
@@ -275,14 +272,14 @@ test "compute sum" {
         );
     }
 
-    let test_out = Command::new(proto)
+    let test_out = crate::common::proto_cmd()
         .args(["test", src.to_str().unwrap()])
         .output()
         .expect("proto test");
     assert!(test_out.status.success(), "proto test failed");
 
     for flag in ["--release", "--debug"] {
-        let rejected = Command::new(proto)
+        let rejected = crate::common::proto_cmd()
             .args(["build", flag, src.to_str().unwrap()])
             .output()
             .expect("proto build unknown flag");
@@ -295,7 +292,6 @@ test "compute sum" {
 #[test]
 fn f3_proto_run_accepts_program_args_after_double_dash_and_rejects_without() {
     let dir = temp_dir("f3");
-    let proto = env!("CARGO_BIN_EXE_proto");
 
     let echo_src = dir.join("echo_args.pk");
     fs::write(
@@ -315,7 +311,7 @@ fn main() {
     .expect("write echo_args.pk");
 
     // Without `--`, extra arguments are rejected with exit code 2.
-    let bad = Command::new(proto)
+    let bad = crate::common::proto_cmd()
         .args(["run", echo_src.to_str().unwrap(), "a", "b"])
         .output()
         .expect("proto run without --");
@@ -327,7 +323,7 @@ fn main() {
     );
 
     // With `--`, arguments are forwarded to the compiled program.
-    let ok = Command::new(proto)
+    let ok = crate::common::proto_cmd()
         .args(["run", echo_src.to_str().unwrap(), "--", "a", "b"])
         .output()
         .expect("proto run with --");
@@ -345,7 +341,7 @@ fn main() {
         .parent()
         .unwrap()
         .join("tests/run/m5b_contracts.pk");
-    let trap = Command::new(proto)
+    let trap = crate::common::proto_cmd()
         .args(["run", exit_pk.to_str().unwrap(), "--", "a", "b"])
         .output()
         .expect("proto run m5b_contracts.pk -- a b");
@@ -362,7 +358,6 @@ fn main() {
 #[test]
 fn g3_run_extra_args_hint_and_subcommand_help_flags() {
     let dir = temp_dir("g3-cli");
-    let proto = env!("CARGO_BIN_EXE_proto");
 
     let app_src = dir.join("echo.pk");
     fs::write(
@@ -381,7 +376,7 @@ fn main() {
     .expect("write echo.pk");
 
     // 1. `proto run file.pk a b` suggests putting program args after `--`.
-    let bad = Command::new(proto)
+    let bad = crate::common::proto_cmd()
         .args(["run", app_src.to_str().unwrap(), "a", "b"])
         .output()
         .expect("proto run extra args");
@@ -394,7 +389,7 @@ fn main() {
     );
 
     // 2. `proto run file.pk -- --help` still forwards `--help` to the program.
-    let fwd = Command::new(proto)
+    let fwd = crate::common::proto_cmd()
         .args(["run", app_src.to_str().unwrap(), "--", "--help"])
         .output()
         .expect("proto run forwarding --help");
@@ -408,7 +403,7 @@ fn main() {
     // 3. Every subcommand supports `--help` and `-h`, printing its usage and exiting 0.
     for cmd in ["build", "run", "test", "check", "report", "fmt", "fix"] {
         for flag in ["--help", "-h"] {
-            let out = Command::new(proto)
+            let out = crate::common::proto_cmd()
                 .args([cmd, flag])
                 .output()
                 .expect("proto subcommand help");
@@ -525,7 +520,7 @@ fn main() {
 ";
     fs::write(&path, before).expect("write fmt_demo.pk");
 
-    let first = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let first = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["fmt", "fmt_demo.pk"])
         .output()
@@ -539,7 +534,7 @@ fn main() {
     assert_eq!(after_first, expected);
 
     // Idempotency: running `proto fmt` a second time makes zero changes.
-    let second = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let second = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["fmt", "fmt_demo.pk"])
         .output()
@@ -587,7 +582,7 @@ fn proto_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
 
     // Run 1: builds binary and caches it.
     write_ver("v0");
-    let run1 = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run1 = crate::common::proto_cmd()
         .env("PROTO_CACHE_DIR", &cache_dir)
         .args(["run"])
         .arg(&src_path)
@@ -602,7 +597,7 @@ fn proto_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
     assert_eq!(count_cached_binaries(), (1, 1));
 
     // Run 2 (unchanged): block `clang` via empty PATH to prove the cached binary runs directly.
-    let run2 = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run2 = crate::common::proto_cmd()
         .env("PROTO_CACHE_DIR", &cache_dir)
         .env("PATH", &empty_bin_dir)
         .args(["run"])
@@ -620,7 +615,7 @@ fn proto_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
     // Edit the file three times: each edit rebuilds and replaces the old binary in place.
     for tag in ["v1", "v2", "v3"] {
         write_ver(tag);
-        let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+        let out = crate::common::proto_cmd()
             .env("PROTO_CACHE_DIR", &cache_dir)
             .args(["run"])
             .arg(&src_path)
@@ -663,7 +658,7 @@ fn main() {
     fs::write(&src_path, src).expect("write bad.pk");
 
     for subcmd in ["check", "build", "run"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+        let out = crate::common::proto_cmd()
             .current_dir(&dir)
             .args([subcmd, "--short", "bad.pk"])
             .output()
@@ -687,7 +682,7 @@ bad.pk:6:9: `inc` changes its argument `x`, so mark it `mut` here (parameter dec
     // Verify `Env` is removed (rejected cleanly as unknown type / `main` takes no params).
     let env_only_path = dir.join("env_only.pk");
     fs::write(&env_only_path, "fn main(env: Env) {\n    _ := env\n}\n").expect("write env_only.pk");
-    let env_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let env_out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["check", "env_only.pk"])
         .output()
@@ -753,7 +748,7 @@ fn run_proto_with_stdin(dir: &Path, args: &[&str], stdin_text: &str) -> std::pro
     use std::io::Write as _;
     use std::process::Stdio;
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let mut child = crate::common::proto_cmd()
         .current_dir(dir)
         .args(args)
         .stdin(Stdio::piped())
@@ -789,7 +784,7 @@ fn main() {
     )
     .expect("write err_fix.pk");
 
-    let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["check", "--json", "err_fix.pk"])
         .output()
@@ -888,7 +883,7 @@ fn s1_check_json_hint_unproved_check_and_outline_snapshot() {
     let src_path = dir.join("rich.pk");
     fs::write(&src_path, S1_RICH_SRC).expect("write rich.pk");
 
-    let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["check", "--json", "rich.pk"])
         .output()
@@ -1130,7 +1125,7 @@ fn main() {
     )
     .expect("write main.pk");
 
-    let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["check", "--json", "app/main.pk"])
         .output()
@@ -1194,7 +1189,7 @@ fn s4_check_json_sibling_broken_via_stdin_and_folder_target_snapshots() {
     .expect("write main.pk");
 
     // 1. Folder target: top-level `file` is the folder path; outline covers every file.
-    let folder_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let folder_out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["check", "--json", "app"])
         .output()
@@ -1261,7 +1256,7 @@ fn s4_check_json_unused_use_delete_fix_snapshot() {
     let dir = temp_dir("s4_unused_use_json");
     let unused_path = dir.join("unused.pk");
     fs::write(&unused_path, "use std.fs\n\nfn main() {}\n").expect("write unused.pk");
-    let unused_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let unused_out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["check", "--json", "unused.pk"])
         .output()
@@ -1326,7 +1321,7 @@ fn main() {
     )
     .expect("write main.pk");
 
-    let strict_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let strict_out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["check", "--json", "strict/main.pk"])
         .output()
@@ -1404,7 +1399,7 @@ fn main() {
     .expect("write both.pk");
 
     // Text mode prints BOTH the sema hint and the later move error.
-    let text_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let text_out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["check", "both.pk"])
         .output()
@@ -1421,7 +1416,7 @@ fn main() {
     );
 
     // JSON mode uses the exact same rule and includes both diagnostics.
-    let json_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let json_out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["check", "--json", "both.pk"])
         .output()
@@ -1545,6 +1540,47 @@ fn main() {
     assert_eq!(
         json2, json1,
         "warm proof-store JSON output must preserve exact known/missing"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: CHK-12
+#[test]
+fn r8_proto_cmd_disables_default_proof_store() {
+    let dir = temp_dir("r8_no_store");
+    let fake_home = dir.join("fake_home");
+    let fake_xdg = dir.join("fake_xdg");
+    fs::create_dir_all(&fake_home).expect("mkdir fake_home");
+    fs::create_dir_all(&fake_xdg).expect("mkdir fake_xdg");
+    let src = dir.join("p.pk");
+    fs::write(
+        &src,
+        "fn main() {\n    xs := [1, 2, 3]\n    print(\"{xs[1]}\")\n}\n",
+    )
+    .expect("write p.pk");
+
+    let out = crate::common::proto_cmd()
+        .env("HOME", &fake_home)
+        .env("XDG_CACHE_HOME", &fake_xdg)
+        .args(["check", src.to_str().unwrap()])
+        .output()
+        .expect("proto check via proto_cmd");
+    assert!(
+        out.status.success(),
+        "proto check failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        fs::read_dir(&fake_home)
+            .expect("read fake_home")
+            .next()
+            .is_none()
+            && fs::read_dir(&fake_xdg)
+                .expect("read fake_xdg")
+                .next()
+                .is_none(),
+        "proto_cmd() must set PROTO_PROOF_STORE_DIR=off and write nothing to user cache dirs"
     );
 
     let _ = fs::remove_dir_all(&dir);

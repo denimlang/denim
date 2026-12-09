@@ -1,0 +1,15 @@
+// spec: TYP-09
+// error-line: 10
+// error-contains: cannot return
+enum Piece {
+    Bytes(data: []u8)
+}
+
+fn bad() -> Piece {
+    buf := [u8(1), u8(2)]
+    return Piece.Bytes(buf[0..2])
+}
+
+fn main() {
+    _ := bad()
+}

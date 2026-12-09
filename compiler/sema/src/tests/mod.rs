@@ -36,3 +36,24 @@ fn check_single_error(src: &str) -> String {
     );
     rendered.trim_end().to_string() + "\n"
 }
+
+fn check_single_hint(src: &str) -> String {
+    let res = check(src);
+    assert!(
+        res.errors.is_empty(),
+        "expected 0 errors for:\n{src}\ngot:\n{}",
+        render_errors("test.pk", src, &res.errors)
+    );
+    let rendered = render_errors("test.pk", src, &res.hints);
+    assert_eq!(
+        res.hints.len(),
+        1,
+        "expected exactly 1 hint for:\n{src}\ngot {}:\n{rendered}",
+        res.hints.len()
+    );
+    assert!(
+        rendered.contains("test.pk:") && rendered.contains("hint:"),
+        "expected hint location in:\n{rendered}"
+    );
+    rendered.trim_end().to_string() + "\n"
+}

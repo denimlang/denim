@@ -1,0 +1,13 @@
+// spec: TYP-05
+// error-line: 11
+// error-contains: cannot mutate `b` while it is borrowed by `v`
+
+use std.strings
+
+fn main() {
+    mut b := strings.Builder{}
+    b.write("hello")
+    v := b.str()
+    b.write("!")
+    print(v)
+}

@@ -21,7 +21,6 @@ impl FnBuilder<'_, '_> {
         match method {
             HirMethod::ListPush => {
                 let place = self.lower_place(receiver, hir_fn);
-                self.emit_ref_cow_if_needed(&place);
                 let elem_ty = list_elem_ty(&place.ty);
                 let val = self.lower_expr_move(&args[0].value, hir_fn);
                 if !self.terminated
@@ -43,7 +42,6 @@ impl FnBuilder<'_, '_> {
             }
             HirMethod::ListClear => {
                 let place = self.lower_place(receiver, hir_fn);
-                self.emit_ref_cow_if_needed(&place);
                 let elem_ty = list_elem_ty(&place.ty);
                 self.emit(MirStmt::ListClear {
                     place: place.clone(),
@@ -56,7 +54,6 @@ impl FnBuilder<'_, '_> {
             }
             HirMethod::ListTruncate => {
                 let place = self.lower_place(receiver, hir_fn);
-                self.emit_ref_cow_if_needed(&place);
                 let elem_ty = list_elem_ty(&place.ty);
                 let new_len = self.lower_expr_operand(&args[0].value, hir_fn);
                 if !self.terminated {
@@ -73,7 +70,6 @@ impl FnBuilder<'_, '_> {
             }
             HirMethod::ListReserve => {
                 let place = self.lower_place(receiver, hir_fn);
-                self.emit_ref_cow_if_needed(&place);
                 let elem_ty = list_elem_ty(&place.ty);
                 let cap = self.lower_expr_operand(&args[0].value, hir_fn);
                 if !self.terminated {
@@ -159,10 +155,12 @@ impl FnBuilder<'_, '_> {
             | HirMethod::ValueTryClone
             | HirMethod::CloneIn
             | HirMethod::TryCloneIn => {
-                self.lower_clone_value_method(dest, receiver, method, args, hir_fn);
+                self.lower_clone_value_method(dest, receiver, method, hir_fn);
             }
             HirMethod::RefClone
             | HirMethod::RefGet
+            | HirMethod::RefMakeMut
+            | HirMethod::RefTryMakeMut
             | HirMethod::WeakUpgrade
             | HirMethod::WeakClone
             | HirMethod::AtomicLoad
@@ -196,7 +194,6 @@ impl FnBuilder<'_, '_> {
         match method {
             HirMethod::ListTryPush => {
                 let place = self.lower_place(receiver, hir_fn);
-                self.emit_ref_cow_if_needed(&place);
                 let elem_ty = list_elem_ty(&place.ty);
                 let err_enum = result_err_enum(&dest.ty);
                 let value = self.lower_expr_move(&args[0].value, hir_fn);
@@ -226,7 +223,6 @@ impl FnBuilder<'_, '_> {
             }
             HirMethod::ListPop => {
                 let place = self.lower_place(receiver, hir_fn);
-                self.emit_ref_cow_if_needed(&place);
                 let elem_ty = list_elem_ty(&place.ty);
                 self.emit_assign(
                     dest,
@@ -239,7 +235,6 @@ impl FnBuilder<'_, '_> {
             }
             HirMethod::ListTryReserve => {
                 let place = self.lower_place(receiver, hir_fn);
-                self.emit_ref_cow_if_needed(&place);
                 let elem_ty = list_elem_ty(&place.ty);
                 let err_enum = result_err_enum(&dest.ty);
                 let cap = self.lower_expr_operand(&args[0].value, hir_fn);
@@ -282,7 +277,6 @@ impl FnBuilder<'_, '_> {
         dest: Place,
         receiver: &HirExpr,
         method: HirMethod,
-        args: &[HirCallArg],
         hir_fn: &HirFn,
     ) {
         let place = self.lower_as_addressable_place(receiver, hir_fn);
@@ -304,25 +298,18 @@ impl FnBuilder<'_, '_> {
                 );
             }
             HirMethod::CloneIn => {
-                let alloc = self.lower_expr_operand(&args[0].value, hir_fn);
-                if !self.terminated {
-                    self.emit_assign(dest, Rvalue::CloneIn { place, ty, alloc });
-                }
+                self.emit_assign(dest, Rvalue::CloneIn { place, ty });
             }
             HirMethod::TryCloneIn => {
                 let err_enum = result_err_enum(&dest.ty);
-                let alloc = self.lower_expr_operand(&args[0].value, hir_fn);
-                if !self.terminated {
-                    self.emit_assign(
-                        dest,
-                        Rvalue::TryCloneIn {
-                            place,
-                            ty,
-                            alloc,
-                            err_enum,
-                        },
-                    );
-                }
+                self.emit_assign(
+                    dest,
+                    Rvalue::TryCloneIn {
+                        place,
+                        ty,
+                        err_enum,
+                    },
+                );
             }
             _ => unreachable!("non-clone method passed to lower_clone_value_method"),
         }
@@ -341,7 +328,7 @@ impl FnBuilder<'_, '_> {
             | HirMethod::ValueTryClone
             | HirMethod::CloneIn
             | HirMethod::TryCloneIn => {
-                self.lower_clone_value_method(dest, receiver, method, args, hir_fn);
+                self.lower_clone_value_method(dest, receiver, method, hir_fn);
             }
             HirMethod::RefClone => {
                 let place = self.lower_as_addressable_place(receiver, hir_fn);
@@ -352,6 +339,9 @@ impl FnBuilder<'_, '_> {
                 let place = self.lower_as_addressable_place(receiver, hir_fn);
                 let inner_ty = ref_inner_ty(&place.ty);
                 self.emit_assign(dest, Rvalue::RefGet { place, inner_ty });
+            }
+            HirMethod::RefMakeMut | HirMethod::RefTryMakeMut => {
+                unreachable!("make_mut / try_make_mut are only lowered as `with mut` targets");
             }
             HirMethod::WeakUpgrade => {
                 let place = self.lower_as_addressable_place(receiver, hir_fn);

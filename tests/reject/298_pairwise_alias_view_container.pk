@@ -1,0 +1,20 @@
+// spec: TYP-09, EXP-14
+// error-line: 19
+// error-contains: cannot both read and mutate `src` in the same call
+fn wrap_opt(own v: []int) -> Option[[]int] {
+    return Some(v)
+}
+
+fn clash(mut xs: [..]int, o: Option[[]int]) {
+    xs.push(99)
+    switch o {
+        case Some(v): print("{v[0]}")
+        case None:
+    }
+}
+
+fn main() {
+    mut src := list(1, 2, 3)
+    o := wrap_opt(own src[..])
+    clash(mut src, o)
+}

@@ -1,0 +1,27 @@
+// K3(c): element rules on a `const` table are assumed when reading it.
+// expect: 5 13 18
+
+type ExtraBits = u8 in 0..=16
+type ClIndex = u8 in 0..=18
+
+const LEN_EXTRA: [4]ExtraBits = [0, 2, 5, 13]
+const CL_ORDER: [4]ClIndex = [16, 17, 18, 0]
+
+fn take_bits(need: int in 0..=16) -> int {
+    return need
+}
+
+fn lookup(i: int in 0..4, cl: [19]u8) -> int {
+    a := take_bits(int(LEN_EXTRA[i]))
+    ord := int(CL_ORDER[i])
+    return a + int(cl[ord])
+}
+
+fn main() {
+    mut cl := [19]u8{}
+    cl[18] = 0
+    r1 := lookup(2, cl)
+    r2 := lookup(3, cl)
+    r3 := int(CL_ORDER[2])
+    print("{r1} {r2} {r3}")
+}

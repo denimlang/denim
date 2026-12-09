@@ -130,6 +130,7 @@ fn compile_tests_to_c(
         proto_sema::WorkspaceOptions {
             oom_error,
             is_test_build: true,
+            std_offsets: target.std_offsets.clone(),
         },
     );
     if !checked.errors.is_empty() {
@@ -154,7 +155,7 @@ fn compile_tests_to_c(
     if !check_errors.is_empty() {
         let errs: Vec<SyntaxError> = check_errors
             .iter()
-            .map(proto_check::CheckError::to_syntax_error)
+            .map(|e| crate::report::check_error_to_syntax_error(source, e))
             .collect();
         return Err(target.source_map.render_errors(&errs, short_mode));
     }
@@ -173,7 +174,11 @@ fn compile_tests_to_c(
     if !ghost_errors.is_empty() {
         return Err(target.source_map.render_errors(&ghost_errors, short_mode));
     }
-    proto_lower::lower_module(&mut mir, test_opts);
+    if crate::safety_net_enabled() {
+        proto_lower::lower_module_safety_net(&mut mir, test_opts);
+    } else {
+        proto_lower::lower_module(&mut mir, test_opts);
+    }
     mir.test_harness = true;
     let test_names = mir.tests.iter().map(|t| t.name.clone()).collect();
     let c_source = proto_cgen::emit_c(&mir);

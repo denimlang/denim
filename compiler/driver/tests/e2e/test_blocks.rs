@@ -3,7 +3,6 @@
 use crate::common::{clang_available, compile_and_run_sanitized, temp_dir};
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 const TEST_SUITE_SRC: &str = "\
 use std.fs
@@ -53,7 +52,7 @@ fn m4d_test_blocks_filter_capture_err_line_and_ignore_in_run() {
     fs::write(&src_path, TEST_SUITE_SRC).expect("write suite.pk");
 
     // 1. proto check succeeds even though `std.fs` and `std.fake` are used only in test blocks.
-    let chk = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let chk = crate::common::proto_cmd()
         .args(["check", src_path.to_str().unwrap()])
         .output()
         .expect("proto check");
@@ -64,7 +63,7 @@ fn m4d_test_blocks_filter_capture_err_line_and_ignore_in_run() {
     );
 
     // 2. proto run ignores test blocks (including failing ones) and runs main().
-    let run = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run = crate::common::proto_cmd()
         .args(["run", src_path.to_str().unwrap()])
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
@@ -77,7 +76,7 @@ fn m4d_test_blocks_filter_capture_err_line_and_ignore_in_run() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "main-ran");
 
     // 3. proto test with substring filter runs only the passing test and hides its stdout.
-    let filtered = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let filtered = crate::common::proto_cmd()
         .args(["test", src_path.to_str().unwrap(), "passes"])
         .output()
         .expect("proto test filtered");
@@ -95,7 +94,7 @@ fn m4d_test_blocks_filter_capture_err_line_and_ignore_in_run() {
     );
 
     // 4. proto test (all) shows stdout + stderr + exact Err line (line 25) ONLY on failure.
-    let all = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let all = crate::common::proto_cmd()
         .args(["test", src_path.to_str().unwrap()])
         .output()
         .expect("proto test all");
@@ -176,7 +175,7 @@ fn main() {
     .expect("write app/main.pk");
 
     // proto run succeeds (test-only `use mock` is allowed and not unused).
-    let run = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run = crate::common::proto_cmd()
         .args(["run", app_dir.to_str().unwrap()])
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
@@ -189,7 +188,7 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "app-ok");
 
     // proto test succeeds using `[test-deps]`.
-    let tst = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let tst = crate::common::proto_cmd()
         .args(["test", app_dir.to_str().unwrap()])
         .output()
         .expect("proto test app");
@@ -218,7 +217,7 @@ fn main() {
     )
     .expect("overwrite app/main.pk");
 
-    let chk_bad = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let chk_bad = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check bad");
@@ -229,7 +228,7 @@ fn main() {
         "expected test-deps error in check, got:\n{chk_err}"
     );
 
-    let tst_bad = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let tst_bad = crate::common::proto_cmd()
         .args(["test", app_dir.to_str().unwrap()])
         .output()
         .expect("proto test bad");
@@ -254,7 +253,7 @@ fn m4d_exit_test_runs_with_proto_test_proto_run_and_sanitizers() {
     let dir = temp_dir("exit-san");
 
     // 1. Run via `proto test`.
-    let tst = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let tst = crate::common::proto_cmd()
         .args(["test", exit_pk.to_str().unwrap()])
         .output()
         .expect("proto test exit");
@@ -271,7 +270,7 @@ fn m4d_exit_test_runs_with_proto_test_proto_run_and_sanitizers() {
     assert!(tst_out.contains("1 passed, 0 failed"), "got:\n{tst_out}");
 
     // 2. Run via `proto run`.
-    let run = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run = crate::common::proto_cmd()
         .args(["run", exit_pk.to_str().unwrap()])
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()

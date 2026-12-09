@@ -41,6 +41,15 @@ pub struct CoreState {
     pub diseqs_sym: BTreeSet<(Sym, Sym)>,
     /// Lightweight symbolic expression definitions for midpoint/difference reasoning.
     pub expr_defs: BTreeMap<Sym, ExprDef>,
+    /// Upper bounds `a + b - c <= bound` (with `a <= b`), preserved across dead-temp pruning
+    /// for subtraction guards such as `if n > out.len - start`.
+    pub sum_bounds: BTreeMap<(Sym, Sym, Sym), i128>,
+    /// Compact sparse linear bounds `sum(c_i * s_i) <= rhs` (sorted by `Sym`, non-zero `c_i`,
+    /// at most 5 terms), used for loop-stepped counters and additive growth (`CHK-12`).
+    pub lin_bounds: BTreeMap<Vec<(Sym, i128)>, i128>,
+    /// Monotone prefix-guarded bounds `(guard_sym, k, target_sym) -> iv` meaning
+    /// `guard_sym <= k ==> target_sym in iv`, emitted by small fixed-pass loop unrolling.
+    pub prefix_bounds: BTreeMap<(Sym, i128, Sym), Interval>,
     /// Boxed provenance metadata (ignored by `PartialEq` / lattice ordering).
     pub prov: Box<Provenance>,
 }
@@ -52,6 +61,9 @@ impl PartialEq for CoreState {
             && self.diseqs_const == other.diseqs_const
             && self.diseqs_sym == other.diseqs_sym
             && self.expr_defs == other.expr_defs
+            && self.sum_bounds == other.sum_bounds
+            && self.lin_bounds == other.lin_bounds
+            && self.prefix_bounds == other.prefix_bounds
     }
 }
 
@@ -504,11 +516,409 @@ impl CoreState {
         true
     }
 
+    /// Records `a + b - c <= bound` (with `a <= b`), keeping the tighter bound.
+    pub fn add_sum_bound(&mut self, a: Sym, b: Sym, c: Sym, bound: i128) {
+        if self.sum_bounds.len() >= 128 {
+            return;
+        }
+        let (x, y) = ordered_pair(a, b);
+        self.sum_bounds
+            .entry((x, y, c))
+            .and_modify(|cur| *cur = (*cur).min(bound))
+            .or_insert(bound);
+    }
+
+    /// Canonicalizes and records a sparse linear bound `sum(c_i * s_i) <= rhs`.
+    pub fn add_lin_bound(&mut self, terms: Vec<(Sym, i128)>, rhs: i128) {
+        if self.lin_bounds.len() >= 64 {
+            return;
+        }
+        let mut merged: BTreeMap<Sym, i128> = BTreeMap::new();
+        for (s, c) in terms {
+            if c == 0 {
+                continue;
+            }
+            let Some(next) = merged.get(&s).copied().unwrap_or(0).checked_add(c) else {
+                return;
+            };
+            if next == 0 {
+                merged.remove(&s);
+            } else {
+                merged.insert(s, next);
+            }
+        }
+        if merged.is_empty() || merged.len() > 5 {
+            return;
+        }
+        let key: Vec<(Sym, i128)> = merged.into_iter().collect();
+        self.lin_bounds
+            .entry(key)
+            .and_modify(|cur| *cur = (*cur).min(rhs))
+            .or_insert(rhs);
+    }
+
+    /// Shifts every `lin_bound` mentioning `sym` across `sym = sym + delta` where `delta in iv`.
+    #[must_use]
+    pub fn shifted_lin_bounds_for_add(
+        &self,
+        sym: &Sym,
+        delta_iv: Interval,
+    ) -> Vec<(Vec<(Sym, i128)>, i128)> {
+        let mut out = Vec::new();
+        for (terms, &rhs) in &self.lin_bounds {
+            let Some(&(_, coeff)) = terms.iter().find(|(s, _)| s == sym) else {
+                continue;
+            };
+            let delta = if coeff > 0 { delta_iv.hi } else { delta_iv.lo };
+            if let Some(d) = delta
+                && let Some(shift) = coeff.checked_mul(d)
+                && let Some(new_rhs) = rhs.checked_add(shift)
+            {
+                out.push((terms.clone(), new_rhs));
+            }
+        }
+        out
+    }
+
+    /// Returns `Some(bound)` if `self` implies `sum(c_i * s_i) <= bound` either directly in
+    /// `lin_bounds` or via `sum_bounds`, `intervals`, and `diffs` (used on loop entry joins
+    /// and post-fixpoint checks).
+    #[must_use]
+    pub fn implied_lin_bound(&self, terms: &[(Sym, i128)], env: &FnEnv<'_>) -> Option<i128> {
+        let mut best = self.lin_bounds.get(terms).copied();
+        let mut consider = |v: i128| {
+            best = Some(best.map_or(v, |b| b.min(v)));
+        };
+
+        // 1. Two-term bounds: direct interval sum `c1*s1 + c2*s2 <= hi(c1*s1) + hi(c2*s2)`.
+        if let [(s1, c1), (s2, c2)] = terms {
+            let term_hi = |s: &Sym, c: i128| -> Option<i128> {
+                let iv = self.interval_of(s, env);
+                if c > 0 {
+                    iv.hi.and_then(|h| c.checked_mul(h))
+                } else {
+                    iv.lo.and_then(|l| c.checked_mul(l))
+                }
+            };
+            if let (Some(u1), Some(u2)) = (term_hi(s1, *c1), term_hi(s2, *c2))
+                && let Some(rhs) = u1.checked_add(u2)
+            {
+                consider(rhs);
+            }
+        }
+
+        // 2. Three-term scaled growth: `±x - C*k + C*k0 <= rhs` when `k - k0 <= d` (e.g. `k == k0`).
+        if let [(s1, c1), (s2, c2), (s3, c3)] = terms {
+            let triples = [
+                (s1, *c1, s2, *c2, s3, *c3),
+                (s2, *c2, s1, *c1, s3, *c3),
+                (s3, *c3, s1, *c1, s2, *c2),
+            ];
+            for (x, cx, y, cy, z, cz) in triples {
+                if cx.abs() != 1 || cy == 0 || cy != -cz {
+                    continue;
+                }
+                let (pos, neg, scale) = if cy > 0 { (y, z, cy) } else { (z, y, cz) };
+                if let Some(d) = self.diff_bound(pos, neg, env)
+                    && let Some(prod) = scale.checked_mul(d)
+                {
+                    let xiv = self.interval_of(x, env);
+                    let x_bound = if cx == 1 {
+                        xiv.hi
+                    } else {
+                        xiv.lo.and_then(i128::checked_neg)
+                    };
+                    if let Some(xb) = x_bound
+                        && let Some(rhs) = xb.checked_add(prod)
+                    {
+                        consider(rhs);
+                    }
+                }
+            }
+        }
+
+        // 3 & 4. Four/five-term counter bounds derived from `sum_bounds`.
+        if matches!(terms.len(), 4 | 5)
+            && let Some(cb) = self.implied_lin_bound_counter(terms, env)
+        {
+            consider(cb);
+        }
+
+        best
+    }
+
+    fn implied_lin_bound_counter(&self, terms: &[(Sym, i128)], env: &FnEnv<'_>) -> Option<i128> {
+        let mut best: Option<i128> = None;
+        let mut consider = |v: i128| {
+            best = Some(best.map_or(v, |b| b.min(v)));
+        };
+        let mut pos = Vec::with_capacity(3);
+        let mut neg = Vec::with_capacity(2);
+        for (s, c) in terms {
+            match *c {
+                1 => pos.push(s),
+                -1 => neg.push(s),
+                _ => return None,
+            }
+        }
+        if pos.len() == 2 && neg.len() == 2 {
+            let (p0, p1) = ordered_pair(pos[0].clone(), pos[1].clone());
+            for (k, c) in [(neg[0], neg[1]), (neg[1], neg[0])] {
+                if let Some(&sb) = self.sum_bounds.get(&(p0.clone(), p1.clone(), c.clone()))
+                    && let Some(k_lo) = self.interval_of(k, env).lo
+                    && let Some(rhs) = sb.checked_sub(k_lo)
+                {
+                    consider(rhs);
+                }
+            }
+        } else if pos.len() == 3 && neg.len() == 2 {
+            for (ki, k0) in pos.iter().enumerate() {
+                let rest: Vec<&Sym> = pos
+                    .iter()
+                    .enumerate()
+                    .filter(|&(j, _)| j != ki)
+                    .map(|(_, s)| *s)
+                    .collect();
+                let (p0, p1) = ordered_pair(rest[0].clone(), rest[1].clone());
+                for (k, c) in [(neg[0], neg[1]), (neg[1], neg[0])] {
+                    if let Some(&sb) = self.sum_bounds.get(&(p0.clone(), p1.clone(), c.clone()))
+                        && let Some(d) = self.diff_bound(k0, k, env)
+                        && let Some(rhs) = sb.checked_add(d)
+                    {
+                        consider(rhs);
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// Projects compact `lin_bounds` into `intervals` and `diffs` using currently known
+    /// difference and interval bounds (returns `false` on contradiction).
+    pub fn derive_from_lin_bounds(&mut self, env: &FnEnv<'_>) -> bool {
+        if self.lin_bounds.is_empty() {
+            return true;
+        }
+        let bounds: Vec<(Vec<(Sym, i128)>, i128)> = self
+            .lin_bounds
+            .iter()
+            .map(|(k, &v)| (k.clone(), v))
+            .collect();
+        for (terms, rhs) in bounds {
+            if !self.project_one_lin_bound(&terms, rhs, env) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn project_one_lin_bound(&mut self, terms: &[(Sym, i128)], rhs: i128, env: &FnEnv<'_>) -> bool {
+        match terms {
+            [(s1, c1), (s2, c2)] => {
+                if !self.project_two_term_lin(s1, *c1, s2, *c2, rhs, env) {
+                    return false;
+                }
+                self.project_two_term_lin(s2, *c2, s1, *c1, rhs, env)
+            }
+            [(s1, c1), (s2, c2), (s3, c3)] => {
+                let triples = [
+                    (s1, *c1, s2, *c2, s3, *c3),
+                    (s2, *c2, s1, *c1, s3, *c3),
+                    (s3, *c3, s1, *c1, s2, *c2),
+                ];
+                for (x, cx, y, cy, z, cz) in triples {
+                    if cx.abs() != 1 || cy == 0 || cy != -cz {
+                        continue;
+                    }
+                    let (pos, neg, scale) = if cy < 0 { (y, z, cz) } else { (z, y, cy) };
+                    if let Some(d) = self.diff_bound(pos, neg, env)
+                        && let Some(prod) = scale.checked_mul(d)
+                        && let Some(bound) = rhs.checked_add(prod)
+                        && !self.tighten_signed_bound(x, cx, bound, env)
+                    {
+                        return false;
+                    }
+                }
+                true
+            }
+            [_, _, _, _] => {
+                let mut pos = Vec::with_capacity(2);
+                let mut neg = Vec::with_capacity(2);
+                for (s, c) in terms {
+                    match *c {
+                        1 => pos.push(s),
+                        -1 => neg.push(s),
+                        _ => return true,
+                    }
+                }
+                if pos.len() != 2 || neg.len() != 2 {
+                    return true;
+                }
+                let pairs = [
+                    (pos[0], neg[0], pos[1], neg[1]),
+                    (pos[0], neg[1], pos[1], neg[0]),
+                    (pos[1], neg[0], pos[0], neg[1]),
+                    (pos[1], neg[1], pos[0], neg[0]),
+                ];
+                for (p1, n1, p2, n2) in pairs {
+                    if let Some(d) = self.diff_bound(n1, p1, env)
+                        && let Some(bound) = rhs.checked_add(d)
+                        && !self.add_diff(p2.clone(), n2.clone(), bound, env)
+                    {
+                        return false;
+                    }
+                }
+                true
+            }
+            _ => true,
+        }
+    }
+
+    fn project_two_term_lin(
+        &mut self,
+        x: &Sym,
+        cx: i128,
+        y: &Sym,
+        cy: i128,
+        rhs: i128,
+        env: &FnEnv<'_>,
+    ) -> bool {
+        if cx.abs() != 1 || cy == 0 {
+            return true;
+        }
+        let yiv = self.interval_of(y, env);
+        let y_end = if cy < 0 { yiv.hi } else { yiv.lo };
+        if let Some(yv) = y_end
+            && let Some(prod) = cy.checked_mul(yv)
+            && let Some(bound) = rhs.checked_sub(prod)
+        {
+            return self.tighten_signed_bound(x, cx, bound, env);
+        }
+        true
+    }
+
+    fn tighten_signed_bound(&mut self, x: &Sym, cx: i128, bound: i128, env: &FnEnv<'_>) -> bool {
+        if cx == 1 {
+            self.tighten_interval(x, Interval::at_most(bound), env)
+        } else if let Some(lo) = bound.checked_neg() {
+            self.tighten_interval(x, Interval::at_least(lo), env)
+        } else {
+            true
+        }
+    }
+
+    /// Shifts a symbol in place across `sym := sym + delta` where `delta in iv` (for provably
+    /// non-wrapping arithmetic when `delta` is not an exact constant, e.g. `code += bit` with
+    /// `bit in 0..=1` or `a += u32(data[k])` with `data[k] in 0..=255`).
+    pub fn shift_sym_by_interval(&mut self, sym: &Sym, delta_iv: Interval, env: &FnEnv<'_>) {
+        self.expr_defs
+            .retain(|k, def| k != sym && !def.mentions(&|s| s == sym));
+        self.sum_bounds
+            .retain(|(a, b, c), _| a != sym && b != sym && c != sym);
+        self.prefix_bounds
+            .retain(|(g, _, t), _| g != sym && t != sym);
+
+        let old_lins = std::mem::take(&mut self.lin_bounds);
+        for (terms, rhs) in old_lins {
+            if let Some(&(_, coeff)) = terms.iter().find(|(s, _)| s == sym) {
+                let d = if coeff > 0 { delta_iv.hi } else { delta_iv.lo };
+                if let Some(dv) = d
+                    && let Some(shift) = coeff.checked_mul(dv)
+                    && let Some(new_rhs) = rhs.checked_add(shift)
+                {
+                    self.lin_bounds.insert(terms, new_rhs);
+                }
+            } else {
+                self.lin_bounds.insert(terms, rhs);
+            }
+        }
+
+        let type_b = env.sym_type_bounds(sym);
+        let old_iv = self.interval_of(sym, env);
+        let shifted = old_iv.add(delta_iv);
+        if let Some(clamped) = shifted.intersect(type_b) {
+            if clamped == type_b {
+                self.intervals.remove(sym);
+            } else {
+                self.intervals.insert(sym.clone(), clamped);
+            }
+        } else {
+            self.intervals.remove(sym);
+        }
+
+        let old_diffs = std::mem::take(&mut self.diffs);
+        let old_diff_lines = std::mem::take(&mut self.prov.diff_line);
+        for ((u, v), d) in old_diffs {
+            let src_line = old_diff_lines.get(&(u.clone(), v.clone())).copied();
+            if &u == sym {
+                if let Some(h) = delta_iv.hi
+                    && let Some(nd) = d.checked_add(h)
+                {
+                    if let Some(l) = src_line.or_else(|| non_zero_line(self.prov.cur_line)) {
+                        self.prov.diff_line.insert((u.clone(), v.clone()), l);
+                    }
+                    self.diffs.insert((u, v), nd);
+                }
+            } else if &v == sym {
+                if let Some(l) = delta_iv.lo
+                    && let Some(nd) = d.checked_sub(l)
+                {
+                    if let Some(ln) = src_line.or_else(|| non_zero_line(self.prov.cur_line)) {
+                        self.prov.diff_line.insert((u.clone(), v.clone()), ln);
+                    }
+                    self.diffs.insert((u, v), nd);
+                }
+            } else {
+                if let Some(l) = src_line {
+                    self.prov.diff_line.insert((u.clone(), v.clone()), l);
+                }
+                self.diffs.insert((u, v), d);
+            }
+        }
+
+        self.diseqs_const.retain(|(s, _)| s != sym);
+        self.prov.diseq_const_line.retain(|(s, _), _| s != sym);
+        self.diseqs_sym.retain(|(a, b)| a != sym && b != sym);
+        self.prov
+            .diseq_sym_line
+            .retain(|(a, b), _| a != sym && b != sym);
+    }
+
     /// Shifts a symbol in place: `sym := sym + delta` (for provably non-wrapping arithmetic).
     pub fn shift_sym_in_place(&mut self, sym: &Sym, delta: i128, env: &FnEnv<'_>) {
         // Drop any expr_defs mentioning `sym` (the old symbolic definition is stale).
         self.expr_defs
             .retain(|k, def| k != sym && !def.mentions(&|s| s == sym));
+        let old_sums = std::mem::take(&mut self.sum_bounds);
+        for ((a, b, c), bound) in old_sums {
+            let mut nb = Some(bound);
+            if &a == sym {
+                nb = nb.and_then(|v| v.checked_add(delta));
+            }
+            if &b == sym {
+                nb = nb.and_then(|v| v.checked_add(delta));
+            }
+            if &c == sym {
+                nb = nb.and_then(|v| v.checked_sub(delta));
+            }
+            if let Some(v) = nb {
+                self.sum_bounds.insert((a, b, c), v);
+            }
+        }
+        let old_lins = std::mem::take(&mut self.lin_bounds);
+        for (terms, rhs) in old_lins {
+            if let Some(&(_, coeff)) = terms.iter().find(|(s, _)| s == sym) {
+                if let Some(shift) = coeff.checked_mul(delta)
+                    && let Some(new_rhs) = rhs.checked_add(shift)
+                {
+                    self.lin_bounds.insert(terms, new_rhs);
+                }
+            } else {
+                self.lin_bounds.insert(terms, rhs);
+            }
+        }
+        self.prefix_bounds
+            .retain(|(g, _, t), _| g != sym && t != sym);
 
         let type_b = env.sym_type_bounds(sym);
         let old_iv = self.interval_of(sym, env);
@@ -589,6 +999,12 @@ impl CoreState {
         self.diseqs_sym.retain(|(a, b)| !pred(a) && !pred(b));
         self.expr_defs
             .retain(|k, def| !pred(k) && !def.mentions(&pred));
+        self.sum_bounds
+            .retain(|(a, b, c), _| !pred(a) && !pred(b) && !pred(c));
+        self.lin_bounds
+            .retain(|terms, _| terms.iter().all(|(s, _)| !pred(s)));
+        self.prefix_bounds
+            .retain(|(g, _, t), _| !pred(g) && !pred(t));
         self.prov.lo_line.retain(|s, _| !pred(s));
         self.prov.hi_line.retain(|s, _| !pred(s));
         self.prov.diff_line.retain(|(u, v), _| !pred(u) && !pred(v));

@@ -1,0 +1,23 @@
+// spec: TYP-09, EXP-14
+// error-line: 19
+// error-contains: cannot hold a borrow of inner local `inner`
+struct Holder {
+    v: []int,
+}
+
+impl Holder {
+    fn put(mut self, own v: []int) {
+        self = Holder{ v: v }
+    }
+}
+
+fn main() {
+    base := list(1, 2)
+    with mut h := Holder{ v: base[..] } {
+        if true {
+            inner := list(3, 4)
+            h.put(own inner[..])
+        }
+        print("{h.v[0]}")
+    }
+}

@@ -58,8 +58,17 @@ impl<'a> Checker<'a> {
                         .with_fix("read the global into a local variable before the `assert`"),
                 );
             }
+            HirExprKind::StdIntrinsic {
+                kind: crate::types::StdIntrinsic::BytesToStr | crate::types::StdIntrinsic::ListCap,
+                args,
+            } => {
+                for a in args {
+                    self.check_assert_purity(&a.value);
+                }
+            }
             HirExprKind::Print { .. }
             | HirExprKind::StreamWriteFmt { .. }
+            | HirExprKind::BuilderWriteFmt { .. }
             | HirExprKind::StdIntrinsic { .. } => {
                 self.errors.push(
                     SemaError::new("`assert` cannot perform I/O or runtime effects", expr.span)
@@ -117,6 +126,8 @@ impl<'a> Checker<'a> {
                 | HirMethod::ListTruncate
                 | HirMethod::ListReserve
                 | HirMethod::ListTryReserve
+                | HirMethod::RefMakeMut
+                | HirMethod::RefTryMakeMut
                 | HirMethod::AtomicStore
                 | HirMethod::AtomicAdd
                 | HirMethod::LockSet
@@ -301,7 +312,7 @@ impl<'a> Checker<'a> {
                         Self::scan_expr_impurity(start, is_impure, called);
                         Self::scan_expr_impurity(end, is_impure, called);
                     }
-                    HirForKind::ForEach { iter, .. } => {
+                    HirForKind::ForEach { iter, .. } | HirForKind::ForCursor { iter, .. } => {
                         Self::scan_expr_impurity(iter, is_impure, called);
                     }
                 }
@@ -331,10 +342,19 @@ impl<'a> Checker<'a> {
 
     fn scan_expr_impurity(expr: &HirExpr, is_impure: &mut bool, called: &mut Vec<FnId>) {
         match &expr.kind {
+            HirExprKind::StdIntrinsic {
+                kind: crate::types::StdIntrinsic::BytesToStr | crate::types::StdIntrinsic::ListCap,
+                args,
+            } => {
+                for a in args {
+                    Self::scan_expr_impurity(&a.value, is_impure, called);
+                }
+            }
             HirExprKind::Global(_)
             | HirExprKind::CallIndirect { .. }
             | HirExprKind::Print { .. }
             | HirExprKind::StreamWriteFmt { .. }
+            | HirExprKind::BuilderWriteFmt { .. }
             | HirExprKind::StdIntrinsic { .. } => {
                 *is_impure = true;
             }

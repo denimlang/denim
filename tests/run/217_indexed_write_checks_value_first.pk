@@ -1,0 +1,18 @@
+// spec: CNT-02
+// expect: 8 15
+type CodeLen = u8 in 0..=15
+
+fn fill(mut lengths: []CodeLen) {
+    for s in 0..lengths.len {
+        lengths[s] = 8
+    }
+    if lengths.len > 1 {
+        lengths[1] = 15
+    }
+}
+
+fn main() {
+    mut lengths := [4]CodeLen{}
+    fill(mut lengths)
+    print("{lengths[0]} {lengths[1]}")
+}

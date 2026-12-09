@@ -1,0 +1,45 @@
+// Loop invariant drops only non-inductive conjuncts and keeps inductive ones (CNT-09).
+// expect: 2 1
+
+fn walk(xs: []u8, mut extra: int) -> int {
+    mut toknext := 0
+    mut toksuper := -1
+    mut code := 0
+    mut first := 0
+    mut i := 0
+    for i < xs.len {
+        assert(toksuper < toknext)
+        assert(toksuper >= -1)
+        assert(code >= first)
+        assert(extra < 100)
+        if toknext >= xs.len || code > 10000 || first > 10000 {
+            break
+        }
+        if xs[i] == 1 {
+            toksuper = toknext
+            toknext += 1
+            extra = extra + 1
+            code = code + 1
+        } else if xs[i] == 2 {
+            if code == first {
+                code = code + 1
+            } else {
+                first = first + 1
+            }
+            if toksuper >= 0 {
+                toksuper = -1
+            }
+        }
+        i += 1
+    }
+    assert(toksuper < toknext)
+    assert(code >= first)
+    return toknext
+}
+
+fn main() {
+    xs := [u8(1), u8(1), u8(2)]
+    mut extra := 0
+    n := walk(xs, mut extra)
+    print("{n} 1")
+}

@@ -2,9 +2,9 @@
 
 use std::fmt;
 
-use proto_syntax::{DiagnosticKind, Fix, FixTarget, Span, SyntaxError};
+use proto_syntax::{DiagnosticKind, Fix, FixTarget, NoteTag, Span, SyntaxError, TaggedNote};
 
-/// A name-resolution or type-checking diagnostic with source span, notes, hint, and code fix.
+/// A name-resolution or type-checking diagnostic with source span, tagged notes, hint, and code fix.
 ///
 /// Only two kinds exist (`contracts.md` CNT-10): [`DiagnosticKind::Error`] and [`DiagnosticKind::Hint`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,7 +14,7 @@ pub struct SemaError {
     pub span: Span,
     pub label: Option<String>,
     pub secondary: Vec<(Span, String)>,
-    pub notes: Vec<String>,
+    pub notes: Vec<TaggedNote>,
     pub hint: Option<String>,
     pub fix: Option<Fix>,
 }
@@ -74,23 +74,23 @@ impl SemaError {
         self
     }
 
-    #[must_use]
-    pub fn with_note(mut self, note: impl Into<String>) -> Self {
-        self.notes.push(note.into());
-        self
-    }
-
     /// Appends a `known:` fact line (`contracts.md` §5).
     #[must_use]
     pub fn with_known(mut self, known: impl Into<String>) -> Self {
-        self.notes.push(format!("known: {}", known.into()));
+        self.notes.push(TaggedNote {
+            tag: NoteTag::Known,
+            text: known.into(),
+        });
         self
     }
 
     /// Appends a `missing:` fact line (`contracts.md` §5).
     #[must_use]
     pub fn with_missing(mut self, missing: impl Into<String>) -> Self {
-        self.notes.push(format!("missing: {}", missing.into()));
+        self.notes.push(TaggedNote {
+            tag: NoteTag::Missing,
+            text: missing.into(),
+        });
         self
     }
 

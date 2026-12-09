@@ -1,0 +1,9 @@
+// spec: TYP-05
+// error-line: 6
+// error-contains: for mut
+fn main() {
+    s := "a,b,c"
+    for mut part in s.split(",") {
+        print(part)
+    }
+}

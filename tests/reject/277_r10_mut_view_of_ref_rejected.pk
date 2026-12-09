@@ -1,0 +1,9 @@
+// spec: TYP-19, TYP-09
+// error-line: 7
+// error-contains: make_mut()
+struct S { xs: [..]int }
+fn main() {
+    r := ref S{ xs: list(1, 2, 3) }
+    mut v := r.xs[..]
+    v[0] = 9
+}

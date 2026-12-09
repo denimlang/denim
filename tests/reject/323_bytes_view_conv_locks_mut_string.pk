@@ -1,0 +1,10 @@
+// spec: TYP-05
+// error-line: 8
+// error-contains: cannot mutate `s` while it is borrowed by `b`
+
+fn main() {
+    mut s := "hello".clone()
+    b := []u8(s)
+    s = "world".clone()
+    print("{b.len}")
+}

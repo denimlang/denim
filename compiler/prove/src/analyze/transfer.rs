@@ -106,7 +106,6 @@ pub fn transfer_stmt(
         | MirStmt::ListReserve { .. }
         | MirStmt::AtomicStore { .. }
         | MirStmt::LockSet { .. }
-        | MirStmt::RefCow { .. }
         | MirStmt::LoanStart { .. }
         | MirStmt::LoanEnd(_)
         | MirStmt::LiveEnd { .. }
@@ -118,6 +117,19 @@ fn invalidate_rvalue_side_effects(state: &mut AbsState, rvalue: &Rvalue, env: &F
     match rvalue {
         Rvalue::ListPop { place: lp, .. } | Rvalue::ListTryPush { place: lp, .. } => {
             invalidate_write(state, lp, env);
+        }
+        Rvalue::Format {
+            kind:
+                proto_mir::FormatKind::BuilderWrite {
+                    builder: Operand::AddrOf(p),
+                    ..
+                },
+            ..
+        } => {
+            invalidate_write(state, p, env);
+        }
+        Rvalue::Use(Operand::AddrOf(p)) | Rvalue::AddrOfPayload { place: p, .. } => {
+            invalidate_write(state, p, env);
         }
         Rvalue::StdIntrinsic { args, .. } => {
             for arg in args {
@@ -247,8 +259,13 @@ fn invalidate_place_write(
                 if spk.overlaps_write(pk) {
                     return true;
                 }
+                let PlaceBaseKey::Deref(other_id) = spk.base else {
+                    return false;
+                };
+                if env.param_ptrs.contains(&MirLocalId(other_id)) {
+                    return false;
+                }
                 is_addr_taken
-                    && matches!(spk.base, PlaceBaseKey::Deref(_))
                     && sym_may_alias_typed_write(
                         s,
                         spk,
@@ -262,6 +279,7 @@ fn invalidate_place_write(
         }
         PlaceBaseKey::Deref(id) => {
             let may_alias = env.ptr_local_count > 1 || !env.addr_taken_locals.is_empty();
+            let is_param_ptr = env.param_ptrs.contains(&MirLocalId(id));
             let written_root_ty = deref_root_type(id, env);
             state.forget_matching(|s| {
                 let Some(spk) = s.place_key() else {
@@ -275,7 +293,9 @@ fn invalidate_place_write(
                 }
                 let may_be_aliased_base = match spk.base {
                     PlaceBaseKey::Deref(other) => other != id,
-                    PlaceBaseKey::Local(lid) => env.addr_taken_locals.contains(&MirLocalId(lid)),
+                    PlaceBaseKey::Local(lid) => {
+                        !is_param_ptr && env.addr_taken_locals.contains(&MirLocalId(lid))
+                    }
                 };
                 may_be_aliased_base
                     && sym_may_alias_typed_write(

@@ -1,0 +1,74 @@
+// spec: TYP-19, CAP-05
+// expect: shared_oom=true orig_first=10
+// expect: unshared_ok=true val_after=99
+// expect: partial_oom=true partial_orig=1
+use std.mem
+
+struct S {
+    xs: [..]int
+}
+
+struct Pair {
+    a: [..]int
+    b: [..]int
+}
+
+fn bump(mut r: ref S) -> Result[int, _] {
+    with mut s := r.try_make_mut()? {
+        s.xs[0] = 99
+    }
+    return Ok(r.xs[0])
+}
+
+fn bump_pair(mut p: ref Pair) -> Result[int, _] {
+    with mut s := p.try_make_mut()? {
+        s.a[0] = 77
+    }
+    return Ok(p.a[0])
+}
+
+fn run_single() -> Result[void, _] {
+    // Enough for 1 control block + 2-int list, not enough to clone on shared `try_make_mut()`.
+    lim := mem.Limit.new(96)
+    with Alloc(lim) {
+        mut r := ref.try_new(S{ xs: try_list(10, 20)? })?
+        if true {
+            r2 := r.clone()
+            shared_res := bump(mut r)
+            shared_oom := switch shared_res {
+                case Err(AllocError.OutOfMemory): true
+                case Ok(_): false
+            }
+            print("shared_oom={shared_oom} orig_first={r2.xs[0]}")
+        }
+        // `r2` has dropped, so `r` is unique (`strong == 1`) and `try_make_mut()` succeeds in place.
+        unshared_res := bump(mut r)
+        unshared_ok := switch unshared_res {
+            case Ok(v): v == 99
+            case Err(_): false
+        }
+        print("unshared_ok={unshared_ok} val_after={r.xs[0]}")
+    }
+    return Ok()
+}
+
+fn run_partial_oom() -> Result[void, _] {
+    // Allow initial Pair (`rc` + two 4-int lists), fail mid-clone on second list `b` to verify no leaks.
+    lim := mem.Limit.new(200)
+    with Alloc(lim) {
+        mut p := ref.try_new(Pair{ a: try_list(1, 2, 3, 4)?, b: try_list(5, 6, 7, 8)? })?
+        p2 := p.clone()
+        res := bump_pair(mut p)
+        partial_oom := switch res {
+            case Err(AllocError.OutOfMemory): true
+            case Ok(_): false
+        }
+        print("partial_oom={partial_oom} partial_orig={p2.a[0]}")
+    }
+    return Ok()
+}
+
+fn main() {
+    _ := run_single()
+    _ := run_partial_oom()
+}

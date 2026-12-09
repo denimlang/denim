@@ -1,6 +1,3 @@
-//! Ownership (moves / use-after-move), active loans (one-writer rule), and `CHK-08`
-//! (`i != j` borrow-distinct checks for simultaneous indexed accesses).
-
 mod borrows;
 mod diag;
 mod verify;
@@ -13,9 +10,13 @@ use proto_mir::{
 };
 
 use crate::liveness::{block_successors, compute_view_holder_liveness};
+use crate::views::{FlowInfo, FnEscapeSummary};
 use crate::{CheckError, effective_span, line_of_offset, span_of_line};
 
-use borrows::{collect_closure_mut_captures, collect_place_borrows};
+use borrows::{
+    SyntheticLoanMap, collect_closure_mut_captures, collect_mut_borrowed_places,
+    collect_place_borrows, collect_synthetic_view_loans, insert_synthetic_loans,
+};
 use diag::{exact_stmt_span, stmt_line};
 use verify::{VerifyCtx, check_operand_use, verify_and_step_stmt};
 
@@ -45,9 +46,7 @@ pub(super) struct ActiveLoan {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct FlowState {
-    /// Locals that have been moved along at least one path reaching this point.
     pub moved: BTreeMap<MirLocalId, MoveInfo>,
-    /// Currently active scoped loans (`with`, `for`, `switch`, views, borrowing closures).
     pub loans: BTreeMap<u32, ActiveLoan>,
 }
 
@@ -74,17 +73,32 @@ pub(crate) fn check_fn_ownership(
     source: &str,
     mir: &mut MirModule,
     fn_idx: usize,
+    summaries: &[FnEscapeSummary],
+    flow_info: Option<&FlowInfo>,
     errors: &mut Vec<CheckError>,
 ) {
     if mir.functions[fn_idx].blocks.is_empty() {
         return;
     }
 
-    let view_live_before = compute_view_holder_liveness(&mir.functions[fn_idx]);
-    let in_states =
-        compute_block_entry_states(source, mir, &mir.functions[fn_idx], &view_live_before);
+    let place_borrows = collect_place_borrows(mir, &mir.functions[fn_idx], summaries, flow_info);
+    let mut_borrowed_places = collect_mut_borrowed_places(&mir.functions[fn_idx]);
+    let (synthetic_loans, extra_tracked) = collect_synthetic_view_loans(
+        mir,
+        &mir.functions[fn_idx],
+        summaries,
+        flow_info,
+        &place_borrows,
+    );
+    let view_live_before = compute_view_holder_liveness(&mir.functions[fn_idx], &extra_tracked);
+    let in_states = compute_block_entry_states(
+        source,
+        mir,
+        &mir.functions[fn_idx],
+        &view_live_before,
+        &synthetic_loans,
+    );
     let closure_mut_captures = collect_closure_mut_captures(&mir.functions[fn_idx]);
-    let place_borrows = collect_place_borrows(mir, &mir.functions[fn_idx]);
 
     let pending_checks = verify_all_blocks(
         source,
@@ -94,10 +108,11 @@ pub(crate) fn check_fn_ownership(
         &view_live_before,
         &closure_mut_captures,
         &place_borrows,
+        &mut_borrowed_places,
+        &synthetic_loans,
         errors,
     );
 
-    // Insert emitted `CHK-08` `BorrowDistinct` checks in reverse index order so indices stay valid.
     for (bb_idx, stmt_idx, chk) in pending_checks.into_iter().rev() {
         mir.functions[fn_idx].blocks[bb_idx]
             .stmts
@@ -110,6 +125,7 @@ fn compute_block_entry_states(
     mir: &MirModule,
     func: &MirFn,
     view_live_before: &[Vec<HashSet<MirLocalId>>],
+    synthetic_loans: &SyntheticLoanMap,
 ) -> Vec<Option<FlowState>> {
     let mut in_states: Vec<Option<FlowState>> = vec![None; func.blocks.len()];
     in_states[0] = Some(FlowState::default());
@@ -127,6 +143,8 @@ fn compute_block_entry_states(
                 stmt_idx,
             };
             step_state_only(mir, func, stmt, pos, &mut state, &mut cur_line, source);
+            let s = exact_stmt_span(source, stmt, cur_line);
+            insert_synthetic_loans(synthetic_loans, pos, s, cur_line, &mut state);
         }
         if let Some(term_live) = view_live_before[bb_id.0].last() {
             expire_dead_view_loans(&mut state, term_live);
@@ -157,6 +175,8 @@ fn verify_all_blocks(
     view_live_before: &[Vec<HashSet<MirLocalId>>],
     closure_mut_captures: &HashMap<MirLocalId, Vec<Place>>,
     place_borrows: &HashMap<MirLocalId, Vec<Place>>,
+    mut_borrowed_places: &HashMap<MirLocalId, Vec<Place>>,
+    synthetic_loans: &SyntheticLoanMap,
     errors: &mut Vec<CheckError>,
 ) -> Vec<(usize, usize, MirStmt)> {
     let mut reported: HashSet<(u32, String)> = HashSet::new();
@@ -198,6 +218,7 @@ fn verify_all_blocks(
                 func,
                 closure_mut_captures,
                 place_borrows,
+                mut_borrowed_places,
                 state: &mut state,
                 moved_in_stmt: HashSet::new(),
                 stmt_is_call,
@@ -206,6 +227,7 @@ fn verify_all_blocks(
                 chk08_out: &mut chk08_scratch,
             };
             verify_and_step_stmt(&mut ctx, stmt, pos, span, cur_line);
+            insert_synthetic_loans(synthetic_loans, pos, span, cur_line, &mut state);
             for chk in chk08_scratch.drain(..) {
                 pending_checks.push((bb_idx, stmt_idx, chk));
             }
@@ -219,6 +241,7 @@ fn verify_all_blocks(
             cur_line,
             closure_mut_captures,
             place_borrows,
+            mut_borrowed_places,
             &mut state,
             &mut reported,
             errors,
@@ -236,6 +259,7 @@ fn verify_terminator(
     cur_line: u32,
     closure_mut_captures: &HashMap<MirLocalId, Vec<Place>>,
     place_borrows: &HashMap<MirLocalId, Vec<Place>>,
+    mut_borrowed_places: &HashMap<MirLocalId, Vec<Place>>,
     state: &mut FlowState,
     reported: &mut HashSet<(u32, String)>,
     errors: &mut Vec<CheckError>,
@@ -257,6 +281,7 @@ fn verify_terminator(
         func,
         closure_mut_captures,
         place_borrows,
+        mut_borrowed_places,
         state,
         moved_in_stmt: HashSet::new(),
         stmt_is_call: false,

@@ -668,6 +668,8 @@ pub enum StringPart {
 }
 
 /// One argument in a function or method call.
+/// Whether it's mutable, with what value, span of text
+/// and with what mode(is arg being read, owned or mutated?)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallArg {
     pub mutable: bool,

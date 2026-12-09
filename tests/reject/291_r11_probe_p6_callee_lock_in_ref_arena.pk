@@ -1,0 +1,19 @@
+// spec: CAP-05
+// error-line: 16
+// error-contains: cannot leave the arena block
+// error-contains: Lock
+// error-contains: clone_in(mem.heap)
+use std.mem
+
+struct Shared { name: Lock[string] }
+
+fn remember(s: ref Shared, n: int) { s.name.set("{n}") }
+
+fn main() {
+    sh := ref Shared{ name: Lock.new("start") }
+    if true {
+        arena := mem.Arena.new(4096)
+        with Alloc(arena) { remember(sh.clone(), 42) }
+    }
+    print(sh.name.replace("x"))
+}

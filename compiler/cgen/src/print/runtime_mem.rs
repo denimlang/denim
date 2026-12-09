@@ -10,6 +10,9 @@ pub(super) fn needs_alloc_runtime(file: &CFile) -> bool {
 /// Prints `proto_rt_alloc_hdr` and `proto_rt_alloc_vtable` forward declarations before cap structs.
 pub(super) fn print_alloc_core_decls(out: &mut String, file: &CFile) {
     if !needs_alloc_runtime(file) {
+        if file.needs_static_str_alloc {
+            out.push_str("\nstatic char proto_rt_static_str_hdr = 0;\n");
+        }
         return;
     }
     out.push_str(
@@ -41,6 +44,17 @@ pub(super) fn print_alloc_core_decls(out: &mut String, file: &CFile) {
          };\n\
          static proto_rt_alloc_hdr proto_rt_heap_hdr = { &proto_rt_heap_vt };\n",
     );
+    if file.needs_static_str_alloc {
+        out.push_str(
+            "static void proto_rt_static_str_free(proto_rt_alloc_hdr *a, void *ptr, size_t old_size) {\n\
+             \x20\x20\x20\x20(void)a; (void)ptr; (void)old_size;\n\
+             }\n\
+             static const proto_rt_alloc_vtable proto_rt_static_str_vt = {\n\
+             \x20\x20\x20\x20NULL, NULL, NULL, proto_rt_static_str_free\n\
+             };\n\
+             static proto_rt_alloc_hdr proto_rt_static_str_hdr = { &proto_rt_static_str_vt };\n",
+        );
+    }
     if file.needs_alloc_fn || file.needs_cap_context {
         out.push_str(
             "static inline void *proto_rt_a_alloc(void *alloc, size_t size) {\n\

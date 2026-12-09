@@ -46,6 +46,67 @@ pub(crate) fn erase_proved_ghosts(f: &mut MirFn) {
     strip_erased_ghost_stmts(f, &erasable, &erased_ghost_lines);
 }
 
+/// Returns user ghost locals (`is_ghost && !is_temp`) transitively referenced by `fact`
+/// through temporary and ghost definitions in `f`, ordered by declaration position (`CNT-05`).
+#[must_use]
+pub fn kept_ghost_locals_for_check(f: &MirFn, fact: &CheckFact) -> Vec<MirLocalId> {
+    let ghosts: HashSet<MirLocalId> = f
+        .locals
+        .iter()
+        .filter(|loc| loc.is_ghost && !loc.is_temp)
+        .map(|loc| loc.id)
+        .collect();
+    if ghosts.is_empty() {
+        return Vec::new();
+    }
+
+    let mut needed = HashSet::new();
+    collect_fact_locals(fact, &mut needed);
+    if needed.is_empty() {
+        return Vec::new();
+    }
+
+    let mut deps: Vec<(MirLocalId, HashSet<MirLocalId>)> = Vec::new();
+    for bb in &f.blocks {
+        for stmt in &bb.stmts {
+            match stmt {
+                MirStmt::Assign { place, rvalue, .. }
+                    if place.projections.is_empty()
+                        && let PlaceBase::Local(id) = place.base
+                        && (f.locals[id.0].is_temp || f.locals[id.0].is_ghost) =>
+                {
+                    let mut rhs = HashSet::new();
+                    collect_rvalue_locals(rvalue, &mut rhs);
+                    deps.push((id, rhs));
+                }
+                MirStmt::Call {
+                    dest: Some(d),
+                    args,
+                    ..
+                } if d.projections.is_empty()
+                    && let PlaceBase::Local(id) = d.base
+                    && (f.locals[id.0].is_temp || f.locals[id.0].is_ghost) =>
+                {
+                    let mut arg_locals = HashSet::new();
+                    for a in args {
+                        collect_operand_locals(a, &mut arg_locals);
+                    }
+                    deps.push((id, arg_locals));
+                }
+                _ => {}
+            }
+        }
+    }
+    propagate_live_deps(&mut needed, &deps);
+
+    let mut kept: Vec<MirLocalId> = ghosts
+        .into_iter()
+        .filter(|id| needed.contains(id))
+        .collect();
+    kept.sort_by_key(|id| (f.locals[id.0].decl_span.start, id.0));
+    kept
+}
+
 pub(crate) fn compute_ghost_runtime_live(
     f: &MirFn,
     reachable: &[bool],
@@ -141,7 +202,16 @@ fn collect_stmt_liveness(
             if place.projections.is_empty()
                 && let PlaceBase::Local(id) = place.base
             {
-                if ghost_candidates.contains(&id) || f.locals[id.0].is_temp {
+                let is_side_effect_fmt = matches!(
+                    rvalue.as_ref(),
+                    Rvalue::Format {
+                        kind: proto_mir::FormatKind::BuilderWrite { .. }
+                            | proto_mir::FormatKind::StreamWrite { .. },
+                        ..
+                    }
+                );
+                if (ghost_candidates.contains(&id) || f.locals[id.0].is_temp) && !is_side_effect_fmt
+                {
                     // Record dependency for ghosts and temps (a temp may feed an unproved assert
                     // or a ghost local).
                     deps.push((id, rhs));
@@ -197,10 +267,10 @@ fn collect_stmt_liveness(
             collect_place_locals(place, runtime_live);
             collect_operand_locals(cap, runtime_live);
         }
-        MirStmt::ListClear { place, .. } | MirStmt::RefCow { place, .. } => {
+        MirStmt::ListClear { place, .. } => {
             collect_place_locals(place, runtime_live);
         }
-        MirStmt::Print { parts } => {
+        MirStmt::Print { parts, .. } => {
             for p in parts {
                 if let MirPrintPart::Value { operand, .. } = p {
                     collect_operand_locals(operand, runtime_live);
@@ -318,23 +388,16 @@ fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
         | Rvalue::ValueTryClone { place, .. }
         | Rvalue::RefClone { place, .. }
         | Rvalue::RefGet { place, .. }
+        | Rvalue::RefMakeMut { place, .. }
+        | Rvalue::RefTryMakeMut { place, .. }
         | Rvalue::WeakNew { place, .. }
         | Rvalue::WeakUpgrade { place, .. }
         | Rvalue::WeakClone { place, .. }
         | Rvalue::AtomicLoad { place, .. }
-        | Rvalue::LockGet { place, .. } => collect_place_locals(place, out),
-        Rvalue::ListTryPush { place, value, .. }
-        | Rvalue::LockReplace { place, value, .. }
-        | Rvalue::CloneIn {
-            place,
-            alloc: value,
-            ..
-        }
-        | Rvalue::TryCloneIn {
-            place,
-            alloc: value,
-            ..
-        } => {
+        | Rvalue::LockGet { place, .. }
+        | Rvalue::CloneIn { place, .. }
+        | Rvalue::TryCloneIn { place, .. } => collect_place_locals(place, out),
+        Rvalue::ListTryPush { place, value, .. } | Rvalue::LockReplace { place, value, .. } => {
             collect_place_locals(place, out);
             collect_operand_locals(value, out);
         }

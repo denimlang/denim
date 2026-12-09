@@ -2,7 +2,7 @@
 
 use proto_mir::{CheckKind, MirStmt};
 
-use crate::{check_module, render_errors};
+use crate::{CheckFix, check_module, render_errors};
 
 fn check_src(src: &str) -> (proto_mir::MirModule, Vec<crate::CheckError>, String) {
     let sema = proto_sema::check(src);
@@ -97,33 +97,35 @@ fn test_branch(flag: bool) -> int {
 
 // spec: TYP-09
 #[test]
-fn rejects_view_struct_outside_with_and_returning_view_struct() {
+fn allows_readonly_view_struct_in_local_and_param_return_and_rejects_local_borrow() {
     let src = "\
 struct Reader {
     buf: []int
     pos: int
 }
 
-fn bad_return(data: []int) -> Reader {
+fn ok_return(data: []int) -> Reader {
     return Reader{buf: data, pos: 0}
 }
 
-fn bad_local(data: []int) -> int {
+fn ok_local(data: []int) -> int {
     r := Reader{buf: data, pos: 0}
     return r.pos
 }
+
+fn bad_return() -> Reader {
+    local := [1, 2, 3]
+    return Reader{buf: local[..], pos: 0}
+}
 ";
     let (_, errs, rendered) = check_src(src);
-    assert!(
-        errs.len() >= 2,
-        "expected 2 view struct errors, got:\n{rendered}"
+    assert_eq!(
+        errs.len(),
+        1,
+        "expected 1 local borrow escape error, got:\n{rendered}"
     );
     assert!(
-        rendered.contains("cannot return view type `Reader`"),
-        "got:\n{rendered}"
-    );
-    assert!(
-        rendered.contains("view struct `Reader` cannot be stored in ordinary local `r`"),
+        rendered.contains("cannot return") && rendered.contains("local"),
         "got:\n{rendered}"
     );
 }
@@ -340,7 +342,7 @@ fn f(xs: []int) -> int {
 ";
     let (mir, errs, rendered) = check_src(good);
     assert!(errs.is_empty(), "unexpected errors:\n{rendered}");
-    let f = &mir.functions[0];
+    let f = mir.functions.iter().find(|f| f.name == "f").unwrap();
     let n_loc = f.locals.iter().find(|l| l.name == "n").unwrap();
     assert!(
         n_loc.is_ghost,
@@ -711,28 +713,6 @@ fn bad() -> []int {
 }
 
 #[test]
-fn snapshot_check_view_struct_outside_with() {
-    let src = "\
-struct Reader {
-    buf: []int
-    pos: int
-}
-
-fn bad_return(data: []int) -> Reader {
-    return Reader{buf: data, pos: 0}
-}
-
-fn bad_local(data: []int) -> int {
-    r := Reader{buf: data, pos: 0}
-    return r.pos
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
 fn snapshot_check_escape_borrowing_closure() {
     let src = "\
 fn bad() -> fn() -> int {
@@ -866,4 +846,974 @@ fn main() {
             .any(|e| e.message.contains("use of moved value `b`")),
         "proto-check must reject use-after-move for Bag, got: {errs:?}"
     );
+}
+
+// spec: TYP-09, EXP-14, CAP-05
+#[test]
+fn r11_part1_decl_depth_and_temp_view() {
+    // 1. Rebinding a `mut` view after another owning local compiles cleanly, while
+    //    borrowing a statement temporary (`v := list(1, 2)[..]`) is rejected.
+    let valid_rebind = "\
+fn main() {
+    mut xs := list(1)
+    mut v := xs[..]
+    mut ys := list(2)
+    v = ys[..]
+    _ := v[0]
+}
+";
+    let (mir_ok, errs_ok, rendered_ok) = check_src(valid_rebind);
+    assert!(
+        errs_ok.is_empty(),
+        "expected valid rebind, got:\n{rendered_ok}"
+    );
+    let main_fn = mir_ok
+        .functions
+        .iter()
+        .find(|f| f.name == "main")
+        .expect("main");
+    let depth_of = |name: &str| -> u32 {
+        main_fn
+            .locals
+            .iter()
+            .find(|l| !l.is_temp && l.name == name)
+            .expect(name)
+            .decl_depth
+    };
+    assert_eq!(depth_of("xs"), 1);
+    assert_eq!(depth_of("v"), 2);
+    assert_eq!(depth_of("ys"), 2);
+
+    let temp_view = "\
+fn main() {
+    v := list(1, 2)[..]
+    _ := v[0]
+}
+";
+    let (_, errs_tv, rendered_tv) = check_src(temp_view);
+    assert!(!errs_tv.is_empty(), "expected temp view error");
+    assert!(
+        rendered_tv.contains("cannot hold a view of a temporary value"),
+        "unexpected temp view message:\n{rendered_tv}"
+    );
+}
+
+// spec: TYP-09, EXP-14, CAP-05
+#[test]
+fn r11_part1_probes_p4_p4b_p4c_p4d_option_and_defer() {
+    let p4 = "\
+fn main() {
+    mut f := () => 0
+    defer { print(\"{f()}\") }
+    xs := list(99)
+    f = () => xs[0]
+}
+";
+    let (_, e4, r4) = check_src(p4);
+    assert!(!e4.is_empty(), "p4 must be rejected");
+    assert!(
+        r4.contains("borrowing closure cannot escape into outer variable `f`") && r4.contains("xs"),
+        "unexpected p4 message:\n{r4}"
+    );
+
+    let p4b = "\
+struct S { x: int }
+fn main() {
+    mut f := () => 0
+    defer { print(\"{f()}\") }
+    r := ref S{ x: 7 }
+    f = () => r.x
+}
+";
+    let (_, e4b, r4b) = check_src(p4b);
+    assert!(!e4b.is_empty(), "p4b must be rejected");
+    assert!(
+        r4b.contains("borrowing closure cannot escape into outer variable `f`")
+            && r4b.contains("r"),
+        "unexpected p4b message:\n{r4b}"
+    );
+
+    let p4c = "\
+fn main() {
+    mut f := () => 0
+    defer { print(\"{f()}\") }
+    xs := list(5, 6, 7)
+    v := xs[0..3]
+    f = () => v[2]
+}
+";
+    let (_, e4c, r4c) = check_src(p4c);
+    assert!(!e4c.is_empty(), "p4c must be rejected");
+    assert!(
+        r4c.contains("borrowing closure cannot escape into outer variable `f`")
+            && r4c.contains("v"),
+        "unexpected p4c message:\n{r4c}"
+    );
+
+    let p4d = "\
+fn main() {
+    mut n := 0
+    defer { print(\"{n}\") }
+    s := \"{12345}\"
+    f := () => s.len
+    n = f()
+}
+";
+    let (_, e4d, r4d) = check_src(p4d);
+    assert!(e4d.is_empty(), "p4d must pass, got:\n{r4d}");
+
+    // 3. Rule 2 rejects borrowing closure in `Option[fn()]`, while `Option[[]int]` stays allowed.
+    let opt_closure = "\
+fn bad(k: int) -> int {
+    f := (x: int) => x + k
+    mut opt := Some(f)
+    _ := opt
+    return 0
+}
+";
+    let (_, e_opt, r_opt) = check_src(opt_closure);
+    assert!(!e_opt.is_empty(), "Option[borrowing closure] must fail");
+    assert!(
+        r_opt.contains("cannot store a borrowing closure"),
+        "unexpected Option[fn] error:\n{r_opt}"
+    );
+
+    // 4. `defer` block mutating an outer closure with a `defer`-local is rejected.
+    let defer_mut = "\
+fn main() {
+    mut f := () => 0
+    defer {
+        xs := list(1)
+        f = () => xs[0]
+    }
+    _ := f()
+}
+";
+    let (_, e_def, r_def) = check_src(defer_mut);
+    assert!(!e_def.is_empty(), "defer-local escape must fail");
+    assert!(
+        r_def.contains("borrowing closure cannot escape into outer variable `f`"),
+        "unexpected defer escape error:\n{r_def}"
+    );
+}
+
+fn mir_local(
+    id: usize,
+    name: &str,
+    ty: proto_mir::MirType,
+    is_param: bool,
+    decl_depth: u32,
+) -> proto_mir::MirLocal {
+    proto_mir::MirLocal {
+        id: proto_mir::MirLocalId(id),
+        name: name.to_string(),
+        ty,
+        is_param,
+        is_temp: false,
+        is_mut: false,
+        mode: proto_mir::ParamMode::Read,
+        is_ghost: false,
+        is_with_loan: false,
+        is_borrowed: false,
+        decl_depth,
+        source_expr: None,
+        decl_span: proto_mir::Span::new(0, 0),
+        decl_line: 1,
+    }
+}
+
+fn wrap_single_fn_mir(func: proto_mir::MirFn) -> proto_mir::MirModule {
+    proto_mir::MirModule {
+        file_name: "raw.pk".to_string(),
+        source_files: Vec::new(),
+        structs: Vec::new(),
+        enums: vec![proto_mir::MirEnum {
+            id: proto_mir::EnumId(0),
+            pkg: None,
+            name: "AllocError".to_string(),
+            variants: vec![proto_mir::MirEnumVariant {
+                name: "OutOfMemory".to_string(),
+                fields: Vec::new(),
+            }],
+            is_error_set: false,
+            is_copy: true,
+            needs_drop: false,
+        }],
+        distincts: Vec::new(),
+        consts: Vec::new(),
+        globals: Vec::new(),
+        functions: vec![func],
+        tests: Vec::new(),
+        entry_fn: None,
+        test_harness: false,
+    }
+}
+
+fn build_raw_clone_in_mir(
+    src_ty: proto_mir::MirType,
+    structs: Vec<proto_mir::MirStruct>,
+    is_try: bool,
+) -> proto_mir::MirModule {
+    use proto_mir::{
+        BasicBlock, BlockId, EnumId, FnId, MirFn, MirLocalId, MirStmt, MirType, Operand, ParamMode,
+        Place, Rvalue, Span, Terminator,
+    };
+
+    let (src_id, out_id) = (MirLocalId(0), MirLocalId(1));
+    let out_ty = if is_try {
+        MirType::Result {
+            ok: Box::new(src_ty.clone()),
+            err: Box::new(MirType::Enum(EnumId(0))),
+        }
+    } else {
+        src_ty.clone()
+    };
+    let clone_rv = if is_try {
+        Rvalue::TryCloneIn {
+            place: Place::local(src_id, src_ty.clone()),
+            ty: src_ty.clone(),
+            err_enum: EnumId(0),
+        }
+    } else {
+        Rvalue::CloneIn {
+            place: Place::local(src_id, src_ty.clone()),
+            ty: src_ty.clone(),
+        }
+    };
+    let func = MirFn {
+        id: FnId(0),
+        vis_pub: false,
+        pkg: None,
+        name: "copy_raw".to_string(),
+        owner: None,
+        params: vec![src_id],
+        param_modes: vec![ParamMode::Read],
+        return_type: out_ty.clone(),
+        has_declared_return_rule: false,
+        is_std: false,
+        is_test: false,
+        locals: vec![
+            mir_local(0, "x", src_ty, true, 0),
+            mir_local(1, "out", out_ty.clone(), false, 1),
+        ],
+        blocks: vec![BasicBlock {
+            id: BlockId(0),
+            stmts: vec![MirStmt::Assign {
+                place: Place::local(out_id, out_ty.clone()),
+                rvalue: Box::new(clone_rv),
+                span: Span::new(0, 10),
+                line: 2,
+            }],
+            terminator: Terminator::Return(Some(Operand::Move(Place::local(out_id, out_ty)))),
+            term_line: 3,
+            term_span: Span::new(0, 10),
+            alloc_holder: None,
+            in_alloc_none: false,
+        }],
+        is_closure: false,
+        is_own_closure: false,
+        closure_captures: Vec::new(),
+        is_global_init: false,
+        test_assert_regions: Vec::new(),
+        entry_assume_regions: Vec::new(),
+        span: Span::new(0, 10),
+        decl_line: 1,
+    };
+    let mut mir = wrap_single_fn_mir(func);
+    mir.structs = structs;
+    mir
+}
+
+// spec: TYP-10, CAP-05
+#[test]
+fn rejects_raw_mir_clone_in_weak_without_sema() {
+    use proto_mir::{MirField, MirStruct, MirType};
+    use proto_sema::{IntKind, StructId};
+
+    let src = "fn copy_raw() {}\n\n\n";
+    let int_ty = MirType::Int(IntKind::Int);
+    let weak_int = MirType::Weak {
+        inner: Box::new(int_ty.clone()),
+    };
+
+    // 1. Direct `weak` in raw MIR `CloneIn` is rejected by `proto-check` alone.
+    let mut mir_direct = build_raw_clone_in_mir(weak_int.clone(), Vec::new(), false);
+    let errs_direct = check_module(src, &mut mir_direct);
+    assert!(
+        errs_direct.iter().any(|e| e.message.contains("weak")),
+        "expected `weak` heap-copy error from `proto-check`, got: {errs_direct:?}"
+    );
+
+    // 2. Nested `weak` inside `[..]Holder` in raw MIR `TryCloneIn` is rejected.
+    let holder = MirStruct {
+        id: StructId(0),
+        pkg: None,
+        name: "Holder".to_string(),
+        fields: vec![MirField {
+            name: "w".to_string(),
+            ty: weak_int,
+        }],
+        is_copy: false,
+        needs_drop: true,
+        is_resource: false,
+    };
+    let list_holder = MirType::List {
+        elem: Box::new(MirType::Struct(StructId(0))),
+    };
+    let mut mir_nested = build_raw_clone_in_mir(list_holder, vec![holder], true);
+    let errs_nested = check_module(src, &mut mir_nested);
+    assert!(
+        errs_nested.iter().any(|e| e.message.contains("weak")),
+        "expected nested `weak` heap-copy error from `proto-check`, got: {errs_nested:?}"
+    );
+
+    // 3. Recursive `ref Node` holding `Lock[Option[weak Node]]` in raw MIR `CloneIn` is rejected.
+    let node = MirStruct {
+        id: StructId(0),
+        pkg: None,
+        name: "Node".to_string(),
+        fields: vec![
+            MirField {
+                name: "kids".to_string(),
+                ty: MirType::List {
+                    elem: Box::new(MirType::Ref {
+                        inner: Box::new(MirType::Struct(StructId(0))),
+                    }),
+                },
+            },
+            MirField {
+                name: "parent".to_string(),
+                ty: MirType::Lock {
+                    inner: Box::new(MirType::Option(Box::new(MirType::Weak {
+                        inner: Box::new(MirType::Struct(StructId(0))),
+                    }))),
+                },
+            },
+        ],
+        is_copy: false,
+        needs_drop: true,
+        is_resource: false,
+    };
+    let ref_node = MirType::Ref {
+        inner: Box::new(MirType::Struct(StructId(0))),
+    };
+    let mut mir_rec = build_raw_clone_in_mir(ref_node, vec![node], false);
+    let errs_rec = check_module(src, &mut mir_rec);
+    assert!(
+        errs_rec.iter().any(|e| e.message.contains("weak")),
+        "expected recursive `ref`/`weak` heap-copy error from `proto-check`, got: {errs_rec:?}"
+    );
+
+    // 4. Positive controls: `ref Clean` (no `weak`) and `string` pass `proto-check`.
+    let clean = MirStruct {
+        id: StructId(0),
+        pkg: None,
+        name: "Clean".to_string(),
+        fields: vec![MirField {
+            name: "xs".to_string(),
+            ty: MirType::List {
+                elem: Box::new(int_ty),
+            },
+        }],
+        is_copy: false,
+        needs_drop: true,
+        is_resource: false,
+    };
+    let ref_clean = MirType::Ref {
+        inner: Box::new(MirType::Struct(StructId(0))),
+    };
+    let mut mir_ok_ref = build_raw_clone_in_mir(ref_clean, vec![clean], false);
+    let errs_ok_ref = check_module(src, &mut mir_ok_ref);
+    assert!(
+        errs_ok_ref.is_empty(),
+        "expected `ref Clean` heap copy to pass, got: {errs_ok_ref:?}"
+    );
+
+    let mut mir_ok_str = build_raw_clone_in_mir(MirType::String, Vec::new(), true);
+    let errs_ok_str = check_module(src, &mut mir_ok_str);
+    assert!(
+        errs_ok_str.is_empty(),
+        "expected `string` try heap copy to pass, got: {errs_ok_str:?}"
+    );
+}
+
+// spec: TYP-09, TYP-10
+#[test]
+fn rejects_copied_option_view_escape_and_keeps_borrow() {
+    // 1. Probe: returning `o.clone()` where `o: Option[[]int]` borrows local `ys`.
+    let clone_ret = "\
+fn f() -> Option[[]int] {
+    ys := list(1, 2, 3)
+    o := Some(ys[..])
+    return o.clone()
+}
+";
+    let (_, errs, rendered) = check_src(clone_ret);
+    assert!(!errs.is_empty(), "expected clone return escape error");
+    assert!(
+        rendered.contains("a copy of an `Option` holding a view still borrows local `ys`")
+            && rendered.contains("Option[[..]int]")
+            && rendered.contains("Some(ys.clone())"),
+        "unexpected error:\n{rendered}"
+    );
+
+    // 2. Probe: returning `o.clone_in(mem.heap)` where `o: Option[[]int]` borrows local `ys`.
+    let clone_in_ret = "\
+use std.mem
+fn f() -> Option[[]int] {
+    ys := list(1, 2, 3)
+    o := Some(ys[..])
+    return o.clone_in(mem.heap)
+}
+";
+    let (_, errs2, rendered2) = check_src(clone_in_ret);
+    assert!(!errs2.is_empty(), "expected clone_in return escape error");
+    assert!(
+        rendered2.contains("a copy of an `Option` holding a view still borrows local `ys`")
+            && rendered2.contains("Option[[..]int]")
+            && rendered2.contains("Some(ys.clone_in(mem.heap))"),
+        "unexpected error:\n{rendered2}"
+    );
+
+    // 3. Local-binding indirection (`c := o.clone(); return c`) and array-backed `Option[[]int]`.
+    let indirect_and_array = "\
+fn via_local() -> Option[[]int] {
+    ys := list(1, 2, 3)
+    o := Some(ys[..])
+    c := o.clone()
+    return c
+}
+fn from_array() -> Option[[]int] {
+    arr := [1, 2, 3]
+    o := Some(arr[..])
+    return o.clone()
+}
+";
+    let (_, errs3, rendered3) = check_src(indirect_and_array);
+    assert!(
+        errs3.len() >= 2
+            && rendered3.contains("a copy of an `Option` holding a view still borrows local `ys`")
+            && rendered3.contains("a copy of an `Option` holding a view still borrows local `arr`")
+            && rendered3.contains("Some(arr[..].clone())"),
+        "expected indirect/array copy escape errors, got:\n{rendered3}"
+    );
+}
+
+// spec: TYP-09, TYP-10
+#[test]
+fn copied_option_view_keeps_same_scope_borrow_and_allows_local_and_top_copy() {
+    // 1. Same-scope list mutation while a copied `Option[[]int]` is still live is rejected.
+    let same_scope_mut = "\
+fn main() {
+    mut ys := list(1, 2, 3)
+    o := Some(ys[..])
+    c := o.clone()
+    ys.push(4)
+    switch c {
+    case Some(v): print(\"{v[0]}\")
+    default:
+    }
+}
+";
+    let (_, errs4, rendered4) = check_src(same_scope_mut);
+    assert!(
+        !errs4.is_empty() && rendered4.contains("cannot mutate `ys` while it is borrowed"),
+        "expected borrow conflict on `ys.push(4)`, got:\n{rendered4}"
+    );
+
+    // 2. Same-call aliasing with `o.clone()` alongside `mut ys` is rejected.
+    let same_call_alias = "\
+fn touch(mut xs: [..]int, o: Option[[]int]) {
+    xs.push(9)
+    switch o {
+    case Some(v): print(\"{v[0]}\")
+    default:
+    }
+}
+fn main() {
+    mut ys := list(1, 2, 3)
+    o := Some(ys[..])
+    touch(mut ys, o.clone())
+}
+";
+    let (_, errs5, rendered5) = check_src(same_call_alias);
+    assert!(
+        !errs5.is_empty(),
+        "expected same-call aliasing error for `touch(mut ys, o.clone())`, got:\n{rendered5}"
+    );
+
+    // 3. Positive controls: local copy in same scope, param-borrowed copy returned,
+    //    and top-level view `.clone()` / `.clone_in(mem.heap)` returning `[..]int`.
+    let allowed = "\
+use std.mem
+fn keep_param(xs: []int) -> Option[[]int] {
+    o := Some(xs)
+    return o.clone()
+}
+fn copy_top() -> [..]int {
+    ys := list(1, 2, 3)
+    v := ys[..]
+    return v.clone()
+}
+fn copy_top_heap() -> [..]int {
+    ys := list(1, 2, 3)
+    v := ys[..]
+    return v.clone_in(mem.heap)
+}
+fn local_ok() {
+    ys := list(1, 2, 3)
+    o := Some(ys[..])
+    c1 := o.clone()
+    c2 := o.clone_in(mem.heap)
+    switch c1 {
+    case Some(v): print(\"{v[0]}\")
+    default:
+    }
+    switch c2 {
+    case Some(v): print(\"{v[1]}\")
+    default:
+    }
+}
+";
+    let (_, ok_errs, ok_rendered) = check_src(allowed);
+    assert!(
+        ok_errs.is_empty(),
+        "expected valid local/param/top-level copies to pass, got:\n{ok_rendered}"
+    );
+}
+
+fn build_raw_option_view_copy_mir(use_clone_in: bool) -> proto_mir::MirModule {
+    use proto_mir::{
+        BasicBlock, BlockId, FnId, MirFn, MirLocalId, MirStmt, MirType, Operand, Place, Rvalue,
+        Span, Terminator,
+    };
+    use proto_sema::IntKind;
+
+    let int_ty = MirType::Int(IntKind::Int);
+    let list_int = MirType::List {
+        elem: Box::new(int_ty.clone()),
+    };
+    let view_int = MirType::View {
+        elem: Box::new(int_ty),
+    };
+    let opt_view = MirType::Option(Box::new(view_int.clone()));
+    let (ys_id, v_id, o_id, c_id) = (MirLocalId(0), MirLocalId(1), MirLocalId(2), MirLocalId(3));
+    let copy_rv = if use_clone_in {
+        Rvalue::CloneIn {
+            place: Place::local(o_id, opt_view.clone()),
+            ty: opt_view.clone(),
+        }
+    } else {
+        Rvalue::ValueClone {
+            place: Place::local(o_id, opt_view.clone()),
+            ty: opt_view.clone(),
+        }
+    };
+    wrap_single_fn_mir(MirFn {
+        id: FnId(0),
+        vis_pub: false,
+        pkg: None,
+        name: "raw".to_string(),
+        owner: None,
+        params: Vec::new(),
+        param_modes: Vec::new(),
+        return_type: opt_view.clone(),
+        has_declared_return_rule: false,
+        is_std: false,
+        is_test: false,
+        locals: vec![
+            mir_local(0, "ys", list_int.clone(), false, 1),
+            mir_local(1, "v", view_int.clone(), false, 2),
+            mir_local(2, "o", opt_view.clone(), false, 2),
+            mir_local(3, "c", opt_view.clone(), false, 2),
+        ],
+        blocks: vec![BasicBlock {
+            id: BlockId(0),
+            stmts: vec![
+                MirStmt::Assign {
+                    place: Place::local(v_id, view_int.clone()),
+                    rvalue: Box::new(Rvalue::ListToView {
+                        place: Place::local(ys_id, list_int),
+                        elem_ty: MirType::Int(IntKind::Int),
+                    }),
+                    span: Span::new(0, 5),
+                    line: 2,
+                },
+                MirStmt::Assign {
+                    place: Place::local(o_id, opt_view.clone()),
+                    rvalue: Box::new(Rvalue::OptionSome(Operand::Copy(Place::local(
+                        v_id, view_int,
+                    )))),
+                    span: Span::new(0, 5),
+                    line: 3,
+                },
+                MirStmt::Assign {
+                    place: Place::local(c_id, opt_view.clone()),
+                    rvalue: Box::new(copy_rv),
+                    span: Span::new(0, 5),
+                    line: 4,
+                },
+            ],
+            terminator: Terminator::Return(Some(Operand::Copy(Place::local(c_id, opt_view)))),
+            term_line: 4,
+            term_span: Span::new(0, 5),
+            alloc_holder: None,
+            in_alloc_none: false,
+        }],
+        is_closure: false,
+        is_own_closure: false,
+        closure_captures: Vec::new(),
+        is_global_init: false,
+        test_assert_regions: Vec::new(),
+        entry_assume_regions: Vec::new(),
+        span: Span::new(0, 5),
+        decl_line: 1,
+    })
+}
+
+// spec: TYP-09, TYP-10
+#[test]
+fn rejects_raw_mir_clone_and_clone_in_nested_view_without_sema() {
+    let src = "fn raw() {}\n\n\n\n";
+
+    let mut mir_clone = build_raw_option_view_copy_mir(false);
+    let errs_clone = check_module(src, &mut mir_clone);
+    assert!(
+        errs_clone
+            .iter()
+            .any(|e| e.message.contains("still borrows local `ys`")),
+        "expected raw MIR `ValueClone` of `Option[[]int]` to be rejected, got: {errs_clone:?}"
+    );
+
+    let mut mir_clone_in = build_raw_option_view_copy_mir(true);
+    let errs_clone_in = check_module(src, &mut mir_clone_in);
+    assert!(
+        errs_clone_in
+            .iter()
+            .any(|e| e.message.contains("still borrows local `ys`")),
+        "expected raw MIR `CloneIn` of `Option[[]int]` to be rejected, got: {errs_clone_in:?}"
+    );
+}
+
+// spec: TYP-09, EXP-14
+#[test]
+fn own_param_depth_and_view_escapes() {
+    let cases = [
+        (
+            "direct",
+            "fn bad(own xs: [..]int) -> []int {\n    return xs[..]\n}\n",
+            CheckFix::OwnParamViewReturn,
+        ),
+        (
+            "option",
+            "fn bad(own xs: [..]int) -> Option[[]int] {\n    return Some(xs[..])\n}\n",
+            CheckFix::OwnParamViewReturn,
+        ),
+        (
+            "field",
+            "struct W { xs: [..]int }\nfn bad(own w: W) -> []int {\n    return w.xs[..]\n}\n",
+            CheckFix::OwnParamViewReturn,
+        ),
+        (
+            "own_self",
+            "struct B { xs: [..]int }\nimpl B {\n    fn bad(own self) -> []int {\n        return self.xs[..]\n    }\n}\n",
+            CheckFix::OwnParamViewReturn,
+        ),
+        (
+            "closure_own_param",
+            "fn main() {\n    f := (own xs: [..]int) => xs[..]\n    _ := f(list(1, 2))\n}\n",
+            CheckFix::OwnParamViewReturn,
+        ),
+        (
+            "mut_param_store",
+            "struct S { v: []int }\nfn bad(own xs: [..]int, mut out: S) {\n    out = S{ v: xs[..] }\n}\n",
+            CheckFix::OwnParamViewStore,
+        ),
+    ];
+    for (name, src, expected_fix) in cases {
+        let (mir, errs, rendered) = check_src(src);
+        assert!(
+            errs.iter().any(|e| e.check_fix == Some(expected_fix)
+                && e.message
+                    .contains("the parameter is dropped when the function returns")),
+            "{name}: expected {expected_fix:?}, got:\n{rendered}"
+        );
+        let own_param = mir
+            .functions
+            .iter()
+            .flat_map(|f| f.locals.iter())
+            .find(|l| l.is_param && l.mode == proto_mir::ParamMode::Own)
+            .unwrap_or_else(|| panic!("{name}: missing own param"));
+        assert_eq!(own_param.decl_depth, 1, "{name}: own param depth must be 1");
+    }
+
+    let ok_src = "\
+fn pass(own xs: [..]int, ys: []int) -> [..]int {
+    _ := ys
+    v := xs[..]
+    _ := v[0]
+    return xs
+}
+";
+    let (mir_ok, errs_ok, rendered_ok) = check_src(ok_src);
+    assert!(
+        errs_ok.is_empty(),
+        "expected pass to succeed:\n{rendered_ok}"
+    );
+    let f = mir_ok.functions.iter().find(|f| f.name == "pass").unwrap();
+    let xs = f
+        .locals
+        .iter()
+        .find(|l| l.is_param && l.name == "xs")
+        .unwrap();
+    let ys = f
+        .locals
+        .iter()
+        .find(|l| l.is_param && l.name == "ys")
+        .unwrap();
+    assert_eq!(xs.decl_depth, 1);
+    assert_eq!(ys.decl_depth, 0);
+}
+
+// spec: TYP-09, EXP-14, CAP-05
+#[test]
+fn r11_part2_summaries_closures_locks_and_adversarial_cases() {
+    let reject_cases = [
+        (
+            "p2b",
+            "use std.mem\nfn main() {\n    mut outer := \"ok\"\n    mut set2 := mut (own s: string) => { outer = s }\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) { set2(\"{99}\") }\n    print(outer)\n}\n",
+            "value cannot leave the arena block",
+        ),
+        (
+            "p6",
+            "use std.mem\nstruct Shared { name: Lock[string] }\nfn remember(s: ref Shared, n: int) { s.name.set(\"{n}\") }\nfn main() {\n    sh := ref Shared{ name: Lock.new(\"start\") }\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) { remember(sh.clone(), 42) }\n    print(sh.name.replace(\"x\"))\n}\n",
+            "value cannot leave the arena block",
+        ),
+        (
+            "mutual_recursion_lock",
+            "use std.mem\nmut NAME: Lock[string] = Lock.new(\"a\")\nfn a(n: int) { if n > 0 { b(n - 1) } }\nfn b(n: int) { if n == 0 { NAME.set(\"{n}\") } else { a(n - 1) } }\nfn main() {\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) { a(2) }\n}\n",
+            "value cannot leave the arena block",
+        ),
+        (
+            "stored_fn_via_helper",
+            "use std.mem\nstruct H { cb: fn(int) }\nfn run(h: H) { h.cb(1) }\nfn noop(x: int) { _ := x }\nfn main() {\n    h := H{ cb: noop }\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) { run(h) }\n}\n",
+            "value cannot leave the arena block",
+        ),
+        (
+            "fnref_lock_callback",
+            "use std.mem\nmut NAME: Lock[string] = Lock.new(\"a\")\nfn remember(n: int) { NAME.set(\"{n}\") }\nfn apply(n: int, cb: fn(int)) { cb(n) }\nfn main() {\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) { apply(7, remember) }\n}\n",
+            "value cannot leave the arena block",
+        ),
+        (
+            "callee_local_list_view_callback",
+            "struct V { v: []int }\nfn with_local(mut cb: mut fn([..]int)) {\n    xs := list(1, 2)\n    cb(xs)\n}\nfn bad(mut outer: V) {\n    mut stash := mut (xs: [..]int) => { outer = V{ v: xs[..] } }\n    with_local(mut stash)\n}\n",
+            "callback cannot store a value from `with_local`'s local scope",
+        ),
+        (
+            "two_hop_callee_arena_callback",
+            "use std.mem\nfn inner(n: int, mut cb: mut fn(int)) {\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) { cb(n) }\n}\nfn outer(n: int, mut cb: mut fn(int)) { inner(n, mut cb) }\nfn main() {\n    mut saved := list(\"a\")\n    mut add := mut (i: int) => { saved.push(\"{i}\") }\n    outer(1, mut add)\n}\n",
+            "value cannot leave the arena block in `inner`",
+        ),
+        (
+            "own_closure_returning_view_of_capture",
+            "fn bad() -> []int {\n    xs := list(1, 2, 3)\n    f := own () => xs[..]\n    return f()\n}\n",
+            "cannot return a view borrowing local `f`",
+        ),
+        (
+            "pick_first_local",
+            "fn pick_first(a: []int, b: []int) -> []int {\n    _ := b\n    return a\n}\nfn bad(p: []int) -> []int {\n    local := [1, 2]\n    return pick_first(local[..], p)\n}\n",
+            "cannot return a view borrowing local `local`",
+        ),
+        (
+            "captured_closure_mut_arg_callee_arena",
+            "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) {\n        cb()\n    }\n}\nfn main() {\n    mut saved := list(\"start\")\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut () => { inner(mut saved) })\n    print(saved[1])\n}\n",
+            "value cannot leave the arena block in `run` (stored into `saved`)",
+        ),
+        (
+            "captured_closure_forwarded_mut_param_caller_has_other_mut_param",
+            "use std.mem\nfn run(cb: mut fn(mut [..]string), mut dst: [..]string) {\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) {\n        cb(mut dst)\n    }\n}\nfn bad(mut unrelated: [..]string) {\n    _ := unrelated\n    mut saved := list(\"start\")\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut (mut ys: [..]string) => { inner(mut ys) }, mut saved)\n}\n",
+            "value cannot leave the arena block in `run` (stored into `saved`)",
+        ),
+        (
+            "nested_closures_with_captures_no_wrong_capture_index",
+            "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) {\n        cb()\n    }\n}\nfn main() {\n    mut decoy := list(\"decoy\")\n    mut saved := list(\"start\")\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    mut outer := mut () => {\n        _ := decoy.len\n        run(mut () => { inner(mut saved) })\n    }\n    outer()\n}\n",
+            "value cannot leave the arena block in `run` (stored into `saved`)",
+        ),
+        (
+            "captured_closure_mut_arg_local_then_outer_assign",
+            "use std.mem\nfn main() {\n    mut saved := list(\"start\")\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) {\n        mut tmp := list(\"a\").clone_in(mem.heap)\n        inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n        mut call_inner := mut () => { inner(mut tmp) }\n        call_inner()\n        saved = tmp\n    }\n    print(saved[1])\n}\n",
+            "value cannot leave the arena block",
+        ),
+    ];
+    for (name, src, needle) in reject_cases {
+        let (_, errs, rendered) = check_src(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(needle)),
+            "{name}: expected `{needle}`, got:\n{rendered}"
+        );
+    }
+
+    let ok_cases = [
+        (
+            "pick_first_param",
+            "fn pick_first(a: []int, b: []int) -> []int {\n    _ := b\n    return a\n}\nfn ok(p: []int) -> []int {\n    local := [1, 2]\n    return pick_first(p, local[..])\n}\n",
+        ),
+        (
+            "copy_out_and_own_closure_clone_in",
+            "use std.mem\nfn copy_out(s: string) -> string { return s.clone_in(mem.heap) }\nfn main() {\n    mut saved := \"\"\n    mut keep := [..]string{}\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) {\n        s := \"{1}\"\n        saved = copy_out(s)\n        f := own () => s.clone_in(mem.heap)\n        keep.push(own f())\n    }\n    _ := saved\n    _ := keep\n}\n",
+        ),
+        (
+            "two_hop_int_callback_and_fnref_noop",
+            "use std.mem\nfn inner(n: int, mut cb: mut fn(int)) {\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) { cb(n) }\n}\nfn outer(n: int, mut cb: mut fn(int)) { inner(n, mut cb) }\nfn noop(x: int) { _ := x }\nfn apply(n: int, cb: fn(int)) { cb(n) }\nfn main() {\n    mut nums := [..]int{}\n    mut push_int := mut (i: int) => { nums.push(i) }\n    outer(1, mut push_int)\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) { apply(1, noop) }\n}\n",
+        ),
+        (
+            "captured_closure_mut_param_does_not_taint_caller_unrelated_mut_param",
+            "use std.mem\nfn run_on_local(cb: mut fn(mut [..]string)) {\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) {\n        mut local := list(\"a\")\n        cb(mut local)\n    }\n}\nfn ok_helper(mut unrelated: [..]string) {\n    _ := unrelated\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run_on_local(mut (mut ys: [..]string) => { inner(mut ys) })\n}\nfn main() {\n    mut keep := list(\"x\")\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) {\n        ok_helper(mut keep)\n    }\n    print(keep[0])\n}\n",
+        ),
+    ];
+    for (name, src) in ok_cases {
+        let (_, errs, rendered) = check_src(src);
+        assert!(errs.is_empty(), "{name}: expected pass, got:\n{rendered}");
+    }
+}
+
+fn check_src_with_str_view(src: &str) -> (proto_mir::MirModule, Vec<crate::CheckError>, String) {
+    let sema = proto_sema::check(src);
+    assert!(
+        sema.errors.is_empty(),
+        "unexpected sema errors:\n{}",
+        proto_sema::render_errors("test.pk", src, &sema.errors)
+    );
+    let mut mir = proto_mir::lower("test.pk", src, &sema.module);
+    let helper_id = mir
+        .functions
+        .iter()
+        .position(|f| f.name == "__str_view")
+        .expect("test must define fn __str_view(s: string) -> string");
+    for func in &mut mir.functions {
+        for bb in &mut func.blocks {
+            for stmt in &mut bb.stmts {
+                if let proto_mir::MirStmt::Call {
+                    dest: Some(d),
+                    callee,
+                    args,
+                    span,
+                    line,
+                    ..
+                } = stmt
+                    && callee.0 == helper_id
+                    && let Some(
+                        proto_mir::Operand::Copy(p)
+                        | proto_mir::Operand::Move(p)
+                        | proto_mir::Operand::AddrOf(p),
+                    ) = args.first()
+                {
+                    *stmt = proto_mir::MirStmt::Assign {
+                        place: d.clone(),
+                        rvalue: Box::new(proto_mir::Rvalue::Slice {
+                            place: p.clone(),
+                            start: proto_mir::Operand::ConstInt(0, proto_sema::IntKind::Int),
+                            end: proto_mir::Operand::ConstInt(1, proto_sema::IntKind::Int),
+                            inclusive: false,
+                            container: proto_mir::IndexContainer::List,
+                            elem_ty: proto_mir::MirType::Int(proto_sema::IntKind::U8),
+                        }),
+                        span: *span,
+                        line: *line,
+                    };
+                }
+            }
+        }
+    }
+    let errs = check_module(src, &mut mir);
+    let rendered = render_errors("test.pk", src, &errs);
+    (mir, errs, rendered)
+}
+
+// spec: TYP-09, EXP-14
+#[test]
+fn summaries_carry_views_through_own_params_and_owned_slot_handles() {
+    let reject_cases = [
+        (
+            "store_in_ref",
+            "fn __str_view(s: string) -> string { return s.clone() }\nfn store_ref(own s: string) -> ref string { return ref s }\nfn main() {\n    text := \"hello\"\n    v := __str_view(text)\n    _ := store_ref(own v)\n}\n",
+            "cannot pass a view to `store_ref`",
+        ),
+        (
+            "store_in_ref_transitive",
+            "fn __str_view(s: string) -> string { return s.clone() }\nfn store_ref(own s: string) -> ref string { return ref s }\nfn wrap(own s: string) -> ref string { return store_ref(own s) }\nfn main() {\n    text := \"hello\"\n    v := __str_view(text)\n    _ := wrap(own v)\n}\n",
+            "cannot pass a view to `wrap`",
+        ),
+        (
+            "store_in_lock",
+            "fn __str_view(s: string) -> string { return s.clone() }\nmut G: Lock[string] = Lock.new(\"a\")\nfn store_lock(own s: string) { G.set(own s) }\nfn main() {\n    text := \"hello\"\n    v := __str_view(text)\n    store_lock(own v)\n}\n",
+            "cannot pass a view to `store_lock`",
+        ),
+        (
+            "set_name_on_make_mut_handle",
+            "fn __str_view(s: string) -> string { return s.clone() }\nstruct User { name: string }\nfn set_name(mut u: User, own name: string) { u.name = name }\nfn main() {\n    text := \"hello\"\n    mut r := ref User{ name: \"init\" }\n    v := __str_view(text)\n    with mut h := r.make_mut() {\n        set_name(mut h, own v)\n    }\n}\n",
+            "cannot store a view in a `ref`, `Lock`, or other owned slot",
+        ),
+        (
+            "set_name_local_locks_source",
+            "fn __str_view(s: string) -> string { return s.clone() }\nstruct User { name: string }\nfn set_name(mut u: User, own name: string) { u.name = name }\nfn main() {\n    mut text := \"hello\"\n    mut u := User{ name: \"init\" }\n    v := __str_view(text)\n    set_name(mut u, own v)\n    text = \"other\"\n    print(u.name)\n}\n",
+            "cannot mutate `text` while it is borrowed by `u`",
+        ),
+        (
+            "set_name_local_pairwise_alias",
+            "fn __str_view(s: string) -> string { return s.clone() }\nstruct User { name: string }\nfn set_name(mut u: User, own name: string) { u.name = name }\nfn clash(mut s: string, u: User) {\n    s = \"x\"\n    print(u.name)\n}\nfn main() {\n    mut text := \"hello\"\n    mut u := User{ name: \"init\" }\n    v := __str_view(text)\n    set_name(mut u, own v)\n    clash(mut text, u)\n}\n",
+            "cannot both read and mutate `text` in the same call",
+        ),
+        (
+            "list_push_view_locks_source",
+            "fn __str_view(s: string) -> string { return s.clone() }\nfn main() {\n    mut text := \"hello\"\n    mut parts := [..]string{}\n    v := __str_view(text)\n    parts.push(own v)\n    text = \"other\"\n    print(parts[0])\n}\n",
+            "cannot mutate `text` while it is borrowed by `parts`",
+        ),
+        (
+            "list_push_view_pairwise_alias",
+            "fn __str_view(s: string) -> string { return s.clone() }\nfn clash(mut s: string, parts: [..]string) {\n    s = \"x\"\n    print(parts[0])\n}\nfn main() {\n    mut text := \"hello\"\n    mut parts := [..]string{}\n    v := __str_view(text)\n    parts.push(own v)\n    clash(mut text, parts)\n}\n",
+            "cannot both read and mutate `text` in the same call",
+        ),
+        (
+            "list_lit_view_pairwise_alias",
+            "fn __str_view(s: string) -> string { return s.clone() }\nfn clash(mut s: string, parts: [..]string) {\n    s = \"x\"\n    print(parts[0])\n}\nfn main() {\n    mut text := \"hello\"\n    v := __str_view(text)\n    parts := list(own v)\n    clash(mut text, parts)\n}\n",
+            "cannot both read and mutate `text` in the same call",
+        ),
+        (
+            "make_mut_list_push_view_rejected",
+            "fn __str_view(s: string) -> string { return s.clone() }\nstruct Bag { items: [..]string }\nfn main() {\n    text := \"hello\"\n    mut r := ref Bag{ items: [..]string{} }\n    v := __str_view(text)\n    with mut h := r.make_mut() {\n        h.items.push(own v)\n    }\n}\n",
+            "cannot store a view in a `ref`, `Lock`, or other owned slot",
+        ),
+        (
+            "callback_view_forbidden_rejected",
+            "fn __str_view(s: string) -> string { return s.clone() }\nfn store_ref_void(own s: string) { _ := ref s }\nfn apply(cb: fn(own string), own s: string) { cb(own s) }\nfn main() {\n    text := \"hello\"\n    v := __str_view(text)\n    apply(store_ref_void, own v)\n}\n",
+            "cannot pass a view to `store_ref_void`",
+        ),
+    ];
+    for (name, src, needle) in reject_cases {
+        let (_, errs, rendered) = check_src_with_str_view(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(needle)),
+            "{name}: expected `{needle}`, got:\n{rendered}"
+        );
+    }
+
+    let ok_cases = [
+        (
+            "set_name_local_and_mutate_after_last_use",
+            "fn __str_view(s: string) -> string { return s.clone() }\nstruct User { name: string }\nfn set_name(mut u: User, own name: string) { u.name = name }\nfn main() {\n    mut text := \"hello\"\n    mut u := User{ name: \"init\" }\n    v := __str_view(text)\n    set_name(mut u, own v)\n    print(u.name)\n    text = \"other\"\n    print(text)\n}\n",
+        ),
+        (
+            "list_push_and_lit_view_mutate_after_last_use",
+            "fn __str_view(s: string) -> string { return s.clone() }\nfn main() {\n    mut text := \"hello\"\n    mut parts := [..]string{}\n    v := __str_view(text)\n    parts.push(own v)\n    print(parts[0])\n    text = \"other\"\n    print(text)\n}\n",
+        ),
+        (
+            "callback_read_only_allows_view",
+            "fn __str_view(s: string) -> string { return s.clone() }\nfn just_read(own s: string) { print(s) }\nfn apply(cb: fn(own string), own s: string) { cb(own s) }\nfn main() {\n    text := \"hello\"\n    v := __str_view(text)\n    apply(just_read, own v)\n}\n",
+        ),
+    ];
+    for (name, src) in ok_cases {
+        let (_, errs, rendered) = check_src_with_str_view(src);
+        assert!(errs.is_empty(), "{name}: expected pass, got:\n{rendered}");
+    }
 }

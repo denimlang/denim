@@ -31,7 +31,7 @@ fn main() -> Result[void, fs.Error] {
     fs::write(&src_path, src).expect("write missing.pk");
 
     let bin_path = dir.join("missing_bin");
-    let build = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let build = crate::common::proto_cmd()
         .args([
             "build",
             src_path.to_str().unwrap(),
@@ -100,7 +100,7 @@ fn main() {
     )
     .expect("write errset.pk");
 
-    let run = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run = crate::common::proto_cmd()
         .args(["run", src_path.to_str().unwrap()])
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
@@ -144,7 +144,7 @@ fn main() -> Result[void, _] {
 ",
     )
     .expect("write main_err.pk");
-    let run = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run = crate::common::proto_cmd()
         .args(["run", err_pk.to_str().unwrap()])
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
@@ -170,7 +170,7 @@ fn main() {
 ",
     )
     .expect("write never_fails.pk");
-    let check = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let check = crate::common::proto_cmd()
         .args(["check", hint_pk.to_str().unwrap()])
         .output()
         .expect("proto check never_fails");
@@ -250,7 +250,7 @@ fn main() {
     )
     .expect("write wrap.pk");
 
-    let run = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run = crate::common::proto_cmd()
         .args(["run", src_path.to_str().unwrap()])
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()

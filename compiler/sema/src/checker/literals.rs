@@ -6,7 +6,7 @@ use proto_syntax::Span;
 use proto_syntax::ast::{Expr, ExprKind, FieldInit, TypeExpr};
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirExpr, HirExprKind, HirStruct, is_view_type};
+use crate::hir::{HirExpr, HirExprKind, HirStruct};
 use crate::types::{StructId, Type};
 
 use super::Checker;
@@ -76,20 +76,8 @@ impl<'a> Checker<'a> {
         }
 
         let final_elem = elem_ty.unwrap_or(Type::Error);
-        if !final_elem.is_error()
-            && is_view_type(
-                &final_elem,
-                &self.struct_defs,
-                &self.enum_defs,
-                &self.distinct_defs,
-            )
-        {
-            let name = self.type_name(&final_elem);
-            self.errors.push(
-                SemaError::new(format!("array cannot store view type `{name}`"), span)
-                    .with_fix("use an owned type instead of a view"),
-            );
-            return hir_error(span);
+        if !final_elem.is_error() {
+            self.check_type_container_rules(&final_elem, span);
         }
         HirExpr {
             kind: HirExprKind::ArrayLit(hir_elems),
@@ -643,19 +631,6 @@ impl<'a> Checker<'a> {
             );
             return hir_error(span);
         }
-        if is_view_type(
-            &elem,
-            &self.struct_defs,
-            &self.enum_defs,
-            &self.distinct_defs,
-        ) {
-            let name = self.type_name(&elem);
-            self.errors.push(
-                SemaError::new(format!("list `[..]{name}` cannot store a view type"), span)
-                    .with_fix("use an owned element type instead of a view"),
-            );
-            return hir_error(span);
-        }
         if contains_capability(
             &elem,
             &self.struct_defs,
@@ -668,6 +643,7 @@ impl<'a> Checker<'a> {
             );
             return hir_error(span);
         }
+        self.check_type_container_rules(&elem, span);
         HirExpr {
             kind: HirExprKind::ListZero {
                 elem: (*elem).clone(),

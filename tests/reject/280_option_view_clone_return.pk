@@ -1,0 +1,17 @@
+// spec: TYP-09, TYP-10
+// error-line: 7
+// error-contains: a copy of an `Option` holding a view still borrows local `ys`
+fn f() -> Option[[]int] {
+    ys := list(1, 2, 3)
+    o := Some(ys[..])
+    return o.clone()
+}
+fn main() {
+    r := f()
+    junk := list(7, 7, 7, 7)
+    _ := junk
+    switch r {
+    case Some(v): print("{v[0]}")
+    default: print("none")
+    }
+}

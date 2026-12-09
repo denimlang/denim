@@ -1,0 +1,40 @@
+// Item 19 (CHK-12, inflate.md): counter inference (obligations 26, 32, 46).
+// expect: 7 11 9
+
+fn copy_backref(mut out: []u8, start: int in 0..=out.len, d: int >= 1, len: int >= 0) -> int in start..=out.len {
+    mut at := start
+    if d > at {
+        return at
+    }
+    if len > out.len - at {
+        return at
+    }
+    for _ in 0..len {
+        out[at] = out[at - d]
+        at += 1
+    }
+    return at
+}
+
+fn fill_lengths(mut lengths: []u8, total: int in 0..=lengths.len, start: int in 0..=total, run: int >= 0, val: u8) -> int {
+    mut i := start
+    if run > total - i {
+        return i
+    }
+    for _ in 0..run {
+        lengths[i] = val
+        i += 1
+    }
+    return i
+}
+
+fn main() {
+    mut out := [12]u8{}
+    out[0] = 11
+    out[1] = 22
+    out[2] = 33
+    end := copy_backref(mut out, 3, 3, 4)
+    mut lens := [16]u8{}
+    n := fill_lengths(mut lens, 12, 4, 5, 7)
+    print("{end} {int(out[6])} {n}")
+}

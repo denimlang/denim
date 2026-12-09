@@ -13,11 +13,12 @@ use crate::ir::{
 
 use super::{FnSigs, LineIndex, lower_type};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct LoopTargets {
     pub(super) break_bb: BlockId,
     pub(super) continue_bb: BlockId,
     pub(super) defer_scope_depth: usize,
+    pub(super) term_plan: Option<super::loops_term::LoopTermPlan>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +57,11 @@ pub(super) enum ScopeCleanup {
     PromiseDefer(HirBlock),
     /// Checks dirty `mut` struct parameters/captures on function exit (`CNT-06`).
     MutParamInvariants,
+    /// Checks dirty ruled struct inside `with mut s := r.make_mut()` on every non-trap exit (`CNT-06`).
+    WithMakeMutInvariants {
+        local: MirLocalId,
+        end_span: Span,
+    },
     LiveEnd(MirLocalId),
     LoanEnd(u32),
     ContextPop(CapKind, u32, Option<MirLocalId>, bool),
@@ -63,6 +69,7 @@ pub(super) enum ScopeCleanup {
 
 pub(super) struct DeferScope {
     pub(super) cleanups: Vec<ScopeCleanup>,
+    pub(super) depth: u32,
 }
 
 pub(super) struct FnBuilder<'a, 'b> {
@@ -90,6 +97,7 @@ pub(super) struct FnBuilder<'a, 'b> {
     pub(super) terminated: bool,
     pub(super) loop_stack: Vec<LoopTargets>,
     pub(super) defer_scopes: Vec<DeferScope>,
+    pub(super) cleanup_base_depth: u32,
     pub(super) alloc_holders: Vec<Option<MirLocalId>>,
     pub(super) in_alloc_none_stack: Vec<bool>,
     /// Loans owned by temporary borrowing closures evaluated as call arguments;
@@ -97,8 +105,16 @@ pub(super) struct FnBuilder<'a, 'b> {
     pub(super) call_temp_loans: Vec<Vec<u32>>,
     /// `(entry_bb, after_bb)` regions for `test assert(...)` so non-test builds skip them entirely.
     pub(super) test_assert_regions: Vec<(BlockId, BlockId)>,
+    /// `(entry_bb, after_bb)` regions for prover-only `EntryAssume` instantiations.
+    pub(super) entry_assume_regions: Vec<(BlockId, BlockId)>,
+    /// Active pure `forall` loop assumptions in scope for the current function (`K3(d)`).
+    pub(super) active_foralls: Vec<super::contracts::forall::ActiveForall>,
+    /// Dominating immutable indexed reads `container[idx](.field)* -> val_local`.
+    pub(super) imm_index_reads: Vec<super::contracts::forall::ImmIndexRead>,
     pub(super) temp_counter: usize,
     pub(super) in_contract_emit: bool,
+    pub(super) check_termination: bool,
+    pub(super) is_std: bool,
     /// Locally mutated struct roots `(root_local, field_prefix) -> dirty fields` (`CNT-06`).
     pub(super) dirty_structs: HashMap<(MirLocalId, Vec<usize>), DirtyFields>,
     /// `mut` parameter / `mut` capture locals whose dirty structs must be checked on function exit.
@@ -107,6 +123,8 @@ pub(super) struct FnBuilder<'a, 'b> {
     pub(super) container_ptr_locals: HashSet<MirLocalId>,
     /// `with mut` pointer locals mapped to their underlying target place.
     pub(super) with_mut_targets: HashMap<MirLocalId, Place>,
+    /// Active mutable loans `(loan_id, resolved_target_place)` in scope (for assumption guards).
+    pub(super) active_mut_loans: Vec<(u32, Place)>,
     pub(super) current_line: u32,
     pub(super) current_span: Span,
 }
@@ -149,16 +167,23 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             terminated: false,
             loop_stack: Vec::new(),
             defer_scopes: Vec::new(),
+            cleanup_base_depth: 0,
             alloc_holders: Vec::new(),
             in_alloc_none_stack: Vec::new(),
             call_temp_loans: Vec::new(),
             test_assert_regions: Vec::new(),
+            entry_assume_regions: Vec::new(),
+            active_foralls: Vec::new(),
+            imm_index_reads: Vec::new(),
             temp_counter: 0,
             in_contract_emit: false,
+            check_termination: false,
+            is_std: hir_fn.pkg.as_deref().is_some_and(|p| p.starts_with("std_")),
             dirty_structs: HashMap::new(),
             mut_exit_roots: HashSet::new(),
             container_ptr_locals: HashSet::new(),
             with_mut_targets: HashMap::new(),
+            active_mut_loans: Vec::new(),
             current_line: 0,
             current_span: Span::new(0, 0),
         };
@@ -179,6 +204,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     &self.hir_mod.distincts[did.0].repr_ty,
                     &self.hir_mod.distincts,
                 ),
+                TypeOwner::BuiltinString => MirType::String,
+                TypeOwner::BuiltinBytes => MirType::View {
+                    elem: Box::new(MirType::Int(IntKind::U8)),
+                },
             };
             let param_ty = if recv.mutable {
                 MirType::Ptr(Box::new(owner_ty.clone()))
@@ -196,6 +225,12 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 None,
                 recv.span,
             );
+            if recv.mode == ParamMode::Own {
+                self.locals[id.0].decl_depth = 1;
+            }
+            if !recv.mutable {
+                self.immutable_locals.insert(id);
+            }
             self.params.push(id);
             self.param_modes.push(recv.mode);
             self.self_local = Some((id, recv.mutable, owner_ty));
@@ -223,6 +258,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 None,
                 p.span,
             );
+            if p.mode == ParamMode::Own {
+                self.locals[id.0].decl_depth = 1;
+            }
             if !p.mutable {
                 self.immutable_locals.insert(id);
             }
@@ -254,9 +292,24 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         id
     }
 
+    pub(super) fn current_scope_depth(&self) -> u32 {
+        self.defer_scopes
+            .last()
+            .map_or(self.cleanup_base_depth, |s| s.depth)
+    }
+
+    pub(super) fn bump_scope_depth(&mut self) {
+        if let Some(scope) = self.defer_scopes.last_mut() {
+            scope.depth = scope.depth.saturating_add(1);
+        }
+    }
+
     pub(super) fn push_live_end(&mut self, id: MirLocalId) {
         if let Some(scope) = self.defer_scopes.last_mut() {
             scope.cleanups.push(ScopeCleanup::LiveEnd(id));
+        }
+        if !self.locals[id.0].is_temp {
+            self.bump_scope_depth();
         }
     }
 
@@ -327,7 +380,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             is_ghost: false,
             is_with_loan,
             is_borrowed: false,
-            scope_depth: u32::try_from(self.defer_scopes.len()).unwrap_or(u32::MAX),
+            decl_depth: self.current_scope_depth(),
             source_expr,
             decl_span,
             decl_line,
@@ -348,6 +401,8 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         self.temp_counter += 1;
         let should_drop = ty.needs_drop(self.structs, self.enums);
         let id = self.alloc_local_with_source(format!("_t{n}"), ty, false, true, source_expr);
+        // Statement temporaries sit at `stmt_depth + 1` without raising the outer scope depth.
+        self.locals[id.0].decl_depth = self.current_scope_depth().saturating_add(1);
         if should_drop {
             self.push_live_end(id);
         }
@@ -357,7 +412,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     pub(super) fn alloc_temp_no_drop(&mut self, ty: MirType) -> MirLocalId {
         let n = self.temp_counter;
         self.temp_counter += 1;
-        self.alloc_local_with_source(format!("_t{n}"), ty, false, true, None)
+        let id = self.alloc_local_with_source(format!("_t{n}"), ty, false, true, None);
+        self.locals[id.0].decl_depth = self.current_scope_depth().saturating_add(1);
+        id
     }
 
     pub(super) fn source_expr_for_span(&self, span: Span) -> Option<String> {
@@ -568,15 +625,15 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             IndexContainer::FixedArray(len) => {
                 Operand::ConstInt(i128::try_from(len).unwrap_or(0), IntKind::Int)
             }
-            IndexContainer::View | IndexContainer::List => {
+            IndexContainer::View | IndexContainer::List | IndexContainer::String => {
                 let int_ty = MirType::Int(IntKind::Int);
                 let len_name = self.place_source_name(place).map(|p| format!("{p}.len"));
                 let len_id = self.alloc_temp_named(int_ty.clone(), len_name);
                 let len_place = Place::local(len_id, int_ty);
-                let len_container = if container == IndexContainer::List {
-                    LenContainer::List
-                } else {
-                    LenContainer::View
+                let len_container = match container {
+                    IndexContainer::List => LenContainer::List,
+                    IndexContainer::String => LenContainer::String,
+                    _ => LenContainer::View,
                 };
                 self.emit_assign(
                     len_place.clone(),
@@ -592,8 +649,23 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
 
     pub(super) fn emit(&mut self, stmt: MirStmt) {
         if !self.terminated {
+            if let MirStmt::LoanStart {
+                loan_id,
+                target,
+                mutable: true,
+                ..
+            } = &stmt
+            {
+                let resolved = self.resolve_with_mut_place(target);
+                self.invalidate_imm_reads_overlapping(&resolved);
+                self.active_mut_loans.push((*loan_id, resolved));
+            }
             self.blocks[self.current_bb.0].stmts.push(stmt);
         }
+    }
+
+    pub(super) fn release_active_mut_loan(&mut self, loan_id: u32) {
+        self.active_mut_loans.retain(|(id, _)| *id != loan_id);
     }
 
     pub(super) fn terminate(&mut self, term: Terminator) {
@@ -626,9 +698,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         }
         self.defer_scopes.push(DeferScope {
             cleanups: param_cleanups,
+            depth: 0,
         });
-        // Seed entry assumptions for param rules, `self` field rules, and top `assert`s.
-        self.emit_fn_entry_assumes(hir_fn);
+        // Seed entry assumptions for param rules and `self` field rules.
+        self.emit_param_and_receiver_entry_assumes(hir_fn);
         self.lower_fn_body_block(hir_fn);
         self.pop_and_run_scope(hir_fn);
         if !self.terminated {
@@ -659,6 +732,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             closure_captures: Vec::new(),
             is_global_init: false,
             test_assert_regions: self.test_assert_regions,
+            entry_assume_regions: self.entry_assume_regions,
             span: hir_fn.span,
             decl_line: self.line_index.line_of(hir_fn.span.start),
         }
@@ -667,7 +741,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     fn lower_fn_body_block(&mut self, hir_fn: &HirFn) {
         self.defer_scopes.push(DeferScope {
             cleanups: Vec::new(),
+            depth: 1,
         });
+        self.emit_top_req_entry_assumes(hir_fn);
         let top_n = hir_fn.top_stmt_count.min(hir_fn.body.stmts.len());
         let has_top_req = hir_fn.body.stmts[..top_n]
             .iter()
@@ -683,13 +759,14 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                         continue;
                     }
                     HirStmtKind::LocalDecl { .. } if has_top_req => {
-                        // Already lowered in `emit_fn_entry_assumes`.
+                        // Already lowered in `emit_top_req_entry_assumes`.
                         continue;
                     }
                     HirStmtKind::Defer(blk) => {
                         if let Some(scope) = self.defer_scopes.last_mut() {
                             scope.cleanups.push(ScopeCleanup::PromiseDefer(blk.clone()));
                         }
+                        self.bump_scope_depth();
                         continue;
                     }
                     _ => {}
@@ -703,6 +780,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     pub(super) fn lower_block(&mut self, block: &HirBlock, hir_fn: &HirFn) {
         self.defer_scopes.push(DeferScope {
             cleanups: Vec::new(),
+            depth: self.current_scope_depth().saturating_add(1),
         });
         for stmt in &block.stmts {
             if self.terminated {
@@ -718,9 +796,23 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             .defer_scopes
             .pop()
             .expect("defer_scopes push/pop balanced");
+        let scope_loan_ids: Vec<u32> = scope
+            .cleanups
+            .iter()
+            .filter_map(|c| match c {
+                ScopeCleanup::LoanEnd(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
         if !self.terminated && !scope.cleanups.is_empty() {
             let cleanups: Vec<ScopeCleanup> = scope.cleanups.into_iter().rev().collect();
+            let prev_base = self.cleanup_base_depth;
+            self.cleanup_base_depth = self.cleanup_base_depth.max(scope.depth);
             self.run_scope_cleanups(&cleanups, hir_fn);
+            self.cleanup_base_depth = prev_base;
+        }
+        for id in scope_loan_ids {
+            self.release_active_mut_loan(id);
         }
     }
 
@@ -744,6 +836,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         }
         let saved_scopes = std::mem::take(&mut self.defer_scopes);
         let saved_loops = std::mem::take(&mut self.loop_stack);
+        let saved_base = self.cleanup_base_depth;
+        if let Some(inner) = saved_scopes.last() {
+            self.cleanup_base_depth = self.cleanup_base_depth.max(inner.depth);
+        }
         for item in cleanups {
             if self.terminated {
                 break;
@@ -753,6 +849,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 ScopeCleanup::PromiseDefer(blk) => self.lower_promise_defer_block(blk, hir_fn),
                 ScopeCleanup::MutParamInvariants => {
                     self.emit_mut_param_exit_struct_checks(hir_fn);
+                }
+                ScopeCleanup::WithMakeMutInvariants { local, end_span } => {
+                    self.emit_with_make_mut_exit_struct_checks(*local, *end_span, hir_fn);
                 }
                 ScopeCleanup::LiveEnd(lid) => self.emit(MirStmt::LiveEnd { local: *lid }),
                 ScopeCleanup::LoanEnd(id) => self.emit(MirStmt::LoanEnd(*id)),
@@ -766,6 +865,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 }
             }
         }
+        self.cleanup_base_depth = saved_base;
         self.loop_stack = saved_loops;
         self.defer_scopes = saved_scopes;
     }

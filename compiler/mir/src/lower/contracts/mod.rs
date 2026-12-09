@@ -3,6 +3,7 @@
 
 mod dirty;
 mod elems;
+pub(super) mod forall;
 mod structs;
 mod wrappers;
 
@@ -183,13 +184,13 @@ impl FnBuilder<'_, '_> {
                     self.emit_struct_entry_assumes(*sid, &self_place, hir_fn);
                 }
             }
-            TypeOwner::Enum(_) => {}
+            TypeOwner::Enum(_) | TypeOwner::BuiltinString | TypeOwner::BuiltinBytes => {}
         }
     }
 
-    /// Emits prover-only `EntryAssume` checks at function entry for parameter rules,
-    /// `self` struct field rules, and leading top `assert(...)` caller requirements (`CNT-02`, `CNT-04`).
-    pub(super) fn emit_fn_entry_assumes(&mut self, hir_fn: &HirFn) {
+    /// Emits prover-only `EntryAssume` checks at function entry for parameter rules and
+    /// `self` struct field rules (`CNT-02`, `CNT-06`).
+    pub(super) fn emit_param_and_receiver_entry_assumes(&mut self, hir_fn: &HirFn) {
         // 1. Parameter rules (`hi: int >= lo`, `p: Percent`) and struct parameter rules (`CNT-06`).
         for p in &hir_fn.params {
             let Some(&(mir_id, by_ptr)) = self.hir_local_map.get(&p.local_id) else {
@@ -231,8 +232,11 @@ impl FnBuilder<'_, '_> {
 
         // 2. Method receiver rules (`self: Range` or ruled `distinct` receiver).
         self.emit_receiver_entry_assumes(hir_fn);
+    }
 
-        // 3. Top `assert(...)` caller requirements (plus top ghosts they use).
+    /// Emits prover-only `EntryAssume` checks inside the function body scope for leading top
+    /// `assert(...)` caller requirements (plus top ghosts they use, `CNT-04`).
+    pub(super) fn emit_top_req_entry_assumes(&mut self, hir_fn: &HirFn) {
         let top_stmts = &hir_fn.body.stmts[..hir_fn.top_stmt_count.min(hir_fn.body.stmts.len())];
         let has_top_req = top_stmts
             .iter()
@@ -254,6 +258,9 @@ impl FnBuilder<'_, '_> {
                     is_test: false,
                     cond,
                 } => {
+                    if self.try_register_forall_assert(cond, hir_fn) {
+                        continue;
+                    }
                     let spec = super::conds::AssertSpec {
                         prefix: "requirement failed",
                         kind: CheckKind::Assert,
@@ -441,7 +448,7 @@ impl FnBuilder<'_, '_> {
                         prefix: "requirement failed",
                         kind: CheckKind::Assert,
                         is_test: false,
-                        walks_list: false,
+                        walks_list: self.expr_walks_list(cond),
                         origin: AssertOrigin::CallerReq {
                             callee: callee_id,
                             req_span: stmt.span,
@@ -457,6 +464,34 @@ impl FnBuilder<'_, '_> {
                 _ => {}
             }
         }
+    }
+
+    pub(super) fn expr_walks_list(&self, expr: &HirExpr) -> bool {
+        let mut walks = false;
+        proto_sema::hir_walk::walk_expr(expr, &mut |e| match &e.kind {
+            HirExprKind::Call { callee, .. }
+                if self
+                    .hir_mod
+                    .functions
+                    .get(callee.0)
+                    .is_some_and(|f| f.has_loop) =>
+            {
+                walks = true;
+            }
+            HirExprKind::MethodCall {
+                method: proto_sema::hir::HirMethod::User(fid),
+                ..
+            } if self
+                .hir_mod
+                .functions
+                .get(fid.0)
+                .is_some_and(|f| f.has_loop) =>
+            {
+                walks = true;
+            }
+            _ => {}
+        });
+        walks
     }
 
     fn build_callee_arg_binding(
@@ -486,6 +521,10 @@ impl FnBuilder<'_, '_> {
                 TypeOwner::Struct(sid) => MirType::Struct(sid),
                 TypeOwner::Enum(eid) => MirType::Enum(eid),
                 TypeOwner::Distinct(did) => self.lower_ty(&self.hir_mod.distincts[did.0].repr_ty),
+                TypeOwner::BuiltinString => MirType::String,
+                TypeOwner::BuiltinBytes => MirType::View {
+                    elem: Box::new(MirType::Int(IntKind::U8)),
+                },
             };
             let self_ty = if recv.mutable {
                 MirType::Ptr(Box::new(owner_ty.clone()))
@@ -507,6 +546,13 @@ impl FnBuilder<'_, '_> {
         if let Operand::Copy(p) | Operand::Move(p) = op
             && p.projections.is_empty()
             && let PlaceBase::Local(id) = p.base
+        {
+            return id;
+        }
+        if let Operand::AddrOf(p) = op
+            && p.projections.is_empty()
+            && let PlaceBase::Deref(id) = p.base
+            && self.locals[id.0].ty == ty
         {
             return id;
         }

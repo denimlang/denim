@@ -191,6 +191,8 @@ impl<'a> Checker<'a> {
             Some(TypeOwner::Distinct(did)) => {
                 format!("{}.{}", self.distinct_defs[did.0].name, f.name)
             }
+            Some(TypeOwner::BuiltinString) => format!("string.{}", f.name),
+            Some(TypeOwner::BuiltinBytes) => format!("[]u8.{}", f.name),
             None => f.name.clone(),
         }
     }
@@ -342,7 +344,10 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
         | StdIntrinsic::MemFixedReset
         | StdIntrinsic::MemLimitNew
         | StdIntrinsic::MemLimitAlloc
-        | StdIntrinsic::MemLimitUsed => {}
+        | StdIntrinsic::MemLimitUsed
+        | StdIntrinsic::BytesToStr
+        | StdIntrinsic::ListCap
+        | StdIntrinsic::BytesIntoStr => {}
     }
     c
 }

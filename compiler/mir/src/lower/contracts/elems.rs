@@ -157,17 +157,23 @@ impl FnBuilder<'_, '_> {
         );
     }
 
-    /// Returns the element rule attached to a collection expression (if any).
+    /// Returns the element rule attached to a collection expression (if any), including
+    /// ruled `distinct` element types on `const` tables and other arrays/views/lists.
     pub(in crate::lower) fn expr_elem_rule(
         &self,
         expr: &HirExpr,
         hir_fn: &HirFn,
     ) -> Option<HirRule> {
-        match &expr.kind {
+        let direct = match &expr.kind {
             HirExprKind::ListZero { elem_rule, .. } | HirExprKind::ArrayZero { elem_rule, .. } => {
                 elem_rule.as_deref().cloned()
             }
             HirExprKind::Local(lid) => hir_fn.locals.get(lid.0).and_then(|l| l.elem_rule.clone()),
+            HirExprKind::Const(cid) => self
+                .hir_mod
+                .consts
+                .get(cid.0)
+                .and_then(|c| c.elem_rule.clone()),
             HirExprKind::Field {
                 object,
                 field: HirField::StructField(f_idx),
@@ -197,6 +203,14 @@ impl FnBuilder<'_, '_> {
             | HirExprKind::ListToView(inner)
             | HirExprKind::Slice { object: inner, .. } => self.expr_elem_rule(inner, hir_fn),
             _ => None,
+        };
+        if direct.is_some() {
+            return direct;
         }
+        let elem_ty = match expr.ty.peel_alias() {
+            Type::Array { elem, .. } | Type::View(elem) | Type::List(elem) => Some(elem.as_ref()),
+            _ => None,
+        };
+        elem_ty.and_then(|et| self.distinct_rule_for_ty(et).map(|(_, rule)| rule))
     }
 }

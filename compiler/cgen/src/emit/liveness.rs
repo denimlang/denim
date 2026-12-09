@@ -16,11 +16,14 @@ pub(super) fn rvalue_has_side_effect(rv: &Rvalue) -> bool {
             | Rvalue::ListPop { .. }
             | Rvalue::ListTryPush { .. }
             | Rvalue::ListTryReserve { .. }
+            | Rvalue::RefMakeMut { .. }
+            | Rvalue::RefTryMakeMut { .. }
             | Rvalue::AtomicAdd { .. }
             | Rvalue::LockReplace { .. }
             | Rvalue::StdIntrinsic { .. }
             | Rvalue::Format {
-                kind: proto_mir::FormatKind::StreamWrite { .. },
+                kind: proto_mir::FormatKind::StreamWrite { .. }
+                    | proto_mir::FormatKind::BuilderWrite { .. },
                 ..
             }
     )
@@ -74,23 +77,18 @@ pub(super) fn rvalue_indexes_zero_array(rv: &Rvalue) -> bool {
         | Rvalue::ValueTryClone { place, .. }
         | Rvalue::RefClone { place, .. }
         | Rvalue::RefGet { place, .. }
+        | Rvalue::RefMakeMut { place, .. }
+        | Rvalue::RefTryMakeMut { place, .. }
         | Rvalue::WeakNew { place, .. }
         | Rvalue::WeakUpgrade { place, .. }
         | Rvalue::WeakClone { place, .. }
         | Rvalue::AtomicLoad { place, .. }
-        | Rvalue::LockGet { place, .. } => place_indexes_zero_array(place),
-        Rvalue::ListTryPush { place, value, .. }
-        | Rvalue::LockReplace { place, value, .. }
-        | Rvalue::CloneIn {
-            place,
-            alloc: value,
-            ..
+        | Rvalue::LockGet { place, .. }
+        | Rvalue::CloneIn { place, .. }
+        | Rvalue::TryCloneIn { place, .. } => place_indexes_zero_array(place),
+        Rvalue::ListTryPush { place, value, .. } | Rvalue::LockReplace { place, value, .. } => {
+            place_indexes_zero_array(place) || operand_indexes_zero_array(value)
         }
-        | Rvalue::TryCloneIn {
-            place,
-            alloc: value,
-            ..
-        } => place_indexes_zero_array(place) || operand_indexes_zero_array(value),
         Rvalue::ListTryReserve { place, cap, .. } => {
             place_indexes_zero_array(place) || operand_indexes_zero_array(cap)
         }
@@ -170,7 +168,7 @@ pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<
                     MirStmt::ListReserve { cap, .. } => {
                         collect_operand_fn_refs(cap, &reachable, &mut stack);
                     }
-                    MirStmt::Print { parts } => {
+                    MirStmt::Print { parts, .. } => {
                         for p in parts {
                             if let MirPrintPart::Value { operand, .. } = p {
                                 collect_operand_fn_refs(operand, &reachable, &mut stack);
@@ -230,9 +228,7 @@ fn collect_rvalue_fn_refs(rv: &Rvalue, reachable: &HashSet<FnId>, stack: &mut Ve
         | Rvalue::AtomicNew { value: op, .. }
         | Rvalue::LockNew { value: op, .. }
         | Rvalue::ListTryPush { value: op, .. }
-        | Rvalue::LockReplace { value: op, .. }
-        | Rvalue::CloneIn { alloc: op, .. }
-        | Rvalue::TryCloneIn { alloc: op, .. } => {
+        | Rvalue::LockReplace { value: op, .. } => {
             collect_operand_fn_refs(op, reachable, stack);
         }
         Rvalue::ResultOk(Some(op)) => collect_operand_fn_refs(op, reachable, stack),
@@ -365,9 +361,7 @@ fn seed_stmt_liveness(
             visit_place(place, live);
             visit_operand(cap, live);
         }
-        MirStmt::ListClear { place, .. }
-        | MirStmt::RefCow { place, .. }
-        | MirStmt::Drop { place, .. } => {
+        MirStmt::ListClear { place, .. } | MirStmt::Drop { place, .. } => {
             visit_place(place, live);
         }
         MirStmt::ContextPush { value, .. } => visit_operand(value, live),
@@ -375,7 +369,7 @@ fn seed_stmt_liveness(
         | MirStmt::LoanStart { .. }
         | MirStmt::LoanEnd(_)
         | MirStmt::LiveEnd { .. } => {}
-        MirStmt::Print { parts } => {
+        MirStmt::Print { parts, .. } => {
             for part in parts {
                 if let MirPrintPart::Value { operand, .. } = part {
                     visit_operand(operand, live);
@@ -489,23 +483,17 @@ fn visit_place_or_closure_rvalue(rv: &Rvalue, set: &mut HashSet<MirLocalId>) {
         | Rvalue::ValueTryClone { place, .. }
         | Rvalue::RefClone { place, .. }
         | Rvalue::RefGet { place, .. }
+        | Rvalue::RefMakeMut { place, .. }
+        | Rvalue::RefTryMakeMut { place, .. }
         | Rvalue::WeakNew { place, .. }
         | Rvalue::WeakUpgrade { place, .. }
         | Rvalue::WeakClone { place, .. }
         | Rvalue::AtomicLoad { place, .. }
-        | Rvalue::LockGet { place, .. } => visit_place(place, set),
+        | Rvalue::LockGet { place, .. }
+        | Rvalue::CloneIn { place, .. }
+        | Rvalue::TryCloneIn { place, .. } => visit_place(place, set),
         Rvalue::ListTryPush { place, value, .. }
         | Rvalue::LockReplace { place, value, .. }
-        | Rvalue::CloneIn {
-            place,
-            alloc: value,
-            ..
-        }
-        | Rvalue::TryCloneIn {
-            place,
-            alloc: value,
-            ..
-        }
         | Rvalue::ListTryReserve {
             place, cap: value, ..
         }

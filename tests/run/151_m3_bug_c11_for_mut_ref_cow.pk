@@ -9,8 +9,10 @@ fn main() {
     xs.push(10)
     orig := ref Boxed{xs: xs}
     mut shared := orig.clone()
-    for mut x in shared.xs {
-        x = 999
+    with mut s := shared.make_mut() {
+        for mut x in s.xs {
+            x = 999
+        }
     }
     print("orig={orig.xs[0]} shared={shared.xs[0]}")
 }

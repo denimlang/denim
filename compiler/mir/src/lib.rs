@@ -10,7 +10,7 @@ pub use ir::{
     MirModule, MirPrintPart, MirSourceFile, MirStmt, MirStruct, MirTest, MirType, Operand,
     PayloadKind, Place, PlaceBase, Projection, Rvalue, Terminator,
 };
-pub use lower::lower;
+pub use lower::{LowerOptions, lower, lower_with_options};
 pub use proto_sema::{
     BinaryOp, CapKind, DistinctId, EnumId, FnId, GlobalId, ParamMode, Span, StdIntrinsic,
     TypeOwner, UnaryOp,

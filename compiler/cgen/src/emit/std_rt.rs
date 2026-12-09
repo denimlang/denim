@@ -99,6 +99,15 @@ impl Emitter<'_> {
                     args: c_args,
                 }
             }
+            StdIntrinsic::BytesToStr => self.emit_bytes_to_str_rvalue(&c_args[0]),
+            StdIntrinsic::ListCap => field_access_ptr(c_args[0].clone(), "cap"),
+            StdIntrinsic::BytesIntoStr => {
+                let helper = self.ensure_bytes_into_str_helper();
+                CExpr::Call {
+                    callee: helper,
+                    args: c_args,
+                }
+            }
             StdIntrinsic::MemHeap
             | StdIntrinsic::AllocNone
             | StdIntrinsic::MemArenaNew
@@ -158,6 +167,66 @@ impl Emitter<'_> {
         }
     }
 
+    fn emit_bytes_to_str_rvalue(&mut self, bytes_arg: &CExpr) -> CExpr {
+        self.ensure_str_type();
+        self.needs_stddef_h = true;
+        let data_f = field_access(bytes_arg.clone(), "data");
+        CExpr::CompoundLit {
+            ty: CType::Named("proto_rt_str".to_string()),
+            init: Box::new(CInit::StructFields(vec![
+                (
+                    "data".to_string(),
+                    CInit::Expr(CExpr::Ternary {
+                        cond: Box::new(CExpr::Cmp {
+                            op: CCmpOp::NotEq,
+                            lhs: Box::new(data_f.clone()),
+                            rhs: Box::new(CExpr::Ident("NULL".to_string())),
+                        }),
+                        then_expr: Box::new(CExpr::Cast {
+                            ty: CType::ConstCharPtr,
+                            expr: Box::new(data_f),
+                        }),
+                        else_expr: Box::new(CExpr::StringLit(String::new())),
+                    }),
+                ),
+                (
+                    "len".to_string(),
+                    CInit::Expr(field_access(bytes_arg.clone(), "len")),
+                ),
+                (
+                    "alloc".to_string(),
+                    CInit::Expr(CExpr::Ident("NULL".to_string())),
+                ),
+            ])),
+        }
+    }
+
+    fn ensure_bytes_into_str_helper(&mut self) -> String {
+        let fn_name = "proto_rt_bytes_into_str".to_string();
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        self.ensure_str_type();
+        self.needs_static_str_alloc = true;
+        self.needs_free_fn = true;
+        self.needs_stddef_h = true;
+        let list_ty = self.lower_type(&MirType::List {
+            elem: Box::new(MirType::Int(IntKind::U8)),
+        });
+        let body = build_bytes_into_str_body();
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![("b".to_string(), CType::Ptr(Box::new(list_ty)))],
+            ret: CType::Named("proto_rt_str".to_string()),
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
     fn emit_mem_intrinsic_rvalue(&mut self, kind: StdIntrinsic, c_args: Vec<CExpr>) -> CExpr {
         self.mark_cap_context_needed();
         let (helper, callee) = match kind {
@@ -200,9 +269,9 @@ impl Emitter<'_> {
     }
 
     pub(super) fn mark_std_io_needed(&mut self) {
-        self.needs_stdio_h = true;
+        self.needs_unistd_h = true;
+        self.needs_errno_h = true;
         self.needs_stddef_h = true;
-        self.ensure_str_type();
     }
 
     fn mark_std_os_needed(&mut self) {
@@ -233,13 +302,17 @@ impl Emitter<'_> {
             return fn_name;
         }
         let res_ty = self.lower_type(ret_ty);
-        let str_ty = self.lower_type(&MirType::String);
+        let view_u8 = self.lower_type(&MirType::View {
+            elem: Box::new(MirType::Int(IntKind::U8)),
+        });
+        let data_id = CExpr::Ident("data".to_string());
         let body = build_int_result_wrapper_body(
             &res_ty,
             "proto_rt_stream_write_raw",
             vec![
                 CExpr::Ident("fd".to_string()),
-                CExpr::Ident("data".to_string()),
+                field_access(data_id.clone(), "data"),
+                field_access(data_id, "len"),
                 CExpr::AddrOf(Box::new(CExpr::Ident("out_n".to_string()))),
             ],
         );
@@ -249,7 +322,7 @@ impl Emitter<'_> {
             name: fn_name.clone(),
             params: vec![
                 ("fd".to_string(), CType::Int(IntKind::Int)),
-                ("data".to_string(), str_ty),
+                ("data".to_string(), view_u8),
             ],
             ret: res_ty.clone(),
             locals: vec![
@@ -1164,4 +1237,138 @@ fn build_void_result_wrapper_body(callee: &str, args: Vec<CExpr>) -> Vec<CStmt> 
         },
         CStmt::Return(Some(res_id)),
     ]
+}
+
+fn zero_bytes_list_stmts(b_id: &CExpr) -> Vec<CStmt> {
+    vec![
+        CStmt::Assign {
+            lhs: field_access_ptr(b_id.clone(), "data"),
+            rhs: CExpr::Ident("NULL".to_string()),
+        },
+        CStmt::Assign {
+            lhs: field_access_ptr(b_id.clone(), "len"),
+            rhs: CExpr::IntLit(0, IntKind::Int),
+        },
+        CStmt::Assign {
+            lhs: field_access_ptr(b_id.clone(), "cap"),
+            rhs: CExpr::IntLit(0, IntKind::Int),
+        },
+        CStmt::Assign {
+            lhs: field_access_ptr(b_id.clone(), "alloc"),
+            rhs: CExpr::Ident("NULL".to_string()),
+        },
+    ]
+}
+
+fn empty_bytes_into_str_body(b_id: &CExpr) -> Vec<CStmt> {
+    let data_f = field_access_ptr(b_id.clone(), "data");
+    let cap_f = field_access_ptr(b_id.clone(), "cap");
+    let alloc_f = field_access_ptr(b_id.clone(), "alloc");
+    let mut out = vec![CStmt::If {
+        cond: CExpr::Cmp {
+            op: CCmpOp::NotEq,
+            lhs: Box::new(data_f.clone()),
+            rhs: Box::new(CExpr::Ident("NULL".to_string())),
+        },
+        then_body: vec![CStmt::Expr(CExpr::Call {
+            callee: "proto_rt_a_free".to_string(),
+            args: vec![
+                alloc_f,
+                CExpr::Cast {
+                    ty: CType::VoidPtr,
+                    expr: Box::new(data_f),
+                },
+                CExpr::CastToSize(Box::new(cap_f)),
+            ],
+        })],
+        else_body: Vec::new(),
+    }];
+    out.extend(zero_bytes_list_stmts(b_id));
+    out.push(CStmt::Return(Some(CExpr::CompoundLit {
+        ty: CType::Named("proto_rt_str".to_string()),
+        init: Box::new(CInit::StructFields(vec![
+            (
+                "data".to_string(),
+                CInit::Expr(CExpr::StringLit(String::new())),
+            ),
+            (
+                "len".to_string(),
+                CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
+            ),
+            (
+                "alloc".to_string(),
+                CInit::Expr(CExpr::AddrOf(Box::new(CExpr::Ident(
+                    "proto_rt_static_str_hdr".to_string(),
+                )))),
+            ),
+        ])),
+    })));
+    out
+}
+
+fn build_bytes_into_str_body() -> Vec<CStmt> {
+    let b_id = CExpr::Ident("b".to_string());
+    let data_f = field_access_ptr(b_id.clone(), "data");
+    let len_f = field_access_ptr(b_id.clone(), "len");
+    let alloc_f = field_access_ptr(b_id.clone(), "alloc");
+    let mut body = vec![
+        CStmt::If {
+            cond: CExpr::Cmp {
+                op: CCmpOp::LtEq,
+                lhs: Box::new(len_f.clone()),
+                rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
+            },
+            then_body: empty_bytes_into_str_body(&b_id),
+            else_body: Vec::new(),
+        },
+        CStmt::Assign {
+            lhs: CExpr::Index {
+                arr: Box::new(data_f.clone()),
+                index: Box::new(len_f.clone()),
+            },
+            rhs: CExpr::IntLit(0, IntKind::U8),
+        },
+        CStmt::VarDecl {
+            name: "al".to_string(),
+            ty: CType::VoidPtr,
+            init: CInit::Expr(CExpr::Ternary {
+                cond: Box::new(CExpr::Cmp {
+                    op: CCmpOp::NotEq,
+                    lhs: Box::new(alloc_f.clone()),
+                    rhs: Box::new(CExpr::Ident("NULL".to_string())),
+                }),
+                then_expr: Box::new(alloc_f),
+                else_expr: Box::new(CExpr::Cast {
+                    ty: CType::VoidPtr,
+                    expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(
+                        "proto_rt_heap_hdr".to_string(),
+                    )))),
+                }),
+            }),
+        },
+        CStmt::VarDecl {
+            name: "out".to_string(),
+            ty: CType::Named("proto_rt_str".to_string()),
+            init: CInit::Expr(CExpr::CompoundLit {
+                ty: CType::Named("proto_rt_str".to_string()),
+                init: Box::new(CInit::StructFields(vec![
+                    (
+                        "data".to_string(),
+                        CInit::Expr(CExpr::Cast {
+                            ty: CType::ConstCharPtr,
+                            expr: Box::new(data_f),
+                        }),
+                    ),
+                    ("len".to_string(), CInit::Expr(len_f)),
+                    (
+                        "alloc".to_string(),
+                        CInit::Expr(CExpr::Ident("al".to_string())),
+                    ),
+                ])),
+            }),
+        },
+    ];
+    body.extend(zero_bytes_list_stmts(&b_id));
+    body.push(CStmt::Return(Some(CExpr::Ident("out".to_string()))));
+    body
 }

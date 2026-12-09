@@ -1,12 +1,7 @@
-//! Integer variables tracked by the linear certificate checker (`certify-linear.md`).
-
 use proto_mir::{MirType, PayloadKind, Place, PlaceBase, Projection};
 
-/// Minimum guaranteed value of target `MAXINT` (`int` is at least 32 bits, `CHK-10`).
 pub const MIN_MAXINT: i128 = i32::MAX as i128;
 
-/// Canonical field path under a local or dereferenced `mut` parameter.
-/// Places behind an array/list index, a `ref`, or a global are not tracked.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PlacePath {
     pub deref: bool,
@@ -15,7 +10,6 @@ pub struct PlacePath {
 }
 
 impl PlacePath {
-    /// Builds a tracked `PlacePath` for a local or dereferenced pointer with field steps only.
     #[must_use]
     pub fn from_place(place: &Place) -> Option<Self> {
         let (deref, local) = match place.base {
@@ -37,7 +31,6 @@ impl PlacePath {
         })
     }
 
-    /// Creates a `PlacePath` directly for a local variable (no deref, no fields).
     #[must_use]
     pub const fn local(local: usize) -> Self {
         Self {
@@ -47,7 +40,6 @@ impl PlacePath {
         }
     }
 
-    /// Creates a `PlacePath` directly for a dereferenced `mut` parameter (`*p`).
     #[must_use]
     pub const fn deref(local: usize) -> Self {
         Self {
@@ -57,7 +49,6 @@ impl PlacePath {
         }
     }
 
-    /// Appends one struct field index to this path.
     #[must_use]
     pub fn field(&self, field_idx: usize) -> Self {
         let mut fields = self.fields.clone();
@@ -69,7 +60,6 @@ impl PlacePath {
         }
     }
 
-    /// True if `self` is at or nested inside `prefix`.
     #[must_use]
     pub fn is_at_or_under(&self, prefix: &Self) -> bool {
         self.deref == prefix.deref
@@ -78,27 +68,21 @@ impl PlacePath {
     }
 }
 
-/// Which integer attribute of a tracked place a variable names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum VarLeaf {
-    /// The scalar value itself (`int`-like or `bool`).
     Value,
-    /// Container length (`len(p)` for views, lists, strings, arrays).
     Len,
-    /// Variant tag (`tag(p)` for `Option`, `Result`, enums).
     Tag,
 }
 
-/// Unversioned integer variable used in block states and function contracts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BaseVar {
-    /// Symbolic target `int` maximum (`MAXINT >= 2^31 - 1`).
     MaxInt,
-    /// Symbolic target `int` minimum (`MININT = -MAXINT - 1`).
     MinInt,
-    /// Scalar value, `.len`, or `.tag` of a local/deref field path.
-    Place { path: PlacePath, leaf: VarLeaf },
-    /// Field `field_idx` (and optional subfields) of variant `tag` of `path`.
+    Place {
+        path: PlacePath,
+        leaf: VarLeaf,
+    },
     Payload {
         path: PlacePath,
         tag: i128,
@@ -106,7 +90,6 @@ pub enum BaseVar {
         subfields: Vec<usize>,
         leaf: VarLeaf,
     },
-    /// Snapshot of parameter `param_idx` at function entry (never changes inside the body).
     EntryParam {
         param_idx: usize,
         fields: Vec<usize>,
@@ -115,7 +98,6 @@ pub enum BaseVar {
 }
 
 impl BaseVar {
-    /// Returns the tracked `PlacePath` owned by this variable, if it depends on mutable state.
     #[must_use]
     pub fn place_path(&self) -> Option<&PlacePath> {
         match self {
@@ -124,13 +106,11 @@ impl BaseVar {
         }
     }
 
-    /// True when this variable never changes version inside a block.
     #[must_use]
     pub const fn is_immutable(&self) -> bool {
         matches!(self, Self::MaxInt | Self::MinInt | Self::EntryParam { .. })
     }
 
-    /// Convenience constructor for a scalar value variable.
     #[must_use]
     pub const fn place_val(path: PlacePath) -> Self {
         Self::Place {
@@ -139,7 +119,6 @@ impl BaseVar {
         }
     }
 
-    /// Convenience constructor for a `.len` variable.
     #[must_use]
     pub const fn place_len(path: PlacePath) -> Self {
         Self::Place {
@@ -148,7 +127,6 @@ impl BaseVar {
         }
     }
 
-    /// Convenience constructor for a `.tag` variable.
     #[must_use]
     pub const fn place_tag(path: PlacePath) -> Self {
         Self::Place {
@@ -158,7 +136,6 @@ impl BaseVar {
     }
 }
 
-/// Versioned integer variable inside one basic block (`0` = block entry).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Var {
     pub base: BaseVar,
@@ -188,7 +165,6 @@ impl Var {
     }
 }
 
-/// Maps a MIR `PayloadKind` to its canonical integer discriminant tag.
 #[must_use]
 pub const fn payload_tag(kind: PayloadKind) -> i128 {
     match kind {
@@ -198,7 +174,6 @@ pub const fn payload_tag(kind: PayloadKind) -> i128 {
     }
 }
 
-/// Unwraps one layer of `MirType::Ptr` for a dereferenced `mut` parameter.
 #[must_use]
 pub fn deref_mir_type(ty: &MirType) -> &MirType {
     match ty {

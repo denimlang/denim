@@ -1,0 +1,23 @@
+// spec: TYP-09
+// expect: 7:8:2
+struct Reader {
+    buf: []u8
+    pos: int
+}
+
+impl Reader {
+    fn next_two(self) -> Reader {
+        return Reader{ buf: self.buf[self.pos..self.pos + 2], pos: 0 }
+    }
+}
+
+fn make_reader(buf: []u8) -> Reader {
+    return Reader{ buf: buf, pos: 1 }
+}
+
+fn main() {
+    arr := [u8(6), u8(7), u8(8), u8(9)]
+    r := make_reader(arr)
+    sub := r.next_two()
+    print("{sub.buf[0]}:{sub.buf[1]}:{sub.buf.len}")
+}

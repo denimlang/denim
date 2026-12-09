@@ -275,10 +275,7 @@ def build_c(src: str, include: Path, out: Path, opt: str) -> None:
     c = out.with_suffix(".c")
     c.write_text(src)
     extra = [str(include / "puff.c")] if (include / "puff.c").exists() else []
-    # puff.c has a fast decode (several bits per step) and, under SLOW, the bit-by-bit
-    # decode the proto port implements; build the same algorithm on both sides.
-    same_algo = ["-DSLOW"] if extra else []
-    r = run(["clang", *CFLAGS, *same_algo, opt, f"-I{include}", str(c), *extra, "-o", str(out)])
+    r = run(["clang", *CFLAGS, opt, f"-I{include}", str(c), *extra, "-o", str(out)])
     if r.returncode:
         die(f"clang failed on {c}:\n{r.stderr}")
 
@@ -344,16 +341,17 @@ def calibrate(binary: Path, data: bytes, target: float) -> int:
 
 
 def bench_port(name: str, args, proto: str, work: Path) -> None:
-    src = PORTS / name
     if name == "jsmn":
+        src = PORTS / "jsmn"
         data = make_json(args.size)
         c_src, pk_src, port_file = C_JSMN, PK_JSMN, src / "jsmn.pk"
         what = f"{len(data):,} bytes of JSON"
     else:
+        src = PORTS / "puff"
         data, out_len = make_deflate(args.size)
         c_src = C_PUFF.replace("OUT_LEN", str(out_len))
         pk_src = PK_PUFF.replace("OUT_LEN", str(out_len))
-        port_file = src / "puff.pk"
+        port_file = src / f"{name}.pk"
         what = f"{len(data):,} deflate bytes -> {out_len:,} bytes"
 
     proto_c, summary = emit_proto_c(proto, port_file, pk_src, work, name)
@@ -391,7 +389,7 @@ def bench_port(name: str, args, proto: str, work: Path) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--port", choices=["jsmn", "puff"], action="append",
+    ap.add_argument("--port", choices=["jsmn", "puff", "puff_masked"], action="append",
                     help="port to run (repeatable; default: all)")
     ap.add_argument("--opt", nargs="+", default=["-O0", "-O2"], help="clang -O levels (default: -O0 -O2)")
     ap.add_argument("--proto", help="proto compiler (default: target/release, then target/debug, then PATH)")
@@ -410,7 +408,7 @@ def main() -> None:
     work.mkdir(parents=True, exist_ok=True)
     print(f"proto compiler: {proto}")
     print(f"clang flags: {' '.join(CFLAGS)} <opt>   (proto build uses -O2 -g)")
-    for name in args.port or ["jsmn", "puff"]:
+    for name in args.port or ["jsmn", "puff", "puff_masked"]:
         bench_port(name, args, proto, work)
 
 

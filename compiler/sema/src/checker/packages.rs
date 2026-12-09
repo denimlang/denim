@@ -47,10 +47,13 @@ pub struct PackageInput {
 }
 
 /// Options controlling workspace-level semantic checks (`[checks]` and `proto test`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WorkspaceOptions {
     pub oom_error: bool,
     pub is_test_build: bool,
+    /// Optional `SourceMap` starting byte offsets for embedded `std.<pkg>` files so
+    /// spans in `std` map to `std/<pkg>/<pkg>.pk` instead of colliding with offset 0.
+    pub std_offsets: Vec<(StdPkg, usize)>,
 }
 
 /// Type-checks a multi-package workspace in dependency-first topological order.
@@ -67,6 +70,9 @@ pub fn check_workspace_with_options(
     options: WorkspaceOptions,
 ) -> CheckResult {
     let mut checker = Checker::new(source, None);
+    for &(pkg, offset) in &options.std_offsets {
+        checker.std_offsets.insert(pkg, offset);
+    }
     let (module, pkg_reports) = checker.check_workspace_packages(packages, options);
     checker.errors.sort_by_key(|e| (e.span.start, e.span.end));
     checker.hints.sort_by_key(|e| (e.span.start, e.span.end));
@@ -116,15 +122,18 @@ impl<'a> Checker<'a> {
             );
         }
 
+        all_functions.extend(std::mem::take(&mut self.deferred_std_fns));
+        all_functions.sort_by_key(|f| f.id.0);
+
         // Run cross-package type, purity, allocation, and authority checks once on the full workspace.
         self.check_recursive_types();
         self.check_ref_leak_cycles();
         self.check_storable_container_fields();
         self.check_impure_asserts(&all_functions);
-        self.compute_struct_invariant_walks_list(&all_functions);
+        self.compute_struct_invariant_walks_list(&mut all_functions);
         let allocating_fns = self.check_alloc_none_blocks(&all_functions);
         if options.oom_error {
-            self.check_oom_error_mode(&all_functions);
+            self.check_oom_error_mode(packages, &all_functions);
         }
         let pkg_reports =
             self.check_authority_and_build_reports(packages, &all_functions, &allocating_fns);
@@ -547,6 +556,7 @@ impl<'a> Checker<'a> {
             return_type: ret_ty,
             return_rule: None,
             top_stmt_count: 0,
+            has_loop: false,
             locals: ctx.locals,
             body,
             span: t.span,

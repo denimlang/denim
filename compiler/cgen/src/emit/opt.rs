@@ -287,14 +287,12 @@ fn visit_stmt_for_disqualified(stmt: &MirStmt, bad: &mut HashSet<MirLocalId>) {
             mark_place_root(place, bad);
             visit_operand_for_addr(cap, bad);
         }
-        MirStmt::ListClear { place, .. }
-        | MirStmt::RefCow { place, .. }
-        | MirStmt::Drop { place, .. } => {
+        MirStmt::ListClear { place, .. } | MirStmt::Drop { place, .. } => {
             mark_place_root(place, bad);
         }
         MirStmt::Check { fact, .. } => visit_check_for_addr(fact, bad),
         MirStmt::ContextPush { value, .. } => visit_operand_for_addr(value, bad),
-        MirStmt::Print { parts } => {
+        MirStmt::Print { parts, .. } => {
             for p in parts {
                 if let proto_mir::MirPrintPart::Value { operand, .. } = p {
                     visit_operand_for_addr(operand, bad);
@@ -341,6 +339,8 @@ fn visit_rvalue_for_disqualified(rv: &Rvalue, bad: &mut HashSet<MirLocalId>) {
         | Rvalue::CloneIn { place, .. }
         | Rvalue::TryCloneIn { place, .. }
         | Rvalue::RefGet { place, .. }
+        | Rvalue::RefMakeMut { place, .. }
+        | Rvalue::RefTryMakeMut { place, .. }
         | Rvalue::WeakNew { place, .. }
         | Rvalue::WeakUpgrade { place, .. }
         | Rvalue::WeakClone { place, .. }

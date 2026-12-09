@@ -639,12 +639,25 @@ impl Parser<'_> {
 
     fn parse_impl_block(&mut self) -> Option<ImplBlock> {
         let kw = self.expect(&TokenKind::Impl, "`impl`")?;
-        let first = self.expect_ident("a type name after `impl`")?;
-        let (target_pkg, target) = if self.eat_span(&TokenKind::Dot).is_some() {
-            let ty_name = self.expect_ident("a type name after `.`")?;
-            (Some(first), ty_name)
+        let (target_pkg, target) = if let Some(lb) = self.eat_span(&TokenKind::LBracket) {
+            self.expect(&TokenKind::RBracket, "`]` in `impl []u8`")?;
+            let elem = self.expect_ident("an element type after `[]`")?;
+            let span = Span::new(lb.start, elem.span.end);
+            (
+                None,
+                crate::ast::Ident {
+                    name: format!("[]{}", elem.name),
+                    span,
+                },
+            )
         } else {
-            (None, first)
+            let first = self.expect_ident("a type name after `impl`")?;
+            if self.eat_span(&TokenKind::Dot).is_some() {
+                let ty_name = self.expect_ident("a type name after `.`")?;
+                (Some(first), ty_name)
+            } else {
+                (None, first)
+            }
         };
         let lbrace = self.expect(&TokenKind::LBrace, "`{` to start `impl` block")?;
         self.skip_newlines();

@@ -3,11 +3,11 @@
 use proto_sema::hir::{
     HirBlock, HirExpr, HirExprKind, HirFn, HirIfBranch, HirMethod, HirStmt, HirStmtKind,
 };
-use proto_sema::{AssignOp, LocalId, ParamMode, Span};
+use proto_sema::{AssignOp, LocalId, ParamMode, Span, Type};
 
 use crate::ir::{
-    AssertOrigin, BlockId, CheckKind, LoanKind, MirLocalId, MirStmt, MirType, Operand, Place,
-    Rvalue, Terminator,
+    AssertOrigin, BlockId, CheckKind, LoanKind, MirLocalId, MirStmt, MirType, Operand, PayloadKind,
+    Place, Rvalue, Terminator,
 };
 
 use super::places::{assign_to_binary, expr_may_mutate};
@@ -40,6 +40,7 @@ impl FnBuilder<'_, '_> {
                 if let Some(scope) = self.defer_scopes.last_mut() {
                     scope.cleanups.push(ScopeCleanup::Defer(blk.clone()));
                 }
+                self.bump_scope_depth();
             }
             HirStmtKind::With {
                 local,
@@ -127,77 +128,150 @@ impl FnBuilder<'_, '_> {
         if self.terminated {
             return;
         }
-        self.emit_ref_cow_if_needed(&place);
-        if op == AssignOp::Assign {
-            self.lower_expr_into(value, place.clone(), hir_fn);
+        let elem_rule = if let HirExprKind::Index { object, .. } = &target.kind {
+            self.expr_elem_rule(object, hir_fn)
         } else {
-            let bin_op = assign_to_binary(op);
-            let lhs = if expr_may_mutate(value) {
-                self.snapshot_place_to_temp(place.clone())
-            } else {
-                Operand::Copy(place.clone())
-            };
-            let rhs = self.lower_expr_operand(value, hir_fn);
-            if self.terminated {
-                return;
-            }
-            let ty = place.ty.clone();
-            if let Some((dname, rule)) = self.distinct_rule_for_ty(&target.ty) {
+            None
+        };
+        let pre_field_rule = self.indirect_ruled_field_target(&place);
+        if op == AssignOp::Assign {
+            if elem_rule.is_some() || pre_field_rule.is_some() {
+                let ty = place.ty.clone();
                 let tmp = self.alloc_temp(ty.clone());
                 let tp = Place::local(tmp, ty.clone());
-                self.emit_checked_binary(tp.clone(), bin_op, lhs, rhs, ty.clone(), span);
-                if !self.terminated {
-                    let val_op = Operand::Copy(tp.clone());
-                    let msg = self.build_rule_message(&dname, val_op.clone(), &ty, &rule, hir_fn);
-                    self.emit_rule_check(
-                        val_op,
+                self.lower_expr_into(value, tp.clone(), hir_fn);
+                if !self.terminated
+                    && let Some(erule) = elem_rule
+                {
+                    self.emit_elem_rule_check_single(
+                        &Operand::Copy(tp.clone()),
                         &ty,
-                        &rule,
-                        msg,
-                        crate::ir::AssertOrigin::Body,
-                        false,
-                        false,
+                        &erule,
                         span,
                         hir_fn,
                     );
-                    if !self.terminated {
-                        self.emit_assign(place.clone(), Rvalue::Use(Operand::Copy(tp)));
-                    }
+                }
+                if !self.terminated
+                    && let Some((sid, ref splace, f_idx)) = pre_field_rule
+                {
+                    self.emit_pre_store_struct_field_rule(
+                        sid,
+                        splace,
+                        f_idx,
+                        &Operand::Copy(tp.clone()),
+                        span,
+                        hir_fn,
+                    );
+                }
+                if !self.terminated {
+                    let mv = self.operand_for_move(tp);
+                    self.emit_assign(place.clone(), Rvalue::Use(mv));
                 }
             } else {
-                self.emit_checked_binary(place.clone(), bin_op, lhs, rhs, ty, span);
+                self.lower_expr_into(value, place.clone(), hir_fn);
             }
-        }
-        if !self.terminated {
-            if op == AssignOp::Assign {
-                self.clear_dirty_structs_under(&place);
-            }
-            self.emit_post_assign_contract_checks(target, &place, span, hir_fn);
-        }
-    }
-
-    fn emit_post_assign_contract_checks(
-        &mut self,
-        target: &HirExpr,
-        place: &Place,
-        span: Span,
-        hir_fn: &HirFn,
-    ) {
-        // Element rule check on indexed write `xs[i] = val` (O(1); `CNT-02`).
-        if let HirExprKind::Index { object, .. } = &target.kind
-            && let Some(erule) = self.expr_elem_rule(object, hir_fn)
-        {
-            self.emit_elem_rule_check_single(
-                &Operand::Copy(place.clone()),
-                &place.ty,
-                &erule,
+        } else {
+            self.lower_compound_assign(
+                target,
+                &place,
+                op,
+                value,
+                elem_rule.as_ref(),
+                pre_field_rule.as_ref(),
                 span,
                 hir_fn,
             );
         }
-        // Struct rules (`CNT-06`): container/ref/global writes check immediately;
-        // local/parameter field writes mark the enclosing struct dirty until a boundary.
-        self.mark_place_write_for_structs(place, span, hir_fn);
+        if !self.terminated {
+            if place.projections.is_empty()
+                && let crate::ir::PlaceBase::Local(lid) = place.base
+            {
+                self.invalidate_imm_reads_for_local(lid);
+            }
+            if op == AssignOp::Assign {
+                self.clear_dirty_structs_under(&place);
+            }
+            // Struct rules (`CNT-06`): container/ref/global writes check immediately;
+            // local/parameter field writes mark the enclosing struct dirty until a boundary.
+            self.mark_place_write_for_structs_inner(&place, pre_field_rule.is_some(), span, hir_fn);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_compound_assign(
+        &mut self,
+        target: &HirExpr,
+        place: &Place,
+        op: AssignOp,
+        value: &HirExpr,
+        elem_rule: Option<&proto_sema::hir::HirRule>,
+        pre_field_rule: Option<&(proto_sema::StructId, Place, usize)>,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        let bin_op = assign_to_binary(op);
+        let lhs = if expr_may_mutate(value) {
+            self.snapshot_place_to_temp(place.clone())
+        } else {
+            Operand::Copy(place.clone())
+        };
+        let rhs = self.lower_expr_operand(value, hir_fn);
+        if self.terminated {
+            return;
+        }
+        let ty = place.ty.clone();
+        let distinct_rule = self.distinct_rule_for_ty(&target.ty);
+        if distinct_rule.is_some() || elem_rule.is_some() || pre_field_rule.is_some() {
+            let tmp = self.alloc_temp(ty.clone());
+            let tp = Place::local(tmp, ty.clone());
+            self.emit_checked_binary(tp.clone(), bin_op, lhs, rhs, ty.clone(), span);
+            if !self.terminated
+                && let Some((dname, rule)) = distinct_rule
+            {
+                let val_op = Operand::Copy(tp.clone());
+                let msg = self.build_rule_message(&dname, val_op.clone(), &ty, &rule, hir_fn);
+                self.emit_rule_check(
+                    val_op,
+                    &ty,
+                    &rule,
+                    msg,
+                    crate::ir::AssertOrigin::Body,
+                    false,
+                    false,
+                    span,
+                    hir_fn,
+                );
+            }
+            if !self.terminated
+                && let Some(erule) = elem_rule
+            {
+                self.emit_elem_rule_check_single(
+                    &Operand::Copy(tp.clone()),
+                    &ty,
+                    erule,
+                    span,
+                    hir_fn,
+                );
+            }
+            if !self.terminated
+                && let Some(&(sid, ref splace, f_idx)) = pre_field_rule
+            {
+                self.emit_pre_store_struct_field_rule(
+                    sid,
+                    splace,
+                    f_idx,
+                    &Operand::Copy(tp.clone()),
+                    span,
+                    hir_fn,
+                );
+            }
+            if !self.terminated {
+                let mv = self.operand_for_move(tp);
+                self.emit_assign(place.clone(), Rvalue::Use(mv));
+            }
+        } else {
+            self.emit_checked_binary(place.clone(), bin_op, lhs, rhs, ty, span);
+        }
     }
 
     fn lower_if_stmt(
@@ -210,6 +284,7 @@ impl FnBuilder<'_, '_> {
         let mut any_reaches_join = false;
         let mut join_dirty = std::collections::HashMap::new();
 
+        let saved_reads = self.imm_index_reads.len();
         for (idx, br) in branches.iter().enumerate() {
             self.current_line = self.line_index.line_of(br.cond.span.start);
             let then_bb = self.new_block();
@@ -225,7 +300,9 @@ impl FnBuilder<'_, '_> {
             if out.reaches_true {
                 self.switch_to(then_bb);
                 self.dirty_structs = out.true_dirty;
+                let branch_reads = self.imm_index_reads.len();
                 self.lower_block(&br.body, hir_fn);
+                self.imm_index_reads.truncate(branch_reads);
                 if !self.terminated {
                     any_reaches_join = true;
                     Self::merge_dirty_structs(&mut join_dirty, &self.dirty_structs);
@@ -250,7 +327,9 @@ impl FnBuilder<'_, '_> {
         if let Some(eb) = else_block
             && !self.terminated
         {
+            let branch_reads = self.imm_index_reads.len();
             self.lower_block(eb, hir_fn);
+            self.imm_index_reads.truncate(branch_reads);
             if !self.terminated {
                 any_reaches_join = true;
                 Self::merge_dirty_structs(&mut join_dirty, &self.dirty_structs);
@@ -258,6 +337,7 @@ impl FnBuilder<'_, '_> {
             }
         }
 
+        self.imm_index_reads.truncate(saved_reads);
         self.switch_to(join_bb);
         self.dirty_structs = join_dirty;
         if !any_reaches_join {
@@ -276,12 +356,22 @@ impl FnBuilder<'_, '_> {
         let info = &hir_fn.locals[local.0];
         let base_ty = self.lower_ty(&info.ty);
         let is_struct_lit = matches!(value.kind, HirExprKind::StructLit { .. });
+        let is_make_mut = is_make_mut_value(value);
         let by_ptr = mutable && !is_struct_lit;
         let mir_ty = if by_ptr {
             MirType::Ptr(Box::new(base_ty.clone()))
         } else {
             base_ty.clone()
         };
+        let end_span = if body.span.end > body.span.start {
+            Span::new(body.span.end.saturating_sub(1), body.span.end)
+        } else {
+            body.span
+        };
+        self.defer_scopes.push(DeferScope {
+            cleanups: Vec::new(),
+            depth: self.current_scope_depth().saturating_add(1),
+        });
         let mir_id = self.alloc_local_full(
             info.name.clone(),
             mir_ty.clone(),
@@ -301,19 +391,26 @@ impl FnBuilder<'_, '_> {
             self.immutable_locals.insert(mir_id);
         }
         self.hir_local_map.insert(local, (mir_id, by_ptr));
-
-        self.defer_scopes.push(DeferScope {
-            cleanups: Vec::new(),
-        });
-        if by_ptr {
+        if is_make_mut {
+            self.bind_with_make_mut_loan(mir_id, mir_ty, base_ty, value, end_span, hir_fn);
+        } else if by_ptr {
             self.bind_with_mut_loan(mir_id, mir_ty, value, hir_fn);
         } else if is_struct_lit {
             self.bind_with_struct_lit(mir_id, mir_ty, &base_ty, value, hir_fn);
         } else {
             self.bind_with_read_loan(mir_id, mir_ty, value, hir_fn);
         }
-        self.lower_block(body, hir_fn);
+        if !self.terminated {
+            self.lower_block(body, hir_fn);
+        }
+        if is_make_mut && !self.terminated {
+            self.current_span = end_span;
+            self.current_line = self.line_index.line_of(end_span.start);
+        }
         self.pop_and_run_scope(hir_fn);
+        if is_make_mut {
+            self.dirty_structs.retain(|(r, _), _| *r != mir_id);
+        }
     }
 
     fn bind_with_mut_loan(
@@ -324,7 +421,6 @@ impl FnBuilder<'_, '_> {
         hir_fn: &HirFn,
     ) {
         let target_place = self.lower_place(value, hir_fn);
-        self.emit_ref_cow_if_needed(&target_place);
         let loan_id = self.fresh_loan_id();
         self.emit(MirStmt::LoanStart {
             loan_id,
@@ -341,6 +437,123 @@ impl FnBuilder<'_, '_> {
             Place::local(mir_id, mir_ty),
             Rvalue::Use(Operand::AddrOf(target_place)),
         );
+    }
+
+    fn start_make_mut_loan(
+        &mut self,
+        mir_id: MirLocalId,
+        ref_place: Place,
+        span: Span,
+        end_span: Span,
+    ) {
+        let loan_id = self.fresh_loan_id();
+        self.emit(MirStmt::LoanStart {
+            loan_id,
+            holder: mir_id,
+            target: ref_place,
+            mutable: true,
+            kind: LoanKind::With,
+            span,
+            line: self.current_line,
+        });
+        self.push_loan_end(loan_id);
+        if let Some(scope) = self.defer_scopes.last_mut() {
+            scope.cleanups.push(ScopeCleanup::WithMakeMutInvariants {
+                local: mir_id,
+                end_span,
+            });
+        }
+    }
+
+    fn bind_with_make_mut_loan(
+        &mut self,
+        mir_id: MirLocalId,
+        mir_ty: MirType,
+        base_ty: MirType,
+        value: &HirExpr,
+        end_span: Span,
+        hir_fn: &HirFn,
+    ) {
+        let saved_line = self.current_line;
+        self.current_line = self.line_index.line_of(value.span.start);
+        match &value.kind {
+            HirExprKind::MethodCall {
+                receiver,
+                method: HirMethod::RefMakeMut,
+                ..
+            } => {
+                let ref_place = self.lower_place(receiver, hir_fn);
+                if self.terminated {
+                    self.current_line = saved_line;
+                    return;
+                }
+                self.start_make_mut_loan(mir_id, ref_place.clone(), value.span, end_span);
+                self.emit_assign(
+                    Place::local(mir_id, mir_ty),
+                    Rvalue::RefMakeMut {
+                        place: ref_place,
+                        inner_ty: base_ty,
+                    },
+                );
+            }
+            HirExprKind::Try { expr: inner, kind } => {
+                let HirExprKind::MethodCall {
+                    receiver,
+                    method: HirMethod::RefTryMakeMut,
+                    ..
+                } = &inner.kind
+                else {
+                    unreachable!("is_make_mut_value only matches RefTryMakeMut");
+                };
+                let ref_place = self.lower_place(receiver, hir_fn);
+                if self.terminated {
+                    self.current_line = saved_line;
+                    return;
+                }
+                let err_enum = match inner.ty.peel_alias() {
+                    Type::Result { err, .. } => match err.peel_alias() {
+                        Type::Enum(eid) => *eid,
+                        other => unreachable!("try_make_mut error must be enum, got {other:?}"),
+                    },
+                    other => unreachable!("try_make_mut must return Result, got {other:?}"),
+                };
+                let res_ty = MirType::Result {
+                    ok: Box::new(mir_ty.clone()),
+                    err: Box::new(MirType::Enum(err_enum)),
+                };
+                let res_tmp = self.alloc_temp_no_drop(res_ty.clone());
+                let res_place = Place::local(res_tmp, res_ty);
+                self.emit_assign(
+                    res_place.clone(),
+                    Rvalue::RefTryMakeMut {
+                        place: ref_place.clone(),
+                        inner_ty: base_ty,
+                        err_enum,
+                    },
+                );
+                let (ok_bb, fail_bb) = self.emit_ok_tag_branch(&res_place, 0);
+
+                self.switch_to(fail_bb);
+                self.current_span = inner.span;
+                self.current_line = self.line_index.line_of(inner.span.start);
+                self.lower_try_fail_path(&res_place, kind, hir_fn);
+
+                self.switch_to(ok_bb);
+                self.current_line = self.line_index.line_of(value.span.start);
+                self.start_make_mut_loan(mir_id, ref_place, value.span, end_span);
+                self.emit_assign(
+                    Place::local(mir_id, mir_ty),
+                    Rvalue::ReadPayload {
+                        place: res_place,
+                        kind: PayloadKind::ResultOk,
+                        field_idx: 0,
+                        move_out: false,
+                    },
+                );
+            }
+            _ => unreachable!("is_make_mut_value checked"),
+        }
+        self.current_line = saved_line;
     }
 
     fn bind_with_struct_lit(
@@ -454,6 +667,7 @@ impl FnBuilder<'_, '_> {
     ) {
         self.defer_scopes.push(DeferScope {
             cleanups: Vec::new(),
+            depth: self.current_scope_depth().saturating_add(1),
         });
         let target_place = self.lower_as_addressable_place(value, hir_fn);
         if !self.terminated {
@@ -548,7 +762,7 @@ impl FnBuilder<'_, '_> {
                     prefix: "promise failed",
                     kind: CheckKind::Assert,
                     is_test: false,
-                    walks_list: false,
+                    walks_list: self.expr_walks_list(cond),
                     origin: AssertOrigin::CalleePromise {
                         promise_span: stmt.span,
                     },
@@ -574,11 +788,18 @@ impl FnBuilder<'_, '_> {
     ) {
         self.defer_scopes.push(DeferScope {
             cleanups: Vec::new(),
+            depth: self.current_scope_depth().saturating_add(1),
         });
         self.premark_loop_struct_writes(None, body);
         let pre_loop_dirty = self.dirty_structs.clone();
+        let saved_reads = self.imm_index_reads.len();
+        let has_term_plan = self
+            .loop_stack
+            .last()
+            .is_some_and(|t| t.term_plan.is_some());
+        let last_idx = body.stmts.len().saturating_sub(1);
         let mut in_leading_asserts = true;
-        for stmt in &body.stmts {
+        for (idx, stmt) in body.stmts.iter().enumerate() {
             if self.terminated {
                 break;
             }
@@ -604,8 +825,13 @@ impl FnBuilder<'_, '_> {
                 continue;
             }
             in_leading_asserts = false;
-            self.lower_stmt(stmt, hir_fn);
+            if has_term_plan && idx == last_idx && super::loops_term::is_tail_branch_stmt(stmt) {
+                self.lower_loop_tail_stmt(stmt, hir_fn);
+            } else {
+                self.lower_stmt(stmt, hir_fn);
+            }
         }
+        self.imm_index_reads.truncate(saved_reads);
         self.pop_and_run_scope(hir_fn);
         // Preserve any dirtiness established before/across loop iterations (a loop may run 0 or N times).
         Self::merge_dirty_structs(&mut self.dirty_structs, &pre_loop_dirty);
@@ -620,7 +846,7 @@ impl FnBuilder<'_, '_> {
                 CheckKind::Assert
             },
             is_test,
-            walks_list: false,
+            walks_list: !is_test && self.expr_walks_list(cond),
             origin: AssertOrigin::Body,
             check_span: span,
             use_part_span: true,
@@ -666,16 +892,21 @@ impl FnBuilder<'_, '_> {
     }
 
     fn lower_loop_jump(&mut self, is_break: bool, hir_fn: &HirFn) {
-        if let Some(targets) = self.loop_stack.last().copied() {
+        if let Some(targets) = self.loop_stack.last().cloned() {
             let cleanups = self.collect_cleanups_from(targets.defer_scope_depth);
             self.run_scope_cleanups(&cleanups, hir_fn);
             if !self.terminated {
-                let bb = if is_break {
-                    targets.break_bb
-                } else {
-                    targets.continue_bb
-                };
-                self.terminate(Terminator::Goto(bb));
+                if !is_break && let Some(ref plan) = targets.term_plan {
+                    self.emit_loop_term_check(plan);
+                }
+                if !self.terminated {
+                    let bb = if is_break {
+                        targets.break_bb
+                    } else {
+                        targets.continue_bb
+                    };
+                    self.terminate(Terminator::Goto(bb));
+                }
             }
         }
     }
@@ -687,6 +918,20 @@ impl FnBuilder<'_, '_> {
         match &expr.kind {
             HirExprKind::Print { parts } => {
                 self.lower_print_parts(parts, hir_fn);
+            }
+            HirExprKind::BuilderWriteFmt {
+                receiver,
+                parts,
+                fallible: false,
+            } => {
+                let dummy = self.alloc_temp(MirType::Bool);
+                self.lower_builder_write_fmt(
+                    receiver,
+                    parts,
+                    false,
+                    Place::local(dummy, MirType::Bool),
+                    hir_fn,
+                );
             }
             HirExprKind::Call { callee, args } => {
                 self.lower_direct_call(None, *callee, args, expr.span, hir_fn);
@@ -711,5 +956,22 @@ impl FnBuilder<'_, '_> {
             }
         }
         self.current_span = prev_span;
+    }
+}
+
+fn is_make_mut_value(expr: &HirExpr) -> bool {
+    match &expr.kind {
+        HirExprKind::MethodCall {
+            method: HirMethod::RefMakeMut,
+            ..
+        } => true,
+        HirExprKind::Try { expr: inner, .. } => matches!(
+            &inner.kind,
+            HirExprKind::MethodCall {
+                method: HirMethod::RefTryMakeMut,
+                ..
+            }
+        ),
+        _ => false,
     }
 }

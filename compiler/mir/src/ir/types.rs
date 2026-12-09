@@ -512,6 +512,9 @@ pub struct MirFn {
     /// `(entry_bb, after_bb)` regions for `test assert(...)` statements so `proto-lower`
     /// can bypass the entire condition evaluation and its checks in non-test builds (`CNT-07`).
     pub test_assert_regions: Vec<(BlockId, BlockId)>,
+    /// `(entry_bb, after_bb)` regions for prover-only `EntryAssume` instantiations so
+    /// `proto-lower` bypasses them unconditionally before C codegen.
+    pub entry_assume_regions: Vec<(BlockId, BlockId)>,
     pub span: Span,
     /// 1-based source line where this function or closure begins.
     pub decl_line: u32,
@@ -547,6 +550,8 @@ impl MirFn {
                 || self.name.clone(),
                 |d| format!("{}.{}", d.name, self.name),
             ),
+            Some(TypeOwner::BuiltinString) => format!("string.{}", self.name),
+            Some(TypeOwner::BuiltinBytes) => format!("[]u8.{}", self.name),
             None => self.name.clone(),
         }
     }
@@ -569,9 +574,10 @@ pub struct MirLocal {
     /// True if this local is a read-only borrowed alias (`for`, read-only `with`, non-temp `switch`)
     /// that does not own its value and cannot be moved out of (`TYP-18`).
     pub is_borrowed: bool,
-    /// Lexical block depth at declaration (`defer_scopes.len()`); used to prevent inner
-    /// borrowing closures from escaping into outer `mut` locals (`EXP-14`, `TYP-09`).
-    pub scope_depth: u32,
+    /// Cleanup-order declaration depth (`core-soundness.md` §7): 0 for globals/params/captures,
+    /// 1 at fn body entry, +1 per nested block/with/loop/arm, and +1 after each local destructor
+    /// or `defer`; statement temporaries sit at `stmt_depth + 1` without raising the outer depth.
+    pub decl_depth: u32,
     /// Original source expression text for compiler temporaries (used in proof reports
     /// so compiler-made names like `_t6` never leak into user-facing diagnostics).
     pub source_expr: Option<String>,

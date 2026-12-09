@@ -1,0 +1,9 @@
+// spec: TYP-05
+// error-line: 7
+// error-contains: cannot bind read-only view to `mut b`
+
+fn main() {
+    s := "hello"
+    mut b := []u8(s)
+    b[0] = 65
+}

@@ -1,49 +1,25 @@
-//! Ownership and loan diagnostic formatting helpers.
+use std::collections::HashMap;
 
 use proto_mir::{
-    CheckFact, CheckKind, LoanKind, MirFn, MirModule, MirStmt, Place, PlaceBase, Projection, Span,
+    CheckFact, CheckKind, LoanKind, MirFn, MirLocalId, MirModule, MirStmt, Place, PlaceBase,
+    Projection, Span,
 };
 
 use crate::liveness::{can_reach, find_last_use_line};
 use crate::{CheckError, effective_span, push_unique};
 
-use super::borrows::{Overlap, operands_statically_equal, places_overlap, same_base};
+use super::borrows::{
+    Overlap, expand_place_borrows, operands_statically_equal, places_overlap, same_base,
+};
 use super::verify::VerifyCtx;
 use super::{ActiveLoan, FlowState, MoveInfo, Pos};
 
 pub(super) fn stmt_line(stmt: &MirStmt) -> u32 {
-    match stmt {
-        MirStmt::Assign { line, .. }
-        | MirStmt::Check { line, .. }
-        | MirStmt::Call { line, .. }
-        | MirStmt::CallIndirect { line, .. }
-        | MirStmt::ListPush { line, .. }
-        | MirStmt::ListClear { line, .. }
-        | MirStmt::ListTruncate { line, .. }
-        | MirStmt::ListReserve { line, .. }
-        | MirStmt::AtomicStore { line, .. }
-        | MirStmt::LockSet { line, .. }
-        | MirStmt::LoanStart { line, .. } => *line,
-        _ => 0,
-    }
+    stmt.loc().1
 }
 
 pub(super) fn exact_stmt_span(source: &str, stmt: &MirStmt, cur_line: u32) -> Span {
-    let raw = match stmt {
-        MirStmt::Assign { span, .. }
-        | MirStmt::Check { span, .. }
-        | MirStmt::Call { span, .. }
-        | MirStmt::CallIndirect { span, .. }
-        | MirStmt::ListPush { span, .. }
-        | MirStmt::ListClear { span, .. }
-        | MirStmt::ListTruncate { span, .. }
-        | MirStmt::ListReserve { span, .. }
-        | MirStmt::AtomicStore { span, .. }
-        | MirStmt::LockSet { span, .. }
-        | MirStmt::LoanStart { span, .. } => *span,
-        _ => Span::new(0, 0),
-    };
-    effective_span(source, raw, cur_line)
+    effective_span(source, stmt.loc().0, cur_line)
 }
 
 pub(super) fn report_moved_twice_in_call(
@@ -211,6 +187,20 @@ pub(super) fn loan_conflict_fix(
     }
 }
 
+fn loan_effective_targets(
+    mir: &MirModule,
+    loan: &ActiveLoan,
+    place_borrows: &HashMap<MirLocalId, Vec<Place>>,
+) -> Vec<Place> {
+    let mut targets = Vec::new();
+    if loan.kind == LoanKind::View {
+        expand_place_borrows(mir, &loan.target, place_borrows, &mut targets);
+    } else {
+        targets.push(loan.target.clone());
+    }
+    targets
+}
+
 pub(super) fn check_loans_for_access(
     ctx: &mut VerifyCtx<'_>,
     place: &Place,
@@ -227,65 +217,71 @@ pub(super) fn check_loans_for_access(
         if access_root == Some(loan.holder) || (!is_write && !loan.mutable) {
             continue;
         }
-        match places_overlap(ctx.func, &loan.target, place) {
-            Overlap::Disjoint => {}
-            Overlap::Same => {
-                let target_name = place_display(ctx.mir, ctx.func, &loan.target);
-                if ctx.func.locals[loan.holder.0].is_temp
-                    && loan.line == line
-                    && ctx
-                        .reported
-                        .contains(&(line, format!("alias_call_{target_name}")))
-                {
-                    continue;
-                }
-                let holder_desc = describe_loan_holder(ctx.func, loan);
-                let msg = if is_write && loan.mutable {
-                    format!(
-                        "cannot mutate `{target_name}` while it is mutably borrowed by {holder_desc}"
-                    )
-                } else if is_write {
-                    format!("cannot mutate `{target_name}` while it is borrowed by {holder_desc}")
-                } else {
-                    format!(
-                        "cannot read `{target_name}` while it is mutably borrowed by {holder_desc}"
-                    )
-                };
-                let fix = loan_conflict_fix(ctx.func, loan, &target_name, line);
-                push_unique(
-                    ctx.errors,
-                    ctx.reported,
-                    line,
-                    format!("loan_conflict_{}_{}", loan.loan_id, is_write),
-                    CheckError::new(msg, span)
-                        .with_secondary(loan.span, describe_loan_secondary(ctx.func, loan))
-                        .with_fix(fix),
-                );
-            }
-            Overlap::IndexedPair { lhs, rhs } => {
-                if operands_statically_equal(ctx.func, &lhs, &rhs) {
-                    let target_name = place_display(ctx.mir, ctx.func, &loan.target);
+        for target in loan_effective_targets(ctx.mir, loan, ctx.place_borrows) {
+            match places_overlap(ctx.func, &target, place) {
+                Overlap::Disjoint => {}
+                Overlap::Same => {
+                    let target_name = place_display(ctx.mir, ctx.func, &target);
+                    if (loan.kind == LoanKind::View
+                        || (ctx.func.locals[loan.holder.0].is_temp && loan.line == line))
+                        && ctx
+                            .reported
+                            .contains(&(line, format!("alias_call_{target_name}")))
+                    {
+                        continue;
+                    }
+                    let holder_desc = describe_loan_holder(ctx.func, loan);
+                    let msg = if is_write && loan.mutable {
+                        format!(
+                            "cannot mutate `{target_name}` while it is mutably borrowed by {holder_desc}"
+                        )
+                    } else if is_write {
+                        format!(
+                            "cannot mutate `{target_name}` while it is borrowed by {holder_desc}"
+                        )
+                    } else {
+                        format!(
+                            "cannot read `{target_name}` while it is mutably borrowed by {holder_desc}"
+                        )
+                    };
+                    let fix = loan_conflict_fix(ctx.func, loan, &target_name, line);
                     push_unique(
                         ctx.errors,
                         ctx.reported,
                         line,
-                        format!("loan_same_idx_{}_{}", loan.loan_id, is_write),
-                        CheckError::new(
-                            format!("cannot access `{target_name}` at the same index while mutably borrowed"),
-                            span,
-                        )
-                        .with_secondary(loan.span, "already borrowed")
-                        .with_fix("use two different indices"),
+                        format!("loan_conflict_{}_{}", loan.loan_id, is_write),
+                        CheckError::new(msg, span)
+                            .with_secondary(loan.span, describe_loan_secondary(ctx.func, loan))
+                            .with_fix(fix),
                     );
-                } else {
-                    ctx.chk08_out.push(MirStmt::Check {
-                        kind: CheckKind::BorrowDistinct,
-                        span,
-                        line,
-                        fact: Box::new(CheckFact::NotEqual { lhs, rhs }),
-                        proved: false,
-                        certified: false,
-                    });
+                }
+                Overlap::IndexedPair { lhs, rhs } => {
+                    if operands_statically_equal(ctx.func, &lhs, &rhs) {
+                        let target_name = place_display(ctx.mir, ctx.func, &target);
+                        push_unique(
+                            ctx.errors,
+                            ctx.reported,
+                            line,
+                            format!("loan_same_idx_{}_{}", loan.loan_id, is_write),
+                            CheckError::new(
+                                format!(
+                                    "cannot access `{target_name}` at the same index while mutably borrowed"
+                                ),
+                                span,
+                            )
+                            .with_secondary(loan.span, "already borrowed")
+                            .with_fix("use two different indices"),
+                        );
+                    } else {
+                        ctx.chk08_out.push(MirStmt::Check {
+                            kind: CheckKind::BorrowDistinct,
+                            span,
+                            line,
+                            fact: Box::new(CheckFact::NotEqual { lhs, rhs }),
+                            proved: false,
+                            certified: false,
+                        });
+                    }
                 }
             }
         }
@@ -293,14 +289,18 @@ pub(super) fn check_loans_for_access(
 }
 
 pub(super) fn find_conflicting_loan<'a>(
+    mir: &MirModule,
     state: &'a FlowState,
     place: &Place,
+    place_borrows: &HashMap<MirLocalId, Vec<Place>>,
     is_write: bool,
 ) -> Option<&'a ActiveLoan> {
-    state
-        .loans
-        .values()
-        .find(|loan| (is_write || loan.mutable) && same_base(loan.target.base, place.base))
+    state.loans.values().find(|loan| {
+        (is_write || loan.mutable)
+            && loan_effective_targets(mir, loan, place_borrows)
+                .iter()
+                .any(|t| same_base(t.base, place.base))
+    })
 }
 
 pub(super) fn place_display(mir: &MirModule, func: &MirFn, place: &Place) -> String {

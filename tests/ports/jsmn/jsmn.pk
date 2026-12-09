@@ -1,4 +1,5 @@
-// jsmn.pk - Idiomatic proto port of jsmn (MIT, Copyright (c) 2010 Serge Zaitsev)
+// jsmn.pk - Idiomatic proto-lang port of jsmn (MIT, Copyright (c) 2010 Serge Zaitsev)
+// Zero-allocation JSON tokenizer using views, inline type rules, and string slicing.
 
 pub enum TokenKind {
     Object
@@ -22,32 +23,36 @@ pub struct Token {
 }
 
 impl Token {
-    fn is_open(self) -> bool {
+    pub fn is_open(self) -> bool {
         return self.start != -1 && self.end == -1
     }
 
-    fn open(mut self, kind: TokenKind, start: int >= 0, parent: int >= -1) {
-        self.kind = Some(kind)
-        self.start = start
-        self.end = -1
-        self.size = 0
-        self.parent = parent
+    // Zero-copy string view of this token inside `src` (`TYP-05`, `TYP-09`).
+    pub fn text(self, src: string) -> Option[string] {
+        if self.start < 0 || self.end < self.start || self.end > src.len {
+            return None
+        }
+        return Some(src[self.start..self.end])
     }
 
-    fn close(mut self, end: int >= 0) {
-        self.end = end
+    fn opened(kind: TokenKind, start: int >= 0, parent: int >= -1) -> Token {
+        return Token{
+            kind: Some(kind),
+            start: start,
+            end: -1,
+            size: 0,
+            parent: parent,
+        }
     }
 
-    fn fill(mut self, kind: TokenKind, start: int >= 0, end: int >= 0, parent: int >= -1) {
-        self.kind = Some(kind)
-        self.start = start
-        self.end = end
-        self.size = 0
-        self.parent = parent
-    }
-
-    fn add_child(mut self) {
-        self.size += 1
+    fn filled(kind: TokenKind, start: int >= 0, end: int >= 0, parent: int >= -1) -> Token {
+        return Token{
+            kind: Some(kind),
+            start: start,
+            end: end,
+            size: 0,
+            parent: parent,
+        }
     }
 }
 
@@ -78,156 +83,213 @@ impl Parser {
     pub fn parse(mut self, js: []u8, mut tokens: []Token) -> Result[int in 0..=tokens.len, ParseError] {
         assert(self.toknext <= tokens.len)
 
-        for self.pos < js.len {
-            assert(self.pos >= 0)
-            assert(self.toknext >= 0)
-            assert(self.toknext <= tokens.len)
-            assert(self.toksuper >= -1)
-            assert(self.toksuper < self.toknext)
-            c := js[self.pos]
+        mut pos := self.pos
+        mut toknext := self.toknext
+        mut toksuper := self.toksuper
+        strict := self.strict
+
+        defer {
+            self.pos = pos
+            self.toknext = toknext
+            self.toksuper = if toksuper >= -1 && toksuper < toknext then toksuper else -1
+        }
+
+        for pos < js.len {
+            if toknext < 0 || toknext > tokens.len {
+                return Err(ParseError.NoMem)
+            }
+            c := js[pos]
             if c == 0 {
                 break
             }
             switch c {
                 case '{', '[':
-                    if self.toknext >= tokens.len {
+                    if toknext >= tokens.len {
                         return Err(ParseError.NoMem)
                     }
-                    idx := self.toknext
-                    self.toknext += 1
                     mut parent := -1
-                    if self.toksuper != -1 {
-                        if self.strict && tokens[self.toksuper].kind == Some(TokenKind.Object) {
+                    if toksuper >= 0 && toksuper < toknext {
+                        if strict && tokens[toksuper].kind == Some(TokenKind.Object) {
                             return Err(ParseError.Invalid)
                         }
-                        tokens[self.toksuper].add_child()
-                        parent = self.toksuper
+                        sz := tokens[toksuper].size
+                        if sz < 0 || sz >= tokens.len {
+                            return Err(ParseError.NoMem)
+                        }
+                        tokens[toksuper].size = sz + 1
+                        parent = toksuper
                     }
                     kind := if c == '{' then TokenKind.Object else TokenKind.Array
-                    tokens[idx].open(kind, self.pos, parent)
-                    self.toksuper = idx
-                    self.pos += 1
+                    tokens[toknext] = Token.opened(kind, pos, parent)
+                    toksuper = toknext
+                    toknext += 1
+                    pos += 1
                 case '}', ']':
-                    want := Some(if c == '}' then TokenKind.Object else TokenKind.Array)
-                    if self.toknext < 1 {
+                    want := if c == '}' then TokenKind.Object else TokenKind.Array
+                    if toknext < 1 || toknext > tokens.len || toksuper < -1 || toksuper >= toknext {
                         return Err(ParseError.Invalid)
                     }
-                    mut idx := self.toknext - 1
-                    for {
-                        if tokens[idx].is_open() {
-                            if tokens[idx].kind != want {
-                                return Err(ParseError.Invalid)
-                            }
-                            tokens[idx].close(self.pos + 1)
-                            self.toksuper = tokens[idx].parent
-                            break
-                        }
-                        if tokens[idx].parent == -1 {
-                            if tokens[idx].kind != want || self.toksuper == -1 {
-                                return Err(ParseError.Invalid)
-                            }
-                            break
-                        }
-                        idx = tokens[idx].parent
-                    }
-                    self.pos += 1
+                    toksuper = close_container(mut tokens, toknext, toksuper, want, pos + 1)?
+                    pos += 1
                 case '"':
-                    end := scan_string(js, self.pos)?
-                    if self.toknext >= tokens.len {
+                    end := scan_string(js, pos)?
+                    if toknext >= tokens.len {
                         return Err(ParseError.NoMem)
                     }
-                    idx := self.toknext
-                    self.toknext += 1
-                    tokens[idx].fill(TokenKind.String, self.pos + 1, end, self.toksuper)
-                    self.pos = end + 1
-                    if self.toksuper != -1 {
-                        tokens[self.toksuper].add_child()
+                    parent := if toksuper >= -1 && toksuper < toknext then toksuper else -1
+                    tokens[toknext] = Token.filled(TokenKind.String, pos + 1, end, parent)
+                    if parent >= 0 {
+                        sz := tokens[parent].size
+                        if sz < 0 || sz >= tokens.len {
+                            return Err(ParseError.NoMem)
+                        }
+                        tokens[parent].size = sz + 1
                     }
+                    toknext += 1
+                    pos = end + 1
                 case '\t', '\r', '\n', ' ':
-                    self.pos += 1
+                    pos += 1
                 case ':':
-                    self.toksuper = self.toknext - 1
-                    self.pos += 1
+                    if toknext >= 1 {
+                        toksuper = toknext - 1
+                    }
+                    pos += 1
                 case ',':
-                    if self.toksuper != -1 {
-                        k := tokens[self.toksuper].kind
+                    if toksuper >= 0 && toksuper < toknext {
+                        k := tokens[toksuper].kind
                         if k != Some(TokenKind.Array) && k != Some(TokenKind.Object) {
-                            self.toksuper = tokens[self.toksuper].parent
+                            p := tokens[toksuper].parent
+                            toksuper = if p >= -1 && p < toknext then p else -1
                         }
                     }
-                    self.pos += 1
+                    pos += 1
                 default:
-                    if self.strict {
-                        if !is_strict_primitive_start(c) {
-                            return Err(ParseError.Invalid)
-                        }
-                        if self.toksuper != -1 {
-                            t := tokens[self.toksuper]
-                            if t.kind == Some(TokenKind.Object) || (t.kind == Some(TokenKind.String) && t.size != 0) {
-                                return Err(ParseError.Invalid)
-                            }
-                        }
+                    if strict {
+                        check_strict_primitive(c, tokens, toksuper, toknext)?
                     }
-                    end := scan_primitive(js, self.pos, self.strict)?
-                    if self.toknext >= tokens.len {
+                    end := scan_primitive(js, pos, strict)?
+                    if toknext >= tokens.len {
                         return Err(ParseError.NoMem)
                     }
-                    idx := self.toknext
-                    self.toknext += 1
-                    tokens[idx].fill(TokenKind.Primitive, self.pos, end, self.toksuper)
-                    self.pos = end
-                    if self.toksuper != -1 {
-                        tokens[self.toksuper].add_child()
+                    parent := if toksuper >= -1 && toksuper < toknext then toksuper else -1
+                    tokens[toknext] = Token.filled(TokenKind.Primitive, pos, end, parent)
+                    if parent >= 0 {
+                        sz := tokens[parent].size
+                        if sz < 0 || sz >= tokens.len {
+                            return Err(ParseError.NoMem)
+                        }
+                        tokens[parent].size = sz + 1
                     }
+                    toknext += 1
+                    pos = end
             }
         }
 
-        mut i := self.toknext - 1
-        for i >= 0 {
-            if tokens[i].is_open() {
+        if toknext < 0 || toknext > tokens.len {
+            return Err(ParseError.NoMem)
+        }
+        for tok in tokens[0..toknext] {
+            if tok.is_open() {
                 return Err(ParseError.Part)
             }
-            i -= 1
         }
 
-        return Ok(self.toknext)
+        return Ok(toknext)
     }
 
     pub fn count(mut self, js: []u8) -> Result[int >= 0, ParseError] {
+        mut pos := self.pos
         mut total := self.toknext
+        strict := self.strict
 
-        for self.pos < js.len {
-            c := js[self.pos]
+        for pos < js.len {
+            c := js[pos]
             if c == 0 {
                 break
             }
             switch c {
                 case '{', '[':
+                    if total >= js.len {
+                        return Err(ParseError.NoMem)
+                    }
                     total += 1
-                    self.pos += 1
-                case '}', ']':
-                    self.pos += 1
+                    pos += 1
+                case '}', ']', '\t', '\r', '\n', ' ', ':', ',':
+                    pos += 1
                 case '"':
-                    end := scan_string(js, self.pos)?
-                    self.pos = end + 1
+                    end := scan_string(js, pos)?
+                    if total >= js.len {
+                        return Err(ParseError.NoMem)
+                    }
+                    pos = end + 1
                     total += 1
-                case '\t', '\r', '\n', ' ':
-                    self.pos += 1
-                case ':':
-                    self.toksuper = self.toknext - 1
-                    self.pos += 1
-                case ',':
-                    self.pos += 1
                 default:
-                    if self.strict && !is_strict_primitive_start(c) {
+                    if strict && !is_strict_primitive_start(c) {
                         return Err(ParseError.Invalid)
                     }
-                    self.pos = scan_primitive(js, self.pos, self.strict)?
+                    if total >= js.len {
+                        return Err(ParseError.NoMem)
+                    }
+                    pos = scan_primitive(js, pos, strict)?
                     total += 1
             }
         }
 
+        self.pos = pos
         return Ok(total)
+    }
+}
+
+fn check_strict_primitive(
+    c: u8
+    tokens: []Token
+    toksuper: int
+    toknext: int in 0..=tokens.len
+) -> Result[void, ParseError] {
+    if !is_strict_primitive_start(c) {
+        return Err(ParseError.Invalid)
+    }
+    if toksuper >= 0 && toksuper < toknext {
+        t := tokens[toksuper]
+        if t.kind == Some(TokenKind.Object) || (t.kind == Some(TokenKind.String) && t.size != 0) {
+            return Err(ParseError.Invalid)
+        }
+    }
+    return Ok()
+}
+
+fn close_container(
+    mut tokens: []Token
+    toknext: int in 1..=tokens.len
+    toksuper: int in -1..toknext
+    want: TokenKind
+    end_pos: int >= 0
+) -> Result[int in -1..toknext, ParseError] {
+    want_opt := Some(want)
+    mut idx := toknext - 1
+    for {
+        if tokens[idx].is_open() {
+            if tokens[idx].kind != want_opt {
+                return Err(ParseError.Invalid)
+            }
+            tokens[idx].end = end_pos
+            parent := tokens[idx].parent
+            if parent < -1 || parent >= toknext {
+                return Err(ParseError.Invalid)
+            }
+            return Ok(parent)
+        }
+        parent := tokens[idx].parent
+        if parent == -1 {
+            if tokens[idx].kind != want_opt || toksuper == -1 {
+                return Err(ParseError.Invalid)
+            }
+            return Ok(toksuper)
+        }
+        if parent < 0 || parent >= toknext {
+            return Err(ParseError.Invalid)
+        }
+        idx = parent
     }
 }
 
@@ -260,7 +322,6 @@ fn scan_primitive(js: []u8, start: int in 0..js.len, strict: bool) -> Result[int
     if strict && !found {
         return Err(ParseError.Part)
     }
-
     return Ok(pos)
 }
 
@@ -283,11 +344,8 @@ fn scan_string(js: []u8, start: int in 0..js.len) -> Result[int in start..js.len
                 case 'u':
                     pos += 1
                     for _ in 0..4 {
-                        if pos >= js.len {
-                            break
-                        }
-                        if js[pos] == 0 {
-                            break
+                        if pos >= js.len || js[pos] == 0 {
+                            return Err(ParseError.Part)
                         }
                         if !is_hex_digit(js[pos]) {
                             return Err(ParseError.Invalid)
@@ -297,6 +355,8 @@ fn scan_string(js: []u8, start: int in 0..js.len) -> Result[int in start..js.len
                 default:
                     return Err(ParseError.Invalid)
             }
+        } else if c == '\\' {
+            return Err(ParseError.Part)
         } else {
             pos += 1
         }
@@ -306,188 +366,168 @@ fn scan_string(js: []u8, start: int in 0..js.len) -> Result[int in start..js.len
 }
 
 fn is_hex_digit(c: u8) -> bool {
-    switch c {
-        case '0'..='9', 'A'..='F', 'a'..='f':
-            return true
-        default:
-            return false
+    return switch c {
+        case '0'..='9', 'A'..='F', 'a'..='f': true
+        default: false
     }
 }
 
 fn is_strict_primitive_start(c: u8) -> bool {
-    switch c {
-        case '0'..='9', '-', 't', 'f', 'n':
-            return true
-        default:
-            return false
+    return switch c {
+        case '0'..='9', '-', 't', 'f', 'n': true
+        default: false
     }
 }
 
-test "empty object and array" {
-    mut p := Parser.new(true)
-    mut toks := [4]Token{}
-    n := p.parse(['{', '}'], mut toks)?
-    assert(n == 1)
-    assert(toks[0].kind == Some(TokenKind.Object))
-    assert(toks[0].start == 0 && toks[0].end == 2 && toks[0].size == 0 && toks[0].parent == -1)
+test "empty object and array under Alloc.none" {
+    with Alloc.none {
+        mut p := Parser.new(true)
+        mut toks := [4]Token{}
+        n := p.parse("\{\}", mut toks)?
+        assert(n == 1)
+        assert(toks[0].kind == Some(TokenKind.Object))
+        assert(toks[0].start == 0 && toks[0].end == 2 && toks[0].size == 0 && toks[0].parent == -1)
 
-    p.reset()
-    n2 := p.parse(['[', ']'], mut toks)?
-    assert(n2 == 1)
-    assert(toks[0].kind == Some(TokenKind.Array))
-    assert(toks[0].start == 0 && toks[0].end == 2 && toks[0].size == 0 && toks[0].parent == -1)
+        p.reset()
+        n2 := p.parse("[]", mut toks)?
+        assert(n2 == 1)
+        assert(toks[0].kind == Some(TokenKind.Array))
+        assert(toks[0].text("[]") == Some("[]"))
 
-    p.reset()
-    n3 := p.parse(['{', '}', ',', '[', ']'], mut toks)?
-    assert(n3 == 2)
-    assert(toks[0].kind == Some(TokenKind.Object) && toks[0].start == 0 && toks[0].end == 2)
-    assert(toks[1].kind == Some(TokenKind.Array) && toks[1].start == 3 && toks[1].end == 5)
+        p.reset()
+        n3 := p.parse("\{\},[]", mut toks)?
+        assert(n3 == 2)
+        assert(toks[0].kind == Some(TokenKind.Object) && toks[0].text("\{\},[]") == Some("\{\}"))
+        assert(toks[1].kind == Some(TokenKind.Array) && toks[1].text("\{\},[]") == Some("[]"))
+    }
 }
 
-test "objects and nested structures with parent links" {
-    // {"a": 0, "b": [1, true, null]}
-    js := [
-        u8('{'), '"', 'a', '"', ':', ' ', '0', ',', ' ',
-        '"', 'b', '"', ':', ' ', '[', '1', ',', ' ',
-        't', 'r', 'u', 'e', ',', ' ', 'n', 'u', 'l', 'l', ']', '}',
-    ]
-    mut p := Parser.new(true)
-    mut toks := [16]Token{}
-    n := p.parse(js, mut toks)?
-    assert(n == 8)
+test "objects nested structures parent links and zero-copy token views" {
+    with Alloc.none {
+        src := "\{\"a\": 0, \"b\": [1, true, null]\}"
+        mut p := Parser.new(true)
+        mut toks := [16]Token{}
+        n := p.parse(src, mut toks)?
+        assert(n == 8)
 
-    // 0: root object
-    assert(toks[0].kind == Some(TokenKind.Object))
-    assert(toks[0].start == 0 && toks[0].end == js.len && toks[0].size == 2 && toks[0].parent == -1)
-    // 1: "a"
-    assert(toks[1].kind == Some(TokenKind.String))
-    assert(toks[1].start == 2 && toks[1].end == 3 && toks[1].size == 1 && toks[1].parent == 0)
-    // 2: 0
-    assert(toks[2].kind == Some(TokenKind.Primitive))
-    assert(toks[2].start == 6 && toks[2].end == 7 && toks[2].size == 0 && toks[2].parent == 1)
-    // 3: "b"
-    assert(toks[3].kind == Some(TokenKind.String))
-    assert(toks[3].start == 10 && toks[3].end == 11 && toks[3].size == 1 && toks[3].parent == 0)
-    // 4: [1, true, null]
-    assert(toks[4].kind == Some(TokenKind.Array))
-    assert(toks[4].start == 14 && toks[4].end == 29 && toks[4].size == 3 && toks[4].parent == 3)
-    // 5: 1, 6: true, 7: null -> wait: 0..7 is 8 tokens! Check count!
-    assert(toks[5].kind == Some(TokenKind.Primitive) && toks[5].parent == 4)
-    assert(toks[6].kind == Some(TokenKind.Primitive) && toks[6].parent == 4)
-    assert(toks[7].kind == Some(TokenKind.Primitive) && toks[7].parent == 4)
+        assert(toks[0].kind == Some(TokenKind.Object) && toks[0].size == 2 && toks[0].parent == -1)
+        assert(toks[1].kind == Some(TokenKind.String) && toks[1].text(src) == Some("a") && toks[1].parent == 0)
+        assert(toks[2].kind == Some(TokenKind.Primitive) && toks[2].text(src) == Some("0") && toks[2].parent == 1)
+        assert(toks[3].kind == Some(TokenKind.String) && toks[3].text(src) == Some("b") && toks[3].parent == 0)
+        assert(toks[4].kind == Some(TokenKind.Array) && toks[4].size == 3 && toks[4].parent == 3)
+        assert(toks[5].text(src) == Some("1") && toks[5].parent == 4)
+        assert(toks[6].text(src) == Some("true") && toks[6].parent == 4)
+        assert(toks[7].text(src) == Some("null") && toks[7].parent == 4)
+    }
 }
 
 test "strings escapes and unicode" {
-    // {"s":"a\/b\n\t\"\\","u":"\uAb09"}
-    js := [
-        u8('{'), '"', 's', '"', ':', '"', 'a', '\\', '/', 'b', '\\', 'n', '\\', 't', '\\', '"', '\\', '\\', '"',
-        ',', '"', 'u', '"', ':', '"', '\\', 'u', 'A', 'b', '0', '9', '"', '}',
-    ]
-    mut p := Parser.new(true)
-    mut toks := [8]Token{}
-    n := p.parse(js, mut toks)?
-    assert(n == 5)
-    assert(toks[2].kind == Some(TokenKind.String) && toks[2].start == 6 && toks[2].end == 18)
-    assert(toks[4].kind == Some(TokenKind.String) && toks[4].start == 25 && toks[4].end == 31)
+    with Alloc.none {
+        src := "\{\"s\":\"a\\/b\\n\\t\\\"\\\\\",\"u\":\"\\uAb09\"\}"
+        mut p := Parser.new(true)
+        mut toks := [8]Token{}
+        n := p.parse(src, mut toks)?
+        assert(n == 5)
+        assert(toks[2].kind == Some(TokenKind.String) && toks[2].start == 6 && toks[2].end == 18)
+        assert(toks[4].kind == Some(TokenKind.String) && toks[4].text(src) == Some("\\uAb09"))
+    }
 }
 
 test "primitives strict and non-strict" {
-    // [-12.34, false, null]
-    js := [u8('['), '-', '1', '2', '.', '3', '4', ',', ' ', 'f', 'a', 'l', 's', 'e', ',', ' ', 'n', 'u', 'l', 'l', ']']
-    mut p := Parser.new(true)
-    mut toks := [8]Token{}
-    n := p.parse(js, mut toks)?
-    assert(n == 4)
-    assert(toks[1].kind == Some(TokenKind.Primitive) && toks[1].start == 1 && toks[1].end == 7)
-    assert(toks[2].kind == Some(TokenKind.Primitive) && toks[2].start == 9 && toks[2].end == 14)
-    assert(toks[3].kind == Some(TokenKind.Primitive) && toks[3].start == 16 && toks[3].end == 20)
+    with Alloc.none {
+        src := "[-12.34, false, null]"
+        mut p := Parser.new(true)
+        mut toks := [8]Token{}
+        n := p.parse(src, mut toks)?
+        assert(n == 4)
+        assert(toks[1].text(src) == Some("-12.34"))
+        assert(toks[2].text(src) == Some("false"))
+        assert(toks[3].text(src) == Some("null"))
 
-    // Bare primitive at EOF: Part in strict mode, Ok in non-strict mode
-    bare := [u8('1'), '2', '3']
-    p.reset()
-    switch p.parse(bare, mut toks) {
-        case Err(ParseError.Part):
-        default: panic("expected Part in strict mode")
+        bare := "123"
+        p.reset()
+        switch p.parse(bare, mut toks) {
+            case Err(ParseError.Part):
+            default: panic("expected Part in strict mode")
+        }
+
+        mut p_loose := Parser.new(false)
+        n_loose := p_loose.parse(bare, mut toks)?
+        assert(n_loose == 1 && toks[0].text(bare) == Some("123"))
+
+        // Embedded NUL stops parsing
+        p.reset()
+        n_nul := p.parse("\{\}\0\{", mut toks)?
+        assert(n_nul == 1)
     }
-
-    mut p_loose := Parser.new(false)
-    n_loose := p_loose.parse(bare, mut toks)?
-    assert(n_loose == 1)
-    assert(toks[0].kind == Some(TokenKind.Primitive) && toks[0].start == 0 && toks[0].end == 3)
-
-    // Embedded NUL stops parsing
-    with_nul := [u8('{'), '}', 0, '{']
-    p.reset()
-    n_nul := p.parse(with_nul, mut toks)?
-    assert(n_nul == 1)
 }
 
 test "count only mode matches parse" {
-    js := [u8('{'), '"', 'k', '"', ':', '[', '1', ',', '"', 'x', '"', ']', '}']
-    mut p := Parser.new(true)
-    cnt := p.count(js)?
-    assert(cnt == 5)
+    with Alloc.none {
+        src := "\{\"k\":[1,\"x\"]\}"
+        mut p := Parser.new(true)
+        cnt := p.count(src)?
+        assert(cnt == 5)
 
-    p.reset()
-    mut toks := [8]Token{}
-    n := p.parse(js, mut toks)?
-    assert(n == cnt)
+        p.reset()
+        mut toks := [8]Token{}
+        n := p.parse(src, mut toks)?
+        assert(n == cnt)
+    }
 }
 
 test "errors nomem invalid and partial plus resume" {
-    js := [u8('{'), '"', 'a', '"', ':', '1', ',', '"', 'b', '"', ':', '2', '}']
-    mut p := Parser.new(true)
-    mut small := [2]Token{}
-    switch p.parse(js, mut small) {
-        case Err(ParseError.NoMem):
-        default: panic("expected NoMem")
-    }
-    // Resume parsing with a larger buffer carrying over existing tokens
-    mut big := [8]Token{}
-    big[0] = small[0]
-    big[1] = small[1]
-    n := p.parse(js, mut big)?
-    assert(n == 5)
-    assert(big[0].end == js.len && big[0].size == 2)
-    assert(big[4].kind == Some(TokenKind.Primitive) && big[4].start == 11 && big[4].end == 12)
+    with Alloc.none {
+        src := "\{\"a\":1,\"b\":2\}"
+        mut p := Parser.new(true)
+        mut small := [2]Token{}
+        switch p.parse(src, mut small) {
+            case Err(ParseError.NoMem):
+            default: panic("expected NoMem")
+        }
+        mut big := [8]Token{}
+        big[0] = small[0]
+        big[1] = small[1]
+        n := p.parse(src, mut big)?
+        assert(n == 5)
+        assert(big[0].end == src.len && big[0].size == 2)
+        assert(big[4].kind == Some(TokenKind.Primitive) && big[4].text(src) == Some("2"))
 
-    mut toks := [8]Token{}
-    // Invalid: mismatched bracket, bad escape, bad hex, strict key error
-    p.reset()
-    switch p.parse(['{', ']'], mut toks) {
-        case Err(ParseError.Invalid):
-        default: panic("expected Invalid for mismatched bracket")
-    }
-    p.reset()
-    switch p.parse(['"', '\\', 'x', '"'], mut toks) {
-        case Err(ParseError.Invalid):
-        default: panic("expected Invalid for bad escape")
-    }
-    p.reset()
-    switch p.parse(['"', '\\', 'u', '1', '2', '3', 'z', '"'], mut toks) {
-        case Err(ParseError.Invalid):
-        default: panic("expected Invalid for bad hex")
-    }
-    p.reset()
-    switch p.parse(['{', '1', ':', '2', '}'], mut toks) {
-        case Err(ParseError.Invalid):
-        default: panic("expected Invalid for strict primitive key")
-    }
-
-    // Partial: unclosed object, unclosed string, truncated unicode escape
-    p.reset()
-    switch p.parse(['{', '"', 'a', '"', ':', '1'], mut toks) {
-        case Err(ParseError.Part):
-        default: panic("expected Part for unclosed object")
-    }
-    p.reset()
-    switch p.parse(['"', 'a', 'b'], mut toks) {
-        case Err(ParseError.Part):
-        default: panic("expected Part for unclosed string")
-    }
-    p.reset()
-    switch p.parse(['"', '\\', 'u', '1', '2'], mut toks) {
-        case Err(ParseError.Part):
-        default: panic("expected Part for truncated unicode")
+        mut toks := [8]Token{}
+        p.reset()
+        switch p.parse("\{]", mut toks) {
+            case Err(ParseError.Invalid):
+            default: panic("expected Invalid for mismatched bracket")
+        }
+        p.reset()
+        switch p.parse("\"\\x\"", mut toks) {
+            case Err(ParseError.Invalid):
+            default: panic("expected Invalid for bad escape")
+        }
+        p.reset()
+        switch p.parse("\"\\u123z\"", mut toks) {
+            case Err(ParseError.Invalid):
+            default: panic("expected Invalid for bad hex")
+        }
+        p.reset()
+        switch p.parse("\{1:2\}", mut toks) {
+            case Err(ParseError.Invalid):
+            default: panic("expected Invalid for strict primitive key")
+        }
+        p.reset()
+        switch p.parse("\{\"a\":1", mut toks) {
+            case Err(ParseError.Part):
+            default: panic("expected Part for unclosed object")
+        }
+        p.reset()
+        switch p.parse("\"ab", mut toks) {
+            case Err(ParseError.Part):
+            default: panic("expected Part for unclosed string")
+        }
+        p.reset()
+        switch p.parse("\"\\u12", mut toks) {
+            case Err(ParseError.Part):
+            default: panic("expected Part for truncated unicode")
+        }
     }
 }

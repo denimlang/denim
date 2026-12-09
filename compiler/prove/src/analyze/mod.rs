@@ -6,6 +6,7 @@ mod branch;
 mod env;
 mod int_assign;
 mod invariants;
+mod loops;
 mod pub_req;
 mod transfer;
 
@@ -51,6 +52,26 @@ pub fn analyze_fn(
     func: &MirFn,
     summaries: &BTreeMap<usize, FnSummary>,
 ) -> (Vec<AbsState>, FnSummary) {
+    analyze_fn_inner(module, func, summaries, &[])
+}
+
+/// Runs Layer 1 abstract interpretation on a private `func` with specific read-only integer
+/// parameters pinned to constant values, returning both block entry states and the narrowed summary.
+pub fn analyze_fn_with_const_args(
+    module: &MirModule,
+    func: &MirFn,
+    summaries: &BTreeMap<usize, FnSummary>,
+    const_args: &[(usize, i128)],
+) -> (Vec<AbsState>, FnSummary) {
+    analyze_fn_inner(module, func, summaries, const_args)
+}
+
+fn analyze_fn_inner(
+    module: &MirModule,
+    func: &MirFn,
+    summaries: &BTreeMap<usize, FnSummary>,
+    const_args: &[(usize, i128)],
+) -> (Vec<AbsState>, FnSummary) {
     if func.blocks.is_empty() {
         return (Vec::new(), FnSummary::top(func));
     }
@@ -62,7 +83,10 @@ pub fn analyze_fn(
         locals_in,
         bools_in,
     };
-    let entry_state = build_entry_state(func, &env);
+    let mut entry_state = build_entry_state(func, &env);
+    if !pin_const_entry_args(&mut entry_state, func, const_args, &env) {
+        return (vec![AbsState::Bottom; func.blocks.len()], FnSummary::Bottom);
+    }
 
     let mut in_states = run_ascending_fixpoint(
         func,
@@ -80,6 +104,19 @@ pub fn analyze_fn(
             func,
             &entry_state,
             in_states,
+            &rpo_blocks,
+            &rpo_idx,
+            &live,
+            &env,
+            summaries,
+        );
+        in_states = loops::refine_with_loop_inferences(
+            func,
+            &entry_state,
+            in_states,
+            &loop_headers,
+            &rpo_blocks,
+            &rpo_idx,
             &live,
             &env,
             summaries,
@@ -89,6 +126,45 @@ pub fn analyze_fn(
     let needs = collect_unproved_param_needs(func, &in_states, &env, summaries);
     let fn_summary = extract_fn_summary(func, &in_states, &env, summaries, needs);
     (in_states, fn_summary)
+}
+
+fn pin_const_entry_args(
+    entry_state: &mut AbsState,
+    func: &MirFn,
+    const_args: &[(usize, i128)],
+    env: &FnEnv<'_>,
+) -> bool {
+    if const_args.is_empty() {
+        return true;
+    }
+    let AbsState::Live { core, .. } = entry_state else {
+        return false;
+    };
+    for &(param_idx, val) in const_args {
+        let Some(&pid) = func.params.get(param_idx) else {
+            continue;
+        };
+        let iv = crate::domain::Interval::exact(val);
+        let live_sym = crate::domain::Sym::from_place_leaf(
+            crate::domain::PlaceKey {
+                base: crate::domain::PlaceBaseKey::Local(pid.0),
+                fields: Vec::new(),
+            },
+            crate::domain::SymLeaf::Value,
+        );
+        if !core.tighten_interval(&live_sym, iv, env) {
+            return false;
+        }
+        let entry_sym = crate::domain::Sym::EntryParam {
+            param_idx,
+            fields: Vec::new(),
+            leaf: crate::domain::SymLeaf::Value,
+        };
+        if !core.tighten_interval(&entry_sym, iv, env) {
+            return false;
+        }
+    }
+    true
 }
 
 fn run_ascending_fixpoint(

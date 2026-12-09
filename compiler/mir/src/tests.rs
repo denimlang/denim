@@ -47,7 +47,7 @@ fn main() {
         main_fn.blocks[4]
             .stmts
             .iter()
-            .any(|s| matches!(s, MirStmt::Print { parts } if parts.len() == 2))
+            .any(|s| matches!(s, MirStmt::Print { parts, .. } if parts.len() == 2))
     );
     assert!(matches!(
         main_fn.blocks[4].terminator,
@@ -227,5 +227,126 @@ fn conditions_lower_as_jumps_and_value_and_keeps_merged_bool() {
     assert!(
         has_const_bool_assign(f_val, false),
         "value-position `&&` must keep merged-bool lowering"
+    );
+}
+
+const ASSUMPTION_SOURCES_MIR_SRC: &str = r#"
+struct Node {
+    parent: int >= -1
+}
+
+struct Bag {
+    xs: [2]int >= 0
+}
+
+fn ok_good(nodes: []Node) -> bool {
+    for i in 0..nodes.len {
+        if nodes[i].parent >= i {
+            return false
+        }
+    }
+    return true
+}
+
+fn ok_and(nodes: []Node) -> bool {
+    for i in 0..nodes.len {
+        if nodes[i].parent >= i && i > 0 {
+            return false
+        }
+    }
+    return true
+}
+
+fn ok_short(nodes: []Node) -> bool {
+    if nodes.len == 0 {
+        return false
+    }
+    for i in 0..nodes.len - 1 {
+        if nodes[i].parent >= i {
+            return false
+        }
+    }
+    return true
+}
+
+fn use_good(nodes: []Node, i: int in 0..nodes.len) -> int {
+    assert(ok_good(nodes))
+    return nodes[i].parent
+}
+
+fn use_and(nodes: []Node, i: int in 0..nodes.len) -> int {
+    assert(ok_and(nodes))
+    return nodes[i].parent
+}
+
+fn use_short(nodes: []Node, i: int in 0..nodes.len) -> int {
+    assert(ok_short(nodes))
+    return nodes[i].parent
+}
+
+fn use_mut(mut nodes: [..]Node, i: int in 0..nodes.len) -> int {
+    assert(ok_good(nodes))
+    return nodes[i].parent
+}
+
+fn dirty_bag_read() -> int {
+    mut b := Bag{ xs: [1, 2] }
+    b.xs = [-5, 2]
+    return b.xs[0]
+}
+"#;
+
+#[test]
+fn assumption_sources_narrow_forall_shape_and_dirty_elem_guard() {
+    let sema = check(ASSUMPTION_SOURCES_MIR_SRC);
+    assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
+    let mir = lower("assumes.pk", ASSUMPTION_SOURCES_MIR_SRC, &sema.module);
+
+    let regions = |name: &str| {
+        mir.functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .entry_assume_regions
+            .len()
+    };
+    assert!(
+        regions("use_good") > 0,
+        "valid 0..xs.len immutable forall must emit an entry_assume_region"
+    );
+    for rejected in ["use_and", "use_short", "use_mut"] {
+        assert_eq!(
+            regions(rejected),
+            0,
+            "{rejected} must emit zero forall entry_assume_regions"
+        );
+    }
+
+    let f_dirty = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "dirty_bag_read")
+        .unwrap();
+    let dirty_entry_assumes = f_dirty
+        .blocks
+        .iter()
+        .flat_map(|bb| bb.stmts.iter())
+        .filter(|s| {
+            matches!(
+                s,
+                MirStmt::Check { fact, .. }
+                    if matches!(
+                        fact.as_ref(),
+                        crate::CheckFact::Assert {
+                            origin: crate::AssertOrigin::EntryAssume,
+                            ..
+                        }
+                    )
+            )
+        })
+        .count();
+    assert_eq!(
+        dirty_entry_assumes, 0,
+        "dirty struct field read must not emit elem-rule EntryAssume"
     );
 }

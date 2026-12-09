@@ -12,6 +12,12 @@ use crate::domain::FnEnv;
 
 pub(super) fn build_fn_env<'a>(module: &'a MirModule, func: &'a MirFn) -> FnEnv<'a> {
     let mut addr_taken_locals = HashSet::new();
+    let mut param_ptrs: HashSet<MirLocalId> = func
+        .params
+        .iter()
+        .copied()
+        .filter(|pid| matches!(func.locals[pid.0].ty, MirType::Ptr(_)))
+        .collect();
     let ptr_local_count = func
         .locals
         .iter()
@@ -21,10 +27,21 @@ pub(super) fn build_fn_env<'a>(module: &'a MirModule, func: &'a MirFn) -> FnEnv<
     for bb in &func.blocks {
         for stmt in &bb.stmts {
             match stmt {
-                MirStmt::Assign { rvalue, .. } => {
+                MirStmt::Assign { place, rvalue, .. } => {
+                    if place.projections.is_empty()
+                        && let PlaceBase::Local(id) = place.base
+                    {
+                        param_ptrs.remove(&id);
+                    }
                     scan_rvalue_addr_of(rvalue, &mut addr_taken_locals);
                 }
-                MirStmt::Call { args, .. } | MirStmt::CallIndirect { args, .. } => {
+                MirStmt::Call { dest, args, .. } | MirStmt::CallIndirect { dest, args, .. } => {
+                    if let Some(d) = dest
+                        && d.projections.is_empty()
+                        && let PlaceBase::Local(id) = d.base
+                    {
+                        param_ptrs.remove(&id);
+                    }
                     for a in args {
                         scan_operand_addr_of(a, &mut addr_taken_locals);
                     }
@@ -40,6 +57,7 @@ pub(super) fn build_fn_env<'a>(module: &'a MirModule, func: &'a MirFn) -> FnEnv<
         module,
         func,
         addr_taken_locals,
+        param_ptrs,
         ptr_local_count,
         closure_mut_targets,
     }
@@ -349,7 +367,7 @@ fn step_liveness_stmt(stmt: &MirStmt, live: &mut HashSet<MirLocalId>) {
                 collect_operand_locals(a, live);
             }
         }
-        MirStmt::Print { parts } => {
+        MirStmt::Print { parts, .. } => {
             for p in parts {
                 if let MirPrintPart::Value { operand, .. } = p {
                     collect_operand_locals(operand, live);
@@ -370,9 +388,9 @@ fn step_liveness_stmt(stmt: &MirStmt, live: &mut HashSet<MirLocalId>) {
             collect_place_locals(place, live);
             collect_operand_locals(cap, live);
         }
-        MirStmt::ListClear { place, .. }
-        | MirStmt::RefCow { place, .. }
-        | MirStmt::Drop { place, .. } => collect_place_locals(place, live),
+        MirStmt::ListClear { place, .. } | MirStmt::Drop { place, .. } => {
+            collect_place_locals(place, live);
+        }
         MirStmt::ContextPush { value, .. } => collect_operand_locals(value, live),
         MirStmt::ContextPop { .. }
         | MirStmt::LoanStart { .. }
@@ -422,6 +440,8 @@ fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
         | Rvalue::ListTryReserve { place, .. }
         | Rvalue::RefClone { place, .. }
         | Rvalue::RefGet { place, .. }
+        | Rvalue::RefMakeMut { place, .. }
+        | Rvalue::RefTryMakeMut { place, .. }
         | Rvalue::WeakNew { place, .. }
         | Rvalue::WeakUpgrade { place, .. }
         | Rvalue::WeakClone { place, .. }

@@ -1,0 +1,58 @@
+// spec: TYP-09, EXP-14, CAP-05
+// expect: 2:3:3:2:ok-42:ok-99
+use std.mem
+
+fn each_row(n: int, mut cb: mut fn(int)) {
+    arena := mem.Arena.new(4096)
+    with Alloc(arena) {
+        for i in 0..n { cb(i) }
+    }
+}
+
+fn count_if(xs: []int, pred: fn(int) -> bool) -> int {
+    mut count := 0
+    for x in xs {
+        if pred(x) {
+            count += 1
+        }
+    }
+    return count
+}
+
+fn copy_out(s: string) -> string {
+    return s.clone_in(mem.heap)
+}
+
+fn main() {
+    mut xs := list(1)
+    mut v := xs[..]
+    mut ys := list(2)
+    v = ys[..]
+
+    mut n := 0
+    mut inc := mut (_: int) => { n += 1 }
+    each_row(3, mut inc)
+
+    mut nums := [..]int{}
+    mut push_int := mut (i: int) => { nums.push(i) }
+    each_row(3, mut push_int)
+
+    mut pos_count := 0
+    mut saved := ""
+    mut keep := [..]string{}
+    mut arena := mem.Arena.new(4096)
+    with Alloc(arena) {
+        data := list(-1, 3, 5, 0)
+        pos_count = count_if(data[..], x => x > 0)
+
+        s := "ok-{42}"
+        saved = copy_out(s)
+
+        s2 := "ok-{99}"
+        f := own () => s2.clone_in(mem.heap)
+        keep.push(own f())
+    }
+    arena.reset()
+
+    print("{v[0]}:{n}:{nums.len}:{pos_count}:{saved}:{keep[0]}")
+}

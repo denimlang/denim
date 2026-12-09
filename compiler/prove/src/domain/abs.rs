@@ -297,6 +297,7 @@ fn variant_facts_subset(
 
 /// Complete abstract state at a program point.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum AbsState {
     /// Provably unreachable program point (empty set of concrete states).
     Bottom,

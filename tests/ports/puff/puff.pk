@@ -1,4 +1,4 @@
-// puff.pk - Idiomatic proto port of Mark Adler's puff.c (zlib license)
+// puff.pk - Idiomatic proto-lang port of Mark Adler's puff.c (zlib license)
 // Decodes raw DEFLATE streams (RFC 1951) with zero heap allocation.
 
 const MAX_BITS = 15
@@ -47,31 +47,41 @@ pub enum PuffError {
     DistanceTooFar
 }
 
-// ---- Bit reader (view struct borrowing input) ----------------------------
+// ---- Bit reader (first-class read-only view struct, `TYP-09`, `TYP-03`) ---
 
 struct BitReader {
     input: []u8
     pos: int >= 0
-    hold: u32
-    count: int in 0..=23
+    hold: w32
+    count: int in 0..=7
     assert(pos <= input.len)
 }
 
 impl BitReader {
+    fn new(input: []u8) -> BitReader {
+        return BitReader{ input: input, pos: 0, hold: 0, count: 0 }
+    }
+
     fn bits(mut self, need: int in 0..=16) -> Result[int in 0..=65535, PuffError] {
-        for self.count < need {
-            if self.pos >= self.input.len {
+        mut val := self.hold
+        mut count := self.count
+        mut pos := self.pos
+
+        for count < need {
+            if pos >= self.input.len {
                 return Err(PuffError.OutOfInput)
             }
-            self.hold |= u32(self.input[self.pos]) << self.count
-            self.pos += 1
-            self.count += 8
+            val = val | (w32(self.input[pos]) << count)
+            pos += 1
+            count += 8
         }
-        val := self.hold
+
         self.hold = val >> need
-        self.count -= need
-        mask := (u32(1) << need) - 1
-        return Ok(int(val & mask))
+        self.count = count - need
+        self.pos = pos
+
+        mask := (w32(1) << need) - 1
+        return Ok(int(u32(val & mask)))
     }
 
     fn align_byte(mut self) {
@@ -80,43 +90,98 @@ impl BitReader {
     }
 }
 
-// ---- Canonical Huffman tables --------------------------------------------
+// ---- Canonical Huffman tables ---------------------------------------------
 
 struct Huffman {
     count: [MAX_BITS + 1]u16
-    offs: [MAX_BITS + 1]int
     symbol: [FIX_LITLEN]u16
     n: int in 0..=FIX_LITLEN
     incomplete: bool
-    assert(fits(count, offs, n))
+    assert(valid_counts(count, n))
 }
 
-fn fits(count: []u16, offs: []int, n: int in 0..=FIX_LITLEN) -> bool {
-    if count.len < MAX_BITS + 1 || offs.len < MAX_BITS + 1 {
+fn valid_counts(count: []u16, n: int in 0..=FIX_LITLEN) -> bool {
+    if count.len < MAX_BITS + 1 {
         return false
     }
+    mut used := 0
     for len in 1..=MAX_BITS {
-        o := offs[len]
-        if o < 0 {
+        c := int(count[len])
+        if used < 0 || used > n || c > n - used {
             return false
         }
-        if int(count[len]) > n - o {
-            return false
-        }
+        used += c
     }
     return true
+}
+
+// Precomputed RFC 1951 fixed Huffman tables (`STM-11`, zero runtime rebuild).
+const FIXED_LIT: Huffman = Huffman{
+    count: [0, 0, 0, 0, 0, 0, 0, 24, 152, 112, 0, 0, 0, 0, 0, 0],
+    symbol: [
+        256, 257, 258, 259, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270, 271,
+        272, 273, 274, 275, 276, 277, 278, 279,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+        32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+        48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+        64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
+        80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
+        96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
+        112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127,
+        128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143,
+        280, 281, 282, 283, 284, 285, 286, 287,
+        144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159,
+        160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175,
+        176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191,
+        192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207,
+        208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223,
+        224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239,
+        240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255,
+    ],
+    n: FIX_LITLEN,
+    incomplete: false,
+}
+
+const FIXED_DIST: Huffman = Huffman{
+    count: [0, 0, 0, 0, 0, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    symbol: [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0,
+    ],
+    n: MAX_DIST,
+    incomplete: true,
 }
 
 fn build_huffman(lengths: []CodeLen, n: int in 0..=FIX_LITLEN, err: PuffError) -> Result[Huffman, PuffError] {
     assert(n <= lengths.len)
     mut count := [MAX_BITS + 1]u16{}
     for s in 0..n {
-        count[lengths[s]] += 1
+        len := int(lengths[s])
+        cur := count[len]
+        if int(cur) >= FIX_LITLEN {
+            return Err(err)
+        }
+        count[len] = cur + 1
     }
     if int(count[0]) == n {
         return Ok(Huffman{
             count: count,
-            offs: [MAX_BITS + 1]int{},
             symbol: [FIX_LITLEN]u16{},
             n: n,
             incomplete: false,
@@ -125,6 +190,9 @@ fn build_huffman(lengths: []CodeLen, n: int in 0..=FIX_LITLEN, err: PuffError) -
 
     mut left := 1
     for len in 1..=MAX_BITS {
+        if left > 65536 {
+            return Err(err)
+        }
         left = left * 2 - int(count[len])
         if left < 0 {
             return Err(err)
@@ -133,91 +201,129 @@ fn build_huffman(lengths: []CodeLen, n: int in 0..=FIX_LITLEN, err: PuffError) -
 
     mut offs := [MAX_BITS + 1]int{}
     for len in 1..MAX_BITS {
-        offs[len + 1] = offs[len] + int(count[len])
-    }
-    if !fits(count, offs, n) {
-        return Err(err)
+        prev := offs[len]
+        c := int(count[len])
+        if prev < 0 || prev > n || c > n - prev {
+            return Err(err)
+        }
+        offs[len + 1] = prev + c
     }
 
     mut symbol := [FIX_LITLEN]u16{}
-    mut next := offs
     for s in 0..n {
-        len := lengths[s]
+        len := int(lengths[s])
         if len != 0 {
-            symbol[next[len]] = u16(s)
-            next[len] += 1
+            slot := offs[len]
+            if slot < 0 || slot >= FIX_LITLEN {
+                return Err(err)
+            }
+            symbol[slot] = u16(s)
+            offs[len] = slot + 1
         }
     }
 
     return Ok(Huffman{
         count: count,
-        offs: offs,
         symbol: symbol,
         n: n,
         incomplete: left > 0,
     })
 }
 
+// Fast byte-buffered Huffman decoder (`puff.c` !SLOW path).
 fn decode(mut r: BitReader, h: Huffman) -> Result[u16, PuffError] {
+    mut bitbuf := r.hold
+    mut left := r.count
+    mut pos := r.pos
     mut code := 0
     mut first := 0
+    mut index := 0
+
     for len in 1..=MAX_BITS {
-        assert(code >= first)
-        bit := r.bits(1)?
-        code += bit
-        cnt := int(h.count[len])
-        if code - first < cnt {
-            return Ok(h.symbol[h.offs[len] + (code - first)])
+        if left == 0 {
+            if pos >= r.input.len {
+                return Err(PuffError.OutOfInput)
+            }
+            bitbuf = w32(r.input[pos])
+            pos += 1
+            left = 8
         }
+        if code < 0 || code > 65535 || first < 0 || first > 65535 || index < 0 || index > FIX_LITLEN {
+            return Err(PuffError.InvalidCode)
+        }
+        code = code + int(u32(bitbuf) & 1)
+        bitbuf = bitbuf >> 1
+        left -= 1
+
+        cnt := int(h.count[len])
+        if code >= first && code - first < cnt {
+            sym_idx := index + (code - first)
+            if sym_idx >= FIX_LITLEN {
+                return Err(PuffError.InvalidCode)
+            }
+            r.hold = bitbuf
+            r.count = left
+            r.pos = pos
+            return Ok(h.symbol[sym_idx])
+        }
+        index += cnt
         first = (first + cnt) * 2
-        code *= 2
+        code = code * 2
     }
+
     return Err(PuffError.InvalidCode)
 }
 
-// ---- Block decoders ------------------------------------------------------
+// ---- Block decoders -------------------------------------------------------
 
 fn stored(mut r: BitReader, mut out: []u8, start: int in 0..=out.len) -> Result[int in start..=out.len, PuffError] {
     r.align_byte()
-    p := r.pos
-    if r.input.len - p < 4 {
+    rem := r.input[r.pos..]
+    if rem.len < 4 {
         return Err(PuffError.OutOfInput)
     }
-    len := u16(r.input[p]) | (u16(r.input[p + 1]) << 8)
-    nlen := u16(r.input[p + 2]) | (u16(r.input[p + 3]) << 8)
+    len := u16(rem[0]) | (u16(rem[1]) << 8)
+    nlen := u16(rem[2]) | (u16(rem[3]) << 8)
     if len != ~nlen {
         return Err(PuffError.BadStoredLength)
     }
-    from := p + 4
+
+    payload := rem[4..]
     n := int(len)
-    if n > r.input.len - from {
+    if n > payload.len {
         return Err(PuffError.OutOfInput)
     }
-    if n > out.len - start {
+    mut tail := out[start..]
+    if n > tail.len {
         return Err(PuffError.OutputFull)
     }
+
+    src := payload[0..n]
+    mut dst := tail[0..n]
     for i in 0..n {
-        out[start + i] = r.input[from + i]
+        dst[i] = src[i]
     }
-    r.pos = from + n
-    return Ok(start + n)
+    tail_rem := tail.len - n
+    r.pos = r.input.len - (payload.len - n)
+    return Ok(out.len - tail_rem)
 }
 
 fn codes(
-    mut r: BitReader,
-    mut out: []u8,
-    start: int in 0..=out.len,
-    lit: Huffman,
-    dist: Huffman,
+    mut r: BitReader
+    mut out: []u8
+    start: int in 0..=out.len
+    lit: Huffman
+    dist: Huffman
 ) -> Result[int in start..=out.len, PuffError] {
     mut at := start
     for {
-        assert(at >= start)
-        assert(at <= out.len)
+        if at < start || at > out.len {
+            return Err(PuffError.OutputFull)
+        }
         sym := decode(mut r, lit)?
         switch sym {
             case 0..=255:
-                if at == out.len {
+                if at >= out.len {
                     return Err(PuffError.OutputFull)
                 }
                 out[at] = u8(sym)
@@ -226,7 +332,7 @@ fn codes(
                 return Ok(at)
             default:
                 li := int(sym) - 257
-                if li >= 29 {
+                if li < 0 || li >= 29 {
                     return Err(PuffError.InvalidCode)
                 }
                 extra_len := r.bits(int(LEN_EXTRA[li]))?
@@ -238,13 +344,16 @@ fn codes(
                 }
                 extra_dist := r.bits(int(DIST_EXTRA[di]))?
                 d := int(DIST_BASE[di]) + extra_dist
-                if d > at {
+                if d <= 0 || d > at {
                     return Err(PuffError.DistanceTooFar)
                 }
                 if copy_len > out.len - at {
                     return Err(PuffError.OutputFull)
                 }
                 for _ in 0..copy_len {
+                    if at >= out.len || d > at {
+                        return Err(PuffError.OutputFull)
+                    }
                     out[at] = out[at - d]
                     at += 1
                 }
@@ -257,29 +366,6 @@ struct Tables {
     dist: Huffman
 }
 
-fn fixed_tables() -> Result[Tables, PuffError] {
-    mut lengths := [FIX_LITLEN]CodeLen{}
-    for s in 0..144 {
-        lengths[s] = 8
-    }
-    for s in 144..256 {
-        lengths[s] = 9
-    }
-    for s in 256..280 {
-        lengths[s] = 7
-    }
-    for s in 280..FIX_LITLEN {
-        lengths[s] = 8
-    }
-    mut dlen := [MAX_DIST]CodeLen{}
-    for s in 0..MAX_DIST {
-        dlen[s] = 5
-    }
-    lit := build_huffman(lengths, FIX_LITLEN, PuffError.BadLitLenTable)?
-    dist := build_huffman(dlen, MAX_DIST, PuffError.BadDistTable)?
-    return Ok(Tables{ lit: lit, dist: dist })
-}
-
 fn dynamic_tables(mut r: BitReader) -> Result[Tables, PuffError] {
     nlen := r.bits(5)? + 257
     ndist := r.bits(5)? + 1
@@ -290,7 +376,11 @@ fn dynamic_tables(mut r: BitReader) -> Result[Tables, PuffError] {
 
     mut cl := [19]CodeLen{}
     for i in 0..ncode {
-        cl[int(CL_ORDER[i])] = u8(r.bits(3)?)
+        ord := int(CL_ORDER[i])
+        if ord >= 19 {
+            return Err(PuffError.BadCodeLengthTable)
+        }
+        cl[ord] = CodeLen(u8(r.bits(3)?))
     }
     clh := build_huffman(cl, 19, PuffError.BadCodeLengthTable)?
     if clh.incomplete {
@@ -301,13 +391,15 @@ fn dynamic_tables(mut r: BitReader) -> Result[Tables, PuffError] {
     mut lengths := [MAX_CODES]CodeLen{}
     mut i := 0
     for i < total {
-        assert(i >= 0)
+        if i < 0 {
+            return Err(PuffError.BadCodeLengthTable)
+        }
         sym := decode(mut r, clh)?
         if sym < 16 {
-            lengths[i] = u8(sym)
+            lengths[i] = CodeLen(u8(sym))
             i += 1
         } else {
-            mut rep_len := u8(0)
+            mut rep_len := CodeLen(0)
             mut run := 0
             switch sym {
                 case 16:
@@ -324,10 +416,11 @@ fn dynamic_tables(mut r: BitReader) -> Result[Tables, PuffError] {
             if run > total - i {
                 return Err(PuffError.RepeatOverflow)
             }
-            for _ in 0..run {
-                lengths[i] = rep_len
-                i += 1
+            end := i + run
+            for cur in i..end {
+                lengths[cur] = rep_len
             }
+            i = end
         }
     }
 
@@ -348,174 +441,181 @@ fn dynamic_tables(mut r: BitReader) -> Result[Tables, PuffError] {
     return Ok(Tables{ lit: lit, dist: dist })
 }
 
-// ---- Public entry point --------------------------------------------------
+// ---- Public entry point ---------------------------------------------------
 
-// Decompress raw DEFLATE stream `input` into `out`, returning bytes written.
 pub fn puff(mut out: []u8, input: []u8) -> Result[int in 0..=out.len, PuffError] {
-    with mut r := BitReader{ input: input, pos: 0, hold: 0, count: 0 } {
-        mut at := 0
-        mut last := 0
-        for last == 0 {
-            assert(at >= 0)
-            assert(at <= out.len)
-            last = r.bits(1)?
-            kind := r.bits(2)?
-            switch kind {
-                case 0:
-                    at = stored(mut r, mut out, at)?
-                case 1:
-                    t := fixed_tables()?
-                    at = codes(mut r, mut out, at, t.lit, t.dist)?
-                case 2:
-                    t := dynamic_tables(mut r)?
-                    at = codes(mut r, mut out, at, t.lit, t.dist)?
-                default:
-                    return Err(PuffError.InvalidBlockType)
-            }
+    mut r := BitReader.new(input)
+    mut at := 0
+    mut last := 0
+    for last == 0 {
+        if at < 0 || at > out.len {
+            return Err(PuffError.OutputFull)
         }
-        return Ok(at)
+        last = r.bits(1)?
+        kind := r.bits(2)?
+        switch kind {
+            case 0:
+                at = stored(mut r, mut out, at)?
+            case 1:
+                at = codes(mut r, mut out, at, FIXED_LIT, FIXED_DIST)?
+            case 2:
+                t := dynamic_tables(mut r)?
+                at = codes(mut r, mut out, at, t.lit, t.dist)?
+            default:
+                return Err(PuffError.InvalidBlockType)
+        }
+    }
+    if at < 0 || at > out.len {
+        return Err(PuffError.OutputFull)
+    }
+    return Ok(at)
+}
+
+// ---- Tests ----------------------------------------------------------------
+
+fn eq_bytes(got: []u8, want: []u8) -> bool {
+    return got == want
+}
+
+test "const fixed tables match canonical construction" {
+    with Alloc.none {
+        mut lengths := [FIX_LITLEN]CodeLen{}
+        for s in 0..144 {
+            lengths[s] = CodeLen(8)
+        }
+        for s in 144..256 {
+            lengths[s] = CodeLen(9)
+        }
+        for s in 256..280 {
+            lengths[s] = CodeLen(7)
+        }
+        for s in 280..FIX_LITLEN {
+            lengths[s] = CodeLen(8)
+        }
+        built_lit := build_huffman(lengths, FIX_LITLEN, PuffError.BadLitLenTable)?
+        assert(built_lit == FIXED_LIT)
+
+        mut dlen := [MAX_DIST]CodeLen{}
+        for s in 0..MAX_DIST {
+            dlen[s] = CodeLen(5)
+        }
+        built_dist := build_huffman(dlen, MAX_DIST, PuffError.BadDistTable)?
+        assert(built_dist == FIXED_DIST)
     }
 }
 
-test "stored blocks empty single and multi" {
-    mut out := [32]u8{}
+test "stored blocks empty single and multi under Alloc.none" {
+    with Alloc.none {
+        mut out := [32]u8{}
 
-    empty_stored := [u8(0x01), 0x00, 0x00, 0xff, 0xff]
-    n0 := puff(mut out, empty_stored)?
-    assert(n0 == 0)
+        empty_stored := [u8(0x01), 0x00, 0x00, 0xff, 0xff]
+        n0 := puff(mut out, empty_stored)?
+        assert(n0 == 0)
 
-    hello_stored := [u8(0x01), 0x05, 0x00, 0xfa, 0xff, 'H', 'e', 'l', 'l', 'o']
-    n1 := puff(mut out, hello_stored)?
-    assert(n1 == 5)
-    hello_exp := [u8('H'), 'e', 'l', 'l', 'o']
-    assert(out[0..5] == hello_exp[..])
+        hello_stored := [u8(0x01), 0x05, 0x00, 0xfa, 0xff, 'H', 'e', 'l', 'l', 'o']
+        n1 := puff(mut out, hello_stored)?
+        assert(n1 == 5 && eq_bytes(out[0..5], "Hello"))
 
-    multi := [u8(0x00), 0x02, 0x00, 0xfd, 0xff, 'H', 'i', 0x01, 0x01, 0x00, 0xfe, 0xff, '!']
-    n2 := puff(mut out, multi)?
-    assert(n2 == 3)
-    hi_exp := [u8('H'), 'i', '!']
-    assert(out[0..3] == hi_exp[..])
+        multi := [u8(0x00), 0x02, 0x00, 0xfd, 0xff, 'H', 'i', 0x01, 0x01, 0x00, 0xfe, 0xff, '!']
+        n2 := puff(mut out, multi)?
+        assert(n2 == 3 && eq_bytes(out[0..3], "Hi!"))
+    }
 }
 
 test "fixed blocks literals and overlapping rle copy" {
-    mut out := [64]u8{}
+    with Alloc.none {
+        mut out := [64]u8{}
 
-    // "Hello, world!" (Z_FIXED)
-    fixed_hello := [
-        u8(0xf3), 0x48, 0xcd, 0xc9, 0xc9, 0xd7, 0x51, 0x28,
-        0xcf, 0x2f, 0xca, 0x49, 0x51, 0x04, 0x00,
-    ]
-    n1 := puff(mut out, fixed_hello)?
-    assert(n1 == 13)
-    world_exp := [u8('H'), 'e', 'l', 'l', 'o', ',', ' ', 'w', 'o', 'r', 'l', 'd', '!']
-    assert(out[0..13] == world_exp[..])
+        fixed_hello := [
+            u8(0xf3), 0x48, 0xcd, 0xc9, 0xc9, 0xd7, 0x51, 0x28,
+            0xcf, 0x2f, 0xca, 0x49, 0x51, 0x04, 0x00,
+        ]
+        n1 := puff(mut out, fixed_hello)?
+        assert(n1 == 13 && eq_bytes(out[0..13], "Hello, world!"))
 
-    // "A" * 30 + "BC" * 6 (Z_FIXED, overlapping distance-1 and distance-2 copies)
-    fixed_rle := [u8(0x73), 0x74, 0xc4, 0x07, 0x9c, 0x9c, 0x11, 0x10, 0x00]
-    n2 := puff(mut out, fixed_rle)?
-    assert(n2 == 42)
-    for i in 0..30 {
-        assert(out[i] == 'A')
-    }
-    for k in 0..6 {
-        assert(out[30 + k * 2] == 'B')
-        assert(out[30 + k * 2 + 1] == 'C')
+        fixed_rle := [u8(0x73), 0x74, 0xc4, 0x07, 0x9c, 0x9c, 0x11, 0x10, 0x00]
+        n2 := puff(mut out, fixed_rle)?
+        assert(n2 == 42)
+        for i in 0..30 {
+            assert(out[i] == 'A')
+        }
+        for k in 0..6 {
+            assert(out[30 + k * 2] == 'B')
+            assert(out[30 + k * 2 + 1] == 'C')
+        }
     }
 }
 
 test "dynamic block huffman decoding" {
-    // "aaaabbbccd" * 20 (200 bytes, btype=2)
-    dyn := [
-        u8(0x05), 0xc1, 0x01, 0x01, 0x00, 0x00, 0x08, 0xc3, 0xa0, 0xac, 0xec, 0xf6, 0xcf,
-        0x20, 0x40, 0xb5, 0x1d, 0x54, 0xdb, 0x41, 0xb5, 0x1d, 0x54, 0xdb, 0x41, 0xb5, 0x1d,
-        0x54, 0xdb, 0x41, 0xb5, 0x1d, 0x54, 0xdb, 0x41, 0xb5, 0x1d, 0x54, 0xdb, 0x41, 0xb5,
-        0x1d, 0x54, 0xdb, 0x41, 0xb5, 0x1d, 0x54, 0xdb, 0x41, 0xb5, 0x1d, 0x54, 0xdb, 0x41,
-        0xb5, 0x1d, 0x54, 0xdb, 0x41, 0xb5, 0x1d, 0x54, 0xdb, 0x3d,
-    ]
-    mut out := [256]u8{}
-    n := puff(mut out, dyn)?
-    assert(n == 200)
-    pat := [u8('a'), 'a', 'a', 'a', 'b', 'b', 'b', 'c', 'c', 'd']
-    for rep in 0..20 {
-        for j in 0..10 {
-            assert(out[rep * 10 + j] == pat[j])
+    with Alloc.none {
+        dyn := [
+            u8(0x05), 0xc1, 0x01, 0x01, 0x00, 0x00, 0x08, 0xc3, 0xa0, 0xac, 0xec, 0xf6, 0xcf,
+            0x20, 0x40, 0xb5, 0x1d, 0x54, 0xdb, 0x41, 0xb5, 0x1d, 0x54, 0xdb, 0x41, 0xb5, 0x1d,
+            0x54, 0xdb, 0x41, 0xb5, 0x1d, 0x54, 0xdb, 0x41, 0xb5, 0x1d, 0x54, 0xdb, 0x41, 0xb5,
+            0x1d, 0x54, 0xdb, 0x41, 0xb5, 0x1d, 0x54, 0xdb, 0x41, 0xb5, 0x1d, 0x54, 0xdb, 0x41,
+            0xb5, 0x1d, 0x54, 0xdb, 0x41, 0xb5, 0x1d, 0x54, 0xdb, 0x3d,
+        ]
+        mut out := [256]u8{}
+        n := puff(mut out, dyn)?
+        assert(n == 200)
+        for rep in 0..20 {
+            assert(eq_bytes(out[rep * 10..rep * 10 + 10], "aaaabbbccd"))
         }
-    }
 
-    // Dynamic block with RLE 16/17/18, single-symbol distance table, and overlapping LZ77 copies
-    dyn_rle := [
-        u8(0x0d), 0xc0, 0x37, 0x01, 0x00, 0x00, 0x00, 0xc3, 0x20, 0x6d,
-        0x1d, 0xf1, 0x6f, 0xe7, 0x6d, 0xd1, 0x39, 0xe5, 0x06,
-    ]
-    n2 := puff(mut out, dyn_rle)?
-    assert(n2 == 11)
-    exp2 := [u8('A'), 'A', 'A', 'A', 'B', 'C', 'D', 'E', 'E', 'E', 'E']
-    assert(out[0..11] == exp2[..])
+        dyn_rle := [
+            u8(0x0d), 0xc0, 0x37, 0x01, 0x00, 0x00, 0x00, 0xc3, 0x20, 0x6d,
+            0x1d, 0xf1, 0x6f, 0xe7, 0x6d, 0xd1, 0x39, 0xe5, 0x06,
+        ]
+        n2 := puff(mut out, dyn_rle)?
+        assert(n2 == 11 && eq_bytes(out[0..11], "AAAABCDEEEE"))
+    }
 }
 
 test "invalid deflate streams return errors without trapping" {
-    mut out := [16]u8{}
+    with Alloc.none {
+        mut out := [16]u8{}
 
-    // Empty input -> OutOfInput
-    empty_in := [u8(0)]
-    switch puff(mut out, empty_in[0..0]) {
-        case Err(PuffError.OutOfInput):
-        default: panic("expected OutOfInput")
-    }
-
-    // Invalid block type 3 -> InvalidBlockType
-    switch puff(mut out, [u8(0x07)]) {
-        case Err(PuffError.InvalidBlockType):
-        default: panic("expected InvalidBlockType")
-    }
-
-    // Bad stored NLEN -> BadStoredLength
-    switch puff(mut out, [u8(0x01), 0x05, 0x00, 0x00, 0x00]) {
-        case Err(PuffError.BadStoredLength):
-        default: panic("expected BadStoredLength")
-    }
-
-    // Output buffer too small -> OutputFull
-    mut tiny := [2]u8{}
-    hello_stored := [u8(0x01), 0x05, 0x00, 0xfa, 0xff, 'H', 'e', 'l', 'l', 'o']
-    switch puff(mut tiny, hello_stored) {
-        case Err(PuffError.OutputFull):
-        default: panic("expected OutputFull")
-    }
-
-    // Dynamic block with nlen = 287 (> 286) -> BadDynamicCounts
-    switch puff(mut out, [u8(0xf5), 0x00, 0x00]) {
-        case Err(PuffError.BadDynamicCounts):
-        default: panic("expected BadDynamicCounts")
-    }
-
-    // Dynamic block with incomplete code-length table -> BadCodeLengthTable
-    switch puff(mut out, [u8(0x05), 0x00, 0x02, 0x00]) {
-        case Err(PuffError.BadCodeLengthTable):
-        default: panic("expected BadCodeLengthTable")
-    }
-
-    // Dynamic block with RLE 16 at index 0 -> RepeatNoPrev
-    switch puff(mut out, [u8(0x05), 0x00, 0x12, 0x00]) {
-        case Err(PuffError.RepeatNoPrev):
-        default: panic("expected RepeatNoPrev")
-    }
-
-    // Dynamic block with missing end-of-block symbol -> MissingEndOfBlock
-    switch puff(mut out, [u8(0x05), 0x00, 0x90, 0xe0, 0x7f, 0x1b]) {
-        case Err(PuffError.MissingEndOfBlock):
-        default: panic("expected MissingEndOfBlock")
-    }
-
-    // Fixed block with distance too far back -> DistanceTooFar
-    switch puff(mut out, [u8(0x03), 0x02]) {
-        case Err(PuffError.DistanceTooFar):
-        default: panic("expected DistanceTooFar")
-    }
-
-    // Fixed block with invalid symbol 286 -> InvalidCode
-    switch puff(mut out, [u8(0x1b), 0x03]) {
-        case Err(PuffError.InvalidCode):
-        default: panic("expected InvalidCode")
+        switch puff(mut out, []) {
+            case Err(PuffError.OutOfInput):
+            default: panic("expected OutOfInput")
+        }
+        switch puff(mut out, [u8(0x07)]) {
+            case Err(PuffError.InvalidBlockType):
+            default: panic("expected InvalidBlockType")
+        }
+        switch puff(mut out, [u8(0x01), 0x05, 0x00, 0x00, 0x00]) {
+            case Err(PuffError.BadStoredLength):
+            default: panic("expected BadStoredLength")
+        }
+        mut tiny := [2]u8{}
+        hello_stored := [u8(0x01), 0x05, 0x00, 0xfa, 0xff, 'H', 'e', 'l', 'l', 'o']
+        switch puff(mut tiny, hello_stored) {
+            case Err(PuffError.OutputFull):
+            default: panic("expected OutputFull")
+        }
+        switch puff(mut out, [u8(0xf5), 0x00, 0x00]) {
+            case Err(PuffError.BadDynamicCounts):
+            default: panic("expected BadDynamicCounts")
+        }
+        switch puff(mut out, [u8(0x05), 0x00, 0x02, 0x00]) {
+            case Err(PuffError.BadCodeLengthTable):
+            default: panic("expected BadCodeLengthTable")
+        }
+        switch puff(mut out, [u8(0x05), 0x00, 0x12, 0x00]) {
+            case Err(PuffError.RepeatNoPrev):
+            default: panic("expected RepeatNoPrev")
+        }
+        switch puff(mut out, [u8(0x05), 0x00, 0x90, 0xe0, 0x7f, 0x1b]) {
+            case Err(PuffError.MissingEndOfBlock):
+            default: panic("expected MissingEndOfBlock")
+        }
+        switch puff(mut out, [u8(0x03), 0x02]) {
+            case Err(PuffError.DistanceTooFar):
+            default: panic("expected DistanceTooFar")
+        }
+        switch puff(mut out, [u8(0x1b), 0x03]) {
+            case Err(PuffError.InvalidCode):
+            default: panic("expected InvalidCode")
+        }
     }
 }

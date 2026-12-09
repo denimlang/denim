@@ -1,0 +1,12 @@
+// spec: TYP-10, CAP-05
+// error-line: 9
+// error-contains: `clone_in` only takes `mem.heap`
+use std.mem
+struct Bag { xs: [..]int }
+fn main() {
+    mut arena := mem.Arena.new(4096)
+    r := ref Bag{ xs: list(1, 2, 3) }
+    saved := r.clone_in(arena)
+    arena.reset()
+    print("{saved.xs[0]}")
+}

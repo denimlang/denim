@@ -1,0 +1,68 @@
+// K3(d): struct and top rules written as pure element-wise `forall` functions are used as facts.
+// expect: 42 1
+
+const MAX_BITS = 15
+const MAX_SYM = 288
+
+struct Huffman {
+    count: [MAX_BITS + 1]u16
+    offs: [MAX_BITS + 1]int
+    symbol: [MAX_SYM]u16
+    n: int in 0..=MAX_SYM
+    assert(fits(count, offs, n))
+}
+
+fn fits(count: []u16, offs: []int, n: int in 0..=MAX_SYM) -> bool {
+    if count.len < MAX_BITS + 1 || offs.len < count.len {
+        return false
+    }
+    for len in 0..count.len {
+        if offs[len] < 0 || int(count[len]) > n - offs[len] {
+            return false
+        }
+    }
+    return true
+}
+
+fn decode_slot(h: Huffman, len: int in 1..=MAX_BITS, delta: int >= 0) -> u16 {
+    cnt := int(h.count[len])
+    if delta < cnt {
+        return h.symbol[h.offs[len] + delta]
+    }
+    return 0
+}
+
+struct Node {
+    parent: int >= -1
+}
+
+fn parents_before(nodes: []Node) -> bool {
+    for i in 0..nodes.len {
+        if nodes[i].parent >= i {
+            return false
+        }
+    }
+    return true
+}
+
+fn parent_of(nodes: []Node, i: int in 0..nodes.len) -> int {
+    assert(parents_before(nodes))
+    p := nodes[i].parent
+    assert(p < i)
+    return p
+}
+
+fn main() {
+    mut count := [MAX_BITS + 1]u16{}
+    mut offs := [MAX_BITS + 1]int{}
+    mut symbol := [MAX_SYM]u16{}
+    count[1] = 2
+    offs[1] = 0
+    symbol[1] = 42
+    h := Huffman{ count: count, offs: offs, symbol: symbol, n: 2 }
+    sym := decode_slot(h, 1, 1)
+
+    nodes := [Node{ parent: -1 }, Node{ parent: 0 }, Node{ parent: 1 }]
+    p := parent_of(nodes, 2)
+    print("{int(sym)} {p}")
+}

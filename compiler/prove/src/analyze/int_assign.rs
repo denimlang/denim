@@ -7,14 +7,14 @@ use proto_mir::{
 };
 use proto_sema::IntKind;
 
-use crate::check::{eval_operand, match_midpoint_add};
+use crate::check::{eval_operand, match_midpoint_add, match_sub_bounded_add};
 use crate::domain::{
     AbsState, CoreState, ExprDef, FnEnv, Interval, PayloadVariant, PlaceBaseKey, PlaceKey, Sym,
     SymLeaf, VariantFacts, VariantState,
 };
 
 use super::aggregate::{collect_payload_diffs, transfer_aggregate_assign};
-use super::branch::compute_bool_facts;
+use super::branch::{compute_bool_facts, resolve_non_temp_alias};
 use super::transfer::{invalidate_aliases_only, invalidate_write};
 
 pub(super) fn transfer_assign(
@@ -74,6 +74,8 @@ fn transfer_int_assign(
         return;
     }
 
+    let shifted_lin = compute_in_place_lin_shift(state, &dest_sym, dest_k, rvalue, env);
+
     let dest_is_temp_alias = dest_pk.fields.is_empty()
         && matches!(dest_pk.base, PlaceBaseKey::Local(id) if env.func.locals[id].is_temp)
         && matches!(
@@ -123,7 +125,53 @@ fn transfer_int_assign(
         *state = AbsState::Bottom;
         return;
     }
+    if !shifted_lin.is_empty()
+        && let AbsState::Live { core, .. } = state
+    {
+        for (terms, rhs) in shifted_lin {
+            core.add_lin_bound(terms, rhs);
+        }
+        if !core.derive_from_lin_bounds(env) {
+            *state = AbsState::Bottom;
+            return;
+        }
+    }
     bridge_read_payload_sibling(state, dest_pk, dest_sym, rvalue, env);
+}
+
+/// Preserves `lin_bounds` across non-wrapping `x = x + y` / `x = x - y` when `y` has a bounded
+/// interval (e.g. `a += data[k]` with `data[k] in 0..=255`).
+fn compute_in_place_lin_shift(
+    state: &AbsState,
+    dest_sym: &Sym,
+    dest_k: IntKind,
+    rvalue: &Rvalue,
+    env: &FnEnv<'_>,
+) -> Vec<(Vec<(Sym, i128)>, i128)> {
+    if dest_k.is_wrapping() {
+        return Vec::new();
+    }
+    let AbsState::Live { core, .. } = state else {
+        return Vec::new();
+    };
+    if core.lin_bounds.is_empty() {
+        return Vec::new();
+    }
+    let Rvalue::Binary { op, lhs, rhs, .. } = rvalue else {
+        return Vec::new();
+    };
+    if !matches!(op, BinaryOp::Add | BinaryOp::Sub) {
+        return Vec::new();
+    }
+    let a = eval_operand(core, lhs, env);
+    let b = eval_operand(core, rhs, env);
+    let delta_iv = match op {
+        BinaryOp::Add if a.sym.as_ref() == Some(dest_sym) => b.iv,
+        BinaryOp::Add if b.sym.as_ref() == Some(dest_sym) => a.iv,
+        BinaryOp::Sub if a.sym.as_ref() == Some(dest_sym) => b.iv.neg(),
+        _ => return Vec::new(),
+    };
+    core.shifted_lin_bounds_for_add(dest_sym, delta_iv)
 }
 
 /// Fast path for in-place affine updates `x = x + c` or `x = x - c`.
@@ -146,29 +194,39 @@ fn try_in_place_affine_shift(
     };
     let a = eval_operand(core, lhs, env);
     let b = eval_operand(core, rhs, env);
-    let self_delta = match op {
-        BinaryOp::Add if a.sym.as_ref() == Some(dest_sym) => b.iv.as_exact(),
-        BinaryOp::Add if b.sym.as_ref() == Some(dest_sym) => a.iv.as_exact(),
-        BinaryOp::Sub if a.sym.as_ref() == Some(dest_sym) => {
-            b.iv.as_exact().and_then(i128::checked_neg)
-        }
+    let self_delta_iv = match op {
+        BinaryOp::Add if a.sym.as_ref() == Some(dest_sym) => Some(b.iv),
+        BinaryOp::Add if b.sym.as_ref() == Some(dest_sym) => Some(a.iv),
+        BinaryOp::Sub if a.sym.as_ref() == Some(dest_sym) => Some(b.iv.neg()),
         _ => None,
     };
-    let Some(delta) = self_delta else {
+    let Some(delta_iv) = self_delta_iv else {
         return false;
     };
-    let safe_non_wrap = if !dest_k.is_wrapping() {
-        true
-    } else {
-        let shifted = core.interval_of(dest_sym, env).add(Interval::exact(delta));
-        shifted.lo.is_some_and(|l| l >= 0) && shifted.hi.is_some_and(|h| h <= dest_k.max_value())
-    };
-    if !safe_non_wrap {
+    if let Some(delta) = delta_iv.as_exact() {
+        let safe_non_wrap = if !dest_k.is_wrapping() {
+            true
+        } else {
+            let shifted = core.interval_of(dest_sym, env).add(Interval::exact(delta));
+            shifted.lo.is_some_and(|l| l >= 0)
+                && shifted.hi.is_some_and(|h| h <= dest_k.max_value())
+        };
+        if !safe_non_wrap {
+            return false;
+        }
+        invalidate_aliases_only(state, dest_pk, env);
+        if let AbsState::Live { core, .. } = state {
+            core.shift_sym_in_place(dest_sym, delta, env);
+        }
+        return true;
+    }
+    if dest_k.is_wrapping() {
         return false;
     }
     invalidate_aliases_only(state, dest_pk, env);
     if let AbsState::Live { core, .. } = state {
-        core.shift_sym_in_place(dest_sym, delta, env);
+        core.shift_sym_by_interval(dest_sym, delta_iv, env);
+        let _ = core.derive_from_lin_bounds(env);
     }
     true
 }
@@ -229,7 +287,10 @@ fn apply_computed_int(
         && let Some((src_sym, offset)) = computed.eq_offset
         && &src_sym != dest_sym
     {
-        ok &= core.add_eq_offset(dest_sym.clone(), src_sym, offset, env);
+        ok &= core.add_eq_offset(dest_sym.clone(), src_sym.clone(), offset, env);
+        if ok && offset == 0 {
+            copy_sum_bounds_alias(core, &src_sym, dest_sym);
+        }
     }
     for (other_sym, bound) in computed.upper_diffs {
         if ok && &other_sym != dest_sym {
@@ -256,7 +317,55 @@ fn apply_computed_int(
     if ok && let Some(def) = computed.expr_def {
         core.expr_defs.insert(dest_sym.clone(), def);
     }
+    if ok {
+        for (terms, rhs) in computed.lin_bounds {
+            core.add_lin_bound(terms, rhs);
+        }
+        record_sub_expr_sum_bounds(core, dest_sym, env);
+        ok &= core.derive_from_lin_bounds(env);
+    }
     ok
+}
+
+/// Copies `sum_bounds` from `src_sym` to `dest_sym` when `dest_sym == src_sym` (e.g.
+/// `n := _t_if` after `if rem < 5552 then rem else 5552`).
+fn copy_sum_bounds_alias(core: &mut CoreState, src_sym: &Sym, dest_sym: &Sym) {
+    if core.sum_bounds.is_empty() {
+        return;
+    }
+    let mut additions = Vec::new();
+    for ((a, b, c), &bound) in &core.sum_bounds {
+        if a == src_sym && b != dest_sym && c != dest_sym {
+            additions.push((dest_sym.clone(), b.clone(), c.clone(), bound));
+        } else if b == src_sym && a != dest_sym && c != dest_sym {
+            additions.push((a.clone(), dest_sym.clone(), c.clone(), bound));
+        } else if c == src_sym && a != dest_sym && b != dest_sym {
+            additions.push((a.clone(), b.clone(), dest_sym.clone(), bound));
+        }
+    }
+    for (a, b, c, bound) in additions {
+        core.add_sum_bound(a, b, c, bound);
+    }
+}
+
+/// Propagates `sum_bounds` when a local (including a branch-join temp) is assigned a value
+/// bounded by a tracked subtraction `rem == x - y` (e.g. `n := if rem < 5552 then rem else 5552`).
+fn record_sub_expr_sum_bounds(core: &mut CoreState, dest_sym: &Sym, env: &FnEnv<'_>) {
+    let mut additions = Vec::new();
+    for (rem_sym, def) in &core.expr_defs {
+        let ExprDef::Sub(x, y) = def else {
+            continue;
+        };
+        if rem_sym == dest_sym || x == dest_sym || y == dest_sym {
+            continue;
+        }
+        if let Some(d) = core.diff_bound(dest_sym, rem_sym, env) {
+            additions.push((dest_sym.clone(), y.clone(), x.clone(), d));
+        }
+    }
+    for (a, b, c, d) in additions {
+        core.add_sum_bound(a, b, c, d);
+    }
 }
 
 /// Bridges multi-field enum payload unpacking (e.g. `case Span.Range(a, b):`):
@@ -305,6 +414,8 @@ struct ComputedInt {
     lower_diffs: Vec<(Sym, i128)>,
     /// `dest != c`
     neq_consts: Vec<i128>,
+    /// Extra sparse linear bounds to record after invalidating `dest`.
+    lin_bounds: Vec<(Vec<(Sym, i128)>, i128)>,
     expr_def: Option<ExprDef>,
 }
 
@@ -495,24 +606,7 @@ fn compute_int_binary(
     match op {
         BinaryOp::Add => compute_int_add(core, dest_sym, dest_k, &a, &b, env),
         BinaryOp::Sub => compute_int_sub(core, dest_sym, dest_k, &a, &b, env),
-        BinaryOp::Mul => {
-            // Gap 4 (M5d): linear certify tracks `a * b` only when one side is a compile-time constant.
-            if !is_const_int_op(lhs, env) && !is_const_int_op(rhs, env) {
-                return ComputedInt::top();
-            }
-            let math_iv = a.iv.mul(b.iv);
-            if dest_k.is_wrapping()
-                && !(math_iv.lo.is_some_and(|l| l >= 0)
-                    && math_iv.hi.is_some_and(|h| h <= dest_k.max_value()))
-            {
-                return if let (Some(x), Some(y)) = (a.iv.as_exact(), b.iv.as_exact()) {
-                    ComputedInt::from_iv(Interval::exact(dest_k.wrap_value(x.wrapping_mul(y))))
-                } else {
-                    ComputedInt::from_iv(Interval::from_int_kind(dest_k))
-                };
-            }
-            ComputedInt::from_iv(math_iv)
-        }
+        BinaryOp::Mul => compute_int_mul(core, dest_sym, dest_k, lhs, rhs, env),
         BinaryOp::Div => {
             let iv = a.iv.div_trunc(b.iv);
             let mut out = ComputedInt::from_iv(iv);
@@ -547,6 +641,78 @@ fn compute_int_binary(
         }
         _ => ComputedInt::top(),
     }
+}
+
+fn compute_int_mul(
+    core: &CoreState,
+    dest_sym: &Sym,
+    dest_k: IntKind,
+    lhs: &Operand,
+    rhs: &Operand,
+    env: &FnEnv<'_>,
+) -> ComputedInt {
+    // Gap 4 (M5d): linear certify tracks `a * b` only when one side is a compile-time constant.
+    if !is_const_int_op(lhs, env) && !is_const_int_op(rhs, env) {
+        return ComputedInt::top();
+    }
+    let a = eval_operand(core, lhs, env);
+    let b = eval_operand(core, rhs, env);
+    let math_iv = a.iv.mul(b.iv);
+    if dest_k.is_wrapping()
+        && !(math_iv.lo.is_some_and(|l| l >= 0)
+            && math_iv.hi.is_some_and(|h| h <= dest_k.max_value()))
+    {
+        return if let (Some(x), Some(y)) = (a.iv.as_exact(), b.iv.as_exact()) {
+            ComputedInt::from_iv(Interval::exact(dest_k.wrap_value(x.wrapping_mul(y))))
+        } else {
+            ComputedInt::from_iv(Interval::from_int_kind(dest_k))
+        };
+    }
+    let mut out = ComputedInt::from_iv(math_iv);
+    if dest_k.is_wrapping() {
+        return out;
+    }
+    let scaled_sym = if is_const_int_op(rhs, env) {
+        a.sym.as_ref().zip(b.iv.as_exact())
+    } else if is_const_int_op(lhs, env) {
+        b.sym.as_ref().zip(a.iv.as_exact())
+    } else {
+        None
+    };
+    if let Some((src, k)) = scaled_sym
+        && k > 0
+    {
+        if src == dest_sym {
+            // In-place `code = code * k`: any `y - k * code_old <= d` becomes `y - code_new <= d`.
+            for (terms, &d) in &core.lin_bounds {
+                if let [(s1, c1), (s2, c2)] = terms.as_slice() {
+                    if s2 == src && *c2 == -k && *c1 == 1 && s1 != dest_sym {
+                        out.lower_diffs.push((s1.clone(), d));
+                    } else if s1 == src && *c1 == -k && *c2 == 1 && s2 != dest_sym {
+                        out.lower_diffs.push((s2.clone(), d));
+                    } else if s2 == src && *c2 == k && *c1 == -1 && s1 != dest_sym {
+                        out.upper_diffs.push((s1.clone(), d));
+                    } else if s1 == src && *c1 == k && *c2 == -1 && s2 != dest_sym {
+                        out.upper_diffs.push((s2.clone(), d));
+                    }
+                }
+            }
+        } else {
+            // `first = t1 * k`: propagate `t1 - y <= d` (non-temp `y`) into `first - k*y <= k*d`.
+            for ((u, v), &d) in &core.diffs {
+                if u == src
+                    && v != dest_sym
+                    && v.base_local_id()
+                        .is_some_and(|lid| !env.func.locals[lid.0].is_temp)
+                    && let Some(kd) = k.checked_mul(d)
+                {
+                    out.lin_bounds
+                        .push((vec![(dest_sym.clone(), 1), (v.clone(), -k)], kd));
+                }
+            }
+        }
+    }
+    out
 }
 
 fn is_const_int_op(op: &Operand, env: &FnEnv<'_>) -> bool {
@@ -595,6 +761,33 @@ fn compute_int_add(
         out.upper_diffs
             .push((hi_s, if strict_upper { -1 } else { 0 }));
     }
+    if let Some((hi_s, c)) = match_sub_bounded_add(core, a, b, env) {
+        out.upper_diffs.push((hi_s, c));
+    }
+    if let (Some(sa), Some(blo)) = (a.sym.as_ref(), b.iv.lo)
+        && sa != dest_sym
+        && blo >= 0
+        && let Some(neg_blo) = blo.checked_neg()
+    {
+        out.lower_diffs.push((sa.clone(), neg_blo));
+    }
+    if let (Some(sa), Some(bhi)) = (a.sym.as_ref(), b.iv.hi)
+        && sa != dest_sym
+    {
+        out.upper_diffs.push((sa.clone(), bhi));
+    }
+    if let (Some(sb), Some(alo)) = (b.sym.as_ref(), a.iv.lo)
+        && sb != dest_sym
+        && alo >= 0
+        && let Some(neg_alo) = alo.checked_neg()
+    {
+        out.lower_diffs.push((sb.clone(), neg_alo));
+    }
+    if let (Some(sb), Some(ahi)) = (b.sym.as_ref(), a.iv.hi)
+        && sb != dest_sym
+    {
+        out.upper_diffs.push((sb.clone(), ahi));
+    }
     out
 }
 
@@ -637,7 +830,44 @@ fn compute_int_sub(
                 out.iv = out.iv.and_then(|iv| iv.intersect(Interval::at_least(d_lo)));
             }
             if sa != dest_sym && sb != dest_sym {
-                out.expr_def = Some(ExprDef::Sub(sa.clone(), sb.clone()));
+                let ca = resolve_non_temp_alias(core, sa, env);
+                let cb = resolve_non_temp_alias(core, sb, env);
+                out.expr_def = Some(ExprDef::Sub(ca, cb));
+                // Query existing linear bounds relating `sa - sb` to any saved measure `m`:
+                // `sa - sb - m <= d`  =>  `dest - m <= d`.
+                for (terms, &d) in &core.lin_bounds {
+                    if terms.len() == 3 {
+                        let ca = terms.iter().find(|(s, _)| s == sa).map(|(_, c)| *c);
+                        let cb = terms.iter().find(|(s, _)| s == sb).map(|(_, c)| *c);
+                        let other = terms.iter().find(|(s, _)| s != sa && s != sb);
+                        if let (Some(1), Some(-1), Some((m, -1))) = (ca, cb, other)
+                            && m != dest_sym
+                        {
+                            out.upper_diffs.push((m.clone(), d));
+                        } else if let (Some(-1), Some(1), Some((m, 1))) = (ca, cb, other)
+                            && m != dest_sym
+                        {
+                            out.lower_diffs.push((m.clone(), d));
+                        }
+                    }
+                }
+                // Record exact `dest == sa - sb` in `lin_bounds` for non-temp locals and ghost
+                // measures (`m := need - count`, `size := hi - lo`, synthetic `_tm*`) so
+                // `shift_sym_in_place` preserves the relation after `count += 8` or `lo += 1`.
+                let dest_tracks_sub = dest_sym.base_local_id().is_some_and(|lid| {
+                    let loc = &env.func.locals[lid.0];
+                    !loc.is_temp || loc.is_ghost
+                });
+                if dest_tracks_sub && !dest_k.is_wrapping() {
+                    out.lin_bounds.push((
+                        vec![(dest_sym.clone(), 1), (sa.clone(), -1), (sb.clone(), 1)],
+                        0,
+                    ));
+                    out.lin_bounds.push((
+                        vec![(dest_sym.clone(), -1), (sa.clone(), 1), (sb.clone(), -1)],
+                        0,
+                    ));
+                }
             }
         }
     }
@@ -660,31 +890,7 @@ fn compute_int_bitwise_shift(
     rhs_is_const: bool,
 ) -> ComputedInt {
     match op {
-        BinaryOp::BitAnd => {
-            if let (Some(x), Some(y)) = (a.iv.as_exact(), b.iv.as_exact()) {
-                return ComputedInt::from_iv(Interval::exact(x & y));
-            }
-            let mut iv = Interval::TOP;
-            if let Some(m) = a.iv.as_exact()
-                && m >= 0
-            {
-                iv = iv.intersect(Interval::range(0, m)).unwrap_or(iv);
-            }
-            if let Some(m) = b.iv.as_exact()
-                && m >= 0
-            {
-                iv = iv.intersect(Interval::range(0, m)).unwrap_or(iv);
-            }
-            if a.iv.lo.is_some_and(|l| l >= 0) && b.iv.lo.is_some_and(|l| l >= 0) {
-                let hi = match (a.iv.hi, b.iv.hi) {
-                    (Some(x), Some(y)) => Some(x.min(y)),
-                    (Some(x), None) | (None, Some(x)) => Some(x),
-                    (None, None) => None,
-                };
-                iv = iv.intersect(Interval { lo: Some(0), hi }).unwrap_or(iv);
-            }
-            ComputedInt::from_iv(iv)
-        }
+        BinaryOp::BitAnd => compute_int_bitand(a, b),
         BinaryOp::BitOr => {
             if let (Some(x), Some(y)) = (a.iv.as_exact(), b.iv.as_exact()) {
                 ComputedInt::from_iv(Interval::exact(x | y))
@@ -703,54 +909,117 @@ fn compute_int_bitwise_shift(
                 ComputedInt::top()
             }
         }
-        BinaryOp::Shr => {
-            if a.iv.lo.is_some_and(|l| l >= 0) && b.iv.lo.is_some_and(|l| l >= 0) {
-                let lo = match (a.iv.lo, b.iv.hi) {
-                    (Some(al), Some(bh)) if bh < 127 => Some(al >> (bh as u32)),
-                    _ => Some(0),
-                };
-                let hi = match (a.iv.hi, b.iv.lo) {
-                    (Some(ah), Some(bl)) if bl < 127 => Some(ah >> (bl as u32)),
-                    (Some(ah), None) => Some(ah),
-                    _ => None,
-                };
-                ComputedInt::from_iv(Interval { lo, hi })
-            } else {
-                ComputedInt::top()
-            }
-        }
-        BinaryOp::Shl => {
-            // Gap 4 (M5d): linear certify only models `a << k` for compile-time constant `k`.
-            if !rhs_is_const {
-                return ComputedInt::top();
-            }
-            if let (Some(al), Some(ah), Some(bl), Some(bh)) = (a.iv.lo, a.iv.hi, b.iv.lo, b.iv.hi)
-                && bl >= 0
-                && bh < i128::from(dest_k.bit_width())
-            {
-                let pow_lo = 1_i128 << (bl as u32);
-                let pow_hi = 1_i128 << (bh as u32);
-                let min_v = if al < 0 {
-                    al.checked_mul(pow_hi)
-                } else {
-                    al.checked_mul(pow_lo)
-                };
-                let max_v = if ah >= 0 {
-                    ah.checked_mul(pow_hi)
-                } else {
-                    ah.checked_mul(pow_lo)
-                };
-                if let (Some(lo), Some(hi)) = (min_v, max_v) {
-                    if !dest_k.is_wrapping() || (lo >= 0 && hi <= dest_k.max_value()) {
-                        return ComputedInt::from_iv(Interval::range(lo, hi));
-                    }
-                    if lo == hi {
-                        return ComputedInt::from_iv(Interval::exact(dest_k.wrap_value(lo)));
-                    }
-                }
-            }
-            ComputedInt::top()
-        }
+        BinaryOp::Shr => compute_int_shr(a, b, rhs_is_const),
+        BinaryOp::Shl => compute_int_shl(dest_k, a, b, rhs_is_const),
         _ => ComputedInt::top(),
     }
+}
+
+fn compute_int_bitand(a: &crate::check::OperandVal, b: &crate::check::OperandVal) -> ComputedInt {
+    if let (Some(x), Some(y)) = (a.iv.as_exact(), b.iv.as_exact()) {
+        return ComputedInt::from_iv(Interval::exact(x & y));
+    }
+    let mut iv = Interval::TOP;
+    let mut upper_diffs = Vec::new();
+    if a.iv.lo.is_some_and(|l| l >= 0) {
+        iv = iv
+            .intersect(Interval {
+                lo: Some(0),
+                hi: a.iv.hi,
+            })
+            .unwrap_or(iv);
+        if let Some(sa) = &a.sym {
+            upper_diffs.push((sa.clone(), 0));
+        }
+    }
+    if b.iv.lo.is_some_and(|l| l >= 0) {
+        iv = iv
+            .intersect(Interval {
+                lo: Some(0),
+                hi: b.iv.hi,
+            })
+            .unwrap_or(iv);
+        if let Some(sb) = &b.sym {
+            upper_diffs.push((sb.clone(), 0));
+        }
+    }
+    ComputedInt {
+        iv: Some(iv),
+        upper_diffs,
+        ..ComputedInt::default()
+    }
+}
+
+fn compute_int_shr(
+    a: &crate::check::OperandVal,
+    b: &crate::check::OperandVal,
+    rhs_is_const: bool,
+) -> ComputedInt {
+    if !(a.iv.lo.is_some_and(|l| l >= 0) && b.iv.lo.is_some_and(|l| l >= 0)) {
+        return ComputedInt::top();
+    }
+    let (lo, hi) = if rhs_is_const {
+        let lo = match (a.iv.lo, b.iv.hi) {
+            (Some(al), Some(bh)) if bh < 126 => Some(al >> (bh as u32)),
+            _ => Some(0),
+        };
+        let hi = match (a.iv.hi, b.iv.lo) {
+            (Some(ah), Some(bl)) if bl < 126 => Some(ah >> (bl as u32)),
+            (Some(ah), None) => Some(ah),
+            _ => None,
+        };
+        (lo, hi)
+    } else {
+        (Some(0), a.iv.hi)
+    };
+    let mut upper_diffs = Vec::new();
+    if let Some(sa) = &a.sym {
+        upper_diffs.push((sa.clone(), 0));
+    }
+    ComputedInt {
+        iv: Some(Interval { lo, hi }),
+        upper_diffs,
+        ..ComputedInt::default()
+    }
+}
+
+fn compute_int_shl(
+    dest_k: IntKind,
+    a: &crate::check::OperandVal,
+    b: &crate::check::OperandVal,
+    rhs_is_const: bool,
+) -> ComputedInt {
+    if let (Some(al), Some(ah), Some(bl), Some(bh)) = (a.iv.lo, a.iv.hi, b.iv.lo, b.iv.hi)
+        && bl >= 0
+        && bh < i128::from(dest_k.bit_width())
+    {
+        let pow_hi = 1_i128 << (bh as u32);
+        if rhs_is_const {
+            let pow_lo = 1_i128 << (bl as u32);
+            let min_v = if al < 0 {
+                al.checked_mul(pow_hi)
+            } else {
+                al.checked_mul(pow_lo)
+            };
+            let max_v = if ah >= 0 {
+                ah.checked_mul(pow_hi)
+            } else {
+                ah.checked_mul(pow_lo)
+            };
+            if let (Some(lo), Some(hi)) = (min_v, max_v) {
+                if !dest_k.is_wrapping() || (lo >= 0 && hi <= dest_k.max_value()) {
+                    return ComputedInt::from_iv(Interval::range(lo, hi));
+                }
+                if lo == hi {
+                    return ComputedInt::from_iv(Interval::exact(dest_k.wrap_value(lo)));
+                }
+            }
+        } else if al >= 0
+            && let Some(hi) = ah.checked_mul(pow_hi)
+            && (!dest_k.is_wrapping() || hi <= dest_k.max_value())
+        {
+            return ComputedInt::from_iv(Interval::range(al, hi));
+        }
+    }
+    ComputedInt::top()
 }

@@ -1,42 +1,28 @@
-//! Proof recipes (`Add`, `Round`, `Use`) and checked `i128` verification (`certify-linear.md`).
-
 use super::facts::{Affine, FactBank, Ineq, LinExpr};
 
-/// Reference to an earlier fact inside a recipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FactRef {
-    /// Fact `idx` from the current `FactBank`.
     Bank(usize),
-    /// Fact produced by earlier recipe step `idx`.
     Step(usize),
 }
 
-/// One step of a linear proof recipe.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
-    /// Weighted linear combination of earlier unguarded facts:
-    /// weights must be `>= 0` for inequalities, and may have any sign for equalities.
     Add(Vec<(FactRef, i128)>),
-    /// Divides all coefficients by their positive GCD and floors the constant term.
-    /// Sound because every tracked variable is an integer.
     Round(FactRef),
-    /// Opens guarded bank fact `fact` once every guard has been derived by `guard_proofs`.
     Use {
         fact: usize,
         guard_proofs: Vec<FactRef>,
     },
 }
 
-/// A self-contained recipe proving one linear inequality goal (or a contradiction).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Recipe {
     pub steps: Vec<Step>,
-    /// Which fact meets the goal (`None` uses the final step, or checks trivial `0 <= d`).
     pub result: Option<FactRef>,
 }
 
 impl Recipe {
-    /// Creates a recipe that directly cites one unguarded bank fact.
     #[must_use]
     pub const fn bank(idx: usize) -> Self {
         Self {
@@ -45,7 +31,6 @@ impl Recipe {
         }
     }
 
-    /// Creates a recipe from a sequence of steps whose last step meets the goal.
     #[must_use]
     pub const fn from_steps(steps: Vec<Step>) -> Self {
         Self {
@@ -55,12 +40,9 @@ impl Recipe {
     }
 }
 
-/// Proof for one `StateFact` (either an inequality or an equality, optionally guarded).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FactProof {
-    /// Proves `body` (`lhs <= rhs`, or `lhs == rhs` when `neg_body` is `None` and `is_eq`).
     pub body: Recipe,
-    /// Optional second recipe proving `-lhs <= -rhs` when proving an equality from two sides.
     pub neg_body: Option<Recipe>,
 }
 
@@ -88,7 +70,6 @@ struct DerivedFact {
     is_eq: bool,
 }
 
-/// Verifies that `recipe` derives `goal` (or a contradiction `0 <= -1`) from `bank`.
 #[must_use]
 pub fn check_recipe(bank: &FactBank, recipe: &Recipe, goal: &Ineq) -> bool {
     if bank.version_overflow {
@@ -110,14 +91,11 @@ pub fn check_recipe(bank: &FactBank, recipe: &Recipe, goal: &Ineq) -> bool {
     derived_meets_ineq(&final_fact, goal)
 }
 
-/// Verifies that `recipe` proves the current path is dead (`0 <= -1`).
 #[must_use]
 pub fn check_dead(bank: &FactBank, recipe: &Recipe) -> bool {
     check_recipe(bank, recipe, &Ineq::constant(-1))
 }
 
-/// Verifies a (possibly guarded) target fact (`guards`, `body`, `is_eq`) against `bank`.
-/// Temporarily pushes `guards` onto `bank` and truncates afterwards without cloning `bank`.
 #[must_use]
 pub fn check_guarded_fact(
     bank: &mut FactBank,
@@ -147,18 +125,11 @@ pub fn check_guarded_fact(
     ok
 }
 
-/// Proof for one disequality goal (`lhs != rhs`), optionally guarded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NeProof {
-    /// Path is unreachable (`0 <= -1`).
     Contradiction(Recipe),
-    /// Proves `lhs < rhs` (`lhs - rhs <= -1`).
     Lt(Recipe),
-    /// Proves `rhs < lhs` (`rhs - lhs <= -1`).
     Gt(Recipe),
-    /// Cites `bank.ne_facts[ne_idx]`, proves each of its guards, and shows
-    /// `(lhs - rhs) == ±(ne.lhs - ne.rhs)` either identically (`eq_proof: None`)
-    /// or with an equality proof (`eq_proof: Some(FactProof)`).
     FromBank {
         ne_idx: usize,
         guard_proofs: Vec<Recipe>,
@@ -167,7 +138,6 @@ pub enum NeProof {
     },
 }
 
-/// Verifies that `proof` establishes `lhs != rhs` from `bank`.
 #[must_use]
 pub fn check_ne_proof(bank: &FactBank, lhs: &Affine, rhs: &Affine, proof: &NeProof) -> bool {
     if bank.version_overflow {
@@ -233,8 +203,6 @@ pub fn check_ne_proof(bank: &FactBank, lhs: &Affine, rhs: &Affine, proof: &NePro
     }
 }
 
-/// Verifies a (possibly guarded) disequality (`guards => lhs != rhs`) against `bank`.
-/// Temporarily pushes `guards` onto `bank` and truncates afterwards without cloning `bank`.
 #[must_use]
 pub fn check_guarded_ne(
     bank: &mut FactBank,
@@ -412,7 +380,6 @@ fn derived_meets_ineq(derived: &DerivedFact, goal: &Ineq) -> bool {
     false
 }
 
-/// Checks whether `derived` (`m * a * x <= d` with `m > 0` and `d <= m * b`) implies `goal` (`a * x <= b`).
 fn ineq_meets_ineq(derived: &Ineq, goal: &Ineq) -> bool {
     if goal.lhs.is_zero() {
         return goal.rhs >= 0;

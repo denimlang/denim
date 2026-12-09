@@ -9,6 +9,7 @@ mod contracts;
 mod control;
 mod expr;
 mod loops;
+mod loops_term;
 mod methods;
 mod places;
 mod stmt;
@@ -27,9 +28,28 @@ use crate::ir::{
 use self::builder::{DeferScope, FnBuilder, LoopTargets, ScopeCleanup};
 use self::consts::lower_const;
 
-/// Lowers a type-checked `HirModule` into `MirModule`.
+/// Options controlling MIR lowering.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LowerOptions {
+    /// Emit linear back-edge termination checks on `for cond` / `for {}` loops (`CNT-09`, `CHK-12`).
+    /// Enabled only under `[checks] unproved = "error"` so default builds never trap `for {}` loops.
+    pub check_termination: bool,
+}
+
+/// Lowers a type-checked `HirModule` into `MirModule` with default options.
 #[must_use]
 pub fn lower(file_name: impl Into<String>, source: &str, hir: &HirModule) -> MirModule {
+    lower_with_options(file_name, source, hir, LowerOptions::default())
+}
+
+/// Lowers a type-checked `HirModule` into `MirModule` with explicit options.
+#[must_use]
+pub fn lower_with_options(
+    file_name: impl Into<String>,
+    source: &str,
+    hir: &HirModule,
+    options: LowerOptions,
+) -> MirModule {
     let line_index = LineIndex::new(source);
     let file_name = file_name.into();
     let structs = lower_structs(hir);
@@ -52,7 +72,7 @@ pub fn lower(file_name: impl Into<String>, source: &str, hir: &HirModule) -> Mir
         .functions
         .iter()
         .map(|f| {
-            let builder = FnBuilder::new(
+            let mut builder = FnBuilder::new(
                 f,
                 hir,
                 source,
@@ -65,6 +85,7 @@ pub fn lower(file_name: impl Into<String>, source: &str, hir: &HirModule) -> Mir
                 &mut wrapper_map,
                 &mut next_loan_id,
             );
+            builder.check_termination = options.check_termination;
             let mut mf = builder.lower_fn(f);
             if test_fn_ids.contains(&f.id) {
                 mf.is_test = true;
@@ -239,6 +260,7 @@ fn lower_globals(
             closure_captures: Vec::new(),
             is_global_init: true,
             test_assert_regions: Vec::new(),
+            entry_assume_regions: Vec::new(),
             span: g.span,
             decl_line: line_index.line_of(g.span.start),
         });
@@ -294,6 +316,7 @@ fn lower_global_init_fn(
         return_type: g.ty.clone(),
         return_rule: None,
         top_stmt_count: 0,
+        has_loop: false,
         locals: Vec::new(),
         body: HirBlock {
             stmts: vec![HirStmt {

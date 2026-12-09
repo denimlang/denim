@@ -1,0 +1,20 @@
+// spec: CAP-05, EXP-14
+// error-line: 18
+// error-contains: value cannot leave the arena block in `each_row`
+// error-contains: `saved` declared on line 16
+// error-contains: clone_in(mem.heap)
+use std.mem
+
+fn each_row(n: int, mut cb: mut fn(int)) {
+    arena := mem.Arena.new(4096)
+    with Alloc(arena) {
+        for i in 0..n { cb(i) }
+    }
+}
+
+fn main() {
+    mut saved := list("start")
+    mut push_row := mut (i: int) => { saved.push("{i}") }
+    each_row(2, mut push_row)
+    print(saved[1])
+}

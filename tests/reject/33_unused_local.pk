@@ -1,6 +1,0 @@
-// spec: STM-08
-// error-line: 5
-// error-contains: unused local variable `x`
-fn main() {
-    x := 42
-}

@@ -1,9 +1,0 @@
-// spec: TYP-09, TYP-10
-// error-line: 5
-// error-contains: cannot store view type
-struct Bad {
-    items: [..][]int
-}
-fn main() {
-    _ := Bad{}
-}

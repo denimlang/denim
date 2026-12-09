@@ -27,6 +27,16 @@ pub(super) struct PkgExports {
 }
 
 impl<'a> Checker<'a> {
+    pub(super) fn ensure_core_loaded(&mut self) {
+        if self.checking_std_pkg == Some(StdPkg::Core) || self.std_cache.contains_key(&StdPkg::Core)
+        {
+            return;
+        }
+        let mut core_fns = Vec::new();
+        self.ensure_std_pkg_loaded(StdPkg::Core, &mut core_fns);
+        self.deferred_std_fns.extend(core_fns);
+    }
+
     pub(super) fn ensure_std_pkg_loaded(
         &mut self,
         pkg: StdPkg,
@@ -35,14 +45,15 @@ impl<'a> Checker<'a> {
         if let Some(exports) = self.std_cache.get(&pkg) {
             return exports.clone();
         }
-        let parsed = proto_syntax::parse(pkg.source());
+        let base_offset = self.std_offsets.get(&pkg).copied();
+        let parsed = proto_syntax::parse_with_offset(pkg.source(), base_offset.unwrap_or(0));
         debug_assert!(
             parsed.errors.is_empty(),
             "built-in std.{} failed to parse: {:?}",
             pkg.name(),
             parsed.errors
         );
-        let exports = self.check_std_package(pkg, &parsed.file, out_fns);
+        let exports = self.check_std_package(pkg, &parsed.file, base_offset.is_some(), out_fns);
         self.std_cache.insert(pkg, exports.clone());
         exports
     }
@@ -51,9 +62,12 @@ impl<'a> Checker<'a> {
         &mut self,
         pkg: StdPkg,
         file: &SourceFile,
+        source_in_map: bool,
         out_fns: &mut Vec<HirFn>,
     ) -> PkgExports {
         let saved_source = self.source;
+        let saved_checking_std_pkg = self.checking_std_pkg;
+        let saved_hints = std::mem::take(&mut self.hints);
         let saved_structs = std::mem::take(&mut self.struct_map);
         let saved_enums = std::mem::take(&mut self.enum_map);
         let saved_types = std::mem::take(&mut self.type_map);
@@ -61,8 +75,26 @@ impl<'a> Checker<'a> {
         let saved_globals = std::mem::take(&mut self.global_map);
         let saved_fns = std::mem::take(&mut self.fn_map);
         let saved_pkg_exports = std::mem::take(&mut self.pkg_exports);
-        self.source = pkg.source();
+        let saved_file_used_pkgs = std::mem::take(&mut self.file_used_pkgs);
+        let saved_active_file_idx = self.active_file_idx;
+        if !source_in_map {
+            self.source = pkg.source();
+        }
         self.checking_std_pkg = Some(pkg);
+        self.active_file_idx = 0;
+
+        for item in &file.items {
+            if let proto_syntax::ast::Item::Use(decl) = item
+                && decl.path.len() == 2
+                && decl.path[0].name == "std"
+            {
+                let dep_name = &decl.path[1].name;
+                if let Some(dep_pkg) = StdPkg::from_name(dep_name) {
+                    let dep_exports = self.ensure_std_pkg_loaded(dep_pkg, out_fns);
+                    self.pkg_exports.insert(dep_name.clone(), dep_exports);
+                }
+            }
+        }
 
         let decls = self.collect_top_level_items(std::slice::from_ref(file));
         for &(_, sid, decl) in &decls.structs {
@@ -73,6 +105,11 @@ impl<'a> Checker<'a> {
                     && matches!(decl.name.name.as_str(), "Arena" | "FixedBuf" | "Limit"))
             {
                 self.struct_defs[sid.0].is_resource = true;
+            }
+            if (pkg == StdPkg::Core && matches!(decl.name.name.as_str(), "Split" | "Lines"))
+                || (pkg == StdPkg::Path && decl.name.name == "PathParts")
+            {
+                self.struct_defs[sid.0].is_cursor = true;
             }
         }
         for &(_, eid, decl) in &decls.enums {
@@ -119,8 +156,9 @@ impl<'a> Checker<'a> {
             out_fns.push(self.check_fn_body(fid, decl));
         }
 
-        self.checking_std_pkg = None;
+        self.checking_std_pkg = saved_checking_std_pkg;
         self.source = saved_source;
+        self.hints = saved_hints;
         self.struct_map = saved_structs;
         self.enum_map = saved_enums;
         self.type_map = saved_types;
@@ -128,6 +166,8 @@ impl<'a> Checker<'a> {
         self.global_map = saved_globals;
         self.fn_map = saved_fns;
         self.pkg_exports = saved_pkg_exports;
+        self.file_used_pkgs = saved_file_used_pkgs;
+        self.active_file_idx = saved_active_file_idx;
         exports
     }
 
@@ -190,17 +230,11 @@ impl<'a> Checker<'a> {
     }
 
     fn std_intrinsic_sig(&self, kind: StdIntrinsic, span: Span) -> (Vec<ParamSig>, Type) {
-        let p = |name: &str, mode: ParamMode, ty: Type| ParamSig {
-            mutable: mode.is_mut(),
-            mode,
-            name: name.to_string(),
-            ty,
-            rule: None,
-            elem_rule: None,
-            span,
-        };
+        let p = |name: &str, mode: ParamMode, ty: Type| ParamSig::plain(mode, name, ty, span);
         let r = |name: &str, ty: Type| p(name, ParamMode::Read, ty);
         let int_ty = Type::Int(IntKind::Int);
+        let bytes_view = Type::View(Box::new(Type::Int(IntKind::U8)));
+        let bytes_list = Type::List(Box::new(Type::Int(IntKind::U8)));
         let io_stream = || {
             self.struct_map
                 .get("Stream")
@@ -229,17 +263,13 @@ impl<'a> Checker<'a> {
                 (Vec::new(), io_stream())
             }
             StdIntrinsic::StreamWrite => (
-                vec![r("fd", int_ty.clone()), r("data", Type::String)],
+                vec![r("fd", int_ty.clone()), r("data", bytes_view)],
                 res(int_ty, local_err()),
             ),
             StdIntrinsic::StreamRead => (
                 vec![
                     r("fd", int_ty.clone()),
-                    p(
-                        "buf",
-                        ParamMode::Mut,
-                        Type::View(Box::new(Type::Int(IntKind::U8))),
-                    ),
+                    p("buf", ParamMode::Mut, bytes_view),
                 ],
                 res(int_ty, local_err()),
             ),
@@ -290,6 +320,11 @@ impl<'a> Checker<'a> {
                 (vec![r("handle", int_ty)], Type::Void)
             }
             StdIntrinsic::MemLimitUsed => (vec![r("handle", int_ty.clone())], int_ty),
+            StdIntrinsic::BytesToStr => (vec![r("bytes", bytes_view)], Type::String),
+            StdIntrinsic::ListCap => (vec![p("list", ParamMode::Mut, bytes_list)], int_ty),
+            StdIntrinsic::BytesIntoStr => {
+                (vec![p("buf", ParamMode::Mut, bytes_list)], Type::String)
+            }
         }
     }
 }

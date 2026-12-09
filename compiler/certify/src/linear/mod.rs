@@ -1,14 +1,3 @@
-//! Linear-arithmetic certificate checker (`certify-linear.md`, M5c item 15).
-//!
-//! Separates *what MIR means* (`meaning`) from *how proofs are checked* (`recipe`):
-//! - `vars`: tracked integer variables (`PlacePath`, `len`, `tag`, `payload`, `MININT`/`MAXINT`).
-//! - `facts`: linear inequalities, guarded facts, and per-block versioned `FactBank`.
-//! - `recipe`: `Add`, `Round`, and `Use` steps verified in checked `i128` arithmetic.
-//! - `goals`: linear goals for every `MirStmt::Check` kind.
-//! - `meaning`: the trusted MIR meaning table (rvalues, statements, terminators).
-//! - `summary`: function summaries, write-effect verification, and two-tier SCC lookup.
-//! - `verify`: bottom-up SCC module verifier (`certify_linear_module`).
-
 pub mod facts;
 pub mod goals;
 pub mod meaning;

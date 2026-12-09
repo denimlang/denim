@@ -452,7 +452,6 @@ fn clear_zero_on_other_stmt(stmt: &MirStmt, zero_set: &mut HashSet<MirLocalId>) 
         | MirStmt::ListReserve { place, .. }
         | MirStmt::AtomicStore { place, .. }
         | MirStmt::LockSet { place, .. }
-        | MirStmt::RefCow { place, .. }
         | MirStmt::Drop { place, .. } => {
             if let PlaceBase::Local(id) | PlaceBase::Deref(id) = place.base {
                 zero_set.remove(&id);
@@ -475,7 +474,7 @@ fn alloc_lower_temp(f: &mut MirFn, ty: MirType) -> MirLocalId {
         is_ghost: false,
         is_with_loan: false,
         is_borrowed: false,
-        scope_depth: 0,
+        decl_depth: 0,
         source_expr: None,
         decl_span: Span::new(0, 0),
         decl_line: 0,
@@ -693,23 +692,16 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
         | Rvalue::ValueTryClone { place, .. }
         | Rvalue::RefClone { place, .. }
         | Rvalue::RefGet { place, .. }
+        | Rvalue::RefMakeMut { place, .. }
+        | Rvalue::RefTryMakeMut { place, .. }
         | Rvalue::WeakNew { place, .. }
         | Rvalue::WeakUpgrade { place, .. }
         | Rvalue::WeakClone { place, .. }
         | Rvalue::AtomicLoad { place, .. }
-        | Rvalue::LockGet { place, .. } => place_mentions_local_or_indirection(place, target),
-        Rvalue::ListTryPush { place, value, .. }
-        | Rvalue::LockReplace { place, value, .. }
-        | Rvalue::CloneIn {
-            place,
-            alloc: value,
-            ..
-        }
-        | Rvalue::TryCloneIn {
-            place,
-            alloc: value,
-            ..
-        } => {
+        | Rvalue::LockGet { place, .. }
+        | Rvalue::CloneIn { place, .. }
+        | Rvalue::TryCloneIn { place, .. } => place_mentions_local_or_indirection(place, target),
+        Rvalue::ListTryPush { place, value, .. } | Rvalue::LockReplace { place, value, .. } => {
             place_mentions_local_or_indirection(place, target)
                 || operand_mentions_local_or_indirection(value, target)
         }

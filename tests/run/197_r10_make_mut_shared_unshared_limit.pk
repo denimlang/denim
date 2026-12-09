@@ -1,0 +1,56 @@
+// spec: TYP-19, CAP-05
+// expect: unshared_alloc=0 unshared_same=true
+// expect: shared_alloc=true shared_same=false orig_count=2 new_count=99 new_len=3
+// expect: other_alloc=0 own_alloc=true
+use std.mem
+
+struct S {
+    count: int
+    xs: [..]int
+}
+
+fn main() {
+    lim := mem.Limit.new(4096)
+    other_lim := mem.Limit.new(4096)
+    with Alloc(lim) {
+        mut r := ref S{ count: 1, xs: list(10, 20) }
+        used_init := lim.used()
+
+        // Unshared (`strong == 1`): `make_mut()` mutates in place with zero copies/allocations.
+        w := weak r
+        with mut s := r.make_mut() {
+            s.count += 1
+            s.xs[0] += 5
+        }
+        unshared_alloc := lim.used() - used_init
+        unshared_same := switch w.upgrade() {
+            case Some(u): ref.same(u, r)
+            case None: false
+        }
+        print("unshared_alloc={unshared_alloc} unshared_same={unshared_same}")
+
+        // Shared (`strong == 2`): `make_mut()` copies once into `r`'s own allocator (`lim`).
+        r2 := r.clone()
+        used_before_shared := lim.used()
+        with mut s := r.make_mut() {
+            s.count = 99
+            s.xs.push(30)
+        }
+        shared_alloc := lim.used() > used_before_shared
+        shared_same := ref.same(r, r2)
+        print("shared_alloc={shared_alloc} shared_same={shared_same} orig_count={r2.count} new_count={r.count} new_len={r.xs.len}")
+
+        // Even inside another allocator block, `make_mut()` allocates in `r`'s own allocator (`lim`).
+        r3 := r.clone()
+        own_before := lim.used()
+        with Alloc(other_lim) {
+            with mut s := r.make_mut() {
+                s.count = 123
+            }
+        }
+        other_used := other_lim.used()
+        own_grew := lim.used() > own_before
+        print("other_alloc={other_used} own_alloc={own_grew}")
+        _ := r3.count
+    }
+}

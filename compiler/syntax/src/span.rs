@@ -89,7 +89,41 @@ impl Fix {
     }
 }
 
-/// A lexing or parsing diagnostic with source spans, optional context notes, hint, and code fix.
+/// Structured note tag allowed on a diagnostic (`contracts.md` CNT-10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoteTag {
+    Fix,
+    Or,
+    Known,
+    Missing,
+}
+
+impl NoteTag {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fix => "fix",
+            Self::Or => "or",
+            Self::Known => "known",
+            Self::Missing => "missing",
+        }
+    }
+}
+
+/// A tagged diagnostic note line (`fix`, `or`, `known`, or `missing`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaggedNote {
+    pub tag: NoteTag,
+    pub text: String,
+}
+
+impl fmt::Display for TaggedNote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.tag.as_str(), self.text)
+    }
+}
+
+/// A lexing or parsing diagnostic with source spans, tagged notes, hint, and code fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxError {
     pub kind: DiagnosticKind,
@@ -98,7 +132,7 @@ pub struct SyntaxError {
     pub span: Span,
     pub label: Option<String>,
     pub secondary: Vec<(Span, String)>,
-    pub notes: Vec<String>,
+    pub notes: Vec<TaggedNote>,
     pub hint: Option<String>,
     pub fix: Option<Fix>,
 }
@@ -185,24 +219,43 @@ impl SyntaxError {
         self
     }
 
-    /// Appends a note line (for example, showing how C reads an expression).
+    /// Appends a `fix` code-suggestion note line (`contracts.md` CNT-08 / CNT-10).
     #[must_use]
-    pub fn with_note(mut self, note: impl Into<String>) -> Self {
-        self.notes.push(note.into());
+    pub fn with_fix_note(mut self, code: impl Into<String>) -> Self {
+        self.notes.push(TaggedNote {
+            tag: NoteTag::Fix,
+            text: code.into(),
+        });
+        self
+    }
+
+    /// Appends an `or` alternative code-suggestion note line (`contracts.md` CNT-08 / CNT-10).
+    #[must_use]
+    pub fn with_or_note(mut self, code: impl Into<String>) -> Self {
+        self.notes.push(TaggedNote {
+            tag: NoteTag::Or,
+            text: code.into(),
+        });
         self
     }
 
     /// Appends a `known:` fact line (`contracts.md` CNT-10).
     #[must_use]
     pub fn with_known(mut self, known: impl Into<String>) -> Self {
-        self.notes.push(format!("known: {}", known.into()));
+        self.notes.push(TaggedNote {
+            tag: NoteTag::Known,
+            text: known.into(),
+        });
         self
     }
 
     /// Appends a `missing:` fact line (`contracts.md` CNT-10).
     #[must_use]
     pub fn with_missing(mut self, missing: impl Into<String>) -> Self {
-        self.notes.push(format!("missing: {}", missing.into()));
+        self.notes.push(TaggedNote {
+            tag: NoteTag::Missing,
+            text: missing.into(),
+        });
         self
     }
 

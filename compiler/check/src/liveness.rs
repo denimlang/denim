@@ -1,14 +1,8 @@
-//! Backward liveness for `LoanKind::View` holders (`TYP-09`, `C-08`).
-//!
-//! Keeps view-local loans active until the view's last live use on any reachable path
-//! (including through `switch` loans targeting an `Option[[]T]` view local) and expires
-//! them cleanly once dead.
-
 use std::collections::{HashMap, HashSet};
 
 use proto_mir::{
-    BlockId, CheckFact, LoanKind, MirFn, MirLocalId, MirPrintPart, MirStmt, Operand, Place,
-    PlaceBase, Projection, Rvalue, Terminator,
+    BlockId, CheckFact, LoanKind, MirFn, MirLocalId, MirPrintPart, MirStmt, Operand, ParamMode,
+    Place, PlaceBase, Projection, Rvalue, Terminator,
 };
 
 pub(crate) fn block_successors(term: &Terminator) -> Vec<BlockId> {
@@ -21,7 +15,6 @@ pub(crate) fn block_successors(term: &Terminator) -> Vec<BlockId> {
     }
 }
 
-/// Returns `true` if `goal` is reachable from `start` along 1 or more CFG edges.
 pub(crate) fn can_reach(func: &MirFn, start: BlockId, goal: BlockId) -> bool {
     let mut visited = vec![false; func.blocks.len()];
     let mut stack = block_successors(&func.blocks[start.0].terminator);
@@ -38,7 +31,6 @@ pub(crate) fn can_reach(func: &MirFn, start: BlockId, goal: BlockId) -> bool {
     false
 }
 
-/// Finds the latest source line (at or after `after_line`) where `target` is read in `func`.
 pub(crate) fn find_last_use_line(func: &MirFn, target: MirLocalId, after_line: u32) -> Option<u32> {
     let mut tracked = HashSet::new();
     tracked.insert(target);
@@ -48,23 +40,9 @@ pub(crate) fn find_last_use_line(func: &MirFn, target: MirLocalId, after_line: u
     for bb in &func.blocks {
         let mut cur_line = 0u32;
         for stmt in &bb.stmts {
-            match stmt {
-                MirStmt::Assign { line, .. }
-                | MirStmt::Check { line, .. }
-                | MirStmt::Call { line, .. }
-                | MirStmt::CallIndirect { line, .. }
-                | MirStmt::ListPush { line, .. }
-                | MirStmt::ListClear { line, .. }
-                | MirStmt::ListTruncate { line, .. }
-                | MirStmt::ListReserve { line, .. }
-                | MirStmt::AtomicStore { line, .. }
-                | MirStmt::LockSet { line, .. }
-                | MirStmt::LoanStart { line, .. }
-                    if *line > 0 =>
-                {
-                    cur_line = *line;
-                }
-                _ => {}
+            let line = stmt.loc().1;
+            if line > 0 {
+                cur_line = line;
             }
             if cur_line < after_line {
                 continue;
@@ -82,7 +60,7 @@ pub(crate) fn find_last_use_line(func: &MirFn, target: MirLocalId, after_line: u
         };
         if term_line >= after_line {
             let mut reads = HashSet::new();
-            add_term_uses(&bb.terminator, &tracked, &mut reads);
+            add_term_uses(func, &bb.terminator, &tracked, &mut reads);
             if reads.contains(&target) {
                 last_line = Some(last_line.map_or(term_line, |prev| prev.max(term_line)));
             }
@@ -91,10 +69,11 @@ pub(crate) fn find_last_use_line(func: &MirFn, target: MirLocalId, after_line: u
     last_line
 }
 
-/// Standard backward liveness restricted to locals that hold a `LoanKind::View` loan.
-/// Returns `live_before[bb_idx][stmt_idx]` (plus one trailing entry for terminator entry).
-pub(crate) fn compute_view_holder_liveness(func: &MirFn) -> Vec<Vec<HashSet<MirLocalId>>> {
-    let mut tracked: HashSet<MirLocalId> = HashSet::new();
+pub(crate) fn compute_view_holder_liveness(
+    func: &MirFn,
+    extra_tracked: &HashSet<MirLocalId>,
+) -> Vec<Vec<HashSet<MirLocalId>>> {
+    let mut tracked: HashSet<MirLocalId> = extra_tracked.clone();
     let mut switch_loan_targets: HashMap<u32, MirLocalId> = HashMap::new();
     for bb in &func.blocks {
         for stmt in &bb.stmts {
@@ -137,7 +116,7 @@ pub(crate) fn compute_view_holder_liveness(func: &MirFn) -> Vec<Vec<HashSet<MirL
                 out_set.extend(&live_in[succ.0]);
             }
             let mut cur = out_set.clone();
-            add_term_uses(&bb.terminator, &tracked, &mut cur);
+            add_term_uses(func, &bb.terminator, &tracked, &mut cur);
             for stmt in bb.stmts.iter().rev() {
                 step_stmt_liveness_backward(stmt, &tracked, &switch_loan_targets, &mut cur);
             }
@@ -152,12 +131,11 @@ pub(crate) fn compute_view_holder_liveness(func: &MirFn) -> Vec<Vec<HashSet<MirL
         }
     }
 
-    // Reconstruct per-statement `live_before` snapshots.
     let mut result = Vec::with_capacity(n);
     for (bb, out_live) in func.blocks.iter().zip(live_out.iter()) {
         let mut per_stmt = vec![HashSet::new(); bb.stmts.len() + 1];
         let mut cur = out_live.clone();
-        add_term_uses(&bb.terminator, &tracked, &mut cur);
+        add_term_uses(func, &bb.terminator, &tracked, &mut cur);
         per_stmt[bb.stmts.len()] = cur.clone();
         for (i, stmt) in bb.stmts.iter().enumerate().rev() {
             step_stmt_liveness_backward(stmt, &tracked, &switch_loan_targets, &mut cur);
@@ -168,12 +146,26 @@ pub(crate) fn compute_view_holder_liveness(func: &MirFn) -> Vec<Vec<HashSet<MirL
     result
 }
 
-fn add_term_uses(term: &Terminator, tracked: &HashSet<MirLocalId>, live: &mut HashSet<MirLocalId>) {
+fn add_term_uses(
+    func: &MirFn,
+    term: &Terminator,
+    tracked: &HashSet<MirLocalId>,
+    live: &mut HashSet<MirLocalId>,
+) {
     let mut reads = HashSet::new();
     match term {
         Terminator::Branch { cond, .. } => collect_operand_locals(cond, &mut reads),
-        Terminator::Return(Some(op)) => collect_operand_locals(op, &mut reads),
-        Terminator::Goto(_) | Terminator::Return(None) | Terminator::Unreachable => {}
+        Terminator::Return(opt) => {
+            if let Some(op) = opt {
+                collect_operand_locals(op, &mut reads);
+            }
+            for (k, &pid) in func.params.iter().enumerate() {
+                if func.param_modes.get(k) == Some(&ParamMode::Mut) {
+                    reads.insert(pid);
+                }
+            }
+        }
+        Terminator::Goto(_) | Terminator::Unreachable => {}
     }
     extend_tracked(reads, tracked, live);
 }
@@ -242,7 +234,7 @@ fn step_stmt_liveness_backward(
             collect_place_locals(place, &mut reads);
             collect_operand_locals(value, &mut reads);
         }
-        MirStmt::ListClear { place, .. } | MirStmt::RefCow { place, .. } => {
+        MirStmt::ListClear { place, .. } => {
             collect_place_locals(place, &mut reads);
         }
         MirStmt::ListTruncate { place, new_len, .. } => {
@@ -253,7 +245,7 @@ fn step_stmt_liveness_backward(
             collect_place_locals(place, &mut reads);
             collect_operand_locals(cap, &mut reads);
         }
-        MirStmt::Print { parts } => {
+        MirStmt::Print { parts, .. } => {
             for p in parts {
                 if let MirPrintPart::Value { operand, .. } = p {
                     collect_operand_locals(operand, &mut reads);
@@ -324,23 +316,16 @@ pub(crate) fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) 
         | Rvalue::ValueTryClone { place, .. }
         | Rvalue::RefClone { place, .. }
         | Rvalue::RefGet { place, .. }
+        | Rvalue::RefMakeMut { place, .. }
+        | Rvalue::RefTryMakeMut { place, .. }
         | Rvalue::WeakNew { place, .. }
         | Rvalue::WeakUpgrade { place, .. }
         | Rvalue::WeakClone { place, .. }
         | Rvalue::AtomicLoad { place, .. }
-        | Rvalue::LockGet { place, .. } => collect_place_locals(place, out),
-        Rvalue::ListTryPush { place, value, .. }
-        | Rvalue::LockReplace { place, value, .. }
-        | Rvalue::CloneIn {
-            place,
-            alloc: value,
-            ..
-        }
-        | Rvalue::TryCloneIn {
-            place,
-            alloc: value,
-            ..
-        } => {
+        | Rvalue::LockGet { place, .. }
+        | Rvalue::CloneIn { place, .. }
+        | Rvalue::TryCloneIn { place, .. } => collect_place_locals(place, out),
+        Rvalue::ListTryPush { place, value, .. } | Rvalue::LockReplace { place, value, .. } => {
             collect_place_locals(place, out);
             collect_operand_locals(value, out);
         }

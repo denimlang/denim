@@ -16,7 +16,60 @@ use super::context::{FnContext, ParamSig};
 use super::expr::{hir_error, is_untyped_int_expr};
 use super::types::contains_capability;
 
+const HIDDEN_BUILTIN_CALLABLES: &[&str] =
+    &["Err", "Ok", "Some", "list", "try_list", "print", "panic"];
+
 impl<'a> Checker<'a> {
+    pub(super) fn is_hidden_builtin_callable(name: &str) -> bool {
+        HIDDEN_BUILTIN_CALLABLES.contains(&name)
+    }
+
+    pub(super) fn hidden_builtin_type_decl(&self, name: &str) -> Option<(&'static str, Span)> {
+        if let Some(&eid) = self.enum_map.get(name) {
+            Some(("enum", self.enum_defs[eid.0].span))
+        } else if let Some(&sid) = self.struct_map.get(name) {
+            Some(("struct", self.struct_defs[sid.0].span))
+        } else if let Some(td) = self.type_map.get(name) {
+            Some(("type", td.span))
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn annotate_hidden_builtin_type(
+        err: SemaError,
+        name: &str,
+        hidden_form: &str,
+        decl: Option<(&'static str, Span)>,
+    ) -> SemaError {
+        if let Some((kind, decl_span)) = decl {
+            err.with_secondary(
+                decl_span,
+                format!(
+                    "`{name}` here is the {kind} from line {{line}}, which hides `{hidden_form}`"
+                ),
+            )
+            .with_hint(format!("rename the {kind}"))
+        } else {
+            err
+        }
+    }
+
+    fn annotate_conversion_errors_if_hidden_builtin(&mut self, err_before: usize, name: &str) {
+        if self.errors.len() <= err_before || !Self::is_hidden_builtin_callable(name) {
+            return;
+        }
+        let Some(decl) = self.hidden_builtin_type_decl(name) else {
+            return;
+        };
+        let hidden_form = format!("{name}(...)");
+        for err in &mut self.errors[err_before..] {
+            let updated =
+                Self::annotate_hidden_builtin_type(err.clone(), name, &hidden_form, Some(decl));
+            *err = updated;
+        }
+    }
+
     pub(super) fn check_call_expr(
         &mut self,
         callee: &Expr,
@@ -112,7 +165,10 @@ impl<'a> Checker<'a> {
 
         // Explicit conversion into a `type` / distinct / subset type (`Digit(x)`, `UserId(x)`, `TYP-19`).
         if !is_local && let Some(td) = self.type_map.get(&ident.name).cloned() {
-            return Some(self.check_type_def_conversion(&ident.name, &td, args, span, ctx));
+            let err_before = self.errors.len();
+            let res = self.check_type_def_conversion(&ident.name, &td, args, span, ctx);
+            self.annotate_conversion_errors_if_hidden_builtin(err_before, &ident.name);
+            return Some(res);
         }
 
         // Explicit conversion back from a `distinct` type to a non-int base (`string(x)`, `bool(x)`, `Point(x)`).
@@ -120,13 +176,10 @@ impl<'a> Checker<'a> {
             && !self.fn_map.contains_key(&ident.name)
             && let Some(target_ty) = self.lookup_distinct_cast_target(&ident.name)
         {
-            return Some(self.check_distinct_repr_conversion(
-                &ident.name,
-                target_ty,
-                args,
-                span,
-                ctx,
-            ));
+            let err_before = self.errors.len();
+            let res = self.check_distinct_repr_conversion(&ident.name, target_ty, args, span, ctx);
+            self.annotate_conversion_errors_if_hidden_builtin(err_before, &ident.name);
+            return Some(res);
         }
 
         // Built-in `list(...)` / `try_list(...)` (shadowable by a local variable, `TYP-10`, `TYP-25`).
@@ -344,6 +397,7 @@ impl<'a> Checker<'a> {
             let mut conv = self.check_int_conversion(target, args, span, ctx);
             if !conv.ty.is_error() {
                 conv.ty = result_ty;
+                conv.span = span;
             }
             return conv;
         }
@@ -417,6 +471,19 @@ impl<'a> Checker<'a> {
                     .with_hint("rename the local");
             }
             self.errors.push(err);
+            return hir_error(span);
+        }
+        if let Some((kind, decl_span)) = self.hidden_builtin_type_decl(&gc.callee.name) {
+            self.mark_call_args_used(&gc.args, ctx);
+            self.errors.push(Self::annotate_hidden_builtin_type(
+                SemaError::new(
+                    format!("cannot pass type arguments to {kind} `{}`", gc.callee.name),
+                    gc.callee.span,
+                ),
+                &gc.callee.name,
+                &format!("{}(...)", gc.callee.name),
+                Some((kind, decl_span)),
+            ));
             return hir_error(span);
         }
         if gc.type_args.len() != 1 {
@@ -596,19 +663,6 @@ impl<'a> Checker<'a> {
                 .push(SemaError::new("list cannot store `void` elements", span));
             return false;
         }
-        if is_view_type(
-            elem,
-            &self.struct_defs,
-            &self.enum_defs,
-            &self.distinct_defs,
-        ) {
-            let tname = self.type_name(elem);
-            self.errors.push(
-                SemaError::new(format!("list cannot store view type `{tname}`"), span)
-                    .with_fix("use an owned type instead of a view"),
-            );
-            return false;
-        }
         if contains_capability(
             elem,
             &self.struct_defs,
@@ -622,7 +676,9 @@ impl<'a> Checker<'a> {
             ));
             return false;
         }
-        true
+        let err_before = self.errors.len();
+        self.check_type_container_rules(elem, span);
+        self.errors.len() == err_before
     }
 
     fn check_distinct_repr_conversion(
@@ -661,6 +717,11 @@ impl<'a> Checker<'a> {
         let hir_arg = self.check_expr(&arg.value, Some(&target_repr), ctx);
         if hir_arg.ty.is_error() {
             return hir_error(span);
+        }
+        if let Some(bytes_view) =
+            self.try_check_string_to_u8_view_conv(target_name, &target_ty, arg, &hir_arg, span)
+        {
+            return bytes_view;
         }
         let arg_repr = self.peel_distinct(&hir_arg.ty).clone();
         if arg_repr != target_repr {
@@ -712,6 +773,40 @@ impl<'a> Checker<'a> {
             ty: target_ty,
             span,
         }
+    }
+
+    fn try_check_string_to_u8_view_conv(
+        &mut self,
+        target_name: &str,
+        target_ty: &Type,
+        arg: &CallArg,
+        hir_arg: &HirExpr,
+        span: Span,
+    ) -> Option<HirExpr> {
+        if !matches!(
+            target_ty.peel_alias(),
+            Type::View(el) if *el.peel_alias() == Type::Int(IntKind::U8)
+        ) || *hir_arg.ty.peel_alias() != Type::String
+        {
+            return None;
+        }
+        if arg.mode == ParamMode::Own {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{target_name}` borrows its argument, so do not write `own`"),
+                    arg.span,
+                )
+                .with_fix(format!(
+                    "write `{target_name}({})`",
+                    self.slice(arg.value.span)
+                )),
+            );
+        }
+        Some(HirExpr {
+            kind: HirExprKind::ListToView(Box::new(hir_arg.clone())),
+            ty: target_ty.clone(),
+            span,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -911,11 +1006,20 @@ impl<'a> Checker<'a> {
                     && matches!(param.ty.peel_alias(), Type::View(el) if **el == Type::Int(IntKind::U8));
                 if !is_string_to_mut_u8_view {
                     self.check_call_arg_mode(callee_name, param, arg, &arg_text);
-                    if !raw.ty.is_error()
-                        && arg.mutable
-                        && let Err(err) = self.check_place_mutability(&raw, ctx)
-                    {
-                        self.errors.push(*err);
+                    if !raw.ty.is_error() && arg.mutable {
+                        if let Err(err) = self.check_place_mutability(&raw, ctx) {
+                            self.errors.push(*err);
+                        } else if self.type_is_or_opt_view(&param.ty)
+                            && !self.expr_is_writable_view_source(&raw, ctx)
+                        {
+                            self.errors.push(
+                                SemaError::new(
+                                    "cannot pass a read-only view stored in a container as `mut`",
+                                    arg.span,
+                                )
+                                .with_fix("stored views in containers are read-only; copy with `.clone()` to edit"),
+                            );
+                        }
                     }
                     if arg.mutable {
                         self.mark_capture_mutated(&raw, ctx);
@@ -993,7 +1097,11 @@ impl<'a> Checker<'a> {
                 err = if arg_text.contains('\n') {
                     err.with_hint(format!("write `mut {arg_text}`"))
                 } else {
-                    err.with_code_fix(arg.span, format!("mut {arg_text}"))
+                    err.with_safe_fix(
+                        arg.span,
+                        format!("mut {arg_text}"),
+                        "added `mut` to argument",
+                    )
                 };
                 self.errors.push(err);
             }
@@ -1046,7 +1154,11 @@ impl<'a> Checker<'a> {
                     err = if arg_text.contains('\n') {
                         err.with_hint(format!("write `mut {arg_text}`"))
                     } else {
-                        err.with_code_fix(arg.span, format!("mut {arg_text}"))
+                        err.with_safe_fix(
+                            arg.span,
+                            format!("mut {arg_text}"),
+                            "added `mut` to argument",
+                        )
                     };
                     self.errors.push(err);
                 }
@@ -1064,7 +1176,7 @@ impl<'a> Checker<'a> {
                     err = if arg_text.contains('\n') {
                         err.with_hint(format!("write `{arg_text}`"))
                     } else {
-                        err.with_code_fix(arg.span, arg_text)
+                        err.with_safe_fix(arg.span, arg_text, "removed `mut` from argument")
                     };
                     self.errors.push(err);
                 } else if arg.mode == ParamMode::Own {
@@ -1079,7 +1191,7 @@ impl<'a> Checker<'a> {
                     err = if arg_text.contains('\n') {
                         err.with_hint(format!("write `{arg_text}`"))
                     } else {
-                        err.with_code_fix(arg.span, arg_text)
+                        err.with_safe_fix(arg.span, arg_text, "removed `mut` from argument")
                     };
                     self.errors.push(err);
                 }

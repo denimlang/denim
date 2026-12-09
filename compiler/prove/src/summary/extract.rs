@@ -125,6 +125,7 @@ fn extract_return_path_summary(
         ret_variants: out.ret_variants,
         ret_bool: out.ret_bool,
         needs: ctx.needs.clone(),
+        const_specs: BTreeMap::new(),
     }))
 }
 

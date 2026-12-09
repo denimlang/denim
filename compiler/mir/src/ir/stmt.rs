@@ -51,6 +51,7 @@ pub enum IndexContainer {
     FixedArray(usize),
     View,
     List,
+    String,
 }
 
 /// Kind of container that exposes `.len`.
@@ -261,23 +262,32 @@ pub enum Rvalue {
         ty: MirType,
         err_enum: EnumId,
     },
-    /// Deep clone into an explicit allocator (`x.clone_in(alloc)`).
+    /// Deep clone into the heap (`x.clone_in(mem.heap)`).
     CloneIn {
         place: Place,
         ty: MirType,
-        alloc: Operand,
     },
-    /// Fallible deep clone into an explicit allocator (`x.try_clone_in(alloc)`).
+    /// Fallible deep clone into the heap (`x.try_clone_in(mem.heap)`).
     TryCloneIn {
         place: Place,
         ty: MirType,
-        alloc: Operand,
         err_enum: EnumId,
     },
     /// Copy inner value out of `ref T` (`r.get()`).
     RefGet {
         place: Place,
         inner_ty: MirType,
+    },
+    /// Exclusive mutable borrow of `ref T`, cloning into `r`'s allocator if shared (`with mut s := r.make_mut()`).
+    RefMakeMut {
+        place: Place,
+        inner_ty: MirType,
+    },
+    /// Fallible exclusive mutable borrow of `ref T` (`with mut s := r.try_make_mut()?`).
+    RefTryMakeMut {
+        place: Place,
+        inner_ty: MirType,
+        err_enum: EnumId,
     },
     /// Identity comparison on two `ref T` handles (`ref.same(a, b)`, `TYP-23`).
     RefSame {
@@ -360,6 +370,12 @@ pub enum FormatKind {
     String,
     /// Allocation-free formatted write into `io.Stream`, returning `Result[int, io.Error]`.
     StreamWrite { stream: Operand, ret_ty: MirType },
+    /// Streamed formatted write into `strings.Builder` (`CAP-05`, no temporary string).
+    BuilderWrite {
+        builder: Operand,
+        fallible: bool,
+        ret_ty: MirType,
+    },
 }
 
 impl Rvalue {
@@ -403,8 +419,6 @@ impl Rvalue {
             | Self::ListTryReserve { cap: op, .. }
             | Self::RefNew { value: op, .. }
             | Self::RefTryNew { value: op, .. }
-            | Self::CloneIn { alloc: op, .. }
-            | Self::TryCloneIn { alloc: op, .. }
             | Self::AtomicNew { value: op, .. }
             | Self::AtomicAdd { delta: op, .. }
             | Self::LockNew { value: op, .. }
@@ -436,8 +450,12 @@ impl Rvalue {
             | Self::ListTryClone { .. }
             | Self::ValueClone { .. }
             | Self::ValueTryClone { .. }
+            | Self::CloneIn { .. }
+            | Self::TryCloneIn { .. }
             | Self::RefClone { .. }
             | Self::RefGet { .. }
+            | Self::RefMakeMut { .. }
+            | Self::RefTryMakeMut { .. }
             | Self::WeakNew { .. }
             | Self::WeakUpgrade { .. }
             | Self::WeakClone { .. }
@@ -456,8 +474,10 @@ impl Rvalue {
     /// Visits every operand inside `Rvalue::Format` (stream receiver if any, plus formatted parts).
     pub fn visit_format_operands(&self, mut f: impl FnMut(&Operand)) {
         if let Self::Format { kind, parts } = self {
-            if let FormatKind::StreamWrite { stream, .. } = kind {
-                f(stream);
+            match kind {
+                FormatKind::StreamWrite { stream, .. } => f(stream),
+                FormatKind::BuilderWrite { builder, .. } => f(builder),
+                FormatKind::String => {}
             }
             for p in parts {
                 if let MirPrintPart::Value { operand, .. } = p {
@@ -480,7 +500,6 @@ impl Rvalue {
             }
         };
         match self {
-            Self::CloneIn { alloc, .. } | Self::TryCloneIn { alloc, .. } => visit_op(alloc, &mut f),
             Self::Use(op)
             | Self::OptionSome(op)
             | Self::ResultOk(Some(op))
@@ -496,6 +515,8 @@ impl Rvalue {
             | Self::ListPop { place, .. }
             | Self::RefClone { place, .. }
             | Self::RefGet { place, .. }
+            | Self::RefMakeMut { place, .. }
+            | Self::RefTryMakeMut { place, .. }
             | Self::LockGet { place, .. }
             | Self::LockReplace { place, .. }
             | Self::WeakNew { place, .. }
@@ -779,11 +800,6 @@ pub enum MirStmt {
         span: Span,
         line: u32,
     },
-    /// Copy-on-write check before mutating through `mut r: ref T` (`TYP-19`).
-    RefCow {
-        place: Place,
-        inner_ty: MirType,
-    },
     /// Marks the start of a scoped loan (`with`, `for`, `switch`, view local, borrowing closure).
     LoanStart {
         loan_id: u32,
@@ -798,14 +814,9 @@ pub enum MirStmt {
     LoanEnd(u32),
     /// Marks the exact LIFO end-of-lifetime point for a local (interleaved with `defer`).
     /// `proto-lower` converts this into `MirStmt::Drop` for owning types.
-    LiveEnd {
-        local: MirLocalId,
-    },
+    LiveEnd { local: MirLocalId },
     /// Destructor inserted by `proto-lower` (runs idempotent null-safe cleanup + zeroes slot).
-    Drop {
-        place: Place,
-        ty: MirType,
-    },
+    Drop { place: Place, ty: MirType },
     /// Saves the current context slot for `kind` into `slot_id` and installs `value` (`STM-10`).
     ContextPush {
         kind: CapKind,
@@ -823,6 +834,8 @@ pub enum MirStmt {
     },
     Print {
         parts: Vec<MirPrintPart>,
+        span: Span,
+        line: u32,
     },
 }
 
@@ -841,14 +854,13 @@ impl MirStmt {
             | Self::ListReserve { span, line, .. }
             | Self::AtomicStore { span, line, .. }
             | Self::LockSet { span, line, .. }
-            | Self::LoanStart { span, line, .. } => (*span, *line),
-            Self::RefCow { .. }
-            | Self::LoanEnd(_)
+            | Self::LoanStart { span, line, .. }
+            | Self::Print { span, line, .. } => (*span, *line),
+            Self::LoanEnd(_)
             | Self::LiveEnd { .. }
             | Self::Drop { .. }
             | Self::ContextPush { .. }
-            | Self::ContextPop { .. }
-            | Self::Print { .. } => (Span::new(0, 0), 0),
+            | Self::ContextPop { .. } => (Span::new(0, 0), 0),
         }
     }
 }

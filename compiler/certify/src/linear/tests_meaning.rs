@@ -67,6 +67,7 @@ fn empty_fn(locals: Vec<MirLocal>, param_count: usize) -> MirFn {
         closure_captures: Vec::new(),
         is_global_init: false,
         test_assert_regions: Vec::new(),
+        entry_assume_regions: Vec::new(),
         span: Span::new(0, 0),
         decl_line: 1,
     }
@@ -84,7 +85,7 @@ fn local_decl(id: usize, name: &str, ty: MirType) -> MirLocal {
         is_ghost: false,
         is_with_loan: false,
         is_borrowed: false,
-        scope_depth: 0,
+        decl_depth: 0,
         source_expr: None,
         decl_span: Span::new(0, 0),
         decl_line: 1,
@@ -1678,7 +1679,11 @@ fn row_28_non_value_stmts_are_noops() {
             place: int_place(1),
             ty: MirType::Int(IntKind::Int),
         },
-        MirStmt::Print { parts: Vec::new() },
+        MirStmt::Print {
+            parts: Vec::new(),
+            span: Span::new(0, 0),
+            line: 0,
+        },
     ] {
         step_one(&mut bank, &stmt, &mir);
     }
@@ -1901,5 +1906,233 @@ fn row_12e_ne_dropped_on_write_version_bump() {
             &mir,
         ),
         "writing to a variable must invalidate earlier Ne facts via version bump"
+    );
+}
+
+// Row 10b: `a << b` with non-constant `b` in `0..=B` yields `a <= p <= (1 << B) * a`
+#[test]
+fn row_10b_shl_var_range_bounds_int_and_w32() {
+    let mir = empty_mir();
+
+    // Non-wrapping `int`: `a >= 0`, `0 <= b <= 16` => `a <= p <= 65536 * a`.
+    let mut bank = FactBank::new();
+    let a = val(&bank, 0);
+    let b = val(&bank, 1);
+    let g_a = bank.add_ineq(Ineq::var_ge(a.clone(), 0).unwrap());
+    let g_b0 = bank.add_ineq(Ineq::var_ge(b.clone(), 0).unwrap());
+    let g_b16 = bank.add_ineq(Ineq::var_le(b, 16));
+    step_one(
+        &mut bank,
+        &assign(
+            int_place(2),
+            Rvalue::Binary {
+                op: BinaryOp::Shl,
+                lhs: Operand::Copy(int_place(0)),
+                rhs: Operand::Copy(int_place(1)),
+                operand_ty: MirType::Int(IntKind::Int),
+                result_ty: MirType::Int(IntKind::Int),
+            },
+        ),
+        &mir,
+    );
+    let p = val(&bank, 2);
+    let guards = [
+        FactRef::Bank(g_a),
+        FactRef::Bank(g_b0),
+        FactRef::Bank(g_b16),
+    ];
+    let goal_lo = Affine::var(a.clone()).le(&Affine::var(p.clone())).unwrap();
+    assert!(find_and_use_guarded(&bank, &guards, &goal_lo));
+    let goal_hi = Affine::var(p)
+        .le(&Affine::var(a).checked_scale(65536).unwrap())
+        .unwrap();
+    assert!(find_and_use_guarded(&bank, &guards, &goal_hi));
+
+    // Wrapping `w32`: `w32(1) << need` with `0 <= need <= 16` => `1 <= p <= 65536`.
+    let mut wbank = FactBank::new();
+    let need = val(&wbank, 1);
+    let g_1 = wbank.add_ineq(Affine::constant(0).le(&Affine::constant(1)).unwrap());
+    let g_n0 = wbank.add_ineq(Ineq::var_ge(need.clone(), 0).unwrap());
+    let g_n16 = wbank.add_ineq(Ineq::var_le(need, 16));
+    let g_nowrap = wbank.add_ineq(
+        Affine::constant(65536)
+            .le(&Affine::constant(IntKind::W32.max_value()))
+            .unwrap(),
+    );
+    let w32_dst = Place::local(MirLocalId(2), MirType::Int(IntKind::W32));
+    step_one(
+        &mut wbank,
+        &assign(
+            w32_dst,
+            Rvalue::Binary {
+                op: BinaryOp::Shl,
+                lhs: Operand::ConstInt(1, IntKind::W32),
+                rhs: Operand::Copy(int_place(1)),
+                operand_ty: MirType::Int(IntKind::W32),
+                result_ty: MirType::Int(IntKind::W32),
+            },
+        ),
+        &mir,
+    );
+    let wp = val(&wbank, 2);
+    let wguards = [
+        FactRef::Bank(g_1),
+        FactRef::Bank(g_n0),
+        FactRef::Bank(g_n16),
+        FactRef::Bank(g_nowrap),
+    ];
+    assert!(find_and_use_guarded(
+        &wbank,
+        &wguards,
+        &Ineq::var_ge(wp.clone(), 1).unwrap(),
+    ));
+    assert!(find_and_use_guarded(
+        &wbank,
+        &wguards,
+        &Ineq::var_le(wp, 65536),
+    ));
+}
+
+// Negative twin for Row 10b: missing `b <= B` or wrapping overflow must not unlock `p <= (1 << B) * a`.
+#[test]
+fn row_10c_shl_var_range_rejects_unbounded_and_wrapping_overflow() {
+    let mir = empty_mir();
+
+    // 1. Only `0 <= b <= 20` is known, so `p <= 65536 * a` (`B = 16`) must NOT be derivable.
+    let mut bank = FactBank::new();
+    let a = val(&bank, 0);
+    let b = val(&bank, 1);
+    let g_a = bank.add_ineq(Ineq::var_ge(a.clone(), 0).unwrap());
+    let g_b0 = bank.add_ineq(Ineq::var_ge(b.clone(), 0).unwrap());
+    let g_b20 = bank.add_ineq(Ineq::var_le(b, 20));
+    step_one(
+        &mut bank,
+        &assign(
+            int_place(2),
+            Rvalue::Binary {
+                op: BinaryOp::Shl,
+                lhs: Operand::Copy(int_place(0)),
+                rhs: Operand::Copy(int_place(1)),
+                operand_ty: MirType::Int(IntKind::Int),
+                result_ty: MirType::Int(IntKind::Int),
+            },
+        ),
+        &mir,
+    );
+    let p = val(&bank, 2);
+    let goal_hi16 = Affine::var(p)
+        .le(&Affine::var(a).checked_scale(65536).unwrap())
+        .unwrap();
+    assert!(!find_and_use_guarded(
+        &bank,
+        &[
+            FactRef::Bank(g_a),
+            FactRef::Bank(g_b0),
+            FactRef::Bank(g_b20)
+        ],
+        &goal_hi16,
+    ));
+
+    // 2. Wrapping `w32` with `a = 100_000`, `0 <= b <= 16`: `100_000 * 65536 > u32::MAX`,
+    //    so the no-wrap guard cannot be met and `p <= 100_000 * 65536` must NOT be derivable.
+    let mut wbank = FactBank::new();
+    let need = val(&wbank, 1);
+    let g_a = wbank.add_ineq(Affine::constant(0).le(&Affine::constant(100_000)).unwrap());
+    let g_n0 = wbank.add_ineq(Ineq::var_ge(need.clone(), 0).unwrap());
+    let g_n16 = wbank.add_ineq(Ineq::var_le(need, 16));
+    let w32_dst = Place::local(MirLocalId(2), MirType::Int(IntKind::W32));
+    step_one(
+        &mut wbank,
+        &assign(
+            w32_dst,
+            Rvalue::Binary {
+                op: BinaryOp::Shl,
+                lhs: Operand::ConstInt(100_000, IntKind::W32),
+                rhs: Operand::Copy(int_place(1)),
+                operand_ty: MirType::Int(IntKind::W32),
+                result_ty: MirType::Int(IntKind::W32),
+            },
+        ),
+        &mir,
+    );
+    let wp = val(&wbank, 2);
+    assert!(!find_and_use_guarded(
+        &wbank,
+        &[
+            FactRef::Bank(g_a),
+            FactRef::Bank(g_n0),
+            FactRef::Bank(g_n16),
+            FactRef::Bank(g_a),
+        ],
+        &Ineq::var_le(wp, 100_000 * 65536),
+    ));
+}
+
+// Row 27b: slice element writes (`out[i] = b`, both local view and `mut` param view) keep `len(out)`.
+#[test]
+fn row_27b_slice_elem_write_keeps_len() {
+    let mir = empty_mir();
+    let mut bank = FactBank::new();
+    let u8_ty = MirType::Int(IntKind::U8);
+
+    let local_len = len(&bank, 0);
+    bank.add_eq(Ineq::var_le(local_len.clone(), 16));
+    let deref_base = BaseVar::place_len(PlacePath::deref(1));
+    let deref_len = bank.current_var(&deref_base);
+    bank.add_eq(Ineq::var_le(deref_len.clone(), 32));
+
+    for base in [
+        proto_mir::PlaceBase::Local(MirLocalId(0)),
+        proto_mir::PlaceBase::Deref(MirLocalId(1)),
+    ] {
+        let elem_place = Place {
+            base,
+            projections: vec![Projection::Index {
+                index: Operand::Copy(int_place(2)),
+                container: IndexContainer::View,
+                elem_ty: u8_ty.clone(),
+            }],
+            ty: u8_ty.clone(),
+        };
+        step_one(
+            &mut bank,
+            &assign(elem_place, Rvalue::Use(Operand::ConstInt(7, IntKind::U8))),
+            &mir,
+        );
+    }
+
+    assert_eq!(len(&bank, 0), local_len);
+    assert!(find_bank_fact(&bank, &Ineq::var_le(len(&bank, 0), 16)).is_some());
+    assert_eq!(bank.current_var(&deref_base), deref_len);
+    assert!(find_bank_fact(&bank, &Ineq::var_le(bank.current_var(&deref_base), 32)).is_some());
+}
+
+// Negative twin for Row 27b: whole-slice rebinding (`out = other`) MUST reset `len(out)`.
+#[test]
+fn row_27c_slice_rebind_resets_len() {
+    let mir = empty_mir();
+    let mut bank = FactBank::new();
+    let view_ty = MirType::View {
+        elem: Box::new(MirType::Int(IntKind::U8)),
+    };
+    let old_len = len(&bank, 0);
+    bank.add_eq(Ineq::var_le(old_len.clone(), 16));
+
+    let out_place = Place::local(MirLocalId(0), view_ty.clone());
+    let other_place = Place::local(MirLocalId(1), view_ty);
+    step_one(
+        &mut bank,
+        &assign(out_place, Rvalue::Use(Operand::Copy(other_place))),
+        &mir,
+    );
+
+    assert_ne!(
+        len(&bank, 0),
+        old_len,
+        "rebinding a slice must bump its `.len` version"
+    );
+    assert!(
+        find_bank_fact(&bank, &Ineq::var_le(len(&bank, 0), 16)).is_none(),
+        "stale `.len <= 16` bound must not survive whole-slice rebinding"
     );
 }

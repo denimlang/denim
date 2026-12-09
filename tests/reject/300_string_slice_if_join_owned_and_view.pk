@@ -1,0 +1,18 @@
+// spec: TYP-05
+// error-line: 11
+// error-contains: borrow
+fn bad(p: string, n: int, flag: bool) -> string {
+    mut out := ""
+    if true {
+        mut m := p[0..2]
+        if flag {
+            m = "{n}xy"
+        }
+        out = m[0..1]
+    }
+    return out
+}
+
+fn main() {
+    print(bad("abcd", 1, true))
+}

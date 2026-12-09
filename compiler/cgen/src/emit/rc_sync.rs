@@ -137,8 +137,8 @@ impl Emitter<'_> {
         fn_name
     }
 
-    pub(super) fn ensure_ref_cow_helper(&mut self, inner_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_ref_cow_{}", self.type_mangle(inner_ty));
+    pub(super) fn ensure_ref_make_mut_helper(&mut self, inner_ty: &MirType) -> String {
+        let fn_name = format!("proto_rt_ref_make_mut_{}", self.type_mangle(inner_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -148,6 +148,7 @@ impl Emitter<'_> {
         let rc_name = self.ensure_rc_block(inner_ty);
         let rc_ty = CType::Named(rc_name);
         let rc_ptr_ty = CType::Ptr(Box::new(rc_ty.clone()));
+        let inner_ptr_ty = CType::Ptr(Box::new(self.lower_type(inner_ty)));
         let p_id = CExpr::Ident("p".to_string());
         let old_id = CExpr::Ident("old_rc".to_string());
         let new_id = CExpr::Ident("new_rc".to_string());
@@ -191,7 +192,7 @@ impl Emitter<'_> {
             CStmt::VarDecl {
                 name: "old_rc".to_string(),
                 ty: rc_ptr_ty.clone(),
-                init: CInit::Expr(CExpr::Deref(Box::new(p_id))),
+                init: CInit::Expr(CExpr::Deref(Box::new(p_id.clone()))),
             },
             CStmt::If {
                 cond: CExpr::LogicalAnd(
@@ -209,6 +210,10 @@ impl Emitter<'_> {
                 then_body,
                 else_body: Vec::new(),
             },
+            CStmt::Return(Some(CExpr::AddrOf(Box::new(field_access_ptr(
+                CExpr::Deref(Box::new(p_id)),
+                "val",
+            ))))),
         ];
         self.push_rt_helper(CFn {
             is_static: true,
@@ -219,7 +224,50 @@ impl Emitter<'_> {
                 ("file".to_string(), CType::ConstCharPtr),
                 ("line".to_string(), CType::Int(IntKind::I32)),
             ],
-            ret: CType::Void,
+            ret: inner_ptr_ty,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    pub(super) fn ensure_ref_try_make_mut_helper(
+        &mut self,
+        inner_ty: &MirType,
+        err_enum: EnumId,
+    ) -> String {
+        let fn_name = format!(
+            "proto_rt_ref_try_make_mut_{}_e{}",
+            self.type_mangle(inner_ty),
+            err_enum.0
+        );
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        self.needs_alloc_fn = true;
+        self.needs_stddef_h = true;
+        let rc_name = self.ensure_rc_block(inner_ty);
+        let rc_ty = CType::Named(rc_name);
+        let rc_ptr_ty = CType::Ptr(Box::new(rc_ty.clone()));
+        let res_mir_ty = MirType::Result {
+            ok: Box::new(MirType::Ptr(Box::new(inner_ty.clone()))),
+            err: Box::new(MirType::Enum(err_enum)),
+        };
+        let res_c_ty = self.lower_type(&res_mir_ty);
+        let try_clone = if self.mir.is_copy_type(inner_ty) {
+            None
+        } else {
+            self.needs_free_fn = true;
+            Some(self.ensure_try_clone_val_helper(inner_ty))
+        };
+        let body = build_ref_try_make_mut_body(&rc_ty, &rc_ptr_ty, &res_c_ty, try_clone);
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![("p".to_string(), CType::Ptr(Box::new(rc_ptr_ty)))],
+            ret: res_c_ty,
             locals: Vec::new(),
             unused_params: Vec::new(),
             body,
@@ -551,6 +599,164 @@ fn build_ref_try_new_body(
                 ),
             ])),
         })),
+    ]
+}
+
+fn build_ref_try_make_mut_clone_branch(
+    rc_ty: &CType,
+    rc_ptr_ty: &CType,
+    res_c_ty: &CType,
+    try_clone: Option<String>,
+) -> Vec<CStmt> {
+    let p_id = CExpr::Ident("p".to_string());
+    let old_id = CExpr::Ident("old_rc".to_string());
+    let new_id = CExpr::Ident("new_rc".to_string());
+    let al_id = CExpr::Ident("al".to_string());
+    let old_strong = field_access_ptr(old_id.clone(), "strong");
+
+    let mut then_body = vec![
+        CStmt::VarDecl {
+            name: "al".to_string(),
+            ty: CType::VoidPtr,
+            init: CInit::Expr(field_access_ptr(old_id.clone(), "alloc")),
+        },
+        CStmt::VarDecl {
+            name: "new_rc".to_string(),
+            ty: rc_ptr_ty.clone(),
+            init: CInit::Expr(CExpr::Cast {
+                ty: rc_ptr_ty.clone(),
+                expr: Box::new(CExpr::Call {
+                    callee: "proto_rt_a_alloc".to_string(),
+                    args: vec![al_id.clone(), CExpr::SizeOf(rc_ty.clone())],
+                }),
+            }),
+        },
+        CStmt::If {
+            cond: CExpr::Cmp {
+                op: CCmpOp::Eq,
+                lhs: Box::new(new_id.clone()),
+                rhs: Box::new(CExpr::Ident("NULL".to_string())),
+            },
+            then_body: vec![CStmt::Return(Some(alloc_err_expr(res_c_ty.clone())))],
+            else_body: Vec::new(),
+        },
+    ];
+    if let Some(try_clone_fn) = try_clone {
+        then_body.push(CStmt::If {
+            cond: CExpr::BoolNot(Box::new(CExpr::Call {
+                callee: try_clone_fn,
+                args: vec![
+                    field_access_ptr(old_id.clone(), "val"),
+                    al_id.clone(),
+                    CExpr::AddrOf(Box::new(field_access_ptr(new_id.clone(), "val"))),
+                ],
+            })),
+            then_body: vec![
+                CStmt::Expr(CExpr::Call {
+                    callee: "proto_rt_a_free".to_string(),
+                    args: vec![al_id.clone(), new_id.clone(), CExpr::SizeOf(rc_ty.clone())],
+                }),
+                CStmt::Return(Some(alloc_err_expr(res_c_ty.clone()))),
+            ],
+            else_body: Vec::new(),
+        });
+    } else {
+        then_body.push(CStmt::Assign {
+            lhs: field_access_ptr(new_id.clone(), "val"),
+            rhs: field_access_ptr(old_id.clone(), "val"),
+        });
+    }
+    then_body.extend([
+        CStmt::Assign {
+            lhs: field_access_ptr(new_id.clone(), "strong"),
+            rhs: CExpr::IntLit(1, IntKind::I64),
+        },
+        CStmt::Assign {
+            lhs: field_access_ptr(new_id.clone(), "weak"),
+            rhs: CExpr::IntLit(1, IntKind::I64),
+        },
+        CStmt::Assign {
+            lhs: field_access_ptr(new_id.clone(), "alloc"),
+            rhs: al_id,
+        },
+        CStmt::Assign {
+            lhs: old_strong.clone(),
+            rhs: CExpr::WrapArith {
+                op: CWrapOp::Sub,
+                kind: IntKind::I64,
+                lhs: Box::new(old_strong),
+                rhs: Box::new(CExpr::IntLit(1, IntKind::I64)),
+            },
+        },
+        CStmt::Assign {
+            lhs: CExpr::Deref(Box::new(p_id)),
+            rhs: new_id.clone(),
+        },
+        CStmt::Assign {
+            lhs: old_id,
+            rhs: new_id,
+        },
+    ]);
+    then_body
+}
+
+fn build_ref_try_make_mut_body(
+    rc_ty: &CType,
+    rc_ptr_ty: &CType,
+    res_c_ty: &CType,
+    try_clone: Option<String>,
+) -> Vec<CStmt> {
+    let p_id = CExpr::Ident("p".to_string());
+    let old_id = CExpr::Ident("old_rc".to_string());
+    let old_strong = field_access_ptr(old_id.clone(), "strong");
+    let then_body = build_ref_try_make_mut_clone_branch(rc_ty, rc_ptr_ty, res_c_ty, try_clone);
+
+    let ok_expr = CExpr::CompoundLit {
+        ty: res_c_ty.clone(),
+        init: Box::new(CInit::StructFields(vec![
+            (
+                "tag".to_string(),
+                CInit::Expr(CExpr::IntLit(0, IntKind::U8)),
+            ),
+            (
+                "data".to_string(),
+                CInit::StructFields(vec![(
+                    "ok".to_string(),
+                    CInit::StructFields(vec![(
+                        "f_0".to_string(),
+                        CInit::Expr(CExpr::AddrOf(Box::new(field_access_ptr(
+                            old_id.clone(),
+                            "val",
+                        )))),
+                    )]),
+                )]),
+            ),
+        ])),
+    };
+
+    vec![
+        CStmt::VarDecl {
+            name: "old_rc".to_string(),
+            ty: rc_ptr_ty.clone(),
+            init: CInit::Expr(CExpr::Deref(Box::new(p_id))),
+        },
+        CStmt::If {
+            cond: CExpr::LogicalAnd(
+                Box::new(CExpr::Cmp {
+                    op: CCmpOp::NotEq,
+                    lhs: Box::new(old_id),
+                    rhs: Box::new(CExpr::Ident("NULL".to_string())),
+                }),
+                Box::new(CExpr::Cmp {
+                    op: CCmpOp::Gt,
+                    lhs: Box::new(old_strong),
+                    rhs: Box::new(CExpr::IntLit(1, IntKind::I64)),
+                }),
+            ),
+            then_body,
+            else_body: Vec::new(),
+        },
+        CStmt::Return(Some(ok_expr)),
     ]
 }
 

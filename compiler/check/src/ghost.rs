@@ -1,10 +1,3 @@
-//! Ghost variable detection and purity checking (`CNT-05`).
-//!
-//! A user local read **only** by `assert` / `defer assert` / `test assert` (directly or
-//! through other ghost locals) is automatically classified as a ghost (`MirLocal.is_ghost = true`).
-//! Ghost computations must be pure and capability-free so erasing them when their asserts
-//! are proved or compiled out never alters real program behavior.
-
 use std::collections::{HashMap, HashSet};
 
 use proto_mir::{
@@ -17,9 +10,6 @@ use crate::liveness::{
 };
 use crate::{CheckError, effective_span, line_of_offset};
 
-/// Computes the transitive set of impure functions across the module (`STM-13`, `CNT-05`):
-/// functions taking `mut` params, capabilities, touching globals, making indirect calls,
-/// printing, or calling another impure function.
 fn compute_impure_fns(mir: &MirModule) -> HashSet<FnId> {
     let mut impure: HashSet<FnId> = HashSet::new();
     let mut callees: HashMap<FnId, Vec<FnId>> = HashMap::new();
@@ -130,8 +120,6 @@ pub(crate) fn check_fn_ghosts(
         classify_uses(func)
     };
 
-    // Candidate ghost locals: user locals (non-param, non-temp, non-with-loan) that are
-    // transitively read by at least one Assert/TestAssert and NEVER needed by real code.
     let mut ghost_locals: HashSet<MirLocalId> = HashSet::new();
     for loc in &mir.functions[fn_idx].locals {
         if !loc.is_param
@@ -330,9 +318,6 @@ fn check_ghost_call_purity(
     }
 }
 
-/// Computes backward data-dependency slices separately for:
-/// 1. `assert` / `test assert` checks (`assert_used`)
-/// 2. All non-assert real effects (`real_used`).
 fn classify_uses(func: &MirFn) -> (HashSet<MirLocalId>, HashSet<MirLocalId>) {
     let mut assert_seeds: HashSet<MirLocalId> = HashSet::new();
     let mut real_seeds: HashSet<MirLocalId> = HashSet::new();
@@ -429,10 +414,10 @@ fn classify_stmt_uses(
             collect_place_locals(place, real_seeds);
             collect_operand_locals(cap, real_seeds);
         }
-        MirStmt::ListClear { place, .. } | MirStmt::RefCow { place, .. } => {
+        MirStmt::ListClear { place, .. } => {
             collect_place_locals(place, real_seeds);
         }
-        MirStmt::Print { parts } => {
+        MirStmt::Print { parts, .. } => {
             for p in parts {
                 if let MirPrintPart::Value { operand, .. } = p {
                     collect_operand_locals(operand, real_seeds);
@@ -471,19 +456,25 @@ fn backward_closure(
 }
 
 fn rvalue_is_impure(rv: &Rvalue) -> bool {
-    matches!(
-        rv,
+    match rv {
         Rvalue::ListPop { .. }
-            | Rvalue::ListTryPush { .. }
-            | Rvalue::ListTryReserve { .. }
-            | Rvalue::AtomicAdd { .. }
-            | Rvalue::LockReplace { .. }
-            | Rvalue::StdIntrinsic { .. }
-            | Rvalue::Format {
-                kind: proto_mir::FormatKind::StreamWrite { .. },
-                ..
-            }
-    )
+        | Rvalue::ListTryPush { .. }
+        | Rvalue::ListTryReserve { .. }
+        | Rvalue::AtomicAdd { .. }
+        | Rvalue::LockReplace { .. }
+        | Rvalue::RefMakeMut { .. }
+        | Rvalue::RefTryMakeMut { .. } => true,
+        Rvalue::StdIntrinsic { kind, .. } => !matches!(
+            kind,
+            proto_mir::StdIntrinsic::BytesToStr | proto_mir::StdIntrinsic::ListCap
+        ),
+        Rvalue::Format {
+            kind:
+                proto_mir::FormatKind::StreamWrite { .. } | proto_mir::FormatKind::BuilderWrite { .. },
+            ..
+        } => true,
+        _ => false,
+    }
 }
 
 fn operand_has_capability(op: &Operand) -> bool {

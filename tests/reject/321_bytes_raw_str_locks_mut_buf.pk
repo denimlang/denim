@@ -1,0 +1,10 @@
+// spec: TYP-05
+// error-line: 8
+// error-contains: cannot mutate `buf` while it is borrowed by `s`
+
+fn main() {
+    mut buf := [u8(104), u8(105)]
+    s := buf.raw_str()
+    buf[0] = 65
+    print(s)
+}

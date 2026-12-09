@@ -76,6 +76,9 @@ pub fn print_c_file(file: &CFile) -> String {
 fn print_includes(out: &mut String, file: &CFile) {
     let needs_fs_list = file.std_helpers.contains(&StdRuntimeHelper::FsList);
     let needs_proc_run = file.std_helpers.contains(&StdRuntimeHelper::ProcRun);
+    let needs_fmt_int = file.std_helpers.contains(&StdRuntimeHelper::FmtI64)
+        || file.std_helpers.contains(&StdRuntimeHelper::FmtU64);
+    let needs_unistd = file.needs_unistd_h || needs_proc_run;
     if file.needs_trap {
         out.push_str(
             "#if defined(__linux__) && !defined(_GNU_SOURCE)\n\
@@ -83,7 +86,7 @@ fn print_includes(out: &mut String, file: &CFile) {
              #endif\n",
         );
     }
-    if needs_fs_list || needs_proc_run {
+    if needs_fs_list || needs_unistd {
         out.push_str(
             "#if !defined(_POSIX_C_SOURCE) && !defined(__APPLE__)\n\
              #define _POSIX_C_SOURCE 200809L\n\
@@ -94,7 +97,7 @@ fn print_includes(out: &mut String, file: &CFile) {
     if file.needs_errno_h {
         out.push_str("#include <errno.h>\n");
     }
-    if file.needs_inttypes_h || file.needs_trap || !file.helpers.is_empty() {
+    if file.needs_inttypes_h || needs_fmt_int || file.needs_trap || !file.helpers.is_empty() {
         out.push_str("#include <inttypes.h>\n");
     }
     if file.needs_trap {
@@ -106,7 +109,7 @@ fn print_includes(out: &mut String, file: &CFile) {
         out.push_str("#include <stddef.h>\n");
     }
     out.push_str("#include <stdint.h>\n");
-    if file.needs_stdio_h || file.needs_trap {
+    if file.needs_stdio_h || needs_fmt_int || file.needs_trap {
         out.push_str("#include <stdio.h>\n");
     } else if needs_alloc {
         out.push_str("#ifdef PROTO_CHECK_LEAKS\n#include <stdio.h>\n#endif\n");
@@ -125,9 +128,11 @@ fn print_includes(out: &mut String, file: &CFile) {
             "#include <fcntl.h>\n\
              #include <poll.h>\n\
              #include <signal.h>\n\
-             #include <sys/wait.h>\n\
-             #include <unistd.h>\n",
+             #include <sys/wait.h>\n",
         );
+    }
+    if needs_unistd {
+        out.push_str("#include <unistd.h>\n");
     }
     if file.needs_trap {
         out.push_str(

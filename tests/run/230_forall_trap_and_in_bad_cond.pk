@@ -1,0 +1,27 @@
+// Assumption sources: an `&&` in the bad condition must make no forall assumptions.
+// trap: 230_forall_trap_and_in_bad_cond.pk:20
+
+struct Node {
+    parent: int >= -1
+}
+
+fn ok(nodes: []Node) -> bool {
+    for i in 0..nodes.len {
+        if nodes[i].parent >= i && i > 0 {
+            return false
+        }
+    }
+    return true
+}
+
+fn check(nodes: []Node, i: int in 0..nodes.len) -> int {
+    assert(ok(nodes))
+    p := nodes[i].parent
+    assert(p < i)
+    return p
+}
+
+fn main() {
+    nodes := [Node{ parent: 5 }, Node{ parent: 0 }]
+    print("{check(nodes, 0)}")
+}

@@ -3,7 +3,12 @@
 //! `proto-prove` returns raw numeric evidence (`CheckReportEntry` + `UnprovedEvidence`);
 //! all human-readable sentences, known/missing lines, and fix suggestions live here.
 
+mod arena_fix;
+mod ghosts;
 mod render_check;
+
+pub(crate) use self::arena_fix::check_error_to_syntax_error;
+use self::ghosts::{format_kept_ghosts, kept_ghost_lines};
 
 use std::collections::BTreeMap;
 
@@ -133,8 +138,12 @@ pub(crate) fn entry_to_check_diagnostic(
     if let Some(missing) = filter_missing_fact(source, entry, fmt.missing.as_deref()) {
         diag = diag.with_missing(missing);
     }
-    if !fmt.fixes.is_empty() {
-        diag = diag.with_fix(fmt.fixes.join("\n"));
+    let mut hints = fmt.fixes;
+    if let Some(keeps) = format_kept_ghosts(&kept_ghost_lines(source, mir, entry)) {
+        hints.push(keeps);
+    }
+    if !hints.is_empty() {
+        diag = diag.with_fix(hints.join("\n"));
     }
     diag
 }
@@ -178,8 +187,8 @@ pub(crate) fn collect_contract_error_diags(
                 entry.span,
             )
             .with_label("depends only on unchecked caller parameters")
-            .with_note(format!("fix: {}", req.require_code))
-            .with_note(format!("or: {}", req.handle_code));
+            .with_fix_note(&req.require_code)
+            .with_or_note(&req.handle_code);
             diags.push(diag);
         }
     }
@@ -277,23 +286,38 @@ pub(crate) fn format_counts(counts: ProofCounts) -> String {
 
 pub(crate) fn print_short_report(
     display_name: &str,
-    source: &str,
+    source_map: &proto_syntax::SourceMap,
+    multi_file: bool,
     mir: &MirModule,
     counts: ProofCounts,
     unproved: &[(&CheckReportEntry, u32, u32)],
+    hints: &[SyntaxError],
 ) {
+    let source = source_map.combined();
     println!("{display_name}: {}", format_counts(counts));
-    if unproved.is_empty() {
+    if unproved.is_empty() && hints.is_empty() {
         return;
     }
-    type LocatedCheck<'a> = (&'a CheckReportEntry, u32, u32, FormattedReport);
+    type LocatedCheck<'a> = (
+        &'a CheckReportEntry,
+        String,
+        FormattedReport,
+        Option<String>,
+    );
     let mut groups: Vec<(&str, Vec<LocatedCheck<'_>>)> = Vec::new();
     for &(entry, line, col) in unproved {
         let fmt = format_entry(mir, entry);
-        if let Some((_, list)) = groups.iter_mut().find(|(name, _)| *name == entry.fn_name) {
-            list.push((entry, line, col, fmt));
+        let keeps = format_kept_ghosts(&kept_ghost_lines(source, mir, entry));
+        let loc = if multi_file {
+            let file = &source_map.file_for_offset(entry.span.start).name;
+            format!("{file}:{line}:{col}")
         } else {
-            groups.push((entry.fn_name.as_str(), vec![(entry, line, col, fmt)]));
+            format!("{line}:{col}")
+        };
+        if let Some((_, list)) = groups.iter_mut().find(|(name, _)| *name == entry.fn_name) {
+            list.push((entry, loc, fmt, keeps));
+        } else {
+            groups.push((entry.fn_name.as_str(), vec![(entry, loc, fmt, keeps)]));
         }
     }
     for (fn_name, items) in &groups {
@@ -304,21 +328,52 @@ pub(crate) fn print_short_report(
         }
         let max_loc = items
             .iter()
-            .map(|(_, l, c, _)| format!("{l}:{c}").len())
+            .map(|(_, loc, _, _)| loc.len())
             .max()
             .unwrap_or(0);
         let max_snip = items
             .iter()
-            .map(|(e, _, _, f)| check_snippet(source, e, &f.fact_desc).len())
+            .map(|(e, _, f, _)| check_snippet(source, e, &f.fact_desc).len())
             .max()
             .unwrap_or(0);
-        for (entry, line, col, fmt) in items {
-            let loc = format!("{line}:{col}");
+        for (entry, loc, fmt, keeps) in items {
             let snip = check_snippet(source, entry, &fmt.fact_desc);
             let reason = fmt.reason.as_deref().unwrap_or("");
-            println!("    {loc:<max_loc$}  {snip:<max_snip$}   {reason}");
+            if let Some(k) = keeps {
+                println!("    {loc:<max_loc$}  {snip:<max_snip$}   {reason} ({k})");
+            } else {
+                println!("    {loc:<max_loc$}  {snip:<max_snip$}   {reason}");
+            }
         }
     }
-    let (_, first_line, first_col) = unproved[0];
-    println!("\ndetails: proto report {display_name}:{first_line}:{first_col}");
+    if let Some(&(first_entry, first_line, first_col)) = unproved.first() {
+        let detail_target = if multi_file {
+            source_map
+                .file_for_offset(first_entry.span.start)
+                .name
+                .as_str()
+        } else {
+            display_name
+        };
+        println!("\ndetails: proto report {detail_target}:{first_line}:{first_col}");
+    }
+    if !hints.is_empty() {
+        println!("\n  hints");
+        let locs: Vec<String> = hints
+            .iter()
+            .map(|h| {
+                let (l, c) = super::source_map_line_col(source_map, h.span.start);
+                if multi_file {
+                    let file = &source_map.file_for_offset(h.span.start).name;
+                    format!("{file}:{l}:{c}")
+                } else {
+                    format!("{l}:{c}")
+                }
+            })
+            .collect();
+        let max_loc = locs.iter().map(String::len).max().unwrap_or(0);
+        for (h, loc) in hints.iter().zip(&locs) {
+            println!("    {loc:<max_loc$}  {}", h.message);
+        }
+    }
 }

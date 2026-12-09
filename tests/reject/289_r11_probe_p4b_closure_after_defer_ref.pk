@@ -1,0 +1,12 @@
+// spec: TYP-09, EXP-14
+// error-line: 11
+// error-contains: borrowing closure cannot escape into outer variable `f`
+// error-contains: `r` declared on line 10
+struct S { x: int }
+
+fn main() {
+    mut f := () => 0
+    defer { print("{f()}") }
+    r := ref S{ x: 7 }
+    f = () => r.x
+}

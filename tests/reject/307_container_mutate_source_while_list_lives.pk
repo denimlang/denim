@@ -1,0 +1,10 @@
+// spec: TYP-09, TYP-10
+// error-line: 8
+// error-contains: borrowed
+fn main() {
+    mut buf := list(u8(1), u8(2), u8(3))
+    mut parts := [..][]u8{}
+    parts.push(buf[0..2])
+    buf.push(u8(4))
+    print("{parts[0][0]}")
+}

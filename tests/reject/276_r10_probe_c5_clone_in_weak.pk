@@ -1,0 +1,18 @@
+// spec: TYP-10
+// error-line: 14
+// error-contains: weak
+use std.mem
+struct Node { v: int }
+struct Holder { w: weak Node }
+fn main() {
+    mut kept := list(Holder{ w: weak ref Node{ v: 0 } })
+    if true {
+        arena := mem.Arena.new(4096)
+        with Alloc(arena) {
+            r := ref Node{ v: 7 }
+            xs := list(Holder{ w: weak r })
+            kept = xs.clone_in(mem.heap)
+        }
+    }
+    print("{kept.len}")
+}

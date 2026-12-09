@@ -27,7 +27,7 @@
 
 use std::fmt::Write;
 
-use crate::span::{DiagnosticKind, Fix, FixTarget, Span, SyntaxError};
+use crate::span::{DiagnosticKind, Fix, FixTarget, NoteTag, Span, SyntaxError, TaggedNote};
 
 /// How a resolved fix is labelled in the CNT-10 text gutter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,8 +171,7 @@ pub fn resolve_diagnostic(source: &str, err: &SyntaxError) -> ResolvedDiagnostic
         });
     }
 
-    let hint = resolve_hint_text(err, single_line_fix.as_ref(), notes.fallback_hint)
-        .map(ToString::to_string);
+    let hint = resolve_hint_text(err, single_line_fix.as_ref()).map(ToString::to_string);
 
     ResolvedDiagnostic {
         labels,
@@ -186,17 +185,11 @@ pub fn resolve_diagnostic(source: &str, err: &SyntaxError) -> ResolvedDiagnostic
 fn resolve_hint_text<'a>(
     err: &'a SyntaxError,
     single_line_fix: Option<&SingleLineFix<'_>>,
-    fallback_hint: Option<&'a str>,
 ) -> Option<&'a str> {
     if single_line_fix.is_some_and(|f| f.deletes_line) {
-        Some(
-            err.hint
-                .as_deref()
-                .or(fallback_hint)
-                .unwrap_or("delete this line"),
-        )
+        Some(err.hint.as_deref().unwrap_or("delete this line"))
     } else {
-        err.hint.as_deref().or(fallback_hint)
+        err.hint.as_deref()
     }
 }
 
@@ -569,45 +562,27 @@ fn compute_gutter_width(
 }
 
 struct PartitionedNotes<'a> {
-    gutter_fixes: Vec<(&'a str, &'a str)>,
+    gutter_fixes: Vec<(&'static str, &'a str)>,
     known: Vec<&'a str>,
     missing: Option<&'a str>,
-    fallback_hint: Option<&'a str>,
 }
 
-fn partition_notes(notes: &[String]) -> PartitionedNotes<'_> {
+fn partition_notes(notes: &[TaggedNote]) -> PartitionedNotes<'_> {
     let mut out = PartitionedNotes {
         gutter_fixes: Vec::new(),
         known: Vec::new(),
         missing: None,
-        fallback_hint: None,
     };
     for note in notes {
-        let (tag, body) = split_note_tag(note);
-        match tag {
-            "fix" | "or" => out.gutter_fixes.push((tag, body)),
-            "known" => out.known.push(body),
-            "missing" if out.missing.is_none() => out.missing = Some(body),
-            "missing" => {}
-            _ if out.fallback_hint.is_none() => out.fallback_hint = Some(body),
-            _ => {}
+        let body = note.text.trim();
+        match note.tag {
+            NoteTag::Fix | NoteTag::Or => out.gutter_fixes.push((note.tag.as_str(), body)),
+            NoteTag::Known => out.known.push(body),
+            NoteTag::Missing if out.missing.is_none() => out.missing = Some(body),
+            NoteTag::Missing => {}
         }
     }
     out
-}
-
-fn split_note_tag(note: &str) -> (&str, &str) {
-    if let Some(rest) = note.strip_prefix("known:") {
-        ("known", rest.trim())
-    } else if let Some(rest) = note.strip_prefix("missing:") {
-        ("missing", rest.trim())
-    } else if let Some(rest) = note.strip_prefix("fix:") {
-        ("fix", rest.trim())
-    } else if let Some(rest) = note.strip_prefix("or:") {
-        ("or", rest.trim())
-    } else {
-        ("hint", note)
-    }
 }
 
 /// Rule 1: strips a trailing `// ...` comment outside string/char literals and trims trailing spaces.

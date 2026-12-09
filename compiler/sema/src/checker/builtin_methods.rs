@@ -5,7 +5,7 @@ use proto_syntax::ast::{CallArg, Ident, ParamMode};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirCallArg, HirExpr, HirExprKind, HirMethod, is_copy_type};
-use crate::types::{CapKind, IntKind, Type, TypeOwner};
+use crate::types::{CapKind, IntKind, StdIntrinsic, Type, TypeOwner};
 
 use super::Checker;
 use super::context::{FnContext, ParamSig};
@@ -30,6 +30,9 @@ impl<'a> Checker<'a> {
             "push" | "try_push" | "pop" | "clear" | "truncate" | "reserve" | "try_reserve" => {
                 self.check_list_mut_method(hir_recv, elem_ty, method, args, span, ctx)
             }
+            "utf8" | "raw_str" if *elem_ty.peel_alias() == Type::Int(IntKind::U8) => {
+                self.check_bytes_method_call(hir_recv, method, args, span, ctx)
+            }
             _ => {
                 self.report_missing_method(&hir_recv, hir_recv.span, method, args);
                 hir_error(span)
@@ -50,6 +53,66 @@ impl<'a> Checker<'a> {
             "clone" | "try_clone" | "clone_in" | "try_clone_in"
         ) {
             return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
+        }
+        self.ensure_core_loaded();
+        if self
+            .method_map
+            .contains_key(&(TypeOwner::BuiltinString, method.name.clone()))
+        {
+            let recv_span = hir_recv.span;
+            return self.check_owner_method_call(
+                TypeOwner::BuiltinString,
+                "string",
+                hir_recv,
+                recv_span,
+                method,
+                args,
+                span,
+                ctx,
+            );
+        }
+        self.report_missing_method(&hir_recv, hir_recv.span, method, args);
+        hir_error(span)
+    }
+
+    pub(super) fn check_bytes_method_call(
+        &mut self,
+        hir_recv: HirExpr,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        self.ensure_core_loaded();
+        if self
+            .method_map
+            .contains_key(&(TypeOwner::BuiltinBytes, method.name.clone()))
+        {
+            let recv_span = hir_recv.span;
+            let bytes_ty = Type::View(Box::new(Type::Int(IntKind::U8)));
+            let coerced_recv = match self.peel_distinct(&hir_recv.ty) {
+                Type::Array { .. } => HirExpr {
+                    kind: HirExprKind::ArrayToView(Box::new(hir_recv)),
+                    ty: bytes_ty,
+                    span: recv_span,
+                },
+                Type::List(_) => HirExpr {
+                    kind: HirExprKind::ListToView(Box::new(hir_recv)),
+                    ty: bytes_ty,
+                    span: recv_span,
+                },
+                _ => hir_recv,
+            };
+            return self.check_owner_method_call(
+                TypeOwner::BuiltinBytes,
+                "[]u8",
+                coerced_recv,
+                recv_span,
+                method,
+                args,
+                span,
+                ctx,
+            );
         }
         self.report_missing_method(&hir_recv, hir_recv.span, method, args);
         hir_error(span)
@@ -78,45 +141,25 @@ impl<'a> Checker<'a> {
         }
         let needs_alloc_arg = matches!(method.name.as_str(), "clone_in" | "try_clone_in");
         let fallible = matches!(method.name.as_str(), "try_clone" | "try_clone_in");
+        if needs_alloc_arg && self.type_contains_weak(&recv_ty) {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "cannot copy `{}` into another allocator because it holds `weak`",
+                        self.type_name(&recv_ty)
+                    ),
+                    span,
+                )
+                .with_fix(
+                    "upgrade or drop `weak` handles instead of copying them into another allocator",
+                ),
+            );
+        }
         let hir_args = if needs_alloc_arg {
-            if args.len() != 1 {
-                self.errors.push(
-                    SemaError::new(
-                        format!(
-                            "`{}` expects 1 allocator argument, got {}",
-                            method.name,
-                            args.len()
-                        ),
-                        span,
-                    )
-                    .with_fix(format!(
-                        "pass an allocator such as `x.{}(mem.heap)`",
-                        method.name
-                    )),
-                );
+            let Some(args) = self.check_clone_in_alloc_arg(method, args, span, ctx) else {
                 return hir_error(span);
-            }
-            let raw = self.check_expr(&args[0].value, Some(&Type::Cap(CapKind::Alloc)), ctx);
-            let coerced_alloc = self.coerce_alloc_provider(raw);
-            if !coerced_alloc.ty.is_error()
-                && !coerced_alloc.ty.is_never()
-                && coerced_alloc.ty != Type::Cap(CapKind::Alloc)
-            {
-                let got = self.type_name(&coerced_alloc.ty);
-                self.errors.push(
-                    SemaError::new(
-                        format!("`{}` expects `Alloc`, got `{got}`", method.name),
-                        args[0].span,
-                    )
-                    .with_fix("pass `mem.heap` or an allocator such as `arena`"),
-                );
-            }
-            vec![HirCallArg {
-                mutable: false,
-                mode: ParamMode::Read,
-                value: coerced_alloc,
-                span: args[0].span,
-            }]
+            };
+            args
         } else {
             self.check_call_args(&method.name, &[], args, span, ctx)
         };
@@ -157,6 +200,92 @@ impl<'a> Checker<'a> {
             ty,
             span,
         }
+    }
+
+    fn check_clone_in_alloc_arg(
+        &mut self,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> Option<Vec<HirCallArg>> {
+        let method_name = method.name.as_str();
+        if args.len() != 1 {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`{method_name}` expects 1 allocator argument, got {}",
+                        args.len()
+                    ),
+                    span,
+                )
+                .with_fix(format!("pass `mem.heap`: `x.{method_name}(mem.heap)`")),
+            );
+            return None;
+        }
+        let raw = self.check_expr(&args[0].value, Some(&Type::Cap(CapKind::Alloc)), ctx);
+        let coerced_alloc = self.coerce_alloc_provider(raw);
+        if !coerced_alloc.ty.is_error() && !coerced_alloc.ty.is_never() {
+            if coerced_alloc.ty != Type::Cap(CapKind::Alloc) {
+                let got = self.type_name(&coerced_alloc.ty);
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{method_name}` expects `Alloc`, got `{got}`"),
+                        args[0].span,
+                    )
+                    .with_fix("pass `mem.heap`"),
+                );
+            } else if !matches!(
+                coerced_alloc.kind,
+                HirExprKind::StdIntrinsic {
+                    kind: StdIntrinsic::MemHeap,
+                    ..
+                }
+            ) {
+                self.report_non_heap_clone_in(method, args[0].span, span, ctx.in_scoped_alloc);
+            }
+        }
+        Some(vec![HirCallArg {
+            mutable: false,
+            mode: ParamMode::Read,
+            value: coerced_alloc,
+            span: args[0].span,
+        }])
+    }
+
+    /// Rejects `clone_in(a)` / `try_clone_in(a)` when `a` is not `mem.heap` (`TYP-10`,
+    /// `core-soundness.md` §7): scoped allocators only hand out memory inside `with Alloc(a)`.
+    fn report_non_heap_clone_in(
+        &mut self,
+        method: &Ident,
+        arg_span: Span,
+        call_span: Span,
+        in_scoped_alloc: bool,
+    ) {
+        let method_name = method.name.as_str();
+        let plain_clone = if method_name == "try_clone_in" {
+            "try_clone"
+        } else {
+            "clone"
+        };
+        let mut err = SemaError::new(format!("`{method_name}` only takes `mem.heap`"), arg_span);
+        if in_scoped_alloc {
+            let call_tail = Span::new(method.span.start, call_span.end);
+            if !self.slice(call_tail).contains('\n') {
+                err = err.with_code_fix(call_tail, format!("{plain_clone}()"));
+            }
+            err = err.with_hint(format!(
+                "inside `with Alloc(...)`, `.{plain_clone}()` already copies into that allocator"
+            ));
+        } else {
+            if !self.slice(arg_span).contains('\n') {
+                err = err.with_code_fix(arg_span, "mem.heap");
+            }
+            err = err.with_hint(format!(
+                "an arena, `FixedBuf`, or `Limit` hands out memory only inside `with Alloc(...)`, where `.{plain_clone}()` copies into it"
+            ));
+        }
+        self.errors.push(err);
     }
 
     pub(super) fn check_ref_new_call(
@@ -382,6 +511,10 @@ impl<'a> Checker<'a> {
         if matches!(method.name.as_str(), "clone_in" | "try_clone_in") {
             return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
         }
+        if matches!(method.name.as_str(), "make_mut" | "try_make_mut") {
+            return self
+                .check_ref_make_mut_call(hir_recv, inner_ty, recv_span, method, args, span, ctx);
+        }
         if let Some((owner, owner_name, deref_ty)) = self.ref_inner_method_owner(&inner_ty, method)
         {
             let deref = HirExpr {
@@ -430,6 +563,80 @@ impl<'a> Checker<'a> {
         }
         self.report_missing_method(&hir_recv, recv_span, method, args);
         hir_error(span)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_ref_make_mut_call(
+        &mut self,
+        hir_recv: HirExpr,
+        inner_ty: Type,
+        recv_span: Span,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let fallible = method.name == "try_make_mut";
+        let hir_args = self.check_call_args(&method.name, &[], args, span, ctx);
+        if let Err(err) = self.check_place_mutability(&hir_recv, ctx) {
+            self.errors.push(*err);
+        }
+        self.mark_capture_mutated(&hir_recv, ctx);
+        if self.type_contains_unboxed_fn(&inner_ty) {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "cannot call `.{}()` on `ref {}` because `fn(...)` values cannot be cloned",
+                        method.name,
+                        self.type_name(&inner_ty)
+                    ),
+                    span,
+                )
+                .with_fix("wrap the closure in its own `ref` or avoid cloning it"),
+            );
+        }
+        if ctx.allowing_make_mut_span != Some(span) {
+            let recv_raw = self.slice(recv_span).trim();
+            let recv_text = if recv_raw.is_empty() || recv_raw.contains('\n') {
+                "r"
+            } else {
+                recv_raw
+            };
+            let (msg, fix) = if fallible {
+                (
+                    "`.try_make_mut()` can only be used as `with mut s := ...try_make_mut()?`",
+                    format!("write `with mut s := {recv_text}.try_make_mut()? {{ ... }}`"),
+                )
+            } else {
+                (
+                    "`.make_mut()` can only be used as the target of `with mut`",
+                    format!("write `with mut s := {recv_text}.make_mut() {{ ... }}`"),
+                )
+            };
+            self.errors.push(SemaError::new(msg, span).with_fix(fix));
+            return hir_error(span);
+        }
+        let (hir_method, ty) = if fallible {
+            let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
+            (
+                HirMethod::RefTryMakeMut,
+                Type::Result {
+                    ok: Box::new(inner_ty),
+                    err: Box::new(alloc_err),
+                },
+            )
+        } else {
+            (HirMethod::RefMakeMut, inner_ty)
+        };
+        HirExpr {
+            kind: HirExprKind::MethodCall {
+                receiver: Box::new(hir_recv),
+                method: hir_method,
+                args: hir_args,
+            },
+            ty,
+            span,
+        }
     }
 
     fn ref_inner_method_owner(

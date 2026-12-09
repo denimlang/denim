@@ -3,7 +3,6 @@
 use crate::common;
 use crate::common::clang_available;
 use std::fs;
-use std::process::Command;
 
 // spec: CNT-10, TYP-25
 #[test]
@@ -17,7 +16,7 @@ fn m4a_proto_fix_deletes_unused_import_line() {
     fs::write(&path, "use std.fs\nfn main() {\n    print(\"ok\")\n}\n")
         .expect("write unused_use.pk");
 
-    let fix_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let fix_out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["fix", "unused_use.pk"])
         .output()
@@ -75,7 +74,7 @@ fn main() {
 ";
     fs::write(&path, broken).expect("write fix_me.pk");
 
-    let fix_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let fix_out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["fix", "fix_me.pk"])
         .output()
@@ -95,7 +94,7 @@ fn main() {
     );
 
     // Running the fixed program produces the exact expected output.
-    let run_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run_out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["run", "fix_me.pk"])
         .output()
@@ -108,7 +107,7 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&run_out.stdout), "30\n");
 
     // Running `proto fix` again makes no further changes.
-    let second = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let second = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["fix", "fix_me.pk"])
         .output()
@@ -132,7 +131,7 @@ fn main() {
 }
 ";
     fs::write(&multi_path, multi_src).expect("write multi_opt.pk");
-    let multi_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let multi_out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["fix", "multi_opt.pk"])
         .output()
@@ -173,7 +172,7 @@ fn main() {
 ";
     fs::write(&path, src).expect("write fix_mut.pk");
 
-    let fix_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let fix_out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["fix", "fix_mut.pk"])
         .output()
@@ -189,7 +188,7 @@ fn main() {
         "expected proto fix to insert `mut ` before closure:\n{fixed}"
     );
 
-    let check_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let check_out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["check", "fix_mut.pk"])
         .output()
@@ -199,6 +198,253 @@ fn main() {
         "fixed file failed proto check: {}",
         String::from_utf8_lossy(&check_out.stderr)
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: STM-08, CNT-10
+#[test]
+fn r12_proto_fix_applies_unused_local_hint_fixes() {
+    let dir = common::temp_dir("r12-fix-unused");
+    let path = dir.join("unused_fix.pk");
+    fs::write(
+        &path,
+        "\
+fn main() {
+    x := 42
+    print(\"ok\")
+}
+",
+    )
+    .expect("write unused_fix.pk");
+
+    let fix_out = common::proto_cmd()
+        .current_dir(&dir)
+        .args(["fix", "unused_fix.pk"])
+        .output()
+        .expect("proto fix unused_fix.pk");
+    assert!(
+        fix_out.status.success(),
+        "proto fix failed: {}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+    let fixed = fs::read_to_string(&path).expect("read fixed unused_fix.pk");
+    assert!(
+        fixed.contains("_ := 42"),
+        "expected proto fix to rewrite `x := 42` to `_ := 42`:\n{fixed}"
+    );
+
+    let check_out = common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "unused_fix.pk"])
+        .output()
+        .expect("proto check unused_fix.pk");
+    assert!(check_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&check_out.stderr).is_empty(),
+        "expected no remaining hints after proto fix, got:\n{}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: TYP-05
+#[test]
+fn cursor_index_proto_fix_adds_list() {
+    let dir = common::temp_dir("cursor_index_fix");
+    let path = dir.join("cursor_fix.pk");
+    fs::write(
+        &path,
+        "\
+fn main() {
+    parts := \"alpha,beta\".split(\",\")
+    print(\"{parts[0]}\")
+}
+",
+    )
+    .expect("write cursor_fix.pk");
+
+    let fix_out = common::proto_cmd()
+        .current_dir(&dir)
+        .args(["fix", "cursor_fix.pk"])
+        .output()
+        .expect("proto fix cursor_fix.pk");
+    assert!(
+        fix_out.status.success(),
+        "proto fix failed: {}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+    let fixed = fs::read_to_string(&path).expect("read fixed cursor_fix.pk");
+    assert!(
+        fixed.contains("parts.list()[0]"),
+        "expected proto fix to rewrite `parts[0]` to `parts.list()[0]`:\n{fixed}"
+    );
+
+    let run_out = common::proto_cmd()
+        .current_dir(&dir)
+        .args(["run", "cursor_fix.pk"])
+        .output()
+        .expect("proto run fixed cursor_fix.pk");
+    assert!(
+        run_out.status.success(),
+        "proto run failed:\n{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "alpha");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: CNT-10, STM-01, EXP-07
+#[test]
+fn m5e_24_proto_fix_adds_and_removes_mut_dedups_repeated_writes_and_runs_under_san() {
+    let dir = common::temp_dir("m5e-24-fix-mut");
+    let path = dir.join("mut_fix.pk");
+    fs::write(
+        &path,
+        "\
+fn bump(mut x: int) {
+    x = x + 1
+}
+
+fn read(x: int) -> int {
+    return x * 2
+}
+
+fn main() {
+    n := 1
+    n = n + 2
+    n = n + 3
+    v := 10
+    bump(v)
+    res := read(mut v)
+    print(\"{n},{res}\")
+}
+",
+    )
+    .expect("write mut_fix.pk");
+
+    let fix_out = common::proto_cmd()
+        .current_dir(&dir)
+        .args(["fix", "mut_fix.pk"])
+        .output()
+        .expect("proto fix mut_fix.pk");
+    assert!(
+        fix_out.status.success(),
+        "proto fix failed:\n{}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+    let fixed = fs::read_to_string(&path).expect("read fixed mut_fix.pk");
+    assert!(
+        fixed.contains("    mut n := 1\n")
+            && !fixed.contains("mut mut")
+            && fixed.contains("    mut v := 10\n")
+            && fixed.contains("    bump(mut v)\n")
+            && fixed.contains("    res := read(v)\n"),
+        "unexpected fixed source:\n{fixed}"
+    );
+
+    // Idempotent: a second `proto fix` produces no edits.
+    let second = common::proto_cmd()
+        .current_dir(&dir)
+        .args(["fix", "mut_fix.pk"])
+        .output()
+        .expect("second proto fix");
+    assert!(second.status.success());
+    assert_eq!(String::from_utf8_lossy(&second.stdout), "");
+
+    if clang_available() {
+        let c_path = dir.join("mut_fix.c");
+        let bin_path = dir.join("mut_fix");
+        let build = common::proto_cmd()
+            .current_dir(&dir)
+            .args([
+                "build",
+                "mut_fix.pk",
+                "--emit-c",
+                c_path.to_str().unwrap(),
+                "-o",
+                bin_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("proto build mut_fix.pk");
+        assert!(
+            build.status.success(),
+            "proto build failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let san_bin = dir.join("mut_fix_san");
+        let cc = std::process::Command::new("clang")
+            .args([
+                "-std=c11",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-pedantic",
+                "-fno-strict-aliasing",
+                "-fsanitize=undefined,address",
+                "-fno-omit-frame-pointer",
+            ])
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&san_bin)
+            .output()
+            .expect("clang san");
+        assert!(
+            cc.status.success(),
+            "sanitized clang failed:\n{}",
+            String::from_utf8_lossy(&cc.stderr)
+        );
+        let run = std::process::Command::new(&san_bin)
+            .output()
+            .expect("run mut_fix_san");
+        assert!(run.status.success());
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "6,22\n");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: CNT-10, CNT-08
+#[test]
+fn m5e_24_proto_fix_never_applies_requirements_own_moves_or_param_mut() {
+    let dir = common::temp_dir("m5e-24-fix-unsafe");
+    let cases = [
+        (
+            "pub_req.pk",
+            "pub fn head(xs: []int) -> int { return xs[0] }\nfn main() { print(\"{head([1])}\") }\n",
+        ),
+        (
+            "own_move.pk",
+            "fn consume(own s: string) { print(s) }\nfn main() {\n    s := \"hi\"\n    consume(s)\n}\n",
+        ),
+        (
+            "param_mut.pk",
+            "fn inc(x: int) -> int {\n    x = x + 1\n    return x\n}\nfn main() { print(\"{inc(1)}\") }\n",
+        ),
+    ];
+
+    for (name, src) in cases {
+        let path = dir.join(name);
+        fs::write(&path, src).expect("write case");
+        let out = common::proto_cmd()
+            .current_dir(&dir)
+            .args(["fix", name])
+            .output()
+            .expect("proto fix");
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "",
+            "`proto fix` must not report edits for `{name}`"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).expect("read case"),
+            src,
+            "`proto fix` must never modify `{name}`"
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

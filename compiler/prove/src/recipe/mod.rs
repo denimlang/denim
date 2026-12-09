@@ -14,7 +14,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use proto_certify::linear::{
-    Affine, BaseVar, Fact, FactBank, FactProof, FactRef, Ineq, NeProof, Recipe, Step, Var,
+    Affine, BaseVar, Fact, FactBank, FactProof, FactRef, Ineq, LinExpr, NeProof, Recipe, Step, Var,
 };
 
 use self::diff_graph::DiffGraph;
@@ -116,7 +116,11 @@ impl<'a> RecipeFinder<'a> {
             }
         }
         finder.register_derived_min_int_bound();
+        let slots_before = finder.slots.len();
         finder.open_guards();
+        if finder.slots.len() > slots_before {
+            finder.reproject_scaled_slots(slots_before);
+        }
         finder
     }
 
@@ -276,6 +280,181 @@ impl<'a> RecipeFinder<'a> {
         self.slots.push(FactSlot {
             ineq,
             is_eq,
+            fact_ref,
+        });
+        if !is_diff_shape(self.slots[id].ineq.as_ref()) {
+            self.derive_scaled_bound_from_slot(id);
+        }
+    }
+
+    /// Projects a 2-term scaled inequality/equality (`±x + k*y <= rhs`, `|k| > 1`) or a 3-term
+    /// scaled difference bound (`±x + k*y - k*z <= rhs`, `|k| > 1`) into a unit bound on `x`
+    /// whenever `DiffGraph` already knows a matching bound on `y` or `y - z`.
+    fn derive_scaled_bound_from_slot(&mut self, slot_id: usize) {
+        let ineq = self.slots[slot_id].ineq.as_ref().clone();
+        let is_eq = self.slots[slot_id].is_eq;
+        if ineq.lhs.terms.len() == 2 {
+            let mut iter = ineq.lhs.terms.iter();
+            let (v1, &c1) = iter.next().unwrap();
+            let (v2, &c2) = iter.next().unwrap();
+            let (x, cx, y, cy) = if c1.abs() == 1 && c2.abs() > 1 {
+                (v1.clone(), c1, v2.clone(), c2)
+            } else if c2.abs() == 1 && c1.abs() > 1 {
+                (v2.clone(), c2, v1.clone(), c1)
+            } else {
+                return;
+            };
+            self.project_scaled_dir(slot_id, 1, &x, cx, &y, cy, ineq.rhs);
+            if is_eq
+                && let (Some(ncx), Some(ncy), Some(nrhs)) =
+                    (cx.checked_neg(), cy.checked_neg(), ineq.rhs.checked_neg())
+            {
+                self.project_scaled_dir(slot_id, -1, &x, ncx, &y, ncy, nrhs);
+            }
+            return;
+        }
+        if ineq.lhs.terms.len() == 3 {
+            let terms: Vec<(Var, i128)> = ineq
+                .lhs
+                .terms
+                .iter()
+                .map(|(v, &c)| (v.clone(), c))
+                .collect();
+            let triples = [
+                (&terms[0], &terms[1], &terms[2]),
+                (&terms[1], &terms[0], &terms[2]),
+                (&terms[2], &terms[0], &terms[1]),
+            ];
+            for ((x, cx), (y, cy), (z, cz)) in triples {
+                if cx.abs() != 1 || cy.abs() <= 1 || *cy != -*cz {
+                    continue;
+                }
+                self.project_scaled_diff_dir(slot_id, 1, x, *cx, y, *cy, z, ineq.rhs);
+                if is_eq
+                    && let (Some(ncx), Some(ncy), Some(nrhs)) =
+                        (cx.checked_neg(), cy.checked_neg(), ineq.rhs.checked_neg())
+                {
+                    self.project_scaled_diff_dir(slot_id, -1, x, ncx, y, ncy, z, nrhs);
+                }
+            }
+        }
+    }
+
+    fn reproject_scaled_slots(&mut self, count: usize) {
+        for slot_id in 0..count {
+            let term_len = self.slots[slot_id].ineq.lhs.terms.len();
+            if term_len == 2 || term_len == 3 {
+                self.derive_scaled_bound_from_slot(slot_id);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn project_scaled_diff_dir(
+        &mut self,
+        slot_id: usize,
+        slot_weight: i128,
+        x: &Var,
+        cx: i128,
+        y: &Var,
+        cy: i128,
+        z: &Var,
+        rhs: i128,
+    ) {
+        let (scale, pos, neg) = if cy < 0 {
+            let Some(k) = cy.checked_neg() else {
+                return;
+            };
+            (k, y, z)
+        } else {
+            (cy, z, y)
+        };
+        let Some((diff_bound, diff_combo)) = self.diff_graph.tightest_bound_diff(pos, neg) else {
+            return;
+        };
+        if diff_combo.needs_round {
+            return;
+        }
+        let Some(new_rhs) = scale
+            .checked_mul(diff_bound)
+            .and_then(|p| rhs.checked_add(p))
+        else {
+            return;
+        };
+        let mut scaled_weights = Vec::with_capacity(diff_combo.weights.len() + 1);
+        scaled_weights.push((slot_id, slot_weight));
+        for &(fid, w) in &diff_combo.weights {
+            let Some(sw) = w.checked_mul(scale) else {
+                return;
+            };
+            scaled_weights.push((fid, sw));
+        }
+        let combo = RawCombination::from_weights(scaled_weights);
+        let fact_ref = self.append_guard_combo(&combo);
+        let derived = Ineq::new(LinExpr::term(x.clone(), cx), new_rhs);
+        let new_id = self.slots.len();
+        let avail = AvailableFact {
+            id: new_id,
+            ineq: &derived,
+            is_eq: false,
+        };
+        self.diff_graph.add_fact(&avail);
+        self.slots.push(FactSlot {
+            ineq: Cow::Owned(derived),
+            is_eq: false,
+            fact_ref,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn project_scaled_dir(
+        &mut self,
+        slot_id: usize,
+        slot_weight: i128,
+        x: &Var,
+        cx: i128,
+        y: &Var,
+        cy: i128,
+        rhs: i128,
+    ) {
+        let (scale, bound_opt) = if cy < 0 {
+            let Some(k) = cy.checked_neg() else {
+                return;
+            };
+            (k, self.diff_graph.tightest_bound_upper(y))
+        } else {
+            (cy, self.diff_graph.tightest_bound_lower(y))
+        };
+        let Some((y_bound, y_combo)) = bound_opt else {
+            return;
+        };
+        if y_combo.needs_round {
+            return;
+        }
+        let Some(new_rhs) = scale.checked_mul(y_bound).and_then(|p| rhs.checked_add(p)) else {
+            return;
+        };
+        let mut scaled_weights = Vec::with_capacity(y_combo.weights.len() + 1);
+        scaled_weights.push((slot_id, slot_weight));
+        for &(fid, w) in &y_combo.weights {
+            let Some(sw) = w.checked_mul(scale) else {
+                return;
+            };
+            scaled_weights.push((fid, sw));
+        }
+        let combo = RawCombination::from_weights(scaled_weights);
+        let fact_ref = self.append_guard_combo(&combo);
+        let derived = Ineq::new(LinExpr::term(x.clone(), cx), new_rhs);
+        let new_id = self.slots.len();
+        let avail = AvailableFact {
+            id: new_id,
+            ineq: &derived,
+            is_eq: false,
+        };
+        self.diff_graph.add_fact(&avail);
+        self.slots.push(FactSlot {
+            ineq: Cow::Owned(derived),
+            is_eq: false,
             fact_ref,
         });
     }
@@ -456,6 +635,9 @@ impl<'a> RecipeFinder<'a> {
         if let Some(diff_combo) = self.diff_graph.prove(goal) {
             return Some(diff_combo);
         }
+        if let Some(scaled_combo) = self.try_scaled_single_var(goal) {
+            return Some(scaled_combo);
+        }
         if let Some(decomp) = self.try_diff_decompose(goal) {
             return Some(decomp);
         }
@@ -488,6 +670,29 @@ impl<'a> RecipeFinder<'a> {
             return self.cached_fm_contradiction.clone().flatten();
         }
         None
+    }
+
+    /// Proves a single-variable scaled goal (`k * v <= rhs`, `|k| > 1`) via `DiffGraph`.
+    fn try_scaled_single_var(&mut self, goal: &Ineq) -> Option<RawCombination> {
+        if goal.lhs.terms.len() != 1 {
+            return None;
+        }
+        let (var, &coeff) = goal.lhs.terms.iter().next()?;
+        if coeff.abs() <= 1 {
+            return None;
+        }
+        let scale = coeff.checked_abs()?;
+        let unit_rhs = goal.rhs.div_euclid(scale);
+        let unit_goal = Ineq::new(LinExpr::term(var.clone(), coeff.signum()), unit_rhs);
+        let combo = self.diff_graph.prove(&unit_goal)?;
+        if combo.needs_round {
+            return None;
+        }
+        let mut weights = Vec::with_capacity(combo.weights.len());
+        for (fid, w) in combo.weights {
+            weights.push((fid, w.checked_mul(scale)?));
+        }
+        Some(RawCombination::from_weights(weights))
     }
 
     /// Proves a small unit-coefficient goal (`±1` terms, 2..=4 variables) by partitioning it
@@ -607,8 +812,8 @@ impl<'a> RecipeFinder<'a> {
                 }
                 let rewritten = Ineq::new(new_lhs, new_rhs);
                 let sub = self
-                    .diff_graph
-                    .prove(&rewritten)
+                    .find_direct_match(&rewritten)
+                    .or_else(|| self.diff_graph.prove(&rewritten))
                     .or_else(|| self.try_diff_decompose(&rewritten));
                 if let Some(sub_combo) = sub {
                     let eq_part = RawCombination::from_weights(vec![(eq_id, w)]);

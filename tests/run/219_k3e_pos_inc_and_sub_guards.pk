@@ -1,0 +1,62 @@
+// spec: CHK-12
+// expect: 3 4 9 7
+struct Reader {
+    input: []u8
+}
+
+fn scan_len(js: []u8) -> int {
+    mut pos := 0
+    for pos < js.len {
+        _ := js[pos]
+        pos += 1
+    }
+    return pos
+}
+
+fn read_four(r: Reader, p: int) -> int {
+    if p < 0 || p > r.input.len {
+        return 0
+    }
+    if r.input.len - p < 4 {
+        return 0
+    }
+    a := int(r.input[p])
+    b := int(r.input[p + 1])
+    c := int(r.input[p + 2])
+    d := int(r.input[p + 3])
+    if a == 0 && b == 0 && c == 0 && d == 0 {
+        return 0
+    }
+    return 4
+}
+
+fn fill_chunk(mut out: []u8, start: int, n: int) -> int {
+    if start < 0 || n <= 0 || start > out.len {
+        return 0
+    }
+    if n > out.len - start {
+        return 0
+    }
+    end := start + n
+    for i in start..end {
+        out[i] = 9
+    }
+    for j in 0..n {
+        if out[start + j] == 0 {
+            return 0
+        }
+    }
+    return int(out[start])
+}
+
+fn mask_bits(val: w32, need: int in 0..=16) -> int in 0..=65535 {
+    mask := (w32(1) << need) - 1
+    return int(u32(val & mask))
+}
+
+fn main() {
+    r := Reader{ input: []u8("ABCD") }
+    mut out := [8]u8{}
+    s := []u8("xyz")
+    print("{scan_len(s)} {read_four(r, 0)} {fill_chunk(mut out, 2, 3)} {mask_bits(w32(0xFF), 3)}")
+}

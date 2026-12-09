@@ -45,10 +45,15 @@ pub(super) fn collect_temp_len_names(
                     container: LenContainer::View | LenContainer::List | LenContainer::String,
                 } = rvalue.as_ref()
                 {
-                    let alias = format!("{}.len", format_simple_place(src_place, func, module));
-                    let entry = candidates.entry(lid).or_insert_with(|| Some(alias.clone()));
-                    if entry.as_deref() != Some(alias.as_str()) {
-                        *entry = None;
+                    let base = format_simple_place(src_place, func, module);
+                    if is_hidden_temp_name(&base) {
+                        candidates.insert(lid, None);
+                    } else {
+                        let alias = format!("{base}.len");
+                        let entry = candidates.entry(lid).or_insert_with(|| Some(alias.clone()));
+                        if entry.as_deref() != Some(alias.as_str()) {
+                            *entry = None;
+                        }
                     }
                 } else {
                     candidates.insert(lid, None);
@@ -321,7 +326,6 @@ fn report_assert_check(
             push_unique_operand(&mut ref_ops, operand);
         }
     }
-    let known = collect_known_for_operands(&ev.core, &ref_ops, ctx);
 
     if !matches!(
         origin,
@@ -336,6 +340,7 @@ fn report_assert_check(
             if let Some(rest) = lit.strip_prefix(prefix) {
                 let rule_text = rest.split(" (").next().unwrap_or(rest).trim();
                 let missing = cmp_missing.unwrap_or_else(|| rule_text.to_string());
+                let known = collect_known_for_operands(&ev.core, &ref_ops, Some(&missing), ctx);
                 return UnprovedReport {
                     reason: format!("{noun} could fail"),
                     full_reason: Some(format!("{noun} `{rule_text}` could fail")),
@@ -351,6 +356,7 @@ fn report_assert_check(
         let (cond_name, ok) = fmt_operand_report(cond, ctx);
         ok.then_some(cond_name)
     });
+    let known = collect_known_for_operands(&ev.core, &ref_ops, missing.as_deref(), ctx);
     UnprovedReport {
         reason: format!("{kw} could fail"),
         full_reason: None,
@@ -519,21 +525,59 @@ fn operand_fact_from_core(core: &CoreState, op: &Operand) -> OperandFact {
     }
 }
 
+fn contains_missing_var(missing: &str, name: &str) -> bool {
+    let is_ident_char = |c: char| c.is_alphanumeric() || c == '_';
+    for (start, _) in missing.match_indices(name) {
+        let end = start + name.len();
+        let left_ok = missing[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_ident_char(c) && c != '.');
+        let right_ok = missing[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !is_ident_char(c) && c != '.');
+        if left_ok && right_ok {
+            return true;
+        }
+    }
+    false
+}
+
 fn collect_known_for_operands(
     core: &CoreState,
     operands: &[&Operand],
+    missing: Option<&str>,
     ctx: &ReportCtx<'_>,
 ) -> Vec<KnownFact> {
     let evaluated: Vec<(OperandFact, String, bool)> = operands
         .iter()
-        .map(|op| {
-            let fact = operand_fact_from_core(core, op);
+        .filter_map(|op| {
             let (name, ok) = fmt_operand_report(op, ctx);
-            (fact, name, ok)
+            if !ok || is_hidden_temp_name(&name) {
+                return None;
+            }
+            Some((operand_fact_from_core(core, op), name, true))
         })
         .collect();
-    let refs: Vec<(&OperandFact, &String, bool)> =
-        evaluated.iter().map(|(f, n, ok)| (f, n, *ok)).collect();
+    let use_missing_filter = missing.is_some_and(|m| {
+        evaluated
+            .iter()
+            .any(|(_, name, _)| contains_missing_var(m, name))
+    });
+    let mut seen_names: HashSet<&str> = HashSet::new();
+    let mut refs: Vec<(&OperandFact, &String, bool)> = Vec::new();
+    for (fact, name, ok) in &evaluated {
+        if use_missing_filter
+            && let Some(m) = missing
+            && !contains_missing_var(m, name)
+        {
+            continue;
+        }
+        if seen_names.insert(name.as_str()) {
+            refs.push((fact, name, *ok));
+        }
+    }
     collect_known_facts(core, &refs, ctx)
 }
 
@@ -559,11 +603,15 @@ fn report_in_bounds(
         (false, true, _) => "index could be negative".to_string(),
         (true, true, _) => "index could be out of bounds".to_string(),
     };
-    let known = collect_known_facts(
-        &ev.core,
-        &[(idx, &i_name, i_ok), (len_v, &l_name, l_ok)],
-        ctx,
-    );
+    let known = match (non_neg, lt_len) {
+        (true, true) => Vec::new(),
+        (false, true) => collect_known_facts(&ev.core, &[(idx, &i_name, i_ok)], ctx),
+        _ => collect_known_facts(
+            &ev.core,
+            &[(idx, &i_name, i_ok), (len_v, &l_name, l_ok)],
+            ctx,
+        ),
+    };
     let ic = expr_for_cmp(&i_name);
     let lc = expr_for_cmp(&l_name);
     let missing = match (non_neg, lt_len) {
@@ -609,24 +657,40 @@ fn report_slice_in_bounds(
     let e = &ev.operands[1];
     let l = &ev.operands[2];
     let mut parts = Vec::new();
+    let mut need_s = false;
+    let mut need_e = false;
+    let mut need_l = false;
     if !s.interval.lo.is_some_and(|v| v >= 0) {
         parts.push(format!("{sc} >= 0"));
+        need_s = true;
     }
     if !ev.diff_bound(0, 1).is_some_and(|c| c <= 0) {
         parts.push(format!("{sc} <= {ec}"));
+        need_s = true;
+        need_e = true;
     }
     if inclusive {
         if !ev.diff_bound(1, 2).is_some_and(|c| c <= -1) {
             parts.push(format!("{ec} < {lc}"));
+            need_e = true;
+            need_l = true;
         }
     } else if !ev.diff_bound(1, 2).is_some_and(|c| c <= 0) {
         parts.push(format!("{ec} <= {lc}"));
+        need_e = true;
+        need_l = true;
     }
-    let known = collect_known_facts(
-        &ev.core,
-        &[(s, &s_name, s_ok), (e, &e_name, e_ok), (l, &l_name, l_ok)],
-        ctx,
-    );
+    let mut known_ops = Vec::new();
+    if need_s {
+        known_ops.push((s, &s_name, s_ok));
+    }
+    if need_e {
+        known_ops.push((e, &e_name, e_ok));
+    }
+    if need_l {
+        known_ops.push((l, &l_name, l_ok));
+    }
+    let known = collect_known_facts(&ev.core, &known_ops, ctx);
     let missing = (!parts.is_empty()).then(|| join_with_and(&parts));
     let fixes = if parts.is_empty() || !(s_ok && e_ok && l_ok) {
         Vec::new()
@@ -758,8 +822,21 @@ fn is_temp_place_sym(sym: &Sym, ctx: &ReportCtx<'_>) -> bool {
             let loc = &ctx.func.locals[pk.base_local_id().0];
             loc.is_temp && !ctx.temp_len_names.contains_key(&loc.id)
         }
-        Sym::Len(_) => false,
+        Sym::Len(pk) => {
+            let loc = &ctx.func.locals[pk.base_local_id().0];
+            loc.is_temp && loc.source_expr.is_none() && !ctx.temp_len_names.contains_key(&loc.id)
+        }
         Sym::Tag(_) | Sym::Payload { .. } | Sym::EntryParam { .. } | Sym::CallPre { .. } => true,
+    }
+}
+
+fn is_expr_temp_sym(sym: &Sym, ctx: &ReportCtx<'_>) -> bool {
+    match sym {
+        Sym::Place(pk) | Sym::Len(pk) => {
+            let loc = &ctx.func.locals[pk.base_local_id().0];
+            loc.is_temp && loc.source_expr.is_some()
+        }
+        _ => false,
     }
 }
 
@@ -803,7 +880,14 @@ fn format_place_key(pk: &PlaceKey, ctx: &ReportCtx<'_>) -> String {
 
 fn format_simple_place(place: &Place, func: &MirFn, module: &MirModule) -> String {
     let mut s = match place.base {
-        PlaceBase::Local(id) | PlaceBase::Deref(id) => func.locals[id.0].name.clone(),
+        PlaceBase::Local(id) | PlaceBase::Deref(id) => {
+            let loc = &func.locals[id.0];
+            if loc.is_temp {
+                loc.source_expr.clone().unwrap_or_else(|| loc.name.clone())
+            } else {
+                loc.name.clone()
+            }
+        }
         PlaceBase::Global(gid) => module
             .globals
             .get(gid.0)
@@ -842,9 +926,9 @@ fn fmt_sym_name(sym: &Sym, ctx: &ReportCtx<'_>) -> String {
 }
 
 fn is_hidden_temp_name(name: &str) -> bool {
-    name.starts_with("_t")
-        && name[2..].bytes().next().is_some_and(|b| b.is_ascii_digit())
-        && name[2..].bytes().all(|b| b.is_ascii_digit())
+    name.split(['.', '[', ']', ' ', '(', ')']).any(|part| {
+        part.starts_with("_t") && part.len() > 2 && part[2..].bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 fn fmt_operand_report(op: &Operand, ctx: &ReportCtx<'_>) -> (String, bool) {
@@ -896,6 +980,15 @@ fn expr_for_cmp(name: &str) -> String {
     }
 }
 
+fn is_exact_const_iv(iv: Interval) -> bool {
+    matches!((iv.lo, iv.hi), (Some(a), Some(b)) if a == b)
+}
+
+fn core_syms_equal(core: &CoreState, a: &Sym, b: &Sym) -> bool {
+    core.diffs.get(&(a.clone(), b.clone())) == Some(&0)
+        && core.diffs.get(&(b.clone(), a.clone())) == Some(&0)
+}
+
 fn collect_known_facts(
     core: &CoreState,
     operands: &[(&OperandFact, &String, bool)],
@@ -903,21 +996,42 @@ fn collect_known_facts(
 ) -> Vec<KnownFact> {
     let mut facts: Vec<KnownFact> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
+    let mut emitted_pairs: HashSet<(Sym, Sym)> = HashSet::new();
+    let mut emitted_diffs: Vec<(Sym, Sym, i128)> = Vec::new();
 
     for (idx_a, (va, name_a, ok_a)) in operands.iter().enumerate() {
-        let Some(sa) = ok_a.then_some(va.sym.as_ref()).flatten() else {
+        let Some(sa) = ok_a
+            .then_some(va.sym.as_ref())
+            .flatten()
+            .filter(|_| !is_hidden_temp_name(name_a))
+        else {
             continue;
         };
         for (idx_b, (vb, name_b, ok_b)) in operands.iter().enumerate() {
-            if idx_a == idx_b || !ok_b || name_a == name_b {
+            if idx_a == idx_b || !ok_b || name_a == name_b || is_hidden_temp_name(name_b) {
                 continue;
             }
             let Some(sb) = &vb.sym else {
                 continue;
             };
+            if sa == sb {
+                continue;
+            }
             if let Some(&c) = core.diffs.get(&(sa.clone(), sb.clone())) {
                 let is_eq = c == 0 && core.diffs.get(&(sb.clone(), sa.clone())) == Some(&0);
                 if is_eq && idx_a > idx_b {
+                    continue;
+                }
+                if is_eq && is_exact_const_iv(va.interval) && is_exact_const_iv(vb.interval) {
+                    emitted_pairs.insert((sa.clone(), sb.clone()));
+                    emitted_pairs.insert((sb.clone(), sa.clone()));
+                    continue;
+                }
+                if !is_eq
+                    && let Some(a_hi) = va.interval.hi
+                    && let Some(b_lo) = sym_known_lo(core, sb, ctx)
+                    && a_hi.checked_sub(b_lo).is_some_and(|bound| bound <= c)
+                {
                     continue;
                 }
                 let text = if is_eq {
@@ -931,6 +1045,12 @@ fn collect_known_facts(
                     .get(&(sa.clone(), sb.clone()))
                     .copied()
                     .filter(|&l| l != 0);
+                emitted_pairs.insert((sa.clone(), sb.clone()));
+                emitted_diffs.push((sa.clone(), sb.clone(), c));
+                if is_eq {
+                    emitted_pairs.insert((sb.clone(), sa.clone()));
+                    emitted_diffs.push((sb.clone(), sa.clone(), 0));
+                }
                 if seen.insert(text.clone()) {
                     facts.push(KnownFact { text, line });
                 }
@@ -939,8 +1059,21 @@ fn collect_known_facts(
     }
 
     for (v, name, ok) in operands {
-        if *ok && let Some(sym) = &v.sym {
-            collect_sym_known_facts(core, sym, v, name, ctx, &mut seen, &mut facts);
+        if *ok
+            && !is_hidden_temp_name(name)
+            && let Some(sym) = &v.sym
+        {
+            collect_sym_known_facts(
+                core,
+                sym,
+                v,
+                name,
+                ctx,
+                &mut emitted_pairs,
+                &mut emitted_diffs,
+                &mut seen,
+                &mut facts,
+            );
         }
     }
 
@@ -949,6 +1082,7 @@ fn collect_known_facts(
             let is_full_type_range =
                 v.interval == v.type_bounds && v.interval.lo.is_some() && v.interval.hi.is_some();
             if *ok
+                && !is_hidden_temp_name(name)
                 && v.sym.is_some()
                 && !is_full_type_range
                 && let Some(text) = display_interval(v.interval, name)
@@ -961,17 +1095,21 @@ fn collect_known_facts(
     facts
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_sym_known_facts(
     core: &CoreState,
     sym: &Sym,
     op_fact: &OperandFact,
     name: &str,
     ctx: &ReportCtx<'_>,
+    emitted_pairs: &mut HashSet<(Sym, Sym)>,
+    emitted_diffs: &mut Vec<(Sym, Sym, i128)>,
     seen: &mut HashSet<String>,
     facts: &mut Vec<KnownFact>,
 ) {
     let type_b = op_fact.type_bounds;
     let iv = op_fact.interval;
+    let exact_const = is_exact_const_iv(iv);
     let is_trivial_len_nonneg = name.ends_with(".len") && iv == Interval::at_least(0);
     if iv != type_b
         && !is_trivial_len_nonneg
@@ -992,28 +1130,57 @@ fn collect_sym_known_facts(
         }
     }
 
-    for (ds, c) in &core.diseqs_const {
-        if ds == sym {
-            let text = format!("{name} != {c}");
-            let line = core
-                .prov
-                .diseq_const_line
-                .get(&(ds.clone(), *c))
-                .copied()
-                .filter(|&l| l != 0);
-            if seen.insert(text.clone()) {
-                facts.push(KnownFact { text, line });
+    if !exact_const {
+        for (ds, c) in &core.diseqs_const {
+            if ds == sym {
+                let text = format!("{name} != {c}");
+                let line = core
+                    .prov
+                    .diseq_const_line
+                    .get(&(ds.clone(), *c))
+                    .copied()
+                    .filter(|&l| l != 0);
+                if seen.insert(text.clone()) {
+                    facts.push(KnownFact { text, line });
+                }
             }
         }
     }
 
+    let mut emitted_eq_targets: Vec<Sym> = Vec::new();
     for ((u, w), &c) in &core.diffs {
         if u == sym && !is_temp_place_sym(w, ctx) {
             let w_name = fmt_sym_name(w, ctx);
             if w_name == name || is_hidden_temp_name(&w_name) {
                 continue;
             }
+            if emitted_pairs.contains(&(u.clone(), w.clone())) {
+                continue;
+            }
             let is_eq = c == 0 && core.diffs.get(&(w.clone(), u.clone())) == Some(&0);
+            if exact_const
+                && (is_eq
+                    || core
+                        .intervals
+                        .get(w)
+                        .copied()
+                        .is_some_and(is_exact_const_iv))
+            {
+                continue;
+            }
+            if is_eq && has_better_equal_sym(core, u, w, &emitted_eq_targets, ctx) {
+                continue;
+            }
+            if !is_eq && restates_emitted_diff(core, u, w, c, emitted_diffs) {
+                continue;
+            }
+            if !is_eq
+                && let Some(u_hi) = iv.hi
+                && let Some(w_lo) = sym_known_lo(core, w, ctx)
+                && u_hi.checked_sub(w_lo).is_some_and(|bound| bound <= c)
+            {
+                continue;
+            }
             let text = if is_eq {
                 format!("{name} == {w_name}")
             } else {
@@ -1026,10 +1193,98 @@ fn collect_sym_known_facts(
                 .copied()
                 .filter(|&l| l != 0);
             if line.is_some() && seen.insert(text.clone()) {
+                emitted_pairs.insert((u.clone(), w.clone()));
+                emitted_diffs.push((u.clone(), w.clone(), c));
+                if is_eq {
+                    emitted_pairs.insert((w.clone(), u.clone()));
+                    emitted_diffs.push((w.clone(), u.clone(), 0));
+                    emitted_eq_targets.push(w.clone());
+                }
                 facts.push(KnownFact { text, line });
             }
         }
     }
+}
+
+fn sym_known_lo(core: &CoreState, sym: &Sym, ctx: &ReportCtx<'_>) -> Option<i128> {
+    let iv_lo = core.intervals.get(sym).and_then(|iv| iv.lo);
+    let static_lo = match sym {
+        Sym::Len(pk) => match place_key_ty(pk, ctx) {
+            Some(MirType::Array { len, .. }) => i128::try_from(*len).ok(),
+            _ => Some(0),
+        },
+        Sym::Tag(_) => Some(0),
+        Sym::Place(pk) => place_key_ty(pk, ctx).and_then(|ty| static_type_bounds(ty).lo),
+        Sym::Payload { .. } | Sym::EntryParam { .. } | Sym::CallPre { .. } => None,
+    };
+    match (iv_lo, static_lo) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+fn place_key_ty<'a>(pk: &PlaceKey, ctx: &'a ReportCtx<'a>) -> Option<&'a MirType> {
+    let (id, deref) = match pk.base {
+        PlaceBaseKey::Local(id) => (id, false),
+        PlaceBaseKey::Deref(id) => (id, true),
+    };
+    let loc = ctx.func.locals.get(id)?;
+    let mut cur_ty: &MirType = if deref {
+        match &loc.ty {
+            MirType::Ptr(inner) => inner.as_ref(),
+            other => other,
+        }
+    } else {
+        &loc.ty
+    };
+    for &fidx in &pk.fields {
+        let MirType::Struct(sid) = cur_ty else {
+            return None;
+        };
+        cur_ty = &ctx.module.structs.get(sid.0)?.fields.get(fidx)?.ty;
+    }
+    Some(cur_ty)
+}
+
+fn restates_emitted_diff(
+    core: &CoreState,
+    u: &Sym,
+    w: &Sym,
+    c: i128,
+    emitted_diffs: &[(Sym, Sym, i128)],
+) -> bool {
+    emitted_diffs
+        .iter()
+        .any(|(eu, ew, ec)| eu == u && *ec <= c && core_syms_equal(core, w, ew))
+}
+
+fn has_better_equal_sym(
+    core: &CoreState,
+    u: &Sym,
+    w: &Sym,
+    emitted_eq_targets: &[Sym],
+    ctx: &ReportCtx<'_>,
+) -> bool {
+    if emitted_eq_targets
+        .iter()
+        .any(|prev| core_syms_equal(core, prev, w))
+    {
+        return true;
+    }
+    is_expr_temp_sym(w, ctx)
+        && core.diffs.iter().any(|((a, w2), &c2)| {
+            a == u
+                && c2 == 0
+                && w2 != w
+                && !is_temp_place_sym(w2, ctx)
+                && !is_expr_temp_sym(w2, ctx)
+                && core.diffs.get(&(w2.clone(), u.clone())) == Some(&0)
+                && core
+                    .prov
+                    .diff_line
+                    .get(&(u.clone(), w2.clone()))
+                    .is_some_and(|&l| l != 0)
+        })
 }
 
 fn format_diff_relation(lhs: &str, rhs: &str, c: i128) -> String {

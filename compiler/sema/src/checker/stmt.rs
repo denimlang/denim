@@ -8,7 +8,7 @@ use proto_syntax::ast::{
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirBlock, HirExpr, HirExprKind, HirForKind, HirIfBranch, HirStmt, HirStmtKind};
-use crate::types::{CapKind, Type};
+use crate::types::{CapKind, Type, TypeOwner};
 
 use super::Checker;
 use super::context::{FnContext, LocalOrigin};
@@ -159,15 +159,20 @@ impl<'a> Checker<'a> {
             && self.type_is_or_opt_view(&ty)
             && !self.expr_is_writable_view_source(&hir_val, ctx)
         {
+            let fix = if let Some(ref_text) = self.hir_expr_ref_deref_target(&hir_val) {
+                format!("use `with mut s := {ref_text}.make_mut() {{ ... }}`")
+            } else {
+                format!(
+                    "declare `{}` without `mut`, or slice a `mut` variable",
+                    name.name
+                )
+            };
             self.errors.push(
                 SemaError::new(
                     format!("cannot bind read-only view to `mut {}`", name.name),
                     stmt_span,
                 )
-                .with_fix(format!(
-                    "declare `{}` without `mut`, or slice a `mut` variable",
-                    name.name
-                )),
+                .with_fix(fix),
             );
         }
 
@@ -226,7 +231,16 @@ impl<'a> Checker<'a> {
         self.mark_capture_mutated(&hir_target, ctx);
 
         let target_ty = hir_target.ty.clone();
-        let hir_val = self.check_assign_rhs(target.span, &target_ty, op, value, ctx);
+        let target_wants_writable_view = self.type_is_or_opt_view(&target_ty)
+            && self.expr_is_writable_view_source(&hir_target, ctx);
+        let hir_val = self.check_assign_rhs(
+            target.span,
+            &target_ty,
+            target_wants_writable_view,
+            op,
+            value,
+            ctx,
+        );
         HirStmtKind::Assign {
             target: hir_target,
             op,
@@ -238,6 +252,7 @@ impl<'a> Checker<'a> {
         &mut self,
         target_span: Span,
         target_ty: &Type,
+        target_wants_writable_view: bool,
         op: AssignOp,
         value: &Expr,
         ctx: &mut FnContext,
@@ -246,15 +261,18 @@ impl<'a> Checker<'a> {
             AssignOp::Assign => {
                 let v = self.check_expr(value, Some(target_ty), ctx);
                 let coerced = self.coerce_or_error(v, target_ty);
-                if self.type_is_or_opt_view(target_ty)
-                    && !self.expr_is_writable_view_source(&coerced, ctx)
-                {
+                if target_wants_writable_view && !self.expr_is_writable_view_source(&coerced, ctx) {
+                    let fix = if let Some(ref_text) = self.hir_expr_ref_deref_target(&coerced) {
+                        format!("use `with mut s := {ref_text}.make_mut() {{ ... }}`")
+                    } else {
+                        "assign a slice of a `mut` buffer, or use a read-only binding".to_string()
+                    };
                     self.errors.push(
                         SemaError::new(
                             "cannot assign a read-only view to a `mut` view variable",
                             value.span,
                         )
-                        .with_fix("assign a slice of a `mut` buffer, or use a read-only binding"),
+                        .with_fix(fix),
                     );
                 }
                 coerced
@@ -327,15 +345,20 @@ impl<'a> Checker<'a> {
     }
 
     fn check_with_stmt(&mut self, w: &WithStmt, ctx: &mut FnContext) -> HirStmtKind {
+        let prev_allow = ctx.allowing_make_mut_span;
+        ctx.allowing_make_mut_span = allowed_make_mut_span(w.mutable, &w.value);
         let hir_val = self.check_expr(&w.value, None, ctx);
+        ctx.allowing_make_mut_span = prev_allow;
+        let is_make_mut = is_make_mut_hir(&hir_val);
         if w.mutable
             && !hir_val.ty.is_error()
             && !matches!(hir_val.kind, HirExprKind::StructLit { .. })
+            && !is_make_mut
             && let Err(err) = self.check_place_mutability(&hir_val, ctx)
         {
             self.errors.push(*err);
         }
-        if w.mutable {
+        if w.mutable && !is_make_mut {
             self.mark_capture_mutated(&hir_val, ctx);
         }
         ctx.push_scope();
@@ -351,6 +374,17 @@ impl<'a> Checker<'a> {
             w.name.span,
             origin,
         );
+        if w.mutable
+            && crate::hir::is_view_type(
+                &hir_val.ty,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
+            )
+            && !self.expr_is_writable_view_source(&hir_val, ctx)
+        {
+            ctx.readonly_view_locals.insert(local);
+        }
         let body = self.check_block(&w.body, ctx, false);
         ctx.pop_scope();
         HirStmtKind::With {
@@ -371,7 +405,10 @@ impl<'a> Checker<'a> {
                 ty: Type::Cap(CapKind::Alloc),
                 span: w.kind.span,
             };
+            let prev_scoped = ctx.in_scoped_alloc;
+            ctx.in_scoped_alloc = false;
             let body = self.check_block(&w.body, ctx, true);
+            ctx.in_scoped_alloc = prev_scoped;
             return HirStmtKind::WithContext {
                 kind: CapKind::Alloc,
                 value,
@@ -421,7 +458,18 @@ impl<'a> Checker<'a> {
         } else {
             hir_val
         };
+        let prev_scoped = ctx.in_scoped_alloc;
+        if kind == CapKind::Alloc && !value.ty.is_error() {
+            ctx.in_scoped_alloc = !matches!(
+                value.kind,
+                HirExprKind::StdIntrinsic {
+                    kind: crate::types::StdIntrinsic::MemHeap,
+                    ..
+                }
+            );
+        }
         let body = self.check_block(&w.body, ctx, true);
+        ctx.in_scoped_alloc = prev_scoped;
         HirStmtKind::WithContext { kind, value, body }
     }
 
@@ -578,6 +626,7 @@ impl<'a> Checker<'a> {
                 HirExprKind::Call { .. }
                     | HirExprKind::CallIndirect { .. }
                     | HirExprKind::MethodCall { .. }
+                    | HirExprKind::BuilderWriteFmt { .. }
                     | HirExprKind::Print { .. }
                     | HirExprKind::StdIntrinsic { .. }
                     | HirExprKind::Panic { .. }
@@ -848,6 +897,66 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_for_cursor_stmt(
+        &mut self,
+        sid: crate::types::StructId,
+        mutable: bool,
+        binding: &Ident,
+        hir_iter: HirExpr,
+        body_ast: &Block,
+        ctx: &mut FnContext,
+    ) -> HirStmtKind {
+        if mutable {
+            self.errors.push(
+                SemaError::new("cannot use `for mut` over a cursor", binding.span)
+                    .with_fix("use `for item in ...` (cursors yield read-only views)"),
+            );
+        }
+        let owner = TypeOwner::Struct(sid);
+        let start_fn = self.method_map.get(&(owner, "start".to_string())).copied();
+        let next_fn = self.method_map.get(&(owner, "next".to_string())).copied();
+        let elem_ty = next_fn
+            .and_then(|fid| match &self.fn_sigs[fid.0].return_type {
+                Type::Option(inner) => Some((**inner).clone()),
+                _ => None,
+            })
+            .unwrap_or(Type::Error);
+
+        ctx.push_scope();
+        let local = ctx.declare_with_origin(
+            binding.name.clone(),
+            false,
+            elem_ty.clone(),
+            binding.span,
+            LocalOrigin::Other,
+        );
+        ctx.loop_depth += 1;
+        let body = self.check_block(body_ast, ctx, false);
+        ctx.loop_depth -= 1;
+        ctx.pop_scope();
+
+        let (Some(start_fn), Some(next_fn)) = (start_fn, next_fn) else {
+            return HirStmtKind::For {
+                kind: HirForKind::ForEach {
+                    binding: local,
+                    mutable: false,
+                    iter: hir_iter,
+                },
+                body,
+            };
+        };
+        HirStmtKind::For {
+            kind: HirForKind::ForCursor {
+                binding: local,
+                iter: hir_iter,
+                start_fn,
+                next_fn,
+                elem_ty,
+            },
+            body,
+        }
+    }
+
     fn check_for_each_stmt(
         &mut self,
         mutable: bool,
@@ -857,6 +966,11 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirStmtKind {
         let hir_iter = self.check_expr(iter, None, ctx);
+        if let Type::Struct(sid) = self.peel_distinct(&hir_iter.ty).clone()
+            && self.struct_defs[sid.0].is_cursor
+        {
+            return self.check_for_cursor_stmt(sid, mutable, binding, hir_iter, body_ast, ctx);
+        }
         let elem_ty = match self.peel_distinct(&hir_iter.ty).clone() {
             Type::Array { elem, .. } | Type::View(elem) | Type::List(elem) => *elem,
             Type::Error => Type::Error,
@@ -872,12 +986,21 @@ impl<'a> Checker<'a> {
         };
 
         let mut mut_err = false;
-        if mutable
-            && !elem_ty.is_error()
-            && let Err(err) = self.check_place_mutability(&hir_iter, ctx)
-        {
-            mut_err = true;
-            self.errors.push(*err);
+        if mutable && !elem_ty.is_error() {
+            if let Err(err) = self.check_place_mutability(&hir_iter, ctx) {
+                mut_err = true;
+                self.errors.push(*err);
+            } else if matches!(self.peel_distinct(&hir_iter.ty), Type::View(_))
+                && !self.expr_is_writable_view_source(&hir_iter, ctx)
+            {
+                mut_err = true;
+                self.errors.push(
+                    SemaError::new("cannot mutate elements through a read-only view", iter.span)
+                        .with_fix(
+                            "stored views in containers are read-only; copy with `.clone()` to edit",
+                        ),
+                );
+            }
         }
 
         ctx.push_scope();
@@ -886,8 +1009,18 @@ impl<'a> Checker<'a> {
         } else {
             LocalOrigin::Other
         };
+        let is_stored_view = mutable
+            && crate::hir::is_view_type(
+                &elem_ty,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
+            );
         let local =
             ctx.declare_with_origin(binding.name.clone(), mutable, elem_ty, binding.span, origin);
+        if is_stored_view {
+            ctx.readonly_view_locals.insert(local);
+        }
         if mut_err {
             ctx.mark_used(local);
         }
@@ -924,4 +1057,47 @@ fn if_expr_wants_expected(ie: &IfExpr) -> bool {
         .iter()
         .any(|b| expr_wants_expected_hint(&b.value))
         || expr_wants_expected_hint(&ie.else_expr)
+}
+
+fn allowed_make_mut_span(mutable: bool, expr: &Expr) -> Option<Span> {
+    if !mutable {
+        return None;
+    }
+    let mut cur = expr;
+    while let ExprKind::Group(inner) = &cur.kind {
+        cur = inner;
+    }
+    match &cur.kind {
+        ExprKind::MethodCall { method, .. } if method.name == "make_mut" => Some(cur.span),
+        ExprKind::Try(inner) => {
+            let mut inner_cur = inner.as_ref();
+            while let ExprKind::Group(g) = &inner_cur.kind {
+                inner_cur = g;
+            }
+            if let ExprKind::MethodCall { method, .. } = &inner_cur.kind
+                && method.name == "try_make_mut"
+            {
+                Some(inner_cur.span)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn is_make_mut_hir(expr: &HirExpr) -> bool {
+    match &expr.kind {
+        HirExprKind::MethodCall { method, .. } => {
+            matches!(method, crate::hir::HirMethod::RefMakeMut)
+        }
+        HirExprKind::Try { expr: inner, .. } => matches!(
+            &inner.kind,
+            HirExprKind::MethodCall {
+                method: crate::hir::HirMethod::RefTryMakeMut,
+                ..
+            }
+        ),
+        _ => false,
+    }
 }

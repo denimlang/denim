@@ -1,5 +1,3 @@
-//! Linear expressions, inequalities, guarded facts, and the per-block versioned fact bank.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use proto_mir::{MirModule, MirType};
@@ -7,14 +5,12 @@ use proto_sema::IntKind;
 
 use super::vars::{BaseVar, MIN_MAXINT, PlacePath, Var, VarLeaf};
 
-/// Linear combination `sum(coeff * var)` with zero coefficients omitted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinExpr {
     pub terms: BTreeMap<Var, i128>,
 }
 
 impl LinExpr {
-    /// Creates the zero expression (`0`).
     #[must_use]
     pub fn zero() -> Self {
         Self {
@@ -22,7 +18,6 @@ impl LinExpr {
         }
     }
 
-    /// Creates `coeff * var`.
     #[must_use]
     pub fn term(var: Var, coeff: i128) -> Self {
         let mut expr = Self::zero();
@@ -30,13 +25,11 @@ impl LinExpr {
         expr
     }
 
-    /// Creates `1 * var`.
     #[must_use]
     pub fn single(var: Var) -> Self {
         Self::term(var, 1)
     }
 
-    /// Adds `coeff * var` in place, returning `None` on `i128` overflow.
     pub fn add_term(&mut self, var: Var, coeff: i128) -> Option<()> {
         if coeff == 0 {
             return Some(());
@@ -55,7 +48,6 @@ impl LinExpr {
         Some(())
     }
 
-    /// Adds `weight * other` in place, returning `None` on `i128` overflow.
     pub fn add_scaled(&mut self, other: &Self, weight: i128) -> Option<()> {
         if weight == 0 {
             return Some(());
@@ -67,7 +59,6 @@ impl LinExpr {
         Some(())
     }
 
-    /// Returns `-self`, or `None` on `i128` overflow.
     #[must_use]
     pub fn checked_neg(&self) -> Option<Self> {
         let mut out = Self::zero();
@@ -77,14 +68,12 @@ impl LinExpr {
         Some(out)
     }
 
-    /// Returns `true` when every coefficient is zero.
     #[must_use]
     pub fn is_zero(&self) -> bool {
         self.terms.is_empty()
     }
 }
 
-/// Linear inequality `lhs <= rhs` (with integer coefficients and constant).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ineq {
     pub lhs: LinExpr,
@@ -97,7 +86,6 @@ impl Ineq {
         Self { lhs, rhs }
     }
 
-    /// Builds `0 <= rhs` (a contradiction when `rhs < 0`).
     #[must_use]
     pub fn constant(rhs: i128) -> Self {
         Self {
@@ -106,19 +94,16 @@ impl Ineq {
         }
     }
 
-    /// Builds `var <= bound`.
     #[must_use]
     pub fn var_le(var: Var, bound: i128) -> Self {
         Self::new(LinExpr::single(var), bound)
     }
 
-    /// Builds `var >= bound` as `-var <= -bound`.
     #[must_use]
     pub fn var_ge(var: Var, bound: i128) -> Option<Self> {
         Some(Self::new(LinExpr::term(var, -1), bound.checked_neg()?))
     }
 
-    /// Builds `a - b <= c`.
     #[must_use]
     pub fn diff_le(a: Var, b: Var, c: i128) -> Self {
         let mut lhs = LinExpr::single(a);
@@ -126,7 +111,6 @@ impl Ineq {
         Self::new(lhs, c)
     }
 
-    /// Negates both sides (`-lhs <= -rhs`), returning `None` on overflow.
     #[must_use]
     pub fn checked_neg(&self) -> Option<Self> {
         Some(Self {
@@ -136,7 +120,6 @@ impl Ineq {
     }
 }
 
-/// Unversioned inequality used in block-entry state certificates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateIneq {
     pub terms: BTreeMap<BaseVar, i128>,
@@ -160,7 +143,6 @@ impl StateIneq {
         Self { terms: map, rhs }
     }
 
-    /// Resolves every `BaseVar` to its version in `resolve`.
     #[must_use]
     pub fn resolve(&self, mut resolve: impl FnMut(&BaseVar) -> Var) -> Ineq {
         let mut lhs = LinExpr::zero();
@@ -172,7 +154,6 @@ impl StateIneq {
     }
 }
 
-/// Unversioned guarded fact stored in a block-entry certificate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateFact {
     pub guards: Vec<StateIneq>,
@@ -208,7 +189,6 @@ impl StateFact {
         }
     }
 
-    /// Stamps every `BaseVar` using `resolve` to produce a concrete `Fact`.
     #[must_use]
     pub fn resolve(&self, mut resolve: impl FnMut(&BaseVar) -> Var) -> Fact {
         let guards = self
@@ -225,7 +205,6 @@ impl StateFact {
     }
 }
 
-/// Unversioned atom (`BaseVar` or integer constant) used in block-entry `StateNe` facts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StateAtom {
     Var(BaseVar),
@@ -242,7 +221,6 @@ impl StateAtom {
     }
 }
 
-/// Unversioned guarded disequality (`guards => lhs != rhs`) stored in a block-entry certificate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateNe {
     pub guards: Vec<StateIneq>,
@@ -269,7 +247,6 @@ impl StateNe {
     }
 }
 
-/// One versioned disequality (`guards => lhs != rhs`) known inside a basic block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NeFact {
     pub guards: Vec<Ineq>,
@@ -277,11 +254,6 @@ pub struct NeFact {
     pub rhs: Affine,
 }
 
-/// One fact known to the checker inside a basic block.
-///
-/// When `guards` is non-empty, the fact may only be opened by `Step::Use` after every
-/// guard inequality has been derived. When `is_eq` is true, `body` stands for `lhs == rhs`
-/// and may be combined with any integer weight (positive or negative).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fact {
     pub guards: Vec<Ineq>,
@@ -289,8 +261,6 @@ pub struct Fact {
     pub is_eq: bool,
 }
 
-/// An affine expression over versioned variables: `expr + constant`.
-/// Used to build linear facts cleanly from MIR operands (constants or variables).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Affine {
     pub expr: LinExpr,
@@ -314,7 +284,6 @@ impl Affine {
         }
     }
 
-    /// Returns `self + other`, or `None` on overflow.
     #[must_use]
     pub fn checked_add(&self, other: &Self) -> Option<Self> {
         let mut expr = self.expr.clone();
@@ -325,7 +294,6 @@ impl Affine {
         })
     }
 
-    /// Returns `self - other`, or `None` on overflow.
     #[must_use]
     pub fn checked_sub(&self, other: &Self) -> Option<Self> {
         let mut expr = self.expr.clone();
@@ -336,7 +304,6 @@ impl Affine {
         })
     }
 
-    /// Returns `k * self`, or `None` on overflow.
     #[must_use]
     pub fn checked_scale(&self, k: i128) -> Option<Self> {
         let mut expr = LinExpr::zero();
@@ -347,20 +314,17 @@ impl Affine {
         })
     }
 
-    /// Builds `self <= other` (`self.expr - other.expr <= other.constant - self.constant`).
     #[must_use]
     pub fn le(&self, other: &Self) -> Option<Ineq> {
         let diff = self.checked_sub(other)?;
         Some(Ineq::new(diff.expr, diff.constant.checked_neg()?))
     }
 
-    /// Builds `self >= other` (`other <= self`).
     #[must_use]
     pub fn ge(&self, other: &Self) -> Option<Ineq> {
         other.le(self)
     }
 
-    /// Builds `self < other` (`self + 1 <= other`).
     #[must_use]
     pub fn lt(&self, other: &Self) -> Option<Ineq> {
         let diff = self.checked_sub(other)?;
@@ -368,15 +332,12 @@ impl Affine {
         Some(Ineq::new(diff.expr, rhs))
     }
 
-    /// Builds `self == other` as an `Ineq` representing `self.expr - other.expr == other.constant - self.constant`.
     #[must_use]
     pub fn eq_ineq(&self, other: &Self) -> Option<Ineq> {
         self.le(other)
     }
 }
 
-/// Lightweight snapshot of variable versions at a single point in a basic block.
-/// Used to bind `ParamPre` variables across a `Call` without cloning the block's fact list.
 #[derive(Debug, Clone)]
 pub struct VarSnapshot {
     current: BTreeMap<BaseVar, u32>,
@@ -393,10 +354,6 @@ impl VarSnapshot {
     }
 }
 
-/// Per-block bank of versioned linear facts.
-///
-/// Every assignment bumps the version of every affected variable so earlier facts remain
-/// sound. `MAXINT` and `MININT` axioms are loaded automatically on creation.
 #[derive(Debug, Clone)]
 pub struct FactBank {
     pub facts: Vec<Fact>,
@@ -408,7 +365,6 @@ pub struct FactBank {
 }
 
 impl FactBank {
-    /// Captures only the current variable versions (never clones `facts`).
     #[must_use]
     pub fn snapshot_versions(&self) -> VarSnapshot {
         VarSnapshot {
@@ -416,9 +372,6 @@ impl FactBank {
         }
     }
 
-    /// Creates a new bank seeded with the target-independent `MAXINT`/`MININT` axioms:
-    /// - `MAXINT >= 2^31 - 1`
-    /// - `MININT + MAXINT == -1`
     #[must_use]
     pub fn new() -> Self {
         let mut bank = Self {
@@ -429,18 +382,15 @@ impl FactBank {
             known_vars: BTreeSet::new(),
             next_version: 1,
         };
-        // -MAXINT <= -(2^31 - 1)
         if let Some(max_ge) = Ineq::var_ge(Var::max_int(), MIN_MAXINT) {
             bank.add_ineq(max_ge);
         }
-        // MININT + MAXINT == -1
         let mut sum = LinExpr::single(Var::min_int());
         let _ = sum.add_term(Var::max_int(), 1);
         bank.add_eq(Ineq::new(sum, -1));
         bank
     }
 
-    /// Allocates the next monotonic version number, or flags `version_overflow` on `u32` overflow.
     fn alloc_version(&mut self) -> Option<u32> {
         let ver = self.next_version;
         match self.next_version.checked_add(1) {
@@ -460,7 +410,6 @@ impl FactBank {
         self.next_version = next;
     }
 
-    /// Returns the current versioned `Var` for `base` (0 at block entry).
     #[must_use]
     pub fn current_var(&self, base: &BaseVar) -> Var {
         if base.is_immutable() {
@@ -470,13 +419,11 @@ impl FactBank {
         Var::new(base.clone(), ver)
     }
 
-    /// Returns all currently known base variables (e.g. for copying payload variables).
     #[must_use]
     pub fn known_vars(&self) -> &BTreeSet<BaseVar> {
         &self.known_vars
     }
 
-    /// Bumps the version of every tracked variable at or under `written`.
     pub fn forget_path(&mut self, written: &PlacePath) {
         let Some(ver) = self.alloc_version() else {
             return;
@@ -490,8 +437,6 @@ impl FactBank {
         for base in affected {
             self.current.insert(base, ver);
         }
-        // Always bump `written` itself so a self-referencing assignment like `x = x + 1`
-        // can never collide with an earlier unreferenced `x@0`.
         for leaf in [VarLeaf::Value, VarLeaf::Len, VarLeaf::Tag] {
             let base = BaseVar::Place {
                 path: written.clone(),
@@ -502,8 +447,6 @@ impl FactBank {
         }
     }
 
-    /// Bumps the version of every tracked variable at or under `written` AND every struct field
-    /// leaf of `ty` under `written`, then re-adds static type bounds.
     pub fn reset_typed_path(&mut self, written: &PlacePath, ty: &MirType, mir: &MirModule) {
         let Some(ver) = self.alloc_version() else {
             return;
@@ -562,7 +505,6 @@ impl FactBank {
         }
     }
 
-    /// Bumps the version of a single variable (e.g. `len(list)` on `ListPush`).
     pub fn bump_var(&mut self, base: &BaseVar) -> Var {
         if base.is_immutable() {
             return Var::new(base.clone(), 0);
@@ -575,7 +517,6 @@ impl FactBank {
         Var::new(base.clone(), ver)
     }
 
-    /// Adds an unguarded inequality `ineq`.
     pub fn add_ineq(&mut self, ineq: Ineq) -> usize {
         self.add_fact(Fact {
             guards: Vec::new(),
@@ -584,7 +525,6 @@ impl FactBank {
         })
     }
 
-    /// Adds an unguarded equality `lhs == rhs`.
     pub fn add_eq(&mut self, eq: Ineq) -> usize {
         self.add_fact(Fact {
             guards: Vec::new(),
@@ -593,7 +533,6 @@ impl FactBank {
         })
     }
 
-    /// Adds a guarded inequality or equality.
     pub fn add_guarded(&mut self, guards: Vec<Ineq>, body: Ineq, is_eq: bool) -> usize {
         self.add_fact(Fact {
             guards,
@@ -602,12 +541,10 @@ impl FactBank {
         })
     }
 
-    /// Adds a contradiction (`0 <= -1`), marking the current path dead.
     pub fn add_contradiction(&mut self) -> usize {
         self.add_ineq(Ineq::constant(-1))
     }
 
-    /// Adds a versioned disequality (`guards => lhs != rhs`) and registers every `BaseVar` it mentions.
     pub fn add_ne(&mut self, ne: NeFact) -> usize {
         for g in &ne.guards {
             for var in g.lhs.terms.keys() {
@@ -625,7 +562,6 @@ impl FactBank {
         idx
     }
 
-    /// Adds a `Fact` directly and registers every `BaseVar` it mentions.
     pub fn add_fact(&mut self, fact: Fact) -> usize {
         for g in &fact.guards {
             for var in g.lhs.terms.keys() {
@@ -640,7 +576,6 @@ impl FactBank {
         idx
     }
 
-    /// Adds static type-range facts for `path` of type `ty` (recursing into struct fields).
     pub fn add_type_bounds(&mut self, path: &PlacePath, ty: &MirType, mir: &MirModule) {
         self.add_type_bounds_depth(path, ty, mir, 0);
     }
@@ -711,14 +646,12 @@ impl FactBank {
         }
     }
 
-    /// Adds the integer range bounds (`MININT <= v <= MAXINT` or `min <= v <= max`) for `kind`.
     pub fn add_int_kind_bounds(&mut self, var: Var, kind: IntKind) {
         for bound in int_kind_bounds_ineqs(&Affine::var(var), kind) {
             self.add_ineq(bound);
         }
     }
 
-    /// Adds type bounds for a single variable `var` with leaf `leaf` and MIR type `ty`.
     pub fn add_var_leaf_bounds(&mut self, var: Var, leaf: VarLeaf, ty: &MirType, mir: &MirModule) {
         match leaf {
             VarLeaf::Value => match ty {
@@ -781,7 +714,6 @@ impl Default for FactBank {
     }
 }
 
-/// Returns the two linear inequalities expressing `expr in kind` (lower bound and upper bound).
 #[must_use]
 pub fn int_kind_bounds_ineqs(expr: &Affine, kind: IntKind) -> Vec<Ineq> {
     let mut out = Vec::with_capacity(2);

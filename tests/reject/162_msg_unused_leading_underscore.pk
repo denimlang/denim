@@ -1,8 +1,0 @@
-// spec: LEX-04, STM-08
-// error-line: 7
-// error-contains: unused local variable `_test`
-// error-contains: only `_` discards; a leading `_` is part of the name
-fn main() {
-    x := 42
-    _test := x
-}

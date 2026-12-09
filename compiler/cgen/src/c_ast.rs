@@ -16,6 +16,7 @@ pub struct CFile {
     pub needs_inttypes_h: bool,
     pub needs_stdio_h: bool,
     pub needs_stdlib_h: bool,
+    pub needs_unistd_h: bool,
     pub needs_trap: bool,
     pub needs_alloc_fn: bool,
     pub needs_realloc_fn: bool,
@@ -25,6 +26,8 @@ pub struct CFile {
     pub needs_fmt_writer: bool,
     pub needs_fmt_str: bool,
     pub needs_fmt_stream: bool,
+    pub needs_fmt_builder: bool,
+    pub needs_static_str_alloc: bool,
     pub std_helpers: BTreeSet<StdRuntimeHelper>,
     pub helpers: BTreeSet<RuntimeHelper>,
     pub forward_decls: Vec<String>,
@@ -226,10 +229,6 @@ pub enum CStmt {
         body: Vec<CStmt>,
     },
     Return(Option<CExpr>),
-    Printf {
-        fmt_parts: Vec<CFmtPart>,
-        args: Vec<CExpr>,
-    },
     FprintfStderr {
         fmt_parts: Vec<CFmtPart>,
         args: Vec<CExpr>,
@@ -508,5 +507,6 @@ pub enum CExpr {
         start: Box<CExpr>,
         end: Box<CExpr>,
         inclusive: bool,
+        is_string: bool,
     },
 }

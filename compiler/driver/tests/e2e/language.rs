@@ -2,12 +2,10 @@
 
 use crate::common::{build_emit_and_run_san, temp_dir};
 use std::fs;
-use std::process::Command;
 
 // spec: TYP-19, CNT-02
 #[test]
 fn l1_subset_convert_proved_under_san() {
-    let proto = env!("CARGO_BIN_EXE_proto");
     let dir = temp_dir("l1-proved");
 
     let proved_src = dir.join("proved.pk");
@@ -40,7 +38,7 @@ fn main() {
     )
     .expect("write proved.pk");
 
-    let report = Command::new(proto)
+    let report = crate::common::proto_cmd()
         .args(["report", proved_src.to_str().unwrap()])
         .output()
         .expect("proto report");
@@ -73,7 +71,6 @@ fn main() {
 // spec: TYP-19, CNT-02, CHK-09
 #[test]
 fn l1_subset_convert_traps_and_const_oob() {
-    let proto = env!("CARGO_BIN_EXE_proto");
     let dir = temp_dir("l1-trap");
 
     // 1. Runtime out-of-range traps cleanly under ASan/UBSan with the subset rule message.
@@ -122,7 +119,7 @@ fn main() {
 ",
     )
     .expect("write bad_const.pk");
-    let bad_build = Command::new(proto)
+    let bad_build = crate::common::proto_cmd()
         .args(["build", bad_const.to_str().unwrap()])
         .output()
         .expect("proto build bad_const");
@@ -137,7 +134,6 @@ fn main() {
 // spec: TYP-05, TYP-08
 #[test]
 fn l2_string_passes_as_readonly_u8_view_under_san() {
-    let proto = env!("CARGO_BIN_EXE_proto");
     let dir = temp_dir("l2");
 
     let ok_src = dir.join("str_view.pk");
@@ -198,7 +194,7 @@ fn main() {
 ",
     )
     .expect("write str_mut_view.pk");
-    let bad = Command::new(proto)
+    let bad = crate::common::proto_cmd()
         .args(["build", bad_src.to_str().unwrap()])
         .output()
         .expect("proto build bad");
@@ -324,7 +320,7 @@ fn main() {
     );
 
     // `prev_port`'s `p - 1` rule check is proved away when `p > 1`.
-    let report = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let report = crate::common::proto_cmd()
         .args(["report", "--short"])
         .arg(&src)
         .output()
@@ -389,7 +385,7 @@ fn main() {
 ",
     )
     .expect("write mix.pk");
-    let mix_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let mix_out = crate::common::proto_cmd()
         .args(["check"])
         .arg(&mix_src)
         .output()
@@ -421,7 +417,7 @@ fn main() {
 ",
     )
     .expect("write impl_alias.pk");
-    let impl_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let impl_out = crate::common::proto_cmd()
         .args(["check"])
         .arg(&impl_src)
         .output()
@@ -449,7 +445,7 @@ fn main() {
 ",
     )
     .expect("write alias_err.pk");
-    let alias_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let alias_out = crate::common::proto_cmd()
         .args(["check"])
         .arg(&alias_err_src)
         .output()
@@ -558,7 +554,6 @@ fn main() {
 #[test]
 fn l5_reject_inner_conv_and_use_after_move() {
     let dir = temp_dir("l5_bad_move");
-    let proto_bin = env!("CARGO_BIN_EXE_proto");
 
     // 1. `[..]u64(ids)` for `ids: [..]UserId` stays rejected (outer type only).
     let inner_src = dir.join("inner_conv.pk");
@@ -575,7 +570,7 @@ fn main() {
 ",
     )
     .expect("write inner_conv.pk");
-    let inner_out = Command::new(proto_bin)
+    let inner_out = crate::common::proto_cmd()
         .args(["check"])
         .arg(&inner_src)
         .output()
@@ -605,7 +600,7 @@ fn main() {
 ",
     )
     .expect("write use_after_move.pk");
-    let uam_out = Command::new(proto_bin)
+    let uam_out = crate::common::proto_cmd()
         .args(["check"])
         .arg(&uam_src)
         .output()
@@ -622,7 +617,6 @@ fn main() {
 #[test]
 fn l5_reject_hints_ruled_alias_and_cycle() {
     let dir = temp_dir("l5_bad_msgs");
-    let proto_bin = env!("CARGO_BIN_EXE_proto");
 
     // 1. Hints: `r[..]` for read-only view target, `[..]int(own r)` for owned target.
     let hints_src = dir.join("hints.pk");
@@ -644,7 +638,7 @@ fn main() {
 ",
     )
     .expect("write hints.pk");
-    let hints_out = Command::new(proto_bin)
+    let hints_out = crate::common::proto_cmd()
         .args(["check"])
         .arg(&hints_src)
         .output()
@@ -671,7 +665,7 @@ fn main() {
 ",
     )
     .expect("write ruled_alias_lit.pk");
-    let lit_out = Command::new(proto_bin)
+    let lit_out = crate::common::proto_cmd()
         .args(["check"])
         .arg(&lit_src)
         .output()
@@ -696,7 +690,7 @@ fn main() {
 ",
     )
     .expect("write alias_cycle.pk");
-    let cyc_out = Command::new(proto_bin)
+    let cyc_out = crate::common::proto_cmd()
         .args(["check"])
         .arg(&cyc_src)
         .output()
@@ -716,7 +710,6 @@ fn main() {
 #[test]
 fn r4_view_conv_slice_hint_and_non_fn_call_message() {
     let dir = temp_dir("r4_msgs");
-    let proto_bin = env!("CARGO_BIN_EXE_proto");
 
     // 1. `[]int(r)` for `r: Row` suggests `r[..]` instead of "expects a value with underlying type `[]int`".
     let view_conv_src = dir.join("view_conv.pk");
@@ -731,7 +724,7 @@ fn main() {
 ",
     )
     .expect("write view_conv.pk");
-    let out = Command::new(proto_bin)
+    let out = crate::common::proto_cmd()
         .args(["check"])
         .arg(&view_conv_src)
         .output()
@@ -756,7 +749,7 @@ fn main() {
 ",
     )
     .expect("write non_fn.pk");
-    let out = Command::new(proto_bin)
+    let out = crate::common::proto_cmd()
         .args(["check"])
         .arg(&non_fn_src)
         .output()
@@ -776,7 +769,6 @@ fn main() {
 #[test]
 fn l6_list_try_list_view_clone_and_proved_index_under_san() {
     let dir = temp_dir("l6_run");
-    let proto_bin = env!("CARGO_BIN_EXE_proto");
     let src = dir.join("l6_run.pk");
     fs::write(
         &src,
@@ -830,7 +822,7 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&san_run.stdout), expected);
 
     // Layer 1 proves `xs[2]` after `xs := list(10, 20, 30)` (`proto report --short`).
-    let rep_out = Command::new(proto_bin)
+    let rep_out = crate::common::proto_cmd()
         .args(["report", "--short"])
         .arg(&src)
         .output()
@@ -895,7 +887,6 @@ fn main() {
 #[test]
 fn l6_reject_fixes_shadowing_and_alloc_none() {
     let dir = temp_dir("l6_rejects");
-    let proto_bin = env!("CARGO_BIN_EXE_proto");
 
     let cases: [(&str, &str, &str); 8] = [
         (
@@ -943,7 +934,7 @@ fn l6_reject_fixes_shadowing_and_alloc_none() {
     for (name, code, want) in cases {
         let p = dir.join(name);
         fs::write(&p, code).expect("write reject case");
-        let out = Command::new(proto_bin)
+        let out = crate::common::proto_cmd()
             .args(["check"])
             .arg(&p)
             .output()
@@ -1050,11 +1041,10 @@ const R6_REJECT_CASES: &[(&str, &str, &[&str], &[&str])] = &[
 #[test]
 fn r6_messages_hiding_empty_list_double_move_and_bare_builtin() {
     let dir = temp_dir("r6_msgs");
-    let proto_bin = env!("CARGO_BIN_EXE_proto");
     for (name, code, must_have, must_not) in R6_REJECT_CASES {
         let p = dir.join(name);
         fs::write(&p, code).expect("write r6 case");
-        let out = Command::new(proto_bin)
+        let out = crate::common::proto_cmd()
             .args(["check"])
             .arg(&p)
             .output()
@@ -1100,5 +1090,253 @@ fn main() {
     assert!(san_run.status.success(), "san binary failed");
     assert_eq!(String::from_utf8_lossy(&san_run.stdout), expected);
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
+    (
+        "enum_err.pk",
+        "enum Err { Bad }\nfn f() -> Result[int, Err] {\n    return Err(Err.Bad)\n}\nfn main() {}\n",
+        &[
+            "expected `Result[int, Err]`, got `Err`",
+            "`Err` here is the enum from line 1, which hides `Err(...)`",
+            "hint: rename the enum",
+        ],
+    ),
+    (
+        "enum_ok.pk",
+        "enum Ok { Yes }\nfn f() -> Result[Ok, int] {\n    return Ok(Ok.Yes)\n}\nfn main() {}\n",
+        &[
+            "expected `Result[Ok, int]`, got `Ok`",
+            "`Ok` here is the enum from line 1, which hides `Ok(...)`",
+            "hint: rename the enum",
+        ],
+    ),
+    (
+        "struct_some.pk",
+        "struct Some { v: int }\nfn f() -> Option[Some] {\n    return Some(Some{ v: 1 })\n}\nfn main() {}\n",
+        &[
+            "expected `Option[Some]`, got `Some`",
+            "`Some` here is the struct from line 1, which hides `Some(...)`",
+            "hint: rename the struct",
+        ],
+    ),
+    (
+        "enum_none.pk",
+        "enum None { Empty }\nfn f() -> Option[None] {\n    return None\n}\nfn main() {}\n",
+        &[
+            "`None` is an enum type, not a value",
+            "`None` here is the enum from line 1, which hides `None`",
+            "hint: rename the enum",
+        ],
+    ),
+    (
+        "struct_none.pk",
+        "struct None { v: int }\nfn f() -> Option[int] {\n    return None\n}\nfn main() {}\n",
+        &[
+            "`None` is a type, not a value",
+            "`None` here is the struct from line 1, which hides `None`",
+            "hint: rename the struct",
+        ],
+    ),
+    (
+        "struct_list.pk",
+        "struct list { v: int }\nfn main() {\n    _ := list(1, 2)\n}\n",
+        &[
+            "`list` here is the struct from line 1, which hides `list(...)`",
+            "hint: rename the struct",
+        ],
+    ),
+    (
+        "struct_list_generic.pk",
+        "struct list { v: int }\nfn main() {\n    _ := list[int](1, 2)\n}\n",
+        &[
+            "`list` here is the struct from line 1, which hides `list(...)`",
+            "hint: rename the struct",
+        ],
+    ),
+    (
+        "enum_print.pk",
+        "enum print { Msg }\nfn main() {\n    print(\"hi\")\n}\n",
+        &[
+            "`print` here is the enum from line 1, which hides `print(...)`",
+            "hint: rename the enum",
+        ],
+    ),
+    (
+        "type_try_list.pk",
+        "type try_list = distinct int\nfn main() {\n    _ := try_list(1, 2)\n}\n",
+        &[
+            "`try_list` here is the type from line 1, which hides `try_list(...)`",
+            "hint: rename the type",
+        ],
+    ),
+    (
+        "type_alias_err.pk",
+        "type Err = int\nfn f() -> Result[int, int] { return Err(1) }\nfn main() {}\n",
+        &[
+            "expected `Result[int, int]`, got `Err`",
+            "────── expected `Result[int, int]` here; `Err` here is the type from line 1, which hides `Err(...)`",
+            "hint: rename the type",
+        ],
+    ),
+    (
+        "type_distinct_err_lit.pk",
+        "type Err = distinct int\nfn f() -> Result[int, Err] { return Err(1) }\nfn main() {}\n",
+        &[
+            "expected `Result[int, Err]`, got `Err`",
+            "────── expected `Result[int, Err]` here; `Err` here is the type from line 1, which hides `Err(...)`",
+            "hint: rename the type",
+        ],
+    ),
+    (
+        "type_distinct_err_var.pk",
+        "type Err = distinct int\nfn f(x: int) -> Result[int, Err] { return Err(x) }\nfn main() {}\n",
+        &[
+            "expected `Result[int, Err]`, got `Err`",
+            "────── expected `Result[int, Err]` here; `Err` here is the type from line 1, which hides `Err(...)`",
+            "hint: rename the type",
+        ],
+    ),
+    (
+        "type_ruled_err.pk",
+        "type Err = int in 0..=10\nfn f() -> Result[int, int] { return Err(1) }\nfn main() {}\n",
+        &[
+            "expected `Result[int, int]`, got `Err`",
+            "────── expected `Result[int, int]` here; `Err` here is the type from line 1, which hides `Err(...)`",
+            "hint: rename the type",
+        ],
+    ),
+    (
+        "type_alias_some.pk",
+        "type Some = int\nfn f() -> Option[int] { return Some(1) }\nfn main() {}\n",
+        &[
+            "expected `Option[int]`, got `Some`",
+            "─────── expected `Option[int]` here; `Some` here is the type from line 1, which hides `Some(...)`",
+            "hint: rename the type",
+        ],
+    ),
+    (
+        "type_alias_ok.pk",
+        "type Ok = int\nfn f() -> Result[int, int] { return Ok(1) }\nfn main() {}\n",
+        &[
+            "expected `Result[int, int]`, got `Ok`",
+            "───── expected `Result[int, int]` here; `Ok` here is the type from line 1, which hides `Ok(...)`",
+            "hint: rename the type",
+        ],
+    ),
+];
+
+// spec: TYP-25, CNT-10
+#[test]
+fn r8_hidden_builtin_types_diagnostics() {
+    let dir = temp_dir("r8_hidden_types");
+    for (name, code, must_have) in R8_HIDDEN_BUILTIN_CASES {
+        let p = dir.join(name);
+        fs::write(&p, code).expect("write hidden builtin type case");
+        let out = crate::common::proto_cmd()
+            .args(["check"])
+            .arg(&p)
+            .output()
+            .expect("proto check");
+        assert!(!out.status.success(), "{name} should fail");
+        let err = String::from_utf8_lossy(&out.stderr);
+        for w in *must_have {
+            assert!(err.contains(w), "{name}: expected `{w}` in:\n{err}");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: TYP-05, TYP-11
+#[test]
+fn string_methods_and_cursors_under_san_and_unproved_error() {
+    let dir = temp_dir("string_methods_cursors");
+    let src = include_str!("../../../../tests/run/213_string_methods_and_cursors.pk");
+    assert_eq!(
+        crate::common::compile_and_run_sanitized(&dir, src, false),
+        "ok:true:true:true:true:2:6:hi:bar:foo:k=v:3:3:0:3:a:b:c"
+    );
+
+    let pkg_dir = dir.join("unproved_split_pkg");
+    fs::create_dir_all(&pkg_dir).expect("mkdir pkg");
+    fs::write(
+        pkg_dir.join("package.toml"),
+        "[package]\nname = \"splitcheck\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        pkg_dir.join("main.pk"),
+        "\
+fn main() {
+    mut count := 0
+    for part in \"a,b,c\".split(\",\") {
+        if !part.is_empty() && count < 1000 {
+            count += 1
+        }
+    }
+    for _ in \"ab\".split(\"\") {
+        if count < 1000 {
+            count += 1
+        }
+    }
+    print(\"{count}\")
+}
+",
+    )
+    .expect("write main.pk");
+
+    let check_out = crate::common::proto_cmd()
+        .current_dir(&pkg_dir)
+        .args(["check", "."])
+        .output()
+        .expect("proto check under unproved = error");
+    assert!(
+        check_out.status.success(),
+        "expected unproved = \"error\" to accept `for` over `split`, got:\n{}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+
+    let run_out = crate::common::proto_cmd()
+        .current_dir(&pkg_dir)
+        .args(["run", "."])
+        .output()
+        .expect("proto run under unproved = error");
+    assert!(
+        run_out.status.success(),
+        "proto run failed:\n{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "5");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: TYP-05, TYP-11
+#[test]
+fn bytes_strings_and_path_under_san() {
+    let dir = temp_dir("bytes_strings_path_san");
+    for (name, src) in [
+        (
+            "bytes_utf8",
+            include_str!("../../../../tests/run/214_bytes_utf8_raw_str_and_slice_conv.pk"),
+        ),
+        (
+            "std_strings",
+            include_str!("../../../../tests/run/215_std_strings.pk"),
+        ),
+        (
+            "std_path",
+            include_str!("../../../../tests/run/216_std_path.pk"),
+        ),
+    ] {
+        let sub = dir.join(name);
+        fs::create_dir_all(&sub).expect("mkdir sub");
+        assert_eq!(
+            crate::common::compile_and_run_sanitized(&sub, src, false),
+            "ok",
+            "sanitized run failed for {name}"
+        );
+    }
     let _ = fs::remove_dir_all(&dir);
 }

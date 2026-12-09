@@ -3,7 +3,6 @@
 use crate::common;
 use crate::common::temp_dir;
 use std::fs;
-use std::process::Command;
 
 // spec: CNT-10
 #[test]
@@ -31,7 +30,7 @@ fn main() {
 ";
     fs::write(&s13_path, s13_src).expect("write s13.pk");
 
-    let full = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let full = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", "s13.pk"])
         .output()
@@ -57,7 +56,7 @@ s13.pk: 1 check, 0 proved, 1 runs at runtime
 "
     );
 
-    let short = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let short = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", "--short", "s13.pk"])
         .output()
@@ -79,7 +78,7 @@ details: proto report s13.pk:3:16
 "
     );
 
-    let single = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let single = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", "s13.pk:3:16"])
         .output()
@@ -135,7 +134,7 @@ fn main() {
 ";
     fs::write(&multi_path, multi_src).expect("write multi.pk");
 
-    let multi_full = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let multi_full = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", "multi.pk"])
         .output()
@@ -156,7 +155,7 @@ fn main() {
     );
 
     // Single-check on `a + b` (line 2:14) must omit `= fix:` (no single obvious fix).
-    let multi_short = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let multi_short = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", "--short", "multi.pk"])
         .output()
@@ -178,7 +177,7 @@ fn main() {
         .lines()
         .find_map(|l| l.strip_prefix("details: proto report "))
         .expect("details line in --short output");
-    let add_single = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let add_single = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", add_loc])
         .output()
@@ -224,7 +223,7 @@ fn main() {
 ";
     fs::write(&path, src).expect("write loop_idx.pk");
 
-    let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", "loop_idx.pk"])
         .output()
@@ -276,7 +275,7 @@ fn main() {
 ";
     fs::write(&path, src).expect("write closure_report.pk");
 
-    let short_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let short_out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", "--short", "closure_report.pk"])
         .output()
@@ -300,7 +299,7 @@ fn main() {
         "closure heading should not have redundant `fn ` prefix:\n{stdout}"
     );
 
-    let full_out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let full_out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", "closure_report.pk"])
         .output()
@@ -341,7 +340,7 @@ fn main() {
 ";
     fs::write(&path, src).expect("write digit.pk");
 
-    let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["check", "digit.pk"])
         .output()
@@ -387,8 +386,7 @@ fn main() {
     )
     .expect("write parser.pk");
 
-    let proto = env!("CARGO_BIN_EXE_proto");
-    let short = Command::new(proto)
+    let short = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", "--short", "parser.pk"])
         .output()
@@ -454,8 +452,7 @@ fn main() {
     )
     .expect("write guards.pk");
 
-    let proto = env!("CARGO_BIN_EXE_proto");
-    let rep = Command::new(proto)
+    let rep = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", "guards.pk"])
         .output()
@@ -492,7 +489,6 @@ fn main() {
 #[test]
 fn r3a_report_rules_and_asserts_name_rule_and_show_known_missing() {
     let dir = temp_dir("r3a-report");
-    let proto = env!("CARGO_BIN_EXE_proto");
 
     let probe = dir.join("probe.pk");
     fs::write(
@@ -517,7 +513,7 @@ fn main() {
     )
     .expect("write probe.pk");
 
-    let out = Command::new(proto)
+    let out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", "probe.pk"])
         .output()
@@ -547,14 +543,13 @@ probe.pk: 2 checks, 1 proved, 1 runs at runtime
 #[test]
 fn f5_rule1_trailing_comments_cut_from_shown_lines() {
     let dir = temp_dir("f5-r1");
-    let proto = env!("CARGO_BIN_EXE_proto");
     // Before: `    let x = 1 // trailing comment` kept the trailing `// ...` in excerpt & fix.
     fs::write(
         dir.join("r1.pk"),
         "fn main() {\n    let x = 1 // trailing comment\n}\n",
     )
     .expect("write r1.pk");
-    let out = Command::new(proto)
+    let out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["check", "r1.pk"])
         .output()
@@ -575,10 +570,9 @@ r1.pk:2:5: `let` is not a keyword
 #[test]
 fn f5_rule2_thin_underline_only_for_partial_line_never_whole_stmt() {
     let dir = temp_dir("f5-r2");
-    let proto = env!("CARGO_BIN_EXE_proto");
     // Before: whole-statement `1 + 2` drew `^^^^^` under the entire statement.
     fs::write(dir.join("r2.pk"), "fn main() {\n    1 + 2\n}\n").expect("write r2.pk");
-    let out = Command::new(proto)
+    let out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["check", "r2.pk"])
         .output()
@@ -599,14 +593,13 @@ r2.pk:2:5: this value is computed and never used
 #[test]
 fn f5_rule3_no_repeating_label_and_no_missing_restating_assert() {
     let dir = temp_dir("f5-r3");
-    let proto = env!("CARGO_BIN_EXE_proto");
     // Before: `assert(n > 5)` repeated the expression in a label and emitted `missing │ n > 5`.
     fs::write(
         dir.join("r3.pk"),
         "use std.os\nfn main() {\n    n := os.args().len\n    assert(n > 5)\n}\n",
     )
     .expect("write r3.pk");
-    let out = Command::new(proto)
+    let out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", "r3.pk"])
         .output()
@@ -629,14 +622,13 @@ r3.pk: 1 check, 0 proved, 1 runs at runtime
 #[test]
 fn f5_rule4_gutter_only_line_and_fix_facts_indented_below() {
     let dir = temp_dir("f5-r4");
-    let proto = env!("CARGO_BIN_EXE_proto");
     // Before: `  known │ ...` and `missing │ ...` sat inside the `│` gutter without a blank line.
     fs::write(
         dir.join("r4.pk"),
         "use std.os\nfn main() {\n    i := os.args().len * 1000\n    print(\"{i}\")\n}\n",
     )
     .expect("write r4.pk");
-    let out = Command::new(proto)
+    let out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", "r4.pk"])
         .output()
@@ -661,14 +653,13 @@ r4.pk: 1 check, 0 proved, 1 runs at runtime
 #[test]
 fn f5_rule5_plain_fits_in_type_facts_no_numeric_ranges() {
     let dir = temp_dir("f5-r5");
-    let proto = env!("CARGO_BIN_EXE_proto");
     // Before: `missing │ i >= 0, and i <= 255` and `(-2147483648..=2147483647)` printed raw ranges.
     fs::write(
         dir.join("r5.pk"),
         "fn narrow(x: int) -> u8 {\n    return u8(x)\n}\nfn main() {\n    print(\"{narrow(1)}\")\n}\n",
     )
     .expect("write r5.pk");
-    let out = Command::new(proto)
+    let out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", "r5.pk"])
         .output()
@@ -694,7 +685,6 @@ r5.pk: 1 check, 0 proved, 1 runs at runtime
 #[test]
 fn f5_rule6_report_headline_names_function_and_two_blank_lines_separate_entries() {
     let dir = temp_dir("f5-r6");
-    let proto = env!("CARGO_BIN_EXE_proto");
     // Before: headline omitted `in main` and only one blank line separated report entries.
     fs::write(
         dir.join("r6.pk"),
@@ -709,7 +699,7 @@ fn main() {
 ",
     )
     .expect("write r6.pk");
-    let out = Command::new(proto)
+    let out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", "r6.pk"])
         .output()
@@ -744,7 +734,6 @@ r6.pk: 2 checks, 0 proved, 2 run at runtime
 #[test]
 fn f5_rule7_excerpt_and_fix_drop_shared_leading_indentation() {
     let dir = temp_dir("f5-r7");
-    let proto = env!("CARGO_BIN_EXE_proto");
     // Before: deeply indented code showed 12 leading spaces in both the excerpt and `fix │`.
     fs::write(
         dir.join("r7.pk"),
@@ -760,7 +749,7 @@ fn main() {
 ",
     )
     .expect("write r7.pk");
-    let out = Command::new(proto)
+    let out = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["check", "r7.pk"])
         .output()
@@ -774,5 +763,530 @@ r7.pk:5:13: `x` is fixed and cannot be changed
 fix 4 │ mut x := 1
 "
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: CNT-04, CNT-10, CHK-09
+#[test]
+fn r8_report_known_lines_filtered_and_deduped() {
+    let dir = temp_dir("r8-known-report");
+
+    fs::write(
+        dir.join("req.pk"),
+        "use std.os\n\
+         pub fn get(xs: []int, i: int) -> int {\n\
+             assert(i >= 0 && i < xs.len)\n\
+             return xs[i]\n\
+         }\n\
+         fn mid(i: int) -> int {\n\
+             arr := [10, 20, 30]\n\
+             v := get(arr[..], i)\n\
+             return v\n\
+         }\n\
+         fn main() {\n\
+             i := 7 - os.args().len\n\
+             print(\"{mid(i)}\")\n\
+         }\n",
+    )
+    .expect("write req.pk");
+
+    let out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["report", "req.pk"])
+        .output()
+        .expect("proto report req.pk");
+    assert!(
+        out.status.success(),
+        "proto report failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "\
+req.pk:8:6  in mid: requirement `i >= 0` could fail
+    8 │ v := get(arr[..], i)
+      │      ───────────────
+
+      missing  i >= 0
+
+
+req.pk:8:6  in mid: requirement `i < xs.len` could fail
+    8 │ v := get(arr[..], i)
+      │      ───────────────
+
+      known    i >= 0 (line 8), xs.len == 3 (line 8)
+      missing  i < xs.len
+
+req.pk: 5 checks, 3 proved, 2 run at runtime
+"
+    );
+
+    fs::write(
+        dir.join("bounds.pk"),
+        "use std.os\n\
+         fn neg_only() -> int {\n\
+             xs := [10, 20, 30]\n\
+             i := 2 - os.args().len\n\
+             return xs[i]\n\
+         }\n\
+         fn slice_hi(xs: []int) -> []int {\n\
+             lo := 0\n\
+             hi := os.args().len\n\
+             return xs[lo..hi]\n\
+         }\n\
+         fn main() {\n\
+             xs := [1, 2, 3]\n\
+             print(\"{neg_only()} {slice_hi(xs).len}\")\n\
+         }\n",
+    )
+    .expect("write bounds.pk");
+
+    let bounds_out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["report", "bounds.pk"])
+        .output()
+        .expect("proto report bounds.pk");
+    assert!(
+        bounds_out.status.success(),
+        "proto report bounds.pk failed:\n{}",
+        String::from_utf8_lossy(&bounds_out.stderr)
+    );
+    let bounds_stdout = String::from_utf8_lossy(&bounds_out.stdout);
+    assert!(
+        bounds_stdout.contains("known    i <= 2 (line 4)\n      missing  i >= 0")
+            && !bounds_stdout.contains("xs.len == 3"),
+        "neg-only index check should not emit unrelated `xs.len == 3`:\n{bounds_stdout}"
+    );
+    assert!(
+        bounds_stdout.contains("missing  hi <= xs.len")
+            && !bounds_stdout.contains("lo == 0")
+            && !bounds_stdout.contains("lo >= 0"),
+        "slice hi-only check should not emit unrelated `lo` facts:\n{bounds_stdout}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: CNT-10, CHK-09
+#[test]
+fn r8_report_non_equality_diffs_do_not_restate_equalities() {
+    let dir = temp_dir("r8-eq-chain-report");
+    // Non-equality diffs must not restate facts through equalities (`c.len == a.len`, `xs.len == ys.len`).
+    fs::write(
+        dir.join("eq_chain.pk"),
+        "use std.os\n\
+         fn f(a: []int, i: int) -> int {\n\
+             b := a[..]\n\
+             c := b[..]\n\
+             if i >= 0 && i <= c.len {\n\
+                 return c[i]\n\
+             }\n\
+             return 0\n\
+         }\n\
+         fn g(xs: []int, ys: []int, i: int) -> int {\n\
+             assert(xs.len == ys.len)\n\
+             if i >= 0 && i <= xs.len {\n\
+                 return xs[i]\n\
+             }\n\
+             return 0\n\
+         }\n\
+         fn main() {\n\
+             xs := [10, 20, 30]\n\
+             ys := [1, 2, 3]\n\
+             print(\"{f(xs[..], os.args().len)} {g(xs[..], ys[..], os.args().len)}\")\n\
+         }\n",
+    )
+    .expect("write eq_chain.pk");
+
+    let eq_out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["report", "eq_chain.pk"])
+        .output()
+        .expect("proto report eq_chain.pk");
+    assert!(
+        eq_out.status.success(),
+        "proto report eq_chain.pk failed:\n{}",
+        String::from_utf8_lossy(&eq_out.stderr)
+    );
+    let eq_stdout = String::from_utf8_lossy(&eq_out.stdout);
+    assert!(
+        eq_stdout
+            .contains("known    i <= c.len (line 5), i >= 0 (line 5), c.len == a.len (line 3)")
+            && !eq_stdout.contains("i <= a.len")
+            && !eq_stdout.contains("i <= b.len"),
+        "chained view non-equality diff should not restate `i <= a.len` or `i <= b.len`:\n{eq_stdout}"
+    );
+    assert!(
+        eq_stdout.contains(
+            "known    i <= xs.len (line 12), i >= 0 (line 12), xs.len == ys.len (line 11)"
+        ) && !eq_stdout.contains("i <= ys.len"),
+        "asserted equality should not restate `i <= ys.len`:\n{eq_stdout}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn check_unused_hint_cmd(dir: &std::path::Path, args: &[&str]) -> (String, String) {
+    let out = crate::common::proto_cmd()
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("invoke proto command");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        out.status.success(),
+        "{args:?} must succeed on unused locals:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    (stdout, stderr)
+}
+
+// spec: STM-08
+#[test]
+fn stm08_unused_local_is_hint_across_commands_and_in_report() {
+    let dir = temp_dir("stm08-hints");
+    fs::write(
+        dir.join("unused.pk"),
+        "\
+fn parse(ok: bool) -> Result[int, string] {
+    if ok { return Ok(1) }
+    return Err(\"bad\")
+}
+fn main() {
+    x := 42
+    mut w := 1
+    w = 2
+    for i in 0..2 {}
+    a := switch Some(7) {
+        case Some(h): 1
+        case None: 0
+    }
+    b := parse(true) or e { return }
+    print(\"{a + b}\")
+}
+test \"unused\" {
+    t := 9
+    test assert(1 == 1)
+}
+",
+    )
+    .expect("write unused.pk");
+
+    let (_, check_err) = check_unused_hint_cmd(&dir, &["check", "unused.pk"]);
+    assert!(
+        check_err.contains("hint: unused local variable `x`")
+            && check_err.contains("fix │ _ := 42")
+            && check_err.contains("hint: unused local variable `w`")
+            && check_err.contains("hint: name it `_`")
+            && check_err.contains("hint: unused local variable `i`")
+            && check_err.contains("hint: unused local variable `h`")
+            && check_err.contains("hint: unused local variable `e`"),
+        "expected unused local hints on check:\n{check_err}"
+    );
+
+    let (json_out, _) = check_unused_hint_cmd(&dir, &["check", "--json", "unused.pk"]);
+    assert!(
+        json_out.contains("\"severity\": \"hint\"")
+            && json_out.contains("unused local variable `x`"),
+        "expected hint in check --json:\n{json_out}"
+    );
+
+    let (_, build_err) = check_unused_hint_cmd(&dir, &["build", "unused.pk"]);
+    assert!(build_err.contains("hint: unused local variable `x`"));
+
+    let (run_out, run_err) = check_unused_hint_cmd(&dir, &["run", "unused.pk"]);
+    assert_eq!(run_out, "2\n");
+    assert!(run_err.contains("hint: unused local variable `x`"));
+
+    let (_, test_err) = check_unused_hint_cmd(&dir, &["test", "unused.pk"]);
+    assert!(
+        test_err.contains("hint: unused local variable `t`"),
+        "expected test-block hint:\n{test_err}"
+    );
+
+    let (rep_out, rep_err) = check_unused_hint_cmd(&dir, &["report", "unused.pk"]);
+    assert!(
+        rep_err.is_empty(),
+        "report should list hints on stdout, not stderr:\n{rep_err}"
+    );
+    assert!(
+        rep_out.contains("hint: unused local variable `x`")
+            && rep_out.contains("fix │ _ := 42")
+            && rep_out.contains("hint: unused local variable `e`"),
+        "report must list unused-local hints:\n{rep_out}"
+    );
+
+    let (short_out, _) = check_unused_hint_cmd(&dir, &["report", "--short", "unused.pk"]);
+    assert!(
+        short_out.contains("  hints\n") && short_out.contains("unused local variable `x`"),
+        "report --short must list hints:\n{short_out}"
+    );
+
+    // Ignored `Result` remains a compile error.
+    fs::write(
+        dir.join("ignored_res.pk"),
+        "fn parse() -> Result[int, string] { return Ok(1) }\nfn main() { parse() }\n",
+    )
+    .expect("write ignored_res.pk");
+    let bad = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "ignored_res.pk"])
+        .output()
+        .expect("check ignored_res.pk");
+    assert!(!bad.status.success(), "ignored Result must still fail");
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("this `Result` is ignored"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+const M5E_23_GHOST_WALKS_SRC: &str = "\
+use std.os
+
+fn is_sorted(xs: []int) -> bool {
+    for i in 1..xs.len {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+    }
+    return true
+}
+
+fn same_sum(a: []int, b: []int) -> bool {
+    if a.len != b.len {
+        return false
+    }
+    mut sa := 0
+    mut sb := 0
+    for i in 0..a.len {
+        sa = sa + a[i]
+        sb = sb + b[i]
+    }
+    return sa == sb
+}
+
+fn sort_pair(mut a: [..]int) {
+    before := a.clone()
+    defer assert(is_sorted(a))
+    defer assert(same_sum(a, before))
+    if a.len >= 2 && a[0] > a[1] {
+        tmp := a[0]
+        a[0] = a[1]
+        a[1] = tmp
+    }
+}
+
+fn keep_len(a: [..]int) -> int {
+    snap := [..]int{}
+    defer assert(snap.len == 0)
+    return a.len
+}
+
+fn main() {
+    mut xs := [..]int{}
+    xs.push(5 - os.args().len)
+    xs.push(2)
+    sort_pair(mut xs)
+    print(\"{keep_len(xs)}:{xs[0]},{xs[1]}\")
+}
+";
+
+// spec: CNT-05, CNT-06, CNT-10
+#[test]
+fn m5e_23_report_keeps_unproved_ghost_and_build_line_counts_walks_under_san() {
+    let dir = temp_dir("m5e-23-ghost-walks");
+    let src = dir.join("sort_demo.pk");
+    fs::write(&src, M5E_23_GHOST_WALKS_SRC).expect("write sort_demo.pk");
+
+    let full = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["report", "sort_demo.pk"])
+        .output()
+        .expect("proto report sort_demo.pk");
+    assert!(
+        full.status.success(),
+        "{}",
+        String::from_utf8_lossy(&full.stderr)
+    );
+    let full_out = String::from_utf8_lossy(&full.stdout);
+    assert!(
+        full_out.contains("hint: keeps before := a.clone()")
+            && !full_out.contains("keeps snap :=")
+            && full_out.contains("(2 walk a list)"),
+        "expected unproved ghost + walk count in full report:\n{full_out}"
+    );
+
+    let short = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["report", "--short", "sort_demo.pk"])
+        .output()
+        .expect("proto report --short sort_demo.pk");
+    assert!(
+        short.status.success(),
+        "{}",
+        String::from_utf8_lossy(&short.stderr)
+    );
+    let short_out = String::from_utf8_lossy(&short.stdout);
+    assert!(
+        short_out.contains("(2 walk a list)")
+            && short_out.contains("fn sort_pair")
+            && short_out.contains("(keeps before := a.clone())"),
+        "expected grouped `--short` report with `(2 walk a list)` and kept ghost:\n{short_out}"
+    );
+
+    if crate::common::clang_available() {
+        let c_path = dir.join("sort_demo.c");
+        let bin_path = dir.join("sort_demo");
+        let build = crate::common::proto_cmd()
+            .current_dir(&dir)
+            .args([
+                "build",
+                "sort_demo.pk",
+                "--emit-c",
+                c_path.to_str().unwrap(),
+                "-o",
+                bin_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("proto build sort_demo.pk");
+        assert!(
+            build.status.success(),
+            "proto build failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let build_out = String::from_utf8_lossy(&build.stdout);
+        assert!(
+            build_out.starts_with("built sort_demo.pk:") && build_out.contains("(2 walk a list)"),
+            "expected `built sort_demo.pk: ... (2 walk a list)`, got:\n{build_out}"
+        );
+
+        let san_bin = dir.join("sort_demo_san");
+        let cc = std::process::Command::new("clang")
+            .args([
+                "-std=c11",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-pedantic",
+                "-fno-strict-aliasing",
+                "-fsanitize=undefined,address",
+                "-fno-omit-frame-pointer",
+            ])
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&san_bin)
+            .output()
+            .expect("compile sort_demo.c with sanitizers");
+        assert!(
+            cc.status.success(),
+            "sanitized clang failed:\n{}",
+            String::from_utf8_lossy(&cc.stderr)
+        );
+        let run = std::process::Command::new(&san_bin)
+            .output()
+            .expect("run sort_demo_san");
+        assert!(
+            run.status.success(),
+            "sort_demo_san failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "2:2,4\n");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: CNT-10
+#[test]
+fn m5e_23_multifile_report_short_uses_per_file_lines_and_puff_filters_interval_diffs() {
+    let dir = temp_dir("m5e-23-multifile-report");
+    fs::write(
+        dir.join("package.toml"),
+        "[package]\nname = \"repkg\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        dir.join("helper.pk"),
+        "\
+fn pick(xs: []int, i: int) -> int {
+    unused := 1
+    return xs[i]
+}
+",
+    )
+    .expect("write helper.pk");
+    fs::write(
+        dir.join("main.pk"),
+        "\
+use std.os
+
+fn main() {
+    n := os.args().len * 1000
+    xs := [10, 20]
+    print(\"{pick(xs, n)}\")
+}
+",
+    )
+    .expect("write main.pk");
+
+    let short = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["report", "--short", "."])
+        .output()
+        .expect("proto report --short .");
+    assert!(
+        short.status.success(),
+        "{}",
+        String::from_utf8_lossy(&short.stderr)
+    );
+    let short_out = String::from_utf8_lossy(&short.stdout);
+    assert!(
+        short_out.contains("helper.pk:3:12")
+            && short_out.contains("main.pk:4:10")
+            && short_out.contains("helper.pk:2:5")
+            && short_out.contains("details: proto report helper.pk:3:12"),
+        "expected per-file locations in multi-file `--short` report:\n{short_out}"
+    );
+
+    let full = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["report", "."])
+        .output()
+        .expect("proto report .");
+    assert!(
+        full.status.success(),
+        "{}",
+        String::from_utf8_lossy(&full.stderr)
+    );
+    let full_out = String::from_utf8_lossy(&full.stdout);
+    assert!(
+        full_out.contains("helper.pk:3:12  in pick:")
+            && full_out.contains("main.pk:4:10  in main:"),
+        "expected CNT-10 per-file headlines in multi-file report:\n{full_out}"
+    );
+
+    // Verify `puff.pk:436:13` omits interval-implied Floyd-Warshall diffs (`ndist <= r.hold + 30`).
+    let puff_path = format!(
+        "{}:436:13",
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/ports/puff/puff.pk")
+            .display()
+    );
+    let puff_rep = crate::common::proto_cmd()
+        .args(["report", &puff_path])
+        .output()
+        .expect("proto report puff.pk:436:13");
+    assert!(
+        puff_rep.status.success(),
+        "{}",
+        String::from_utf8_lossy(&puff_rep.stderr)
+    );
+    let puff_out = String::from_utf8_lossy(&puff_rep.stdout);
+    assert!(
+        puff_out.contains("ndist in 1..=30")
+            && !puff_out.contains("r.hold")
+            && !puff_out.contains("r.input.len"),
+        "expected concise known facts without interval-implied noise on puff.pk:436:\n{puff_out}"
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }

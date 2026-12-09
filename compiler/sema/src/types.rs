@@ -14,12 +14,14 @@ pub struct EnumId(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DistinctId(pub usize);
 
-/// Owner of an `impl` method (`struct`, `enum`, or `distinct` type).
+/// Owner of an `impl` method (`struct`, `enum`, `distinct` type, or core-defined built-in).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TypeOwner {
     Struct(StructId),
     Enum(EnumId),
     Distinct(DistinctId),
+    BuiltinString,
+    BuiltinBytes,
 }
 
 /// Identifier of a function or method within a module.
@@ -424,6 +426,9 @@ pub enum StdIntrinsic {
     MemLimitAlloc,
     MemLimitUsed,
     AllocNone,
+    BytesToStr,
+    ListCap,
+    BytesIntoStr,
 }
 
 impl StdIntrinsic {
@@ -455,6 +460,9 @@ impl StdIntrinsic {
             "__rt_mem_limit_alloc" => Some(Self::MemLimitAlloc),
             "__rt_mem_limit_used" => Some(Self::MemLimitUsed),
             "__rt_alloc_none" => Some(Self::AllocNone),
+            "__rt_bytes_to_str" => Some(Self::BytesToStr),
+            "__rt_list_cap" => Some(Self::ListCap),
+            "__rt_bytes_into_str" => Some(Self::BytesIntoStr),
             _ => None,
         }
     }

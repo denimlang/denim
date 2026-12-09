@@ -10,12 +10,15 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub fn write(self, data: string) -> Result[int, Error] {
+    pub fn write(self, data: []u8) -> Result[int, Error] {
         return __rt_stream_write(self.fd, data)
     }
 
-    pub fn read(self, mut buf: []u8) -> Result[int, Error] {
-        return __rt_stream_read(self.fd, mut buf)
+    pub fn read(self, mut buf: []u8) -> Result[int in 0..=buf.len, Error] {
+        len := buf.len
+        n := __rt_stream_read(self.fd, mut buf)?
+        assert(n >= 0 && n <= len)
+        return Ok(n)
     }
 
     pub fn close(own self) -> Result[void, Error] {

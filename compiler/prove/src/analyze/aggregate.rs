@@ -492,7 +492,7 @@ fn compute_slice_post(
         if let Some(es) = e.sym {
             upper_diffs.push((es, i128::from(inclusive)));
         }
-        if matches!(container, IndexContainer::View)
+        if matches!(container, IndexContainer::View | IndexContainer::String)
             && let Some(bpk) = PlaceKey::from_place(base_place)
         {
             upper_diffs.push((Sym::Len(bpk), 0));

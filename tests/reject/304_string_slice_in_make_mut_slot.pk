@@ -1,0 +1,19 @@
+// spec: TYP-05
+// error-line: 16
+// error-contains: view
+struct Boxed {
+    name: string
+}
+
+fn set_name(mut b: Boxed, own s: string) {
+    b.name = s
+}
+
+fn main() {
+    mut r := ref Boxed{ name: "init" }
+    text := "abcdef"
+    with mut h := r.make_mut() {
+        set_name(mut h, text[0..3])
+    }
+    print(r.name)
+}

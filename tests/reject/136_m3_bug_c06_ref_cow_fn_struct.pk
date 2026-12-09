@@ -1,6 +1,6 @@
 // spec: EXP-14, TYP-19
 // error-line: 13
-// error-contains: copy-on-write
+// error-contains: fn(...)
 struct Runner {
     id: int
     cb: fn() -> int
@@ -10,6 +10,8 @@ fn main() {
     xs.push(42)
     r1 := ref Runner{id: 1, cb: own () => xs[0]}
     mut r2 := r1.clone()
-    r2.id = 2
+    with mut s := r2.make_mut() {
+        s.id = 2
+    }
     _ := r1.id
 }

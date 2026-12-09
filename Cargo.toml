@@ -32,3 +32,16 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 too_many_lines = "deny"
+
+[profile.dev]
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.proto-prove]
+opt-level = 2
+
+[profile.dev.package.proto-certify]
+opt-level = 2
+
+[profile.dev.package.proto-check]
+opt-level = 2

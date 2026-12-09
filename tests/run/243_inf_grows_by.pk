@@ -1,0 +1,25 @@
+// Item 19 (CHK-12, inflate.md): constant-per-pass additive growth (obligation 56, adler32).
+// expect: 43516171
+
+fn adler32_a_u64b(data: []u8) -> u32 {
+    mut a := u32(1)
+    mut b := u64(0)
+    mut i := 0
+    for i < data.len {
+        rem := data.len - i
+        n := if rem < 5552 then rem else 5552
+        for k in i..i + n {
+            a += u32(data[k])
+            b += u64(a)
+        }
+        a %= 65521
+        b %= 65521
+        i += n
+    }
+    return (u32(b) << 16) | a
+}
+
+fn main() {
+    data := [u8(65), 66, 67, 68]
+    print("{adler32_a_u64b(data)}")
+}

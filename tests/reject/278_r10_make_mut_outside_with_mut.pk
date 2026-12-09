@@ -1,0 +1,9 @@
+// spec: TYP-19
+// error-line: 7
+// error-contains: with mut
+struct S { x: int }
+fn main() {
+    mut r := ref S{ x: 1 }
+    mut s := r.make_mut()
+    s.x = 2
+}

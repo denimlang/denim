@@ -1,6 +1,7 @@
 //! Converts Layer 1 prover states (`AbsState`, `FnSummary`) into linear certificates
 //! (`LinearFnCert`, `LinearSummary`) using the untrusted exact recipe finder.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 use proto_certify::linear::{
@@ -12,7 +13,10 @@ use proto_certify::linear::{
     summary::{resolve_return_var, verify_write_effects},
     verify::{is_certifiable_check, load_block_bank},
 };
-use proto_mir::{CheckFact, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, Terminator};
+use proto_mir::{
+    CheckFact, MirFn, MirLocalId, MirModule, MirPrintPart, MirStmt, MirType, Operand, Place,
+    PlaceBase, Projection, Rvalue, Terminator,
+};
 use proto_sema::IntKind;
 
 use crate::analyze::compute_liveness;
@@ -21,6 +25,9 @@ use crate::domain::{
 };
 use crate::recipe::RecipeFinder;
 use crate::summary::{FnSummary, ParamWriteEffect, SumSym, SummaryFacts, VariantSummary};
+
+/// Specialized Layer 1 block states for one constant-argument tuple `(param_idx, val)`.
+pub(crate) type ConstSpecStates = (Vec<(usize, i128)>, Vec<AbsState>);
 
 /// Maximum times a single candidate `StateFact` bound may be relaxed during Houdini pruning.
 const MAX_FACT_RELAXATIONS: u8 = 4;
@@ -33,50 +40,21 @@ pub(crate) fn conv_linear_summary(func: &MirFn, sum: &FnSummary) -> Option<Linea
         FnSummary::Reachable(r) => {
             let writes = r.mut_writes.iter().map(conv_write_effect).collect();
             let mut post = Vec::new();
-            append_summary_facts(&r.post_facts, &[], &mut post);
-
-            for (variant, vs) in &r.ret_variants {
-                let tag = variant.tag_value();
-                let guards = ret_tag_guards(tag);
-                match vs {
-                    VariantSummary::Unreachable => {
+            append_reachable_summary_facts(r, &[], false, &mut post);
+            for (spec_args, spec_sum) in &r.const_specs {
+                let Some(spec_guards) = const_arg_guards(spec_args) else {
+                    continue;
+                };
+                match spec_sum {
+                    FnSummary::Bottom => {
                         post.push(SummaryFact {
-                            guards,
+                            guards: spec_guards,
                             body: SummaryIneq::new([], -1),
                             is_eq: false,
                         });
                     }
-                    VariantSummary::Reachable(sf) => {
-                        append_summary_facts(sf, &guards, &mut post);
-                    }
-                }
-            }
-
-            if let Some(bs) = &r.ret_bool {
-                let ret_val = SummaryVar::Ret {
-                    fields: Vec::new(),
-                    leaf: VarLeaf::Value,
-                };
-                match &bs.if_true {
-                    None => post.push(SummaryFact {
-                        guards: Vec::new(),
-                        body: SummaryIneq::new([(ret_val.clone(), 1)], 0),
-                        is_eq: false,
-                    }),
-                    Some(sf) => {
-                        let g = vec![SummaryIneq::new([(ret_val.clone(), -1)], -1)];
-                        append_summary_facts(sf, &g, &mut post);
-                    }
-                }
-                match &bs.if_false {
-                    None => post.push(SummaryFact {
-                        guards: Vec::new(),
-                        body: SummaryIneq::new([(ret_val, -1)], -1),
-                        is_eq: false,
-                    }),
-                    Some(sf) => {
-                        let g = vec![SummaryIneq::new([(ret_val, 1)], 0)];
-                        append_summary_facts(sf, &g, &mut post);
+                    FnSummary::Reachable(spec_r) => {
+                        append_reachable_summary_facts(spec_r, &spec_guards, true, &mut post);
                     }
                 }
             }
@@ -84,6 +62,269 @@ pub(crate) fn conv_linear_summary(func: &MirFn, sum: &FnSummary) -> Option<Linea
             Some(LinearSummary::Live { writes, post })
         }
     }
+}
+
+fn const_arg_guards(spec_args: &[(usize, i128)]) -> Option<Vec<SummaryIneq>> {
+    let mut guards = Vec::with_capacity(spec_args.len() * 2);
+    for &(param_idx, val) in spec_args {
+        let neg_val = val.checked_neg()?;
+        let sv = SummaryVar::ParamPre {
+            param_idx,
+            fields: Vec::new(),
+            leaf: VarLeaf::Value,
+        };
+        guards.push(SummaryIneq::new([(sv.clone(), 1)], val));
+        guards.push(SummaryIneq::new([(sv, -1)], neg_val));
+    }
+    Some(guards)
+}
+
+fn is_output_summary_fact(body: &SummaryIneq) -> bool {
+    body.terms.keys().any(|sv| {
+        matches!(
+            sv,
+            SummaryVar::Ret { .. } | SummaryVar::RetPayload { .. } | SummaryVar::ParamPost { .. }
+        )
+    })
+}
+
+fn append_reachable_summary_facts(
+    r: &crate::summary::ReachableSummary,
+    base_guards: &[SummaryIneq],
+    output_only: bool,
+    post: &mut Vec<SummaryFact>,
+) {
+    let start = post.len();
+    append_summary_facts(&r.post_facts, base_guards, post);
+
+    for (variant, vs) in &r.ret_variants {
+        let tag = variant.tag_value();
+        let mut guards = base_guards.to_vec();
+        guards.extend(ret_tag_guards(tag));
+        match vs {
+            VariantSummary::Unreachable => {
+                post.push(SummaryFact {
+                    guards,
+                    body: SummaryIneq::new([], -1),
+                    is_eq: false,
+                });
+            }
+            VariantSummary::Reachable(sf) => {
+                append_summary_facts(sf, &guards, post);
+            }
+        }
+    }
+
+    if let Some(bs) = &r.ret_bool {
+        let ret_val = SummaryVar::Ret {
+            fields: Vec::new(),
+            leaf: VarLeaf::Value,
+        };
+        match &bs.if_true {
+            None => post.push(SummaryFact {
+                guards: base_guards.to_vec(),
+                body: SummaryIneq::new([(ret_val.clone(), 1)], 0),
+                is_eq: false,
+            }),
+            Some(sf) => {
+                let mut g = base_guards.to_vec();
+                g.push(SummaryIneq::new([(ret_val.clone(), -1)], -1));
+                append_summary_facts(sf, &g, post);
+            }
+        }
+        match &bs.if_false {
+            None => post.push(SummaryFact {
+                guards: base_guards.to_vec(),
+                body: SummaryIneq::new([(ret_val, -1)], -1),
+                is_eq: false,
+            }),
+            Some(sf) => {
+                let mut g = base_guards.to_vec();
+                g.push(SummaryIneq::new([(ret_val, 1)], 0));
+                append_summary_facts(sf, &g, post);
+            }
+        }
+    }
+
+    if output_only {
+        let mut idx = start;
+        while idx < post.len() {
+            let keep = post[idx].body.terms.is_empty() || is_output_summary_fact(&post[idx].body);
+            if keep {
+                idx += 1;
+            } else {
+                post.remove(idx);
+            }
+        }
+    }
+}
+
+/// Filters `fn_sum`'s `const_specs` to keep only bounds and differences that survived
+/// certificate verification in `ls`, so callers never prove checks from uncertified
+/// specialized facts (e.g. constant-folded `BitOr` / `BitXor`).
+pub(crate) fn filter_const_specs_to_certified(fn_sum: &mut FnSummary, ls: Option<&LinearSummary>) {
+    let FnSummary::Reachable(rs) = fn_sum else {
+        return;
+    };
+    if rs.const_specs.is_empty() {
+        return;
+    }
+    let Some(LinearSummary::Live { post, .. }) = ls else {
+        rs.const_specs.clear();
+        return;
+    };
+    let mut kept = BTreeMap::new();
+    for (spec_args, spec_sum) in std::mem::take(&mut rs.const_specs) {
+        let Some(spec_guards) = const_arg_guards(&spec_args) else {
+            continue;
+        };
+        match spec_sum {
+            FnSummary::Bottom => {
+                let dead_ok = post.iter().any(|sf| {
+                    sf.guards == spec_guards && sf.body.terms.is_empty() && sf.body.rhs < 0
+                });
+                if dead_ok {
+                    kept.insert(spec_args, FnSummary::Bottom);
+                }
+            }
+            FnSummary::Reachable(mut spec_r) => {
+                filter_summary_facts_by_post(&mut spec_r.post_facts, &spec_guards, post);
+                for (variant, vs) in &mut spec_r.ret_variants {
+                    let mut vguards = spec_guards.clone();
+                    vguards.extend(ret_tag_guards(variant.tag_value()));
+                    match vs {
+                        VariantSummary::Unreachable => {
+                            let ok = post.iter().any(|sf| {
+                                sf.guards == vguards && sf.body.terms.is_empty() && sf.body.rhs < 0
+                            });
+                            if !ok {
+                                *vs = VariantSummary::Reachable(SummaryFacts::default());
+                            }
+                        }
+                        VariantSummary::Reachable(sf) => {
+                            filter_summary_facts_by_post(sf, &vguards, post);
+                        }
+                    }
+                }
+                if let Some(bs) = &mut spec_r.ret_bool {
+                    let ret_val = SummaryVar::Ret {
+                        fields: Vec::new(),
+                        leaf: VarLeaf::Value,
+                    };
+                    if let Some(sf) = &mut bs.if_true {
+                        let mut g = spec_guards.clone();
+                        g.push(SummaryIneq::new([(ret_val.clone(), -1)], -1));
+                        filter_summary_facts_by_post(sf, &g, post);
+                    }
+                    if let Some(sf) = &mut bs.if_false {
+                        let mut g = spec_guards.clone();
+                        g.push(SummaryIneq::new([(ret_val, 1)], 0));
+                        filter_summary_facts_by_post(sf, &g, post);
+                    }
+                }
+                kept.insert(spec_args, FnSummary::Reachable(spec_r));
+            }
+        }
+    }
+    rs.const_specs = kept;
+}
+
+fn filter_summary_facts_by_post(
+    sf: &mut SummaryFacts,
+    expected_guards: &[SummaryIneq],
+    post: &[SummaryFact],
+) {
+    let mut cert_intervals: BTreeMap<SummaryVar, Interval> = BTreeMap::new();
+    let mut cert_diffs: BTreeMap<(SummaryVar, SummaryVar), i128> = BTreeMap::new();
+    let record_ineq = |body: &SummaryIneq,
+                       intervals: &mut BTreeMap<SummaryVar, Interval>,
+                       diffs: &mut BTreeMap<(SummaryVar, SummaryVar), i128>| {
+        if body.terms.len() == 1
+            && let Some((v, &c)) = body.terms.iter().next()
+        {
+            let iv = if c == 1 {
+                Interval::at_most(body.rhs)
+            } else if c == -1
+                && let Some(lo) = body.rhs.checked_neg()
+            {
+                Interval::at_least(lo)
+            } else {
+                return;
+            };
+            intervals
+                .entry(v.clone())
+                .and_modify(|cur| {
+                    if let Some(next) = cur.intersect(iv) {
+                        *cur = next;
+                    }
+                })
+                .or_insert(iv);
+        } else if body.terms.len() == 2 {
+            let mut it = body.terms.iter();
+            let (v1, &c1) = it.next().unwrap();
+            let (v2, &c2) = it.next().unwrap();
+            let pair = if c1 == 1 && c2 == -1 {
+                Some((v1.clone(), v2.clone()))
+            } else if c1 == -1 && c2 == 1 {
+                Some((v2.clone(), v1.clone()))
+            } else {
+                None
+            };
+            if let Some(key) = pair {
+                diffs
+                    .entry(key)
+                    .and_modify(|cur| *cur = (*cur).min(body.rhs))
+                    .or_insert(body.rhs);
+            }
+        }
+    };
+    for fact in post {
+        if fact.guards != expected_guards && !fact.guards.is_empty() {
+            continue;
+        }
+        record_ineq(&fact.body, &mut cert_intervals, &mut cert_diffs);
+        if fact.is_eq
+            && let Some(neg_rhs) = fact.body.rhs.checked_neg()
+        {
+            let neg_terms: Vec<(SummaryVar, i128)> = fact
+                .body
+                .terms
+                .iter()
+                .filter_map(|(v, &c)| Some((v.clone(), c.checked_neg()?)))
+                .collect();
+            if neg_terms.len() == fact.body.terms.len() {
+                let neg = SummaryIneq::new(neg_terms, neg_rhs);
+                record_ineq(&neg, &mut cert_intervals, &mut cert_diffs);
+            }
+        }
+    }
+    sf.intervals.retain(|sym, iv| {
+        let sv = conv_sum_sym(sym);
+        if let Some(&civ) = cert_intervals.get(&sv) {
+            iv.lo = match (iv.lo, civ.lo) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (_, b) => b,
+            };
+            iv.hi = match (iv.hi, civ.hi) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (_, b) => b,
+            };
+            iv.lo.is_some() || iv.hi.is_some()
+        } else {
+            false
+        }
+    });
+    sf.diffs.retain(|(u, v), bound| {
+        let su = conv_sum_sym(u);
+        let sv = conv_sum_sym(v);
+        if let Some(&cbound) = cert_diffs.get(&(su, sv)) {
+            *bound = (*bound).max(cbound);
+            true
+        } else {
+            false
+        }
+    });
+    sf.diseqs_const.clear();
 }
 
 /// Builds a verified-ready `LinearFnCert` for `func`, pruning any candidate state or summary
@@ -94,6 +335,7 @@ pub(crate) fn build_linear_fn_cert(
     mir: &MirModule,
     func: &MirFn,
     in_states: &[AbsState],
+    spec_states: &[ConstSpecStates],
     candidate_summary: Option<LinearSummary>,
     sums: &SummaryLookup<'_>,
 ) -> (LinearFnCert, bool) {
@@ -102,13 +344,23 @@ pub(crate) fn build_linear_fn_cert(
     }
 
     let (live_in, _) = compute_liveness(func);
+    let needed_in = compute_needed_locals(func, in_states, candidate_summary.as_ref(), sums);
     let addr_taken = collect_addr_taken_locals(func);
     let entry_param_refs = collect_summary_entry_params(candidate_summary.as_ref());
 
     let mut blocks = Vec::with_capacity(in_states.len());
     let mut block_ne_vec: Vec<Vec<StateNe>> = Vec::with_capacity(in_states.len());
     for (bi, st) in in_states.iter().enumerate() {
-        let (bc, bne) = build_block_cert(st, func, mir, &live_in[bi], &entry_param_refs);
+        let (bc, bne) = build_block_cert(
+            bi,
+            st,
+            spec_states,
+            func,
+            mir,
+            &live_in[bi],
+            &needed_in[bi],
+            &entry_param_refs,
+        );
         blocks.push(bc);
         block_ne_vec.push(bne);
     }
@@ -137,6 +389,7 @@ pub(crate) fn build_linear_fn_cert(
         mir,
         sums,
         &addr_taken,
+        &needed_in,
         &mut blocks,
         &mut block_ne_vec,
         &mut relax_counts,
@@ -202,6 +455,7 @@ fn stabilize_cfg_edges(
     mir: &MirModule,
     sums: &SummaryLookup<'_>,
     addr_taken: &BTreeSet<usize>,
+    live_in: &[HashSet<MirLocalId>],
     blocks: &mut [LinearBlockCert],
     block_ne: &mut [Vec<StateNe>],
     relax_counts: &mut [Vec<u8>],
@@ -239,6 +493,7 @@ fn stabilize_cfg_edges(
                         bi,
                         succ,
                         &mut edge_bank,
+                        &live_in[succ],
                         blocks,
                         block_ne,
                         relax_counts,
@@ -278,6 +533,7 @@ fn step_cfg_edge_target(
     bi: usize,
     succ: usize,
     edge_bank: &mut FactBank,
+    succ_live: &HashSet<MirLocalId>,
     blocks: &mut [LinearBlockCert],
     block_ne: &mut [Vec<StateNe>],
     relax_counts: &mut [Vec<u8>],
@@ -299,6 +555,7 @@ fn step_cfg_edge_target(
                 LinearBlockCert::Live(src_facts) => src_facts.clone(),
                 LinearBlockCert::Dead => Vec::new(),
             };
+            seed_live_facts_from_edge_bank(edge_bank, succ_live, &mut seeded);
             let mut seeded_ne = block_ne[bi].clone();
             let mut seed_relaxed = vec![0u8; seeded.len()];
             let (edge_cert, _, _, _) = prove_or_prune_live_facts(
@@ -339,6 +596,36 @@ fn step_cfg_edge_target(
             if changed {
                 enqueue(queue, in_queue, succ);
             }
+        }
+    }
+}
+
+fn seed_live_facts_from_edge_bank(
+    edge_bank: &FactBank,
+    succ_needed: &HashSet<MirLocalId>,
+    seeded: &mut Vec<StateFact>,
+) {
+    let mut seen: BTreeSet<OrdStateFact> = seeded.iter().cloned().map(OrdStateFact).collect();
+    for fact in &edge_bank.facts {
+        if !fact.guards.is_empty() || fact.body.lhs.terms.len() != 1 {
+            continue;
+        }
+        let Some((var, &coeff)) = fact.body.lhs.terms.iter().next() else {
+            continue;
+        };
+        if edge_bank.current_var(&var.base) != *var {
+            continue;
+        }
+        let Some(path) = var.base.place_path() else {
+            continue;
+        };
+        if !succ_needed.contains(&MirLocalId(path.local)) {
+            continue;
+        }
+        let body = StateIneq::new([(var.base.clone(), coeff)], fact.body.rhs);
+        let sf = StateFact::guarded(Vec::new(), body, fact.is_eq);
+        if seen.insert(OrdStateFact(sf.clone())) {
+            seeded.push(sf);
         }
     }
 }
@@ -467,7 +754,14 @@ fn prove_or_prune_live_facts(
     }
     drop(unguarded_finder);
 
-    prove_guarded_live_facts(bank, target_facts, &guarded_indices, &mut results);
+    prove_guarded_live_facts(
+        bank,
+        target_facts,
+        relax_counts,
+        &guarded_indices,
+        &mut results,
+        &mut relaxed_any,
+    );
 
     for ((sf, count), res) in target_facts
         .drain(..)
@@ -498,17 +792,19 @@ fn prove_or_prune_live_facts(
 
 fn prove_guarded_live_facts(
     bank: &mut FactBank,
-    target_facts: &[StateFact],
+    target_facts: &mut [StateFact],
+    relax_counts: &mut [u8],
     guarded_indices: &[usize],
     results: &mut [Option<FactProof>],
+    relaxed_any: &mut bool,
 ) {
     let mut pos = 0;
     while pos < guarded_indices.len() {
         let first_idx = guarded_indices[pos];
-        let first_guards = &target_facts[first_idx].guards;
+        let first_guards = target_facts[first_idx].guards.clone();
         let mut end = pos + 1;
         while end < guarded_indices.len()
-            && target_facts[guarded_indices[end]].guards == *first_guards
+            && target_facts[guarded_indices[end]].guards == first_guards
         {
             end += 1;
         }
@@ -526,9 +822,19 @@ fn prove_guarded_live_facts(
         }
         let mut finder = RecipeFinder::new(bank);
         for &idx in &guarded_indices[pos..end] {
-            let sf = &target_facts[idx];
+            let sf = &mut target_facts[idx];
             let body = sf.body.resolve(|base| bank.current_var(base));
-            results[idx] = finder.prove_fact(&body, sf.is_eq);
+            if let Some(proof) = finder.prove_fact(&body, sf.is_eq) {
+                results[idx] = Some(proof);
+            } else if !sf.is_eq
+                && relax_counts[idx] < MAX_FACT_RELAXATIONS
+                && let Some((new_rhs, recipe)) = finder.relax_diff_ineq(&body)
+            {
+                sf.body.rhs = new_rhs;
+                relax_counts[idx] += 1;
+                *relaxed_any = true;
+                results[idx] = Some(FactProof::single(recipe));
+            }
         }
         drop(finder);
         bank.facts.truncate(saved_len);
@@ -692,24 +998,24 @@ fn prove_or_prune_summary(
             let mut per_return_proofs: Vec<Vec<FactProof>> = vec![Vec::new(); return_banks.len()];
             let mut intact = true;
 
-            for sfact in post {
-                let mut proofs_for_fact = Vec::with_capacity(return_banks.len());
-                let mut all_ok = true;
-                for (_, ret_op, bank) in return_banks.iter_mut() {
-                    if let Some(p) =
-                        prove_return_summary_fact(bank, func, ret_op.as_ref(), &sfact, mir)
-                    {
-                        proofs_for_fact.push(p);
-                    } else {
-                        all_ok = false;
-                        break;
-                    }
-                }
-                if all_ok {
+            for mut sfact in post {
+                if let Some(proofs_for_fact) =
+                    prove_summary_fact_all_returns(func, mir, &sfact, return_banks)
+                {
                     surviving_post.push(sfact);
                     for (ri, proof) in proofs_for_fact.into_iter().enumerate() {
                         per_return_proofs[ri].push(proof);
                     }
+                } else if !sfact.is_eq
+                    && let Some((new_rhs, proofs_for_fact)) =
+                        relax_summary_fact_all_returns(func, mir, &sfact, return_banks)
+                {
+                    sfact.body.rhs = new_rhs;
+                    surviving_post.push(sfact);
+                    for (ri, proof) in proofs_for_fact.into_iter().enumerate() {
+                        per_return_proofs[ri].push(proof);
+                    }
+                    intact = false;
                 } else {
                     intact = false;
                 }
@@ -737,6 +1043,67 @@ fn prove_or_prune_summary(
     }
 }
 
+fn prove_summary_fact_all_returns(
+    func: &MirFn,
+    mir: &MirModule,
+    sfact: &SummaryFact,
+    return_banks: &mut [(usize, Option<Operand>, FactBank)],
+) -> Option<Vec<FactProof>> {
+    let mut proofs = Vec::with_capacity(return_banks.len());
+    for (_, ret_op, bank) in return_banks.iter_mut() {
+        proofs.push(prove_return_summary_fact(
+            bank,
+            func,
+            ret_op.as_ref(),
+            sfact,
+            mir,
+        )?);
+    }
+    Some(proofs)
+}
+
+fn relax_summary_fact_all_returns(
+    func: &MirFn,
+    mir: &MirModule,
+    sfact: &SummaryFact,
+    return_banks: &mut [(usize, Option<Operand>, FactBank)],
+) -> Option<(i128, Vec<FactProof>)> {
+    let mut relaxed_rhs = sfact.body.rhs;
+    for (_, ret_op, bank) in return_banks.iter_mut() {
+        let guards: Vec<Ineq> = sfact
+            .guards
+            .iter()
+            .map(|g| g.instantiate(|sv| resolve_return_var(bank, func, ret_op.as_ref(), sv, mir)))
+            .collect::<Option<Vec<_>>>()?;
+        let body = sfact
+            .body
+            .instantiate(|sv| resolve_return_var(bank, func, ret_op.as_ref(), sv, mir))?;
+        let saved_len = bank.facts.len();
+        for g in &guards {
+            bank.add_ineq(g.clone());
+        }
+        let mut finder = RecipeFinder::new(bank);
+        let needed = if finder.prove_ineq(&body).is_some() {
+            Some(sfact.body.rhs)
+        } else {
+            finder.relax_diff_ineq(&body).map(|(new_rhs, _)| new_rhs)
+        };
+        drop(finder);
+        bank.facts.truncate(saved_len);
+        let needed_rhs = needed?;
+        if needed_rhs > relaxed_rhs {
+            relaxed_rhs = needed_rhs;
+        }
+    }
+    if relaxed_rhs <= sfact.body.rhs {
+        return None;
+    }
+    let mut relaxed = sfact.clone();
+    relaxed.body.rhs = relaxed_rhs;
+    let proofs = prove_summary_fact_all_returns(func, mir, &relaxed, return_banks)?;
+    Some((relaxed_rhs, proofs))
+}
+
 fn prove_return_summary_fact(
     bank: &mut FactBank,
     func: &MirFn,
@@ -756,11 +1123,18 @@ fn prove_return_summary_fact(
 }
 
 /// Converts a block's `AbsState` plus static type bounds for live locals/params into candidate `StateFact`s.
+/// Converts a block's `AbsState` plus static type bounds for needed locals into candidate
+/// `StateFact`s, filtering `variants` by live/needed locals, deduplicating via sorted sets,
+/// and emitting facts only for variables used by checks, guarding branches, and return summaries.
+#[allow(clippy::too_many_arguments)]
 fn build_block_cert(
+    bi: usize,
     st: &AbsState,
+    spec_states: &[ConstSpecStates],
     func: &MirFn,
     mir: &MirModule,
     live_locals: &HashSet<MirLocalId>,
+    needed_locals: &HashSet<MirLocalId>,
     entry_param_refs: &[(usize, Vec<usize>, VarLeaf)],
 ) -> (LinearBlockCert, Vec<StateNe>) {
     let AbsState::Live {
@@ -772,70 +1146,49 @@ fn build_block_cert(
         return (LinearBlockCert::Dead, Vec::new());
     };
 
-    let mut out = Vec::new();
-    let mut out_ne = Vec::new();
-    append_core_state_facts(core, &[], &mut out, &mut out_ne);
+    let mut out = BTreeSet::new();
+    let mut out_ne = BTreeSet::new();
+    append_core_state_facts(core, &[], needed_locals, &mut out, &mut out_ne);
 
-    // Guarded bool facts for live bools: `b == 1` (`-b <= -1`) and `b == 0` (`b <= 0`).
-    // Keep guarded copies even when also present in `core`, so if Houdini prunes an
-    // unguarded fact (e.g. from signed `% 4`) the guarded version (e.g. from `idx < 4`) survives.
+    // Guarded bool facts for live & needed bools: `b == 1` (`-b <= -1`) and `b == 0` (`b <= 0`).
     for (lid, bf) in bools {
-        if !live_locals.contains(lid) {
+        if !live_locals.contains(lid) || !needed_locals.contains(lid) {
             continue;
         }
         let b = BaseVar::place_val(PlacePath::local(lid.0));
         match &bf.if_true {
-            None => push_unique(
+            None => insert_fact(
                 &mut out,
                 StateFact::ineq(StateIneq::new([(b.clone(), 1)], 0)),
             ),
             Some(ct) => {
                 let g = vec![StateIneq::new([(b.clone(), -1)], -1)];
-                append_core_state_facts(ct, &g, &mut out, &mut out_ne);
+                append_core_state_facts(ct, &g, needed_locals, &mut out, &mut out_ne);
             }
         }
         match &bf.if_false {
-            None => push_unique(&mut out, StateFact::ineq(StateIneq::new([(b, -1)], -1))),
+            None => insert_fact(&mut out, StateFact::ineq(StateIneq::new([(b, -1)], -1))),
             Some(cf) => {
                 let g = vec![StateIneq::new([(b, 1)], 0)];
-                append_core_state_facts(cf, &g, &mut out, &mut out_ne);
+                append_core_state_facts(cf, &g, needed_locals, &mut out, &mut out_ne);
             }
         }
     }
 
-    // Guarded variant facts: `tag(p) == t` (`tag <= t` and `-tag <= -t`).
-    for (pk, vf) in variants {
-        let tag_var = BaseVar::place_tag(conv_place_path(pk));
-        for (variant, vs) in &vf.entries {
-            let t = variant.tag_value();
-            let Some(nt) = t.checked_neg() else {
-                continue;
-            };
-            let guards = vec![
-                StateIneq::new([(tag_var.clone(), 1)], t),
-                StateIneq::new([(tag_var.clone(), -1)], nt),
-            ];
-            match vs {
-                VariantState::Unreachable => {
-                    push_unique(
-                        &mut out,
-                        StateFact::guarded(guards, StateIneq::new([], -1), false),
-                    );
-                }
-                VariantState::Reachable(cv) => {
-                    append_core_state_facts(cv, &guards, &mut out, &mut out_ne);
-                }
-            }
-        }
-    }
+    // Guarded variant facts filtered to live & needed locals: `tag(p) == t`.
+    append_variant_state_facts(
+        variants,
+        &[],
+        live_locals,
+        needed_locals,
+        &mut out,
+        &mut out_ne,
+    );
 
-    // Static type bounds for parameters and live locals (needed because `load_block_bank`
+    // Static type bounds for needed locals (needed because `load_block_bank`
     // starts from a clean bank with only `MAXINT`/`MININT` axioms).
     let mut bounded_locals: BTreeSet<usize> = BTreeSet::new();
-    for &pid in &func.params {
-        bounded_locals.insert(pid.0);
-    }
-    for &lid in live_locals {
+    for &lid in needed_locals {
         bounded_locals.insert(lid.0);
     }
     for local_idx in bounded_locals {
@@ -867,45 +1220,154 @@ fn build_block_cert(
                 fields: fields.clone(),
                 leaf: *leaf,
             };
-            push_unique(
+            insert_fact(
                 &mut out,
                 StateFact::eq(StateIneq::new([(cur, 1), (snap, -1)], 0)),
             );
         }
     }
 
-    (LinearBlockCert::Live(out), out_ne)
+    if bi > 0 {
+        append_const_spec_block_facts(bi, spec_states, live_locals, needed_locals, &mut out);
+    }
+
+    let facts = out.into_iter().map(|f| f.0).collect();
+    let nes = out_ne.into_iter().map(|n| n.0).collect();
+    (LinearBlockCert::Live(facts), nes)
+}
+
+fn append_variant_state_facts(
+    variants: &BTreeMap<PlaceKey, crate::domain::VariantFacts>,
+    base_guards: &[StateIneq],
+    live_locals: &HashSet<MirLocalId>,
+    needed_locals: &HashSet<MirLocalId>,
+    out: &mut BTreeSet<OrdStateFact>,
+    out_ne: &mut BTreeSet<OrdStateNe>,
+) {
+    for (pk, vf) in variants {
+        let base_id = pk.base_local_id();
+        if !live_locals.contains(&base_id) || !needed_locals.contains(&base_id) {
+            continue;
+        }
+        let tag_var = BaseVar::place_tag(conv_place_path(pk));
+        for (variant, vs) in &vf.entries {
+            let t = variant.tag_value();
+            let Some(nt) = t.checked_neg() else {
+                continue;
+            };
+            let mut guards = base_guards.to_vec();
+            guards.push(StateIneq::new([(tag_var.clone(), 1)], t));
+            guards.push(StateIneq::new([(tag_var.clone(), -1)], nt));
+            match vs {
+                VariantState::Unreachable => {
+                    insert_fact(
+                        out,
+                        StateFact::guarded(guards, StateIneq::new([], -1), false),
+                    );
+                }
+                VariantState::Reachable(cv) => {
+                    append_core_state_facts(cv, &guards, needed_locals, out, out_ne);
+                }
+            }
+        }
+    }
+}
+
+fn append_const_spec_block_facts(
+    bi: usize,
+    spec_states: &[ConstSpecStates],
+    live_locals: &HashSet<MirLocalId>,
+    needed_locals: &HashSet<MirLocalId>,
+    out: &mut BTreeSet<OrdStateFact>,
+) {
+    let mut dummy_ne = BTreeSet::new();
+    for (spec_args, states) in spec_states {
+        let Some(st) = states.get(bi) else {
+            continue;
+        };
+        let Some(spec_guards) = const_arg_state_guards(spec_args) else {
+            continue;
+        };
+        match st {
+            AbsState::Bottom => {
+                insert_fact(
+                    out,
+                    StateFact::guarded(spec_guards, StateIneq::new([], -1), false),
+                );
+            }
+            AbsState::Live { core, variants, .. } => {
+                append_core_state_facts(core, &spec_guards, needed_locals, out, &mut dummy_ne);
+                append_variant_state_facts(
+                    variants,
+                    &spec_guards,
+                    live_locals,
+                    needed_locals,
+                    out,
+                    &mut dummy_ne,
+                );
+            }
+        }
+    }
+}
+
+fn const_arg_state_guards(spec_args: &[(usize, i128)]) -> Option<Vec<StateIneq>> {
+    let mut guards = Vec::with_capacity(spec_args.len() * 2);
+    for &(param_idx, val) in spec_args {
+        let neg_val = val.checked_neg()?;
+        let bv = BaseVar::EntryParam {
+            param_idx,
+            fields: Vec::new(),
+            leaf: VarLeaf::Value,
+        };
+        guards.push(StateIneq::new([(bv.clone(), 1)], val));
+        guards.push(StateIneq::new([(bv, -1)], neg_val));
+    }
+    Some(guards)
 }
 
 fn append_core_state_facts(
     core: &CoreState,
     guards: &[StateIneq],
-    out: &mut Vec<StateFact>,
-    out_ne: &mut Vec<StateNe>,
+    needed: &HashSet<MirLocalId>,
+    out: &mut BTreeSet<OrdStateFact>,
+    out_ne: &mut BTreeSet<OrdStateNe>,
 ) {
     for (sym, c) in &core.diseqs_const {
-        if let Some(var) = conv_sym(sym) {
-            let sn = StateNe::new(guards.to_vec(), StateAtom::Var(var), StateAtom::Const(*c));
-            if !out_ne.contains(&sn) {
-                out_ne.push(sn);
-            }
+        if sym_needed(sym, needed)
+            && let Some(var) = conv_sym(sym)
+        {
+            out_ne.insert(OrdStateNe(StateNe::new(
+                guards.to_vec(),
+                StateAtom::Var(var),
+                StateAtom::Const(*c),
+            )));
         }
     }
     for (u, v) in &core.diseqs_sym {
-        if let (Some(bu), Some(bv)) = (conv_sym(u), conv_sym(v)) {
-            let sn = StateNe::new(guards.to_vec(), StateAtom::Var(bu), StateAtom::Var(bv));
-            if !out_ne.contains(&sn) {
-                out_ne.push(sn);
-            }
+        if sym_needed(u, needed)
+            && sym_needed(v, needed)
+            && let (Some(bu), Some(bv)) = (conv_sym(u), conv_sym(v))
+        {
+            out_ne.insert(OrdStateNe(StateNe::new(
+                guards.to_vec(),
+                StateAtom::Var(bu),
+                StateAtom::Var(bv),
+            )));
         }
     }
     for (sym, &iv) in &core.intervals {
+        if !sym_needed(sym, needed) {
+            continue;
+        }
         let Some(var) = conv_sym(sym) else {
             continue;
         };
         append_interval_state_facts(var, iv, guards, out);
     }
     for ((u, v), &c) in &core.diffs {
+        if !sym_needed(u, needed) || !sym_needed(v, needed) {
+            continue;
+        }
         let (Some(bu), Some(bv)) = (conv_sym(u), conv_sym(v)) else {
             continue;
         };
@@ -915,29 +1377,79 @@ fn append_core_state_facts(
         {
             if bu < bv {
                 let body = StateIneq::new([(bu, 1), (bv, -1)], c);
-                push_unique(out, StateFact::guarded(guards.to_vec(), body, true));
+                insert_fact(out, StateFact::guarded(guards.to_vec(), body, true));
             }
             continue;
         }
         let body = StateIneq::new([(bu, 1), (bv, -1)], c);
-        push_unique(out, StateFact::guarded(guards.to_vec(), body, false));
+        insert_fact(out, StateFact::guarded(guards.to_vec(), body, false));
+    }
+    append_core_expr_and_sum_facts(core, guards, needed, out);
+}
+
+fn append_core_expr_and_sum_facts(
+    core: &CoreState,
+    guards: &[StateIneq],
+    needed: &HashSet<MirLocalId>,
+    out: &mut BTreeSet<OrdStateFact>,
+) {
+    for ((a, b, c), &bound) in &core.sum_bounds {
+        if sym_needed(a, needed)
+            && sym_needed(b, needed)
+            && sym_needed(c, needed)
+            && let (Some(ba), Some(bb), Some(bc)) = (conv_sym(a), conv_sym(b), conv_sym(c))
+        {
+            let body = StateIneq::new([(ba, 1), (bb, 1), (bc, -1)], bound);
+            insert_fact(out, StateFact::guarded(guards.to_vec(), body, false));
+        }
+    }
+    for (terms, &rhs) in &core.lin_bounds {
+        if !terms.iter().all(|(s, _)| sym_needed(s, needed)) {
+            continue;
+        }
+        let converted: Option<Vec<(BaseVar, i128)>> = terms
+            .iter()
+            .map(|(s, c)| Some((conv_sym(s)?, *c)))
+            .collect();
+        if let Some(conv_terms) = converted {
+            let body = StateIneq::new(conv_terms, rhs);
+            insert_fact(out, StateFact::guarded(guards.to_vec(), body, false));
+        }
+    }
+    for ((guard_sym, k, target_sym), &iv) in &core.prefix_bounds {
+        if sym_needed(guard_sym, needed)
+            && sym_needed(target_sym, needed)
+            && let (Some(bg), Some(bt)) = (conv_sym(guard_sym), conv_sym(target_sym))
+        {
+            let mut pguards = guards.to_vec();
+            pguards.push(StateIneq::new([(bg, 1)], *k));
+            append_interval_state_facts(bt, iv, &pguards, out);
+        }
     }
     for (sym, edef) in &core.expr_defs {
+        if !sym_needed(sym, needed) {
+            continue;
+        }
         let Some(bs) = conv_sym(sym) else {
             continue;
         };
         match edef {
             ExprDef::Sub(a, b) => {
-                if let (Some(ba), Some(bb)) = (conv_sym(a), conv_sym(b)) {
+                if sym_needed(a, needed)
+                    && sym_needed(b, needed)
+                    && let (Some(ba), Some(bb)) = (conv_sym(a), conv_sym(b))
+                {
                     let body = StateIneq::new([(bs, 1), (ba, -1), (bb, 1)], 0);
-                    push_unique(out, StateFact::guarded(guards.to_vec(), body, true));
+                    insert_fact(out, StateFact::guarded(guards.to_vec(), body, true));
                 }
             }
             ExprDef::DivConst(a, k) if *k > 0 => {
-                if let Some(ba) = conv_sym(a) {
+                if sym_needed(a, needed)
+                    && let Some(ba) = conv_sym(a)
+                {
                     let mut g_pos = guards.to_vec();
                     g_pos.push(StateIneq::new([(ba.clone(), -1)], 0));
-                    push_unique(
+                    insert_fact(
                         out,
                         StateFact::guarded(
                             g_pos.clone(),
@@ -945,7 +1457,7 @@ fn append_core_state_facts(
                             false,
                         ),
                     );
-                    push_unique(
+                    insert_fact(
                         out,
                         StateFact::guarded(
                             g_pos,
@@ -955,7 +1467,7 @@ fn append_core_state_facts(
                     );
                     let mut g_neg = guards.to_vec();
                     g_neg.push(StateIneq::new([(ba.clone(), 1)], 0));
-                    push_unique(
+                    insert_fact(
                         out,
                         StateFact::guarded(
                             g_neg.clone(),
@@ -963,7 +1475,7 @@ fn append_core_state_facts(
                             false,
                         ),
                     );
-                    push_unique(
+                    insert_fact(
                         out,
                         StateFact::guarded(
                             g_neg,
@@ -982,24 +1494,24 @@ fn append_interval_state_facts(
     var: BaseVar,
     iv: Interval,
     guards: &[StateIneq],
-    out: &mut Vec<StateFact>,
+    out: &mut BTreeSet<OrdStateFact>,
 ) {
     if let (Some(lo), Some(hi)) = (iv.lo, iv.hi)
         && lo == hi
     {
         let body = StateIneq::new([(var, 1)], lo);
-        push_unique(out, StateFact::guarded(guards.to_vec(), body, true));
+        insert_fact(out, StateFact::guarded(guards.to_vec(), body, true));
         return;
     }
     if let Some(lo) = iv.lo
         && let Some(nl) = lo.checked_neg()
     {
         let body = StateIneq::new([(var.clone(), -1)], nl);
-        push_unique(out, StateFact::guarded(guards.to_vec(), body, false));
+        insert_fact(out, StateFact::guarded(guards.to_vec(), body, false));
     }
     if let Some(hi) = iv.hi {
         let body = StateIneq::new([(var, 1)], hi);
-        push_unique(out, StateFact::guarded(guards.to_vec(), body, false));
+        insert_fact(out, StateFact::guarded(guards.to_vec(), body, false));
     }
 }
 
@@ -1008,7 +1520,7 @@ fn append_type_bounds_state_facts(
     ty: &MirType,
     mir: &MirModule,
     depth: usize,
-    out: &mut Vec<StateFact>,
+    out: &mut BTreeSet<OrdStateFact>,
 ) {
     if depth > 16 {
         return;
@@ -1016,11 +1528,11 @@ fn append_type_bounds_state_facts(
     match ty {
         MirType::Int(IntKind::Int) => {
             let v = BaseVar::place_val(path.clone());
-            push_unique(
+            insert_fact(
                 out,
                 StateFact::ineq(StateIneq::new([(v.clone(), -1), (BaseVar::MinInt, 1)], 0)),
             );
-            push_unique(
+            insert_fact(
                 out,
                 StateFact::ineq(StateIneq::new([(v, 1), (BaseVar::MaxInt, -1)], 0)),
             );
@@ -1028,25 +1540,25 @@ fn append_type_bounds_state_facts(
         MirType::Int(kind) => {
             let v = BaseVar::place_val(path.clone());
             if let Some(neg_min) = kind.min_value().checked_neg() {
-                push_unique(
+                insert_fact(
                     out,
                     StateFact::ineq(StateIneq::new([(v.clone(), -1)], neg_min)),
                 );
             }
-            push_unique(
+            insert_fact(
                 out,
                 StateFact::ineq(StateIneq::new([(v, 1)], kind.max_value())),
             );
         }
         MirType::Bool => {
             let v = BaseVar::place_val(path.clone());
-            push_unique(out, StateFact::ineq(StateIneq::new([(v.clone(), -1)], 0)));
-            push_unique(out, StateFact::ineq(StateIneq::new([(v, 1)], 1)));
+            insert_fact(out, StateFact::ineq(StateIneq::new([(v.clone(), -1)], 0)));
+            insert_fact(out, StateFact::ineq(StateIneq::new([(v, 1)], 1)));
         }
         MirType::View { .. } | MirType::List { .. } | MirType::String => {
             let len = BaseVar::place_len(path.clone());
-            push_unique(out, StateFact::ineq(StateIneq::new([(len.clone(), -1)], 0)));
-            push_unique(
+            insert_fact(out, StateFact::ineq(StateIneq::new([(len.clone(), -1)], 0)));
+            insert_fact(
                 out,
                 StateFact::ineq(StateIneq::new([(len, 1), (BaseVar::MaxInt, -1)], 0)),
             );
@@ -1054,13 +1566,13 @@ fn append_type_bounds_state_facts(
         MirType::Array { len, .. } => {
             if let Ok(n) = i128::try_from(*len) {
                 let v = BaseVar::place_len(path.clone());
-                push_unique(out, StateFact::eq(StateIneq::new([(v, 1)], n)));
+                insert_fact(out, StateFact::eq(StateIneq::new([(v, 1)], n)));
             }
         }
         MirType::Option(_) | MirType::Result { .. } => {
             let tag = BaseVar::place_tag(path.clone());
-            push_unique(out, StateFact::ineq(StateIneq::new([(tag.clone(), -1)], 0)));
-            push_unique(out, StateFact::ineq(StateIneq::new([(tag, 1)], 1)));
+            insert_fact(out, StateFact::ineq(StateIneq::new([(tag.clone(), -1)], 0)));
+            insert_fact(out, StateFact::ineq(StateIneq::new([(tag, 1)], 1)));
         }
         MirType::Enum(eid) => {
             if let Some(edef) = mir.enums.get(eid.0)
@@ -1068,8 +1580,8 @@ fn append_type_bounds_state_facts(
                 && let Ok(max_tag) = i128::try_from(edef.variants.len() - 1)
             {
                 let tag = BaseVar::place_tag(path.clone());
-                push_unique(out, StateFact::ineq(StateIneq::new([(tag.clone(), -1)], 0)));
-                push_unique(out, StateFact::ineq(StateIneq::new([(tag, 1)], max_tag)));
+                insert_fact(out, StateFact::ineq(StateIneq::new([(tag.clone(), -1)], 0)));
+                insert_fact(out, StateFact::ineq(StateIneq::new([(tag, 1)], max_tag)));
             }
         }
         MirType::Struct(sid) => {
@@ -1089,9 +1601,468 @@ fn append_type_bounds_state_facts(
     }
 }
 
-fn push_unique(out: &mut Vec<StateFact>, sf: StateFact) {
-    if !out.contains(&sf) {
-        out.push(sf);
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OrdStateFact(StateFact);
+
+impl Ord for OrdStateFact {
+    fn cmp(&self, other: &Self) -> Ordering {
+        cmp_state_ineq_slice(&self.0.guards, &other.0.guards)
+            .then_with(|| self.0.is_eq.cmp(&other.0.is_eq))
+            .then_with(|| cmp_state_ineq(&self.0.body, &other.0.body))
+    }
+}
+
+impl PartialOrd for OrdStateFact {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OrdStateNe(StateNe);
+
+impl Ord for OrdStateNe {
+    fn cmp(&self, other: &Self) -> Ordering {
+        cmp_state_ineq_slice(&self.0.guards, &other.0.guards)
+            .then_with(|| cmp_state_atom(&self.0.lhs, &other.0.lhs))
+            .then_with(|| cmp_state_atom(&self.0.rhs, &other.0.rhs))
+    }
+}
+
+impl PartialOrd for OrdStateNe {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn cmp_state_ineq(a: &StateIneq, b: &StateIneq) -> Ordering {
+    a.rhs.cmp(&b.rhs).then_with(|| a.terms.cmp(&b.terms))
+}
+
+fn cmp_state_ineq_slice(a: &[StateIneq], b: &[StateIneq]) -> Ordering {
+    a.len().cmp(&b.len()).then_with(|| {
+        for (x, y) in a.iter().zip(b) {
+            let ord = cmp_state_ineq(x, y);
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        }
+        Ordering::Equal
+    })
+}
+
+fn cmp_state_atom(a: &StateAtom, b: &StateAtom) -> Ordering {
+    match (a, b) {
+        (StateAtom::Var(x), StateAtom::Var(y)) => x.cmp(y),
+        (StateAtom::Const(x), StateAtom::Const(y)) => x.cmp(y),
+        (StateAtom::Var(_), StateAtom::Const(_)) => Ordering::Less,
+        (StateAtom::Const(_), StateAtom::Var(_)) => Ordering::Greater,
+    }
+}
+
+fn insert_fact(out: &mut BTreeSet<OrdStateFact>, sf: StateFact) {
+    out.insert(OrdStateFact(sf));
+}
+
+fn sym_needed(sym: &Sym, needed: &HashSet<MirLocalId>) -> bool {
+    match sym {
+        Sym::Place(pk) | Sym::Len(pk) | Sym::Tag(pk) | Sym::Payload { place: pk, .. } => {
+            needed.contains(&pk.base_local_id())
+        }
+        Sym::EntryParam { .. } => true,
+        Sym::CallPre { .. } => false,
+    }
+}
+
+fn sym_local(sym: &Sym) -> Option<MirLocalId> {
+    match sym {
+        Sym::Place(pk) | Sym::Len(pk) | Sym::Tag(pk) | Sym::Payload { place: pk, .. } => {
+            Some(pk.base_local_id())
+        }
+        Sym::EntryParam { .. } | Sym::CallPre { .. } => None,
+    }
+}
+
+fn single_missing_bridge(
+    locals: impl IntoIterator<Item = Option<MirLocalId>>,
+    needed: &HashSet<MirLocalId>,
+) -> Option<MirLocalId> {
+    let mut missing: Option<MirLocalId> = None;
+    let mut missing_count = 0usize;
+    let mut needed_count = 0usize;
+    for id in locals.into_iter().flatten() {
+        if needed.contains(&id) {
+            needed_count += 1;
+        } else if missing != Some(id) {
+            missing = Some(id);
+            missing_count += 1;
+        }
+    }
+    if needed_count >= 2 && missing_count == 1 {
+        missing
+    } else {
+        None
+    }
+}
+
+/// Keeps a single bridge variable from a non-closed `sum_bounds` fact (`a + b - c <= k`)
+/// when the other two variables are already needed and `core.diffs` links the bridge to a
+/// needed variable (e.g. `delta <= cnt - 1` + `cnt + off - n <= 0`).
+fn expand_needed_bridges(core: &CoreState, needed: &mut HashSet<MirLocalId>) {
+    let mut bridges = Vec::new();
+    for (a, b, c) in core.sum_bounds.keys() {
+        let locals = [sym_local(a), sym_local(b), sym_local(c)];
+        let Some(id) = single_missing_bridge(locals, needed) else {
+            continue;
+        };
+        let linked_to_needed = core.diffs.keys().any(|(u, v)| {
+            (sym_local(u) == Some(id)
+                && sym_local(v).is_some_and(|w| w != id && needed.contains(&w)))
+                || (sym_local(v) == Some(id)
+                    && sym_local(u).is_some_and(|w| w != id && needed.contains(&w)))
+        });
+        if linked_to_needed {
+            bridges.push(id);
+        }
+    }
+    needed.extend(bridges);
+}
+
+/// Backward dataflow over `func`: returns per-block locals used (directly or transitively)
+/// by certifiable checks, branches guarding checks/dead blocks/return summaries, and return
+/// summaries themselves.
+fn compute_needed_locals(
+    func: &MirFn,
+    in_states: &[AbsState],
+    candidate_summary: Option<&LinearSummary>,
+    sums: &SummaryLookup<'_>,
+) -> Vec<HashSet<MirLocalId>> {
+    let (summary_needs_ret, summary_param_locals) =
+        collect_summary_needed_locals(func, candidate_summary);
+    let reaches_goal = compute_blocks_reaching_goal(
+        func,
+        in_states,
+        summary_needs_ret || !summary_param_locals.is_empty(),
+    );
+
+    let n = func.blocks.len();
+    let mut needed_in: Vec<HashSet<MirLocalId>> = vec![HashSet::new(); n];
+    loop {
+        let mut changed = false;
+        for bi in (0..n).rev() {
+            let bb = &func.blocks[bi];
+            let mut needed = HashSet::new();
+            match &bb.terminator {
+                Terminator::Goto(t) => needed.extend(&needed_in[t.0]),
+                Terminator::Branch {
+                    cond,
+                    then_bb,
+                    else_bb,
+                    ..
+                } => {
+                    needed.extend(&needed_in[then_bb.0]);
+                    needed.extend(&needed_in[else_bb.0]);
+                    if reaches_goal[then_bb.0] || reaches_goal[else_bb.0] {
+                        collect_op_locals(cond, &mut needed);
+                    }
+                }
+                Terminator::Return(ret_op) => {
+                    needed.extend(&summary_param_locals);
+                    if summary_needs_ret && let Some(op) = ret_op {
+                        collect_op_locals(op, &mut needed);
+                    }
+                }
+                Terminator::Unreachable => {}
+            }
+            for stmt in bb.stmts.iter().rev() {
+                step_needed_stmt(stmt, reaches_goal[bi], sums, &mut needed);
+            }
+            if let Some(AbsState::Live { core, .. }) = in_states.get(bi) {
+                expand_needed_bridges(core, &mut needed);
+            }
+            if needed != needed_in[bi] {
+                needed_in[bi] = needed;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    needed_in
+}
+
+fn collect_summary_needed_locals(
+    func: &MirFn,
+    candidate_summary: Option<&LinearSummary>,
+) -> (bool, HashSet<MirLocalId>) {
+    let mut needs_ret = false;
+    let mut params = HashSet::new();
+    let Some(LinearSummary::Live { post, .. }) = candidate_summary else {
+        return (false, params);
+    };
+    for sf in post {
+        let all_vars = sf
+            .guards
+            .iter()
+            .flat_map(|g| g.terms.keys())
+            .chain(sf.body.terms.keys());
+        for sv in all_vars {
+            match sv {
+                SummaryVar::Ret { .. } | SummaryVar::RetPayload { .. } => needs_ret = true,
+                SummaryVar::ParamPre { param_idx, .. }
+                | SummaryVar::ParamPost { param_idx, .. } => {
+                    if let Some(&pid) = func.params.get(*param_idx) {
+                        params.insert(pid);
+                    }
+                }
+                SummaryVar::MinInt | SummaryVar::MaxInt => {}
+            }
+        }
+    }
+    (needs_ret, params)
+}
+
+fn compute_blocks_reaching_goal(
+    func: &MirFn,
+    in_states: &[AbsState],
+    has_summary: bool,
+) -> Vec<bool> {
+    let n = func.blocks.len();
+    let mut reaches = vec![false; n];
+    for (bi, bb) in func.blocks.iter().enumerate() {
+        let has_goal = matches!(in_states.get(bi), Some(AbsState::Bottom))
+            || matches!(bb.terminator, Terminator::Unreachable)
+            || (has_summary && matches!(bb.terminator, Terminator::Return(_)))
+            || bb.stmts.iter().any(is_certifiable_check);
+        if has_goal {
+            reaches[bi] = true;
+        }
+    }
+    loop {
+        let mut changed = false;
+        for (bi, bb) in func.blocks.iter().enumerate() {
+            if reaches[bi] {
+                continue;
+            }
+            let succ_reaches = match &bb.terminator {
+                Terminator::Goto(t) => reaches[t.0],
+                Terminator::Branch {
+                    then_bb, else_bb, ..
+                } => reaches[then_bb.0] || reaches[else_bb.0],
+                Terminator::Return(_) | Terminator::Unreachable => false,
+            };
+            if succ_reaches {
+                reaches[bi] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    reaches
+}
+
+fn step_needed_stmt(
+    stmt: &MirStmt,
+    block_reaches_goal: bool,
+    sums: &SummaryLookup<'_>,
+    needed: &mut HashSet<MirLocalId>,
+) {
+    match stmt {
+        MirStmt::Check { fact, .. } => {
+            if is_certifiable_check(stmt) {
+                collect_fact_locals(fact, needed);
+            } else {
+                let mut fl = HashSet::new();
+                collect_fact_locals(fact, &mut fl);
+                let refines_branch =
+                    block_reaches_goal && matches!(fact.as_ref(), CheckFact::Assert { .. });
+                if refines_branch || fl.iter().any(|l| needed.contains(l)) {
+                    needed.extend(fl);
+                }
+            }
+        }
+        MirStmt::Assign { place, rvalue, .. } => {
+            if place_base_local(place).is_some_and(|id| needed.contains(&id)) {
+                kill_or_keep_place(place, needed);
+                collect_rv_locals(rvalue, needed);
+            }
+        }
+        MirStmt::Call {
+            callee, dest, args, ..
+        } => {
+            let dest_needed = dest
+                .as_ref()
+                .and_then(place_base_local)
+                .is_some_and(|id| needed.contains(&id));
+            let arg_mut_needed = args.iter().any(|a| {
+                matches!(a, Operand::AddrOf(p) if place_base_local(p).is_some_and(|id| needed.contains(&id)))
+            });
+            let dead_sum = matches!(sums.get(callee.0), Some(LinearSummary::Dead));
+            if dest_needed || arg_mut_needed || dead_sum {
+                if let Some(d) = dest {
+                    kill_or_keep_place(d, needed);
+                }
+                for a in args {
+                    collect_op_locals(a, needed);
+                }
+            }
+        }
+        MirStmt::CallIndirect {
+            dest, callee, args, ..
+        } => {
+            let dest_needed = dest
+                .as_ref()
+                .and_then(place_base_local)
+                .is_some_and(|id| needed.contains(&id));
+            let arg_mut_needed = args.iter().any(|a| {
+                matches!(a, Operand::AddrOf(p) if place_base_local(p).is_some_and(|id| needed.contains(&id)))
+            });
+            if dest_needed || arg_mut_needed {
+                if let Some(d) = dest {
+                    kill_or_keep_place(d, needed);
+                }
+                collect_op_locals(callee, needed);
+                for a in args {
+                    collect_op_locals(a, needed);
+                }
+            }
+        }
+        MirStmt::ListPush { place, value, .. }
+        | MirStmt::AtomicStore { place, value, .. }
+        | MirStmt::LockSet { place, value, .. } => {
+            if place_base_local(place).is_some_and(|id| needed.contains(&id)) {
+                collect_pl_locals(place, needed);
+                collect_op_locals(value, needed);
+            }
+        }
+        MirStmt::ListTruncate { place, new_len, .. } => {
+            if place_base_local(place).is_some_and(|id| needed.contains(&id)) {
+                collect_pl_locals(place, needed);
+                collect_op_locals(new_len, needed);
+            }
+        }
+        MirStmt::ListReserve { place, cap, .. } => {
+            if place_base_local(place).is_some_and(|id| needed.contains(&id)) {
+                collect_pl_locals(place, needed);
+                collect_op_locals(cap, needed);
+            }
+        }
+        MirStmt::ListClear { .. }
+        | MirStmt::Print { .. }
+        | MirStmt::Drop { .. }
+        | MirStmt::ContextPush { .. }
+        | MirStmt::ContextPop { .. }
+        | MirStmt::LoanStart { .. }
+        | MirStmt::LoanEnd(_)
+        | MirStmt::LiveEnd { .. } => {}
+    }
+}
+
+fn place_base_local(p: &Place) -> Option<MirLocalId> {
+    match p.base {
+        PlaceBase::Local(id) | PlaceBase::Deref(id) => Some(id),
+        PlaceBase::Global(_) => None,
+    }
+}
+
+fn kill_or_keep_place(place: &Place, needed: &mut HashSet<MirLocalId>) {
+    if place.projections.is_empty()
+        && let PlaceBase::Local(id) = place.base
+    {
+        needed.remove(&id);
+    } else {
+        collect_pl_locals(place, needed);
+    }
+}
+
+fn collect_pl_locals(p: &Place, out: &mut HashSet<MirLocalId>) {
+    if let Some(id) = place_base_local(p) {
+        out.insert(id);
+    }
+    for proj in &p.projections {
+        if let Projection::Index { index, .. } = proj {
+            collect_op_locals(index, out);
+        }
+    }
+}
+
+fn collect_op_locals(op: &Operand, out: &mut HashSet<MirLocalId>) {
+    if let Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) = op {
+        collect_pl_locals(p, out);
+    }
+}
+
+fn collect_rv_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
+    rv.visit_operands(|op| collect_op_locals(op, out));
+    match rv {
+        Rvalue::ArrayToView { place, .. }
+        | Rvalue::Len { place, .. }
+        | Rvalue::ReadTag(place)
+        | Rvalue::ReadPayload { place, .. }
+        | Rvalue::AddrOfPayload { place, .. }
+        | Rvalue::Slice { place, .. }
+        | Rvalue::ListToView { place, .. }
+        | Rvalue::ListPop { place, .. }
+        | Rvalue::ListClone { place, .. }
+        | Rvalue::ListTryClone { place, .. }
+        | Rvalue::ValueClone { place, .. }
+        | Rvalue::ValueTryClone { place, .. }
+        | Rvalue::CloneIn { place, .. }
+        | Rvalue::TryCloneIn { place, .. }
+        | Rvalue::ListTryPush { place, .. }
+        | Rvalue::ListTryReserve { place, .. }
+        | Rvalue::RefClone { place, .. }
+        | Rvalue::RefGet { place, .. }
+        | Rvalue::RefMakeMut { place, .. }
+        | Rvalue::RefTryMakeMut { place, .. }
+        | Rvalue::WeakNew { place, .. }
+        | Rvalue::WeakUpgrade { place, .. }
+        | Rvalue::WeakClone { place, .. }
+        | Rvalue::AtomicLoad { place, .. }
+        | Rvalue::AtomicAdd { place, .. }
+        | Rvalue::LockGet { place, .. }
+        | Rvalue::LockReplace { place, .. } => collect_pl_locals(place, out),
+        _ => {}
+    }
+}
+
+fn collect_fact_locals(fact: &CheckFact, out: &mut HashSet<MirLocalId>) {
+    match fact {
+        CheckFact::ArithNoOverflow { lhs, rhs, .. }
+        | CheckFact::DivNoOverflow { lhs, rhs, .. }
+        | CheckFact::ShlNoOverflow { lhs, rhs, .. }
+        | CheckFact::NotEqual { lhs, rhs } => {
+            collect_op_locals(lhs, out);
+            collect_op_locals(rhs, out);
+        }
+        CheckFact::NegNoOverflow { operand, .. }
+        | CheckFact::NonZero {
+            divisor: operand, ..
+        }
+        | CheckFact::ShiftInRange { shift: operand, .. }
+        | CheckFact::InIntRange { value: operand, .. } => collect_op_locals(operand, out),
+        CheckFact::InBounds { index, len } => {
+            collect_op_locals(index, out);
+            collect_op_locals(len, out);
+        }
+        CheckFact::SliceInBounds {
+            start, end, len, ..
+        } => {
+            collect_op_locals(start, out);
+            collect_op_locals(end, out);
+            collect_op_locals(len, out);
+        }
+        CheckFact::Assert { cond, .. } => collect_op_locals(cond, out),
+        CheckFact::Panic { parts } => {
+            for p in parts {
+                if let MirPrintPart::Value { operand, .. } = p {
+                    collect_op_locals(operand, out);
+                }
+            }
+        }
     }
 }
 

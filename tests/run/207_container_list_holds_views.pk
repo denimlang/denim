@@ -1,0 +1,35 @@
+// spec: TYP-09, TYP-10
+// expect: 10:30:70:ab:cd
+fn split_bytes(buf: []u8) -> [..][]u8 {
+    mut parts := [..][]u8{}
+    parts.push(buf[0..2])
+    parts.push(buf[2..4])
+    return parts
+}
+
+fn clone_str_parts(n: int) -> [..]string {
+    s := "{n}abcd"
+    mut parts := [..]string{}
+    parts.push(s[1..3])
+    parts.push(s[3..5])
+    return parts.clone()
+}
+
+fn main() {
+    buf := [u8(10), u8(20), u8(30), u8(40)]
+    mut parts := split_bytes(buf)
+    first := parts[0]
+    parts.push(buf[3..4])
+    for mut slot in parts {
+        if slot.len == 1 {
+            slot = buf[2..4]
+        }
+    }
+    cloned_views := parts.clone()
+    mut sum_b := 0
+    for c in cloned_views {
+        sum_b += int(c[0])
+    }
+    owned_strs := clone_str_parts(9)
+    print("{first[0]}:{parts[2][0]}:{sum_b}:{owned_strs[0]}:{owned_strs[1]}")
+}

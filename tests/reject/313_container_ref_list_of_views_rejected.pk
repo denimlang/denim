@@ -1,0 +1,10 @@
+// spec: TYP-09, TYP-10
+// error-line: 5
+// error-contains: cannot store view type
+struct Bad {
+    held: ref [..][]u8
+}
+
+fn main() {
+    _ := Bad{}
+}

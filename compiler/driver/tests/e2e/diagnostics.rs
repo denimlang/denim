@@ -4,7 +4,6 @@ use crate::common;
 use crate::common::temp_dir;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 // spec: CNT-10, TYP-25
 #[test]
@@ -49,7 +48,7 @@ fn m4fix_diagnostic_paths_normalized_relative_to_cwd() {
     )
     .expect("write app main");
 
-    let out1 = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out1 = crate::common::proto_cmd()
         .args(["check", "."])
         .current_dir(&app_dir)
         .output()
@@ -77,7 +76,7 @@ fn m4fix_diagnostic_paths_normalized_relative_to_cwd() {
     )
     .expect("break helper lib");
 
-    let out2 = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out2 = crate::common::proto_cmd()
         .args(["check", "."])
         .current_dir(&app_dir)
         .output()
@@ -126,7 +125,7 @@ fn m4fix_single_line_fixes_render_as_code_with_prose_in_hint() {
     )
     .expect("write app main");
 
-    let out1 = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out1 = crate::common::proto_cmd()
         .args(["check", "."])
         .current_dir(&app_dir)
         .output()
@@ -149,7 +148,7 @@ fn m4fix_single_line_fixes_render_as_code_with_prose_in_hint() {
         "enum E1 { Bad }\npub fn one(x: int) -> Result[int, _] {\n    if x == 0 { return Err(E1.Bad) }\n    return Ok(x)\n}\nfn main() {}\n",
     )
     .expect("write pub_inferred.pk");
-    let out2 = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out2 = crate::common::proto_cmd()
         .args(["check", pub_pk.to_str().unwrap()])
         .output()
         .expect("proto check pub inferred");
@@ -170,7 +169,6 @@ fn m4fix_single_line_fixes_render_as_code_with_prose_in_hint() {
 #[test]
 fn g8_and_if_then_missing_return_cli_diagnostics() {
     common::install_e2e_spec_tag_panic_hook();
-    let proto = env!("CARGO_BIN_EXE_proto");
     let cases = [
         (
             "../../tests/reject/234_m5c_g8_result_unit_type.pk",
@@ -219,7 +217,7 @@ fn g8_and_if_then_missing_return_cli_diagnostics() {
 
     for (rel, needles) in cases {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
-        let out = Command::new(proto)
+        let out = crate::common::proto_cmd()
             .args(["check", path.to_str().unwrap()])
             .output()
             .expect("run proto check");

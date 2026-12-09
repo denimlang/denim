@@ -167,20 +167,31 @@ impl FnBuilder<'_, '_> {
                 expr: inner,
                 fallback,
             } => self.lower_or_expr(inner, fallback, dest, hir_fn),
-            HirExprKind::Print { parts } => {
-                self.lower_print_parts(parts, hir_fn);
-            }
-            HirExprKind::StreamWriteFmt { receiver, parts } => {
-                self.lower_stream_write_fmt(receiver, parts, dest, hir_fn);
-            }
-            HirExprKind::StringInterp(parts) => {
-                self.lower_string_interp(parts, dest, hir_fn);
-            }
+            HirExprKind::Print { .. }
+            | HirExprKind::StreamWriteFmt { .. }
+            | HirExprKind::BuilderWriteFmt { .. }
+            | HirExprKind::StringInterp(_) => self.lower_fmt_expr(expr, dest, hir_fn),
             HirExprKind::StdIntrinsic { kind, args } => {
                 self.lower_std_intrinsic(*kind, args, dest, hir_fn);
             }
             HirExprKind::Panic { parts } => self.lower_panic_expr(parts, expr.span, hir_fn),
             HirExprKind::Error => {}
+        }
+    }
+
+    fn lower_fmt_expr(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
+        match &expr.kind {
+            HirExprKind::Print { parts } => self.lower_print_parts(parts, hir_fn),
+            HirExprKind::StreamWriteFmt { receiver, parts } => {
+                self.lower_stream_write_fmt(receiver, parts, dest, hir_fn);
+            }
+            HirExprKind::BuilderWriteFmt {
+                receiver,
+                parts,
+                fallible,
+            } => self.lower_builder_write_fmt(receiver, parts, *fallible, dest, hir_fn),
+            HirExprKind::StringInterp(parts) => self.lower_string_interp(parts, dest, hir_fn),
+            _ => unreachable!(),
         }
     }
 
@@ -214,14 +225,16 @@ impl FnBuilder<'_, '_> {
             } => {
                 let src = self.lower_place(expr, hir_fn);
                 self.emit_dirty_struct_checks_for_place(&src, expr.span, hir_fn);
-                let op = self.operand_for_move(src);
+                let op = self.operand_for_move(src.clone());
                 self.emit_assign(dest.clone(), Rvalue::Use(op));
                 if let HirExprKind::Index { object, .. } = &expr.kind
+                    && !self.place_touches_dirty(&src)
                     && let Some(erule) = self.expr_elem_rule(object, hir_fn)
                 {
                     let dty = dest.ty.clone();
-                    self.emit_elem_rule_assume(Operand::Copy(dest), &dty, &erule, hir_fn);
+                    self.emit_elem_rule_assume(Operand::Copy(dest.clone()), &dty, &erule, hir_fn);
                 }
+                self.note_imm_index_read_and_instantiate(&src, &dest, expr.span);
             }
             HirExprKind::Field {
                 object,
@@ -637,6 +650,7 @@ impl FnBuilder<'_, '_> {
             MirType::Array { len, elem } => (IndexContainer::FixedArray(*len), (**elem).clone()),
             MirType::View { elem } => (IndexContainer::View, (**elem).clone()),
             MirType::List { elem } => (IndexContainer::List, (**elem).clone()),
+            MirType::String => (IndexContainer::String, MirType::Int(IntKind::U8)),
             _ => (IndexContainer::View, MirType::Int(IntKind::Int)),
         };
         let len_op = self.container_len_operand(&place, container);
@@ -772,6 +786,27 @@ impl FnBuilder<'_, '_> {
                 op
             };
             lowered.push((*idx, op));
+        }
+        let omitted_lists: Vec<(usize, MirType, MirType)> = self.structs[struct_id.0]
+            .fields
+            .iter()
+            .enumerate()
+            .filter_map(|(fidx, f)| {
+                if fields.iter().any(|(i, _)| *i == fidx) {
+                    return None;
+                }
+                if let MirType::List { elem } = &f.ty {
+                    Some((fidx, f.ty.clone(), (**elem).clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (fidx, list_ty, elem_ty) in omitted_lists {
+            let tmp = self.alloc_temp(list_ty.clone());
+            let tmp_place = Place::local(tmp, list_ty);
+            self.emit_assign(tmp_place.clone(), Rvalue::ListZero { elem_ty });
+            lowered.push((fidx, Operand::Move(tmp_place)));
         }
         self.emit_assign(
             dest.clone(),

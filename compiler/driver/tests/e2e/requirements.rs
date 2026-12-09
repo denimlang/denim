@@ -1,15 +1,14 @@
 //! Requirements enforced at function boundaries: function values, struct boundaries, loop pre-scan, `with mut` aliasing.
 
-use crate::common::temp_dir;
+use crate::common::{CLANG_SAN_FLAGS, proto_cmd, temp_dir};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn compile_with_sanitizers(target: &Path, dir: &Path, name: &str) -> (PathBuf, String) {
-    let proto = env!("CARGO_BIN_EXE_proto");
     let c_path = dir.join(format!("{name}.c"));
     let plain_bin = dir.join(format!("{name}.plain"));
-    let build = Command::new(proto)
+    let build = proto_cmd()
         .args([
             "build",
             target.to_str().unwrap(),
@@ -30,15 +29,8 @@ fn compile_with_sanitizers(target: &Path, dir: &Path, name: &str) -> (PathBuf, S
 
     let san_bin = dir.join(format!("{name}.san"));
     let cc = Command::new("clang")
+        .args(CLANG_SAN_FLAGS)
         .args([
-            "-std=c11",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-pedantic",
-            "-fno-strict-aliasing",
-            "-fsanitize=undefined,address",
-            "-fno-omit-frame-pointer",
             "-O1",
             c_path.to_str().unwrap(),
             "-o",
@@ -369,7 +361,7 @@ fn main() {
         "pub struct Win { pub n: int in 0..=3 }\nfn main() { mut w := Win{ n: 0 }\n w.n = 1000\n w2 := w\n print(\"{w2.n}\") }\n",
     )
     .expect("write win_store_static.pk");
-    let chk = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let chk = crate::common::proto_cmd()
         .args(["check", store_static.to_str().unwrap()])
         .output()
         .expect("check win_store_static");
@@ -500,8 +492,9 @@ use std.os
 pub struct Win { pub n: int in 0..=3 }
 fn main() {
     mut r := ref Win{ n: 1 }
-    r.n = os.args().len * 5
-    r.n = 0
+    with mut s := r.make_mut() {
+        s.n = os.args().len * 5
+    }
     print(\"{r.n}\")
 }
 ",

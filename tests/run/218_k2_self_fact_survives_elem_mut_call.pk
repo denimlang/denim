@@ -1,0 +1,47 @@
+// spec: STM-09, CHK-12
+// expect: 1 65 7
+struct Token {
+    count: int
+}
+
+impl Token {
+    fn add_child(mut self) {
+        if self.count < 1000 {
+            self.count += 1
+        }
+    }
+}
+
+struct Parser {
+    pos: int
+}
+
+impl Parser {
+    fn step(mut self, js: []u8, mut tokens: []Token, idx: int) -> u8 {
+        if self.pos < 0 || self.pos >= js.len {
+            return 0
+        }
+        if idx >= 0 && idx < tokens.len {
+            tokens[idx].add_child()
+        }
+        b := js[self.pos]
+        self.pos += 1
+        return b
+    }
+}
+
+fn write_elem(mut out: []u8, i: int, b: u8) {
+    if i >= 0 && i < out.len {
+        out[i] = b
+    }
+}
+
+fn main() {
+    mut p := Parser{ pos: 0 }
+    mut toks := [2]Token{}
+    js := []u8("ABC")
+    b := p.step(js, mut toks, 0)
+    mut out := [4]u8{}
+    write_elem(mut out, 0, 7)
+    print("{toks[0].count} {b} {out[0]}")
+}

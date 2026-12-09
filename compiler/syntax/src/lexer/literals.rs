@@ -78,7 +78,7 @@ impl Lexer<'_> {
         (10, self.pos)
     }
 
-    /// Detects decided-but-unbuilt float literals (`1.5`, `1e-3`, `0x1.8p4`, M6 `TYP-21`)
+    /// Detects decided-but-unbuilt float literals (`1.5`, `1e-3`, `0x1.8p4`, M7 `TYP-21`)
     /// without touching ranges (`0..10`), field/method access (`1.foo`), or bad int digits (`123abc`).
     fn try_lex_float(&mut self, start: usize, radix: u32, digits_start: usize) -> bool {
         let raw = &self.source[digits_start..self.pos];
@@ -97,7 +97,7 @@ impl Lexer<'_> {
 
         let span = Span::new(start, self.pos);
         self.errors.push(SyntaxError::new(
-            "float literals are not built yet (M6, TYP-21)",
+            "float literals are not built yet (M7, TYP-21)",
             span,
         ));
         self.at_line_start = false;

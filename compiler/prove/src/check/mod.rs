@@ -157,6 +157,67 @@ fn try_match_midpoint(
     }
 }
 
+/// Recognizes an addition `lo + delta` where `delta <= (hi - lo) + c` via a tracked
+/// subtraction `tmp == hi - lo` (`ExprDef::Sub(hi, lo)`). Returns `Some((hi, c))`,
+/// meaning `lo + delta <= hi + c`.
+#[must_use]
+pub fn match_sub_bounded_add(
+    core: &CoreState,
+    a: &OperandVal,
+    b: &OperandVal,
+    env: &FnEnv<'_>,
+) -> Option<(Sym, i128)> {
+    try_match_sub_bounded_add(core, a, b, env)
+        .or_else(|| try_match_sub_bounded_add(core, b, a, env))
+}
+
+fn try_match_sub_bounded_add(
+    core: &CoreState,
+    lo_op: &OperandVal,
+    delta_op: &OperandVal,
+    env: &FnEnv<'_>,
+) -> Option<(Sym, i128)> {
+    let lo_sym = lo_op.sym.as_ref()?;
+    let delta_sym = delta_op.sym.as_ref()?;
+    let mut best: Option<(Sym, i128)> = None;
+    for (tmp_sym, def) in &core.expr_defs {
+        let ExprDef::Sub(hi_sym, sub_lo) = def else {
+            continue;
+        };
+        if sub_lo != lo_sym
+            && !(core.diff_bound(sub_lo, lo_sym, env) == Some(0)
+                && core.diff_bound(lo_sym, sub_lo, env) == Some(0))
+        {
+            continue;
+        }
+        let Some(c) = core.diff_bound(delta_sym, tmp_sym, env) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(_, bc)| c < *bc) {
+            best = Some((hi_sym.clone(), c));
+        }
+    }
+    for ((sa, sb, hi_sym), &bound) in &core.sum_bounds {
+        let other = if sa == lo_sym {
+            sb
+        } else if sb == lo_sym {
+            sa
+        } else {
+            continue;
+        };
+        let Some(d) = core.diff_bound(delta_sym, other, env) else {
+            continue;
+        };
+        let Some(c) = bound.checked_add(d) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(_, bc)| c < *bc) {
+            best = Some((hi_sym.clone(), c));
+        }
+    }
+    best
+}
+
 /// Returns true iff `fact` is provably satisfied in `state` across every valid target
 /// (`int` width >= 32 bits).
 #[must_use]
@@ -522,6 +583,14 @@ fn check_add_no_overflow(
     }
     if let Some((lo_s, hi_s, _)) = match_midpoint_add(core, a, b, env)
         && env.is_target_valid_for(&lo_s, kind)
+        && env.is_target_valid_for(&hi_s, kind)
+    {
+        return true;
+    }
+    if a.iv.lo.is_some_and(|l| l >= 0)
+        && b.iv.lo.is_some_and(|l| l >= 0)
+        && let Some((hi_s, c)) = match_sub_bounded_add(core, a, b, env)
+        && c <= 0
         && env.is_target_valid_for(&hi_s, kind)
     {
         return true;

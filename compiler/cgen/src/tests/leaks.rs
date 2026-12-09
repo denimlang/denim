@@ -29,7 +29,7 @@ fn main() {
     );
 
     // Inject ONE intentional unfreed allocation into `proto_fn_main` and verify `-DPROTO_CHECK_LEAKS`
-    // catches it and exits with status 99 + `"proto leak check failed"`.
+    // catches it and exits with status 99 + `"leak: 1 allocations still live"`.
     let leaked_c = c.replacen(
         "proto_fn_main();",
         "proto_fn_main();\n    { void *leaked = proto_rt_alloc(32); (void)leaked; }",
@@ -81,7 +81,7 @@ fn main() {
     assert_eq!(run.status.code(), Some(99));
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
-        stderr.contains("proto leak check failed: 1 allocation(s) not freed"),
+        stderr.contains("leak: 1 allocations still live"),
         "expected leak check diagnostic, got stderr:\n{stderr}"
     );
 }
@@ -126,7 +126,7 @@ fn main() {
         "release C must not contain `proto_rt_live_allocs`"
     );
     assert!(
-        !preprocessed.contains("proto leak check failed"),
+        !preprocessed.contains("allocations still live"),
         "release C must not contain leak exit check"
     );
 

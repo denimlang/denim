@@ -1,0 +1,114 @@
+// spec: TYP-05
+// expect: ok
+
+use std.utf8
+
+fn check_alloc_free_views(s: string) -> Result[int, utf8.Error] {
+    with Alloc.none {
+        b := []u8(s)
+        assert(b.len == s.len)
+        assert(b[0] == 104)
+
+        arr := [u8(104), u8(105)]
+        s_arr := arr.utf8()?
+        assert(s_arr == "hi")
+        r_arr := arr.raw_str()
+        assert(r_arr == "hi")
+
+        s_view := b.utf8()?
+        assert(s_view == "hello")
+        r_view := b.raw_str()
+        assert(r_view == "hello")
+
+        bad := [u8(0xFF), u8(0xFE)]
+        raw_bad := bad.raw_str()
+        assert(raw_bad.len == 2)
+        return Ok(b.len + s_arr.len + raw_bad.len)
+    }
+}
+
+fn check_inferred_err(b: []u8) -> Result[string, _] {
+    s := b.utf8()?
+    return Ok(s)
+}
+
+fn expect_invalid_at(b: []u8, expected_offset: int) {
+    switch b.utf8() {
+        case Ok(_):
+            panic("expected invalid utf8")
+        case Err(e):
+            assert(e.offset() == expected_offset)
+            switch e {
+                case utf8.Error.Invalid(off):
+                    assert(off == expected_offset)
+            }
+    }
+}
+
+fn main() -> Result[void, _] {
+    n := check_alloc_free_views("hello")?
+    assert(n == 9)
+
+    // []u8(s).clone() yields an editable [..]u8 copy.
+    orig := "abc"
+    mut edit := []u8(orig).clone()
+    edit[0] = 65
+    assert(edit.utf8()? == "Abc")
+    assert(edit.raw_str() == "Abc")
+    assert(orig == "abc")
+
+    // Valid multi-byte UTF-8: ASCII + 2-byte + 3-byte + 4-byte.
+    multi := [
+        u8(0x41),
+        u8(0xC3), u8(0xA9),
+        u8(0xE2), u8(0x82), u8(0xAC),
+        u8(0xF0), u8(0x9F), u8(0x98), u8(0x80),
+    ]
+    ms := check_inferred_err(multi[..])?
+    assert(ms.len == 10)
+
+    // Invalid UTF-8 cases report the exact byte offset.
+    stray_cont := [u8(0x61), u8(0x62), u8(0x80)]
+    expect_invalid_at(stray_cont[..], 2)
+
+    overlong2 := [u8(0x61), u8(0xC0), u8(0xAF)]
+    expect_invalid_at(overlong2[..], 1)
+
+    trunc2 := [u8(0x61), u8(0x62), u8(0x63), u8(0xC3)]
+    expect_invalid_at(trunc2[..], 3)
+
+    trunc3 := [u8(0x61), u8(0xE2), u8(0x82)]
+    expect_invalid_at(trunc3[..], 1)
+
+    surrogate := [u8(0x61), u8(0xED), u8(0xA0), u8(0x80)]
+    expect_invalid_at(surrogate[..], 1)
+
+    overlong3 := [u8(0xE0), u8(0x80), u8(0xAF)]
+    expect_invalid_at(overlong3[..], 0)
+
+    too_high := [u8(0x61), u8(0x62), u8(0xF4), u8(0x90), u8(0x80), u8(0x80)]
+    expect_invalid_at(too_high[..], 2)
+
+    // Buffer -> utf8()? -> lines() -> reuse the same mut buffer.
+    mut buf := [8]u8{}
+    buf[0] = 97
+    buf[1] = 10
+    buf[2] = 98
+    buf[3] = 10
+    mut line_count := 0
+    s1 := buf[0..4].utf8()?
+    for line in s1.lines() {
+        assert(line.len == 1)
+        line_count += 1
+    }
+    assert(line_count == 2)
+
+    // Reuse buf after view and lines cursor end.
+    buf[0] = 120
+    buf[1] = 121
+    buf[2] = 122
+    assert(buf[0..3].utf8()? == "xyz")
+
+    print("ok")
+    return Ok()
+}

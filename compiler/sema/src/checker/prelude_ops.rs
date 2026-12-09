@@ -25,6 +25,7 @@ impl<'a> Checker<'a> {
         let vdef = self.enum_defs[eid.0].variants[v_idx].clone();
         if vdef.fields.is_empty() {
             if !args.is_empty() {
+                self.mark_call_args_used(args, ctx);
                 self.errors.push(
                     SemaError::new(
                         format!(
@@ -50,6 +51,7 @@ impl<'a> Checker<'a> {
         }
 
         if args.len() != vdef.fields.len() {
+            self.mark_call_args_used(args, ctx);
             let expected_s = if vdef.fields.len() == 1 {
                 "1 argument".to_string()
             } else {
@@ -104,6 +106,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         if args.len() != 1 {
+            self.mark_call_args_used(args, ctx);
             self.errors.push(
                 SemaError::new(
                     format!("`Some` takes 1 argument, but got {}", args.len()),
@@ -159,6 +162,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         let Some(Type::Result { ok, err }) = expected.map(Type::peel_alias) else {
+            self.mark_call_args_used(args, ctx);
             self.errors.push(
                 SemaError::new("cannot tell the error type for `Ok` here", span).with_fix(
                     "use `Ok(...)` where a `Result[T, E]` is expected, such as a function returning `-> Result[T, E]`",
@@ -169,6 +173,7 @@ impl<'a> Checker<'a> {
 
         if **ok == Type::Void {
             if !args.is_empty() {
+                self.mark_call_args_used(args, ctx);
                 self.errors.push(
                     SemaError::new(
                         format!(
@@ -193,6 +198,7 @@ impl<'a> Checker<'a> {
         }
 
         if args.len() != 1 {
+            self.mark_call_args_used(args, ctx);
             self.errors.push(
                 SemaError::new(
                     format!("`Ok` takes 1 argument, but got {}", args.len()),
@@ -229,6 +235,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         let Some(Type::Result { ok, err }) = expected.map(Type::peel_alias) else {
+            self.mark_call_args_used(args, ctx);
             self.errors.push(
                 SemaError::new("cannot tell the success type for `Err` here", span).with_fix(
                     "use `Err(...)` where a `Result[T, E]` is expected, such as a function returning `-> Result[T, E]`",
@@ -238,6 +245,7 @@ impl<'a> Checker<'a> {
         };
 
         if args.len() != 1 {
+            self.mark_call_args_used(args, ctx);
             self.errors.push(
                 SemaError::new(
                     format!("`Err` takes 1 argument, but got {}", args.len()),

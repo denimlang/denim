@@ -1,0 +1,13 @@
+// spec: TYP-09
+// error-line: 12
+// error-contains: cannot store a view of local `arr` into `mut` parameter `outer`
+struct Holder { v: []int }
+
+fn stash(mut out: Holder, xs: []int) {
+    out = Holder{ v: xs }
+}
+
+fn bad(mut outer: Holder) {
+    arr := [1, 2, 3]
+    stash(mut outer, arr[..])
+}

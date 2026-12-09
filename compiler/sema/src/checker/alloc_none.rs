@@ -113,7 +113,7 @@ impl<'a> Checker<'a> {
                     HirForKind::ForRange { start, end, .. } => self
                         .find_alloc_in_expr(start, ghosts, fn_allocs)
                         .or_else(|| self.find_alloc_in_expr(end, ghosts, fn_allocs)),
-                    HirForKind::ForEach { iter, .. } => {
+                    HirForKind::ForEach { iter, .. } | HirForKind::ForCursor { iter, .. } => {
                         self.find_alloc_in_expr(iter, ghosts, fn_allocs)
                     }
                 };
@@ -181,6 +181,11 @@ impl<'a> Checker<'a> {
             HirExprKind::Ref(_) => Some("`ref` allocation".to_string()),
             HirExprKind::RefTryNew(_) => Some("`ref.try_new` allocation".to_string()),
             HirExprKind::StringInterp(_) => Some("string interpolation".to_string()),
+            HirExprKind::BuilderWriteFmt { fallible, .. } => Some(if *fallible {
+                "`.try_write()` allocation".to_string()
+            } else {
+                "`.write()` allocation".to_string()
+            }),
             HirExprKind::Closure(c) if c.is_own && !c.captures.is_empty() => {
                 Some("`own` closure allocation".to_string())
             }
@@ -212,6 +217,8 @@ impl<'a> Checker<'a> {
                 HirMethod::ListTryReserve => Some("`.try_reserve()` allocation".to_string()),
                 HirMethod::ListClone => Some("`.clone()` allocation".to_string()),
                 HirMethod::ListTryClone => Some("`.try_clone()` allocation".to_string()),
+                HirMethod::RefMakeMut => Some("`.make_mut()` allocation".to_string()),
+                HirMethod::RefTryMakeMut => Some("`.try_make_mut()` allocation".to_string()),
                 HirMethod::ValueClone
                 | HirMethod::ValueTryClone
                 | HirMethod::CloneIn
@@ -315,6 +322,8 @@ impl<'a> Checker<'a> {
             HirStmtKind::With { value, body, .. } => {
                 if in_alloc_none {
                     self.check_expr_alloc_none(value, ghosts, fn_allocs);
+                } else {
+                    self.scan_expr_for_nested_alloc_none(value, ghosts, fn_allocs);
                 }
                 self.check_block_alloc_none(body, in_alloc_none, ghosts, fn_allocs);
             }
@@ -364,7 +373,7 @@ impl<'a> Checker<'a> {
                 check_e(start);
                 check_e(end);
             }
-            HirForKind::ForEach { iter, .. } => check_e(iter),
+            HirForKind::ForEach { iter, .. } | HirForKind::ForCursor { iter, .. } => check_e(iter),
         }
     }
 
@@ -433,7 +442,7 @@ impl<'a> Checker<'a> {
     }
 }
 
-fn collect_hir_ghost_locals(f: &HirFn) -> HashSet<LocalId> {
+pub(super) fn collect_hir_ghost_locals(f: &HirFn) -> HashSet<LocalId> {
     let mut assert_reads = HashSet::new();
     let mut real_reads = HashSet::new();
     let mut decl_inits: HashMap<LocalId, &HirExpr> = HashMap::new();
@@ -522,7 +531,9 @@ fn collect_block_reads<'a>(
                         collect_expr_local_reads(start, s);
                         collect_expr_local_reads(end, s);
                     }
-                    HirForKind::ForEach { iter, .. } => collect_expr_local_reads(iter, s),
+                    HirForKind::ForEach { iter, .. } | HirForKind::ForCursor { iter, .. } => {
+                        collect_expr_local_reads(iter, s);
+                    }
                 }
                 collect_block_reads(body, in_assert, assert_reads, real_reads, decl_inits);
             }
@@ -566,11 +577,12 @@ fn collect_expr_local_reads(expr: &HirExpr, out: &mut HashSet<LocalId>) {
     for_each_child_expr(expr, &mut |child| collect_expr_local_reads(child, out));
 }
 
-fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a HirExpr)) {
+pub(super) fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a HirExpr)) {
     match &expr.kind {
         HirExprKind::Unary { expr: operand, .. }
         | HirExprKind::Widen { expr: operand, .. }
         | HirExprKind::Convert { expr: operand, .. }
+        | HirExprKind::DistinctCast(operand)
         | HirExprKind::ArrayToView(operand)
         | HirExprKind::ListToView(operand)
         | HirExprKind::Ref(operand)
@@ -607,34 +619,20 @@ fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a HirExpr)) {
             }
         }
         HirExprKind::Call { args, .. } | HirExprKind::StdIntrinsic { args, .. } => {
-            for a in args {
-                f(&a.value);
-            }
+            args.iter().for_each(|a| f(&a.value));
         }
         HirExprKind::CallIndirect { callee, args } => {
             f(callee);
-            for a in args {
-                f(&a.value);
-            }
+            args.iter().for_each(|a| f(&a.value));
         }
         HirExprKind::MethodCall { receiver, args, .. } => {
             f(receiver);
-            for a in args {
-                f(&a.value);
-            }
+            args.iter().for_each(|a| f(&a.value));
         }
         HirExprKind::ArrayLit(elems)
         | HirExprKind::ListLit { elems, .. }
-        | HirExprKind::EnumVariant { args: elems, .. } => {
-            for e in elems {
-                f(e);
-            }
-        }
-        HirExprKind::StructLit { fields, .. } => {
-            for (_, v) in fields {
-                f(v);
-            }
-        }
+        | HirExprKind::EnumVariant { args: elems, .. } => elems.iter().for_each(f),
+        HirExprKind::StructLit { fields, .. } => fields.iter().for_each(|(_, v)| f(v)),
         HirExprKind::If(ie) => {
             for b in &ie.branches {
                 f(&b.cond);
@@ -659,7 +657,10 @@ fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a HirExpr)) {
         HirExprKind::StringInterp(parts)
         | HirExprKind::Print { parts }
         | HirExprKind::Panic { parts } => visit_string_parts(parts, f),
-        HirExprKind::StreamWriteFmt { receiver, parts } => {
+        HirExprKind::StreamWriteFmt { receiver, parts }
+        | HirExprKind::BuilderWriteFmt {
+            receiver, parts, ..
+        } => {
             f(receiver);
             visit_string_parts(parts, f);
         }

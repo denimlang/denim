@@ -1,0 +1,22 @@
+// spec: TYP-09, EXP-14
+// error-line: 19
+// error-contains: cannot mutate `src` while it is borrowed by `h`
+struct Holder {
+    v: []int,
+}
+
+impl Holder {
+    fn put(mut self, own v: []int) {
+        self = Holder{ v: v }
+    }
+}
+
+fn main() {
+    base := list(0)
+    mut src := list(10, 20, 30)
+    with mut h := Holder{ v: base[..] } {
+        h.put(own src[..])
+        src.push(40)
+        print("{h.v[0]}")
+    }
+}

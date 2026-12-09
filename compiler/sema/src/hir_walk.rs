@@ -102,19 +102,18 @@ pub fn walk_expr_nodes(expr: &HirExpr, visit: &mut impl FnMut(HirNode<'_>)) {
         HirExprKind::ArrayLit(es)
         | HirExprKind::ListLit { elems: es, .. }
         | HirExprKind::EnumVariant { args: es, .. } => {
-            for e in es {
-                walk_expr_nodes(e, visit);
-            }
+            es.iter().for_each(|e| walk_expr_nodes(e, visit));
         }
         HirExprKind::StructLit { fields, .. } => {
-            for (_, e) in fields {
-                walk_expr_nodes(e, visit);
-            }
+            fields.iter().for_each(|(_, e)| walk_expr_nodes(e, visit));
         }
         HirExprKind::StringInterp(parts)
         | HirExprKind::Print { parts }
         | HirExprKind::Panic { parts } => walk_parts_exprs(parts, visit),
-        HirExprKind::StreamWriteFmt { receiver, parts } => {
+        HirExprKind::StreamWriteFmt { receiver, parts }
+        | HirExprKind::BuilderWriteFmt {
+            receiver, parts, ..
+        } => {
             walk_expr_nodes(receiver, visit);
             walk_parts_exprs(parts, visit);
         }
@@ -179,7 +178,9 @@ fn walk_stmt_nodes(stmt: &HirStmt, visit: &mut impl FnMut(HirNode<'_>)) {
                     walk_expr_nodes(start, visit);
                     walk_expr_nodes(end, visit);
                 }
-                HirForKind::ForEach { iter, .. } => walk_expr_nodes(iter, visit),
+                HirForKind::ForEach { iter, .. } | HirForKind::ForCursor { iter, .. } => {
+                    walk_expr_nodes(iter, visit);
+                }
             }
             walk_block_nodes(body, visit);
         }

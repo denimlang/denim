@@ -131,6 +131,7 @@ impl<'a> Checker<'a> {
                 fields: Vec::new(),
                 invariants: Vec::new(),
                 is_resource: false,
+                is_cursor: false,
                 has_rules: !s.rules.is_empty(),
                 is_copy: true,
                 needs_drop: false,
@@ -238,6 +239,7 @@ impl<'a> Checker<'a> {
             self.const_infos.push(ConstInfo {
                 name: c.name.name.clone(),
                 ty: Type::Error,
+                elem_rule: None,
                 const_val: None,
                 span: c.name.span,
             });
@@ -419,7 +421,15 @@ impl<'a> Checker<'a> {
                 self.report_impl_on_alias(&imp.target, &td);
                 return;
             }
-        } else if is_builtin_type_name(&imp.target.name) {
+        } else if self.checking_std_pkg == Some(crate::std_lib::StdPkg::Core)
+            && imp.target.name == "string"
+        {
+            TypeOwner::BuiltinString
+        } else if self.checking_std_pkg == Some(crate::std_lib::StdPkg::Core)
+            && imp.target.name == "[]u8"
+        {
+            TypeOwner::BuiltinBytes
+        } else if is_builtin_type_name(&imp.target.name) || imp.target.name.starts_with("[]") {
             self.errors.push(
                 SemaError::new(
                     format!(
@@ -531,7 +541,7 @@ impl<'a> Checker<'a> {
                     return true;
                 }
             }
-            TypeOwner::Distinct(_) => {}
+            TypeOwner::Distinct(_) | TypeOwner::BuiltinString | TypeOwner::BuiltinBytes => {}
         }
         false
     }

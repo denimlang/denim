@@ -48,6 +48,7 @@ pub(super) struct Emitter<'a> {
     pub(super) needs_stdlib_h: bool,
     pub(super) needs_stddef_h: bool,
     pub(super) needs_stdio_h: bool,
+    pub(super) needs_unistd_h: bool,
     pub(super) needs_inttypes_h: bool,
     pub(super) needs_string_h: bool,
     pub(super) needs_cap_context: bool,
@@ -55,6 +56,8 @@ pub(super) struct Emitter<'a> {
     pub(super) needs_fmt_writer: bool,
     pub(super) needs_fmt_str: bool,
     pub(super) needs_fmt_stream: bool,
+    pub(super) needs_fmt_builder: bool,
+    pub(super) needs_static_str_alloc: bool,
     pub(super) std_helpers: BTreeSet<StdRuntimeHelper>,
     pub(super) forward_decls: Vec<String>,
     pub(super) declared_forward_decls: HashSet<String>,
@@ -85,47 +88,37 @@ pub(super) struct Emitter<'a> {
 }
 
 impl<'a> Emitter<'a> {
-    fn new(mir: &'a MirModule) -> Self {
-        let fn_c_names = mir
-            .functions
+    fn build_fn_c_names(mir: &MirModule) -> Vec<String> {
+        mir.functions
             .iter()
             .map(|f| {
                 let pkg_pfx = f
                     .pkg
                     .as_deref()
                     .map_or_else(String::new, |p| format!("{p}_"));
-                match f.owner {
-                    Some(TypeOwner::Struct(sid)) => {
-                        let tname = &mir.structs[sid.0].name;
-                        format!(
-                            "proto_fn_{pkg_pfx}{}{tname}_{}{}",
-                            tname.len(),
-                            f.name.len(),
-                            f.name
-                        )
-                    }
-                    Some(TypeOwner::Enum(eid)) => {
-                        let tname = &mir.enums[eid.0].name;
-                        format!(
-                            "proto_fn_{pkg_pfx}{}{tname}_{}{}",
-                            tname.len(),
-                            f.name.len(),
-                            f.name
-                        )
-                    }
-                    Some(TypeOwner::Distinct(did)) => {
-                        let tname = &mir.distincts[did.0].name;
-                        format!(
-                            "proto_fn_{pkg_pfx}{}{tname}_{}{}",
-                            tname.len(),
-                            f.name.len(),
-                            f.name
-                        )
-                    }
+                let owner_name = match f.owner {
+                    Some(TypeOwner::Struct(sid)) => Some(mir.structs[sid.0].name.as_str()),
+                    Some(TypeOwner::Enum(eid)) => Some(mir.enums[eid.0].name.as_str()),
+                    Some(TypeOwner::Distinct(did)) => Some(mir.distincts[did.0].name.as_str()),
+                    Some(TypeOwner::BuiltinString) => Some("string"),
+                    Some(TypeOwner::BuiltinBytes) => Some("bytes"),
+                    None => None,
+                };
+                match owner_name {
+                    Some(tname) => format!(
+                        "proto_fn_{pkg_pfx}{}{tname}_{}{}",
+                        tname.len(),
+                        f.name.len(),
+                        f.name
+                    ),
                     None => format!("proto_fn_{pkg_pfx}{}", f.name),
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    fn new(mir: &'a MirModule) -> Self {
+        let fn_c_names = Self::build_fn_c_names(mir);
         let const_c_names = mir
             .consts
             .iter()
@@ -154,6 +147,7 @@ impl<'a> Emitter<'a> {
             needs_stdlib_h: false,
             needs_stddef_h: false,
             needs_stdio_h: false,
+            needs_unistd_h: false,
             needs_inttypes_h: false,
             needs_string_h: false,
             needs_cap_context: false,
@@ -161,6 +155,8 @@ impl<'a> Emitter<'a> {
             needs_fmt_writer: false,
             needs_fmt_str: false,
             needs_fmt_stream: false,
+            needs_fmt_builder: false,
+            needs_static_str_alloc: false,
             std_helpers: BTreeSet::new(),
             forward_decls: Vec::new(),
             declared_forward_decls: HashSet::new(),
@@ -266,6 +262,7 @@ impl<'a> Emitter<'a> {
             needs_inttypes_h: self.needs_inttypes_h,
             needs_stdio_h: self.needs_stdio_h,
             needs_stdlib_h: self.needs_stdlib_h,
+            needs_unistd_h: self.needs_unistd_h,
             needs_trap: self.needs_trap,
             needs_alloc_fn: self.needs_alloc_fn,
             needs_realloc_fn: self.needs_realloc_fn,
@@ -275,6 +272,8 @@ impl<'a> Emitter<'a> {
             needs_fmt_writer: self.needs_fmt_writer,
             needs_fmt_str: self.needs_fmt_str,
             needs_fmt_stream: self.needs_fmt_stream,
+            needs_fmt_builder: self.needs_fmt_builder,
+            needs_static_str_alloc: self.needs_static_str_alloc,
             std_helpers: self.std_helpers,
             helpers: self.helpers,
             forward_decls: self.forward_decls,

@@ -135,29 +135,40 @@ impl ProofSummary {
         counts
     }
 
-    /// Returns counts restricted to functions reachable from `mir.entry_fn`
-    /// (matching what `proto-cgen` emits), or all functions if `entry_fn` is `None`.
+    /// Returns counts restricted to non-`std` functions reachable from `mir.entry_fn`
+    /// (matching what `proto-cgen` emits), or all non-`std` functions if `entry_fn` is `None`.
     #[must_use]
     pub fn reachable_counts(&self, mir: &MirModule) -> ProofCounts {
-        match mir.entry_fn {
-            Some(entry) => self.counts_for_fns(&mir.collect_reachable_fns(&[entry])),
-            None => self.all_counts(),
+        let mut counts = ProofCounts::default();
+        for entry in self.reachable_entries(mir) {
+            counts.total_checks += 1;
+            if entry.proved {
+                counts.proved_checks += 1;
+            } else {
+                counts.runtime_checks += 1;
+                if entry.walks_list {
+                    counts.runtime_walks_list += 1;
+                }
+            }
         }
+        counts
     }
 
-    /// Returns report entries restricted to functions reachable from `mir.entry_fn`
-    /// (or all entries if `entry_fn` is `None`).
+    /// Returns report entries restricted to non-`std` functions reachable from `mir.entry_fn`
+    /// (or all non-`std` entries if `entry_fn` is `None`).
     #[must_use]
     pub fn reachable_entries(&self, mir: &MirModule) -> Vec<&CheckReportEntry> {
+        let is_user =
+            |e: &&CheckReportEntry| !mir.functions.get(e.fn_id.0).is_some_and(|f| f.is_std);
         match mir.entry_fn {
             Some(entry) => {
                 let reachable = mir.collect_reachable_fns(&[entry]);
                 self.entries
                     .iter()
-                    .filter(|e| reachable.contains(&e.fn_id))
+                    .filter(|e| is_user(e) && reachable.contains(&e.fn_id))
                     .collect()
             }
-            None => self.entries.iter().collect(),
+            None => self.entries.iter().filter(is_user).collect(),
         }
     }
 
@@ -238,12 +249,15 @@ pub fn prove_module_with_summaries(
     (summary, summaries)
 }
 
+const MAX_CONST_SPECS_PER_FN: usize = 16;
+
 struct ProveState<'a> {
     mir: &'a MirModule,
     fn_names: Vec<String>,
     sccs: Vec<summary::CallScc>,
     fn_to_scc: BTreeMap<usize, usize>,
     analyzed_sccs: Vec<bool>,
+    const_call_sites: BTreeMap<usize, Vec<Vec<(usize, i128)>>>,
     summaries: BTreeMap<usize, FnSummary>,
     linear_sums: BTreeMap<usize, LinearSummary>,
     entries_by_fn: Vec<Vec<CheckReportEntry>>,
@@ -273,12 +287,14 @@ fn prove_module_inner(
         }
     }
     let analyzed_sccs = vec![false; sccs.len()];
+    let const_call_sites = collect_private_const_call_sites(mir, &functions);
     let mut ps = ProveState {
         mir,
         fn_names,
         sccs,
         fn_to_scc,
         analyzed_sccs,
+        const_call_sites,
         summaries: BTreeMap::new(),
         linear_sums: BTreeMap::new(),
         entries_by_fn: vec![Vec::new(); functions.len()],
@@ -335,6 +351,11 @@ fn prove_single_scc(
 ) {
     let idx = ps.sccs[scc_i].members[0];
     let entry_fn = ps.mir.entry_fn;
+    let fn_specs: Vec<Vec<(usize, i128)>> = ps
+        .const_call_sites
+        .get(&functions[idx].id.0)
+        .cloned()
+        .unwrap_or_default();
     let store_key = store.as_deref().map(|s| {
         store::key::compute_fn_key(
             ps.mir,
@@ -342,6 +363,7 @@ fn prove_single_scc(
             functions,
             entry_fn,
             &ps.linear_sums,
+            &fn_specs,
             s.prover_version(),
         )
     });
@@ -356,7 +378,18 @@ fn prove_single_scc(
     }
 
     ensure_prereq_summaries(ps, functions, scc_i);
-    let (in_states, fn_sum) = analyze::analyze_fn(ps.mir, &functions[idx], &ps.summaries);
+    let (in_states, mut fn_sum) = analyze::analyze_fn(ps.mir, &functions[idx], &ps.summaries);
+    let spec_states = if entry_fn != Some(functions[idx].id) {
+        populate_const_specs(
+            ps.mir,
+            &functions[idx],
+            &ps.summaries,
+            &fn_specs,
+            &mut fn_sum,
+        )
+    } else {
+        Vec::new()
+    };
     ps.entries_by_fn[idx] = analyze::discharge_fn(
         ps.mir,
         ps.fn_names[idx].clone(),
@@ -378,10 +411,19 @@ fn prove_single_scc(
             group: &empty_group,
             certified: &ps.linear_sums,
         };
-        let (fc, _) =
-            cert::build_linear_fn_cert(ps.mir, &functions[idx], &in_states, cand, &lookup);
+        let (fc, _) = cert::build_linear_fn_cert(
+            ps.mir,
+            &functions[idx],
+            &in_states,
+            &spec_states,
+            cand,
+            &lookup,
+        );
         if let Some(ls) = &fc.summary {
             ps.linear_sums.insert(functions[idx].id.0, ls.clone());
+        }
+        if let Some(fn_sum) = ps.summaries.get_mut(&functions[idx].id.0) {
+            cert::filter_const_specs_to_certified(fn_sum, fc.summary.as_ref());
         }
         if let (Some(key), Some(s)) = (&store_key, store)
             && !has_contract_errors(&ps.entries_by_fn[idx])
@@ -572,8 +614,26 @@ fn ensure_prereq_summaries(ps: &mut ProveState<'_>, functions: &[proto_mir::MirF
         let members = ps.sccs[dep].members.clone();
         if !ps.sccs[dep].is_cyclic {
             let idx = members[0];
-            let (_, fn_sum) = analyze::analyze_fn(ps.mir, &functions[idx], &ps.summaries);
+            let (_, mut fn_sum) = analyze::analyze_fn(ps.mir, &functions[idx], &ps.summaries);
             if ps.mir.entry_fn != Some(functions[idx].id) {
+                let specs = ps
+                    .const_call_sites
+                    .get(&functions[idx].id.0)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let _ = populate_const_specs(
+                    ps.mir,
+                    &functions[idx],
+                    &ps.summaries,
+                    specs,
+                    &mut fn_sum,
+                );
+                if ps.build_certs {
+                    cert::filter_const_specs_to_certified(
+                        &mut fn_sum,
+                        ps.linear_sums.get(&functions[idx].id.0),
+                    );
+                }
                 ps.summaries.insert(functions[idx].id.0, fn_sum);
             }
         } else {
@@ -622,6 +682,116 @@ fn compute_cyclic_summaries_only(
         for &idx in members {
             summaries.insert(functions[idx].id.0, FnSummary::top(&functions[idx]));
         }
+    }
+}
+
+fn populate_const_specs(
+    mir: &MirModule,
+    func: &proto_mir::MirFn,
+    summaries: &BTreeMap<usize, FnSummary>,
+    specs: &[Vec<(usize, i128)>],
+    fn_sum: &mut FnSummary,
+) -> Vec<cert::ConstSpecStates> {
+    if specs.is_empty() || func.vis_pub || func.is_std {
+        return Vec::new();
+    }
+    let FnSummary::Reachable(rs) = fn_sum else {
+        return Vec::new();
+    };
+    let mut spec_states = Vec::with_capacity(specs.len());
+    for spec_args in specs {
+        let (states, spec_sum) =
+            analyze::analyze_fn_with_const_args(mir, func, summaries, spec_args);
+        rs.const_specs.insert(spec_args.clone(), spec_sum);
+        spec_states.push((spec_args.clone(), states));
+    }
+    spec_states
+}
+
+fn collect_private_const_call_sites(
+    mir: &MirModule,
+    functions: &[proto_mir::MirFn],
+) -> BTreeMap<usize, Vec<Vec<(usize, i128)>>> {
+    let mut by_id: BTreeMap<usize, &proto_mir::MirFn> = BTreeMap::new();
+    for f in functions {
+        if !f.vis_pub && !f.is_std && mir.entry_fn != Some(f.id) && !f.blocks.is_empty() {
+            by_id.insert(f.id.0, f);
+        }
+    }
+    let mut sets: BTreeMap<usize, std::collections::BTreeSet<Vec<(usize, i128)>>> = BTreeMap::new();
+    for caller in functions {
+        for bb in &caller.blocks {
+            let mut local_consts: BTreeMap<usize, i128> = BTreeMap::new();
+            for stmt in &bb.stmts {
+                match stmt {
+                    MirStmt::Assign { place, rvalue, .. } => {
+                        if place.projections.is_empty()
+                            && let proto_mir::PlaceBase::Local(lid) = place.base
+                        {
+                            if let proto_mir::Rvalue::Use(op) = rvalue.as_ref()
+                                && let Some(v) = eval_const_int_op(mir, op, &local_consts)
+                            {
+                                local_consts.insert(lid.0, v);
+                            } else {
+                                local_consts.remove(&lid.0);
+                            }
+                        }
+                    }
+                    MirStmt::Call {
+                        dest, callee, args, ..
+                    } => {
+                        if let Some(&callee_fn) = by_id.get(&callee.0) {
+                            let mut spec = Vec::new();
+                            for (i, arg) in args.iter().enumerate() {
+                                if callee_fn.param_modes.get(i)
+                                    == Some(&proto_sema::ParamMode::Read)
+                                    && let Some(v) = eval_const_int_op(mir, arg, &local_consts)
+                                {
+                                    spec.push((i, v));
+                                }
+                            }
+                            if !spec.is_empty() {
+                                let entry = sets.entry(callee.0).or_default();
+                                if entry.len() < MAX_CONST_SPECS_PER_FN {
+                                    entry.insert(spec);
+                                }
+                            }
+                        }
+                        if let Some(d) = dest
+                            && d.projections.is_empty()
+                            && let proto_mir::PlaceBase::Local(lid) = d.base
+                        {
+                            local_consts.remove(&lid.0);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    sets.into_iter()
+        .map(|(k, v)| (k, v.into_iter().collect()))
+        .collect()
+}
+
+fn eval_const_int_op(
+    mir: &MirModule,
+    op: &proto_mir::Operand,
+    local_consts: &BTreeMap<usize, i128>,
+) -> Option<i128> {
+    match op {
+        proto_mir::Operand::ConstInt(v, _) => Some(*v),
+        proto_mir::Operand::ConstRef(cid) => match &mir.consts.get(cid.0)?.init {
+            proto_mir::MirConstInit::Int(v, _) => Some(*v),
+            _ => None,
+        },
+        proto_mir::Operand::Copy(p) | proto_mir::Operand::Move(p) if p.projections.is_empty() => {
+            match p.base {
+                proto_mir::PlaceBase::Local(lid) => local_consts.get(&lid.0).copied(),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
@@ -864,7 +1034,7 @@ fn build_cyclic_scc_certs(
         for (&idx, states) in members.iter().zip(member_states) {
             let cand = cand_sums.get(&functions[idx].id.0).cloned();
             let (fc, intact) =
-                cert::build_linear_fn_cert(mir, &functions[idx], states, cand, &lookup);
+                cert::build_linear_fn_cert(mir, &functions[idx], states, &[], cand, &lookup);
             if !intact {
                 all_intact = false;
             }

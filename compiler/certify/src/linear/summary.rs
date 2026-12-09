@@ -1,5 +1,3 @@
-//! Function summaries, write-effect checking, and two-tier SCC lookup (`certify-linear.md`).
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use proto_mir::{
@@ -11,11 +9,6 @@ use super::goals::operand_affine;
 use super::recipe::{FactProof, Recipe, check_dead, check_guarded_fact};
 use super::vars::{BaseVar, PlacePath, Var, VarLeaf, deref_mir_type};
 
-/// Two-tier read-only view of certified summaries during SCC verification.
-///
-/// Checks the current SCC group's candidate summaries first, then the already-certified
-/// module table. Never clones `certified`, and never mutates `certified` before the whole
-/// group has verified.
 pub struct SummaryLookup<'a> {
     pub group: &'a BTreeMap<usize, &'a LinearSummary>,
     pub certified: &'a BTreeMap<usize, LinearSummary>,
@@ -31,29 +24,24 @@ impl<'a> SummaryLookup<'a> {
     }
 }
 
-/// Variable referenced inside a function's linear summary.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SummaryVar {
     MaxInt,
     MinInt,
-    /// Value/len/tag of parameter `param_idx` at function entry.
     ParamPre {
         param_idx: usize,
         fields: Vec<usize>,
         leaf: VarLeaf,
     },
-    /// Value/len/tag of parameter `param_idx` upon return.
     ParamPost {
         param_idx: usize,
         fields: Vec<usize>,
         leaf: VarLeaf,
     },
-    /// Value/len/tag of the return value.
     Ret {
         fields: Vec<usize>,
         leaf: VarLeaf,
     },
-    /// Field `field_idx` (and subfields) of variant `tag` of the return value.
     RetPayload {
         tag: i128,
         field_idx: usize,
@@ -62,7 +50,6 @@ pub enum SummaryVar {
     },
 }
 
-/// One linear inequality over `SummaryVar`s (`sum(coeff * var) <= rhs`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SummaryIneq {
     pub terms: BTreeMap<SummaryVar, i128>,
@@ -86,7 +73,6 @@ impl SummaryIneq {
         Self { terms: map, rhs }
     }
 
-    /// Instantiates this summary inequality using an affine mapping for each `SummaryVar`.
     #[must_use]
     pub fn instantiate(
         &self,
@@ -104,7 +90,6 @@ impl SummaryIneq {
     }
 }
 
-/// One guarded fact claimed by a function summary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SummaryFact {
     pub guards: Vec<SummaryIneq>,
@@ -112,14 +97,10 @@ pub struct SummaryFact {
     pub is_eq: bool,
 }
 
-/// Which parts of a `mut` parameter a function may modify.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WriteEffect {
-    /// True if any part of the parameter may be overwritten.
     pub full: bool,
-    /// Specific field paths under `*param` that may be written.
     pub fields: BTreeSet<Vec<usize>>,
-    /// True if the parameter's `.len` or `.tag` may change.
     pub len_or_tag: bool,
 }
 
@@ -129,7 +110,6 @@ impl WriteEffect {
         !self.full && self.fields.is_empty() && !self.len_or_tag
     }
 
-    /// True if writing `field_path` under `*param` is permitted by this effect.
     #[must_use]
     pub fn allows_field(&self, field_path: &[usize]) -> bool {
         if self.full {
@@ -140,7 +120,6 @@ impl WriteEffect {
             .any(|allowed| field_path.starts_with(allowed))
     }
 
-    /// True if changing `.len` or `.tag` at `field_path` under `*param` is permitted.
     #[must_use]
     pub fn allows_len_or_tag(&self, field_path: &[usize]) -> bool {
         if self.full || self.allows_field(field_path) {
@@ -149,7 +128,6 @@ impl WriteEffect {
         field_path.is_empty() && self.len_or_tag
     }
 
-    /// True if `self` covers every write that `callee` performs under `prefix`.
     #[must_use]
     pub fn covers_shifted(&self, prefix: &[usize], callee: &Self) -> bool {
         if callee.is_empty() || self.full || self.allows_field(prefix) {
@@ -172,28 +150,21 @@ impl WriteEffect {
     }
 }
 
-/// Certified linear summary of one function.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinearSummary {
-    /// Function never returns (every `Return` block is proved dead).
     Dead,
-    /// Function may return; `writes[i]` bounds mutations to parameter `i`, and `post` holds at return.
     Live {
         writes: Vec<WriteEffect>,
         post: Vec<SummaryFact>,
     },
 }
 
-/// Proof for one `Terminator::Return` edge against the function's `LinearSummary`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReturnCert {
-    /// Used when the summary is `Dead`: proves the return edge is unreachable (`0 <= -1`).
     pub dead_proof: Option<Recipe>,
-    /// Used when the summary is `Live`: one `FactProof` per `SummaryFact` in `post`.
     pub post_proofs: Vec<FactProof>,
 }
 
-/// Verifies that every statement in `func` respects `writes` for every `mut` parameter.
 #[must_use]
 pub fn verify_write_effects(
     func: &MirFn,
@@ -277,7 +248,6 @@ fn mut_param_prefix(func: &MirFn, place: &Place) -> Option<(usize, Vec<usize>)> 
     for proj in &place.projections {
         match proj {
             Projection::Field { field_idx, .. } => fields.push(*field_idx),
-            // Writes into `(*p)[i]...` or through a `ref` do not modify tracked fields or `.len`.
             Projection::Index { .. } | Projection::RefDeref { .. } => return None,
         }
     }
@@ -303,9 +273,10 @@ fn rvalue_side_effects_allowed(func: &MirFn, rvalue: &Rvalue, writes: &[WriteEff
         Rvalue::ListPop { place, .. } | Rvalue::ListTryPush { place, .. } => {
             len_write_allowed(func, place, writes)
         }
-        Rvalue::Use(Operand::AddrOf(place)) | Rvalue::AddrOfPayload { place, .. } => {
-            place_write_allowed(func, place, writes)
-        }
+        Rvalue::Use(Operand::AddrOf(place))
+        | Rvalue::AddrOfPayload { place, .. }
+        | Rvalue::RefMakeMut { place, .. }
+        | Rvalue::RefTryMakeMut { place, .. } => place_write_allowed(func, place, writes),
         Rvalue::MakeClosure { captures, .. } => captures.iter().all(|c| match &c.operand {
             Operand::AddrOf(p) => place_write_allowed(func, p, writes),
             _ => true,
@@ -352,7 +323,6 @@ fn call_args_respect_writes(
     true
 }
 
-/// Checks whether a `CallIndirect` callee operand has a `mut fn` type (`EXP-14`).
 #[must_use]
 pub fn is_mut_fn_operand(func: &MirFn, callee: &Operand) -> bool {
     match callee {
@@ -365,7 +335,6 @@ pub fn is_mut_fn_operand(func: &MirFn, callee: &Operand) -> bool {
     }
 }
 
-/// Verifies one `Terminator::Return(ret_op)` edge against `summary`.
 #[must_use]
 pub fn verify_return_summary(
     bank: &mut FactBank,
@@ -408,7 +377,6 @@ pub fn verify_return_summary(
     }
 }
 
-/// Resolves one `SummaryVar` at a `Terminator::Return` edge into an `Affine` over `bank`.
 #[must_use]
 pub fn resolve_return_var(
     bank: &FactBank,
@@ -472,7 +440,6 @@ pub fn resolve_return_var(
     }
 }
 
-/// Resolves an operand's field/leaf projection into an `Affine` over `bank`.
 #[must_use]
 pub fn resolve_operand_leaf(
     bank: &FactBank,
@@ -580,8 +547,6 @@ fn resolve_operand_leaf_snapshot(
     Some(Affine::var(snap.var(&BaseVar::Place { path, leaf })))
 }
 
-/// Applies a call to `callee` in `bank`: forgets `dest` and written arguments, then
-/// instantiates every certified summary fact from `sums.get(callee_id)`.
 pub fn apply_call(
     bank: &mut FactBank,
     dest: Option<&Place>,
@@ -597,7 +562,6 @@ pub fn apply_call(
             bank.forget_path(dp);
             bank.add_type_bounds(dp, &d.ty, mir);
         }
-        // No certified summary: forget every `mut` argument conservatively.
         for arg in args {
             if let Operand::AddrOf(p) = arg
                 && let Some(path) = PlacePath::from_place(p)
@@ -609,7 +573,6 @@ pub fn apply_call(
         return;
     };
 
-    // Snapshot only the variable versions (not `bank.facts`) before forgetting.
     let pre_versions = bank.snapshot_versions();
     if let (Some(d), Some(dp)) = (dest, &dest_path) {
         bank.forget_path(dp);

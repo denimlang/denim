@@ -1,0 +1,165 @@
+// spec: TYP-05
+// expect: ok
+
+use std.strings
+
+fn check_eq(actual: string, expected: string) {
+    if actual != expected {
+        panic("string mismatch")
+    }
+}
+
+fn build_owned() -> string {
+    mut b := strings.Builder.with_cap(16)
+    assert(b.is_empty())
+    b.write("hello")
+    b.write_byte(44)
+    b.write_bytes([]u8(" world"))
+    assert(b.len() == 12)
+    with Alloc.none {
+        assert(b.str() == "hello, world")
+    }
+    b.write("!")
+    return b.finish()
+}
+
+fn build_fallible() -> Result[string, AllocError] {
+    mut b := strings.Builder.try_with_cap(8)?
+    b.try_reserve(16)?
+    b.try_write("a")?
+    b.try_write_byte(45)?
+    b.try_write_bytes([]u8("b"))?
+    n := 7
+    b.try_write("={n}")?
+    return Ok(b.finish())
+}
+
+fn build_streamed_interp() -> string {
+    mut b := strings.Builder{}
+    n := 42
+    tag := "ok"
+    b.write("n={n}, tag={tag}")
+    return b.finish()
+}
+
+fn finish_in_alloc_none() {
+    mut b := strings.Builder.with_cap(4)
+    b.write("four")
+    mut empty := strings.Builder{}
+    mut prealloc_empty := strings.Builder.with_cap(16)
+    with Alloc.none {
+        s := b.finish()
+        check_eq(s, "four")
+        e1 := empty.finish()
+        check_eq(e1, "")
+        e2 := prealloc_empty.finish()
+        check_eq(e2, "")
+    }
+}
+
+fn check_parse_int_alloc_free() {
+    with Alloc.none {
+        switch strings.parse_int("0") {
+            case Ok(v): assert(v == 0)
+            case Err(_): panic("bad 0")
+        }
+        switch strings.parse_int("42") {
+            case Ok(v): assert(v == 42)
+            case Err(_): panic("bad 42")
+        }
+        switch strings.parse_int("+123") {
+            case Ok(v): assert(v == 123)
+            case Err(_): panic("bad +123")
+        }
+        switch strings.parse_int("-99") {
+            case Ok(v): assert(v == -99)
+            case Err(_): panic("bad -99")
+        }
+        switch strings.parse_int("9223372036854775807") {
+            case Ok(v): assert(i64(v) == i64(9223372036854775807))
+            case Err(_): panic("bad i64 max")
+        }
+        switch strings.parse_int("-9223372036854775808") {
+            case Ok(v): assert(i64(v) == i64(-9223372036854775807) - i64(1))
+            case Err(_): panic("bad i64 min")
+        }
+        mut empty_ok := false
+        switch strings.parse_int("") {
+            case Err(strings.ParseError.Empty): empty_ok = true
+            default: panic("expected Empty")
+        }
+        assert(empty_ok)
+        switch strings.parse_int("+") {
+            case Err(strings.ParseError.Invalid(off)): assert(off == 0)
+            default: panic("expected Invalid for +")
+        }
+        switch strings.parse_int("-") {
+            case Err(strings.ParseError.Invalid(off)): assert(off == 0)
+            default: panic("expected Invalid for -")
+        }
+        switch strings.parse_int("12x4") {
+            case Err(strings.ParseError.Invalid(off)): assert(off == 2)
+            default: panic("expected Invalid at 2")
+        }
+        switch strings.parse_int(" 42") {
+            case Err(strings.ParseError.Invalid(off)): assert(off == 0)
+            default: panic("expected Invalid at 0")
+        }
+        mut ov1 := false
+        switch strings.parse_int("9223372036854775808") {
+            case Err(strings.ParseError.Overflow): ov1 = true
+            default: panic("expected Overflow max+1")
+        }
+        assert(ov1)
+        mut ov2 := false
+        switch strings.parse_int("-9223372036854775809") {
+            case Err(strings.ParseError.Overflow): ov2 = true
+            default: panic("expected Overflow min-1")
+        }
+        assert(ov2)
+
+        // LSP Content-Length header pattern.
+        hdr := "Content-Length: 1024"
+        switch hdr.split_once(":") {
+            case Some(p):
+                switch strings.parse_int(p.after[..].trim()) {
+                    case Ok(n): assert(n == 1024)
+                    case Err(_): panic("expected 1024")
+                }
+            case None: panic("missing colon")
+        }
+    }
+}
+
+fn main() -> Result[void, _] {
+    check_eq(build_owned(), "hello, world!")
+    check_eq(build_fallible()?, "a-b=7")
+    check_eq(build_streamed_interp(), "n=42, tag=ok")
+    finish_in_alloc_none()
+
+    mut empty_b := strings.Builder{}
+    empty_b.reserve(8)
+    assert(empty_b.is_empty())
+    empty_b.write("tmp")
+    empty_b.clear()
+    assert(empty_b.is_empty())
+    check_eq(empty_b.finish(), "")
+
+    parts := ["a", "bb", "ccc"]
+    check_eq(strings.join(parts[..], ", "), "a, bb, ccc")
+    empty_parts := [..]string{}
+    check_eq(strings.join(empty_parts[..], ","), "")
+
+    check_eq(strings.replace("foo bar foo", "foo", "baz"), "baz bar baz")
+    check_eq(strings.replace("aaa", "aa", "b"), "ba")
+    check_eq(strings.replace("ab", "", "-"), "-a-b-")
+    check_eq(strings.replace("", "", "-"), "-")
+
+    check_eq(strings.repeat("ha", 3), "hahaha")
+    check_eq(strings.repeat("x", 0), "")
+    check_eq(strings.repeat("x", -2), "")
+
+    check_parse_int_alloc_free()
+    print("ok")
+    return Ok()
+}

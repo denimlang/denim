@@ -20,6 +20,7 @@ pub use hir::{
 };
 pub use proto_syntax::ast::{AssignOp, BinaryOp, ParamMode, UnaryOp, Visibility};
 pub use proto_syntax::{DiagnosticKind, Span};
+pub use std_lib::StdPkg;
 pub use types::{
     CapKind, ConstId, DistinctId, EnumId, FnId, FnParamType, GlobalId, IntKind, LocalId,
     StdIntrinsic, StructId, Type, TypeOwner,

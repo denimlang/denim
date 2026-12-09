@@ -1,5 +1,3 @@
-//! Translates MIR `CheckFact` obligations into linear goals (`certify-linear.md`).
-
 use proto_mir::{CheckFact, MirModule, MirType, Operand};
 use proto_sema::{BinaryOp, IntKind};
 
@@ -7,25 +5,17 @@ use super::facts::{Affine, FactBank, Ineq, int_kind_bounds_ineqs};
 use super::recipe::{NeProof, Recipe, check_dead, check_ne_proof, check_recipe};
 use super::vars::{BaseVar, PlacePath, Var};
 
-/// Linear proof goal for one `MirStmt::Check`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Goal {
-    /// Every inequality in the list must be met.
     All(Vec<Ineq>),
-    /// One of the listed disjunctive branches must be met (certificate chooses `branch`).
     Any(Vec<Ineq>),
-    /// The program point must be proved unreachable (`0 <= -1`).
     Dead,
 }
 
-/// Certificate payload for one deleted `MirStmt::Check`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckCert {
-    /// Selected disjunct index for `NonZero`, `NotEqual`, or `DivNoOverflow` (`0` otherwise).
     pub branch: usize,
-    /// One recipe per inequality required by the goal (or one contradiction recipe for `Panic`).
     pub recipes: Vec<Recipe>,
-    /// Optional disequality proof for `NonZero` or `NotEqual` goals.
     pub ne_proof: Option<NeProof>,
 }
 
@@ -58,7 +48,6 @@ impl CheckCert {
     }
 }
 
-/// Resolves a MIR operand into an affine expression (`var` or integer/bool constant) using `bank`.
 #[must_use]
 pub fn operand_affine(bank: &FactBank, op: &Operand, mir: &MirModule) -> Option<Affine> {
     match op {
@@ -81,7 +70,6 @@ pub fn operand_affine(bank: &FactBank, op: &Operand, mir: &MirModule) -> Option<
     }
 }
 
-/// Extracts an integer constant from `op`, if it is a compile-time integer constant.
 #[must_use]
 pub fn operand_const_int(op: &Operand, mir: &MirModule) -> Option<i128> {
     match op {
@@ -94,8 +82,6 @@ pub fn operand_const_int(op: &Operand, mir: &MirModule) -> Option<i128> {
     }
 }
 
-/// Builds the linear `Goal` for `fact` at the current state of `bank`.
-/// Returns `None` when the check cannot be expressed in linear arithmetic (stays at runtime).
 #[must_use]
 pub fn check_goal(bank: &FactBank, fact: &CheckFact, mir: &MirModule) -> Option<Goal> {
     match fact {
@@ -210,7 +196,6 @@ fn arith_overflow_goal(
     Some(Goal::All(int_kind_bounds_ineqs(&result, kind)))
 }
 
-/// Verifies that `cert` satisfies `fact` at the current state of `bank`.
 #[must_use]
 pub fn verify_check_cert(
     bank: &FactBank,
@@ -230,8 +215,6 @@ pub fn verify_check_cert(
         };
     }
     let Some(goal) = check_goal(bank, fact, mir) else {
-        // Even an un-expressible check (e.g. non-linear `x * y`) may be discharged if the
-        // current path itself is dead (`0 <= -1`).
         return cert.recipes.len() == 1 && check_dead(bank, &cert.recipes[0]);
     };
     match goal {

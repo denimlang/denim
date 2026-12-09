@@ -16,6 +16,7 @@ const CLANG_SAN_FLAGS: &[&str] = &[
     "-fno-strict-aliasing",
     "-fsanitize=undefined,address",
     "-fno-omit-frame-pointer",
+    "-DPROTO_CHECK_LEAKS",
 ];
 
 const JSMN_PROTO_MAIN: &str = r#"
@@ -287,18 +288,24 @@ fn ports_dir(name: &str) -> PathBuf {
 
 fn run_proto_tests(pk_path: &Path) {
     let proto = env!("CARGO_BIN_EXE_proto");
-    let out = Command::new(proto)
-        .env("PROTO_STRICT_CERTIFY", "1")
-        .args(["test", pk_path.to_str().unwrap()])
-        .output()
-        .expect("run proto test");
-    assert!(
-        out.status.success(),
-        "proto test failed on {}:\nstdout:\n{}\nstderr:\n{}",
-        pk_path.display(),
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
+    for safety_net in [false, true] {
+        let mut cmd = Command::new(proto);
+        cmd.env("PROTO_PROOF_STORE_DIR", "off")
+            .env("PROTO_STRICT_CERTIFY", "1")
+            .args(["test", pk_path.to_str().unwrap()]);
+        if safety_net {
+            cmd.env("PROTO_SAFETY_NET", "1");
+        }
+        let out = cmd.output().expect("run proto test");
+        let mode = if safety_net { "safety-net" } else { "proved" };
+        assert!(
+            out.status.success(),
+            "proto test ({mode}) failed on {}:\nstdout:\n{}\nstderr:\n{}",
+            pk_path.display(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
 }
 
 fn build_and_run_proto_sanitized(
@@ -315,48 +322,64 @@ fn build_and_run_proto_sanitized(
     fs::write(pkg_dir.join("main.pk"), main_pk).expect("write main.pk");
 
     let proto = env!("CARGO_BIN_EXE_proto");
-    let c_path = dir.join(format!("{name}_proto.c"));
-    let dbg_bin = dir.join(format!("{name}_dbg"));
-    let build = Command::new(proto)
-        .env("PROTO_STRICT_CERTIFY", "1")
-        .args([
-            "build",
-            pkg_dir.to_str().unwrap(),
-            "--emit-c",
-            c_path.to_str().unwrap(),
-            "-o",
-            dbg_bin.to_str().unwrap(),
-        ])
-        .output()
-        .expect("proto build --emit-c");
-    assert!(
-        build.status.success(),
-        "proto build failed:\n{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+    let mut proved_stdout = String::new();
+    for safety_net in [false, true] {
+        let suffix = if safety_net { "safety_net" } else { "proved" };
+        let c_path = dir.join(format!("{name}_proto_{suffix}.c"));
+        let dbg_bin = dir.join(format!("{name}_dbg_{suffix}"));
+        let mut cmd = Command::new(proto);
+        cmd.env("PROTO_PROOF_STORE_DIR", "off")
+            .env("PROTO_STRICT_CERTIFY", "1")
+            .args([
+                "build",
+                pkg_dir.to_str().unwrap(),
+                "--emit-c",
+                c_path.to_str().unwrap(),
+                "-o",
+                dbg_bin.to_str().unwrap(),
+            ]);
+        if safety_net {
+            cmd.env("PROTO_SAFETY_NET", "1");
+        }
+        let build = cmd.output().expect("proto build --emit-c");
+        assert!(
+            build.status.success(),
+            "proto build ({suffix}) failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
 
-    let san_bin = dir.join(format!("{name}_proto_san"));
-    let cc = Command::new("clang")
-        .args(CLANG_SAN_FLAGS)
-        .args([c_path.to_str().unwrap(), "-o", san_bin.to_str().unwrap()])
-        .output()
-        .expect("clang proto C");
-    assert!(
-        cc.status.success(),
-        "clang sanitizer build failed:\n{}",
-        String::from_utf8_lossy(&cc.stderr)
-    );
+        let san_bin = dir.join(format!("{name}_proto_san_{suffix}"));
+        let cc = Command::new("clang")
+            .args(CLANG_SAN_FLAGS)
+            .args([c_path.to_str().unwrap(), "-o", san_bin.to_str().unwrap()])
+            .output()
+            .expect("clang proto C");
+        assert!(
+            cc.status.success(),
+            "clang sanitizer build ({suffix}) failed:\n{}",
+            String::from_utf8_lossy(&cc.stderr)
+        );
 
-    let run = Command::new(&san_bin)
-        .output()
-        .expect("run sanitized proto");
-    assert!(
-        run.status.success(),
-        "sanitized proto binary failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
-    String::from_utf8_lossy(&run.stdout).into_owned()
+        let run = Command::new(&san_bin)
+            .output()
+            .expect("run sanitized proto");
+        assert!(
+            run.status.success(),
+            "sanitized proto binary ({suffix}) failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
+        if safety_net {
+            assert_eq!(
+                stdout, proved_stdout,
+                "{name} safety-net output diverged from proved output"
+            );
+        } else {
+            proved_stdout = stdout;
+        }
+    }
+    proved_stdout
 }
 
 fn compile_and_run_c_reference(
@@ -424,5 +447,22 @@ fn port_puff_tests_sanitizers_and_c_parity() {
     let proto_out = build_and_run_proto_sanitized(&pk_path, PUFF_PROTO_MAIN, &dir, "puff");
     let c_out = compile_and_run_c_reference(PUFF_C_REF, &[&puff_c], &puff_dir, &dir, "puff");
     assert_eq!(proto_out, c_out, "puff proto output diverged from puff.c");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn port_puff_masked_tests_sanitizers_and_c_parity() {
+    let puff_dir = ports_dir("puff");
+    let pk_path = puff_dir.join("puff_masked.pk");
+    run_proto_tests(&pk_path);
+
+    let dir = temp_dir("puff_masked");
+    let puff_c = puff_dir.join("puff.c");
+    let proto_out = build_and_run_proto_sanitized(&pk_path, PUFF_PROTO_MAIN, &dir, "puff_masked");
+    let c_out = compile_and_run_c_reference(PUFF_C_REF, &[&puff_c], &puff_dir, &dir, "puff_masked");
+    assert_eq!(
+        proto_out, c_out,
+        "puff_masked proto output diverged from puff.c"
+    );
     let _ = fs::remove_dir_all(&dir);
 }

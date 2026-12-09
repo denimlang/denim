@@ -7,7 +7,7 @@ use std::process::Command;
 
 fn assert_check_rejects(app_dir: &std::path::Path, main_src: &str, expected: &str) {
     fs::write(app_dir.join("main.pk"), main_src).expect("write main.pk");
-    let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check");
@@ -99,7 +99,7 @@ fn main() {
     )
     .expect("write main.pk");
 
-    let run = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run = crate::common::proto_cmd()
         .args(["run", pkg_dir.to_str().unwrap()])
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
@@ -133,7 +133,7 @@ fn m4c_flat_folder_ignores_subdirectories() {
     )
     .expect("write main.pk");
 
-    let check = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let check = crate::common::proto_cmd()
         .args(["check", pkg_dir.to_str().unwrap()])
         .output()
         .expect("proto check");
@@ -178,7 +178,7 @@ fn main() {
     )
     .expect("write b.pk");
 
-    let check = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let check = crate::common::proto_cmd()
         .args(["check", pkg_dir.to_str().unwrap()])
         .output()
         .expect("proto check");
@@ -277,7 +277,7 @@ fn m4c_single_file_without_manifest_still_works() {
     let file = dir.join("solo.pk");
     fs::write(&file, "fn main() {\n    print(\"solo ok\")\n}\n").expect("write solo.pk");
 
-    let run = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run = crate::common::proto_cmd()
         .args(["run", file.to_str().unwrap()])
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
@@ -330,7 +330,7 @@ oom = \"stop\"
     )
     .expect("write main");
 
-    let check_dir = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let check_dir = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check dir");
@@ -345,7 +345,7 @@ oom = \"stop\"
         String::from_utf8_lossy(&check_dir.stdout)
     );
 
-    let check_file = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let check_file = crate::common::proto_cmd()
         .args(["check", app_dir.join("main.pk").to_str().unwrap()])
         .output()
         .expect("proto check main.pk");
@@ -372,7 +372,7 @@ fn m4c_manifest_rejects_unknown_keys_and_missing_dep_path() {
         "[package]\nname = \"app\"\nfoo = 123\n",
     )
     .expect("write bad key");
-    let out1 = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out1 = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check");
@@ -386,7 +386,7 @@ fn m4c_manifest_rejects_unknown_keys_and_missing_dep_path() {
         "[package]\nname = \"app\"\n[deps]\nmissing = { path = \"../does_not_exist\" }\n",
     )
     .expect("write missing dep");
-    let out2 = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out2 = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check");
@@ -421,7 +421,7 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
         "[package]\nname = \"app\"\n\n[deps]\nhelper = { path = \"../helper\", extra = 1 }\n",
     )
     .expect("write unknown key manifest");
-    let out1 = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out1 = crate::common::proto_cmd()
         .args(["check", "."])
         .current_dir(&app_dir)
         .output()
@@ -445,7 +445,7 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
         "[package]\nname = \"app\"\n\n[checks]\nunproved = \"warn\"\n",
     )
     .expect("write bad value manifest");
-    let out2 = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out2 = crate::common::proto_cmd()
         .args(["check", "."])
         .current_dir(&app_dir)
         .output()
@@ -462,7 +462,7 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
         "[package]\nname = \"app\"\n\n[deps]\nhelper = { path = \"../missing\" }\n",
     )
     .expect("write missing path manifest");
-    let out3 = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out3 = crate::common::proto_cmd()
         .args(["check", "."])
         .current_dir(&app_dir)
         .output()
@@ -496,7 +496,7 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\nmid = { path = \"../mid\" }\n",
     )
     .expect("write app manifest");
-    let out4 = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out4 = crate::common::proto_cmd()
         .args(["run", "."])
         .current_dir(&app_dir)
         .output()
@@ -598,7 +598,7 @@ fn main() {
     )
     .expect("write app/main.pk");
 
-    let run = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run = crate::common::proto_cmd()
         .args(["run", app_dir.to_str().unwrap()])
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
@@ -642,7 +642,7 @@ pub fn public_fn() -> int { return secret_fn() }
         "use helper\nfn main() { _ := helper.secret_fn() }\n",
     )
     .expect("write private test");
-    let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check");
@@ -655,7 +655,7 @@ pub fn public_fn() -> int { return secret_fn() }
         "use helper\nfn main() { _ := public_fn() }\n",
     )
     .expect("write unqualified test");
-    let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check");
@@ -672,7 +672,7 @@ pub fn public_fn() -> int { return secret_fn() }
         "fn other() -> int { return helper.public_fn() }\n",
     )
     .expect("write other.pk");
-    let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check");
@@ -682,7 +682,7 @@ pub fn public_fn() -> int { return secret_fn() }
 
     // 4. Unused `use helper` rejected
     fs::write(app_dir.join("main.pk"), "use helper\nfn main() {}\n").expect("write unused");
-    let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check");
@@ -695,7 +695,7 @@ pub fn public_fn() -> int { return secret_fn() }
         "[package]\nname = \"helper\"\n[deps]\napp = { path = \"../app\" }\n",
     )
     .expect("write cyclic helper");
-    let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let out = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check");
@@ -768,7 +768,7 @@ fn main() {
 ",
     )
     .expect("write valid main");
-    let run = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run = crate::common::proto_cmd()
         .args(["run", app_dir.to_str().unwrap()])
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
@@ -849,7 +849,7 @@ fn main() {
     )
     .expect("write app main");
 
-    let denied = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let denied = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check denied");
@@ -865,7 +865,7 @@ fn main() {
         "[package]\nname = \"app\"\n[deps]\nhelper = { path = \"../helper\", allow = [\"fs\"] }\n",
     )
     .expect("write app manifest with allow");
-    let run = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run = crate::common::proto_cmd()
         .args(["run", app_dir.to_str().unwrap()])
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
@@ -919,7 +919,7 @@ fn main() {
 ",
     )
     .expect("write delegation main");
-    let run_del = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run_del = crate::common::proto_cmd()
         .args(["run", app_dir.to_str().unwrap()])
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
@@ -971,7 +971,7 @@ fn m4c_authority_transitive_grant_rejected_unless_parent_holds_kind() {
     .expect("write app main");
 
     // Rejected: mid does not hold `vars` so it cannot pass `vars` to leaf
-    let denied = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let denied = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check denied");
@@ -988,7 +988,7 @@ fn m4c_authority_transitive_grant_rejected_unless_parent_holds_kind() {
         "[package]\nname = \"app\"\n[deps]\nmid = { path = \"../mid\", allow = [\"vars\"] }\n",
     )
     .expect("write allowed app manifest");
-    let ok = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let ok = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check ok");
@@ -1044,7 +1044,7 @@ fn main() {
     .expect("app toml");
     fs::write(app_dir.join("main.pk"), main_src).expect("app main");
 
-    let run = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run = crate::common::proto_cmd()
         .args(["run", app_dir.to_str().unwrap()])
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
@@ -1186,7 +1186,7 @@ fn main() {
     )
     .expect("write main.pk");
 
-    let denied = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let denied = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check denied");
@@ -1223,7 +1223,7 @@ lister = { path = \"../lister\", allow = [\"fs\"] }
     )
     .expect("write package.toml with allow");
 
-    let allowed = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let allowed = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check allowed");

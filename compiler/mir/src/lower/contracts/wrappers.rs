@@ -65,6 +65,7 @@ impl FnBuilder<'_, '_> {
             closure_captures: Vec::new(),
             is_global_init: false,
             test_assert_regions: Vec::new(),
+            entry_assume_regions: Vec::new(),
             span: target_hir.span,
             decl_line: self.line_index.line_of(target_hir.span.start),
         });
@@ -86,6 +87,7 @@ impl FnBuilder<'_, '_> {
             return_type: target_hir.return_type.clone(),
             return_rule: None,
             top_stmt_count: 0,
+            has_loop: false,
             locals: Vec::new(),
             body: HirBlock {
                 stmts: Vec::new(),
@@ -108,6 +110,7 @@ impl FnBuilder<'_, '_> {
         );
         wbuilder.defer_scopes.push(DeferScope {
             cleanups: Vec::new(),
+            depth: 1,
         });
 
         let check_args: Vec<Operand> = wbuilder
@@ -152,6 +155,7 @@ impl FnBuilder<'_, '_> {
             closure_captures: Vec::new(),
             is_global_init: false,
             test_assert_regions: wbuilder.test_assert_regions,
+            entry_assume_regions: wbuilder.entry_assume_regions,
             span: target_hir.span,
             decl_line: wbuilder.line_index.line_of(target_hir.span.start),
         }

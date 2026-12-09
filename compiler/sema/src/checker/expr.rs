@@ -591,7 +591,7 @@ impl<'a> Checker<'a> {
                 span: ident.span,
             };
         }
-        if ident.name == "None" {
+        if ident.name == "None" && self.hidden_builtin_type_decl("None").is_none() {
             if let Some(Type::Option(inner)) = expected.map(Type::peel_alias) {
                 return HirExpr {
                     kind: HirExprKind::OptionNone,
@@ -629,6 +629,47 @@ impl<'a> Checker<'a> {
     }
 
     fn report_non_value_ident(&mut self, ident: &Ident) -> HirExpr {
+        if let Some((kind, decl_span)) = self.hidden_builtin_type_decl(&ident.name) {
+            let err = if kind == "enum" {
+                SemaError::new(
+                    format!("`{}` is an enum type, not a value", ident.name),
+                    ident.span,
+                )
+                .with_fix(format!("pick a variant like `{}.Variant`", ident.name))
+            } else {
+                let fix = if IntKind::from_name(&ident.name).is_some()
+                    || self.type_map.contains_key(&ident.name)
+                {
+                    format!("convert a value with `{}(...)`", ident.name)
+                } else {
+                    format!("create a value with `{}{{...}}`", ident.name)
+                };
+                SemaError::new(
+                    format!("`{}` is a type, not a value", ident.name),
+                    ident.span,
+                )
+                .with_fix(fix)
+            };
+            let err = if ident.name == "None" {
+                Self::annotate_hidden_builtin_type(
+                    err,
+                    &ident.name,
+                    "None",
+                    Some((kind, decl_span)),
+                )
+            } else if Self::is_hidden_builtin_callable(&ident.name) {
+                Self::annotate_hidden_builtin_type(
+                    err,
+                    &ident.name,
+                    &format!("{}(...)", ident.name),
+                    Some((kind, decl_span)),
+                )
+            } else {
+                err
+            };
+            self.errors.push(err);
+            return hir_error(ident.span);
+        }
         if matches!(ident.name.as_str(), "Some" | "Ok" | "Err") {
             let fix = if ident.name == "Ok" {
                 "write `Ok(value)` or `Ok()`".to_string()
@@ -664,23 +705,8 @@ impl<'a> Checker<'a> {
             );
             return hir_error(ident.span);
         }
-        if self.enum_map.contains_key(&ident.name) {
-            self.errors.push(
-                SemaError::new(
-                    format!("`{}` is an enum type, not a value", ident.name),
-                    ident.span,
-                )
-                .with_fix(format!("pick a variant like `{}.Variant`", ident.name)),
-            );
-            return hir_error(ident.span);
-        }
-        if self.struct_map.contains_key(&ident.name)
-            || self.type_map.contains_key(&ident.name)
-            || is_builtin_type_name(&ident.name)
-        {
-            let fix = if IntKind::from_name(&ident.name).is_some()
-                || self.type_map.contains_key(&ident.name)
-            {
+        if is_builtin_type_name(&ident.name) {
+            let fix = if IntKind::from_name(&ident.name).is_some() {
                 format!("convert a value with `{}(...)`", ident.name)
             } else {
                 format!("create a value with `{}{{...}}`", ident.name)

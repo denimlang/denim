@@ -1,0 +1,15 @@
+// spec: TYP-09, EXP-14
+// error-line: 10
+// error-contains: the parameter is dropped when the function returns
+// error-contains: return the list itself or a copy
+struct Wrap {
+    xs: [..]int
+}
+
+fn bad(own w: Wrap) -> []int {
+    return w.xs[..]
+}
+
+fn main() {
+    _ := bad(Wrap{ xs: list(1, 2, 3) })
+}

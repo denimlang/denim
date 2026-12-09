@@ -8,7 +8,7 @@ use proto_mir::{
 };
 
 use crate::check::{OperandVal, eval_operand};
-use crate::domain::{AbsState, BoolFacts, CoreState, FnEnv, Interval};
+use crate::domain::{AbsState, BoolFacts, CoreState, ExprDef, FnEnv, Interval};
 
 pub(super) fn compute_bool_facts(
     core: &CoreState,
@@ -89,9 +89,58 @@ pub(super) fn compute_bool_facts(
                     _ => None,
                 }
             }
+            MirType::Bool if matches!(op, BinaryOp::And | BinaryOp::Or) => {
+                let bf_a = eval_bool_operand(core, bools, lhs)?;
+                let bf_b = eval_bool_operand(core, bools, rhs)?;
+                Some(combine_bool_facts(*op, &bf_a, &bf_b, env))
+            }
             _ => None,
         },
         _ => None,
+    }
+}
+
+fn eval_bool_operand(
+    core: &CoreState,
+    bools: &BTreeMap<MirLocalId, BoolFacts>,
+    op: &Operand,
+) -> Option<BoolFacts> {
+    match op {
+        Operand::ConstBool(b) => Some(BoolFacts::from_const(*b, core)),
+        Operand::Copy(p) | Operand::Move(p)
+            if p.projections.is_empty()
+                && let PlaceBase::Local(id) = p.base =>
+        {
+            bools.get(&id).cloned()
+        }
+        _ => None,
+    }
+}
+
+fn combine_bool_facts(op: BinaryOp, a: &BoolFacts, b: &BoolFacts, env: &FnEnv<'_>) -> BoolFacts {
+    let meet_opt = |x: &Option<CoreState>, y: &Option<CoreState>| -> Option<CoreState> {
+        let mut c = x.clone()?;
+        let yc = y.as_ref()?;
+        c.meet_with(yc, env).then_some(c)
+    };
+    let join_opt = |x: &Option<CoreState>, y: &Option<CoreState>| -> Option<CoreState> {
+        match (x, y) {
+            (Some(cx), Some(cy)) => Some(cx.join(cy, env)),
+            (Some(cx), None) => Some(cx.clone()),
+            (None, Some(cy)) => Some(cy.clone()),
+            (None, None) => None,
+        }
+    };
+    match op {
+        BinaryOp::And => BoolFacts {
+            if_true: meet_opt(&a.if_true, &b.if_true),
+            if_false: join_opt(&a.if_false, &b.if_false),
+        },
+        BinaryOp::Or => BoolFacts {
+            if_true: join_opt(&a.if_true, &b.if_true),
+            if_false: meet_opt(&a.if_false, &b.if_false),
+        },
+        _ => unreachable!(),
     }
 }
 
@@ -190,7 +239,75 @@ fn refine_le(
     if ok && let (Some(sa), Some(sb)) = (&a.sym, &b.sym) {
         ok &= core.add_diff(sa.clone(), sb.clone(), offset, env);
     }
+    if ok
+        && let Some(sa) = &a.sym
+        && let Some(ExprDef::Sub(x, y)) = core.expr_defs.get(sa).cloned()
+    {
+        if let Some(bh) = b.iv.hi
+            && let Some(bound) = bh.checked_add(offset)
+        {
+            ok &= core.add_diff(x.clone(), y.clone(), bound, env);
+        }
+        if ok
+            && let Some(sb) = &b.sym
+            && let Some(yh) = core.interval_of(&y, env).hi
+            && let Some(bound) = yh.checked_add(offset)
+        {
+            ok &= core.add_diff(x, sb.clone(), bound, env);
+        }
+    }
+    if ok
+        && let Some(sb) = &b.sym
+        && let Some(ExprDef::Sub(x, y)) = core.expr_defs.get(sb).cloned()
+    {
+        if let Some(al) = a.iv.lo
+            && let Some(bound) = offset.checked_sub(al)
+        {
+            ok &= core.add_diff(y.clone(), x.clone(), bound, env);
+        }
+        if ok
+            && let Some(sa) = &a.sym
+            && let Some(yl) = core.interval_of(&y, env).lo
+            && let Some(bound) = offset.checked_sub(yl)
+        {
+            ok &= core.add_diff(sa.clone(), x.clone(), bound, env);
+        }
+        if ok && let Some(sa) = &a.sym {
+            let ca = resolve_non_temp_alias(core, sa, env);
+            let cy = resolve_non_temp_alias(core, &y, env);
+            let cx = resolve_non_temp_alias(core, &x, env);
+            core.add_sum_bound(ca, cy, cx, offset);
+        }
+    }
+    if ok {
+        ok &= core.derive_from_lin_bounds(env);
+    }
     ok
+}
+
+pub(super) fn resolve_non_temp_alias(
+    core: &CoreState,
+    sym: &crate::domain::Sym,
+    env: &FnEnv<'_>,
+) -> crate::domain::Sym {
+    let is_temp = sym
+        .base_local_id()
+        .is_some_and(|lid| env.func.locals[lid.0].is_temp);
+    if !is_temp {
+        return sym.clone();
+    }
+    for ((u, v), &d) in &core.diffs {
+        if d == 0
+            && u == sym
+            && !v
+                .base_local_id()
+                .is_some_and(|lid| env.func.locals[lid.0].is_temp)
+            && core.diffs.get(&(v.clone(), u.clone())) == Some(&0)
+        {
+            return v.clone();
+        }
+    }
+    sym.clone()
 }
 
 pub(super) fn transfer_terminator(

@@ -34,6 +34,10 @@ impl<'a> Checker<'a> {
         let scrut_ty = scrutinee.ty.clone();
         let scrutinee_is_mut =
             !scrut_ty.is_error() && self.check_place_mutability(&scrutinee, ctx).is_ok();
+        let mut_reaches_view = matches!(
+            self.peel_distinct(&scrut_ty),
+            Type::Option(inner) if matches!(self.peel_distinct(inner), Type::View(_))
+        ) && self.expr_is_writable_view_source(&scrutinee, ctx);
 
         let switchable = matches!(
             self.peel_distinct(&scrut_ty),
@@ -77,6 +81,7 @@ impl<'a> Checker<'a> {
                     pats,
                     switchable,
                     scrutinee_is_mut,
+                    mut_reaches_view,
                     &scrut_ty,
                     &mut state,
                     ctx,
@@ -158,11 +163,13 @@ impl<'a> Checker<'a> {
         vec![HirPattern::Wildcard]
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_switch_pattern_list(
         &mut self,
         pats: &[Pattern],
         switchable: bool,
         scrutinee_is_mut: bool,
+        mut_reaches_view: bool,
         scrut_ty: &Type,
         state: &mut SwitchCheckState,
         ctx: &mut FnContext,
@@ -181,6 +188,16 @@ impl<'a> Checker<'a> {
                             ctx.locals[lid].mutable = true;
                             ctx.locals[lid].mode = ParamMode::Mut;
                             ctx.local_origins[lid] = LocalOrigin::ForMut;
+                            if !mut_reaches_view
+                                && crate::hir::is_view_type(
+                                    &ctx.locals[lid].ty,
+                                    &self.struct_defs,
+                                    &self.enum_defs,
+                                    &self.distinct_defs,
+                                )
+                            {
+                                ctx.readonly_view_locals.insert(LocalId(lid));
+                            }
                         }
                     }
                     if pats.len() > 1 {

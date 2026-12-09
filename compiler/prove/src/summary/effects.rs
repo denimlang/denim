@@ -37,7 +37,6 @@ pub fn find_mutated_value_params(func: &MirFn, env: &FnEnv<'_>) -> BTreeSet<MirL
                 | MirStmt::Print { .. }
                 | MirStmt::AtomicStore { .. }
                 | MirStmt::LockSet { .. }
-                | MirStmt::RefCow { .. }
                 | MirStmt::LoanStart { .. }
                 | MirStmt::LoanEnd(_)
                 | MirStmt::LiveEnd { .. }
@@ -201,6 +200,11 @@ pub(super) fn compute_mut_writes(
             match stmt {
                 MirStmt::Assign { place, rvalue, .. } => {
                     record_deref_place_write(&mut effects, place, &param_index_of, module);
+                    if let Rvalue::RefMakeMut { place: rp, .. }
+                    | Rvalue::RefTryMakeMut { place: rp, .. } = rvalue.as_ref()
+                    {
+                        record_deref_place_write(&mut effects, rp, &param_index_of, module);
+                    }
                     // Conservatively mark a `mut` param `Full` if its pointer escapes into a local.
                     if let Rvalue::Use(op) = rvalue.as_ref() {
                         match op {
@@ -256,7 +260,6 @@ pub(super) fn compute_mut_writes(
                 | MirStmt::Print { .. }
                 | MirStmt::AtomicStore { .. }
                 | MirStmt::LockSet { .. }
-                | MirStmt::RefCow { .. }
                 | MirStmt::LoanStart { .. }
                 | MirStmt::LoanEnd(_)
                 | MirStmt::LiveEnd { .. }

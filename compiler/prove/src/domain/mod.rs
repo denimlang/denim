@@ -231,6 +231,9 @@ pub struct FnEnv<'a> {
     pub func: &'a MirFn,
     /// Locals whose address is ever taken via `Operand::AddrOf(PlaceBase::Local(id))`.
     pub addr_taken_locals: HashSet<MirLocalId>,
+    /// Pointer-typed `mut` function parameters that are never reassigned as locals.
+    /// Such an incoming caller pointer can never point to a local variable of this function.
+    pub param_ptrs: HashSet<MirLocalId>,
     /// Number of locals with `MirType::Ptr(_)` in this function.
     pub ptr_local_count: usize,
     /// For each local holding a `mut fn` value: `Some(places)` lists the exact outer places

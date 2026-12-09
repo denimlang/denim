@@ -341,7 +341,7 @@ fn decided_but_unbuilt_syntax_reports_clear_milestone_messages() {
         let src = format!("fn f() {{\n    x := {lit}\n}}\n");
         let err = parse_single_error_rendered(&src);
         assert!(
-            err.contains("float literals are not built yet (M6, TYP-21)"),
+            err.contains("float literals are not built yet (M7, TYP-21)"),
             "expected float error for `{lit}`:\n{err}"
         );
     }

@@ -1,0 +1,8 @@
+// spec: TYP-09, EXP-14
+// error-line: 6
+// error-contains: the parameter is dropped when the function returns
+// error-contains: return the list itself or a copy
+fn main() {
+    f := (own xs: [..]int) => xs[..]
+    _ := f(list(1, 2, 3))
+}

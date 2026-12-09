@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use proto_pkg::{
     AllowCap, Manifest, ManifestError, find_quoted_str, format_dep_line, hash_package_content,
 };
-use proto_sema::{AllowedCaps, PackageInput};
+use proto_sema::{AllowedCaps, PackageInput, StdPkg};
 use proto_syntax::ast::SourceFile;
 use proto_syntax::{SourceMap, Span, SyntaxError};
 
@@ -46,9 +46,18 @@ pub(crate) struct LoadedTarget {
     pub manifest: Option<Manifest>,
     pub cache_fingerprint: String,
     pub source_map: SourceMap,
+    pub user_file_count: usize,
+    pub std_offsets: Vec<(StdPkg, usize)>,
     pub packages: Vec<PackageInput>,
     pub lock_meta: Vec<LockPkgMeta>,
     pub parse_errors: Vec<SyntaxError>,
+}
+
+fn append_std_files(source_map: &mut SourceMap) -> Vec<(StdPkg, usize)> {
+    StdPkg::ALL
+        .into_iter()
+        .map(|pkg| (pkg, source_map.push_file(pkg.file_name(), pkg.source())))
+        .collect()
 }
 
 /// Lexically normalizes `path` for diagnostics: strips `./`, resolves `a/..` pairs,
@@ -221,7 +230,8 @@ fn load_single_file_from_source(path: &Path, file_label: String, source: String)
         .map_or_else(|| file_label.clone(), ToString::to_string);
     let parsed = proto_syntax::parse_with_offset(&source, 0);
     let cache_fingerprint = source.clone();
-    let source_map = SourceMap::single(file_label.clone(), source);
+    let mut source_map = SourceMap::single(file_label.clone(), source);
+    let std_offsets = append_std_files(&mut source_map);
     let pkg = PackageInput {
         name: None,
         is_root: true,
@@ -241,6 +251,8 @@ fn load_single_file_from_source(path: &Path, file_label: String, source: String)
         manifest: None,
         cache_fingerprint,
         source_map,
+        user_file_count: 1,
+        std_offsets,
         packages: vec![pkg],
         lock_meta: Vec::new(),
         parse_errors: parsed.errors,
@@ -566,8 +578,9 @@ fn load_workspace_from_dir(
     let mut loader = WorkspaceLoader::new(short_mode, stdin_override);
     let root_name = loader.load_pkg(dir, true, include_test_deps, AllowedCaps::all(), None)?;
 
-    let source_map = SourceMap::from_files(loader.all_files);
-    let mut ast_files: Vec<SourceFile> = Vec::with_capacity(source_map.entries().len());
+    let mut source_map = SourceMap::from_files(loader.all_files);
+    let user_file_count = source_map.entries().len();
+    let mut ast_files: Vec<SourceFile> = Vec::with_capacity(user_file_count);
     let mut parse_errors = Vec::new();
     for entry in source_map.entries() {
         let parsed = proto_syntax::parse_with_offset(source_map.slice_entry(entry), entry.start);
@@ -609,6 +622,7 @@ fn load_workspace_from_dir(
         fingerprint.push('\0');
     }
     fingerprint.push_str(source_map.combined());
+    let std_offsets = append_std_files(&mut source_map);
 
     Ok(LoadedTarget {
         display_name: root_name,
@@ -617,6 +631,8 @@ fn load_workspace_from_dir(
         manifest: loader.root_manifest,
         cache_fingerprint: fingerprint,
         source_map,
+        user_file_count,
+        std_offsets,
         packages,
         lock_meta,
         parse_errors,

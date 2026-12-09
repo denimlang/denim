@@ -10,6 +10,7 @@
 //! - `tests/reject/*.pk`:
 //!   - `// error-line: <1-based line>` (line of the first diagnostic, lowest `span.start`)
 //!   - `// error-contains: <substring>` (substring expected in the rendered first diagnostic)
+//! - Set `PROTO_CORPUS=<text>` to run only corpus files whose filename contains `<text>`.
 
 mod common;
 
@@ -125,6 +126,31 @@ fn collect_pk_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     }
     files.sort();
     Ok(files)
+}
+
+fn corpus_filter() -> Option<String> {
+    std::env::var("PROTO_CORPUS")
+        .ok()
+        .filter(|value| !value.is_empty())
+}
+
+fn filter_pk_files(files: Vec<PathBuf>, filter: Option<&str>) -> Vec<PathBuf> {
+    let Some(needle) = filter else {
+        return files;
+    };
+    files
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains(needle))
+        })
+        .collect()
+}
+
+fn collect_filtered_pk_files(subdir: &str, filter: Option<&str>) -> Result<Vec<PathBuf>, String> {
+    let dir = corpus_dir(subdir);
+    Ok(filter_pk_files(collect_pk_files(&dir)?, filter))
 }
 
 fn byte_offset_to_line(source: &str, byte_offset: usize) -> usize {
@@ -306,8 +332,10 @@ fn parse_reject_case(path: PathBuf) -> Result<RejectCase, String> {
     })
 }
 
-/// Compiles a `.pk` source through sema -> MIR -> check -> prove -> lower -> C11 emission,
-/// returning `(unproved_c, proved_c, reachable_proof_counts)`.
+/// Compiles a `.pk` source through sema -> MIR -> check -> prove -> certify -> lower -> C11,
+/// returning `(safety_net_c, proved_c, reachable_proof_counts)`.
+/// `safety_net_c` keeps all proved checks AND all `EntryAssume` checks (`elems.rs`, `forall.rs`,
+/// `structs.rs`, parameter/requirement entries) as runtime asserts (`C9`).
 fn compile_to_c_pair(
     file_name: &str,
     source: &str,
@@ -327,14 +355,6 @@ fn compile_to_c_pair(
             proto_check::render_errors(file_name, source, &check_errors)
         ));
     }
-    let mut mir_unproved = mir.clone();
-    proto_lower::lower_module(
-        &mut mir_unproved,
-        proto_lower::LowerOptions {
-            is_test_build: false,
-        },
-    );
-    let c_unproved = proto_cgen::emit_c(&mir_unproved);
     let (mut summary, cert) = proto_prove::prove_module_with_cert(&mut mir);
     let cert_report = proto_certify::certify_module(&mut mir, &cert);
     if cert_report.rejected_checks > 0 {
@@ -344,12 +364,10 @@ fn compile_to_c_pair(
         ));
     }
     summary.sync_certified(&mir);
-    let ghost_errors = proto_lower::check_alloc_none_ghosts(
-        &mir,
-        proto_lower::LowerOptions {
-            is_test_build: false,
-        },
-    );
+    let opts = proto_lower::LowerOptions {
+        is_test_build: false,
+    };
+    let ghost_errors = proto_lower::check_alloc_none_ghosts(&mir, opts);
     if !ghost_errors.is_empty() {
         return Err(format!(
             "post-prove check failed for `{file_name}`:\n{}",
@@ -357,14 +375,12 @@ fn compile_to_c_pair(
         ));
     }
     let counts = summary.reachable_counts(&mir);
-    proto_lower::lower_module(
-        &mut mir,
-        proto_lower::LowerOptions {
-            is_test_build: false,
-        },
-    );
+    let mut mir_safety_net = mir.clone();
+    proto_lower::lower_module_safety_net(&mut mir_safety_net, opts);
+    let c_safety_net = proto_cgen::emit_c(&mir_safety_net);
+    proto_lower::lower_module(&mut mir, opts);
     let c_proved = proto_cgen::emit_c(&mir);
-    Ok((c_unproved, c_proved, counts))
+    Ok((c_safety_net, c_proved, counts))
 }
 
 /// Compiles emitted C11 source with clang + ASan/UBSan in an isolated temp dir and executes it.
@@ -473,15 +489,17 @@ fn run_single_case(case: &RunCase, tag_suffix: &str, c_source: &str) -> Result<O
     }
 }
 
-/// Soundness gate: runs a test case with the Layer 1 prover OFF and ON and verifies identical behavior.
+/// Soundness gate + safety net: runs a test case with proved checks and `EntryAssume` checks kept
+/// as runtime asserts (`safety-net`) and with certified checks deleted (`prover-on`), verifying
+/// identical behavior and zero firing asserts.
 fn run_soundness_gate(case: &RunCase) -> Result<proto_prove::ProofCounts, String> {
-    let (c_unproved, c_proved, counts) = compile_to_c_pair(&case.file_name, &case.source)?;
-    let out_off = run_single_case(case, "prover-off", &c_unproved)?;
-    if c_proved != c_unproved {
+    let (c_safety_net, c_proved, counts) = compile_to_c_pair(&case.file_name, &case.source)?;
+    let out_off = run_single_case(case, "safety-net", &c_safety_net)?;
+    if c_proved != c_safety_net {
         let out_on = run_single_case(case, "prover-on", &c_proved)?;
         if out_off.status.success() != out_on.status.success() {
             return Err(format!(
-                "{}: SOUNDNESS VIOLATION: prover-off exit {:?} != prover-on exit {:?}",
+                "{}: SOUNDNESS VIOLATION: safety-net exit {:?} != prover-on exit {:?}",
                 case.file_name,
                 out_off.status.code(),
                 out_on.status.code()
@@ -489,7 +507,7 @@ fn run_soundness_gate(case: &RunCase) -> Result<proto_prove::ProofCounts, String
         }
         if out_off.stdout != out_on.stdout {
             return Err(format!(
-                "{}: SOUNDNESS VIOLATION: prover-off stdout != prover-on stdout\noff: {:?}\non:  {:?}",
+                "{}: SOUNDNESS VIOLATION: safety-net stdout != prover-on stdout\nsafety-net: {:?}\nprover-on:  {:?}",
                 case.file_name,
                 String::from_utf8_lossy(&out_off.stdout),
                 String::from_utf8_lossy(&out_on.stdout)
@@ -497,7 +515,7 @@ fn run_soundness_gate(case: &RunCase) -> Result<proto_prove::ProofCounts, String
         }
         if !out_off.status.success() && out_off.stderr != out_on.stderr {
             return Err(format!(
-                "{}: SOUNDNESS VIOLATION: trap stderr differed between prover-off and prover-on\noff: {}\non:  {}",
+                "{}: SOUNDNESS VIOLATION: trap stderr differed between safety-net and prover-on\nsafety-net: {}\nprover-on:  {}",
                 case.file_name,
                 String::from_utf8_lossy(&out_off.stderr),
                 String::from_utf8_lossy(&out_on.stderr)
@@ -527,6 +545,7 @@ fn find_post_check_reject_error(
         .min_by_key(|e| e.span.start)
     {
         let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+            .env("PROTO_PROOF_STORE_DIR", "off")
             .args(["check", case.path.to_str().expect("utf8 path")])
             .output()
             .expect("run proto check on contract reject test");
@@ -590,13 +609,29 @@ fn check_single_reject_case(case: &RejectCase) -> Result<(), String> {
                 .iter()
                 .min_by_key(|e| e.span.start)
                 .expect("check_errors is non-empty");
-            (
-                byte_offset_to_line(&case.source, first_err.span.start),
+            let rendered = if first_err.check_fix.is_some() {
+                let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+                    .env("PROTO_PROOF_STORE_DIR", "off")
+                    .args(["check", case.path.to_str().expect("utf8 path")])
+                    .output()
+                    .expect("run proto check on arena reject test");
+                if out.status.success() {
+                    return Err(format!(
+                        "{}: expected proto check to fail on arena error",
+                        case.file_name
+                    ));
+                }
+                String::from_utf8_lossy(&out.stderr).into_owned()
+            } else {
                 proto_check::render_errors(
                     &case.file_name,
                     &case.source,
                     std::slice::from_ref(first_err),
-                ),
+                )
+            };
+            (
+                byte_offset_to_line(&case.source, first_err.span.start),
+                rendered,
             )
         } else {
             find_post_check_reject_error(case, &mut mir)?
@@ -625,13 +660,19 @@ fn check_single_reject_case(case: &RejectCase) -> Result<(), String> {
 #[test]
 fn corpus_run_tests() {
     let dir = corpus_dir("run");
-    let files = collect_pk_files(&dir).expect("collect tests/run/*.pk");
-    assert!(
-        files.len() >= MIN_RUN_TESTS,
-        "expected at least {MIN_RUN_TESTS} run tests in `{}`, found {}",
-        dir.display(),
-        files.len()
+    let filter = corpus_filter();
+    let files = filter_pk_files(
+        collect_pk_files(&dir).expect("collect tests/run/*.pk"),
+        filter.as_deref(),
     );
+    if filter.is_none() {
+        assert!(
+            files.len() >= MIN_RUN_TESTS,
+            "expected at least {MIN_RUN_TESTS} run tests in `{}`, found {}",
+            dir.display(),
+            files.len()
+        );
+    }
 
     let cases: Vec<RunCase> = files
         .into_iter()
@@ -701,13 +742,19 @@ fn corpus_run_tests() {
 #[test]
 fn corpus_reject_tests() {
     let dir = corpus_dir("reject");
-    let files = collect_pk_files(&dir).expect("collect tests/reject/*.pk");
-    assert!(
-        files.len() >= MIN_REJECT_TESTS,
-        "expected at least {MIN_REJECT_TESTS} reject tests in `{}`, found {}",
-        dir.display(),
-        files.len()
+    let filter = corpus_filter();
+    let files = filter_pk_files(
+        collect_pk_files(&dir).expect("collect tests/reject/*.pk"),
+        filter.as_deref(),
     );
+    if filter.is_none() {
+        assert!(
+            files.len() >= MIN_REJECT_TESTS,
+            "expected at least {MIN_REJECT_TESTS} reject tests in `{}`, found {}",
+            dir.display(),
+            files.len()
+        );
+    }
 
     let mut failures = Vec::new();
     for path in &files {
@@ -776,13 +823,16 @@ fn contains_compiler_made_name(text: &str) -> Option<&'static str> {
 
 #[test]
 fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
+    let filter = corpus_filter();
     let mut violations = Vec::new();
 
     // 1. Check every `proto report` and `proto report --short` output across `tests/run/*.pk`.
-    let run_files = collect_pk_files(&corpus_dir("run")).expect("collect tests/run/*.pk");
+    let run_files =
+        collect_filtered_pk_files("run", filter.as_deref()).expect("collect tests/run/*.pk");
     for path in &run_files {
         for report_args in [&["report"][..], &["report", "--short"][..]] {
             let out = Command::new(env!("CARGO_BIN_EXE_proto"))
+                .env("PROTO_PROOF_STORE_DIR", "off")
                 .args(report_args)
                 .arg(path)
                 .output()
@@ -803,7 +853,8 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
     }
 
     // 2. Check every error message across `tests/reject/*.pk`.
-    let reject_files = collect_pk_files(&corpus_dir("reject")).expect("collect tests/reject/*.pk");
+    let reject_files =
+        collect_filtered_pk_files("reject", filter.as_deref()).expect("collect tests/reject/*.pk");
     for path in &reject_files {
         let source = fs::read_to_string(path).expect("read reject file");
         let file_name = path
@@ -906,4 +957,28 @@ fn corpus_spec_tags_parse_and_format_failure_output() {
 
     let untagged = format_failure_with_spec_tags(&[], "10_demo.pk: failed".to_string());
     assert_eq!(untagged, "10_demo.pk: failed");
+}
+
+#[test]
+fn corpus_filter_matches_file_names_only() {
+    let paths = vec![
+        PathBuf::from("tests/run/220_const_args.pk"),
+        PathBuf::from("tests/run/221_k3b_convert.pk"),
+        PathBuf::from("tests/reject/332_const_table.pk"),
+    ];
+
+    assert_eq!(filter_pk_files(paths.clone(), None), paths);
+    assert_eq!(
+        filter_pk_files(paths.clone(), Some("k3b")),
+        vec![PathBuf::from("tests/run/221_k3b_convert.pk")]
+    );
+    assert_eq!(
+        filter_pk_files(paths.clone(), Some("const")),
+        vec![
+            PathBuf::from("tests/run/220_const_args.pk"),
+            PathBuf::from("tests/reject/332_const_table.pk"),
+        ]
+    );
+    // Parent directory names must not match.
+    assert!(filter_pk_files(paths, Some("tests/run")).is_empty());
 }

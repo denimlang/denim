@@ -1,0 +1,277 @@
+use std.utf8
+
+fn core_bytes(s: []u8) -> []u8 {
+    return s
+}
+
+fn is_ascii_ws(b: u8) -> bool {
+    return b == 32 || b == 9 || b == 10 || b == 13
+}
+
+pub struct SplitOnce {
+    pub before: string
+    pub after: string
+}
+
+pub struct Split {
+    rest: string
+    sep: string
+    done: bool
+}
+
+impl Split {
+    fn start(self) -> Split {
+        return Split{ rest: self.rest[..], sep: self.sep[..], done: self.done }
+    }
+
+    fn next(mut self) -> Option[string] {
+        if self.done {
+            return None
+        }
+        if self.sep.len == 0 {
+            if self.rest.len == 0 {
+                self.done = true
+                return None
+            }
+            piece := self.rest[0..1]
+            self.rest = self.rest[1..self.rest.len]
+            if self.rest.len == 0 {
+                self.done = true
+            }
+            return Some(piece)
+        }
+        switch self.rest[..].index_of(self.sep[..]) {
+            case Some(i):
+                if i >= 0 && i + self.sep.len <= self.rest.len {
+                    piece := self.rest[0..i]
+                    self.rest = self.rest[i + self.sep.len..self.rest.len]
+                    return Some(piece)
+                }
+                self.done = true
+                return None
+            case None:
+                piece := self.rest[..]
+                self.rest = self.rest[self.rest.len..self.rest.len]
+                self.done = true
+                return Some(piece)
+        }
+    }
+
+    pub fn list(self) -> [..]string {
+        mut out := [..]string{}
+        mut cur := self.start()
+        for {
+            switch cur.next() {
+                case Some(item):
+                    out.push(item[..])
+                case None:
+                    break
+            }
+        }
+        return out
+    }
+
+    pub fn try_list(self) -> Result[[..]string, AllocError] {
+        mut out := [..]string{}
+        mut cur := self.start()
+        for {
+            switch cur.next() {
+                case Some(item):
+                    out.try_push(item[..])?
+                case None:
+                    break
+            }
+        }
+        return Ok(out)
+    }
+}
+
+pub struct Lines {
+    rest: string
+}
+
+impl Lines {
+    fn start(self) -> Lines {
+        return Lines{ rest: self.rest[..] }
+    }
+
+    fn next(mut self) -> Option[string] {
+        n := self.rest.len
+        if n == 0 {
+            return None
+        }
+        b := core_bytes(self.rest[..])
+        mut i := 0
+        for i < b.len && i < n && b[i] != 10 {
+            i += 1
+        }
+        if i < b.len && i < n {
+            mut end := i
+            if i > 0 && b[i - 1] == 13 {
+                end = i - 1
+            }
+            line := self.rest[0..end]
+            self.rest = self.rest[i + 1..n]
+            return Some(line)
+        }
+        line := self.rest[..]
+        self.rest = self.rest[n..n]
+        return Some(line)
+    }
+
+    pub fn list(self) -> [..]string {
+        mut out := [..]string{}
+        mut cur := self.start()
+        for {
+            switch cur.next() {
+                case Some(item):
+                    out.push(item[..])
+                case None:
+                    break
+            }
+        }
+        return out
+    }
+
+    pub fn try_list(self) -> Result[[..]string, AllocError] {
+        mut out := [..]string{}
+        mut cur := self.start()
+        for {
+            switch cur.next() {
+                case Some(item):
+                    out.try_push(item[..])?
+                case None:
+                    break
+            }
+        }
+        return Ok(out)
+    }
+}
+
+impl string {
+    pub fn is_empty(self) -> bool {
+        return self.len == 0
+    }
+
+    pub fn starts_with(self, pre: string) -> bool {
+        if pre.len > self.len {
+            return false
+        }
+        return self[0..pre.len] == pre
+    }
+
+    pub fn ends_with(self, suf: string) -> bool {
+        if suf.len > self.len {
+            return false
+        }
+        return self[self.len - suf.len..self.len] == suf
+    }
+
+    pub fn index_of(self, sub: string) -> Option[int] {
+        if sub.len == 0 {
+            return Some(0)
+        }
+        if sub.len > self.len {
+            return None
+        }
+        limit := self.len - sub.len
+        mut i := 0
+        for i <= limit {
+            if self[i..i + sub.len] == sub {
+                return Some(i)
+            }
+            i += 1
+        }
+        return None
+    }
+
+    pub fn last_index_of(self, sub: string) -> Option[int] {
+        if sub.len == 0 {
+            return Some(self.len)
+        }
+        if sub.len > self.len {
+            return None
+        }
+        mut i := self.len - sub.len
+        for i >= 0 {
+            if self[i..i + sub.len] == sub {
+                return Some(i)
+            }
+            if i == 0 {
+                return None
+            }
+            i -= 1
+        }
+        return None
+    }
+
+    pub fn contains(self, sub: string) -> bool {
+        switch self.index_of(sub) {
+            case Some(_):
+                return true
+            case None:
+                return false
+        }
+    }
+
+    pub fn trim(self) -> string {
+        b := core_bytes(self)
+        mut lo := 0
+        mut hi := b.len
+        for lo < hi && is_ascii_ws(b[lo]) {
+            lo += 1
+        }
+        for hi > lo && is_ascii_ws(b[hi - 1]) {
+            hi -= 1
+        }
+        return self[lo..hi]
+    }
+
+    pub fn trim_prefix(self, pre: string) -> string {
+        if pre.len <= self.len && self[0..pre.len] == pre {
+            return self[pre.len..self.len]
+        }
+        return self[..]
+    }
+
+    pub fn trim_suffix(self, suf: string) -> string {
+        if suf.len <= self.len && self[self.len - suf.len..self.len] == suf {
+            return self[0..self.len - suf.len]
+        }
+        return self[..]
+    }
+
+    pub fn split_once(self, sep: string) -> Option[SplitOnce] {
+        switch self.index_of(sep) {
+            case Some(i):
+                if i >= 0 && i + sep.len <= self.len {
+                    return Some(SplitOnce{
+                        before: self[0..i],
+                        after: self[i + sep.len..self.len],
+                    })
+                }
+                return None
+            case None:
+                return None
+        }
+    }
+
+    pub fn split(self, sep: string) -> Split {
+        return Split{ rest: self[..], sep: sep[..], done: false }
+    }
+
+    pub fn lines(self) -> Lines {
+        return Lines{ rest: self[..] }
+    }
+}
+
+impl []u8 {
+    pub fn raw_str(self) -> string {
+        return __rt_bytes_to_str(self)
+    }
+
+    pub fn utf8(self) -> Result[string, utf8.Error] {
+        utf8.validate(self)?
+        return Ok(__rt_bytes_to_str(self))
+    }
+}

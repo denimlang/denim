@@ -1,15 +1,14 @@
 //! Contract rules in types and asserts (`CNT-*`): element, struct, loop and tagged-return rules, checked under sanitizers.
 
-use crate::common::{build_emit_and_run_san, temp_dir};
+use crate::common::{CLANG_SAN_FLAGS, build_emit_and_run_san, proto_cmd, temp_dir};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn compile_with_sanitizers(src: &Path, dir: &Path, name: &str) -> (PathBuf, String) {
-    let proto = env!("CARGO_BIN_EXE_proto");
     let c_path = dir.join(format!("{name}.c"));
     let dbg_bin = dir.join(format!("{name}_dbg"));
-    let build = Command::new(proto)
+    let build = proto_cmd()
         .args([
             "build",
             src.to_str().unwrap(),
@@ -29,19 +28,8 @@ fn compile_with_sanitizers(src: &Path, dir: &Path, name: &str) -> (PathBuf, Stri
 
     let san_bin = dir.join(format!("{name}_san"));
     let cc = Command::new("clang")
-        .args([
-            "-std=c11",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-pedantic",
-            "-fno-strict-aliasing",
-            "-fsanitize=undefined,address",
-            "-fno-omit-frame-pointer",
-            c_path.to_str().unwrap(),
-            "-o",
-            san_bin.to_str().unwrap(),
-        ])
+        .args(CLANG_SAN_FLAGS)
+        .args([c_path.to_str().unwrap(), "-o", san_bin.to_str().unwrap()])
         .output()
         .expect("clang with sanitizers");
     assert!(
@@ -248,8 +236,7 @@ fn main() {
     )
     .expect("write top.pk");
 
-    let proto = env!("CARGO_BIN_EXE_proto");
-    let chk = Command::new(proto)
+    let chk = crate::common::proto_cmd()
         .args(["check", src.to_str().unwrap()])
         .output()
         .expect("proto check top.pk");
@@ -386,8 +373,7 @@ fn m5b_cnt08_pub_fn_requirement_error_and_proto_fix_never_applies() {
         "pub fn first(xs: []int) -> int { return xs[0] }\nfn main() { print(\"{first([1])}\") }\n";
     fs::write(&src, orig).expect("write first.pk");
 
-    let proto = env!("CARGO_BIN_EXE_proto");
-    let chk = Command::new(proto)
+    let chk = crate::common::proto_cmd()
         .args(["check", src.to_str().unwrap()])
         .output()
         .expect("proto check first.pk");
@@ -401,7 +387,7 @@ fn m5b_cnt08_pub_fn_requirement_error_and_proto_fix_never_applies() {
     );
 
     // `proto fix` must NEVER auto-apply either of the two fixes!
-    let _ = Command::new(proto)
+    let _ = crate::common::proto_cmd()
         .args(["fix", src.to_str().unwrap()])
         .output()
         .expect("proto fix first.pk");
@@ -558,8 +544,7 @@ fn main() {
     )
     .expect("write app/main.pk");
 
-    let proto = env!("CARGO_BIN_EXE_proto");
-    let bad = Command::new(proto)
+    let bad = crate::common::proto_cmd()
         .args(["check", "."])
         .current_dir(&app_dir)
         .output()
@@ -580,7 +565,6 @@ fn main() {
 #[test]
 fn m5b_cnt06_struct_test_assert_erased_in_build_and_enforced_in_proto_test() {
     let dir = temp_dir("cnt06-ta");
-    let proto = env!("CARGO_BIN_EXE_proto");
     let ta_src = dir.join("struct_test_assert.pk");
     fs::write(
         &ta_src,
@@ -628,7 +612,7 @@ test \"catches unsorted in test\" {
     let _ = build_out;
 
     // `proto test` runs struct `test assert` and catches the unsorted `[5, 1]`!
-    let test_run = Command::new(proto)
+    let test_run = crate::common::proto_cmd()
         .args(["test", ta_src.to_str().unwrap()])
         .output()
         .expect("proto test struct_ta");
@@ -660,7 +644,7 @@ fn g6_const_ptr_struct_params_sanitized_and_mut_closure_alias_rejected() {
     assert!(san_run.status.success(), "san g6 failed");
     assert_eq!(String::from_utf8_lossy(&san_run.stdout), expected);
 
-    let rej = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let rej = crate::common::proto_cmd()
         .args(["check", reject_src.to_str().unwrap()])
         .output()
         .expect("proto check g6 reject");
@@ -682,12 +666,11 @@ fn g6_const_ptr_struct_params_sanitized_and_mut_closure_alias_rejected() {
 #[test]
 fn g7_mut_struct_arg_in_loop_has_no_runtime_rule_check_and_field_still_traps() {
     let dir = temp_dir("g7-mut-struct");
-    let proto = env!("CARGO_BIN_EXE_proto");
 
     // 1. Loop calling `step(mut c)` then `peek(c, xs)` has no runtime rule checks on `c`.
     let loop_src = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/run/177_m5c_g7_mut_struct_arg_not_dirty.pk");
-    let report = Command::new(proto)
+    let report = crate::common::proto_cmd()
         .args(["report", "--short", loop_src.to_str().unwrap()])
         .output()
         .expect("proto report g7");
@@ -812,8 +795,7 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&run_out.stdout), "5 -5 0\n");
     assert_eq!(String::from_utf8_lossy(&san_out.stdout), "5 -5 0\n");
 
-    let proto = env!("CARGO_BIN_EXE_proto");
-    let rep = Command::new(proto)
+    let rep = crate::common::proto_cmd()
         .current_dir(&dir)
         .args(["report", "safe_div.pk"])
         .output()
@@ -867,8 +849,7 @@ fn main() {
     )
     .expect("write tagged_ret.pk");
 
-    let proto = env!("CARGO_BIN_EXE_proto");
-    let check = Command::new(proto)
+    let check = crate::common::proto_cmd()
         .env("PROTO_STRICT_CERTIFY", "1")
         .args(["report", "--short", src_path.to_str().unwrap()])
         .output()
@@ -977,8 +958,7 @@ fn m5c_15b_cond_jumps_and_split_assert_under_san_and_strict_certify() {
     let src_path = dir.join("cond_jumps.pk");
     fs::write(&src_path, M5C_15B_COND_JUMPS_SRC).expect("write cond_jumps.pk");
 
-    let proto = env!("CARGO_BIN_EXE_proto");
-    let rep = Command::new(proto)
+    let rep = crate::common::proto_cmd()
         .env("PROTO_STRICT_CERTIFY", "1")
         .args(["report", "--short", src_path.to_str().unwrap()])
         .output()
@@ -1117,19 +1097,8 @@ fn m5c_17_proof_store_caches_and_rechecks_under_san() {
 
     let san_bin = dir.join("cached_san");
     let cc = Command::new("clang")
-        .args([
-            "-std=c11",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-pedantic",
-            "-fno-strict-aliasing",
-            "-fsanitize=undefined,address",
-            "-fno-omit-frame-pointer",
-            c2.to_str().unwrap(),
-            "-o",
-            san_bin.to_str().unwrap(),
-        ])
+        .args(CLANG_SAN_FLAGS)
+        .args([c2.to_str().unwrap(), "-o", san_bin.to_str().unwrap()])
         .output()
         .expect("compile under san");
     assert!(
@@ -1202,6 +1171,7 @@ fn m5c_17_proof_store_tamper_recheck_and_size_cap() {
 
     let normal_tampered = Command::new(proto)
         .env("PROTO_PROOF_STORE_DIR", &store_dir)
+        .env_remove("PROTO_STRICT_CERTIFY")
         .args(["check", src_path.to_str().unwrap()])
         .output()
         .expect("normal check on tampered store");
@@ -1231,6 +1201,1034 @@ fn m5c_17_proof_store_tamper_recheck_and_size_cap() {
     assert!(
         total_bytes <= cap,
         "capped proof store size ({total_bytes} B) exceeded cap ({cap} B)"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: CHK-12
+#[test]
+fn m5c_18_corrupt_cert_hook_returns_check_to_runtime_and_strict_fails() {
+    let dir = temp_dir("m5c_18_corrupt_cert_hook");
+    let src_path = dir.join("bounds.pk");
+    fs::write(
+        &src_path,
+        concat!(
+            "fn first_or_zero(xs: []int) -> int {\n",
+            "    if xs.len > 0 {\n",
+            "        return xs[0]\n",
+            "    }\n",
+            "    return 0\n",
+            "}\n",
+            "fn main() {\n",
+            "    xs := [42, 7]\n",
+            "    print(\"{first_or_zero(xs)}\")\n",
+            "}\n",
+        ),
+    )
+    .expect("write bounds.pk");
+
+    // 1. Clean build with strict certification deletes the proved bounds check.
+    let (clean_c, clean_run, clean_san) = build_emit_and_run_san(&src_path, &dir, "clean");
+    assert!(clean_run.status.success());
+    assert!(clean_san.status.success());
+    assert_eq!(String::from_utf8_lossy(&clean_san.stdout), "42\n");
+    assert!(
+        !clean_c.contains("proto_rt_trap"),
+        "expected proved bounds check to be deleted in clean C:\n{clean_c}"
+    );
+
+    // 2. Corrupting one fact without strict mode keeps the user's build succeeding
+    //    and restores the check at runtime.
+    let corrupt_c_path = dir.join("corrupt.c");
+    let corrupt_bin = dir.join("corrupt");
+    let corrupt_build = proto_cmd()
+        .env_remove("PROTO_STRICT_CERTIFY")
+        .env("PROTO_TEST_CORRUPT_CERT", "1")
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--emit-c",
+            corrupt_c_path.to_str().unwrap(),
+            "-o",
+            corrupt_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("corrupt proto build");
+    assert!(
+        corrupt_build.status.success(),
+        "non-strict build must succeed when cert is corrupted:\n{}",
+        String::from_utf8_lossy(&corrupt_build.stderr)
+    );
+    let corrupt_stdout = String::from_utf8_lossy(&corrupt_build.stdout);
+    assert!(
+        corrupt_stdout.contains("0 proved, 1 runs at runtime"),
+        "expected check to return at runtime after cert corruption, got: {corrupt_stdout}"
+    );
+    let corrupt_c = fs::read_to_string(&corrupt_c_path).expect("read corrupt.c");
+    assert!(
+        corrupt_c.contains("proto_rt_trap"),
+        "expected restored runtime check (`proto_rt_trap`) in corrupted C:\n{corrupt_c}"
+    );
+    let corrupt_san_bin = dir.join("corrupt_san");
+    let cc = Command::new("clang")
+        .args(CLANG_SAN_FLAGS)
+        .args([
+            corrupt_c_path.to_str().unwrap(),
+            "-o",
+            corrupt_san_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("clang corrupt san");
+    assert!(
+        cc.status.success(),
+        "clang san failed on corrupted C:\n{}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    let san_run = Command::new(&corrupt_san_bin)
+        .output()
+        .expect("run corrupt san");
+    assert!(san_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout), "42\n");
+
+    // 3. With strict certification (the `cargo test` default via `proto_cmd`),
+    //    the corrupted certificate fails the build.
+    let strict_fail = proto_cmd()
+        .env("PROTO_TEST_CORRUPT_CERT", "1")
+        .args(["check", src_path.to_str().unwrap()])
+        .output()
+        .expect("strict corrupt proto check");
+    assert!(
+        !strict_fail.status.success(),
+        "strict certification must fail on a corrupted certificate"
+    );
+    let strict_err = String::from_utf8_lossy(&strict_fail.stderr);
+    assert!(
+        strict_err.contains("internal error: certificate verifier rejected"),
+        "expected certificate rejection error, got:\n{strict_err}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: CNT-02
+#[test]
+fn indexed_write_checks_value_before_store_and_proves_const() {
+    let dir = temp_dir("indexed_write_check_first");
+
+    // 1. `lengths[s] = 8` into `[N]CodeLen` is proved (0 runtime checks).
+    let ok_path = dir.join("ok.pk");
+    fs::write(
+        &ok_path,
+        concat!(
+            "type CodeLen = u8 in 0..=15\n",
+            "fn main() {\n",
+            "    mut lengths := [4]CodeLen{}\n",
+            "    for s in 0..4 {\n",
+            "        lengths[s] = 8\n",
+            "    }\n",
+            "    print(\"{lengths[0]} {lengths[3]}\")\n",
+            "}\n",
+        ),
+    )
+    .expect("write ok.pk");
+
+    let rep = proto_cmd()
+        .args(["report", "--short", ok_path.to_str().unwrap()])
+        .output()
+        .expect("proto report ok.pk");
+    assert!(rep.status.success());
+    let rep_out = String::from_utf8_lossy(&rep.stdout);
+    assert!(
+        rep_out.contains("0 run at runtime"),
+        "expected `lengths[s] = 8` into `[4]CodeLen` to be proved:\n{rep_out}"
+    );
+    let (ok_c, ok_run, ok_san) = build_emit_and_run_san(&ok_path, &dir, "ok");
+    assert!(ok_run.status.success());
+    assert!(ok_san.status.success());
+    assert_eq!(String::from_utf8_lossy(&ok_san.stdout), "8 8\n");
+    assert!(
+        !ok_c.contains("proto_rt_trap"),
+        "expected proved indexed write to emit no runtime trap:\n{ok_c}"
+    );
+
+    // 2. A bad value traps BEFORE storing into the element, leaving the old element untouched.
+    let trap_path = dir.join("trap.pk");
+    fs::write(
+        &trap_path,
+        concat!(
+            "type CodeLen = u8 in 0..=15\n",
+            "fn write_bad(mut xs: []CodeLen, v: u8) {\n",
+            "    if xs.len > 0 {\n",
+            "        xs[0] = v\n",
+            "    }\n",
+            "}\n",
+            "fn main() {\n",
+            "    mut xs := [2]CodeLen{}\n",
+            "    xs[0] = 5\n",
+            "    write_bad(mut xs, 20)\n",
+            "    print(\"{xs[0]}\")\n",
+            "}\n",
+        ),
+    )
+    .expect("write trap.pk");
+
+    let (san_bin, _) = compile_with_sanitizers(&trap_path, &dir, "trap");
+    let trap_c = fs::read_to_string(dir.join("trap.c")).expect("read trap.c");
+    let fn_start = trap_c
+        .rfind("static void proto_fn_write_bad(")
+        .expect("find proto_fn_write_bad definition in C");
+    let fn_body = &trap_c[fn_start..];
+    let trap_pos = fn_body
+        .find("proto_rt_trap")
+        .expect("expected rule trap in proto_fn_write_bad");
+    let store_pos = fn_body
+        .find("->data[")
+        .expect("expected indexed store in proto_fn_write_bad");
+    assert!(
+        trap_pos < store_pos,
+        "expected element-rule check before store so old element stays unchanged:\n{fn_body}"
+    );
+
+    let trap_run = Command::new(&san_bin).output().expect("run trap san");
+    assert!(
+        !trap_run.status.success(),
+        "expected bad indexed write to trap"
+    );
+    let trap_err = String::from_utf8_lossy(&trap_run.stderr);
+    assert!(
+        trap_err.contains("rule failed") && trap_err.contains("20"),
+        "expected rule failure naming 20, got:\n{trap_err}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: STM-09, CHK-12
+#[test]
+fn alias_precision_sub_guards_and_shl_range_proved_under_san() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root");
+    let dir = temp_dir("alias_sub_guards_shl");
+
+    for (stem, rel, expected) in [
+        (
+            "k2_alias",
+            "tests/run/218_k2_self_fact_survives_elem_mut_call.pk",
+            "1 65 7\n",
+        ),
+        (
+            "k3e_sub_shl",
+            "tests/run/219_k3e_pos_inc_and_sub_guards.pk",
+            "3 4 9 7\n",
+        ),
+    ] {
+        let src_path = root.join(rel);
+        let rep = proto_cmd()
+            .args(["report", "--short", src_path.to_str().unwrap()])
+            .output()
+            .expect("proto report --short");
+        assert!(
+            rep.status.success(),
+            "proto report failed on {rel}:\n{}",
+            String::from_utf8_lossy(&rep.stderr)
+        );
+        let rep_out = String::from_utf8_lossy(&rep.stdout);
+        assert!(
+            rep_out.contains("0 run at runtime"),
+            "expected all checks proved on {rel}, got:\n{rep_out}"
+        );
+        let (c_text, run, san_run) = build_emit_and_run_san(&src_path, &dir, stem);
+        assert!(run.status.success());
+        assert!(san_run.status.success());
+        assert_eq!(String::from_utf8_lossy(&san_run.stdout), expected);
+        assert!(
+            !c_text.contains("proto_rt_trap"),
+            "expected zero runtime traps in emitted C for {rel}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: STM-09, CNT-06
+#[test]
+fn k2_indirect_struct_field_checks_before_store_and_mut_slice_forward_under_san() {
+    let dir = temp_dir("k2_indirect_field_and_mut_fwd");
+    let ok_src = dir.join("ok.pk");
+    fs::write(
+        &ok_src,
+        r#"struct Item {
+    size: int >= 0
+    end: int >= -1
+}
+
+fn inner(mut xs: []Item, n: int in 1..=xs.len, end_pos: int >= 0) -> int {
+    xs[n - 1].end = end_pos
+    return xs[n - 1].end
+}
+
+fn outer(mut xs: []Item, n: int) -> int {
+    if n < 1 || n > xs.len {
+        return -1
+    }
+    sz := xs[n - 1].size
+    if sz < 0 || sz >= xs.len {
+        return -1
+    }
+    xs[n - 1].size = sz + 1
+    return inner(mut xs, n, 7)
+}
+
+fn main() {
+    mut xs := [Item{ size: 0, end: -1 }, Item{ size: 0, end: -1 }]
+    r := outer(mut xs, 1)
+    print("{r} {xs[0].size} {xs[0].end}")
+}
+"#,
+    )
+    .unwrap();
+
+    let rep = proto_cmd()
+        .args(["report", "--short", ok_src.to_str().unwrap()])
+        .output()
+        .expect("proto report --short");
+    assert!(
+        rep.status.success(),
+        "proto report failed:\n{}",
+        String::from_utf8_lossy(&rep.stderr)
+    );
+    let rep_out = String::from_utf8_lossy(&rep.stdout);
+    assert!(
+        rep_out.contains("0 run at runtime"),
+        "expected all checks proved on ok.pk, got:\n{rep_out}"
+    );
+    let (c_text, run, san_run) = build_emit_and_run_san(&ok_src, &dir, "ok");
+    assert!(run.status.success());
+    assert!(san_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout), "7 1 7\n");
+    assert!(
+        !c_text.contains("proto_rt_trap"),
+        "expected zero runtime traps in ok.c"
+    );
+
+    let trap_src = dir.join("trap.pk");
+    fs::write(
+        &trap_src,
+        r#"struct Item {
+    size: int >= 0
+}
+
+fn write_bad_field(mut xs: []Item, bad: int) {
+    if xs.len > 0 {
+        xs[0].size = bad
+    }
+}
+
+fn main() {
+    mut xs := [Item{ size: 3 }]
+    write_bad_field(mut xs, -2)
+}
+"#,
+    )
+    .unwrap();
+
+    let (san_bin, _build_out) = compile_with_sanitizers(&trap_src, &dir, "trap");
+    let trap_c = fs::read_to_string(dir.join("trap.c")).unwrap();
+    let fn_start = trap_c
+        .rfind("static void proto_fn_write_bad_field(")
+        .expect("write_bad_field in trap.c");
+    let fn_body = &trap_c[fn_start..];
+    let trap_pos = fn_body
+        .find("proto_rt_trap")
+        .expect("rule trap in write_bad_field");
+    let store_pos = fn_body
+        .find("->data[")
+        .expect("element field store in write_bad_field");
+    assert!(
+        trap_pos < store_pos,
+        "field rule check must run before storing into xs[0].size:\n{fn_body}"
+    );
+    let out = Command::new(&san_bin).output().expect("run trap binary");
+    assert!(
+        !out.status.success(),
+        "expected trap on negative size write"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("rule failed: size >= 0"),
+        "expected rule failed message, got:\n{stderr}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: CNT-02, CHK-13
+#[test]
+fn const_args_narrow_private_fn_two_args_proved_under_san() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root");
+    let src_path = root.join("tests/run/220_const_args_narrow_private_fn.pk");
+    let dir = temp_dir("const_args_narrow_two_args");
+
+    let rep = proto_cmd()
+        .args(["report", "--short", src_path.to_str().unwrap()])
+        .output()
+        .expect("proto report --short");
+    assert!(
+        rep.status.success(),
+        "proto report failed:\n{}",
+        String::from_utf8_lossy(&rep.stderr)
+    );
+    let rep_out = String::from_utf8_lossy(&rep.stdout);
+    assert!(
+        rep_out.contains("0 run at runtime"),
+        "expected all checks proved on 220_const_args_narrow_private_fn.pk, got:\n{rep_out}"
+    );
+
+    let (c_text, run, san_run) = build_emit_and_run_san(&src_path, &dir, "const_args");
+    assert!(run.status.success());
+    assert!(san_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout), "9 7 13 0\n");
+    assert!(
+        !c_text.contains("proto_rt_trap"),
+        "expected zero runtime traps in emitted C"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: CNT-02, CNT-04, CNT-06, CHK-12
+#[test]
+fn k3_prover_port_gaps_and_puff_baseline_under_san() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root");
+    let dir = temp_dir("k3_port_gaps");
+
+    for (stem, rel, expected, allow_trap) in [
+        (
+            "k3b_conv",
+            "tests/run/221_k3b_convert_keeps_range.pk",
+            "12 12 7\n",
+            false,
+        ),
+        (
+            "k3c_const",
+            "tests/run/222_k3c_const_table_elem_rules.pk",
+            "5 13 18\n",
+            false,
+        ),
+        (
+            "k3d_forall",
+            "tests/run/223_k3d_forall_pure_fn_rules.pk",
+            "42 1\n",
+            true,
+        ),
+    ] {
+        let src_path = root.join(rel);
+        let rep = proto_cmd()
+            .args(["report", "--short", src_path.to_str().unwrap()])
+            .output()
+            .expect("proto report --short");
+        assert!(
+            rep.status.success(),
+            "proto report failed on {rel}:\n{}",
+            String::from_utf8_lossy(&rep.stderr)
+        );
+        let rep_out = String::from_utf8_lossy(&rep.stdout);
+        if !allow_trap {
+            assert!(
+                rep_out.contains("0 run at runtime"),
+                "expected all checks proved on {rel}, got:\n{rep_out}"
+            );
+        } else {
+            // In 223, decode_slot and parent_of must have zero runtime checks (only construction
+            // / call-site runtime checks of `fits` and `parents_before` in `main` may remain).
+            assert!(
+                !rep_out.contains("fn decode_slot") && !rep_out.contains("fn parent_of"),
+                "expected decode_slot and parent_of fully proved in {rel}, got:\n{rep_out}"
+            );
+        }
+        let (c_text, run, san_run) = build_emit_and_run_san(&src_path, &dir, stem);
+        assert!(run.status.success());
+        assert!(san_run.status.success());
+        assert_eq!(String::from_utf8_lossy(&san_run.stdout), expected);
+        if !allow_trap {
+            assert!(
+                !c_text.contains("proto_rt_trap"),
+                "expected zero runtime traps in emitted C for {rel}"
+            );
+        }
+    }
+
+    // K3(f): every check listed in the honest port baseline as hidden by a mask reports proved
+    // in `puff.pk` under `PROTO_STRICT_CERTIFY=1` with no mask written.
+    let puff_path = root.join("tests/ports/puff/puff.pk");
+    let puff_rep = proto_cmd()
+        .args(["report", "--short", puff_path.to_str().unwrap()])
+        .output()
+        .expect("proto report --short puff.pk");
+    assert!(
+        puff_rep.status.success(),
+        "proto report failed on puff.pk:\n{}",
+        String::from_utf8_lossy(&puff_rep.stderr)
+    );
+    let puff_out = String::from_utf8_lossy(&puff_rep.stdout);
+    for masked_check in [
+        "84:9", "84:19", "338:30", "345:31", "379:20", "383:19", "383:27",
+    ] {
+        assert!(
+            !puff_out.contains(masked_check),
+            "expected honest-port-baseline check `{masked_check}` to be proved in puff.pk, got:\n{puff_out}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: CNT-09
+#[test]
+fn loop_invariants_multi_block_if_try_and_conjunct_dropping_under_san() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root");
+    let dir = temp_dir("loop_inv_multiblock");
+
+    // 1. Multi-block loop body with `if` and `?`: every check proved & certified, zero traps in C.
+    let mb_path = root.join("tests/run/224_loop_invariant_multi_block_if_and_try.pk");
+    let mb_rep = proto_cmd()
+        .args(["report", "--short", mb_path.to_str().unwrap()])
+        .output()
+        .expect("proto report --short 224");
+    assert!(
+        mb_rep.status.success(),
+        "proto report failed on 224:\n{}",
+        String::from_utf8_lossy(&mb_rep.stderr)
+    );
+    let mb_out = String::from_utf8_lossy(&mb_rep.stdout);
+    assert!(
+        mb_out.contains("0 run at runtime"),
+        "expected all checks proved in 224 (multi-block if + ?), got:\n{mb_out}"
+    );
+    let (mb_c, run1, san1) = build_emit_and_run_san(&mb_path, &dir, "mb");
+    assert!(run1.status.success());
+    assert!(san1.status.success());
+    assert_eq!(String::from_utf8_lossy(&san1.stdout), "1\n");
+    assert!(
+        !mb_c.contains("proto_rt_trap"),
+        "expected zero runtime traps in 224 emitted C"
+    );
+
+    // 2. One non-inductive conjunct (`extra < 100`) alongside inductive conjuncts
+    // (`toksuper < toknext`, `toksuper >= -1`): only `extra < 100` remains at runtime.
+    let drop_path = root.join("tests/run/225_loop_invariant_keeps_inductive_conjuncts.pk");
+    let drop_rep = proto_cmd()
+        .args(["report", "--short", drop_path.to_str().unwrap()])
+        .output()
+        .expect("proto report --short 225");
+    assert!(
+        drop_rep.status.success(),
+        "proto report failed on 225:\n{}",
+        String::from_utf8_lossy(&drop_rep.stderr)
+    );
+    let drop_out = String::from_utf8_lossy(&drop_rep.stdout);
+    assert!(
+        !drop_out.contains("toksuper < toknext")
+            && !drop_out.contains("toksuper >= -1")
+            && !drop_out.contains("code >= first"),
+        "expected inductive conjuncts kept and proved in 225, got:\n{drop_out}"
+    );
+    assert!(
+        drop_out.contains("extra < 100"),
+        "expected non-inductive conjunct `extra < 100` to stay at runtime in 225, got:\n{drop_out}"
+    );
+    let (_drop_c, run2, san2) = build_emit_and_run_san(&drop_path, &dir, "drop");
+    assert!(run2.status.success());
+    assert!(san2.status.success());
+    assert_eq!(String::from_utf8_lossy(&san2.stdout), "2 1\n");
+
+    // 3. `jsmn.pk` keeps all checks proved under strict certify.
+    let jsmn_path = root.join("tests/ports/jsmn/jsmn.pk");
+    let jsmn_rep = proto_cmd()
+        .args(["report", "--short", jsmn_path.to_str().unwrap()])
+        .output()
+        .expect("proto report --short jsmn.pk");
+    assert!(
+        jsmn_rep.status.success(),
+        "proto report failed on jsmn.pk:\n{}",
+        String::from_utf8_lossy(&jsmn_rep.stderr)
+    );
+    let jsmn_out = String::from_utf8_lossy(&jsmn_rep.stdout);
+    assert!(
+        jsmn_out.contains("0 run at runtime"),
+        "expected all checks proved in jsmn.pk, got:\n{jsmn_out}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+const ASSUMPTION_REFUSAL_CASES: [(&str, &str, &str); 4] = [
+    (
+        "lent_with_mut",
+        r#"
+struct Node { parent: int >= -1 }
+fn ok(nodes: []Node) -> bool {
+    for i in 0..nodes.len { if nodes[i].parent >= i { return false } }
+    return true
+}
+fn run(mut nodes: [..]Node, k: int in 0..nodes.len) -> int {
+    assert(ok(nodes))
+    with mut x := nodes[k] {
+        x.parent = k
+        p := x.parent
+        assert(p < k)
+        return p
+    }
+}
+fn main() {
+    mut nodes := [..]Node{}
+    nodes.push(Node{ parent: -1 })
+    nodes.push(Node{ parent: 0 })
+    print("{run(mut nodes, 1)}")
+}
+"#,
+        "assertion failed",
+    ),
+    (
+        "lent_for_mut",
+        r#"
+struct Node { parent: int >= -1 }
+fn ok(nodes: []Node) -> bool {
+    for i in 0..nodes.len { if nodes[i].parent >= i { return false } }
+    return true
+}
+fn run(mut nodes: [..]Node) -> int {
+    assert(ok(nodes))
+    mut idx := 0
+    for mut x in nodes {
+        x.parent = idx
+        p := x.parent
+        assert(p < idx)
+        idx += 1
+    }
+    return idx
+}
+fn main() {
+    mut nodes := [..]Node{}
+    nodes.push(Node{ parent: -1 })
+    nodes.push(Node{ parent: 0 })
+    print("{run(mut nodes)}")
+}
+"#,
+        "assertion failed",
+    ),
+    (
+        "lent_mut_slice",
+        r#"
+struct Node { parent: int >= -1 }
+fn ok(nodes: []Node) -> bool {
+    for i in 0..nodes.len { if nodes[i].parent >= i { return false } }
+    return true
+}
+fn run(mut nodes: [..]Node) -> int {
+    assert(ok(nodes))
+    if nodes.len >= 2 {
+        mut sub := nodes[0..2]
+        sub[1].parent = 5
+        p := sub[1].parent
+        assert(p < 1)
+        return p
+    }
+    return 0
+}
+fn main() {
+    mut nodes := [..]Node{}
+    nodes.push(Node{ parent: -1 })
+    nodes.push(Node{ parent: 0 })
+    print("{run(mut nodes)}")
+}
+"#,
+        "assertion failed",
+    ),
+    (
+        "dirty_forall_and_elem",
+        r#"
+struct Table {
+    vals: [2]int
+    n: int >= 0
+    assert(fits(vals, n))
+}
+fn fits(vals: []int, n: int >= 0) -> bool {
+    for i in 0..vals.len { if vals[i] >= n { return false } }
+    return true
+}
+fn main() {
+    mut t := Table{ vals: [0, 1], n: 3 }
+    t.n = 0
+    v := t.vals[1]
+    assert(v < t.n)
+    print("{v}")
+}
+"#,
+        "assertion failed",
+    ),
+];
+
+#[test]
+fn assumption_sources_mut_dirty_lent_refusals_and_port_counts_under_san() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root");
+    let dir = temp_dir("assumption_sources_refusals");
+
+    for (name, src, trap_msg) in ASSUMPTION_REFUSAL_CASES {
+        let src_path = dir.join(format!("{name}.pk"));
+        fs::write(&src_path, src).expect("write test case");
+        let rep = proto_cmd()
+            .args(["report", "--short", src_path.to_str().unwrap()])
+            .output()
+            .expect("proto report --short");
+        assert!(
+            rep.status.success(),
+            "proto report failed on {name}:\n{}",
+            String::from_utf8_lossy(&rep.stderr)
+        );
+        let (_c, run, san) = build_emit_and_run_san(&src_path, &dir, name);
+        assert!(
+            !run.status.success() && !san.status.success(),
+            "expected {name} to trap under both plain and ASan/UBSan builds"
+        );
+        let san_err = String::from_utf8_lossy(&san.stderr);
+        assert!(
+            san_err.contains(trap_msg),
+            "expected `{trap_msg}` in {name} stderr, got:\n{san_err}"
+        );
+    }
+
+    // With PROTO_STRICT_CERTIFY=1 (set by proto_cmd), jsmn 194/194 and puff 187/194 must not drop.
+    let jsmn_rep = proto_cmd()
+        .args([
+            "report",
+            "--short",
+            root.join("tests/ports/jsmn/jsmn.pk").to_str().unwrap(),
+        ])
+        .output()
+        .expect("proto report jsmn");
+    assert!(jsmn_rep.status.success());
+    let jsmn_out = String::from_utf8_lossy(&jsmn_rep.stdout);
+    assert!(
+        jsmn_out.contains("194 checks, 194 proved, 0 run at runtime"),
+        "jsmn proof count changed:\n{jsmn_out}"
+    );
+
+    let puff_rep = proto_cmd()
+        .args([
+            "report",
+            "--short",
+            root.join("tests/ports/puff/puff.pk").to_str().unwrap(),
+        ])
+        .output()
+        .expect("proto report puff");
+    assert!(puff_rep.status.success());
+    let puff_out = String::from_utf8_lossy(&puff_rep.stdout);
+    assert!(
+        puff_out.contains("194 checks, 190 proved, 4 run at runtime"),
+        "puff proof count changed:\n{puff_out}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: CHK-12
+#[test]
+fn m5d_19_seven_inferences_and_puff_alias_fix_under_san() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root");
+    let dir = temp_dir("m5d_19_seven_inferences");
+
+    let cases: [(&str, &[&str], &str); 7] = [
+        ("237_inf_measure.pk", &["0 run at runtime"], "16 5 4\n"),
+        (
+            "238_inf_counter.pk",
+            &["!fn copy_backref", "!fn fill_lengths"],
+            "7 11 9\n",
+        ),
+        ("239_inf_constants.pk", &["0 run at runtime"], "18 1 5 13\n"),
+        ("240_inf_unroll.pk", &["0 run at runtime"], "2 7\n"),
+        ("241_inf_for_every.pk", &["!fn decode_sym"], "99\n"),
+        (
+            "242_inf_bit_vector.pk",
+            &["0 run at runtime"],
+            "5 7 513 10\n",
+        ),
+        ("243_inf_grows_by.pk", &["0 run at runtime"], "43516171\n"),
+    ];
+
+    for (file, checks, expected_stdout) in cases {
+        let path = root.join("tests/run").join(file);
+        let rep = proto_cmd()
+            .args(["report", "--short", path.to_str().unwrap()])
+            .output()
+            .expect("proto report --short");
+        assert!(
+            rep.status.success(),
+            "proto report failed on {file}:\n{}",
+            String::from_utf8_lossy(&rep.stderr)
+        );
+        let out = String::from_utf8_lossy(&rep.stdout);
+        for pat in checks {
+            if let Some(forbidden) = pat.strip_prefix('!') {
+                assert!(
+                    !out.contains(forbidden),
+                    "expected `{forbidden}` to have 0 runtime checks in {file}, got:\n{out}"
+                );
+            } else {
+                assert!(
+                    out.contains(pat),
+                    "expected `{pat}` in {file} report, got:\n{out}"
+                );
+            }
+        }
+        let stem = file.trim_end_matches(".pk");
+        let (_c, run, san) = build_emit_and_run_san(&path, &dir, stem);
+        assert!(
+            run.status.success() && san.status.success(),
+            "{file} failed under run/san:\n{}\n{}",
+            String::from_utf8_lossy(&run.stderr),
+            String::from_utf8_lossy(&san.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected_stdout);
+        assert_eq!(String::from_utf8_lossy(&san.stdout), expected_stdout);
+    }
+
+    // Verify puff.pk lines 458, 460, 463 are now proved (`190/194`) and jsmn stays `194/194`.
+    let puff_rep = proto_cmd()
+        .args([
+            "report",
+            "--short",
+            root.join("tests/ports/puff/puff.pk").to_str().unwrap(),
+        ])
+        .output()
+        .expect("proto report puff");
+    assert!(puff_rep.status.success());
+    let puff_out = String::from_utf8_lossy(&puff_rep.stdout);
+    assert!(
+        puff_out.contains("194 checks, 190 proved, 4 run at runtime"),
+        "expected puff.pk 190/194, got:\n{puff_out}"
+    );
+    assert!(
+        !puff_out.contains("fn puff"),
+        "puff.pk lines 458/460/463 should be proved:\n{puff_out}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+const M5E_26_SAFETY_NET_SRC: &str = "\
+const WEIGHTS: [3]u8 = [1, 2, 3]
+
+struct Node {
+    parent: int >= -1
+}
+
+fn parents_before(nodes: []Node) -> bool {
+    for i in 0..nodes.len {
+        if nodes[i].parent >= i {
+            return false
+        }
+    }
+    return true
+}
+
+fn pick(nodes: []Node, i: int in 0..nodes.len, j: int in 0..3) -> int {
+    assert(parents_before(nodes))
+    p := nodes[i].parent
+    assert(p < i)
+    w := int(WEIGHTS[j])
+    assert(w <= 3)
+    return p + w
+}
+
+fn main() {
+    nodes := [Node{ parent: -1 }, Node{ parent: 0 }, Node{ parent: 1 }]
+    print(\"{pick(nodes, 2, 1)}\")
+}
+
+test \"pick ok\" {
+    nodes := [Node{ parent: -1 }, Node{ parent: 0 }, Node{ parent: 1 }]
+    assert(pick(nodes, 2, 2) == 4)
+}
+";
+
+// spec: CHK-09, CHK-12
+#[test]
+fn m5e_26_safety_net_keeps_proved_checks_and_entry_assumes_under_san() {
+    let dir = temp_dir("m5e_26_safety_net");
+    let pk_path = dir.join("net.pk");
+    fs::write(&pk_path, M5E_26_SAFETY_NET_SRC).expect("write net.pk");
+
+    // 1. Normal build deletes proved checks and erases EntryAssume asserts.
+    let (normal_c, normal_run, normal_san) = build_emit_and_run_san(&pk_path, &dir, "normal");
+    assert!(normal_run.status.success() && normal_san.status.success());
+    assert_eq!(String::from_utf8_lossy(&normal_san.stdout), "3\n");
+    assert!(
+        !normal_c.contains("assumption failed"),
+        "normal build should erase EntryAssume checks"
+    );
+    assert!(
+        !normal_c.contains("proto_rt_check_bounds"),
+        "normal build should delete proved bounds checks"
+    );
+
+    // 2. Safety-net build keeps proved checks AND EntryAssume checks (`elems.rs` + `forall.rs`).
+    let net_c_path = dir.join("net_safety.c");
+    let net_bin = dir.join("net_safety");
+    let build = proto_cmd()
+        .env("PROTO_SAFETY_NET", "1")
+        .args([
+            "build",
+            pk_path.to_str().unwrap(),
+            "--emit-c",
+            net_c_path.to_str().unwrap(),
+            "-o",
+            net_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("proto build safety net");
+    assert!(
+        build.status.success(),
+        "safety-net build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let net_c = fs::read_to_string(&net_c_path).expect("read net_safety.c");
+    assert!(
+        net_c.contains("assumption failed"),
+        "safety-net build must emit EntryAssume runtime asserts"
+    );
+    assert!(
+        net_c.contains("proto_rt_check_bounds"),
+        "safety-net build must keep proved bounds checks as runtime checks"
+    );
+
+    let net_san_bin = dir.join("net_safety_san");
+    let cc = Command::new("clang")
+        .args(CLANG_SAN_FLAGS)
+        .args([
+            net_c_path.to_str().unwrap(),
+            "-o",
+            net_san_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("clang safety-net C");
+    assert!(
+        cc.status.success(),
+        "clang failed on safety-net C:\n{}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    let net_san_run = Command::new(&net_san_bin)
+        .output()
+        .expect("run safety-net san binary");
+    assert!(
+        net_san_run.status.success(),
+        "safety-net binary failed:\n{}",
+        String::from_utf8_lossy(&net_san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&net_san_run.stdout), "3\n");
+
+    let test_out = proto_cmd()
+        .env("PROTO_SAFETY_NET", "1")
+        .args(["test", pk_path.to_str().unwrap()])
+        .output()
+        .expect("proto test safety net");
+    assert!(
+        test_out.status.success(),
+        "proto test under safety net failed:\n{}\n{}",
+        String::from_utf8_lossy(&test_out.stdout),
+        String::from_utf8_lossy(&test_out.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// spec: CHK-09, CHK-12
+#[test]
+fn m5e_26_safety_net_traps_on_violated_entry_assume_under_san() {
+    let dir = temp_dir("m5e_26_safety_net_trap");
+    let bad_src = "fn main() {\n    print(\"ok\")\n}\n";
+    let checked = proto_sema::check(bad_src);
+    assert!(checked.errors.is_empty());
+    let mut mir = proto_mir::lower("bad_assume.pk", bad_src, &checked.module);
+    let main_fn = &mut mir.functions[mir.entry_fn.unwrap().0];
+    main_fn.blocks[0].stmts.insert(
+        0,
+        proto_mir::MirStmt::Check {
+            kind: proto_mir::CheckKind::Assert,
+            span: proto_sema::Span::new(0, 0),
+            line: 2,
+            fact: Box::new(proto_mir::CheckFact::Assert {
+                cond: proto_mir::Operand::ConstBool(false),
+                is_test: false,
+                message: Vec::new(),
+                walks_list: false,
+                origin: proto_mir::AssertOrigin::EntryAssume,
+            }),
+            proved: true,
+            certified: true,
+        },
+    );
+    let mut mir_normal = mir.clone();
+    proto_lower::lower_module(
+        &mut mir_normal,
+        proto_lower::LowerOptions {
+            is_test_build: false,
+        },
+    );
+    let mut mir_net = mir;
+    proto_lower::lower_module_safety_net(
+        &mut mir_net,
+        proto_lower::LowerOptions {
+            is_test_build: false,
+        },
+    );
+    let normal_bad_c = dir.join("bad_normal.c");
+    let net_bad_c = dir.join("bad_net.c");
+    fs::write(&normal_bad_c, proto_cgen::emit_c(&mir_normal)).unwrap();
+    fs::write(&net_bad_c, proto_cgen::emit_c(&mir_net)).unwrap();
+    let normal_bad_bin = dir.join("bad_normal");
+    let net_bad_bin = dir.join("bad_net");
+    for (c_p, b_p) in [(&normal_bad_c, &normal_bad_bin), (&net_bad_c, &net_bad_bin)] {
+        let cc = Command::new("clang")
+            .args(CLANG_SAN_FLAGS)
+            .args([c_p.to_str().unwrap(), "-o", b_p.to_str().unwrap()])
+            .output()
+            .expect("clang bad_assume");
+        assert!(
+            cc.status.success(),
+            "clang failed:\n{}",
+            String::from_utf8_lossy(&cc.stderr)
+        );
+    }
+    let out_norm = Command::new(&normal_bad_bin).output().unwrap();
+    assert!(out_norm.status.success(), "normal build erases EntryAssume");
+    let out_net = Command::new(&net_bad_bin).output().unwrap();
+    assert!(
+        !out_net.status.success(),
+        "safety net must trap when an EntryAssume fails"
+    );
+    let net_err = String::from_utf8_lossy(&out_net.stderr);
+    assert!(
+        net_err.contains("assumption failed"),
+        "expected `assumption failed` in stderr, got:\n{net_err}"
     );
 
     let _ = fs::remove_dir_all(&dir);

@@ -1,0 +1,17 @@
+// spec: TYP-09
+// error-line: 13
+// error-contains: read-only view
+fn wrap_ok(v: []u8) -> Result[[]u8, int] {
+    return Ok(v)
+}
+
+fn main() {
+    mut buf := [u8(1), u8(2), u8(3)]
+    mut res := wrap_ok(buf[0..2])
+    switch res {
+        case Ok(b):
+            b[0] = u8(9)
+        case Err(_):
+    }
+    print("{buf[0]}")
+}

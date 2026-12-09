@@ -53,6 +53,22 @@ impl SourceMap {
         Self { combined, entries }
     }
 
+    /// Appends another file separated by `'\n'` and returns its starting byte offset.
+    pub fn push_file(&mut self, name: impl Into<String>, source: &str) -> usize {
+        if !self.entries.is_empty() {
+            self.combined.push('\n');
+        }
+        let start = self.combined.len();
+        self.combined.push_str(source);
+        let end = self.combined.len();
+        self.entries.push(SourceEntry {
+            name: name.into(),
+            start,
+            end,
+        });
+        start
+    }
+
     /// The concatenated virtual source text covering every file in the map.
     #[must_use]
     pub fn combined(&self) -> &str {
@@ -87,6 +103,18 @@ impl SourceMap {
     /// Renders a slice of errors with each error localized to its own file name and line numbers.
     #[must_use]
     pub fn render_errors(&self, errors: &[SyntaxError], short_mode: bool) -> String {
+        self.render_errors_with_override(errors, None, short_mode)
+    }
+
+    /// Renders a slice of errors, optionally substituting `first_entry_name` for errors in entry 0
+    /// while keeping every other entry's own file name (such as `std/<pkg>/<pkg>.pk`).
+    #[must_use]
+    pub fn render_errors_with_override(
+        &self,
+        errors: &[SyntaxError],
+        first_entry_name: Option<&str>,
+        short_mode: bool,
+    ) -> String {
         let mut sorted: Vec<&SyntaxError> = errors.iter().collect();
         sorted.sort_by_key(|e| (e.span.start, e.span.end));
         let mut out = String::new();
@@ -101,7 +129,7 @@ impl SourceMap {
                     out.push('\n');
                 }
             }
-            out.push_str(&self.render_one(err, short_mode));
+            out.push_str(&self.render_one_with_override(err, first_entry_name, short_mode));
         }
         out
     }
@@ -116,12 +144,25 @@ impl SourceMap {
     /// Renders a single error localized to its own file.
     #[must_use]
     pub fn render_one(&self, err: &SyntaxError, short_mode: bool) -> String {
+        self.render_one_with_override(err, None, short_mode)
+    }
+
+    fn render_one_with_override(
+        &self,
+        err: &SyntaxError,
+        first_entry_name: Option<&str>,
+        short_mode: bool,
+    ) -> String {
         let (entry, local) = self.localize_error_with_entry(err);
         let file_src = self.slice_entry(entry);
+        let name = match first_entry_name {
+            Some(over) if entry.start == 0 => over,
+            _ => &entry.name,
+        };
         if short_mode {
-            render_error_short(&entry.name, file_src, &local)
+            render_error_short(name, file_src, &local)
         } else {
-            render_error(&entry.name, file_src, &local)
+            render_error(name, file_src, &local)
         }
     }
 }
