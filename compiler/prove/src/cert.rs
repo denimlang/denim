@@ -1705,23 +1705,32 @@ fn single_missing_bridge(
     }
 }
 
-/// Keeps a single bridge variable from a non-closed `sum_bounds` fact (`a + b - c <= k`)
-/// when the other two variables are already needed and `core.diffs` links the bridge to a
-/// needed variable (e.g. `delta <= cnt - 1` + `cnt + off - n <= 0`).
+/// Keeps a single bridge variable from a non-closed `sum_bounds` or `lin_bounds` fact
+/// when the other variables are already needed and `core.diffs` links the bridge to a
+/// needed variable (e.g. `delta <= cnt - 1` + `cnt + off - n <= 0`, or `lo <= mid` +
+/// `hi - lo - _tm0 <= 0`).
 fn expand_needed_bridges(core: &CoreState, needed: &mut HashSet<MirLocalId>) {
     let mut bridges = Vec::new();
-    for (a, b, c) in core.sum_bounds.keys() {
-        let locals = [sym_local(a), sym_local(b), sym_local(c)];
-        let Some(id) = single_missing_bridge(locals, needed) else {
-            continue;
-        };
-        let linked_to_needed = core.diffs.keys().any(|(u, v)| {
+    let is_linked_to_needed = |id: MirLocalId| {
+        core.diffs.keys().any(|(u, v)| {
             (sym_local(u) == Some(id)
                 && sym_local(v).is_some_and(|w| w != id && needed.contains(&w)))
                 || (sym_local(v) == Some(id)
                     && sym_local(u).is_some_and(|w| w != id && needed.contains(&w)))
-        });
-        if linked_to_needed {
+        })
+    };
+    for (a, b, c) in core.sum_bounds.keys() {
+        let locals = [sym_local(a), sym_local(b), sym_local(c)];
+        if let Some(id) = single_missing_bridge(locals, needed)
+            && is_linked_to_needed(id)
+        {
+            bridges.push(id);
+        }
+    }
+    for terms in core.lin_bounds.keys() {
+        if let Some(id) = single_missing_bridge(terms.iter().map(|(s, _)| sym_local(s)), needed)
+            && is_linked_to_needed(id)
+        {
             bridges.push(id);
         }
     }

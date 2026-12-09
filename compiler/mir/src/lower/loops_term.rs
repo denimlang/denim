@@ -240,7 +240,7 @@ impl FnBuilder<'_, '_> {
                 );
                 self.emit_term_assert(
                     Operand::Copy(Place::local(f_id, MirType::Bool)),
-                    "loop has no provable termination measure",
+                    "loop may not end: no measure found that gets smaller on every pass",
                     plan.loop_span,
                 );
             }
@@ -356,15 +356,26 @@ impl FnBuilder<'_, '_> {
         let next_op = self.eval_term_expr(&comp.expr, Some(next_id), span);
         let bnd_op = self.emit_comp_bounded(comp, span);
         let bnd_msg = match &comp.dir {
-            TermDir::Decreasing => format!("loop termination measure `{}` >= 0", comp.name),
+            TermDir::Decreasing => {
+                format!("loop may not end: `{}` could go below 0", comp.name)
+            }
             TermDir::Increasing { .. } => {
-                format!("loop termination measure `{}` stays bounded", comp.name)
+                format!("loop may not end: `{}` has no upper bound", comp.name)
             }
         };
         self.emit_term_assert(bnd_op, &bnd_msg, span);
 
         let strict_op = self.emit_comp_strict(comp, next_op);
-        let strict_msg = format!("loop termination measure `{}` must progress", comp.name);
+        let strict_msg = match &comp.dir {
+            TermDir::Decreasing => format!(
+                "loop may not end: `{}` does not get smaller on every pass",
+                comp.name
+            ),
+            TermDir::Increasing { .. } => format!(
+                "loop may not end: `{}` does not get larger on every pass",
+                comp.name
+            ),
+        };
         self.emit_term_assert(strict_op, &strict_msg, span);
     }
 
@@ -400,7 +411,7 @@ impl FnBuilder<'_, '_> {
         self.emit_term_assert(
             ok,
             &format!(
-                "loop termination pair `({}, {})` must decrease lexicographically",
+                "loop may not end: `({}, {})` does not get smaller on every pass",
                 c1.name, c2.name
             ),
             span,
@@ -499,7 +510,7 @@ impl FnBuilder<'_, '_> {
                 cond,
                 message: vec![MirPrintPart::Literal(msg.to_string())],
                 is_test: false,
-                origin: AssertOrigin::Body,
+                origin: AssertOrigin::LoopTermination,
                 walks_list: false,
             },
         );

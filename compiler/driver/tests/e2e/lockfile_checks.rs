@@ -402,7 +402,7 @@ fn m5d_20_termination_proved_counter_saved_measure_and_pair_under_san() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "1 7 5 1 1");
 }
 
-const TERM_REJECT_CASES: [(&str, &str, &str); 5] = [
+const TERM_REJECT_CASES: [(&str, &str, &str, &str); 8] = [
     (
         "early-continue",
         "\
@@ -422,6 +422,7 @@ fn main() {
 }
 ",
         "for x > 0 {",
+        "loop may not end: `x` does not get smaller on every pass",
     ),
     (
         "no-lower-bound",
@@ -438,6 +439,7 @@ fn main() {
 }
 ",
         "for true {",
+        "loop may not end: `x` could go below 0",
     ),
     (
         "no-lower-bound-no-overflow",
@@ -458,6 +460,7 @@ fn main() {
 }
 ",
         "for true {",
+        "loop may not end: `x` could go below 0",
     ),
     (
         "cond-bump",
@@ -482,6 +485,7 @@ fn main() {
 }
 ",
         "for bump(mut x) {",
+        "loop may not end: `x` does not get smaller on every pass",
     ),
     (
         "no-measure-infinite",
@@ -507,13 +511,86 @@ fn main() {
 }
 ",
         "for {",
+        "loop may not end: no measure found that gets smaller on every pass",
+    ),
+    (
+        "struct-field-not-shrinking",
+        "\
+struct Counter {
+    n: int
+}
+fn stall(mut c: Counter) -> int {
+    assert(c.n >= 0)
+    for c.n > 0 {
+        if c.n == 2 {
+            continue
+        }
+        c.n -= 1
+    }
+    return c.n
+}
+fn main() {
+    mut c := Counter{ n: 5 }
+    print(\"{stall(mut c)}\")
+}
+",
+        "for c.n > 0 {",
+        "loop may not end: `c.n` does not get smaller on every pass",
+    ),
+    (
+        "bad-increasing",
+        "\
+fn bad_count_up(n: int) -> int {
+    assert(n >= 0)
+    mut i := 0
+    for i < n {
+        if i == 2 {
+            continue
+        }
+        i += 1
+    }
+    return i
+}
+fn main() {
+    print(\"{bad_count_up(5)}\")
+}
+",
+        "for i < n {",
+        "loop may not end: `i` does not get larger on every pass",
+    ),
+    (
+        "bad-pair",
+        "\
+fn bad_pair(rows: int, cols: int) -> int {
+    assert(rows >= 0)
+    assert(cols >= 0)
+    mut i := rows
+    mut j := cols
+    for i > 0 || j > 0 {
+        if j > 0 {
+            j -= 1
+        } else if i > 1 {
+            i -= 1
+            j = cols
+        } else {
+            j = cols
+        }
+    }
+    return i
+}
+fn main() {
+    print(\"{bad_pair(2, 3)}\")
+}
+",
+        "for i > 0 || j > 0 {",
+        "loop may not end: `(i, j)` does not get smaller on every pass",
     ),
 ];
 
 // spec: CNT-09, CHK-12
 #[test]
 fn m5d_20_termination_rejects_bad_continue_unbounded_cond_bump_and_missing() {
-    for (label, src, expected_needle) in TERM_REJECT_CASES {
+    for (label, src, expected_needle, expected_msg) in TERM_REJECT_CASES {
         let dir = temp_dir(&format!("m5d-20-rej-{label}"));
         let app_dir = dir.join("app");
         write_strict_unproved_pkg(&app_dir, src);
@@ -526,11 +603,172 @@ fn m5d_20_termination_rejects_bad_continue_unbounded_cond_bump_and_missing() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(
             err.contains("unproved = \"error\"")
-                && err.contains("assert could fail")
-                && err.contains(expected_needle),
-            "case `{label}` expected termination assert error on `{expected_needle}`, got:\n{err}"
+                && err.contains(expected_msg)
+                && err.contains(expected_needle)
+                && !err.contains("assert could fail"),
+            "case `{label}` expected `{expected_msg}` on `{expected_needle}`, got:\n{err}"
         );
     }
+}
+
+const BINARY_SEARCH_OK_SRC: &str = "\
+fn search_100(target: int) -> int {
+    mut lo := 0
+    mut hi := 100
+    for lo < hi {
+        mid := lo + (hi - lo) / 2
+        if mid < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+fn search_list(xs: [..]int, target: int) -> int {
+    mut lo := 0
+    mut hi := xs.len
+    for lo < hi {
+        mid := lo + (hi - lo) / 2
+        if xs[mid] == target {
+            return mid
+        } else if xs[mid] < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return -1
+}
+
+fn main() {
+    mut xs := [..]int{}
+    xs.push(2)
+    xs.push(5)
+    xs.push(8)
+    xs.push(12)
+    xs.push(16)
+    xs.push(23)
+    xs.push(38)
+    a := search_100(42)
+    b := search_list(xs, 12)
+    c := search_list(xs, 13)
+    print(\"{a} {b} {c}\")
+}
+";
+
+const BINARY_SEARCH_BAD_SRC: &str = "\
+fn bad_search_100(target: int) -> int {
+    mut lo := 0
+    mut hi := 100
+    for lo < hi {
+        mid := lo + (hi - lo) / 2
+        if mid < target {
+            lo = mid + 1
+        } else {
+            hi = mid + 1
+        }
+    }
+    return lo
+}
+
+fn main() {
+    print(\"{bad_search_100(42)}\")
+}
+";
+
+// spec: CNT-09, CHK-12
+#[test]
+fn binary_search_terminates_and_rejects_bad_hi_update_under_unproved_error() {
+    let dir = temp_dir("m5e-bsearch-ok");
+    let app_dir = dir.join("app");
+    write_strict_unproved_pkg(&app_dir, BINARY_SEARCH_OK_SRC);
+
+    let c_path = dir.join("bsearch.c");
+    let bin = dir.join("bsearch_bin");
+    let build = crate::common::proto_cmd()
+        .args([
+            "build",
+            app_dir.to_str().unwrap(),
+            "--emit-c",
+            c_path.to_str().unwrap(),
+            "-o",
+            bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("proto build --emit-c");
+    assert!(
+        build.status.success(),
+        "binary search over 0..100 and list must pass under unproved=error:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let c_code = fs::read_to_string(&c_path).expect("read emitted C");
+    assert!(
+        !c_code.contains("_tm"),
+        "erased termination ghost locals must not remain in C:\n{c_code}"
+    );
+    assert!(
+        !c_code.contains("proto_rt_check_assert"),
+        "certified termination checks must be deleted from C:\n{c_code}"
+    );
+
+    let san_bin = dir.join("bsearch_san");
+    let cc = std::process::Command::new("clang")
+        .args(crate::common::CLANG_SAN_FLAGS)
+        .args([c_path.to_str().unwrap(), "-o", san_bin.to_str().unwrap()])
+        .output()
+        .expect("clang with sanitizers");
+    assert!(
+        cc.status.success(),
+        "clang sanitizer build failed:\n{}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    let run = std::process::Command::new(&san_bin)
+        .output()
+        .expect("run bsearch_san");
+    assert!(
+        run.status.success(),
+        "sanitized run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42 3 -1");
+    let _ = fs::remove_dir_all(&dir);
+
+    // Corpus `tests/run/26_early_return_loops.pk` must also pass under unproved = "error".
+    let corpus_src = fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/run/26_early_return_loops.pk"),
+    )
+    .expect("read 26_early_return_loops.pk");
+    let dir26 = temp_dir("m5e-bsearch-26");
+    let app26 = dir26.join("app");
+    write_strict_unproved_pkg(&app26, &corpus_src);
+    let out26 = run_proto_check(&app26);
+    let _ = fs::remove_dir_all(&dir26);
+    assert!(
+        out26.status.success(),
+        "tests/run/26_early_return_loops.pk must pass under unproved=error:\n{}",
+        String::from_utf8_lossy(&out26.stderr)
+    );
+
+    // Binary search with `hi = mid + 1` must be refused with the plain-English message.
+    let dir_bad = temp_dir("m5e-bsearch-bad");
+    let app_bad = dir_bad.join("app");
+    write_strict_unproved_pkg(&app_bad, BINARY_SEARCH_BAD_SRC);
+    let out_bad = run_proto_check(&app_bad);
+    let _ = fs::remove_dir_all(&dir_bad);
+    assert!(
+        !out_bad.status.success(),
+        "binary search with `hi = mid + 1` must be rejected under unproved=error"
+    );
+    let err = String::from_utf8_lossy(&out_bad.stderr);
+    assert!(
+        err.contains("loop may not end: `hi - lo` does not get smaller on every pass")
+            && err.contains("unproved = \"error\"")
+            && !err.contains("assert could fail"),
+        "expected plain-English hi - lo termination message, got:\n{err}"
+    );
 }
 
 // spec: CNT-09, CHK-12

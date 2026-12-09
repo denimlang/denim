@@ -1290,3 +1290,66 @@ fn main() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+// spec: CHK-12, CNT-10
+#[test]
+fn reachable_rem_loop_reports_normal_reasons_never_unreachable_and_ports_hold() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src_path = manifest_dir.join("../../tests/run/244_rem_neg_loop_reachable.pk");
+    let src_str = src_path.to_str().unwrap();
+
+    for args in [vec!["report", src_str], vec!["report", "--short", src_str]] {
+        let out = crate::common::proto_cmd()
+            .args(&args)
+            .output()
+            .expect("proto report 244");
+        assert!(
+            out.status.success(),
+            "proto {:?} must pass under PROTO_STRICT_CERTIFY=1:\n{}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !stdout.contains("unreachable"),
+            "reachable checks must never say \"unreachable\" in {:?}:\n{stdout}",
+            args
+        );
+        assert!(
+            stdout.contains("could overflow int") && !stdout.contains("f_nonneg"),
+            "expected normal overflow reasons in `f` and 0 runtime checks in `f_nonneg`:\n{stdout}"
+        );
+    }
+
+    let jsmn_path = manifest_dir.join("../../tests/ports/jsmn/jsmn.pk");
+    let jsmn = crate::common::proto_cmd()
+        .args(["report", "--short", jsmn_path.to_str().unwrap()])
+        .output()
+        .expect("proto report --short jsmn");
+    assert!(
+        jsmn.status.success(),
+        "jsmn report failed:\n{}",
+        String::from_utf8_lossy(&jsmn.stderr)
+    );
+    let jsmn_out = String::from_utf8_lossy(&jsmn.stdout);
+    assert!(
+        jsmn_out.contains("194 checks, 194 proved, 0 run at runtime"),
+        "jsmn proved count must stay 194/194:\n{jsmn_out}"
+    );
+
+    let puff_path = manifest_dir.join("../../tests/ports/puff/puff.pk");
+    let puff = crate::common::proto_cmd()
+        .args(["report", "--short", puff_path.to_str().unwrap()])
+        .output()
+        .expect("proto report --short puff");
+    assert!(
+        puff.status.success(),
+        "puff report failed:\n{}",
+        String::from_utf8_lossy(&puff.stderr)
+    );
+    let puff_out = String::from_utf8_lossy(&puff.stdout);
+    assert!(
+        puff_out.contains("194 checks, 190 proved, 4 run at runtime (2 walk a list)"),
+        "puff proved count must stay 190/194:\n{puff_out}"
+    );
+}

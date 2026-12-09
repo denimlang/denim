@@ -119,8 +119,15 @@ pub(super) fn describe_fact(fact: &CheckFact, ctx: &ReportCtx<'_>) -> String {
             format!("{} in {}", fmt_operand(value, ctx), to.name())
         }
         CheckFact::Panic { .. } => "unreachable (panic)".to_string(),
-        CheckFact::Assert { cond, is_test, .. } => {
-            if *is_test {
+        CheckFact::Assert {
+            cond,
+            is_test,
+            origin,
+            ..
+        } => {
+            if *origin == proto_mir::AssertOrigin::LoopTermination {
+                "loop termination".to_string()
+            } else if *is_test {
                 format!("test assert({})", fmt_operand(cond, ctx))
             } else {
                 format!("assert({})", fmt_operand(cond, ctx))
@@ -140,7 +147,7 @@ pub(super) fn build_unproved_report(
 ) -> UnprovedReport {
     let Some(ev) = evidence else {
         return UnprovedReport {
-            reason: "unreachable".to_string(),
+            reason: "could not be proved".to_string(),
             full_reason: None,
             known: Vec::new(),
             missing: None,
@@ -320,6 +327,18 @@ fn report_assert_check(
     origin: &proto_mir::AssertOrigin,
     ctx: &ReportCtx<'_>,
 ) -> UnprovedReport {
+    if matches!(origin, proto_mir::AssertOrigin::LoopTermination)
+        && let Some(proto_mir::MirPrintPart::Literal(lit)) = message.first()
+    {
+        return UnprovedReport {
+            reason: lit.clone(),
+            full_reason: Some(lit.clone()),
+            known: Vec::new(),
+            missing: None,
+            fixes: Vec::new(),
+        };
+    }
+
     let (cmp_missing, mut ref_ops) = collect_assert_cond_info(cond, ctx);
     for part in message {
         if let proto_mir::MirPrintPart::Value { operand, .. } = part {

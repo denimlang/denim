@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use proto_mir::{
-    BinaryOp, LenContainer, MirType, Operand, PayloadKind, Place, PlaceBase, Rvalue, UnaryOp,
+    BinaryOp, LenContainer, MirLocalId, MirType, Operand, PayloadKind, Place, PlaceBase, Rvalue,
+    UnaryOp,
 };
 use proto_sema::IntKind;
 
@@ -74,15 +75,13 @@ fn transfer_int_assign(
         return;
     }
 
-    let shifted_lin = compute_in_place_lin_shift(state, &dest_sym, dest_k, rvalue, env);
-
     let dest_is_temp_alias = dest_pk.fields.is_empty()
         && matches!(dest_pk.base, PlaceBaseKey::Local(id) if env.func.locals[id].is_temp)
         && matches!(
             rvalue,
             Rvalue::Use(Operand::Copy(_)) | Rvalue::Widen { .. } | Rvalue::Len { .. }
         );
-    let (computed, alias_prov, payload_unreachable) = {
+    let (computed, alias_prov, shifted_lin, payload_unreachable) = {
         let AbsState::Live { core, variants, .. } = state else {
             return;
         };
@@ -111,7 +110,9 @@ fn transfer_int_assign(
         } else {
             None
         };
-        (computed, alias_prov, unreachable)
+        let shifted_lin =
+            compute_lin_shift_for_assign(core, dest_pk, &dest_sym, dest_k, rvalue, &computed, env);
+        (computed, alias_prov, shifted_lin, unreachable)
     };
 
     if payload_unreachable {
@@ -139,39 +140,120 @@ fn transfer_int_assign(
     bridge_read_payload_sibling(state, dest_pk, dest_sym, rvalue, env);
 }
 
-/// Preserves `lin_bounds` across non-wrapping `x = x + y` / `x = x - y` when `y` has a bounded
-/// interval (e.g. `a += data[k]` with `data[k] in 0..=255`).
-fn compute_in_place_lin_shift(
-    state: &AbsState,
+/// Preserves `lin_bounds` across a non-wrapping assignment `dest = rvalue` whenever
+/// `new_dest - old_dest` has a known lower or upper bound in the pre-state (e.g.
+/// `a += data[k]`, `lo = mid + 1` with `lo <= mid`, or `hi = mid` with `mid <= hi - 1`).
+fn compute_lin_shift_for_assign(
+    core: &CoreState,
+    dest_pk: &PlaceKey,
     dest_sym: &Sym,
     dest_k: IntKind,
     rvalue: &Rvalue,
+    computed: &ComputedInt,
     env: &FnEnv<'_>,
 ) -> Vec<(Vec<(Sym, i128)>, i128)> {
-    if dest_k.is_wrapping() {
+    if dest_k.is_wrapping() || core.lin_bounds.is_empty() {
         return Vec::new();
     }
-    let AbsState::Live { core, .. } = state else {
-        return Vec::new();
+    let mut delta_lo: Option<i128> = None;
+    let mut delta_hi: Option<i128> = None;
+    let mut tighten = |lo: Option<i128>, hi: Option<i128>| {
+        if let Some(l) = lo {
+            delta_lo = Some(delta_lo.map_or(l, |cur| cur.max(l)));
+        }
+        if let Some(h) = hi {
+            delta_hi = Some(delta_hi.map_or(h, |cur| cur.min(h)));
+        }
     };
-    if core.lin_bounds.is_empty() {
+
+    if let Rvalue::Binary { op, lhs, rhs, .. } = rvalue
+        && matches!(op, BinaryOp::Add | BinaryOp::Sub)
+    {
+        let a = eval_operand(core, lhs, env);
+        let b = eval_operand(core, rhs, env);
+        let iv = match op {
+            BinaryOp::Add if a.sym.as_ref() == Some(dest_sym) => Some(b.iv),
+            BinaryOp::Add if b.sym.as_ref() == Some(dest_sym) => Some(a.iv),
+            BinaryOp::Sub if a.sym.as_ref() == Some(dest_sym) => Some(b.iv.neg()),
+            _ => None,
+        };
+        if let Some(iv) = iv {
+            tighten(iv.lo, iv.hi);
+        }
+    }
+    if let Some((src, offset)) = &computed.eq_offset {
+        let hi = core
+            .diff_bound(src, dest_sym, env)
+            .and_then(|d| d.checked_add(*offset));
+        let lo = core
+            .diff_bound(dest_sym, src, env)
+            .and_then(i128::checked_neg)
+            .and_then(|d| d.checked_add(*offset));
+        tighten(lo, hi);
+    }
+    for (other, bound) in &computed.upper_diffs {
+        let hi = core
+            .diff_bound(other, dest_sym, env)
+            .and_then(|d| bound.checked_add(d));
+        tighten(None, hi);
+    }
+    for (other, bound) in &computed.lower_diffs {
+        let lo = core
+            .diff_bound(dest_sym, other, env)
+            .and_then(|d| bound.checked_add(d))
+            .and_then(i128::checked_neg);
+        tighten(lo, None);
+    }
+
+    if delta_lo.is_none() && delta_hi.is_none() {
         return Vec::new();
     }
-    let Rvalue::Binary { op, lhs, rhs, .. } = rvalue else {
-        return Vec::new();
-    };
-    if !matches!(op, BinaryOp::Add | BinaryOp::Sub) {
+    if let (Some(lo), Some(hi)) = (delta_lo, delta_hi)
+        && lo > hi
+    {
         return Vec::new();
     }
-    let a = eval_operand(core, lhs, env);
-    let b = eval_operand(core, rhs, env);
-    let delta_iv = match op {
-        BinaryOp::Add if a.sym.as_ref() == Some(dest_sym) => b.iv,
-        BinaryOp::Add if b.sym.as_ref() == Some(dest_sym) => a.iv,
-        BinaryOp::Sub if a.sym.as_ref() == Some(dest_sym) => b.iv.neg(),
-        _ => return Vec::new(),
-    };
-    core.shifted_lin_bounds_for_add(dest_sym, delta_iv)
+
+    core.shifted_lin_bounds_for_add(
+        dest_sym,
+        Interval {
+            lo: delta_lo,
+            hi: delta_hi,
+        },
+    )
+    .into_iter()
+    .filter(|(terms, _)| lin_bound_survives_write(terms, dest_sym, dest_pk, env))
+    .collect()
+}
+
+fn lin_bound_survives_write(
+    terms: &[(Sym, i128)],
+    dest_sym: &Sym,
+    dest_pk: &PlaceKey,
+    env: &FnEnv<'_>,
+) -> bool {
+    let dest_is_deref = matches!(dest_pk.base, PlaceBaseKey::Deref(_));
+    let dest_addr_taken = matches!(
+        dest_pk.base,
+        PlaceBaseKey::Local(id) if env.addr_taken_locals.contains(&MirLocalId(id))
+    );
+    terms.iter().all(|(s, _)| {
+        if s == dest_sym {
+            return true;
+        }
+        let Some(spk) = s.place_key() else {
+            return true;
+        };
+        if spk.overlaps_write(dest_pk) || dest_is_deref {
+            return false;
+        }
+        !(dest_addr_taken
+            && matches!(
+                spk.base,
+                PlaceBaseKey::Deref(other_id)
+                    if !env.param_ptrs.contains(&MirLocalId(other_id))
+            ))
+    })
 }
 
 /// Fast path for in-place affine updates `x = x + c` or `x = x - c`.
@@ -624,17 +706,23 @@ fn compute_int_binary(
             out
         }
         BinaryOp::Rem => {
-            let iv = a.iv.rem_trunc(b.iv);
-            let mut out = ComputedInt::from_iv(iv);
-            if a.iv.lo.is_some_and(|l| l >= 0)
-                && b.iv.lo.is_some_and(|l| l >= 1)
-                && let Some(sb) = b.sym.as_ref()
-                && sb != dest_sym
-            {
-                // For `a >= 0, b >= 1`: `0 <= a % b < b`.
-                out.upper_diffs.push((sb.clone(), -1));
+            // Matches `certify/`'s `step_rem`, which proves remainder bounds only for `a >= 0, b >= 1`.
+            if a.iv.lo.is_some_and(|l| l >= 0) && b.iv.lo.is_some_and(|l| l >= 1) {
+                let mut out = ComputedInt::from_iv(a.iv.rem_trunc(b.iv));
+                if let Some(sb) = b.sym.as_ref()
+                    && sb != dest_sym
+                {
+                    out.upper_diffs.push((sb.clone(), -1));
+                }
+                if let Some(sa) = a.sym.as_ref()
+                    && sa != dest_sym
+                {
+                    out.upper_diffs.push((sa.clone(), 0));
+                }
+                out
+            } else {
+                ComputedInt::top()
             }
-            out
         }
         BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::Shr | BinaryOp::Shl => {
             compute_int_bitwise_shift(dest_k, op, &a, &b, is_const_int_op(rhs, env))

@@ -284,33 +284,14 @@ impl Interval {
     /// Truncating remainder `self % rhs` (sign follows `self`, assuming `rhs != 0`).
     #[must_use]
     pub fn rem_trunc(self, rhs: Self) -> Self {
-        if let (Some(a), Some(b)) = (self.as_exact(), rhs.as_exact())
-            && b != 0
-            && let Some(r) = a.checked_rem(b)
-        {
-            return Self::exact(r);
-        }
-        let max_mag = match (rhs.lo, rhs.hi) {
-            (Some(b0), Some(b1)) => b0
-                .checked_abs()
-                .zip(b1.checked_abs())
-                .map(|(m0, m1)| m0.max(m1))
-                .and_then(|m| m.checked_sub(1)),
-            _ => None,
-        };
-        if self.lo.is_some_and(|a| a >= 0) {
-            let hi = match (max_mag, self.hi) {
+        if self.lo.is_some_and(|a| a >= 0) && rhs.lo.is_some_and(|b| b >= 1) {
+            let b_hi_minus_1 = rhs.hi.and_then(|b| b.checked_sub(1));
+            let hi = match (b_hi_minus_1, self.hi) {
                 (Some(m), Some(a_hi)) => Some(m.min(a_hi)),
                 (Some(m), None) | (None, Some(m)) => Some(m),
                 (None, None) => None,
             };
             return Self { lo: Some(0), hi };
-        }
-        if let Some(m) = max_mag {
-            if self.hi.is_some_and(|a| a <= 0) {
-                return Self::range(-m, 0);
-            }
-            return Self::range(-m, m);
         }
         Self::TOP
     }

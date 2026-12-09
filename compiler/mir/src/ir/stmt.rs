@@ -605,6 +605,8 @@ pub enum AssertOrigin {
     ElemRule { rule_span: Span },
     /// Top `assert(...)` in a loop body (loop invariant; `CNT-09`).
     LoopInvariant { header_bb: BlockId },
+    /// Synthesized loop termination check under `unproved = "error"` (`CNT-09`, `CHK-12`).
+    LoopTermination,
 }
 
 /// Structured safety fact that a `MirStmt::Check` requires to hold.

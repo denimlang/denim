@@ -1,0 +1,21 @@
+// spec: CHK-12, CNT-10
+// expect: -936780 936780 936780
+fn f(k: int in -1..=5) -> int {
+    mut sum := 0
+    for _ in 0..10 {
+        sum = (sum * 31 + k) % 1000003
+    }
+    return sum
+}
+
+fn f_nonneg(k: int in 0..=5) -> int {
+    mut sum := 0
+    for _ in 0..10 {
+        sum = (sum * 31 + k) % 1000003
+    }
+    return sum
+}
+
+fn main() {
+    print("{f(-1)} {f(1)} {f_nonneg(1)}")
+}

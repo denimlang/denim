@@ -1218,6 +1218,7 @@ impl<'a> KeyBuilder<'a> {
                         self.h.write_usize(header_bb.0);
                         return;
                     }
+                    AssertOrigin::LoopTermination => 7,
                 };
                 self.h.write_u8(otag);
             }
