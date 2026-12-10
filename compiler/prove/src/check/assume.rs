@@ -58,7 +58,13 @@ pub fn assume_check_fact(state: &mut AbsState, fact: &CheckFact, env: &FnEnv<'_>
         | CheckFact::DivNoOverflow { .. }
         | CheckFact::ShlNoOverflow { .. }
         | CheckFact::Assert { .. } => true,
-        CheckFact::NotEqual { lhs, rhs } => assume_not_equal(core, lhs, rhs, env),
+        CheckFact::DisjointRanges { .. } => {
+            if let Some((lhs, rhs)) = fact.as_point_pair() {
+                assume_not_equal(core, lhs, rhs, env)
+            } else {
+                true
+            }
+        }
         CheckFact::Panic { .. } => false,
     };
     if !ok {

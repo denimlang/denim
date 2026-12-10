@@ -1,0 +1,16 @@
+// error-line: 14
+// error-contains: cannot mutate `arr` while it is borrowed by `v`
+struct Inner {
+    ys: [..]int
+}
+
+fn first_view(x: Inner) -> []int {
+    return x.ys[0..1]
+}
+
+fn main() {
+    mut arr := list(Inner{ys: list(1, 2)})
+    v := first_view(arr[0])
+    arr.push(Inner{ys: list(3)})
+    print("{v[0]}")
+}

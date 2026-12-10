@@ -1,4 +1,3 @@
-// spec: CNT-06
 // expect: 3
 struct Counter {
     n: int in 0..=10
@@ -15,7 +14,7 @@ fn peek(c: Counter, xs: [11]int) -> int {
 }
 
 fn run_loop(xs: [11]int) -> int {
-    mut c := Counter{ n: 0 }
+    mut c := Counter{n: 0}
     mut last := 0
     for _ in 0..3 {
         step(mut c)

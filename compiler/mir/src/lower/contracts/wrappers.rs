@@ -1,4 +1,4 @@
-//! Function-value requirement wrappers (`CNT-09`: opaque boundaries check requirements at runtime).
+//! Function-value requirement wrappers (opaque boundaries check requirements at runtime).
 
 use proto_sema::hir::{HirBlock, HirFn, HirStmtKind};
 use proto_sema::{FnId, ParamMode, Visibility};
@@ -9,7 +9,7 @@ use super::super::{DeferScope, FnBuilder};
 
 impl FnBuilder<'_, '_> {
     /// Lowers a `HirExprKind::FnRef(fid)` into an `Operand::FnRef`, routing functions
-    /// that carry caller requirements through a runtime-checking wrapper (`CNT-09`).
+    /// that carry caller requirements through a runtime-checking wrapper.
     pub(in crate::lower) fn lower_fn_ref_operand(&mut self, fid: FnId) -> Operand {
         if self.fn_has_requirements(fid) {
             let wrap_id = self.ensure_req_wrapper(fid);

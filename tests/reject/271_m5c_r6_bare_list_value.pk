@@ -1,5 +1,4 @@
-// spec: CNT-10, TYP-10
-// error-line: 5
+// error-line: 4
 // error-contains: `list` is built in and can only be called: `list(...)`
 fn main() {
     f := list

@@ -25,6 +25,6 @@ fn check(nodes: []Node, i: int in 0..nodes.len) -> int {
 }
 
 fn main() {
-    nodes := [Node{ parent: -1 }, Node{ parent: 5 }]
+    nodes := [Node{parent: -1}, Node{parent: 5}]
     print("{check(nodes, 1)}")
 }

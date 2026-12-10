@@ -1,4 +1,4 @@
-//! Function-summary prover tests (`CHK-13`, `EXP-14`): return ranges, mut params, recursion, and closures.
+//! Function-summary prover tests: return ranges, mut params, recursion, and closures.
 
 use proto_mir::{CheckKind, lower};
 use proto_sema::check;
@@ -6,7 +6,6 @@ use proto_sema::check;
 use super::{checks_in_fn, prove_src};
 use crate::{FnSummary, ParamNeed, ParamWriteEffect, prove_module_with_summaries};
 
-// spec: CHK-13
 #[test]
 fn chk13_return_intervals_and_param_relations() {
     let src = "\
@@ -60,7 +59,6 @@ fn use_helpers(xs: []int, x: int) -> u8 {
     );
 }
 
-// spec: CHK-13
 #[test]
 fn chk13_option_alloc_token_and_result_payload_facts() {
     let src = "\
@@ -123,7 +121,6 @@ fn use_switch(mut p: Parser, mut tokens: []Token) -> int {
     );
 }
 
-// spec: CHK-13
 #[test]
 fn chk13_option_partial_oob_must_not_prove() {
     let src = "\
@@ -152,7 +149,6 @@ fn caller(xs: []int, flag: bool) -> int {
     );
 }
 
-// spec: CHK-13
 #[test]
 fn chk13_mut_param_updates_preservation_and_aliasing_havoc() {
     let src = "\
@@ -268,7 +264,6 @@ fn unsafe_aliased_mut_args(xs: []int) -> int {
     }
 }
 
-// spec: CHK-13
 #[test]
 fn chk13_bool_predicate_and_enum_payload_summaries() {
     let src = "\
@@ -310,7 +305,6 @@ fn use_bool_and_enum(xs: []int, i: int, lo: int, hi: int) -> int {
     );
 }
 
-// spec: CHK-13
 #[test]
 fn chk13_recursion_widening_inductive_and_soundness_fallback() {
     let src = "\
@@ -397,7 +391,6 @@ fn check_mutual_rec(n: int) -> int {
     );
 }
 
-// spec: CHK-13
 #[test]
 fn chk13_param_needs_and_two_call_sites_soundness() {
     let src = "\
@@ -449,7 +442,6 @@ fn main() {
     }
 }
 
-// spec: CHK-13
 #[test]
 fn chk13_dest_overlaps_mut_arg_does_not_contradict() {
     let src = "\
@@ -477,7 +469,6 @@ fn caller(xs: []int) -> int {
     );
 }
 
-// spec: EXP-14, CHK-13
 #[test]
 fn exp14_prover_keeps_facts_across_plain_fn_and_forgets_only_captured_vars() {
     let src = "\
@@ -561,7 +552,6 @@ fn own_mut_keeps_caller_vars() -> int {
     );
 }
 
-// spec: CNT-03, CHK-13
 #[test]
 fn runtime_checked_result_ok_and_option_some_rules_propagate_to_caller_summary() {
     let src = "\

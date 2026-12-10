@@ -1,0 +1,13 @@
+// error-line: 11
+// error-contains: use of moved value `o.stdout`
+struct Output {
+    stdout: string
+    stderr: string
+}
+
+fn main() {
+    mut o := Output{stdout: "hello-{1}", stderr: "err-{2}"}
+    a := o.stdout
+    o.stdout = "revive-{3}"
+    print("{a} {o.stdout}")
+}

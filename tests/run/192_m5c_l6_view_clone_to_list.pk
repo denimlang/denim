@@ -1,4 +1,3 @@
-// spec: TYP-10, CAP-05
 // expect: 2 30 3 hi world
 use std.mem
 
@@ -23,7 +22,7 @@ fn main() {
 
     arena := mem.Arena.new(4096)
     mut escaped := [..]string{}
-    with Alloc(arena) {
+    with Alloc = arena {
         words := list("hi", "world")
         wv := words[..]
         escaped = wv.clone_in(mem.heap)

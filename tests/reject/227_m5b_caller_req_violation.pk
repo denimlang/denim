@@ -1,0 +1,10 @@
+// error-line: 9
+// error-contains: call violates requirement of `get`
+pub fn get(xs: []int, i: int) -> int {
+    assert(i >= 0 && i < xs.len)
+    return xs[i]
+}
+
+fn main() {
+    print("{get([1, 2], 5)}")
+}

@@ -2,9 +2,8 @@
 
 use std::fs;
 use std::process::Command;
-use std::sync::atomic::Ordering;
 
-use super::{TEST_COUNTER, build_and_run_c_mode, clang_available, compile_m3_to_c};
+use super::{CgenTestDir, build_and_run_c_mode, clang_available, compile_m3_to_c};
 
 #[test]
 fn leak_counter_intentional_leak_self_test_catches_unfreed_alloc() {
@@ -40,10 +39,7 @@ fn main() {
         "failed to inject intentional leak into main wrapper"
     );
 
-    let pid = std::process::id();
-    let seq = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("proto-cgen-leak-selftest-{pid}-{seq}"));
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = CgenTestDir::new("leak-selftest");
     let c_path = dir.join("leaked.c");
     let bin_path = dir.join("leaked");
     fs::write(&c_path, &leaked_c).expect("write C");
@@ -73,7 +69,6 @@ fn main() {
     let run = Command::new(&bin_path)
         .output()
         .expect("run leak self-test");
-    let _ = fs::remove_dir_all(&dir);
     assert!(
         !run.status.success(),
         "expected leak self-test to exit non-zero"
@@ -102,10 +97,7 @@ fn main() {
     let c = compile_m3_to_c("release_no_leaks.pk", src, false);
 
     // Preprocess WITHOUT `-DPROTO_CHECK_LEAKS` and assert ZERO leak counter symbols/strings remain.
-    let pid = std::process::id();
-    let seq = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("proto-cgen-release-pp-{pid}-{seq}"));
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = CgenTestDir::new("release-pp");
     let c_path = dir.join("prog.c");
     fs::write(&c_path, &c).expect("write C");
 
@@ -114,7 +106,6 @@ fn main() {
         .arg(&c_path)
         .output()
         .expect("run clang -E");
-    let _ = fs::remove_dir_all(&dir);
     assert!(
         pp.status.success(),
         "clang -E failed:\n{}",

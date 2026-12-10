@@ -1,4 +1,3 @@
-// spec: EXP-07
 // expect: 11
 // expect: 777
 struct Big {
@@ -26,7 +25,7 @@ fn use_both_rev(mut o: Outer, x: Big) {
 
 fn main() {
     mut o := Outer{
-        inner: Big{ a: 11, b: 22, c: 33, d: 44 },
+        inner: Big{a: 11, b: 22, c: 33, d: 44},
         tag: 1,
     }
     use_both(o.inner, mut o)

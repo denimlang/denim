@@ -82,7 +82,7 @@ pub struct Path {
 }
 
 pub fn of(s: string) -> Path {
-    return Path{ raw: s[..] }
+    return Path{raw: s[..]}
 }
 
 pub struct PathParts {
@@ -91,7 +91,7 @@ pub struct PathParts {
 
 impl PathParts {
     fn start(self) -> PathParts {
-        return PathParts{ rest: self.rest[..] }
+        return PathParts{rest: self.rest[..]}
     }
 
     fn next(mut self) -> Option[string] {
@@ -157,7 +157,7 @@ impl Path {
         r := root_len(trimmed)
         b := []u8(trimmed)
         if b.len <= r {
-            return Path{ raw: trimmed[..] }
+            return Path{raw: trimmed[..]}
         }
         mut i := b.len
         for i > r && !is_sep(b[i - 1]) {
@@ -167,13 +167,13 @@ impl Path {
             i -= 1
         }
         if i <= trimmed.len {
-            return Path{ raw: trimmed[0..i] }
+            return Path{raw: trimmed[0..i]}
         }
-        return Path{ raw: trimmed[..] }
+        return Path{raw: trimmed[..]}
     }
 
     pub fn parts(self) -> PathParts {
-        return PathParts{ rest: self.raw[..] }
+        return PathParts{rest: self.raw[..]}
     }
 
     pub fn name(self) -> string {
@@ -222,6 +222,99 @@ impl Path {
     pub fn join(self, other: string) -> string {
         return join(self.raw[..], other)
     }
+
+    pub fn clean(self) -> string {
+        return clean(self.raw[..])
+    }
+}
+
+struct CleanSeg {
+    start: int
+    end: int
+}
+
+fn is_dotdot_seg(b: []u8, seg: CleanSeg) -> bool {
+    if seg.end - seg.start != 2 {
+        return false
+    }
+    if seg.start < 0 || seg.start + 1 >= b.len {
+        return false
+    }
+    return b[seg.start] == 46 && b[seg.start + 1] == 46
+}
+
+pub fn clean(s: string) -> string {
+    b := []u8(s)
+    has_drive := has_drive_prefix(b)
+    mut rooted := false
+    mut pos := 0
+    sep := choose_sep(s)
+    if has_drive {
+        if b.len >= 3 && is_sep(b[2]) {
+            rooted = true
+            pos = 3
+        } else {
+            pos = 2
+        }
+    } else if b.len >= 1 && is_sep(b[0]) {
+        rooted = true
+        pos = 1
+    }
+
+    mut segs := [..]CleanSeg{}
+    mut i := pos
+    for i < b.len {
+        for i < b.len && is_sep(b[i]) {
+            i += 1
+        }
+        if i >= b.len {
+            break
+        }
+        start := i
+        for i < b.len && !is_sep(b[i]) {
+            i += 1
+        }
+        end := i
+        seg_len := end - start
+        if seg_len == 1 && b[start] == 46 {
+            continue
+        }
+        if seg_len == 2 && b[start] == 46 && b[start + 1] == 46 {
+            if segs.len > 0 && !is_dotdot_seg(b, segs[segs.len - 1]) {
+                _ := segs.pop()
+            } else if !rooted {
+                segs.push(CleanSeg{start: start, end: end})
+            }
+            continue
+        }
+        segs.push(CleanSeg{start: start, end: end})
+    }
+
+    mut out := strings.Builder{}
+    if has_drive && b.len >= 2 {
+        out.write(b[0..2])
+    }
+    if rooted {
+        out.write([sep])
+    }
+    if segs.len == 0 {
+        if !rooted {
+            out.write(".")
+        }
+    } else {
+        mut k := 0
+        for k < segs.len {
+            if k > 0 {
+                out.write([sep])
+            }
+            seg := segs[k]
+            if seg.start >= 0 && seg.start <= seg.end && seg.end <= b.len {
+                out.write(b[seg.start..seg.end])
+            }
+            k += 1
+        }
+    }
+    return out.finish()
 }
 
 pub fn join(a: string, b: string) -> string {
@@ -236,7 +329,7 @@ pub fn join(a: string, b: string) -> string {
     ab := []u8(a)
     if ab.len > 0 && !is_sep(ab[ab.len - 1]) {
         if !(ab.len == 2 && has_drive_prefix(ab)) {
-            out.write_byte(choose_sep(a))
+            out.write([choose_sep(a)])
         }
     }
     out.write(b)

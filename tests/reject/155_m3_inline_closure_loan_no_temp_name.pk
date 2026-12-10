@@ -1,6 +1,5 @@
-// spec: EXP-14, STM-09
-// error-line: 16
-// error-contains: the closure on line 16
+// error-line: 15
+// error-contains: the closure on line 15
 fn mutate(mut a: [..]int) -> int {
     a.push(20)
     return a.len

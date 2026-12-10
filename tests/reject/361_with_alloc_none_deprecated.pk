@@ -1,0 +1,9 @@
+// error-line: 6
+// error-contains: `with Alloc.none` has been replaced by `with Alloc = mem.none`
+use std.mem
+
+fn main() {
+    with Alloc.none {
+        _ := 1
+    }
+}

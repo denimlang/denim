@@ -1,0 +1,25 @@
+// trap: 120_trap_summary_partial_oob.pk:17
+// trap-contains: is out of bounds for length
+fn maybe_idx(xs: []int, bad: bool) -> Option[int] {
+    if xs.len == 0 {
+        return None
+    }
+    if bad {
+        return Some(xs.len)
+    }
+    return Some(0)
+}
+
+fn read_at(xs: []int, bad: bool) -> int {
+    idx := maybe_idx(xs, bad) or {
+        return -1
+    }
+    return xs[idx]
+}
+
+fn main() {
+    arr := [10, 20, 30]
+    ok := read_at(arr, false)
+    boom := read_at(arr, true)
+    print("{ok} {boom}")
+}

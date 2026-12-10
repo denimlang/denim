@@ -1,5 +1,4 @@
-// spec: CHK-09, CNT-06
-// trap: 166_m5b_f6_trap_win_method_call.pk:15
+// trap: 166_m5b_f6_trap_win_method_call.pk:14
 // trap-contains: rule failed: n in 0..=3
 pub struct Win {
     pub n: int in 0..=3
@@ -19,6 +18,6 @@ impl Win {
 }
 
 fn main() {
-    mut w := Win{ n: 0 }
+    mut w := Win{n: 0}
     print("{w.bad([10, 20, 30, 40])}")
 }

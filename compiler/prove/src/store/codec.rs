@@ -1,4 +1,4 @@
-//! Deterministic binary codec for `LinearFnCert` and `LinearSummary` in the proof store (`CHK-12`).
+//! Deterministic binary codec for `LinearFnCert` and `LinearSummary` in the proof store.
 
 use std::collections::{BTreeMap, BTreeSet};
 

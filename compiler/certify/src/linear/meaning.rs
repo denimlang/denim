@@ -137,7 +137,19 @@ pub fn step_stmt(
     mir: &MirModule,
 ) {
     match stmt {
-        MirStmt::Assign { place, rvalue, .. } => step_assign(bank, place, rvalue, mir),
+        MirStmt::Assign { place, rvalue, .. } => {
+            if matches!(
+                rvalue.as_ref(),
+                Rvalue::StdIntrinsic {
+                    kind: proto_sema::StdIntrinsic::OsExit,
+                    ..
+                }
+            ) {
+                bank.add_contradiction();
+            } else {
+                step_assign(bank, place, rvalue, mir);
+            }
+        }
         MirStmt::Check { fact, .. } => assume_check_fact(bank, fact, mir),
         MirStmt::ListPush { place, .. } => step_list_push(bank, place),
         MirStmt::ListClear { place, .. } => step_list_clear(bank, place),
@@ -218,11 +230,13 @@ pub fn assume_check_fact(bank: &mut FactBank, fact: &CheckFact, mir: &MirModule)
             }
             return;
         }
-        CheckFact::NotEqual { lhs, rhs } => {
-            if let (Some(a), Some(b)) = (
-                operand_affine(bank, lhs, mir),
-                operand_affine(bank, rhs, mir),
-            ) {
+        CheckFact::DisjointRanges { .. } => {
+            if let Some((lhs, rhs)) = fact.as_point_pair()
+                && let (Some(a), Some(b)) = (
+                    operand_affine(bank, lhs, mir),
+                    operand_affine(bank, rhs, mir),
+                )
+            {
                 bank.add_ne(NeFact {
                     guards: Vec::new(),
                     lhs: a,
@@ -853,6 +867,13 @@ fn step_div(bank: &mut FactBank, p: &Affine, a: &Affine, b: &Affine, rhs_const: 
 }
 
 fn step_rem(bank: &mut FactBank, p: &Affine, a: &Affine, b: &Affine) {
+    if let (Some(b_le_neg1), Some(neg1_le_b), Some(p_eq0)) = (
+        b.le(&Affine::constant(-1)),
+        Affine::constant(-1).le(b),
+        p.eq_ineq(&Affine::constant(0)),
+    ) {
+        bank.add_guarded(vec![b_le_neg1, neg1_le_b], p_eq0, true);
+    }
     let (Some(a_ge0), Some(b_ge1)) = (Affine::constant(0).le(a), Affine::constant(1).le(b)) else {
         return;
     };

@@ -215,6 +215,14 @@ fn print_int_op_expr(out: &mut String, expr: &CExpr) {
             out.push(')');
         }
         CExpr::DivRem { op, kind, lhs, rhs } => {
+            if *op == CDivOp::Rem && kind.is_signed() {
+                let _ = write!(out, "proto_rt_rem_{}(", kind.name());
+                print_expr(out, lhs);
+                out.push_str(", ");
+                print_expr(out, rhs);
+                out.push(')');
+                return;
+            }
             let op_s = match op {
                 CDivOp::Div => "/",
                 CDivOp::Rem => "%",

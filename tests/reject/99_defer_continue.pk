@@ -1,0 +1,8 @@
+// error-line: 6
+// error-contains: `continue` is not allowed inside `defer`
+fn main() {
+    for i in 0..3 {
+        _ := i
+        defer continue
+    }
+}

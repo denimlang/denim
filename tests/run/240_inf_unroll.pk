@@ -1,4 +1,4 @@
-// Item 19 (CHK-12, inflate.md): bounded fixed-pass loop unrolling (obligations 15, 24).
+// Bounded fixed-pass loop unrolling.
 // expect: 2 7
 
 const MAX_BITS = 15

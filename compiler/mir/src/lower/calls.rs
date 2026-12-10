@@ -3,7 +3,7 @@
 use proto_sema::hir::{HirCallArg, HirExpr, HirExprKind, HirField, HirFn, HirStringPart};
 use proto_sema::{FnId, ParamMode, Span};
 
-use crate::ir::{MirPrintPart, MirStmt, MirType, Operand, Place};
+use crate::ir::{LoanKind, MirPrintPart, MirStmt, MirType, Operand, Place, PlaceBase};
 
 use super::FnBuilder;
 use super::places::expr_may_mutate;
@@ -60,7 +60,12 @@ impl FnBuilder<'_, '_> {
     ) {
         self.call_temp_loans.push(Vec::new());
         let arg_spans: Vec<Span> = args.iter().map(|a| a.span).collect();
-        let callee_op = self.lower_callee_operand(callee, hir_fn);
+        let raw_callee = self.lower_expr_operand(callee, hir_fn);
+        let callee_op = if !self.terminated && args.iter().any(|a| expr_may_mutate(&a.value)) {
+            self.protect_read_operand_before_mut(raw_callee, callee.span)
+        } else {
+            raw_callee
+        };
         let (param_modes, ret_ty) = match self.lower_ty(&callee.ty) {
             MirType::Fn { params, ret, .. } => {
                 (params.into_iter().map(|p| p.mode).collect::<Vec<_>>(), *ret)
@@ -110,7 +115,20 @@ impl FnBuilder<'_, '_> {
         hir_fn: &HirFn,
     ) {
         self.call_temp_loans.push(Vec::new());
-        let recv_op = self.lower_method_receiver(fid, receiver, hir_fn);
+        let raw_recv = self.lower_method_receiver(fid, receiver, hir_fn);
+        let recv_op = if !self.terminated
+            && !self
+                .fn_sigs
+                .receiver_mut
+                .get(&fid)
+                .copied()
+                .unwrap_or(false)
+            && args.iter().any(|a| expr_may_mutate(&a.value))
+        {
+            self.protect_read_operand_before_mut(raw_recv, receiver.span)
+        } else {
+            raw_recv
+        };
         let mut arg_spans = Vec::with_capacity(args.len() + 1);
         arg_spans.push(receiver.span);
         arg_spans.extend(args.iter().map(|a| a.span));
@@ -179,7 +197,7 @@ impl FnBuilder<'_, '_> {
             .unwrap_or(false)
             && args.iter().any(|a| expr_may_mutate(&a.value))
         {
-            self.snapshot_operand_if_mutable_place(raw_recv)
+            self.protect_read_operand_before_mut(raw_recv, receiver.span)
         } else {
             raw_recv
         };
@@ -238,22 +256,41 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    /// Lowers the callee of a `CallIndirect` (`f(...)`, `cbs[0](...)`, `s.cb(...)`).
-    /// Calling a stored closure borrows it in place (`Operand::Copy`) rather than moving out (`H-05`).
-    pub(super) fn lower_callee_operand(&mut self, callee: &HirExpr, hir_fn: &HirFn) -> Operand {
-        match &callee.kind {
-            HirExprKind::Local(_)
-            | HirExprKind::Field {
-                field: HirField::StructField(_),
-                ..
-            }
-            | HirExprKind::Index { .. }
-            | HirExprKind::RefDeref(_) => {
-                let place = self.lower_place(callee, hir_fn);
-                Operand::Copy(place)
-            }
-            _ => self.lower_expr_operand(callee, hir_fn),
+    pub(super) fn start_temp_call_loan(
+        &mut self,
+        target: Place,
+        span: Span,
+        kind: LoanKind,
+    ) -> Option<u32> {
+        if matches!(target.base, PlaceBase::Local(id) if self.locals[id.0].is_temp) {
+            return None;
         }
+        let holder = self.alloc_temp_no_drop(MirType::Void);
+        let loan_id = self.fresh_loan_id();
+        self.emit(MirStmt::LoanStart {
+            loan_id,
+            holder,
+            target,
+            mutable: false,
+            kind,
+            span,
+            line: self.line_index.line_of(span.start),
+        });
+        Some(loan_id)
+    }
+
+    fn protect_read_operand_before_mut(&mut self, op: Operand, span: Span) -> Operand {
+        if let Operand::Copy(ref place) = op
+            && !place.ty.is_copy(self.structs, self.enums)
+        {
+            if let Some(loan_id) = self.start_temp_call_loan(place.clone(), span, LoanKind::Call)
+                && let Some(call_frame) = self.call_temp_loans.last_mut()
+            {
+                call_frame.push(loan_id);
+            }
+            return op;
+        }
+        self.snapshot_operand_if_mutable_place(op)
     }
 
     fn lower_method_receiver(&mut self, fid: FnId, receiver: &HirExpr, hir_fn: &HirFn) -> Operand {
@@ -324,8 +361,8 @@ impl FnBuilder<'_, '_> {
             ParamMode::Own => self.lower_expr_move(&arg.value, hir_fn),
             ParamMode::Read => {
                 let raw = self.lower_expr_operand(&arg.value, hir_fn);
-                if later_args.iter().any(|a| expr_may_mutate(&a.value)) {
-                    self.snapshot_operand_if_mutable_place(raw)
+                if !self.terminated && later_args.iter().any(|a| expr_may_mutate(&a.value)) {
+                    self.protect_read_operand_before_mut(raw, arg.span)
                 } else {
                     raw
                 }
@@ -348,15 +385,7 @@ impl FnBuilder<'_, '_> {
                         _ => None,
                     };
                     let ty = self.lower_ty(&e.ty);
-                    // Borrow non-Copy places in place so formatting fields/elements
-                    // (e.g. `print("{p.items=}")`) never moves ownership out of the place,
-                    // while Copy places copy into a temp so NLL can end their borrow early.
-                    let op = if !ty.is_copy(self.structs, self.enums) && is_borrowable_place_expr(e)
-                    {
-                        Operand::Copy(self.lower_place(e, hir_fn))
-                    } else {
-                        self.lower_expr_operand(e, hir_fn)
-                    };
+                    let op = self.lower_expr_operand(e, hir_fn);
                     if self.terminated {
                         return out;
                     }

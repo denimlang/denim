@@ -10,14 +10,13 @@ fn run_proto_check(app_dir: &std::path::Path) -> std::process::Output {
         .expect("proto check")
 }
 
-// spec: CNT-12, CAP-03
 #[test]
 fn m4c_lockfile_records_caps_allocs_hash_and_reports_cap_changes_on_rebuild() {
     let dir = temp_dir("lockfile");
     let helper_dir = dir.join("helper");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&helper_dir).expect("helper");
-    fs::create_dir_all(&app_dir).expect("app");
+    fs::create_dir_all(helper_dir.join("src")).expect("helper/src");
+    fs::create_dir_all(app_dir.join("src")).expect("app/src");
 
     fs::write(
         helper_dir.join("package.toml"),
@@ -25,7 +24,7 @@ fn m4c_lockfile_records_caps_allocs_hash_and_reports_cap_changes_on_rebuild() {
     )
     .expect("helper manifest");
     fs::write(
-        helper_dir.join("lib.pk"),
+        helper_dir.join("src/lib.pk"),
         "use std.fs\npub fn pure_add(a: int, b: int) -> int { return a + b }\npub fn load(path: string) -> Result[string, fs.Error] { return fs.read(path) }\n",
     )
     .expect("helper lib v1");
@@ -35,7 +34,7 @@ fn m4c_lockfile_records_caps_allocs_hash_and_reports_cap_changes_on_rebuild() {
     )
     .expect("app manifest");
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "use helper\nfn main() { _ := helper.pure_add(1, 2)\n _ := helper.load(\"a.txt\") }\n",
     )
     .expect("app main");
@@ -49,8 +48,8 @@ fn m4c_lockfile_records_caps_allocs_hash_and_reports_cap_changes_on_rebuild() {
     assert!(String::from_utf8_lossy(&first.stderr).trim().is_empty());
 
     let lock_path = app_dir.join("package.lock");
-    let lock = proto_pkg::parse_lockfile(&fs::read_to_string(&lock_path).expect("lock 1"))
-        .expect("valid TOML lockfile");
+    let lock_raw_1 = fs::read_to_string(&lock_path).expect("lock 1");
+    let lock = proto_pkg::parse_lockfile(&lock_raw_1).expect("valid TOML lockfile");
     assert!(lock.toolchain.starts_with("proto "));
     let h1 = lock
         .packages
@@ -66,18 +65,35 @@ fn m4c_lockfile_records_caps_allocs_hash_and_reports_cap_changes_on_rebuild() {
 
     // Helper now also writes files (still within allow = ["fs"]).
     fs::write(
-        helper_dir.join("lib.pk"),
+        helper_dir.join("src/lib.pk"),
         "use std.fs\npub fn pure_add(a: int, b: int) -> int { return a + b }\npub fn load(path: string) -> Result[string, fs.Error] { _ := fs.write(\"audit.log\", path)\n return fs.read(path) }\n",
     )
     .expect("helper lib v2");
 
+    // `proto check` succeeds (still within allow) and NEVER rewrites an existing `package.lock`.
     let second = run_proto_check(&app_dir);
     assert!(
         second.status.success(),
         "{}",
         String::from_utf8_lossy(&second.stderr)
     );
-    let stderr2 = String::from_utf8_lossy(&second.stderr);
+    assert_eq!(
+        fs::read_to_string(&lock_path).expect("lock unchanged"),
+        lock_raw_1,
+        "proto check must never rewrite an existing package.lock"
+    );
+
+    // `proto update` rewrites `package.lock` and reports the capability expansion.
+    let updated = crate::common::proto_cmd()
+        .args(["update", app_dir.to_str().unwrap()])
+        .output()
+        .expect("proto update");
+    assert!(
+        updated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&updated.stderr)
+    );
+    let stderr2 = String::from_utf8_lossy(&updated.stderr);
     assert!(
         stderr2.contains("`helper` now writes files"),
         "expected capability change notice, got:\n{stderr2}"
@@ -92,24 +108,22 @@ fn m4c_lockfile_records_caps_allocs_hash_and_reports_cap_changes_on_rebuild() {
         .expect("helper 2");
     assert_eq!(h2.caps, vec!["fs:read".to_string(), "fs:write".to_string()]);
     assert_ne!(h2.hash, h1.hash);
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-01, CNT-12
 #[test]
 fn m4c_checks_unproved_error_rejects_unproved_and_passes_when_proved() {
     let dir = temp_dir("checks-unproved");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&app_dir).expect("app");
+    fs::create_dir_all(app_dir.join("src")).expect("app/src");
     fs::write(
         app_dir.join("package.toml"),
-        "[package]\nname = \"strict\"\n[checks]\nunproved = \"error\"\n",
+        "[package]\nname = \"strict\"\nversion = \"0.1.0\"\n[checks]\nunproved = \"error\"\n",
     )
     .expect("manifest");
 
     // 1. Unproved index + division must fail build and list both checks.
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "\
 fn get_and_div(a: []int, i: int, d: int) -> int {
     return a[i] / d
@@ -135,7 +149,7 @@ fn main() {
 
     // 2. Proved version succeeds cleanly under unproved = "error".
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "\
 fn get_and_div(a: []int, i: int, d: int) -> int {
     if i >= 0 && i < a.len && d > 0 {
@@ -151,7 +165,6 @@ fn main() {
     )
     .expect("proved main");
     let ok = run_proto_check(&app_dir);
-    let _ = fs::remove_dir_all(&dir);
     assert!(
         ok.status.success(),
         "proved program should pass under unproved=error:\n{}",
@@ -159,21 +172,20 @@ fn main() {
     );
 }
 
-// spec: CAP-05, CNT-12
 #[test]
 fn m4c_checks_oom_error_rejects_stopping_allocs_and_allows_try_forms() {
     let dir = temp_dir("checks-oom");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&app_dir).expect("app");
+    fs::create_dir_all(app_dir.join("src")).expect("app/src");
     fs::write(
         app_dir.join("package.toml"),
-        "[package]\nname = \"no_oom\"\n[checks]\noom = \"error\"\n",
+        "[package]\nname = \"no_oom\"\nversion = \"0.1.0\"\n[checks]\noom = \"error\"\n",
     )
     .expect("manifest");
 
     // 1. Plain push, ref, clone, interp, and capturing own closure are all rejected with fixes.
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "\
 fn main() {
     mut xs := [..]int{}
@@ -214,7 +226,7 @@ fn main() {
 
     // 2. Fallible `try_` twins + allocation-free `print` / `stream.write` pass cleanly!
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "\
 use std.io
 
@@ -235,7 +247,6 @@ fn main() {
     )
     .expect("oom ok");
     let ok = run_proto_check(&app_dir);
-    let _ = fs::remove_dir_all(&dir);
     assert!(
         ok.status.success(),
         "try_ forms should pass under oom=error:\n{}",
@@ -244,13 +255,13 @@ fn main() {
 }
 
 fn write_strict_unproved_pkg(app_dir: &std::path::Path, main_src: &str) {
-    fs::create_dir_all(app_dir).expect("app");
+    fs::create_dir_all(app_dir.join("src")).expect("app/src");
     fs::write(
         app_dir.join("package.toml"),
-        "[package]\nname = \"term_test\"\n[checks]\nunproved = \"error\"\n",
+        "[package]\nname = \"term_test\"\nversion = \"0.1.0\"\n[checks]\nunproved = \"error\"\n",
     )
     .expect("manifest");
-    fs::write(app_dir.join("main.pk"), main_src).expect("main.pk");
+    fs::write(app_dir.join("src/main.pk"), main_src).expect("src/main.pk");
 }
 
 const TERM_PROVED_SRC: &str = "\
@@ -340,7 +351,6 @@ fn main() {
 }
 ";
 
-// spec: CNT-09, CHK-12
 #[test]
 fn m5d_20_termination_proved_counter_saved_measure_and_pair_under_san() {
     let dir = temp_dir("m5d-20-term-ok");
@@ -393,7 +403,6 @@ fn m5d_20_termination_proved_counter_saved_measure_and_pair_under_san() {
     let run = std::process::Command::new(&san_bin)
         .output()
         .expect("run term_ok_san");
-    let _ = fs::remove_dir_all(&dir);
     assert!(
         run.status.success(),
         "sanitized run failed:\n{}",
@@ -531,7 +540,8 @@ fn stall(mut c: Counter) -> int {
 }
 fn main() {
     mut c := Counter{ n: 5 }
-    print(\"{stall(mut c)}\")
+    res := stall(mut c)
+    print(\"{res}\")
 }
 ",
         "for c.n > 0 {",
@@ -587,7 +597,6 @@ fn main() {
     ),
 ];
 
-// spec: CNT-09, CHK-12
 #[test]
 fn m5d_20_termination_rejects_bad_continue_unbounded_cond_bump_and_missing() {
     for (label, src, expected_needle, expected_msg) in TERM_REJECT_CASES {
@@ -595,7 +604,6 @@ fn m5d_20_termination_rejects_bad_continue_unbounded_cond_bump_and_missing() {
         let app_dir = dir.join("app");
         write_strict_unproved_pkg(&app_dir, src);
         let out = run_proto_check(&app_dir);
-        let _ = fs::remove_dir_all(&dir);
         assert!(
             !out.status.success(),
             "case `{label}` must be rejected under unproved=error, but succeeded"
@@ -678,7 +686,6 @@ fn main() {
 }
 ";
 
-// spec: CNT-09, CHK-12
 #[test]
 fn binary_search_terminates_and_rejects_bad_hi_update_under_unproved_error() {
     let dir = temp_dir("m5e-bsearch-ok");
@@ -733,7 +740,6 @@ fn binary_search_terminates_and_rejects_bad_hi_update_under_unproved_error() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42 3 -1");
-    let _ = fs::remove_dir_all(&dir);
 
     // Corpus `tests/run/26_early_return_loops.pk` must also pass under unproved = "error".
     let corpus_src = fs::read_to_string(
@@ -745,7 +751,6 @@ fn binary_search_terminates_and_rejects_bad_hi_update_under_unproved_error() {
     let app26 = dir26.join("app");
     write_strict_unproved_pkg(&app26, &corpus_src);
     let out26 = run_proto_check(&app26);
-    let _ = fs::remove_dir_all(&dir26);
     assert!(
         out26.status.success(),
         "tests/run/26_early_return_loops.pk must pass under unproved=error:\n{}",
@@ -757,7 +762,6 @@ fn binary_search_terminates_and_rejects_bad_hi_update_under_unproved_error() {
     let app_bad = dir_bad.join("app");
     write_strict_unproved_pkg(&app_bad, BINARY_SEARCH_BAD_SRC);
     let out_bad = run_proto_check(&app_bad);
-    let _ = fs::remove_dir_all(&dir_bad);
     assert!(
         !out_bad.status.success(),
         "binary search with `hi = mid + 1` must be rejected under unproved=error"
@@ -771,7 +775,6 @@ fn binary_search_terminates_and_rejects_bad_hi_update_under_unproved_error() {
     );
 }
 
-// spec: CNT-09, CHK-12
 #[test]
 fn m5d_20_infinite_for_loop_compiles_and_runs_in_default_mode() {
     let dir = temp_dir("m5d-20-default-infinite");
@@ -836,7 +839,6 @@ fn main() {
         String::from_utf8_lossy(&cc.stderr)
     );
     let run = std::process::Command::new(&san_bin).output().expect("run");
-    let _ = fs::remove_dir_all(&dir);
     assert!(
         run.status.success(),
         "sanitized run failed:\n{}",

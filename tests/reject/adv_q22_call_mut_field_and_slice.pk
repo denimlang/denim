@@ -1,5 +1,4 @@
-// spec: CHK-08, STM-09
-// error-line: 12
+// error-line: 11
 // error-contains: cannot both read and mutate `s.xs` in the same call
 struct S { xs: [..]int }
 fn f(mut a: [..]int, b: []int) -> int {
@@ -9,5 +8,6 @@ fn f(mut a: [..]int, b: []int) -> int {
 fn main() {
     mut s := S{xs: [..]int{}}
     s.xs.push(1)
-    print("{f(mut s.xs, s.xs[0..1])}")
+    r := f(mut s.xs, s.xs[0..1])
+    print("{r}")
 }

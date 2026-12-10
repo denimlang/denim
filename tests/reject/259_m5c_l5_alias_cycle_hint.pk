@@ -1,5 +1,4 @@
-// spec: TYP-19
-// error-line: 5
+// error-line: 4
 // error-contains: type `B` refers to itself in a cycle
 type A = B
 type B = A

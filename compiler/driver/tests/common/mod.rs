@@ -1,5 +1,5 @@
-//! Shared helpers for `proto-driver` end-to-end tests: spec-tag panic reporting, temp dirs,
-//! clang detection, and the sanitizer build/run helpers.
+//! Shared helpers for `proto-driver` end-to-end tests: temp dirs, clang detection,
+//! and the sanitizer build/run helpers.
 //!
 //! Each test binary that does `mod common;` compiles its own copy, so unused helpers are allowed.
 
@@ -8,192 +8,145 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::Once;
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-static PANIC_HOOK_INSTALLED: Once = Once::new();
-
-/// Where the `e2e` test binary keeps its topic modules, relative to the workspace root.
-const E2E_MODULE_DIR: &str = "compiler/driver/tests/e2e";
-
-/// Installs a one-time panic hook that prints `fails <ID1, ID2>` to stderr when a tagged
-/// `#[test]` function in `rel_test_file` panics.
-pub fn install_spec_tag_panic_hook(rel_test_file: &'static str) {
-    PANIC_HOOK_INSTALLED.call_once(|| {
-        let prev = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            if let Some(thread_name) = std::thread::current().name() {
-                let test_fn = thread_name.rsplit("::").next().unwrap_or(thread_name);
-                print_spec_tags_of_failed_test(rel_test_file, test_fn);
-            }
-            prev(info);
-        }));
-    });
-}
-
-/// Like `install_spec_tag_panic_hook`, for the `e2e` binary: a test named `topic::some_test`
-/// is looked up in `compiler/driver/tests/e2e/topic.rs`.
-pub fn install_e2e_spec_tag_panic_hook() {
-    PANIC_HOOK_INSTALLED.call_once(|| {
-        let prev = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            if let Some(thread_name) = std::thread::current().name()
-                && let Some((topic, test_fn)) = thread_name.split_once("::")
-            {
-                let test_fn = test_fn.rsplit("::").next().unwrap_or(test_fn);
-                let rel_test_file = format!("{E2E_MODULE_DIR}/{topic}.rs");
-                print_spec_tags_of_failed_test(&rel_test_file, test_fn);
-            }
-            prev(info);
-        }));
-    });
-}
-
-fn print_spec_tags_of_failed_test(rel_test_file: &str, test_fn: &str) {
-    if let Some(path) = resolve_test_file(rel_test_file)
-        && let Ok(source) = fs::read_to_string(&path)
-    {
-        let tags = spec_tags_for_test(&source, test_fn);
-        if let Some(line) = format_spec_tag_failure(&tags) {
-            eprintln!("{line}");
-        }
-    }
-}
-
-fn resolve_test_file(rel_test_file: &str) -> Option<PathBuf> {
-    let direct = Path::new(rel_test_file);
-    if direct.is_file() {
-        return Some(direct.to_path_buf());
-    }
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if let Some(workspace_root) = manifest_dir.parent().and_then(Path::parent) {
-        let candidate = workspace_root.join(rel_test_file);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    let from_manifest = manifest_dir.join(rel_test_file);
-    if from_manifest.is_file() {
-        return Some(from_manifest);
-    }
-    None
-}
-
-/// Parses comma-separated spec IDs from a `// spec: ...` comment line.
-pub fn parse_spec_tag_line(line: &str) -> Option<Vec<String>> {
-    let rest = line.trim_start().strip_prefix("// spec:")?;
-    let tags = rest
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .collect();
-    Some(tags)
-}
-
-fn line_defines_fn(line: &str, fn_name: &str) -> bool {
-    let trimmed = line.trim_start();
-    let rest = trimmed
-        .strip_prefix("pub fn ")
-        .or_else(|| trimmed.strip_prefix("fn "));
-    let Some(after_fn) = rest else {
-        return false;
-    };
-    let Some(after_name) = after_fn.strip_prefix(fn_name) else {
-        return false;
-    };
-    after_name
-        .chars()
-        .next()
-        .is_some_and(|c| c == '(' || c == '<' || c.is_ascii_whitespace())
-}
-
-/// Finds the `// spec: ...` tags attached above `#[test]` for `test_fn_name` in Rust source.
-pub fn spec_tags_for_test(source: &str, test_fn_name: &str) -> Vec<String> {
-    let lines: Vec<&str> = source.lines().collect();
-    for (idx, line) in lines.iter().enumerate() {
-        if !line_defines_fn(line, test_fn_name) {
-            continue;
-        }
-        let mut saw_test_attr = false;
-        let mut tags: Option<Vec<String>> = None;
-        let mut i = idx;
-        while i > 0 {
-            i -= 1;
-            let trimmed = lines[i].trim();
-            if trimmed == "#[test]" {
-                saw_test_attr = true;
-            } else if trimmed.starts_with("#[") {
-                // Other attributes such as `#[cfg(...)]`, `#[ignore]`, `#[allow(...)]`.
-            } else if let Some(parsed) = parse_spec_tag_line(trimmed) {
-                tags = Some(parsed);
-            } else if trimmed.starts_with("//") {
-                // Doc or explanatory comment between tag and `#[test]`.
-            } else {
-                break;
-            }
-        }
-        if saw_test_attr {
-            return tags.unwrap_or_default();
-        }
-    }
-    Vec::new()
-}
-
-/// Formats spec tags for failure output: `fails CNT-06, CHK-09`.
-pub fn format_spec_tag_failure(tags: &[String]) -> Option<String> {
-    if tags.is_empty() {
-        return None;
-    }
-    Some(format!("fails {}", tags.join(", ")))
-}
 
 static TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
-/// Creates an empty, unique temp dir named `proto-<prefix>-<tag>-<pid>-<seq>`.
-/// The caller removes it when done (tests do `let _ = fs::remove_dir_all(&dir)`).
-pub fn temp_dir_with_prefix(prefix: &str, tag: &str) -> PathBuf {
+fn sanitize_component(tag: &str) -> String {
+    tag.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Workspace `target/` directory, honoring `CARGO_TARGET_DIR` when set.
+pub fn target_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR").filter(|s| !s.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("proto-lang workspace root")
+        .join("target")
+}
+
+fn create_test_dir(suite: &str, tag: &str) -> PathBuf {
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir =
-        std::env::temp_dir().join(format!("proto-{prefix}-{tag}-{}-{seq}", std::process::id()));
+    let dir = target_dir()
+        .join("test-bins")
+        .join(sanitize_component(suite))
+        .join(format!(
+            "{}-{}-{seq}",
+            sanitize_component(tag),
+            std::process::id()
+        ));
     let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
+    fs::create_dir_all(&dir).expect("create test-bins dir");
     dir
 }
 
-/// Temp dir for the `e2e` binary. Also installs the spec-tag panic hook for it.
-pub fn temp_dir(tag: &str) -> PathBuf {
-    install_e2e_spec_tag_panic_hook();
-    temp_dir_with_prefix("e2e", tag)
+/// A unique per-test directory under `target/test-bins/<suite>/<tag>-<pid>-<seq>/`.
+/// Removed on drop when the test passes; kept (printing its path to stderr) when the test panics
+/// or when marked via [`TestDir::keep`].
+pub struct TestDir {
+    path: PathBuf,
+    keep: bool,
 }
 
-/// A unique temp dir that is removed when it goes out of scope, even if the test panics.
+impl TestDir {
+    pub fn new(suite: &str, tag: &str) -> Self {
+        Self {
+            path: create_test_dir(suite, tag),
+            keep: false,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Prevents removal on drop (used when a test harness returns `Err` instead of panicking).
+    pub fn keep(&mut self) {
+        self.keep = true;
+    }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for TestDir {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for TestDir {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.path.as_os_str()
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
+        if std::thread::panicking() {
+            eprintln!("test failed; keeping test dir: {}", self.path.display());
+        } else {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// Creates an empty, unique per-test dir under `target/test-bins/<prefix>/`.
+/// Removed automatically when the test passes; kept on failure.
+pub fn temp_dir_with_prefix(prefix: &str, tag: &str) -> TestDir {
+    TestDir::new(prefix, tag)
+}
+
+/// Per-test dir under `target/test-bins/e2e/`.
+pub fn temp_dir(tag: &str) -> TestDir {
+    TestDir::new("e2e", tag)
+}
+
+/// A unique per-test dir under `target/test-bins/e2e/` with public `PathBuf` field `.0`.
+/// Removed when the test passes; kept (printing its path) if the test panics.
 pub struct TempDir(pub PathBuf);
 
 impl TempDir {
     pub fn new(tag: &str) -> Self {
-        install_e2e_spec_tag_panic_hook();
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("proto-e2e-{tag}-{}-{seq}", std::process::id()));
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
+        Self(create_test_dir("e2e", tag))
     }
 }
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if std::thread::panicking() {
+            eprintln!("test failed; keeping test dir: {}", self.0.display());
+        } else {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 }
 
-/// True when `clang` runs. Also installs the spec-tag panic hook for the `e2e` binary.
+/// True when `clang` runs.
 pub fn clang_available() -> bool {
-    install_e2e_spec_tag_panic_hook();
     clang_runs()
 }
 
-/// True when `clang --version` succeeds (no hook side effect, for the other test binaries).
+/// True when `clang --version` succeeds.
 pub fn clang_runs() -> bool {
     Command::new("clang")
         .arg("--version")
@@ -201,9 +154,8 @@ pub fn clang_runs() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-/// Path of the built `proto` binary. Also installs the spec-tag panic hook for the `e2e` binary.
+/// Path of the built `proto` binary.
 pub fn proto_bin() -> PathBuf {
-    install_e2e_spec_tag_panic_hook();
     PathBuf::from(env!("CARGO_BIN_EXE_proto"))
 }
 

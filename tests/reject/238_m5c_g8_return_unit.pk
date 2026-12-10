@@ -1,5 +1,4 @@
-// spec: STM-06, TYP-14
-// error-line: 6
+// error-line: 5
 // error-contains: there is no `()` value; use bare `return`
 // error-contains: fix │ return
 fn f() {

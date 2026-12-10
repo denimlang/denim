@@ -45,7 +45,7 @@ pub struct CoreState {
     /// for subtraction guards such as `if n > out.len - start`.
     pub sum_bounds: BTreeMap<(Sym, Sym, Sym), i128>,
     /// Compact sparse linear bounds `sum(c_i * s_i) <= rhs` (sorted by `Sym`, non-zero `c_i`,
-    /// at most 5 terms), used for loop-stepped counters and additive growth (`CHK-12`).
+    /// at most 5 terms), used for loop-stepped counters and additive growth.
     pub lin_bounds: BTreeMap<Vec<(Sym, i128)>, i128>,
     /// Monotone prefix-guarded bounds `(guard_sym, k, target_sym) -> iv` meaning
     /// `guard_sym <= k ==> target_sym in iv`, emitted by small fixed-pass loop unrolling.

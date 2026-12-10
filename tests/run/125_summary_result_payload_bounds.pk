@@ -1,0 +1,25 @@
+// expect: found=30 miss=-1
+enum FindErr {
+    NotFound
+}
+
+fn find_bounded(xs: []int, target: int) -> Result[int, FindErr] {
+    for i in 0..xs.len {
+        if xs[i] == target {
+            return Ok(i)
+        }
+    }
+    return Err(FindErr.NotFound)
+}
+
+fn fetch_or_neg(xs: []int, target: int) -> Result[int, FindErr] {
+    idx := find_bounded(xs, target)?
+    return Ok(xs[idx])
+}
+
+fn main() {
+    arr := [10, 20, 30, 40]
+    a := fetch_or_neg(arr, 30) or -1
+    b := fetch_or_neg(arr, 99) or -1
+    print("found={a} miss={b}")
+}

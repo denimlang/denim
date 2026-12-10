@@ -1,6 +1,5 @@
-// spec: TYP-09
-// error-line: 10
-// error-contains: cannot return
+// error-line: 9
+// error-contains: borrows `arr`, which is freed when `bad` returns
 fn first_two(a: [4]int) -> []int {
     return a[0..2]
 }

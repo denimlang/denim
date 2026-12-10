@@ -1,4 +1,4 @@
-//! Untrusted exact linear recipe finder (`certify-linear.md`).
+//! Untrusted exact linear recipe finder.
 //!
 //! Given a `FactBank` and a linear inequality goal, builds a minimal `Recipe` (`Add`,
 //! `Round`, `Use`) using two exact integer methods (no external crate, no simplex):
@@ -1093,7 +1093,7 @@ mod tests {
 
     #[test]
     fn fourier_motzkin_finds_midpoint_with_round_step() {
-        // Binary-search midpoint (`certify-linear.md` Hand-check 3):
+        // Binary-search midpoint:
         // lo - hi <= -1, hi - len <= 0, diff == hi - lo,
         // guarded (diff >= 0 => 2 * half <= diff), mid == lo + half  ==>  mid - len <= -1.
         let lo = local_var(0);

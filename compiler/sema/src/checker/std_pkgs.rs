@@ -23,6 +23,7 @@ pub(super) struct PkgExports {
     pub(super) consts: HashMap<String, ConstId>,
     pub(super) types: HashMap<String, TypeDefInfo>,
     pub(super) is_std: bool,
+    pub(super) is_error: bool,
     pub(super) private_names: std::collections::HashSet<String>,
 }
 
@@ -100,7 +101,7 @@ impl<'a> Checker<'a> {
         for &(_, sid, decl) in &decls.structs {
             self.resolve_struct_fields(sid, decl);
             if (pkg == StdPkg::Io && decl.name.name == "Stream")
-                || (pkg == StdPkg::Fake && decl.name.name == "Disk")
+                || (pkg == StdPkg::Sim && decl.name.name == "Disk")
                 || (pkg == StdPkg::Mem
                     && matches!(decl.name.name.as_str(), "Arena" | "FixedBuf" | "Limit"))
             {
@@ -114,6 +115,7 @@ impl<'a> Checker<'a> {
         }
         for &(_, eid, decl) in &decls.enums {
             self.resolve_enum_variants(eid, decl);
+            self.resolve_enum_contracts(eid, decl);
         }
         crate::hir::compute_copy_and_drop_flags(
             &mut self.struct_defs,
@@ -282,6 +284,8 @@ impl<'a> Checker<'a> {
                 vec![r("name", Type::String)],
                 Type::Option(Box::new(Type::String)),
             ),
+            StdIntrinsic::OsVars => (Vec::new(), Type::List(Box::new(local_struct("Var")))),
+            StdIntrinsic::OsExit => (vec![r("code", int_ty)], Type::Never),
             StdIntrinsic::FsRead => (
                 vec![r("path", Type::String)],
                 res(Type::String, local_err()),
@@ -298,7 +302,7 @@ impl<'a> Checker<'a> {
                 vec![r("cmd", local_struct("Cmd"))],
                 res(local_struct("Output"), local_err()),
             ),
-            StdIntrinsic::FakeDiskAdd => (
+            StdIntrinsic::SimDiskAdd => (
                 vec![
                     r("handle", int_ty.clone()),
                     r("path", Type::String),
@@ -306,7 +310,7 @@ impl<'a> Checker<'a> {
                 ],
                 int_ty,
             ),
-            StdIntrinsic::FakeDiskFs => (vec![r("handle", int_ty)], Type::Cap(CapKind::Fs)),
+            StdIntrinsic::SimDiskFs => (vec![r("handle", int_ty)], Type::Cap(CapKind::Fs)),
             StdIntrinsic::MemHeap | StdIntrinsic::AllocNone => {
                 (Vec::new(), Type::Cap(CapKind::Alloc))
             }

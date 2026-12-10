@@ -1,0 +1,134 @@
+// expect: total=60
+// expect: total2=60
+// expect: count=3
+// expect: elem=30
+// expect: fixed=15
+// expect: read=3:65,66,67
+// expect: ref=60
+// expect: temp=12
+// expect: hi
+// expect: self
+use std.io
+
+struct Inner {
+    ys: [..]int
+}
+
+struct Outer {
+    inner: Inner
+    ys: [..]int
+}
+
+struct Source {
+    data: [..]u8
+}
+
+impl Source {
+    fn read(self, mut buf: []u8) -> int {
+        mut n := 0
+        for i in 0..buf.len {
+            if i < self.data.len {
+                buf[i] = self.data[i]
+                n += 1
+            }
+        }
+        return n
+    }
+}
+
+struct Reader {
+    s: Source
+    reads: int
+}
+
+impl Reader {
+    fn pull(mut self, mut buf: []u8) -> int {
+        self.reads += 1
+        return self.s.read(mut buf)
+    }
+}
+
+struct StreamReader {
+    s: io.Stream
+}
+
+impl StreamReader {
+    fn pull(mut self) -> Result[int, io.Error] {
+        mut tmp := [4]u8{}
+        return self.s.read(mut tmp)
+    }
+}
+
+struct Writer {
+    out: io.Stream
+}
+
+impl Writer {
+    fn emit(mut self, msg: string) -> Result[int, io.Error] {
+        return self.out.write(msg)
+    }
+}
+
+fn total(x: Inner) -> int {
+    mut sum := 0
+    for v in x.ys {
+        sum += v
+    }
+    return sum
+}
+
+fn count(xs: [..]int) -> int {
+    return xs.len
+}
+
+fn say(s: io.Stream, msg: string) -> Result[int, io.Error] {
+    return s.write(msg)
+}
+
+fn make_outer() -> Outer {
+    return Outer{
+        inner: Inner{ys: list(5, 7)},
+        ys: list(1),
+    }
+}
+
+fn main() -> Result[void, io.Error] {
+    o := Outer{
+        inner: Inner{ys: list(10, 20, 30)},
+        ys: list(1, 2, 3),
+    }
+    print("total={total(o.inner)}")
+    print("total2={total(o.inner)}")
+    print("count={count(o.ys)}")
+
+    arr := list(Inner{ys: list(10, 20)}, Inner{ys: list(30, 40)})
+    print("elem={total(arr[0])}")
+
+    fixed := [Inner{ys: list(7, 8)}, Inner{ys: list(9)}]
+    print("fixed={total(fixed[0])}")
+
+    mut r := Reader{
+        s: Source{data: list[u8](65, 66, 67)},
+        reads: 0,
+    }
+    mut tmp := [4]u8{}
+    n := r.pull(mut tmp)
+    print("read={n}:{tmp[0]},{tmp[1]},{tmp[2]}")
+
+    ro := ref Outer{
+        inner: Inner{ys: list(10, 20, 30)},
+        ys: list(1),
+    }
+    print("ref={total(ro.inner)}")
+    print("temp={total(make_outer().inner)}")
+
+    mut w := Writer{out: io.stdout()}
+    _ := say(w.out, "hi\n")?
+    _ := w.emit("self\n")?
+
+    mut sr := StreamReader{s: io.stdin()}
+    if false {
+        _ := sr.pull()?
+    }
+    return Ok()
+}

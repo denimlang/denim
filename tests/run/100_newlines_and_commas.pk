@@ -1,0 +1,57 @@
+// expect: 10 20 12 6
+struct Point {
+    x: int
+    y: int
+}
+
+enum Shape {
+    Unit
+    Rect(
+        w: int
+        h: int
+    )
+}
+
+impl Point {
+    fn sum(
+        self
+        extra: int
+    ) -> int {
+        return self.x + self.y + extra
+    }
+}
+
+fn add3(
+    a: int
+    b: int
+    c: int
+) -> int {
+    return a + b + c
+}
+
+fn main() {
+    p := Point{
+        x: 10,
+        y: 20,
+    }
+    s := Shape.Rect(
+        3,
+        4,
+    )
+    area := switch s {
+        case Shape.Unit: 0
+        case Shape.Rect(w, h): w * h
+    }
+    xs := [
+        1,
+        2,
+        3,
+    ]
+    total := add3(
+        xs[0],
+        xs[1],
+        xs[2],
+    )
+    _ := p.sum(0)
+    print("{p.x} {p.y} {area} {total}")
+}

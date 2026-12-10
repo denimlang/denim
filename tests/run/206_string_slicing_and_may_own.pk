@@ -1,5 +1,6 @@
-// spec: TYP-05
 // expect: bc:bc:cd:ell:bc:ell:0:0
+
+use std.mem
 
 struct Wrap {
     raw: string
@@ -7,7 +8,7 @@ struct Wrap {
 
 impl Wrap {
     fn narrow(self) -> Wrap {
-        return Wrap{ raw: self.raw[1..3] }
+        return Wrap{raw: self.raw[1..3]}
     }
 
     fn str(self) -> string {
@@ -24,7 +25,7 @@ fn step2(p: string) -> string {
 }
 
 fn wrap_of(p: string) -> Wrap {
-    return Wrap{ raw: p[..] }
+    return Wrap{raw: p[..]}
 }
 
 fn re_slice_inner(p: string) -> string {
@@ -44,7 +45,7 @@ fn rebind_pure_view(p: string) -> string {
 }
 
 fn lit_slice() -> string {
-    return "hello"[1..=3]
+    return "hello" [1..=3]
 }
 
 fn clone_out(n: int) -> string {
@@ -61,7 +62,7 @@ fn main() {
     mut e := ""
     mut z1 := 0
     mut z2 := 0
-    with Alloc.none {
+    with Alloc = mem.none {
         a = step2(p)
         b = wrap_of(p).narrow().str()
         c = re_slice_inner("bcdef")

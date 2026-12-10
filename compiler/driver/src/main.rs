@@ -1,6 +1,10 @@
 //! The `proto` command: checks, builds, runs, and reports proofs for proto-lang source files.
 
+mod complete;
+mod help;
 mod json_out;
+mod lock;
+mod pkg_cmds;
 mod report;
 mod run_cache;
 mod target;
@@ -18,26 +22,10 @@ use proto_mir::MirModule;
 use proto_prove::{CheckReportEntry, ProofCounts, ProofSummary};
 use proto_syntax::SyntaxError;
 
-use self::target::{LoadedTarget, load_target, load_target_with_stdin};
-
-const USAGE: &str = "\
-usage: proto <command> [args]
-
-commands:
-  build   compile a source file (`proto build [--short] file.pk [--emit-c out.c] [-o out]`)
-  run     build and run a source file (`proto run [--short] file.pk [-- args...]`)
-  test    run tests (`proto test [--short] [path] [filter]`)
-  check   type-check and prove a source file (`proto check [--short] [--json] [--stdin] file.pk`)
-  report  list unproved runtime checks (`proto report [--short] file.pk[:line:col]`)
-  fmt     format source files (`proto fmt [--stdin] [file.pk ...]`)
-  fix     apply safe single-option fixes (`proto fix file.pk ...`)";
-
-const BUILD_USAGE: &str = "proto build [--short] <file.pk|dir> [--emit-c <out.c>] [-o <out>]";
-const RUN_USAGE: &str = "proto run [--short] <file.pk|dir> [-- <args...>]";
-const CHECK_USAGE: &str = "proto check [--short] [--json] [--stdin] <file.pk|dir>";
-const REPORT_USAGE: &str = "proto report [--short] <file.pk[:line:col]>";
-const FMT_USAGE: &str = "proto fmt [--stdin] [<file.pk> ...]";
-const FIX_USAGE: &str = "proto fix <file.pk> ...";
+use self::target::{
+    LoadedTarget, collect_pkg_src_pk_paths, find_current_package_root, load_target,
+    load_target_with_stdin,
+};
 
 pub(crate) fn has_help_flag(args: &[String]) -> bool {
     args.iter().any(|a| a == "--help" || a == "-h")
@@ -46,21 +34,66 @@ pub(crate) fn has_help_flag(args: &[String]) -> bool {
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        None | Some("help" | "--help" | "-h") => {
-            println!("{USAGE}");
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let Some(first) = raw_args.first() else {
+        help::print_overview();
+        return ExitCode::SUCCESS;
+    };
+    let cmd = first.to_string_lossy();
+    if cmd == "run" {
+        return cmd_run(&raw_args[1..]);
+    }
+    let args: Vec<String> = raw_args
+        .iter()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    match cmd.as_ref() {
+        "--help" | "-h" => {
+            help::print_overview();
             ExitCode::SUCCESS
         }
-        Some("build") => cmd_build(&args[1..]),
-        Some("run") => cmd_run(&args[1..]),
-        Some("test") => test_runner::cmd_test(&args[1..]),
-        Some("check") => cmd_check(&args[1..]),
-        Some("report") => cmd_report(&args[1..]),
-        Some("fmt") => cmd_fmt(&args[1..]),
-        Some("fix") => cmd_fix(&args[1..]),
-        Some(c) => {
-            eprintln!("proto: unknown command `{c}`\n\n{USAGE}");
+        "help" => cmd_help(&args),
+        "version" if has_help_flag(&args) => {
+            help::print_command_help("version");
+            ExitCode::SUCCESS
+        }
+        "version" | "--version" | "-V" => {
+            help::print_version();
+            ExitCode::SUCCESS
+        }
+        "new" => pkg_cmds::cmd_new(&args),
+        "build" => cmd_build(&args),
+        "test" => test_runner::cmd_test(&args),
+        "update" => pkg_cmds::cmd_update(&args),
+        "check" => cmd_check(&args),
+        "report" => cmd_report(&args),
+        "fmt" => cmd_fmt(&args),
+        "fix" => cmd_fix(&args),
+        other => {
+            help::print_unknown_command(other, &args);
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// `proto help [command]`: shows help, argument and details of that particular command
+fn cmd_help(args: &[String]) -> ExitCode {
+    match args {
+        [] => {
+            help::print_overview();
+            ExitCode::SUCCESS
+        }
+        [cmd] => {
+            if help::print_command_help(cmd) {
+                ExitCode::SUCCESS
+            } else {
+                help::print_unknown_command(cmd, &[]);
+                ExitCode::from(2)
+            }
+        }
+        _ => {
+            eprintln!("proto help: too many arguments\n\n  hint: run `proto help`");
             ExitCode::from(2)
         }
     }
@@ -72,18 +105,37 @@ pub(crate) struct ProvedModule {
     pub(crate) counts: ProofCounts,
 }
 
-struct CheckOutcome {
-    errors: Vec<SyntaxError>,
-    hints: Vec<SyntaxError>,
-    proved: Option<ProvedModule>,
+pub(crate) struct CheckOutcome {
+    pub(crate) errors: Vec<SyntaxError>,
+    pub(crate) hints: Vec<SyntaxError>,
+    pub(crate) proved: Option<ProvedModule>,
+    pub(crate) pkg_reports: std::collections::HashMap<String, proto_sema::PackageReport>,
 }
 
-fn run_check_pipeline(
+pub(crate) enum PipelineError {
+    Lock(lock::LockError),
+    Internal(String),
+}
+
+impl PipelineError {
+    pub(crate) fn render_text(&self) -> String {
+        match self {
+            Self::Lock(err) => err.render_text(),
+            Self::Internal(msg) => msg.clone(),
+        }
+    }
+}
+
+pub(crate) fn run_check_pipeline(
     target: &LoadedTarget,
     enforce_unproved: bool,
-    update_lockfile: bool,
+    lock_mode: lock::LockMode,
     force_evidence: bool,
-) -> Result<CheckOutcome, String> {
+    is_test_build: bool,
+) -> Result<CheckOutcome, PipelineError> {
+    if lock_mode == lock::LockMode::VerifyOrCreate {
+        lock::verify_existing_lockfile(target).map_err(PipelineError::Lock)?;
+    }
     if !target.parse_errors.is_empty() {
         let mut errors = target.parse_errors.clone();
         errors.sort_by_key(|e| (e.span.start, e.span.end));
@@ -91,6 +143,7 @@ fn run_check_pipeline(
             errors,
             hints: Vec::new(),
             proved: None,
+            pkg_reports: std::collections::HashMap::new(),
         });
     }
     let source = target.source_map.combined();
@@ -103,7 +156,7 @@ fn run_check_pipeline(
         &target.packages,
         proto_sema::WorkspaceOptions {
             oom_error,
-            is_test_build: false,
+            is_test_build,
             std_offsets: target.std_offsets.clone(),
         },
     );
@@ -122,6 +175,7 @@ fn run_check_pipeline(
             errors,
             hints: Vec::new(),
             proved: None,
+            pkg_reports: checked.pkg_reports,
         });
     }
     let unproved_is_error = target
@@ -139,33 +193,27 @@ fn run_check_pipeline(
     mir.source_files = mir_source_files(&target.source_map);
     let check_errors = proto_check::check_module(source, &mut mir);
     if !check_errors.is_empty() {
-        let errors: Vec<SyntaxError> = check_errors
-            .iter()
-            .map(|e| report::check_error_to_syntax_error(source, e))
-            .collect();
+        let errors = report::check_errors_to_syntax_errors(source, &mir, &check_errors);
         return Ok(CheckOutcome {
             errors,
             hints,
             proved: None,
+            pkg_reports: checked.pkg_reports,
         });
     }
     let need_evidence = force_evidence || !enforce_unproved || unproved_is_error;
-    let summary = prove_and_certify(&mut mir, need_evidence)?;
+    let summary = prove_and_certify(&mut mir, need_evidence).map_err(PipelineError::Internal)?;
     let counts = summary.reachable_counts(&mir);
     let mut errors = report::collect_contract_error_diags(&summary, &mir);
     if errors.is_empty() {
-        errors = proto_lower::check_alloc_none_ghosts(
-            &mir,
-            proto_lower::LowerOptions {
-                is_test_build: false,
-            },
-        );
+        errors =
+            proto_lower::check_alloc_none_ghosts(&mir, proto_lower::LowerOptions { is_test_build });
     }
     if errors.is_empty() && enforce_unproved && unproved_is_error {
         errors = report::collect_unproved_error_diags(source, &summary, &mir);
     }
-    if errors.is_empty() && update_lockfile {
-        sync_lockfile(target, &checked.pkg_reports);
+    if errors.is_empty() && lock_mode == lock::LockMode::VerifyOrCreate {
+        lock::create_lockfile_if_missing(target, &checked.pkg_reports, is_test_build, false);
     }
     Ok(CheckOutcome {
         errors,
@@ -175,32 +223,122 @@ fn run_check_pipeline(
             summary,
             counts,
         }),
+        pkg_reports: checked.pkg_reports,
     })
+}
+
+fn render_stderr_outcome(
+    target: &LoadedTarget,
+    hints: &[SyntaxError],
+    errors: &[SyntaxError],
+    short_mode: bool,
+    not_built: bool,
+) -> (Option<String>, Option<String>) {
+    let color = help::stderr_color();
+    if errors.is_empty() {
+        if hints.is_empty() {
+            return (None, None);
+        }
+        let rendered = target
+            .source_map
+            .render_errors_colored(hints, short_mode, color);
+        return (
+            Some(help::wrap_message_output(&rendered, short_mode, None)),
+            None,
+        );
+    }
+    let mut body = String::new();
+    if !hints.is_empty() {
+        body.push_str(
+            &target
+                .source_map
+                .render_errors_colored(hints, short_mode, color),
+        );
+        body.push_str(if short_mode { "\n" } else { "\n\n" });
+    }
+    body.push_str(
+        &target
+            .source_map
+            .render_errors_colored(errors, short_mode, color),
+    );
+    let closing = help::format_closing_line(&target.display_name, errors.len(), not_built);
+    (
+        None,
+        Some(help::wrap_message_output(&body, short_mode, Some(&closing))),
+    )
+}
+
+fn check_and_prove_target_with_hints(
+    target: &LoadedTarget,
+    short_mode: bool,
+    enforce_unproved: bool,
+    not_built: bool,
+) -> Result<(ProvedModule, Option<String>), String> {
+    let outcome = run_check_pipeline(
+        target,
+        enforce_unproved,
+        lock::LockMode::VerifyOrCreate,
+        false,
+        false,
+    )
+    .map_err(|e| e.render_text())?;
+    let (hints_out, errors_out) = render_stderr_outcome(
+        target,
+        &outcome.hints,
+        &outcome.errors,
+        short_mode,
+        not_built,
+    );
+    if let Some(ref h) = hints_out {
+        eprint!("{h}");
+    }
+    if let Some(e) = errors_out {
+        return Err(e);
+    }
+    Ok((
+        outcome
+            .proved
+            .expect("check pipeline with no errors always produces a proved module"),
+        hints_out,
+    ))
 }
 
 fn check_and_prove_target(
     target: &LoadedTarget,
     short_mode: bool,
     enforce_unproved: bool,
+    not_built: bool,
 ) -> Result<ProvedModule, String> {
-    check_and_prove_target_opts(target, short_mode, enforce_unproved, true)
+    check_and_prove_target_opts(
+        target,
+        short_mode,
+        enforce_unproved,
+        lock::LockMode::VerifyOrCreate,
+        not_built,
+    )
 }
 
 fn check_and_prove_target_opts(
     target: &LoadedTarget,
     short_mode: bool,
     enforce_unproved: bool,
-    update_lockfile: bool,
+    lock_mode: lock::LockMode,
+    not_built: bool,
 ) -> Result<ProvedModule, String> {
-    let outcome = run_check_pipeline(target, enforce_unproved, update_lockfile, false)?;
-    if !outcome.hints.is_empty() {
-        eprint!(
-            "{}",
-            target.source_map.render_errors(&outcome.hints, short_mode)
-        );
+    let outcome = run_check_pipeline(target, enforce_unproved, lock_mode, false, false)
+        .map_err(|e| e.render_text())?;
+    let (hints_out, errors_out) = render_stderr_outcome(
+        target,
+        &outcome.hints,
+        &outcome.errors,
+        short_mode,
+        not_built,
+    );
+    if let Some(h) = hints_out {
+        eprint!("{h}");
     }
-    if !outcome.errors.is_empty() {
-        return Err(target.source_map.render_errors(&outcome.errors, short_mode));
+    if let Some(e) = errors_out {
+        return Err(e);
     }
     Ok(outcome
         .proved
@@ -242,6 +380,7 @@ pub(crate) fn prove_and_certify(
     }
     let cert_report = proto_certify::certify_module(mir, &cert);
     summary.sync_certified(mir);
+    summary.assign_check_ids(mir);
     if cert_report.rejected_checks > 0 && std::env::var_os("PROTO_STRICT_CERTIFY").is_some() {
         let details: Vec<String> = cert_report
             .rejections
@@ -257,62 +396,6 @@ pub(crate) fn prove_and_certify(
     Ok(summary)
 }
 
-fn sync_lockfile(
-    target: &LoadedTarget,
-    pkg_reports: &std::collections::HashMap<String, proto_sema::PackageReport>,
-) {
-    if target.manifest.is_none() {
-        return;
-    }
-    let Some(ref root_dir) = target.root_dir else {
-        return;
-    };
-    let lock_path = root_dir.join("package.lock");
-    let prev = proto_pkg::read_lockfile(&lock_path);
-
-    let mut packages = Vec::with_capacity(target.lock_meta.len());
-    for meta in &target.lock_meta {
-        let report = pkg_reports.get(&meta.name);
-        let caps = report
-            .map(|r| {
-                r.caps
-                    .to_lockfile_list()
-                    .into_iter()
-                    .map(ToString::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let pub_fn_allocs = report.map(|r| r.pub_fn_allocs.clone()).unwrap_or_default();
-        packages.push(proto_pkg::LockedPackage {
-            name: meta.name.clone(),
-            version: meta.version.clone(),
-            path: meta.path.clone(),
-            hash: meta.content_hash.clone(),
-            caps,
-            pub_fn_allocs,
-        });
-    }
-
-    let lock = proto_pkg::Lockfile {
-        toolchain: format!("proto {}", env!("CARGO_PKG_VERSION")),
-        packages,
-    };
-
-    if let Some(ref old) = prev {
-        for notice in proto_pkg::diff_dependency_caps(old, &lock) {
-            eprintln!("note: {notice}");
-        }
-    }
-
-    let text = proto_pkg::format_lockfile(&lock);
-    let unchanged = fs::read_to_string(&lock_path)
-        .ok()
-        .is_some_and(|existing| existing == text);
-    if !unchanged {
-        let _ = fs::write(&lock_path, text);
-    }
-}
-
 pub(crate) fn safety_net_enabled() -> bool {
     std::env::var_os("PROTO_SAFETY_NET").is_some()
 }
@@ -320,8 +403,8 @@ pub(crate) fn safety_net_enabled() -> bool {
 fn compile_target_to_c(
     target: &LoadedTarget,
     short_mode: bool,
-) -> Result<(String, ProofCounts), String> {
-    let mut proved = check_and_prove_target(target, short_mode, true)?;
+) -> Result<(String, ProofCounts, Option<String>), String> {
+    let (mut proved, hints) = check_and_prove_target_with_hints(target, short_mode, true, true)?;
     if proved.mir.entry_fn.is_none() {
         return Err(format!(
             "{}:1:1: no `main` function\n  hint: add `fn main() {{ ... }}`\n",
@@ -336,7 +419,7 @@ fn compile_target_to_c(
     } else {
         proto_lower::lower_module(&mut proved.mir, opts);
     }
-    Ok((proto_cgen::emit_c(&proved.mir), proved.counts))
+    Ok((proto_cgen::emit_c(&proved.mir), proved.counts, hints))
 }
 
 fn display_target(path: &Path) -> String {
@@ -360,95 +443,115 @@ pub(crate) fn line_col_of(source: &str, byte_offset: usize) -> (u32, u32) {
     )
 }
 
-fn parse_report_target(raw: &str) -> (&str, Option<(u32, u32)>) {
-    if let Some((prefix, col_str)) = raw.rsplit_once(':')
-        && let Ok(col) = col_str.parse::<u32>()
-        && let Some((file_part, line_str)) = prefix.rsplit_once(':')
-        && let Ok(line) = line_str.parse::<u32>()
-        && !file_part.is_empty()
+fn parse_report_target(raw: &str) -> (&str, Option<(u32, Option<u32>)>) {
+    if let Some((prefix, last_str)) = raw.rsplit_once(':')
+        && let Ok(last_num) = last_str.parse::<u32>()
+        && !prefix.is_empty()
     {
-        return (file_part, Some((line, col)));
+        if let Some((file_part, line_str)) = prefix.rsplit_once(':')
+            && let Ok(line) = line_str.parse::<u32>()
+            && !file_part.is_empty()
+        {
+            return (file_part, Some((line, Some(last_num))));
+        }
+        if !Path::new(raw).exists() {
+            return (prefix, Some((last_num, None)));
+        }
     }
     (raw, None)
 }
 
-fn parse_single_file_args<'a>(
+fn parse_optional_file_args<'a>(
     cmd: &str,
-    usage: &str,
+    help_cmd: &str,
     args: &'a [String],
     extra_arg_hint: Option<&str>,
-) -> Result<(&'a str, bool), ExitCode> {
+) -> Result<(Option<&'a str>, bool), ExitCode> {
     let mut short_mode = false;
     let mut file_arg: Option<&'a str> = None;
     for arg in args {
         match arg.as_str() {
             "--short" => short_mode = true,
             a if a.starts_with('-') => {
-                eprintln!("{cmd}: unknown flag `{a}`\n\nusage: {usage}");
+                eprintln!("{cmd}: unknown flag `{a}`\n\n  hint: run `proto help {help_cmd}`");
                 return Err(ExitCode::from(2));
             }
             a if file_arg.is_none() => file_arg = Some(a),
             other => {
                 if let Some(hint) = extra_arg_hint {
-                    eprintln!(
-                        "{cmd}: unexpected argument `{other}`\n  hint: {hint}\n\nusage: {usage}"
-                    );
+                    eprintln!("{cmd}: unexpected argument `{other}`\n\n  hint: {hint}");
                 } else {
-                    eprintln!("{cmd}: unexpected argument `{other}`\n\nusage: {usage}");
+                    eprintln!(
+                        "{cmd}: unexpected argument `{other}`\n\n  hint: run `proto help {help_cmd}`"
+                    );
                 }
                 return Err(ExitCode::from(2));
             }
         }
     }
-    match file_arg {
-        Some(f) => Ok((f, short_mode)),
-        None => {
-            eprintln!("{cmd}: missing source file\n\nusage: {usage}");
-            Err(ExitCode::from(2))
-        }
-    }
+    Ok((file_arg, short_mode))
 }
 
 struct CheckArgs<'a> {
-    raw_path: &'a str,
+    raw_path: Option<&'a str>,
     short_mode: bool,
     json_mode: bool,
     from_stdin: bool,
+    complete_pos: Option<(usize, usize)>,
+}
+
+fn parse_complete_pos(raw: &str) -> Option<(usize, usize)> {
+    let (line_s, col_s) = raw.split_once(':')?;
+    let line: usize = line_s.parse().ok()?;
+    let col: usize = col_s.parse().ok()?;
+    (line > 0 && col > 0).then_some((line, col))
 }
 
 fn parse_check_args<'a>(args: &'a [String]) -> Result<CheckArgs<'a>, ExitCode> {
     let mut short_mode = false;
     let mut json_mode = false;
     let mut from_stdin = false;
+    let mut complete_pos: Option<(usize, usize)> = None;
     let mut file_arg: Option<&'a str> = None;
-    for arg in args {
-        match arg.as_str() {
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
             "--short" => short_mode = true,
             "--json" => json_mode = true,
             "--stdin" => from_stdin = true,
+            "--complete" => {
+                i += 1;
+                let Some(pos_raw) = args.get(i) else {
+                    eprintln!("proto check: `--complete` requires `<line>:<col>`");
+                    return Err(ExitCode::from(2));
+                };
+                let Some(pos) = parse_complete_pos(pos_raw) else {
+                    eprintln!("proto check: invalid `--complete` position `{pos_raw}`");
+                    return Err(ExitCode::from(2));
+                };
+                complete_pos = Some(pos);
+            }
             a if a.starts_with('-') => {
-                eprintln!("proto check: unknown flag `{a}`\n\nusage: {CHECK_USAGE}");
+                eprintln!("proto check: unknown flag `{a}`\n\n  hint: run `proto help check`");
                 return Err(ExitCode::from(2));
             }
             a if file_arg.is_none() => file_arg = Some(a),
             other => {
-                eprintln!("proto check: unexpected argument `{other}`\n\nusage: {CHECK_USAGE}");
+                eprintln!(
+                    "proto check: unexpected argument `{other}`\n\n  hint: run `proto help check`"
+                );
                 return Err(ExitCode::from(2));
             }
         }
+        i += 1;
     }
-    match file_arg {
-        Some(raw_path) => Ok(CheckArgs {
-            raw_path,
-            short_mode,
-            json_mode,
-            from_stdin,
-        }),
-        None => {
-            eprintln!("proto check: missing source file\n\nusage: {CHECK_USAGE}");
-            Err(ExitCode::from(2))
-        }
-    }
+    Ok(CheckArgs {
+        raw_path: file_arg,
+        short_mode,
+        json_mode,
+        from_stdin,
+        complete_pos,
+    })
 }
 
 fn read_stdin_string(cmd: &str) -> Result<String, ExitCode> {
@@ -460,56 +563,116 @@ fn read_stdin_string(cmd: &str) -> Result<String, ExitCode> {
     Ok(buf)
 }
 
+fn resolve_target_path(cmd: &str, raw_path: Option<&str>) -> Result<PathBuf, ExitCode> {
+    match raw_path {
+        Some(p) => Ok(PathBuf::from(p)),
+        None => match find_current_package_root(cmd.strip_prefix("proto ").unwrap_or(cmd)) {
+            Ok(root) => Ok(root),
+            Err(e) => {
+                e.print(cmd);
+                Err(ExitCode::from(1))
+            }
+        },
+    }
+}
+
+fn run_check_complete(parsed: &CheckArgs<'_>, line: usize, col: usize) -> ExitCode {
+    let path = if parsed.from_stdin && parsed.raw_path.is_none() {
+        PathBuf::from("<stdin>")
+    } else {
+        match resolve_target_path("proto check", parsed.raw_path) {
+            Ok(p) => p,
+            Err(code) => return code,
+        }
+    };
+    let stdin_src = if parsed.from_stdin {
+        match read_stdin_string("proto check") {
+            Ok(s) => Some(s),
+            Err(code) => return code,
+        }
+    } else {
+        None
+    };
+    print!(
+        "{}",
+        complete::run_complete_json(&path, stdin_src, parsed.short_mode, line, col)
+    );
+    ExitCode::SUCCESS
+}
+
+/// `proto check [--short] [--json] [--stdin] [path]`: reads a file, package, or stdin,
+/// verifies any existing `package.lock`, creates `package.lock` when missing (not for stdin),
+/// prints proof counts or JSON diagnostics, and refuses stale lockfiles, invalid flags, or compile errors.
 fn cmd_check(args: &[String]) -> ExitCode {
     if has_help_flag(args) {
-        println!("usage: {CHECK_USAGE}");
+        help::print_command_help("check");
         return ExitCode::SUCCESS;
     }
     let parsed = match parse_check_args(args) {
         Ok(v) => v,
         Err(code) => return code,
     };
-    let path = Path::new(parsed.raw_path);
+    if let Some((line, col)) = parsed.complete_pos {
+        return run_check_complete(&parsed, line, col);
+    }
     let loaded = if parsed.from_stdin {
-        let stdin_src = match read_stdin_string("proto check") {
-            Ok(s) => s,
-            Err(code) => return code,
-        };
-        load_target_with_stdin(path, stdin_src, parsed.short_mode)
+        let mut stdin_src = String::new();
+        if let Err(e) = std::io::stdin().read_to_string(&mut stdin_src) {
+            if parsed.json_mode {
+                let top_file = parsed.raw_path.unwrap_or("<stdin>");
+                print!(
+                    "{}",
+                    json_out::render_plain_error_json(
+                        top_file,
+                        top_file,
+                        None,
+                        &format!("cannot read stdin: {e}"),
+                        None
+                    )
+                );
+            } else {
+                eprintln!("proto check: cannot read stdin: {e}");
+            }
+            return ExitCode::from(1);
+        }
+        match parsed.raw_path {
+            Some(raw) => load_target_with_stdin(Path::new(raw), stdin_src, parsed.short_mode),
+            None => Ok(target::load_stdin_only(stdin_src)),
+        }
     } else {
-        load_target(path, parsed.short_mode)
+        match parsed.raw_path {
+            Some(raw) => load_target(Path::new(raw), parsed.short_mode),
+            None => find_current_package_root("check")
+                .and_then(|root| load_target(&root, parsed.short_mode)),
+        }
     };
     let target = match loaded {
         Ok(t) => t,
         Err(e) => {
-            e.print("proto check");
+            if parsed.json_mode {
+                let top_hint = parsed
+                    .raw_path
+                    .map(|p| target::normalize_display_path(Path::new(p)));
+                print!(
+                    "{}",
+                    json_out::render_load_error_json(top_hint.as_deref(), &e)
+                );
+            } else {
+                e.print("proto check");
+            }
             return ExitCode::from(1);
         }
     };
-    let update_lockfile = !parsed.from_stdin;
+    let lock_mode = if parsed.from_stdin {
+        lock::LockMode::Skip
+    } else {
+        lock::LockMode::VerifyOrCreate
+    };
     if parsed.json_mode {
-        let outcome = match run_check_pipeline(&target, true, update_lockfile, true) {
-            Ok(o) => o,
-            Err(err) => {
-                eprint!("{err}");
-                return ExitCode::from(1);
-            }
-        };
-        let mut all_diags = outcome.errors;
-        all_diags.extend(outcome.hints);
-        let proved_ref = outcome.proved.as_ref().map(|p| (&p.mir, &p.summary));
-        print!(
-            "{}",
-            json_out::render_check_json(&target, &all_diags, proved_ref)
-        );
-        return if all_diags.iter().any(SyntaxError::is_error) {
-            ExitCode::from(1)
-        } else {
-            ExitCode::SUCCESS
-        };
+        return emit_check_json_result(&target, lock_mode);
     }
     let proved =
-        match check_and_prove_target_opts(&target, parsed.short_mode, true, update_lockfile) {
+        match check_and_prove_target_opts(&target, parsed.short_mode, true, lock_mode, false) {
             Ok(p) => p,
             Err(diag) => {
                 eprint!("{diag}");
@@ -524,6 +687,48 @@ fn cmd_check(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn emit_check_json_result(target: &LoadedTarget, lock_mode: lock::LockMode) -> ExitCode {
+    let outcome = match run_check_pipeline(target, true, lock_mode, true, false) {
+        Ok(o) => o,
+        Err(err) => {
+            let top_file = target
+                .target_file_label
+                .as_deref()
+                .unwrap_or(&target.display_name);
+            let rendered = match err {
+                PipelineError::Lock(lock_err) => json_out::render_plain_error_json(
+                    top_file,
+                    &lock_err.file,
+                    lock_err.line,
+                    &lock_err.message,
+                    lock_err.fix.as_deref(),
+                ),
+                PipelineError::Internal(msg) => json_out::render_plain_error_json(
+                    top_file,
+                    top_file,
+                    None,
+                    msg.trim_end(),
+                    None,
+                ),
+            };
+            print!("{rendered}");
+            return ExitCode::from(1);
+        }
+    };
+    let mut all_diags = outcome.errors;
+    all_diags.extend(outcome.hints);
+    let proved_ref = outcome.proved.as_ref().map(|p| (&p.mir, &p.summary));
+    print!(
+        "{}",
+        json_out::render_check_json(target, &all_diags, proved_ref)
+    );
+    if all_diags.iter().any(SyntaxError::is_error) {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 fn source_map_line_col(source_map: &proto_syntax::SourceMap, byte_offset: usize) -> (u32, u32) {
     let entry = source_map.file_for_offset(byte_offset);
     line_col_of(
@@ -532,59 +737,107 @@ fn source_map_line_col(source_map: &proto_syntax::SourceMap, byte_offset: usize)
     )
 }
 
-fn render_report_diags(target: &LoadedTarget, diags: &[SyntaxError]) {
+fn render_report_diags(target: &LoadedTarget, diags: &[SyntaxError]) -> String {
     let first_override = (target.user_file_count == 1).then_some(target.display_name.as_str());
-    print!(
-        "{}",
-        target
-            .source_map
-            .render_errors_with_override(diags, first_override, false)
-    );
+    target.source_map.render_errors_with_override_colored(
+        diags,
+        first_override,
+        false,
+        help::stdout_color(),
+    )
 }
 
+fn emit_filtered_report(
+    target: &LoadedTarget,
+    proved: &ProvedModule,
+    hints: Vec<SyntaxError>,
+    unproved: &[(&CheckReportEntry, u32, u32)],
+    (want_line, want_col): (u32, Option<u32>),
+) -> ExitCode {
+    let source = target.source_map.combined();
+    let matches_loc = |line: u32, col: u32| line == want_line && want_col.is_none_or(|c| col == c);
+    let mut matched: Vec<SyntaxError> = hints
+        .into_iter()
+        .filter(|h| {
+            let (l, c) = source_map_line_col(&target.source_map, h.span.start);
+            matches_loc(l, c)
+        })
+        .collect();
+    matched.extend(
+        unproved
+            .iter()
+            .filter(|(_, line, col)| matches_loc(*line, *col))
+            .map(|(e, _, _)| report::entry_to_check_diagnostic(source, &proved.mir, e)),
+    );
+    if matched.is_empty() {
+        match want_col {
+            Some(c) => eprintln!(
+                "proto report: no unproved check at `{}:{want_line}:{c}`",
+                target.display_name
+            ),
+            None => eprintln!(
+                "proto report: no unproved check at `{}:{want_line}`",
+                target.display_name
+            ),
+        }
+        return ExitCode::from(1);
+    }
+    let rendered = render_report_diags(target, &matched);
+    print!("{}", help::wrap_message_output(&rendered, false, None));
+    ExitCode::SUCCESS
+}
+
+/// `proto report [--short] [path[:line[:col]]]`: reads a file or package to without
+///  reading or writing `package.lock`, prints all unproved checks and hints to stdout,
+/// and refuses compile errors or unknown flags.
 fn cmd_report(args: &[String]) -> ExitCode {
     if has_help_flag(args) {
-        println!("usage: {REPORT_USAGE}");
+        help::print_command_help("report");
         return ExitCode::SUCCESS;
     }
     let (raw_target, short_mode) =
-        match parse_single_file_args("proto report", REPORT_USAGE, args, None) {
+        match parse_optional_file_args("proto report", "report", args, None) {
             Ok(v) => v,
             Err(code) => return code,
         };
-
-    let (file_str, filter_loc) = parse_report_target(raw_target);
-    let path = Path::new(file_str);
-    let target = match load_target(path, short_mode) {
+    let (path, filter_loc) = match raw_target {
+        Some(raw) => {
+            let (file_str, loc) = parse_report_target(raw);
+            (PathBuf::from(file_str), loc)
+        }
+        None => match find_current_package_root("report") {
+            Ok(root) => (root, None),
+            Err(e) => {
+                e.print("proto report");
+                return ExitCode::from(1);
+            }
+        },
+    };
+    let target = match load_target(&path, short_mode) {
         Ok(t) => t,
         Err(e) => {
             e.print("proto report");
             return ExitCode::from(1);
         }
     };
-    let display_name = target.display_name.clone();
-    let source = target.source_map.combined().to_string();
-    let outcome = match run_check_pipeline(&target, false, false, false) {
+    let outcome = match run_check_pipeline(&target, false, lock::LockMode::Skip, false, false) {
         Ok(o) => o,
-        Err(diag) => {
-            eprint!("{diag}");
+        Err(err) => {
+            eprint!("{}", err.render_text());
             return ExitCode::from(1);
         }
     };
     if !outcome.errors.is_empty() {
-        if !outcome.hints.is_empty() {
-            eprint!("{}", target.source_map.render_errors(&outcome.hints, false));
+        let (_, errors_out) =
+            render_stderr_outcome(&target, &outcome.hints, &outcome.errors, false, false);
+        if let Some(e) = errors_out {
+            eprint!("{e}");
         }
-        eprint!(
-            "{}",
-            target.source_map.render_errors(&outcome.errors, false)
-        );
         return ExitCode::from(1);
     }
     let proved = outcome
         .proved
         .expect("check pipeline with no errors always produces a proved module");
-
     let mut unproved: Vec<(&CheckReportEntry, u32, u32)> = proved
         .summary
         .reachable_entries(&proved.mir)
@@ -597,31 +850,12 @@ fn cmd_report(args: &[String]) -> ExitCode {
         .collect();
     unproved.sort_by_key(|(e, _, _)| (e.span.start, e.span.end));
 
-    if let Some((want_line, want_col)) = filter_loc {
-        let mut matched: Vec<SyntaxError> = outcome
-            .hints
-            .into_iter()
-            .filter(|h| {
-                source_map_line_col(&target.source_map, h.span.start) == (want_line, want_col)
-            })
-            .collect();
-        matched.extend(
-            unproved
-                .iter()
-                .filter(|(_, line, col)| *line == want_line && *col == want_col)
-                .map(|(e, _, _)| report::entry_to_check_diagnostic(&source, &proved.mir, e)),
-        );
-        if matched.is_empty() {
-            eprintln!("proto report: no unproved check at `{display_name}:{want_line}:{want_col}`");
-            return ExitCode::from(1);
-        }
-        render_report_diags(&target, &matched);
-        return ExitCode::SUCCESS;
+    if let Some(loc) = filter_loc {
+        return emit_filtered_report(&target, &proved, outcome.hints, &unproved, loc);
     }
-
     if short_mode {
         report::print_short_report(
-            &display_name,
+            &target.display_name,
             &target.source_map,
             target.user_file_count > 1,
             &proved.mir,
@@ -632,23 +866,33 @@ fn cmd_report(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    let source = target.source_map.combined();
     let mut diags: Vec<SyntaxError> = outcome.hints;
     diags.extend(
         unproved
             .iter()
-            .map(|(e, _, _)| report::entry_to_check_diagnostic(&source, &proved.mir, e)),
+            .map(|(e, _, _)| report::entry_to_check_diagnostic(source, &proved.mir, e)),
+    );
+    let summary_line = format!(
+        "{}: {}",
+        target.display_name,
+        report::format_counts(proved.counts)
     );
     if !diags.is_empty() {
-        render_report_diags(&target, &diags);
-        println!();
+        let rendered = render_report_diags(&target, &diags);
+        print!(
+            "{}",
+            help::wrap_message_output(&rendered, false, Some(&summary_line))
+        );
+    } else {
+        println!("{summary_line}");
     }
-    println!("{display_name}: {}", report::format_counts(proved.counts));
     ExitCode::SUCCESS
 }
 
 struct BuildArgs<'a> {
     short_mode: bool,
-    src_arg: &'a str,
+    src_arg: Option<&'a str>,
     out_arg: Option<PathBuf>,
     emit_c_arg: Option<PathBuf>,
 }
@@ -668,7 +912,7 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
             "-o" => {
                 let Some(out) = args.get(i + 1) else {
                     eprintln!(
-                        "proto build: missing output path after `-o`\n\nusage: {BUILD_USAGE}"
+                        "proto build: missing output path after `-o`\n\n  hint: run `proto help build`"
                     );
                     return Err(ExitCode::from(2));
                 };
@@ -678,7 +922,7 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
             "--emit-c" => {
                 let Some(c_out) = args.get(i + 1) else {
                     eprintln!(
-                        "proto build: missing output path after `--emit-c`\n\nusage: {BUILD_USAGE}"
+                        "proto build: missing output path after `--emit-c`\n\n  hint: run `proto help build`"
                     );
                     return Err(ExitCode::from(2));
                 };
@@ -686,7 +930,7 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
                 i += 2;
             }
             a if a.starts_with('-') => {
-                eprintln!("proto build: unknown flag `{a}`\n\nusage: {BUILD_USAGE}");
+                eprintln!("proto build: unknown flag `{a}`\n\n  hint: run `proto help build`");
                 return Err(ExitCode::from(2));
             }
             arg if src_arg.is_none() => {
@@ -694,15 +938,13 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
                 i += 1;
             }
             other => {
-                eprintln!("proto build: unexpected argument `{other}`\n\nusage: {BUILD_USAGE}");
+                eprintln!(
+                    "proto build: unexpected argument `{other}`\n\n  hint: run `proto help build`"
+                );
                 return Err(ExitCode::from(2));
             }
         }
     }
-    let Some(src_arg) = src_arg else {
-        eprintln!("proto build: missing source file\n\nusage: {BUILD_USAGE}");
-        return Err(ExitCode::from(2));
-    };
     Ok(BuildArgs {
         short_mode,
         src_arg,
@@ -711,40 +953,47 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
     })
 }
 
+/// `proto build [--short] [-o <path>] [--emit-c <path>] [path]`: reads a file or package
+/// , verifies `package.lock`, writes `package.lock` if missing plus
+/// the native binary (`out/<pkg>` with `out/.gitignore`, or
+/// `-o <path>`) and optional `--emit-c` file, and refuses stale lockfiles or errors.
 fn cmd_build(args: &[String]) -> ExitCode {
     if has_help_flag(args) {
-        println!("usage: {BUILD_USAGE}");
+        help::print_command_help("build");
         return ExitCode::SUCCESS;
     }
     let parsed = match parse_build_args(args) {
         Ok(p) => p,
         Err(code) => return code,
     };
-    let path = Path::new(parsed.src_arg);
-    let target = match load_target(path, parsed.short_mode) {
+    let path = match resolve_target_path("proto build", parsed.src_arg) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let target = match load_target(&path, parsed.short_mode) {
         Ok(t) => t,
         Err(e) => {
             e.print("proto build");
             return ExitCode::from(1);
         }
     };
-    let out_path = parsed.out_arg.unwrap_or_else(|| {
-        if path.is_dir() {
-            path.join(&target.display_name)
-        } else {
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("a.out");
-            path.with_file_name(stem)
-        }
-    });
+    let (out_path, out_dir) = resolve_build_output(&path, &target, parsed.out_arg);
     let file_name = target.display_name.clone();
-    let (c_source, counts) = match compile_target_to_c(&target, parsed.short_mode) {
+    let (c_source, counts, _) = match compile_target_to_c(&target, parsed.short_mode) {
         Ok(res) => res,
         Err(diag) => {
             eprint!("{diag}");
             return ExitCode::from(1);
         }
     };
+    if let Some(ref dir) = out_dir
+        && let Err(e) = prepare_out_dir(dir)
+    {
+        eprintln!("proto build: cannot prepare `{}`: {e}", dir.display());
+        return ExitCode::from(1);
+    }
 
+    let is_emit_c = parsed.emit_c_arg.is_some();
     let (tmp_dir, c_path) = if let Some(emit_c) = parsed.emit_c_arg {
         (None, emit_c)
     } else {
@@ -761,7 +1010,15 @@ fn cmd_build(args: &[String]) -> ExitCode {
     };
 
     let exit = (|| -> ExitCode {
-        if let Err(e) = fs::write(&c_path, &c_source) {
+        let write_res = if is_emit_c {
+            let mut marked = String::with_capacity(target::EMIT_C_MARKER.len() + c_source.len());
+            marked.push_str(target::EMIT_C_MARKER);
+            marked.push_str(&c_source);
+            fs::write(&c_path, &marked)
+        } else {
+            fs::write(&c_path, &c_source)
+        };
+        if let Err(e) = write_res {
             eprintln!("proto build: cannot write `{}`: {e}", c_path.display());
             return ExitCode::from(1);
         }
@@ -778,38 +1035,65 @@ fn cmd_build(args: &[String]) -> ExitCode {
     exit
 }
 
-fn cmd_run(args: &[String]) -> ExitCode {
-    let (cli_args, prog_args) = match args.iter().position(|a| a == "--") {
+/// `proto run [--short] [path] [-- args...]`: reads a file or package (defaulting to the
+/// nearest enclosing package), verifies `package.lock`, writes `package.lock` if missing
+/// and caches the compiled binary under `out/.cache/` (or a temp dir for single files),
+/// runs it with args after `--`, and refuses stale lockfiles, extra args before `--`, or errors.
+fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
+    let (cli_os_args, prog_args) = match args.iter().position(|a| a == "--") {
         Some(idx) => (&args[..idx], &args[idx + 1..]),
         None => (args, &[][..]),
     };
-    if has_help_flag(cli_args) {
-        println!("usage: {RUN_USAGE}");
+    let cli_args: Vec<String> = cli_os_args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    if has_help_flag(&cli_args) {
+        help::print_command_help("run");
         return ExitCode::SUCCESS;
     }
-    let (raw_path, short_mode) = match parse_single_file_args(
+    let (raw_path, short_mode) = match parse_optional_file_args(
         "proto run",
-        RUN_USAGE,
-        cli_args,
+        "run",
+        &cli_args,
         Some("put program arguments after `--`"),
     ) {
         Ok(v) => v,
         Err(code) => return code,
     };
-    let path = Path::new(raw_path);
-    let target = match load_target(path, short_mode) {
+    let path = match resolve_target_path("proto run", raw_path) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let target = match load_target(&path, short_mode) {
         Ok(t) => t,
         Err(e) => {
             e.print("proto run");
             return ExitCode::from(1);
         }
     };
+    if raw_path.is_some()
+        && path.is_file()
+        && target.root_dir.is_some()
+        && path.file_name().and_then(|s| s.to_str()) != Some("main.pk")
+    {
+        eprintln!(
+            "note: `{}` belongs to package `{}`; running package `{}`",
+            target::normalize_display_path(&path),
+            target.display_name,
+            target.display_name
+        );
+    }
+    if let Err(err) = lock::verify_existing_lockfile(&target) {
+        eprint!("{}", err.render_text());
+        return ExitCode::from(1);
+    }
     let cache_fp = if safety_net_enabled() {
         format!("{}-safety-net", target.cache_fingerprint)
     } else {
         target.cache_fingerprint.clone()
     };
-    let cache = match run_cache::RunCacheEntry::for_source(path, &target.display_name, &cache_fp) {
+    let cache = match run_cache::RunCacheEntry::for_source(&path, &target.display_name, &cache_fp) {
         Ok(entry) => entry,
         Err(e) => {
             eprintln!("proto run: cannot prepare cache directory: {e}");
@@ -817,23 +1101,39 @@ fn cmd_run(args: &[String]) -> ExitCode {
         }
     };
 
-    if !cache.is_fresh() {
-        let (c_source, _) = match compile_target_to_c(&target, short_mode) {
+    if !cache.is_fresh() || lock::is_lockfile_missing(&target) {
+        let (c_source, _, hints) = match compile_target_to_c(&target, short_mode) {
             Ok(res) => res,
             Err(diag) => {
                 eprint!("{diag}");
                 return ExitCode::from(1);
             }
         };
-        if let Err(code) = build_into_run_cache(&cache, &c_source) {
+        if let Err(code) = build_into_run_cache(&cache, &c_source, hints.as_deref()) {
             return code;
         }
+    } else if let Some(hints) = cache.read_cached_hints() {
+        eprint!("{hints}");
     }
 
+    execute_cached_binary(&cache, &target, raw_path, prog_args, short_mode)
+}
+
+fn execute_cached_binary(
+    cache: &run_cache::RunCacheEntry,
+    target: &LoadedTarget,
+    raw_path: Option<&str>,
+    prog_args: &[std::ffi::OsString],
+    short_mode: bool,
+) -> ExitCode {
     let mut cmd = Command::new(&cache.bin_path);
     // The runtime puts this in `args[0]` (see `proto_rt_argv_init`). Rust's std
     // can set argv[0] directly only on Unix, so we pass it this way everywhere.
-    cmd.env("PROTO_RUN_ARGV0", run_argv0(raw_path));
+    let argv0 = match raw_path {
+        Some(p) => run_argv0(p),
+        None => Path::new(".").join(&target.display_name),
+    };
+    cmd.env("PROTO_RUN_ARGV0", argv0);
     match cmd
         .args(prog_args)
         .env(trap::TRAP_FRAMES_ENV, "1")
@@ -846,9 +1146,9 @@ fn cmd_run(args: &[String]) -> ExitCode {
             if !output.stderr.is_empty() {
                 let raw = String::from_utf8_lossy(&output.stderr);
                 if raw.contains("proto-trap-frames: ") {
-                    let proved = check_and_prove_target(&target, short_mode, false).ok();
+                    let proved = check_and_prove_target(target, short_mode, false, false).ok();
                     let formatted =
-                        trap::format_trap_stderr(&cache.bin_path, &target, proved.as_ref(), &raw);
+                        trap::format_trap_stderr(&cache.bin_path, target, proved.as_ref(), &raw);
                     eprint!("{formatted}");
                 } else {
                     use std::io::Write as _;
@@ -862,6 +1162,42 @@ fn cmd_run(args: &[String]) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn resolve_build_output(
+    path: &Path,
+    target: &LoadedTarget,
+    out_arg: Option<PathBuf>,
+) -> (PathBuf, Option<PathBuf>) {
+    if let Some(explicit) = out_arg {
+        return (explicit, None);
+    }
+    let (root, stem) = if let Some(ref root_dir) = target.root_dir {
+        (root_dir.as_path(), target.display_name.as_str())
+    } else {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("a.out");
+        (parent, stem)
+    };
+    let out_dir = root.join("out");
+    let bin_name = if cfg!(windows) {
+        format!("{stem}.exe")
+    } else {
+        stem.to_string()
+    };
+    (out_dir.join(bin_name), Some(out_dir))
+}
+
+fn prepare_out_dir(out_dir: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(out_dir)?;
+    let gitignore = out_dir.join(".gitignore");
+    if !gitignore.exists() {
+        fs::write(gitignore, "*\n")?;
+    }
+    Ok(())
 }
 
 /// What a `proto run` program sees as `args[0]`: the name `proto build` gives
@@ -907,7 +1243,11 @@ fn signal_name(sig: i32) -> &'static str {
     }
 }
 
-fn build_into_run_cache(cache: &run_cache::RunCacheEntry, c_source: &str) -> Result<(), ExitCode> {
+fn build_into_run_cache(
+    cache: &run_cache::RunCacheEntry,
+    c_source: &str,
+    hints: Option<&str>,
+) -> Result<(), ExitCode> {
     let pid = std::process::id();
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let c_path = cache.dir.join(format!("tmp-{pid}-{seq}.c"));
@@ -919,7 +1259,7 @@ fn build_into_run_cache(cache: &run_cache::RunCacheEntry, c_source: &str) -> Res
             return Err(ExitCode::from(1));
         }
         compile_c_with_clang("proto run", &c_path, &tmp_bin)?;
-        if let Err(e) = cache.commit(&tmp_bin) {
+        if let Err(e) = cache.commit(&tmp_bin, hints) {
             eprintln!("proto run: cannot update cached binary: {e}");
             return Err(ExitCode::from(1));
         }
@@ -934,47 +1274,45 @@ fn build_into_run_cache(cache: &run_cache::RunCacheEntry, c_source: &str) -> Res
     result
 }
 
+/// `proto fmt [--check | --stdin] [paths...]`: reads `.pk` files, packages (defaulting to
+/// the nearest enclosing package), directories of `.pk` files, or stdin. Rewrites changed
+/// `.pk` files in place (or lists them and exits 1 under `--check`, or writes to stdout under
+/// `--stdin`) without touching `package.lock`.
 fn cmd_fmt(args: &[String]) -> ExitCode {
     if has_help_flag(args) {
-        println!("usage: {FMT_USAGE}");
+        help::print_command_help("fmt");
         return ExitCode::SUCCESS;
     }
-    if args.is_empty() {
-        eprintln!("proto fmt: missing source file\n\nusage: {FMT_USAGE}");
-        return ExitCode::from(2);
-    }
-    if args.iter().any(|a| a == "--stdin") {
-        if args.len() > 1 {
-            eprintln!("proto fmt: `--stdin` does not accept file arguments\n\nusage: {FMT_USAGE}");
-            return ExitCode::from(2);
-        }
-        let source = match read_stdin_string("proto fmt") {
-            Ok(s) => s,
-            Err(code) => return code,
-        };
-        return match proto_syntax::format_source(&source) {
-            Ok(formatted) => {
-                print!("{formatted}");
-                ExitCode::SUCCESS
-            }
-            Err(errors) => {
-                eprint!(
-                    "{}",
-                    proto_syntax::render_errors("<stdin>", &source, &errors)
-                );
-                ExitCode::from(1)
-            }
-        };
-    }
+    let mut check_mode = false;
+    let mut stdin_mode = false;
+    let mut path_args: Vec<String> = Vec::new();
     for arg in args {
-        if arg.starts_with('-') {
-            eprintln!("proto fmt: unknown flag `{arg}`\n\nusage: {FMT_USAGE}");
-            return ExitCode::from(2);
+        match arg.as_str() {
+            "--check" => check_mode = true,
+            "--stdin" => stdin_mode = true,
+            a if a.starts_with('-') => {
+                eprintln!("proto fmt: unknown flag `{a}`\n\n  hint: run `proto help fmt`");
+                return ExitCode::from(2);
+            }
+            _ => path_args.push(arg.clone()),
         }
     }
+    if stdin_mode {
+        if check_mode || !path_args.is_empty() {
+            eprintln!(
+                "proto fmt: `--stdin` does not accept `--check` or file arguments\n\n  hint: run `proto help fmt`"
+            );
+            return ExitCode::from(2);
+        }
+        return run_fmt_stdin();
+    }
+    let files = match collect_fmt_or_fix_paths("proto fmt", &path_args) {
+        Ok(f) => f,
+        Err(code) => return code,
+    };
     let mut had_error = false;
-    for raw in args {
-        let path = Path::new(raw);
+    let mut would_change = false;
+    for path in &files {
         let source = match fs::read_to_string(path) {
             Ok(s) => s,
             Err(e) => {
@@ -985,106 +1323,163 @@ fn cmd_fmt(args: &[String]) -> ExitCode {
         };
         match proto_syntax::format_source(&source) {
             Ok(formatted) => {
-                if formatted != source
-                    && let Err(e) = fs::write(path, formatted)
-                {
-                    eprintln!("proto fmt: cannot write `{}`: {e}", path.display());
-                    had_error = true;
+                if formatted != source {
+                    if check_mode {
+                        println!("{}", target::normalize_display_path(path));
+                        would_change = true;
+                    } else if let Err(e) = fs::write(path, formatted) {
+                        eprintln!("proto fmt: cannot write `{}`: {e}", path.display());
+                        had_error = true;
+                    }
                 }
             }
             Err(errors) => {
                 let file_name = target::normalize_display_path(path);
+                let rendered = proto_syntax::render_errors_colored(
+                    &file_name,
+                    &source,
+                    &errors,
+                    help::stderr_color(),
+                );
+                let closing = help::format_closing_line(&file_name, errors.len(), false);
                 eprint!(
                     "{}",
-                    proto_syntax::render_errors(&file_name, &source, &errors)
+                    help::wrap_message_output(&rendered, false, Some(&closing))
                 );
                 had_error = true;
             }
         }
     }
-    if had_error {
+    if had_error || would_change {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
     }
 }
 
+fn run_fmt_stdin() -> ExitCode {
+    let source = match read_stdin_string("proto fmt") {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    match proto_syntax::format_source(&source) {
+        Ok(formatted) => {
+            print!("{formatted}");
+            ExitCode::SUCCESS
+        }
+        Err(errors) => {
+            let rendered = proto_syntax::render_errors_colored(
+                "<stdin>",
+                &source,
+                &errors,
+                help::stderr_color(),
+            );
+            let closing = help::format_closing_line("<stdin>", errors.len(), false);
+            eprint!(
+                "{}",
+                help::wrap_message_output(&rendered, false, Some(&closing))
+            );
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn collect_fmt_or_fix_paths(cmd: &str, args: &[String]) -> Result<Vec<PathBuf>, ExitCode> {
+    if args.is_empty() {
+        let root = match find_current_package_root(cmd.strip_prefix("proto ").unwrap_or(cmd)) {
+            Ok(r) => r,
+            Err(e) => {
+                e.print(cmd);
+                return Err(ExitCode::from(1));
+            }
+        };
+        return match collect_pkg_src_pk_paths(&root) {
+            Ok(paths) => Ok(paths),
+            Err(e) => {
+                e.print(cmd);
+                Err(ExitCode::from(1))
+            }
+        };
+    }
+    let mut out = Vec::new();
+    for raw in args {
+        let path = Path::new(raw);
+        if path.is_dir() {
+            if path.join("package.toml").is_file() {
+                match collect_pkg_src_pk_paths(path) {
+                    Ok(paths) => out.extend(paths),
+                    Err(e) => {
+                        e.print(cmd);
+                        return Err(ExitCode::from(1));
+                    }
+                }
+            } else {
+                collect_dir_pk_paths(path, &mut out);
+            }
+        } else {
+            out.push(path.to_path_buf());
+        }
+    }
+    Ok(out)
+}
+
+fn collect_dir_pk_paths(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|d| d.path())).collect();
+    paths.sort();
+    for path in paths {
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if matches!(name, ".git" | "target" | "out") {
+            continue;
+        }
+        if path.is_dir() {
+            collect_dir_pk_paths(&path, out);
+        } else if path.extension().and_then(|s| s.to_str()) == Some("pk") {
+            out.push(path);
+        }
+    }
+}
+
+/// `proto fix [paths...]`: reads `.pk` files or packages (defaulting to the nearest
+/// enclosing package), applies safe single-line fixes in place and reports edited lines
+/// without touching `package.lock`, and refuses unknown flags or unreadable files.
 fn cmd_fix(args: &[String]) -> ExitCode {
     if has_help_flag(args) {
-        println!("usage: {FIX_USAGE}");
+        help::print_command_help("fix");
         return ExitCode::SUCCESS;
     }
+    for arg in args {
+        if arg.starts_with('-') {
+            eprintln!("proto fix: unknown flag `{arg}`\n\n  hint: run `proto help fix`");
+            return ExitCode::from(2);
+        }
+    }
     if args.is_empty() {
-        eprintln!("proto fix: missing source file\n\nusage: {FIX_USAGE}");
-        return ExitCode::from(2);
+        let root = match find_current_package_root("fix") {
+            Ok(r) => r,
+            Err(e) => {
+                e.print("proto fix");
+                return ExitCode::from(1);
+            }
+        };
+        return if fix_package_dir(&root) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(1)
+        };
     }
     let mut had_error = false;
     for raw in args {
         let path = Path::new(raw);
-        let original = match fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("proto fix: cannot read `{}`: {e}", path.display());
-                had_error = true;
-                continue;
-            }
+        let ok = if path.is_dir() {
+            fix_package_dir(path)
+        } else {
+            fix_single_file(path)
         };
-        let label = display_target(path);
-        let mut current = original.clone();
-        let mut applied_lines: Vec<(u32, String)> = Vec::new();
-
-        for _pass in 0..4 {
-            let checked = proto_sema::check(&current);
-            let mut fixes: Vec<(proto_syntax::Span, String, String)> = checked
-                .errors
-                .into_iter()
-                .chain(checked.hints)
-                .filter_map(|e| {
-                    let f = e.fix.filter(|f| f.safe)?;
-                    let sp = f.span()?;
-                    let desc = f.description.unwrap_or_else(|| "applied fix".to_string());
-                    Some((sp, f.code, desc))
-                })
-                .collect();
-            if fixes.is_empty() {
-                break;
-            }
-            fixes.sort_by_key(|(sp, _, _)| (sp.start, sp.end));
-
-            // Keep only non-overlapping edits within bounds of `current` (also deduplicating
-            // repeated zero-length insertions at the same offset, e.g. multiple writes to one local).
-            let mut selected: Vec<(proto_syntax::Span, String, String)> = Vec::new();
-            let mut last_span: Option<proto_syntax::Span> = None;
-            for (sp, code, desc) in fixes {
-                let overlaps = last_span
-                    .is_some_and(|p| sp.start < p.end || (sp.start == p.start && sp.end == p.end));
-                if sp.start <= sp.end && sp.end <= current.len() && !overlaps {
-                    last_span = Some(sp);
-                    selected.push((sp, code, desc));
-                }
-            }
-            if selected.is_empty() {
-                break;
-            }
-
-            for (sp, _, desc) in &selected {
-                let (line, _) = line_col_of(&current, sp.start);
-                applied_lines.push((line, desc.clone()));
-            }
-            for (sp, code, _) in selected.into_iter().rev() {
-                current.replace_range(sp.start..sp.end, &code);
-            }
-        }
-
-        if current != original {
-            if let Err(e) = fs::write(path, &current) {
-                eprintln!("proto fix: cannot write `{}`: {e}", path.display());
-                had_error = true;
-                continue;
-            }
-            for (line, desc) in applied_lines {
-                println!("{label}:{line}: {desc}");
-            }
+        if !ok {
+            had_error = true;
         }
     }
     if had_error {
@@ -1094,8 +1489,223 @@ fn cmd_fix(args: &[String]) -> ExitCode {
     }
 }
 
+fn apply_pkg_syntax_fixes(
+    pk_paths: &[PathBuf],
+    applied_log: &mut Vec<(String, u32, String)>,
+) -> Result<bool, ()> {
+    let mut syntax_changed = false;
+    for disk_path in pk_paths {
+        let Ok(original) = fs::read_to_string(disk_path) else {
+            continue;
+        };
+        let parsed = proto_syntax::parse(&original);
+        let mut fixes: Vec<(proto_syntax::Span, String, String)> = parsed
+            .errors
+            .into_iter()
+            .filter_map(|e| {
+                let f = e.fix.filter(|f| f.safe)?;
+                let sp = f.span()?;
+                let desc = f.description.unwrap_or_else(|| "applied fix".to_string());
+                Some((sp, f.code, desc))
+            })
+            .collect();
+        if fixes.is_empty() {
+            continue;
+        }
+        let (updated, lines) = apply_non_overlapping_fixes(&original, &mut fixes);
+        if updated != original {
+            if let Err(e) = fs::write(disk_path, &updated) {
+                eprintln!("proto fix: cannot write `{}`: {e}", disk_path.display());
+                return Err(());
+            }
+            let label = target::normalize_display_path(disk_path);
+            for (line, desc) in lines {
+                applied_log.push((label.clone(), line, desc));
+            }
+            syntax_changed = true;
+        }
+    }
+    Ok(syntax_changed)
+}
+
+fn fix_package_dir(dir: &Path) -> bool {
+    let pk_paths = match collect_pkg_src_pk_paths(dir) {
+        Ok(p) => p,
+        Err(e) => {
+            e.print("proto fix");
+            return false;
+        }
+    };
+    let mut applied_log: Vec<(String, u32, String)> = Vec::new();
+    for _pass in 0..4 {
+        match apply_pkg_syntax_fixes(&pk_paths, &mut applied_log) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(()) => return false,
+        }
+        let target = match load_target(dir, false) {
+            Ok(t) => t,
+            Err(e) => {
+                e.print("proto fix");
+                return false;
+            }
+        };
+        let oom_error = target
+            .manifest
+            .as_ref()
+            .is_some_and(|m| m.checks.oom == proto_pkg::OomMode::Error);
+        let checked = proto_sema::check_workspace_with_options(
+            target.source_map.combined(),
+            &target.packages,
+            proto_sema::WorkspaceOptions {
+                oom_error,
+                is_test_build: false,
+                std_offsets: target.std_offsets.clone(),
+            },
+        );
+        let root_file_count = target.packages.last().map_or(0, |p| p.files.len());
+        let root_entry_start = target.user_file_count.saturating_sub(root_file_count);
+        let mut by_file: std::collections::BTreeMap<
+            usize,
+            Vec<(proto_syntax::Span, String, String)>,
+        > = std::collections::BTreeMap::new();
+        for err in checked.errors.into_iter().chain(checked.hints) {
+            let Some(f) = err.fix.filter(|f| f.safe) else {
+                continue;
+            };
+            let Some(sp) = f.span() else {
+                continue;
+            };
+            let entry_idx = target
+                .source_map
+                .entries()
+                .iter()
+                .position(|e| sp.start >= e.start && sp.end <= e.end);
+            let Some(idx) = entry_idx else {
+                continue;
+            };
+            if idx < root_entry_start || idx >= target.user_file_count {
+                continue;
+            }
+            let entry = &target.source_map.entries()[idx];
+            let local_span = proto_syntax::Span::new(sp.start - entry.start, sp.end - entry.start);
+            let desc = f.description.unwrap_or_else(|| "applied fix".to_string());
+            by_file
+                .entry(idx - root_entry_start)
+                .or_default()
+                .push((local_span, f.code, desc));
+        }
+        if by_file.is_empty() {
+            break;
+        }
+        let mut any_changed = false;
+        for (rel_idx, mut fixes) in by_file {
+            let Some(disk_path) = pk_paths.get(rel_idx) else {
+                continue;
+            };
+            let Ok(original) = fs::read_to_string(disk_path) else {
+                continue;
+            };
+            let (updated, lines) = apply_non_overlapping_fixes(&original, &mut fixes);
+            if updated != original {
+                if let Err(e) = fs::write(disk_path, &updated) {
+                    eprintln!("proto fix: cannot write `{}`: {e}", disk_path.display());
+                    return false;
+                }
+                let label = target::normalize_display_path(disk_path);
+                for (line, desc) in lines {
+                    applied_log.push((label.clone(), line, desc));
+                }
+                any_changed = true;
+            }
+        }
+        if !any_changed {
+            break;
+        }
+    }
+    applied_log.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    for (label, line, desc) in applied_log {
+        println!("{label}:{line}: {desc}");
+    }
+    true
+}
+
+fn fix_single_file(path: &Path) -> bool {
+    let original = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("proto fix: cannot read `{}`: {e}", path.display());
+            return false;
+        }
+    };
+    let label = display_target(path);
+    let mut current = original.clone();
+    let mut applied_lines: Vec<(u32, String)> = Vec::new();
+    for _pass in 0..4 {
+        let checked = proto_sema::check(&current);
+        let mut fixes: Vec<(proto_syntax::Span, String, String)> = checked
+            .errors
+            .into_iter()
+            .chain(checked.hints)
+            .filter_map(|e| {
+                let f = e.fix.filter(|f| f.safe)?;
+                let sp = f.span()?;
+                let desc = f.description.unwrap_or_else(|| "applied fix".to_string());
+                Some((sp, f.code, desc))
+            })
+            .collect();
+        if fixes.is_empty() {
+            break;
+        }
+        let (next, lines) = apply_non_overlapping_fixes(&current, &mut fixes);
+        if next == current {
+            break;
+        }
+        current = next;
+        applied_lines.extend(lines);
+    }
+    if current != original {
+        if let Err(e) = fs::write(path, &current) {
+            eprintln!("proto fix: cannot write `{}`: {e}", path.display());
+            return false;
+        }
+        applied_lines.sort_by_key(|(line, _)| *line);
+        for (line, desc) in applied_lines {
+            println!("{label}:{line}: {desc}");
+        }
+    }
+    true
+}
+
+fn apply_non_overlapping_fixes(
+    source: &str,
+    fixes: &mut [(proto_syntax::Span, String, String)],
+) -> (String, Vec<(u32, String)>) {
+    fixes.sort_by_key(|(sp, _, _)| (sp.start, sp.end));
+    let mut selected: Vec<(proto_syntax::Span, String, String)> = Vec::new();
+    let mut last_span: Option<proto_syntax::Span> = None;
+    for (sp, code, desc) in fixes.iter() {
+        let overlaps =
+            last_span.is_some_and(|p| sp.start < p.end || (sp.start == p.start && sp.end == p.end));
+        if sp.start <= sp.end && sp.end <= source.len() && !overlaps {
+            last_span = Some(*sp);
+            selected.push((*sp, code.clone(), desc.clone()));
+        }
+    }
+    let mut applied_lines = Vec::with_capacity(selected.len());
+    for (sp, _, desc) in &selected {
+        let (line, _) = line_col_of(source, sp.start);
+        applied_lines.push((line, desc.clone()));
+    }
+    let mut updated = source.to_string();
+    for (sp, code, _) in selected.into_iter().rev() {
+        updated.replace_range(sp.start..sp.end, &code);
+    }
+    (updated, applied_lines)
+}
+
 /// Shared C compiler flags for `proto build`, `proto run`, and `proto test`
-/// (one build mode, `plan.md` §4: always `-O2 -g`, checks always kept).
+/// (one build mode: always `-O2 -g`, unproved checks kept).
 pub(crate) const CLANG_BUILD_FLAGS: &[&str] = &[
     "-std=c11",
     "-O2",
@@ -1112,6 +1722,9 @@ pub(crate) fn compile_c_with_clang(
     c_path: &Path,
     bin_path: &Path,
 ) -> Result<(), ExitCode> {
+    if cfg!(target_os = "macos") {
+        return compile_c_with_clang_macos_repro(cmd_name, c_path, bin_path);
+    }
     let compile_status = Command::new("clang")
         .args(CLANG_BUILD_FLAGS)
         .arg(c_path)
@@ -1125,6 +1738,93 @@ pub(crate) fn compile_c_with_clang(
             eprintln!(
                 "{cmd_name}: clang failed with status {}",
                 status.code().unwrap_or(1)
+            );
+            Err(ExitCode::from(1))
+        }
+        Err(e) => {
+            eprintln!("{cmd_name}: failed to invoke `clang`: {e}");
+            Err(ExitCode::from(1))
+        }
+    }
+}
+
+fn compile_c_with_clang_macos_repro(
+    cmd_name: &str,
+    c_path: &Path,
+    bin_path: &Path,
+) -> Result<(), ExitCode> {
+    let work_dir = create_temp_dir("proto-cc").map_err(|e| {
+        eprintln!("{cmd_name}: cannot create temporary directory: {e}");
+        ExitCode::from(1)
+    })?;
+    let canon_work = fs::canonicalize(&work_dir).unwrap_or_else(|_| work_dir.clone());
+    let local_c = work_dir.join("main.c");
+    let local_o = work_dir.join("main.o");
+    let local_bin = work_dir.join("proto_out");
+
+    let res = (|| -> Result<(), ExitCode> {
+        fs::copy(c_path, &local_c).map_err(|e| {
+            eprintln!("{cmd_name}: cannot prepare `{}`: {e}", local_c.display());
+            ExitCode::from(1)
+        })?;
+        let prefix_raw = format!("-fdebug-prefix-map={}=.", work_dir.display());
+        let prefix_canon = format!("-fdebug-prefix-map={}=.", canon_work.display());
+        let cc_status = Command::new("clang")
+            .current_dir(&work_dir)
+            .env("ZERO_AR_DATE", "1")
+            .args(CLANG_BUILD_FLAGS)
+            .arg(&prefix_raw)
+            .arg(&prefix_canon)
+            .args(["-c", "main.c", "-o", "main.o"])
+            .status();
+        check_clang_status(cmd_name, cc_status)?;
+
+        let oso_prefix = format!("-Wl,-oso_prefix,{}/", canon_work.display());
+        let link_status = Command::new("clang")
+            .current_dir(&work_dir)
+            .env("ZERO_AR_DATE", "1")
+            .args(["-O2", "-g", "-Wl,-reproducible"])
+            .arg(&oso_prefix)
+            .args(["main.o", "-o", "proto_out"])
+            .status();
+        check_clang_status(cmd_name, link_status)?;
+
+        let mut dsym_os = bin_path.as_os_str().to_os_string();
+        dsym_os.push(".dSYM");
+        let dsym_path = PathBuf::from(dsym_os);
+        let _ = fs::remove_dir_all(&dsym_path);
+        let _ = Command::new("dsymutil")
+            .arg("--oso-prepend-path")
+            .arg(&canon_work)
+            .arg(&local_bin)
+            .arg("-o")
+            .arg(&dsym_path)
+            .status();
+
+        if fs::rename(&local_bin, bin_path).is_err() {
+            fs::copy(&local_bin, bin_path).map_err(|e| {
+                eprintln!("{cmd_name}: cannot write `{}`: {e}", bin_path.display());
+                ExitCode::from(1)
+            })?;
+        }
+        let _ = fs::remove_file(&local_o);
+        Ok(())
+    })();
+
+    let _ = fs::remove_dir_all(&work_dir);
+    res
+}
+
+fn check_clang_status(
+    cmd_name: &str,
+    status: std::io::Result<std::process::ExitStatus>,
+) -> Result<(), ExitCode> {
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => {
+            eprintln!(
+                "{cmd_name}: clang failed with status {}",
+                s.code().unwrap_or(1)
             );
             Err(ExitCode::from(1))
         }

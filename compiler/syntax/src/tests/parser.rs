@@ -84,7 +84,9 @@ fn assert_m1_for_loop(stmt: &Stmt) {
     }
     assert_eq!(for_stmt.body.stmts.len(), 1);
     match &for_stmt.body.stmts[0].kind {
-        StmtKind::Assign { target, op, value } => {
+        StmtKind::Assign {
+            target, op, value, ..
+        } => {
             assert!(matches!(&target.kind, ExprKind::Ident(id) if id.name == "total"));
             assert_eq!(*op, AssignOp::AddAssign);
             assert!(matches!(&value.kind, ExprKind::Ident(id) if id.name == "i"));
@@ -568,7 +570,6 @@ fn check(opt: Option[int], res: Result[void, string]) -> Result[int, string] {
     assert!(matches!(&f.body.stmts[7].kind, StmtKind::Switch(_)));
 }
 
-// spec: EXP-12, STM-07
 #[test]
 fn parses_nested_switch_patterns_and_if_then() {
     let src = "\

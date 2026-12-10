@@ -8,7 +8,7 @@ impl Builder {
         if cap > 0 {
             b.reserve(cap + 1)
         }
-        return Builder{ buf: b }
+        return Builder{buf: b}
     }
 
     pub fn try_with_cap(cap: int) -> Result[Builder, AllocError] {
@@ -16,7 +16,7 @@ impl Builder {
         if cap > 0 {
             b.try_reserve(cap + 1)?
         }
-        return Ok(Builder{ buf: b })
+        return Ok(Builder{buf: b})
     }
 
     pub fn reserve(mut self, cap: int) {
@@ -87,18 +87,7 @@ impl Builder {
         self.buf.clear()
     }
 
-    pub fn write_byte(mut self, b: u8) {
-        self.grow_for(1)
-        self.buf.push(b)
-    }
-
-    pub fn try_write_byte(mut self, b: u8) -> Result[void, AllocError] {
-        self.try_grow_for(1)?
-        self.buf.try_push(b)?
-        return Ok()
-    }
-
-    pub fn write_bytes(mut self, b: []u8) {
+    pub fn write(mut self, b: []u8) {
         self.grow_for(b.len)
         mut i := 0
         for i < b.len {
@@ -107,7 +96,7 @@ impl Builder {
         }
     }
 
-    pub fn try_write_bytes(mut self, b: []u8) -> Result[void, AllocError] {
+    pub fn try_write(mut self, b: []u8) -> Result[void, AllocError] {
         self.try_grow_for(b.len)?
         mut i := 0
         for i < b.len {
@@ -115,14 +104,6 @@ impl Builder {
             i += 1
         }
         return Ok()
-    }
-
-    pub fn write(mut self, s: string) {
-        self.write_bytes([]u8(s))
-    }
-
-    pub fn try_write(mut self, s: string) -> Result[void, AllocError] {
-        return self.try_write_bytes([]u8(s))
     }
 
     pub fn str(self) -> string {
@@ -152,11 +133,16 @@ pub fn replace(s: string, old: string, new_s: string) -> string {
     mut out := Builder{}
     if old.len == 0 {
         out.write(new_s)
+        b := []u8(s)
         mut i := 0
-        for i < s.len {
-            out.write(s[i..i + 1])
+        for i < b.len {
+            mut next := i + 1
+            for next < b.len && (b[next] & 0xC0) == 0x80 {
+                next += 1
+            }
+            out.write(b[i..next])
             out.write(new_s)
-            i += 1
+            i = next
         }
         return out.finish()
     }

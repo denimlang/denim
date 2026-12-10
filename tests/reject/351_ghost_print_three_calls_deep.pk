@@ -1,0 +1,19 @@
+// error-line: 17
+// error-contains: ghost variable `g`
+fn leaf() -> int {
+    print("deep")
+    return 1
+}
+
+fn mid() -> int {
+    return leaf()
+}
+
+fn top() -> int {
+    return mid()
+}
+
+fn main() {
+    g := top()
+    assert(g > 0)
+}

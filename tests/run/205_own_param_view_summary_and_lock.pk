@@ -1,12 +1,11 @@
-// spec: TYP-09, EXP-14
 // expect: 10:40:50
 struct Holder {
-    v: []int,
+    v: []int
 }
 
 impl Holder {
     fn put(mut self, own v: []int) {
-        self = Holder{ v: v }
+        self = Holder{v: v}
     }
 }
 
@@ -18,7 +17,7 @@ fn main() {
     base := list(0)
     mut src := list(10, 20, 30)
     mut first := 0
-    with mut h := Holder{ v: base[..] } {
+    with mut h := Holder{v: base[..]} {
         h.put(own src[..])
         h.put(own src[..])
         first = h.v[0]

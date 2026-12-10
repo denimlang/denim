@@ -1,7 +1,20 @@
+pub struct Var {
+    pub name: string
+    pub value: string
+}
+
 pub fn args() -> []string {
     return __rt_os_args()
 }
 
 pub fn var(name: string) -> Option[string] {
     return __rt_os_var(name)
+}
+
+pub fn vars() -> [..]Var {
+    return __rt_os_vars()
+}
+
+pub fn exit(code: int in 0..=255) -> never {
+    __rt_os_exit(code)
 }

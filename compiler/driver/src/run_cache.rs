@@ -66,12 +66,27 @@ impl RunCacheEntry {
     /// Returns `true` if a cached binary exists and matches `self.content_hash`.
     pub(crate) fn is_fresh(&self) -> bool {
         self.bin_path.is_file()
-            && fs::read_to_string(&self.stamp_path)
-                .is_ok_and(|stored| stored.trim() == self.content_hash)
+            && fs::read_to_string(&self.stamp_path).is_ok_and(|stored| {
+                stored
+                    .split_once('\n')
+                    .map_or(stored.trim(), |(h, _)| h.trim())
+                    == self.content_hash
+            })
     }
 
-    /// Atomically replaces the cached binary and updates its content hash stamp.
-    pub(crate) fn commit(&self, tmp_bin: &Path) -> std::io::Result<()> {
+    /// Returns any cached hints recorded alongside the fresh binary.
+    pub(crate) fn read_cached_hints(&self) -> Option<String> {
+        let s = fs::read_to_string(&self.stamp_path).ok()?;
+        let (_, hints) = s.split_once('\n')?;
+        if hints.is_empty() {
+            None
+        } else {
+            Some(hints.to_string())
+        }
+    }
+
+    /// Atomically replaces the cached binary, hints, and content hash stamp.
+    pub(crate) fn commit(&self, tmp_bin: &Path, hints: Option<&str>) -> std::io::Result<()> {
         fs::rename(tmp_bin, &self.bin_path)?;
         let tmp_dsym = dsym_path_for(tmp_bin);
         if tmp_dsym.exists() {
@@ -84,7 +99,14 @@ impl RunCacheEntry {
         let tmp_stamp = self
             .stamp_path
             .with_extension(format!("hash.tmp-{}", std::process::id()));
-        fs::write(&tmp_stamp, &self.content_hash)?;
+        let mut stamp_body = self.content_hash.clone();
+        if let Some(h) = hints
+            && !h.is_empty()
+        {
+            stamp_body.push('\n');
+            stamp_body.push_str(h);
+        }
+        fs::write(&tmp_stamp, &stamp_body)?;
         fs::rename(&tmp_stamp, &self.stamp_path)
     }
 }

@@ -1,5 +1,4 @@
-// spec: STM-01
-// error-line: 6
+// error-line: 5
 // error-contains: local variables do not take a type; the type comes from the value
 // error-contains: write `x := 1`
 fn main() {

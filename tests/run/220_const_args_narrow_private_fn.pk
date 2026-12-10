@@ -1,4 +1,4 @@
-// Constant arguments narrow a private function's result (CNT-02, CHK-13).
+// Constant arguments narrow a private function's result.
 // expect: 9 7 13 0
 
 type Small = u8 in 0..=15

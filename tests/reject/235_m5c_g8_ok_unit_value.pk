@@ -1,5 +1,4 @@
-// spec: TYP-14
-// error-line: 6
+// error-line: 5
 // error-contains: `Ok()` takes no value
 // error-contains: return Ok()
 fn f() -> Result[void, string] {

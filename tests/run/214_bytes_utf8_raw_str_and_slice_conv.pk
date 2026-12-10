@@ -1,10 +1,10 @@
-// spec: TYP-05
 // expect: ok
 
+use std.mem
 use std.utf8
 
 fn check_alloc_free_views(s: string) -> Result[int, utf8.Error] {
-    with Alloc.none {
+    with Alloc = mem.none {
         b := []u8(s)
         assert(b.len == s.len)
         assert(b[0] == 104)

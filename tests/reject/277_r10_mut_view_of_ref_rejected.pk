@@ -1,5 +1,4 @@
-// spec: TYP-19, TYP-09
-// error-line: 7
+// error-line: 6
 // error-contains: make_mut()
 struct S { xs: [..]int }
 fn main() {

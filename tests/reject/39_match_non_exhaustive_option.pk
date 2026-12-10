@@ -1,5 +1,4 @@
-// spec: STM-07, TYP-13
-// error-line: 5
+// error-line: 4
 // error-contains: missing `None`
 fn f(x: Option[int]) -> int {
     return switch x {

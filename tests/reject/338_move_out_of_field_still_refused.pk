@@ -1,0 +1,22 @@
+// error-line: 16
+// error-contains: cannot move out of borrowed parameter `o`
+struct Inner {
+    ys: [..]int
+}
+
+struct Outer {
+    inner: Inner
+}
+
+fn take(own x: Inner) -> int {
+    return x.ys.len
+}
+
+fn bad(o: Outer) -> int {
+    return take(own o.inner)
+}
+
+fn main() {
+    o := Outer{inner: Inner{ys: list(1, 2)}}
+    print("{bad(o)}")
+}

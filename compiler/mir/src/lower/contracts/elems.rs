@@ -1,4 +1,4 @@
-//! Element-rule collection checks and assumptions (`CNT-02` for `[]T` / `[..]T` / `[N]T`).
+//! Element-rule collection checks and assumptions for `[]T` / `[..]T` / `[N]T`.
 
 use proto_sema::hir::{HirExpr, HirExprKind, HirField, HirFn, HirReturnRule, HirRule};
 use proto_sema::{BinaryOp, IntKind, Span, Type};

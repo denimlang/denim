@@ -1,0 +1,13 @@
+// error-line: 11
+// error-contains: ghost variable `g`
+mut COUNTER: Atomic[int] = Atomic.new(0)
+
+fn write_counter() -> int {
+    COUNTER.store(1)
+    return 1
+}
+
+fn main() {
+    g := write_counter()
+    assert(g > 0)
+}

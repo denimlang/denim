@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 const TEST_SUITE_SRC: &str = "\
 use std.fs
-use std.fake
+use std.sim
 
 enum E1 { Bad }
 
@@ -17,9 +17,9 @@ fn fail_if(b: bool) -> Result[int, E1] {
 
 test \"passes silently\" {
     print(\"secret-pass-stdout\")
-    mut d := fake.Disk.new()
+    mut d := sim.Disk.new()
     d.add(\"k.txt\", \"val\")
-    with Fs(d.fs()) {
+    with Fs = d.fs() {
         s := fs.read(\"k.txt\")?
         assert(s == \"val\")
     }
@@ -41,7 +41,6 @@ fn main() {
 }
 ";
 
-// spec: CNT-12
 #[test]
 fn m4d_test_blocks_filter_capture_err_line_and_ignore_in_run() {
     if !clang_available() {
@@ -51,7 +50,7 @@ fn m4d_test_blocks_filter_capture_err_line_and_ignore_in_run() {
     let src_path = dir.join("suite.pk");
     fs::write(&src_path, TEST_SUITE_SRC).expect("write suite.pk");
 
-    // 1. proto check succeeds even though `std.fs` and `std.fake` are used only in test blocks.
+    // 1. proto check succeeds even though `std.fs` and `std.sim` are used only in test blocks.
     let chk = crate::common::proto_cmd()
         .args(["check", src_path.to_str().unwrap()])
         .output()
@@ -98,13 +97,15 @@ fn m4d_test_blocks_filter_capture_err_line_and_ignore_in_run() {
         .args(["test", src_path.to_str().unwrap()])
         .output()
         .expect("proto test all");
-    let _ = fs::remove_dir_all(&dir);
     assert_eq!(all.status.code(), Some(1));
     let a_out = String::from_utf8_lossy(&all.stdout);
     assert!(a_out.contains("ok   passes silently"), "got:\n{a_out}");
     assert!(a_out.contains("FAIL fails via try"), "got:\n{a_out}");
-    assert!(a_out.contains("FAIL fails via assert"), "got:\n{a_out}");
-    assert!(a_out.contains("1 passed, 2 failed"), "got:\n{a_out}");
+    assert!(a_out.contains("TRAP fails via assert"), "got:\n{a_out}");
+    assert!(
+        a_out.contains("1 passed, 1 failed, 1 trapped"),
+        "got:\n{a_out}"
+    );
     assert!(
         !a_out.contains("secret-pass-stdout"),
         "passing test stdout leaked:\n{a_out}"
@@ -123,7 +124,6 @@ fn m4d_test_blocks_filter_capture_err_line_and_ignore_in_run() {
     );
 }
 
-// spec: CNT-12
 #[test]
 fn m4d_test_deps_available_only_in_test_blocks() {
     if !clang_available() {
@@ -132,8 +132,8 @@ fn m4d_test_deps_available_only_in_test_blocks() {
     let dir = temp_dir("test-deps");
     let mock_dir = dir.join("mock");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&mock_dir).expect("mkdir mock");
-    fs::create_dir_all(&app_dir).expect("mkdir app");
+    fs::create_dir_all(mock_dir.join("src")).expect("mkdir mock/src");
+    fs::create_dir_all(app_dir.join("src")).expect("mkdir app/src");
 
     fs::write(
         mock_dir.join("package.toml"),
@@ -141,7 +141,7 @@ fn m4d_test_deps_available_only_in_test_blocks() {
     )
     .expect("write mock package.toml");
     fs::write(
-        mock_dir.join("lib.pk"),
+        mock_dir.join("src/lib.pk"),
         "pub fn magic() -> int {\n    return 99\n}\n",
     )
     .expect("write mock/lib.pk");
@@ -159,7 +159,7 @@ mock = { path = \"../mock\" }
     )
     .expect("write app package.toml");
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "\
 use mock
 
@@ -172,7 +172,7 @@ fn main() {
 }
 ",
     )
-    .expect("write app/main.pk");
+    .expect("write app/src/main.pk");
 
     // proto run succeeds (test-only `use mock` is allowed and not unused).
     let run = crate::common::proto_cmd()
@@ -206,7 +206,7 @@ fn main() {
 
     // Using a `[test-deps]` package inside non-test code must be rejected in BOTH check and test.
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "\
 use mock
 
@@ -215,7 +215,7 @@ fn main() {
 }
 ",
     )
-    .expect("overwrite app/main.pk");
+    .expect("overwrite app/src/main.pk");
 
     let chk_bad = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
@@ -232,7 +232,6 @@ fn main() {
         .args(["test", app_dir.to_str().unwrap()])
         .output()
         .expect("proto test bad");
-    let _ = fs::remove_dir_all(&dir);
     assert!(!tst_bad.status.success(), "expected test failure");
     let tst_err = String::from_utf8_lossy(&tst_bad.stderr);
     assert!(
@@ -241,7 +240,6 @@ fn main() {
     );
 }
 
-// spec: TYP-14, EXP-10, CNT-12
 #[test]
 fn m4d_exit_test_runs_with_proto_test_proto_run_and_sanitizers() {
     if !clang_available() {
@@ -287,5 +285,85 @@ fn m4d_exit_test_runs_with_proto_test_proto_run_and_sanitizers() {
     let main_out = compile_and_run_sanitized(&dir, &src, false);
     assert_eq!(main_out, "ok=5 one two");
     let _ = compile_and_run_sanitized(&dir, &src, true);
-    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn proto_test_honours_unproved_error_in_manifest() {
+    let dir = temp_dir("test_unproved_error");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("package.toml"),
+        "[package]\nname = \"p4_parser\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/main.pk"),
+        "\
+pub fn parse_digits(s: []u8) -> int in 0..=999999999 {
+    assert(s.len <= 9)
+    mut n := 0
+    for i in 0..s.len {
+        c := s[i]
+        if c < '0' || c > '9' {
+            return 0
+        }
+        d := int(c - '0')
+        n = n * 10 + d
+    }
+    return n
+}
+fn main() {
+    a := \"407\"
+    assert(a.len <= 9)
+    print(\"v={parse_digits(a)}\")
+}
+test \"nine digits\" {
+    s := \"999999999\"
+    assert(s.len <= 9)
+    n := parse_digits(s)
+    test assert(n == 999999999)
+}
+",
+    )
+    .unwrap();
+    let out = crate::common::proto_cmd()
+        .args(["test", dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "proto test must reject unproved checks under unproved = \"error\"; stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("unproved = \"error\""),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Positive control: a proved package with `test assert(...)` still passes `proto test`.
+    let ok_dir = temp_dir("test_unproved_error_ok");
+    fs::create_dir_all(ok_dir.join("src")).unwrap();
+    fs::write(
+        ok_dir.join("package.toml"),
+        "[package]\nname = \"proved_ok\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .unwrap();
+    fs::write(
+        ok_dir.join("src/main.pk"),
+        "fn add1(x: int in 0..=10) -> int in 1..=11 { return x + 1 }\nfn main() { print(\"{add1(5)}\") }\ntest \"add1 ok\" { test assert(add1(5) == 6) }\n",
+    )
+    .unwrap();
+    let ok_out = crate::common::proto_cmd()
+        .args(["test", ok_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        ok_out.status.success(),
+        "proved package with test assert failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&ok_out.stdout),
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ok_out.stdout).contains("1 passed, 0 failed"));
 }

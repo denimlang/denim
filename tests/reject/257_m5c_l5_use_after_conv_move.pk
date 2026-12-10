@@ -1,5 +1,4 @@
-// spec: TYP-19, TYP-18
-// error-line: 14
+// error-line: 13
 // error-contains: moved
 type Row = distinct [..]int
 

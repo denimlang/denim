@@ -1,6 +1,5 @@
-// spec: CHK-06, EXP-06
-// trap: 75_trap_narrow_neg_to_u32.pk:5
-// trap-contains: is out of range for 
+// trap: 75_trap_narrow_neg_to_u32.pk:4
+// trap-contains: is out of range for
 fn to_u32(x: i32) -> u32 {
     return u32(x)
 }

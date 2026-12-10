@@ -10,7 +10,6 @@ use crate::emit_c;
 
 use super::{build_and_run_c_mode, clang_available, compile_m3_to_c};
 
-// spec: CNT-07
 #[test]
 fn end_to_end_test_assert_erased_in_release_and_traps_in_test_build() {
     let src = "\

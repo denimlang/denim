@@ -4,6 +4,7 @@ expression: rendered
 ---
 test.pk:15:10: cannot both read and mutate `s` in the same call
    15 │ _ := s.grow(s.xs)
-      │      ─ mutated here; also read here
+      │      ─ mutated here
+      │             ──── also read here
 
   hint: copy what you need into a local first, or pass two different places

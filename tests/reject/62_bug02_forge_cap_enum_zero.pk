@@ -1,5 +1,4 @@
-// spec: CAP-01
-// error-line: 8
+// error-line: 7
 // error-contains: holds a capability
 enum Holder { Has(f: Fs) }
 struct Forge { h: Holder }

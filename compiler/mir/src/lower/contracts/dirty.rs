@@ -1,4 +1,4 @@
-//! Dirty-struct tracking for `CNT-06`: structs may break rules inside one function body
+//! Dirty-struct tracking: structs may break rules inside one function body
 //! and are checked wherever a broken value leaves (call, return, store, `mut` param exit,
 //! or `Lock` unlock); writes through list/array elements, `ref`s, `for mut`, or globals
 //! are checked immediately.
@@ -118,7 +118,7 @@ impl FnBuilder<'_, '_> {
         Some((*struct_id, struct_place, *field_idx))
     }
 
-    /// Records a write to `place` for `CNT-06` struct rules:
+    /// Records a write to `place` for struct rules:
     /// - Writes to a ruled struct behind an index, `ref`, `for mut` container pointer, or global
     ///   are checked immediately (incrementally for the mutated field) through `place` itself
     ///   (so `with mut` aliases do not read the borrowed container).
@@ -234,7 +234,7 @@ impl FnBuilder<'_, '_> {
     }
 
     /// Returns `true` if `place`, any enclosing struct of it, or any field inside it is dirty
-    /// under `CNT-06`.
+    /// under struct-rule boundary checking.
     pub(in crate::lower) fn place_touches_dirty(&self, place: &Place) -> bool {
         if self.dirty_structs.is_empty() {
             return false;
@@ -343,7 +343,7 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    /// Checks all dirty `mut` struct parameters / captures at function exit (`CNT-06`).
+    /// Checks all dirty `mut` struct parameters / captures at function exit.
     pub(in crate::lower) fn emit_mut_param_exit_struct_checks(&mut self, hir_fn: &HirFn) {
         if self.dirty_structs.is_empty() || self.mut_exit_roots.is_empty() {
             return;
@@ -369,7 +369,7 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    /// Checks any dirty structs inside a `with mut s := r.make_mut()` block on a non-trap exit (`CNT-06`).
+    /// Checks any dirty structs inside a `with mut s := r.make_mut()` block on a non-trap exit.
     pub(in crate::lower) fn emit_with_make_mut_exit_struct_checks(
         &mut self,
         local: MirLocalId,
@@ -493,7 +493,7 @@ impl FnBuilder<'_, '_> {
 
     /// Pre-marks any existing local/param ruled structs written anywhere inside a loop `cond` or
     /// `body` (at any expression/statement depth via `hir_walk`) so a leave site earlier in the
-    /// loop still checks loop-carried dirty values (`CNT-06`).
+    /// loop still checks loop-carried dirty values.
     pub(in crate::lower) fn premark_loop_struct_writes(
         &mut self,
         cond: Option<&HirExpr>,
@@ -541,6 +541,8 @@ impl FnBuilder<'_, '_> {
                     method,
                     HirMethod::ListPush
                         | HirMethod::ListTryPush
+                        | HirMethod::ListAppend
+                        | HirMethod::ListTryAppend
                         | HirMethod::ListPop
                         | HirMethod::ListClear
                         | HirMethod::ListTruncate
@@ -665,7 +667,7 @@ impl FnBuilder<'_, '_> {
         // its fields directly without crossing a function boundary. A whole-struct
         // `mut` call argument or `mut self` method receiver is checked at callee exit,
         // so it returns whole and only enclosing ancestor structs (above) can be dirty.
-        // C-interop (C7 / CFI-05): extern/C callees skip proto's exit checks, so when
+        // C-interop: extern/C callees skip proto's exit checks, so when
         // C calls are implemented (M8), whole-struct `mut` arguments to extern/C callees
         // must pass `mark_target_self = true` (stay dirty) and be re-checked on return.
         if mark_target_self

@@ -31,7 +31,7 @@ use self::consts::lower_const;
 /// Options controlling MIR lowering.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LowerOptions {
-    /// Emit linear back-edge termination checks on `for cond` / `for {}` loops (`CNT-09`, `CHK-12`).
+    /// Emit linear back-edge termination checks on `for cond` / `for {}` loops.
     /// Enabled only under `[checks] unproved = "error"` so default builds never trap `for {}` loops.
     pub check_termination: bool,
 }
@@ -52,7 +52,7 @@ pub fn lower_with_options(
 ) -> MirModule {
     let line_index = LineIndex::new(source);
     let file_name = file_name.into();
-    let structs = lower_structs(hir);
+    let mut structs = lower_structs(hir);
     let enums = lower_enums(hir);
     let distincts = lower_distincts(hir);
     let consts: Vec<MirConst> = hir
@@ -106,6 +106,21 @@ pub fn lower_with_options(
         &mut wrapper_map,
         &mut next_loan_id,
     );
+    let field_rule_checks = contracts::structs::build_struct_field_rule_checks(
+        hir,
+        source,
+        &structs,
+        &enums,
+        &line_index,
+        &fn_sigs,
+        base_fn_count,
+        &mut extra_fns,
+        &mut wrapper_map,
+        &mut next_loan_id,
+    );
+    for (st, checks) in structs.iter_mut().zip(field_rule_checks) {
+        st.field_rule_checks = checks;
+    }
     functions.extend(extra_fns);
 
     let tests = hir
@@ -151,6 +166,7 @@ fn lower_structs(hir: &HirModule) -> Vec<MirStruct> {
             is_resource: s.is_resource,
             is_copy: s.is_copy,
             needs_drop: s.needs_drop,
+            field_rule_checks: Vec::new(),
         })
         .collect()
 }

@@ -30,6 +30,7 @@ impl Emitter<'_> {
         let MirStmt::Check {
             fact,
             certified: false,
+            check_id,
             ..
         } = check_stmt
         else {
@@ -66,6 +67,7 @@ impl Emitter<'_> {
                         self.emit_operand(f, rhs),
                         CExpr::StringLit(self.cur_file.clone()),
                         CExpr::IntLit(i128::from(cur_line), IntKind::I32),
+                        CExpr::IntLit(i128::from(*check_id), IntKind::I32),
                     ],
                 }
             }
@@ -84,6 +86,7 @@ impl Emitter<'_> {
                         self.emit_operand(f, operand),
                         CExpr::StringLit(self.cur_file.clone()),
                         CExpr::IntLit(i128::from(cur_line), IntKind::I32),
+                        CExpr::IntLit(i128::from(*check_id), IntKind::I32),
                     ],
                 }
             }
@@ -131,10 +134,13 @@ impl Emitter<'_> {
                 self.emit_assign_stmt(f, place, rvalue, cur_line, live_locals, out);
             }
             MirStmt::Check {
-                fact, certified, ..
+                fact,
+                certified,
+                check_id,
+                ..
             } => {
                 if !*certified {
-                    self.emit_check_stmt(f, cur_line, fact, out);
+                    self.emit_check_stmt(f, cur_line, *check_id, fact, out);
                 }
             }
             MirStmt::Call {
@@ -276,6 +282,7 @@ impl Emitter<'_> {
             out.push(CStmt::Trap {
                 file: self.cur_file.clone(),
                 line: effective_line,
+                check_id: 0,
                 message: "index out of bounds for length 0".to_string(),
             });
             return;
@@ -357,7 +364,14 @@ impl Emitter<'_> {
         });
     }
 
-    fn emit_check_stmt(&mut self, f: &MirFn, line: u32, fact: &CheckFact, out: &mut Vec<CStmt>) {
+    fn emit_check_stmt(
+        &mut self,
+        f: &MirFn,
+        line: u32,
+        check_id: u32,
+        fact: &CheckFact,
+        out: &mut Vec<CStmt>,
+    ) {
         if let CheckFact::Assert {
             origin: proto_mir::AssertOrigin::EntryAssume,
             ..
@@ -377,6 +391,7 @@ impl Emitter<'_> {
                 CStmt::Trap {
                     file: self.cur_file.clone(),
                     line,
+                    check_id,
                     message: msg.clone(),
                 }
             } else {
@@ -384,6 +399,7 @@ impl Emitter<'_> {
                 CStmt::TrapFmt {
                     file: self.cur_file.clone(),
                     line,
+                    check_id,
                     fmt_parts,
                     args,
                 }
@@ -406,6 +422,7 @@ impl Emitter<'_> {
                 out.push(CStmt::Trap {
                     file: self.cur_file.clone(),
                     line,
+                    check_id,
                     message: msg.clone(),
                 });
             } else {
@@ -413,13 +430,14 @@ impl Emitter<'_> {
                 out.push(CStmt::TrapFmt {
                     file: self.cur_file.clone(),
                     line,
+                    check_id,
                     fmt_parts,
                     args,
                 });
             }
         } else {
             let check = self.emit_check(f, line, fact);
-            out.push(CStmt::Check(Box::new(check)));
+            out.push(CStmt::Check(Box::new(check), check_id));
         }
     }
 
@@ -712,7 +730,9 @@ impl Emitter<'_> {
             | CheckFact::SliceInBounds { .. }
             | CheckFact::InIntRange { .. }
             | CheckFact::Assert { .. }
-            | CheckFact::NotEqual { .. } => self.emit_bounds_or_conv_check(f, line, fact, file),
+            | CheckFact::DisjointRanges { .. } => {
+                self.emit_bounds_or_conv_check(f, line, fact, file)
+            }
             CheckFact::Panic { .. } => unreachable!("Panic handled directly in emit_stmt"),
         }
     }
@@ -771,11 +791,22 @@ impl Emitter<'_> {
                     line,
                 }
             }
-            CheckFact::NotEqual { lhs, rhs } => {
+            CheckFact::DisjointRanges {
+                a_start,
+                a_end,
+                a_incl,
+                b_start,
+                b_end,
+                b_incl,
+            } => {
                 self.helpers.insert(RuntimeHelper::CheckBorrowDistinct);
                 CCheck::BorrowDistinct {
-                    lhs: self.emit_operand(f, lhs),
-                    rhs: self.emit_operand(f, rhs),
+                    a_lo: self.emit_operand(f, a_start),
+                    a_hi: self.emit_operand(f, a_end),
+                    a_incl: *a_incl,
+                    b_lo: self.emit_operand(f, b_start),
+                    b_hi: self.emit_operand(f, b_end),
+                    b_incl: *b_incl,
                     file,
                     line,
                 }

@@ -1,4 +1,3 @@
-// spec: TYP-09, EXP-14
 // expect: 10:20:30:60
 struct Bag {
     xs: [..]int
@@ -29,7 +28,7 @@ fn copy_view(own xs: [..]int) -> [..]int {
 
 fn main() {
     a := pass_through(list(10, 20))
-    b := Bag{ xs: list(20, 30) }.take()
+    b := Bag{xs: list(20, 30)}.take()
     c := copy_view(list(30, 40))
     s := sum_local_view(list(10, 20, 30))
     print("{a[0]}:{b.xs[0]}:{c[0]}:{s}")

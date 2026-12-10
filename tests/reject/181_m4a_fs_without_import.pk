@@ -1,5 +1,4 @@
-// spec: TYP-25
-// error-line: 6
+// error-line: 5
 // error-contains: package `std.fs` is not imported
 // error-contains: add `use std.fs` at the top of the file
 fn main() {

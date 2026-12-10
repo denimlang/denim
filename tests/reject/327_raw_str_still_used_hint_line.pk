@@ -1,6 +1,5 @@
-// spec: TYP-05, TYP-09
-// error-line: 8
-// error-contains: `s` is still used on line 9
+// error-line: 7
+// error-contains: `s` is still used on line 8
 
 fn main() {
     mut buf := list[u8](104)

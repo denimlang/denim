@@ -1,14 +1,13 @@
-// spec: CAP-05
-// error-line: 14
+// error-line: 13
 // error-contains: cannot leave the arena block
-// error-contains: allocated in the arena on line 12
+// error-contains: allocated in the arena on line 11
 // error-contains: outer = xs.clone_in(mem.heap)
 use std.mem
 
 fn main() {
     arena := mem.Arena.new(1024)
     mut outer := [..]int{}
-    with Alloc(arena) {
+    with Alloc = arena {
         mut xs := [..]int{}
         xs.push(1)
         outer = xs

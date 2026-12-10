@@ -1,5 +1,4 @@
-// spec: TYP-19, EXP-04, CNT-02
-// error-line: 11
+// error-line: 10
 // error-contains: `0` does not satisfy `Port` (`Port in 1..=65535`)
 type Port = distinct u16 in 1..=65535
 

@@ -1,0 +1,9 @@
+// error-line: 4
+// error-contains: `never` can only be used as a function return type
+
+fn bad_param(x: never) {
+    _ := x
+}
+
+fn main() {
+}

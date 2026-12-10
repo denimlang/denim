@@ -1,4 +1,3 @@
-// spec: TYP-11
 // expect: eq=true neq=false tag=42
 struct Marker {}
 

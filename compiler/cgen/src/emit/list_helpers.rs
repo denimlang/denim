@@ -126,6 +126,7 @@ impl Emitter<'_> {
             args: vec![
                 CExpr::Ident("file".to_string()),
                 CExpr::Ident("line".to_string()),
+                CExpr::IntLit(0, IntKind::I32),
                 CExpr::StringLit("out of memory".to_string()),
             ],
         })];
@@ -423,6 +424,7 @@ impl Emitter<'_> {
                 args: vec![
                     CExpr::Ident("file".to_string()),
                     CExpr::Ident("line".to_string()),
+                    CExpr::IntLit(0, IntKind::I32),
                     CExpr::StringLit("list truncate length cannot be negative".to_string()),
                 ],
             })],
@@ -513,6 +515,7 @@ impl Emitter<'_> {
                     args: vec![
                         CExpr::Ident("file".to_string()),
                         CExpr::Ident("line".to_string()),
+                        CExpr::IntLit(0, IntKind::I32),
                         CExpr::StringLit("list capacity cannot be negative".to_string()),
                     ],
                 })],
@@ -528,6 +531,7 @@ impl Emitter<'_> {
                     args: vec![
                         CExpr::Ident("file".to_string()),
                         CExpr::Ident("line".to_string()),
+                        CExpr::IntLit(0, IntKind::I32),
                         CExpr::StringLit("out of memory".to_string()),
                     ],
                 })],
@@ -589,6 +593,7 @@ impl Emitter<'_> {
                     args: vec![
                         CExpr::Ident("file".to_string()),
                         CExpr::Ident("line".to_string()),
+                        CExpr::IntLit(0, IntKind::I32),
                         CExpr::StringLit("list capacity cannot be negative".to_string()),
                     ],
                 })],
@@ -629,7 +634,7 @@ impl Emitter<'_> {
     }
 
     /// Emits `List<E> proto_rt_list_lit_<E>(E *items, intptr_t count, const char *file, int32_t line)`:
-    /// single allocation of exact capacity `count`; traps on OOM (`TYP-10`).
+    /// single allocation of exact capacity `count`; traps on OOM.
     pub(super) fn ensure_list_lit_helper(&mut self, elem_ty: &MirType) -> String {
         let fn_name = format!("proto_rt_list_lit_{}", self.type_mangle(elem_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
@@ -641,22 +646,14 @@ impl Emitter<'_> {
         self.std_helpers
             .insert(crate::c_ast::StdRuntimeHelper::CurAlloc);
         let elem_c = self.lower_type(elem_ty);
-        let list_mir_ty = MirType::List {
+        let list_c_ty = self.lower_type(&MirType::List {
             elem: Box::new(elem_ty.clone()),
-        };
-        let list_c_ty = self.lower_type(&list_mir_ty);
+        });
         let elem_ptr_ty = CType::Ptr(Box::new(elem_c.clone()));
         let count_id = CExpr::Ident("count".to_string());
         let al_id = CExpr::Ident("al".to_string());
         let nd_id = CExpr::Ident("nd".to_string());
-        let oom_trap = CStmt::Expr(CExpr::Call {
-            callee: "proto_rt_trap".to_string(),
-            args: vec![
-                CExpr::Ident("file".to_string()),
-                CExpr::Ident("line".to_string()),
-                CExpr::StringLit("out of memory".to_string()),
-            ],
-        });
+        let oom_trap = oom_trap_stmt();
         let mut body = vec![
             CStmt::VarDecl {
                 name: "al".to_string(),
@@ -734,7 +731,7 @@ impl Emitter<'_> {
     }
 
     /// Emits `Result<List<E>, AllocError> proto_rt_try_list_lit_<E>_e<N>(E *items, intptr_t count)`:
-    /// single allocation of exact capacity `count`; on OOM frees moved `items` in reverse order (`TYP-10`, `CAP-05`).
+    /// single allocation of exact capacity `count`; on OOM frees moved `items` in reverse order.
     pub(super) fn ensure_try_list_lit_helper(
         &mut self,
         elem_ty: &MirType,
@@ -1016,4 +1013,16 @@ fn build_list_grow_on_full(
             else_body: Vec::new(),
         },
     ]
+}
+
+fn oom_trap_stmt() -> CStmt {
+    CStmt::Expr(CExpr::Call {
+        callee: "proto_rt_trap".to_string(),
+        args: vec![
+            CExpr::Ident("file".to_string()),
+            CExpr::Ident("line".to_string()),
+            CExpr::IntLit(0, IntKind::I32),
+            CExpr::StringLit("out of memory".to_string()),
+        ],
+    })
 }

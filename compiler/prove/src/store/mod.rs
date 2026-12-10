@@ -1,4 +1,4 @@
-//! Per-user, size-capped proof store caching verified linear certificates (`CHK-12`, M5c item 17).
+//! Per-user, size-capped proof store caching verified linear certificates.
 //!
 //! Cached certificates skip prover search only: `proto-certify` still independently re-checks
 //! every cached certificate before any `MirStmt::Check` is marked `certified = true`.

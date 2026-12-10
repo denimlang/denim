@@ -27,7 +27,8 @@ impl<'a> Checker<'a> {
             "clone_in" | "try_clone_in" => {
                 self.check_generic_clone_method(hir_recv, method, args, span, ctx)
             }
-            "push" | "try_push" | "pop" | "clear" | "truncate" | "reserve" | "try_reserve" => {
+            "push" | "try_push" | "append" | "try_append" | "pop" | "clear" | "truncate"
+            | "reserve" | "try_reserve" => {
                 self.check_list_mut_method(hir_recv, elem_ty, method, args, span, ctx)
             }
             "utf8" | "raw_str" if *elem_ty.peel_alias() == Type::Int(IntKind::U8) => {
@@ -37,6 +38,76 @@ impl<'a> Checker<'a> {
                 self.report_missing_method(&hir_recv, hir_recv.span, method, args);
                 hir_error(span)
             }
+        }
+    }
+
+    pub(super) fn check_option_method_call(
+        &mut self,
+        hir_recv: HirExpr,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if matches!(
+            method.name.as_str(),
+            "clone" | "try_clone" | "clone_in" | "try_clone_in"
+        ) {
+            return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
+        }
+        let hir_method = match method.name.as_str() {
+            "is_some" => HirMethod::OptionIsSome,
+            "is_none" => HirMethod::OptionIsNone,
+            _ => {
+                self.mark_call_args_used(args, ctx);
+                self.report_missing_method(&hir_recv, hir_recv.span, method, args);
+                return hir_error(span);
+            }
+        };
+        let hir_args = self.check_call_args(&method.name, &[], args, span, ctx);
+        HirExpr {
+            kind: HirExprKind::MethodCall {
+                receiver: Box::new(hir_recv),
+                method: hir_method,
+                args: hir_args,
+            },
+            ty: Type::Bool,
+            span,
+        }
+    }
+
+    pub(super) fn check_result_method_call(
+        &mut self,
+        hir_recv: HirExpr,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if matches!(
+            method.name.as_str(),
+            "clone" | "try_clone" | "clone_in" | "try_clone_in"
+        ) {
+            return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
+        }
+        let hir_method = match method.name.as_str() {
+            "is_ok" => HirMethod::ResultIsOk,
+            "is_err" => HirMethod::ResultIsErr,
+            _ => {
+                self.mark_call_args_used(args, ctx);
+                self.report_missing_method(&hir_recv, hir_recv.span, method, args);
+                return hir_error(span);
+            }
+        };
+        let hir_args = self.check_call_args(&method.name, &[], args, span, ctx);
+        HirExpr {
+            kind: HirExprKind::MethodCall {
+                receiver: Box::new(hir_recv),
+                method: hir_method,
+                args: hir_args,
+            },
+            ty: Type::Bool,
+            span,
         }
     }
 
@@ -253,8 +324,8 @@ impl<'a> Checker<'a> {
         }])
     }
 
-    /// Rejects `clone_in(a)` / `try_clone_in(a)` when `a` is not `mem.heap` (`TYP-10`,
-    /// `core-soundness.md` §7): scoped allocators only hand out memory inside `with Alloc(a)`.
+    /// Rejects `clone_in(a)` / `try_clone_in(a)` when `a` is not `mem.heap`
+    /// (`spec/core-soundness.md`): scoped allocators only hand out memory inside `with Alloc = a`.
     fn report_non_heap_clone_in(
         &mut self,
         method: &Ident,
@@ -275,14 +346,14 @@ impl<'a> Checker<'a> {
                 err = err.with_code_fix(call_tail, format!("{plain_clone}()"));
             }
             err = err.with_hint(format!(
-                "inside `with Alloc(...)`, `.{plain_clone}()` already copies into that allocator"
+                "inside `with Alloc = ...`, `.{plain_clone}()` already copies into that allocator"
             ));
         } else {
             if !self.slice(arg_span).contains('\n') {
                 err = err.with_code_fix(arg_span, "mem.heap");
             }
             err = err.with_hint(format!(
-                "an arena, `FixedBuf`, or `Limit` hands out memory only inside `with Alloc(...)`, where `.{plain_clone}()` copies into it"
+                "an arena, `FixedBuf`, or `Limit` hands out memory only inside `with Alloc = ...`, where `.{plain_clone}()` copies into it"
             ));
         }
         self.errors.push(err);
@@ -348,6 +419,53 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn list_append_signature(
+        &mut self,
+        elem_ty: Type,
+        method: &Ident,
+        span: Span,
+    ) -> (HirMethod, Vec<ParamSig>, Type) {
+        if !is_copy_type(
+            &elem_ty,
+            &self.struct_defs,
+            &self.enum_defs,
+            &self.distinct_defs,
+        ) && self.type_contains_unboxed_fn(&elem_ty)
+        {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "cannot `{}` elements of type `{}` because `fn(...)` values cannot be cloned",
+                        method.name,
+                        self.type_name(&elem_ty)
+                    ),
+                    span,
+                )
+                .with_fix("wrap the closure in `ref` or move elements with `push`"),
+            );
+        }
+        let view_ty = Type::View(Box::new(elem_ty));
+        let params = vec![ParamSig::plain(
+            ParamMode::Read,
+            "items",
+            view_ty,
+            method.span,
+        )];
+        if method.name == "append" {
+            (HirMethod::ListAppend, params, Type::Void)
+        } else {
+            let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
+            (
+                HirMethod::ListTryAppend,
+                params,
+                Type::Result {
+                    ok: Box::new(Type::Void),
+                    err: Box::new(alloc_err),
+                },
+            )
+        }
+    }
+
     fn check_list_mut_method(
         &mut self,
         hir_recv: HirExpr,
@@ -390,6 +508,7 @@ impl<'a> Checker<'a> {
                     },
                 )
             }
+            "append" | "try_append" => self.list_append_signature(elem_ty, method, span),
             "pop" => (
                 HirMethod::ListPop,
                 Vec::new(),
@@ -425,7 +544,26 @@ impl<'a> Checker<'a> {
             _ => unreachable!(),
         };
 
+        let err_before = self.errors.len();
         let hir_args = self.check_call_args(&method.name, &params, args, span, ctx);
+        if matches!(method.name.as_str(), "append" | "try_append")
+            && args.len() == 1
+            && self.errors.len() > err_before
+        {
+            let push_name = if method.name == "append" {
+                "push"
+            } else {
+                "try_push"
+            };
+            let arg_text = self.slice(args[0].span).to_string();
+            if let Some(last) = self.errors.last_mut()
+                && last.message.contains("expected `[]")
+            {
+                last.hint = Some(format!(
+                    "to add one element, use `{push_name}({arg_text})`, or wrap it in `[{arg_text}]`"
+                ));
+            }
+        }
         HirExpr {
             kind: HirExprKind::MethodCall {
                 receiver: Box::new(hir_recv),

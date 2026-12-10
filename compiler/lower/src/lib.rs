@@ -1,4 +1,4 @@
-//! ARC/destructor insertion, overwrite drops, and ghost / `test assert` erasure (`TYP-18`, `CNT-05`).
+//! ARC/destructor insertion, overwrite drops, and ghost / `test assert` erasure.
 
 mod alloc_none_ghosts;
 mod delete_checks;
@@ -25,8 +25,8 @@ pub struct LowerOptions {
 
 /// Lowers a `MirModule` in place before C code generation:
 /// 1. Erases `test assert(...)` checks in non-test builds.
-/// 2. Erases `is_ghost` locals whose assertions have all been proved or erased (`CNT-05`).
-/// 3. Converts `MirStmt::LiveEnd` into `MirStmt::Drop` for owning types (`TYP-18`).
+/// 2. Erases `is_ghost` locals whose assertions have all been proved or erased.
+/// 3. Converts `MirStmt::LiveEnd` into `MirStmt::Drop` for owning types.
 /// 4. Inserts `MirStmt::Drop` before overwrites of owning places (evaluating self-referential
 ///    or aliasing right-hand sides into a fresh temporary first to prevent UAF).
 /// 5. Drops discarded owning return values from calls with `dest: None`.
@@ -35,7 +35,7 @@ pub fn lower_module(mir: &mut MirModule, opts: LowerOptions) {
     lower_module_inner(mir, opts, false);
 }
 
-/// Safety-net lowering (`C9`): keeps all proved/certified checks and all `EntryAssume` checks
+/// Safety-net lowering: keeps all proved/certified checks and all `EntryAssume` checks
 /// (including `elems.rs`, `forall.rs`, and `structs.rs` assumptions) as runtime asserts.
 pub fn lower_module_safety_net(mir: &mut MirModule, opts: LowerOptions) {
     lower_module_inner(mir, opts, true);

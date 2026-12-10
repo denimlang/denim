@@ -1,5 +1,4 @@
-// spec: STM-07
-// error-line: 7
+// error-line: 6
 // error-contains: unreachable switch case
 fn f(x: Option[int]) -> int {
     return switch x {

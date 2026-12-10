@@ -1,5 +1,4 @@
-// spec: CHK-02
-// trap: 63_trap_div_zero.pk:5
+// trap: 63_trap_div_zero.pk:4
 // trap-contains: division by zero
 fn divide(a: int, b: int) -> int {
     return a / b

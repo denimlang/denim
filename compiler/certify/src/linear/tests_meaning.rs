@@ -1,4 +1,4 @@
-//! One unit test per row of the MIR meaning table in `certify-linear.md`.
+//! One unit test per row of the MIR linear meaning rules.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -178,6 +178,7 @@ fn row_01_use_widen_and_struct_copy() {
         is_resource: false,
         is_copy: true,
         needs_drop: false,
+        field_rule_checks: Vec::new(),
     });
     let st_ty = MirType::Struct(StructId(0));
     let mut bank = FactBank::new();
@@ -527,6 +528,35 @@ fn row_07_rem_guards() {
         &bank,
         &gs,
         &Ineq::diff_le(val(&bank, 2), val(&bank, 0), 0)
+    ));
+
+    let mut bank2 = FactBank::new();
+    let b_le_neg1 = bank2.add_ineq(Ineq::var_le(val(&bank2, 1), -1));
+    let b_ge_neg1 = bank2.add_ineq(Ineq::var_ge(val(&bank2, 1), -1).unwrap());
+    step_one(
+        &mut bank2,
+        &assign(
+            int_place(2),
+            Rvalue::Binary {
+                op: BinaryOp::Rem,
+                lhs: Operand::Copy(int_place(0)),
+                rhs: Operand::Copy(int_place(1)),
+                operand_ty: MirType::Int(IntKind::Int),
+                result_ty: MirType::Int(IntKind::Int),
+            },
+        ),
+        &mir,
+    );
+    let neg1_gs = [FactRef::Bank(b_le_neg1), FactRef::Bank(b_ge_neg1)];
+    assert!(find_and_use_guarded(
+        &bank2,
+        &neg1_gs,
+        &Ineq::var_le(val(&bank2, 2), 0)
+    ));
+    assert!(find_and_use_guarded(
+        &bank2,
+        &neg1_gs,
+        &Ineq::var_ge(val(&bank2, 2), 0).unwrap()
     ));
 }
 
@@ -957,8 +987,7 @@ fn row_16_fixed_len_constructors() {
     assert!(find_bank_fact(&bank, &Ineq::var_le(len(&bank, 3), 0)).is_some());
 }
 
-// Row 16b: `ListLit` (`list(e0, ...)`) sets exact `.len == k` (`TYP-10`)
-// spec: TYP-10, CHK-12
+// Row 16b: `ListLit` (`list(e0, ...)`) sets exact `.len == k`
 #[test]
 fn row_16b_list_lit_sets_exact_len() {
     let mir = empty_mir();
@@ -1180,6 +1209,7 @@ fn row_19_struct_lit_sets_each_field() {
         is_resource: false,
         is_copy: true,
         needs_drop: false,
+        field_rule_checks: Vec::new(),
     });
     let mut bank = FactBank::new();
     step_one(
@@ -1328,6 +1358,7 @@ fn row_22_check_assumes_goal_but_test_assert_adds_nothing() {
         }),
         proved: false,
         certified: false,
+        check_id: 0,
     };
     step_one(&mut bank, &test_stmt, &mir);
     assert!(find_bank_fact(&bank, &Ineq::var_ge(val(&bank, 0), 1).unwrap()).is_none());
@@ -1343,6 +1374,7 @@ fn row_22_check_assumes_goal_but_test_assert_adds_nothing() {
         }),
         proved: false,
         certified: false,
+        check_id: 0,
     };
     step_one(&mut bank, &bounds_stmt, &mir);
     assert!(find_bank_fact(&bank, &Ineq::var_ge(val(&bank, 1), 0).unwrap()).is_some());
@@ -1853,10 +1885,7 @@ fn row_12d_eq_false_records_ne_and_meets_nonzero_and_notequal() {
     });
     assert!(verify_check_cert(
         &bank,
-        &CheckFact::NotEqual {
-            lhs: Operand::Copy(int_place(0)),
-            rhs: Operand::Copy(int_place(1)),
-        },
+        &CheckFact::point_not_equal(Operand::Copy(int_place(0)), Operand::Copy(int_place(1))),
         &ne_cert,
         &mir,
     ));

@@ -243,7 +243,11 @@ impl<'a> Emitter<'a> {
 
         let globals = self.emit_used_consts(reachable_fns.is_some());
 
-        if !self.helpers.is_empty() {
+        if self
+            .helpers
+            .iter()
+            .any(|h| !matches!(h, RuntimeHelper::SignedRem(_)))
+        {
             self.needs_trap = true;
         }
         if self.needs_trap {
@@ -424,8 +428,23 @@ impl<'a> Emitter<'a> {
         }
 
         self.emit_main_epilogue(&mut body);
+        if self.needs_sigpipe_ignore() {
+            body.insert(
+                0,
+                CStmt::Expr(CExpr::Call {
+                    callee: "proto_rt_ignore_sigpipe".to_string(),
+                    args: Vec::new(),
+                }),
+            );
+        }
         body.push(CStmt::Return(Some(CExpr::Ident("proto_exit".to_string()))));
         main_c_fn(body, true)
+    }
+
+    fn needs_sigpipe_ignore(&self) -> bool {
+        self.std_helpers.contains(&StdRuntimeHelper::StreamWrite)
+            || self.std_helpers.contains(&StdRuntimeHelper::FmtStdout)
+            || self.needs_fmt_stream
     }
 
     fn emit_main_prologue(&mut self, body: &mut Vec<CStmt>) {
@@ -551,35 +570,8 @@ impl<'a> Emitter<'a> {
         let entry_name = self.fn_c_names[entry_id.0].clone();
         let mut body = Vec::new();
 
-        // 0. Initialize per-package capability context & argv view if used.
-        if self.needs_cap_context {
-            body.push(CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_ctx_init".to_string(),
-                args: Vec::new(),
-            }));
-        }
-        if self.needs_argv {
-            body.push(CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_argv_init".to_string(),
-                args: vec![
-                    CExpr::Ident("argc".to_string()),
-                    CExpr::Ident("argv".to_string()),
-                ],
-            }));
-        }
-
-        // 1. Initialize top-level synchronized globals in declaration order.
-        for g in &self.mir.globals {
-            let gname = self.global_c_names[g.id.0].clone();
-            let init_fn_name = self.fn_c_names[g.init_fn.0].clone();
-            body.push(CStmt::Assign {
-                lhs: CExpr::Ident(gname),
-                rhs: CExpr::Call {
-                    callee: init_fn_name,
-                    args: Vec::new(),
-                },
-            });
-        }
+        // 0-1. Initialize per-package capability context, argv view, and synchronized globals.
+        self.emit_main_prologue(&mut body);
 
         // 2. Call user `main` (void, int, or Result[void, E]).
         let call = CExpr::Call {
@@ -616,6 +608,15 @@ impl<'a> Emitter<'a> {
                     });
                     exit_var = Some("proto_exit".to_string());
                 } else {
+                    if self.needs_sigpipe_ignore() {
+                        body.insert(
+                            0,
+                            CStmt::Expr(CExpr::Call {
+                                callee: "proto_rt_ignore_sigpipe".to_string(),
+                                args: Vec::new(),
+                            }),
+                        );
+                    }
                     body.push(CStmt::Return(Some(CExpr::CastToCInt(Box::new(call)))));
                     return main_c_fn(body, self.needs_argv);
                 }
@@ -652,6 +653,15 @@ impl<'a> Emitter<'a> {
             body.push(CStmt::LeakCheckExit);
         }
 
+        if self.needs_sigpipe_ignore() {
+            body.insert(
+                0,
+                CStmt::Expr(CExpr::Call {
+                    callee: "proto_rt_ignore_sigpipe".to_string(),
+                    args: Vec::new(),
+                }),
+            );
+        }
         if let Some(ev) = exit_var {
             body.push(CStmt::Return(Some(CExpr::Ident(ev))));
         } else {
@@ -889,7 +899,7 @@ impl<'a> Emitter<'a> {
                     body.push(CStmt::Return(expr));
                 }
                 Terminator::Unreachable => {
-                    if referenced_blocks.contains(&bb.id)
+                    if (referenced_blocks.contains(&bb.id) || f.return_type != MirType::Void)
                         && !matches!(
                             body.last(),
                             Some(CStmt::Trap { .. } | CStmt::TrapFmt { .. })
@@ -899,6 +909,7 @@ impl<'a> Emitter<'a> {
                         body.push(CStmt::Trap {
                             file: self.cur_file.clone(),
                             line: cur_line,
+                            check_id: 0,
                             message: "reached unreachable code".to_string(),
                         });
                     }

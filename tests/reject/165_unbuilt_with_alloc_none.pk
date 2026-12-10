@@ -1,9 +1,9 @@
-// spec: CAP-05, STM-10
 // error-line: 7
-// error-contains: not allowed inside `with Alloc.none`
+// error-contains: not allowed inside `with Alloc = mem.none`
+use std.mem
 fn main() {
     mut xs := [..]int{}
-    with Alloc.none {
+    with Alloc = mem.none {
         xs.push(1)
     }
 }

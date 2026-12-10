@@ -1,5 +1,4 @@
-// spec: TYP-05
-// error-line: 8
+// error-line: 7
 // error-contains: cannot mutate `buf` while it is borrowed by `s`
 
 fn main() {

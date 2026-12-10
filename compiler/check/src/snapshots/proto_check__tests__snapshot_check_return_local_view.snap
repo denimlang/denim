@@ -5,5 +5,3 @@ expression: rendered
 test.pk:3:5: cannot return a view borrowing local `a`
     3 │ return a[0..2]
       │ local buffer declared on line 2
-
-  hint: return an owned `[..]T` instead, or return a view borrowed from a parameter

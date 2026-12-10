@@ -1,5 +1,4 @@
-// spec: CNT-10, EXP-14
-// error-line: 9
+// error-line: 8
 // error-contains: `a` is moved twice in this call
 fn two(own x: [..]int, own y: [..]int) -> int {
     return x.len + y.len

@@ -366,6 +366,7 @@ pub fn discharge_fn(
                             AssertOrigin::CalleePromise { .. }
                                 | AssertOrigin::CallerReq { .. }
                                 | AssertOrigin::StructInvariant { .. }
+                                | AssertOrigin::EnumFieldRule { .. }
                                 | AssertOrigin::ElemRule { .. }
                         );
                         let refuted = !proved

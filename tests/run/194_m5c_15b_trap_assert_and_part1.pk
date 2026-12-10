@@ -1,5 +1,4 @@
-// spec: CHK-09, CHK-12
-// trap: 194_m5c_15b_trap_assert_and_part1.pk:8
+// trap: 194_m5c_15b_trap_assert_and_part1.pk:7
 // trap-contains: assertion failed: i >= 0 (i = -3)
 use std.os
 

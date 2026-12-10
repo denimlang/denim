@@ -21,7 +21,7 @@ pub struct HirModule {
     pub entry_fn: Option<FnId>,
 }
 
-/// A resolved `type Name = distinct T [rule]` declaration (`TYP-19`).
+/// A resolved `type Name = distinct T [rule]` declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirDistinct {
     pub id: DistinctId,
@@ -40,7 +40,7 @@ pub struct HirDistinct {
     pub span: Span,
 }
 
-/// A compiled `test "name" { ... }` entry point (`CNT-12`).
+/// A compiled `test "name" { ... }` entry point.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirTest {
     pub name: String,
@@ -48,7 +48,7 @@ pub struct HirTest {
     pub span: Span,
 }
 
-/// A resolved top-level mutable global (`Atomic`/`Lock`, `STM-13`).
+/// A resolved top-level mutable global (`Atomic`/`Lock`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirGlobal {
     pub id: GlobalId,
@@ -61,7 +61,7 @@ pub struct HirGlobal {
     pub span: Span,
 }
 
-/// A type-checked inline rule attached to a value (`in lo..hi`, `in lo..=hi`, `>= lo`; `CNT-02`).
+/// A type-checked inline rule attached to a value (`in lo..hi`, `in lo..=hi`, `>= lo`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirRule {
     pub kind: HirRuleKind,
@@ -70,7 +70,7 @@ pub struct HirRule {
     pub span: Span,
 }
 
-/// Kinds of inline type rules (`CNT-02`).
+/// Kinds of inline type rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HirRuleKind {
     Range {
@@ -84,20 +84,20 @@ pub enum HirRuleKind {
     },
 }
 
-/// A return-position contract rule (`CNT-02`, `CNT-03`).
+/// A return-position contract rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HirReturnRule {
     /// Applies directly to the returned value (`-> int in lo..=hi`, `-> Percent`).
     Value(HirRule),
-    /// Applies only to the `Ok` payload of `Result[T <rule>, E]` (`CNT-03`).
+    /// Applies only to the `Ok` payload of `Result[T <rule>, E]`.
     ResultOk(HirRule),
-    /// Applies only to the `Some` payload of `Option[T <rule>]` (`CNT-03`).
+    /// Applies only to the `Some` payload of `Option[T <rule>]`.
     OptionSome(HirRule),
     /// Applies to every element of a returned `[..]T` / `[]T` / `[N]T`.
     Elem(HirRule),
 }
 
-/// A typed struct-level invariant `assert(cond)` or `test assert(cond)` (`CNT-06`).
+/// A typed struct-level invariant `assert(cond)` or `test assert(cond)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirStructInvariant {
     pub is_test: bool,
@@ -105,7 +105,7 @@ pub struct HirStructInvariant {
     pub cond: HirExpr,
     /// Indices of fields referenced by this invariant (for incremental re-checking).
     pub referenced_fields: Vec<usize>,
-    /// True if evaluating `cond` calls a function that loops (walks a list; `CNT-06`).
+    /// True if evaluating `cond` calls a function that loops (walks a list).
     pub walks_list: bool,
     /// Source text of `cond` for runtime trap messages.
     pub text: String,
@@ -121,17 +121,17 @@ pub struct HirStruct {
     pub pkg: Option<String>,
     pub name: String,
     pub fields: Vec<HirFieldDef>,
-    /// Struct-level `assert(cond)` and `test assert(cond)` invariants (`CNT-06`).
+    /// Struct-level `assert(cond)` and `test assert(cond)` invariants.
     pub invariants: Vec<HirStructInvariant>,
     /// True for runtime-owned resource handles like `io.Stream` that close on drop.
     pub is_resource: bool,
-    /// True for one-level cursor structs (`Split`, `Lines`, `PathParts`; `TYP-05`).
+    /// True for one-level cursor structs (`Split`, `Lines`, `PathParts`).
     pub is_cursor: bool,
-    /// True if this struct declares any field rule or `assert(...)` invariant rule (`CNT-06`, `TYP-25`).
+    /// True if this struct declares any field rule or `assert(...)` invariant rule.
     pub has_rules: bool,
-    /// True iff this struct owns nothing and copies freely (`TYP-22`).
+    /// True iff this struct owns nothing and copies freely.
     pub is_copy: bool,
-    /// True iff this struct owns resources that need cleanup on drop (`TYP-18`).
+    /// True iff this struct owns resources that need cleanup on drop.
     pub needs_drop: bool,
     pub span: Span,
 }
@@ -142,13 +142,13 @@ pub struct HirFieldDef {
     pub vis: Visibility,
     pub name: String,
     pub ty: Type,
-    /// Optional inline/named rule on this field's value (`hi: int >= lo`, `p: Percent`; `CNT-02`).
+    /// Optional inline/named rule on this field's value (`hi: int >= lo`, `p: Percent`).
     pub rule: Option<HirRule>,
-    /// Optional element rule on a collection field (`codes: [..]CodeLen`; `CNT-02`).
+    /// Optional element rule on a collection field (`codes: [..]CodeLen`).
     pub elem_rule: Option<HirRule>,
     /// Indices of sibling fields referenced by `rule` (for incremental re-checking).
     pub rule_deps: Vec<usize>,
-    /// True if this `pub` field is named in a struct rule and therefore read-only outside its package (`TYP-25`).
+    /// True if this `pub` field is named in a struct rule and therefore read-only outside its package.
     pub read_only_outside: bool,
     pub span: Span,
 }
@@ -162,11 +162,11 @@ pub struct HirEnum {
     pub pkg: Option<String>,
     pub name: String,
     pub variants: Vec<HirEnumVariant>,
-    /// True iff this enum was synthesized for an inferred error set `Result[T, _]` (`TYP-14`).
+    /// True iff this enum was synthesized for an inferred error set `Result[T, _]`.
     pub is_error_set: bool,
-    /// True iff this enum owns nothing and copies freely (`TYP-22`).
+    /// True iff this enum owns nothing and copies freely.
     pub is_copy: bool,
-    /// True iff this enum owns resources that need cleanup on drop (`TYP-18`).
+    /// True iff this enum owns resources that need cleanup on drop.
     pub needs_drop: bool,
     pub span: Span,
 }
@@ -184,6 +184,7 @@ pub struct HirEnumVariant {
 pub struct HirEnumField {
     pub name: String,
     pub ty: Type,
+    pub rule: Option<HirRule>,
     pub span: Span,
 }
 
@@ -204,7 +205,7 @@ pub struct HirConst {
     pub pkg: Option<String>,
     pub name: String,
     pub ty: Type,
-    /// Optional element rule (`CNT-02`) on a `const` array (e.g. `[29]ExtraBits`).
+    /// Optional element rule on a `const` array (e.g. `[29]ExtraBits`).
     pub elem_rule: Option<HirRule>,
     pub value: HirExpr,
     pub const_val: Option<ConstValue>,
@@ -223,11 +224,11 @@ pub struct HirFn {
     pub receiver: Option<Receiver>,
     pub params: Vec<HirParam>,
     pub return_type: Type,
-    /// Optional return contract rule (`CNT-02`, `CNT-03`).
+    /// Optional return contract rule.
     pub return_rule: Option<HirReturnRule>,
-    /// Number of leading statements forming "the top" (`assert`, `defer assert`, top ghosts; `CNT-04`).
+    /// Number of leading statements forming "the top" (`assert`, `defer assert`, top ghosts).
     pub top_stmt_count: usize,
-    /// True if this function directly contains a loop or transitively calls one (`CNT-06`).
+    /// True if this function directly contains a loop or transitively calls one.
     pub has_loop: bool,
     pub locals: Vec<HirLocal>,
     pub body: HirBlock,
@@ -242,9 +243,9 @@ pub struct HirParam {
     pub mode: ParamMode,
     pub name: String,
     pub ty: Type,
-    /// Optional inline/named rule on this parameter (`hi: int >= lo`, `p: Percent`; `CNT-02`).
+    /// Optional inline/named rule on this parameter (`hi: int >= lo`, `p: Percent`).
     pub rule: Option<HirRule>,
-    /// Optional element rule on a collection parameter (`xs: []CodeLen`; `CNT-02`).
+    /// Optional element rule on a collection parameter (`xs: []CodeLen`).
     pub elem_rule: Option<HirRule>,
     pub span: Span,
 }
@@ -299,20 +300,20 @@ pub enum HirStmtKind {
     },
     Switch(Box<HirSwitch>),
     Defer(HirBlock),
-    /// Scoped loan / view-struct block (`STM-09`).
+    /// Scoped loan / view-struct block.
     With {
         local: LocalId,
         mutable: bool,
         value: HirExpr,
         body: HirBlock,
     },
-    /// Scoped context override (`STM-10`, `CAP-04`).
+    /// Scoped context override.
     WithContext {
         kind: CapKind,
         value: HirExpr,
         body: HirBlock,
     },
-    /// `assert(cond)` or `test assert(cond)` (`CNT-05` / M3).
+    /// `assert(cond)` or `test assert(cond)`.
     Assert {
         is_test: bool,
         cond: HirExpr,
@@ -488,10 +489,10 @@ pub enum HirExprKind {
         expr: Box<HirExpr>,
         from: IntKind,
         to: IntKind,
-        /// Optional subset-type rule (`TYP-19`, e.g., `Digit(x)`) checked in one step.
+        /// Optional subset-type rule (e.g., `Digit(x)`) checked in one step.
         rule: Option<Box<(String, HirRule)>>,
     },
-    /// Zero-cost representation-preserving cast between a `distinct` type and its base (`TYP-19`).
+    /// Zero-cost representation-preserving cast between a `distinct` type and its base.
     DistinctCast(Box<HirExpr>),
     /// Zero-copy coercion from fixed array `[N]T` to view `[]T`.
     ArrayToView(Box<HirExpr>),
@@ -504,7 +505,7 @@ pub enum HirExprKind {
     },
     /// Allocate an ARC-managed shared reference (`ref expr`).
     Ref(Box<HirExpr>),
-    /// Fallible ARC allocation (`ref.try_new(expr) -> Result[ref T, AllocError]`, `CAP-05`).
+    /// Fallible ARC allocation (`ref.try_new(expr) -> Result[ref T, AllocError]`).
     RefTryNew(Box<HirExpr>),
     /// Create a weak handle from an existing `ref` (`weak expr`).
     Weak(Box<HirExpr>),
@@ -552,7 +553,7 @@ pub enum HirExprKind {
         inclusive: bool,
     },
     ArrayLit(Vec<HirExpr>),
-    /// Built-in `list(e0, ...)` or `try_list(e0, ...)` heap list constructor (`TYP-10`, `CAP-05`).
+    /// Built-in `list(e0, ...)` or `try_list(e0, ...)` heap list constructor.
     ListLit {
         elems: Vec<HirExpr>,
         fallible: bool,
@@ -596,16 +597,16 @@ pub enum HirExprKind {
         expr: Box<HirExpr>,
         fallback: Box<HirOrFallback>,
     },
-    /// Built-in `print("...")` statement expression (`CAP-07`).
+    /// Built-in `print("...")` statement expression.
     Print {
         parts: Vec<HirStringPart>,
     },
-    /// Allocation-free formatted write into `io.Stream` (`CAP-05`, `LEX-12`).
+    /// Allocation-free formatted write into `io.Stream`.
     StreamWriteFmt {
         receiver: Box<HirExpr>,
         parts: Vec<HirStringPart>,
     },
-    /// Streamed formatted write into `strings.Builder` (`CAP-05`, `LEX-12`, no temp string).
+    /// Streamed formatted write into `strings.Builder` (no temp string).
     BuilderWriteFmt {
         receiver: Box<HirExpr>,
         parts: Vec<HirStringPart>,
@@ -629,14 +630,14 @@ pub enum HirExprKind {
 pub enum HirStringPart {
     Literal(String),
     Expr(HirExpr),
-    /// Debug interpolation `{expr=}` (`LEX-12`): prints `<text> = <value>`.
+    /// Debug interpolation `{expr=}`: prints `<text> = <value>`.
     DebugExpr {
         text: String,
         expr: HirExpr,
     },
 }
 
-/// A typed arrow closure (`EXP-14`).
+/// A typed arrow closure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirClosure {
     pub is_mut: bool,
@@ -678,6 +679,8 @@ pub enum HirMethod {
     User(FnId),
     ListPush,
     ListTryPush,
+    ListAppend,
+    ListTryAppend,
     ListPop,
     ListClear,
     ListTruncate,
@@ -685,6 +688,10 @@ pub enum HirMethod {
     ListTryReserve,
     ListClone,
     ListTryClone,
+    OptionIsSome,
+    OptionIsNone,
+    ResultIsOk,
+    ResultIsErr,
     ValueClone,
     ValueTryClone,
     CloneIn,
@@ -710,7 +717,7 @@ pub enum HirField {
     Len,
 }
 
-/// Decides copy-vs-move (`TYP-22`) and drop-need (`TYP-18`) once per struct, enum, and distinct
+/// Decides copy-vs-move and drop-need once per struct, enum, and distinct
 /// declaration after all fields and variants are resolved, storing both flags on each
 /// declaration so MIR and lowering read them without re-walking declarations.
 pub(crate) fn compute_copy_and_drop_flags(
@@ -927,7 +934,7 @@ fn compute_type_is_copy(
     }
 }
 
-/// Returns `true` if `ty` owns nothing and copies freely (`TYP-22`).
+/// Returns `true` if `ty` owns nothing and copies freely.
 ///
 /// Reads the precomputed `is_copy` flag stored on `HirStruct`, `HirEnum`, and `HirDistinct`.
 #[must_use]
@@ -961,7 +968,7 @@ pub fn is_copy_type(
     }
 }
 
-/// Returns `true` if `ty` owns resources that need cleanup on drop (`TYP-18`).
+/// Returns `true` if `ty` owns resources that need cleanup on drop.
 ///
 /// Reads the precomputed `needs_drop` flag stored on `HirStruct`, `HirEnum`, and `HirDistinct`.
 #[must_use]
@@ -992,7 +999,7 @@ pub fn type_needs_drop(
     }
 }
 
-/// Returns `true` if `ty` is a view `[]T` or contains any view transitively (`TYP-09`).
+/// Returns `true` if `ty` is a view `[]T` or contains any view transitively.
 #[must_use]
 pub fn is_view_type(
     ty: &Type,
@@ -1064,7 +1071,7 @@ fn is_view_type_inner(
     }
 }
 
-/// Returns `true` if struct `sid` is a view struct (holds a `[]T` directly or transitively; `TYP-09`).
+/// Returns `true` if struct `sid` is a view struct (holds a `[]T` directly or transitively).
 #[must_use]
 pub fn is_view_struct(
     sid: StructId,
@@ -1075,7 +1082,7 @@ pub fn is_view_struct(
     is_view_type(&Type::Struct(sid), structs, enums, distincts)
 }
 
-/// Returns `true` if `ty` contains a function/closure type (`TYP-23`, disallowed in `==`).
+/// Returns `true` if `ty` contains a function/closure type (disallowed in `==`).
 #[must_use]
 pub fn contains_fn_or_sync_type(
     ty: &Type,

@@ -1,0 +1,18 @@
+// error-line: 12
+// error-contains: `assert` cannot call impure function `bump`
+mut COUNTER: Atomic[int] = Atomic.new(0)
+
+fn bump(x: int) -> bool {
+    _ := COUNTER.add(1)
+    return x >= 0
+}
+
+struct Bad {
+    x: int
+    assert(bump(x))
+}
+
+fn main() {
+    b := Bad{ x: 1 }
+    print("{b.x}")
+}

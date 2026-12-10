@@ -1,5 +1,4 @@
-// spec: STM-09
-// error-line: 8
+// error-line: 7
 // error-contains: cannot mutate `xs` while it is mutably borrowed by `p`
 fn main() {
     mut xs := [..]int{}

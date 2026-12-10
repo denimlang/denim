@@ -1,6 +1,5 @@
-// spec: CNT-10, TYP-25
-// error-line: 7
-// error-contains: `os` here is the local from line 6, which hides package `os`
+// error-line: 6
+// error-contains: `os` here is the local from line 5, which hides package `os`
 use std.os
 fn main() {
     os := 5

@@ -1,5 +1,4 @@
-// spec: EXP-10
-// error-line: 15
+// error-line: 14
 // error-contains: missing variant for `E2`
 enum E1 { Bad }
 enum E2 { Missing }

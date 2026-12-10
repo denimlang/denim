@@ -1,11 +1,11 @@
-// spec: CAP-05, CNT-05, STM-10
 // error-line: 9
-// error-contains: ghost `before` allocates inside `with Alloc.none`
+// error-contains: ghost `before` allocates inside `with Alloc = mem.none`
+use std.mem
 fn main() {
     mut xs := [..]int{}
     xs.push(1)
     xs.push(2)
-    with Alloc.none {
+    with Alloc = mem.none {
         before := xs.clone()
         assert(before.len == 2)
     }

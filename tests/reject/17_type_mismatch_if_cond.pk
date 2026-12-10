@@ -1,5 +1,4 @@
-// spec: STM-04, TYP-04
-// error-line: 5
+// error-line: 4
 // error-contains: `if` condition must be `bool`
 fn f(x: int) {
     if x {

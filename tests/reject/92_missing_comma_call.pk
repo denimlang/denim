@@ -1,0 +1,9 @@
+// error-line: 7
+// error-contains: missing `,` between call arguments
+fn add(a: int, b: int) -> int { return a + b }
+fn main() {
+    _ := add(
+        1
+        2
+    )
+}

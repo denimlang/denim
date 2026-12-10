@@ -1,4 +1,4 @@
-// Item 19 (CHK-12, inflate.md): counter inference (obligations 26, 32, 46).
+// Counter inference.
 // expect: 7 11 9
 
 fn copy_backref(mut out: []u8, start: int in 0..=out.len, d: int >= 1, len: int >= 0) -> int in start..=out.len {

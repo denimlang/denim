@@ -1,5 +1,4 @@
-// spec: CAP-05
-// error-line: 16
+// error-line: 15
 // error-contains: cannot leave the arena block
 use std.mem
 
@@ -11,7 +10,7 @@ fn main() {
     arena := mem.Arena.new(1024)
     mut r := ref Counter{ xs: list(1) }
     other := r.clone()
-    with Alloc(arena) {
+    with Alloc = arena {
         with mut s := r.make_mut() {
             s.xs = list(2)
         }

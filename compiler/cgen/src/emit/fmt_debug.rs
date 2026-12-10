@@ -1,4 +1,4 @@
-//! C11 emission for `{expr}` string formatting and `{expr=}` debug layout (`LEX-12`).
+//! C11 emission for `{expr}` string formatting and `{expr=}` debug layout.
 
 use proto_mir::{EnumId, FormatKind, MirFn, MirPrintPart, MirType, Place};
 use proto_sema::{IntKind, StructId};
@@ -20,7 +20,7 @@ impl Emitter<'_> {
     }
 
     /// Emits `MirStmt::Print` using `proto_rt_fmt_writer` backed by a fixed stack buffer
-    /// written directly to fd 1 via `write(2)` (never allocates, `CAP-07`).
+    /// written directly to fd 1 via `write(2)` (never allocates).
     pub(super) fn emit_fmt_print(
         &mut self,
         f: &MirFn,

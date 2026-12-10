@@ -1,5 +1,4 @@
-// spec: TYP-09
-// error-line: 13
+// error-line: 12
 // error-contains: read-only view
 fn wrap_ok(v: []u8) -> Result[[]u8, int] {
     return Ok(v)

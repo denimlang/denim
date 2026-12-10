@@ -1,5 +1,4 @@
-// spec: TYP-19
-// error-line: 6
+// error-line: 5
 // error-contains: only functions, closures, and conversions can be called
 fn main() {
     x := 1

@@ -80,6 +80,7 @@ pub(super) struct OuterLocalInfo {
     pub(super) readonly_view: bool,
     pub(super) span: Span,
     pub(super) origin: LocalOrigin,
+    pub(super) rule: Option<HirRule>,
 }
 
 pub(super) type PendingConsts<'a, 'b> =
@@ -109,6 +110,7 @@ pub(super) struct FnContext {
     pub(super) local_used: Vec<bool>,
     pub(super) local_written: Vec<bool>,
     pub(super) local_decl_spans: Vec<Span>,
+    pub(super) local_rules: Vec<Option<HirRule>>,
     pub(super) scopes: Vec<HashMap<String, LocalId>>,
     pub(super) loop_depth: usize,
     pub(super) defer_depth: usize,
@@ -123,10 +125,10 @@ pub(super) struct FnContext {
     pub(super) struct_field_scope: Option<StructId>,
     /// Span of the outermost `make_mut()` / `try_make_mut()` call allowed as a `with mut` target.
     pub(super) allowing_make_mut_span: Option<Span>,
-    /// True while directly inside a non-`mem.heap` `with Alloc(a)` block (`TYP-10`).
+    /// True while directly inside a non-`mem.heap` `with Alloc = a` block.
     pub(super) in_scoped_alloc: bool,
     /// Mutable locals holding a view stored in a container (`for mut`, `switch` on `Result`/`enum`):
-    /// the slot may be rebound, but elements behind the view stay read-only (`TYP-09`).
+    /// the slot may be rebound, but elements behind the view stay read-only.
     pub(super) readonly_view_locals: HashSet<LocalId>,
 }
 
@@ -145,6 +147,7 @@ impl FnContext {
             local_used: Vec::new(),
             local_written: Vec::new(),
             local_decl_spans: Vec::new(),
+            local_rules: Vec::new(),
             scopes: vec![HashMap::new()],
             loop_depth: 0,
             defer_depth: 0,
@@ -175,6 +178,11 @@ impl FnContext {
                         readonly_view: self.readonly_view_locals.contains(&lid),
                         span: loc.span,
                         origin: self.local_origins[lid.0],
+                        rule: if loc.mutable {
+                            None
+                        } else {
+                            self.local_rules.get(lid.0).cloned().flatten()
+                        },
                     },
                 );
             }
@@ -264,6 +272,7 @@ impl FnContext {
         self.local_used.push(is_discard);
         self.local_written.push(false);
         self.local_decl_spans.push(span);
+        self.local_rules.push(None);
         if !is_discard && let Some(scope) = self.scopes.last_mut() {
             scope.insert(name, id);
         }
@@ -296,6 +305,7 @@ impl FnContext {
         self.local_used.push(true);
         self.local_written.push(false);
         self.local_decl_spans.push(info.span);
+        self.local_rules.push(info.rule);
         let cap_idx = self.captures.len();
         self.captures.push(HirCapture {
             outer_local: info.outer_local,

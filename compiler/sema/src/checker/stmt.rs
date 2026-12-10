@@ -59,9 +59,12 @@ impl<'a> Checker<'a> {
                 name,
                 value,
             } => self.check_local_decl_stmt(*mutable, name, value, stmt.span, ctx),
-            StmtKind::Assign { target, op, value } => {
-                self.check_assign_stmt(target, *op, value, ctx)
-            }
+            StmtKind::Assign {
+                target,
+                op,
+                op_span,
+                value,
+            } => self.check_assign_stmt(target, *op, *op_span, value, ctx),
             StmtKind::If(if_stmt) => self.check_if_stmt(if_stmt, ctx),
             StmtKind::For(for_stmt) => self.check_for_stmt(for_stmt, ctx),
             StmtKind::Switch(sw) => {
@@ -202,6 +205,7 @@ impl<'a> Checker<'a> {
         &mut self,
         target: &Expr,
         op: AssignOp,
+        op_span: Span,
         value: &Expr,
         ctx: &mut FnContext,
     ) -> HirStmtKind {
@@ -234,7 +238,7 @@ impl<'a> Checker<'a> {
         let target_wants_writable_view = self.type_is_or_opt_view(&target_ty)
             && self.expr_is_writable_view_source(&hir_target, ctx);
         let hir_val = self.check_assign_rhs(
-            target.span,
+            op_span,
             &target_ty,
             target_wants_writable_view,
             op,
@@ -250,7 +254,7 @@ impl<'a> Checker<'a> {
 
     fn check_assign_rhs(
         &mut self,
-        target_span: Span,
+        op_span: Span,
         target_ty: &Type,
         target_wants_writable_view: bool,
         op: AssignOp,
@@ -286,7 +290,7 @@ impl<'a> Checker<'a> {
                             op.as_str(),
                             self.type_name(target_ty)
                         ),
-                        target_span,
+                        op_span,
                     ));
                 }
                 let rhs = self.check_expr(value, None, ctx);
@@ -314,14 +318,20 @@ impl<'a> Checker<'a> {
             | AssignOp::BitOrAssign
             | AssignOp::BitXorAssign => {
                 if !target_ty.is_error() && self.underlying_int_kind(target_ty).is_none() {
-                    self.errors.push(SemaError::new(
+                    let mut err = SemaError::new(
                         format!(
                             "`{}` only works on integers, got `{}`",
                             op.as_str(),
                             self.type_name(target_ty)
                         ),
-                        target_span,
-                    ));
+                        op_span,
+                    );
+                    if op == AssignOp::AddAssign && *self.peel_distinct(target_ty) == Type::String {
+                        err = err.with_fix(
+                            "to build strings, use `strings.Builder` from `std.strings` (or string interpolation `\"{a}{b}\"`)",
+                        );
+                    }
+                    self.errors.push(err);
                     self.check_expr(value, None, ctx)
                 } else {
                     let v = self.check_expr(value, Some(target_ty), ctx);
@@ -415,16 +425,21 @@ impl<'a> Checker<'a> {
                 body,
             };
         };
+        if w.kind.name.is_empty() {
+            return self.check_bare_with_stmt(w, val_expr, ctx);
+        }
         let Some(kind) = CapKind::from_name(&w.kind.name) else {
-            self.errors.push(
-                SemaError::new(
-                    format!("`{}` is not a capability kind", w.kind.name),
-                    w.kind.span,
-                )
-                .with_fix(
-                    "valid capability kinds are `Fs`, `Net`, `Proc`, `Vars`, `Clock`, `Random`, and `Alloc`",
-                ),
+            let mut err = SemaError::new(
+                format!("`{}` is not a capability kind", w.kind.name),
+                w.kind.span,
+            )
+            .with_fix(
+                "valid capability kinds are `Fs`, `Net`, `Proc`, `Vars`, `Clock`, `Random`, and `Alloc`",
             );
+            if let Some(nearest) = nearest_cap_kind(&w.kind.name) {
+                err = err.with_code_fix(w.kind.span, nearest);
+            }
+            self.errors.push(err);
             let _ = self.check_expr(val_expr, None, ctx);
             let body = self.check_block(&w.body, ctx, true);
             return HirStmtKind::WithContext {
@@ -443,16 +458,23 @@ impl<'a> Checker<'a> {
         let value = if !hir_val.ty.is_error() && !hir_val.ty.is_never() && hir_val.ty != expected_ty
         {
             let found = self.type_name(&hir_val.ty);
+            let hint = if kind == CapKind::Alloc {
+                "pass `mem.heap`, `mem.none`, a `mem.Arena`, `mem.FixedBuf`, or `mem.Limit`"
+                    .to_string()
+            } else {
+                let art = super::a_or_an(kind.name());
+                format!("pass {art} `{}` capability value", kind.name())
+            };
             self.errors.push(
                 SemaError::new(
                     format!(
-                        "`with {}(...)` expects `{}`, got `{found}`",
+                        "`with {} = ...` expects `{}`, got `{found}`",
                         kind.name(),
                         kind.name()
                     ),
                     val_expr.span,
                 )
-                .with_fix(format!("pass a `{}` capability value", kind.name())),
+                .with_fix(hint),
             );
             hir_error(val_expr.span)
         } else {
@@ -463,7 +485,8 @@ impl<'a> Checker<'a> {
             ctx.in_scoped_alloc = !matches!(
                 value.kind,
                 HirExprKind::StdIntrinsic {
-                    kind: crate::types::StdIntrinsic::MemHeap,
+                    kind: crate::types::StdIntrinsic::MemHeap
+                        | crate::types::StdIntrinsic::AllocNone,
                     ..
                 }
             );
@@ -471,6 +494,58 @@ impl<'a> Checker<'a> {
         let body = self.check_block(&w.body, ctx, true);
         ctx.in_scoped_alloc = prev_scoped;
         HirStmtKind::WithContext { kind, value, body }
+    }
+
+    fn check_bare_with_stmt(
+        &mut self,
+        w: &WithContextStmt,
+        val_expr: &Expr,
+        ctx: &mut FnContext,
+    ) -> HirStmtKind {
+        let header_span = Span::new(w.kind.span.start, val_expr.span.end);
+        let alloc_target = if let ExprKind::MethodCall {
+            receiver,
+            method,
+            args,
+        } = &val_expr.kind
+            && method.name == "alloc"
+            && args.is_empty()
+        {
+            let hir_recv = self.check_expr(receiver, None, ctx);
+            let coerced = self.coerce_alloc_provider(hir_recv);
+            (coerced.ty == Type::Cap(CapKind::Alloc))
+                .then(|| self.slice(receiver.span).trim().to_string())
+        } else {
+            let hir_val = self.check_expr(val_expr, None, ctx);
+            let coerced = self.coerce_alloc_provider(hir_val);
+            (coerced.ty == Type::Cap(CapKind::Alloc))
+                .then(|| self.slice(val_expr.span).trim().to_string())
+        };
+        if let Some(target_src) = alloc_target {
+            self.errors.push(
+                SemaError::new(
+                    "`with` needs the capability kind before the value",
+                    header_span,
+                )
+                .with_code_fix(header_span, format!("with Alloc = {target_src}")),
+            );
+        } else {
+            self.errors.push(
+                SemaError::new(
+                    "expected `with x := expr { ... }` or `with Kind = value { ... }`",
+                    header_span,
+                )
+                .with_fix(
+                    "write `with x := expr { ... }` to borrow, or\n        `with Kind = value { ... }` to swap a capability",
+                ),
+            );
+        }
+        let body = self.check_block(&w.body, ctx, true);
+        HirStmtKind::WithContext {
+            kind: CapKind::Alloc,
+            value: hir_error(val_expr.span),
+            body,
+        }
     }
 
     /// Converts `mem.Arena`, `mem.FixedBuf`, or `mem.Limit` into an `Alloc` capability via `.alloc()`.
@@ -518,6 +593,13 @@ impl<'a> Checker<'a> {
         let expected_ret = ctx.return_type.clone();
         match (opt_expr, &expected_ret) {
             (None, Type::Void | Type::Error) => HirStmtKind::Return(None),
+            (None, Type::Never) => {
+                self.errors.push(
+                    SemaError::new("a function returning `never` cannot return", stmt_span)
+                        .with_fix("remove `return` or change the function return type"),
+                );
+                HirStmtKind::Return(None)
+            }
             (None, _) => {
                 let ty_name = self.type_name(&expected_ret);
                 let art = super::a_or_an(&ty_name);
@@ -526,6 +608,16 @@ impl<'a> Checker<'a> {
                         .with_fix(format!("write `return <value>` of type `{ty_name}`")),
                 );
                 HirStmtKind::Return(None)
+            }
+            (Some(expr), Type::Never) => {
+                let hir_e = self.check_expr(expr, None, ctx);
+                if !hir_e.ty.is_error() && !hir_e.ty.is_never() {
+                    self.errors.push(
+                        SemaError::new("a function returning `never` cannot return", stmt_span)
+                            .with_fix("remove `return` or change the function return type"),
+                    );
+                }
+                HirStmtKind::Return(Some(hir_e))
             }
             (Some(expr), Type::Void) => {
                 let hir_e = self.check_expr(expr, None, ctx);
@@ -637,7 +729,7 @@ impl<'a> Checker<'a> {
         if allowed_stmt {
             return;
         }
-        let looks_like_return = !matches!(ctx.return_type, Type::Void | Type::Error)
+        let looks_like_return = !matches!(ctx.return_type, Type::Void | Type::Never | Type::Error)
             && !hir_e.ty.is_error()
             && !hir_e.ty.is_never()
             && self.can_assign_or_widen(&hir_e.ty, &ctx.return_type);
@@ -682,7 +774,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let can_return = is_last_fn_stmt
-            && !matches!(ctx.return_type, Type::Void | Type::Error)
+            && !matches!(ctx.return_type, Type::Void | Type::Never | Type::Error)
             && !hir_e.ty.is_never()
             && self.can_assign_or_widen(&hir_e.ty, &ctx.return_type);
         if can_return {
@@ -877,6 +969,23 @@ impl<'a> Checker<'a> {
         };
 
         let (hir_start, hir_end, elem_ty) = self.check_int_pair(start_e, end_e, None, "range", ctx);
+        if let (Some(lo), Some(hi)) = (
+            self.eval_hir_const_int(&hir_start),
+            self.eval_hir_const_int(&hir_end),
+        ) {
+            let empty = if inclusive { lo > hi } else { lo >= hi };
+            if empty {
+                let op = if inclusive { "..=" } else { ".." };
+                let msg = if lo > hi {
+                    format!(
+                        "range `{lo}{op}{hi}` is empty, so this loop runs zero times (ranges count upward; use a `for` condition loop to count down)"
+                    )
+                } else {
+                    format!("range `{lo}{op}{hi}` is empty, so this loop runs zero times")
+                };
+                self.hints.push(SemaError::hint(msg, iter_span));
+            }
+        }
         ctx.push_scope();
         let local = ctx.declare(binding.name.clone(), false, elem_ty, binding.span);
         if mutable {
@@ -1100,4 +1209,35 @@ fn is_make_mut_hir(expr: &HirExpr) -> bool {
         ),
         _ => false,
     }
+}
+
+fn nearest_cap_kind(name: &str) -> Option<&'static str> {
+    const KINDS: [&str; 7] = ["Fs", "Net", "Proc", "Vars", "Clock", "Random", "Alloc"];
+    let lower = name.to_ascii_lowercase();
+    if let Some(&exact) = KINDS.iter().find(|k| k.to_ascii_lowercase() == lower) {
+        return Some(exact);
+    }
+    KINDS
+        .iter()
+        .filter_map(|&k| {
+            let d = ascii_edit_distance(&lower, &k.to_ascii_lowercase());
+            (d <= 2).then_some((d, k))
+        })
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, k)| k)
+}
+
+fn ascii_edit_distance(a: &str, b: &str) -> usize {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let mut prev: Vec<usize> = (0..=bb.len()).collect();
+    let mut curr = vec![0; bb.len() + 1];
+    for (i, &ac) in ab.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &bc) in bb.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[bb.len()]
 }

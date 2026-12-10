@@ -18,7 +18,7 @@ pub struct BlockId(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MirLocalId(pub usize);
 
-/// Source file range inside a concatenated `SourceMap` (`TYP-25`).
+/// Source file range inside a concatenated `SourceMap`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirSourceFile {
     pub name: String,
@@ -42,11 +42,11 @@ pub struct MirModule {
     pub functions: Vec<MirFn>,
     pub tests: Vec<MirTest>,
     pub entry_fn: Option<FnId>,
-    /// True when emitting a `proto test` harness binary (`CNT-12`).
+    /// True when emitting a `proto test` harness binary.
     pub test_harness: bool,
 }
 
-/// A lowered `test "name" { ... }` entry point (`CNT-12`).
+/// A lowered `test "name" { ... }` entry point.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirTest {
     pub name: String,
@@ -54,7 +54,7 @@ pub struct MirTest {
     pub span: Span,
 }
 
-/// A lowered top-level mutable global (`Atomic[T]` or `Lock[T]`, `STM-13`).
+/// A lowered top-level mutable global (`Atomic[T]` or `Lock[T]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirGlobal {
     pub id: GlobalId,
@@ -94,21 +94,21 @@ impl MirModule {
         (&f.name, local_line)
     }
 
-    /// Returns `true` if `ty` owns nothing and copies freely (`TYP-22`),
+    /// Returns `true` if `ty` owns nothing and copies freely,
     /// reading the `is_copy` flags decided by `proto-sema`.
     #[must_use]
     pub fn is_copy_type(&self, ty: &MirType) -> bool {
         ty.is_copy(&self.structs, &self.enums)
     }
 
-    /// Returns `true` if `ty` owns resources that need cleanup on drop (`TYP-18`),
+    /// Returns `true` if `ty` owns resources that need cleanup on drop,
     /// reading the `needs_drop` flags decided by `proto-sema`.
     #[must_use]
     pub fn needs_drop(&self, ty: &MirType) -> bool {
         ty.needs_drop(&self.structs, &self.enums)
     }
 
-    /// Returns `true` if `ty` is a view `[]T` or contains any view transitively (`TYP-09`).
+    /// Returns `true` if `ty` is a view `[]T` or contains any view transitively.
     #[must_use]
     pub fn is_view_type(&self, ty: &MirType) -> bool {
         let mut vs = HashSet::new();
@@ -161,7 +161,7 @@ impl MirModule {
         }
     }
 
-    /// Returns `true` if struct `sid` is a view struct (`TYP-09`).
+    /// Returns `true` if struct `sid` is a view struct.
     #[must_use]
     pub fn is_view_struct(&self, sid: StructId) -> bool {
         self.is_view_type(&MirType::Struct(sid))
@@ -269,11 +269,11 @@ pub struct MirEnum {
     pub pkg: Option<String>,
     pub name: String,
     pub variants: Vec<MirEnumVariant>,
-    /// True iff this enum was synthesized for an inferred error set `Result[T, _]` (`TYP-14`).
+    /// True iff this enum was synthesized for an inferred error set `Result[T, _]`.
     pub is_error_set: bool,
-    /// Decided by `proto-sema` (`TYP-22`): true iff this enum owns nothing.
+    /// Decided by `proto-sema`: true iff this enum owns nothing.
     pub is_copy: bool,
-    /// Decided by `proto-sema` (`TYP-18`): true iff this enum owns resources needing drop.
+    /// Decided by `proto-sema`: true iff this enum owns resources needing drop.
     pub needs_drop: bool,
 }
 
@@ -293,10 +293,22 @@ pub struct MirStruct {
     pub fields: Vec<MirField>,
     /// True for runtime-owned resource handles like `io.Stream` that close on drop.
     pub is_resource: bool,
-    /// Decided by `proto-sema` (`TYP-22`): true iff this struct owns nothing.
+    /// Decided by `proto-sema`: true iff this struct owns nothing.
     pub is_copy: bool,
-    /// Decided by `proto-sema` (`TYP-18`): true iff this struct owns resources needing drop.
+    /// Decided by `proto-sema`: true iff this struct owns resources needing drop.
     pub needs_drop: bool,
+    /// Lowered per-field struct-rule check templates (`Local(0)` is the struct placeholder).
+    pub field_rule_checks: Vec<(usize, MirFn)>,
+}
+
+impl MirStruct {
+    /// Returns the lowered rule-check template for rules touching `field_idx`, if any.
+    #[must_use]
+    pub fn field_rule_check(&self, field_idx: usize) -> Option<&MirFn> {
+        self.field_rule_checks
+            .iter()
+            .find_map(|(idx, f)| (*idx == field_idx).then_some(f))
+    }
 }
 
 /// One field of a MIR struct.
@@ -378,27 +390,27 @@ pub enum MirType {
     View {
         elem: Box<MirType>,
     },
-    /// Growable owned heap list (`[..]T`, `TYP-10`).
+    /// Growable owned heap list (`[..]T`).
     List {
         elem: Box<MirType>,
     },
-    /// ARC-managed shared reference (`ref T`, `TYP-19`).
+    /// ARC-managed shared reference (`ref T`).
     Ref {
         inner: Box<MirType>,
     },
-    /// Non-owning weak reference (`weak T`, `TYP-19`).
+    /// Non-owning weak reference (`weak T`).
     Weak {
         inner: Box<MirType>,
     },
-    /// Atomic scalar cell (`Atomic[T]`, `STM-13`).
+    /// Atomic scalar cell (`Atomic[T]`).
     Atomic {
         inner: Box<MirType>,
     },
-    /// Mutex-guarded interior cell (`Lock[T]`, `STM-13` / `TYP-19`).
+    /// Mutex-guarded interior cell (`Lock[T]`).
     Lock {
         inner: Box<MirType>,
     },
-    /// Function or closure value (`fn(...) -> R` or `mut fn(...) -> R`, `EXP-14`).
+    /// Function or closure value (`fn(...) -> R` or `mut fn(...) -> R`).
     Fn {
         is_mut: bool,
         params: Vec<MirFnParamType>,
@@ -426,7 +438,7 @@ impl MirType {
         }
     }
 
-    /// Returns `true` if this type owns nothing and copies freely (`TYP-22`),
+    /// Returns `true` if this type owns nothing and copies freely,
     /// reading the `is_copy` flags decided by `proto-sema` on struct/enum declarations.
     #[must_use]
     pub fn is_copy(&self, structs: &[MirStruct], enums: &[MirEnum]) -> bool {
@@ -447,7 +459,7 @@ impl MirType {
         }
     }
 
-    /// Returns `true` if this type owns resources needing cleanup on drop (`TYP-18`),
+    /// Returns `true` if this type owns resources needing cleanup on drop,
     /// reading the `needs_drop` flags decided by `proto-sema` on struct/enum declarations.
     #[must_use]
     pub fn needs_drop(&self, structs: &[MirStruct], enums: &[MirEnum]) -> bool {
@@ -493,7 +505,7 @@ pub struct MirFn {
     /// Passing mode for each entry in `params` (`Read`, `Mut`, or `Own`).
     pub param_modes: Vec<ParamMode>,
     pub return_type: MirType,
-    /// True if this function declares an explicit return rule (`CNT-02` / `CNT-03`).
+    /// True if this function declares an explicit return rule.
     pub has_declared_return_rule: bool,
     /// True if this function is part of a built-in `std.*` package.
     pub is_std: bool,
@@ -501,16 +513,16 @@ pub struct MirFn {
     pub is_test: bool,
     pub locals: Vec<MirLocal>,
     pub blocks: Vec<BasicBlock>,
-    /// True if synthesized from an arrow closure (`EXP-14`).
+    /// True if synthesized from an arrow closure.
     pub is_closure: bool,
     /// True if synthesized from an `own (...) => ...` closure.
     pub is_own_closure: bool,
     /// Captures passed via the closure environment pointer (empty for normal fns).
     pub closure_captures: Vec<MirClosureCapture>,
-    /// True if synthesized as a top-level global initializer (`STM-13`).
+    /// True if synthesized as a top-level global initializer.
     pub is_global_init: bool,
     /// `(entry_bb, after_bb)` regions for `test assert(...)` statements so `proto-lower`
-    /// can bypass the entire condition evaluation and its checks in non-test builds (`CNT-07`).
+    /// can bypass the entire condition evaluation and its checks in non-test builds.
     pub test_assert_regions: Vec<(BlockId, BlockId)>,
     /// `(entry_bb, after_bb)` regions for prover-only `EntryAssume` instantiations so
     /// `proto-lower` bypasses them unconditionally before C codegen.
@@ -527,7 +539,7 @@ impl MirFn {
         self.display_name_with_distincts(structs, enums, &[])
     }
 
-    /// Human-readable name including `distinct` type owners (`TYP-19`).
+    /// Human-readable name including `distinct` type owners.
     #[must_use]
     pub fn display_name_with_distincts(
         &self,
@@ -567,14 +579,14 @@ pub struct MirLocal {
     pub is_temp: bool,
     pub is_mut: bool,
     pub mode: ParamMode,
-    /// True if `proto-check` classifies this local as ghost (`CNT-05`).
+    /// True if `proto-check` classifies this local as ghost.
     pub is_ghost: bool,
-    /// True if this local was bound by `with [mut] name := ...` (`STM-09`).
+    /// True if this local was bound by `with [mut] name := ...`.
     pub is_with_loan: bool,
     /// True if this local is a read-only borrowed alias (`for`, read-only `with`, non-temp `switch`)
-    /// that does not own its value and cannot be moved out of (`TYP-18`).
+    /// that does not own its value and cannot be moved out of.
     pub is_borrowed: bool,
-    /// Cleanup-order declaration depth (`core-soundness.md` §7): 0 for globals/params/captures,
+    /// Cleanup-order declaration depth (`spec/core-soundness.md`): 0 for globals/params/captures,
     /// 1 at fn body entry, +1 per nested block/with/loop/arm, and +1 after each local destructor
     /// or `defer`; statement temporaries sit at `stmt_depth + 1` without raising the outer depth.
     pub decl_depth: u32,
@@ -595,8 +607,8 @@ pub struct BasicBlock {
     pub term_line: u32,
     /// Exact source span of `terminator` (e.g. `return v`).
     pub term_span: Span,
-    /// Active scoped allocator (`with Alloc(a)`) holder local at entry to this block (`CAP-05`).
+    /// Active scoped allocator (`with Alloc = a`) holder local at entry to this block.
     pub alloc_holder: Option<MirLocalId>,
-    /// True if this block executes inside `with Alloc.none { ... }` (`CAP-05`, `CNT-05`).
+    /// True if this block executes inside `with Alloc.none { ... }`.
     pub in_alloc_none: bool,
 }

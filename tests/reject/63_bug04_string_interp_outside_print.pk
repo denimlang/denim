@@ -1,9 +1,9 @@
-// spec: CAP-05, LEX-12
 // error-line: 7
-// error-contains: string interpolation is not allowed inside `with Alloc.none`
+// error-contains: string interpolation is not allowed inside `with Alloc = mem.none`
+use std.mem
 fn main() {
     x := 42
-    with Alloc.none {
+    with Alloc = mem.none {
         s := "val={x}"
         _ := s
     }

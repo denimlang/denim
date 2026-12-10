@@ -33,7 +33,7 @@ impl Span {
     }
 }
 
-/// Message kinds rendered by proto-lang's unified diagnostic frame (`contracts.md` CNT-10).
+/// Message kinds rendered by proto-lang's unified diagnostic frame.
 ///
 /// Warnings do not exist: compiler diagnostics are either [`Error`](Self::Error) (stops the
 /// build) or [`Hint`](Self::Hint) (an optional invitation). `proto report` reuses the exact
@@ -58,7 +58,7 @@ impl DiagnosticKind {
     }
 }
 
-/// Where a code fix applies (`contracts.md` CNT-10).
+/// Where a code fix applies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FixTarget {
     /// Replaces `span` on the primary diagnostic's line (or another line in the same file).
@@ -89,7 +89,7 @@ impl Fix {
     }
 }
 
-/// Structured note tag allowed on a diagnostic (`contracts.md` CNT-10).
+/// Structured note tag allowed on a diagnostic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NoteTag {
     Fix,
@@ -219,7 +219,7 @@ impl SyntaxError {
         self
     }
 
-    /// Appends a `fix` code-suggestion note line (`contracts.md` CNT-08 / CNT-10).
+    /// Appends a `fix` code-suggestion note line.
     #[must_use]
     pub fn with_fix_note(mut self, code: impl Into<String>) -> Self {
         self.notes.push(TaggedNote {
@@ -229,7 +229,7 @@ impl SyntaxError {
         self
     }
 
-    /// Appends an `or` alternative code-suggestion note line (`contracts.md` CNT-08 / CNT-10).
+    /// Appends an `or` alternative code-suggestion note line.
     #[must_use]
     pub fn with_or_note(mut self, code: impl Into<String>) -> Self {
         self.notes.push(TaggedNote {
@@ -239,7 +239,7 @@ impl SyntaxError {
         self
     }
 
-    /// Appends a `known:` fact line (`contracts.md` CNT-10).
+    /// Appends a `known:` fact line.
     #[must_use]
     pub fn with_known(mut self, known: impl Into<String>) -> Self {
         self.notes.push(TaggedNote {
@@ -249,7 +249,7 @@ impl SyntaxError {
         self
     }
 
-    /// Appends a `missing:` fact line (`contracts.md` CNT-10).
+    /// Appends a `missing:` fact line.
     #[must_use]
     pub fn with_missing(mut self, missing: impl Into<String>) -> Self {
         self.notes.push(TaggedNote {

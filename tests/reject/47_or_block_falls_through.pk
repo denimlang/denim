@@ -1,5 +1,4 @@
-// spec: EXP-11
-// error-line: 6
+// error-line: 5
 // error-contains: `or` block must leave
 fn f(opt: Option[int]) -> int {
     mut y := 0

@@ -1,11 +1,11 @@
-//! Contract resolution in sema: `type` aliases with rules (`CNT-02`), `Result`/`Option`
-//! return rules (`CNT-03`), function top-contract splitting (`CNT-04`), and struct
-//! invariants (`CNT-06`).
+//! Contract resolution in sema: `type` aliases with rules, `Result`/`Option`
+//! return rules, function top-contract splitting, and struct invariants.
 
 use std::collections::{HashMap, HashSet};
 
 use proto_syntax::ast::{
-    BinaryOp, FnDecl, StructDecl, TypeDecl, TypeExpr, TypeKind, TypeRule, TypeRuleKind, Visibility,
+    BinaryOp, EnumDecl, FnDecl, StructDecl, TypeDecl, TypeExpr, TypeKind, TypeRule, TypeRuleKind,
+    Visibility,
 };
 
 use crate::diagnostic::SemaError;
@@ -13,8 +13,8 @@ use crate::hir::{
     HirBlock, HirDistinct, HirExpr, HirExprKind, HirField, HirFn, HirMethod, HirReturnRule,
     HirRule, HirRuleKind, HirStmt, HirStmtKind, HirStructInvariant,
 };
-use crate::hir_walk::walk_expr;
-use crate::types::{DistinctId, FnId, LocalId, StructId, Type, TypeOwner};
+use crate::hir_walk::{HirNode, walk_block_nodes, walk_expr};
+use crate::types::{DistinctId, EnumId, FnId, LocalId, StructId, Type, TypeOwner};
 
 use super::Checker;
 use super::context::{EvalState, FnContext, LocalOrigin, TypeDefInfo};
@@ -204,7 +204,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Extracts a value rule (`CNT-02`) from an inline rule or a named ruled `type` alias.
+    /// Extracts a value rule from an inline rule or a named ruled `type` alias.
     pub(super) fn extract_value_rule(
         &mut self,
         ty_expr: &TypeExpr,
@@ -230,7 +230,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Extracts an element rule (`CNT-02`) from `[]CodeLen`, `[..]CodeLen`, `[N]CodeLen`, or `[]int in 0..=15`.
+    /// Extracts an element rule from `[]CodeLen`, `[..]CodeLen`, `[N]CodeLen`, or `[]int in 0..=15`.
     pub(super) fn extract_elem_rule(
         &mut self,
         ty_expr: &TypeExpr,
@@ -262,7 +262,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Extracts a return rule (`CNT-02` direct/element or `CNT-03` inside `Result`/`Option`).
+    /// Extracts a return rule (direct/element or inside `Result`/`Option`).
     pub(super) fn extract_return_rule(
         &mut self,
         ret_ast: &TypeExpr,
@@ -506,8 +506,35 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Pass 2g: type-checks value rules on enum variant payload fields (e.g. `Code(code: int in 0..=255)`).
+    pub(super) fn resolve_enum_contracts(&mut self, eid: EnumId, decl: &EnumDecl) {
+        let mut ctx = FnContext::new(None, None, Type::Void);
+        let variant_count = self.enum_defs[eid.0].variants.len();
+        for v_idx in 0..variant_count {
+            let v_name = self.enum_defs[eid.0].variants[v_idx].name.clone();
+            let Some(ast_variant) = decl.variants.iter().find(|v| v.name.name == v_name) else {
+                continue;
+            };
+            let field_count = self.enum_defs[eid.0].variants[v_idx].fields.len();
+            for f_idx in 0..field_count {
+                let f_name = self.enum_defs[eid.0].variants[v_idx].fields[f_idx]
+                    .name
+                    .clone();
+                let f_ty = self.enum_defs[eid.0].variants[v_idx].fields[f_idx]
+                    .ty
+                    .clone();
+                let Some(ast_field) = ast_variant.fields.iter().find(|f| f.name.name == f_name)
+                else {
+                    continue;
+                };
+                let rule = self.extract_value_rule(&ast_field.ty, &f_ty, &mut ctx, &f_name);
+                self.enum_defs[eid.0].variants[v_idx].fields[f_idx].rule = rule;
+            }
+        }
+    }
+
     /// Pass 4 helper: marks looping functions and struct invariants whose condition transitively
-    /// calls a looping function so runtime build counts report `(N walk a list)` (`CNT-06`).
+    /// calls a looping function so runtime build counts report `(N walk a list)`.
     pub(super) fn compute_struct_invariant_walks_list(&mut self, functions: &mut [HirFn]) {
         let mut has_loop: HashSet<FnId> = HashSet::new();
         let mut call_graph: HashMap<FnId, Vec<FnId>> = HashMap::new();
@@ -555,7 +582,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Splits "the top" of a function (`CNT-04`): the exact leading contiguous run of
+    /// Splits "the top" of a function: the exact leading contiguous run of
     /// non-test `assert(...)`, `defer assert(...)`, and ghost local declarations.
     /// Emits a `hint` if a `pub fn` places a plain `assert` right after the top.
     pub(super) fn analyze_fn_top_contracts(
@@ -585,18 +612,45 @@ impl<'a> Checker<'a> {
                 break;
             }
         }
-        // CNT-04: an `assert` right below the top in a `pub fn` emits a `hint`.
+        // An `assert` right below the top in a `pub fn` emits a `hint`,
+        // only when it names nothing but parameters and top ghosts.
         if vis == Visibility::Pub
             && top_end + 1 < body.stmts.len()
-            && let HirStmtKind::Assert { is_test: false, .. } = &body.stmts[top_end + 1].kind
+            && let HirStmtKind::Assert {
+                is_test: false,
+                cond,
+                ..
+            } = &body.stmts[top_end + 1].kind
         {
-            self.hints.push(
-                SemaError::hint(
-                    "this `assert` is below the top of the `pub fn`, so callers will not check it",
-                    body.stmts[top_end + 1].span,
-                )
-                .with_hint("move it to the top of the function to make it a caller requirement"),
-            );
+            let mut non_top_locals = HashSet::new();
+            let prev_block = HirBlock {
+                stmts: vec![body.stmts[top_end].clone()],
+                span: body.stmts[top_end].span,
+            };
+            walk_block_nodes(&prev_block, &mut |node| {
+                if let HirNode::Stmt(s) = node
+                    && let HirStmtKind::LocalDecl { local, .. } = s.kind
+                {
+                    non_top_locals.insert(local);
+                }
+            });
+            let mut uses_non_top = false;
+            walk_expr(cond, &mut |e| {
+                if let HirExprKind::Local(lid) = e.kind
+                    && non_top_locals.contains(&lid)
+                {
+                    uses_non_top = true;
+                }
+            });
+            if !uses_non_top {
+                self.hints.push(
+                    SemaError::hint(
+                        "this `assert` is below the top of the `pub fn`, so callers will not check it",
+                        body.stmts[top_end + 1].span,
+                    )
+                    .with_hint("move it to the top of the function to make it a caller requirement"),
+                );
+            }
         }
         top_end
     }

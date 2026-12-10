@@ -1,5 +1,4 @@
-// spec: TYP-17
-// error-line: 12
+// error-line: 11
 // error-contains: `[2]S{}` has no empty value
 enum Mode {
     Fast

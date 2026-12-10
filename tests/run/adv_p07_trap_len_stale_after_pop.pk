@@ -1,5 +1,4 @@
-// spec: CHK-04, CHK-11, TYP-10
-// trap: adv_p07_trap_len_stale_after_pop.pk:10
+// trap: adv_p07_trap_len_stale_after_pop.pk:9
 // trap-contains: is out of bounds for length
 fn main() {
     mut xs := [..]int{}

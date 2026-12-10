@@ -1,5 +1,4 @@
-// spec: TYP-09, TYP-10
-// error-line: 8
+// error-line: 7
 // error-contains: borrowed
 fn main() {
     mut buf := list(u8(1), u8(2), u8(3))

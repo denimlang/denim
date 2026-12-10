@@ -1,7 +1,6 @@
-// spec: TYP-09, EXP-14
-// error-line: 10
+// error-line: 9
 // error-contains: borrowing closure cannot escape into outer variable `f`
-// error-contains: `v` declared on line 9
+// error-contains: `v` declared on line 8
 fn main() {
     mut f := () => 0
     defer { print("{f()}") }

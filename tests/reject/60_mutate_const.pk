@@ -1,5 +1,4 @@
-// spec: STM-03
-// error-line: 6
+// error-line: 5
 // error-contains: constant `N` cannot be changed
 const N = 1
 fn main() {

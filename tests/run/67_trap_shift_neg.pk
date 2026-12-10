@@ -1,6 +1,5 @@
-// spec: CHK-03
-// trap: 67_trap_shift_neg.pk:5
-// trap-contains: is out of range for 
+// trap: 67_trap_shift_neg.pk:4
+// trap-contains: is out of range for
 fn shift_i32(a: i32, n: int) -> i32 {
     return a << n
 }

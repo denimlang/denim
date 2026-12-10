@@ -4,8 +4,8 @@ use proto_sema::hir::{HirFn, HirPattern, HirSwitch, HirSwitchCase};
 use proto_sema::{BinaryOp, IntKind, LocalId};
 
 use crate::ir::{
-    BlockId, LoanKind, MirLocalId, MirStmt, MirType, Operand, PayloadKind, Place, PlaceBase,
-    Rvalue, Terminator,
+    AssertOrigin, BlockId, LoanKind, MirLocalId, MirStmt, MirType, Operand, PayloadKind, Place,
+    PlaceBase, Rvalue, Terminator,
 };
 
 use super::{DeferScope, FnBuilder};
@@ -692,6 +692,13 @@ impl FnBuilder<'_, '_> {
                     field_idx,
                 },
             );
+            self.emit_enum_payload_rule_assume(
+                kind,
+                field_idx,
+                Place::deref(mir_id, ty),
+                ctx.hir_fn.locals[lid.0].span,
+                ctx.hir_fn,
+            );
             return;
         }
         let place_is_temp = matches!(place.base, PlaceBase::Local(id) if self.locals[id.0].is_temp);
@@ -708,6 +715,49 @@ impl FnBuilder<'_, '_> {
         if move_out && ty.needs_drop(self.structs, self.enums) {
             self.push_live_end(mir_id);
         }
+        self.emit_enum_payload_rule_assume(
+            kind,
+            field_idx,
+            Place::local(mir_id, ty),
+            ctx.hir_fn.locals[lid.0].span,
+            ctx.hir_fn,
+        );
+    }
+
+    fn emit_enum_payload_rule_assume(
+        &mut self,
+        kind: PayloadKind,
+        field_idx: usize,
+        bound_place: Place,
+        span: proto_sema::Span,
+        hir_fn: &HirFn,
+    ) {
+        let PayloadKind::Enum {
+            enum_id,
+            variant_idx,
+        } = kind
+        else {
+            return;
+        };
+        let Some(rule) = self.hir_mod.enums[enum_id.0].variants[variant_idx]
+            .fields
+            .get(field_idx)
+            .and_then(|f| f.rule.clone())
+        else {
+            return;
+        };
+        let val_ty = bound_place.ty.clone();
+        self.emit_rule_check(
+            Operand::Copy(bound_place),
+            &val_ty,
+            &rule,
+            Vec::new(),
+            AssertOrigin::EntryAssume,
+            false,
+            false,
+            span,
+            hir_fn,
+        );
     }
 
     fn resolve_pattern_binding_local(

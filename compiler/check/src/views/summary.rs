@@ -1,8 +1,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use proto_mir::{
-    CapKind, FnId, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, ParamMode, Place,
-    PlaceBase, Rvalue, Span, Terminator,
+    CallGraphEdges, CapKind, FnId, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand,
+    ParamMode, Place, PlaceBase, Rvalue, Span, Terminator, compute_call_sccs,
 };
 
 use super::origin::{
@@ -192,19 +192,17 @@ fn join_invoke_opt(dst: &mut Option<FnInvokeSummary>, src: &Option<FnInvokeSumma
 pub(crate) fn infer_escape_summaries(mir: &MirModule) -> Vec<FnEscapeSummary> {
     let mut summaries: Vec<FnEscapeSummary> =
         mir.functions.iter().map(FnEscapeSummary::empty).collect();
-    let graph = build_call_graph(mir);
-    let sccs = compute_sccs_bottom_up(&graph);
+    let sccs = compute_call_sccs(&mir.functions, CallGraphEdges::CallsAndFnRefs);
 
     for scc in sccs {
-        let is_cyclic = scc.len() > 1 || graph[scc[0]].contains(&scc[0]);
-        if !is_cyclic {
-            let fid = scc[0];
+        if !scc.is_cyclic {
+            let fid = scc.members[0];
             summaries[fid] = summarize_fn(mir, fid, &summaries);
             continue;
         }
         loop {
             let mut changed = false;
-            for &fid in &scc {
+            for &fid in &scc.members {
                 let next = summarize_fn(mir, fid, &summaries);
                 changed |= summaries[fid].join(&next);
             }
@@ -214,117 +212,6 @@ pub(crate) fn infer_escape_summaries(mir: &MirModule) -> Vec<FnEscapeSummary> {
         }
     }
     summaries
-}
-
-fn build_call_graph(mir: &MirModule) -> Vec<Vec<usize>> {
-    let n = mir.functions.len();
-    let mut edges: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
-    for (fid, func) in mir.functions.iter().enumerate() {
-        for bb in &func.blocks {
-            for stmt in &bb.stmts {
-                collect_stmt_fn_edges(stmt, n, &mut edges[fid]);
-            }
-            if let Terminator::Return(Some(Operand::FnRef(target))) = &bb.terminator
-                && target.0 < n
-            {
-                edges[fid].insert(target.0);
-            }
-        }
-    }
-    edges.into_iter().map(|s| s.into_iter().collect()).collect()
-}
-
-fn collect_stmt_fn_edges(stmt: &MirStmt, fn_count: usize, out: &mut BTreeSet<usize>) {
-    let record_op = |op: &Operand, set: &mut BTreeSet<usize>| {
-        if let Operand::FnRef(id) = op
-            && id.0 < fn_count
-        {
-            set.insert(id.0);
-        }
-    };
-    match stmt {
-        MirStmt::Call { callee, args, .. } => {
-            if callee.0 < fn_count {
-                out.insert(callee.0);
-            }
-            for a in args {
-                record_op(a, out);
-            }
-        }
-        MirStmt::CallIndirect { callee, args, .. } => {
-            record_op(callee, out);
-            for a in args {
-                record_op(a, out);
-            }
-        }
-        MirStmt::Assign { rvalue, .. } => {
-            if let Rvalue::MakeClosure { fn_id, .. } = rvalue.as_ref()
-                && fn_id.0 < fn_count
-            {
-                out.insert(fn_id.0);
-            }
-            rvalue.visit_operands(|op| record_op(op, out));
-        }
-        MirStmt::ListPush { value, .. } | MirStmt::LockSet { value, .. } => record_op(value, out),
-        _ => {}
-    }
-}
-
-struct TarjanState {
-    next_index: usize,
-    indices: Vec<Option<usize>>,
-    lowlinks: Vec<usize>,
-    on_stack: Vec<bool>,
-    stack: Vec<usize>,
-    sccs: Vec<Vec<usize>>,
-}
-
-fn compute_sccs_bottom_up(graph: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    let n = graph.len();
-    let mut state = TarjanState {
-        next_index: 0,
-        indices: vec![None; n],
-        lowlinks: vec![0; n],
-        on_stack: vec![false; n],
-        stack: Vec::new(),
-        sccs: Vec::new(),
-    };
-    for v in 0..n {
-        if state.indices[v].is_none() {
-            tarjan_visit(v, graph, &mut state);
-        }
-    }
-    state.sccs
-}
-
-fn tarjan_visit(v: usize, graph: &[Vec<usize>], state: &mut TarjanState) {
-    let idx = state.next_index;
-    state.next_index += 1;
-    state.indices[v] = Some(idx);
-    state.lowlinks[v] = idx;
-    state.stack.push(v);
-    state.on_stack[v] = true;
-
-    for &w in &graph[v] {
-        if state.indices[w].is_none() {
-            tarjan_visit(w, graph, state);
-            state.lowlinks[v] = state.lowlinks[v].min(state.lowlinks[w]);
-        } else if state.on_stack[w] {
-            state.lowlinks[v] = state.lowlinks[v].min(state.indices[w].unwrap_or(idx));
-        }
-    }
-
-    if state.lowlinks[v] == idx {
-        let mut scc = Vec::new();
-        while let Some(w) = state.stack.pop() {
-            state.on_stack[w] = false;
-            scc.push(w);
-            if w == v {
-                break;
-            }
-        }
-        state.sccs.push(scc);
-    }
 }
 
 fn strip_local_scope(orig: &Origin) -> Origin {
@@ -486,12 +373,18 @@ pub(super) fn opaque_stored_worst_case(
     acc
 }
 
+pub(super) struct CallArgOrigins {
+    pub vals: Vec<Origin>,
+    pub borrows: Vec<Origin>,
+    pub tys: Vec<MirType>,
+}
+
 pub(super) fn call_arg_origins(
     mir: &MirModule,
     func: &MirFn,
     args: &[Operand],
     info: &FlowInfo,
-) -> (Vec<Origin>, Vec<Origin>, Vec<MirType>) {
+) -> CallArgOrigins {
     let mut vals = Vec::with_capacity(args.len());
     let mut borrows = Vec::with_capacity(args.len());
     let mut tys = Vec::with_capacity(args.len());
@@ -500,7 +393,7 @@ pub(super) fn call_arg_origins(
         borrows.push(arg_borrow_origin(mir, func, arg, info));
         tys.push(operand_ty(arg));
     }
-    (vals, borrows, tys)
+    CallArgOrigins { vals, borrows, tys }
 }
 
 fn operand_ty(op: &Operand) -> MirType {
@@ -691,12 +584,17 @@ impl SummaryCtx<'_> {
         let Some(csum) = self.summaries.get(callee.0) else {
             return;
         };
-        let (arg_vals, arg_borrows, _) = call_arg_origins(self.mir, self.func, args, self.info);
+        let arg_origins = call_arg_origins(self.mir, self.func, args, self.info);
         let ctx_alloc = cur_alloc_origin(self.func, cur_arena, span);
-        let subst = CallSubst::direct(&arg_vals, &arg_borrows, &cf.param_modes, &ctx_alloc);
+        let subst = CallSubst::direct(
+            &arg_origins.vals,
+            &arg_origins.borrows,
+            &cf.param_modes,
+            &ctx_alloc,
+        );
 
         for (k, &forbidden) in csum.view_forbidden_params.iter().enumerate() {
-            if forbidden && let Some(ao) = arg_vals.get(k) {
+            if forbidden && let Some(ao) = arg_origins.vals.get(k) {
                 self.mark_view_forbidden(ao, out);
             }
         }
@@ -752,7 +650,7 @@ impl SummaryCtx<'_> {
         span: Span,
         out: &mut FnEscapeSummary,
     ) {
-        let (arg_vals, arg_borrows, _) = call_arg_origins(self.mir, self.func, args, self.info);
+        let arg_origins = call_arg_origins(self.mir, self.func, args, self.info);
         let alloc_orig = cur_alloc_origin(self.func, cur_arena, span);
         let mut mut_targets = vec![BTreeSet::new(); args.len()];
         for (i, (arg, &mode)) in args.iter().zip(arg_modes).enumerate() {
@@ -764,8 +662,8 @@ impl SummaryCtx<'_> {
         }
         let inv = FnInvokeSummary {
             alloc_origin: alloc_orig,
-            arg_origins: arg_vals,
-            arg_borrow_origins: arg_borrows,
+            arg_origins: arg_origins.vals,
+            arg_borrow_origins: arg_origins.borrows,
             mut_arg_targets: mut_targets,
             invoke_span: span,
         };
@@ -802,15 +700,14 @@ impl SummaryCtx<'_> {
                 }
                 FnTarget::DirectFn(cid) => {
                     if visited.insert(*cid) {
-                        self.apply_concrete_fn_invoke(*cid, None, None, inv, span, visited, out);
+                        self.apply_concrete_fn_invoke(target, None, inv, span, visited, out);
                         visited.remove(cid);
                     }
                 }
                 FnTarget::Closure(cr) => {
                     if visited.insert(cr.fn_id) {
                         self.apply_concrete_fn_invoke(
-                            cr.fn_id,
-                            Some(cr),
+                            target,
                             callee_place,
                             inv,
                             span,
@@ -840,17 +737,20 @@ impl SummaryCtx<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn apply_concrete_fn_invoke(
         &self,
-        cid: FnId,
-        cr: Option<&ClosureRefInfo>,
+        target: &FnTarget,
         callee_place: Option<&Place>,
         inv: &FnInvokeSummary,
         span: Span,
         visited: &mut HashSet<FnId>,
         out: &mut FnEscapeSummary,
     ) {
+        let (cid, cr) = match target {
+            FnTarget::DirectFn(cid) => (*cid, None),
+            FnTarget::Closure(cr) => (cr.fn_id, Some(cr)),
+            FnTarget::Param(_) | FnTarget::ClosureParam(_) => return,
+        };
         let Some(cf) = self.mir.functions.get(cid.0) else {
             return;
         };
@@ -1063,7 +963,15 @@ fn summarize_fn(mir: &MirModule, fid: usize, summaries: &[FnEscapeSummary]) -> F
         }
         if let Terminator::Return(Some(ret_op)) = &bb.terminator {
             let ret_orig = operand_origin(mir, func, ret_op, &info);
-            let exported = strip_local_scope(&ret_orig);
+            let mut exported = strip_local_scope(&ret_orig);
+            if ret_orig.max_scope > 0 && matches!(ret_orig.cause, Some(ScopeCause::Borrow { .. })) {
+                exported.sources.retain(|src| {
+                    !matches!(
+                        src,
+                        OriginSource::Param(p) if func.param_modes.get(*p) == Some(&ParamMode::Own)
+                    )
+                });
+            }
             join_origin_into(&mut out.ret_origin, &exported);
         }
     }

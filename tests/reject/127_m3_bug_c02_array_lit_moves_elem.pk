@@ -1,5 +1,4 @@
-// spec: TYP-18
-// error-line: 9
+// error-line: 8
 // error-contains: use of moved value `xs`
 fn main() {
     mut xs := [..]int{}

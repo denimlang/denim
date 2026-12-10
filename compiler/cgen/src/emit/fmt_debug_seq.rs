@@ -1,5 +1,5 @@
 //! Container/sequence debug layout (`Option`, `Result`, arrays/views/lists, 80-col packing)
-//! and shared C11 AST writer helpers for `fmt_debug.rs` (`LEX-12`).
+//! and shared C11 AST writer helpers for `fmt_debug.rs`.
 
 use proto_mir::MirType;
 use proto_sema::IntKind;

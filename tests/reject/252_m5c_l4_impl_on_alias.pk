@@ -1,5 +1,4 @@
-// spec: TYP-19
-// error-line: 10
+// error-line: 9
 // error-contains: cannot add `impl` methods to type alias `Pt`
 struct Point {
     x: int

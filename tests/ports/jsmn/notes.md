@@ -5,13 +5,17 @@ Proto port: [`jsmn.pk`](./jsmn.pk).
 
 ## C Idioms -> Proto Features
 
-- **Negative error codes (`JSMN_ERROR_NOMEM`, `INVAL`, `PART`) -> `Result[int in 0..=tokens.len, ParseError]` + `?`:** callers match `ParseError` exhaustively and learn `0 <= n <= tokens.len` on `Ok` via `CNT-03`, with no negative-return ambiguity.
+- **Negative error codes (`JSMN_ERROR_NOMEM`, `INVAL`, `PART`) -> `Result[int in 0..=tokens.len, ParseError]` + `?`:** callers match `ParseError` exhaustively and learn `0 <= n <= tokens.len` on `Ok`, with no negative-return ambiguity.
 - **Overloaded `tokens == NULL` count-only mode -> separate `parse` and `count` methods:** avoids a dummy buffer or `count_only` flag and lets `parse` promise `0..=tokens.len` while `count` promises `>= 0`.
 - **In-place `parser->pos` mutation + error rollback + `goto found` -> pure `scan_string` / `scan_primitive` functions:** taking `start: int in 0..js.len` and returning `Result[int in start..js.len, ParseError]` / `Result[int in start..=js.len, ParseError]` removes 8 error-path `parser->pos = start` rollbacks and proves 100% of checks in both scanners.
-- **`JSMN_UNDEFINED = 0` sentinel -> `Option[TokenKind]`:** `Option` zero-initializes to `None` (`TYP-20`), so callers can allocate `[N]Token{}` directly while matching `TokenKind` exhaustively.
-- **Zero-copy token text views (`TYP-05`, `TYP-09`):** `Token.text(self, src: string) -> Option[string]` returns `Some(src[self.start..self.end])` with zero allocation, and all tests run under `with Alloc.none`.
+- **`JSMN_UNDEFINED = 0` sentinel -> `Option[TokenKind]`:** `Option` zero-initializes to `None`, so callers can allocate `[N]Token{}` directly while matching `TokenKind` exhaustively.
+- **Zero-copy token text views:** `Token.text(self, src: string) -> Option[string]` returns `Some(src[self.start..self.end])` with zero allocation, and all tests run under `with Alloc.none`.
 - **Struct invariants (`Parser` + `Token`), constructors (`Token.opened`, `Token.filled`), and `defer`:** `Parser` carries `pos >= 0`, `toknext >= 0`, `toksuper >= -1`, and `assert(toksuper < toknext)`. `Parser.parse` caches `pos`, `toknext`, and `toksuper` in locals and restores them in a `defer` block on every exit path.
 - **`switch`/`case` with char ranges and multi-patterns, `if ... then ... else ...`, and `for tok in tokens[0..toknext]`:** replace C's fallthrough `switch`, ternary `?:`, and manual pointer loops.
+
+## Why it trails C (1.26x at -O2, 2026-12-08)
+- `Token` is 40 bytes against C's 20: its four fields are 64-bit `int`, C's are 32-bit, so each pass writes twice the memory.
+- `scan_string` returns a 24-byte `Result`, which does not fit in two registers when clang leaves it out of line (the M7 `Result` layout idea in plan.md).
 
 ## What the Language Made Awkward
 

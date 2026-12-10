@@ -1,5 +1,4 @@
-// spec: TYP-05
-// error-line: 11
+// error-line: 10
 // error-contains: cannot mutate `b` while it is borrowed by `v`
 
 use std.strings

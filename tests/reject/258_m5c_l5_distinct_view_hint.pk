@@ -1,5 +1,4 @@
-// spec: TYP-19
-// error-line: 12
+// error-line: 11
 // error-contains: expected `[]int`, got `Row`
 type Row = distinct [..]int
 

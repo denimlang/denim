@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 
 use proto_syntax::Span;
-use proto_syntax::ast::{Expr, ExprKind, Ident, IfExpr, StringPart, UnaryOp};
+use proto_syntax::ast::{
+    Expr, ExprKind, Ident, IfExpr, PrefixBracketExpr, PrefixBracketKind, StringPart, UnaryOp,
+};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirIfExpr, HirIfExprBranch, HirStringPart, is_view_type};
@@ -90,7 +92,77 @@ impl<'a> Checker<'a> {
             ExprKind::Ref(inner) => self.check_ref_expr(inner, expr.span, expected, ctx),
             ExprKind::Weak(inner) => self.check_weak_expr(inner, expr.span, expected, ctx),
             ExprKind::Closure(closure) => self.check_closure_expr(closure, expected, ctx),
+            ExprKind::PrefixBracket(pb) => self.check_prefix_bracket_expr(pb, expr.span, ctx),
         }
+    }
+
+    fn check_prefix_bracket_expr(
+        &mut self,
+        pb: &PrefixBracketExpr,
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let name = pb.name.name.as_str();
+        let is_local = if let Some(lid) = ctx.lookup(name) {
+            ctx.mark_used(lid);
+            true
+        } else {
+            false
+        };
+        let is_value =
+            is_local || self.global_map.contains_key(name) || self.const_map.contains_key(name);
+        let is_type = is_builtin_type_name(name)
+            || self.struct_map.contains_key(name)
+            || self.enum_map.contains_key(name)
+            || self.type_map.contains_key(name);
+
+        if is_value && !is_type {
+            let (msg, repl) = match &pb.kind {
+                PrefixBracketKind::List => (
+                    format!("`[..]{name}` is a list type; a view of `{name}` is `{name}[..]`"),
+                    format!("{name}[..]"),
+                ),
+                PrefixBracketKind::View => (
+                    format!("`[]{name}` is a view type; a view of `{name}` is `{name}[..]`"),
+                    format!("{name}[..]"),
+                ),
+                PrefixBracketKind::Array(idx) => {
+                    let idx_text = self.slice(idx.span);
+                    (
+                        format!(
+                            "`[{idx_text}]{name}` is an array type; an element of `{name}` is `{name}[{idx_text}]`"
+                        ),
+                        format!("{name}[{idx_text}]"),
+                    )
+                }
+            };
+            self.errors
+                .push(SemaError::new(msg, span).with_code_fix(span, repl));
+            return hir_error(span);
+        }
+
+        match &pb.kind {
+            PrefixBracketKind::List => {
+                self.errors.push(
+                    SemaError::new(format!("expected `{{` after `[..]{name}`"), span)
+                        .with_code_fix(span, format!("[..]{name}{{}}")),
+                );
+            }
+            PrefixBracketKind::View => {
+                self.errors.push(SemaError::new(
+                    format!("`[]{name}` is a view type, not a value"),
+                    span,
+                ));
+            }
+            PrefixBracketKind::Array(idx) => {
+                let idx_text = self.slice(idx.span);
+                self.errors.push(
+                    SemaError::new(format!("expected `{{` after `[{idx_text}]{name}`"), span)
+                        .with_code_fix(span, format!("[{idx_text}]{name}{{}}")),
+                );
+            }
+        }
+        hir_error(span)
     }
 
     pub(super) fn check_string_interp_expr(
@@ -104,6 +176,7 @@ impl<'a> Checker<'a> {
             match part {
                 StringPart::Literal(s) => hir_parts.push(HirStringPart::Literal(s.clone())),
                 StringPart::Expr(inner) => {
+                    self.interp_part_spans.insert(inner.span);
                     let hir_e = self.check_expr(inner, None, ctx);
                     let repr = self.peel_distinct(&hir_e.ty);
                     let can_plain_fmt = repr.is_error()
@@ -134,6 +207,7 @@ impl<'a> Checker<'a> {
                     hir_parts.push(HirStringPart::Expr(hir_e));
                 }
                 StringPart::DebugExpr { expr: inner, text } => {
+                    self.interp_part_spans.insert(inner.span);
                     let hir_e = self.check_expr(inner, None, ctx);
                     if !hir_e.ty.is_error() && !hir_e.ty.is_never() && hir_e.ty == Type::Void {
                         self.errors.push(
@@ -479,7 +553,7 @@ impl<'a> Checker<'a> {
             i128::try_from(mag).unwrap_or(0)
         };
 
-        // `EXP-04` / `TYP-19`: literals adopting a ruled `distinct` or ruled `type` alias meet its rule at compile time.
+        // Literals adopting a ruled `distinct` or ruled `type` alias meet its rule at compile time.
         if let Some(did) = distinct_id {
             if let Some(rule) = self.distinct_defs[did.0].rule.clone()
                 && self.eval_const_rule_violation(&rule, val)
@@ -510,7 +584,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn alias_rule_of(&self, ty: &Type) -> Option<(String, crate::hir::HirRule)> {
+    pub(super) fn alias_rule_of(&self, ty: &Type) -> Option<(String, crate::hir::HirRule)> {
         let Type::Alias { name, .. } = ty else {
             return None;
         };
@@ -601,7 +675,8 @@ impl<'a> Checker<'a> {
             }
             self.errors.push(
                 SemaError::new("cannot tell what `Option` type `None` has here", ident.span)
-                    .with_fix("use `None` where an `Option[T]` is expected, such as a function returning `-> Option[T]`"),
+                    .with_code_fix(ident.span, "Option[int](None)")
+                    .with_fix("give the type with `Option[T](None)`, or use `None` where an `Option[T]` is expected"),
             );
             return hir_error(ident.span);
         }

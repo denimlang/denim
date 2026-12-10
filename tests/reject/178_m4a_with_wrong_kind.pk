@@ -1,11 +1,10 @@
-// spec: CAP-04, STM-10
-// error-line: 8
-// error-contains: `with Clock(...)` expects `Clock`, got `Fs`
-use std.fake
+// error-line: 7
+// error-contains: `with Clock = ...` expects `Clock`, got `Fs`
+use std.sim
 fn main() {
-    mut disk := fake.Disk.new()
+    mut disk := sim.Disk.new()
     disk.add("a.txt", "hi")
-    with Clock(disk.fs()) {
+    with Clock = disk.fs() {
         print("nope")
     }
 }

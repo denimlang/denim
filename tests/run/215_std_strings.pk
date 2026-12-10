@@ -1,6 +1,6 @@
-// spec: TYP-05
 // expect: ok
 
+use std.mem
 use std.strings
 
 fn check_eq(actual: string, expected: string) {
@@ -13,10 +13,10 @@ fn build_owned() -> string {
     mut b := strings.Builder.with_cap(16)
     assert(b.is_empty())
     b.write("hello")
-    b.write_byte(44)
-    b.write_bytes([]u8(" world"))
+    b.write([u8(44)])
+    b.write([]u8(" world"))
     assert(b.len() == 12)
-    with Alloc.none {
+    with Alloc = mem.none {
         assert(b.str() == "hello, world")
     }
     b.write("!")
@@ -27,8 +27,8 @@ fn build_fallible() -> Result[string, AllocError] {
     mut b := strings.Builder.try_with_cap(8)?
     b.try_reserve(16)?
     b.try_write("a")?
-    b.try_write_byte(45)?
-    b.try_write_bytes([]u8("b"))?
+    b.try_write([u8(45)])?
+    b.try_write([]u8("b"))?
     n := 7
     b.try_write("={n}")?
     return Ok(b.finish())
@@ -47,7 +47,7 @@ fn finish_in_alloc_none() {
     b.write("four")
     mut empty := strings.Builder{}
     mut prealloc_empty := strings.Builder.with_cap(16)
-    with Alloc.none {
+    with Alloc = mem.none {
         s := b.finish()
         check_eq(s, "four")
         e1 := empty.finish()
@@ -58,7 +58,7 @@ fn finish_in_alloc_none() {
 }
 
 fn check_parse_int_alloc_free() {
-    with Alloc.none {
+    with Alloc = mem.none {
         switch strings.parse_int("0") {
             case Ok(v): assert(v == 0)
             case Err(_): panic("bad 0")

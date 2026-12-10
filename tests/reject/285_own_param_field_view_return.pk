@@ -1,5 +1,4 @@
-// spec: TYP-09, EXP-14
-// error-line: 10
+// error-line: 9
 // error-contains: the parameter is dropped when the function returns
 // error-contains: return the list itself or a copy
 struct Wrap {

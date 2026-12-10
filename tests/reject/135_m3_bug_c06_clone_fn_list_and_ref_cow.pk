@@ -1,5 +1,4 @@
-// spec: EXP-14, TYP-10
-// error-line: 10
+// error-line: 9
 // error-contains: cannot clone
 fn main() {
     mut xs := [..]int{}

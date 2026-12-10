@@ -1,5 +1,4 @@
-// spec: CAP-07, TYP-05
-// error-line: 6
+// error-line: 5
 // error-contains: []u8
 use std.io
 fn main() {

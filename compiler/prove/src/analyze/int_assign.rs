@@ -706,8 +706,10 @@ fn compute_int_binary(
             out
         }
         BinaryOp::Rem => {
-            // Matches `certify/`'s `step_rem`, which proves remainder bounds only for `a >= 0, b >= 1`.
-            if a.iv.lo.is_some_and(|l| l >= 0) && b.iv.lo.is_some_and(|l| l >= 1) {
+            // Matches `certify/`'s `step_rem`: `a % -1 == 0`, and remainder bounds for `a >= 0, b >= 1`.
+            if b.iv.as_exact() == Some(-1) {
+                ComputedInt::from_iv(Interval::exact(0))
+            } else if a.iv.lo.is_some_and(|l| l >= 0) && b.iv.lo.is_some_and(|l| l >= 1) {
                 let mut out = ComputedInt::from_iv(a.iv.rem_trunc(b.iv));
                 if let Some(sb) = b.sym.as_ref()
                     && sb != dest_sym

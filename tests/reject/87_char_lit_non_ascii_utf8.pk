@@ -1,5 +1,4 @@
-// spec: LEX-11
-// error-line: 5
+// error-line: 4
 // error-contains: `'é'` is not one byte
 fn f(c: u8) {
     if c == 'é' {

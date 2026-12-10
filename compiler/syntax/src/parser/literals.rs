@@ -1,8 +1,8 @@
 //! String interpolation, closure, array/list/zero-value, and struct literal parsing.
 
 use crate::ast::{
-    ClosureBody, ClosureExpr, ClosureParam, Expr, ExprKind, FieldInit, ParamMode, StringPart,
-    TypeExpr, TypeKind,
+    ClosureBody, ClosureExpr, ClosureParam, Expr, ExprKind, FieldInit, Ident, ParamMode,
+    PrefixBracketExpr, PrefixBracketKind, StringPart, TypeExpr, TypeKind,
 };
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
@@ -316,7 +316,7 @@ impl Parser<'_> {
             return self.parse_empty_bracket_lit(lbracket, rbracket);
         }
 
-        // `[..]T{}` growable list zero-literal (`TYP-10`).
+        // `[..]T{}` growable list zero-literal.
         if self.at(&TokenKind::DotDot) && matches!(self.peek_kind_at(1), TokenKind::RBracket) {
             return self.parse_list_zero_lit(lbracket);
         }
@@ -407,6 +407,17 @@ impl Parser<'_> {
             self.depth_exceeded = saved_depth_exceeded;
             self.aborted_by_unclosed = saved_aborted;
         }
+        if matches!(self.peek_kind(), TokenKind::Ident(_)) {
+            let ident = self.take_ident();
+            let span = Span::new(lbracket.start, ident.span.end);
+            return Some(Expr {
+                kind: ExprKind::PrefixBracket(Box::new(PrefixBracketExpr {
+                    kind: PrefixBracketKind::View,
+                    name: ident,
+                })),
+                span,
+            });
+        }
         Some(Expr {
             kind: ExprKind::ArrayLit(Vec::new()),
             span: Span::new(lbracket.start, rbracket.end),
@@ -419,16 +430,44 @@ impl Parser<'_> {
         self.advance_span(); // `]`
         let elem_ty = self.parse_type()?;
         let ty_span = Span::new(lbracket.start, elem_ty.span.end);
+        if self.at(&TokenKind::LParen) {
+            let list_ty = TypeExpr {
+                kind: TypeKind::List {
+                    elem: Box::new(elem_ty),
+                },
+                span: ty_span,
+            };
+            return self.parse_type_conv(list_ty);
+        }
+        if !self.at(&TokenKind::LBrace)
+            && let TypeKind::Named(ident) = elem_ty.kind
+        {
+            return Some(Expr {
+                kind: ExprKind::PrefixBracket(Box::new(PrefixBracketExpr {
+                    kind: PrefixBracketKind::List,
+                    name: ident,
+                })),
+                span: ty_span,
+            });
+        }
         let list_ty = TypeExpr {
             kind: TypeKind::List {
                 elem: Box::new(elem_ty),
             },
             span: ty_span,
         };
-        if self.at(&TokenKind::LParen) {
-            return self.parse_type_conv(list_ty);
-        }
         self.parse_struct_lit_body(list_ty)
+    }
+
+    fn take_ident(&mut self) -> Ident {
+        let tok = self.advance();
+        let TokenKind::Ident(name) = tok.kind else {
+            unreachable!("caller checked TokenKind::Ident")
+        };
+        Ident {
+            name,
+            span: tok.span,
+        }
     }
 
     #[inline(never)]
@@ -521,6 +560,17 @@ impl Parser<'_> {
             self.errors.truncate(saved_err_len);
             self.depth_exceeded = saved_depth_exceeded;
             self.aborted_by_unclosed = saved_aborted;
+        }
+        if matches!(self.peek_kind(), TokenKind::Ident(_)) {
+            let ident = self.take_ident();
+            let span = Span::new(lbracket.start, ident.span.end);
+            return Some(Expr {
+                kind: ExprKind::PrefixBracket(Box::new(PrefixBracketExpr {
+                    kind: PrefixBracketKind::Array(Box::new(first)),
+                    name: ident,
+                })),
+                span,
+            });
         }
 
         Some(Expr {

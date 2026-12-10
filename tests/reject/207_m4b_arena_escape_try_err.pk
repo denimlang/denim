@@ -1,5 +1,4 @@
-// spec: CAP-05
-// error-line: 14
+// error-line: 13
 // error-contains: cannot leave the arena block
 use std.mem
 
@@ -10,7 +9,7 @@ fn try_fail(n: int) -> Result[int, string] {
 
 fn run() -> Result[int, string] {
     arena := mem.Arena.new(1024)
-    with Alloc(arena) {
+    with Alloc = arena {
         n := try_fail(7)?
         return Ok(n)
     }

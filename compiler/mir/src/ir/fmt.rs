@@ -64,8 +64,27 @@ impl CheckFact {
                     format!("assert({})", fmt_operand(f, cond))
                 }
             }
-            Self::NotEqual { lhs, rhs } => {
-                format!("{} != {}", fmt_operand(f, lhs), fmt_operand(f, rhs))
+            Self::DisjointRanges {
+                a_start,
+                a_end,
+                a_incl,
+                b_start,
+                b_end,
+                b_incl,
+            } => {
+                if let Some((lhs, rhs)) = self.as_point_pair() {
+                    format!("{} != {}", fmt_operand(f, lhs), fmt_operand(f, rhs))
+                } else {
+                    let op_a = if *a_incl { "..=" } else { ".." };
+                    let op_b = if *b_incl { "..=" } else { ".." };
+                    format!(
+                        "{}{op_a}{} disjoint from {}{op_b}{}",
+                        fmt_operand(f, a_start),
+                        fmt_operand(f, a_end),
+                        fmt_operand(f, b_start),
+                        fmt_operand(f, b_end)
+                    )
+                }
             }
         }
     }

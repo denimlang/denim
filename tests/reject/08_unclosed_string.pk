@@ -1,5 +1,4 @@
-// spec: LEX-07
-// error-line: 5
+// error-line: 4
 // error-contains: unterminated
 fn main() {
     print("unterminated)

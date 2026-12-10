@@ -11,9 +11,14 @@ use crate::views::{
 };
 use crate::{CheckError, push_unique};
 
-use super::diag::place_display;
+use super::diag::{move_path_display, place_display};
+use super::ranges::{
+    RangeOverlap, SliceOrigin, SliceRange, compare_ranges, disjoint_ranges_check,
+    holder_slice_range_for_target, push_unique_borrow_check, same_container_place,
+    split_trailing_index,
+};
 use super::verify::{VerifyCtx, check_operand_use, check_place_access};
-use super::{ActiveLoan, FlowState, Pos};
+use super::{ActiveLoan, FlowState, MovePath, Pos};
 
 pub(super) type SyntheticLoanMap = HashMap<(BlockId, usize), Vec<(u32, MirLocalId, Place)>>;
 
@@ -22,6 +27,7 @@ pub(super) struct Access {
     pub arg_idx: usize,
     pub place: Place,
     pub is_write: bool,
+    pub slice_range: Option<SliceRange>,
     pub span: Span,
     pub line: u32,
 }
@@ -501,8 +507,24 @@ fn stmt_synthetic_loan_pairs(
     out
 }
 
+fn is_mut_view_holder(func: &MirFn, holder: MirLocalId) -> bool {
+    let Some(local) = func.locals.get(holder.0) else {
+        return false;
+    };
+    if !local.is_mut {
+        return false;
+    }
+    match &local.ty {
+        MirType::View { .. } => true,
+        MirType::Option(inner) => matches!(inner.as_ref(), MirType::View { .. }),
+        _ => false,
+    }
+}
+
 pub(super) fn insert_synthetic_loans(
+    func: &MirFn,
     synthetic_loans: &SyntheticLoanMap,
+    slice_origins: &HashMap<MirLocalId, Vec<SliceOrigin>>,
     pos: Pos,
     span: Span,
     line: u32,
@@ -523,8 +545,10 @@ pub(super) fn insert_synthetic_loans(
                     loan_id: *loan_id,
                     holder: *holder,
                     target: target.clone(),
-                    mutable: false,
+                    mutable: is_mut_view_holder(func, *holder),
                     kind: LoanKind::View,
+                    slice_range: holder_slice_range_for_target(slice_origins, *holder, target),
+                    start_pos: pos,
                     span,
                     line,
                 },
@@ -781,6 +805,7 @@ pub(super) fn check_call_aliasing_and_uses(
             }
         }
     }
+    check_call_move_conflicts(ctx, args, arg_spans, &accesses, span, line);
     for (idx, arg) in args.iter().enumerate() {
         let mode = param_modes.get(idx).copied().unwrap_or(ParamMode::Read);
         if mode == ParamMode::Mut || matches!(arg, Operand::AddrOf(_)) {
@@ -789,6 +814,72 @@ pub(super) fn check_call_aliasing_and_uses(
             }
         } else {
             check_operand_use(ctx, arg, pos, span, line);
+        }
+    }
+}
+/// Rejects moving a local in the same call where another argument borrows or accesses it (in either order), while leaving
+// double-moves (f(own x, own x)) to report_moved_twice_in_call.
+/// Rejects moving a local in the same call where another argument borrows or accesses it
+/// (in either order), while leaving double moves (`f(own x, own x)`) to
+/// `report_moved_twice_in_call`.
+fn check_call_move_conflicts(
+    ctx: &mut VerifyCtx<'_>,
+    args: &[Operand],
+    arg_spans: &[Span],
+    accesses: &[Access],
+    fallback_span: Span,
+    line: u32,
+) {
+    for (move_idx, arg) in args.iter().enumerate() {
+        let Operand::Move(p) = arg else {
+            continue;
+        };
+        if ctx.mir.is_copy_type(&p.ty) {
+            continue;
+        }
+        let Some(move_path) = MovePath::from_field_move_place(p) else {
+            continue;
+        };
+        if ctx.func.locals[move_path.local.0].is_temp {
+            continue;
+        }
+        let conflicts = accesses.iter().any(|acc| {
+            if acc.arg_idx == move_idx {
+                return false;
+            }
+            let Some(acc_path) = MovePath::from_place_prefix(&acc.place) else {
+                return false;
+            };
+            if !move_path.overlaps(&acc_path) {
+                return false;
+            }
+            let other_is_move = matches!(
+                args.get(acc.arg_idx),
+                Some(Operand::Move(mp))
+                    if MovePath::from_field_move_place(mp)
+                        .is_some_and(|omp| move_path.overlaps(&omp))
+            );
+            !other_is_move
+        });
+        if conflicts {
+            let name = move_path_display(ctx.mir, ctx.func, &move_path);
+            let move_span = arg_spans
+                .get(move_idx)
+                .copied()
+                .filter(|s| s.end > s.start)
+                .unwrap_or(fallback_span);
+            let err = CheckError::new(
+                format!("`{name}` is moved and also used in this call"),
+                move_span,
+            )
+            .with_fix(format!("call `{name}.clone()` before moving `{name}`"));
+            push_unique(
+                ctx.errors,
+                ctx.reported,
+                line,
+                format!("use_after_move_{name}"),
+                err,
+            );
         }
     }
 }
@@ -817,6 +908,7 @@ fn collect_call_accesses(
             arg_idx: idx,
             place: p.clone(),
             is_write,
+            slice_range: None,
             span: arg_span,
             line,
         });
@@ -832,6 +924,7 @@ fn collect_call_accesses(
                     arg_idx: idx,
                     place: bp.clone(),
                     is_write: bp_is_write,
+                    slice_range: holder_slice_range_for_target(ctx.slice_origins, id, bp),
                     span: arg_span,
                     line,
                 });
@@ -846,6 +939,7 @@ fn collect_call_accesses(
                     arg_idx: idx,
                     place: cp.clone(),
                     is_write: true,
+                    slice_range: None,
                     span: arg_span,
                     line,
                 });
@@ -856,6 +950,9 @@ fn collect_call_accesses(
 }
 
 pub(super) fn check_pair_conflict(ctx: &mut VerifyCtx<'_>, a: &Access, b: &Access) {
+    if check_ranged_pair_conflict(ctx, a, b) {
+        return;
+    }
     match places_overlap(ctx.func, &a.place, &b.place) {
         Overlap::Disjoint => {}
         Overlap::Same => {
@@ -920,17 +1017,70 @@ pub(super) fn check_pair_conflict(ctx: &mut VerifyCtx<'_>, a: &Access, b: &Acces
                     err,
                 );
             } else {
-                ctx.chk08_out.push(MirStmt::Check {
-                    kind: CheckKind::BorrowDistinct,
-                    span: a.span,
-                    line: a.line,
-                    fact: Box::new(CheckFact::NotEqual { lhs, rhs }),
-                    proved: false,
-                    certified: false,
-                });
+                push_unique_borrow_check(
+                    ctx.chk08_out,
+                    MirStmt::Check {
+                        kind: CheckKind::BorrowDistinct,
+                        span: a.span,
+                        line: a.line,
+                        fact: Box::new(CheckFact::point_not_equal(lhs, rhs)),
+                        proved: false,
+                        certified: false,
+                        check_id: 0,
+                    },
+                );
             }
         }
     }
+}
+
+fn access_container_and_range(a: &Access) -> Option<(Place, SliceRange)> {
+    if let Some(r) = &a.slice_range {
+        Some((a.place.clone(), r.clone()))
+    } else {
+        split_trailing_index(&a.place)
+    }
+}
+
+fn check_ranged_pair_conflict(ctx: &mut VerifyCtx<'_>, a: &Access, b: &Access) -> bool {
+    if a.slice_range.is_none() && b.slice_range.is_none() {
+        return false;
+    }
+    let (Some((ca, ra)), Some((cb, rb))) =
+        (access_container_and_range(a), access_container_and_range(b))
+    else {
+        return false;
+    };
+    if !same_container_place(&ca, &cb) {
+        return false;
+    }
+    match compare_ranges(ctx.func, Some(&ra), Some(&rb)) {
+        RangeOverlap::Disjoint => {}
+        RangeOverlap::StaticOverlap => {
+            let name = place_display(ctx.mir, ctx.func, &ca);
+            let mut err = CheckError::new(
+                format!("cannot pass overlapping slices of `{name}` while mutating"),
+                a.span,
+            )
+            .with_label("first slice here")
+            .with_fix("use non-overlapping ranges");
+            if b.span != a.span {
+                err = err.with_secondary(b.span, "overlapping slice here");
+            }
+            push_unique(
+                ctx.errors,
+                ctx.reported,
+                a.line,
+                format!("alias_call_overlap_{name}"),
+                err,
+            );
+        }
+        RangeOverlap::Dynamic(pair) => {
+            let (ra, rb) = *pair;
+            push_unique_borrow_check(ctx.chk08_out, disjoint_ranges_check(ra, rb, a.span, a.line));
+        }
+    }
+    true
 }
 
 pub(super) fn same_base(a: PlaceBase, b: PlaceBase) -> bool {

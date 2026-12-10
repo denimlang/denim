@@ -54,7 +54,6 @@ fn has_assign_to_local_in(f: &proto_mir::MirFn, name: &str) -> bool {
     })
 }
 
-// spec: TYP-18
 #[test]
 fn lifo_drop_insertion_and_loan_stripping() {
     let src = "\
@@ -137,7 +136,6 @@ fn main() {
     );
 }
 
-// spec: CNT-07
 #[test]
 fn test_assert_erased_in_non_test_build_and_kept_in_test_build() {
     let src = "\
@@ -197,7 +195,6 @@ fn main() {
     );
 }
 
-// spec: CNT-05
 #[test]
 fn ghost_local_erased_when_assert_proved_or_test_erased_and_kept_when_unproved() {
     let src_proved = "\
@@ -284,7 +281,6 @@ fn main() {
     );
 }
 
-// spec: TYP-22, TYP-18
 #[test]
 fn struct_holding_option_array_of_list_struct_is_move_and_needs_drop_everywhere() {
     let src = "\
@@ -391,7 +387,6 @@ fn main() {
     assert!(has_drop, "lowering must insert Drop for Outer local `o`");
 }
 
-// spec: CHK-12
 #[test]
 fn delete_checks_keeps_proved_uncertified_and_deletes_certified() {
     let src = "\
@@ -509,7 +504,6 @@ fn read_all(nodes: []Node, i: int in 0..nodes.len, j: int in 0..3) -> int {
 }
 ";
 
-// spec: CHK-09, CHK-12
 #[test]
 fn safety_net_keeps_certified_checks_ghosts_and_entry_assumes_as_runtime_asserts() {
     let src = SAFETY_NET_TEST_SRC;

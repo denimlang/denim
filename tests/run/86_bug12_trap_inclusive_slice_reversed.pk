@@ -1,5 +1,4 @@
-// spec: CHK-05, EXP-08
-// trap: 86_bug12_trap_inclusive_slice_reversed.pk:7
+// trap: 86_bug12_trap_inclusive_slice_reversed.pk:6
 fn id(x: int) -> int { return x }
 
 fn main() {

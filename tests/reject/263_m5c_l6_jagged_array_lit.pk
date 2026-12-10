@@ -1,5 +1,4 @@
-// spec: TYP-07, TYP-10
-// error-line: 5
+// error-line: 4
 // error-contains: expected 1 element, got 2
 fn main() {
     _ := [[4], [5, 6]]

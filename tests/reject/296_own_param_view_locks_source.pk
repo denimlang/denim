@@ -1,5 +1,4 @@
-// spec: TYP-09, EXP-14
-// error-line: 19
+// error-line: 18
 // error-contains: cannot mutate `src` while it is borrowed by `h`
 struct Holder {
     v: []int,

@@ -15,13 +15,13 @@ struct A_ty_B { x: int }
 struct C { y: int }
 struct B_ty_C { b: i8 }
 
-fn f1() -> Result[A_ty_B, C] { return Ok(A_ty_B{ x: 10 }) }
-fn f2() -> Result[A, B_ty_C] { return Ok(A{ x: 20 }) }
+fn f1() -> Result[A_ty_B, C] { return Ok(A_ty_B{x: 10}) }
+fn f2() -> Result[A, B_ty_C] { return Ok(A{x: 20}) }
 fn ignore_two(_: int, _: int) -> int { return 7 }
 
 fn main() {
-    a := A{ x: 1 }
-    ab := A_B{ y: 4 }
+    a := A{x: 1}
+    ab := A_B{y: 4}
     print("{a.b()} {A_b()} {a.B_c()} {ab.c()}")
     r1 := f1() or { return }
     r2 := f2() or { return }

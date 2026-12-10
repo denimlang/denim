@@ -1,5 +1,4 @@
-// spec: STM-07, TYP-14
-// error-line: 5
+// error-line: 4
 // error-contains: missing `Err(_)`
 fn f(r: Result[int, string]) -> int {
     return switch r {

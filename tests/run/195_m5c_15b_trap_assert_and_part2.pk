@@ -1,5 +1,4 @@
-// spec: CHK-09, CHK-12
-// trap: 195_m5c_15b_trap_assert_and_part2.pk:8
+// trap: 195_m5c_15b_trap_assert_and_part2.pk:7
 // trap-contains: assertion failed: i < xs.len (i = 7, xs.len = 3)
 use std.os
 

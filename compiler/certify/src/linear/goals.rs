@@ -120,11 +120,14 @@ pub fn check_goal(bank: &FactBank, fact: &CheckFact, mir: &MirModule) -> Option<
                 Affine::constant(1).le(&b)?,
             ]))
         }
-        CheckFact::NotEqual { lhs, rhs } => {
-            let a = operand_affine(bank, lhs, mir)?;
-            let b = operand_affine(bank, rhs, mir)?;
-            Some(Goal::Any(vec![a.lt(&b)?, b.lt(&a)?]))
-        }
+        CheckFact::DisjointRanges {
+            a_start,
+            a_end,
+            a_incl,
+            b_start,
+            b_end,
+            b_incl,
+        } => disjoint_ranges_goal(bank, a_start, a_end, *a_incl, b_start, b_end, *b_incl, mir),
         CheckFact::DivNoOverflow { kind, lhs, rhs } => {
             let a = operand_affine(bank, lhs, mir)?;
             let b = operand_affine(bank, rhs, mir)?;
@@ -161,6 +164,39 @@ pub fn check_goal(bank: &FactBank, fact: &CheckFact, mir: &MirModule) -> Option<
         }
         CheckFact::Panic { .. } => Some(Goal::Dead),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn disjoint_ranges_goal(
+    bank: &FactBank,
+    a_start: &Operand,
+    a_end: &Operand,
+    a_incl: bool,
+    b_start: &Operand,
+    b_end: &Operand,
+    b_incl: bool,
+    mir: &MirModule,
+) -> Option<Goal> {
+    let a0 = operand_affine(bank, a_start, mir)?;
+    let a1 = operand_affine(bank, a_end, mir)?;
+    let b0 = operand_affine(bank, b_start, mir)?;
+    let b1 = operand_affine(bank, b_end, mir)?;
+    let a1_excl = if a_incl {
+        a1.checked_add(&Affine::constant(1))?
+    } else {
+        a1
+    };
+    let b1_excl = if b_incl {
+        b1.checked_add(&Affine::constant(1))?
+    } else {
+        b1
+    };
+    Some(Goal::Any(vec![
+        a1_excl.le(&b0)?,
+        b1_excl.le(&a0)?,
+        a1_excl.le(&a0)?,
+        b1_excl.le(&b0)?,
+    ]))
 }
 
 fn signed_min_plus_one(kind: IntKind) -> Option<Affine> {
@@ -207,9 +243,11 @@ pub fn verify_check_cert(
         return match fact {
             CheckFact::NonZero { divisor, .. } => operand_affine(bank, divisor, mir)
                 .is_some_and(|b| check_ne_proof(bank, &b, &Affine::constant(0), ne_proof)),
-            CheckFact::NotEqual { lhs, rhs } => operand_affine(bank, lhs, mir).is_some_and(|a| {
-                operand_affine(bank, rhs, mir)
-                    .is_some_and(|b| check_ne_proof(bank, &a, &b, ne_proof))
+            CheckFact::DisjointRanges { .. } => fact.as_point_pair().is_some_and(|(lhs, rhs)| {
+                operand_affine(bank, lhs, mir).is_some_and(|a| {
+                    operand_affine(bank, rhs, mir)
+                        .is_some_and(|b| check_ne_proof(bank, &a, &b, ne_proof))
+                })
             }),
             _ => false,
         };

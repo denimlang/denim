@@ -1,7 +1,6 @@
-// spec: CAP-05
-// error-line: 17
+// error-line: 16
 // error-contains: cannot leave the arena block
-// error-contains: allocated in the arena on line 17
+// error-contains: allocated in the arena on line 16
 use std.mem
 
 fn refill(mut dst: [..]int) {
@@ -13,7 +12,7 @@ fn refill(mut dst: [..]int) {
 fn main() {
     arena := mem.Arena.new(1024)
     mut outer := [..]int{}
-    with Alloc(arena) {
+    with Alloc = arena {
         refill(mut outer)
     }
     _ := outer

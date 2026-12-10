@@ -1,5 +1,4 @@
-// spec: STM-11
-// error-line: 4
+// error-line: 3
 // error-contains: refers to itself in a cycle
 const A = B
 const B = A

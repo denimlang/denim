@@ -1,5 +1,4 @@
-// spec: EXP-02
-// error-line: 5
+// error-line: 4
 // error-contains: parentheses required
 fn size(n: int) -> int {
     return 1 << n + 1

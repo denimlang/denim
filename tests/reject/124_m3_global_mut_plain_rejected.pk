@@ -1,5 +1,4 @@
-// spec: STM-13
-// error-line: 4
+// error-line: 3
 // error-contains: top-level `mut` global `COUNTER` must be `Atomic[T]` or `Lock[T]`
 mut COUNTER: int = 0
 fn main() {

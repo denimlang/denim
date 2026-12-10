@@ -1,6 +1,5 @@
-// spec: TYP-05
-// error-line: 9
-// error-contains: cannot return a view borrowing local `buf`
+// error-line: 8
+// error-contains: borrows `buf`, which is freed when
 
 use std.utf8
 

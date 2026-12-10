@@ -1,4 +1,4 @@
-// Item 19 (CHK-12, inflate.md): plain integer const-table min/max bounds (obligations 29, 31, 43).
+// Plain integer const-table min/max bounds.
 // expect: 18 1 5 13
 
 const LEN_EXTRA: [29]u8 = [

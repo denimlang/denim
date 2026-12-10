@@ -1,0 +1,8 @@
+// error-line: 7
+// error-contains: `Fs` is a capability kind, not a function
+use std.sim
+
+fn main() {
+    disk := sim.Disk.new()
+    _ := Fs(disk.fs())
+}

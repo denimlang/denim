@@ -5,11 +5,11 @@ Proto ports: [`puff.pk`](./puff.pk) (honest baseline, no proof-only bitmasks) an
 
 ## C Idioms -> Proto Features
 
-- **`setjmp`/`longjmp` + 13 integer return codes (`2, 1, 0, -1..-11`) -> `Result[int in 0..=out.len, PuffError]` + `?`:** every error path propagates cleanly with `?` and zero `setjmp` state, while `Ok` promises the written length is in `0..=out.len` (`CNT-03`).
-- **`struct state` raw pointers (`in`, `inlen`, `incnt`, `bitbuf`, `bitcnt`) -> first-class read-only view struct `BitReader` (`TYP-09`, `TYP-03`):** borrows `input: []u8`, uses `hold: w32` for wrapping bit-buffer shifts, and carries `pos: int >= 0`, `count: int in 0..=7`, and `assert(pos <= input.len)`. Both `self.count = count - need` in `BitReader.bits` and `r.count = left` in `decode` prove `0..=7` directly with no masks.
-- **Unchecked C comment "assumes `0 <= length[i] <= MAXBITS`" -> `type CodeLen = u8 in 0..=15` (`CNT-02`):** `build_huffman` takes `lengths: []CodeLen`, proving `count[len]` and `offs[len]` in bounds with zero manual checks or masks. `ExtraBits` (`0..=16`) and `ClIndex` (`0..=18`) similarly document the constant lookup tables.
-- **`struct huffman` -> `struct Huffman` with `assert(valid_counts(count, n))` (`CNT-06`):** enforces that the per-length symbol counts sum to at most `n` at construction in every build.
-- **Non-thread-safe `static int virgin = 1` in C `fixed()` -> precomputed `const FIXED_LIT` / `const FIXED_DIST` (`STM-11`):** zero mutable globals, zero runtime table rebuild, and zero heap allocation (all tests run under `with Alloc.none`).
+- **`setjmp`/`longjmp` + 13 integer return codes (`2, 1, 0, -1..-11`) -> `Result[int in 0..=out.len, PuffError]` + `?`:** every error path propagates cleanly with `?` and zero `setjmp` state, while `Ok` promises the written length is in `0..=out.len`.
+- **`struct state` raw pointers (`in`, `inlen`, `incnt`, `bitbuf`, `bitcnt`) -> first-class read-only view struct `BitReader`:** borrows `input: []u8`, uses `hold: w32` for wrapping bit-buffer shifts, and carries `pos: int >= 0`, `count: int in 0..=7`, and `assert(pos <= input.len)`. Both `self.count = count - need` in `BitReader.bits` and `r.count = left` in `decode` prove `0..=7` directly with no masks.
+- **Unchecked C comment "assumes `0 <= length[i] <= MAXBITS`" -> `type CodeLen = u8 in 0..=15`:** `build_huffman` takes `lengths: []CodeLen`, proving `count[len]` and `offs[len]` in bounds with zero manual checks or masks. `ExtraBits` (`0..=16`) and `ClIndex` (`0..=18`) similarly document the constant lookup tables.
+- **`struct huffman` -> `struct Huffman` with `assert(valid_counts(count, n))`:** enforces that the per-length symbol counts sum to at most `n` at construction in every build.
+- **Non-thread-safe `static int virgin = 1` in C `fixed()` -> precomputed `const FIXED_LIT` / `const FIXED_DIST`:** zero mutable globals, zero runtime table rebuild, and zero heap allocation (all tests run under `with Alloc.none`).
 - **`switch`/`case` ranges (`case 0..=255:`, `case 256:`), `for i in 0..n`, and byte-slice views (`r.input[r.pos..]`, `lengths[0..nlen]`, `lengths[nlen..total]`):** replace C's nested ternary block dispatch, `do..while`, and manual pointer arithmetic.
 
 ## What the Language Made Awkward

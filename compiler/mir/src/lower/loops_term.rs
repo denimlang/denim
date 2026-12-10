@@ -1,4 +1,4 @@
-//! Termination check lowering for `for cond` / `for {}` under `[checks] unproved = "error"` (`CNT-09`, `CHK-12`).
+//! Termination check lowering for `for cond` / `for {}` under `[checks] unproved = "error"`.
 //!
 //! In default mode (`check_termination == false`) this module emits nothing so `for {}` event loops
 //! never trap. Under `unproved = "error"`, every `for cond` / `for {}` loop gets ordinary linear
@@ -317,12 +317,14 @@ impl FnBuilder<'_, '_> {
                 self.switch_to(then_bb);
                 self.dirty_structs = out.true_dirty;
                 let branch_reads = self.imm_index_reads.len();
+                let prev_arm = self.term_arm_span.replace(br.cond.span);
                 self.lower_loop_tail_block(&br.body, hir_fn);
                 self.imm_index_reads.truncate(branch_reads);
                 if !self.terminated {
                     Self::merge_dirty_structs(&mut merged_dirty, &self.dirty_structs);
                     self.emit_loop_back_edge(hir_fn);
                 }
+                self.term_arm_span = prev_arm;
             }
 
             if out.reaches_false {
@@ -335,6 +337,7 @@ impl FnBuilder<'_, '_> {
         }
 
         if !self.terminated {
+            let prev_arm = else_block.map(|eb| self.term_arm_span.replace(eb.span));
             if let Some(eb) = else_block {
                 let branch_reads = self.imm_index_reads.len();
                 self.lower_loop_tail_block(eb, hir_fn);
@@ -343,6 +346,9 @@ impl FnBuilder<'_, '_> {
             if !self.terminated {
                 Self::merge_dirty_structs(&mut merged_dirty, &self.dirty_structs);
                 self.emit_loop_back_edge(hir_fn);
+            }
+            if let Some(prev) = prev_arm {
+                self.term_arm_span = prev;
             }
         }
 
@@ -510,7 +516,9 @@ impl FnBuilder<'_, '_> {
                 cond,
                 message: vec![MirPrintPart::Literal(msg.to_string())],
                 is_test: false,
-                origin: AssertOrigin::LoopTermination,
+                origin: AssertOrigin::LoopTermination {
+                    arm_span: self.term_arm_span,
+                },
                 walks_list: false,
             },
         );
@@ -698,6 +706,8 @@ impl FnBuilder<'_, '_> {
                     }
                     HirMethod::ListPush
                     | HirMethod::ListTryPush
+                    | HirMethod::ListAppend
+                    | HirMethod::ListTryAppend
                     | HirMethod::ListPop
                     | HirMethod::ListClear
                     | HirMethod::ListTruncate

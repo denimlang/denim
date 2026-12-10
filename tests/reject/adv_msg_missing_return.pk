@@ -1,5 +1,4 @@
-// spec: STM-06, STM-08
-// error-line: 16
+// error-line: 15
 // error-contains: `w*h` is computed but not returned
 // error-contains: return w*h
 enum Shape {

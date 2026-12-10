@@ -1,6 +1,7 @@
 // jsmn.pk - Idiomatic proto-lang port of jsmn (MIT, Copyright (c) 2010 Serge Zaitsev)
 // Zero-allocation JSON tokenizer using views, inline type rules, and string slicing.
 
+use std.mem
 pub enum TokenKind {
     Object
     Array
@@ -27,7 +28,7 @@ impl Token {
         return self.start != -1 && self.end == -1
     }
 
-    // Zero-copy string view of this token inside `src` (`TYP-05`, `TYP-09`).
+    // Zero-copy string view of this token inside `src`.
     pub fn text(self, src: string) -> Option[string] {
         if self.start < 0 || self.end < self.start || self.end > src.len {
             return None
@@ -380,7 +381,7 @@ fn is_strict_primitive_start(c: u8) -> bool {
 }
 
 test "empty object and array under Alloc.none" {
-    with Alloc.none {
+    with Alloc = mem.none {
         mut p := Parser.new(true)
         mut toks := [4]Token{}
         n := p.parse("\{\}", mut toks)?
@@ -403,7 +404,7 @@ test "empty object and array under Alloc.none" {
 }
 
 test "objects nested structures parent links and zero-copy token views" {
-    with Alloc.none {
+    with Alloc = mem.none {
         src := "\{\"a\": 0, \"b\": [1, true, null]\}"
         mut p := Parser.new(true)
         mut toks := [16]Token{}
@@ -422,7 +423,7 @@ test "objects nested structures parent links and zero-copy token views" {
 }
 
 test "strings escapes and unicode" {
-    with Alloc.none {
+    with Alloc = mem.none {
         src := "\{\"s\":\"a\\/b\\n\\t\\\"\\\\\",\"u\":\"\\uAb09\"\}"
         mut p := Parser.new(true)
         mut toks := [8]Token{}
@@ -434,7 +435,7 @@ test "strings escapes and unicode" {
 }
 
 test "primitives strict and non-strict" {
-    with Alloc.none {
+    with Alloc = mem.none {
         src := "[-12.34, false, null]"
         mut p := Parser.new(true)
         mut toks := [8]Token{}
@@ -463,7 +464,7 @@ test "primitives strict and non-strict" {
 }
 
 test "count only mode matches parse" {
-    with Alloc.none {
+    with Alloc = mem.none {
         src := "\{\"k\":[1,\"x\"]\}"
         mut p := Parser.new(true)
         cnt := p.count(src)?
@@ -477,7 +478,7 @@ test "count only mode matches parse" {
 }
 
 test "errors nomem invalid and partial plus resume" {
-    with Alloc.none {
+    with Alloc = mem.none {
         src := "\{\"a\":1,\"b\":2\}"
         mut p := Parser.new(true)
         mut small := [2]Token{}

@@ -7,7 +7,7 @@ mod m3;
 mod traps;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -16,7 +16,65 @@ use proto_sema::{check, render_errors};
 
 use crate::emit_c;
 
-pub(super) static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
+static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn target_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR").filter(|s| !s.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("proto-lang workspace root")
+        .join("target")
+}
+
+/// Per-test directory under `target/test-bins/cgen/`, removed on pass and kept on panic.
+pub(super) struct CgenTestDir {
+    path: PathBuf,
+}
+
+impl CgenTestDir {
+    pub(super) fn new(tag: &str) -> Self {
+        let pid = std::process::id();
+        let seq = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let safe: String = tag
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let path = target_dir()
+            .join("test-bins")
+            .join("cgen")
+            .join(format!("{safe}-{pid}-{seq}"));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create test-bins dir");
+        Self { path }
+    }
+}
+
+impl std::ops::Deref for CgenTestDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.path
+    }
+}
+
+impl Drop for CgenTestDir {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("test failed; keeping test dir: {}", self.path.display());
+        } else {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
 
 pub(super) const M1_SUM_PROGRAM: &str = "\
 fn main() {
@@ -98,10 +156,7 @@ pub(super) fn build_and_run_c(tag: &str, c_source: &str) -> Option<Output> {
         return None;
     }
 
-    let pid = std::process::id();
-    let seq = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir: PathBuf = std::env::temp_dir().join(format!("proto-cgen-{tag}-{pid}-{seq}"));
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = CgenTestDir::new(tag);
     let c_path = dir.join("prog.c");
     let bin_path = dir.join("prog");
     fs::write(&c_path, c_source).expect("write C file");
@@ -130,7 +185,6 @@ pub(super) fn build_and_run_c(tag: &str, c_source: &str) -> Option<Output> {
     );
 
     let run = Command::new(&bin_path).output().expect("run binary");
-    let _ = fs::remove_dir_all(&dir);
     Some(run)
 }
 
@@ -140,10 +194,7 @@ pub(super) fn build_and_run_c_mode(tag: &str, c_source: &str, check_leaks: bool)
         return None;
     }
 
-    let pid = std::process::id();
-    let seq = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir: PathBuf = std::env::temp_dir().join(format!("proto-cgen-{tag}-{pid}-{seq}"));
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = CgenTestDir::new(tag);
     let c_path = dir.join("prog.c");
     let bin_path = dir.join("prog");
     fs::write(&c_path, c_source).expect("write C file");
@@ -180,7 +231,6 @@ pub(super) fn build_and_run_c_mode(tag: &str, c_source: &str, check_leaks: bool)
         run_cmd.env("ASAN_OPTIONS", "detect_leaks=1");
     }
     let run = run_cmd.output().expect("run binary");
-    let _ = fs::remove_dir_all(&dir);
     Some(run)
 }
 
@@ -204,6 +254,7 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     #include <stdio.h>
     #include <stdlib.h>
     #include <string.h>
+    #include <signal.h>
     #include <unistd.h>
     #if defined(__has_include)
     #if __has_include(<execinfo.h>)
@@ -216,14 +267,49 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     #endif
     #endif
 
-    static _Noreturn void proto_rt_trap(const char *file, int32_t line, const char *fmt, ...) {
-        va_list ap;
+    static void proto_rt_fputs_escaped(FILE *f, const char *s, size_t n) {
+        static const char hex[] = "0123456789abcdef";
+        for (size_t i = 0; i < n; i++) {
+            unsigned char c = (unsigned char)s[i];
+            if (c == '\n') { fputs("\\n", f); }
+            else if (c == '\r') { fputs("\\r", f); }
+            else if (c == '\t') { fputs("\\t", f); }
+            else if (c == '\0') { fputs("\\0", f); }
+            else if (c < 0x20 || c == 0x7f) {
+                char esc[4];
+                esc[0] = '\\'; esc[1] = 'x'; esc[2] = hex[c >> 4]; esc[3] = hex[c & 0xf];
+                (void)fwrite(esc, 1, 4, f);
+            } else {
+                fputc((int)c, f);
+            }
+        }
+    }
+    static _Noreturn void proto_rt_trap(const char *file, int32_t line, int32_t check_id, const char *fmt, ...) {
+        va_list ap, ap2;
         (void)fflush(stdout);
         fprintf(stderr, "%s:%d: trap: ", file, (int)line);
+        char sbuf[512];
         va_start(ap, fmt);
-        vfprintf(stderr, fmt, ap);
+        va_copy(ap2, ap);
+        int need = vsnprintf(sbuf, sizeof(sbuf), fmt, ap);
         va_end(ap);
+        if (need >= 0 && (size_t)need < sizeof(sbuf)) {
+            proto_rt_fputs_escaped(stderr, sbuf, (size_t)need);
+        } else if (need > 0) {
+            char *hbuf = (char *)malloc((size_t)need + 1);
+            if (hbuf != NULL) {
+                (void)vsnprintf(hbuf, (size_t)need + 1, fmt, ap2);
+                proto_rt_fputs_escaped(stderr, hbuf, (size_t)need);
+                free(hbuf);
+            } else {
+                proto_rt_fputs_escaped(stderr, sbuf, sizeof(sbuf) - 1);
+            }
+        }
+        va_end(ap2);
         fputc('\n', stderr);
+        if (check_id > 0 && getenv("PROTO_TRAP_FRAMES") != NULL) {
+            fprintf(stderr, "proto-trap-check: %d\n", (int)check_id);
+        }
     #if defined(__has_include)
     #if __has_include(<execinfo.h>)
         if (getenv("PROTO_TRAP_FRAMES") != NULL) {
@@ -248,7 +334,7 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     #endif
     #endif
         (void)fflush(stderr);
-        exit(1);
+        exit(70);
     }
 
     #if !defined(PROTO_NO_OVERFLOW_BUILTINS) && defined(__has_builtin)
@@ -257,18 +343,23 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     #endif
     #endif
 
-    static inline intptr_t proto_rt_check_add_int(intptr_t a, intptr_t b, const char *file, int32_t line) {
+    static inline intptr_t proto_rt_check_add_int(intptr_t a, intptr_t b, const char *file, int32_t line, int32_t check_id) {
     #ifdef PROTO_HAS_OVERFLOW_BUILTINS
         intptr_t out = 0;
-        if (__builtin_add_overflow(a, b, &out)) { proto_rt_trap(file, line, "%" PRId64 " + %" PRId64 " overflows int", (int64_t)a, (int64_t)b); }
+        if (__builtin_add_overflow(a, b, &out)) { proto_rt_trap(file, line, check_id, "%" PRId64 " + %" PRId64 " overflows int", (int64_t)a, (int64_t)b); }
         return out;
     #else
-        if ((b > 0 && a > INTPTR_MAX - b) || (b < 0 && a < INTPTR_MIN - b)) { proto_rt_trap(file, line, "%" PRId64 " + %" PRId64 " overflows int", (int64_t)a, (int64_t)b); }
+        if ((b > 0 && a > INTPTR_MAX - b) || (b < 0 && a < INTPTR_MIN - b)) { proto_rt_trap(file, line, check_id, "%" PRId64 " + %" PRId64 " overflows int", (int64_t)a, (int64_t)b); }
         return (intptr_t)((uintptr_t)a + (uintptr_t)b);
     #endif
     }
 
-    static inline bool proto_rt_write_all(int fd, const void *buf, size_t n, intptr_t *out_n) {
+    static inline void proto_rt_ignore_sigpipe(void) {
+    #ifdef SIGPIPE
+        (void)signal(SIGPIPE, SIG_IGN);
+    #endif
+    }
+    static inline int proto_rt_write_all(int fd, const void *buf, size_t n, intptr_t *out_n) {
         const uint8_t *p = (const uint8_t *)buf;
         size_t total = 0;
         while (total < n) {
@@ -278,18 +369,20 @@ fn snapshot_emitted_c_for_m1_sum_program() {
             } else if (w < 0 && errno == EINTR) {
                 continue;
             } else {
+                int err = errno;
                 if (out_n != NULL) { *out_n = (intptr_t)total; }
-                return false;
+                return err == EPIPE ? 2 : 1;
             }
         }
         if (out_n != NULL) { *out_n = (intptr_t)total; }
-        return true;
+        return 0;
     }
 
     typedef struct { char data[1024]; } proto_rt_io_buf;
 
     typedef struct {
         bool to_fd;
+        bool is_print;
         int fd;
         char *sbuf;
         size_t slen;
@@ -307,16 +400,28 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         const char *trap_file;
         int32_t trap_line;
     } proto_rt_fmt_writer;
+    static inline _Noreturn void proto_rt_die_sigpipe(void) {
+    #ifdef SIGPIPE
+        (void)signal(SIGPIPE, SIG_DFL);
+        (void)raise(SIGPIPE);
+    #endif
+        _exit(141);
+    }
     static inline void proto_rt_fmt_flush(proto_rt_fmt_writer *w) {
         if (!w->to_fd || w->err != 0 || w->slen == 0) { return; }
         intptr_t wrote = 0;
-        if (!proto_rt_write_all(w->fd, w->sbuf, w->slen, &wrote)) { w->err = 1; }
+        int rc = proto_rt_write_all(w->fd, w->sbuf, w->slen, &wrote);
+        if (rc != 0) {
+            if (w->is_print && rc == 2) { proto_rt_die_sigpipe(); }
+            w->err = rc;
+        }
         w->written += wrote;
         w->slen = 0;
     }
     static inline proto_rt_fmt_writer proto_rt_fmt_writer_stdout(char *sbuf, size_t scap) {
         proto_rt_fmt_writer w = {0};
         w.to_fd = true;
+        w.is_print = true;
         w.fd = 1;
         w.sbuf = sbuf;
         w.scap = scap;
@@ -345,7 +450,11 @@ fn snapshot_emitted_c_for_m1_sum_program() {
                 }
             }
             intptr_t wrote = 0;
-            if (!proto_rt_write_all(w->fd, s, n, &wrote)) { w->err = 1; }
+            int rc = proto_rt_write_all(w->fd, s, n, &wrote);
+            if (rc != 0) {
+                if (w->is_print && rc == 2) { proto_rt_die_sigpipe(); }
+                w->err = rc;
+            }
             w->written += wrote;
             return;
         }
@@ -378,9 +487,9 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         if (_t1) { goto bb2; } else { goto bb4; }
     bb2:
     #line 4 "sum.pk"
-        v_total_0 = proto_rt_check_add_int(v_total_0, v_i_1, "sum.pk", 4);
+        v_total_0 = proto_rt_check_add_int(v_total_0, v_i_1, "sum.pk", 4, 0);
     #line 3 "sum.pk"
-        v_i_1 = proto_rt_check_add_int(v_i_1, 1, "sum.pk", 3);
+        v_i_1 = proto_rt_check_add_int(v_i_1, 1, "sum.pk", 3, 0);
         goto bb1;
     bb4:
     #line 6 "sum.pk"
@@ -397,6 +506,7 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     }
 
     int main(void) {
+        proto_rt_ignore_sigpipe();
         proto_fn_main();
         return 0;
     }

@@ -234,6 +234,10 @@ impl<'a> Lexer<'a> {
             self.lex_string(false);
             return;
         }
+        if b == b'`' {
+            self.lex_raw_string();
+            return;
+        }
         if b == b'\'' {
             self.lex_char();
             return;
@@ -256,8 +260,12 @@ impl<'a> Lexer<'a> {
                 if self.has_more_code_on_line() {
                     self.errors
                         .push(err.with_fix("put each statement on its own line"));
+                    if !matches!(self.delims.last(), Some(Delim::Paren | Delim::Bracket)) {
+                        self.push(TokenKind::Newline, start);
+                    }
                 } else {
-                    self.errors.push(err.with_code_fix(semi_span, ""));
+                    self.errors
+                        .push(err.with_safe_fix(semi_span, "", "removed `;`"));
                 }
             }
             b'?' => self.push(TokenKind::Question, start),

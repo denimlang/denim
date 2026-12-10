@@ -1,4 +1,4 @@
-//! Safe C11 abstract syntax tree (plan.md §4.1).
+//! Safe C11 abstract syntax tree.
 //!
 //! By construction, this AST has no nodes for raw signed arithmetic, unchecked shifts,
 //! unchecked array indexing, or arbitrary pointer casts.
@@ -52,13 +52,15 @@ pub enum StdRuntimeHelper {
     StreamClose,
     StreamDrop,
     OsVar,
+    OsVars,
+    OsExit,
     FsRead,
     FsWrite,
     FsList,
     ProcRun,
-    FakeDiskAdd,
-    FakeDiskFs,
-    FakeDiskDrop,
+    SimDiskAdd,
+    SimDiskFs,
+    SimDiskDrop,
     MemHeap,
     MemArena,
     MemArenaAlloc,
@@ -100,6 +102,7 @@ pub enum RuntimeHelper {
     CheckSlice,
     CheckAssert,
     CheckBorrowDistinct,
+    SignedRem(IntKind),
 }
 
 /// A C11 `typedef struct { ... } Name;` or `struct Name { ... };` declaration.
@@ -211,7 +214,7 @@ pub enum CStmt {
         rhs: CExpr,
     },
     /// Runtime trap check lowered directly from `MirStmt::Check`.
-    Check(Box<CCheck>),
+    Check(Box<CCheck>, u32),
     Expr(CExpr),
     Goto(String),
     IfGoto {
@@ -236,12 +239,14 @@ pub enum CStmt {
     Trap {
         file: String,
         line: u32,
+        check_id: u32,
         message: String,
     },
     /// Formatted runtime trap (used for interpolated `panic("...{x}...")`).
     TrapFmt {
         file: String,
         line: u32,
+        check_id: u32,
         fmt_parts: Vec<CFmtPart>,
         args: Vec<CExpr>,
     },
@@ -333,8 +338,12 @@ pub enum CCheck {
         line: u32,
     },
     BorrowDistinct {
-        lhs: CExpr,
-        rhs: CExpr,
+        a_lo: CExpr,
+        a_hi: CExpr,
+        a_incl: bool,
+        b_lo: CExpr,
+        b_hi: CExpr,
+        b_incl: bool,
         file: String,
         line: u32,
     },

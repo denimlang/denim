@@ -1,6 +1,5 @@
-// spec: CHK-01, EXP-03
-// trap: 58_trap_signed_neg_min.pk:5
-// trap-contains: overflows 
+// trap: 58_trap_signed_neg_min.pk:4
+// trap-contains: overflows
 fn neg_i32(a: i32) -> i32 {
     return -a
 }

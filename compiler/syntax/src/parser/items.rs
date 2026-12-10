@@ -122,7 +122,7 @@ impl Parser<'_> {
         let start = vis_span.map_or(kw.start, |s| s.start);
         let name = self.expect_ident("a type name after `type`")?;
         self.expect(&TokenKind::Eq, "`=` after type name")?;
-        // Contextual `distinct` right after `type Name =` (`LEX-03`, `TYP-19`).
+        // Contextual `distinct` right after `type Name =`.
         let is_distinct = matches!(self.peek_kind(), TokenKind::Ident(s) if s == "distinct")
             && !matches!(self.peek_kind_at(1), TokenKind::Dot);
         if is_distinct {

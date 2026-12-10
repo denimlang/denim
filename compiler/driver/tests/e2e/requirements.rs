@@ -51,7 +51,7 @@ fn assert_san_traps(dir: &Path, name: &str, code: &str, expected_trap: &str) -> 
     fs::write(&src, code).expect("write test src");
     let (san_bin, build_out) = compile_with_sanitizers(&src, dir, name);
     let out = Command::new(&san_bin).output().expect("run san binary");
-    assert_eq!(out.status.code(), Some(1), "expected trap for {name}");
+    assert_eq!(out.status.code(), Some(70), "expected trap for {name}");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         err.contains(expected_trap) && !err.contains("AddressSanitizer"),
@@ -60,7 +60,6 @@ fn assert_san_traps(dir: &Path, name: &str, code: &str, expected_trap: &str) -> 
     build_out
 }
 
-// spec: CNT-04, CNT-02, CHK-09
 #[test]
 #[allow(clippy::too_many_lines)]
 fn f1_function_value_closure_and_struct_field_enforce_requirements() {
@@ -179,11 +178,8 @@ fn main() {
         elem_err.contains("rule failed: elem in 0..=15 (elem = 20)"),
         "unexpected elem rule trap:\n{elem_err}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-04, CHK-09
 #[test]
 fn f2_cross_package_pub_fn_value_and_recursion_enforce_requirements() {
     let dir = temp_dir("f2");
@@ -191,15 +187,15 @@ fn f2_cross_package_pub_fn_value_and_recursion_enforce_requirements() {
     // 1. Cross-package `pub fn` taken directly as `helper.get` and returned as a function value.
     let helper_dir = dir.join("helper");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&helper_dir).expect("mkdir helper");
-    fs::create_dir_all(&app_dir).expect("mkdir app");
+    fs::create_dir_all(helper_dir.join("src")).expect("mkdir helper/src");
+    fs::create_dir_all(app_dir.join("src")).expect("mkdir app/src");
     fs::write(
         helper_dir.join("package.toml"),
         "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
     )
     .expect("write helper manifest");
     fs::write(
-        helper_dir.join("lib.pk"),
+        helper_dir.join("src/lib.pk"),
         "\
 pub fn get(xs: []int, i: int) -> int {
     assert(i >= 0 && i < xs.len)
@@ -229,7 +225,7 @@ pub fn make_getter() -> fn([]int, int) -> int {
         ),
     ] {
         fs::write(
-            app_dir.join("main.pk"),
+            app_dir.join("src/main.pk"),
             format!("use helper\n\nfn main() {{\n    {main_body}\n}}\n"),
         )
         .expect("write app/main.pk");
@@ -273,11 +269,8 @@ fn main() {
         rec_err.contains("requirement failed: i >= 0 (i = -8)"),
         "expected recursive requirement trap, got:\n{rec_err}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-06, CHK-09
 #[test]
 fn f6_broken_struct_never_reads_oob_and_checks_at_every_boundary() {
     let dir = temp_dir("f6-win");
@@ -384,11 +377,8 @@ fn main() {
 ",
         "trap: rule failed: n in 0..=3",
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-06, CHK-09
 #[test]
 #[allow(clippy::too_many_lines)]
 fn f6_range_shift_bag_push_and_list_ref_immediate_writes() {
@@ -464,7 +454,7 @@ fn main() {
         .arg("break")
         .output()
         .expect("run range_bag bad");
-    assert_eq!(bad.status.code(), Some(1));
+    assert_eq!(bad.status.code(), Some(70));
     assert!(String::from_utf8_lossy(&bad.stderr).contains("trap: rule failed: count == items.len"));
 
     // 2. Writing into a list element or `ref` traps immediately naming the rule.
@@ -500,11 +490,8 @@ fn main() {
 ",
         "trap: rule failed: n in 0..=3",
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-06, CHK-09
 #[test]
 fn f7_loop_prescan_catches_nested_writes_and_traps_at_second_peek() {
     let dir = temp_dir("f7-loop");
@@ -539,10 +526,8 @@ fn maybe() -> Option[int] { return None }
         );
         assert_san_traps(&dir, name, &code, "trap: rule failed: n in 0..=3");
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-06, STM-09, CHK-09
 #[test]
 fn f8_with_mut_container_writes_compile_and_trap_through_alias() {
     let dir = temp_dir("f8-with-mut");
@@ -617,6 +602,4 @@ fn main() {
 ",
         "trap: rule failed: n in 0..=3",
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }

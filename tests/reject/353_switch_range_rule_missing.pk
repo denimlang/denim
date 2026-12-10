@@ -1,0 +1,14 @@
+// error-line: 7
+// error-contains: missing `90..=100`
+
+type Percent = int in 0..=100
+
+fn incomplete(p: Percent) -> string {
+    return switch p {
+        case 0..=89: "low"
+    }
+}
+
+fn main() {
+    print("{incomplete(Percent(10))}")
+}

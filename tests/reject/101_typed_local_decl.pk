@@ -1,5 +1,4 @@
-// spec: STM-01
-// error-line: 5
+// error-line: 4
 // error-contains: local variables do not take a type
 fn main() {
     o: Option[int] = Some(9)

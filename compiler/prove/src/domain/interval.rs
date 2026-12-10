@@ -284,6 +284,9 @@ impl Interval {
     /// Truncating remainder `self % rhs` (sign follows `self`, assuming `rhs != 0`).
     #[must_use]
     pub fn rem_trunc(self, rhs: Self) -> Self {
+        if rhs.as_exact() == Some(-1) {
+            return Self::exact(0);
+        }
         if self.lo.is_some_and(|a| a >= 0) && rhs.lo.is_some_and(|b| b >= 1) {
             let b_hi_minus_1 = rhs.hi.and_then(|b| b.checked_sub(1));
             let hi = match (b_hi_minus_1, self.hi) {

@@ -1,4 +1,4 @@
-//! Semantic diagnostics rendered with `proto-syntax`'s CNT-10 formatter.
+//! Semantic diagnostics rendered with `proto-syntax`'s diagnostic formatter.
 
 use std::fmt;
 
@@ -6,7 +6,7 @@ use proto_syntax::{DiagnosticKind, Fix, FixTarget, NoteTag, Span, SyntaxError, T
 
 /// A name-resolution or type-checking diagnostic with source span, tagged notes, hint, and code fix.
 ///
-/// Only two kinds exist (`contracts.md` CNT-10): [`DiagnosticKind::Error`] and [`DiagnosticKind::Hint`].
+/// Only two kinds exist: [`DiagnosticKind::Error`] and [`DiagnosticKind::Hint`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemaError {
     pub kind: DiagnosticKind,
@@ -74,7 +74,7 @@ impl SemaError {
         self
     }
 
-    /// Appends a `known:` fact line (`contracts.md` §5).
+    /// Appends a `known:` fact line.
     #[must_use]
     pub fn with_known(mut self, known: impl Into<String>) -> Self {
         self.notes.push(TaggedNote {
@@ -84,7 +84,7 @@ impl SemaError {
         self
     }
 
-    /// Appends a `missing:` fact line (`contracts.md` §5).
+    /// Appends a `missing:` fact line.
     #[must_use]
     pub fn with_missing(mut self, missing: impl Into<String>) -> Self {
         self.notes.push(TaggedNote {
@@ -205,13 +205,13 @@ impl fmt::Display for SemaError {
 
 impl std::error::Error for SemaError {}
 
-/// Renders a single semantic error in full CNT-10 layout.
+/// Renders a single semantic error in full frame layout.
 #[must_use]
 pub fn render_error(file_name: &str, source: &str, error: &SemaError) -> String {
     render_errors(file_name, source, std::slice::from_ref(error))
 }
 
-/// Renders all semantic errors in source order in full CNT-10 layout.
+/// Renders all semantic errors in source order in full frame layout.
 #[must_use]
 pub fn render_errors(file_name: &str, source: &str, errors: &[SemaError]) -> String {
     let syntax_errors: Vec<SyntaxError> = errors.iter().map(SemaError::to_syntax_error).collect();

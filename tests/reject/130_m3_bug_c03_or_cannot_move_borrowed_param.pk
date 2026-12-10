@@ -1,5 +1,4 @@
-// spec: TYP-18
-// error-line: 5
+// error-line: 4
 // error-contains: cannot move out of borrowed parameter `opt`
 fn steal(opt: Option[[..]int]) -> [..]int {
     return opt or [..]int{}

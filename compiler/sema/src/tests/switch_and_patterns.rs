@@ -1,4 +1,4 @@
-//! Semantic tests for `switch`/`case` nested patterns, duplicate/unreachable arms, unused bindings, and `STM-14` ranges.
+//! Semantic tests for `switch`/`case` nested patterns, duplicate/unreachable arms, unused bindings, and range patterns.
 
 use super::{check, check_ok, check_single_error, check_single_hint};
 
@@ -247,7 +247,7 @@ use std.mem
 enum E { Msg(s: string) }
 fn f(r: Result[int, E]) -> Result[int, E] {
     arena := mem.Arena.new(64)
-    with Alloc(arena) {
+    with Alloc = arena {
         n := r or e { return Err(e).clone_in(mem.heap) }
         return Ok(n)
     }
@@ -315,7 +315,6 @@ fn main() {
     );
 }
 
-// spec: STM-14
 #[test]
 fn checks_stm14_switch_constants_ranges_and_strings() {
     // Exhaustive u8 without default

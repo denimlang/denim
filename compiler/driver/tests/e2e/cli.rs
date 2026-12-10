@@ -1,12 +1,10 @@
 //! Command-line surface: `check`/`build`/`run` flags, help, `fmt`, `--emit-c`, run caching, spec-tag lookup.
 
-use crate::common;
 use crate::common::{clang_available, temp_dir};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-// spec: CNT-10, CHK-11
 #[test]
 fn proto_check_build_and_report_commands() {
     if !clang_available() {
@@ -14,8 +12,7 @@ fn proto_check_build_and_report_commands() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("proto-driver-cli-{}", std::process::id()));
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = temp_dir("driver-cli");
     let src_path = dir.join("sample.pk");
     let bin_path = dir.join("sample_bin");
     let src = "\
@@ -80,7 +77,7 @@ fn main() {
     assert!(exec_out.status.success());
     assert_eq!(String::from_utf8_lossy(&exec_out.stdout), "20 2\n");
 
-    // 3. `proto report` lists unproved checks in the CNT-10 layout.
+    // 3. `proto report` lists unproved checks in the diagnostic frame layout.
     let report_out = crate::common::proto_cmd()
         .arg("report")
         .arg(&src_path)
@@ -104,37 +101,40 @@ fn main() {
         !report_stdout.contains("sample.pk:8"),
         "proved check on line 8 should not appear in report:\n{report_stdout}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn m5a_help_lists_only_built_commands_and_unknown_rejects_unbuilt() {
-    common::install_e2e_spec_tag_panic_hook();
     let out = crate::common::proto_cmd()
         .arg("--help")
         .output()
         .expect("proto --help");
     assert!(out.status.success(), "expected --help to succeed");
     let help = String::from_utf8_lossy(&out.stdout);
-    for cmd in ["build", "run", "test", "check", "report", "fmt", "fix"] {
+    for cmd in [
+        "new", "build", "run", "test", "check", "report", "fmt", "fix",
+    ] {
         assert!(
             help.contains(&format!("  {cmd} ")),
             "expected built command `{cmd}` in --help:\n{help}"
         );
     }
     assert!(
-        help.contains("--emit-c"),
-        "expected `--emit-c` in --help:\n{help}"
+        help.contains("Write and run") && help.contains("Check and prove"),
+        "expected task-grouped overview in --help:\n{help}"
     );
-    for unbuilt in ["  new ", "  add ", "--sim"] {
+    assert!(
+        help.contains("proto update") && help.contains("proto version"),
+        "expected update/version in --help:\n{help}"
+    );
+    for unbuilt in ["  add ", "--sim", "--emit-c"] {
         assert!(
             !help.contains(unbuilt),
-            "unexpected unbuilt item `{unbuilt}` in --help:\n{help}"
+            "unexpected item `{unbuilt}` on overview --help:\n{help}"
         );
     }
 
-    for removed in ["new", "add"] {
+    for removed in ["add", "remove"] {
         let bad = crate::common::proto_cmd()
             .arg(removed)
             .output()
@@ -200,8 +200,6 @@ fn m5a_build_emit_c_writes_c_file_and_builds_runnable_binary() {
         String::from_utf8_lossy(&missing_arg.stderr)
             .contains("missing output path after `--emit-c`")
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -285,8 +283,6 @@ test "compute sum" {
             .expect("proto build unknown flag");
         assert!(!rejected.status.success(), "expected `{flag}` rejected");
     }
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -351,8 +347,6 @@ fn main() {
         trap_err.contains("rule failed: hi >= lo (lo = 3, hi = 1)"),
         "unexpected trap:\n{trap_err}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -400,9 +394,24 @@ fn main() {
     );
     assert_eq!(String::from_utf8_lossy(&fwd.stdout), "--help\n");
 
-    // 3. Every subcommand supports `--help` and `-h`, printing its usage and exiting 0.
-    for cmd in ["build", "run", "test", "check", "report", "fmt", "fix"] {
+    // 3. Every subcommand supports `--help`, `-h`, and `proto help <cmd>` with identical output.
+    for cmd in [
+        "new", "build", "run", "test", "check", "report", "fmt", "fix", "update", "version",
+    ] {
+        let via_help = crate::common::proto_cmd()
+            .args(["help", cmd])
+            .output()
+            .expect("proto help <cmd>");
+        assert!(via_help.status.success());
+        let help_stdout = String::from_utf8_lossy(&via_help.stdout).into_owned();
+        assert!(
+            help_stdout.contains(&format!("proto {cmd}")),
+            "expected usage for `proto help {cmd}`, got:\n{help_stdout}"
+        );
         for flag in ["--help", "-h"] {
+            if cmd == "version" {
+                continue;
+            }
             let out = crate::common::proto_cmd()
                 .args([cmd, flag])
                 .output()
@@ -414,9 +423,9 @@ fn main() {
                 "`proto {cmd} {flag}` failed (code {:?}):\nstdout: {stdout}\nstderr: {stderr}",
                 out.status.code()
             );
-            assert!(
-                stdout.contains(&format!("usage: proto {cmd}")),
-                "expected usage for `proto {cmd} {flag}`, got:\n{stdout}"
+            assert_eq!(
+                stdout, help_stdout,
+                "`proto {cmd} {flag}` must match `proto help {cmd}`"
             );
             assert!(
                 !stderr.contains("unknown flag"),
@@ -424,16 +433,11 @@ fn main() {
             );
         }
     }
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: EXP-15
 #[test]
 fn proto_fmt_exp15_commas_preserves_layout_and_is_idempotent() {
-    common::install_e2e_spec_tag_panic_hook();
-    let dir = std::env::temp_dir().join(format!("proto-driver-fmt-{}", std::process::id()));
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = temp_dir("driver-fmt");
 
     let path = dir.join("fmt_demo.pk");
     let before = "\
@@ -542,8 +546,6 @@ fn main() {
     assert!(second.status.success());
     let after_second = fs::read_to_string(&path).expect("read second formatted file");
     assert_eq!(after_second, after_first);
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -553,7 +555,7 @@ fn proto_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("proto-driver-run-cache-{}", std::process::id()));
+    let dir = temp_dir("driver-run-cache");
     let cache_dir = dir.join("cache");
     let empty_bin_dir = dir.join("no_clang_path");
     fs::create_dir_all(&cache_dir).expect("create cache dir");
@@ -633,17 +635,11 @@ fn proto_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
             "cache must keep at most one binary per source file after edit `{tag}`"
         );
     }
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10, EXP-09, CAP-07
 #[test]
 fn cli_short_flag_renders_diff_form_for_check_build_and_run() {
-    common::install_e2e_spec_tag_panic_hook();
-    let dir = std::env::temp_dir().join(format!("proto-driver-short-flag-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = temp_dir("driver-short-flag");
 
     let src_path = dir.join("bad.pk");
     let src = "\
@@ -694,54 +690,6 @@ bad.pk:6:9: `inc` changes its argument `x`, so mark it `mut` here (parameter dec
             && env_stderr.contains("`main` takes no parameters"),
         "expected Env removal errors:\n{env_stderr}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn e2e_spec_tag_lookup_and_failure_format() {
-    let sample = concat!(
-        "// spec: CNT-06, CHK-09\n",
-        "#[test]\n",
-        "fn tagged_case() {}\n",
-        "\n",
-        "// spec: EXP-15\n",
-        "#[cfg(unix)]\n",
-        "#[test]\n",
-        "fn tagged_with_attr() {}\n",
-        "\n",
-        "#[test]\n",
-        "fn untagged_case() {}\n",
-    );
-    let tags = common::spec_tags_for_test(sample, "tagged_case");
-    assert_eq!(tags, vec!["CNT-06", "CHK-09"]);
-    assert_eq!(
-        common::format_spec_tag_failure(&tags).as_deref(),
-        Some("fails CNT-06, CHK-09")
-    );
-
-    let attr_tags = common::spec_tags_for_test(sample, "tagged_with_attr");
-    assert_eq!(attr_tags, vec!["EXP-15"]);
-    assert_eq!(
-        common::format_spec_tag_failure(&attr_tags).as_deref(),
-        Some("fails EXP-15")
-    );
-
-    let none_tags = common::spec_tags_for_test(sample, "untagged_case");
-    assert!(none_tags.is_empty());
-    assert_eq!(common::format_spec_tag_failure(&none_tags), None);
-
-    let self_src = fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e/cli.rs"),
-    )
-    .expect("read cli.rs");
-    assert_eq!(
-        common::spec_tags_for_test(
-            &self_src,
-            "proto_fmt_exp15_commas_preserves_layout_and_is_idempotent"
-        ),
-        vec!["EXP-15"]
-    );
 }
 
 fn run_proto_with_stdin(dir: &Path, args: &[&str], stdin_text: &str) -> std::process::Output {
@@ -765,7 +713,6 @@ fn run_proto_with_stdin(dir: &Path, args: &[&str], stdin_text: &str) -> std::pro
     child.wait_with_output().expect("wait proto")
 }
 
-// spec: CNT-10
 #[test]
 fn s1_check_json_error_with_fix_and_utf8_byte_cols_snapshot() {
     let dir = temp_dir("s1_json_err_fix");
@@ -823,7 +770,7 @@ fn main() {
       ],
       "checks": [],
       "outline": [
-        {"file": "err_fix.pk", "name": "main", "kind": "fn", "line": 1, "col": 1, "end_line": 6}
+        {"file": "err_fix.pk", "name": "main", "kind": "fn", "line": 1, "col": 1, "end_line": 6, "signature": "fn main()"}
       ]
     }
     "#);
@@ -843,8 +790,6 @@ fn main() {
         ),
         "expected 1-based UTF-8 byte columns (10..14), got:\n{utf8_json}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 const S1_RICH_SRC: &str = "\
@@ -857,7 +802,7 @@ impl Counter {
 }
 pub fn check_later(x: int) -> int {
     y := x
-    assert(y >= 0)
+    assert(x >= 0)
     return y
 }
 fn get_unchecked(a: []int, idx: int) -> int {
@@ -876,7 +821,122 @@ test \"smoke\" {
 }
 ";
 
-// spec: CNT-10, CNT-04
+const S1_RICH_EXPECTED_JSON: &str = r#"{
+  "version": 1,
+  "file": "rich.pk",
+  "diagnostics": [
+    {
+      "severity": "hint",
+      "file": "rich.pk",
+      "line": 2,
+      "col": 6,
+      "end_line": 2,
+      "end_col": 11,
+      "message": "unused type `Small`",
+      "context": null,
+      "labels": [],
+      "fixes": [],
+      "known": [],
+      "missing": null,
+      "hint": null
+    },
+    {
+      "severity": "hint",
+      "file": "rich.pk",
+      "line": 3,
+      "col": 6,
+      "end_line": 3,
+      "end_col": 10,
+      "message": "unused enum `Mode`",
+      "context": null,
+      "labels": [],
+      "fixes": [],
+      "known": [],
+      "missing": null,
+      "hint": null
+    },
+    {
+      "severity": "hint",
+      "file": "rich.pk",
+      "line": 4,
+      "col": 8,
+      "end_line": 4,
+      "end_col": 15,
+      "message": "unused struct `Counter`",
+      "context": null,
+      "labels": [],
+      "fixes": [],
+      "known": [],
+      "missing": null,
+      "hint": null
+    },
+    {
+      "severity": "hint",
+      "file": "rich.pk",
+      "line": 10,
+      "col": 5,
+      "end_line": 10,
+      "end_col": 19,
+      "message": "this `assert` is below the top of the `pub fn`, so callers will not check it",
+      "context": null,
+      "labels": [],
+      "fixes": [],
+      "known": [],
+      "missing": null,
+      "hint": "move it to the top of the function to make it a caller requirement"
+    }
+  ],
+  "checks": [
+    {
+      "file": "rich.pk",
+      "line": 10,
+      "col": 5,
+      "kind": "assert",
+      "proved": false,
+      "known": ["x == y (line 9)"],
+      "missing": null
+    },
+    {
+      "file": "rich.pk",
+      "line": 14,
+      "col": 12,
+      "kind": "bounds",
+      "proved": false,
+      "known": ["a.len >= 0"],
+      "missing": "idx >= 0, and idx < a.len"
+    },
+    {
+      "file": "rich.pk",
+      "line": 19,
+      "col": 5,
+      "kind": "overflow",
+      "proved": true,
+      "known": [],
+      "missing": null
+    },
+    {
+      "file": "rich.pk",
+      "line": 20,
+      "col": 14,
+      "kind": "bounds",
+      "proved": true,
+      "known": [],
+      "missing": null
+    }
+  ],
+  "outline": [
+    {"file": "rich.pk", "name": "LIMIT", "kind": "const", "line": 1, "col": 1, "end_line": 1, "signature": "const LIMIT = 10"},
+    {"file": "rich.pk", "name": "Small", "kind": "type", "line": 2, "col": 1, "end_line": 2, "signature": "type Small = int in 0..=10"},
+    {"file": "rich.pk", "name": "Mode", "kind": "enum", "line": 3, "col": 1, "end_line": 3, "signature": "enum Mode"},
+    {"file": "rich.pk", "name": "Counter", "kind": "struct", "line": 4, "col": 1, "end_line": 4, "signature": "struct Counter"},
+    {"file": "rich.pk", "name": "Counter.inc", "kind": "method", "line": 6, "col": 5, "end_line": 6, "signature": "pub fn inc(mut self)"},
+    {"file": "rich.pk", "name": "check_later", "kind": "fn", "line": 8, "col": 1, "end_line": 12, "signature": "pub fn check_later(x: int) -> int"},
+    {"file": "rich.pk", "name": "get_unchecked", "kind": "fn", "line": 13, "col": 1, "end_line": 15, "signature": "fn get_unchecked(a: []int, idx: int) -> int"},
+    {"file": "rich.pk", "name": "main", "kind": "fn", "line": 16, "col": 1, "end_line": 23, "signature": "fn main()"},
+    {"file": "rich.pk", "name": "smoke", "kind": "test", "line": 24, "col": 1, "end_line": 26, "signature": "test \"smoke\""}
+  ]
+}"#;
+
 #[test]
 fn s1_check_json_hint_unproved_check_and_outline_snapshot() {
     let dir = temp_dir("s1_json_rich");
@@ -900,83 +960,9 @@ fn s1_check_json_hint_unproved_check_and_outline_snapshot() {
         String::from_utf8_lossy(&out.stderr)
     );
     let json = String::from_utf8_lossy(&out.stdout);
-    insta::assert_snapshot!(json, @r#"
-    {
-      "version": 1,
-      "file": "rich.pk",
-      "diagnostics": [
-        {
-          "severity": "hint",
-          "file": "rich.pk",
-          "line": 10,
-          "col": 5,
-          "end_line": 10,
-          "end_col": 19,
-          "message": "this `assert` is below the top of the `pub fn`, so callers will not check it",
-          "context": null,
-          "labels": [],
-          "fixes": [],
-          "known": [],
-          "missing": null,
-          "hint": "move it to the top of the function to make it a caller requirement"
-        }
-      ],
-      "checks": [
-        {
-          "file": "rich.pk",
-          "line": 10,
-          "col": 5,
-          "kind": "assert",
-          "proved": false,
-          "known": ["y == x (line 9)"],
-          "missing": null
-        },
-        {
-          "file": "rich.pk",
-          "line": 14,
-          "col": 12,
-          "kind": "bounds",
-          "proved": false,
-          "known": ["a.len >= 0"],
-          "missing": "idx >= 0, and idx < a.len"
-        },
-        {
-          "file": "rich.pk",
-          "line": 19,
-          "col": 5,
-          "kind": "overflow",
-          "proved": true,
-          "known": [],
-          "missing": null
-        },
-        {
-          "file": "rich.pk",
-          "line": 20,
-          "col": 14,
-          "kind": "bounds",
-          "proved": true,
-          "known": [],
-          "missing": null
-        }
-      ],
-      "outline": [
-        {"file": "rich.pk", "name": "LIMIT", "kind": "const", "line": 1, "col": 1, "end_line": 1},
-        {"file": "rich.pk", "name": "Small", "kind": "type", "line": 2, "col": 1, "end_line": 2},
-        {"file": "rich.pk", "name": "Mode", "kind": "enum", "line": 3, "col": 1, "end_line": 3},
-        {"file": "rich.pk", "name": "Counter", "kind": "struct", "line": 4, "col": 1, "end_line": 4},
-        {"file": "rich.pk", "name": "Counter.inc", "kind": "method", "line": 6, "col": 5, "end_line": 6},
-        {"file": "rich.pk", "name": "check_later", "kind": "fn", "line": 8, "col": 1, "end_line": 12},
-        {"file": "rich.pk", "name": "get_unchecked", "kind": "fn", "line": 13, "col": 1, "end_line": 15},
-        {"file": "rich.pk", "name": "main", "kind": "fn", "line": 16, "col": 1, "end_line": 23},
-        {"file": "rich.pk", "name": "smoke", "kind": "test", "line": 24, "col": 1, "end_line": 26}
-      ]
-    }
-    "#);
-
-    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(json.trim_end(), S1_RICH_EXPECTED_JSON);
 }
 
-// spec: CNT-10, EXP-15
 #[test]
 fn s1_check_stdin_unsaved_standalone_and_package_and_fmt_stdin() {
     let dir = temp_dir("s1_stdin_and_fmt");
@@ -1010,42 +996,43 @@ fn s1_check_stdin_unsaved_standalone_and_package_and_fmt_stdin() {
         }
       ],
       "outline": [
-        {"file": "draft.pk", "name": "add", "kind": "fn", "line": 1, "col": 1, "end_line": 3},
-        {"file": "draft.pk", "name": "main", "kind": "fn", "line": 5, "col": 1, "end_line": 7}
+        {"file": "draft.pk", "name": "add", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn add(a: int, b: int) -> int"},
+        {"file": "draft.pk", "name": "main", "kind": "fn", "line": 5, "col": 1, "end_line": 7, "signature": "fn main()"}
       ]
     }
     "#);
 
-    // 2. `--stdin` inside a package folder still resolves sibling package files and does not write package.lock.
+    // 2. `--stdin` inside a package `src/` still resolves sibling package files and does not write package.lock.
     let pkg_dir = dir.join("mypkg");
-    fs::create_dir_all(&pkg_dir).expect("mkdir mypkg");
+    fs::create_dir_all(pkg_dir.join("src")).expect("mkdir mypkg/src");
     fs::write(
         pkg_dir.join("package.toml"),
         "[package]\nname = \"mypkg\"\nversion = \"0.1.0\"\n",
     )
     .expect("write package.toml");
     fs::write(
-        pkg_dir.join("helper.pk"),
+        pkg_dir.join("src/helper.pk"),
         "fn secret() -> int {\n    return 42\n}\n",
     )
-    .expect("write helper.pk");
-    fs::write(pkg_dir.join("main.pk"), "fn main() { bad_symbol }\n").expect("write broken main.pk");
+    .expect("write src/helper.pk");
+    fs::write(pkg_dir.join("src/main.pk"), "fn main() { bad_symbol }\n")
+        .expect("write broken src/main.pk");
 
     let pkg_stdin = "fn main() {\n    print(\"{secret()}\")\n}\n";
     let pkg_out = run_proto_with_stdin(
         &dir,
-        &["check", "--json", "--stdin", "mypkg/main.pk"],
+        &["check", "--json", "--stdin", "mypkg/src/main.pk"],
         pkg_stdin,
     );
     assert!(
         pkg_out.status.success(),
-        "expected package --stdin check to resolve helper.pk:\nstdout: {}\nstderr: {}",
+        "expected package --stdin check to resolve src/helper.pk:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&pkg_out.stdout),
         String::from_utf8_lossy(&pkg_out.stderr)
     );
     let pkg_json = String::from_utf8_lossy(&pkg_out.stdout);
     assert!(
-        pkg_json.contains("\"file\": \"mypkg/main.pk\""),
+        pkg_json.contains("\"file\": \"mypkg/src/main.pk\""),
         "{pkg_json}"
     );
     assert!(pkg_json.contains("\"diagnostics\": []"), "{pkg_json}");
@@ -1055,7 +1042,8 @@ fn s1_check_stdin_unsaved_standalone_and_package_and_fmt_stdin() {
     );
 
     // 3. `proto fmt --stdin` prints formatted source to stdout and rejects syntax errors.
-    let messy = "fn  main(){\n  x:=1+2\n  print(\"{x}\")\n}\n";
+    let messy = "\tfn  main(){\n        x:=1+2\n        print(  \"{x}\"  )\n}\n";
+    let expected_fmt = "fn main() {\n    x := 1 + 2\n    print(\"{x}\")\n}\n";
     let fmt_ok = run_proto_with_stdin(&dir, &["fmt", "--stdin"], messy);
     assert!(
         fmt_ok.status.success(),
@@ -1063,30 +1051,38 @@ fn s1_check_stdin_unsaved_standalone_and_package_and_fmt_stdin() {
         String::from_utf8_lossy(&fmt_ok.stderr)
     );
     let formatted = String::from_utf8_lossy(&fmt_ok.stdout);
-    assert_eq!(
-        formatted,
-        proto_syntax::format_source(messy).expect("format messy")
+    assert_eq!(formatted, expected_fmt);
+
+    // 4. `proto check --stdin` works with no dummy path argument.
+    let chk_stdin_only = run_proto_with_stdin(&dir, &["check", "--stdin"], expected_fmt);
+    assert!(
+        chk_stdin_only.status.success(),
+        "proto check --stdin (no path) failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&chk_stdin_only.stdout),
+        String::from_utf8_lossy(&chk_stdin_only.stderr)
     );
 
     let fmt_err = run_proto_with_stdin(&dir, &["fmt", "--stdin"], "fn main( {\n");
     assert_eq!(fmt_err.status.code(), Some(1));
     assert!(fmt_err.stdout.is_empty());
     assert!(String::from_utf8_lossy(&fmt_err.stderr).contains("<stdin>:1:"));
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10, CAP-03
 #[test]
 fn s4_check_json_dep_proc_refused_shows_dep_file_and_manifest_fix_snapshot() {
     let dir = temp_dir("s4_dep_proc_json");
     let app_dir = dir.join("app");
     let runner_dir = dir.join("runner");
-    fs::create_dir_all(&app_dir).expect("mkdir app");
-    fs::create_dir_all(&runner_dir).expect("mkdir runner");
+    fs::create_dir_all(app_dir.join("src")).expect("mkdir app/src");
+    fs::create_dir_all(runner_dir.join("src")).expect("mkdir runner/src");
 
     fs::write(
-        runner_dir.join("runner.pk"),
+        runner_dir.join("package.toml"),
+        "[package]\nname = \"runner\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write runner package.toml");
+    fs::write(
+        runner_dir.join("src/runner.pk"),
         "\
 use std.proc
 
@@ -1100,7 +1096,7 @@ pub fn ping() -> Result[proc.Output, proc.Error] {
 }
 ",
     )
-    .expect("write runner.pk");
+    .expect("write runner/src/runner.pk");
     fs::write(
         app_dir.join("package.toml"),
         "\
@@ -1114,7 +1110,7 @@ runner = { path = \"../runner\" }
     )
     .expect("write package.toml");
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "\
 use runner
 
@@ -1123,24 +1119,24 @@ fn main() {
 }
 ",
     )
-    .expect("write main.pk");
+    .expect("write app/src/main.pk");
 
     let out = crate::common::proto_cmd()
         .current_dir(&dir)
-        .args(["check", "--json", "app/main.pk"])
+        .args(["check", "--json", "app/src/main.pk"])
         .output()
-        .expect("proto check --json app/main.pk");
+        .expect("proto check --json app/src/main.pk");
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stderr.is_empty());
     let json = String::from_utf8_lossy(&out.stdout);
     insta::assert_snapshot!(json, @r#"
     {
       "version": 1,
-      "file": "app/main.pk",
+      "file": "app/src/main.pk",
       "diagnostics": [
         {
           "severity": "error",
-          "file": "runner/runner.pk",
+          "file": "runner/src/runner.pk",
           "line": 4,
           "col": 12,
           "end_line": 9,
@@ -1158,35 +1154,32 @@ fn main() {
       ],
       "checks": [],
       "outline": [
-        {"file": "app/main.pk", "name": "main", "kind": "fn", "line": 3, "col": 1, "end_line": 5}
+        {"file": "app/src/main.pk", "name": "main", "kind": "fn", "line": 3, "col": 1, "end_line": 5, "signature": "fn main()"}
       ]
     }
     "#);
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10, TYP-25
 #[test]
 fn s4_check_json_sibling_broken_via_stdin_and_folder_target_snapshots() {
     let dir = temp_dir("s4_sibling_and_folder");
     let pkg_dir = dir.join("app");
-    fs::create_dir_all(&pkg_dir).expect("mkdir app");
+    fs::create_dir_all(pkg_dir.join("src")).expect("mkdir app/src");
     fs::write(
         pkg_dir.join("package.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
     )
     .expect("write package.toml");
     fs::write(
-        pkg_dir.join("helper.pk"),
+        pkg_dir.join("src/helper.pk"),
         "fn helper() -> int {\n    return 1\n}\n",
     )
-    .expect("write helper.pk");
+    .expect("write src/helper.pk");
     fs::write(
-        pkg_dir.join("main.pk"),
+        pkg_dir.join("src/main.pk"),
         "fn main() {\n    print(\"{helper()}\")\n}\n",
     )
-    .expect("write main.pk");
+    .expect("write src/main.pk");
 
     // 1. Folder target: top-level `file` is the folder path; outline covers every file.
     let folder_out = crate::common::proto_cmd()
@@ -1203,17 +1196,17 @@ fn s4_check_json_sibling_broken_via_stdin_and_folder_target_snapshots() {
       "diagnostics": [],
       "checks": [],
       "outline": [
-        {"file": "app/helper.pk", "name": "helper", "kind": "fn", "line": 1, "col": 1, "end_line": 3},
-        {"file": "app/main.pk", "name": "main", "kind": "fn", "line": 1, "col": 1, "end_line": 3}
+        {"file": "app/src/helper.pk", "name": "helper", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn helper() -> int"},
+        {"file": "app/src/main.pk", "name": "main", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn main()"}
       ]
     }
     "#);
 
-    // 2. Sibling file broken when checking app/helper.pk via --stdin: diagnostic points at app/main.pk.
+    // 2. Sibling file broken when checking app/src/helper.pk via --stdin: diagnostic points at app/src/main.pk.
     let broken_helper = "fn helper(x: int) -> int {\n    return x\n}\n";
     let stdin_out = run_proto_with_stdin(
         &dir,
-        &["check", "--json", "--stdin", "app/helper.pk"],
+        &["check", "--json", "--stdin", "app/src/helper.pk"],
         broken_helper,
     );
     assert_eq!(stdin_out.status.code(), Some(1));
@@ -1221,11 +1214,11 @@ fn s4_check_json_sibling_broken_via_stdin_and_folder_target_snapshots() {
     insta::assert_snapshot!(stdin_json, @r#"
     {
       "version": 1,
-      "file": "app/helper.pk",
+      "file": "app/src/helper.pk",
       "diagnostics": [
         {
           "severity": "error",
-          "file": "app/main.pk",
+          "file": "app/src/main.pk",
           "line": 2,
           "col": 13,
           "end_line": 2,
@@ -1241,16 +1234,13 @@ fn s4_check_json_sibling_broken_via_stdin_and_folder_target_snapshots() {
       ],
       "checks": [],
       "outline": [
-        {"file": "app/helper.pk", "name": "helper", "kind": "fn", "line": 1, "col": 1, "end_line": 3},
-        {"file": "app/main.pk", "name": "main", "kind": "fn", "line": 1, "col": 1, "end_line": 3}
+        {"file": "app/src/helper.pk", "name": "helper", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn helper(x: int) -> int"},
+        {"file": "app/src/main.pk", "name": "main", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn main()"}
       ]
     }
     "#);
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10
 #[test]
 fn s4_check_json_unused_use_delete_fix_snapshot() {
     let dir = temp_dir("s4_unused_use_json");
@@ -1261,7 +1251,7 @@ fn s4_check_json_unused_use_delete_fix_snapshot() {
         .args(["check", "--json", "unused.pk"])
         .output()
         .expect("proto check --json unused.pk");
-    assert_eq!(unused_out.status.code(), Some(1));
+    assert_eq!(unused_out.status.code(), Some(0));
     let unused_json = String::from_utf8_lossy(&unused_out.stdout);
     insta::assert_snapshot!(unused_json, @r#"
     {
@@ -1269,7 +1259,7 @@ fn s4_check_json_unused_use_delete_fix_snapshot() {
       "file": "unused.pk",
       "diagnostics": [
         {
-          "severity": "error",
+          "severity": "hint",
           "file": "unused.pk",
           "line": 1,
           "col": 1,
@@ -1283,31 +1273,29 @@ fn s4_check_json_unused_use_delete_fix_snapshot() {
           ],
           "known": [],
           "missing": null,
-          "hint": "delete this line"
+          "hint": null
         }
       ],
       "checks": [],
       "outline": [
-        {"file": "unused.pk", "name": "main", "kind": "fn", "line": 3, "col": 1, "end_line": 3}
+        {"file": "unused.pk", "name": "main", "kind": "fn", "line": 3, "col": 1, "end_line": 3, "signature": "fn main()"}
       ]
     }
     "#);
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10, CNT-12
 #[test]
 fn s4_check_json_unproved_error_context_known_missing_snapshot() {
     let dir = temp_dir("s4_unproved_error_json");
     let strict_dir = dir.join("strict");
-    fs::create_dir_all(&strict_dir).expect("mkdir strict");
+    fs::create_dir_all(strict_dir.join("src")).expect("mkdir strict/src");
     fs::write(
         strict_dir.join("package.toml"),
         "[package]\nname = \"strict\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
     )
     .expect("write package.toml");
     fs::write(
-        strict_dir.join("main.pk"),
+        strict_dir.join("src/main.pk"),
         "\
 fn get(a: []int, idx: int) -> int {
     return a[idx]
@@ -1319,23 +1307,23 @@ fn main() {
 }
 ",
     )
-    .expect("write main.pk");
+    .expect("write src/main.pk");
 
     let strict_out = crate::common::proto_cmd()
         .current_dir(&dir)
-        .args(["check", "--json", "strict/main.pk"])
+        .args(["check", "--json", "strict/src/main.pk"])
         .output()
-        .expect("proto check --json strict/main.pk");
+        .expect("proto check --json strict/src/main.pk");
     assert_eq!(strict_out.status.code(), Some(1));
     let strict_json = String::from_utf8_lossy(&strict_out.stdout);
     insta::assert_snapshot!(strict_json, @r#"
     {
       "version": 1,
-      "file": "strict/main.pk",
+      "file": "strict/src/main.pk",
       "diagnostics": [
         {
           "severity": "error",
-          "file": "strict/main.pk",
+          "file": "strict/src/main.pk",
           "line": 2,
           "col": 12,
           "end_line": 2,
@@ -1351,7 +1339,7 @@ fn main() {
       ],
       "checks": [
         {
-          "file": "strict/main.pk",
+          "file": "strict/src/main.pk",
           "line": 2,
           "col": 12,
           "kind": "bounds",
@@ -1361,16 +1349,13 @@ fn main() {
         }
       ],
       "outline": [
-        {"file": "strict/main.pk", "name": "get", "kind": "fn", "line": 1, "col": 1, "end_line": 3},
-        {"file": "strict/main.pk", "name": "main", "kind": "fn", "line": 5, "col": 1, "end_line": 8}
+        {"file": "strict/src/main.pk", "name": "get", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn get(a: []int, idx: int) -> int"},
+        {"file": "strict/src/main.pk", "name": "main", "kind": "fn", "line": 5, "col": 1, "end_line": 8, "signature": "fn main()"}
       ]
     }
     "#);
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10, CNT-04
 #[test]
 fn s4_hint_plus_move_error_printed_in_both_text_and_json() {
     let dir = temp_dir("s4_hint_and_move");
@@ -1380,7 +1365,7 @@ fn s4_hint_plus_move_error_printed_in_both_text_and_json() {
         "\
 pub fn check_later(x: int) -> int {
     y := x
-    assert(y >= 0)
+    assert(x >= 0)
     return y
 }
 
@@ -1465,17 +1450,14 @@ fn main() {
       ],
       "checks": [],
       "outline": [
-        {"file": "both.pk", "name": "check_later", "kind": "fn", "line": 1, "col": 1, "end_line": 5},
-        {"file": "both.pk", "name": "consume", "kind": "fn", "line": 7, "col": 1, "end_line": 9},
-        {"file": "both.pk", "name": "main", "kind": "fn", "line": 11, "col": 1, "end_line": 16}
+        {"file": "both.pk", "name": "check_later", "kind": "fn", "line": 1, "col": 1, "end_line": 5, "signature": "pub fn check_later(x: int) -> int"},
+        {"file": "both.pk", "name": "consume", "kind": "fn", "line": 7, "col": 1, "end_line": 9, "signature": "fn consume(own xs: [..]int)"},
+        {"file": "both.pk", "name": "main", "kind": "fn", "line": 11, "col": 1, "end_line": 16, "signature": "fn main()"}
       ]
     }
     "#);
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10, CHK-12
 #[test]
 fn s4_check_json_proof_store_warm_preserves_known_and_missing() {
     let dir = temp_dir("s4_json_proof_store");
@@ -1541,11 +1523,8 @@ fn main() {
         json2, json1,
         "warm proof-store JSON output must preserve exact known/missing"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CHK-12
 #[test]
 fn r8_proto_cmd_disables_default_proof_store() {
     let dir = temp_dir("r8_no_store");
@@ -1582,6 +1561,858 @@ fn r8_proto_cmd_disables_default_proof_store() {
                 .is_none(),
         "proto_cmd() must set PROTO_PROOF_STORE_DIR=off and write nothing to user cache dirs"
     );
+}
 
-    let _ = fs::remove_dir_all(&dir);
+#[test]
+fn proto_help_version_unknown_command_and_closing_line_no_color_piped() {
+    // 1. Bare `proto`, `proto help`, `--help`, and `-h` print the same 80-col grouped overview.
+    let bare = crate::common::proto_cmd().output().expect("proto");
+    assert!(bare.status.success());
+    let overview = String::from_utf8_lossy(&bare.stdout).into_owned();
+    assert!(!overview.contains('\x1b'), "piped help must emit no ANSI");
+    for line in overview.lines() {
+        assert!(line.chars().count() <= 80, "line > 80 cols: {line}");
+    }
+    for args in [&["help"][..], &["--help"], &["-h"]] {
+        let out = crate::common::proto_cmd()
+            .args(args)
+            .output()
+            .expect("help");
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout), overview);
+    }
+
+    // 2. `proto version` prints version, commit hash (+dirty if dirty), and runtime mtime.
+    let ver = crate::common::proto_cmd()
+        .arg("version")
+        .output()
+        .expect("proto version");
+    assert!(ver.status.success());
+    let ver_out = String::from_utf8_lossy(&ver.stdout);
+    let ver_line = ver_out.trim_end();
+    assert!(
+        ver_line.starts_with("proto ") && ver_line.contains(", built ") && ver_line.ends_with(')'),
+        "unexpected version output: {ver_out}"
+    );
+    let built_ts = ver_line
+        .split(", built ")
+        .nth(1)
+        .and_then(|s| s.strip_suffix(')'))
+        .expect("built timestamp");
+    assert_eq!(
+        built_ts.len(),
+        20,
+        "expected YYYY-MM-DD HH:MM UTC, got `{built_ts}`"
+    );
+    assert!(
+        built_ts.ends_with(" UTC"),
+        "expected UTC suffix, got `{built_ts}`"
+    );
+    assert_eq!(&built_ts[4..5], "-");
+    assert_eq!(&built_ts[7..8], "-");
+    assert_eq!(&built_ts[10..11], " ");
+    assert_eq!(&built_ts[13..14], ":");
+
+    // 3. Unknown command suggests nearest command as `fix │`.
+    let typo = crate::common::proto_cmd()
+        .args(["buld", "test.pk"])
+        .output()
+        .expect("proto buld");
+    assert_eq!(typo.status.code(), Some(2));
+    let typo_err = String::from_utf8_lossy(&typo.stderr);
+    assert!(
+        typo_err.contains("proto: unknown command `buld`")
+            && typo_err.contains("  fix │ proto build test.pk"),
+        "unexpected typo output:\n{typo_err}"
+    );
+
+    // 4. Multi-error build output has leading/trailing blank line, 2 blank lines between messages,
+    //    closing `not built` line, and zero ANSI escapes when piped or under NO_COLOR.
+    let dir = temp_dir("closing-line");
+    let bad_pk = dir.join("bad.pk");
+    fs::write(&bad_pk, "fn main() {\n    let x = 1\n    y := 2;\n}\n").expect("write bad.pk");
+    let built = crate::common::proto_cmd()
+        .env("NO_COLOR", "1")
+        .args(["build", bad_pk.to_str().unwrap()])
+        .output()
+        .expect("proto build bad.pk");
+    assert_eq!(built.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert!(!stderr.contains('\x1b'), "must emit no ANSI:\n{stderr}");
+    assert!(
+        stderr.starts_with('\n'),
+        "must start with blank line:\n{stderr}"
+    );
+    assert!(
+        stderr.ends_with("\n\n"),
+        "must end with blank line:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("\n\n\n"),
+        "two blank lines between errors:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("\nbad.pk: 2 errors, not built\n\n"),
+        "expected closing line:\n{stderr}"
+    );
+}
+
+#[test]
+fn proto_new_output_for_named_dir_and_dot() {
+    let dir = temp_dir("new-output");
+
+    let out1 = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["new", "my_app"])
+        .output()
+        .expect("proto new my_app");
+    assert!(
+        out1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out1.stdout),
+        "created  my_app/package.toml\ncreated  my_app/src/main.pk\n\n  cd my_app\n  proto run\n"
+    );
+
+    let dot_dir = dir.join("dot_app");
+    fs::create_dir_all(&dot_dir).expect("mkdir dot_app");
+    let out2 = crate::common::proto_cmd()
+        .current_dir(&dot_dir)
+        .args(["new", "."])
+        .output()
+        .expect("proto new .");
+    assert!(
+        out2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out2.stdout),
+        "created  package.toml\ncreated  src/main.pk\n\n  proto run\n"
+    );
+    let toml = fs::read_to_string(dot_dir.join("package.toml")).expect("read package.toml");
+    assert!(toml.contains("name = \"dot_app\""), "got:\n{toml}");
+}
+
+#[test]
+fn check_json_complete_std_module_type_and_value_members() {
+    let dir = temp_dir("check_complete");
+
+    // 1. `use std.` lists real stdlib packages (excluding internal `core`).
+    let use_out = run_proto_with_stdin(
+        &dir,
+        &["check", "--json", "--complete", "1:9", "--stdin", "a.pk"],
+        "use std.\n\nfn main() {}\n",
+    );
+    assert!(use_out.status.success());
+    let use_json = String::from_utf8_lossy(&use_out.stdout);
+    assert!(
+        use_json.contains("\"label\":\"io\"")
+            && use_json.contains("\"label\":\"sim\"")
+            && use_json.contains("\"label\":\"strings\"")
+            && !use_json.contains("\"label\":\"core\""),
+        "unexpected use std. completions:\n{use_json}"
+    );
+
+    // 2. Value dot completion infers receiver type (`io.Stream`) and lists methods.
+    let val_src = "use std.io\nfn main() {\n    s := io.stdout()\n    s.\n}\n";
+    let val_out = run_proto_with_stdin(
+        &dir,
+        &["check", "--json", "--complete", "4:7", "--stdin", "a.pk"],
+        val_src,
+    );
+    assert!(val_out.status.success());
+    let val_json = String::from_utf8_lossy(&val_out.stdout);
+    assert!(
+        val_json.contains("\"label\":\"write\"")
+            && val_json.contains("\"label\":\"read\"")
+            && val_json.contains("\"label\":\"close\""),
+        "unexpected Stream completions:\n{val_json}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_args_after_dash_dash_reach_program_without_driver_panic() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = temp_dir("non_utf8_args");
+    let pk = dir.join("envp.pk");
+    fs::write(
+        &pk,
+        "\
+use std.os
+fn main() {
+    args := os.args()
+    bs := []u8(args[1])
+    print(\"{args.len}:{bs.len}:{bs[0]}:{bs[1]}\")
+}
+",
+    )
+    .unwrap();
+    let bad_arg = OsStr::from_bytes(&[0xff, 0xfe]);
+    let out = crate::common::proto_cmd()
+        .arg("run")
+        .arg(&pk)
+        .arg("--")
+        .arg(bad_arg)
+        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "proto run with non-UTF-8 arg failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "2:2:255:254\n");
+
+    // Non-UTF-8 unknown command / flag must return clean error, never panic.
+    let bad_cmd = crate::common::proto_cmd().arg(bad_arg).output().unwrap();
+    assert!(!bad_cmd.status.success());
+    let bad_stderr = String::from_utf8_lossy(&bad_cmd.stderr);
+    assert!(
+        !bad_stderr.contains("panicked"),
+        "driver panicked on non-UTF-8 arg:\n{bad_stderr}"
+    );
+}
+
+#[test]
+fn round4_command_edges_stdin_outline_and_reproducible_binary() {
+    let dir = temp_dir("round4_edges");
+    let pkg = dir.join("app");
+    fs::create_dir_all(pkg.join("src")).unwrap();
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/helper.pk"),
+        "pub fn greet(\n    x: int,\n    y: int,\n) -> int {\n    return x + y\n}\nfn unused_fn() -> int { return 1 }\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/main.pk"),
+        "fn main() {\n    print(\"{greet(2, 3)}\")\n}\ntest \"ok\" { assert(greet(1, 2) == 3) }\n",
+    )
+    .unwrap();
+
+    // 1. `--emit-c` outside `c/` does not break later builds, and two builds give identical bytes.
+    let bin1 = dir.join("bin1");
+    let bin2 = dir.join("bin2");
+    let b1 = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .args(["build", "--emit-c", "c1.c", "-o", bin1.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        b1.status.success(),
+        "first build --emit-c failed:\n{}",
+        String::from_utf8_lossy(&b1.stderr)
+    );
+    let b2 = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .args(["build", "-o", bin2.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        b2.status.success(),
+        "second build after --emit-c failed:\n{}",
+        String::from_utf8_lossy(&b2.stderr)
+    );
+    assert_eq!(
+        fs::read(&bin1).unwrap(),
+        fs::read(&bin2).unwrap(),
+        "identical sources must produce identical binary bytes"
+    );
+
+    // 2. Explicit subdir (`app/src` and `.` in `src/`) ascends to package root.
+    let run_sub = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .args(["run", "app/src"])
+        .output()
+        .unwrap();
+    assert!(
+        run_sub.status.success(),
+        "proto run app/src failed:\n{}",
+        String::from_utf8_lossy(&run_sub.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_sub.stdout), "5\n");
+
+    // 3. `proto run` shows hints on both cold and cached runs, and `proto run src/helper.pk` names package.
+    let run_helper = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .args(["run", "src/helper.pk"])
+        .output()
+        .unwrap();
+    assert!(run_helper.status.success());
+    let helper_err = String::from_utf8_lossy(&run_helper.stderr);
+    assert!(
+        helper_err.contains("belongs to package `app`")
+            && helper_err.contains("unused function `unused_fn`"),
+        "expected package note and cached hint:\n{helper_err}"
+    );
+    let run_cached = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .args(["run", "."])
+        .output()
+        .unwrap();
+    assert!(run_cached.status.success());
+    let cached_err = String::from_utf8_lossy(&run_cached.stderr);
+    assert!(
+        cached_err.contains("unused function `unused_fn`"),
+        "expected cached run to still show hints:\n{cached_err}"
+    );
+}
+
+#[test]
+fn round4_test_filter_empty_new_report_line_and_stdin_outline() {
+    let dir = temp_dir("round4_cli_misc");
+    let pkg = dir.join("app");
+    fs::create_dir_all(pkg.join("src")).unwrap();
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/helper.pk"),
+        "pub fn greet(x: int, y: int) -> int {\n    return x + y\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/main.pk"),
+        "fn main() { print(\"{greet(2, 3)}\") }\ntest \"ok\" { assert(greet(1, 2) == 3) }\n",
+    )
+    .unwrap();
+
+    // 4. `proto test nosuchfilter` exits 1.
+    let bad_test = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .args(["test", "nosuchfilter"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_test.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad_test.stdout).contains("0 tests matched `nosuchfilter`"));
+
+    // 5. `proto new ""` is refused.
+    let empty_new = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["new", ""])
+        .output()
+        .unwrap();
+    assert!(!empty_new.status.success());
+
+    // 6. `proto report file:line` works without column.
+    let rep = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .args(["report", "src/helper.pk:2"])
+        .output()
+        .unwrap();
+    assert!(
+        rep.status.success(),
+        "proto report file:line failed:\n{}",
+        String::from_utf8_lossy(&rep.stderr)
+    );
+    assert!(String::from_utf8_lossy(&rep.stdout).contains("overflow"));
+
+    // 7. `proto check --stdin` works without dummy path and outline has whole multi-line signature.
+    let stdin_chk = run_proto_with_stdin(
+        &dir,
+        &["check", "--json", "--stdin"],
+        "pub fn multi(\n    a: int,\n    b: int,\n) -> int {\n    return a + b\n}\nfn main() { print(\"{multi(1, 2)}\") }\n",
+    );
+    assert!(
+        stdin_chk.status.success(),
+        "check --stdin without path failed:\n{}",
+        String::from_utf8_lossy(&stdin_chk.stderr)
+    );
+    let stdin_json = String::from_utf8_lossy(&stdin_chk.stdout);
+    assert!(
+        stdin_json.contains("\"signature\": \"pub fn multi(a: int, b: int,) -> int\""),
+        "expected full multi-line signature in outline:\n{stdin_json}"
+    );
+}
+
+#[test]
+fn check_json_package_level_errors_emit_json_on_stdout() {
+    let dir = temp_dir("check_json_pkg_errors");
+
+    // 1. Misplaced file outside `src/` (repro: `walker/pathprobe.pk`), via both folder and `--stdin` on `src/main.pk`.
+    let walker = dir.join("walker");
+    fs::create_dir_all(walker.join("src")).unwrap();
+    fs::write(
+        walker.join("package.toml"),
+        "[package]\nname = \"walker\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(walker.join("src/main.pk"), "fn main() {}\n").unwrap();
+    fs::write(walker.join("pathprobe.pk"), "fn main() {}\n").unwrap();
+
+    let misplaced_dir = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "--json", "walker"])
+        .output()
+        .unwrap();
+    assert_eq!(misplaced_dir.status.code(), Some(1));
+    assert!(
+        misplaced_dir.stderr.is_empty(),
+        "expected empty stderr on --json:\n{}",
+        String::from_utf8_lossy(&misplaced_dir.stderr)
+    );
+    let m_json = String::from_utf8_lossy(&misplaced_dir.stdout);
+    assert!(
+        m_json.contains("\"version\": 1")
+            && m_json.contains("\"file\": \"walker/pathprobe.pk\"")
+            && m_json.contains("\"line\": 1")
+            && m_json.contains("belongs in `src/`")
+            && m_json.contains("\"text\": \"move it to walker/src/pathprobe.pk\""),
+        "unexpected misplaced-file JSON:\n{m_json}"
+    );
+
+    let misplaced_stdin = run_proto_with_stdin(
+        &dir,
+        &["check", "--json", "--stdin", "walker/src/main.pk"],
+        "fn main() {}\n",
+    );
+    assert_eq!(misplaced_stdin.status.code(), Some(1));
+    assert!(
+        misplaced_stdin.stderr.is_empty(),
+        "expected empty stderr on --json --stdin:\n{}",
+        String::from_utf8_lossy(&misplaced_stdin.stderr)
+    );
+    let ms_json = String::from_utf8_lossy(&misplaced_stdin.stdout);
+    assert!(
+        ms_json.contains("\"file\": \"walker/pathprobe.pk\"")
+            && ms_json.contains("belongs in `src/`")
+            && ms_json.contains("\"text\": \"move it to walker/src/pathprobe.pk\""),
+        "unexpected misplaced-file --stdin JSON:\n{ms_json}"
+    );
+
+    // 2. Bad `package.toml` (invalid `[checks]` value with exact line and code fix).
+    let bad_toml = dir.join("bad_toml");
+    fs::create_dir_all(bad_toml.join("src")).unwrap();
+    fs::write(
+        bad_toml.join("package.toml"),
+        "[package]\nname = \"bad_toml\"\nversion = \"0.1.0\"\n[checks]\nunproved = \"warn\"\n",
+    )
+    .unwrap();
+    fs::write(bad_toml.join("src/main.pk"), "fn main() {}\n").unwrap();
+
+    let toml_out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "--json", "bad_toml"])
+        .output()
+        .unwrap();
+    assert_eq!(toml_out.status.code(), Some(1));
+    assert!(
+        toml_out.stderr.is_empty(),
+        "expected empty stderr on bad package.toml --json:\n{}",
+        String::from_utf8_lossy(&toml_out.stderr)
+    );
+    let t_json = String::from_utf8_lossy(&toml_out.stdout);
+    assert!(
+        t_json.contains("\"file\": \"bad_toml/package.toml\"")
+            && t_json.contains("\"line\": 5")
+            && t_json.contains("[checks].unproved")
+            && t_json.contains("\"text\": \"unproved = \\\"error\\\"\""),
+        "unexpected bad package.toml JSON:\n{t_json}"
+    );
+}
+
+#[test]
+fn check_json_missing_dep_no_package_and_stale_lock_emit_json_on_stdout() {
+    let dir = temp_dir("check_json_pkg_errors_2");
+
+    // 3. Missing dependency (nonexistent path + existing dir without `package.toml`).
+    let missing_dep = dir.join("missing_dep");
+    fs::create_dir_all(missing_dep.join("src")).unwrap();
+    fs::write(
+        missing_dep.join("package.toml"),
+        "[package]\nname = \"missing_dep\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../nope\" }\n",
+    )
+    .unwrap();
+    fs::write(missing_dep.join("src/main.pk"), "fn main() {}\n").unwrap();
+
+    let dep_out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "--json", "missing_dep"])
+        .output()
+        .unwrap();
+    assert_eq!(dep_out.status.code(), Some(1));
+    assert!(
+        dep_out.stderr.is_empty(),
+        "expected empty stderr on missing dep --json:\n{}",
+        String::from_utf8_lossy(&dep_out.stderr)
+    );
+    let d_json = String::from_utf8_lossy(&dep_out.stdout);
+    assert!(
+        d_json.contains("\"file\": \"missing_dep/package.toml\"")
+            && d_json.contains("\"line\": 5")
+            && d_json.contains("does not exist or is not a directory")
+            && d_json.contains("\"text\": \"helper = { path = \\\"../helper\\\" }\""),
+        "unexpected missing-dep JSON:\n{d_json}"
+    );
+
+    let empty_dep = dir.join("empty_dep");
+    fs::create_dir_all(&empty_dep).unwrap();
+    fs::write(
+        missing_dep.join("package.toml"),
+        "[package]\nname = \"missing_dep\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../empty_dep\" }\n",
+    )
+    .unwrap();
+    let dep_notoml = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "--json", "missing_dep"])
+        .output()
+        .unwrap();
+    assert_eq!(dep_notoml.status.code(), Some(1));
+    assert!(dep_notoml.stderr.is_empty());
+    let dn_json = String::from_utf8_lossy(&dep_notoml.stdout);
+    assert!(
+        dn_json.contains("\"file\": \"missing_dep/package.toml\"")
+            && dn_json.contains("\"line\": 5")
+            && dn_json.contains("has no `package.toml`"),
+        "unexpected dep-without-manifest JSON:\n{dn_json}"
+    );
+}
+
+#[test]
+fn check_json_no_package_and_stale_lock_emit_json_on_stdout() {
+    let dir = temp_dir("check_json_pkg_errors_3");
+
+    // 4. No package found (no path in empty cwd, and explicit empty folder).
+    let no_pkg_dir = dir.join("empty_dir");
+    fs::create_dir_all(&no_pkg_dir).unwrap();
+    let nopkg_cwd = crate::common::proto_cmd()
+        .current_dir(&no_pkg_dir)
+        .args(["check", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(nopkg_cwd.status.code(), Some(1));
+    assert!(
+        nopkg_cwd.stderr.is_empty(),
+        "expected empty stderr on no-package --json:\n{}",
+        String::from_utf8_lossy(&nopkg_cwd.stderr)
+    );
+    let np_json = String::from_utf8_lossy(&nopkg_cwd.stdout);
+    assert!(
+        np_json.contains("\"file\": \"package.toml\"")
+            && np_json.contains("\"line\": 1")
+            && np_json.contains("no `package.toml` found")
+            && np_json.contains("\"text\": \"proto new <name>\""),
+        "unexpected no-package JSON:\n{np_json}"
+    );
+
+    let nopkg_arg = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "--json", "empty_dir"])
+        .output()
+        .unwrap();
+    assert_eq!(nopkg_arg.status.code(), Some(1));
+    assert!(nopkg_arg.stderr.is_empty());
+    let npa_json = String::from_utf8_lossy(&nopkg_arg.stdout);
+    assert!(
+        npa_json.contains("\"file\": \"empty_dir/package.toml\"")
+            && npa_json.contains("\"line\": 1")
+            && npa_json.contains("no `package.toml` found"),
+        "unexpected explicit empty-dir JSON:\n{npa_json}"
+    );
+
+    // 5. Stale `package.lock` also emits JSON on stdout with `proto update` in `fixes`.
+    let lock_pkg = dir.join("stale_lock");
+    fs::create_dir_all(lock_pkg.join("src")).unwrap();
+    fs::write(
+        lock_pkg.join("package.toml"),
+        "[package]\nname = \"stale_lock\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(lock_pkg.join("src/main.pk"), "fn main() {}\n").unwrap();
+    fs::write(
+        lock_pkg.join("package.lock"),
+        "[[package]]\nname = \"other\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let lock_out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "--json", "stale_lock"])
+        .output()
+        .unwrap();
+    assert_eq!(lock_out.status.code(), Some(1));
+    assert!(lock_out.stderr.is_empty());
+    let lk_json = String::from_utf8_lossy(&lock_out.stdout);
+    assert!(
+        lk_json.contains("\"file\": \"stale_lock/package.lock\"")
+            && lk_json.contains("\"line\": 1")
+            && lk_json.contains(
+                "\"message\": \"does not match `package.toml` (missing package `stale_lock`)\""
+            )
+            && lk_json.contains("\"text\": \"proto update\""),
+        "unexpected stale-lock JSON:\n{lk_json}"
+    );
+}
+
+#[test]
+fn check_json_and_text_unparsable_lockfile_share_full_message_and_fix() {
+    let dir = temp_dir("check_unparsable_lock");
+    let pkg = dir.join("bad_lock");
+    fs::create_dir_all(pkg.join("src")).unwrap();
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"bad_lock\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(pkg.join("src/main.pk"), "fn main() {}\n").unwrap();
+    fs::write(
+        pkg.join("package.lock"),
+        "\
+toolchain = \"proto 0.0.0\"
+
+[[package]]
+name = \"bad_lock\"
+version = \"0.1.0\"
+hash = \"fnv1a:00000000000000000000000000000000\"
+caps = []
+
+bad = [oops]
+",
+    )
+    .unwrap();
+
+    let json_out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "--json", "bad_lock"])
+        .output()
+        .unwrap();
+    assert_eq!(json_out.status.code(), Some(1));
+    assert!(
+        json_out.stderr.is_empty(),
+        "expected empty stderr on unparsable-lock --json:\n{}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let json_text = String::from_utf8_lossy(&json_out.stdout);
+    assert!(
+        json_text.contains("\"file\": \"bad_lock/package.lock\"")
+            && json_text.contains("\"line\": 9")
+            && json_text.contains("\"end_line\": 9")
+            && json_text.contains("\"message\": \"not a valid lockfile\"")
+            && json_text.contains("\"text\": \"proto update\""),
+        "unexpected unparsable-lock JSON:\n{json_text}"
+    );
+
+    let text_out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "bad_lock"])
+        .output()
+        .unwrap();
+    assert_eq!(text_out.status.code(), Some(1));
+    assert!(text_out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&text_out.stderr);
+    assert_eq!(
+        stderr, "bad_lock/package.lock:9: not a valid lockfile\n  fix │ proto update\n",
+        "plain-text lockfile error must show file:line, message, and fix line"
+    );
+}
+
+fn emit_single_file_c_for_fmt(file_name: &str, source: &str) -> String {
+    let checked = proto_sema::check(source);
+    assert!(
+        checked.errors.is_empty(),
+        "{file_name}: sema failed after fmt: {:?}",
+        checked.errors
+    );
+    let mut mir = proto_mir::lower(file_name, source, &checked.module);
+    let check_errs = proto_check::check_module(source, &mut mir);
+    assert!(
+        check_errs.is_empty(),
+        "{file_name}: check failed after fmt: {check_errs:?}"
+    );
+    let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
+    let cert_report = proto_certify::certify_module(&mut mir, &cert);
+    assert_eq!(
+        cert_report.rejected_checks, 0,
+        "{file_name}: certify failed"
+    );
+    proto_lower::lower_module(&mut mir, proto_lower::LowerOptions::default());
+    proto_cgen::emit_c(&mir)
+}
+
+fn copy_pkg_dir_for_fmt(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for entry in fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if name == "out" || name == ".git" {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(&name);
+        if from.is_dir() {
+            copy_pkg_dir_for_fmt(&from, &to);
+        } else {
+            fs::copy(&from, &to).unwrap();
+        }
+    }
+}
+
+fn verify_pkg_fmt_idempotent_and_same_c(pkg_dir: &Path, label: &str) {
+    let dir = temp_dir(&format!("fmt-pkg-{label}"));
+    let copy = dir.join("pkg");
+    copy_pkg_dir_for_fmt(pkg_dir, &copy);
+
+    let try_emit_c = |out_c: &Path, out_bin: &Path| -> Result<String, String> {
+        let out = crate::common::proto_cmd()
+            .current_dir(&copy)
+            .args([
+                "build",
+                "--emit-c",
+                out_c.to_str().unwrap(),
+                "-o",
+                out_bin.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        if out.status.success() {
+            Ok(fs::read_to_string(out_c).unwrap())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).into_owned())
+        }
+    };
+
+    let before = try_emit_c(&dir.join("before.c"), &dir.join("before_bin"));
+    let mut pk_files = Vec::new();
+    let mut stack = vec![copy.clone()];
+    while let Some(d) = stack.pop() {
+        for entry in fs::read_dir(&d).unwrap() {
+            let p = entry.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("pk") {
+                pk_files.push(p);
+            }
+        }
+    }
+    pk_files.sort();
+    assert!(!pk_files.is_empty(), "{label}: no .pk files found");
+
+    for pk in &pk_files {
+        let src = fs::read_to_string(pk).unwrap();
+        let fmt1 = proto_syntax::format_source(&src)
+            .unwrap_or_else(|e| panic!("{label}: {}: fmt1 failed: {e:?}", pk.display()));
+        let fmt2 = proto_syntax::format_source(&fmt1)
+            .unwrap_or_else(|e| panic!("{label}: {}: fmt2 failed: {e:?}", pk.display()));
+        assert_eq!(fmt2, fmt1, "{label}: {}: fmt not idempotent", pk.display());
+        fs::write(pk, &fmt1).unwrap();
+    }
+
+    let after = try_emit_c(&dir.join("after.c"), &dir.join("after_bin"));
+    match (before, after) {
+        (Ok(c_before), Ok(c_after)) => {
+            assert_eq!(c_after, c_before, "{label}: emitted C changed after fmt");
+        }
+        (Ok(_), Err(err)) => panic!("{label}: fmt broke previously building package:\n{err}"),
+        (Err(_), Ok(_)) => panic!("{label}: fmt unexpectedly changed build status"),
+        (Err(e_before), Err(e_after)) => {
+            assert_eq!(
+                e_after.lines().count(),
+                e_before.lines().count(),
+                "{label}: diagnostics changed after fmt"
+            );
+        }
+    }
+}
+
+#[test]
+fn fmt_corpus_ports_and_lsp_idempotent_with_identical_c() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut single_files: Vec<PathBuf> = fs::read_dir(manifest_dir.join("../../tests/run"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("pk"))
+        .collect();
+    for port_dir in ["../../tests/ports/jsmn", "../../tests/ports/puff"] {
+        for entry in fs::read_dir(manifest_dir.join(port_dir)).unwrap() {
+            let p = entry.unwrap().path();
+            if p.extension().and_then(|s| s.to_str()) == Some("pk") {
+                single_files.push(p);
+            }
+        }
+    }
+    single_files.sort();
+    assert!(!single_files.is_empty());
+
+    for path in &single_files {
+        let fname = path.file_name().unwrap().to_str().unwrap();
+        let src = fs::read_to_string(path).unwrap();
+        let fmt1 = proto_syntax::format_source(&src)
+            .unwrap_or_else(|e| panic!("{fname}: fmt1 failed: {e:?}"));
+        let fmt2 = proto_syntax::format_source(&fmt1)
+            .unwrap_or_else(|e| panic!("{fname}: fmt2 failed: {e:?}"));
+        assert_eq!(fmt2, fmt1, "{fname}: fmt not idempotent");
+        if fmt1 != src {
+            let c_before = emit_single_file_c_for_fmt(fname, &src);
+            let c_after = emit_single_file_c_for_fmt(fname, &fmt1);
+            assert_eq!(c_after, c_before, "{fname}: emitted C changed after fmt");
+        }
+    }
+
+    let lsp_dir = manifest_dir.join("../../../editor/lsp");
+    if lsp_dir.is_dir() {
+        verify_pkg_fmt_idempotent_and_same_c(&lsp_dir, "editor_lsp");
+    }
+}
+
+#[test]
+fn proto_fmt_check_lists_unformatted_files_and_exits_one() {
+    let dir = temp_dir("fmt-check-flag");
+    let sub = dir.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let clean = dir.join("clean.pk");
+    let messy = sub.join("messy.pk");
+    let clean_src = "fn main() {\n    print(\"ok\")\n}\n";
+    let messy_src = "fn main(){\nprint(\"hi\")\n}\n";
+    fs::write(&clean, clean_src).unwrap();
+    fs::write(&messy, messy_src).unwrap();
+
+    // --check lists only unformatted files, exits 1, and does not edit disk.
+    let chk = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["fmt", "--check", "."])
+        .output()
+        .unwrap();
+    assert_eq!(chk.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&chk.stdout);
+    assert!(
+        stdout.contains("sub/messy.pk") && !stdout.contains("clean.pk"),
+        "expected only sub/messy.pk listed, got:\n{stdout}"
+    );
+    assert_eq!(fs::read_to_string(&messy).unwrap(), messy_src);
+
+    // Combining --check and --stdin is a CLI usage error (exit 2).
+    let bad = crate::common::proto_cmd()
+        .args(["fmt", "--check", "--stdin"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+
+    // Formatting in place makes --check exit 0 with empty output.
+    let fmt = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["fmt", "."])
+        .output()
+        .unwrap();
+    assert!(fmt.status.success());
+    let chk_ok = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["fmt", "--check", "."])
+        .output()
+        .unwrap();
+    assert!(chk_ok.status.success());
+    assert!(chk_ok.stdout.is_empty());
 }

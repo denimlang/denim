@@ -1,0 +1,12 @@
+// error-line: 4
+// error-contains: `falls_off` returns `never` and cannot reach the end
+
+fn falls_off(flag: bool) -> never {
+    if flag {
+        panic("stop")
+    }
+}
+
+fn main() {
+    falls_off(false)
+}

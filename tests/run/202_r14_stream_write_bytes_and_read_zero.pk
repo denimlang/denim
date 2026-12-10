@@ -1,13 +1,13 @@
-// spec: CAP-07, TYP-05, CNT-03
 // expect: abcd:ef:0:ok
 use std.io
+use std.mem
 
 fn main() -> Result[void, _] {
     arr := [u8(97), u8(98), u8(99), u8(100)]
     mut empty := [0]u8{}
     n := io.stdin().read(mut empty)?
     part := empty[0..n]
-    with Alloc.none {
+    with Alloc = mem.none {
         _ := io.stdout().write(arr[..])?
         _ := io.stdout().write(":")?
         _ := io.stdout().write("ef")?

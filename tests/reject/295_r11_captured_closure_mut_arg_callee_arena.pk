@@ -1,13 +1,12 @@
-// spec: CAP-05, EXP-14
-// error-line: 18
+// error-line: 17
 // error-contains: value cannot leave the arena block in `run` (stored into `saved`)
-// error-contains: `saved` declared on line 16
+// error-contains: `saved` declared on line 15
 // error-contains: clone_in(mem.heap)
 use std.mem
 
 fn run(cb: mut fn()) {
     arena := mem.Arena.new(4096)
-    with Alloc(arena) {
+    with Alloc = arena {
         cb()
     }
 }

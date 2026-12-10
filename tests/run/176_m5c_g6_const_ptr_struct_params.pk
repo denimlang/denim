@@ -7,7 +7,7 @@ struct Big {
     xs: [32]int
 }
 
-const C_BIG: Big = Big{ xs: [32]int{} }
+const C_BIG: Big = Big{xs: [32]int{}}
 
 fn sum_edge(b: Big) -> int {
     return b.xs[0] + b.xs[31]
@@ -37,23 +37,25 @@ fn read_beside_mut_closure(b: Big, mut f: mut fn()) -> int {
 }
 
 fn main() {
-    mut local := Big{ xs: [32]int{} }
+    mut local := Big{xs: [32]int{}}
     local.xs[0] = 7
     local.xs[31] = 13
     print("{sum_edge(local)}")
     print("{forward_sum(local)}")
     print("{call_via_fn_val(sum_edge, local)}")
 
-    mut r1 := ref Big{ xs: [32]int{} }
+    mut r1 := ref Big{xs: [32]int{}}
     with mut s := r1.make_mut() {
         s.xs[0] = 50
     }
     mut r2 := r1.clone()
-    print("{read_ref_while_mutating_clone(r1.get(), mut r2)}")
+    rr := read_ref_while_mutating_clone(r1.get(), mut r2)
+    print("{rr}")
 
     mut count := 0
     mut bump := mut () => {
         count += 5
     }
-    print("{read_beside_mut_closure(local, mut bump) + count + sum_edge(C_BIG)}")
+    rb := read_beside_mut_closure(local, mut bump)
+    print("{rb + count + sum_edge(C_BIG)}")
 }

@@ -1,4 +1,4 @@
-// Item 19 (CHK-12, inflate.md): constant-per-pass additive growth (obligation 56, adler32).
+// Constant-per-pass additive growth.
 // expect: 43516171
 
 fn adler32_a_u64b(data: []u8) -> u32 {

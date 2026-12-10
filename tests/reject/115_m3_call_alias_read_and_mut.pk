@@ -1,5 +1,4 @@
-// spec: CHK-08, STM-09
-// error-line: 9
+// error-line: 8
 // error-contains: cannot both read and mutate `x` in the same call
 fn add_to(src: int, mut dst: int) {
     dst += src

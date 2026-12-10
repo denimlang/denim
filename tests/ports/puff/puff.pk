@@ -1,6 +1,6 @@
 // puff.pk - Idiomatic proto-lang port of Mark Adler's puff.c (zlib license)
 // Decodes raw DEFLATE streams (RFC 1951) with zero heap allocation.
-
+use std.mem
 const MAX_BITS = 15
 const MAX_LITLEN = 286
 const FIX_LITLEN = 288
@@ -47,7 +47,7 @@ pub enum PuffError {
     DistanceTooFar
 }
 
-// ---- Bit reader (first-class read-only view struct, `TYP-09`, `TYP-03`) ---
+// ---- Bit reader (first-class read-only view struct) ---
 
 struct BitReader {
     input: []u8
@@ -59,7 +59,7 @@ struct BitReader {
 
 impl BitReader {
     fn new(input: []u8) -> BitReader {
-        return BitReader{ input: input, pos: 0, hold: 0, count: 0 }
+        return BitReader{input: input, pos: 0, hold: 0, count: 0}
     }
 
     fn bits(mut self, need: int in 0..=16) -> Result[int in 0..=65535, PuffError] {
@@ -115,7 +115,7 @@ fn valid_counts(count: []u16, n: int in 0..=FIX_LITLEN) -> bool {
     return true
 }
 
-// Precomputed RFC 1951 fixed Huffman tables (`STM-11`, zero runtime rebuild).
+// Precomputed RFC 1951 fixed Huffman tables (zero runtime rebuild).
 const FIXED_LIT: Huffman = Huffman{
     count: [0, 0, 0, 0, 0, 0, 0, 24, 152, 112, 0, 0, 0, 0, 0, 0],
     symbol: [
@@ -247,9 +247,6 @@ fn decode(mut r: BitReader, h: Huffman) -> Result[u16, PuffError] {
             bitbuf = w32(r.input[pos])
             pos += 1
             left = 8
-        }
-        if code < 0 || code > 65535 || first < 0 || first > 65535 || index < 0 || index > FIX_LITLEN {
-            return Err(PuffError.InvalidCode)
         }
         code = code + int(u32(bitbuf) & 1)
         bitbuf = bitbuf >> 1
@@ -438,7 +435,7 @@ fn dynamic_tables(mut r: BitReader) -> Result[Tables, PuffError] {
         return Err(PuffError.BadDistTable)
     }
 
-    return Ok(Tables{ lit: lit, dist: dist })
+    return Ok(Tables{lit: lit, dist: dist})
 }
 
 // ---- Public entry point ---------------------------------------------------
@@ -478,7 +475,7 @@ fn eq_bytes(got: []u8, want: []u8) -> bool {
 }
 
 test "const fixed tables match canonical construction" {
-    with Alloc.none {
+    with Alloc = mem.none {
         mut lengths := [FIX_LITLEN]CodeLen{}
         for s in 0..144 {
             lengths[s] = CodeLen(8)
@@ -505,7 +502,7 @@ test "const fixed tables match canonical construction" {
 }
 
 test "stored blocks empty single and multi under Alloc.none" {
-    with Alloc.none {
+    with Alloc = mem.none {
         mut out := [32]u8{}
 
         empty_stored := [u8(0x01), 0x00, 0x00, 0xff, 0xff]
@@ -523,7 +520,7 @@ test "stored blocks empty single and multi under Alloc.none" {
 }
 
 test "fixed blocks literals and overlapping rle copy" {
-    with Alloc.none {
+    with Alloc = mem.none {
         mut out := [64]u8{}
 
         fixed_hello := [
@@ -547,7 +544,7 @@ test "fixed blocks literals and overlapping rle copy" {
 }
 
 test "dynamic block huffman decoding" {
-    with Alloc.none {
+    with Alloc = mem.none {
         dyn := [
             u8(0x05), 0xc1, 0x01, 0x01, 0x00, 0x00, 0x08, 0xc3, 0xa0, 0xac, 0xec, 0xf6, 0xcf,
             0x20, 0x40, 0xb5, 0x1d, 0x54, 0xdb, 0x41, 0xb5, 0x1d, 0x54, 0xdb, 0x41, 0xb5, 0x1d,
@@ -572,7 +569,7 @@ test "dynamic block huffman decoding" {
 }
 
 test "invalid deflate streams return errors without trapping" {
-    with Alloc.none {
+    with Alloc = mem.none {
         mut out := [16]u8{}
 
         switch puff(mut out, []) {

@@ -1,5 +1,4 @@
-// spec: TYP-09, TYP-10
-// error-line: 9
+// error-line: 8
 // error-contains: read-only view
 fn main() {
     mut buf := [u8(1), u8(2), u8(3)]

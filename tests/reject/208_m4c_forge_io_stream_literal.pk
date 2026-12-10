@@ -1,5 +1,4 @@
-// spec: TYP-25
-// error-line: 6
+// error-line: 5
 // error-contains: cannot construct `io.Stream` outside its package because field `fd` is private
 use std.io
 fn main() {

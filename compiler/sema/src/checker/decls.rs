@@ -708,6 +708,7 @@ impl<'a> Checker<'a> {
                 fields.push(HirEnumField {
                     name: field.name.name.clone(),
                     ty,
+                    rule: None,
                     span: field.span,
                 });
             }

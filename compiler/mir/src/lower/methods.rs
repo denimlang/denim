@@ -1,9 +1,12 @@
 //! Lowering built-in methods on lists, ARC refs/weaks, atomics, and locks.
 
 use proto_sema::hir::{HirCallArg, HirExpr, HirFn, HirMethod};
-use proto_sema::{EnumId, Span};
+use proto_sema::{BinaryOp, EnumId, IntKind, Span};
 
-use crate::ir::{MirStmt, MirType, Place, Rvalue};
+use crate::ir::{
+    IndexContainer, LenContainer, MirStmt, MirType, Operand, PayloadKind, Place, Projection,
+    Rvalue, Terminator,
+};
 
 use super::FnBuilder;
 
@@ -38,6 +41,10 @@ impl FnBuilder<'_, '_> {
                     });
                     self.mark_place_write_for_structs(&place, span, hir_fn);
                 }
+                true
+            }
+            HirMethod::ListAppend => {
+                self.lower_list_append(receiver, &args[0].value, span, hir_fn);
                 true
             }
             HirMethod::ListClear => {
@@ -145,11 +152,18 @@ impl FnBuilder<'_, '_> {
     ) {
         match method {
             HirMethod::ListTryPush
+            | HirMethod::ListTryAppend
             | HirMethod::ListPop
             | HirMethod::ListTryReserve
             | HirMethod::ListClone
             | HirMethod::ListTryClone => {
                 self.lower_list_value_method(dest, receiver, method, args, hir_fn);
+            }
+            HirMethod::OptionIsSome
+            | HirMethod::OptionIsNone
+            | HirMethod::ResultIsOk
+            | HirMethod::ResultIsErr => {
+                self.lower_tag_predicate_method(dest, receiver, method, hir_fn);
             }
             HirMethod::ValueClone
             | HirMethod::ValueTryClone
@@ -170,6 +184,7 @@ impl FnBuilder<'_, '_> {
                 self.lower_handle_value_method(dest, receiver, method, args, hir_fn);
             }
             HirMethod::ListPush
+            | HirMethod::ListAppend
             | HirMethod::ListClear
             | HirMethod::ListTruncate
             | HirMethod::ListReserve
@@ -220,6 +235,15 @@ impl FnBuilder<'_, '_> {
                     );
                     self.mark_place_write_for_structs(&place, self.current_span, hir_fn);
                 }
+            }
+            HirMethod::ListTryAppend => {
+                self.lower_list_try_append(
+                    dest,
+                    receiver,
+                    &args[0].value,
+                    self.current_span,
+                    hir_fn,
+                );
             }
             HirMethod::ListPop => {
                 let place = self.lower_place(receiver, hir_fn);
@@ -409,6 +433,383 @@ impl FnBuilder<'_, '_> {
                 }
             }
             _ => unreachable!("non-handle method passed to lower_handle_value_method"),
+        }
+    }
+
+    fn lower_tag_predicate_method(
+        &mut self,
+        dest: Place,
+        receiver: &HirExpr,
+        method: HirMethod,
+        hir_fn: &HirFn,
+    ) {
+        let place = self.lower_place(receiver, hir_fn);
+        if self.terminated {
+            return;
+        }
+        let i32_ty = MirType::Int(IntKind::I32);
+        let tag_id = self.alloc_temp(i32_ty.clone());
+        let tag_place = Place::local(tag_id, i32_ty.clone());
+        self.emit_assign(tag_place.clone(), Rvalue::ReadTag(place));
+        let expected = match method {
+            HirMethod::OptionIsSome | HirMethod::ResultIsErr => 1,
+            HirMethod::OptionIsNone | HirMethod::ResultIsOk => 0,
+            _ => unreachable!("non-tag-predicate method"),
+        };
+        self.emit_assign(
+            dest,
+            Rvalue::Binary {
+                op: BinaryOp::Eq,
+                lhs: Operand::Copy(tag_place),
+                rhs: Operand::ConstInt(expected, IntKind::I32),
+                operand_ty: i32_ty,
+                result_ty: MirType::Bool,
+            },
+        );
+    }
+
+    fn setup_list_append_loop(
+        &mut self,
+        elem_ty: &MirType,
+        items_op: Operand,
+        body_bb: crate::ir::BlockId,
+        done_bb: crate::ir::BlockId,
+    ) -> (Place, Place, crate::ir::BlockId) {
+        let view_ty = MirType::View {
+            elem: Box::new(elem_ty.clone()),
+        };
+        let items_id = self.alloc_temp(view_ty.clone());
+        let items_place = Place::local(items_id, view_ty);
+        self.emit_assign(items_place.clone(), Rvalue::Use(items_op));
+
+        let int_ty = MirType::Int(IntKind::Int);
+        let len_id = self.alloc_temp(int_ty.clone());
+        let len_place = Place::local(len_id, int_ty.clone());
+        self.emit_assign(
+            len_place.clone(),
+            Rvalue::Len {
+                place: items_place.clone(),
+                container: LenContainer::View,
+            },
+        );
+        let idx_id = self.alloc_temp(int_ty.clone());
+        let idx_place = Place::local(idx_id, int_ty.clone());
+        self.emit_assign(
+            idx_place.clone(),
+            Rvalue::Use(Operand::ConstInt(0, IntKind::Int)),
+        );
+
+        let header_bb = self.new_block();
+        self.terminate(Terminator::Goto(header_bb));
+        self.switch_to(header_bb);
+        let cond_id = self.alloc_temp(MirType::Bool);
+        let cond_place = Place::local(cond_id, MirType::Bool);
+        self.emit_assign(
+            cond_place.clone(),
+            Rvalue::Binary {
+                op: BinaryOp::Lt,
+                lhs: Operand::Copy(idx_place.clone()),
+                rhs: Operand::Copy(len_place),
+                operand_ty: int_ty,
+                result_ty: MirType::Bool,
+            },
+        );
+        self.terminate(Terminator::Branch {
+            cond: Operand::Copy(cond_place),
+            then_bb: body_bb,
+            else_bb: done_bb,
+            line: self.current_line,
+        });
+        (items_place, idx_place, header_bb)
+    }
+
+    fn lower_list_append(&mut self, receiver: &HirExpr, arg: &HirExpr, span: Span, hir_fn: &HirFn) {
+        let place = self.lower_place(receiver, hir_fn);
+        let elem_ty = list_elem_ty(&place.ty);
+        let items_op = self.lower_expr_operand(arg, hir_fn);
+        if self.terminated {
+            return;
+        }
+        let body_bb = self.new_block();
+        let exit_bb = self.new_block();
+        let (items_place, idx_place, header_bb) =
+            self.setup_list_append_loop(&elem_ty, items_op, body_bb, exit_bb);
+
+        self.switch_to(body_bb);
+        let elem_place = Place {
+            base: items_place.base,
+            projections: vec![Projection::Index {
+                index: Operand::Copy(idx_place.clone()),
+                elem_ty: elem_ty.clone(),
+                container: IndexContainer::View,
+            }],
+            ty: elem_ty.clone(),
+        };
+        let val_id = self.alloc_temp(elem_ty.clone());
+        let val_place = Place::local(val_id, elem_ty.clone());
+        let is_copy = elem_ty.is_copy(self.structs, self.enums);
+        let val_rv = if is_copy {
+            Rvalue::Use(Operand::Copy(elem_place))
+        } else {
+            Rvalue::ValueClone {
+                place: elem_place,
+                ty: elem_ty.clone(),
+            }
+        };
+        self.emit_assign(val_place.clone(), val_rv);
+        let val_op = if is_copy {
+            Operand::Copy(val_place)
+        } else {
+            Operand::Move(val_place)
+        };
+        if let Some(erule) = self.expr_elem_rule(receiver, hir_fn) {
+            self.emit_elem_rule_check_single(&val_op, &elem_ty, &erule, span, hir_fn);
+        }
+        if !self.terminated {
+            self.emit(MirStmt::ListPush {
+                place: place.clone(),
+                elem_ty,
+                value: val_op,
+                span,
+                line: self.current_line,
+            });
+            let int_ty = MirType::Int(IntKind::Int);
+            self.emit_assign(
+                idx_place.clone(),
+                Rvalue::Binary {
+                    op: BinaryOp::Add,
+                    lhs: Operand::Copy(idx_place),
+                    rhs: Operand::ConstInt(1, IntKind::Int),
+                    operand_ty: int_ty.clone(),
+                    result_ty: int_ty,
+                },
+            );
+            self.terminate(Terminator::Goto(header_bb));
+        }
+
+        self.switch_to(exit_bb);
+        self.mark_place_write_for_structs(&place, span, hir_fn);
+    }
+
+    fn lower_list_try_append(
+        &mut self,
+        dest: Place,
+        receiver: &HirExpr,
+        arg: &HirExpr,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        let place = self.lower_place(receiver, hir_fn);
+        let elem_ty = list_elem_ty(&place.ty);
+        let err_enum = result_err_enum(&dest.ty);
+        let items_op = self.lower_expr_operand(arg, hir_fn);
+        if self.terminated {
+            return;
+        }
+        let int_ty = MirType::Int(IntKind::Int);
+        let old_len_id = self.alloc_temp(int_ty.clone());
+        let old_len_place = Place::local(old_len_id, int_ty);
+        self.emit_assign(
+            old_len_place.clone(),
+            Rvalue::Len {
+                place: place.clone(),
+                container: LenContainer::List,
+            },
+        );
+        let body_bb = self.new_block();
+        let oom_bb = self.new_block();
+        let ok_bb = self.new_block();
+        let join_bb = self.new_block();
+        let (items_place, idx_place, header_bb) =
+            self.setup_list_append_loop(&elem_ty, items_op, body_bb, ok_bb);
+
+        self.switch_to(body_bb);
+        self.lower_list_try_append_body(
+            &place,
+            &elem_ty,
+            err_enum,
+            &items_place,
+            &idx_place,
+            receiver,
+            header_bb,
+            oom_bb,
+            span,
+            hir_fn,
+        );
+
+        self.switch_to(oom_bb);
+        self.emit(MirStmt::ListTruncate {
+            place: place.clone(),
+            elem_ty,
+            new_len: Operand::Copy(old_len_place),
+            span,
+            line: self.current_line,
+        });
+        let err_val_ty = MirType::Enum(err_enum);
+        let err_id = self.alloc_temp(err_val_ty.clone());
+        let err_place = Place::local(err_id, err_val_ty);
+        self.emit_assign(
+            err_place.clone(),
+            Rvalue::EnumLit {
+                enum_id: err_enum,
+                variant_idx: 0,
+                args: Vec::new(),
+            },
+        );
+        self.emit_assign(dest.clone(), Rvalue::ResultErr(Operand::Copy(err_place)));
+        self.terminate(Terminator::Goto(join_bb));
+
+        self.switch_to(ok_bb);
+        self.mark_place_write_for_structs(&place, span, hir_fn);
+        self.emit_assign(dest, Rvalue::ResultOk(None));
+        self.terminate(Terminator::Goto(join_bb));
+
+        self.switch_to(join_bb);
+    }
+
+    fn lower_try_clone_view_elem(
+        &mut self,
+        elem_place: Place,
+        elem_ty: &MirType,
+        err_enum: EnumId,
+        oom_bb: crate::ir::BlockId,
+    ) -> Operand {
+        let is_copy = elem_ty.is_copy(self.structs, self.enums);
+        let val_id = self.alloc_temp(elem_ty.clone());
+        let val_place = Place::local(val_id, elem_ty.clone());
+        if is_copy {
+            self.emit_assign(val_place.clone(), Rvalue::Use(Operand::Copy(elem_place)));
+            return Operand::Copy(val_place);
+        }
+        let i32_ty = MirType::Int(IntKind::I32);
+        let clone_res_ty = MirType::Result {
+            ok: Box::new(elem_ty.clone()),
+            err: Box::new(MirType::Enum(err_enum)),
+        };
+        let clone_res_id = self.alloc_temp(clone_res_ty.clone());
+        let clone_res_place = Place::local(clone_res_id, clone_res_ty);
+        self.emit_assign(
+            clone_res_place.clone(),
+            Rvalue::ValueTryClone {
+                place: elem_place,
+                ty: elem_ty.clone(),
+                err_enum,
+            },
+        );
+        let ctag_id = self.alloc_temp(i32_ty.clone());
+        let ctag_place = Place::local(ctag_id, i32_ty.clone());
+        self.emit_assign(ctag_place.clone(), Rvalue::ReadTag(clone_res_place.clone()));
+        let cerr_id = self.alloc_temp(MirType::Bool);
+        let cerr_place = Place::local(cerr_id, MirType::Bool);
+        self.emit_assign(
+            cerr_place.clone(),
+            Rvalue::Binary {
+                op: BinaryOp::NotEq,
+                lhs: Operand::Copy(ctag_place),
+                rhs: Operand::ConstInt(0, IntKind::I32),
+                operand_ty: i32_ty,
+                result_ty: MirType::Bool,
+            },
+        );
+        let clone_ok_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+            cond: Operand::Copy(cerr_place),
+            then_bb: oom_bb,
+            else_bb: clone_ok_bb,
+            line: self.current_line,
+        });
+        self.switch_to(clone_ok_bb);
+        self.emit_assign(
+            val_place.clone(),
+            Rvalue::ReadPayload {
+                place: clone_res_place,
+                kind: PayloadKind::ResultOk,
+                field_idx: 0,
+                move_out: true,
+            },
+        );
+        Operand::Move(val_place)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_list_try_append_body(
+        &mut self,
+        place: &Place,
+        elem_ty: &MirType,
+        err_enum: EnumId,
+        items_place: &Place,
+        idx_place: &Place,
+        receiver: &HirExpr,
+        header_bb: crate::ir::BlockId,
+        oom_bb: crate::ir::BlockId,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        let elem_place = Place {
+            base: items_place.base,
+            projections: vec![Projection::Index {
+                index: Operand::Copy(idx_place.clone()),
+                elem_ty: elem_ty.clone(),
+                container: IndexContainer::View,
+            }],
+            ty: elem_ty.clone(),
+        };
+        let val_op = self.lower_try_clone_view_elem(elem_place, elem_ty, err_enum, oom_bb);
+        if let Some(erule) = self.expr_elem_rule(receiver, hir_fn) {
+            self.emit_elem_rule_check_single(&val_op, elem_ty, &erule, span, hir_fn);
+        }
+        if !self.terminated {
+            let i32_ty = MirType::Int(IntKind::I32);
+            let int_ty = MirType::Int(IntKind::Int);
+            let push_res_ty = MirType::Result {
+                ok: Box::new(MirType::Void),
+                err: Box::new(MirType::Enum(err_enum)),
+            };
+            let push_res_id = self.alloc_temp(push_res_ty.clone());
+            let push_res_place = Place::local(push_res_id, push_res_ty);
+            self.emit_assign(
+                push_res_place.clone(),
+                Rvalue::ListTryPush {
+                    place: place.clone(),
+                    elem_ty: elem_ty.clone(),
+                    value: val_op,
+                    err_enum,
+                },
+            );
+            let ptag_id = self.alloc_temp(i32_ty.clone());
+            let ptag_place = Place::local(ptag_id, i32_ty.clone());
+            self.emit_assign(ptag_place.clone(), Rvalue::ReadTag(push_res_place));
+            let perr_id = self.alloc_temp(MirType::Bool);
+            let perr_place = Place::local(perr_id, MirType::Bool);
+            self.emit_assign(
+                perr_place.clone(),
+                Rvalue::Binary {
+                    op: BinaryOp::NotEq,
+                    lhs: Operand::Copy(ptag_place),
+                    rhs: Operand::ConstInt(0, IntKind::I32),
+                    operand_ty: i32_ty,
+                    result_ty: MirType::Bool,
+                },
+            );
+            let next_bb = self.new_block();
+            self.terminate(Terminator::Branch {
+                cond: Operand::Copy(perr_place),
+                then_bb: oom_bb,
+                else_bb: next_bb,
+                line: self.current_line,
+            });
+            self.switch_to(next_bb);
+            self.emit_assign(
+                idx_place.clone(),
+                Rvalue::Binary {
+                    op: BinaryOp::Add,
+                    lhs: Operand::Copy(idx_place.clone()),
+                    rhs: Operand::ConstInt(1, IntKind::Int),
+                    operand_ty: int_ty.clone(),
+                    result_ty: int_ty,
+                },
+            );
+            self.terminate(Terminator::Goto(header_bb));
         }
     }
 }

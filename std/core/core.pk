@@ -21,7 +21,7 @@ pub struct Split {
 
 impl Split {
     fn start(self) -> Split {
-        return Split{ rest: self.rest[..], sep: self.sep[..], done: self.done }
+        return Split{rest: self.rest[..], sep: self.sep[..], done: self.done}
     }
 
     fn next(mut self) -> Option[string] {
@@ -33,8 +33,13 @@ impl Split {
                 self.done = true
                 return None
             }
-            piece := self.rest[0..1]
-            self.rest = self.rest[1..self.rest.len]
+            b := core_bytes(self.rest[..])
+            mut step := 1
+            for step < b.len && (b[step] & 0xC0) == 0x80 {
+                step += 1
+            }
+            piece := self.rest[0..step]
+            self.rest = self.rest[step..self.rest.len]
             if self.rest.len == 0 {
                 self.done = true
             }
@@ -92,7 +97,7 @@ pub struct Lines {
 
 impl Lines {
     fn start(self) -> Lines {
-        return Lines{ rest: self.rest[..] }
+        return Lines{rest: self.rest[..]}
     }
 
     fn next(mut self) -> Option[string] {
@@ -157,14 +162,18 @@ impl string {
         if pre.len > self.len {
             return false
         }
-        return self[0..pre.len] == pre
+        sb := core_bytes(self)
+        pb := core_bytes(pre)
+        return sb[0..pb.len] == pb
     }
 
     pub fn ends_with(self, suf: string) -> bool {
         if suf.len > self.len {
             return false
         }
-        return self[self.len - suf.len..self.len] == suf
+        sb := core_bytes(self)
+        fb := core_bytes(suf)
+        return sb[sb.len - fb.len..sb.len] == fb
     }
 
     pub fn index_of(self, sub: string) -> Option[int] {
@@ -174,10 +183,12 @@ impl string {
         if sub.len > self.len {
             return None
         }
-        limit := self.len - sub.len
+        sb := core_bytes(self)
+        nb := core_bytes(sub)
+        limit := sb.len - nb.len
         mut i := 0
         for i <= limit {
-            if self[i..i + sub.len] == sub {
+            if sb[i..i + nb.len] == nb {
                 return Some(i)
             }
             i += 1
@@ -192,9 +203,11 @@ impl string {
         if sub.len > self.len {
             return None
         }
-        mut i := self.len - sub.len
+        sb := core_bytes(self)
+        nb := core_bytes(sub)
+        mut i := sb.len - nb.len
         for i >= 0 {
-            if self[i..i + sub.len] == sub {
+            if sb[i..i + nb.len] == nb {
                 return Some(i)
             }
             if i == 0 {
@@ -228,14 +241,14 @@ impl string {
     }
 
     pub fn trim_prefix(self, pre: string) -> string {
-        if pre.len <= self.len && self[0..pre.len] == pre {
+        if self.starts_with(pre) {
             return self[pre.len..self.len]
         }
         return self[..]
     }
 
     pub fn trim_suffix(self, suf: string) -> string {
-        if suf.len <= self.len && self[self.len - suf.len..self.len] == suf {
+        if self.ends_with(suf) {
             return self[0..self.len - suf.len]
         }
         return self[..]
@@ -257,11 +270,11 @@ impl string {
     }
 
     pub fn split(self, sep: string) -> Split {
-        return Split{ rest: self[..], sep: sep[..], done: false }
+        return Split{rest: self[..], sep: sep[..], done: false}
     }
 
     pub fn lines(self) -> Lines {
-        return Lines{ rest: self[..] }
+        return Lines{rest: self[..]}
     }
 }
 

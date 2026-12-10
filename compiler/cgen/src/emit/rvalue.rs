@@ -145,24 +145,7 @@ impl Emitter<'_> {
         }
         match op {
             BinaryOp::Eq | BinaryOp::NotEq => {
-                let negate = op == BinaryOp::NotEq;
-                let eq_expr = self.emit_value_eq(operand_ty, lhs_c, rhs_c);
-                if negate {
-                    match eq_expr {
-                        CExpr::Cmp {
-                            op: CCmpOp::Eq,
-                            lhs,
-                            rhs,
-                        } => CExpr::Cmp {
-                            op: CCmpOp::NotEq,
-                            lhs,
-                            rhs,
-                        },
-                        other => CExpr::BoolNot(Box::new(other)),
-                    }
-                } else {
-                    eq_expr
-                }
+                self.emit_eq_rvalue(op == BinaryOp::NotEq, operand_ty, lhs_c, rhs_c)
             }
             BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
                 let cmp = match op {
@@ -216,18 +199,50 @@ impl Emitter<'_> {
                     rhs: Box::new(rhs_c),
                 }
             }
-            BinaryOp::Div | BinaryOp::Rem => CExpr::DivRem {
-                op: if op == BinaryOp::Div {
-                    CDivOp::Div
-                } else {
-                    CDivOp::Rem
-                },
-                kind: result_ty.as_int().unwrap_or(IntKind::Int),
-                lhs: Box::new(lhs_c),
-                rhs: Box::new(rhs_c),
-            },
+            BinaryOp::Div | BinaryOp::Rem => {
+                let kind = result_ty.as_int().unwrap_or(IntKind::Int);
+                if op == BinaryOp::Rem && kind.is_signed() {
+                    self.helpers
+                        .insert(crate::c_ast::RuntimeHelper::SignedRem(kind));
+                }
+                CExpr::DivRem {
+                    op: if op == BinaryOp::Div {
+                        CDivOp::Div
+                    } else {
+                        CDivOp::Rem
+                    },
+                    kind,
+                    lhs: Box::new(lhs_c),
+                    rhs: Box::new(rhs_c),
+                }
+            }
             BinaryOp::And => CExpr::LogicalAnd(Box::new(lhs_c), Box::new(rhs_c)),
             BinaryOp::Or => CExpr::LogicalOr(Box::new(lhs_c), Box::new(rhs_c)),
+        }
+    }
+
+    fn emit_eq_rvalue(
+        &mut self,
+        negate: bool,
+        operand_ty: &MirType,
+        lhs_c: CExpr,
+        rhs_c: CExpr,
+    ) -> CExpr {
+        let eq_expr = self.emit_value_eq(operand_ty, lhs_c, rhs_c);
+        if !negate {
+            return eq_expr;
+        }
+        match eq_expr {
+            CExpr::Cmp {
+                op: CCmpOp::Eq,
+                lhs,
+                rhs,
+            } => CExpr::Cmp {
+                op: CCmpOp::NotEq,
+                lhs,
+                rhs,
+            },
+            other => CExpr::BoolNot(Box::new(other)),
         }
     }
 

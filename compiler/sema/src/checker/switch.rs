@@ -8,7 +8,10 @@ use proto_syntax::ast::{
 };
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirBlock, HirExpr, HirPattern, HirStmt, HirStmtKind, HirSwitch, HirSwitchCase};
+use crate::hir::{
+    HirBlock, HirExpr, HirExprKind, HirField, HirPattern, HirReturnRule, HirRule, HirStmt,
+    HirStmtKind, HirSwitch, HirSwitchCase,
+};
 use crate::types::{LocalId, Type};
 
 use super::Checker;
@@ -32,6 +35,7 @@ impl<'a> Checker<'a> {
     ) -> HirSwitch {
         let scrutinee = self.check_expr(&sw.scrutinee, None, ctx);
         let scrut_ty = scrutinee.ty.clone();
+        let scrut_rule = self.scrutinee_value_rule(&scrutinee, ctx);
         let scrutinee_is_mut =
             !scrut_ty.is_error() && self.check_place_mutability(&scrutinee, ctx).is_ok();
         let mut_reaches_view = matches!(
@@ -74,15 +78,20 @@ impl<'a> Checker<'a> {
         for case in &sw.cases {
             ctx.push_scope();
             let hir_pats = match &case.header {
-                SwitchCaseHeader::Default(def_span) => {
-                    self.check_switch_default_header(*def_span, switchable, &scrut_ty, &mut state)
-                }
+                SwitchCaseHeader::Default(def_span) => self.check_switch_default_header(
+                    *def_span,
+                    switchable,
+                    &scrut_ty,
+                    scrut_rule.as_ref(),
+                    &mut state,
+                ),
                 SwitchCaseHeader::Patterns(pats) => self.check_switch_pattern_list(
                     pats,
                     switchable,
                     scrutinee_is_mut,
                     mut_reaches_view,
                     &scrut_ty,
+                    scrut_rule.as_ref(),
                     &mut state,
                     ctx,
                 ),
@@ -103,7 +112,12 @@ impl<'a> Checker<'a> {
         // Exhaustiveness check using pattern-matrix missing witnesses.
         // Skip if any case pattern had an error so one mistake gives one error.
         if switchable && !state.any_case_pat_error && !ctx.reported_implicit_return {
-            self.check_switch_exhaustiveness(&state.matrix, &scrut_ty, sw.span);
+            self.check_switch_exhaustiveness(
+                &state.matrix,
+                &scrut_ty,
+                scrut_rule.as_ref(),
+                sw.span,
+            );
         }
 
         let result_ty = if !switchable || scrut_ty.is_error() {
@@ -123,11 +137,49 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn scrutinee_value_rule(&self, expr: &HirExpr, ctx: &FnContext) -> Option<HirRule> {
+        match &expr.kind {
+            HirExprKind::Local(lid) => {
+                if ctx.locals.get(lid.0).is_some_and(|l| !l.mutable) {
+                    ctx.local_rules.get(lid.0).cloned().flatten()
+                } else {
+                    None
+                }
+            }
+            HirExprKind::Field {
+                object,
+                field: HirField::StructField(f_idx),
+            } => {
+                if let Type::Struct(sid) = self.peel_distinct(&object.ty) {
+                    self.struct_defs
+                        .get(sid.0)
+                        .and_then(|s| s.fields.get(*f_idx))
+                        .and_then(|f| f.rule.clone())
+                } else {
+                    None
+                }
+            }
+            HirExprKind::Index { object, .. } => self.infer_expr_elem_rule(object, ctx),
+            HirExprKind::Call { callee, .. } => {
+                match self
+                    .fn_sigs
+                    .get(callee.0)
+                    .and_then(|s| s.return_rule.as_ref())
+                {
+                    Some(HirReturnRule::Value(r)) => Some(r.clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn check_switch_default_header(
         &mut self,
         def_span: Span,
         switchable: bool,
         scrut_ty: &Type,
+        scrut_rule: Option<&HirRule>,
         state: &mut SwitchCheckState,
     ) -> Vec<HirPattern> {
         if switchable {
@@ -136,6 +188,7 @@ impl<'a> Checker<'a> {
                 &state.matrix,
                 std::slice::from_ref(&cpat),
                 std::slice::from_ref(scrut_ty),
+                scrut_rule,
             ) {
                 if let Some(prev_span) = state.first_default_span {
                     self.errors.push(
@@ -171,6 +224,7 @@ impl<'a> Checker<'a> {
         scrutinee_is_mut: bool,
         mut_reaches_view: bool,
         scrut_ty: &Type,
+        scrut_rule: Option<&HirRule>,
         state: &mut SwitchCheckState,
         ctx: &mut FnContext,
     ) -> Vec<HirPattern> {
@@ -230,6 +284,7 @@ impl<'a> Checker<'a> {
                     pat.span,
                     pats.len() > 1,
                     scrut_ty,
+                    scrut_rule,
                     state,
                 );
             }
@@ -297,6 +352,7 @@ impl<'a> Checker<'a> {
         pat_span: Span,
         multi_pat_case: bool,
         scrut_ty: &Type,
+        scrut_rule: Option<&HirRule>,
         state: &mut SwitchCheckState,
     ) {
         let cpat = hir_to_check_pat(hir_pat);
@@ -304,6 +360,7 @@ impl<'a> Checker<'a> {
             &state.matrix,
             std::slice::from_ref(&cpat),
             std::slice::from_ref(scrut_ty),
+            scrut_rule,
         ) {
             if let Some(def_span) = state.first_default_span {
                 self.errors.push(
@@ -388,10 +445,11 @@ impl<'a> Checker<'a> {
         &mut self,
         matrix: &[Vec<CheckPat>],
         scrut_ty: &Type,
+        scrut_rule: Option<&HirRule>,
         sw_span: Span,
     ) {
         let missing_witnesses =
-            self.find_missing_witnesses(matrix, std::slice::from_ref(scrut_ty), 8);
+            self.find_missing_witnesses(matrix, std::slice::from_ref(scrut_ty), scrut_rule, 8);
         if missing_witnesses.is_empty() {
             return;
         }

@@ -4,7 +4,6 @@ use crate::{TokenKind, lex};
 
 use super::{lex_kinds, parse_single_error_rendered};
 
-// spec: LEX-03
 #[test]
 fn lexes_all_keywords_including_reserved() {
     let src = "fn struct impl const pub mut if then else for in return break continue true false self switch case default or own use with defer unsafe enum type";
@@ -44,7 +43,6 @@ fn lexes_all_keywords_including_reserved() {
     );
 }
 
-// spec: LEX-04
 #[test]
 fn lexes_identifiers_case_sensitive() {
     let src = "foo Foo FOO _bar int i8 u64 w32 bool string Env a1_2";
@@ -68,7 +66,6 @@ fn lexes_identifiers_case_sensitive() {
     );
 }
 
-// spec: LEX-05
 #[test]
 fn lexes_integer_literals() {
     let src = "0 42 1_000_000 0xFF 0X1a_2B 0b1010_0101 0B11 0o755 0O10 18446744073709551615";
@@ -90,7 +87,6 @@ fn lexes_integer_literals() {
     );
 }
 
-// spec: LEX-07
 #[test]
 fn lexes_strings_and_escapes() {
     let src = r#""hello" "" "a\nb\rc\td\\e\"f\0g" "\{literal\}""#;
@@ -106,7 +102,6 @@ fn lexes_strings_and_escapes() {
     );
 }
 
-// spec: LEX-08
 #[test]
 fn lexes_interpolated_string_tokens() {
     let src = r#""sum is {total}" "{a} + {b} = {a + b}""#;
@@ -130,7 +125,6 @@ fn lexes_interpolated_string_tokens() {
     );
 }
 
-// spec: LEX-10
 #[test]
 fn lexes_all_operators_and_delimiters() {
     let src = "+ - * / % ++ & | ^ ~ << >> && || ! == != < <= > >= := = += -= *= /= %= &= |= ^= <<= >>= .. ..= -> . , : ? ( ) [ ] { }";
@@ -188,7 +182,6 @@ fn lexes_all_operators_and_delimiters() {
     );
 }
 
-// spec: LEX-02, LEX-09
 #[test]
 fn lexes_comments_and_go_newline_rule() {
     let src = "\
@@ -216,7 +209,6 @@ x
     );
 }
 
-// spec: LEX-02, LEX-09
 #[test]
 fn lexes_block_comment_newline_as_statement_terminator() {
     let src = "a /*\n*/ b";
@@ -255,7 +247,6 @@ fn lex_reports_invalid_literals_and_escapes() {
     assert_eq!(lex("00").errors.len(), 1);
 }
 
-// spec: LEX-11
 #[test]
 fn lexes_character_literals_and_rejects_non_ascii_utf8() {
     let src = "fn f() {\n    a := 'a'\n    nl := '\\n'\n    t := '\\t'\n    cr := '\\r'\n    z := '\\0'\n    bs := '\\\\'\n    sq := '\\''\n    hx := '\\x7F'\n}\n";
@@ -294,4 +285,43 @@ fn lexes_character_literals_and_rejects_non_ascii_utf8() {
 
     let multi = parse_single_error_rendered("fn f() {\n    x := 'ab'\n}\n");
     assert!(multi.contains("`'ab'` is not one byte"), "{multi}");
+}
+
+#[test]
+fn lexes_raw_strings_multiline_crlf_and_unterminated() {
+    let src = "fn f() {\n    a := ``\n    b := `{\"id\": 1, \"p\": \"a\\nb\"}`\n    c := `line1\n        line2`\n    d := `x\r\ny`\n}\n";
+    let lexed = lex(src);
+    assert!(lexed.errors.is_empty(), "errors: {:?}", lexed.errors);
+    let strings: Vec<&str> = lexed
+        .tokens
+        .iter()
+        .filter_map(|t| match &t.kind {
+            TokenKind::StringLit(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        strings,
+        vec![
+            "",
+            "{\"id\": 1, \"p\": \"a\\nb\"}",
+            "line1\n        line2",
+            "x\ny",
+        ]
+    );
+
+    let nl_count = lexed
+        .tokens
+        .iter()
+        .filter(|t| matches!(t.kind, TokenKind::Newline))
+        .count();
+    assert_eq!(nl_count, 5, "raw string closes end statements");
+
+    let unclosed = lex("fn f() {\n    s := `hello\nworld");
+    assert_eq!(unclosed.errors.len(), 1);
+    assert!(
+        unclosed.errors[0].message.contains("unclosed raw string"),
+        "{:?}",
+        unclosed.errors
+    );
 }

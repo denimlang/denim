@@ -1,0 +1,24 @@
+// error-line: 22
+// error-contains: cannot mutate `o.inner` while it is borrowed by the call
+struct Inner {
+    ys: [..]int
+}
+
+struct Outer {
+    inner: Inner
+}
+
+fn bump(mut o: Outer) -> int {
+    o.inner.ys.push(9)
+    return 1
+}
+
+fn use_both(x: Inner, n: int) -> int {
+    return x.ys.len + n
+}
+
+fn main() {
+    mut o := Outer{inner: Inner{ys: list(1, 2)}}
+    r := use_both(o.inner, bump(mut o))
+    print("{r}")
+}

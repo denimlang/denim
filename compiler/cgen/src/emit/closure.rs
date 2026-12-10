@@ -251,6 +251,7 @@ fn build_closure_env_alloc_stmts(
             args: vec![
                 CExpr::Ident("file".to_string()),
                 CExpr::Ident("line".to_string()),
+                CExpr::IntLit(0, IntKind::I32),
                 CExpr::StringLit("out of memory".to_string()),
             ],
         })],

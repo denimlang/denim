@@ -1,4 +1,4 @@
-//! Inferred error sets `Result[T, _]` (`TYP-14`) and `?` wrapping helpers (`EXP-10`).
+//! Inferred error sets `Result[T, _]` and `?` wrapping helpers.
 
 use std::collections::{HashMap, HashSet};
 
@@ -135,6 +135,7 @@ impl<'a> Checker<'a> {
             fields: vec![HirEnumField {
                 name: "err".to_string(),
                 ty: member_ty,
+                rule: None,
                 span,
             }],
             span,
@@ -157,7 +158,7 @@ impl<'a> Checker<'a> {
         let member_names: Vec<String> = members.iter().map(|t| self.type_name(t)).collect();
 
         if members.is_empty() {
-            // Keep C11 tagged union valid with one placeholder variant, and emit the TYP-14 hint.
+            // Keep C11 tagged union valid with one placeholder variant, and emit the hint.
             self.enum_defs[info.enum_id.0]
                 .variants
                 .push(HirEnumVariant {
@@ -356,7 +357,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Handles `?` wrapping into a written enum `target_enum` (both single errors and
-    /// per-member wrapping from an inferred error set `Result[T, _]`, `EXP-10`).
+    /// per-member wrapping from an inferred error set `Result[T, _]`).
     pub(super) fn check_try_wrap_into_written_enum(
         &mut self,
         hir_inner: crate::hir::HirExpr,

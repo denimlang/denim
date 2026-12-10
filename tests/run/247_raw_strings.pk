@@ -1,0 +1,35 @@
+// expect: json={"id": 1, "ok": true}
+// expect: mix={"id": 42}
+// expect: multi_len=17
+// expect: empty=true:0
+// expect: const_len=12:123
+// expect: alloc_none=15:123
+use std.mem
+const CFG = `{"k": "v\n"}`
+
+fn main() {
+    json := `{"id": 1, "ok": true}`
+    print("json={json}")
+
+    id := 42
+    head := `{"id": `
+    tail := `}`
+    print("mix={head}{id}{tail}")
+
+    multi := `line1
+    line2
+z`
+    print("multi_len={multi.len}")
+
+    empty := ``
+    print("empty={empty == ""}:{empty.len}")
+
+    cfg_bytes := []u8(CFG)
+    print("const_len={CFG.len}:{cfg_bytes[0]}")
+
+    with Alloc = mem.none {
+        s := `{"raw": "ok\t"}`
+        bs := []u8(s)
+        print("alloc_none={s.len}:{bs[0]}")
+    }
+}

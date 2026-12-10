@@ -1,0 +1,6 @@
+// error-line: 4
+// error-contains: unclosed raw string
+fn main() {
+    s := `unterminated
+    across lines
+}

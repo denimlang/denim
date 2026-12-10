@@ -1,4 +1,4 @@
-//! Syntax error recovery, recursion-limit, reserved-keyword, and `CNT-10` diagnostic rendering tests.
+//! Syntax error recovery, recursion-limit, reserved-keyword, and diagnostic rendering tests.
 
 use crate::ast::Item;
 use crate::{
@@ -95,7 +95,6 @@ fn unclosed_delimiters_give_one_error_and_recover_for_next_fn() {
     }
 }
 
-// spec: LEX-03
 #[test]
 fn rejects_all_reserved_keywords_as_variable_names() {
     for kw in ["or", "own", "use", "with", "unsafe", "enum", "type"] {
@@ -164,6 +163,175 @@ fn diagnostic_kinds_render_only_error_and_hint_never_warning() {
 }
 
 #[test]
+fn colored_diagnostics_follow_palette_and_highlight_only_new_fix_part() {
+    use crate::{ansi, diff_fix_parts, render_error_colored};
+
+    assert_eq!(
+        diff_fix_parts("best: top,", "best: top.clone_in(mem.heap),"),
+        ("best: top", ".clone_in(mem.heap)", ",")
+    );
+    assert_eq!(
+        diff_fix_parts("x := a", "mut x := a"),
+        ("", "mut ", "x := a")
+    );
+    assert_eq!(diff_fix_parts("z := 3;", "z := 3"), ("z := 3", "", ""));
+
+    let src = "fn main() {\n    best: top,\n}\n";
+    let start = src.find("top").unwrap();
+    let err = SyntaxError::new(
+        "`top` cannot leave the arena block",
+        Span::new(start, start + 3),
+    )
+    .with_label("allocated in the arena on line 6")
+    .with_code_fix(Span::new(start, start + 3), "top.clone_in(mem.heap)")
+    .with_known("top is in arena (line 6)")
+    .with_missing("value outlives arena")
+    .with_hint("clone into heap to keep it");
+
+    let out = render_error_colored("app.pk", src, &err, true);
+    assert!(
+        !out.contains("\x1b[31m") && !out.contains("\x1b[91m"),
+        "must never emit red:\n{out}"
+    );
+    assert!(
+        !out.contains("\x1b[38;5;"),
+        "must only use basic ANSI colour codes:\n{out}"
+    );
+    assert!(
+        out.contains("app.pk:2:11: ") && !out.contains(&format!("{}app.pk:2:11", ansi::YELLOW)),
+        "location must get no colour:\n{out}"
+    );
+    assert!(out.contains(&format!(
+        "{}`top` cannot leave the arena block{}",
+        ansi::BOLD,
+        ansi::RESET
+    )));
+    assert!(out.contains(&format!("{}    2 │{}", ansi::GREY, ansi::RESET)));
+    assert!(out.contains(&format!(
+        "{}─── allocated in the arena on line 6{}",
+        ansi::YELLOW,
+        ansi::RESET
+    )));
+    assert!(out.contains(&format!(
+        "{}  fix{} {}│{} best: top{}.clone_in(mem.heap){},",
+        ansi::GREEN,
+        ansi::RESET,
+        ansi::GREY,
+        ansi::RESET,
+        ansi::GREEN,
+        ansi::RESET
+    )));
+    assert!(out.contains(&format!(
+        "{}known    top is in arena (line 6){}",
+        ansi::GREY,
+        ansi::RESET
+    )));
+    assert!(out.contains(&format!(
+        "{}missing{}  value outlives arena",
+        ansi::YELLOW,
+        ansi::RESET
+    )));
+    assert!(out.contains(&format!(
+        "  {}hint:{} clone into heap to keep it",
+        ansi::BLUE,
+        ansi::RESET
+    )));
+}
+
+#[test]
+fn colored_or_fix_label_matches_fix_and_highlights_only_new_part() {
+    use crate::{ansi, render_error_colored};
+
+    let src = "fn main() {\n    best: top,\n}\n";
+    let start = src.find("top").unwrap();
+    let err = SyntaxError::new("choose how to keep `top`", Span::new(start, start + 3))
+        .with_fix_note("best: top.clone_in(mem.heap),")
+        .with_or_note("best: top.clone(),");
+
+    let out = render_error_colored("app.pk", src, &err, true);
+    assert!(
+        !out.contains("\x1b[31m") && !out.contains("\x1b[91m"),
+        "must never emit red:\n{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "{}  fix{} {}│{} best: top{}.clone_in(mem.heap){},",
+            ansi::GREEN,
+            ansi::RESET,
+            ansi::GREY,
+            ansi::RESET,
+            ansi::GREEN,
+            ansi::RESET
+        )),
+        "expected fix label green and only new part green:\n{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "{}   or{} {}│{} best: top{}.clone(){},",
+            ansi::GREEN,
+            ansi::RESET,
+            ansi::GREY,
+            ansi::RESET,
+            ansi::GREEN,
+            ansi::RESET
+        )),
+        "expected or label green and only new part green:\n{out}"
+    );
+}
+
+#[test]
+fn source_map_renders_cross_file_secondary_as_labelled_excerpt() {
+    use crate::{SourceMap, ansi};
+
+    let sm = SourceMap::from_files(vec![
+        ("src/a.pk".to_string(), "fn dup() {}\n".to_string()),
+        ("src/sub/b.pk".to_string(), "fn dup() {}\n".to_string()),
+    ]);
+    let first_start = sm.entries()[0].start + 3;
+    let second_start = sm.entries()[1].start + 3;
+    let err = SyntaxError::new(
+        "`dup` is already defined as a function",
+        Span::new(second_start, second_start + 3),
+    )
+    .with_secondary(
+        Span::new(first_start, first_start + 3),
+        "first defined here",
+    )
+    .with_hint("rename or remove one of the definitions");
+
+    let rendered = sm.render_one(&err, false);
+    assert_eq!(
+        rendered,
+        "\
+src/sub/b.pk:1:4: `dup` is already defined as a function
+    1 │ fn dup() {}
+      │    ───
+src/a.pk:1:4  first defined here
+    1 │ fn dup() {}
+      │    ───
+
+  hint: rename or remove one of the definitions
+"
+    );
+
+    let short = sm.render_one(&err, true);
+    assert!(
+        short.contains(
+            "src/sub/b.pk:1:4: `dup` is already defined as a function (first defined at src/a.pk:1:4)"
+        ),
+        "unexpected short rendering:\n{short}"
+    );
+
+    let colored = sm.render_errors_colored(&[err], false, true);
+    assert!(
+        colored.contains("\nsrc/a.pk:1:4  first defined here\n")
+            && !colored.contains(&format!("{}src/a.pk:1:4", ansi::YELLOW))
+            && colored.contains(&format!("{}───{}", ansi::YELLOW, ansi::RESET)),
+        "expected uncoloured cross-file location and yellow underline:\n{colored}"
+    );
+}
+
+#[test]
 fn single_syntax_mistakes_do_not_cascade() {
     // Missing `:` in parameter list
     let err_param = parse_single_error_rendered("fn f(x int) {\n    _ := x\n}\n");
@@ -217,7 +385,6 @@ fn parses_typed_local_error_with_clear_fix() {
     assert!(err_mut.contains("  hint: write `mut n := 1`"), "{err_mut}");
 }
 
-// spec: CNT-10
 #[test]
 fn cnt10_full_and_short_diff_layout_with_secondary_and_code_fix() {
     let mut lines: Vec<&str> = vec!["// pad"; 12];
@@ -318,11 +485,11 @@ fix 100 │ mut n := 3
 
 #[test]
 fn decided_but_unbuilt_syntax_reports_clear_milestone_messages() {
-    let alloc_none = parse_ok("fn f() {\n    with Alloc.none { x := 1 }\n}\n");
-    assert_eq!(alloc_none.items.len(), 1);
+    let alloc_none = parse_ok("use std.mem\nfn f() {\n    with Alloc = mem.none { x := 1 }\n}\n");
+    assert_eq!(alloc_none.items.len(), 2);
 
     let with_kind = parse_ok(
-        "use std.fs\nfn f(c: Clock) -> Result[void, fs.Error] {\n    with Clock(c) { _ := fs.read(\"x\")? }\n    return Ok()\n}\n",
+        "use std.fs\nfn f(c: Clock) -> Result[void, fs.Error] {\n    with Clock = c { _ := fs.read(\"x\")? }\n    return Ok()\n}\n",
     );
     assert_eq!(with_kind.items.len(), 2);
 
@@ -341,7 +508,7 @@ fn decided_but_unbuilt_syntax_reports_clear_milestone_messages() {
         let src = format!("fn f() {{\n    x := {lit}\n}}\n");
         let err = parse_single_error_rendered(&src);
         assert!(
-            err.contains("float literals are not built yet (M7, TYP-21)"),
+            err.contains("float literals are not built yet"),
             "expected float error for `{lit}`:\n{err}"
         );
     }

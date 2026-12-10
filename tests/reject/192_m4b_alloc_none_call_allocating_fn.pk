@@ -1,6 +1,6 @@
-// spec: CAP-05, STM-10
 // error-line: 12
-// error-contains: not allowed inside `with Alloc.none`
+// error-contains: not allowed inside `with Alloc = mem.none`
+use std.mem
 fn make_one() -> [..]int {
     mut xs := [..]int{}
     xs.push(1)
@@ -8,7 +8,7 @@ fn make_one() -> [..]int {
 }
 
 fn main() {
-    with Alloc.none {
+    with Alloc = mem.none {
         _ := make_one()
     }
 }

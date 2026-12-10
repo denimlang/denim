@@ -8,7 +8,7 @@ pub enum StdPkg {
     Os,
     Fs,
     Proc,
-    Fake,
+    Sim,
     Mem,
     Utf8,
     Strings,
@@ -23,7 +23,7 @@ impl StdPkg {
         Self::Os,
         Self::Fs,
         Self::Proc,
-        Self::Fake,
+        Self::Sim,
         Self::Mem,
         Self::Utf8,
         Self::Strings,
@@ -38,7 +38,7 @@ impl StdPkg {
             "os" => Some(Self::Os),
             "fs" => Some(Self::Fs),
             "proc" => Some(Self::Proc),
-            "fake" => Some(Self::Fake),
+            "sim" => Some(Self::Sim),
             "mem" => Some(Self::Mem),
             "utf8" => Some(Self::Utf8),
             "strings" => Some(Self::Strings),
@@ -47,7 +47,7 @@ impl StdPkg {
         }
     }
 
-    /// Short package name used in qualified paths (`io`, `os`, `fs`, `fake`, `mem`, `utf8`, `strings`, `path`).
+    /// Short package name used in qualified paths (`io`, `os`, `fs`, `sim`, `mem`, `utf8`, `strings`, `path`).
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -56,7 +56,7 @@ impl StdPkg {
             Self::Os => "os",
             Self::Fs => "fs",
             Self::Proc => "proc",
-            Self::Fake => "fake",
+            Self::Sim => "sim",
             Self::Mem => "mem",
             Self::Utf8 => "utf8",
             Self::Strings => "strings",
@@ -64,7 +64,7 @@ impl StdPkg {
         }
     }
 
-    /// C symbol namespace prefix (`std_core`, `std_io`, `std_os`, `std_fs`, `std_fake`, `std_mem`, ...).
+    /// C symbol namespace prefix (`std_core`, `std_io`, `std_os`, `std_fs`, `std_sim`, `std_mem`, ...).
     #[must_use]
     pub const fn c_prefix(self) -> &'static str {
         match self {
@@ -73,7 +73,7 @@ impl StdPkg {
             Self::Os => "std_os",
             Self::Fs => "std_fs",
             Self::Proc => "std_proc",
-            Self::Fake => "std_fake",
+            Self::Sim => "std_sim",
             Self::Mem => "std_mem",
             Self::Utf8 => "std_utf8",
             Self::Strings => "std_strings",
@@ -90,7 +90,7 @@ impl StdPkg {
             Self::Os => "std/os/os.pk",
             Self::Fs => "std/fs/fs.pk",
             Self::Proc => "std/proc/proc.pk",
-            Self::Fake => "std/fake/fake.pk",
+            Self::Sim => "std/sim/sim.pk",
             Self::Mem => "std/mem/mem.pk",
             Self::Utf8 => "std/utf8/utf8.pk",
             Self::Strings => "std/strings/strings.pk",
@@ -107,7 +107,7 @@ impl StdPkg {
             Self::Os => include_str!("../../../std/os/os.pk"),
             Self::Fs => include_str!("../../../std/fs/fs.pk"),
             Self::Proc => include_str!("../../../std/proc/proc.pk"),
-            Self::Fake => include_str!("../../../std/fake/fake.pk"),
+            Self::Sim => include_str!("../../../std/sim/sim.pk"),
             Self::Mem => include_str!("../../../std/mem/mem.pk"),
             Self::Utf8 => include_str!("../../../std/utf8/utf8.pk"),
             Self::Strings => include_str!("../../../std/strings/strings.pk"),

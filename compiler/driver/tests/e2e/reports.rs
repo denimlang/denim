@@ -1,20 +1,13 @@
 //! `proto report` and prover output: golden reports, excerpts, rule and fix wording.
 
-use crate::common;
 use crate::common::temp_dir;
 use std::fs;
 
-// spec: CNT-10
 #[test]
 fn golden_report_s13_full_short_and_single_location() {
-    common::install_e2e_spec_tag_panic_hook();
-    let dir = std::env::temp_dir().join(format!(
-        "proto-driver-report-golden-s13-{}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = temp_dir("report-golden-s13");
 
-    // Canonical s13.pk example from contracts.md §5 point 6.
+    // Canonical s13.pk report example.
     let s13_path = dir.join("s13.pk");
     let s13_src = "\
 fn get(xs: []int, i: int) -> int {
@@ -42,7 +35,7 @@ fn main() {
     );
     assert_eq!(
         String::from_utf8_lossy(&full.stdout),
-        "\
+        "\n\
 s13.pk:3:16  in get: index could be negative, or equal to length
     3 │ return xs[i]
       │        ─────
@@ -53,6 +46,7 @@ s13.pk:3:16  in get: index could be negative, or equal to length
   hint: guard with `if i >= 0 && i < xs.len { ... }`
 
 s13.pk: 1 check, 0 proved, 1 runs at runtime
+
 "
     );
 
@@ -90,7 +84,7 @@ details: proto report s13.pk:3:16
     );
     assert_eq!(
         String::from_utf8_lossy(&single.stdout),
-        "\
+        "\n\
 s13.pk:3:16  in get: index could be negative, or equal to length
     3 │ return xs[i]
       │        ─────
@@ -99,21 +93,14 @@ s13.pk:3:16  in get: index could be negative, or equal to length
       missing  i >= 0, and i < xs.len
 
   hint: guard with `if i >= 0 && i < xs.len { ... }`
+
 "
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10
 #[test]
 fn golden_report_multi_check_plurals_and_omitted_fix() {
-    common::install_e2e_spec_tag_panic_hook();
-    let dir = std::env::temp_dir().join(format!(
-        "proto-driver-report-golden-multi-{}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = temp_dir("report-golden-multi");
 
     // Multi-check file: plurals (`3 checks`, `3 run at runtime`), multi-fn `--short` grouping,
     // and omitting `fix:` when no obvious single fix exists (unbounded `a + b` overflow).
@@ -146,7 +133,7 @@ fn main() {
     );
     let multi_full_out = String::from_utf8_lossy(&multi_full.stdout);
     assert!(
-        multi_full_out.ends_with("multi.pk: 3 checks, 0 proved, 3 run at runtime\n"),
+        multi_full_out.ends_with("multi.pk: 3 checks, 0 proved, 3 run at runtime\n\n"),
         "expected plural summary:\n{multi_full_out}"
     );
     assert!(
@@ -195,19 +182,11 @@ fn main() {
             && !add_single_out.contains("  hint:"),
         "unbounded overflow should omit fix:\n{add_single_out}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10
 #[test]
 fn golden_report_never_shows_compiler_temp_names() {
-    common::install_e2e_spec_tag_panic_hook();
-    let dir = std::env::temp_dir().join(format!(
-        "proto-driver-report-no-temp-{}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = temp_dir("report-no-temp");
 
     let path = dir.join("loop_idx.pk");
     let src = "\
@@ -235,7 +214,7 @@ fn main() {
     );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "\
+        "\n\
 loop_idx.pk:7:17  in main: index could be past the end
     7 │ print(\"{a[i]}\")
       │         ────
@@ -246,21 +225,14 @@ loop_idx.pk:7:17  in main: index could be past the end
   hint: guard with `if i < 4 { ... }`
 
 loop_idx.pk: 4 checks, 3 proved, 1 runs at runtime
+
 "
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10, EXP-14
 #[test]
 fn report_names_closures_by_line_not_internal_name() {
-    common::install_e2e_spec_tag_panic_hook();
-    let dir = std::env::temp_dir().join(format!(
-        "proto-driver-report-closure-name-{}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = temp_dir("report-closure-name");
 
     let path = dir.join("closure_report.pk");
     let src = "\
@@ -310,16 +282,11 @@ fn main() {
         !full_stdout.contains("__closure_"),
         "full report leaked internal closure name:\n{full_stdout}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: STM-14, CHK-11
 #[test]
 fn stm14_switch_range_proves_all_checks() {
-    common::install_e2e_spec_tag_panic_hook();
-    let dir = std::env::temp_dir().join(format!("proto-driver-stm14-{}", std::process::id()));
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = temp_dir("stm14");
 
     let path = dir.join("digit.pk");
     let src = "\
@@ -355,11 +322,8 @@ fn main() {
         stdout.contains("0 run at runtime"),
         "expected all checks proved inside case '0'..='9': {stdout}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10, CNT-06
 #[test]
 fn k1_report_self_field_rule_does_not_duplicate_field_name() {
     let dir = temp_dir("k1-self-field");
@@ -408,11 +372,8 @@ parser.pk: 2 checks, 1 proved, 1 runs at runtime
 details: proto report parser.pk:6:5
 "
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10
 #[test]
 fn g1_report_hints_are_complete_plain_words_never_dangling_braces() {
     let dir = temp_dir("g1-report-hints");
@@ -481,11 +442,8 @@ fn main() {
             "found dangling open-brace hint line `{line}` in:\n{out}"
         );
     }
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-06, CNT-10
 #[test]
 fn r3a_report_rules_and_asserts_name_rule_and_show_known_missing() {
     let dir = temp_dir("r3a-report");
@@ -525,7 +483,7 @@ fn main() {
     );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "\
+        "\n\
 probe.pk:7:1  in set: rule `lo <= hi` could fail
     7 │ fn set(mut r: R, n: int) {
 
@@ -533,13 +491,11 @@ probe.pk:7:1  in set: rule `lo <= hi` could fail
       missing  r.lo <= r.hi
 
 probe.pk: 2 checks, 1 proved, 1 runs at runtime
+
 "
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10
 #[test]
 fn f5_rule1_trailing_comments_cut_from_shown_lines() {
     let dir = temp_dir("f5-r1");
@@ -556,17 +512,18 @@ fn f5_rule1_trailing_comments_cut_from_shown_lines() {
         .expect("check r1");
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
-        "\
+        "\n\
 r1.pk:2:5: `let` is not a keyword
     2 │ let x = 1
       │ ───
   fix │ x := 1
+
+r1.pk: 1 error
+
 "
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10
 #[test]
 fn f5_rule2_thin_underline_only_for_partial_line_never_whole_stmt() {
     let dir = temp_dir("f5-r2");
@@ -579,17 +536,18 @@ fn f5_rule2_thin_underline_only_for_partial_line_never_whole_stmt() {
         .expect("check r2");
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
-        "\
+        "\n\
 r2.pk:2:5: this value is computed and never used
     2 │ 1 + 2
 
   hint: bind it with `_ := 1 + 2` or remove it
+
+r2.pk: 1 error
+
 "
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10
 #[test]
 fn f5_rule3_no_repeating_label_and_no_missing_restating_assert() {
     let dir = temp_dir("f5-r3");
@@ -606,19 +564,18 @@ fn f5_rule3_no_repeating_label_and_no_missing_restating_assert() {
         .expect("report r3");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "\
+        "\n\
 r3.pk:4:5  in main: assert could fail
     4 │ assert(n > 5)
 
       known    n >= 0 (line 3), n == os.args().len (line 3)
 
 r3.pk: 1 check, 0 proved, 1 runs at runtime
+
 "
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10
 #[test]
 fn f5_rule4_gutter_only_line_and_fix_facts_indented_below() {
     let dir = temp_dir("f5-r4");
@@ -635,7 +592,7 @@ fn f5_rule4_gutter_only_line_and_fix_facts_indented_below() {
         .expect("report r4");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "\
+        "\n\
 r4.pk:3:10  in main: could overflow int
     3 │ i := os.args().len * 1000
       │      ────────────────────
@@ -644,12 +601,11 @@ r4.pk:3:10  in main: could overflow int
       missing  os.args().len * 1000 fits in int
 
 r4.pk: 1 check, 0 proved, 1 runs at runtime
+
 "
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10
 #[test]
 fn f5_rule5_plain_fits_in_type_facts_no_numeric_ranges() {
     let dir = temp_dir("f5-r5");
@@ -666,7 +622,7 @@ fn f5_rule5_plain_fits_in_type_facts_no_numeric_ranges() {
         .expect("report r5");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "\
+        "\n\
 r5.pk:2:12  in narrow: could be outside u8
     2 │ return u8(x)
       │        ─────
@@ -676,12 +632,11 @@ r5.pk:2:12  in narrow: could be outside u8
   hint: guard with `if x >= 0 && x <= 255 { ... }`
 
 r5.pk: 1 check, 0 proved, 1 runs at runtime
+
 "
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10
 #[test]
 fn f5_rule6_report_headline_names_function_and_two_blank_lines_separate_entries() {
     let dir = temp_dir("f5-r6");
@@ -706,7 +661,7 @@ fn main() {
         .expect("report r6");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "\
+        "\n\
 r6.pk:4:10  in main: could overflow int
     4 │ i := os.args().len * 1000
       │      ────────────────────
@@ -725,12 +680,11 @@ r6.pk:5:10  in main: could be outside u8
   hint: guard with `if i <= 255 { ... }`
 
 r6.pk: 2 checks, 0 proved, 2 run at runtime
+
 "
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10
 #[test]
 fn f5_rule7_excerpt_and_fix_drop_shared_leading_indentation() {
     let dir = temp_dir("f5-r7");
@@ -756,17 +710,18 @@ fn main() {
         .expect("check r7");
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
-        "\
+        "\n\
 r7.pk:5:13: `x` is fixed and cannot be changed
     5 │ x = 2
       │ ─ declared without `mut` on line 4
 fix 4 │ mut x := 1
+
+r7.pk: 1 error
+
 "
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-04, CNT-10, CHK-09
 #[test]
 fn r8_report_known_lines_filtered_and_deduped() {
     let dir = temp_dir("r8-known-report");
@@ -802,7 +757,7 @@ fn r8_report_known_lines_filtered_and_deduped() {
     );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "\
+        "\n\
 req.pk:8:6  in mid: requirement `i >= 0` could fail
     8 │ v := get(arr[..], i)
       │      ───────────────
@@ -818,6 +773,7 @@ req.pk:8:6  in mid: requirement `i < xs.len` could fail
       missing  i < xs.len
 
 req.pk: 5 checks, 3 proved, 2 run at runtime
+
 "
     );
 
@@ -863,11 +819,8 @@ req.pk: 5 checks, 3 proved, 2 run at runtime
             && !bounds_stdout.contains("lo >= 0"),
         "slice hi-only check should not emit unrelated `lo` facts:\n{bounds_stdout}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10, CHK-09
 #[test]
 fn r8_report_non_equality_diffs_do_not_restate_equalities() {
     let dir = temp_dir("r8-eq-chain-report");
@@ -922,8 +875,6 @@ fn r8_report_non_equality_diffs_do_not_restate_equalities() {
         ) && !eq_stdout.contains("i <= ys.len"),
         "asserted equality should not restate `i <= ys.len`:\n{eq_stdout}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn check_unused_hint_cmd(dir: &std::path::Path, args: &[&str]) -> (String, String) {
@@ -941,7 +892,6 @@ fn check_unused_hint_cmd(dir: &std::path::Path, args: &[&str]) -> (String, Strin
     (stdout, stderr)
 }
 
-// spec: STM-08
 #[test]
 fn stm08_unused_local_is_hint_across_commands_and_in_report() {
     let dir = temp_dir("stm08-hints");
@@ -1035,8 +985,35 @@ test \"unused\" {
         .expect("check ignored_res.pk");
     assert!(!bad.status.success(), "ignored Result must still fail");
     assert!(String::from_utf8_lossy(&bad.stderr).contains("this `Result` is ignored"));
+}
 
-    let _ = fs::remove_dir_all(&dir);
+#[test]
+fn unused_import_and_private_items_render_as_hints_with_fix() {
+    let dir = temp_dir("unused-items");
+    fs::write(
+        dir.join("unused_items.pk"),
+        "use std.fs\nconst DEAD = 1\nfn helper() -> int { return 1 }\nfn main() {}\n",
+    )
+    .expect("write unused_items.pk");
+    let (_, items_err) = check_unused_hint_cmd(&dir, &["check", "unused_items.pk"]);
+    assert!(
+        items_err.contains(
+            "\
+unused_items.pk:1:1: hint: unused import `std.fs`
+    1 │ use std.fs
+      │ ──────────
+  fix │ delete this line"
+        ) && !items_err.contains("  hint:")
+            && items_err.contains("hint: unused constant `DEAD`")
+            && items_err.contains("hint: unused function `helper`"),
+        "expected unused import/item hints:\n{items_err}"
+    );
+    let _ = check_unused_hint_cmd(&dir, &["fix", "unused_items.pk"]);
+    let after_fix = fs::read_to_string(dir.join("unused_items.pk")).expect("read fixed");
+    assert!(
+        !after_fix.contains("use std.fs"),
+        "proto fix should delete unused import:\n{after_fix}"
+    );
 }
 
 const M5E_23_GHOST_WALKS_SRC: &str = "\
@@ -1090,7 +1067,6 @@ fn main() {
 }
 ";
 
-// spec: CNT-05, CNT-06, CNT-10
 #[test]
 fn m5e_23_report_keeps_unproved_ghost_and_build_line_counts_walks_under_san() {
     let dir = temp_dir("m5e-23-ghost-walks");
@@ -1191,21 +1167,19 @@ fn m5e_23_report_keeps_unproved_ghost_and_build_line_counts_walks_under_san() {
         );
         assert_eq!(String::from_utf8_lossy(&run.stdout), "2:2,4\n");
     }
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-10
 #[test]
 fn m5e_23_multifile_report_short_uses_per_file_lines_and_puff_filters_interval_diffs() {
     let dir = temp_dir("m5e-23-multifile-report");
+    fs::create_dir_all(dir.join("src")).expect("mkdir src");
     fs::write(
         dir.join("package.toml"),
         "[package]\nname = \"repkg\"\nversion = \"0.1.0\"\n",
     )
     .expect("write package.toml");
     fs::write(
-        dir.join("helper.pk"),
+        dir.join("src/helper.pk"),
         "\
 fn pick(xs: []int, i: int) -> int {
     unused := 1
@@ -1213,9 +1187,9 @@ fn pick(xs: []int, i: int) -> int {
 }
 ",
     )
-    .expect("write helper.pk");
+    .expect("write src/helper.pk");
     fs::write(
-        dir.join("main.pk"),
+        dir.join("src/main.pk"),
         "\
 use std.os
 
@@ -1226,7 +1200,7 @@ fn main() {
 }
 ",
     )
-    .expect("write main.pk");
+    .expect("write src/main.pk");
 
     let short = crate::common::proto_cmd()
         .current_dir(&dir)
@@ -1240,10 +1214,10 @@ fn main() {
     );
     let short_out = String::from_utf8_lossy(&short.stdout);
     assert!(
-        short_out.contains("helper.pk:3:12")
-            && short_out.contains("main.pk:4:10")
-            && short_out.contains("helper.pk:2:5")
-            && short_out.contains("details: proto report helper.pk:3:12"),
+        short_out.contains("src/helper.pk:3:12")
+            && short_out.contains("src/main.pk:4:10")
+            && short_out.contains("src/helper.pk:2:5")
+            && short_out.contains("details: proto report src/helper.pk:3:12"),
         "expected per-file locations in multi-file `--short` report:\n{short_out}"
     );
 
@@ -1261,12 +1235,12 @@ fn main() {
     assert!(
         full_out.contains("helper.pk:3:12  in pick:")
             && full_out.contains("main.pk:4:10  in main:"),
-        "expected CNT-10 per-file headlines in multi-file report:\n{full_out}"
+        "expected per-file headlines in multi-file report:\n{full_out}"
     );
 
-    // Verify `puff.pk:436:13` omits interval-implied Floyd-Warshall diffs (`ndist <= r.hold + 30`).
+    // Verify `puff.pk:433:13` omits interval-implied Floyd-Warshall diffs (`ndist <= r.hold + 30`).
     let puff_path = format!(
-        "{}:436:13",
+        "{}:433:13",
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/ports/puff/puff.pk")
             .display()
@@ -1274,7 +1248,7 @@ fn main() {
     let puff_rep = crate::common::proto_cmd()
         .args(["report", &puff_path])
         .output()
-        .expect("proto report puff.pk:436:13");
+        .expect("proto report puff.pk:433:13");
     assert!(
         puff_rep.status.success(),
         "{}",
@@ -1287,11 +1261,8 @@ fn main() {
             && !puff_out.contains("r.input.len"),
         "expected concise known facts without interval-implied noise on puff.pk:436:\n{puff_out}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CHK-12, CNT-10
 #[test]
 fn reachable_rem_loop_reports_normal_reasons_never_unreachable_and_ports_hold() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1349,7 +1320,61 @@ fn reachable_rem_loop_reports_normal_reasons_never_unreachable_and_ports_hold() 
     );
     let puff_out = String::from_utf8_lossy(&puff.stdout);
     assert!(
-        puff_out.contains("194 checks, 190 proved, 4 run at runtime (2 walk a list)"),
+        puff_out.contains("191 checks, 187 proved, 4 run at runtime (2 walk a list)"),
         "puff proved count must stay 190/194:\n{puff_out}"
+    );
+}
+
+#[test]
+fn multifile_known_fact_uses_file_local_line() {
+    let dir = temp_dir("multifile-known-line");
+    let pkg = dir.join("mf");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"mf\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        pkg.join("src/a.pk"),
+        "// line 1\n// line 2\n// line 3\n// line 4\n// line 5\nfn pad() -> int {\n    return 1\n}\n",
+    )
+    .expect("write a.pk");
+    fs::write(
+        pkg.join("src/b.pk"),
+        "use std.os\nfn check_it(x: int) {\n    y := x\n    assert(y > 10)\n}\nfn main() {\n    check_it(os.args().len + pad())\n}\n",
+    )
+    .expect("write b.pk");
+
+    let json = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "--json", "mf/src/b.pk"])
+        .output()
+        .expect("proto check --json mf/src/b.pk");
+    assert!(
+        json.status.success(),
+        "check --json failed:\n{}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    let json_out = String::from_utf8_lossy(&json.stdout);
+    assert!(
+        json_out.contains("\"pad() == 1 (line 7)\"") && !json_out.contains("line 15"),
+        "expected file-local line 7 for known fact in check --json:\n{json_out}"
+    );
+
+    let rep = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["report", "mf"])
+        .output()
+        .expect("proto report mf");
+    assert!(
+        rep.status.success(),
+        "report failed:\n{}",
+        String::from_utf8_lossy(&rep.stderr)
+    );
+    let rep_out = String::from_utf8_lossy(&rep.stdout);
+    assert!(
+        rep_out.contains("pad() == 1 (line 7)") && !rep_out.contains("line 15"),
+        "expected file-local line 7 for known fact in proto report:\n{rep_out}"
     );
 }

@@ -1,4 +1,3 @@
-// spec: CNT-06
 // expect: 12..15
 // expect: 7..10
 // expect: 20..25
@@ -47,7 +46,7 @@ impl Bag {
 }
 
 fn main() {
-    mut r := Range{ lo: 2, hi: 5 }
+    mut r := Range{lo: 2, hi: 5}
     r.shift(10)
     print("{r.lo}..{r.hi}")
     r.shift(-5)
@@ -55,7 +54,7 @@ fn main() {
     r.set_unordered(25, 20)
     print("{r.lo}..{r.hi}")
 
-    mut b := Bag{ items: [..]int{}, count: 0 }
+    mut b := Bag{items: [..]int{}, count: 0}
     b.push_one(10)
     b.push_one(42)
     print("{b.summary()}")

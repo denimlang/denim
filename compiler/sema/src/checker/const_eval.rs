@@ -259,6 +259,11 @@ impl<'a> Checker<'a> {
                         stack.push(&arg.value);
                     }
                 }
+                ExprKind::PrefixBracket(pb) => {
+                    if let proto_syntax::ast::PrefixBracketKind::Array(len) = &pb.kind {
+                        stack.push(len);
+                    }
+                }
                 ExprKind::StringInterp(parts) => {
                     for p in parts.iter().rev() {
                         if let StringPart::Expr(inner) | StringPart::DebugExpr { expr: inner, .. } =
@@ -600,7 +605,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn eval_hir_const_value(&self, expr: &HirExpr) -> Option<ConstValue> {
+    pub(super) fn eval_hir_const_value(&self, expr: &HirExpr) -> Option<ConstValue> {
         match &expr.kind {
             HirExprKind::IntLit(v) => Some(ConstValue::Int(*v)),
             HirExprKind::BoolLit(b) => Some(ConstValue::Bool(*b)),
@@ -708,10 +713,10 @@ impl<'a> Checker<'a> {
                         a.checked_div(b)?
                     }
                     BinaryOp::Rem => {
-                        if b == 0 || (k.is_signed() && a == k.min_value() && b == -1) {
+                        if b == 0 {
                             return None;
                         }
-                        a.checked_rem(b)?
+                        if b == -1 { 0 } else { a.checked_rem(b)? }
                     }
                     BinaryOp::BitAnd => a & b,
                     BinaryOp::BitOr => a | b,
@@ -890,14 +895,7 @@ fn eval_const_binary_int(op: BinaryOp, k: Option<IntKind>, a: i128, b: i128) -> 
             if b == 0 {
                 return None;
             }
-            if let Some(ik) = k
-                && ik.is_signed()
-                && a == ik.min_value()
-                && b == -1
-            {
-                return None;
-            }
-            a.checked_rem(b)
+            if b == -1 { Some(0) } else { a.checked_rem(b) }
         }
         BinaryOp::BitAnd => Some(a & b),
         BinaryOp::BitOr => Some(a | b),

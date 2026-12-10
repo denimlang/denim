@@ -1,4 +1,4 @@
-//! Canonical proof-store key hashing: body + contracts + callee summaries + prover version (`CHK-12`).
+//! Canonical proof-store key hashing: body + contracts + callee summaries + prover version.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1206,28 +1206,44 @@ impl<'a> KeyBuilder<'a> {
                 self.hash_operand(cond);
                 self.h.write_bool(*is_test);
                 self.h.write_bool(*walks_list);
-                let otag = match origin {
-                    AssertOrigin::Body => 0,
-                    AssertOrigin::CallerReq { .. } => 1,
-                    AssertOrigin::EntryAssume => 2,
-                    AssertOrigin::CalleePromise { .. } => 3,
-                    AssertOrigin::StructInvariant { .. } => 4,
-                    AssertOrigin::ElemRule { .. } => 5,
-                    AssertOrigin::LoopInvariant { header_bb } => {
-                        self.h.write_u8(6);
-                        self.h.write_usize(header_bb.0);
-                        return;
-                    }
-                    AssertOrigin::LoopTermination => 7,
-                };
-                self.h.write_u8(otag);
+                self.hash_assert_origin(origin);
             }
-            CheckFact::NotEqual { lhs, rhs } => {
+            CheckFact::DisjointRanges {
+                a_start,
+                a_end,
+                a_incl,
+                b_start,
+                b_end,
+                b_incl,
+            } => {
                 self.h.write_u8(11);
-                self.hash_operand(lhs);
-                self.hash_operand(rhs);
+                self.hash_operand(a_start);
+                self.hash_operand(a_end);
+                self.h.write_u8(u8::from(*a_incl));
+                self.hash_operand(b_start);
+                self.hash_operand(b_end);
+                self.h.write_u8(u8::from(*b_incl));
             }
         }
+    }
+
+    fn hash_assert_origin(&mut self, origin: &AssertOrigin) {
+        let otag = match origin {
+            AssertOrigin::Body => 0,
+            AssertOrigin::CallerReq { .. } => 1,
+            AssertOrigin::EntryAssume => 2,
+            AssertOrigin::CalleePromise { .. } => 3,
+            AssertOrigin::StructInvariant { .. } => 4,
+            AssertOrigin::ElemRule { .. } => 5,
+            AssertOrigin::LoopInvariant { header_bb } => {
+                self.h.write_u8(6);
+                self.h.write_usize(header_bb.0);
+                return;
+            }
+            AssertOrigin::LoopTermination { .. } => 7,
+            AssertOrigin::EnumFieldRule { .. } => 8,
+        };
+        self.h.write_u8(otag);
     }
 
     fn hash_stmt(&mut self, stmt: &MirStmt) {

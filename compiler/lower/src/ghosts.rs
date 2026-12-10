@@ -1,10 +1,10 @@
-//! Ghost local erasure when all dependent assertions are proved or erased (`CNT-05`).
+//! Ghost local erasure when all dependent assertions are proved or erased.
 
 use std::collections::{HashMap, HashSet};
 
 use proto_mir::{
     BlockId, CheckFact, CheckKind, MirFn, MirLocalId, MirPrintPart, MirStmt, Operand, Place,
-    PlaceBase, Projection, Rvalue, Terminator,
+    PlaceBase, Rvalue, Terminator,
 };
 
 pub(crate) fn erase_proved_ghosts(f: &mut MirFn) {
@@ -47,7 +47,7 @@ pub(crate) fn erase_proved_ghosts(f: &mut MirFn) {
 }
 
 /// Returns user ghost locals (`is_ghost && !is_temp`) transitively referenced by `fact`
-/// through temporary and ghost definitions in `f`, ordered by declaration position (`CNT-05`).
+/// through temporary and ghost definitions in `f`, ordered by declaration position.
 #[must_use]
 pub fn kept_ghost_locals_for_check(f: &MirFn, fact: &CheckFact) -> Vec<MirLocalId> {
     let ghosts: HashSet<MirLocalId> = f
@@ -342,147 +342,25 @@ fn strip_erased_ghost_stmts(
 }
 
 fn collect_place_locals(p: &Place, out: &mut HashSet<MirLocalId>) {
-    if let PlaceBase::Local(id) | PlaceBase::Deref(id) = p.base {
+    p.visit_locals(&mut |id| {
         out.insert(id);
-    }
-    for proj in &p.projections {
-        if let Projection::Index { index, .. } = proj {
-            collect_operand_locals(index, out);
-        }
-    }
+    });
 }
 
 fn collect_operand_locals(op: &Operand, out: &mut HashSet<MirLocalId>) {
-    if let Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) = op {
-        collect_place_locals(p, out);
-    }
+    op.visit_locals(&mut |id| {
+        out.insert(id);
+    });
 }
 
 fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
-    match rv {
-        Rvalue::Use(op)
-        | Rvalue::Unary { operand: op, .. }
-        | Rvalue::Widen { operand: op, .. }
-        | Rvalue::Convert { operand: op, .. }
-        | Rvalue::OptionSome(op)
-        | Rvalue::ResultErr(op)
-        | Rvalue::RefNew { value: op, .. }
-        | Rvalue::RefTryNew { value: op, .. }
-        | Rvalue::AtomicNew { value: op, .. }
-        | Rvalue::LockNew { value: op, .. } => collect_operand_locals(op, out),
-        Rvalue::ResultOk(Some(op)) => collect_operand_locals(op, out),
-        Rvalue::Binary { lhs, rhs, .. } | Rvalue::RefSame { lhs, rhs, .. } => {
-            collect_operand_locals(lhs, out);
-            collect_operand_locals(rhs, out);
-        }
-        Rvalue::ArrayToView { place, .. }
-        | Rvalue::ListToView { place, .. }
-        | Rvalue::Len { place, .. }
-        | Rvalue::ReadTag(place)
-        | Rvalue::ReadPayload { place, .. }
-        | Rvalue::AddrOfPayload { place, .. }
-        | Rvalue::ListPop { place, .. }
-        | Rvalue::ListClone { place, .. }
-        | Rvalue::ListTryClone { place, .. }
-        | Rvalue::ValueClone { place, .. }
-        | Rvalue::ValueTryClone { place, .. }
-        | Rvalue::RefClone { place, .. }
-        | Rvalue::RefGet { place, .. }
-        | Rvalue::RefMakeMut { place, .. }
-        | Rvalue::RefTryMakeMut { place, .. }
-        | Rvalue::WeakNew { place, .. }
-        | Rvalue::WeakUpgrade { place, .. }
-        | Rvalue::WeakClone { place, .. }
-        | Rvalue::AtomicLoad { place, .. }
-        | Rvalue::LockGet { place, .. }
-        | Rvalue::CloneIn { place, .. }
-        | Rvalue::TryCloneIn { place, .. } => collect_place_locals(place, out),
-        Rvalue::ListTryPush { place, value, .. } | Rvalue::LockReplace { place, value, .. } => {
-            collect_place_locals(place, out);
-            collect_operand_locals(value, out);
-        }
-        Rvalue::ListTryReserve { place, cap, .. } => {
-            collect_place_locals(place, out);
-            collect_operand_locals(cap, out);
-        }
-        Rvalue::AtomicAdd { place, delta, .. } => {
-            collect_place_locals(place, out);
-            collect_operand_locals(delta, out);
-        }
-        Rvalue::Slice {
-            place, start, end, ..
-        } => {
-            collect_place_locals(place, out);
-            collect_operand_locals(start, out);
-            collect_operand_locals(end, out);
-        }
-        Rvalue::StructLit { fields, .. } => {
-            for (_, op) in fields {
-                collect_operand_locals(op, out);
-            }
-        }
-        Rvalue::EnumLit { args, .. }
-        | Rvalue::ArrayLit { elems: args, .. }
-        | Rvalue::ListLit { elems: args, .. }
-        | Rvalue::TryListLit { elems: args, .. }
-        | Rvalue::StdIntrinsic { args, .. } => {
-            for op in args {
-                collect_operand_locals(op, out);
-            }
-        }
-        Rvalue::MakeClosure { captures, .. } => {
-            for c in captures {
-                collect_operand_locals(&c.operand, out);
-            }
-        }
-        Rvalue::Format { .. } => rv.visit_format_operands(|op| collect_operand_locals(op, out)),
-        Rvalue::ArrayZero { .. }
-        | Rvalue::ListZero { .. }
-        | Rvalue::OptionNone
-        | Rvalue::ResultOk(None) => {}
-    }
+    rv.visit_locals(&mut |id| {
+        out.insert(id);
+    });
 }
 
 fn collect_fact_locals(fact: &CheckFact, out: &mut HashSet<MirLocalId>) {
-    match fact {
-        CheckFact::ArithNoOverflow { lhs, rhs, .. }
-        | CheckFact::DivNoOverflow { lhs, rhs, .. }
-        | CheckFact::ShlNoOverflow { lhs, rhs, .. }
-        | CheckFact::NotEqual { lhs, rhs } => {
-            collect_operand_locals(lhs, out);
-            collect_operand_locals(rhs, out);
-        }
-        CheckFact::NegNoOverflow { operand, .. }
-        | CheckFact::NonZero {
-            divisor: operand, ..
-        }
-        | CheckFact::ShiftInRange { shift: operand, .. }
-        | CheckFact::InIntRange { value: operand, .. } => collect_operand_locals(operand, out),
-        CheckFact::Assert { cond, message, .. } => {
-            collect_operand_locals(cond, out);
-            for p in message {
-                if let MirPrintPart::Value { operand, .. } = p {
-                    collect_operand_locals(operand, out);
-                }
-            }
-        }
-        CheckFact::InBounds { index, len } => {
-            collect_operand_locals(index, out);
-            collect_operand_locals(len, out);
-        }
-        CheckFact::SliceInBounds {
-            start, end, len, ..
-        } => {
-            collect_operand_locals(start, out);
-            collect_operand_locals(end, out);
-            collect_operand_locals(len, out);
-        }
-        CheckFact::Panic { parts } => {
-            for p in parts {
-                if let MirPrintPart::Value { operand, .. } = p {
-                    collect_operand_locals(operand, out);
-                }
-            }
-        }
-    }
+    fact.visit_locals(true, &mut |id| {
+        out.insert(id);
+    });
 }

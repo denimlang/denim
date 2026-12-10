@@ -1,4 +1,3 @@
-// spec: EXP-07, STM-09
 // expect: 1042
 // expect: 1007
 // expect: 2005
@@ -34,7 +33,8 @@ fn main() {
     mut xs := [..]int{}
     xs.push(42)
     first := xs[0]
-    print("{grow_and_add(mut xs, first)}")
+    r1 := grow_and_add(mut xs, first)
+    print("{r1}")
 
     mut s := S{xs: [..]int{}, ys: [..]int{}}
     s.xs.push(7)
@@ -44,5 +44,6 @@ fn main() {
 
     mut s2 := S{xs: [..]int{}, ys: [..]int{}}
     s2.ys.push(5)
-    print("{grow_from_other(mut s2.xs, s2.ys)}")
+    r3 := grow_from_other(mut s2.xs, s2.ys)
+    print("{r3}")
 }

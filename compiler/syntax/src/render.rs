@@ -1,4 +1,4 @@
-//! Plain-text diagnostic renderer (`spec/contracts.md` CNT-10 Layout & Excerpt rules).
+//! Plain-text diagnostic renderer (diagnostic frame and excerpt layout).
 //!
 //! Full form:
 //! ```text
@@ -29,16 +29,56 @@ use std::fmt::Write;
 
 use crate::span::{DiagnosticKind, Fix, FixTarget, NoteTag, Span, SyntaxError, TaggedNote};
 
-/// How a resolved fix is labelled in the CNT-10 text gutter.
+/// ANSI colour palette (`spec/messages.md`): says where and what to do, never uses red.
+pub mod ansi {
+    pub const RESET: &str = "\x1b[0m";
+    pub const BOLD: &str = "\x1b[1m";
+    pub const YELLOW: &str = "\x1b[33m";
+    pub const GREEN: &str = "\x1b[32m";
+    pub const BLUE: &str = "\x1b[34m";
+    pub const GREY: &str = "\x1b[90m";
+}
+
+/// Splits `fixed` into `(common_prefix, new_part, common_suffix)` relative to `orig`
+/// so colour rendering highlights only the new part of a fix line (`spec/messages.md`).
+#[must_use]
+pub fn diff_fix_parts<'a>(orig: &str, fixed: &'a str) -> (&'a str, &'a str, &'a str) {
+    let mut prefix_len = 0;
+    for (oc, fc) in orig.chars().zip(fixed.chars()) {
+        if oc == fc {
+            prefix_len += fc.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let orig_rest = &orig[prefix_len..];
+    let fixed_rest = &fixed[prefix_len..];
+    let mut suffix_len = 0;
+    for (oc, fc) in orig_rest.chars().rev().zip(fixed_rest.chars().rev()) {
+        if oc == fc {
+            suffix_len += fc.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let mid_end = fixed.len() - suffix_len;
+    (
+        &fixed[..prefix_len],
+        &fixed[prefix_len..mid_end],
+        &fixed[mid_end..],
+    )
+}
+
+/// How a resolved fix is labelled in the diagnostic text gutter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolvedFixKind {
     /// Same-file line replacement or deletion (from `SyntaxError::fix`).
     Code,
     /// Fix targeting a line in another file (from `FixTarget::File`).
     External,
-    /// Suggested code line from a `fix:` note (e.g. CNT-08).
+    /// Suggested code line from a `fix:` note.
     NoteFix,
-    /// Alternative code line from an `or:` note (e.g. CNT-08).
+    /// Alternative code line from an `or:` note.
     NoteOr,
 }
 
@@ -109,8 +149,55 @@ fn format_inline_secondary(msg: &str, primary_line: usize, sec_line: usize) -> S
     }
 }
 
+fn format_inline_labels(
+    source: &str,
+    primary_line: usize,
+    labels: &[ResolvedLabel],
+    include_primary: bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut consumed = vec![false; labels.len()];
+    for (i, label) in labels.iter().enumerate() {
+        if consumed[i] || (!include_primary && label.is_primary) {
+            continue;
+        }
+        if label.is_primary || label.text.contains("line ") || label.text.contains("{line}") {
+            out.push(label.inline_text.clone());
+            continue;
+        }
+        let mut lines = vec![line_number_of(source, label.span.start)];
+        for (j, other) in labels.iter().enumerate().skip(i + 1) {
+            if !consumed[j] && !other.is_primary && other.text == label.text {
+                consumed[j] = true;
+                lines.push(line_number_of(source, other.span.start));
+            }
+        }
+        lines.sort_unstable();
+        lines.dedup();
+        if lines.len() == 1 {
+            out.push(format_inline_secondary(&label.text, primary_line, lines[0]));
+        } else {
+            let base = label.text.strip_suffix(" here").unwrap_or(&label.text);
+            out.push(format!("{base} on lines {}", format_line_list(&lines)));
+        }
+    }
+    out
+}
+
+fn format_line_list(lines: &[usize]) -> String {
+    match lines {
+        [] => String::new(),
+        [a] => a.to_string(),
+        [a, b] => format!("{a} and {b}"),
+        [init @ .., last] => {
+            let head: Vec<String> = init.iter().map(usize::to_string).collect();
+            format!("{}, and {last}", head.join(", "))
+        }
+    }
+}
+
 /// Resolves a localized `SyntaxError` into structured labels, whole-line fixes, report facts,
-/// and hint text. Both the plain-text CNT-10 renderer and `--json` render directly from this.
+/// and hint text. Both the plain-text renderer and `--json` render directly from this.
 #[must_use]
 pub fn resolve_diagnostic(source: &str, err: &SyntaxError) -> ResolvedDiagnostic {
     let info = line_info(source, err.span.start);
@@ -171,7 +258,7 @@ pub fn resolve_diagnostic(source: &str, err: &SyntaxError) -> ResolvedDiagnostic
         });
     }
 
-    let hint = resolve_hint_text(err, single_line_fix.as_ref()).map(ToString::to_string);
+    let hint = err.hint.clone();
 
     ResolvedDiagnostic {
         labels,
@@ -179,17 +266,6 @@ pub fn resolve_diagnostic(source: &str, err: &SyntaxError) -> ResolvedDiagnostic
         known: notes.known.into_iter().map(ToString::to_string).collect(),
         missing: notes.missing.map(ToString::to_string),
         hint,
-    }
-}
-
-fn resolve_hint_text<'a>(
-    err: &'a SyntaxError,
-    single_line_fix: Option<&SingleLineFix<'_>>,
-) -> Option<&'a str> {
-    if single_line_fix.is_some_and(|f| f.deletes_line) {
-        Some(err.hint.as_deref().unwrap_or("delete this line"))
-    } else {
-        err.hint.as_deref()
     }
 }
 
@@ -202,43 +278,133 @@ struct LineInfo<'a> {
     text: &'a str,
 }
 
-/// Renders a single diagnostic in full CNT-10 layout.
+/// Renders a single diagnostic in full frame layout (no ANSI colors).
 #[must_use]
 pub fn render_error(file_name: &str, source: &str, error: &SyntaxError) -> String {
-    render_errors(file_name, source, std::slice::from_ref(error))
+    render_errors_colored(file_name, source, std::slice::from_ref(error), false)
 }
 
-/// Renders all diagnostics in source order in full CNT-10 layout (no ANSI colors).
+/// Renders a single diagnostic in full frame layout, optionally with ANSI colours.
+#[must_use]
+pub fn render_error_colored(
+    file_name: &str,
+    source: &str,
+    error: &SyntaxError,
+    color: bool,
+) -> String {
+    render_errors_colored(file_name, source, std::slice::from_ref(error), color)
+}
+
+/// Renders all diagnostics in source order in full frame layout (no ANSI colors).
 #[must_use]
 pub fn render_errors(file_name: &str, source: &str, errors: &[SyntaxError]) -> String {
+    render_errors_colored(file_name, source, errors, false)
+}
+
+/// A secondary diagnostic location in a different file from the primary span.
+pub(crate) struct ExternalSecondary<'a> {
+    pub file_name: &'a str,
+    pub source: &'a str,
+    pub span: Span,
+    pub label: &'a str,
+}
+
+/// Renders a single diagnostic in full frame layout, optionally with ANSI colours
+/// and cross-file secondary excerpts.
+#[must_use]
+pub(crate) fn render_error_with_external_colored(
+    file_name: &str,
+    source: &str,
+    error: &SyntaxError,
+    external_secondary: &[ExternalSecondary<'_>],
+    color: bool,
+) -> String {
+    let mut out = String::new();
+    write_full_diagnostic(
+        &mut out,
+        file_name,
+        source,
+        error,
+        external_secondary,
+        color,
+    );
+    out
+}
+
+/// Renders a single diagnostic in `--short` diff form, optionally with ANSI colours
+/// and cross-file secondary locations.
+#[must_use]
+pub(crate) fn render_error_short_with_external_colored(
+    file_name: &str,
+    source: &str,
+    error: &SyntaxError,
+    external_secondary: &[ExternalSecondary<'_>],
+    color: bool,
+) -> String {
+    let mut out = String::new();
+    write_short_diagnostic(
+        &mut out,
+        file_name,
+        source,
+        error,
+        external_secondary,
+        color,
+    );
+    out
+}
+
+/// Renders all diagnostics in source order in full frame layout, optionally with ANSI colours.
+#[must_use]
+pub fn render_errors_colored(
+    file_name: &str,
+    source: &str,
+    errors: &[SyntaxError],
+    color: bool,
+) -> String {
     let mut sorted: Vec<&SyntaxError> = errors.iter().collect();
     sorted.sort_by_key(|e| (e.span.start, e.span.end));
 
     let mut out = String::new();
     for (idx, error) in sorted.iter().enumerate() {
         if idx > 0 {
-            if matches!(sorted[idx - 1].kind, DiagnosticKind::Check)
-                && matches!(error.kind, DiagnosticKind::Check)
-            {
-                out.push_str("\n\n");
-            } else {
-                out.push('\n');
-            }
+            out.push_str("\n\n");
         }
-        write_full_diagnostic(&mut out, file_name, source, error);
+        write_full_diagnostic(&mut out, file_name, source, error, &[], color);
     }
     out
 }
 
-/// Renders a single diagnostic in `--short` diff form.
+/// Renders a single diagnostic in `--short` diff form (no ANSI colors).
 #[must_use]
 pub fn render_error_short(file_name: &str, source: &str, error: &SyntaxError) -> String {
-    render_errors_short(file_name, source, std::slice::from_ref(error))
+    render_errors_short_colored(file_name, source, std::slice::from_ref(error), false)
 }
 
-/// Renders all diagnostics in source order in `--short` diff form.
+/// Renders a single diagnostic in `--short` diff form, optionally with ANSI colours.
+#[must_use]
+pub fn render_error_short_colored(
+    file_name: &str,
+    source: &str,
+    error: &SyntaxError,
+    color: bool,
+) -> String {
+    render_errors_short_colored(file_name, source, std::slice::from_ref(error), color)
+}
+
+/// Renders all diagnostics in source order in `--short` diff form (no ANSI colors).
 #[must_use]
 pub fn render_errors_short(file_name: &str, source: &str, errors: &[SyntaxError]) -> String {
+    render_errors_short_colored(file_name, source, errors, false)
+}
+
+/// Renders all diagnostics in source order in `--short` diff form, optionally with ANSI colours.
+#[must_use]
+pub fn render_errors_short_colored(
+    file_name: &str,
+    source: &str,
+    errors: &[SyntaxError],
+    color: bool,
+) -> String {
     let mut sorted: Vec<&SyntaxError> = errors.iter().collect();
     sorted.sort_by_key(|e| (e.span.start, e.span.end));
 
@@ -247,7 +413,7 @@ pub fn render_errors_short(file_name: &str, source: &str, errors: &[SyntaxError]
         if idx > 0 {
             out.push('\n');
         }
-        write_short_diagnostic(&mut out, file_name, source, error);
+        write_short_diagnostic(&mut out, file_name, source, error, &[], color);
     }
     out
 }
@@ -259,9 +425,16 @@ struct SingleLineFix<'a> {
     deletes_line: bool,
 }
 
-fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &SyntaxError) {
+fn write_full_diagnostic(
+    out: &mut String,
+    file_name: &str,
+    source: &str,
+    err: &SyntaxError,
+    external_secondary: &[ExternalSecondary<'_>],
+    color: bool,
+) {
     let info = line_info(source, err.span.start);
-    write_headline(out, file_name, &info, err, None);
+    write_headline(out, file_name, &info, err, None, color);
 
     let resolved = resolve_diagnostic(source, err);
     let line_label = info.line_no.to_string();
@@ -287,7 +460,13 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
         .collect();
 
     let fix_label = compute_fix_label(&info, code_fix, external_fix);
-    let gutter = compute_gutter_width(&line_label, &note_fixes, fix_label.as_deref());
+    let max_ext_line = external_secondary
+        .iter()
+        .map(|ext| line_number_of(ext.source, ext.span.start).to_string().len())
+        .max()
+        .unwrap_or(0);
+    let gutter =
+        compute_gutter_width(&line_label, &note_fixes, fix_label.as_deref()).max(max_ext_line);
 
     // Rule 1: strip trailing `//` comment (unless the diagnostic span itself points into it).
     let span_end_in_line = clamp_char_boundary(source, err.span.end)
@@ -305,7 +484,9 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
     };
     let shown_line = &shown_raw[common_indent..];
 
-    let _ = writeln!(out, "{line_label:>gutter$} │ {shown_line}");
+    let deletes_line = code_fix.is_some_and(|f| f.text.is_none());
+    write_gutter_prefix(out, &line_label, gutter, color, false);
+    let _ = writeln!(out, "{shown_line}");
     write_underline_line(
         out,
         source,
@@ -315,6 +496,8 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
         err.span,
         &resolved.labels,
         gutter,
+        color,
+        deletes_line,
     );
 
     // Fixes stay directly under the excerpt line (no blank line before `fix`).
@@ -322,15 +505,27 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
         && let Some(label) = &fix_label
     {
         let fix_line = &fr[common_indent..];
-        let _ = writeln!(out, "{label:>gutter$} │ {fix_line}");
+        write_gutter_prefix(out, label, gutter, color, true);
+        write_diff_fix_text(out, shown_line, fix_line, color);
+        out.push('\n');
+    } else if deletes_line && let Some(label) = &fix_label {
+        write_gutter_prefix(out, label, gutter, color, true);
+        write_green_text(out, "delete this line", color);
+        out.push('\n');
     } else if let Some(ext) = external_fix
         && let Some(code) = ext.text.as_deref()
         && let Some(label) = &fix_label
     {
-        let _ = writeln!(out, "{label:>gutter$} │ {code}");
+        write_gutter_prefix(out, label, gutter, color, true);
+        write_green_text(out, code, color);
+        out.push('\n');
     }
     for (tag, body) in note_fixes {
-        write_tagged_lines(out, tag, body, gutter);
+        write_tagged_lines(out, tag, body, shown_line, gutter, color);
+    }
+
+    for ext in external_secondary {
+        write_external_secondary(out, ext, gutter, color);
     }
 
     // Rule 4: report facts (`known`, `missing`) sit indented below the excerpt after a blank line.
@@ -344,14 +539,86 @@ fn write_full_diagnostic(out: &mut String, file_name: &str, source: &str, err: &
     }
     if !report_facts.is_empty() {
         out.push('\n');
-        write_below_notes(out, &report_facts, gutter);
+        write_below_notes(out, &report_facts, gutter, color);
     }
 
-    // Spacing: one blank line comes before `hint:` (at most one per message, `CNT-10`).
+    // Spacing: one blank line comes before `hint:` (at most one per message).
     if let Some(hint) = resolved.hint.as_deref() {
         out.push('\n');
-        write_prose_hint(out, hint);
+        write_prose_hint(out, hint, color);
     }
+}
+
+fn write_external_secondary(
+    out: &mut String,
+    ext: &ExternalSecondary<'_>,
+    gutter: usize,
+    color: bool,
+) {
+    let info = line_info(ext.source, ext.span.start);
+    let label = format_label_with_line(ext.label, info.line_no);
+    let _ = writeln!(
+        out,
+        "{}:{}:{}  {label}",
+        ext.file_name, info.line_no, info.col_no
+    );
+    let span_end_in_line = clamp_char_boundary(ext.source, ext.span.end)
+        .clamp(info.line_start, info.line_end)
+        - info.line_start;
+    let shown_raw = strip_trailing_comment(info.text, Some(span_end_in_line));
+    let indent = leading_ws_len(shown_raw);
+    let shown_line = &shown_raw[indent..];
+    let line_label = info.line_no.to_string();
+    write_gutter_prefix(out, &line_label, gutter, color, false);
+    let _ = writeln!(out, "{shown_line}");
+    write_underline_line(
+        out,
+        ext.source,
+        &info,
+        shown_raw,
+        indent,
+        ext.span,
+        &[],
+        gutter,
+        color,
+        false,
+    );
+}
+
+fn write_gutter_prefix(out: &mut String, label: &str, gutter: usize, color: bool, is_fix: bool) {
+    if !color {
+        let _ = write!(out, "{label:>gutter$} │ ");
+    } else if is_fix {
+        let _ = write!(
+            out,
+            "{}{label:>gutter$}{} {}│{} ",
+            ansi::GREEN,
+            ansi::RESET,
+            ansi::GREY,
+            ansi::RESET
+        );
+    } else {
+        let _ = write!(out, "{}{label:>gutter$} │{} ", ansi::GREY, ansi::RESET);
+    }
+}
+
+fn write_green_text(out: &mut String, text: &str, color: bool) {
+    if color && !text.is_empty() {
+        let _ = write!(out, "{}{text}{}", ansi::GREEN, ansi::RESET);
+    } else {
+        out.push_str(text);
+    }
+}
+
+fn write_diff_fix_text(out: &mut String, orig: &str, fixed: &str, color: bool) {
+    if !color {
+        out.push_str(fixed);
+        return;
+    }
+    let (pre, mid, suf) = diff_fix_parts(orig, fixed);
+    out.push_str(pre);
+    write_green_text(out, mid, true);
+    out.push_str(suf);
 }
 
 fn write_headline(
@@ -360,13 +627,24 @@ fn write_headline(
     info: &LineInfo<'_>,
     err: &SyntaxError,
     suffix: Option<&str>,
+    color: bool,
 ) {
-    let hint_prefix = if matches!(err.kind, DiagnosticKind::Hint) {
-        "hint: "
-    } else {
-        ""
-    };
+    let is_hint = matches!(err.kind, DiagnosticKind::Hint);
     let tail = suffix.unwrap_or("");
+    if color {
+        let _ = write!(out, "{file_name}:{}:{}", info.line_no, info.col_no);
+        if let Some(ctx) = &err.context {
+            let _ = write!(out, "  {ctx}: ");
+        } else {
+            out.push_str(": ");
+        }
+        if is_hint {
+            let _ = write!(out, "{}hint: {}", ansi::BLUE, ansi::RESET);
+        }
+        let _ = writeln!(out, "{}{}{}{tail}", ansi::BOLD, err.message, ansi::RESET);
+        return;
+    }
+    let hint_prefix = if is_hint { "hint: " } else { "" };
     if let Some(ctx) = &err.context {
         let _ = writeln!(
             out,
@@ -388,7 +666,6 @@ fn compute_fix_label(
     external_fix: Option<&ResolvedFix>,
 ) -> Option<String> {
     if let Some(fix) = code_fix {
-        fix.text.as_ref()?;
         if fix.line == info.line_no {
             Some("fix".to_string())
         } else {
@@ -403,33 +680,61 @@ fn compute_fix_label(
     }
 }
 
-fn write_short_diagnostic(out: &mut String, file_name: &str, source: &str, err: &SyntaxError) {
+fn write_short_diagnostic(
+    out: &mut String,
+    file_name: &str,
+    source: &str,
+    err: &SyntaxError,
+    external_secondary: &[ExternalSecondary<'_>],
+    color: bool,
+) {
     let info = line_info(source, err.span.start);
     let resolved = resolve_diagnostic(source, err);
-    let sec_parts: Vec<&str> = resolved
-        .labels
-        .iter()
-        .filter(|l| !l.is_primary)
-        .map(|l| l.inline_text.as_str())
-        .collect();
+    let mut sec_parts = format_inline_labels(source, info.line_no, &resolved.labels, false);
+    for ext in external_secondary {
+        let ext_info = line_info(ext.source, ext.span.start);
+        let label = format_label_with_line(ext.label, ext_info.line_no);
+        let base = label.strip_suffix(" here").unwrap_or(&label);
+        sec_parts.push(format!(
+            "{base} at {}:{}:{}",
+            ext.file_name, ext_info.line_no, ext_info.col_no
+        ));
+    }
     let sec_suffix = if sec_parts.is_empty() {
         String::new()
     } else {
         format!(" ({})", sec_parts.join("; "))
     };
-    write_headline(out, file_name, &info, err, Some(&sec_suffix));
+    write_headline(out, file_name, &info, err, Some(&sec_suffix), color);
 
     if let Some(fix) = apply_single_line_fix(source, err) {
         let orig_clean = strip_trailing_comment(fix.orig, None);
         if fix.deletes_line {
-            let _ = writeln!(out, "  - {}", orig_clean.trim_start_matches([' ', '\t']));
+            if color {
+                let _ = writeln!(
+                    out,
+                    "  {}-{} {}",
+                    ansi::GREY,
+                    ansi::RESET,
+                    orig_clean.trim_start_matches([' ', '\t'])
+                );
+            } else {
+                let _ = writeln!(out, "  - {}", orig_clean.trim_start_matches([' ', '\t']));
+            }
         } else {
             let fixed_clean = strip_trailing_comment(&fix.corrected, None);
             let (orig_trimmed, fixed_trimmed) = strip_common_indent(orig_clean, fixed_clean);
-            let _ = writeln!(out, "  - {orig_trimmed}");
-            let _ = writeln!(out, "  + {fixed_trimmed}");
+            if color {
+                let _ = writeln!(out, "  {}-{} {orig_trimmed}", ansi::GREY, ansi::RESET);
+                let _ = write!(out, "  {}+{} ", ansi::GREEN, ansi::RESET);
+                write_diff_fix_text(out, orig_trimmed, fixed_trimmed, true);
+                out.push('\n');
+            } else {
+                let _ = writeln!(out, "  - {orig_trimmed}");
+                let _ = writeln!(out, "  + {fixed_trimmed}");
+            }
             if let Some(hint) = &err.hint {
-                write_prose_hint(out, hint);
+                write_prose_hint(out, hint, color);
             }
         }
     } else if let Some(ext) = resolved
@@ -439,19 +744,35 @@ fn write_short_diagnostic(out: &mut String, file_name: &str, source: &str, err: 
         && let Some(path) = ext.file.as_deref()
         && let Some(code) = ext.text.as_deref()
     {
-        let _ = writeln!(out, "  + {path}:{}: {code}", ext.line);
+        if color {
+            let _ = write!(
+                out,
+                "  {}+{} {path}:{}: ",
+                ansi::GREEN,
+                ansi::RESET,
+                ext.line
+            );
+            write_green_text(out, code, true);
+            out.push('\n');
+        } else {
+            let _ = writeln!(out, "  + {path}:{}: {code}", ext.line);
+        }
         if let Some(hint) = &err.hint {
-            write_prose_hint(out, hint);
+            write_prose_hint(out, hint, color);
         }
     } else if let Some(hint) = &err.hint {
-        write_prose_hint(out, hint);
+        write_prose_hint(out, hint, color);
     }
 }
 
-fn write_prose_hint(out: &mut String, prose: &str) {
+fn write_prose_hint(out: &mut String, prose: &str, color: bool) {
     for (idx, line) in prose.lines().enumerate() {
         if idx == 0 {
-            let _ = writeln!(out, "  hint: {line}");
+            if color {
+                let _ = writeln!(out, "  {}hint:{} {line}", ansi::BLUE, ansi::RESET);
+            } else {
+                let _ = writeln!(out, "  hint: {line}");
+            }
         } else {
             let _ = writeln!(out, "        {line}");
         }
@@ -468,6 +789,8 @@ fn write_underline_line(
     span: Span,
     labels: &[ResolvedLabel],
     gutter: usize,
+    color: bool,
+    force_underline: bool,
 ) {
     let shown_end_abs = info.line_start + shown_raw.len();
     let first_non_ws = leading_ws_len(shown_raw);
@@ -476,25 +799,100 @@ fn write_underline_line(
     let span_end =
         clamp_char_boundary(source, span.end).clamp(span_start, shown_end_abs.max(span_start));
 
-    let annotation: String = labels
-        .iter()
-        .map(|l| l.inline_text.as_str())
-        .collect::<Vec<_>>()
-        .join("; ");
+    let annotation = format_inline_labels(source, info.line_no, labels, true).join("; ");
 
     // Rule 2: thin `───`, drawn only when marking part of the line, never under a whole statement.
-    let covers_whole_line = !shown_raw.trim().is_empty()
+    let covers_whole_line = !force_underline
+        && !shown_raw.trim().is_empty()
         && span.end > span.start
         && span_start <= first_non_ws_abs
         && span.end >= shown_end_abs;
     if covers_whole_line {
         if !annotation.is_empty() {
             let lead_ws = &shown_raw[common_indent..first_non_ws.max(common_indent)];
-            let _ = writeln!(out, "{:>gutter$} │ {lead_ws}{annotation}", "");
+            write_gutter_prefix(out, "", gutter, color, false);
+            if color {
+                let _ = writeln!(out, "{lead_ws}{}{annotation}{}", ansi::YELLOW, ansi::RESET);
+            } else {
+                let _ = writeln!(out, "{lead_ws}{annotation}");
+            }
         }
         return;
     }
 
+    let same_line_disjoint: Vec<&ResolvedLabel> = labels
+        .iter()
+        .filter(|l| {
+            !l.is_primary
+                && l.span.end > l.span.start
+                && line_number_of(source, l.span.start) == info.line_no
+                && (l.span.end <= span.start || l.span.start >= span.end)
+        })
+        .collect();
+    if !same_line_disjoint.is_empty() && !covers_whole_line {
+        let other_labels: Vec<ResolvedLabel> = labels
+            .iter()
+            .filter(|l| {
+                l.is_primary
+                    || !(l.span.end > l.span.start
+                        && line_number_of(source, l.span.start) == info.line_no
+                        && (l.span.end <= span.start || l.span.start >= span.end))
+            })
+            .cloned()
+            .collect();
+        let primary_ann =
+            format_inline_labels(source, info.line_no, &other_labels, true).join("; ");
+        let mut items: Vec<(Span, String)> = same_line_disjoint
+            .iter()
+            .map(|l| (l.span, l.text.clone()))
+            .collect();
+        items.push((span, primary_ann));
+        items.sort_by_key(|(sp, _)| (sp.start, sp.end));
+        for (item_span, item_ann) in items {
+            let s_start =
+                clamp_char_boundary(source, item_span.start).clamp(info.line_start, info.line_end);
+            let s_end = clamp_char_boundary(source, item_span.end)
+                .clamp(s_start, shown_end_abs.max(s_start));
+            write_single_underline(
+                out,
+                source,
+                info,
+                common_indent,
+                s_start,
+                s_end,
+                &item_ann,
+                gutter,
+                color,
+            );
+        }
+        return;
+    }
+
+    write_single_underline(
+        out,
+        source,
+        info,
+        common_indent,
+        span_start,
+        span_end,
+        &annotation,
+        gutter,
+        color,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_single_underline(
+    out: &mut String,
+    source: &str,
+    info: &LineInfo<'_>,
+    common_indent: usize,
+    span_start: usize,
+    span_end: usize,
+    annotation: &str,
+    gutter: usize,
+    color: bool,
+) {
     let prefix_start = (info.line_start + common_indent).min(span_start);
     let prefix_chars = &source[prefix_start..span_start];
     let mut indent = String::with_capacity(prefix_chars.len());
@@ -507,24 +905,47 @@ fn write_underline_line(
     }
     let underline_len = source[span_start..span_end].chars().count().max(1);
     let underline = "─".repeat(underline_len);
+    write_gutter_prefix(out, "", gutter, color, false);
     if annotation.is_empty() {
-        let _ = writeln!(out, "{:>gutter$} │ {indent}{underline}", "");
+        if color {
+            let _ = writeln!(out, "{indent}{}{underline}{}", ansi::YELLOW, ansi::RESET);
+        } else {
+            let _ = writeln!(out, "{indent}{underline}");
+        }
+    } else if color {
+        let _ = writeln!(
+            out,
+            "{indent}{}{underline} {annotation}{}",
+            ansi::YELLOW,
+            ansi::RESET
+        );
     } else {
-        let _ = writeln!(out, "{:>gutter$} │ {indent}{underline} {annotation}", "");
+        let _ = writeln!(out, "{indent}{underline} {annotation}");
     }
 }
 
-fn write_tagged_lines(out: &mut String, tag: &str, body: &str, gutter: usize) {
+fn write_tagged_lines(
+    out: &mut String,
+    tag: &str,
+    body: &str,
+    orig_line: &str,
+    gutter: usize,
+    color: bool,
+) {
     let mut lines = body.lines();
     if let Some(first) = lines.next() {
-        let _ = writeln!(out, "{tag:>gutter$} │ {first}");
+        write_gutter_prefix(out, tag, gutter, color, true);
+        write_diff_fix_text(out, orig_line, first, color);
+        out.push('\n');
         for rest in lines {
-            let _ = writeln!(out, "{:>gutter$} │ {rest}", "");
+            write_gutter_prefix(out, "", gutter, color, false);
+            write_green_text(out, rest, color);
+            out.push('\n');
         }
     }
 }
 
-fn write_below_notes(out: &mut String, notes: &[(&str, &str)], gutter: usize) {
+fn write_below_notes(out: &mut String, notes: &[(&str, &str)], gutter: usize, color: bool) {
     let pad = gutter + 1;
     let has_report_fact = notes
         .iter()
@@ -539,9 +960,38 @@ fn write_below_notes(out: &mut String, notes: &[(&str, &str)], gutter: usize) {
     for (tag, body) in notes {
         let mut lines = body.lines();
         if let Some(first) = lines.next() {
-            let _ = writeln!(out, "{:>pad$}{tag:<tag_width$}  {first}", "");
-            for rest in lines {
-                let _ = writeln!(out, "{:>cont_pad$}{rest}", "");
+            if !color {
+                let _ = writeln!(out, "{:>pad$}{tag:<tag_width$}  {first}", "");
+                for rest in lines {
+                    let _ = writeln!(out, "{:>cont_pad$}{rest}", "");
+                }
+            } else if *tag == "known" {
+                let _ = writeln!(
+                    out,
+                    "{:>pad$}{}{tag:<tag_width$}  {first}{}",
+                    "",
+                    ansi::GREY,
+                    ansi::RESET
+                );
+                for rest in lines {
+                    let _ = writeln!(out, "{:>cont_pad$}{}{rest}{}", "", ansi::GREY, ansi::RESET);
+                }
+            } else if *tag == "missing" {
+                let _ = writeln!(
+                    out,
+                    "{:>pad$}{}{tag:<tag_width$}{}  {first}",
+                    "",
+                    ansi::YELLOW,
+                    ansi::RESET
+                );
+                for rest in lines {
+                    let _ = writeln!(out, "{:>cont_pad$}{rest}", "");
+                }
+            } else {
+                let _ = writeln!(out, "{:>pad$}{tag:<tag_width$}  {first}", "");
+                for rest in lines {
+                    let _ = writeln!(out, "{:>cont_pad$}{rest}", "");
+                }
             }
         }
     }

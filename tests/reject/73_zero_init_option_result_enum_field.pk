@@ -1,5 +1,4 @@
-// spec: TYP-20
-// error-line: 12
+// error-line: 11
 // error-contains: `res` has no value
 enum Mode {
     Fast

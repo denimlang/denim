@@ -409,25 +409,6 @@ fn visit_operand(op: &Operand, set: &mut HashSet<MirLocalId>) {
 
 fn visit_rvalue(rv: &Rvalue, set: &mut HashSet<MirLocalId>) {
     match rv {
-        Rvalue::Use(op)
-        | Rvalue::Unary { operand: op, .. }
-        | Rvalue::Widen { operand: op, .. }
-        | Rvalue::Convert { operand: op, .. }
-        | Rvalue::OptionSome(op)
-        | Rvalue::ResultErr(op)
-        | Rvalue::RefNew { value: op, .. }
-        | Rvalue::RefTryNew { value: op, .. }
-        | Rvalue::AtomicNew { value: op, .. }
-        | Rvalue::LockNew { value: op, .. } => visit_operand(op, set),
-        Rvalue::ResultOk(opt_op) => {
-            if let Some(op) = opt_op {
-                visit_operand(op, set);
-            }
-        }
-        Rvalue::Binary { lhs, rhs, .. } | Rvalue::RefSame { lhs, rhs, .. } => {
-            visit_operand(lhs, set);
-            visit_operand(rhs, set);
-        }
         Rvalue::ArrayToView { place, len, .. } => {
             if *len > 0 {
                 visit_place(place, set);
@@ -451,119 +432,34 @@ fn visit_rvalue(rv: &Rvalue, set: &mut HashSet<MirLocalId>) {
             visit_operand(start, set);
             visit_operand(end, set);
         }
-        Rvalue::ArrayLit { elems, .. }
-        | Rvalue::ListLit { elems, .. }
-        | Rvalue::TryListLit { elems, .. }
-        | Rvalue::EnumLit { args: elems, .. }
-        | Rvalue::StdIntrinsic { args: elems, .. } => {
-            for e in elems {
-                visit_operand(e, set);
-            }
+        _ => {
+            rv.visit_operands(|op| visit_operand(op, set));
+            rv.visit_places(|p| visit_place(p, set));
         }
-        Rvalue::StructLit { fields, .. } => {
-            for (_, op) in fields {
-                visit_operand(op, set);
-            }
-        }
-        Rvalue::ArrayZero { .. } | Rvalue::ListZero { .. } | Rvalue::OptionNone => {}
-        _ => visit_place_or_closure_rvalue(rv, set),
-    }
-}
-
-fn visit_place_or_closure_rvalue(rv: &Rvalue, set: &mut HashSet<MirLocalId>) {
-    match rv {
-        Rvalue::ReadTag(place)
-        | Rvalue::ReadPayload { place, .. }
-        | Rvalue::AddrOfPayload { place, .. }
-        | Rvalue::ListToView { place, .. }
-        | Rvalue::ListPop { place, .. }
-        | Rvalue::ListClone { place, .. }
-        | Rvalue::ListTryClone { place, .. }
-        | Rvalue::ValueClone { place, .. }
-        | Rvalue::ValueTryClone { place, .. }
-        | Rvalue::RefClone { place, .. }
-        | Rvalue::RefGet { place, .. }
-        | Rvalue::RefMakeMut { place, .. }
-        | Rvalue::RefTryMakeMut { place, .. }
-        | Rvalue::WeakNew { place, .. }
-        | Rvalue::WeakUpgrade { place, .. }
-        | Rvalue::WeakClone { place, .. }
-        | Rvalue::AtomicLoad { place, .. }
-        | Rvalue::LockGet { place, .. }
-        | Rvalue::CloneIn { place, .. }
-        | Rvalue::TryCloneIn { place, .. } => visit_place(place, set),
-        Rvalue::ListTryPush { place, value, .. }
-        | Rvalue::LockReplace { place, value, .. }
-        | Rvalue::ListTryReserve {
-            place, cap: value, ..
-        }
-        | Rvalue::AtomicAdd {
-            place,
-            delta: value,
-            ..
-        } => {
-            visit_place(place, set);
-            visit_operand(value, set);
-        }
-        Rvalue::MakeClosure { captures, .. } => {
-            for c in captures {
-                visit_operand(&c.operand, set);
-            }
-        }
-        Rvalue::Format { .. } => {
-            rv.visit_format_operands(|op| visit_operand(op, set));
-        }
-        _ => {}
     }
 }
 
 fn visit_check_fact(fact: &CheckFact, set: &mut HashSet<MirLocalId>) {
-    match fact {
-        CheckFact::ArithNoOverflow { lhs, rhs, .. }
-        | CheckFact::DivNoOverflow { lhs, rhs, .. }
-        | CheckFact::ShlNoOverflow { lhs, rhs, .. }
-        | CheckFact::NotEqual { lhs, rhs } => {
-            visit_operand(lhs, set);
-            visit_operand(rhs, set);
-        }
-        CheckFact::NegNoOverflow { operand, .. }
-        | CheckFact::NonZero {
-            divisor: operand, ..
-        }
-        | CheckFact::ShiftInRange { shift: operand, .. }
-        | CheckFact::InIntRange { value: operand, .. } => visit_operand(operand, set),
+    if matches!(
+        fact,
         CheckFact::Assert {
-            cond,
-            message,
-            origin,
+            origin: proto_mir::AssertOrigin::EntryAssume,
             ..
-        } => {
-            if *origin != proto_mir::AssertOrigin::EntryAssume {
-                visit_operand(cond, set);
-                for p in message {
-                    if let MirPrintPart::Value { operand, .. } = p {
-                        visit_operand(operand, set);
-                    }
-                }
-            }
         }
-        CheckFact::InBounds { index, len } => {
-            visit_operand(index, set);
-            visit_operand(len, set);
-        }
-        CheckFact::SliceInBounds {
-            start, end, len, ..
-        } => {
-            visit_operand(start, set);
-            visit_operand(end, set);
-            visit_operand(len, set);
-        }
-        CheckFact::Panic { parts } => {
+    ) {
+        return;
+    }
+    for op in fact.operands() {
+        visit_operand(op, set);
+    }
+    match fact {
+        CheckFact::Assert { message: parts, .. } | CheckFact::Panic { parts } => {
             for part in parts {
                 if let MirPrintPart::Value { operand, .. } = part {
                     visit_operand(operand, set);
                 }
             }
         }
+        _ => {}
     }
 }

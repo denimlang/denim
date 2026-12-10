@@ -1,5 +1,4 @@
-// spec: STM-11
-// error-line: 5
+// error-line: 4
 // error-contains: must be known at compile time
 fn f() -> int { return 42 }
 const X = f()

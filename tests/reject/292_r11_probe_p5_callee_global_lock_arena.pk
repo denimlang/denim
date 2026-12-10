@@ -1,5 +1,4 @@
-// spec: CAP-05
-// error-line: 14
+// error-line: 13
 // error-contains: cannot leave the arena block
 // error-contains: Lock
 // error-contains: clone_in(mem.heap)
@@ -11,7 +10,7 @@ fn remember(n: int) { NAME.set("{n}") }
 
 fn main() {
     arena := mem.Arena.new(4096)
-    with Alloc(arena) { remember(42) }
+    with Alloc = arena { remember(42) }
     _ := arena
     print(NAME.replace("x"))
 }

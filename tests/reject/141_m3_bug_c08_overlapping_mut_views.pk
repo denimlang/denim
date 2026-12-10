@@ -1,5 +1,4 @@
-// spec: TYP-09
-// error-line: 7
+// error-line: 6
 // error-contains: while it is mutably borrowed by `a`
 fn main() {
     mut arr := [1, 2, 3]

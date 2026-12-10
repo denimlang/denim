@@ -1,5 +1,5 @@
-//! CNT-08: Detecting missing caller requirements on `pub fn` untouched parameters,
-//! and static refutation detection for broken contracts (`CNT-02`..`CNT-06`).
+//! Detecting missing caller requirements on `pub fn` untouched parameters,
+//! and static refutation detection for broken contracts.
 
 use std::collections::HashSet;
 
@@ -121,7 +121,7 @@ pub(super) fn collect_param_len_temps(
     map
 }
 
-/// Checks whether an unproved check in a `pub fn` triggers `CNT-08`:
+/// Checks whether an unproved check in a `pub fn` triggers a missing-requirement error:
 /// its missing fact depends solely on untouched caller parameters.
 #[must_use]
 pub(super) fn check_pub_missing_req(
@@ -196,7 +196,7 @@ pub(super) fn check_pub_missing_req(
         | CheckFact::ShlNoOverflow { .. }
         | CheckFact::Panic { .. }
         | CheckFact::Assert { .. }
-        | CheckFact::NotEqual { .. } => None,
+        | CheckFact::DisjointRanges { .. } => None,
     }
 }
 

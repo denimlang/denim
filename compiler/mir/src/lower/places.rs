@@ -1,7 +1,7 @@
 //! Place lowering, view-borrow extraction, operand snapshots, and mutation analysis.
 
-use proto_sema::hir::{HirExpr, HirExprKind, HirField, HirFn, HirStringPart};
-use proto_sema::{AssignOp, BinaryOp, StructId, Type};
+use proto_sema::hir::{HirExpr, HirExprKind, HirField, HirFn, HirMethod, HirStringPart};
+use proto_sema::{AssignOp, BinaryOp, ParamMode, StructId, Type};
 
 use crate::ir::{
     CheckFact, CheckKind, IndexContainer, MirType, Operand, Place, PlaceBase, Projection, Rvalue,
@@ -183,7 +183,13 @@ impl FnBuilder<'_, '_> {
                 object,
                 field: HirField::StructField(_),
             } => {
-                self.collect_view_borrow_places(object, hir_fn, out);
+                if let Some(p) = self.try_field_chain_place(expr, hir_fn) {
+                    if !out.contains(&p) {
+                        out.push(p);
+                    }
+                } else {
+                    self.collect_view_borrow_places(object, hir_fn, out);
+                }
             }
             HirExprKind::Index { object, .. } => {
                 if !matches!(expr.ty.peel_alias(), Type::View(_)) {
@@ -192,17 +198,26 @@ impl FnBuilder<'_, '_> {
             }
             HirExprKind::Call { args, .. } | HirExprKind::CallIndirect { args, .. } => {
                 for a in args {
-                    if self.expr_could_be_view_source(&a.value.ty) {
+                    if a.mode != ParamMode::Own && self.expr_could_be_view_source(&a.value.ty) {
                         self.collect_view_borrow_places(&a.value, hir_fn, out);
                     }
                 }
             }
-            HirExprKind::MethodCall { receiver, args, .. } => {
-                if self.expr_could_be_view_source(&receiver.ty) {
+            HirExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+            } => {
+                let own_recv = matches!(
+                    method,
+                    HirMethod::User(fid)
+                        if self.fn_sigs.receiver_mode.get(fid) == Some(&ParamMode::Own)
+                );
+                if !own_recv && self.expr_could_be_view_source(&receiver.ty) {
                     self.collect_view_borrow_places(receiver, hir_fn, out);
                 }
                 for a in args {
-                    if self.expr_could_be_view_source(&a.value.ty) {
+                    if a.mode != ParamMode::Own && self.expr_could_be_view_source(&a.value.ty) {
                         self.collect_view_borrow_places(&a.value, hir_fn, out);
                     }
                 }
@@ -228,6 +243,46 @@ impl FnBuilder<'_, '_> {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn try_field_chain_place(&self, expr: &HirExpr, hir_fn: &HirFn) -> Option<Place> {
+        match &expr.kind {
+            HirExprKind::Local(lid) => {
+                let &(mir_id, is_deref) = self.hir_local_map.get(lid)?;
+                let base_ty = self.lower_ty(&hir_fn.locals[lid.0].ty);
+                Some(if is_deref {
+                    Place::deref(mir_id, base_ty)
+                } else {
+                    Place::local(mir_id, base_ty)
+                })
+            }
+            HirExprKind::SelfRef => {
+                let (sid, is_mut, owner_ty) = self.self_local.as_ref()?;
+                Some(if *is_mut {
+                    Place::deref(*sid, owner_ty.clone())
+                } else {
+                    Place::local(*sid, owner_ty.clone())
+                })
+            }
+            HirExprKind::Field {
+                object,
+                field: HirField::StructField(idx),
+            } => {
+                let mut base = self.try_field_chain_place(object, hir_fn)?;
+                let MirType::Struct(struct_id) = base.ty else {
+                    return None;
+                };
+                let field_ty = self.structs.get(struct_id.0)?.fields.get(*idx)?.ty.clone();
+                base.projections.push(Projection::Field {
+                    struct_id,
+                    field_idx: *idx,
+                    field_ty: field_ty.clone(),
+                });
+                base.ty = field_ty;
+                Some(base)
+            }
+            _ => None,
         }
     }
 
@@ -266,6 +321,9 @@ impl FnBuilder<'_, '_> {
     pub(super) fn snapshot_operand_if_mutable_place(&mut self, op: Operand) -> Operand {
         match op {
             Operand::Copy(place) => {
+                if !place.ty.is_copy(self.structs, self.enums) {
+                    return Operand::Copy(place);
+                }
                 let is_immutable_local = matches!(
                     place.base,
                     PlaceBase::Local(id)

@@ -1,4 +1,4 @@
-//! Loop-specific inferences beyond basic widening (`CHK-12`, item 19):
+//! Loop-specific inferences beyond basic widening:
 //! 1. Loop-stepped counters and constant-per-pass additive growth (`lin_bounds`),
 //!    verified inductively via Houdini + Tarski post-fixpoint.
 //! 2. Bounded small fixed-pass loop unrolling (<= 32 passes), emitting monotone

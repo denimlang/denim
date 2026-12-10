@@ -1,5 +1,4 @@
-// spec: CHK-09, CNT-06
-// trap: 170_m5b_f7_trap_loop_expr_mut_arg.pk:23
+// trap: 170_m5b_f7_trap_loop_expr_mut_arg.pk:22
 // trap-contains: rule failed: n in 0..=3
 use std.os
 pub struct Win {
@@ -16,7 +15,7 @@ fn setn(mut a: int) -> int {
     return 0
 }
 fn main() {
-    mut w := Win{ n: 1 }
+    mut w := Win{n: 1}
     xs := [1, 2, 3, 4]
     mut s := 0
     for _ in 0..2 {

@@ -1,4 +1,4 @@
-//! Contract rules in types and asserts (`CNT-*`): element, struct, loop and tagged-return rules, checked under sanitizers.
+//! Contract rules in types and asserts: element, struct, loop and tagged-return rules, checked under sanitizers.
 
 use crate::common::{CLANG_SAN_FLAGS, build_emit_and_run_san, proto_cmd, temp_dir};
 use std::fs;
@@ -40,7 +40,6 @@ fn compile_with_sanitizers(src: &Path, dir: &Path, name: &str) -> (PathBuf, Stri
     (san_bin, build_stdout)
 }
 
-// spec: CNT-02, CNT-04, CNT-06, CHK-09
 #[test]
 fn m5b_exit_test_contracts_both_runs_and_sanitizers() {
     let dir = temp_dir("exit-test");
@@ -65,18 +64,15 @@ fn m5b_exit_test_contracts_both_runs_and_sanitizers() {
         .args(["arg1", "arg2"])
         .output()
         .expect("run 2 args");
-    assert_eq!(run2.status.code(), Some(1), "expected exit 1 on trap");
+    assert_eq!(run2.status.code(), Some(70), "expected exit 70 on trap");
     assert_eq!(String::from_utf8_lossy(&run2.stdout), "30%\n6\n");
     let stderr = String::from_utf8_lossy(&run2.stderr);
     assert!(
-        stderr.contains("m5b_contracts.pk:29: trap: rule failed: hi >= lo (lo = 3, hi = 1)"),
+        stderr.contains("m5b_contracts.pk:28: trap: rule failed: hi >= lo (lo = 3, hi = 1)"),
         "unexpected trap output:\n{stderr}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-02, CHK-09
 #[test]
 fn m5b_cnt02_element_rules_widening_and_walk_count() {
     let dir = temp_dir("cnt02-elem");
@@ -128,17 +124,14 @@ fn main() {
         .args(&args16)
         .output()
         .expect("run elem bad");
-    assert_eq!(bad_run.status.code(), Some(1));
+    assert_eq!(bad_run.status.code(), Some(70));
     let stderr = String::from_utf8_lossy(&bad_run.stderr);
     assert!(
         stderr.contains("rule failed:") && stderr.contains("elem = 17"),
         "expected element rule trap with elem = 17, got:\n{stderr}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-03
 #[test]
 fn m5b_cnt03_result_and_option_rules_only_cover_ok_and_some() {
     let dir = temp_dir("cnt03-res-opt");
@@ -202,11 +195,8 @@ fn main() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout), "true,2,20,-1\n");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-04, CHK-09
 #[test]
 fn m5b_cnt04_top_contracts_pub_hint_and_blame() {
     let dir = temp_dir("cnt04-top");
@@ -248,13 +238,13 @@ fn main() {
     let chk_stderr = String::from_utf8_lossy(&chk.stderr);
     assert!(
         chk_stderr.contains("hint:") && chk_stderr.contains("below the top"),
-        "expected CNT-04 hint for assert right below top in pub fn:\n{chk_stderr}"
+        "expected hint for assert right below top in pub fn:\n{chk_stderr}"
     );
 
     let (san_bin, _) = compile_with_sanitizers(&src, &dir, "top");
     // With 0 args: n = 0 -> caller line 17 fails requirement `x > 0`!
     let run_fail = Command::new(&san_bin).output().expect("run top fail");
-    assert_eq!(run_fail.status.code(), Some(1));
+    assert_eq!(run_fail.status.code(), Some(70));
     let err = String::from_utf8_lossy(&run_fail.stderr);
     assert!(
         err.contains("top.pk:17: trap: requirement failed: x > 0"),
@@ -271,11 +261,8 @@ fn main() {
         String::from_utf8_lossy(&run_ok.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run_ok.stdout), "6\n1\n");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-06, CHK-09
 #[test]
 fn m5b_cnt06_struct_invariants_incremental_pub_exit_and_walk_list_count() {
     let dir = temp_dir("cnt06-inv");
@@ -354,17 +341,14 @@ fn main() {
         .args(&args6)
         .output()
         .expect("run sorted bad");
-    assert_eq!(bad.status.code(), Some(1));
+    assert_eq!(bad.status.code(), Some(70));
     let err = String::from_utf8_lossy(&bad.stderr);
     assert!(
         err.contains("trap: rule failed: is_sorted(items)"),
         "expected pub method exit invariant trap, got:\n{err}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-08, CNT-10
 #[test]
 fn m5b_cnt08_pub_fn_requirement_error_and_proto_fix_never_applies() {
     let dir = temp_dir("cnt08-fix");
@@ -381,9 +365,10 @@ fn m5b_cnt08_pub_fn_requirement_error_and_proto_fix_never_applies() {
     let stderr = String::from_utf8_lossy(&chk.stderr);
     assert!(
         stderr.contains("`pub fn first` must require or check `xs.len > 0`")
-            && stderr.contains("fix │ assert(xs.len > 0)")
-            && stderr.contains("or │ if xs.len == 0 { return ... }"),
-        "unexpected CNT-08 diagnostic:\n{stderr}"
+            && stderr.contains("assert(xs.len > 0)")
+            && stderr.contains("if xs.len == 0 { return ... }")
+            && !stderr.contains("fix │ assert(xs.len > 0)"),
+        "unexpected missing-requirement diagnostic:\n{stderr}"
     );
 
     // `proto fix` must NEVER auto-apply either of the two fixes!
@@ -394,10 +379,10 @@ fn m5b_cnt08_pub_fn_requirement_error_and_proto_fix_never_applies() {
     assert_eq!(
         fs::read_to_string(&src).expect("read first.pk"),
         orig,
-        "proto fix must not touch CNT-08 error"
+        "proto fix must not touch missing-requirement error"
     );
 
-    // Private `fn first` does NOT get CNT-08 error (runs at runtime / uses private inference).
+    // Private `fn first` does NOT get a missing-requirement error (runs at runtime / uses private inference).
     let priv_src = dir.join("priv_first.pk");
     fs::write(
         &priv_src,
@@ -408,11 +393,8 @@ fn m5b_cnt08_pub_fn_requirement_error_and_proto_fix_never_applies() {
     let run = Command::new(&san_bin).output().expect("run priv_first");
     assert!(run.status.success());
     assert_eq!(String::from_utf8_lossy(&run.stdout), "7\n");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-09, CNT-07
 #[test]
 fn m5b_cnt09_loop_top_assert_inductive_invariant_and_test_assert_soundness() {
     let dir = temp_dir("cnt09-loop");
@@ -452,7 +434,7 @@ fn main() {
     assert!(run.status.success());
     assert_eq!(String::from_utf8_lossy(&run.stdout), "3\n");
 
-    // Verify `test assert` at top of a loop does NOT prove bounds (`CNT-07`).
+    // Verify `test assert` at top of a loop does NOT prove bounds.
     let ta_src = dir.join("loop_test_assert.pk");
     fs::write(
         &ta_src,
@@ -482,21 +464,18 @@ fn main() {
     let ta_run = Command::new(&ta_bin).output().expect("run loop_ta");
     assert_eq!(
         ta_run.status.code(),
-        Some(1),
+        Some(70),
         "expected runtime bounds trap"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-06, TYP-25
 #[test]
 fn m5b_cnt06_struct_test_assert_and_cross_package_pub_type_and_readonly_field() {
     let dir = temp_dir("cnt06-pkg");
     let lib_dir = dir.join("libpkg");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&lib_dir).expect("mkdir libpkg");
-    fs::create_dir_all(&app_dir).expect("mkdir app");
+    fs::create_dir_all(lib_dir.join("src")).expect("mkdir libpkg/src");
+    fs::create_dir_all(app_dir.join("src")).expect("mkdir app/src");
 
     fs::write(
         lib_dir.join("package.toml"),
@@ -504,7 +483,7 @@ fn m5b_cnt06_struct_test_assert_and_cross_package_pub_type_and_readonly_field() 
     )
     .expect("write libpkg manifest");
     fs::write(
-        lib_dir.join("lib.pk"),
+        lib_dir.join("src/lib.pk"),
         "\
 pub type Percent = int in 0..=100
 
@@ -531,7 +510,7 @@ pub fn make_pct(p: Percent) -> int {
     .expect("write app manifest");
     // Attempt to mutate rule-named `pub` field `r.lo` from outside package -> rejected!
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "\
 use libpkg
 
@@ -558,10 +537,8 @@ fn main() {
         stderr.contains("read-only outside its package"),
         "expected read-only outside package error, got:\n{stderr}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-06, CNT-07
 #[test]
 fn m5b_cnt06_struct_test_assert_erased_in_build_and_enforced_in_proto_test() {
     let dir = temp_dir("cnt06-ta");
@@ -620,11 +597,8 @@ test \"catches unsorted in test\" {
         !test_run.status.success(),
         "expected proto test to fail on struct test assert"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: STM-09
 #[test]
 fn g6_const_ptr_struct_params_sanitized_and_mut_closure_alias_rejected() {
     let dir = temp_dir("g6-const-ptr");
@@ -658,11 +632,8 @@ fn g6_const_ptr_struct_params_sanitized_and_mut_closure_alias_rejected() {
             && stderr.contains("cannot both read and mutate `b` in the same call"),
         "unexpected reject diagnostic:\n{stderr}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-06, CHK-09
 #[test]
 fn g7_mut_struct_arg_in_loop_has_no_runtime_rule_check_and_field_still_traps() {
     let dir = temp_dir("g7-mut-struct");
@@ -724,11 +695,8 @@ fn main() {
         "expected Outer rule trap, got:\n{}",
         String::from_utf8_lossy(&orun.stderr)
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: EXP-07
 #[test]
 fn h1_const_ptr_projected_args_snapshot_before_mut_arg() {
     let dir = temp_dir("h1-const-ptr");
@@ -758,11 +726,8 @@ fn h1_const_ptr_projected_args_snapshot_before_mut_arg() {
     assert_eq!(String::from_utf8_lossy(&field_run.stdout), field_expected);
     assert!(field_san.status.success(), "h1 field ASan/UBSan failed");
     assert_eq!(String::from_utf8_lossy(&field_san.stdout), field_expected);
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CHK-11, CHK-12
 #[test]
 fn m5c_ne_safe_div_after_if_eq_zero_return() {
     let dir = temp_dir("ne_safe_div");
@@ -806,11 +771,8 @@ fn main() {
         "unexpected report:\n{}",
         String::from_utf8_lossy(&rep.stdout)
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-03, CHK-12
 #[test]
 fn tagged_return_rule_checked_before_wrap_proves_caller_and_traps_on_oob_under_san() {
     let dir = temp_dir("cnt03_prewrap_summary");
@@ -881,8 +843,6 @@ fn main() {
         trap_err.contains("trap:") && trap_err.contains("0..=3"),
         "expected return-rule trap naming `0..=3`:\n{trap_err}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 const M5C_15B_COND_JUMPS_SRC: &str = r#"
@@ -951,7 +911,6 @@ fn main() {
 }
 "#;
 
-// spec: CHK-09, CHK-12, CNT-04, EXP-07
 #[test]
 fn m5c_15b_cond_jumps_and_split_assert_under_san_and_strict_certify() {
     let dir = temp_dir("m5c_15b_conds");
@@ -1007,8 +966,6 @@ fn m5c_15b_cond_jumps_and_split_assert_under_san_and_strict_certify() {
         let err = String::from_utf8_lossy(&trap.stderr);
         assert!(err.contains(want), "expected `{want}` in:\n{err}");
     }
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 const M5C_17_PROOF_STORE_SRC: &str = "\
@@ -1029,7 +986,6 @@ fn main() {
 }
 ";
 
-// spec: CHK-12
 #[test]
 fn m5c_17_proof_store_caches_and_rechecks_under_san() {
     let dir = temp_dir("m5c_17_proof_store_hit");
@@ -1109,11 +1065,8 @@ fn m5c_17_proof_store_caches_and_rechecks_under_san() {
     let san_run = Command::new(&san_bin).output().expect("run san binary");
     assert!(san_run.status.success());
     assert_eq!(String::from_utf8_lossy(&san_run.stdout), "20 2\n");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CHK-12
 #[test]
 fn m5c_17_proof_store_tamper_recheck_and_size_cap() {
     let dir = temp_dir("m5c_17_proof_store_tamper");
@@ -1202,11 +1155,8 @@ fn m5c_17_proof_store_tamper_recheck_and_size_cap() {
         total_bytes <= cap,
         "capped proof store size ({total_bytes} B) exceeded cap ({cap} B)"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CHK-12
 #[test]
 fn m5c_18_corrupt_cert_hook_returns_check_to_runtime_and_strict_fails() {
     let dir = temp_dir("m5c_18_corrupt_cert_hook");
@@ -1307,11 +1257,8 @@ fn m5c_18_corrupt_cert_hook_returns_check_to_runtime_and_strict_fails() {
         strict_err.contains("internal error: certificate verifier rejected"),
         "expected certificate rejection error, got:\n{strict_err}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-02
 #[test]
 fn indexed_write_checks_value_before_store_and_proves_const() {
     let dir = temp_dir("indexed_write_check_first");
@@ -1400,11 +1347,8 @@ fn indexed_write_checks_value_before_store_and_proves_const() {
         trap_err.contains("rule failed") && trap_err.contains("20"),
         "expected rule failure naming 20, got:\n{trap_err}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: STM-09, CHK-12
 #[test]
 fn alias_precision_sub_guards_and_shl_range_proved_under_san() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1449,11 +1393,8 @@ fn alias_precision_sub_guards_and_shl_range_proved_under_san() {
             "expected zero runtime traps in emitted C for {rel}"
         );
     }
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: STM-09, CNT-06
 #[test]
 fn k2_indirect_struct_field_checks_before_store_and_mut_slice_forward_under_san() {
     let dir = temp_dir("k2_indirect_field_and_mut_fwd");
@@ -1561,11 +1502,8 @@ fn main() {
         stderr.contains("rule failed: size >= 0"),
         "expected rule failed message, got:\n{stderr}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-02, CHK-13
 #[test]
 fn const_args_narrow_private_fn_two_args_proved_under_san() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1598,11 +1536,8 @@ fn const_args_narrow_private_fn_two_args_proved_under_san() {
         !c_text.contains("proto_rt_trap"),
         "expected zero runtime traps in emitted C"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-02, CNT-04, CNT-06, CHK-12
 #[test]
 fn k3_prover_port_gaps_and_puff_baseline_under_san() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1688,11 +1623,8 @@ fn k3_prover_port_gaps_and_puff_baseline_under_san() {
             "expected honest-port-baseline check `{masked_check}` to be proved in puff.pk, got:\n{puff_out}"
         );
     }
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-09
 #[test]
 fn loop_invariants_multi_block_if_try_and_conjunct_dropping_under_san() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1767,11 +1699,9 @@ fn loop_invariants_multi_block_if_try_and_conjunct_dropping_under_san() {
     );
     let jsmn_out = String::from_utf8_lossy(&jsmn_rep.stdout);
     assert!(
-        jsmn_out.contains("0 run at runtime"),
-        "expected all checks proved in jsmn.pk, got:\n{jsmn_out}"
+        jsmn_out.contains("194 checks, 194 proved, 0 run at runtime"),
+        "expected 194/194 proved in jsmn.pk, got:\n{jsmn_out}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 const ASSUMPTION_REFUSAL_CASES: [(&str, &str, &str); 4] = [
@@ -1796,7 +1726,8 @@ fn main() {
     mut nodes := [..]Node{}
     nodes.push(Node{ parent: -1 })
     nodes.push(Node{ parent: 0 })
-    print("{run(mut nodes, 1)}")
+    res := run(mut nodes, 1)
+    print("{res}")
 }
 "#,
         "assertion failed",
@@ -1824,7 +1755,8 @@ fn main() {
     mut nodes := [..]Node{}
     nodes.push(Node{ parent: -1 })
     nodes.push(Node{ parent: 0 })
-    print("{run(mut nodes)}")
+    res := run(mut nodes)
+    print("{res}")
 }
 "#,
         "assertion failed",
@@ -1852,7 +1784,8 @@ fn main() {
     mut nodes := [..]Node{}
     nodes.push(Node{ parent: -1 })
     nodes.push(Node{ parent: 0 })
-    print("{run(mut nodes)}")
+    res := run(mut nodes)
+    print("{res}")
 }
 "#,
         "assertion failed",
@@ -1913,7 +1846,7 @@ fn assumption_sources_mut_dirty_lent_refusals_and_port_counts_under_san() {
         );
     }
 
-    // With PROTO_STRICT_CERTIFY=1 (set by proto_cmd), jsmn 194/194 and puff 187/194 must not drop.
+    // With PROTO_STRICT_CERTIFY=1 (set by proto_cmd), jsmn 194/196 (2 UTF-8 boundary checks in Token.text) and puff 187/194 must not drop.
     let jsmn_rep = proto_cmd()
         .args([
             "report",
@@ -1940,14 +1873,11 @@ fn assumption_sources_mut_dirty_lent_refusals_and_port_counts_under_san() {
     assert!(puff_rep.status.success());
     let puff_out = String::from_utf8_lossy(&puff_rep.stdout);
     assert!(
-        puff_out.contains("194 checks, 190 proved, 4 run at runtime"),
+        puff_out.contains("191 checks, 187 proved, 4 run at runtime"),
         "puff proof count changed:\n{puff_out}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CHK-12
 #[test]
 fn m5d_19_seven_inferences_and_puff_alias_fix_under_san() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2023,15 +1953,13 @@ fn m5d_19_seven_inferences_and_puff_alias_fix_under_san() {
     assert!(puff_rep.status.success());
     let puff_out = String::from_utf8_lossy(&puff_rep.stdout);
     assert!(
-        puff_out.contains("194 checks, 190 proved, 4 run at runtime"),
+        puff_out.contains("191 checks, 187 proved, 4 run at runtime"),
         "expected puff.pk 190/194, got:\n{puff_out}"
     );
     assert!(
         !puff_out.contains("fn puff"),
         "puff.pk lines 458/460/463 should be proved:\n{puff_out}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 const M5E_26_SAFETY_NET_SRC: &str = "\
@@ -2070,7 +1998,6 @@ test \"pick ok\" {
 }
 ";
 
-// spec: CHK-09, CHK-12
 #[test]
 fn m5e_26_safety_net_keeps_proved_checks_and_entry_assumes_under_san() {
     let dir = temp_dir("m5e_26_safety_net");
@@ -2156,11 +2083,8 @@ fn m5e_26_safety_net_keeps_proved_checks_and_entry_assumes_under_san() {
         String::from_utf8_lossy(&test_out.stdout),
         String::from_utf8_lossy(&test_out.stderr)
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CHK-09, CHK-12
 #[test]
 fn m5e_26_safety_net_traps_on_violated_entry_assume_under_san() {
     let dir = temp_dir("m5e_26_safety_net_trap");
@@ -2184,6 +2108,7 @@ fn m5e_26_safety_net_traps_on_violated_entry_assume_under_san() {
             }),
             proved: true,
             certified: true,
+            check_id: 0,
         },
     );
     let mut mir_normal = mir.clone();
@@ -2230,6 +2155,163 @@ fn m5e_26_safety_net_traps_on_violated_entry_assume_under_san() {
         net_err.contains("assumption failed"),
         "expected `assumption failed` in stderr, got:\n{net_err}"
     );
+}
 
-    let _ = fs::remove_dir_all(&dir);
+const SORTED_LEND_HDR: &str = "\
+fn is_sorted(xs: []int) -> bool {
+    for i in 1..xs.len {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+    }
+    return true
+}
+pub struct Sorted {
+    items: [..]int
+    assert(is_sorted(items))
+}
+fn scramble(mut xs: []int) {
+    if xs.len > 1 {
+        xs[0] = 99
+    }
+}
+";
+
+fn assert_mut_lend_trap(dir: &Path, name: &str, src: &str, expected: &str) {
+    let pk = dir.join(format!("{name}.pk"));
+    fs::write(&pk, src).expect("write trap case");
+    let (bin, _) = compile_with_sanitizers(&pk, dir, name);
+    let out = Command::new(&bin).output().expect("run trap case");
+    assert!(
+        !out.status.success(),
+        "{name} should have trapped, stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(expected),
+        "{name}: expected `{expected}` in stderr, got:\n{err}"
+    );
+}
+
+#[test]
+fn struct_rule_checked_when_mut_lend_of_rule_field_ends() {
+    let dir = temp_dir("mut_lend_rule_field");
+    let hdr = SORTED_LEND_HDR;
+    let cases = [
+        (
+            "reslice",
+            format!(
+                "{hdr}fn main() {{\n    mut s := Sorted{{ items: list(1, 2, 3) }}\n    mut sub := s.items[0..s.items.len]\n    mut sub2 := sub[0..2]\n    scramble(mut sub2)\n    print(\"{{s.items[0]}}\")\n}}\n"
+            ),
+            "trap: rule failed: is_sorted(items)",
+        ),
+        (
+            "temp_view_coercion_arg",
+            format!(
+                "{hdr}fn main() {{\n    mut s := Sorted{{ items: list(1, 2, 3) }}\n    scramble(mut s.items)\n    print(\"{{s.items[0]}}\")\n}}\n"
+            ),
+            "trap: rule failed: is_sorted(items)",
+        ),
+        (
+            "with_mut_field",
+            format!(
+                "{hdr}fn main() {{\n    mut s := Sorted{{ items: list(1, 2, 3) }}\n    with mut xs := s.items {{ scramble(mut xs) }}\n    print(\"{{s.items[0]}}\")\n}}\n"
+            ),
+            "trap: rule failed: is_sorted(items)",
+        ),
+        (
+            "for_mut_field",
+            format!(
+                "{hdr}fn main() {{\n    mut s := Sorted{{ items: list(1, 2, 3) }}\n    for mut x in s.items {{ x = 99 - x }}\n    print(\"{{s.items[0]}}\")\n}}\n"
+            ),
+            "trap: rule failed: is_sorted(items)",
+        ),
+        (
+            "nested_struct",
+            format!(
+                "{hdr}struct Outer {{ inner: Sorted }}\nfn main() {{\n    mut o := Outer{{ inner: Sorted{{ items: list(1, 2, 3) }} }}\n    mut sub := o.inner.items[0..o.inner.items.len]\n    scramble(mut sub)\n    print(\"{{o.inner.items[0]}}\")\n}}\n"
+            ),
+            "trap: rule failed: is_sorted(items)",
+        ),
+        (
+            "indexed_container_mutated_index",
+            format!(
+                "{hdr}fn main() {{\n    mut arr := list(Sorted{{ items: list(1, 2, 3) }}, Sorted{{ items: list(4, 5, 6) }})\n    mut i := 0\n    mut sub := arr[i].items[0..3]\n    i = 1\n    scramble(mut sub)\n    print(\"{{arr[0].items[0]}}\")\n}}\n"
+            ),
+            "trap: rule failed: is_sorted(items)",
+        ),
+        (
+            "mut_param_struct",
+            format!(
+                "{hdr}fn bad(mut s: Sorted) {{\n    mut sub := s.items[0..s.items.len]\n    scramble(mut sub)\n    print(\"{{s.items[0]}}\")\n}}\nfn main() {{\n    mut s := Sorted{{ items: list(1, 2, 3) }}\n    bad(mut s)\n}}\n"
+            ),
+            "trap: rule failed: is_sorted(items)",
+        ),
+        (
+            "elem_rule_field",
+            "type CodeLen = int in 0..=15\nstruct Codes { xs: [..]CodeLen }\nfn break_first(mut xs: []int) { if xs.len > 0 { xs[0] = 99 } }\nfn main() {\n    mut c := Codes{ xs: list(1, 2, 3) }\n    mut sub := c.xs[0..c.xs.len]\n    break_first(mut sub)\n    print(\"{c.xs[0]}\")\n}\n".to_string(),
+            "trap: rule failed:",
+        ),
+    ];
+    for (name, src, expected) in cases {
+        assert_mut_lend_trap(&dir, name, &src, expected);
+    }
+}
+
+#[test]
+fn struct_rule_mut_lend_branches_and_non_rule_fields() {
+    let dir = temp_dir("mut_lend_branches");
+    let hdr = SORTED_LEND_HDR;
+
+    let branch_pk = dir.join("branch_end.pk");
+    fs::write(
+        &branch_pk,
+        format!(
+            "use std.os\n{hdr}fn fix_first(mut xs: []int) {{ if xs.len > 0 {{ xs[0] = 0 }} }}\nfn main() {{\n    mut s := Sorted{{ items: list(1, 2, 3) }}\n    mut sub := s.items[0..s.items.len]\n    scramble(mut sub)\n    if os.args().len > 1 {{\n        fix_first(mut sub)\n        print(\"fixed={{s.items[0]}}\")\n    }} else {{\n        print(\"broken={{s.items[0]}}\")\n    }}\n}}\n"
+        ),
+    )
+    .expect("write branch_end");
+    let (branch_bin, _) = compile_with_sanitizers(&branch_pk, &dir, "branch_end");
+    let ok_branch = Command::new(&branch_bin).arg("fix").output().unwrap();
+    assert!(ok_branch.status.success());
+    assert_eq!(String::from_utf8_lossy(&ok_branch.stdout), "fixed=0\n");
+    let bad_branch = Command::new(&branch_bin).output().unwrap();
+    assert!(!bad_branch.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_branch.stderr).contains("trap: rule failed: is_sorted(items)")
+    );
+    assert!(!String::from_utf8_lossy(&bad_branch.stdout).contains("broken="));
+
+    let cond_idx_pk = dir.join("cond_idx.pk");
+    fs::write(
+        &cond_idx_pk,
+        format!(
+            "use std.os\n{hdr}fn main() {{\n    mut arr := [..]Sorted{{}}\n    mut other := list(1, 2, 3)\n    mut sub := other[0..3]\n    if os.args().len > 1 {{\n        arr.push(Sorted{{ items: list(1, 2, 3) }})\n        sub = arr[0].items[0..3]\n    }}\n    scramble(mut sub)\n    print(\"ok={{other[0]}}\")\n}}\n"
+        ),
+    )
+    .expect("write cond_idx");
+    let (cond_idx_bin, _) = compile_with_sanitizers(&cond_idx_pk, &dir, "cond_idx");
+    let cond_ok = Command::new(&cond_idx_bin).output().unwrap();
+    assert!(cond_ok.status.success());
+    assert_eq!(String::from_utf8_lossy(&cond_ok.stdout), "ok=99\n");
+    let cond_trap = Command::new(&cond_idx_bin).arg("take").output().unwrap();
+    assert!(!cond_trap.status.success());
+    assert!(
+        String::from_utf8_lossy(&cond_trap.stderr).contains("trap: rule failed: is_sorted(items)")
+    );
+
+    let non_rule_pk = dir.join("non_rule_field.pk");
+    fs::write(
+        &non_rule_pk,
+        format!(
+            "{hdr}struct Mix {{\n    items: [..]int\n    tag: [..]int\n    assert(is_sorted(items))\n}}\nfn main() {{\n    mut m := Mix{{ items: list(1, 2, 3), tag: list(1, 2, 3) }}\n    m.items[0] = 50\n    mut t := m.tag[0..m.tag.len]\n    scramble(mut t)\n    m.items[0] = 1\n    print(\"{{m.items[0]}},{{m.tag[0]}}\")\n}}\n"
+        ),
+    )
+    .expect("write non_rule_field");
+    let (non_rule_bin, _) = compile_with_sanitizers(&non_rule_pk, &dir, "non_rule_field");
+    let non_rule_out = Command::new(&non_rule_bin).output().unwrap();
+    assert!(non_rule_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&non_rule_out.stdout), "1,99\n");
 }

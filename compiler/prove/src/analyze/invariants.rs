@@ -1,4 +1,4 @@
-//! Inductive verification of loop-top `assert(...)` invariants (`CNT-09`).
+//! Inductive verification of loop-top `assert(...)` invariants.
 //!
 //! Uses Houdini-style conjunct weakening with Tarski's fixed-point theorem over the MIR CFG:
 //! 1. Splits `BoolFacts::if_true` from each leading `LoopInvariant { header_bb }` check into

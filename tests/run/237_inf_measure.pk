@@ -1,4 +1,4 @@
-// Item 19 (CHK-12, inflate.md): measure inference (obligations 5, 33, 47).
+// Measure inference.
 // expect: 16 5 4
 
 fn fill_bits(start_count: int in 0..=32, need: int in 0..=16) -> int {

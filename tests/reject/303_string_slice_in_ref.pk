@@ -1,5 +1,4 @@
-// spec: TYP-05
-// error-line: 10
+// error-line: 9
 // error-contains: view
 fn store_ref(own s: string) -> ref string {
     return ref s

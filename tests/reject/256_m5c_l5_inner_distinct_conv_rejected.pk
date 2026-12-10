@@ -1,5 +1,4 @@
-// spec: TYP-19
-// error-line: 7
+// error-line: 6
 // error-contains: cannot convert `[..]UserId` to `[..]u64`
 type UserId = distinct u64
 

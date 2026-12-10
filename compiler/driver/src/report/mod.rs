@@ -7,7 +7,7 @@ mod arena_fix;
 mod ghosts;
 mod render_check;
 
-pub(crate) use self::arena_fix::check_error_to_syntax_error;
+pub(crate) use self::arena_fix::check_errors_to_syntax_errors;
 use self::ghosts::{format_kept_ghosts, kept_ghost_lines};
 
 use std::collections::BTreeMap;
@@ -91,11 +91,19 @@ fn source_line_at(source: &str, byte_offset: usize) -> &str {
     source[start..end].trim_end_matches('\r')
 }
 
-pub(crate) fn format_known_facts(known: &[KnownFact]) -> Vec<String> {
+pub(crate) fn format_known_facts(
+    mir: &MirModule,
+    entry: &CheckReportEntry,
+    known: &[KnownFact],
+) -> Vec<String> {
+    let fn_span = mir.functions[entry.fn_id.0].span;
     known
         .iter()
         .map(|k| match k.line {
-            Some(line) => format!("{} (line {line})", k.text),
+            Some(raw_line) => {
+                let (_, local_line) = mir.resolve_loc(entry.span, raw_line, fn_span);
+                format!("{} (line {local_line})", k.text)
+            }
             None => k.text.clone(),
         })
         .collect()
@@ -132,7 +140,7 @@ pub(crate) fn entry_to_check_diagnostic(
         .unwrap_or_else(|| format!("`{snippet}` runs at runtime"));
     let mut diag =
         SyntaxError::check(headline, entry.span).with_context(format!("in {}", entry.fn_name));
-    for known in format_known_facts(&fmt.known) {
+    for known in format_known_facts(mir, entry, &fmt.known) {
         diag = diag.with_known(known);
     }
     if let Some(missing) = filter_missing_fact(source, entry, fmt.missing.as_deref()) {
@@ -156,18 +164,45 @@ pub(crate) fn collect_unproved_error_diags(
     let mut entries: Vec<&CheckReportEntry> = summary
         .reachable_entries(mir)
         .into_iter()
-        .filter(|e| !e.proved)
+        .filter(|e| !e.proved && e.kind != proto_mir::CheckKind::TestAssert)
         .collect();
     entries.sort_by_key(|e| (e.span.start, e.span.end));
-    entries
-        .into_iter()
-        .map(|entry| {
+    let mut diags: Vec<SyntaxError> = Vec::new();
+    let mut loop_term_idx: BTreeMap<(usize, usize, usize), usize> = BTreeMap::new();
+    for entry in entries {
+        if let proto_mir::CheckFact::Assert {
+            origin: proto_mir::AssertOrigin::LoopTermination { arm_span },
+            ..
+        } = &entry.fact
+        {
+            let key = (entry.fn_id.0, entry.span.start, entry.span.end);
+            if let Some(&idx) = loop_term_idx.get(&key) {
+                if let Some(sp) = *arm_span
+                    && !diags[idx].secondary.iter().any(|(s, _)| *s == sp)
+                {
+                    diags[idx]
+                        .secondary
+                        .push((sp, "does not shrink on this arm".to_string()));
+                }
+                continue;
+            }
             let mut diag = entry_to_check_diagnostic(source, mir, entry);
             diag.kind = proto_syntax::DiagnosticKind::Error;
             diag.message = format!("{} (`[checks] unproved = \"error\"`)", diag.message);
-            diag
-        })
-        .collect()
+            if let Some(sp) = *arm_span {
+                diag.secondary
+                    .push((sp, "does not shrink on this arm".to_string()));
+            }
+            loop_term_idx.insert(key, diags.len());
+            diags.push(diag);
+            continue;
+        }
+        let mut diag = entry_to_check_diagnostic(source, mir, entry);
+        diag.kind = proto_syntax::DiagnosticKind::Error;
+        diag.message = format!("{} (`[checks] unproved = \"error\"`)", diag.message);
+        diags.push(diag);
+    }
+    diags
 }
 
 pub(crate) fn collect_contract_error_diags(
@@ -187,8 +222,10 @@ pub(crate) fn collect_contract_error_diags(
                 entry.span,
             )
             .with_label("depends only on unchecked caller parameters")
-            .with_fix_note(&req.require_code)
-            .with_or_note(&req.handle_code);
+            .with_hint(format!(
+                "add `{}` at the top of `{}`, or check first: `{}`",
+                req.require_code, entry.fn_name, req.handle_code
+            ));
             diags.push(diag);
         }
     }
@@ -205,10 +242,14 @@ fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> Syn
     };
     match origin {
         proto_mir::AssertOrigin::CalleePromise { promise_span } => {
-            let mut d = SyntaxError::new(
-                format!("`{}` breaks its promised return/exit rule", entry.fn_name),
-                entry.span,
-            );
+            let headline = match extract_contract_rule_text(message) {
+                Some(rule_text) => format!(
+                    "`{}` breaks its promised return/exit rule: `{rule_text}`",
+                    entry.fn_name
+                ),
+                None => format!("`{}` breaks its promised return/exit rule", entry.fn_name),
+            };
+            let mut d = SyntaxError::new(headline, entry.span);
             if *promise_span != entry.span {
                 d = d.with_secondary(*promise_span, "promise declared here");
             }
@@ -237,6 +278,14 @@ fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> Syn
                 .get(struct_id.0)
                 .map_or_else(|| "struct".to_string(), |s| s.name.clone());
             SyntaxError::new(format!("value violates rule on `{sname}`"), entry.span)
+                .with_secondary(*rule_span, "rule declared here")
+        }
+        proto_mir::AssertOrigin::EnumFieldRule { enum_id, rule_span } => {
+            let ename = mir
+                .enums
+                .get(enum_id.0)
+                .map_or_else(|| "enum".to_string(), |e| e.name.clone());
+            SyntaxError::new(format!("value violates rule on `{ename}`"), entry.span)
                 .with_secondary(*rule_span, "rule declared here")
         }
         proto_mir::AssertOrigin::ElemRule { rule_span } => {

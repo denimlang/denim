@@ -1,5 +1,4 @@
-// spec: CAP-05
-// error-line: 14
+// error-line: 13
 // error-contains: cannot leave the arena block
 // error-contains: stored function value
 use std.mem
@@ -10,7 +9,7 @@ struct Runner {
 
 fn run_in_arena(mut r: Runner) {
     arena := mem.Arena.new(1024)
-    with Alloc(arena) {
+    with Alloc = arena {
         r.cb()
     }
 }

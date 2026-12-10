@@ -1,5 +1,4 @@
-// spec: CHK-09, CNT-06, STM-09
-// trap: 174_m5b_f8_trap_with_mut_container_write.pk:14
+// trap: 174_m5b_f8_trap_with_mut_container_write.pk:13
 // trap-contains: rule failed: n in 0..=3
 use std.os
 pub struct Win {
@@ -9,7 +8,7 @@ fn big() -> int {
     return os.args().len * 1000
 }
 fn main() {
-    mut arr := [Win{ n: 1 }, Win{ n: 2 }]
+    mut arr := [Win{n: 1}, Win{n: 2}]
     with mut p := arr[1] {
         p.n = big()
     }

@@ -1,5 +1,4 @@
-// spec: STM-03
-// error-line: 8
+// error-line: 7
 // error-contains: `self` is fixed and cannot be changed
 struct Counter { n: int }
 

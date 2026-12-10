@@ -8,7 +8,7 @@
 //!   - final `return true`
 //!
 //! Instantiates `!(bad)` as prover-only `EntryAssume` checks inside an `entry_assume_region`
-//! only when every argument is an immutable, non-dirty (`CNT-06`), non-mutably-lent place
+//! only when every argument is an immutable, non-dirty, non-mutably-lent place
 //! and the index has a dominating bounds-checked read on `xs`.
 
 use proto_sema::hir::{HirExpr, HirExprKind, HirField, HirFn, HirForKind, HirStmt, HirStmtKind};
@@ -195,7 +195,7 @@ struct ForallInstCtx<'a> {
 
 impl FnBuilder<'_, '_> {
     /// Registers an active `forall` assumption from `assert(P(args...))` only when `P` matches
-    /// the single accepted shape and every argument is immutable, clean (`CNT-06`), and unlent.
+    /// the single accepted shape and every argument is immutable, clean, and unlent.
     pub(in crate::lower) fn try_register_forall_assert(
         &mut self,
         cond: &HirExpr,

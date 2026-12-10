@@ -1,5 +1,4 @@
-// spec: TYP-10, CAP-05
-// error-line: 9
+// error-line: 8
 // error-contains: `clone_in` only takes `mem.heap`
 use std.mem
 struct Bag { xs: [..]int }

@@ -1,4 +1,4 @@
-//! Per-package capability inference and manifest `allow` enforcement (`CAP-03`, outside trusted core).
+//! Per-package capability inference and manifest `allow` enforcement (outside trusted core).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -13,7 +13,7 @@ use crate::types::{FnId, StdIntrinsic, TypeOwner};
 use super::Checker;
 use super::packages::PackageInput;
 
-/// Fine-grained gated capability usage inferred per package (`CAP-03`).
+/// Fine-grained gated capability usage inferred per package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct InferredCaps {
     pub fs_read: bool,
@@ -33,6 +33,12 @@ impl InferredCaps {
         self.proc |= other.proc;
         self.vars |= other.vars;
         *self != before
+    }
+
+    /// Returns `true` if any gated capability bit is set.
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.fs_read || self.fs_write || self.net || self.proc || self.vars
     }
 
     /// Returns `true` if either file reads or writes are used.
@@ -74,7 +80,7 @@ pub struct AllowedCaps {
 }
 
 impl AllowedCaps {
-    /// All gated capabilities (held by the root package, `CAP-02`).
+    /// All gated capabilities (held by the root package).
     #[must_use]
     pub const fn all() -> Self {
         Self {
@@ -96,26 +102,26 @@ impl AllowedCaps {
         }
     }
 
-    /// Formats the `allow = [...]` array with `extra` included in canonical order.
-    fn format_allow_with(self, extra: &str) -> String {
+    /// Formats the `allow = [...]` array with all `extras` included in canonical order.
+    fn format_allow_with_all(self, extras: &[&str]) -> String {
         let mut items = Vec::new();
-        if self.fs || extra == "fs" {
+        if self.fs || extras.contains(&"fs") {
             items.push("\"fs\"");
         }
-        if self.net || extra == "net" {
+        if self.net || extras.contains(&"net") {
             items.push("\"net\"");
         }
-        if self.proc || extra == "proc" {
+        if self.proc || extras.contains(&"proc") {
             items.push("\"proc\"");
         }
-        if self.vars || extra == "vars" {
+        if self.vars || extras.contains(&"vars") {
             items.push("\"vars\"");
         }
         items.join(", ")
     }
 }
 
-/// Per-package inferred metadata exported for `package.lock` (`CAP-03`, `CAP-05`).
+/// Per-package inferred metadata exported for `package.lock`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PackageReport {
     pub caps: InferredCaps,
@@ -132,6 +138,7 @@ impl<'a> Checker<'a> {
         allocating_fns: &HashSet<FnId>,
     ) -> HashMap<String, PackageReport> {
         let fn_caps = infer_fn_caps(hir_fns);
+        self.check_string_interp_purity(hir_fns, &fn_caps);
         let mut reports: HashMap<String, PackageReport> = HashMap::new();
 
         // Map sanitized C prefix -> package metadata so we can match each `HirFn.pkg`.
@@ -166,8 +173,11 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // Enforce `allow` on every non-root dependency package.
-        let mut reported_missing: HashSet<(String, &'static str)> = HashSet::new();
+        // Enforce `allow` on every non-root dependency package, combining multiple
+        // missing capabilities for one dependency into a single `allow = [...]` fix.
+        let mut missing_by_pkg: BTreeMap<String, Vec<(&'static str, Span, &'static str)>> =
+            BTreeMap::new();
+        let mut pkg_meta: HashMap<String, &PackageInput> = HashMap::new();
         for f in hir_fns {
             let Some(ref pfx) = f.pkg else {
                 continue;
@@ -178,7 +188,21 @@ impl<'a> Checker<'a> {
             if pkg_input.is_root {
                 continue;
             }
-            self.check_fn_authority(f, pkg_input, &fn_caps, &mut reported_missing);
+            let pkg_name = pkg_input.name.as_deref().unwrap_or("dep").to_string();
+            pkg_meta.entry(pkg_name.clone()).or_insert(pkg_input);
+            collect_fn_missing_caps(
+                f,
+                pkg_input,
+                &fn_caps,
+                missing_by_pkg.entry(pkg_name).or_default(),
+            );
+        }
+        for (pkg_name, missing) in missing_by_pkg {
+            if missing.is_empty() {
+                continue;
+            }
+            let pkg = pkg_meta[&pkg_name];
+            self.report_pkg_missing_caps(&pkg_name, pkg, &missing);
         }
 
         reports
@@ -197,81 +221,122 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_fn_authority(
+    fn report_pkg_missing_caps(
         &mut self,
-        f: &HirFn,
+        pkg_name: &str,
         pkg: &PackageInput,
-        fn_caps: &HashMap<FnId, InferredCaps>,
-        reported: &mut HashSet<(String, &'static str)>,
+        missing: &[(&'static str, Span, &'static str)],
     ) {
-        let mut call_sites: Vec<(Span, InferredCaps)> = Vec::new();
-        walk_block_exprs(&f.body, &mut |expr| {
-            let callee_id = match &expr.kind {
-                HirExprKind::Call { callee, .. } | HirExprKind::FnRef(callee) => Some(*callee),
-                HirExprKind::MethodCall {
-                    method: HirMethod::User(fid),
-                    ..
-                } => Some(*fid),
-                _ => None,
-            };
-            if let Some(fid) = callee_id
-                && let Some(&caps) = fn_caps.get(&fid)
-            {
-                call_sites.push((expr.span, caps));
-            }
-        });
-        let pkg_name = pkg.name.as_deref().unwrap_or("dep");
         let manifest_alias = pkg.dep_alias.as_deref().unwrap_or(pkg_name);
         let manifest_path = pkg
             .dep_path
             .as_deref()
             .map_or_else(|| format!("../{manifest_alias}"), ToString::to_string);
-
-        for (span, caps) in call_sites {
-            let checks: [(&'static str, bool, &str); 4] = [
-                (
-                    "fs",
-                    caps.uses_fs() && !pkg.allowed.fs,
-                    if caps.fs_write {
-                        "writes files"
-                    } else {
-                        "reads files"
-                    },
+        let kinds: Vec<&str> = missing.iter().map(|(k, _, _)| *k).collect();
+        let allow_str = pkg.allowed.format_allow_with_all(&kinds);
+        let fix_line =
+            format!("{manifest_alias} = {{ path = \"{manifest_path}\", allow = [{allow_str}] }}");
+        let manifest_display = pkg.manifest_path.as_deref().unwrap_or("package.toml");
+        let (first_kind, first_span, first_detail) = missing[0];
+        let mut err = if missing.len() == 1 {
+            SemaError::new(
+                format!(
+                    "package `{pkg_name}` uses `{first_kind}` ({first_detail}), which is not allowed by `{manifest_display}`"
                 ),
-                ("net", caps.net && !pkg.allowed.net, "uses the network"),
-                ("proc", caps.proc && !pkg.allowed.proc, "starts processes"),
-                (
-                    "vars",
-                    caps.vars && !pkg.allowed.vars,
-                    "reads environment variables",
+                first_span,
+            )
+        } else {
+            let joined = join_backtick_list(&kinds);
+            let mut e = SemaError::new(
+                format!(
+                    "package `{pkg_name}` uses {joined}, which are not allowed by `{manifest_display}`"
                 ),
-            ];
-            for (kind, denied, detail) in checks {
-                if !denied || !reported.insert((pkg_name.to_string(), kind)) {
-                    continue;
+                first_span,
+            );
+            for &(kind, span, detail) in &missing[1..] {
+                if span != first_span {
+                    e = e.with_secondary(span, format!("uses `{kind}` ({detail})"));
                 }
-                let allow_str = pkg.allowed.format_allow_with(kind);
-                let fix_line = format!(
-                    "{manifest_alias} = {{ path = \"{manifest_path}\", allow = [{allow_str}] }}"
-                );
-                let manifest_display = pkg.manifest_path.as_deref().unwrap_or("package.toml");
-                let mut err = SemaError::new(
-                    format!(
-                        "package `{pkg_name}` uses `{kind}` ({detail}), which is not allowed by `{manifest_display}`"
-                    ),
-                    span,
-                );
-                if let (Some(m_path), Some(line)) = (&pkg.manifest_path, pkg.dep_line) {
-                    err = err
-                        .with_external_fix(m_path.clone(), line, fix_line)
-                        .with_hint(format!(
-                            "dependencies must list `{kind}` in `allow` to use it"
-                        ));
-                } else {
-                    err = err.with_fix(fix_line);
-                }
-                self.errors.push(err);
             }
+            e
+        };
+        if let (Some(m_path), Some(line)) = (&pkg.manifest_path, pkg.dep_line) {
+            let hint = if missing.len() == 1 {
+                format!("dependencies must list `{first_kind}` in `allow` to use it")
+            } else {
+                "dependencies must list these capabilities in `allow` to use them".to_string()
+            };
+            err = err
+                .with_external_fix(m_path.clone(), line, fix_line)
+                .with_hint(hint);
+        } else {
+            err = err.with_fix(fix_line);
+        }
+        self.errors.push(err);
+    }
+}
+
+fn collect_fn_missing_caps(
+    f: &HirFn,
+    pkg: &PackageInput,
+    fn_caps: &HashMap<FnId, InferredCaps>,
+    missing: &mut Vec<(&'static str, Span, &'static str)>,
+) {
+    let mut call_sites: Vec<(Span, InferredCaps)> = Vec::new();
+    walk_block_exprs(&f.body, &mut |expr| {
+        let callee_id = match &expr.kind {
+            HirExprKind::Call { callee, .. } | HirExprKind::FnRef(callee) => Some(*callee),
+            HirExprKind::MethodCall {
+                method: HirMethod::User(fid),
+                ..
+            } => Some(*fid),
+            _ => None,
+        };
+        if let Some(fid) = callee_id
+            && let Some(&caps) = fn_caps.get(&fid)
+        {
+            call_sites.push((expr.span, caps));
+        }
+    });
+    for (span, caps) in call_sites {
+        let checks: [(&'static str, bool, &'static str); 4] = [
+            (
+                "fs",
+                caps.uses_fs() && !pkg.allowed.fs,
+                if caps.fs_write {
+                    "writes files"
+                } else {
+                    "reads files"
+                },
+            ),
+            ("net", caps.net && !pkg.allowed.net, "uses the network"),
+            ("proc", caps.proc && !pkg.allowed.proc, "starts processes"),
+            (
+                "vars",
+                caps.vars && !pkg.allowed.vars,
+                "reads environment variables",
+            ),
+        ];
+        for (kind, denied, detail) in checks {
+            if denied && !missing.iter().any(|(k, _, _)| *k == kind) {
+                missing.push((kind, span, detail));
+            }
+        }
+    }
+}
+
+fn join_backtick_list(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [a] => format!("`{a}`"),
+        [a, b] => format!("`{a}` and `{b}`"),
+        [rest @ .., last] => {
+            let head = rest
+                .iter()
+                .map(|s| format!("`{s}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{head}, and `{last}`")
         }
     }
 }
@@ -323,8 +388,8 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
     match kind {
         StdIntrinsic::FsRead | StdIntrinsic::FsList => c.fs_read = true,
         StdIntrinsic::FsWrite => c.fs_write = true,
-        StdIntrinsic::ProcRun => c.proc = true,
-        StdIntrinsic::OsVar => c.vars = true,
+        StdIntrinsic::ProcRun | StdIntrinsic::OsExit => c.proc = true,
+        StdIntrinsic::OsVar | StdIntrinsic::OsVars => c.vars = true,
         StdIntrinsic::IoStdout
         | StdIntrinsic::IoStderr
         | StdIntrinsic::IoStdin
@@ -332,8 +397,8 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
         | StdIntrinsic::StreamRead
         | StdIntrinsic::StreamClose
         | StdIntrinsic::OsArgs
-        | StdIntrinsic::FakeDiskAdd
-        | StdIntrinsic::FakeDiskFs
+        | StdIntrinsic::SimDiskAdd
+        | StdIntrinsic::SimDiskFs
         | StdIntrinsic::MemHeap
         | StdIntrinsic::AllocNone
         | StdIntrinsic::MemArenaNew

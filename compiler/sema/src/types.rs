@@ -10,7 +10,7 @@ pub struct StructId(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EnumId(pub usize);
 
-/// Identifier of a user-defined `distinct` type within a module (`TYP-19`).
+/// Identifier of a user-defined `distinct` type within a module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DistinctId(pub usize);
 
@@ -119,7 +119,7 @@ impl IntKind {
     }
 
     /// Returns whether `self` automatically widens into `dst` without any value change
-    /// (principles.md §6: widening happens automatically only where no value can change;
+    /// (widening happens automatically only where no value can change;
     /// unsigned values of the same or smaller size mix into wrapping types automatically).
     #[must_use]
     pub const fn can_widen_to(self, dst: Self) -> bool {
@@ -344,7 +344,7 @@ pub struct FnParamType {
     pub ty: Type,
 }
 
-/// Built-in capability kinds (`CAP-04`, `CAP-05`; no `Out` kind).
+/// Built-in capability kinds (no `Out` kind).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CapKind {
     Fs,
@@ -409,12 +409,14 @@ pub enum StdIntrinsic {
     StreamClose,
     OsArgs,
     OsVar,
+    OsVars,
+    OsExit,
     FsRead,
     FsWrite,
     FsList,
     ProcRun,
-    FakeDiskAdd,
-    FakeDiskFs,
+    SimDiskAdd,
+    SimDiskFs,
     MemHeap,
     MemArenaNew,
     MemArenaAlloc,
@@ -443,12 +445,14 @@ impl StdIntrinsic {
             "__rt_stream_close" => Some(Self::StreamClose),
             "__rt_os_args" => Some(Self::OsArgs),
             "__rt_os_var" => Some(Self::OsVar),
+            "__rt_os_vars" => Some(Self::OsVars),
+            "__rt_os_exit" => Some(Self::OsExit),
             "__rt_fs_read" => Some(Self::FsRead),
             "__rt_fs_write" => Some(Self::FsWrite),
             "__rt_fs_list" => Some(Self::FsList),
             "__rt_proc_run" => Some(Self::ProcRun),
-            "__rt_fake_disk_add" => Some(Self::FakeDiskAdd),
-            "__rt_fake_disk_fs" => Some(Self::FakeDiskFs),
+            "__rt_sim_disk_add" => Some(Self::SimDiskAdd),
+            "__rt_sim_disk_fs" => Some(Self::SimDiskFs),
             "__rt_mem_heap" => Some(Self::MemHeap),
             "__rt_mem_arena_new" => Some(Self::MemArenaNew),
             "__rt_mem_arena_alloc" => Some(Self::MemArenaAlloc),
@@ -482,17 +486,17 @@ pub enum Type {
         elem: Box<Type>,
     },
     View(Box<Type>),
-    /// Growable owned heap list (`[..]T`, `TYP-10`).
+    /// Growable owned heap list (`[..]T`).
     List(Box<Type>),
-    /// ARC-managed shared reference (`ref T`, `TYP-19`).
+    /// ARC-managed shared reference (`ref T`).
     Ref(Box<Type>),
-    /// Non-owning weak reference (`weak T`, `TYP-19`).
+    /// Non-owning weak reference (`weak T`).
     Weak(Box<Type>),
-    /// Thread-safe atomic cell (`Atomic[T]`, `STM-13`).
+    /// Thread-safe atomic cell (`Atomic[T]`).
     Atomic(Box<Type>),
-    /// Thread-safe mutex cell (`Lock[T]`, `STM-13` / `TYP-19`).
+    /// Thread-safe mutex cell (`Lock[T]`).
     Lock(Box<Type>),
-    /// Function or closure type (`fn(T1, mut T2) -> R` or `mut fn(...) -> R`, `EXP-14`).
+    /// Function or closure type (`fn(T1, mut T2) -> R` or `mut fn(...) -> R`).
     Fn {
         is_mut: bool,
         params: Vec<FnParamType>,
@@ -500,9 +504,9 @@ pub enum Type {
     },
     Struct(StructId),
     Enum(EnumId),
-    /// Distinct user type (`type Name = distinct T [rule]`, `TYP-19`).
+    /// Distinct user type (`type Name = distinct T [rule]`).
     Distinct(DistinctId),
-    /// Transparent type alias (`type Name = T [rule]`, `TYP-19`): equal to `target`,
+    /// Transparent type alias (`type Name = T [rule]`): equal to `target`,
     /// but keeps the source alias name for diagnostics.
     Alias {
         name: String,
@@ -566,7 +570,7 @@ impl PartialEq for Type {
 impl Eq for Type {}
 
 impl Type {
-    /// Strips any outer transparent `Type::Alias` wrappers (`TYP-19`).
+    /// Strips any outer transparent `Type::Alias` wrappers.
     #[must_use]
     pub fn peel_alias(&self) -> &Self {
         let mut cur = self;

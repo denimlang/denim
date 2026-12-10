@@ -45,7 +45,7 @@ const CONST_PTR_PARAM_MIN_BYTES: usize = 17;
 ///    - **Unprojected read-only locals/parameters** (`Local` / `SelfRef`):
 ///      these stay `Operand::Copy(Local/Deref)` in `MirStmt::Call`, where
 ///      `proto-check` (`check_call_aliasing_and_uses` in
-///      `check/src/ownership/borrows.rs`, `CHK-08`) enforces the one-writer
+///      `check/src/ownership/borrows.rs`) enforces the one-writer
 ///      loan rule and rejects passing the same or an overlapping place as
 ///      `mut`, or passing it alongside a `mut` closure that captures it (the
 ///      closure holds an active `LoanKind::Mut` loan while live).

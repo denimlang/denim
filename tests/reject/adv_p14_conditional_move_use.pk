@@ -1,5 +1,4 @@
-// spec: TYP-18
-// error-line: 15
+// error-line: 14
 // error-contains: use of moved value `xs`
 fn unknown(n: int) -> int {
     mut h := w32(7)

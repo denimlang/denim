@@ -3,7 +3,6 @@
 use crate::common::{build_emit_and_run_san, temp_dir};
 use std::fs;
 
-// spec: TYP-19, CNT-02
 #[test]
 fn l1_subset_convert_proved_under_san() {
     let dir = temp_dir("l1-proved");
@@ -68,7 +67,6 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), "7 50 55");
 }
 
-// spec: TYP-19, CNT-02, CHK-09
 #[test]
 fn l1_subset_convert_traps_and_const_oob() {
     let dir = temp_dir("l1-trap");
@@ -131,7 +129,6 @@ fn main() {
     );
 }
 
-// spec: TYP-05, TYP-08
 #[test]
 fn l2_string_passes_as_readonly_u8_view_under_san() {
     let dir = temp_dir("l2");
@@ -206,7 +203,6 @@ fn main() {
     );
 }
 
-// spec: TYP-16, TYP-08
 #[test]
 fn l3_view_compares_with_array_under_san() {
     let dir = temp_dir("l3");
@@ -250,7 +246,6 @@ fn main() {
     );
 }
 
-// spec: TYP-19, LEX-03, EXP-04, CNT-02
 #[test]
 fn l4_alias_and_distinct_under_san() {
     let dir = temp_dir("l4_ok");
@@ -333,7 +328,6 @@ fn main() {
     );
 }
 
-// spec: TYP-19, EXP-04, CNT-02, CHK-09
 #[test]
 fn l4_ruled_distinct_traps_under_san() {
     let dir = temp_dir("l4_trap");
@@ -365,7 +359,6 @@ fn main() {
     );
 }
 
-// spec: TYP-19, EXP-04
 #[test]
 fn l4_reject_mixing_impl_on_alias_and_alias_error_name() {
     let dir = temp_dir("l4_bad");
@@ -458,7 +451,6 @@ fn main() {
     );
 }
 
-// spec: TYP-19, CNT-02
 #[test]
 fn l5_bracket_alias_conv_and_ruled_alias_trap_under_san() {
     let dir = temp_dir("l5_conv");
@@ -550,7 +542,6 @@ fn main() {
     );
 }
 
-// spec: TYP-19, TYP-18
 #[test]
 fn l5_reject_inner_conv_and_use_after_move() {
     let dir = temp_dir("l5_bad_move");
@@ -613,7 +604,6 @@ fn main() {
     );
 }
 
-// spec: TYP-19, CNT-02
 #[test]
 fn l5_reject_hints_ruled_alias_and_cycle() {
     let dir = temp_dir("l5_bad_msgs");
@@ -706,7 +696,6 @@ fn main() {
     );
 }
 
-// spec: TYP-19
 #[test]
 fn r4_view_conv_slice_hint_and_non_fn_call_message() {
     let dir = temp_dir("r4_msgs");
@@ -761,11 +750,8 @@ fn main() {
             && !err.contains("integer conversions"),
         "expected updated conversions wording, got:\n{err}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: TYP-10, CAP-05, EXP-07, EXP-14, TYP-25
 #[test]
 fn l6_list_try_list_view_clone_and_proved_index_under_san() {
     let dir = temp_dir("l6_run");
@@ -804,7 +790,7 @@ fn main() {
     t1 := v.try_clone() or [..]int{}
     arena := mem.Arena.new(4096)
     mut k2 := [..]int{}
-    with Alloc(arena) {
+    with Alloc = arena {
         k2 = v.clone_in(mem.heap)
     }
     ok := try_ok() or 0
@@ -837,11 +823,8 @@ fn main() {
         !rep_txt.contains("in proved_idx:"),
         "expected `xs[2]` in proved_idx to be proved away, got report:\n{rep_txt}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: TYP-10, CAP-05
 #[test]
 fn l6_try_list_oom_frees_moved_args_under_san() {
     let dir = temp_dir("l6_try_oom");
@@ -858,7 +841,7 @@ use std.mem
 fn main() {
     lim := mem.Limit.new(64)
     mut failed := false
-    with Alloc(lim) {
+    with Alloc = lim {
         a := list(1, 2, 3)
         b := list(4, 5)
         res := try_list(own a, own b)
@@ -879,11 +862,8 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
     assert!(san_run.status.success(), "san binary failed");
     assert_eq!(String::from_utf8_lossy(&san_run.stdout), expected);
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: TYP-07, TYP-10, CAP-05, TYP-25, EXP-14
 #[test]
 fn l6_reject_fixes_shadowing_and_alloc_none() {
     let dir = temp_dir("l6_rejects");
@@ -921,12 +901,12 @@ fn l6_reject_fixes_shadowing_and_alloc_none() {
         ),
         (
             "alloc_none_list.pk",
-            "fn f() -> int {\n    with Alloc.none {\n        xs := list(1, 2)\n        return xs.len\n    }\n}\nfn main() {}\n",
+            "use std.mem\nfn f() -> int {\n    with Alloc = mem.none {\n        xs := list(1, 2)\n        return xs.len\n    }\n}\nfn main() {}\n",
             "`list(...)` allocation",
         ),
         (
             "alloc_none_view_clone.pk",
-            "fn f(v: []int) -> int {\n    with Alloc.none {\n        c := v.clone()\n        return c.len\n    }\n}\nfn main() {}\n",
+            "use std.mem\nfn f(v: []int) -> int {\n    with Alloc = mem.none {\n        c := v.clone()\n        return c.len\n    }\n}\nfn main() {}\n",
             "`.clone()` allocation",
         ),
     ];
@@ -943,8 +923,6 @@ fn l6_reject_fixes_shadowing_and_alloc_none() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains(want), "{name}: expected `{want}` in:\n{err}");
     }
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 const R6_REJECT_CASES: &[(&str, &str, &[&str], &[&str])] = &[
@@ -1037,7 +1015,6 @@ const R6_REJECT_CASES: &[(&str, &str, &[&str], &[&str])] = &[
     ),
 ];
 
-// spec: CNT-10, TYP-25, TYP-10, TYP-07, EXP-14
 #[test]
 fn r6_messages_hiding_empty_list_double_move_and_bare_builtin() {
     let dir = temp_dir("r6_msgs");
@@ -1059,10 +1036,8 @@ fn r6_messages_hiding_empty_list_double_move_and_bare_builtin() {
             assert!(!err.contains(b), "{name}: unexpected `{b}` in:\n{err}");
         }
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: LEX-12, EXP-04
 #[test]
 fn g5_interpolated_integer_literals_compile_cleanly_under_sanitizers() {
     let dir = temp_dir("g5-interp-lits");
@@ -1089,8 +1064,6 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
     assert!(san_run.status.success(), "san binary failed");
     assert_eq!(String::from_utf8_lossy(&san_run.stdout), expected);
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
@@ -1227,7 +1200,6 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
-// spec: TYP-25, CNT-10
 #[test]
 fn r8_hidden_builtin_types_diagnostics() {
     let dir = temp_dir("r8_hidden_types");
@@ -1245,10 +1217,8 @@ fn r8_hidden_builtin_types_diagnostics() {
             assert!(err.contains(w), "{name}: expected `{w}` in:\n{err}");
         }
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: TYP-05, TYP-11
 #[test]
 fn string_methods_and_cursors_under_san_and_unproved_error() {
     let dir = temp_dir("string_methods_cursors");
@@ -1259,14 +1229,14 @@ fn string_methods_and_cursors_under_san_and_unproved_error() {
     );
 
     let pkg_dir = dir.join("unproved_split_pkg");
-    fs::create_dir_all(&pkg_dir).expect("mkdir pkg");
+    fs::create_dir_all(pkg_dir.join("src")).expect("mkdir pkg/src");
     fs::write(
         pkg_dir.join("package.toml"),
-        "[package]\nname = \"splitcheck\"\n\n[checks]\nunproved = \"error\"\n",
+        "[package]\nname = \"splitcheck\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
     )
     .expect("write package.toml");
     fs::write(
-        pkg_dir.join("main.pk"),
+        pkg_dir.join("src/main.pk"),
         "\
 fn main() {
     mut count := 0
@@ -1308,11 +1278,8 @@ fn main() {
         String::from_utf8_lossy(&run_out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "5");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: TYP-05, TYP-11
 #[test]
 fn bytes_strings_and_path_under_san() {
     let dir = temp_dir("bytes_strings_path_san");
@@ -1338,5 +1305,160 @@ fn bytes_strings_and_path_under_san() {
             "sanitized run failed for {name}"
         );
     }
-    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn raw_string_crlf_file_matches_lf_len_under_san() {
+    let dir = temp_dir("raw_string_crlf_san");
+    let lf_src = "fn main() {\n    s := `first\n    second\nthird`\n    bs := []u8(s)\n    print(\"{s.len}:{bs[5]}\")\n}\n";
+    let crlf_src = lf_src.replace('\n', "\r\n");
+
+    let lf_dir = dir.join("lf");
+    let crlf_dir = dir.join("crlf");
+    fs::create_dir_all(&lf_dir).expect("mkdir lf");
+    fs::create_dir_all(&crlf_dir).expect("mkdir crlf");
+
+    let lf_out = crate::common::compile_and_run_sanitized(&lf_dir, lf_src, false);
+    let crlf_out = crate::common::compile_and_run_sanitized(&crlf_dir, &crlf_src, false);
+    assert_eq!(lf_out, "22:10");
+    assert_eq!(crlf_out, lf_out);
+}
+
+#[test]
+fn string_slice_byte_bounds_only_under_san() {
+    let dir = temp_dir("string_slice_byte_bounds");
+    let valid_src = dir.join("valid.pk");
+    fs::write(
+        &valid_src,
+        "\
+use std.strings
+
+fn whole(s: string) -> string {
+    return s[..]
+}
+
+fn main() {
+    s := \"héllo\"
+    a := whole(s)
+    b := s[0..1]
+    c := s[1..3]
+    d := s[3..6]
+    e := s[0..=0]
+    f := s[1..=2]
+    mid := s[2..3]
+    mb := []u8(mid)
+    idx := s.index_of(\"o\") or -1
+    sw := s.starts_with(\"ab\")
+    ew := s.ends_with(\"abcd\")
+    rep := strings.replace(s[0..3], \"\", \"-\")
+    print(\"{a.len}|{b}|{c}|{d}|{e}|{f}|{mb[0]}|{idx}|{sw}|{ew}|{rep}\")
+}
+",
+    )
+    .expect("write valid.pk");
+
+    let (_, run, san_run) = build_emit_and_run_san(&valid_src, &dir, "valid");
+    let expected = "6|h|é|llo|h|é|169|5|false|false|-h-é-\n";
+    assert!(
+        run.status.success(),
+        "valid binary failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
+    assert!(
+        san_run.status.success(),
+        "valid san binary failed: {}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout), expected);
+
+    // Prover removes all slice bounds checks when indices are within `0..=s.len`.
+    let whole_src = dir.join("whole_only.pk");
+    fs::write(
+        &whole_src,
+        "fn whole(s: string) -> string {\n    return s[..]\n}\nfn mid() -> string {\n    s := \"héllo\"\n    return s[2..3]\n}\nfn main() {\n    _ := whole(\"ok\")\n    _ := mid()\n}\n",
+    )
+    .expect("write whole_only.pk");
+    let check_out = crate::common::proto_cmd()
+        .args(["check"])
+        .arg(&whole_src)
+        .output()
+        .expect("proto check whole_only");
+    assert!(check_out.status.success());
+    let check_txt = String::from_utf8_lossy(&check_out.stdout);
+    assert!(
+        check_txt.contains("0 run at runtime"),
+        "expected in-bounds string slices to prove all checks, got:\n{check_txt}"
+    );
+
+    // Out-of-bounds byte slice still traps with exit 70.
+    let oob_src = dir.join("oob.pk");
+    fs::write(
+        &oob_src,
+        "use std.os\nfn main() {\n    s := \"héllo\"\n    n := os.args().len + 7\n    print(s[0..n])\n}\n",
+    )
+    .expect("write oob.pk");
+    let (_, oob_run, oob_san) = build_emit_and_run_san(&oob_src, &dir, "oob");
+    assert_eq!(oob_run.status.code(), Some(70));
+    assert_eq!(oob_san.status.code(), Some(70));
+    assert!(
+        String::from_utf8_lossy(&oob_san.stderr)
+            .contains("slice bounds 0..8 out of range for length 6"),
+        "expected slice bounds trap, got:\n{}",
+        String::from_utf8_lossy(&oob_san.stderr)
+    );
+}
+
+#[test]
+fn prover_length_facts_u8_view_and_list_field_unproved_error() {
+    let dir = temp_dir("len_u8_list_field");
+    fs::write(
+        dir.join("package.toml"),
+        "[package]\nname = \"lenfacts\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    let src_dir = dir.join("src");
+    fs::create_dir_all(&src_dir).expect("mkdir src");
+    let main_pk = src_dir.join("main.pk");
+    fs::write(
+        &main_pk,
+        "\
+struct Holder {
+    items: [..]int
+}
+
+fn byte_at(s: string, i: int) -> u8 {
+    assert(i >= 0 && i < s.len)
+    b := []u8(s)
+    return b[i]
+}
+
+fn main() {
+    h := Holder{ items: list(10, 20, 30) }
+    b := []u8(\"proto\")
+    c := byte_at(\"hi\", 1)
+    print(\"{h.items[0]} {h.items[2]} {b[4]} {c}\")
+}
+",
+    )
+    .expect("write main.pk");
+
+    let check_out = crate::common::proto_cmd()
+        .args(["check"])
+        .arg(&dir)
+        .output()
+        .expect("proto check lenfacts");
+    assert!(
+        check_out.status.success(),
+        "expected unproved = \"error\" to pass, got:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&check_out.stdout),
+        String::from_utf8_lossy(&check_out.stderr),
+    );
+
+    let (_, run, san_run) = build_emit_and_run_san(&main_pk, &dir, "lenfacts");
+    let expected = "10 30 111 105\n";
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
+    assert!(san_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout), expected);
 }

@@ -1,5 +1,4 @@
-// spec: TYP-17
-// error-line: 13
+// error-line: 12
 // error-contains: `mode` has no value
 enum Mode {
     Fast

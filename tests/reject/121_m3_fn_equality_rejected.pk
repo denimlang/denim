@@ -1,5 +1,4 @@
-// spec: TYP-23
-// error-line: 7
+// error-line: 6
 // error-contains: values of function or closure type cannot be compared
 fn main() {
     f := (x: int) => x + 1

@@ -1,4 +1,3 @@
-// spec: EXP-13, STM-07
 // expect: cls=1,1,2,0 bind=5,9,0 nest=1,1,0 inline=42,-1 stmt=11,22
 enum Color {
     Red
@@ -36,7 +35,7 @@ fn nested_commas(o: Option[Color]) -> int {
 }
 
 fn inline_val(r: Result[int, string]) -> int {
-    n := switch r { case Ok(v): v  case Err(_): -1 }
+    n := switch r { case Ok(v): v case Err(_): -1 }
     return n
 }
 

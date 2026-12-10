@@ -1,6 +1,6 @@
-// spec: TYP-05
 // expect: ok
 
+use std.mem
 use std.path
 
 fn check_eq(actual: string, expected: string) {
@@ -22,7 +22,7 @@ fn parent_name_view(p: string) -> string {
 }
 
 fn check_views_alloc_free() {
-    with Alloc.none {
+    with Alloc = mem.none {
         // path.of("foo.txt").parent().parts() yields nothing.
         mut c := 0
         for _ in path.of("foo.txt").parent().parts() {

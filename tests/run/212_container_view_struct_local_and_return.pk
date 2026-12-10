@@ -1,4 +1,3 @@
-// spec: TYP-09
 // expect: 7:8:2
 struct Reader {
     buf: []u8
@@ -7,12 +6,12 @@ struct Reader {
 
 impl Reader {
     fn next_two(self) -> Reader {
-        return Reader{ buf: self.buf[self.pos..self.pos + 2], pos: 0 }
+        return Reader{buf: self.buf[self.pos..self.pos + 2], pos: 0}
     }
 }
 
 fn make_reader(buf: []u8) -> Reader {
-    return Reader{ buf: buf, pos: 1 }
+    return Reader{buf: buf, pos: 1}
 }
 
 fn main() {

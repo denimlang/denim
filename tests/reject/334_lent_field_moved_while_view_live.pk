@@ -1,0 +1,24 @@
+// error-line: 22
+// error-contains: cannot move `o` while it is borrowed by `v`
+struct Inner {
+    ys: [..]int
+}
+
+struct Outer {
+    inner: Inner
+}
+
+fn first_view(x: Inner) -> []int {
+    return x.ys[0..1]
+}
+
+fn take(own o: Outer) -> int {
+    return o.inner.ys.len
+}
+
+fn main() {
+    o := Outer{inner: Inner{ys: list(1, 2, 3)}}
+    v := first_view(o.inner)
+    _ := take(own o)
+    print("{v[0]}")
+}

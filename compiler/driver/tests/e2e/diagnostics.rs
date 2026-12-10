@@ -1,22 +1,20 @@
 //! Error message layout, paths, and hints as rendered by `check`/`build`.
 
-use crate::common;
 use crate::common::temp_dir;
 use std::fs;
 use std::path::Path;
 
-// spec: CNT-10, TYP-25
 #[test]
 fn m4fix_diagnostic_paths_normalized_relative_to_cwd() {
     let dir = temp_dir("norm-paths");
     let helper_dir = dir.join("helper");
     let mid_dir = dir.join("mid");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&helper_dir).expect("mkdir helper");
-    fs::create_dir_all(&mid_dir).expect("mkdir mid");
-    fs::create_dir_all(&app_dir).expect("mkdir app");
+    fs::create_dir_all(helper_dir.join("src")).expect("mkdir helper/src");
+    fs::create_dir_all(mid_dir.join("src")).expect("mkdir mid/src");
+    fs::create_dir_all(app_dir.join("src")).expect("mkdir app/src");
 
-    // 1. Error in ./main.pk shows `main.pk:`, not `./main.pk:`.
+    // 1. Error in ./src/main.pk shows `src/main.pk:`, not `./src/main.pk:`.
     fs::write(
         app_dir.join("package.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nmid = { path = \"../mid\" }\n",
@@ -33,17 +31,17 @@ fn m4fix_diagnostic_paths_normalized_relative_to_cwd() {
     )
     .expect("write helper manifest");
     fs::write(
-        helper_dir.join("lib.pk"),
+        helper_dir.join("src/lib.pk"),
         "pub fn val() -> int { return 1 }\n",
     )
     .expect("write helper lib");
     fs::write(
-        mid_dir.join("lib.pk"),
+        mid_dir.join("src/lib.pk"),
         "use helper\npub fn val() -> int { return helper.val() }\n",
     )
     .expect("write mid lib");
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "use mid\nfn main() {\n    x: int = \"bad\"\n    print(\"{mid.val()} {x}\")\n}\n",
     )
     .expect("write app main");
@@ -56,22 +54,22 @@ fn m4fix_diagnostic_paths_normalized_relative_to_cwd() {
     assert!(!out1.status.success());
     let err1 = String::from_utf8_lossy(&out1.stderr);
     assert!(
-        err1.starts_with("main.pk:3:"),
-        "expected normalized `main.pk:3:`, got:\n{err1}"
+        err1.starts_with("\nsrc/main.pk:3:"),
+        "expected normalized `src/main.pk:3:`, got:\n{err1}"
     );
     assert!(
-        !err1.contains("./main.pk"),
-        "must not contain `./main.pk`, got:\n{err1}"
+        !err1.contains("./src/main.pk"),
+        "must not contain `./src/main.pk`, got:\n{err1}"
     );
 
-    // 2. Error in ./../mid/../helper/lib.pk shows `../helper/lib.pk:`.
+    // 2. Error in ./../mid/../helper/src/lib.pk shows `../helper/src/lib.pk:`.
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "use mid\nfn main() {\n    print(\"{mid.val()}\")\n}\n",
     )
     .expect("fix app main");
     fs::write(
-        helper_dir.join("lib.pk"),
+        helper_dir.join("src/lib.pk"),
         "pub fn val() -> int {\n    return \"nope\"\n}\n",
     )
     .expect("break helper lib");
@@ -81,12 +79,11 @@ fn m4fix_diagnostic_paths_normalized_relative_to_cwd() {
         .current_dir(&app_dir)
         .output()
         .expect("proto check dep");
-    let _ = fs::remove_dir_all(&dir);
     assert!(!out2.status.success());
     let err2 = String::from_utf8_lossy(&out2.stderr);
     assert!(
-        err2.starts_with("../helper/lib.pk:2:"),
-        "expected normalized `../helper/lib.pk:2:`, got:\n{err2}"
+        err2.starts_with("\n../helper/src/lib.pk:2:"),
+        "expected normalized `../helper/src/lib.pk:2:`, got:\n{err2}"
     );
     assert!(
         !err2.contains("./../mid"),
@@ -94,23 +91,22 @@ fn m4fix_diagnostic_paths_normalized_relative_to_cwd() {
     );
 }
 
-// spec: CNT-10, CAP-03, TYP-14
 #[test]
 fn m4fix_single_line_fixes_render_as_code_with_prose_in_hint() {
     let dir = temp_dir("code-fixes");
     let helper_dir = dir.join("helper");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&helper_dir).expect("mkdir helper");
-    fs::create_dir_all(&app_dir).expect("mkdir app");
+    fs::create_dir_all(helper_dir.join("src")).expect("mkdir helper/src");
+    fs::create_dir_all(app_dir.join("src")).expect("mkdir app/src");
 
     // 1. Disallowed capability renders `fix package.toml:6 │ helper = { path = "../helper", allow = ["fs"] }` + `hint:`.
     fs::write(
         helper_dir.join("package.toml"),
-        "[package]\nname = \"helper\"\n",
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
     )
     .expect("write helper manifest");
     fs::write(
-        helper_dir.join("lib.pk"),
+        helper_dir.join("src/lib.pk"),
         "use std.fs\npub fn read_cfg() -> Result[string, fs.Error] {\n    return fs.read(\"cfg.txt\")\n}\n",
     )
     .expect("write helper lib");
@@ -120,7 +116,7 @@ fn m4fix_single_line_fixes_render_as_code_with_prose_in_hint() {
     )
     .expect("write app manifest");
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "use helper\nfn main() { _ := helper.read_cfg() }\n",
     )
     .expect("write app main");
@@ -152,7 +148,6 @@ fn m4fix_single_line_fixes_render_as_code_with_prose_in_hint() {
         .args(["check", pub_pk.to_str().unwrap()])
         .output()
         .expect("proto check pub inferred");
-    let _ = fs::remove_dir_all(&dir);
     assert!(!out2.status.success());
     let e2 = String::from_utf8_lossy(&out2.stderr);
     assert!(
@@ -165,10 +160,8 @@ fn m4fix_single_line_fixes_render_as_code_with_prose_in_hint() {
     );
 }
 
-// spec: TYP-14, EXP-12, CNT-10
 #[test]
 fn g8_and_if_then_missing_return_cli_diagnostics() {
-    common::install_e2e_spec_tag_panic_hook();
     let cases = [
         (
             "../../tests/reject/234_m5c_g8_result_unit_type.pk",
@@ -229,5 +222,730 @@ fn g8_and_if_then_missing_return_cli_diagnostics() {
                 "expected `{needle}` in stderr for {rel}:\n{stderr}"
             );
         }
+    }
+}
+
+#[test]
+fn trailing_binary_op_before_void_call_renders_operator_underline() {
+    let dir = temp_dir("trailing-binary-op");
+    let file = dir.join("e.pk");
+    fs::write(
+        &file,
+        "fn main() {\n    x := 1\n    mut y := x\n    y = y +\n    print(\"{y}\")\n}\n",
+    )
+    .expect("write e.pk");
+
+    let out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "e.pk"])
+        .output()
+        .expect("proto check e.pk");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "\
+e.pk:4:11: `+` has no right side on this line
+    4 │ y = y +
+      │       ─ continues onto line 5, which gives no value"
+        ),
+        "unexpected diagnostic:\n{stderr}"
+    );
+}
+
+#[test]
+fn brackets_on_wrong_side_renders_type_message_and_fix() {
+    let dir = temp_dir("brackets-wrong-side");
+    let file = dir.join("a.pk");
+    fs::write(
+        &file,
+        "fn test() -> []int {\n    data := [..]int{}\n    return [..]data\n}\n",
+    )
+    .expect("write a.pk");
+
+    let out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "a.pk"])
+        .output()
+        .expect("proto check a.pk");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("a.pk:3:12: `[..]data` is a list type; a view of `data` is `data[..]`")
+            && stderr.contains("    3 │ return [..]data")
+            && stderr.contains("  fix │ return data[..]"),
+        "unexpected diagnostic:\n{stderr}"
+    );
+}
+
+#[test]
+fn return_view_of_local_list_gives_concrete_fix_only_for_whole_list_view() {
+    let dir = temp_dir("return-local-view");
+
+    // 1. Whole-list view `data[..]` gets expression column, underline, `fix │ return data`,
+    //    and return-type hint.
+    let whole_file = dir.join("b.pk");
+    fs::write(
+        &whole_file,
+        "fn test() -> []int {\n    data := [..]int{}\n    return data[..]\n}\n",
+    )
+    .expect("write b.pk");
+    let whole_out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "b.pk"])
+        .output()
+        .expect("proto check b.pk");
+    assert!(!whole_out.status.success());
+    let whole_err = String::from_utf8_lossy(&whole_out.stderr);
+    assert!(
+        whole_err.contains(
+            "\
+b.pk:3:12: `data[..]` borrows `data`, which is freed when `test` returns
+    3 │ return data[..]
+      │        ──────── `data` is declared on line 2
+  fix │ return data
+
+  hint: also change the return type to `[..]int`, so the list moves to the caller"
+        ),
+        "unexpected whole-list view diagnostic:\n{whole_err}"
+    );
+
+    // 2. Owned local list coerced directly to view `return data` points at the return type,
+    //    with the fix directly under it and no hint.
+    let coerced_file = dir.join("d.pk");
+    fs::write(
+        &coerced_file,
+        "fn test() -> []int {\n    data := [..]int{}\n    return data\n}\n",
+    )
+    .expect("write d.pk");
+    let coerced_out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "d.pk"])
+        .output()
+        .expect("proto check d.pk");
+    assert!(!coerced_out.status.success());
+    let coerced_err = String::from_utf8_lossy(&coerced_out.stderr);
+    assert!(
+        coerced_err.contains(
+            "\
+d.pk:1:14: `test` returns a view of `data`, which is freed when `test` returns
+    1 │ fn test() -> []int {
+      │              ───── `data` is returned on line 3
+  fix │ fn test() -> [..]int {"
+        ) && !coerced_err.contains("hint:"),
+        "unexpected coerced local list diagnostic:\n{coerced_err}"
+    );
+
+    // 2b. Multiple `return data` lines in one function produce a single error naming every line.
+    let multi_file = dir.join("m.pk");
+    fs::write(
+        &multi_file,
+        "fn test(flag: bool) -> []int {\n    data := [..]int{}\n    if flag {\n        return data\n    }\n    return data\n}\n",
+    )
+    .expect("write m.pk");
+    let multi_out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "m.pk"])
+        .output()
+        .expect("proto check m.pk");
+    assert!(!multi_out.status.success());
+    let multi_err = String::from_utf8_lossy(&multi_out.stderr);
+    let headline = "m.pk:1:24: `test` returns a view of `data`, which is freed when `test` returns";
+    assert_eq!(
+        multi_err.matches(headline).count(),
+        1,
+        "expected one merged error:\n{multi_err}"
+    );
+    assert!(
+        multi_err.contains(
+            "\
+m.pk:1:24: `test` returns a view of `data`, which is freed when `test` returns
+    1 │ fn test(flag: bool) -> []int {
+      │                        ───── `data` is returned on lines 4 and 6
+  fix │ fn test(flag: bool) -> [..]int {"
+        ) && !multi_err.contains("hint:"),
+        "unexpected multi-return local list diagnostic:\n{multi_err}"
+    );
+
+    // 3. Partial slice `data[0..2]` gets no `fix │` line and a concrete `.clone()` hint
+    //    without repeating the headline.
+    let partial_file = dir.join("p.pk");
+    fs::write(
+        &partial_file,
+        "fn test() -> []int {\n    mut data := [..]int{}\n    data.push(1)\n    data.push(2)\n    return data[0..2]\n}\n",
+    )
+    .expect("write p.pk");
+    let partial_out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "p.pk"])
+        .output()
+        .expect("proto check p.pk");
+    assert!(!partial_out.status.success());
+    let partial_err = String::from_utf8_lossy(&partial_out.stderr);
+    assert!(
+        partial_err
+            .contains("p.pk:5:12: `data[0..2]` borrows `data`, which is freed when `test` returns")
+            && !partial_err.contains("fix │")
+            && partial_err.contains(
+                "  hint: return `data[0..2].clone()` and change the return type to `[..]int`"
+            ),
+        "unexpected partial slice diagnostic:\n{partial_err}"
+    );
+}
+
+#[test]
+fn unused_pure_call_emits_hint_without_fix() {
+    let dir = temp_dir("unused-pure-call");
+    let file = dir.join("g.pk");
+    fs::write(
+        &file,
+        "\
+fn test() -> [..]int {
+    data := [..]int{}
+    return data
+}
+
+fn main() {
+    test()
+}
+",
+    )
+    .expect("write g.pk");
+
+    let out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "g.pk"])
+        .output()
+        .expect("proto check g.pk");
+    assert!(out.status.success(), "hints must never fail a build");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "\
+g.pk:7:5: hint: the result of `test()` is never used
+    7 │ test()"
+        ) && !stderr.contains("fix │"),
+        "unexpected pure-call hint:\n{stderr}"
+    );
+}
+
+#[test]
+fn same_type_conversion_hint_and_proto_fix() {
+    let dir = temp_dir("same-type-conv");
+    let file = dir.join("c.pk");
+    fs::write(
+        &file,
+        "\
+fn main() {
+    x := 5
+    y := int(x)
+    _ := y
+}
+",
+    )
+    .expect("write c.pk");
+
+    let out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "c.pk"])
+        .output()
+        .expect("proto check c.pk");
+    assert!(out.status.success(), "hints must not fail check");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "\
+c.pk:3:10: hint: `x` already has type `int`
+    3 │ y := int(x)
+      │      ──────
+  fix │ y := x"
+        ),
+        "unexpected same-type conversion hint:\n{stderr}"
+    );
+
+    let fix_out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["fix", "c.pk"])
+        .output()
+        .expect("proto fix c.pk");
+    assert!(fix_out.status.success());
+    let updated = fs::read_to_string(&file).expect("read fixed c.pk");
+    assert!(
+        updated.contains("    y := x\n"),
+        "expected `proto fix` to unwrap `int(x)`, got:\n{updated}"
+    );
+}
+
+#[test]
+fn one_message_per_mistake_and_test_assert_hint() {
+    let dir = temp_dir("one_msg_per_mistake");
+    let check_case = |name: &str, src: &str| -> String {
+        let p = dir.join(name);
+        fs::write(&p, src).expect("write case");
+        let out = crate::common::proto_cmd()
+            .current_dir(&dir)
+            .args(["check", name])
+            .output()
+            .expect("proto check");
+        assert!(!out.status.success(), "expected {name} to fail");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+
+    // Stray `;` on a line with a second statement -> 1 error.
+    let semi = check_case(
+        "semi.pk",
+        "fn main() {\n    x := 1; y := 2\n    _ := x + y\n}\n",
+    );
+    assert!(
+        semi.contains("semi.pk: 1 error"),
+        "expected 1 error:\n{semi}"
+    );
+
+    // Unknown `use` with multiple references -> 1 error.
+    let bad_use = check_case(
+        "bad_use.pk",
+        "use std.nope\nfn main() {\n    _ := nope.a()\n    _ := nope.b()\n}\n",
+    );
+    assert!(
+        bad_use.contains("bad_use.pk: 1 error") && !bad_use.contains("unknown variable"),
+        "expected 1 error for bad use:\n{bad_use}"
+    );
+
+    // `own` closure capturing a string view -> 1 error, no bogus borrowing-closure/moved cascade.
+    let own_view = check_case(
+        "own_view.pk",
+        "fn make() -> fn() -> int {\n    s := \"hi{1}\"\n    v := s[..]\n    g := own () => v.len\n    print(v)\n    return g\n}\nfn main() { _ := make() }\n",
+    );
+    assert!(
+        own_view.contains("own_view.pk: 1 error")
+            && own_view.contains("`own` closure cannot capture view `v`")
+            && !own_view.contains("cannot return a borrowing closure")
+            && !own_view.contains("use of moved value"),
+        "expected 1 error for own closure view capture:\n{own_view}"
+    );
+
+    // Return view of `own` param -> no false `use of moved value` at call site.
+    let ret_view = check_case(
+        "ret_view.pk",
+        "fn bad(own xs: [..]int) -> []int {\n    return xs[..]\n}\nfn main() {\n    xs := list(1, 2)\n    v := bad(own xs)\n    _ := v.len\n}\n",
+    );
+    assert!(
+        ret_view.contains("ret_view.pk: 1 error") && !ret_view.contains("use of moved value"),
+        "expected no false moved error after return-view error:\n{ret_view}"
+    );
+
+    // `test assert` on impure call gives one working way (`if ... { panic(...) }`), not a ghost local.
+    let ta = check_case(
+        "ta.pk",
+        "use std.fs\nfn main() {\n    test assert(fs.read(\"x\").is_ok())\n}\n",
+    );
+    assert!(
+        ta.contains("ta.pk: 1 error")
+            && ta.contains("if ... { panic(...) }")
+            && !ta.contains("into a local variable before the `assert`"),
+        "expected working test-assert hint:\n{ta}"
+    );
+    let ta_fixed = dir.join("ta_fixed.pk");
+    fs::write(
+        &ta_fixed,
+        "use std.fs\nfn main() {\n    r := fs.read(\"x\")\n    if !r.is_ok() { panic(\"fail\") }\n}\n",
+    )
+    .expect("write ta_fixed");
+    let ok = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "ta_fixed.pk"])
+        .output()
+        .expect("proto check ta_fixed");
+    assert!(
+        ok.status.success(),
+        "suggested test-assert workaround must compile:\n{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+}
+
+fn check_err_in(dir: &std::path::Path, name: &str, src: &str) -> String {
+    let p = dir.join(name);
+    fs::write(&p, src).expect("write case");
+    let out = crate::common::proto_cmd()
+        .current_dir(dir)
+        .args(["check", name])
+        .output()
+        .expect("proto check");
+    assert!(!out.status.success(), "expected {name} to fail");
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn refusal_hints_and_with_issues() {
+    let dir = temp_dir("refusal_hints_with");
+
+    // Language refusal hints: string `+=`, `s[0]`, `d := ds[0]`, `for i in 10..0`.
+    let str_add = check_err_in(
+        &dir,
+        "str_add.pk",
+        "fn main() {\n    mut s := \"a\"\n    s += \"b\"\n}\n",
+    );
+    assert!(
+        str_add.contains("str_add.pk:3:7:")
+            && str_add.contains("    3 │ s += \"b\"\n      │   ──\n")
+            && str_add.contains("strings.Builder"),
+        "expected `+=` to be underlined with strings.Builder hint:\n{str_add}"
+    );
+
+    let str_idx = check_err_in(
+        &dir,
+        "str_idx.pk",
+        "fn main() {\n    s := \"hi\"\n    _ := s[0]\n}\n",
+    );
+    assert!(str_idx.contains("[]u8(s)[0]"), "{str_idx}");
+
+    let move_elem = check_err_in(
+        &dir,
+        "move_elem.pk",
+        "fn main() {\n    ds := list(\"a{1}\")\n    d := ds[0]\n    _ := d\n}\n",
+    );
+    assert!(
+        move_elem.contains("fix │ with d := ds[0] { ... }"),
+        "{move_elem}"
+    );
+
+    let empty_for_p = dir.join("empty_for.pk");
+    fs::write(
+        &empty_for_p,
+        "fn main() {\n    for i in 10..0 { _ := i }\n}\n",
+    )
+    .unwrap();
+    let empty_for = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "empty_for.pk"])
+        .output()
+        .unwrap();
+    assert!(empty_for.status.success());
+    let empty_for_err = String::from_utf8_lossy(&empty_for.stderr);
+    assert!(empty_for_err.contains("runs zero times"), "{empty_for_err}");
+
+    // I1, I2, I3, I4.
+    let i1 = check_err_in(
+        &dir,
+        "i1.pk",
+        "use std.mem\nfn main() {\n    arena := mem.Arena.new(64)\n    with arena.alloc() { _ := 1 }\n}\n",
+    );
+    assert!(i1.contains("fix │ with Alloc = arena { _ := 1 }"), "{i1}");
+
+    let i1b = check_err_in(
+        &dir,
+        "i1b.pk",
+        "fn main() {\n    x := 1\n    with x { _ := 1 }\n}\n",
+    );
+    assert!(
+        i1b.contains("with x := expr { ... }") && i1b.contains("with Kind = value { ... }"),
+        "{i1b}"
+    );
+
+    let i2 = check_err_in(
+        &dir,
+        "i2.pk",
+        "use std.mem\nfn main() {\n    arena := mem.Arena.new(64)\n    with Alloc arena { _ := 1 }\n}\n",
+    );
+    assert!(i2.contains("fix │ with Alloc = arena { _ := 1 }"), "{i2}");
+
+    let i3 = check_err_in(
+        &dir,
+        "i3.pk",
+        "use std.mem\nfn main() {\n    arena := mem.Arena.new(64)\n    with alloc = arena { _ := 1 }\n}\n",
+    );
+    assert!(i3.contains("fix │ with Alloc = arena { _ := 1 }"), "{i3}");
+
+    let i4 = check_err_in(
+        &dir,
+        "i4.pk",
+        "fn main() {\n    with Alloc = 5 { _ := 1 }\n}\n",
+    );
+    assert!(
+        i4.contains("mem.heap") && i4.contains("mem.Arena") && !i4.contains("a `Alloc`"),
+        "{i4}"
+    );
+}
+
+#[test]
+fn issues_arena_and_borrow_messages() {
+    let dir = temp_dir("issues_arena_borrow");
+
+    // I9, I10, I11.
+    let i9_11 = check_err_in(
+        &dir,
+        "i9_11.pk",
+        "\
+use std.mem
+struct P { x: int }
+enum Msg { Text(s: string), Empty }
+type Ints = distinct [..]int
+fn ret_ints() -> Ints {
+    arena := mem.Arena.new(1024)
+    with Alloc = arena {
+        xs := list(1, 2)
+        return Ints(own xs)
+    }
+}
+fn main() {
+    arena := mem.Arena.new(1024)
+    mut saved := ref P{ x: 1 }
+    mut words := [..]string{}
+    mut m := Msg.Empty
+    with Alloc = arena {
+        r2 := ref P{ x: 2 }
+        saved = r2.clone()
+        s := \"a{1}\"
+        words.push(own s.clone())
+        m = Msg.Text(\"x{1}\")
+    }
+    _ := saved
+    _ := words
+    _ := m
+    _ := ret_ints()
+}
+",
+    );
+    assert!(
+        i9_11.contains("fix │ saved = r2.clone_in(mem.heap)")
+            && i9_11.contains("fix │ words.push(own s.clone_in(mem.heap))")
+            && i9_11.contains("fix │ m = Msg.Text(\"x{1}\".clone_in(mem.heap))")
+            && i9_11.contains("fix │ return Ints(own xs.clone_in(mem.heap))"),
+        "{i9_11}"
+    );
+
+    // I12, I13, I14, I16, I17.
+    let i12 = check_err_in(
+        &dir,
+        "i12.pk",
+        "fn main() {\n    mut xs := list(1)\n    mut v := xs[..]\n    if true {\n        mut ys := list(2)\n        v = ys[..]\n    }\n    _ := v\n}\n",
+    );
+    assert!(
+        i12.contains("`ys` dies on line 7") && i12.contains("declare `ys` before `v`"),
+        "{i12}"
+    );
+
+    let i13 = check_err_in(
+        &dir,
+        "i13.pk",
+        "struct P { x: int }\nfn bump(mut p: P) { p.x += 1 }\nfn main() {\n    mut a := ref P{ x: 1 }\n    bump(mut a)\n}\n",
+    );
+    assert!(
+        i13.contains("with mut s := a.make_mut() { bump(mut s) }"),
+        "{i13}"
+    );
+
+    let i14_p = dir.join("i14.pk");
+    fs::write(
+        &i14_p,
+        "fn get(x: int) -> Result[int, string] { return Ok(x) }\npub fn pub_ok(x: int) -> Result[int, string] {\n    n := get(x)?\n    assert(n >= 0)\n    return Ok(n)\n}\nfn main() { _ := pub_ok(1) }\n",
+    )
+    .unwrap();
+    let i14 = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "i14.pk"])
+        .output()
+        .unwrap();
+    assert!(i14.status.success());
+    let i14_err = String::from_utf8_lossy(&i14.stderr);
+    assert!(!i14_err.contains("move it to the top"), "{i14_err}");
+
+    let i16 = check_err_in(
+        &dir,
+        "i16.pk",
+        "fn main() {\n    mut c := None\n    _ := c\n}\n",
+    );
+    assert!(i16.contains("fix │ mut c := Option[int](None)"), "{i16}");
+
+    let i17 = check_err_in(
+        &dir,
+        "i17.pk",
+        "use std.mem\nfn run(cb: mut fn(s: string)) {\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        cb(\"hi {1}\")\n    }\n}\nfn inner(mut dst: string, s: string) {\n    dst = s.clone()\n}\nfn main() {\n    mut saved := \"\"\n    run(mut own (s: string) => { inner(mut saved, s) })\n}\n",
+    );
+    assert!(
+        i17.contains("(stored into `saved`)")
+            && i17.contains("`saved` moved into `own` closure")
+            && !i17.contains("_t0"),
+        "{i17}"
+    );
+}
+
+#[test]
+fn issues_calls_loops_and_fix_order() {
+    let dir = temp_dir("issues_calls_loops");
+
+    let split_char = check_err_in(
+        &dir,
+        "split_char.pk",
+        "fn main() {\n    s := \"a,b\"\n    _ := s.split(',')\n}\n",
+    );
+    assert!(
+        split_char.contains("one byte") && split_char.contains("fix │ _ := s.split(\",\")"),
+        "{split_char}"
+    );
+
+    let borrow_call = check_err_in(
+        &dir,
+        "borrow_call.pk",
+        "\
+struct Outer { inner: [..]int }
+fn two(a: [..]int, b: int) -> int { return a.len + b }
+fn reset(mut o: Outer) -> int {
+    o.inner.clear()
+    return 0
+}
+fn other(mut o: Outer) -> [..]int {
+    o.inner.clear()
+    return list(1)
+}
+fn main() {
+    mut o := Outer{ inner: list(1, 2) }
+    _ := two(o.inner, reset(mut o))
+    _ := o.inner == other(mut o)
+}
+",
+    );
+    assert!(
+        borrow_call.contains("lent here")
+            && borrow_call.contains("changed here")
+            && borrow_call.contains("borrowed by the comparison"),
+        "{borrow_call}"
+    );
+
+    // Binary search under `unproved = "error"`: 1 message per loop, names failing arm.
+    let bs_dir = dir.join("bs_pkg");
+    fs::create_dir_all(bs_dir.join("src")).unwrap();
+    fs::write(
+        bs_dir.join("package.toml"),
+        "[package]\nname = \"bs\"\nversion = \"0.1.0\"\n[checks]\nunproved = \"error\"\n",
+    )
+    .unwrap();
+    fs::write(
+        bs_dir.join("src/main.pk"),
+        "\
+fn bsearch(xs: []int, target: int) -> int {
+    mut lo := 0
+    mut hi := xs.len
+    for lo < hi {
+        mid := lo + (hi - lo) / 2
+        if xs[mid] < target {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    return -1
+}
+fn main() { _ := bsearch([1, 2, 3], 2) }
+",
+    )
+    .unwrap();
+    let bs_out = crate::common::proto_cmd()
+        .args(["check", bs_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!bs_out.status.success());
+    let bs_err = String::from_utf8_lossy(&bs_out.stderr);
+    assert_eq!(
+        bs_err.matches("does not get smaller on every pass").count(),
+        1,
+        "expected exactly 1 loop termination error:\n{bs_err}"
+    );
+    assert!(
+        bs_err.contains("does not shrink on this arm on line 6"),
+        "{bs_err}"
+    );
+
+    // `proto fix` lists multiple fixes in line order.
+    let fix_p = dir.join("order.pk");
+    fs::write(
+        &fix_p,
+        "fn main() {\n    a := 1;\n    b := 2;\n    c := 3;\n    d := 4;\n    _ := a + b + c + d\n}\n",
+    )
+    .unwrap();
+    let fix_out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["fix", "order.pk"])
+        .output()
+        .unwrap();
+    assert!(fix_out.status.success());
+    let lines: Vec<u32> = String::from_utf8_lossy(&fix_out.stdout)
+        .lines()
+        .filter_map(|l| l.split(':').nth(1)?.parse().ok())
+        .collect();
+    assert_eq!(lines, vec![2, 3, 4, 5], "expected line-ordered fixes");
+}
+
+#[test]
+fn quote_in_escaped_braces_and_interp_no_action_diagnostics() {
+    let dir = temp_dir("m7_str_diags");
+
+    // Unescaped `"` inside `\{ ... \}` gives 1 error naming where the string started, no `,` fix.
+    let q_err = check_err_in(
+        &dir,
+        "quote_brace.pk",
+        "fn main() {\n    print(\"\\{\"a\": 1\\}\")\n}\n",
+    );
+    assert!(
+        q_err.contains("1 error")
+            && q_err.contains("string started here")
+            && !q_err.contains("missing `,`")
+            && !q_err.contains("fix │"),
+        "unexpected quote-in-escaped-braces diagnostic:\n{q_err}"
+    );
+
+    // Valid pair of escaped braces still passes cleanly.
+    let ok_p = dir.join("pair_braces.pk");
+    fs::write(
+        &ok_p,
+        "fn pair(a: string, b: string) -> string { return \"{a}{b}\" }\nfn main() { print(pair(\"\\{\", \"\\}\")) }\n",
+    )
+    .unwrap();
+    let ok_out = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["check", "pair_braces.pk"])
+        .output()
+        .unwrap();
+    assert!(
+        ok_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+
+    // `{}` rejects `?`, `or { }`, `mut` arguments, capability calls, and nested interpolation,
+    // each naming the line-above fix.
+    let cases = [
+        (
+            "interp_try.pk",
+            "enum E { Bad }\nfn get() -> Result[int, E] { return Ok(1) }\nfn f() -> Result[string, E] { return Ok(\"{get()?}\") }\nfn main() { _ := f() }\n",
+            "`?` is not allowed inside string interpolation",
+        ),
+        (
+            "interp_or_blk.pk",
+            "fn get() -> Option[int] { return Some(1) }\nfn main() { print(\"{get() or { return }}\") }\n",
+            "`or { ... }` is not allowed inside string interpolation",
+        ),
+        (
+            "interp_mut.pk",
+            "fn bump(mut x: int) -> int { x += 1\n return x }\nfn main() { mut n := 0\n print(\"{bump(mut n)}\") }\n",
+            "`mut` argument is not allowed inside string interpolation",
+        ),
+        (
+            "interp_cap.pk",
+            "use std.os\nfn main() { print(\"{os.var(\"HOME\") or \"\"}\") }\n",
+            "capability call `var` is not allowed inside string interpolation",
+        ),
+        (
+            "interp_nested.pk",
+            "fn main() { x := 1\n print(\"a {\"b {x}\"}\") }\n",
+            "nested string interpolation is not allowed inside `{}`",
+        ),
+    ];
+    for (file, src, expected_msg) in cases {
+        let err = check_err_in(&dir, file, src);
+        assert!(
+            err.contains(expected_msg) && err.contains("line above"),
+            "{file} expected `{expected_msg}` + line-above hint, got:\n{err}"
+        );
     }
 }

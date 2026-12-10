@@ -1,5 +1,4 @@
-// spec: CHK-08, STM-09
-// error-line: 11
+// error-line: 10
 // error-contains: cannot both read and mutate `xs` in the same call
 fn f(b: []int, mut a: [..]int) -> int {
     for i in 0..1000 { a.push(i) }
@@ -8,5 +7,6 @@ fn f(b: []int, mut a: [..]int) -> int {
 fn main() {
     mut xs := [..]int{}
     xs.push(1)
-    print("{f(xs, mut xs)}")
+    r := f(xs, mut xs)
+    print("{r}")
 }

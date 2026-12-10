@@ -1,5 +1,4 @@
-// spec: TYP-05
-// error-line: 16
+// error-line: 15
 // error-contains: view
 struct Boxed {
     name: string

@@ -1,5 +1,4 @@
-// spec: STM-07
-// error-line: 10
+// error-line: 9
 // error-contains: Err(E.Empty)
 enum E {
     Empty

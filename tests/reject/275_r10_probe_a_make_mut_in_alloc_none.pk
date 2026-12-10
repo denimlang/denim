@@ -1,11 +1,11 @@
-// spec: TYP-19, CAP-05
 // error-line: 9
-// error-contains: Alloc.none
+// error-contains: Alloc = mem.none
+use std.mem
 struct S { xs: [..]int }
 fn main() -> int {
     mut r := ref S{ xs: list(1, 2, 3) }
     r2 := r.clone()
-    with Alloc.none {
+    with Alloc = mem.none {
         with mut s := r.make_mut() {
             for mut x in s.xs { x += 1 }
         }

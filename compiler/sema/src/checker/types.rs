@@ -16,9 +16,22 @@ impl<'a> Checker<'a> {
         self.resolve_type_inner(ty_expr, false)
     }
 
+    pub(super) fn resolve_return_type(&mut self, ty_expr: &TypeExpr) -> Type {
+        self.resolve_type_with_flags(ty_expr, false, true)
+    }
+
     pub(super) fn resolve_type_inner(&mut self, ty_expr: &TypeExpr, allow_void: bool) -> Type {
+        self.resolve_type_with_flags(ty_expr, allow_void, false)
+    }
+
+    fn resolve_type_with_flags(
+        &mut self,
+        ty_expr: &TypeExpr,
+        allow_void: bool,
+        allow_never: bool,
+    ) -> Type {
         match &ty_expr.kind {
-            TypeKind::Named(ident) => self.resolve_named_type(ident, allow_void),
+            TypeKind::Named(ident) => self.resolve_named_type(ident, allow_void, allow_never),
             TypeKind::Qualified(qt) => self.resolve_qualified_type(qt, ty_expr.span),
             TypeKind::Generic(gty) => self.resolve_generic_type(gty, ty_expr.span),
             TypeKind::View { elem } => self.wrap_resolved_type(elem, Type::View),
@@ -27,7 +40,9 @@ impl<'a> Checker<'a> {
             TypeKind::Weak { inner } => self.wrap_resolved_type(inner, Type::Weak),
             TypeKind::Fn(ft) => self.resolve_fn_type(ft),
             TypeKind::Array { len, elem } => self.resolve_array_type(len, elem),
-            TypeKind::Ruled { base, .. } => self.resolve_type_inner(base, allow_void),
+            TypeKind::Ruled { base, .. } => {
+                self.resolve_type_with_flags(base, allow_void, allow_never)
+            }
         }
     }
 
@@ -44,6 +59,9 @@ impl<'a> Checker<'a> {
         let pkg = qt.pkg.name.as_str();
         let name = qt.name.name.as_str();
         if let Some(exports) = self.pkg_exports.get(pkg).cloned() {
+            if exports.is_error {
+                return Type::Error;
+            }
             self.mark_pkg_used(pkg);
             if let Some(&sid) = exports.structs.get(name) {
                 return Type::Struct(sid);
@@ -94,7 +112,7 @@ impl<'a> Checker<'a> {
         Type::Error
     }
 
-    fn resolve_named_type(&mut self, ident: &Ident, allow_void: bool) -> Type {
+    fn resolve_named_type(&mut self, ident: &Ident, allow_void: bool, allow_never: bool) -> Type {
         if let Some(int_k) = IntKind::from_name(&ident.name) {
             return Type::Int(int_k);
         }
@@ -104,6 +122,20 @@ impl<'a> Checker<'a> {
         match ident.name.as_str() {
             "bool" => Type::Bool,
             "string" => Type::String,
+            "never" => {
+                if allow_never {
+                    Type::Never
+                } else {
+                    self.errors.push(
+                        SemaError::new(
+                            "`never` can only be used as a function return type",
+                            ident.span,
+                        )
+                        .with_fix("use `-> never` on a function that does not return"),
+                    );
+                    Type::Error
+                }
+            }
             "void" => {
                 if allow_void {
                     Type::Void
@@ -118,32 +150,15 @@ impl<'a> Checker<'a> {
                     Type::Error
                 }
             }
-            "Option" => {
-                self.errors.push(
-                    SemaError::new("`Option` needs a type argument", ident.span)
-                        .with_fix("write `Option[T]`"),
-                );
-                Type::Error
-            }
-            "Result" => {
-                self.errors.push(
-                    SemaError::new("`Result` needs two type arguments", ident.span)
-                        .with_fix("write `Result[T, E]`"),
-                );
-                Type::Error
-            }
-            "Atomic" => {
-                self.errors.push(
-                    SemaError::new("`Atomic` needs a type argument", ident.span)
-                        .with_fix("write `Atomic[int]`"),
-                );
-                Type::Error
-            }
-            "Lock" => {
-                self.errors.push(
-                    SemaError::new("`Lock` needs a type argument", ident.span)
-                        .with_fix("write `Lock[T]`"),
-                );
+            "Option" | "Result" | "Atomic" | "Lock" => {
+                let (msg, fix) = match ident.name.as_str() {
+                    "Option" => ("`Option` needs a type argument", "write `Option[T]`"),
+                    "Result" => ("`Result` needs two type arguments", "write `Result[T, E]`"),
+                    "Atomic" => ("`Atomic` needs a type argument", "write `Atomic[int]`"),
+                    _ => ("`Lock` needs a type argument", "write `Lock[T]`"),
+                };
+                self.errors
+                    .push(SemaError::new(msg, ident.span).with_fix(fix));
                 Type::Error
             }
             "AllocError" => Type::Enum(self.ensure_alloc_error_enum()),
@@ -290,7 +305,7 @@ impl<'a> Checker<'a> {
             });
         }
         let ret = match &ft.return_type {
-            Some(rt) => self.resolve_type_inner(rt, true),
+            Some(rt) => self.resolve_type_with_flags(rt, true, true),
             None => Type::Void,
         };
         if had_err || ret.is_error() {
@@ -338,7 +353,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Ensures `ref T`, `weak T`, `Lock[T]` never hold views, and containers never hold
-    /// capabilities (`TYP-09`, `TYP-10`, `TYP-19`).
+    /// capabilities.
     pub(super) fn check_storable_container_fields(&mut self) {
         let mut checks: Vec<(Span, Type)> = Vec::new();
         for s in &self.struct_defs {
@@ -458,7 +473,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Returns true if `ty` contains any `weak T` handle (`TYP-10`: `clone_in` / `try_clone_in`
+    /// Returns true if `ty` contains any `weak T` handle (`clone_in` / `try_clone_in`
     /// cannot copy `weak` handles into another allocator).
     pub(super) fn type_contains_weak(&self, ty: &Type) -> bool {
         let mut visiting = HashSet::new();
@@ -617,39 +632,7 @@ impl<'a> Checker<'a> {
     }
 }
 
-pub(super) fn is_builtin_type_name(name: &str) -> bool {
-    matches!(
-        name,
-        "int"
-            | "i8"
-            | "i16"
-            | "i32"
-            | "i64"
-            | "u8"
-            | "u16"
-            | "u32"
-            | "u64"
-            | "w8"
-            | "w16"
-            | "w32"
-            | "w64"
-            | "bool"
-            | "string"
-            | "void"
-            | "Option"
-            | "Result"
-            | "Atomic"
-            | "Lock"
-            | "AllocError"
-            | "Fs"
-            | "Net"
-            | "Proc"
-            | "Vars"
-            | "Clock"
-            | "Random"
-            | "Alloc"
-    )
-}
+pub(super) use proto_syntax::is_builtin_type_name;
 
 pub(super) fn contains_capability(
     ty: &Type,

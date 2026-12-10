@@ -535,8 +535,7 @@ fn measure_shape_area_o2_instructions() {
         "static intptr_t proto_fn_shape_area(",
         "intptr_t proto_fn_shape_area(",
     );
-    let dir = std::env::temp_dir().join(format!("proto-shape-bench-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
+    let dir = super::CgenTestDir::new("shape-bench");
     let c_path = dir.join("shape.c");
     let s_path = dir.join("shape.s");
     std::fs::write(&c_path, &exposed).expect("write shape.c");
@@ -549,7 +548,6 @@ fn measure_shape_area_o2_instructions() {
         .expect("run clang -S");
     assert!(status.success(), "clang -O2 -S failed");
     let asm = std::fs::read_to_string(&s_path).expect("read shape.s");
-    let _ = std::fs::remove_dir_all(&dir);
     let mut in_fn = false;
     let mut insns = Vec::new();
     for line in asm.lines() {

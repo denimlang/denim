@@ -1,4 +1,4 @@
-// Item 19 (CHK-12, inflate.md): bit-vector mask and shift inference (obligation 8, 37, 53).
+// Bit-vector mask and shift inference.
 // expect: 5 7 513 10
 
 fn extract_bits(val: w32, need: int in 0..=16) -> int in 0..=65535 {

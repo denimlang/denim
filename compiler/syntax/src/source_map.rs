@@ -1,6 +1,8 @@
-//! Multi-file source concatenation and span-to-file diagnostic mapping (`TYP-25`).
+//! Multi-file source concatenation and span-to-file diagnostic mapping.
 
-use crate::render::{render_error, render_error_short};
+use crate::render::{
+    ExternalSecondary, render_error_short_with_external_colored, render_error_with_external_colored,
+};
 use crate::span::{Fix, FixTarget, Span, SyntaxError};
 
 /// One source file inside a `SourceMap`, occupying `[start, end)` in `combined`.
@@ -103,7 +105,18 @@ impl SourceMap {
     /// Renders a slice of errors with each error localized to its own file name and line numbers.
     #[must_use]
     pub fn render_errors(&self, errors: &[SyntaxError], short_mode: bool) -> String {
-        self.render_errors_with_override(errors, None, short_mode)
+        self.render_errors_with_override_colored(errors, None, short_mode, false)
+    }
+
+    /// Renders a slice of errors, optionally with ANSI colours.
+    #[must_use]
+    pub fn render_errors_colored(
+        &self,
+        errors: &[SyntaxError],
+        short_mode: bool,
+        color: bool,
+    ) -> String {
+        self.render_errors_with_override_colored(errors, None, short_mode, color)
     }
 
     /// Renders a slice of errors, optionally substituting `first_entry_name` for errors in entry 0
@@ -115,21 +128,35 @@ impl SourceMap {
         first_entry_name: Option<&str>,
         short_mode: bool,
     ) -> String {
+        self.render_errors_with_override_colored(errors, first_entry_name, short_mode, false)
+    }
+
+    /// Renders a slice of errors with an optional entry-0 filename override and ANSI colour mode.
+    #[must_use]
+    pub fn render_errors_with_override_colored(
+        &self,
+        errors: &[SyntaxError],
+        first_entry_name: Option<&str>,
+        short_mode: bool,
+        color: bool,
+    ) -> String {
         let mut sorted: Vec<&SyntaxError> = errors.iter().collect();
         sorted.sort_by_key(|e| (e.span.start, e.span.end));
         let mut out = String::new();
         for (idx, err) in sorted.iter().enumerate() {
             if idx > 0 {
-                if !short_mode
-                    && matches!(sorted[idx - 1].kind, crate::span::DiagnosticKind::Check)
-                    && matches!(err.kind, crate::span::DiagnosticKind::Check)
-                {
-                    out.push_str("\n\n");
-                } else {
+                if short_mode {
                     out.push('\n');
+                } else {
+                    out.push_str("\n\n");
                 }
             }
-            out.push_str(&self.render_one_with_override(err, first_entry_name, short_mode));
+            out.push_str(&self.render_one_with_override_colored(
+                err,
+                first_entry_name,
+                short_mode,
+                color,
+            ));
         }
         out
     }
@@ -144,14 +171,15 @@ impl SourceMap {
     /// Renders a single error localized to its own file.
     #[must_use]
     pub fn render_one(&self, err: &SyntaxError, short_mode: bool) -> String {
-        self.render_one_with_override(err, None, short_mode)
+        self.render_one_with_override_colored(err, None, short_mode, false)
     }
 
-    fn render_one_with_override(
+    fn render_one_with_override_colored(
         &self,
         err: &SyntaxError,
         first_entry_name: Option<&str>,
         short_mode: bool,
+        color: bool,
     ) -> String {
         let (entry, local) = self.localize_error_with_entry(err);
         let file_src = self.slice_entry(entry);
@@ -159,10 +187,36 @@ impl SourceMap {
             Some(over) if entry.start == 0 => over,
             _ => &entry.name,
         };
+        let external_secondary: Vec<ExternalSecondary<'_>> = err
+            .secondary
+            .iter()
+            .filter_map(|(sp, msg)| {
+                if sp.start >= entry.start && sp.end <= entry.end {
+                    return None;
+                }
+                let sec_entry = self.file_for_offset(sp.start);
+                let sec_name = match first_entry_name {
+                    Some(over) if sec_entry.start == 0 => over,
+                    _ => &sec_entry.name,
+                };
+                Some(ExternalSecondary {
+                    file_name: sec_name,
+                    source: self.slice_entry(sec_entry),
+                    span: localize_span(*sp, sec_entry),
+                    label: msg.as_str(),
+                })
+            })
+            .collect();
         if short_mode {
-            render_error_short(name, file_src, &local)
+            render_error_short_with_external_colored(
+                name,
+                file_src,
+                &local,
+                &external_secondary,
+                color,
+            )
         } else {
-            render_error(name, file_src, &local)
+            render_error_with_external_colored(name, file_src, &local, &external_secondary, color)
         }
     }
 }

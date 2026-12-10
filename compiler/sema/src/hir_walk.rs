@@ -277,6 +277,136 @@ pub fn collect_ast_block_idents(block: &Block, out: &mut HashSet<String>) {
     });
 }
 
+/// Collects identifiers referenced in AST type annotations, array lengths, `switch` patterns,
+/// and (when `include_test_bodies` is true) `test` block bodies across `files`.
+pub fn collect_ast_item_ref_idents(
+    files: &[proto_syntax::ast::SourceFile],
+    include_test_bodies: bool,
+    out: &mut HashSet<String>,
+) {
+    use proto_syntax::ast::Item;
+    let mut visit_tp = |node: AstNode<'_>| record_ast_ref_node(node, false, out);
+    for file in files {
+        for item in &file.items {
+            match item {
+                Item::Struct(s) => {
+                    for f in &s.fields {
+                        walk_ast_type(&f.ty, &mut visit_tp);
+                    }
+                    for inv in &s.rules {
+                        walk_ast_expr(&inv.cond, &mut visit_tp);
+                    }
+                }
+                Item::Enum(e) => {
+                    for v in &e.variants {
+                        for f in &v.fields {
+                            walk_ast_type(&f.ty, &mut visit_tp);
+                        }
+                    }
+                }
+                Item::Type(t) => walk_ast_type(&t.ty, &mut visit_tp),
+                Item::Const(c) => {
+                    if let Some(ty) = &c.ty {
+                        walk_ast_type(ty, &mut visit_tp);
+                    }
+                    walk_ast_expr(&c.value, &mut visit_tp);
+                }
+                Item::Global(g) => {
+                    if let Some(ty) = &g.ty {
+                        walk_ast_type(ty, &mut visit_tp);
+                    }
+                    walk_ast_expr(&g.value, &mut visit_tp);
+                }
+                Item::Fn(f) => {
+                    for p in &f.params {
+                        walk_ast_type(&p.ty, &mut visit_tp);
+                    }
+                    if let Some(ret) = &f.return_type {
+                        walk_ast_type(ret, &mut visit_tp);
+                    }
+                    walk_ast_block_nodes(&f.body, &mut visit_tp);
+                }
+                Item::Impl(im) => {
+                    for m in &im.methods {
+                        for p in &m.params {
+                            walk_ast_type(&p.ty, &mut visit_tp);
+                        }
+                        if let Some(ret) = &m.return_type {
+                            walk_ast_type(ret, &mut visit_tp);
+                        }
+                        walk_ast_block_nodes(&m.body, &mut visit_tp);
+                    }
+                }
+                Item::Test(_) | Item::Use(_) => {}
+            }
+        }
+    }
+    if include_test_bodies {
+        let mut visit_all = |node: AstNode<'_>| record_ast_ref_node(node, true, out);
+        for file in files {
+            for item in &file.items {
+                if let Item::Test(t) = item {
+                    walk_ast_block_nodes(&t.body, &mut visit_all);
+                }
+            }
+        }
+    }
+}
+
+fn record_ast_ref_node(node: AstNode<'_>, include_exprs: bool, out: &mut HashSet<String>) {
+    use proto_syntax::ast::{PatternKind, TypeKind};
+    match node {
+        AstNode::Expr(expr) if include_exprs => match &expr.kind {
+            ExprKind::Ident(id) => {
+                out.insert(id.name.clone());
+            }
+            ExprKind::MethodCall { method, .. } => {
+                out.insert(method.name.clone());
+            }
+            ExprKind::GenericCall(gc) => {
+                out.insert(gc.callee.name.clone());
+            }
+            _ => {}
+        },
+        AstNode::Expr(_) => {}
+        AstNode::Pat(pat) => match &pat.kind {
+            PatternKind::NegConst(id) => {
+                out.insert(id.name.clone());
+            }
+            PatternKind::Variant {
+                pkg,
+                qualifier,
+                name,
+                ..
+            } => {
+                if let Some(p) = pkg {
+                    out.insert(p.name.clone());
+                }
+                if let Some(q) = qualifier {
+                    out.insert(q.name.clone());
+                }
+                out.insert(name.name.clone());
+            }
+            _ => {}
+        },
+        AstNode::Ty(ty) => match &ty.kind {
+            TypeKind::Named(id) => {
+                out.insert(id.name.clone());
+            }
+            TypeKind::Qualified(q) => {
+                out.insert(q.pkg.name.clone());
+                out.insert(q.name.name.clone());
+            }
+            TypeKind::Array { len, .. } => {
+                walk_ast_expr_idents(len, &mut |name, _| {
+                    out.insert(name.to_string());
+                });
+            }
+            _ => {}
+        },
+    }
+}
+
 fn walk_ast_block_nodes(block: &Block, visit: &mut impl FnMut(AstNode<'_>)) {
     for stmt in &block.stmts {
         walk_ast_stmt(stmt, visit);
@@ -431,6 +561,11 @@ fn walk_ast_expr(expr: &Expr, visit: &mut impl FnMut(AstNode<'_>)) {
             walk_ast_type(&tc.ty, visit);
             for arg in &tc.args {
                 walk_ast_expr(&arg.value, visit);
+            }
+        }
+        ExprKind::PrefixBracket(pb) => {
+            if let proto_syntax::ast::PrefixBracketKind::Array(len) = &pb.kind {
+                walk_ast_expr(len, visit);
             }
         }
         ExprKind::GenericCall(gc) => {

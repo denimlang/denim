@@ -1,4 +1,3 @@
-// spec: TYP-12
-// error-line: 4
+// error-line: 3
 // error-contains: must have at least one case
 enum Empty {}

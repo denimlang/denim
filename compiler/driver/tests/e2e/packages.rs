@@ -1,12 +1,12 @@
-//! Packages: flat-folder layout, manifests, `use` of dependencies, visibility, and dependency authority (`allow`).
+//! Packages: fixed-folder layout, manifests, `use` of dependencies, visibility, and dependency authority (`allow`).
 
-use crate::common;
 use crate::common::{clang_available, temp_dir};
 use std::fs;
 use std::process::Command;
 
 fn assert_check_rejects(app_dir: &std::path::Path, main_src: &str, expected: &str) {
-    fs::write(app_dir.join("main.pk"), main_src).expect("write main.pk");
+    fs::create_dir_all(app_dir.join("src")).expect("mkdir src");
+    fs::write(app_dir.join("src/main.pk"), main_src).expect("write src/main.pk");
     let out = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
@@ -54,19 +54,23 @@ fn compile_and_run_c_under_sanitizers(dir: &std::path::Path, c_src: &str) -> Str
     String::from_utf8_lossy(&san_run.stdout).into_owned()
 }
 
-// spec: TYP-25
 #[test]
 fn m4c_flat_folder_shares_private_items_across_files() {
     if !clang_available() {
         return;
     }
-    let dir = temp_dir("flat-folder");
+    let dir = temp_dir("pkg-src-files");
     let pkg_dir = dir.join("myapp");
-    fs::create_dir_all(&pkg_dir).expect("create pkg dir");
-
-    // Non-pub struct, const, global, fn, and impl split across two `.pk` files.
+    fs::create_dir_all(pkg_dir.join("src/sub")).expect("create pkg/src/sub");
     fs::write(
-        pkg_dir.join("types.pk"),
+        pkg_dir.join("package.toml"),
+        "[package]\nname = \"myapp\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write package.toml");
+
+    // Non-pub struct, const, global, fn, and impl split across `src/` subfolders.
+    fs::write(
+        pkg_dir.join("src/sub/types.pk"),
         "\
 const BASE: int = 10
 
@@ -86,10 +90,10 @@ fn make_pair(x: int) -> Pair {
 }
 ",
     )
-    .expect("write types.pk");
+    .expect("write src/sub/types.pk");
 
     fs::write(
-        pkg_dir.join("main.pk"),
+        pkg_dir.join("src/main.pk"),
         "\
 fn main() {
     p := make_pair(32)
@@ -97,14 +101,13 @@ fn main() {
 }
 ",
     )
-    .expect("write main.pk");
+    .expect("write src/main.pk");
 
     let run = crate::common::proto_cmd()
         .args(["run", pkg_dir.to_str().unwrap()])
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
         .expect("proto run folder");
-    let _ = fs::remove_dir_all(&dir);
 
     assert!(
         run.status.success(),
@@ -114,32 +117,44 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
 }
 
-// spec: TYP-25
 #[test]
 fn m4c_flat_folder_ignores_subdirectories() {
-    let dir = temp_dir("flat-only");
-    let pkg_dir = dir.join("flatpkg");
-    let sub_dir = pkg_dir.join("sub");
-    fs::create_dir_all(&sub_dir).expect("create sub dir");
+    let dir = temp_dir("pkg-ignores-testdata");
+    let pkg_dir = dir.join("mypkg");
+    fs::create_dir_all(pkg_dir.join("src")).expect("create src");
+    fs::create_dir_all(pkg_dir.join("testdata")).expect("create testdata");
+    fs::create_dir_all(pkg_dir.join("examples")).expect("create examples");
+    fs::write(
+        pkg_dir.join("package.toml"),
+        "[package]\nname = \"mypkg\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write package.toml");
 
     fs::write(
-        sub_dir.join("hidden.pk"),
+        pkg_dir.join("testdata/hidden.pk"),
         "fn hidden_fn() -> int { return 99 }\n",
     )
-    .expect("write sub/hidden.pk");
+    .expect("write testdata/hidden.pk");
     fs::write(
-        pkg_dir.join("main.pk"),
+        pkg_dir.join("examples/demo.pk"),
+        "fn demo_fn() -> int { return 1 }\n",
+    )
+    .expect("write examples/demo.pk");
+    fs::write(
+        pkg_dir.join("src/main.pk"),
         "fn main() {\n    print(\"{hidden_fn()}\")\n}\n",
     )
-    .expect("write main.pk");
+    .expect("write src/main.pk");
 
     let check = crate::common::proto_cmd()
         .args(["check", pkg_dir.to_str().unwrap()])
         .output()
         .expect("proto check");
-    let _ = fs::remove_dir_all(&dir);
 
-    assert!(!check.status.success(), "sub/*.pk must not be included");
+    assert!(
+        !check.status.success(),
+        "testdata/*.pk must not be included"
+    );
     let stderr = String::from_utf8_lossy(&check.stderr);
     assert!(
         stderr.contains("unknown") || stderr.contains("hidden_fn"),
@@ -147,15 +162,19 @@ fn m4c_flat_folder_ignores_subdirectories() {
     );
 }
 
-// spec: TYP-25, CNT-10
 #[test]
 fn m4c_multi_file_error_reports_exact_file_and_line() {
     let dir = temp_dir("multi-err");
     let pkg_dir = dir.join("errpkg");
-    fs::create_dir_all(&pkg_dir).expect("create pkg dir");
+    fs::create_dir_all(pkg_dir.join("src")).expect("create pkg/src dir");
+    fs::write(
+        pkg_dir.join("package.toml"),
+        "[package]\nname = \"errpkg\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write package.toml");
 
     fs::write(
-        pkg_dir.join("a.pk"),
+        pkg_dir.join("src/a.pk"),
         "\
 // line 1
 // line 2
@@ -165,10 +184,10 @@ fn ok_fn() -> int {
 }
 ",
     )
-    .expect("write a.pk");
+    .expect("write src/a.pk");
 
     fs::write(
-        pkg_dir.join("b.pk"),
+        pkg_dir.join("src/b.pk"),
         "\
 fn main() {
     x: int = \"bad\"
@@ -176,26 +195,23 @@ fn main() {
 }
 ",
     )
-    .expect("write b.pk");
+    .expect("write src/b.pk");
 
     let check = crate::common::proto_cmd()
         .args(["check", pkg_dir.to_str().unwrap()])
         .output()
         .expect("proto check");
-    let _ = fs::remove_dir_all(&dir);
 
     assert!(!check.status.success());
     let stderr = String::from_utf8_lossy(&check.stderr);
     assert!(
-        stderr.contains("b.pk:2:"),
-        "expected error localized to b.pk:2, got:\n{stderr}"
+        stderr.contains("src/b.pk:2:"),
+        "expected error localized to src/b.pk:2, got:\n{stderr}"
     );
 }
 
-// spec: TYP-25
 #[test]
 fn m4c_c_symbols_prefixed_per_package() {
-    common::install_e2e_spec_tag_panic_hook();
     let src_a = "\
 const MAX: int = 7
 mut COUNTER := Atomic.new(0)
@@ -267,7 +283,6 @@ fn main() {
     );
 }
 
-// spec: TYP-25
 #[test]
 fn m4c_single_file_without_manifest_still_works() {
     if !clang_available() {
@@ -282,7 +297,6 @@ fn m4c_single_file_without_manifest_still_works() {
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
         .expect("proto run single");
-    let _ = fs::remove_dir_all(&dir);
 
     assert!(
         run.status.success(),
@@ -292,7 +306,6 @@ fn m4c_single_file_without_manifest_still_works() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "solo ok");
 }
 
-// spec: CNT-12, TYP-25
 #[test]
 fn m4c_manifest_parsed_for_folder_and_file_in_folder() {
     if !clang_available() {
@@ -301,13 +314,18 @@ fn m4c_manifest_parsed_for_folder_and_file_in_folder() {
     let dir = temp_dir("manifest-ok");
     let app_dir = dir.join("app");
     let helper_dir = dir.join("helper");
-    fs::create_dir_all(&app_dir).expect("create app");
-    fs::create_dir_all(&helper_dir).expect("create helper");
+    fs::create_dir_all(app_dir.join("src")).expect("create app/src");
+    fs::create_dir_all(helper_dir.join("src")).expect("create helper/src");
     fs::write(
-        helper_dir.join("lib.pk"),
+        helper_dir.join("package.toml"),
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write helper manifest");
+    fs::write(
+        helper_dir.join("src/lib.pk"),
         "pub fn ping() -> int { return 1 }\n",
     )
-    .expect("write helper/lib.pk");
+    .expect("write helper/src/lib.pk");
     fs::write(
         app_dir.join("package.toml"),
         "\
@@ -325,10 +343,10 @@ oom = \"stop\"
     )
     .expect("write package.toml");
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "fn main() {\n    print(\"ok\")\n}\n",
     )
-    .expect("write main");
+    .expect("write src/main.pk");
 
     let check_dir = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
@@ -346,30 +364,28 @@ oom = \"stop\"
     );
 
     let check_file = crate::common::proto_cmd()
-        .args(["check", app_dir.join("main.pk").to_str().unwrap()])
+        .args(["check", app_dir.join("src/main.pk").to_str().unwrap()])
         .output()
-        .expect("proto check main.pk");
-    let _ = fs::remove_dir_all(&dir);
+        .expect("proto check src/main.pk");
     assert!(
         check_file.status.success(),
-        "proto check main.pk failed:\n{}",
+        "proto check src/main.pk failed:\n{}",
         String::from_utf8_lossy(&check_file.stderr)
     );
     assert!(String::from_utf8_lossy(&check_file.stdout).contains("checked demo_app:"));
 }
 
-// spec: CNT-12
 #[test]
 fn m4c_manifest_rejects_unknown_keys_and_missing_dep_path() {
     let dir = temp_dir("manifest-bad");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&app_dir).expect("create app");
-    fs::write(app_dir.join("main.pk"), "fn main() {}\n").expect("write main");
+    fs::create_dir_all(app_dir.join("src")).expect("create app/src");
+    fs::write(app_dir.join("src/main.pk"), "fn main() {}\n").expect("write src/main.pk");
 
     // 1. Unknown key
     fs::write(
         app_dir.join("package.toml"),
-        "[package]\nname = \"app\"\nfoo = 123\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nfoo = 123\n",
     )
     .expect("write bad key");
     let out1 = crate::common::proto_cmd()
@@ -383,20 +399,18 @@ fn m4c_manifest_rejects_unknown_keys_and_missing_dep_path() {
     // 2. Missing dep directory
     fs::write(
         app_dir.join("package.toml"),
-        "[package]\nname = \"app\"\n[deps]\nmissing = { path = \"../does_not_exist\" }\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nmissing = { path = \"../does_not_exist\" }\n",
     )
     .expect("write missing dep");
     let out2 = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check");
-    let _ = fs::remove_dir_all(&dir);
     assert!(!out2.status.success());
     let err2 = String::from_utf8_lossy(&out2.stderr);
     assert!(err2.contains("does not exist"), "got:\n{err2}");
 }
 
-// spec: CNT-10, CNT-12, CAP-03
 #[test]
 #[allow(clippy::too_many_lines)]
 fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
@@ -404,13 +418,17 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
     let app_dir = dir.join("app");
     let mid_dir = dir.join("mid");
     let helper_dir = dir.join("helper");
-    fs::create_dir_all(&app_dir).expect("mkdir app");
-    fs::create_dir_all(&mid_dir).expect("mkdir mid");
-    fs::create_dir_all(&helper_dir).expect("mkdir helper");
-    fs::write(app_dir.join("main.pk"), "fn main() {}\n").expect("write app main");
-    fs::write(mid_dir.join("lib.pk"), "pub fn f() -> int { return 1 }\n").expect("write mid");
+    fs::create_dir_all(app_dir.join("src")).expect("mkdir app/src");
+    fs::create_dir_all(mid_dir.join("src")).expect("mkdir mid/src");
+    fs::create_dir_all(helper_dir.join("src")).expect("mkdir helper/src");
+    fs::write(app_dir.join("src/main.pk"), "fn main() {}\n").expect("write app main");
     fs::write(
-        helper_dir.join("lib.pk"),
+        mid_dir.join("src/lib.pk"),
+        "pub fn f() -> int { return 1 }\n",
+    )
+    .expect("write mid");
+    fs::write(
+        helper_dir.join("src/lib.pk"),
         "pub fn g() -> int { return 1 }\n",
     )
     .expect("write helper");
@@ -418,7 +436,7 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
     // 1. Unknown key in dep entry: location first, no `proto check:` prefix, code `fix │`.
     fs::write(
         app_dir.join("package.toml"),
-        "[package]\nname = \"app\"\n\n[deps]\nhelper = { path = \"../helper\", extra = 1 }\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../helper\", extra = 1 }\n",
     )
     .expect("write unknown key manifest");
     let out1 = crate::common::proto_cmd()
@@ -428,7 +446,7 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
         .expect("proto check unknown key");
     assert!(!out1.status.success());
     let e1 = String::from_utf8_lossy(&out1.stderr);
-    assert!(e1.starts_with("package.toml:5:"), "got:\n{e1}");
+    assert!(e1.starts_with("\npackage.toml:5:"), "got:\n{e1}");
     assert!(!e1.contains("proto check:"), "got:\n{e1}");
     assert!(
         e1.contains("5 │ helper = { path = \"../helper\", extra = 1 }"),
@@ -442,7 +460,7 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
     // 2. Bad value in `[checks]`: location first, source line, code `fix │`.
     fs::write(
         app_dir.join("package.toml"),
-        "[package]\nname = \"app\"\n\n[checks]\nunproved = \"warn\"\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[checks]\nunproved = \"warn\"\n",
     )
     .expect("write bad value manifest");
     let out2 = crate::common::proto_cmd()
@@ -452,14 +470,14 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
         .expect("proto check bad val");
     assert!(!out2.status.success());
     let e2 = String::from_utf8_lossy(&out2.stderr);
-    assert!(e2.starts_with("package.toml:5:"), "got:\n{e2}");
+    assert!(e2.starts_with("\npackage.toml:5:"), "got:\n{e2}");
     assert!(e2.contains("5 │ unproved = \"warn\""), "got:\n{e2}");
     assert!(e2.contains("fix │ unproved = \"error\""), "got:\n{e2}");
 
     // 3. Missing dep path: location first, source line, code `fix │`.
     fs::write(
         app_dir.join("package.toml"),
-        "[package]\nname = \"app\"\n\n[deps]\nhelper = { path = \"../missing\" }\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../missing\" }\n",
     )
     .expect("write missing path manifest");
     let out3 = crate::common::proto_cmd()
@@ -469,7 +487,7 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
         .expect("proto check missing path");
     assert!(!out3.status.success());
     let e3 = String::from_utf8_lossy(&out3.stderr);
-    assert!(e3.starts_with("package.toml:5:"), "got:\n{e3}");
+    assert!(e3.starts_with("\npackage.toml:5:"), "got:\n{e3}");
     assert!(!e3.contains("proto check:"), "got:\n{e3}");
     assert!(
         e3.contains("5 │ helper = { path = \"../missing\" }"),
@@ -483,12 +501,12 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
     // 4. "cannot grant" error: exact parent manifest location, source line, code `fix │`.
     fs::write(
         helper_dir.join("package.toml"),
-        "[package]\nname = \"helper\"\n",
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
     )
     .expect("write helper manifest");
     fs::write(
         mid_dir.join("package.toml"),
-        "[package]\nname = \"mid\"\n\n[deps]\nhelper = { path = \"../helper\", allow = [\"fs\"] }\n",
+        "[package]\nname = \"mid\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../helper\", allow = [\"fs\"] }\n",
     )
     .expect("write mid manifest");
     fs::write(
@@ -501,11 +519,10 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
         .current_dir(&app_dir)
         .output()
         .expect("proto run cannot grant");
-    let _ = fs::remove_dir_all(&dir);
     assert!(!out4.status.success());
     let e4 = String::from_utf8_lossy(&out4.stderr);
     assert!(
-        e4.starts_with("package.toml:6:1: package `mid` cannot grant `fs` to `helper`: `mid` is not allowed `fs`"),
+        e4.starts_with("\npackage.toml:6:1: package `mid` cannot grant `fs` to `helper`: `mid` is not allowed `fs`"),
         "got:\n{e4}"
     );
     assert!(e4.contains("6 │ mid = { path = \"../mid\" }"), "got:\n{e4}");
@@ -515,7 +532,6 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
     );
 }
 
-// spec: TYP-25
 #[test]
 fn m4c_use_dep_qualified_calls_types_consts_and_struct_literals() {
     if !clang_available() {
@@ -524,8 +540,8 @@ fn m4c_use_dep_qualified_calls_types_consts_and_struct_literals() {
     let dir = temp_dir("use-dep");
     let helper_dir = dir.join("helper");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&helper_dir).expect("create helper");
-    fs::create_dir_all(&app_dir).expect("create app");
+    fs::create_dir_all(helper_dir.join("src")).expect("create helper/src");
+    fs::create_dir_all(app_dir.join("src")).expect("create app/src");
 
     fs::write(
         helper_dir.join("package.toml"),
@@ -533,7 +549,7 @@ fn m4c_use_dep_qualified_calls_types_consts_and_struct_literals() {
     )
     .expect("write helper manifest");
     fs::write(
-        helper_dir.join("lib.pk"),
+        helper_dir.join("src/lib.pk"),
         "\
 pub const OFFSET: int = 10
 
@@ -577,7 +593,7 @@ helper = { path = \"../helper\" }
     )
     .expect("write app manifest");
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "\
 use helper
 
@@ -596,14 +612,13 @@ fn main() {
 }
 ",
     )
-    .expect("write app/main.pk");
+    .expect("write app/src/main.pk");
 
     let run = crate::common::proto_cmd()
         .args(["run", app_dir.to_str().unwrap()])
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
         .expect("proto run app");
-    let _ = fs::remove_dir_all(&dir);
 
     assert!(
         run.status.success(),
@@ -613,17 +628,21 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "15 30");
 }
 
-// spec: TYP-25
 #[test]
 fn m4c_rejects_unqualified_private_unlisted_unused_and_cyclic_deps() {
     let dir = temp_dir("dep-rejects");
     let helper_dir = dir.join("helper");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&helper_dir).expect("create helper");
-    fs::create_dir_all(&app_dir).expect("create app");
+    fs::create_dir_all(helper_dir.join("src")).expect("create helper/src");
+    fs::create_dir_all(app_dir.join("src")).expect("create app/src");
 
     fs::write(
-        helper_dir.join("lib.pk"),
+        helper_dir.join("package.toml"),
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write helper manifest");
+    fs::write(
+        helper_dir.join("src/lib.pk"),
         "\
 fn secret_fn() -> int { return 1 }
 pub fn public_fn() -> int { return secret_fn() }
@@ -632,13 +651,13 @@ pub fn public_fn() -> int { return secret_fn() }
     .expect("write helper");
     fs::write(
         app_dir.join("package.toml"),
-        "[package]\nname = \"app\"\n[deps]\nhelper = { path = \"../helper\" }\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../helper\" }\n",
     )
     .expect("write app manifest");
 
     // 1. Private function rejected
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "use helper\nfn main() { _ := helper.secret_fn() }\n",
     )
     .expect("write private test");
@@ -651,7 +670,7 @@ pub fn public_fn() -> int { return secret_fn() }
 
     // 2. Unqualified call rejected (always qualified)
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "use helper\nfn main() { _ := public_fn() }\n",
     )
     .expect("write unqualified test");
@@ -663,12 +682,12 @@ pub fn public_fn() -> int { return secret_fn() }
 
     // 3. Per-file use scoping: a.pk imports helper, b.pk does not
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "use helper\nfn main() { print(\"{helper.public_fn()}\") }\n",
     )
     .expect("write main.pk");
     fs::write(
-        app_dir.join("other.pk"),
+        app_dir.join("src/other.pk"),
         "fn other() -> int { return helper.public_fn() }\n",
     )
     .expect("write other.pk");
@@ -678,33 +697,35 @@ pub fn public_fn() -> int { return secret_fn() }
         .expect("proto check");
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("add `use helper`"));
-    let _ = fs::remove_file(app_dir.join("other.pk"));
+    let _ = fs::remove_file(app_dir.join("src/other.pk"));
 
-    // 4. Unused `use helper` rejected
-    fs::write(app_dir.join("main.pk"), "use helper\nfn main() {}\n").expect("write unused");
+    // 4. Unused `use helper` emits a non-blocking hint.
+    fs::write(app_dir.join("src/main.pk"), "use helper\nfn main() {}\n").expect("write unused");
     let out = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check");
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("unused import `helper`"));
+    assert!(
+        out.status.success(),
+        "unused import must be a hint, not an error:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("hint: unused import `helper`"));
 
     // 5. Dependency cycle detected
     fs::write(
         helper_dir.join("package.toml"),
-        "[package]\nname = \"helper\"\n[deps]\napp = { path = \"../app\" }\n",
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n[deps]\napp = { path = \"../app\" }\n",
     )
     .expect("write cyclic helper");
     let out = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check");
-    let _ = fs::remove_dir_all(&dir);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("dependency cycle"));
 }
 
-// spec: TYP-25, CNT-06
 #[test]
 fn m4c_field_visibility_rule_readonly_external_lit_and_impl() {
     if !clang_available() {
@@ -713,11 +734,16 @@ fn m4c_field_visibility_rule_readonly_external_lit_and_impl() {
     let dir = temp_dir("field-vis");
     let helper_dir = dir.join("helper");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&helper_dir).expect("create helper");
-    fs::create_dir_all(&app_dir).expect("create app");
+    fs::create_dir_all(helper_dir.join("src")).expect("create helper/src");
+    fs::create_dir_all(app_dir.join("src")).expect("create app/src");
 
     fs::write(
-        helper_dir.join("lib.pk"),
+        helper_dir.join("package.toml"),
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write helper manifest");
+    fs::write(
+        helper_dir.join("src/lib.pk"),
         "\
 pub struct Box {
     pub val: int
@@ -749,13 +775,13 @@ impl Bounded {
 
     fs::write(
         app_dir.join("package.toml"),
-        "[package]\nname = \"app\"\n[deps]\nhelper = { path = \"../helper\" }\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../helper\" }\n",
     )
     .expect("write app manifest");
 
     // 1. Valid: read pub field, mutate non-rule pub field, read rule-named pub field, update via method
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "\
 use helper
 fn main() {
@@ -806,10 +832,8 @@ fn main() {
         "use helper\nimpl helper.Box { fn extra(self) -> int { return self.val } }\nfn main() {}\n",
         "cannot add `impl` methods to external type `helper.Box`",
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CAP-03
 #[test]
 fn m4c_authority_allow_enforcement_and_fix_line() {
     if !clang_available() {
@@ -818,29 +842,34 @@ fn m4c_authority_allow_enforcement_and_fix_line() {
     let dir = temp_dir("authority");
     let helper_dir = dir.join("helper");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&helper_dir).expect("create helper");
-    fs::create_dir_all(&app_dir).expect("create app");
+    fs::create_dir_all(helper_dir.join("src")).expect("create helper/src");
+    fs::create_dir_all(app_dir.join("src")).expect("create app/src");
 
     fs::write(
-        helper_dir.join("lib.pk"),
+        helper_dir.join("package.toml"),
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write helper manifest");
+    fs::write(
+        helper_dir.join("src/lib.pk"),
         "use std.fs\npub fn load(path: string) -> Result[string, fs.Error] { return fs.read(path) }\n",
     )
     .expect("write helper");
     fs::write(
         app_dir.join("package.toml"),
-        "[package]\nname = \"app\"\n[deps]\nhelper = { path = \"../helper\" }\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../helper\" }\n",
     )
     .expect("write app manifest without allow");
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "\
-use std.fake
+use std.sim
 use helper
 
 fn main() {
-    mut disk := fake.Disk.new()
+    mut disk := sim.Disk.new()
     disk.add(\"msg.txt\", \"allowed!\")
-    with Fs(disk.fs()) {
+    with Fs = disk.fs() {
         text := helper.load(\"msg.txt\") or \"missing\"
         print(text)
     }
@@ -862,7 +891,7 @@ fn main() {
 
     fs::write(
         app_dir.join("package.toml"),
-        "[package]\nname = \"app\"\n[deps]\nhelper = { path = \"../helper\", allow = [\"fs\"] }\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../helper\", allow = [\"fs\"] }\n",
     )
     .expect("write app manifest with allow");
     let run = crate::common::proto_cmd()
@@ -870,7 +899,6 @@ fn main() {
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
         .expect("proto run allowed");
-    let _ = fs::remove_dir_all(&dir);
     assert!(
         run.status.success(),
         "expected allowed run to succeed:\n{}",
@@ -879,7 +907,6 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "allowed!");
 }
 
-// spec: CAP-03
 #[test]
 fn m4c_authority_closure_delegation_needs_no_allow() {
     if !clang_available() {
@@ -888,30 +915,35 @@ fn m4c_authority_closure_delegation_needs_no_allow() {
     let dir = temp_dir("authority-closure");
     let helper_dir = dir.join("helper");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&helper_dir).expect("create helper");
-    fs::create_dir_all(&app_dir).expect("create app");
+    fs::create_dir_all(helper_dir.join("src")).expect("create helper/src");
+    fs::create_dir_all(app_dir.join("src")).expect("create app/src");
 
     fs::write(
-        helper_dir.join("lib.pk"),
+        helper_dir.join("package.toml"),
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write helper manifest");
+    fs::write(
+        helper_dir.join("src/lib.pk"),
         "pub fn run_cb(f: fn() -> string) -> string { return f() }\n",
     )
     .expect("write pure helper");
     fs::write(
         app_dir.join("package.toml"),
-        "[package]\nname = \"app\"\n[deps]\nhelper = { path = \"../helper\" }\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../helper\" }\n",
     )
     .expect("write pure app manifest");
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "\
 use std.fs
-use std.fake
+use std.sim
 use helper
 
 fn main() {
-    mut disk := fake.Disk.new()
+    mut disk := sim.Disk.new()
     disk.add(\"a.txt\", \"delegated\")
-    with Fs(disk.fs()) {
+    with Fs = disk.fs() {
         s := helper.run_cb(() => fs.read(\"a.txt\") or \"none\")
         print(s)
     }
@@ -924,7 +956,6 @@ fn main() {
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
         .expect("proto run delegation");
-    let _ = fs::remove_dir_all(&dir);
     assert!(
         run_del.status.success(),
         "closure delegation should succeed:\n{}",
@@ -933,39 +964,43 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&run_del.stdout).trim(), "delegated");
 }
 
-// spec: CAP-03
 #[test]
 fn m4c_authority_transitive_grant_rejected_unless_parent_holds_kind() {
     let dir = temp_dir("transitive-cap");
     let leaf_dir = dir.join("leaf");
     let mid_dir = dir.join("mid");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&leaf_dir).expect("leaf");
-    fs::create_dir_all(&mid_dir).expect("mid");
-    fs::create_dir_all(&app_dir).expect("app");
+    fs::create_dir_all(leaf_dir.join("src")).expect("leaf/src");
+    fs::create_dir_all(mid_dir.join("src")).expect("mid/src");
+    fs::create_dir_all(app_dir.join("src")).expect("app/src");
 
     fs::write(
-        leaf_dir.join("lib.pk"),
+        leaf_dir.join("package.toml"),
+        "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write leaf manifest");
+    fs::write(
+        leaf_dir.join("src/lib.pk"),
         "use std.os\npub fn env_x() -> Option[string] { return os.var(\"X\") }\n",
     )
     .expect("write leaf");
     fs::write(
         mid_dir.join("package.toml"),
-        "[package]\nname = \"mid\"\n[deps]\nleaf = { path = \"../leaf\", allow = [\"vars\"] }\n",
+        "[package]\nname = \"mid\"\nversion = \"0.1.0\"\n[deps]\nleaf = { path = \"../leaf\", allow = [\"vars\"] }\n",
     )
     .expect("write mid manifest");
     fs::write(
-        mid_dir.join("lib.pk"),
+        mid_dir.join("src/lib.pk"),
         "use leaf\npub fn get_x() -> Option[string] { return leaf.env_x() }\n",
     )
     .expect("write mid lib");
     fs::write(
         app_dir.join("package.toml"),
-        "[package]\nname = \"app\"\n[deps]\nmid = { path = \"../mid\" }\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nmid = { path = \"../mid\" }\n",
     )
     .expect("write app manifest");
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "use mid\nfn main() { _ := mid.get_x() }\n",
     )
     .expect("write app main");
@@ -985,14 +1020,13 @@ fn m4c_authority_transitive_grant_rejected_unless_parent_holds_kind() {
     // Allowed once app grants `vars` to mid
     fs::write(
         app_dir.join("package.toml"),
-        "[package]\nname = \"app\"\n[deps]\nmid = { path = \"../mid\", allow = [\"vars\"] }\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nmid = { path = \"../mid\", allow = [\"vars\"] }\n",
     )
     .expect("write allowed app manifest");
     let ok = crate::common::proto_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .expect("proto check ok");
-    let _ = fs::remove_dir_all(&dir);
     assert!(
         ok.status.success(),
         "expected transitive grant to succeed:\n{}",
@@ -1000,7 +1034,6 @@ fn m4c_authority_transitive_grant_rejected_unless_parent_holds_kind() {
     );
 }
 
-// spec: TYP-25, CAP-03
 #[test]
 #[allow(clippy::too_many_lines)]
 fn m4c_exit_test_pkg_allow_under_sanitizers() {
@@ -1010,8 +1043,8 @@ fn m4c_exit_test_pkg_allow_under_sanitizers() {
     let dir = temp_dir("exit-m4c");
     let helper_dir = dir.join("helper");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&helper_dir).expect("helper");
-    fs::create_dir_all(&app_dir).expect("app");
+    fs::create_dir_all(helper_dir.join("src")).expect("helper/src");
+    fs::create_dir_all(app_dir.join("src")).expect("app/src");
 
     let helper_src = "\
 pub struct Box {
@@ -1036,13 +1069,13 @@ fn main() {
         "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
     )
     .expect("helper toml");
-    fs::write(helper_dir.join("lib.pk"), helper_src).expect("helper lib");
+    fs::write(helper_dir.join("src/lib.pk"), helper_src).expect("helper lib");
     fs::write(
         app_dir.join("package.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../helper\" }\n",
     )
     .expect("app toml");
-    fs::write(app_dir.join("main.pk"), main_src).expect("app main");
+    fs::write(app_dir.join("src/main.pk"), main_src).expect("app main");
 
     let run = crate::common::proto_cmd()
         .args(["run", app_dir.to_str().unwrap()])
@@ -1119,7 +1152,6 @@ fn main() {
     );
     let c_src = proto_cgen::emit_c(&mir);
     let out = compile_and_run_c_under_sanitizers(&dir, &c_src);
-    let _ = fs::remove_dir_all(&dir);
     assert_eq!(out.trim(), "7");
 }
 
@@ -1144,19 +1176,28 @@ pub fn names(p: string) -> Result[[..]fs.DirEntry, fs.Error] {
 }
 ";
 
-// spec: CAP-03
 #[test]
 fn s2_s3_dep_proc_and_fs_list_require_manifest_allow() {
     let dir = temp_dir("s2_s3_dep_allow");
     let app_dir = dir.join("app");
     let runner_dir = dir.join("runner");
     let lister_dir = dir.join("lister");
-    fs::create_dir_all(&app_dir).expect("mkdir app");
-    fs::create_dir_all(&runner_dir).expect("mkdir runner");
-    fs::create_dir_all(&lister_dir).expect("mkdir lister");
+    fs::create_dir_all(app_dir.join("src")).expect("mkdir app/src");
+    fs::create_dir_all(runner_dir.join("src")).expect("mkdir runner/src");
+    fs::create_dir_all(lister_dir.join("src")).expect("mkdir lister/src");
 
-    fs::write(runner_dir.join("runner.pk"), S2_RUNNER_SRC).expect("write runner.pk");
-    fs::write(lister_dir.join("lister.pk"), S3_LISTER_SRC).expect("write lister.pk");
+    fs::write(
+        runner_dir.join("package.toml"),
+        "[package]\nname = \"runner\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write runner manifest");
+    fs::write(
+        lister_dir.join("package.toml"),
+        "[package]\nname = \"lister\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write lister manifest");
+    fs::write(runner_dir.join("src/runner.pk"), S2_RUNNER_SRC).expect("write runner/src/runner.pk");
+    fs::write(lister_dir.join("src/lister.pk"), S3_LISTER_SRC).expect("write lister/src/lister.pk");
 
     // 1. Without `allow = ["proc"]` or `allow = ["fs"]`, both dependencies are refused.
     fs::write(
@@ -1173,7 +1214,7 @@ lister = { path = \"../lister\" }
     )
     .expect("write package.toml without allow");
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "\
 use runner
 use lister
@@ -1241,6 +1282,837 @@ lister = { path = \"../lister\", allow = [\"fs\"] }
         lock.contains("\"fs:read\""),
         "expected lockfile to record fs:read capability:\n{lock}"
     );
+}
 
-    let _ = fs::remove_dir_all(&dir);
+fn assert_pkg_misplaced_rejected(
+    pkg_dir: &std::path::Path,
+    rel_file: &str,
+    content: &str,
+    expected_headline: &str,
+    expected_fix: &str,
+) {
+    let target = pkg_dir.join(rel_file);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).expect("mkdir parent");
+    }
+    fs::write(&target, content).expect("write misplaced file");
+    let out = crate::common::proto_cmd()
+        .current_dir(pkg_dir)
+        .args(["build"])
+        .output()
+        .expect("proto build misplaced");
+    let _ = fs::remove_file(&target);
+    assert!(
+        !out.status.success(),
+        "expected misplaced `{rel_file}` to be rejected"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(expected_headline) && stderr.contains(expected_fix),
+        "expected `{expected_headline}` and `{expected_fix}` for `{rel_file}`, got:\n{stderr}"
+    );
+}
+
+fn assert_all_misplaced_cases(pkg: &std::path::Path) {
+    let cases = [
+        (
+            "extra.pk",
+            "fn x() {}\n",
+            "`extra.pk` belongs in `src/`",
+            "src/extra.pk",
+        ),
+        (
+            "stray.facts",
+            "",
+            "`stray.facts` belongs in `facts/`",
+            "facts/stray.facts",
+        ),
+        ("stray.c", "", "`stray.c` belongs in `c/`", "c/stray.c"),
+        ("stray.h", "", "`stray.h` belongs in `c/`", "c/stray.h"),
+        ("src/bad.c", "", "`src/bad.c` belongs in `c/`", "c/bad.c"),
+        ("src/bad.h", "", "`src/bad.h` belongs in `c/`", "c/bad.h"),
+        (
+            "src/bad.facts",
+            "",
+            "`src/bad.facts` belongs in `facts/`",
+            "facts/bad.facts",
+        ),
+        (
+            "facts/bad.pk",
+            "",
+            "`facts/bad.pk` belongs in `src/`",
+            "src/bad.pk",
+        ),
+        (
+            "facts/bad.c",
+            "",
+            "`facts/bad.c` belongs in `c/`",
+            "c/bad.c",
+        ),
+        ("c/bad.pk", "", "`c/bad.pk` belongs in `src/`", "src/bad.pk"),
+        (
+            "c/bad.facts",
+            "",
+            "`c/bad.facts` belongs in `facts/`",
+            "facts/bad.facts",
+        ),
+    ];
+    for (rel, body, headline_tail, dest) in cases {
+        assert_pkg_misplaced_rejected(
+            pkg,
+            rel,
+            body,
+            &format!("proto build: {headline_tail}"),
+            &format!("  fix │ move it to {dest}"),
+        );
+    }
+    for folder in ["src", "facts", "c"] {
+        assert_pkg_misplaced_rejected(
+            pkg,
+            &format!("{folder}/package.toml"),
+            "",
+            &format!("proto build: `{folder}/package.toml` cannot live inside `{folder}/`"),
+            "  fix │ move it to its own package folder",
+        );
+    }
+}
+
+#[test]
+fn pkg_fixed_folders_subfolders_skips_and_misplaced_files() {
+    let dir = temp_dir("pkg-fixed-folders");
+    let pkg = dir.join("app");
+    fs::create_dir_all(pkg.join("src/a")).expect("mkdir src/a");
+    fs::create_dir_all(pkg.join("src/.hidden")).expect("mkdir src/.hidden");
+    fs::create_dir_all(pkg.join("facts")).expect("mkdir facts");
+    fs::create_dir_all(pkg.join("c/posix")).expect("mkdir c/posix");
+    fs::create_dir_all(pkg.join("testdata")).expect("mkdir testdata");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(pkg.join("README.md"), "# app\n").expect("write README");
+    fs::write(
+        pkg.join("src/main.pk"),
+        "fn main() { print(\"{val()}\") }\n",
+    )
+    .expect("main");
+    fs::write(pkg.join("src/a/val.pk"), "fn val() -> int { return 7 }\n").expect("val");
+    fs::write(pkg.join("src/.hidden/ignored.pk"), "fn main( {\n").expect("dotdir");
+    fs::write(pkg.join("facts/sys.facts"), "// facts placeholder\n").expect("facts");
+    fs::write(pkg.join("c/posix/sys.c"), "int x = 1;\n").expect("c file");
+    fs::write(pkg.join("c/posix/sys.h"), "extern int x;\n").expect("h file");
+    fs::write(pkg.join("testdata/broken.pk"), "fn main( {\n").expect("testdata");
+
+    #[cfg(unix)]
+    {
+        let linked = dir.join("linked_outside");
+        fs::create_dir_all(&linked).expect("mkdir linked");
+        fs::write(linked.join("bad.pk"), "fn main( {\n").expect("write linked bad.pk");
+        std::os::unix::fs::symlink(&linked, pkg.join("src/symdir")).expect("symlink");
+    }
+
+    let ok = crate::common::proto_cmd()
+        .args(["check", pkg.to_str().unwrap()])
+        .output()
+        .expect("proto check valid layout");
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    assert_all_misplaced_cases(&pkg);
+
+    // Nested folder inside facts/ is rejected with a `fix │` line.
+    fs::create_dir_all(pkg.join("facts/nested")).expect("mkdir facts/nested");
+    let nested_out = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .args(["build"])
+        .output()
+        .expect("proto build nested facts");
+    let _ = fs::remove_dir_all(pkg.join("facts/nested"));
+    assert!(!nested_out.status.success());
+    let nested_err = String::from_utf8_lossy(&nested_out.stderr);
+    assert!(
+        nested_err.contains("`facts/` is flat")
+            && nested_err.contains("  fix │ move *.facts files directly into facts/"),
+        "{nested_err}"
+    );
+
+    // Directory without package.toml is rejected.
+    let no_toml = dir.join("no_manifest");
+    fs::create_dir_all(&no_toml).expect("mkdir no_manifest");
+    fs::write(no_toml.join("a.pk"), "fn main() {}\n").expect("write a.pk");
+    let missing = crate::common::proto_cmd()
+        .args(["check", no_toml.to_str().unwrap()])
+        .output()
+        .expect("proto check dir without package.toml");
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("no `package.toml`"),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+}
+
+#[test]
+fn pkg_file_ownership_nearest_manifest_and_standalone_files() {
+    let dir = temp_dir("pkg-ownership");
+    let outer = dir.join("outer");
+    let inner = outer.join("subpkg");
+    fs::create_dir_all(outer.join("src/deep")).expect("mkdir outer/src/deep");
+    fs::create_dir_all(outer.join("testdata")).expect("mkdir outer/testdata");
+    fs::create_dir_all(inner.join("src")).expect("mkdir inner/src");
+
+    fs::write(
+        outer.join("package.toml"),
+        "[package]\nname = \"outer\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("outer toml");
+    fs::write(
+        outer.join("src/helper.pk"),
+        "fn outer_val() -> int { return 1 }\n",
+    )
+    .expect("h");
+    fs::write(
+        outer.join("src/deep/entry.pk"),
+        "fn main() { print(\"{outer_val()}\") }\n",
+    )
+    .expect("entry");
+    fs::write(
+        outer.join("testdata/case.pk"),
+        "fn main() { print(\"standalone\") }\n",
+    )
+    .expect("case");
+    fs::write(
+        inner.join("package.toml"),
+        "[package]\nname = \"inner\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("inner toml");
+    fs::write(
+        inner.join("src/main.pk"),
+        "fn main() { print(\"inner\") }\n",
+    )
+    .expect("inner main");
+
+    // 1. File under outer/src/deep/ belongs to `outer`.
+    let out1 = crate::common::proto_cmd()
+        .args(["check", outer.join("src/deep/entry.pk").to_str().unwrap()])
+        .output()
+        .expect("check deep file");
+    assert!(
+        out1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out1.stdout).contains("checked outer:"));
+
+    // 2. File under outer/testdata/ compiles alone, not as `outer`.
+    let out2 = crate::common::proto_cmd()
+        .args(["check", outer.join("testdata/case.pk").to_str().unwrap()])
+        .output()
+        .expect("check testdata file");
+    assert!(
+        out2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out2.stdout).contains("checked case.pk:"));
+
+    // 3. File under outer/subpkg/src/ belongs to `inner`, not `outer`.
+    let out3 = crate::common::proto_cmd()
+        .args(["check", inner.join("src/main.pk").to_str().unwrap()])
+        .output()
+        .expect("check inner file");
+    assert!(
+        out3.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out3.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out3.stdout).contains("checked inner:"));
+}
+
+#[test]
+fn build_output_out_dir_gitignore_and_explicit_o() {
+    if !clang_available() {
+        return;
+    }
+    let dir = temp_dir("build-out-dir");
+    let pkg = dir.join("myapp");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"myapp\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("toml");
+    fs::write(
+        pkg.join("src/main.pk"),
+        "fn main() { print(\"from-out\") }\ntest \"t\" { assert(1 == 1) }\n",
+    )
+    .expect("main");
+
+    // `proto run` and `proto test` never create `out/`.
+    let run = crate::common::proto_cmd()
+        .args(["run", pkg.to_str().unwrap()])
+        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .output()
+        .expect("proto run");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let tst = crate::common::proto_cmd()
+        .args(["test", pkg.to_str().unwrap()])
+        .output()
+        .expect("proto test");
+    assert!(
+        tst.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tst.stderr)
+    );
+    assert!(!pkg.join("out").exists(), "run/test must never create out/");
+
+    // `proto build` writes `out/myapp` and `out/.gitignore` containing `*`.
+    let b1 = crate::common::proto_cmd()
+        .args(["build", pkg.to_str().unwrap()])
+        .output()
+        .expect("proto build pkg");
+    assert!(
+        b1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&b1.stderr)
+    );
+    let bin = pkg.join("out/myapp");
+    assert!(bin.is_file(), "expected {}", bin.display());
+    assert_eq!(
+        fs::read_to_string(pkg.join("out/.gitignore")).expect("gitignore"),
+        "*\n"
+    );
+    let exec = Command::new(&bin).output().expect("exec out/myapp");
+    assert!(exec.status.success());
+    assert_eq!(String::from_utf8_lossy(&exec.stdout).trim(), "from-out");
+
+    // Deleting `out/.gitignore` and rebuilding restores it.
+    fs::remove_file(pkg.join("out/.gitignore")).expect("rm gitignore");
+    let b2 = crate::common::proto_cmd()
+        .args(["build", pkg.to_str().unwrap()])
+        .output()
+        .expect("proto build restore gitignore");
+    assert!(b2.status.success());
+    assert_eq!(
+        fs::read_to_string(pkg.join("out/.gitignore")).expect("restored gitignore"),
+        "*\n"
+    );
+
+    // Single file without `package.toml` writes `<parent>/out/<stem>` and `out/.gitignore`;
+    // `-o` writes directly and creates no `out/`.
+    let single_dir = dir.join("single");
+    fs::create_dir_all(&single_dir).expect("mkdir single");
+    let solo = single_dir.join("solo.pk");
+    fs::write(&solo, "fn main() { print(\"solo\") }\n").expect("write solo.pk");
+
+    let custom_bin = dir.join("custom_solo");
+    let b_o = crate::common::proto_cmd()
+        .args([
+            "build",
+            solo.to_str().unwrap(),
+            "-o",
+            custom_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("proto build -o");
+    assert!(
+        b_o.status.success(),
+        "{}",
+        String::from_utf8_lossy(&b_o.stderr)
+    );
+    assert!(custom_bin.is_file());
+    assert!(!single_dir.join("out").exists(), "-o must not create out/");
+
+    let b_s = crate::common::proto_cmd()
+        .args(["build", solo.to_str().unwrap()])
+        .output()
+        .expect("proto build single");
+    assert!(
+        b_s.status.success(),
+        "{}",
+        String::from_utf8_lossy(&b_s.stderr)
+    );
+    assert!(single_dir.join("out/solo").is_file());
+    assert_eq!(
+        fs::read_to_string(single_dir.join("out/.gitignore")).expect("single gitignore"),
+        "*\n"
+    );
+}
+
+fn write_simple_pkg(dir: &std::path::Path, name: &str, version: &str, src_rel: &str, code: &str) {
+    let src_path = dir.join(src_rel);
+    if let Some(parent) = src_path.parent() {
+        fs::create_dir_all(parent).expect("mkdir pkg src");
+    }
+    fs::write(
+        dir.join("package.toml"),
+        format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n"),
+    )
+    .expect("write package.toml");
+    fs::write(src_path, code).expect("write pkg source");
+}
+
+fn run_proto_ok(args: &[&str], cache_dir: Option<&std::path::Path>) {
+    let mut cmd = crate::common::proto_cmd();
+    cmd.args(args);
+    if let Some(cache) = cache_dir {
+        cmd.env("PROTO_CACHE_DIR", cache);
+    }
+    let out = cmd.output().expect("run proto");
+    assert!(
+        out.status.success(),
+        "proto {:?} failed:\n{}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn lockfile_locked_by_default_relative_paths_and_proto_update() {
+    if !clang_available() {
+        return;
+    }
+    let dir = temp_dir("lock-strict");
+    let dep_dir = dir.join("libs/helper");
+    let extra_dir = dir.join("libs/extra");
+    let app_dir = dir.join("app");
+    let app_str = app_dir.to_str().unwrap();
+    let cache = dir.join("cache");
+    write_simple_pkg(
+        &dep_dir,
+        "helper",
+        "0.1.0",
+        "src/lib.pk",
+        "pub fn n() -> int { return 1 }\n",
+    );
+    write_simple_pkg(
+        &extra_dir,
+        "extra",
+        "0.2.0",
+        "src/lib.pk",
+        "pub fn m() -> int { return 2 }\n",
+    );
+    fs::create_dir_all(app_dir.join("src")).expect("app");
+
+    // Deliberately write an absolute path in package.toml: lockfile must store relative `/` path.
+    let abs_dep = dep_dir.canonicalize().expect("canon dep");
+    fs::write(
+        app_dir.join("package.toml"),
+        format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nhelper = {{ path = \"{}\" }}\n",
+            abs_dep.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .expect("app toml");
+    fs::write(
+        app_dir.join("src/main.pk"),
+        "use helper\nfn main() { print(\"{helper.n()}\") }\ntest \"ok\" { assert(helper.n() == 1) }\n",
+    )
+    .expect("app src");
+
+    // First `proto test` creates `package.lock` with a relative `/`-separated path.
+    run_proto_ok(&["test", app_str], None);
+    let lock_path = app_dir.join("package.lock");
+    let lock1 = proto_pkg::parse_lockfile(&fs::read_to_string(&lock_path).expect("read lock"))
+        .expect("parse lock");
+    let h = lock1
+        .packages
+        .iter()
+        .find(|p| p.name == "helper")
+        .expect("helper");
+    assert_eq!(h.path.as_deref(), Some("../libs/helper"));
+
+    // Warm up `proto run` cache while lockfile matches.
+    run_proto_ok(&["run", app_str], Some(&cache));
+
+    // Add a dependency in `package.toml`: check/build/run/test must all fail with `proto update`.
+    fs::write(
+        app_dir.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../libs/helper\" }\nextra = { path = \"../libs/extra\" }\n",
+    )
+    .expect("update app toml");
+    for cmd in ["check", "build", "run", "test"] {
+        let out = crate::common::proto_cmd()
+            .args([cmd, app_str])
+            .env("PROTO_CACHE_DIR", &cache)
+            .output()
+            .expect("stale lockfile command");
+        assert!(
+            !out.status.success(),
+            "`proto {cmd}` must reject stale lockfile"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("fix │ proto update"), "{stderr}");
+    }
+
+    // `proto update` reconciles `package.lock`, and builds succeed again.
+    run_proto_ok(&["update", app_str], None);
+    let lock2 = proto_pkg::parse_lockfile(&fs::read_to_string(&lock_path).expect("read lock 2"))
+        .expect("parse lock 2");
+    assert!(
+        lock2
+            .packages
+            .iter()
+            .any(|p| p.name == "extra" && p.path.as_deref() == Some("../libs/extra"))
+    );
+    run_proto_ok(&["check", app_str], None);
+}
+
+#[test]
+fn proto_new_scaffolds_package_and_validates_names() {
+    if !clang_available() {
+        return;
+    }
+    let dir = temp_dir("proto-new");
+
+    // 1. Valid `proto new` writes only `package.toml` and `src/main.pk`, and runs cleanly.
+    let app = dir.join("my_app");
+    let created = crate::common::proto_cmd()
+        .args(["new", app.to_str().unwrap()])
+        .output()
+        .expect("proto new my_app");
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+
+    let mut top_entries: Vec<String> = fs::read_dir(&app)
+        .expect("read_dir my_app")
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    top_entries.sort();
+    assert_eq!(top_entries, vec!["package.toml", "src"]);
+    let mut src_entries: Vec<String> = fs::read_dir(app.join("src"))
+        .expect("read_dir src")
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    src_entries.sort();
+    assert_eq!(src_entries, vec!["main.pk"]);
+
+    let run = crate::common::proto_cmd()
+        .args(["run", app.to_str().unwrap()])
+        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .output()
+        .expect("proto run my_app");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "hello, world");
+
+    // 2. Existing non-empty directory is refused; existing empty directory is allowed.
+    let non_empty = crate::common::proto_cmd()
+        .args(["new", app.to_str().unwrap()])
+        .output()
+        .expect("proto new non-empty");
+    assert!(!non_empty.status.success());
+    assert!(String::from_utf8_lossy(&non_empty.stderr).contains("not empty"));
+
+    let empty_dir = dir.join("empty_pkg");
+    fs::create_dir_all(&empty_dir).expect("mkdir empty_pkg");
+    let empty_ok = crate::common::proto_cmd()
+        .args(["new", empty_dir.to_str().unwrap()])
+        .output()
+        .expect("proto new empty_pkg");
+    assert!(
+        empty_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&empty_ok.stderr)
+    );
+
+    // 3. Invalid package names are refused with a `fix │` line and create no directory.
+    for (bad, want_fix) in [
+        ("my-pkg", "my_pkg"),
+        ("std", "my_std"),
+        ("fn", "fn_pkg"),
+        ("int", "int_pkg"),
+    ] {
+        let bad_dir = dir.join(bad);
+        let out = crate::common::proto_cmd()
+            .args(["new", bad_dir.to_str().unwrap()])
+            .output()
+            .expect("proto new bad");
+        assert!(!out.status.success(), "`{bad}` must be refused");
+        assert!(!bad_dir.exists(), "`{bad}` must not create directory");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("fix │ proto new ") && stderr.contains(want_fix),
+            "expected fix `{want_fix}` for `{bad}`, got:\n{stderr}"
+        );
+        if bad == "std" {
+            assert!(
+                stderr.contains("proto new: `std` is reserved\n")
+                    && !stderr.contains("(`std` is reserved)"),
+                "expected `std` reserved once, got:\n{stderr}"
+            );
+        }
+    }
+}
+
+fn run_proto_in_dir(
+    cwd: &std::path::Path,
+    args: &[&str],
+    cache: Option<&std::path::Path>,
+) -> String {
+    let mut cmd = crate::common::proto_cmd();
+    cmd.current_dir(cwd).args(args);
+    if let Some(c) = cache {
+        cmd.env("PROTO_CACHE_DIR", c);
+    }
+    let out = cmd.output().expect("run proto");
+    assert!(
+        out.status.success(),
+        "proto {:?} in {} failed:\n{}",
+        args,
+        cwd.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn pathless_commands_use_nearest_package_from_root_and_subfolder() {
+    if !clang_available() {
+        return;
+    }
+    let dir = temp_dir("pathless-pkg");
+    let pkg = dir.join("my_app");
+    let sub = pkg.join("src/sub");
+    fs::create_dir_all(&sub).expect("mkdir src/sub");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"my_app\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        sub.join("helper.pk"),
+        "fn pick(\n    a: []int,\n    i: int,\n) -> int {\n    return a[i]\n}\n",
+    )
+    .expect("write helper.pk");
+    fs::write(
+        pkg.join("src/main.pk"),
+        "use std.os\nuse std.fs\nfn main() {\n    a := [1, 2, 3]\n    print(\"{pick(a, 1)}:{os.args().len}\")\n}\ntest \"pick ok\" {\n    a := [10, 20]\n    assert(pick(a, 1) == 20)\n}\n",
+    )
+    .expect("write main.pk");
+
+    let cache = dir.join("cache");
+    run_proto_in_dir(&sub, &["fmt"], None);
+    assert_eq!(
+        fs::read_to_string(sub.join("helper.pk")).expect("read helper"),
+        "fn pick(\n    a: []int\n    i: int\n) -> int {\n    return a[i]\n}\n"
+    );
+
+    run_proto_in_dir(&sub, &["fix"], None);
+    assert!(
+        !fs::read_to_string(pkg.join("src/main.pk"))
+            .expect("read main")
+            .contains("use std.fs"),
+        "proto fix should remove unused import across package"
+    );
+
+    // Run check, report, build, run, test, update with no path from BOTH root and `src/sub/`.
+    for cwd in [&pkg, &sub] {
+        assert!(run_proto_in_dir(cwd, &["check"], None).contains("checked my_app:"));
+        assert!(run_proto_in_dir(cwd, &["report", "--short"], None).contains("my_app:"));
+        run_proto_in_dir(cwd, &["build"], None);
+        assert!(pkg.join("out/my_app").is_file());
+        assert_eq!(
+            run_proto_in_dir(cwd, &["run", "--", "hi"], Some(&cache)).trim(),
+            "2:2"
+        );
+        run_proto_in_dir(cwd, &["test"], None);
+        run_proto_in_dir(cwd, &["update"], None);
+    }
+
+    // Outside any package, pathless `proto check` reports missing `package.toml`.
+    let orphan = dir.join("orphan");
+    fs::create_dir_all(&orphan).expect("mkdir orphan");
+    let bad = crate::common::proto_cmd()
+        .current_dir(&orphan)
+        .arg("check")
+        .output()
+        .expect("proto check orphan");
+    assert!(!bad.status.success());
+    let bad_err = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        bad_err.contains("no `package.toml`")
+            && bad_err.contains("fix │ proto new <name>")
+            && bad_err.contains("or │ proto check <file.pk>"),
+        "unexpected missing-package diagnostic:\n{bad_err}"
+    );
+}
+
+#[test]
+fn duplicate_private_fn_across_files_names_both_places() {
+    let dir = temp_dir("dup-private-two-files");
+    let pkg = dir.join("app");
+    fs::create_dir_all(pkg.join("src/sub")).expect("mkdir src/sub");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(pkg.join("src/a.pk"), "fn dup() {}\nfn main() { dup() }\n").expect("write a.pk");
+    fs::write(pkg.join("src/sub/b.pk"), "fn dup() {}\n").expect("write b.pk");
+
+    let out = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .args(["check"])
+        .output()
+        .expect("proto check dup");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "\
+src/sub/b.pk:1:4: `dup` is already defined as a function
+    1 │ fn dup() {}
+      │    ───
+src/a.pk:1:4  first defined here
+    1 │ fn dup() {}
+      │    ───"
+        ),
+        "expected both definitions in layout, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn combined_allow_fix_and_os_exit_counts_as_proc() {
+    let dir = temp_dir("combined_allow_r7");
+    let app_dir = dir.join("app");
+    let caplib_dir = dir.join("caplib");
+    let exitlib_dir = dir.join("exitlib");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::create_dir_all(caplib_dir.join("src")).unwrap();
+    fs::create_dir_all(exitlib_dir.join("src")).unwrap();
+
+    fs::write(
+        caplib_dir.join("package.toml"),
+        "[package]\nname = \"caplib\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        caplib_dir.join("src/main.pk"),
+        "\
+use std.fs
+use std.os
+use std.proc
+
+pub fn touch() {
+    _ := fs.read(\"a.txt\")
+    _ := os.vars()
+    _ := proc.run(proc.Cmd{ bin: \"/bin/true\", args: [..]string{}, dir: None, input: \"\" })
+}
+",
+    )
+    .unwrap();
+
+    fs::write(
+        exitlib_dir.join("package.toml"),
+        "[package]\nname = \"exitlib\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        exitlib_dir.join("src/main.pk"),
+        "use std.os\npub fn stop() -> never {\n    os.exit(1)\n}\n",
+    )
+    .unwrap();
+
+    fs::write(
+        app_dir.join("package.toml"),
+        "\
+[package]
+name = \"app\"
+version = \"0.1.0\"
+
+[deps]
+caplib = { path = \"../caplib\", allow = [\"fs\"] }
+exitlib = { path = \"../exitlib\" }
+",
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("src/main.pk"),
+        "use caplib\nuse exitlib\nfn main() {\n    caplib.touch()\n    exitlib.stop()\n}\n",
+    )
+    .unwrap();
+
+    let out = crate::common::proto_cmd()
+        .args(["check", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("caplib = { path = \"../caplib\", allow = [\"fs\", \"proc\", \"vars\"] }"),
+        "expected combined allow fix for caplib:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("caplib = { path = \"../caplib\", allow = [\"fs\", \"proc\"] }")
+            && !stderr.contains("caplib = { path = \"../caplib\", allow = [\"fs\", \"vars\"] }"),
+        "should not split allow fixes for caplib:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("package `exitlib` uses `proc`")
+            && stderr.contains("exitlib = { path = \"../exitlib\", allow = [\"proc\"] }"),
+        "expected os.exit to count as proc:\n{stderr}"
+    );
+}
+
+#[test]
+fn unknown_capability_hint_lists_user() {
+    let dir = temp_dir("user_cap_hint");
+    let app_dir = dir.join("app");
+    let lib_dir = dir.join("lib");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::create_dir_all(lib_dir.join("src")).unwrap();
+    fs::write(
+        lib_dir.join("package.toml"),
+        "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(lib_dir.join("src/main.pk"), "pub fn ping() {}\n").unwrap();
+    fs::write(app_dir.join("src/main.pk"), "fn main() {}\n").unwrap();
+
+    fs::write(
+        app_dir.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nlib = { path = \"../lib\", allow = [\"bogus\"] }\n",
+    )
+    .unwrap();
+    let bad_cap = crate::common::proto_cmd()
+        .args(["check", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!bad_cap.status.success());
+    let bad_err = String::from_utf8_lossy(&bad_cap.stderr);
+    assert!(
+        bad_err.contains("\"user\""),
+        "expected unknown capability hint to list `user`:\n{bad_err}"
+    );
+
+    fs::write(
+        app_dir.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nlib = { path = \"../lib\", allow = [\"user\"] }\n",
+    )
+    .unwrap();
+    let user_cap = crate::common::proto_cmd()
+        .args(["check", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!user_cap.status.success());
+    let user_err = String::from_utf8_lossy(&user_cap.stderr);
+    assert!(
+        user_err.contains("not built yet"),
+        "expected `user` capability error to note not built yet:\n{user_err}"
+    );
 }

@@ -1,5 +1,4 @@
-// spec: STM-15, TYP-18
-// error-line: 8
+// error-line: 7
 // error-contains: use of moved value `xs`
 fn take(own xs: [..]int) -> int { return xs.len }
 fn main() {

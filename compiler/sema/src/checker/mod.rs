@@ -18,6 +18,7 @@ mod error_sets;
 mod exhaustiveness;
 mod expr;
 mod fns;
+mod interp_purity;
 mod literals;
 mod methods;
 mod no_zero;
@@ -30,6 +31,7 @@ mod std_pkgs;
 mod stmt;
 mod switch;
 mod types;
+mod unused;
 
 use std::collections::{HashMap, HashSet};
 
@@ -110,7 +112,7 @@ pub fn check_ast(source: &str, file: &SourceFile) -> CheckResult {
 /// Type-checks one flat package made of `files` (whose spans index into `source`).
 ///
 /// When `pkg_name` is `Some`, all items defined by this package carry a sanitized package
-/// prefix so C symbols are prefixed per package (`TYP-25`).
+/// prefix so C symbols are prefixed per package.
 #[must_use]
 pub fn check_package_files(
     pkg_name: Option<&str>,
@@ -184,6 +186,7 @@ struct Checker<'a> {
     current_pkg_test_deps: HashMap<String, String>,
     active_file_idx: usize,
     file_used_pkgs: Vec<HashSet<String>>,
+    interp_part_spans: HashSet<Span>,
 }
 
 impl<'a> Checker<'a> {
@@ -223,6 +226,7 @@ impl<'a> Checker<'a> {
             current_pkg_test_deps: HashMap::new(),
             active_file_idx: 0,
             file_used_pkgs: Vec::new(),
+            interp_part_spans: HashSet::new(),
         }
     }
 

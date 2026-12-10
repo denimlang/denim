@@ -1,13 +1,13 @@
-// spec: CAP-05
 // error-line: 11
-// error-contains: `.try_write()` allocation is not allowed inside `with Alloc.none`
+// error-contains: `.try_write()` allocation is not allowed inside `with Alloc = mem.none`
 
+use std.mem
 use std.strings
 
 fn main() -> Result[void, AllocError] {
     mut b := strings.Builder{}
     n := 7
-    with Alloc.none {
+    with Alloc = mem.none {
         b.try_write("x={n}")?
     }
     return Ok()

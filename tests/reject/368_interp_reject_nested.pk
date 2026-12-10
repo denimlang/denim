@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: nested string interpolation is not allowed inside `{}`
+fn main() {
+    x := 1
+    print("outer {"inner {x}"}")
+}

@@ -24,6 +24,7 @@ fn mutate_table(mut t: Table) -> int {
 }
 
 fn main() {
-    mut t := Table{ vals: [0, 1], n: 3 }
-    print("{mutate_table(mut t)}")
+    mut t := Table{vals: [0, 1], n: 3}
+    r := mutate_table(mut t)
+    print("{r}")
 }

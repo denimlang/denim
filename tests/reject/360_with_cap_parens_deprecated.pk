@@ -1,0 +1,10 @@
+// error-line: 7
+// error-contains: a capability block is written `with Kind = value`
+use std.sim
+
+fn main() {
+    disk := sim.Disk.new()
+    with Fs(disk.fs()) {
+        _ := 1
+    }
+}

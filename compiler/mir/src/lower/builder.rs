@@ -53,11 +53,11 @@ impl DirtyFields {
 #[derive(Clone)]
 pub(super) enum ScopeCleanup {
     Defer(HirBlock),
-    /// Top-of-function `defer assert(...)` promise (`CNT-04`).
+    /// Top-of-function `defer assert(...)` promise.
     PromiseDefer(HirBlock),
-    /// Checks dirty `mut` struct parameters/captures on function exit (`CNT-06`).
+    /// Checks dirty `mut` struct parameters/captures on function exit.
     MutParamInvariants,
-    /// Checks dirty ruled struct inside `with mut s := r.make_mut()` on every non-trap exit (`CNT-06`).
+    /// Checks dirty ruled struct inside `with mut s := r.make_mut()` on every non-trap exit.
     WithMakeMutInvariants {
         local: MirLocalId,
         end_span: Span,
@@ -113,9 +113,10 @@ pub(super) struct FnBuilder<'a, 'b> {
     pub(super) imm_index_reads: Vec<super::contracts::forall::ImmIndexRead>,
     pub(super) temp_counter: usize,
     pub(super) in_contract_emit: bool,
+    pub(super) term_arm_span: Option<Span>,
     pub(super) check_termination: bool,
     pub(super) is_std: bool,
-    /// Locally mutated struct roots `(root_local, field_prefix) -> dirty fields` (`CNT-06`).
+    /// Locally mutated struct roots `(root_local, field_prefix) -> dirty fields`.
     pub(super) dirty_structs: HashMap<(MirLocalId, Vec<usize>), DirtyFields>,
     /// `mut` parameter / `mut` capture locals whose dirty structs must be checked on function exit.
     pub(super) mut_exit_roots: HashSet<MirLocalId>,
@@ -177,6 +178,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             imm_index_reads: Vec::new(),
             temp_counter: 0,
             in_contract_emit: false,
+            term_arm_span: None,
             check_termination: false,
             is_std: hir_fn.pkg.as_deref().is_some_and(|p| p.starts_with("std_")),
             dirty_structs: HashMap::new(),
@@ -521,6 +523,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             fact: Box::new(fact),
             proved: false,
             certified: false,
+            check_id: 0,
         });
     }
 
@@ -558,7 +561,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                             is_rem: op == BinaryOp::Rem,
                         },
                     );
-                    if k.is_signed() {
+                    if op == BinaryOp::Div && k.is_signed() {
                         self.emit_check(
                             CheckKind::Overflow,
                             span,
@@ -687,7 +690,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             }
         }
         // Every `mut` parameter (including `mut self`, private or `pub`) must leave with its
-        // struct rules holding (`CNT-06`). Push before user defers so defers run first.
+        // struct rules holding. Push before user defers so defers run first.
         for (&pid, &mode) in self.params.iter().zip(self.param_modes.iter()) {
             if mode == ParamMode::Mut {
                 self.mut_exit_roots.insert(pid);
@@ -755,7 +758,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             if idx < top_n {
                 match &stmt.kind {
                     HirStmtKind::Assert { is_test: false, .. } => {
-                        // Already checked at every call site and assumed at entry (`CNT-04`).
+                        // Already checked at every call site and assumed at entry.
                         continue;
                     }
                     HirStmtKind::LocalDecl { .. } if has_top_req => {

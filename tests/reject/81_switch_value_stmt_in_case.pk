@@ -1,5 +1,4 @@
-// spec: EXP-13
-// error-line: 6
+// error-line: 5
 // error-contains: single expression
 fn f(x: Option[int]) -> int {
     v := switch x {

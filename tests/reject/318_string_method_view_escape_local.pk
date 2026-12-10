@@ -1,6 +1,5 @@
-// spec: TYP-05
-// error-line: 6
-// error-contains: cannot return
+// error-line: 5
+// error-contains: borrows `s`, which is freed when `bad` returns
 fn bad(n: int) -> string {
     s := "  {n}hi  "
     return s.trim()

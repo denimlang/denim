@@ -3,8 +3,7 @@
 //!
 //! Proves safety obligations (`MirStmt::Check`) using integer intervals, closed
 //! difference bounds (`x - y <= c`), disequalities, and per-boolean branch facts.
-//! Every proof holds for **every** target `int` width >= 32 bits (`plan.md` §1,
-//! `contracts.md` §4).
+//! Every proof holds for every target `int` width >= 32 bits (`plan.md`).
 
 #![forbid(unsafe_code)]
 
@@ -34,11 +33,11 @@ pub struct ProofCounts {
     pub total_checks: usize,
     pub proved_checks: usize,
     pub runtime_checks: usize,
-    /// Unproved runtime checks that walk a list / call a looping predicate (`CNT-06`).
+    /// Unproved runtime checks that walk a list / call a looping predicate.
     pub runtime_walks_list: usize,
 }
 
-/// CNT-08: Missing requirement info when a `pub fn` leaves an unchecked untouched-param obligation.
+/// Missing requirement info when a `pub fn` leaves an unchecked untouched-param obligation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PubMissingReq {
     pub missing_fact: String,
@@ -84,12 +83,12 @@ pub struct CheckReportEntry {
     pub fact: CheckFact,
     /// `Some(...)` when `!proved` and the check is reachable; `None` when proved or unreachable.
     pub evidence: Option<UnprovedEvidence>,
-    /// True if this check walks a list / calls a looping predicate (`CNT-06`).
+    /// True if this check walks a list / calls a looping predicate.
     pub walks_list: bool,
     /// True if a contract check (`CalleePromise` / `CallerReq` / `StructInvariant` / `ElemRule`)
     /// is statically refuted (provably always false on a reachable path).
     pub statically_refuted: bool,
-    /// `Some(...)` when this unproved check triggers the `CNT-08` `pub fn` requirement error.
+    /// `Some(...)` when this unproved check triggers a `pub fn` missing-requirement error.
     pub pub_missing_req: Option<PubMissingReq>,
 }
 
@@ -160,6 +159,21 @@ impl ProofSummary {
     pub fn reachable_entries(&self, mir: &MirModule) -> Vec<&CheckReportEntry> {
         let is_user =
             |e: &&CheckReportEntry| !mir.functions.get(e.fn_id.0).is_some_and(|f| f.is_std);
+        if mir.test_harness {
+            let mut roots: Vec<FnId> = mir.tests.iter().map(|t| t.fn_id).collect();
+            if let Some(entry) = mir.entry_fn {
+                roots.push(entry);
+            }
+            if roots.is_empty() {
+                return self.entries.iter().filter(is_user).collect();
+            }
+            let reachable = mir.collect_reachable_fns(&roots);
+            return self
+                .entries
+                .iter()
+                .filter(|e| is_user(e) && reachable.contains(&e.fn_id))
+                .collect();
+        }
         match mir.entry_fn {
             Some(entry) => {
                 let reachable = mir.collect_reachable_fns(&[entry]);
@@ -210,23 +224,49 @@ impl ProofSummary {
             .filter(|e| !e.proved && e.walks_list)
             .count();
     }
+
+    /// Stamps each non-`EntryAssume` `MirStmt::Check` with its 1-based index into
+    /// `self.entries` so runtime traps identify the exact check that failed.
+    pub fn assign_check_ids(&self, mir: &mut MirModule) {
+        let mut idx = 0usize;
+        for func in &mut mir.functions {
+            for bb in &mut func.blocks {
+                for stmt in &mut bb.stmts {
+                    if let MirStmt::Check { fact, check_id, .. } = stmt {
+                        if matches!(
+                            fact.as_ref(),
+                            CheckFact::Assert {
+                                origin: AssertOrigin::EntryAssume,
+                                ..
+                            }
+                        ) {
+                            *check_id = 0;
+                            continue;
+                        }
+                        idx += 1;
+                        *check_id = u32::try_from(idx).unwrap_or(0);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Runs the Layer 1 prover over every function in `mir` in bottom-up SCC order
-/// (CHK-13 private function summaries), marking provably safe `MirStmt::Check`
+/// (private function summaries), marking provably safe `MirStmt::Check`
 /// nodes as `proved = true` in place (`certified` stays `false` until `proto-certify` runs).
 pub fn prove_module(mir: &mut MirModule) -> ProofSummary {
     prove_module_inner(mir, false, None, true).0
 }
 
 /// Runs the Layer 1 prover over `mir` and returns both the [`ProofSummary`] and
-/// the unverified [`LinearModuleCert`] to be checked by `proto-certify` (`CHK-12`).
+/// the unverified [`LinearModuleCert`] to be checked by `proto-certify`.
 pub fn prove_module_with_cert(mir: &mut MirModule) -> (ProofSummary, LinearModuleCert) {
     let (summary, _, module_cert) = prove_module_inner(mir, true, None, true);
     (summary, module_cert)
 }
 
-/// Runs the Layer 1 prover over `mir` backed by `store` (`CHK-12` proof store).
+/// Runs the Layer 1 prover over `mir` backed by `store` (proof store).
 ///
 /// Cached certificates skip prover search only; callers must still pass the returned
 /// [`LinearModuleCert`] to `proto-certify::certify_module`. When `need_evidence` is `false`,

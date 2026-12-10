@@ -1,5 +1,4 @@
-// spec: CAP-05
-// error-line: 16
+// error-line: 15
 // error-contains: cannot leave the arena block
 // error-contains: Lock
 // error-contains: clone_in(mem.heap)
@@ -13,7 +12,7 @@ fn main() {
     sh := ref Shared{ name: Lock.new("start") }
     if true {
         arena := mem.Arena.new(4096)
-        with Alloc(arena) { remember(sh.clone(), 42) }
+        with Alloc = arena { remember(sh.clone(), 42) }
     }
     print(sh.name.replace("x"))
 }

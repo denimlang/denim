@@ -1,0 +1,20 @@
+// error-line: 13
+// error-contains: use of moved value `o.stdout`
+struct Output {
+    stdout: string
+    stderr: string
+}
+
+fn log(s: string) {
+    print(s)
+}
+
+fn bad(own o: Output) -> string {
+    defer log(o.stdout)
+    return o.stdout
+}
+
+fn main() {
+    o := Output{stdout: "hello-{1}", stderr: "err-{2}"}
+    print(bad(own o))
+}

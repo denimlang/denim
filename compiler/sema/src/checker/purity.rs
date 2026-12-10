@@ -1,4 +1,4 @@
-//! Purity checks for `assert` / `test assert` conditions (`CNT-05`, `STM-13`).
+//! Purity checks for `assert` / `test assert` conditions.
 
 use std::collections::{HashMap, HashSet};
 
@@ -9,7 +9,8 @@ use crate::hir::{
     HirBlock, HirCallArg, HirExpr, HirExprKind, HirFn, HirForKind, HirMethod, HirOrFallback,
     HirStmt, HirStmtKind,
 };
-use crate::types::FnId;
+use crate::hir_walk::{HirNode, walk_block_nodes, walk_expr};
+use crate::types::{FnId, StdIntrinsic, Type};
 
 use super::Checker;
 use super::types::contains_capability;
@@ -55,7 +56,7 @@ impl<'a> Checker<'a> {
             HirExprKind::Global(_) => {
                 self.errors.push(
                     SemaError::new("`assert` cannot access mutable global state", expr.span)
-                        .with_fix("read the global into a local variable before the `assert`"),
+                        .with_fix("check it with `if ... { panic(...) }` instead, since `assert` must stay pure"),
                 );
             }
             HirExprKind::StdIntrinsic {
@@ -82,7 +83,7 @@ impl<'a> Checker<'a> {
                         expr.span,
                     )
                     .with_fix(
-                        "compute the value before the `assert` or call a pure named function",
+                        "call a pure named function, or check it with `if ... { panic(...) }`",
                     ),
                 );
                 self.check_assert_purity(callee);
@@ -95,7 +96,7 @@ impl<'a> Checker<'a> {
                     if a.mutable {
                         self.errors.push(
                             SemaError::new("`assert` cannot mutate values", a.span)
-                                .with_fix("remove `mut` call from `assert`"),
+                                .with_fix("check mutating calls with `if ... { panic(...) }` instead, since `assert` must stay pure"),
                         );
                     }
                     self.check_assert_purity(&a.value);
@@ -121,6 +122,8 @@ impl<'a> Checker<'a> {
             method,
             HirMethod::ListPush
                 | HirMethod::ListTryPush
+                | HirMethod::ListAppend
+                | HirMethod::ListTryAppend
                 | HirMethod::ListPop
                 | HirMethod::ListClear
                 | HirMethod::ListTruncate
@@ -219,9 +222,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Computes transitive function impurity (`STM-13`, `CNT-05`) and rejects calling impure
-    /// functions inside any `assert` / `test assert` condition.
-    pub(super) fn check_impure_asserts(&mut self, functions: &[HirFn]) {
+    /// Computes transitive function impurity, rejects calling impure
+    /// functions inside any `assert` / `test assert` condition, and returns the impure set.
+    pub(super) fn check_impure_asserts(&mut self, functions: &[HirFn]) -> HashSet<FnId> {
         let mut impure: HashSet<FnId> = HashSet::new();
         let mut callees: HashMap<FnId, Vec<FnId>> = HashMap::new();
 
@@ -262,7 +265,7 @@ impl<'a> Checker<'a> {
         for f in functions {
             self.check_block_assert_callees(&f.body, &impure);
         }
-        // Check struct-level `assert(...)` / `test assert(...)` invariants (`CNT-06`).
+        // Check struct-level `assert(...)` / `test assert(...)` invariants.
         let inv_exprs: Vec<HirExpr> = self
             .struct_defs
             .iter()
@@ -270,6 +273,99 @@ impl<'a> Checker<'a> {
             .collect();
         for cond in &inv_exprs {
             self.check_expr_assert_callees(cond, &impure);
+        }
+        impure
+    }
+
+    /// Emits a non-blocking hint for expression statements that call an inferred-pure
+    /// function or method and discard its non-`void`, non-`Result`, non-`never` return value.
+    pub(super) fn report_unused_pure_calls(&mut self, functions: &[HirFn], impure: &HashSet<FnId>) {
+        let known_fns: HashSet<FnId> = functions.iter().map(|f| f.id).collect();
+        for f in functions {
+            let is_std = f.pkg.as_deref().is_some_and(|p| p.starts_with("std_"));
+            if !is_std {
+                self.check_block_unused_pure_calls(&f.body, &known_fns, impure);
+            }
+        }
+    }
+
+    fn check_block_unused_pure_calls(
+        &mut self,
+        blk: &HirBlock,
+        known_fns: &HashSet<FnId>,
+        impure: &HashSet<FnId>,
+    ) {
+        let mut hits: Vec<(Span, String)> = Vec::new();
+        walk_block_nodes(blk, &mut |node| {
+            let HirNode::Stmt(stmt) = node else {
+                return;
+            };
+            let HirStmtKind::Expr(expr) = &stmt.kind else {
+                return;
+            };
+            if self.is_unused_pure_call(expr, known_fns, impure) {
+                hits.push((expr.span, self.format_unused_call_label(expr)));
+            }
+        });
+        for (span, label) in hits {
+            self.hints.push(SemaError::hint(
+                format!("the result of `{label}` is never used"),
+                span,
+            ));
+        }
+    }
+
+    fn is_unused_pure_call(
+        &self,
+        expr: &HirExpr,
+        known_fns: &HashSet<FnId>,
+        impure: &HashSet<FnId>,
+    ) -> bool {
+        if matches!(
+            expr.ty,
+            Type::Void | Type::Never | Type::Error | Type::Result { .. }
+        ) {
+            return false;
+        }
+        match &expr.kind {
+            HirExprKind::Call { callee, args } => {
+                known_fns.contains(callee)
+                    && !impure.contains(callee)
+                    && args
+                        .iter()
+                        .all(|a| !a.mutable && expr_has_no_effect(&a.value, known_fns, impure))
+            }
+            HirExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+            } => {
+                let method_pure = match method {
+                    HirMethod::User(fid) => known_fns.contains(fid) && !impure.contains(fid),
+                    other => !is_mutating_builtin_method(*other),
+                };
+                method_pure
+                    && expr_has_no_effect(receiver, known_fns, impure)
+                    && args
+                        .iter()
+                        .all(|a| !a.mutable && expr_has_no_effect(&a.value, known_fns, impure))
+            }
+            _ => false,
+        }
+    }
+
+    fn format_unused_call_label(&self, expr: &HirExpr) -> String {
+        let raw = self.slice(expr.span).trim();
+        if !raw.is_empty() && !raw.contains(['\n', '\r']) {
+            return raw.to_string();
+        }
+        match &expr.kind {
+            HirExprKind::Call { callee, .. } => format!("{}(...)", self.fn_sigs[callee.0].name),
+            HirExprKind::MethodCall {
+                method: HirMethod::User(fid),
+                ..
+            } => format!("{}(...)", self.fn_sigs[fid.0].name),
+            _ => "this call".to_string(),
         }
     }
 
@@ -509,14 +605,17 @@ impl<'a> Checker<'a> {
     fn check_expr_assert_callees(&mut self, expr: &HirExpr, impure: &HashSet<FnId>) {
         match &expr.kind {
             HirExprKind::Call { callee, args } => {
-                if impure.contains(callee) {
+                let has_mut_arg = args.iter().any(|a| a.mutable);
+                if impure.contains(callee) && !has_mut_arg {
                     let name = self.fn_sigs[callee.0].name.clone();
                     self.errors.push(
                         SemaError::new(
                             format!("`assert` cannot call impure function `{name}`"),
                             expr.span,
                         )
-                        .with_fix(format!("call `{name}` into a local variable before the `assert`, or use a pure function")),
+                        .with_fix(format!(
+                            "check `{name}(...)` with `if ... {{ panic(...) }}` instead, since `assert` must stay pure"
+                        )),
                     );
                 }
                 for a in args {
@@ -628,4 +727,66 @@ impl<'a> Checker<'a> {
             _ => {}
         }
     }
+}
+
+fn is_mutating_builtin_method(method: HirMethod) -> bool {
+    matches!(
+        method,
+        HirMethod::ListPush
+            | HirMethod::ListTryPush
+            | HirMethod::ListAppend
+            | HirMethod::ListTryAppend
+            | HirMethod::ListPop
+            | HirMethod::ListClear
+            | HirMethod::ListTruncate
+            | HirMethod::ListReserve
+            | HirMethod::ListTryReserve
+            | HirMethod::RefMakeMut
+            | HirMethod::RefTryMakeMut
+            | HirMethod::AtomicStore
+            | HirMethod::AtomicAdd
+            | HirMethod::LockSet
+            | HirMethod::LockReplace
+    )
+}
+
+fn expr_has_no_effect(expr: &HirExpr, known_fns: &HashSet<FnId>, impure: &HashSet<FnId>) -> bool {
+    let mut pure = true;
+    walk_expr(expr, &mut |sub| {
+        if !pure {
+            return;
+        }
+        match &sub.kind {
+            HirExprKind::Global(_)
+            | HirExprKind::CallIndirect { .. }
+            | HirExprKind::Print { .. }
+            | HirExprKind::StreamWriteFmt { .. }
+            | HirExprKind::BuilderWriteFmt { .. }
+            | HirExprKind::Panic { .. } => pure = false,
+            HirExprKind::StdIntrinsic { kind, .. }
+                if !matches!(kind, StdIntrinsic::BytesToStr | StdIntrinsic::ListCap) =>
+            {
+                pure = false;
+            }
+            HirExprKind::Call { callee, args } => {
+                if !known_fns.contains(callee)
+                    || impure.contains(callee)
+                    || args.iter().any(|a| a.mutable)
+                {
+                    pure = false;
+                }
+            }
+            HirExprKind::MethodCall { method, args, .. } => {
+                let bad_method = match method {
+                    HirMethod::User(fid) => !known_fns.contains(fid) || impure.contains(fid),
+                    other => is_mutating_builtin_method(*other),
+                };
+                if bad_method || args.iter().any(|a| a.mutable) {
+                    pure = false;
+                }
+            }
+            _ => {}
+        }
+    });
+    pure
 }

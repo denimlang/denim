@@ -1,5 +1,4 @@
-// spec: CAP-05
-// error-line: 16
+// error-line: 15
 // error-contains: cannot leave the arena block
 use std.mem
 
@@ -10,7 +9,7 @@ fn zero() -> int {
 fn main() {
     arena := mem.Arena.new(1024)
     mut f := own () => zero()
-    with Alloc(arena) {
+    with Alloc = arena {
         mut xs := [..]int{}
         xs.push(1)
         f = own () => xs.len

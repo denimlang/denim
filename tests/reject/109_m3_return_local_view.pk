@@ -1,6 +1,5 @@
-// spec: TYP-09
-// error-line: 6
-// error-contains: cannot return a view borrowing local `arr`
+// error-line: 5
+// error-contains: borrows `arr`, which is freed when `dangling` returns
 fn dangling() -> []int {
     arr := [1, 2, 3]
     return arr[0..2]

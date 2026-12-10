@@ -1,0 +1,26 @@
+// expect: 0 0 0 0 0 0 0
+use std.os
+
+fn rem_neg_one(x: int) -> int {
+    r := x % -1
+    assert(r == 0)
+    return r
+}
+
+fn main() {
+    d := -1 + (os.args().len - 1)
+    if d != 0 {
+        min8 := i8(-128)
+        min16 := i16(-32768)
+        min32 := i32(-2147483648)
+        min64 := i64(-9223372036854775808)
+        r8 := min8 % i8(d)
+        r16 := min16 % i16(d)
+        r32 := min32 % i32(d)
+        r64 := min64 % i64(d)
+        ri := -2147483648 % d
+        rc := i64(-9223372036854775808) % i64(-1)
+        rp := rem_neg_one(-2147483648)
+        print("{r8} {r16} {r32} {r64} {ri} {rc} {rp}")
+    }
+}

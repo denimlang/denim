@@ -1,5 +1,4 @@
-// spec: CHK-04, CHK-10, TYP-03, TYP-07
-// error-line: 10
+// error-line: 9
 // error-contains: past the end of this array
 const A: w8 = 255
 const B: w8 = A + 1

@@ -1,20 +1,20 @@
 use std::collections::HashSet;
 
 use proto_mir::{
-    FnId, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, ParamMode, Place, PlaceBase,
-    Span,
+    FnId, MirFn, MirLocalId, MirStmt, MirType, Operand, ParamMode, Place, PlaceBase, Span,
 };
 
 use super::origin::{
-    ClosureRefInfo, FlowInfo, FnTarget, Origin, ScopeCause, cur_alloc_origin, extract_fn_targets,
-    is_fn_type, is_owned_slot_place, operand_origin, owns_nothing, root_local_of_place,
-    write_dest_depth,
+    ClosureRefInfo, FnTarget, Origin, ScopeCause, cur_alloc_origin, extract_fn_targets, is_fn_type,
+    is_owned_slot_place, operand_origin, owns_nothing, root_local_of_place, write_dest_depth,
 };
 use super::summary::{
     CallSubst, FnEscapeSummary, FnInvokeSummary, WriteTarget, call_arg_origins,
     closure_capture_origins, opaque_stored_worst_case, substitute_invoke, substitute_origin,
 };
-use super::{EscapeSite, push_view_slot_error, report_scope_escape, value_ty};
+use super::{
+    EscapeSite, IndirectCall, ViewCheckCtx, push_view_slot_error, report_scope_escape, value_ty,
+};
 use crate::{CheckError, CheckFix, effective_span, line_of_offset, push_unique};
 
 #[derive(Clone, Copy)]
@@ -33,6 +33,8 @@ struct CallerInvoke {
     arg_origins: Vec<Origin>,
     arg_borrow_origins: Vec<Origin>,
     mut_targets: Vec<Vec<CallerMutTarget>>,
+    span: Span,
+    line: u32,
 }
 
 #[derive(Clone)]
@@ -43,18 +45,11 @@ enum CallerMutTarget {
     CalleeOuter,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn check_stmt_call_escapes(
-    source: &str,
-    mir: &MirModule,
-    func: &MirFn,
+    ctx: &mut ViewCheckCtx<'_>,
     stmt: &MirStmt,
     cur_arena: Option<MirLocalId>,
-    summaries: &[FnEscapeSummary],
-    info: &FlowInfo,
     cur_line: &mut u32,
-    reported: &mut HashSet<(u32, String)>,
-    errors: &mut Vec<CheckError>,
 ) {
     match stmt {
         MirStmt::Call {
@@ -68,36 +63,26 @@ pub(super) fn check_stmt_call_escapes(
             if *line > 0 {
                 *cur_line = *line;
             }
-            let Some(cf) = mir.functions.get(callee.0) else {
+            let Some(cf) = ctx.mir.functions.get(callee.0) else {
                 return;
             };
-            let span = effective_span(source, *stmt_span, *cur_line);
+            let span = effective_span(ctx.source, *stmt_span, *cur_line);
             check_own_borrowing_closure_args(
-                mir,
-                func,
+                ctx,
                 Some(cf.name.as_str()),
                 args,
                 &cf.param_modes,
-                info,
                 span,
                 *cur_line,
-                reported,
-                errors,
             );
             check_direct_call_summary(
-                source,
-                mir,
-                func,
+                ctx,
                 dest.as_ref(),
                 *callee,
                 args,
                 cur_arena,
-                summaries,
-                info,
                 span,
                 *cur_line,
-                reported,
-                errors,
             );
         }
         MirStmt::CallIndirect {
@@ -112,82 +97,65 @@ pub(super) fn check_stmt_call_escapes(
             if *line > 0 {
                 *cur_line = *line;
             }
-            let span = effective_span(source, *stmt_span, *cur_line);
-            check_own_borrowing_closure_args(
-                mir, func, None, args, arg_modes, info, span, *cur_line, reported, errors,
-            );
-            check_indirect_call_summary(
-                source,
-                mir,
-                func,
-                dest.as_ref(),
+            let span = effective_span(ctx.source, *stmt_span, *cur_line);
+            check_own_borrowing_closure_args(ctx, None, args, arg_modes, span, *cur_line);
+            let call = IndirectCall {
+                dest: dest.as_ref(),
                 callee,
                 args,
                 arg_modes,
-                cur_arena,
-                summaries,
-                info,
-                span,
-                *cur_line,
-                reported,
-                errors,
-            );
+            };
+            check_indirect_call_summary(ctx, &call, cur_arena, span, *cur_line);
         }
         _ => {}
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_direct_call_summary(
-    source: &str,
-    mir: &MirModule,
-    func: &MirFn,
+    ctx: &mut ViewCheckCtx<'_>,
     dest: Option<&Place>,
     callee: FnId,
     args: &[Operand],
     cur_arena: Option<MirLocalId>,
-    summaries: &[FnEscapeSummary],
-    info: &FlowInfo,
     span: Span,
     line: u32,
-    reported: &mut HashSet<(u32, String)>,
-    errors: &mut Vec<CheckError>,
 ) {
-    let (Some(cf), Some(csum)) = (mir.functions.get(callee.0), summaries.get(callee.0)) else {
+    let (Some(cf), Some(csum)) = (ctx.mir.functions.get(callee.0), ctx.summaries.get(callee.0))
+    else {
         return;
     };
-    let (arg_vals, arg_borrows, _) = call_arg_origins(mir, func, args, info);
-    let ctx_alloc = cur_alloc_origin(func, cur_arena, span);
-    let subst = CallSubst::direct(&arg_vals, &arg_borrows, &cf.param_modes, &ctx_alloc);
+    let arg_origins = call_arg_origins(ctx.mir, ctx.func, args, ctx.info);
+    let ctx_alloc = cur_alloc_origin(ctx.func, cur_arena, span);
+    let subst = CallSubst::direct(
+        &arg_origins.vals,
+        &arg_origins.borrows,
+        &cf.param_modes,
+        &ctx_alloc,
+    );
 
     check_summary_view_forbidden_params(
+        ctx,
         Some(cf.name.as_str()),
         csum,
-        &arg_vals,
+        &arg_origins.vals,
         span,
         line,
-        reported,
-        errors,
     );
 
     if let Some(d) = dest
-        && !is_unprojected_temp(func, d)
-        && !owns_nothing(mir, &d.ty)
+        && !is_unprojected_temp(ctx.func, d)
+        && !owns_nothing(ctx.mir, &d.ty)
     {
         let ret_orig = substitute_origin(&csum.ret_origin, &subst);
-        check_call_dest_write(
-            source, mir, func, d, &ret_orig, info, span, line, reported, errors,
-        );
+        check_call_dest_write(ctx, d, &ret_orig, span, line);
     }
 
-    check_direct_call_mut_and_shared(
-        source, mir, func, csum, args, &subst, info, span, line, reported, errors,
-    );
+    check_direct_call_mut_and_shared(ctx, csum, args, &subst, span, line);
 
     for (k, inv_opt) in csum.fn_invoke_origins.iter().enumerate() {
         let Some(inv) = inv_opt else { continue };
         let Some(cb_arg) = args.get(k) else { continue };
-        let caller_inv = build_caller_invoke(inv, &subst, |t, out| match t {
+        let caller_inv = build_caller_invoke(inv, &subst, span, line, |t, out| match t {
             WriteTarget::Shared => out.push(CallerMutTarget::Shared),
             WriteTarget::OwnedSlot => out.push(CallerMutTarget::OwnedSlot),
             WriteTarget::CalleeOuter => out.push(CallerMutTarget::CalleeOuter),
@@ -201,36 +169,17 @@ fn check_direct_call_summary(
             WriteTarget::Capture(_) => {}
         });
         let mut visited = HashSet::new();
-        check_fn_invoke_escapes(
-            source,
-            mir,
-            func,
-            cb_arg,
-            &caller_inv,
-            summaries,
-            info,
-            span,
-            line,
-            &mut visited,
-            reported,
-            errors,
-        );
+        check_fn_invoke_escapes(ctx, cb_arg, &caller_inv, &mut visited);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_direct_call_mut_and_shared(
-    source: &str,
-    mir: &MirModule,
-    func: &MirFn,
+    ctx: &mut ViewCheckCtx<'_>,
     csum: &FnEscapeSummary,
     args: &[Operand],
     subst: &CallSubst<'_>,
-    info: &FlowInfo,
     span: Span,
     line: u32,
-    reported: &mut HashSet<(u32, String)>,
-    errors: &mut Vec<CheckError>,
 ) {
     for (k, mo) in csum.mut_write_origins.iter().enumerate() {
         if *mo == Origin::empty() {
@@ -240,23 +189,18 @@ fn check_direct_call_mut_and_shared(
             continue;
         };
         let written = substitute_origin(mo, subst);
-        if written.is_view && is_owned_slot_place(func, ap, &info.owned_slot_locals) {
-            report_view_in_owned_slot(span, line, reported, errors);
+        if written.is_view && is_owned_slot_place(ctx.func, ap, &ctx.info.owned_slot_locals) {
+            report_view_in_owned_slot(ctx, span, line);
         }
-        let dest_depth = write_dest_depth(func, ap, &info.loan_roots);
+        let dest_depth = write_dest_depth(ctx.func, ap, &ctx.info.loan_roots);
         if dest_depth < written.max_scope {
             report_call_origin_escape(
-                source,
-                mir,
-                func,
+                ctx,
                 CallEscapeKind::MutArg(ap),
                 &written,
                 dest_depth,
-                info,
                 span,
                 line,
-                reported,
-                errors,
             );
         }
     }
@@ -264,80 +208,64 @@ fn check_direct_call_mut_and_shared(
     if csum.shared_write_origin != Origin::empty() {
         let shared = substitute_origin(&csum.shared_write_origin, subst);
         if shared.max_scope > 0 {
-            report_call_origin_escape(
-                source,
-                mir,
-                func,
-                CallEscapeKind::SharedLock,
-                &shared,
-                0,
-                info,
-                span,
-                line,
-                reported,
-                errors,
-            );
+            report_call_origin_escape(ctx, CallEscapeKind::SharedLock, &shared, 0, span, line);
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_indirect_call_summary(
-    source: &str,
-    mir: &MirModule,
-    func: &MirFn,
-    dest: Option<&Place>,
-    callee: &Operand,
-    args: &[Operand],
-    arg_modes: &[ParamMode],
+    ctx: &mut ViewCheckCtx<'_>,
+    call: &IndirectCall<'_>,
     cur_arena: Option<MirLocalId>,
-    summaries: &[FnEscapeSummary],
-    info: &FlowInfo,
     span: Span,
     line: u32,
-    reported: &mut HashSet<(u32, String)>,
-    errors: &mut Vec<CheckError>,
 ) {
-    let (arg_vals, arg_borrows, arg_tys) = call_arg_origins(mir, func, args, info);
-    let ctx_alloc = cur_alloc_origin(func, cur_arena, span);
-    let (targets, is_opaque_stored) = extract_fn_targets(callee, info);
+    let arg_origins = call_arg_origins(ctx.mir, ctx.func, call.args, ctx.info);
+    let ctx_alloc = cur_alloc_origin(ctx.func, cur_arena, span);
+    let (targets, is_opaque_stored) = extract_fn_targets(call.callee, ctx.info);
     if is_opaque_stored || targets.is_empty() {
-        for (ao, &mode) in arg_vals.iter().zip(arg_modes.iter()) {
+        for (ao, &mode) in arg_origins.vals.iter().zip(call.arg_modes.iter()) {
             if mode == ParamMode::Own && ao.is_view {
-                report_view_in_owned_slot_param(None, span, line, reported, errors);
+                report_view_in_owned_slot_param(ctx, None, span, line);
             }
         }
     }
-    let callee_place = match callee {
+    let callee_place = match call.callee {
         Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => Some(p),
         _ => None,
     };
 
-    if let Some(d) = dest
-        && !is_unprojected_temp(func, d)
-        && !owns_nothing(mir, &d.ty)
+    if let Some(d) = call.dest
+        && !is_unprojected_temp(ctx.func, d)
+        && !owns_nothing(ctx.mir, &d.ty)
     {
         let mut ret_acc = Origin::empty();
         let mut needs_fallback = is_opaque_stored || targets.is_empty();
         for target in &targets {
             match target {
                 FnTarget::DirectFn(cid) => {
-                    if let (Some(cf), Some(csum)) = (mir.functions.get(cid.0), summaries.get(cid.0))
+                    if let (Some(cf), Some(csum)) =
+                        (ctx.mir.functions.get(cid.0), ctx.summaries.get(cid.0))
                     {
-                        let subst =
-                            CallSubst::direct(&arg_vals, &arg_borrows, &cf.param_modes, &ctx_alloc);
+                        let subst = CallSubst::direct(
+                            &arg_origins.vals,
+                            &arg_origins.borrows,
+                            &cf.param_modes,
+                            &ctx_alloc,
+                        );
                         ret_acc = ret_acc.join(&substitute_origin(&csum.ret_origin, &subst));
                     }
                 }
                 FnTarget::Closure(cr) => {
-                    if let (Some(cf), Some(csum)) =
-                        (mir.functions.get(cr.fn_id.0), summaries.get(cr.fn_id.0))
-                    {
+                    if let (Some(cf), Some(csum)) = (
+                        ctx.mir.functions.get(cr.fn_id.0),
+                        ctx.summaries.get(cr.fn_id.0),
+                    ) {
                         let (cap_vals, cap_borrows) =
-                            closure_capture_origins(mir, func, cr, callee_place, info);
+                            closure_capture_origins(ctx.mir, ctx.func, cr, callee_place, ctx.info);
                         let subst = CallSubst {
-                            arg_vals: &arg_vals,
-                            arg_borrows: &arg_borrows,
+                            arg_vals: &arg_origins.vals,
+                            arg_borrows: &arg_origins.borrows,
                             param_modes: &cf.param_modes,
                             cap_vals: &cap_vals,
                             cap_borrows: &cap_borrows,
@@ -350,9 +278,10 @@ fn check_indirect_call_summary(
             }
         }
         if needs_fallback {
-            let mut worst = opaque_stored_worst_case(mir, &arg_vals, &arg_tys, &ctx_alloc);
-            if mir.is_view_type(&d.ty) || matches!(d.ty, MirType::Cap(_)) {
-                for (ab, &mode) in arg_borrows.iter().zip(arg_modes) {
+            let mut worst =
+                opaque_stored_worst_case(ctx.mir, &arg_origins.vals, &arg_origins.tys, &ctx_alloc);
+            if ctx.mir.is_view_type(&d.ty) || matches!(d.ty, MirType::Cap(_)) {
+                for (ab, &mode) in arg_origins.borrows.iter().zip(call.arg_modes) {
                     if mode != ParamMode::Own {
                         worst = worst.join(ab);
                     }
@@ -361,13 +290,11 @@ fn check_indirect_call_summary(
             }
             ret_acc = ret_acc.join(&worst);
         }
-        check_call_dest_write(
-            source, mir, func, d, &ret_acc, info, span, line, reported, errors,
-        );
+        check_call_dest_write(ctx, d, &ret_acc, span, line);
     }
 
-    let mut mut_targets = vec![Vec::new(); args.len()];
-    for (i, (arg, &mode)) in args.iter().zip(arg_modes).enumerate() {
+    let mut mut_targets = vec![Vec::new(); call.args.len()];
+    for (i, (arg, &mode)) in call.args.iter().zip(call.arg_modes).enumerate() {
         if mode == ParamMode::Mut
             && let Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap) = arg
         {
@@ -376,43 +303,23 @@ fn check_indirect_call_summary(
     }
     let caller_inv = CallerInvoke {
         alloc_origin: ctx_alloc,
-        arg_origins: arg_vals,
-        arg_borrow_origins: arg_borrows,
+        arg_origins: arg_origins.vals,
+        arg_borrow_origins: arg_origins.borrows,
         mut_targets,
-    };
-    let mut visited = HashSet::new();
-    check_fn_invoke_escapes(
-        source,
-        mir,
-        func,
-        callee,
-        &caller_inv,
-        summaries,
-        info,
         span,
         line,
-        &mut visited,
-        reported,
-        errors,
-    );
+    };
+    let mut visited = HashSet::new();
+    check_fn_invoke_escapes(ctx, call.callee, &caller_inv, &mut visited);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_fn_invoke_escapes(
-    source: &str,
-    mir: &MirModule,
-    func: &MirFn,
+    ctx: &mut ViewCheckCtx<'_>,
     cb_op: &Operand,
     inv: &CallerInvoke,
-    summaries: &[FnEscapeSummary],
-    info: &FlowInfo,
-    span: Span,
-    line: u32,
     visited: &mut HashSet<FnId>,
-    reported: &mut HashSet<(u32, String)>,
-    errors: &mut Vec<CheckError>,
 ) {
-    let (targets, is_opaque_stored) = extract_fn_targets(cb_op, info);
+    let (targets, is_opaque_stored) = extract_fn_targets(cb_op, ctx.info);
     let callee_place = match cb_op {
         Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => Some(p),
         _ => None,
@@ -422,31 +329,13 @@ fn check_fn_invoke_escapes(
         match target {
             FnTarget::DirectFn(cid) => {
                 if visited.insert(*cid) {
-                    check_concrete_fn_invoke(
-                        source, mir, func, *cid, None, None, inv, summaries, info, span, line,
-                        visited, reported, errors,
-                    );
+                    check_concrete_fn_invoke(ctx, *cid, None, None, inv, visited);
                     visited.remove(cid);
                 }
             }
             FnTarget::Closure(cr) => {
                 if visited.insert(cr.fn_id) {
-                    check_concrete_fn_invoke(
-                        source,
-                        mir,
-                        func,
-                        cr.fn_id,
-                        Some(cr),
-                        callee_place,
-                        inv,
-                        summaries,
-                        info,
-                        span,
-                        line,
-                        visited,
-                        reported,
-                        errors,
-                    );
+                    check_concrete_fn_invoke(ctx, cr.fn_id, Some(cr), callee_place, inv, visited);
                     visited.remove(&cr.fn_id);
                 }
             }
@@ -465,64 +354,39 @@ fn check_fn_invoke_escapes(
         }
         if worst_owned.max_scope > 0 {
             report_call_origin_escape(
-                source,
-                mir,
-                func,
+                ctx,
                 CallEscapeKind::OpaqueFn,
                 &worst_owned,
                 0,
-                info,
-                span,
-                line,
-                reported,
-                errors,
+                inv.span,
+                inv.line,
             );
         }
         for targets_for_arg in &inv.mut_targets {
             for t in targets_for_arg {
                 let written = match t {
-                    CallerMutTarget::Place(ap) if mir.is_view_type(&ap.ty) => &worst_all,
+                    CallerMutTarget::Place(ap) if ctx.mir.is_view_type(&ap.ty) => &worst_all,
                     _ => &worst_owned,
                 };
-                check_caller_mut_targets(
-                    source,
-                    mir,
-                    func,
-                    std::slice::from_ref(t),
-                    written,
-                    info,
-                    span,
-                    line,
-                    reported,
-                    errors,
-                );
+                check_caller_mut_targets(ctx, std::slice::from_ref(t), written, inv.span, inv.line);
             }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_concrete_fn_invoke(
-    source: &str,
-    mir: &MirModule,
-    func: &MirFn,
+    ctx: &mut ViewCheckCtx<'_>,
     cid: FnId,
     cr: Option<&ClosureRefInfo>,
     callee_place: Option<&Place>,
     inv: &CallerInvoke,
-    summaries: &[FnEscapeSummary],
-    info: &FlowInfo,
-    span: Span,
-    line: u32,
     visited: &mut HashSet<FnId>,
-    reported: &mut HashSet<(u32, String)>,
-    errors: &mut Vec<CheckError>,
 ) {
-    let (Some(cf), Some(csum)) = (mir.functions.get(cid.0), summaries.get(cid.0)) else {
+    let (Some(cf), Some(csum)) = (ctx.mir.functions.get(cid.0), ctx.summaries.get(cid.0)) else {
         return;
     };
     let (cap_vals, cap_borrows) = match cr {
-        Some(c) => closure_capture_origins(mir, func, c, callee_place, info),
+        Some(c) => closure_capture_origins(ctx.mir, ctx.func, c, callee_place, ctx.info),
         None => (Vec::new(), Vec::new()),
     };
     let subst = CallSubst {
@@ -535,33 +399,16 @@ fn check_concrete_fn_invoke(
     };
 
     check_summary_view_forbidden_params(
+        ctx,
         Some(cf.name.as_str()),
         csum,
         &inv.arg_origins,
-        span,
-        line,
-        reported,
-        errors,
+        inv.span,
+        inv.line,
     );
 
     if let Some(c) = cr {
-        check_closure_capture_writes_and_invokes(
-            source,
-            mir,
-            func,
-            c,
-            callee_place,
-            csum,
-            &subst,
-            inv,
-            summaries,
-            info,
-            span,
-            line,
-            visited,
-            reported,
-            errors,
-        );
+        check_closure_capture_writes_and_invokes(ctx, c, callee_place, csum, &subst, inv, visited);
     }
 
     for (m, mo) in csum.mut_write_origins.iter().enumerate() {
@@ -570,18 +417,7 @@ fn check_concrete_fn_invoke(
         }
         let written = substitute_origin(mo, &subst);
         if let Some(targets_for_arg) = inv.mut_targets.get(m) {
-            check_caller_mut_targets(
-                source,
-                mir,
-                func,
-                targets_for_arg,
-                &written,
-                info,
-                span,
-                line,
-                reported,
-                errors,
-            );
+            check_caller_mut_targets(ctx, targets_for_arg, &written, inv.span, inv.line);
         }
     }
 
@@ -589,39 +425,25 @@ fn check_concrete_fn_invoke(
         let shared = substitute_origin(&csum.shared_write_origin, &subst);
         if shared.max_scope > 0 {
             report_call_origin_escape(
-                source,
-                mir,
-                func,
+                ctx,
                 CallEscapeKind::SharedLock,
                 &shared,
                 0,
-                info,
-                span,
-                line,
-                reported,
-                errors,
+                inv.span,
+                inv.line,
             );
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_closure_capture_writes_and_invokes(
-    source: &str,
-    mir: &MirModule,
-    func: &MirFn,
+    ctx: &mut ViewCheckCtx<'_>,
     c: &ClosureRefInfo,
     callee_place: Option<&Place>,
     csum: &FnEscapeSummary,
     subst: &CallSubst<'_>,
     inv: &CallerInvoke,
-    summaries: &[FnEscapeSummary],
-    info: &FlowInfo,
-    span: Span,
-    line: u32,
     visited: &mut HashSet<FnId>,
-    reported: &mut HashSet<(u32, String)>,
-    errors: &mut Vec<CheckError>,
 ) {
     for (a, co) in csum.capture_write_origins.iter().enumerate() {
         if *co == Origin::empty() {
@@ -632,9 +454,9 @@ fn check_closure_capture_writes_and_invokes(
             && (c.is_own
                 || c.capture_places
                     .get(a)
-                    .is_some_and(|p| is_owned_slot_place(func, p, &info.owned_slot_locals)))
+                    .is_some_and(|p| is_owned_slot_place(ctx.func, p, &ctx.info.owned_slot_locals)))
         {
-            report_view_in_owned_slot(span, line, reported, errors);
+            report_view_in_owned_slot(ctx, inv.span, inv.line);
         }
         let dest_depth = if c.is_own {
             c.owner_depth
@@ -649,9 +471,7 @@ fn check_closure_capture_writes_and_invokes(
                     .get(a)
                     .map_or(CallEscapeKind::SharedLock, CallEscapeKind::ClosureCapture)
             };
-            report_call_origin_escape(
-                source, mir, func, kind, &written, dest_depth, info, span, line, reported, errors,
-            );
+            report_call_origin_escape(ctx, kind, &written, dest_depth, inv.span, inv.line);
         }
     }
     for (a, cap_inv_opt) in csum.capture_fn_invoke_origins.iter().enumerate() {
@@ -659,7 +479,7 @@ fn check_closure_capture_writes_and_invokes(
         let Some(cap_place) = c.capture_places.get(a) else {
             continue;
         };
-        let next_inv = build_caller_invoke(cap_inv, subst, |t, out| match t {
+        let next_inv = build_caller_invoke(cap_inv, subst, inv.span, inv.line, |t, out| match t {
             WriteTarget::Shared => out.push(CallerMutTarget::Shared),
             WriteTarget::OwnedSlot => out.push(CallerMutTarget::OwnedSlot),
             WriteTarget::CalleeOuter => out.push(CallerMutTarget::CalleeOuter),
@@ -680,88 +500,65 @@ fn check_closure_capture_writes_and_invokes(
             }
         });
         let cap_op = Operand::Copy(cap_place.clone());
-        check_fn_invoke_escapes(
-            source, mir, func, &cap_op, &next_inv, summaries, info, span, line, visited, reported,
-            errors,
-        );
+        check_fn_invoke_escapes(ctx, &cap_op, &next_inv, visited);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_caller_mut_targets(
-    source: &str,
-    mir: &MirModule,
-    func: &MirFn,
+    ctx: &mut ViewCheckCtx<'_>,
     targets: &[CallerMutTarget],
     written: &Origin,
-    info: &FlowInfo,
     span: Span,
     line: u32,
-    reported: &mut HashSet<(u32, String)>,
-    errors: &mut Vec<CheckError>,
 ) {
     for t in targets {
         match t {
             CallerMutTarget::Place(ap) => {
-                if written.is_view && is_owned_slot_place(func, ap, &info.owned_slot_locals) {
-                    report_view_in_owned_slot(span, line, reported, errors);
+                if written.is_view && is_owned_slot_place(ctx.func, ap, &ctx.info.owned_slot_locals)
+                {
+                    report_view_in_owned_slot(ctx, span, line);
                 }
-                let dest_depth = write_dest_depth(func, ap, &info.loan_roots);
+                let dest_depth = write_dest_depth(ctx.func, ap, &ctx.info.loan_roots);
                 if dest_depth < written.max_scope {
                     report_call_origin_escape(
-                        source,
-                        mir,
-                        func,
+                        ctx,
                         CallEscapeKind::MutArg(ap),
                         written,
                         dest_depth,
-                        info,
                         span,
                         line,
-                        reported,
-                        errors,
                     );
                 }
             }
             CallerMutTarget::Shared => {
                 if written.is_view {
-                    report_view_in_owned_slot(span, line, reported, errors);
+                    report_view_in_owned_slot(ctx, span, line);
                 }
                 if written.max_scope > 0 {
                     report_call_origin_escape(
-                        source,
-                        mir,
-                        func,
+                        ctx,
                         CallEscapeKind::SharedLock,
                         written,
                         0,
-                        info,
                         span,
                         line,
-                        reported,
-                        errors,
                     );
                 }
             }
             CallerMutTarget::OwnedSlot => {
                 if written.is_view {
-                    report_view_in_owned_slot(span, line, reported, errors);
+                    report_view_in_owned_slot(ctx, span, line);
                 }
             }
             CallerMutTarget::CalleeOuter => {
                 if written.max_scope > 0 {
                     report_call_origin_escape(
-                        source,
-                        mir,
-                        func,
+                        ctx,
                         CallEscapeKind::CalleeOuter,
                         written,
                         0,
-                        info,
                         span,
                         line,
-                        reported,
-                        errors,
                     );
                 }
             }
@@ -772,6 +569,8 @@ fn check_caller_mut_targets(
 fn build_caller_invoke(
     inv: &FnInvokeSummary,
     subst: &CallSubst<'_>,
+    span: Span,
+    line: u32,
     mut map_target: impl FnMut(WriteTarget, &mut Vec<CallerMutTarget>),
 ) -> CallerInvoke {
     let sub = substitute_invoke(inv, subst, |_, _, _| {});
@@ -791,52 +590,42 @@ fn build_caller_invoke(
         arg_origins: sub.arg_origins,
         arg_borrow_origins: sub.arg_borrow_origins,
         mut_targets,
+        span,
+        line,
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_call_dest_write(
-    source: &str,
-    mir: &MirModule,
-    func: &MirFn,
+    ctx: &mut ViewCheckCtx<'_>,
     dest: &Place,
     ret_orig: &Origin,
-    info: &FlowInfo,
     span: Span,
     line: u32,
-    reported: &mut HashSet<(u32, String)>,
-    errors: &mut Vec<CheckError>,
 ) {
     if ret_orig.is_view {
-        if is_owned_slot_place(func, dest, &info.owned_slot_locals) {
-            report_view_in_owned_slot(span, line, reported, errors);
+        if is_owned_slot_place(ctx.func, dest, &ctx.info.owned_slot_locals) {
+            report_view_in_owned_slot(ctx, span, line);
         } else if !dest.projections.is_empty() && is_fn_type(&dest.ty) {
             push_view_slot_error(
+                ctx,
                 "store_view_field",
                 "cannot store a borrowing closure in a struct or container",
                 "cannot store a view in a struct or container",
                 true,
                 span,
                 line,
-                reported,
-                errors,
             );
         }
     }
-    let dest_depth = write_dest_depth(func, dest, &info.loan_roots);
+    let dest_depth = write_dest_depth(ctx.func, dest, &ctx.info.loan_roots);
     if dest_depth < ret_orig.max_scope {
         report_call_origin_escape(
-            source,
-            mir,
-            func,
+            ctx,
             CallEscapeKind::Assign(dest),
             ret_orig,
             dest_depth,
-            info,
             span,
             line,
-            reported,
-            errors,
         );
     }
 }
@@ -846,15 +635,10 @@ fn is_unprojected_temp(func: &MirFn, place: &Place) -> bool {
         && matches!(place.base, PlaceBase::Local(id) if func.locals[id.0].is_temp)
 }
 
-pub(super) fn report_view_in_owned_slot(
-    span: Span,
-    line: u32,
-    reported: &mut HashSet<(u32, String)>,
-    errors: &mut Vec<CheckError>,
-) {
+pub(super) fn report_view_in_owned_slot(ctx: &mut ViewCheckCtx<'_>, span: Span, line: u32) {
     push_unique(
-        errors,
-        reported,
+        ctx.errors,
+        ctx.reported,
         line,
         "view_in_owned_slot".to_string(),
         CheckError::new(
@@ -866,11 +650,10 @@ pub(super) fn report_view_in_owned_slot(
 }
 
 fn report_view_in_owned_slot_param(
+    ctx: &mut ViewCheckCtx<'_>,
     callee_name: Option<&str>,
     span: Span,
     line: u32,
-    reported: &mut HashSet<(u32, String)>,
-    errors: &mut Vec<CheckError>,
 ) {
     let msg = match callee_name {
         Some(name) => format!(
@@ -882,8 +665,8 @@ fn report_view_in_owned_slot_param(
         }
     };
     push_unique(
-        errors,
-        reported,
+        ctx.errors,
+        ctx.reported,
         line,
         "view_in_owned_slot_param".to_string(),
         CheckError::new(msg, span).with_check_fix(CheckFix::ViewInOwnedSlotParam),
@@ -891,39 +674,33 @@ fn report_view_in_owned_slot_param(
 }
 
 fn check_summary_view_forbidden_params(
+    ctx: &mut ViewCheckCtx<'_>,
     callee_name: Option<&str>,
     csum: &FnEscapeSummary,
     arg_vals: &[Origin],
     span: Span,
     line: u32,
-    reported: &mut HashSet<(u32, String)>,
-    errors: &mut Vec<CheckError>,
 ) {
     for (k, &forbidden) in csum.view_forbidden_params.iter().enumerate() {
         if forbidden && arg_vals.get(k).is_some_and(|ao| ao.is_view) {
-            report_view_in_owned_slot_param(callee_name, span, line, reported, errors);
+            report_view_in_owned_slot_param(ctx, callee_name, span, line);
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_own_borrowing_closure_args(
-    mir: &MirModule,
-    func: &MirFn,
+    ctx: &mut ViewCheckCtx<'_>,
     callee_name: Option<&str>,
     args: &[Operand],
     modes: &[ParamMode],
-    info: &FlowInfo,
     span: Span,
     line: u32,
-    reported: &mut HashSet<(u32, String)>,
-    errors: &mut Vec<CheckError>,
 ) {
     for (arg, &mode) in args.iter().zip(modes.iter()) {
         if mode != ParamMode::Own || !is_fn_type(&value_ty(arg)) {
             continue;
         }
-        let ao = operand_origin(mir, func, arg, info);
+        let ao = operand_origin(ctx.mir, ctx.func, arg, ctx.info);
         if !ao.is_view {
             continue;
         }
@@ -938,8 +715,8 @@ fn check_own_borrowing_closure_args(
             ),
         };
         push_unique(
-            errors,
-            reported,
+            ctx.errors,
+            ctx.reported,
             line,
             key,
             CheckError::new(msg, span).with_fix("write `own (...) => ...` to move its captures"),
@@ -947,19 +724,13 @@ fn check_own_borrowing_closure_args(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn report_call_origin_escape(
-    source: &str,
-    mir: &MirModule,
-    func: &MirFn,
+    ctx: &mut ViewCheckCtx<'_>,
     kind: CallEscapeKind<'_>,
     orig: &Origin,
     dest_depth: u32,
-    info: &FlowInfo,
     span: Span,
     line: u32,
-    reported: &mut HashSet<(u32, String)>,
-    errors: &mut Vec<CheckError>,
 ) {
     match orig.cause {
         Some(ScopeCause::Arena { holder, alloc_span }) => {
@@ -978,28 +749,14 @@ fn report_call_origin_escape(
                 CallEscapeKind::SharedLock => Some(CheckFix::ArenaCallLock),
                 CallEscapeKind::OpaqueFn => Some(CheckFix::ArenaOpaqueFnCall),
             };
-            report_arena_escape(
-                source, func, holder, alloc_span, dest_depth, fix, span, line, reported, errors,
-            );
+            report_arena_escape(ctx, holder, alloc_span, dest_depth, fix, span, line);
         }
         Some(ScopeCause::CalleeLocal {
             callee_id,
             invoke_span,
             is_arena,
         }) => {
-            report_callee_local_escape(
-                mir,
-                func,
-                callee_id,
-                invoke_span,
-                is_arena,
-                kind,
-                info,
-                span,
-                line,
-                reported,
-                errors,
-            );
+            report_callee_local_escape(ctx, callee_id, invoke_span, is_arena, kind, span, line);
         }
         _ => {
             let site = match kind {
@@ -1010,40 +767,48 @@ fn report_call_origin_escape(
                 | CallEscapeKind::OpaqueFn
                 | CallEscapeKind::CalleeOuter => EscapeSite::Lock { ty: &MirType::Void },
             };
-            report_scope_escape(
-                source, mir, func, site, orig, dest_depth, info, span, line, reported, errors,
-            );
+            report_scope_escape(ctx, site, orig, dest_depth, span, line);
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn report_callee_local_escape(
-    mir: &MirModule,
-    func: &MirFn,
+    ctx: &mut ViewCheckCtx<'_>,
     callee_id: FnId,
     invoke_span: Span,
     is_arena: bool,
     kind: CallEscapeKind<'_>,
-    info: &FlowInfo,
     span: Span,
     line: u32,
-    reported: &mut HashSet<(u32, String)>,
-    errors: &mut Vec<CheckError>,
 ) {
-    let callee_name = mir
+    let callee_name = ctx
+        .mir
         .functions
         .get(callee_id.0)
         .map_or("callee", |f| f.name.as_str());
-    let dest_name = match kind {
+    let mut own_closure_cap: Option<(String, Span)> = None;
+    let dest_name: String = match kind {
         CallEscapeKind::Assign(p)
         | CallEscapeKind::MutArg(p)
-        | CallEscapeKind::ClosureCapture(p) => root_local_of_place(p, &info.loan_roots)
-            .map(|id| func.locals[id.0].name.as_str())
-            .unwrap_or("this global"),
-        CallEscapeKind::SharedLock => "Lock",
-        CallEscapeKind::OpaqueFn => "stored function value",
-        CallEscapeKind::CalleeOuter => "outer variable",
+        | CallEscapeKind::ClosureCapture(p) => {
+            if let Some(rid) = root_local_of_place(p, &ctx.info.loan_roots) {
+                let loc = &ctx.func.locals[rid.0];
+                if loc.is_temp
+                    && let Some((cap_name, cap_span)) =
+                        find_own_closure_captured_local(ctx.func, rid)
+                {
+                    own_closure_cap = Some((cap_name.clone(), cap_span));
+                    cap_name
+                } else {
+                    loc.name.clone()
+                }
+            } else {
+                "this global".to_string()
+            }
+        }
+        CallEscapeKind::SharedLock => "Lock".to_string(),
+        CallEscapeKind::OpaqueFn => "stored function value".to_string(),
+        CallEscapeKind::CalleeOuter => "outer variable".to_string(),
     };
     let msg = if is_arena {
         format!("value cannot leave the arena block in `{callee_name}` (stored into `{dest_name}`)")
@@ -1058,11 +823,19 @@ pub(super) fn report_callee_local_escape(
         CheckFix::CalleeLocalCallback
     };
     let mut err = CheckError::new(msg, span).with_check_fix(fix);
-    if let CallEscapeKind::Assign(p) | CallEscapeKind::MutArg(p) | CallEscapeKind::ClosureCapture(p) =
-        kind
-        && let Some(rid) = root_local_of_place(p, &info.loan_roots)
+    if let Some((cap_name, cap_span)) = own_closure_cap {
+        if cap_span.end > cap_span.start {
+            err = err.with_secondary(
+                cap_span,
+                format!("`{cap_name}` moved into `own` closure here"),
+            );
+        }
+    } else if let CallEscapeKind::Assign(p)
+    | CallEscapeKind::MutArg(p)
+    | CallEscapeKind::ClosureCapture(p) = kind
+        && let Some(rid) = root_local_of_place(p, &ctx.info.loan_roots)
     {
-        let loc = &func.locals[rid.0];
+        let loc = &ctx.func.locals[rid.0];
         if !loc.is_temp && loc.decl_span.end > loc.decl_span.start {
             err = err.with_secondary(loc.decl_span, format!("`{}` declared here", loc.name));
         }
@@ -1076,8 +849,8 @@ pub(super) fn report_callee_local_escape(
         err = err.with_secondary(invoke_span, label);
     }
     push_unique(
-        errors,
-        reported,
+        ctx.errors,
+        ctx.reported,
         line,
         format!("callee_local_escape_{}_{}", callee_id.0, dest_name),
         err,
@@ -1091,20 +864,16 @@ pub(super) fn is_clonable_ty(ty: &MirType) -> bool {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn report_arena_escape(
-    source: &str,
-    func: &MirFn,
+    ctx: &mut ViewCheckCtx<'_>,
     holder: MirLocalId,
     alloc_span: Span,
     dest_depth: u32,
     check_fix: Option<CheckFix>,
     span: Span,
     line: u32,
-    reported: &mut HashSet<(u32, String)>,
-    errors: &mut Vec<CheckError>,
 ) {
-    let h = &func.locals[holder.0];
+    let h = &ctx.func.locals[holder.0];
     if dest_depth >= h.decl_depth {
         return;
     }
@@ -1119,7 +888,8 @@ pub(super) fn report_arena_escape(
     }
     let same_line = alloc_span.end > alloc_span.start
         && h.decl_span.end > h.decl_span.start
-        && line_of_offset(source, alloc_span.start) == line_of_offset(source, h.decl_span.start);
+        && line_of_offset(ctx.source, alloc_span.start)
+            == line_of_offset(ctx.source, h.decl_span.start);
     if h.decl_span.end > h.decl_span.start && !same_line {
         err = err.with_secondary(h.decl_span, "arena block starts here");
     }
@@ -1127,10 +897,36 @@ pub(super) fn report_arena_escape(
         err = err.with_check_fix(kind);
     }
     push_unique(
-        errors,
-        reported,
+        ctx.errors,
+        ctx.reported,
         line,
         format!("arena_escape_{}", holder.0),
         err,
     );
+}
+
+fn find_own_closure_captured_local(func: &MirFn, temp_id: MirLocalId) -> Option<(String, Span)> {
+    for bb in &func.blocks {
+        for stmt in &bb.stmts {
+            if let MirStmt::Assign { place, rvalue, .. } = stmt
+                && place.projections.is_empty()
+                && place.base == PlaceBase::Local(temp_id)
+                && let proto_mir::Rvalue::MakeClosure {
+                    is_own: true,
+                    captures,
+                    ..
+                } = rvalue.as_ref()
+            {
+                for cap in captures {
+                    if let PlaceBase::Local(cid) | PlaceBase::Deref(cid) = cap.outer_place.base {
+                        let cloc = &func.locals[cid.0];
+                        if !cloc.is_temp {
+                            return Some((cloc.name.clone(), cap.span));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
 }

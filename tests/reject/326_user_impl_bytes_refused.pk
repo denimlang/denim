@@ -1,5 +1,4 @@
-// spec: TYP-11
-// error-line: 5
+// error-line: 4
 // error-contains: cannot add `impl` methods to built-in type `[]u8`
 
 impl []u8 {

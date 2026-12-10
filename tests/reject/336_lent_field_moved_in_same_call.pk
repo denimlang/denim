@@ -1,0 +1,18 @@
+// error-line: 17
+// error-contains: `o` is moved and also used in this call
+struct Inner {
+    ys: [..]int
+}
+
+struct Outer {
+    inner: Inner
+}
+
+fn both(x: Inner, own o: Outer) -> int {
+    return x.ys.len + o.inner.ys.len
+}
+
+fn main() {
+    o := Outer{inner: Inner{ys: list(1, 2)}}
+    print("{both(o.inner, own o)}")
+}

@@ -202,7 +202,6 @@ fn unsafe_div(a: int, b: int) -> int {
     assert!(ud.iter().all(|e| !e.proved && e.evidence.is_some()));
 }
 
-// spec: CHK-10
 #[test]
 fn int_target_independence_soundness_never_assumes_32bit_for_unknown_int() {
     let src = "\
@@ -412,4 +411,81 @@ fn after_fixed_loop() -> int {
         afl.iter().all(|e| e.proved),
         "expected narrowing to prove post-loop index: {afl:#?}"
     );
+}
+
+#[test]
+fn string_slice_checks_byte_bounds_only() {
+    let src = "\
+fn full_slice(s: string) -> string {
+    return s[..]
+}
+
+fn prefix_slice(s: string, n: int) -> string {
+    assert(n >= 0 && n <= s.len)
+    return s[0..n]
+}
+
+fn suffix_slice(s: string, n: int) -> string {
+    assert(n >= 0 && n <= s.len)
+    return s[n..s.len]
+}
+
+fn literal_mid() -> string {
+    s := \"hello\"
+    return s[1..3]
+}
+";
+    let (_, summary) = prove_src("string_slice_bounds.pk", src);
+
+    for fn_name in ["full_slice", "prefix_slice", "suffix_slice", "literal_mid"] {
+        let checks = checks_in_fn(&summary, fn_name);
+        assert!(
+            checks.iter().all(|e| e.proved),
+            "expected byte-bounds-only slice checks in `{fn_name}` to be proved: {checks:#?}"
+        );
+    }
+}
+
+#[test]
+fn prover_keeps_length_through_u8_view_and_list_in_field() {
+    let src = "\
+struct Bag {
+    items: [..]int
+}
+
+fn first_byte(s: string) -> u8 {
+    assert(s.len > 0)
+    b := []u8(s)
+    return b[0]
+}
+
+fn nth_byte(s: string, i: int) -> u8 {
+    assert(i >= 0 && i < s.len)
+    b := []u8(s)
+    return b[i]
+}
+
+fn lit_bytes() -> u8 {
+    b := []u8(\"hi\")
+    return b[1]
+}
+
+fn field_list() -> int {
+    bag := Bag{ items: list(1, 2, 3) }
+    return bag.items[0] + bag.items[2]
+}
+";
+    let (_, summary) = prove_src("len_facts.pk", src);
+
+    for name in ["first_byte", "nth_byte", "lit_bytes", "field_list"] {
+        let checks = checks_in_fn(&summary, name);
+        let bounds_unproved: Vec<_> = checks
+            .iter()
+            .filter(|e| e.kind == CheckKind::Bounds && !e.proved)
+            .collect();
+        assert!(
+            bounds_unproved.is_empty(),
+            "expected all bounds checks proved in {name}: {checks:#?}"
+        );
+    }
 }

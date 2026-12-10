@@ -1,5 +1,4 @@
-// spec: TYP-09, TYP-10
-// error-line: 8
+// error-line: 7
 // error-contains: a copy of an `Option` holding a view still borrows local `ys`
 use std.mem
 fn f() -> Option[[]int] {

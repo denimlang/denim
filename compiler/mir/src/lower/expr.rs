@@ -1,13 +1,13 @@
 //! Expression lowering into operands, moves, and destination places.
 
 use proto_sema::hir::{
-    ConstValue, HirConst, HirExpr, HirExprKind, HirField, HirFn, HirRule, HirRuleKind,
+    ConstValue, HirConst, HirExpr, HirExprKind, HirField, HirFn, HirMethod, HirRule, HirRuleKind,
 };
 use proto_sema::{BinaryOp, EnumId, IntKind, Span, StructId, Type, UnaryOp};
 
 use crate::ir::{
-    AssertOrigin, CheckFact, CheckKind, IndexContainer, LenContainer, MirLocalId, MirType, Operand,
-    Place, PlaceBase, Rvalue, Terminator,
+    AssertOrigin, CheckFact, CheckKind, IndexContainer, LenContainer, MirLocalId, MirStmt, MirType,
+    Operand, Place, PlaceBase, Rvalue, Terminator,
 };
 
 use super::FnBuilder;
@@ -32,6 +32,16 @@ impl FnBuilder<'_, '_> {
             HirExprKind::Local(_) | HirExprKind::SelfRef => {
                 let p = self.lower_place(expr, hir_fn);
                 self.emit_dirty_struct_checks_for_place(&p, expr.span, hir_fn);
+                self.operand_for_move(p)
+            }
+            HirExprKind::Field {
+                field: HirField::StructField(_),
+                ..
+            } if !self.lower_ty(&expr.ty).is_copy(self.structs, self.enums) => {
+                let p = self.lower_place(expr, hir_fn);
+                if !self.terminated {
+                    self.emit_dirty_struct_checks_for_place(&p, expr.span, hir_fn);
+                }
                 self.operand_for_move(p)
             }
             _ => {
@@ -63,6 +73,15 @@ impl FnBuilder<'_, '_> {
             HirExprKind::Local(_) | HirExprKind::SelfRef | HirExprKind::Global(_) => {
                 let p = self.lower_place(expr, hir_fn);
                 self.emit_dirty_struct_checks_for_place(&p, expr.span, hir_fn);
+                Operand::Copy(p)
+            }
+            _ if super::calls::is_borrowable_place_expr(expr)
+                && !self.lower_ty(&expr.ty).is_copy(self.structs, self.enums) =>
+            {
+                let p = self.lower_place(expr, hir_fn);
+                if !self.terminated {
+                    self.emit_dirty_struct_checks_for_place(&p, expr.span, hir_fn);
+                }
                 Operand::Copy(p)
             }
             _ => {
@@ -131,17 +150,12 @@ impl FnBuilder<'_, '_> {
                 dest,
                 hir_fn,
             ),
-            HirExprKind::Call { callee, args } => {
-                self.lower_direct_call(Some(dest), *callee, args, expr.span, hir_fn);
+            HirExprKind::Call { .. }
+            | HirExprKind::CallIndirect { .. }
+            | HirExprKind::MethodCall { .. }
+            | HirExprKind::StdIntrinsic { .. } => {
+                self.lower_call_like_expr(expr, dest, hir_fn);
             }
-            HirExprKind::CallIndirect { callee, args } => {
-                self.lower_indirect_call(Some(dest), callee, args, expr.span, hir_fn);
-            }
-            HirExprKind::MethodCall {
-                receiver,
-                method,
-                args,
-            } => self.lower_method_call_into(dest, receiver, *method, args, expr.span, hir_fn),
             HirExprKind::ArrayLit(_)
             | HirExprKind::ListLit { .. }
             | HirExprKind::ArrayZero { .. }
@@ -171,11 +185,49 @@ impl FnBuilder<'_, '_> {
             | HirExprKind::StreamWriteFmt { .. }
             | HirExprKind::BuilderWriteFmt { .. }
             | HirExprKind::StringInterp(_) => self.lower_fmt_expr(expr, dest, hir_fn),
-            HirExprKind::StdIntrinsic { kind, args } => {
-                self.lower_std_intrinsic(*kind, args, dest, hir_fn);
-            }
             HirExprKind::Panic { parts } => self.lower_panic_expr(parts, expr.span, hir_fn),
             HirExprKind::Error => {}
+        }
+    }
+
+    fn lower_call_like_expr(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
+        match &expr.kind {
+            HirExprKind::Call { callee, args } => {
+                let opt_dest = (!expr.ty.is_never()).then_some(dest);
+                self.lower_direct_call(opt_dest, *callee, args, expr.span, hir_fn);
+                if expr.ty.is_never() && !self.terminated {
+                    self.terminate(Terminator::Unreachable);
+                }
+            }
+            HirExprKind::CallIndirect { callee, args } => {
+                let opt_dest = (!expr.ty.is_never()).then_some(dest);
+                self.lower_indirect_call(opt_dest, callee, args, expr.span, hir_fn);
+                if expr.ty.is_never() && !self.terminated {
+                    self.terminate(Terminator::Unreachable);
+                }
+            }
+            HirExprKind::MethodCall {
+                receiver,
+                method: HirMethod::User(fid),
+                args,
+            } if expr.ty.is_never() => {
+                self.lower_user_method_stmt(receiver, *fid, args, expr.span, hir_fn);
+                if !self.terminated {
+                    self.terminate(Terminator::Unreachable);
+                }
+            }
+            HirExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+            } => self.lower_method_call_into(dest, receiver, *method, args, expr.span, hir_fn),
+            HirExprKind::StdIntrinsic { kind, args } => {
+                self.lower_std_intrinsic(*kind, args, dest, hir_fn);
+                if expr.ty.is_never() && !self.terminated {
+                    self.terminate(Terminator::Unreachable);
+                }
+            }
+            _ => unreachable!(),
         }
     }
 
@@ -369,28 +421,37 @@ impl FnBuilder<'_, '_> {
         hir_fn: &HirFn,
     ) {
         let span = expr.span;
-        let is_cmp_borrow = matches!(op, BinaryOp::Eq | BinaryOp::NotEq);
-        let lower_side = |b: &mut Self, e: &HirExpr| -> Operand {
-            let ty = b.lower_ty(&e.ty);
-            if is_cmp_borrow
-                && !ty.is_copy(b.structs, b.enums)
-                && super::calls::is_borrowable_place_expr(e)
-            {
-                Operand::Copy(b.lower_place(e, hir_fn))
-            } else {
-                b.lower_expr_operand(e, hir_fn)
-            }
-        };
-        let raw_lhs = lower_side(self, lhs);
+        let raw_lhs = self.lower_expr_operand(lhs, hir_fn);
         if self.terminated {
             return;
         }
+        let mut lhs_loan = None;
         let lhs_op = if expr_may_mutate(rhs) {
-            self.snapshot_operand_if_mutable_place(raw_lhs)
+            if let Operand::Copy(ref place) = raw_lhs
+                && !place.ty.is_copy(self.structs, self.enums)
+            {
+                let loan_kind = if matches!(
+                    op,
+                    BinaryOp::Eq
+                        | BinaryOp::NotEq
+                        | BinaryOp::Lt
+                        | BinaryOp::LtEq
+                        | BinaryOp::Gt
+                        | BinaryOp::GtEq
+                ) {
+                    crate::LoanKind::Comparison
+                } else {
+                    crate::LoanKind::Call
+                };
+                lhs_loan = self.start_temp_call_loan(place.clone(), lhs.span, loan_kind);
+                raw_lhs
+            } else {
+                self.snapshot_operand_if_mutable_place(raw_lhs)
+            }
         } else {
             raw_lhs
         };
-        let rhs_op = lower_side(self, rhs);
+        let rhs_op = self.lower_expr_operand(rhs, hir_fn);
         if self.terminated {
             return;
         }
@@ -428,6 +489,9 @@ impl FnBuilder<'_, '_> {
             }
         } else {
             self.emit_checked_binary(dest, op, lhs_op, rhs_op, operand_ty, span);
+        }
+        if let Some(loan_id) = lhs_loan {
+            self.emit(MirStmt::LoanEnd(loan_id));
         }
     }
 
@@ -658,17 +722,19 @@ impl FnBuilder<'_, '_> {
             || Operand::ConstInt(0, IntKind::Int),
             |s| {
                 let op = self.lower_expr_operand(s, hir_fn);
-                if end.is_some_and(expr_may_mutate) {
-                    self.snapshot_operand_if_mutable_place(op)
-                } else {
-                    op
-                }
+                self.snapshot_operand_if_mutable_place(op)
             },
         );
         if self.terminated {
             return;
         }
-        let end_op = end.map_or_else(|| len_op.clone(), |e| self.lower_expr_operand(e, hir_fn));
+        let end_op = end.map_or_else(
+            || len_op.clone(),
+            |e| {
+                let op = self.lower_expr_operand(e, hir_fn);
+                self.snapshot_operand_if_mutable_place(op)
+            },
+        );
         if self.terminated {
             return;
         }
@@ -828,17 +894,45 @@ impl FnBuilder<'_, '_> {
         dest: Place,
         hir_fn: &HirFn,
     ) {
+        let field_rules: Vec<(String, Option<proto_sema::hir::HirRule>, proto_sema::Type)> =
+            self.hir_mod.enums[enum_id.0].variants[variant_idx]
+                .fields
+                .iter()
+                .map(|f| (f.name.clone(), f.rule.clone(), f.ty.clone()))
+                .collect();
         let mut lowered = Vec::with_capacity(args.len());
         for (i, e) in args.iter().enumerate() {
             let op = self.lower_expr_move(e, hir_fn);
             if self.terminated {
                 return;
             }
-            let op = if args[i + 1..].iter().any(expr_may_mutate) {
+            let has_rule = field_rules.get(i).is_some_and(|(_, r, _)| r.is_some());
+            let op = if has_rule || args[i + 1..].iter().any(expr_may_mutate) {
                 self.snapshot_operand_if_mutable_place(op)
             } else {
                 op
             };
+            if let Some((fname, Some(rule), ty)) = field_rules.get(i) {
+                let mir_ty = self.lower_ty(ty);
+                let msg = self.build_rule_message(fname, op.clone(), &mir_ty, rule, hir_fn);
+                self.emit_rule_check(
+                    op.clone(),
+                    &mir_ty,
+                    rule,
+                    msg,
+                    AssertOrigin::EnumFieldRule {
+                        enum_id,
+                        rule_span: rule.span,
+                    },
+                    false,
+                    false,
+                    e.span,
+                    hir_fn,
+                );
+                if self.terminated {
+                    return;
+                }
+            }
             lowered.push(op);
         }
         self.emit_assign(

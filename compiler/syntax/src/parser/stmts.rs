@@ -232,13 +232,14 @@ impl Parser<'_> {
     fn parse_expr_or_assign_stmt(&mut self) -> Option<Stmt> {
         let lhs = self.parse_expr_checked(true)?;
         if let Some(op) = assign_op_from_token(self.peek_kind()) {
-            self.advance_span();
+            let op_span = self.advance_span();
             let rhs = self.parse_expr_checked(true)?;
             let span = Span::new(lhs.span.start, rhs.span.end);
             Some(Stmt {
                 kind: StmtKind::Assign {
                     target: lhs,
                     op,
+                    op_span,
                     value: rhs,
                 },
                 span,
@@ -479,18 +480,33 @@ impl Parser<'_> {
             self.sync_to_statement_end();
             return None;
         }
-        // Context override: `with Alloc.none { ... }` (`STM-10`, `CAP-05`).
+        // Context override: `with Kind = value { ... }`.
+        if matches!(self.peek_kind(), TokenKind::Ident(_))
+            && matches!(self.peek_kind_at(1), TokenKind::Eq)
+        {
+            return self.parse_with_context_stmt(kw);
+        }
+        // Deprecated context override: `with Alloc.none { ... }`.
         if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "Alloc")
             && matches!(self.peek_kind_at(1), TokenKind::Dot)
             && matches!(self.peek_kind_at(2), TokenKind::Ident(s) if s == "none")
         {
-            return self.parse_with_alloc_none_stmt(kw);
+            return self.parse_with_alloc_none_deprecated(kw);
         }
-        // Context override: `with Kind(value) { ... }` (`STM-10`, `CAP-04`).
-        if matches!(self.peek_kind(), TokenKind::Ident(_))
-            && matches!(self.peek_kind_at(1), TokenKind::LParen)
+        // Deprecated context override: `with Kind(value) { ... }`.
+        if self.looks_like_deprecated_with_cap_parens() {
+            return self.parse_with_context_parens_deprecated(kw);
+        }
+        // Context override missing `=`: `with Alloc arena { ... }` (I2).
+        if self.looks_like_with_cap_without_eq() {
+            return self.parse_with_context_no_eq(kw);
+        }
+        // Bare `with expr { ... }` (e.g. `with arena {` or `with arena.alloc() {`, I1).
+        if !matches!(self.peek_kind(), TokenKind::Mut)
+            && !(matches!(self.peek_kind(), TokenKind::Ident(_))
+                && matches!(self.peek_kind_at(1), TokenKind::ColonEq))
         {
-            return self.parse_with_context_stmt(kw);
+            return self.parse_bare_with_stmt(kw);
         }
         let mutable = self.eat_span(&TokenKind::Mut).is_some();
         let name = self.expect_ident("a loan variable name in `with`")?;
@@ -511,18 +527,52 @@ impl Parser<'_> {
         })
     }
 
+    fn is_cap_kind_token(&self) -> bool {
+        matches!(
+            self.peek_kind(),
+            TokenKind::Ident(s)
+                if matches!(
+                    s.as_str(),
+                    "Fs" | "Net" | "Proc" | "Vars" | "Clock" | "Random" | "Alloc"
+                )
+        )
+    }
+
+    fn looks_like_deprecated_with_cap_parens(&self) -> bool {
+        self.is_cap_kind_token() && matches!(self.peek_kind_at(1), TokenKind::LParen)
+    }
+
+    fn looks_like_with_cap_without_eq(&self) -> bool {
+        self.is_cap_kind_token()
+            && !matches!(
+                self.peek_kind_at(1),
+                TokenKind::Eq
+                    | TokenKind::ColonEq
+                    | TokenKind::Dot
+                    | TokenKind::LParen
+                    | TokenKind::LBrace
+                    | TokenKind::Newline
+                    | TokenKind::Eof
+            )
+    }
+
     #[inline(never)]
-    fn parse_with_context_stmt(&mut self, kw: Span) -> Option<Stmt> {
+    fn parse_with_context_no_eq(&mut self, kw: Span) -> Option<Stmt> {
         let kind = self.expect_ident("a capability kind name after `with`")?;
-        let lparen = self.expect(&TokenKind::LParen, "`(` after capability kind")?;
-        let value = self.parse_expr_checked(true)?;
-        self.expect_closing(
-            &TokenKind::RParen,
-            "`(`",
-            "`)`",
-            lparen,
-            "context value opened here",
-        )?;
+        let value = self.parse_expr_checked(false)?;
+        let header_span = Span::new(kw.start, value.span.end);
+        let val_src = self.slice(value.span).trim();
+        self.push_error(
+            SyntaxError::new(
+                format!("expected `=` after `{}` in `with`", kind.name),
+                value.span,
+            )
+            .with_safe_fix(
+                header_span,
+                format!("with {} = {val_src}", kind.name),
+                "add `=` in `with` capability override",
+            ),
+        );
         let body = self.parse_block()?;
         let span = Span::new(kw.start, body.span.end);
         Some(Stmt {
@@ -537,10 +587,103 @@ impl Parser<'_> {
     }
 
     #[inline(never)]
-    fn parse_with_alloc_none_stmt(&mut self, kw: Span) -> Option<Stmt> {
+    fn parse_bare_with_stmt(&mut self, kw: Span) -> Option<Stmt> {
+        // Parse as `WithContext` with an empty kind so sema can inspect the expression type.
+        let value = self.parse_expr_checked(false)?;
+        if matches!(self.peek_kind(), TokenKind::LBrace) {
+            let body = self.parse_block()?;
+            let span = Span::new(kw.start, body.span.end);
+            return Some(Stmt {
+                kind: StmtKind::WithContext(Box::new(WithContextStmt {
+                    kind: crate::ast::Ident {
+                        name: String::new(),
+                        span: kw,
+                    },
+                    value: Some(value),
+                    body,
+                    span,
+                })),
+                span,
+            });
+        }
+        self.expect(&TokenKind::ColonEq, "`:=` in `with`")?;
+        None
+    }
+
+    #[inline(never)]
+    fn parse_with_context_stmt(&mut self, kw: Span) -> Option<Stmt> {
+        let kind = self.expect_ident("a capability kind name after `with`")?;
+        self.expect(&TokenKind::Eq, "`=` after capability kind")?;
+        let allow_struct_lit = self.looks_like_with_struct_lit();
+        let value = self.parse_expr_checked(allow_struct_lit)?;
+        let body = self.parse_block()?;
+        let span = Span::new(kw.start, body.span.end);
+        Some(Stmt {
+            kind: StmtKind::WithContext(Box::new(WithContextStmt {
+                kind,
+                value: Some(value),
+                body,
+                span,
+            })),
+            span,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_with_context_parens_deprecated(&mut self, kw: Span) -> Option<Stmt> {
+        let kind = self.expect_ident("a capability kind name after `with`")?;
+        let lparen = self.expect(&TokenKind::LParen, "`(` after capability kind")?;
+        let value = self.parse_expr_checked(true)?;
+        let rparen = self.expect_closing(
+            &TokenKind::RParen,
+            "`(`",
+            "`)`",
+            lparen,
+            "context value opened here",
+        )?;
+        let header_span = Span::new(kw.start, rparen.end);
+        let val_src = self.slice(value.span).trim();
+        self.push_error(
+            SyntaxError::new(
+                "a capability block is written `with Kind = value`",
+                header_span,
+            )
+            .with_safe_fix(
+                header_span,
+                format!("with {} = {val_src}", kind.name),
+                "use `=` in `with` capability override",
+            ),
+        );
+        let body = self.parse_block()?;
+        let span = Span::new(kw.start, body.span.end);
+        Some(Stmt {
+            kind: StmtKind::WithContext(Box::new(WithContextStmt {
+                kind,
+                value: Some(value),
+                body,
+                span,
+            })),
+            span,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_with_alloc_none_deprecated(&mut self, kw: Span) -> Option<Stmt> {
         let kind = self.expect_ident("`Alloc`")?;
         self.advance_span(); // `.`
-        self.advance_span(); // `none`
+        let none_sp = self.advance_span(); // `none`
+        let header_span = Span::new(kw.start, none_sp.end);
+        self.push_error(
+            SyntaxError::new(
+                "`with Alloc.none` has been replaced by `with Alloc = mem.none`",
+                header_span,
+            )
+            .with_safe_fix(
+                header_span,
+                "with Alloc = mem.none",
+                "replace `with Alloc.none` with `with Alloc = mem.none`",
+            ),
+        );
         let body = self.parse_block()?;
         let span = Span::new(kw.start, body.span.end);
         Some(Stmt {

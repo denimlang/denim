@@ -1,6 +1,0 @@
-// spec: STM-15
-// error-line: 5
-// error-contains: `return` is not allowed inside `defer`
-fn main() {
-    defer { return }
-}

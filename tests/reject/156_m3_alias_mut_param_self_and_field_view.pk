@@ -1,5 +1,4 @@
-// spec: CHK-08, STM-09
-// error-line: 18
+// error-line: 17
 // error-contains: cannot both read and mutate `s` in the same call
 struct S {
     xs: [..]int

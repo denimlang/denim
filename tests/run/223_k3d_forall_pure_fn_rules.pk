@@ -59,10 +59,10 @@ fn main() {
     count[1] = 2
     offs[1] = 0
     symbol[1] = 42
-    h := Huffman{ count: count, offs: offs, symbol: symbol, n: 2 }
+    h := Huffman{count: count, offs: offs, symbol: symbol, n: 2}
     sym := decode_slot(h, 1, 1)
 
-    nodes := [Node{ parent: -1 }, Node{ parent: 0 }, Node{ parent: 1 }]
+    nodes := [Node{parent: -1}, Node{parent: 0}, Node{parent: 1}]
     p := parent_of(nodes, 2)
     print("{int(sym)} {p}")
 }

@@ -4,7 +4,6 @@ use crate::ast::{BinaryOp, Expr, ExprKind, StmtKind, StringPart, TypeExpr, TypeK
 
 use super::{parse_single_error_rendered, parse_single_expr, parse_stmts};
 
-// spec: EXP-01, EXP-02
 #[test]
 fn enforces_c_operator_precedence_and_allows_repeated_same_bit_ops() {
     // `1 + 2 * 3` => `1 + (2 * 3)`
@@ -97,7 +96,6 @@ fn enforces_c_operator_precedence_and_allows_repeated_same_bit_ops() {
     ));
 }
 
-// spec: EXP-02
 #[test]
 fn rejects_unparenthesized_mixed_bit_operators() {
     for expr in [

@@ -10,12 +10,12 @@ use proto_mir::{CheckKind, MirModule};
 use proto_prove::{CheckReportEntry, ProofSummary};
 use proto_syntax::ast::{Item, SourceFile};
 use proto_syntax::render::{
-    ResolvedFix, byte_pos_to_line_col, format_label_with_line, resolve_diagnostic,
+    ResolvedFix, ResolvedFixKind, byte_pos_to_line_col, format_label_with_line, resolve_diagnostic,
 };
 use proto_syntax::{DiagnosticKind, Span, SyntaxError};
 
 use crate::report;
-use crate::target::LoadedTarget;
+use crate::target::{LoadError, LoadedTarget, NO_PACKAGE_HEADLINE};
 
 struct OutlineItem {
     file: String,
@@ -24,6 +24,7 @@ struct OutlineItem {
     line: usize,
     col: usize,
     end_line: usize,
+    signature: String,
 }
 
 struct JsonLabel {
@@ -63,6 +64,227 @@ pub(crate) fn render_check_json(
     out
 }
 
+struct JsonDiagnostic {
+    severity: &'static str,
+    file: String,
+    line: usize,
+    col: usize,
+    end_line: usize,
+    end_col: usize,
+    message: String,
+    context: Option<String>,
+    labels: Vec<JsonLabel>,
+    fixes: Vec<ResolvedFix>,
+    known: Vec<String>,
+    missing: Option<String>,
+    hint: Option<String>,
+}
+
+impl JsonDiagnostic {
+    fn plain_error(file: &str, line: usize, message: &str, fixes: Vec<ResolvedFix>) -> Self {
+        Self {
+            severity: "error",
+            file: file.to_string(),
+            line,
+            col: 1,
+            end_line: line,
+            end_col: 1,
+            message: message.to_string(),
+            context: None,
+            labels: Vec::new(),
+            fixes,
+            known: Vec::new(),
+            missing: None,
+            hint: None,
+        }
+    }
+
+    fn from_standalone(file: &str, file_src: &str, diag: &SyntaxError) -> Self {
+        let (line, col) = byte_pos_to_line_col(file_src, diag.span.start);
+        let (end_line, end_col) =
+            byte_pos_to_line_col(file_src, diag.span.end.max(diag.span.start));
+        let resolved = resolve_diagnostic(file_src, diag);
+        let labels = resolved
+            .labels
+            .iter()
+            .map(|lbl| {
+                let (l, c) = byte_pos_to_line_col(file_src, lbl.span.start);
+                let (el, ec) = byte_pos_to_line_col(file_src, lbl.span.end.max(lbl.span.start));
+                JsonLabel {
+                    file: file.to_string(),
+                    line: l,
+                    col: c,
+                    end_line: el,
+                    end_col: ec,
+                    text: lbl.text.clone(),
+                }
+            })
+            .collect();
+        Self {
+            severity: "error",
+            file: file.to_string(),
+            line,
+            col,
+            end_line,
+            end_col,
+            message: diag.message.clone(),
+            context: diag.context.clone(),
+            labels,
+            fixes: resolved.fixes,
+            known: resolved.known,
+            missing: resolved.missing,
+            hint: resolved.hint,
+        }
+    }
+
+    fn from_target(target: &LoadedTarget, diag: &SyntaxError) -> Self {
+        let (entry, local) = target.source_map.localize_error_with_entry(diag);
+        let file_src = target.source_map.slice_entry(entry);
+        let (line, col) = byte_pos_to_line_col(file_src, local.span.start);
+        let (end_line, end_col) =
+            byte_pos_to_line_col(file_src, local.span.end.max(local.span.start));
+        let resolved = resolve_diagnostic(file_src, &local);
+        let severity = match local.kind {
+            DiagnosticKind::Hint => "hint",
+            DiagnosticKind::Error | DiagnosticKind::Check => "error",
+        };
+        let labels = collect_json_labels(target, entry, file_src, diag, &resolved.labels);
+        Self {
+            severity,
+            file: entry.name.clone(),
+            line,
+            col,
+            end_line,
+            end_col,
+            message: local.message,
+            context: local.context,
+            labels,
+            fixes: resolved.fixes,
+            known: resolved.known,
+            missing: resolved.missing,
+            hint: resolved.hint,
+        }
+    }
+}
+
+/// Renders one `proto check --json` response for a package-level or load-stage failure so
+/// editors always receive a valid JSON object on stdout with the error inside `diagnostics`.
+pub(crate) fn render_load_error_json(top_file_hint: Option<&str>, err: &LoadError) -> String {
+    let default_file = match err {
+        LoadError::Structured(s) => s.file.as_str(),
+        LoadError::NoPackage { .. } => "package.toml",
+        LoadError::Message { file, .. } | LoadError::FixMessage { file, .. } => {
+            file.as_deref().unwrap_or("package.toml")
+        }
+    };
+    let top_file = top_file_hint.unwrap_or(default_file);
+    let diag = match err {
+        LoadError::Structured(s) => JsonDiagnostic::from_standalone(&s.file, &s.source, &s.diag),
+        LoadError::NoPackage { cmd } => {
+            let fixes = vec![
+                ResolvedFix {
+                    kind: ResolvedFixKind::NoteFix,
+                    file: Some("package.toml".to_string()),
+                    line: 1,
+                    text: Some("proto new <name>".to_string()),
+                },
+                ResolvedFix {
+                    kind: ResolvedFixKind::NoteOr,
+                    file: Some("package.toml".to_string()),
+                    line: 1,
+                    text: Some(format!("proto {cmd} <file.pk>")),
+                },
+            ];
+            JsonDiagnostic::plain_error("package.toml", 1, NO_PACKAGE_HEADLINE, fixes)
+        }
+        LoadError::FixMessage {
+            file,
+            headline,
+            fix,
+        } => {
+            let diag_file = file.as_deref().unwrap_or(top_file);
+            let fixes = vec![ResolvedFix {
+                kind: ResolvedFixKind::NoteFix,
+                file: Some(diag_file.to_string()),
+                line: 1,
+                text: Some(fix.clone()),
+            }];
+            JsonDiagnostic::plain_error(diag_file, 1, headline, fixes)
+        }
+        LoadError::Message { file, msg } => {
+            let diag_file = file.as_deref().unwrap_or(top_file);
+            JsonDiagnostic::plain_error(diag_file, 1, msg, Vec::new())
+        }
+    };
+    render_single_diagnostic_json(top_file, &diag)
+}
+
+/// Renders one `proto check --json` response for a single plain error with an optional fix
+/// (e.g. stale `package.lock` or stdin I/O failure).
+pub(crate) fn render_plain_error_json(
+    top_file: &str,
+    diag_file: &str,
+    line: Option<usize>,
+    message: &str,
+    fix_text: Option<&str>,
+) -> String {
+    let line_no = line.unwrap_or(1);
+    let fixes: Vec<ResolvedFix> = fix_text
+        .map(|t| ResolvedFix {
+            kind: ResolvedFixKind::NoteFix,
+            file: Some(diag_file.to_string()),
+            line: line_no,
+            text: Some(t.to_string()),
+        })
+        .into_iter()
+        .collect();
+    let diag = JsonDiagnostic::plain_error(diag_file, line_no, message, fixes);
+    render_single_diagnostic_json(top_file, &diag)
+}
+
+fn render_single_diagnostic_json(top_file: &str, diag: &JsonDiagnostic) -> String {
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str("  \"version\": 1,\n");
+    out.push_str("  \"file\": ");
+    push_json_str(&mut out, top_file);
+    out.push_str(",\n  \"diagnostics\": [\n");
+    write_json_diagnostic(&mut out, diag);
+    out.push_str("\n  ],\n  \"checks\": [],\n  \"outline\": []\n}\n");
+    out
+}
+
+fn write_json_diagnostic(out: &mut String, diag: &JsonDiagnostic) {
+    out.push_str("    {\n");
+    let _ = writeln!(out, "      \"severity\": \"{}\",", diag.severity);
+    out.push_str("      \"file\": ");
+    push_json_str(out, &diag.file);
+    out.push_str(",\n");
+    let _ = writeln!(out, "      \"line\": {},", diag.line);
+    let _ = writeln!(out, "      \"col\": {},", diag.col);
+    let _ = writeln!(out, "      \"end_line\": {},", diag.end_line);
+    let _ = writeln!(out, "      \"end_col\": {},", diag.end_col);
+    out.push_str("      \"message\": ");
+    push_json_str(out, &diag.message);
+    out.push_str(",\n");
+    out.push_str("      \"context\": ");
+    push_opt_json_str(out, diag.context.as_deref());
+    out.push_str(",\n");
+    write_labels_json(out, &diag.labels);
+    out.push_str(",\n");
+    write_fixes_json(out, &diag.file, &diag.fixes);
+    out.push_str(",\n");
+    out.push_str("      \"known\": ");
+    write_str_array(out, &diag.known);
+    out.push_str(",\n");
+    out.push_str("      \"missing\": ");
+    push_opt_json_str(out, diag.missing.as_deref());
+    out.push_str(",\n");
+    out.push_str("      \"hint\": ");
+    push_opt_json_str(out, diag.hint.as_deref());
+    out.push_str("\n    }");
+}
+
 fn write_diagnostics_json(out: &mut String, target: &LoadedTarget, diagnostics: &[SyntaxError]) {
     let mut sorted: Vec<&SyntaxError> = diagnostics.iter().collect();
     sorted.sort_by_key(|d| (d.span.start, d.span.end));
@@ -76,52 +298,10 @@ fn write_diagnostics_json(out: &mut String, target: &LoadedTarget, diagnostics: 
         if idx > 0 {
             out.push_str(",\n");
         }
-        write_one_diagnostic(out, target, diag);
+        let json_diag = JsonDiagnostic::from_target(target, diag);
+        write_json_diagnostic(out, &json_diag);
     }
     out.push_str("\n  ]");
-}
-
-fn write_one_diagnostic(out: &mut String, target: &LoadedTarget, diag: &SyntaxError) {
-    let (entry, local) = target.source_map.localize_error_with_entry(diag);
-    let file_src = target.source_map.slice_entry(entry);
-    let (line, col) = byte_pos_to_line_col(file_src, local.span.start);
-    let (end_line, end_col) = byte_pos_to_line_col(file_src, local.span.end.max(local.span.start));
-    let resolved = resolve_diagnostic(file_src, &local);
-    let severity = match local.kind {
-        DiagnosticKind::Hint => "hint",
-        DiagnosticKind::Error | DiagnosticKind::Check => "error",
-    };
-    let labels = collect_json_labels(target, entry, file_src, diag, &resolved.labels);
-
-    out.push_str("    {\n");
-    let _ = writeln!(out, "      \"severity\": \"{severity}\",");
-    out.push_str("      \"file\": ");
-    push_json_str(out, &entry.name);
-    out.push_str(",\n");
-    let _ = writeln!(out, "      \"line\": {line},");
-    let _ = writeln!(out, "      \"col\": {col},");
-    let _ = writeln!(out, "      \"end_line\": {end_line},");
-    let _ = writeln!(out, "      \"end_col\": {end_col},");
-    out.push_str("      \"message\": ");
-    push_json_str(out, &local.message);
-    out.push_str(",\n");
-    out.push_str("      \"context\": ");
-    push_opt_json_str(out, local.context.as_deref());
-    out.push_str(",\n");
-
-    write_labels_json(out, &labels);
-    out.push_str(",\n");
-    write_fixes_json(out, &entry.name, &resolved.fixes);
-    out.push_str(",\n");
-    out.push_str("      \"known\": ");
-    write_str_array(out, &resolved.known);
-    out.push_str(",\n");
-    out.push_str("      \"missing\": ");
-    push_opt_json_str(out, resolved.missing.as_deref());
-    out.push_str(",\n");
-    out.push_str("      \"hint\": ");
-    push_opt_json_str(out, resolved.hint.as_deref());
-    out.push_str("\n    }");
 }
 
 fn collect_json_labels(
@@ -261,7 +441,7 @@ fn write_one_check(
         (Vec::new(), None)
     } else {
         let fmt = report::format_entry(mir, entry);
-        let known = report::format_known_facts(&fmt.known);
+        let known = report::format_known_facts(mir, entry, &fmt.known);
         let missing = report::filter_missing_fact(combined, entry, fmt.missing.as_deref());
         (known, missing)
     };
@@ -321,9 +501,11 @@ fn write_outline_json(out: &mut String, target: &LoadedTarget) {
         push_json_str(out, &item.name);
         let _ = write!(
             out,
-            ", \"kind\": \"{}\", \"line\": {}, \"col\": {}, \"end_line\": {}}}",
+            ", \"kind\": \"{}\", \"line\": {}, \"col\": {}, \"end_line\": {}, \"signature\": ",
             item.kind, item.line, item.col, item.end_line
         );
+        push_json_str(out, &item.signature);
+        out.push('}');
     }
     out.push_str("\n  ]");
 }
@@ -332,17 +514,35 @@ fn collect_file_outline(target: &LoadedTarget, file: &SourceFile, out: &mut Vec<
     for item in &file.items {
         match item {
             Item::Use(_) => {}
-            Item::Fn(d) => push_outline(target, d.name.name.clone(), "fn", d.span, out),
-            Item::Struct(d) => push_outline(target, d.name.name.clone(), "struct", d.span, out),
-            Item::Enum(d) => push_outline(target, d.name.name.clone(), "enum", d.span, out),
-            Item::Type(d) => push_outline(target, d.name.name.clone(), "type", d.span, out),
-            Item::Const(d) => push_outline(target, d.name.name.clone(), "const", d.span, out),
-            Item::Global(d) => push_outline(target, d.name.name.clone(), "global", d.span, out),
-            Item::Test(d) => push_outline(target, d.name.clone(), "test", d.span, out),
+            Item::Fn(d) => push_outline(
+                target,
+                d.name.name.clone(),
+                "fn",
+                d.span,
+                Some(d.body.span.start),
+                out,
+            ),
+            Item::Struct(d) => {
+                push_outline(target, d.name.name.clone(), "struct", d.span, None, out);
+            }
+            Item::Enum(d) => push_outline(target, d.name.name.clone(), "enum", d.span, None, out),
+            Item::Type(d) => push_outline(target, d.name.name.clone(), "type", d.span, None, out),
+            Item::Const(d) => push_outline(target, d.name.name.clone(), "const", d.span, None, out),
+            Item::Global(d) => {
+                push_outline(target, d.name.name.clone(), "global", d.span, None, out);
+            }
+            Item::Test(d) => push_outline(
+                target,
+                d.name.clone(),
+                "test",
+                d.span,
+                Some(d.body.span.start),
+                out,
+            ),
             Item::Impl(imp) => {
                 for m in &imp.methods {
                     let name = format!("{}.{}", imp.target.name, m.name.name);
-                    push_outline(target, name, "method", m.span, out);
+                    push_outline(target, name, "method", m.span, Some(m.body.span.start), out);
                 }
             }
         }
@@ -354,6 +554,7 @@ fn push_outline(
     name: String,
     kind: &'static str,
     span: Span,
+    sig_end_abs: Option<usize>,
     out: &mut Vec<OutlineItem>,
 ) {
     let file_entry = target.source_map.file_for_offset(span.start);
@@ -369,6 +570,21 @@ fn push_outline(
     if end > start && file_src.as_bytes().get(end - 1) == Some(&b'\n') {
         end -= 1;
     }
+    let sig_end = match sig_end_abs {
+        Some(abs_end) => abs_end
+            .saturating_sub(file_entry.start)
+            .clamp(start, end.max(start)),
+        None => {
+            if matches!(kind, "struct" | "enum") {
+                file_src[start..end.max(start)]
+                    .find('{')
+                    .map_or(end.max(start), |rel| start + rel)
+            } else {
+                end.max(start)
+            }
+        }
+    };
+    let signature = normalize_outline_signature(&file_src[start..sig_end]);
     let (line, col) = byte_pos_to_line_col(file_src, start);
     let (end_line, _) = byte_pos_to_line_col(file_src, end.max(start));
     out.push(OutlineItem {
@@ -378,7 +594,52 @@ fn push_outline(
         line,
         col,
         end_line,
+        signature,
     });
+}
+
+fn normalize_outline_signature(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if in_str {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            if pending_space && !out.is_empty() {
+                out.push(' ');
+            }
+            pending_space = false;
+            in_str = true;
+            out.push(ch);
+            continue;
+        }
+        if ch.is_whitespace() {
+            pending_space = true;
+            continue;
+        }
+        if pending_space
+            && !out.is_empty()
+            && !matches!(ch, ')' | ',' | ']')
+            && !out.ends_with('(')
+            && !out.ends_with('[')
+        {
+            out.push(' ');
+        }
+        pending_space = false;
+        out.push(ch);
+    }
+    out.trim().to_string()
 }
 
 fn write_str_array(out: &mut String, items: &[String]) {
@@ -399,7 +660,7 @@ fn push_opt_json_str(out: &mut String, value: Option<&str>) {
     }
 }
 
-fn push_json_str(out: &mut String, s: &str) {
+pub(crate) fn push_json_str(out: &mut String, s: &str) {
     out.push('"');
     for ch in s.chars() {
         match ch {

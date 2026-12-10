@@ -23,6 +23,7 @@ use crate::target::LoadedTarget;
 pub(crate) const TRAP_FRAMES_ENV: &str = "PROTO_TRAP_FRAMES";
 
 const TRAP_FRAMES_PREFIX: &str = "proto-trap-frames: ";
+const TRAP_CHECK_PREFIX: &str = "proto-trap-check: ";
 
 struct RawFrame {
     c_symbol: String,
@@ -57,9 +58,12 @@ pub(crate) fn format_trap_stderr(
 ) -> String {
     let mut visible_lines: Vec<&str> = Vec::new();
     let mut frames_line: Option<&str> = None;
+    let mut trap_check_id: Option<usize> = None;
     for line in raw_stderr.lines() {
         if let Some(rest) = line.strip_prefix(TRAP_FRAMES_PREFIX) {
             frames_line = Some(rest.trim());
+        } else if let Some(rest) = line.strip_prefix(TRAP_CHECK_PREFIX) {
+            trap_check_id = rest.trim().parse::<usize>().ok().filter(|&id| id > 0);
         } else {
             visible_lines.push(line);
         }
@@ -109,6 +113,7 @@ pub(crate) fn format_trap_stderr(
             trap_file,
             trap_line,
             trap_msg,
+            trap_check_id,
             pkg_label.as_deref(),
         );
     }
@@ -477,20 +482,17 @@ fn append_known_missing(
     trap_file: &str,
     trap_line: u32,
     trap_msg: &str,
+    trap_check_id: Option<usize>,
     dep_pkg_label: Option<&str>,
 ) {
-    let Some(entry) = find_trapping_entry(proved, trap_file, trap_line, trap_msg) else {
+    let exact = trap_check_id.and_then(|id| proved.summary.entries.get(id - 1));
+    let Some(entry) = exact.or_else(|| find_trapping_entry(proved, trap_file, trap_line, trap_msg))
+    else {
         return;
     };
     let rep = report::format_entry(&proved.mir, entry);
-    let fn_span = proved.mir.functions[entry.fn_id.0].span;
-    for kf in &rep.known {
-        if let Some(raw_line) = kf.line {
-            let (_, local_line) = proved.mir.resolve_loc(entry.span, raw_line, fn_span);
-            out.push_str(&format!("  known    {} (line {local_line})\n", kf.text));
-        } else {
-            out.push_str(&format!("  known    {}\n", kf.text));
-        }
+    for known in report::format_known_facts(&proved.mir, entry, &rep.known) {
+        out.push_str(&format!("  known    {known}\n"));
     }
     if let Some(missing) = rep.missing {
         if let Some(pkg_label) = dep_pkg_label {

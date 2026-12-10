@@ -1,8 +1,7 @@
-// spec: EXP-14, STM-01
-// error-line: 11
+// error-line: 10
 // error-contains: `n` is fixed and cannot be changed
-// error-contains: declared without `mut` on line 10
-// error-contains: fix 10 │ mut n := 3
+// error-contains: declared without `mut` on line 9
+// error-contains: fix 9 │ mut n := 3
 fn run(f: mut fn()) {
     f()
 }

@@ -1,5 +1,4 @@
-// spec: TYP-25
-// error-line: 5
+// error-line: 4
 // error-contains: cannot add `impl` methods to external type `io.Stream`
 use std.io
 impl io.Stream {

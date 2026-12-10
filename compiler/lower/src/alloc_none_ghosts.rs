@@ -1,7 +1,7 @@
-//! Post-prove check for allocating ghosts inside `with Alloc.none` (`CNT-05`).
+//! Post-prove check for allocating ghosts inside `with Alloc.none`.
 //!
 //! Lives outside the trusted core (`check/`, `prove/`, `lower/ghosts.rs`): at runtime
-//! `with Alloc.none` installs a refusing allocator as the safety backstop (`CAP-05`).
+//! `with Alloc.none` installs a refusing allocator as the safety backstop.
 
 use std::collections::{HashMap, HashSet};
 
@@ -167,7 +167,7 @@ fn report_ghost_alloc(
     let loc = &f.locals[gid.0];
     let err = SyntaxError::new(
         format!(
-            "ghost `{}` allocates inside `with Alloc.none` because its assertion is not proved",
+            "ghost `{}` allocates inside `with Alloc = mem.none` because its assertion is not proved",
             loc.name
         ),
         loc.decl_span,

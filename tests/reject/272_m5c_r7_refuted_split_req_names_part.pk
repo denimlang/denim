@@ -1,5 +1,4 @@
-// spec: CNT-04, CNT-10
-// error-line: 10
+// error-line: 9
 // error-contains: call violates requirement of `get`: `i < xs.len`
 pub fn get(xs: []int, i: int) -> int {
     assert(i >= 0 && i < xs.len)

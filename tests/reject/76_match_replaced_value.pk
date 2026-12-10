@@ -1,5 +1,4 @@
-// spec: EXP-13
-// error-line: 6
+// error-line: 5
 // error-contains: `match` was replaced by `switch`
 // error-contains: switch
 fn f(r: Result[int, string]) -> int {

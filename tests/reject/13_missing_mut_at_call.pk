@@ -1,5 +1,4 @@
-// spec: EXP-09
-// error-line: 10
+// error-line: 9
 // error-contains: so mark it `mut` here
 fn inc(mut x: int) {
     x += 1

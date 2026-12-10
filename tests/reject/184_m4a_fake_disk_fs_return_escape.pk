@@ -1,9 +1,8 @@
-// spec: TYP-09
-// error-line: 8
-// error-contains: cannot return a view borrowing local `disk`
-use std.fake
+// error-line: 7
+// error-contains: borrows `disk`, which is freed when `bad` returns
+use std.sim
 fn bad() -> Fs {
-    mut disk := fake.Disk.new()
+    mut disk := sim.Disk.new()
     disk.add("a.txt", "hi")
     return disk.fs()
 }

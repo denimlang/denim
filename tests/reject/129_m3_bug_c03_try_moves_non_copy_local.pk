@@ -1,5 +1,4 @@
-// spec: TYP-18
-// error-line: 7
+// error-line: 6
 // error-contains: use of moved value `opt`
 fn test_try() -> Option[int] {
     opt := Some(ref 42)

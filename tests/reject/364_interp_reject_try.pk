@@ -1,0 +1,17 @@
+// error-line: 12
+// error-contains: `?` is not allowed inside string interpolation `{}`
+enum E {
+    Bad
+}
+
+fn get() -> Result[int, E] {
+    return Ok(1)
+}
+
+fn show() -> Result[string, E] {
+    return Ok("val={get()?}")
+}
+
+fn main() {
+    _ := show()
+}

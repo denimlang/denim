@@ -1,5 +1,4 @@
-// spec: TYP-19, CNT-02, CHK-09
-// trap: 188_m5c_l4_trap_ruled_distinct_op.pk:7
+// trap: 188_m5c_l4_trap_ruled_distinct_op.pk:6
 // trap-contains: rule failed: Port in 1..=65535
 type Port = distinct u16 in 1..=65535
 

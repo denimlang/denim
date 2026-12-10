@@ -1,4 +1,3 @@
-// spec: TYP-18
 // expect: bound=10,20 wildcard_ok=true
 fn make_ok_some() -> Result[Option[[..]int], int] {
     mut xs := [..]int{}

@@ -1,5 +1,4 @@
-// spec: CHK-04, CHK-11, EXP-14
-// trap: adv_c1_trap_mut_closure_invalidates_bounds.pk:13
+// trap: adv_c1_trap_mut_closure_invalidates_bounds.pk:12
 // trap-contains: is out of bounds for length
 fn test_fn(some_fn: mut fn()) {
     some_fn()

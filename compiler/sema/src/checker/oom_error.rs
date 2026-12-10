@@ -1,4 +1,4 @@
-//! Static `[checks] oom = "error"` pass (`CAP-05`, `CNT-12`, outside the trusted core).
+//! Static `[checks] oom = "error"` pass (outside the trusted core).
 //!
 //! Infers per function whether it may stop on out-of-memory (a stopping allocation in its
 //! body or in a function it calls; `try_` forms and `Result`-folding std calls do not count)

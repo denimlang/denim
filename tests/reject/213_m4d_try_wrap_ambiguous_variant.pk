@@ -1,5 +1,4 @@
-// spec: EXP-10
-// error-line: 14
+// error-line: 13
 // error-contains: `?` is ambiguous
 enum E1 { Bad }
 enum AppErr {

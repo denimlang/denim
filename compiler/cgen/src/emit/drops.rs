@@ -499,13 +499,13 @@ impl Emitter<'_> {
                         rhs: CExpr::BoolLit(false),
                     });
                 }
-                (Some("std_fake"), "Disk") => {
+                (Some("std_sim"), "Disk") => {
                     self.mark_cap_context_needed();
                     self.std_helpers
-                        .insert(crate::c_ast::StdRuntimeHelper::FakeDiskDrop);
+                        .insert(crate::c_ast::StdRuntimeHelper::SimDiskDrop);
                     let h_f = field_access_ptr(p_id, "f_handle");
                     body.push(CStmt::Expr(CExpr::Call {
-                        callee: "proto_rt_fake_disk_drop".to_string(),
+                        callee: "proto_rt_sim_disk_drop".to_string(),
                         args: vec![h_f.clone()],
                     }));
                     body.push(CStmt::Assign {

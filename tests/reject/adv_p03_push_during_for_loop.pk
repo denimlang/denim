@@ -1,5 +1,4 @@
-// spec: STM-05, TYP-09
-// error-line: 7
+// error-line: 6
 // error-contains: cannot mutate `xs` while it is borrowed by `x`
 fn main() {
     mut xs := [..]int{}

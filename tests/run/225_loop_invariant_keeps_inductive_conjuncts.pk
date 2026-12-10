@@ -1,4 +1,4 @@
-// Loop invariant drops only non-inductive conjuncts and keeps inductive ones (CNT-09).
+// Loop invariant drops only non-inductive conjuncts and keeps inductive ones.
 // expect: 2 1
 
 fn walk(xs: []u8, mut extra: int) -> int {

@@ -1,6 +1,5 @@
-// spec: CHK-01
-// trap: 57_trap_signed_mul_overflow.pk:5
-// trap-contains: overflows 
+// trap: 57_trap_signed_mul_overflow.pk:4
+// trap-contains: overflows
 fn mul_i32(a: i32, b: i32) -> i32 {
     return a * b
 }

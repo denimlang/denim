@@ -21,6 +21,7 @@ struct FieldFact {
     upper_diffs: Vec<(Sym, i128)>,
     lower_diffs: Vec<(Sym, i128)>,
     len_iv: Option<Interval>,
+    len_eq: Option<Sym>,
 }
 
 impl FieldFact {
@@ -33,10 +34,11 @@ impl FieldFact {
         }
     }
 
-    fn len(path: Vec<usize>, iv: Interval) -> Self {
+    fn len(path: Vec<usize>, iv: Interval, len_eq: Option<Sym>) -> Self {
         Self {
             path,
             len_iv: Some(iv),
+            len_eq,
             ..Self::default()
         }
     }
@@ -125,7 +127,7 @@ fn collect_copied_subfields(
         path.extend_from_slice(&pk.fields[src_pk.fields.len()..]);
         match sym {
             Sym::Place(_) => out.push(FieldFact::int(path, *iv, Some((sym.clone(), 0)))),
-            Sym::Len(_) => out.push(FieldFact::len(path, *iv)),
+            Sym::Len(_) => out.push(FieldFact::len(path, *iv, Some(sym.clone()))),
             Sym::Tag(_) | Sym::Payload { .. } | Sym::EntryParam { .. } | Sym::CallPre { .. } => {}
         }
     }
@@ -262,7 +264,7 @@ fn record_variant_len_field(ctx: &mut VariantBuildCtx<'_>, field_idx: usize, op:
     };
     let mut ok = true;
     match op {
-        Operand::Copy(p) => {
+        Operand::Copy(p) | Operand::Move(p) => {
             if let Some(src_pk) = PlaceKey::from_place(p) {
                 let src_len = Sym::Len(src_pk.clone());
                 let iv = ctx.core.interval_of(&src_len, ctx.env);
@@ -298,7 +300,7 @@ fn record_variant_len_field(ctx: &mut VariantBuildCtx<'_>, field_idx: usize, op:
 }
 
 fn record_variant_struct_field(ctx: &mut VariantBuildCtx<'_>, field_idx: usize, op: &Operand) {
-    let Operand::Copy(p) = op else {
+    let (Operand::Copy(p) | Operand::Move(p)) = op else {
         return;
     };
     let Some(src_pk) = PlaceKey::from_place(p) else {
@@ -352,10 +354,10 @@ fn compute_post_aggregate(
     env: &FnEnv<'_>,
 ) -> PostAggregate {
     match rvalue {
-        Rvalue::ArrayToView { len, .. } => {
+        Rvalue::ArrayToView { len, .. } | Rvalue::ArrayZero { len, .. } => {
             PostAggregate::LenExact(i128::try_from(*len).unwrap_or(0))
         }
-        Rvalue::ListLit { elems, .. } => {
+        Rvalue::ArrayLit { elems, .. } | Rvalue::ListLit { elems, .. } => {
             PostAggregate::LenExact(i128::try_from(elems.len()).unwrap_or(0))
         }
         Rvalue::ListZero { .. } => PostAggregate::LenExact(0),
@@ -379,7 +381,10 @@ fn compute_post_aggregate(
                 PostAggregate::None
             }
         }
-        Rvalue::Use(Operand::Copy(src_place))
+        Rvalue::Use(Operand::Copy(src_place) | Operand::Move(src_place))
+        | Rvalue::ListToView {
+            place: src_place, ..
+        }
         | Rvalue::ListClone {
             place: src_place, ..
         }
@@ -392,37 +397,50 @@ fn compute_post_aggregate(
         Rvalue::StructLit { struct_id, fields } => {
             compute_struct_lit_post(core, *struct_id, fields, env)
         }
-        Rvalue::OptionNone => build_tag_post(
-            core,
-            dest_pk,
-            &place.ty,
-            PayloadVariant::OptionNone,
-            &[],
-            env,
+        Rvalue::OptionNone
+        | Rvalue::OptionSome(_)
+        | Rvalue::ResultOk(_)
+        | Rvalue::ResultErr(_)
+        | Rvalue::EnumLit { .. } => compute_tagged_post(core, dest_pk, &place.ty, rvalue, env),
+        Rvalue::ReadPayload {
+            place: src_place,
+            kind,
+            field_idx,
+            ..
+        } => compute_read_payload_aggregate_post(
+            variants, dest_pk, &place.ty, src_place, *kind, *field_idx, env,
         ),
+        _ => PostAggregate::None,
+    }
+}
+
+fn compute_tagged_post(
+    core: &CoreState,
+    dest_pk: &PlaceKey,
+    dest_ty: &MirType,
+    rvalue: &Rvalue,
+    env: &FnEnv<'_>,
+) -> PostAggregate {
+    match rvalue {
+        Rvalue::OptionNone => {
+            build_tag_post(core, dest_pk, dest_ty, PayloadVariant::OptionNone, &[], env)
+        }
         Rvalue::OptionSome(op) => build_tag_post(
             core,
             dest_pk,
-            &place.ty,
+            dest_ty,
             PayloadVariant::OptionSome,
             &[op],
             env,
         ),
         Rvalue::ResultOk(opt_op) => {
             let ops: Vec<&Operand> = opt_op.iter().collect();
-            build_tag_post(
-                core,
-                dest_pk,
-                &place.ty,
-                PayloadVariant::ResultOk,
-                &ops,
-                env,
-            )
+            build_tag_post(core, dest_pk, dest_ty, PayloadVariant::ResultOk, &ops, env)
         }
         Rvalue::ResultErr(op) => build_tag_post(
             core,
             dest_pk,
-            &place.ty,
+            dest_ty,
             PayloadVariant::ResultErr,
             &[op],
             env,
@@ -437,16 +455,8 @@ fn compute_post_aggregate(
                 enum_id: enum_id.0,
                 variant_idx: *variant_idx,
             };
-            build_tag_post(core, dest_pk, &place.ty, v, &ops, env)
+            build_tag_post(core, dest_pk, dest_ty, v, &ops, env)
         }
-        Rvalue::ReadPayload {
-            place: src_place,
-            kind,
-            field_idx,
-            ..
-        } => compute_read_payload_aggregate_post(
-            variants, dest_pk, &place.ty, src_place, *kind, *field_idx, env,
-        ),
         _ => PostAggregate::None,
     }
 }
@@ -521,7 +531,7 @@ fn compute_copy_aggregate_post(
         return PostAggregate::None;
     }
     match place.ty {
-        MirType::View { .. } | MirType::String => {
+        MirType::View { .. } | MirType::String | MirType::List { .. } => {
             let src_len = Sym::Len(src_pk);
             let iv = core.interval_of(&src_len, env);
             PostAggregate::LenFrom {
@@ -531,6 +541,7 @@ fn compute_copy_aggregate_post(
                 lower_diffs: Vec::new(),
             }
         }
+        MirType::Array { len, .. } => PostAggregate::LenExact(i128::try_from(len).unwrap_or(0)),
         MirType::Enum(_) | MirType::Option(_) | MirType::Result { .. } => {
             let src_tag = Sym::Tag(src_pk.clone());
             let iv = core.interval_of(&src_tag, env);
@@ -558,7 +569,7 @@ fn compute_struct_lit_post(
     let mut provided = HashSet::new();
     for (fidx, op) in fields {
         provided.insert(*fidx);
-        if let Operand::Copy(p) = op
+        if let Operand::Copy(p) | Operand::Move(p) = op
             && matches!(p.ty, MirType::Struct(_))
             && let Some(src_pk) = PlaceKey::from_place(p)
         {
@@ -568,12 +579,35 @@ fn compute_struct_lit_post(
         let v = eval_operand(core, op, env);
         let int_iv = v.int_kind.map(|_| v.iv);
         let eq = v.sym.map(|s| (s, 0));
-        let len_iv = match op {
-            Operand::Copy(p) if matches!(p.ty, MirType::View { .. } | MirType::String) => {
-                PlaceKey::from_place(p).map(|pk| core.interval_of(&Sym::Len(pk), env))
+        let (len_iv, len_eq) = match op {
+            Operand::Copy(p) | Operand::Move(p)
+                if matches!(
+                    p.ty,
+                    MirType::View { .. } | MirType::String | MirType::List { .. }
+                ) =>
+            {
+                if let Some(pk) = PlaceKey::from_place(p) {
+                    let sym = Sym::Len(pk);
+                    (Some(core.interval_of(&sym, env)), Some(sym))
+                } else {
+                    (None, None)
+                }
             }
-            Operand::ConstString(s) => Some(Interval::exact(i128::try_from(s.len()).unwrap_or(0))),
-            _ => None,
+            Operand::Copy(p) | Operand::Move(p) => {
+                if let MirType::Array { len, .. } = p.ty {
+                    (
+                        Some(Interval::exact(i128::try_from(len).unwrap_or(0))),
+                        None,
+                    )
+                } else {
+                    (None, None)
+                }
+            }
+            Operand::ConstString(s) => (
+                Some(Interval::exact(i128::try_from(s.len()).unwrap_or(0))),
+                None,
+            ),
+            _ => (None, None),
         };
         field_facts.push(FieldFact {
             path: vec![*fidx],
@@ -582,9 +616,10 @@ fn compute_struct_lit_post(
             upper_diffs: Vec::new(),
             lower_diffs: Vec::new(),
             len_iv,
+            len_eq,
         });
     }
-    // Record exact zero-initialization facts for omitted scalar/view/string fields.
+    // Record exact zero-initialization facts for omitted scalar/view/string/list fields.
     if let Some(sdef) = env.module.structs.get(struct_id.0) {
         for (fidx, fdef) in sdef.fields.iter().enumerate() {
             if provided.contains(&fidx) {
@@ -594,8 +629,8 @@ fn compute_struct_lit_post(
                 MirType::Int(_) => {
                     field_facts.push(FieldFact::int(vec![fidx], Interval::exact(0), None))
                 }
-                MirType::View { .. } | MirType::String => {
-                    field_facts.push(FieldFact::len(vec![fidx], Interval::exact(0)));
+                MirType::View { .. } | MirType::String | MirType::List { .. } => {
+                    field_facts.push(FieldFact::len(vec![fidx], Interval::exact(0), None));
                 }
                 _ => {}
             }
@@ -694,9 +729,12 @@ fn compute_read_payload_aggregate_post(
                                 upper_diffs,
                                 lower_diffs,
                                 len_iv: None,
+                                len_eq: None,
                             });
                         }
-                        SymLeaf::Len => field_facts.push(FieldFact::len(subfields.clone(), iv)),
+                        SymLeaf::Len => {
+                            field_facts.push(FieldFact::len(subfields.clone(), iv, None))
+                        }
                         SymLeaf::Tag => {}
                     }
                 }
@@ -792,7 +830,15 @@ fn apply_post_aggregate(
                     }
                 }
                 if ok && let Some(liv) = ff.len_iv {
-                    ok &= core.tighten_interval(&Sym::Len(fpk), liv, env);
+                    let lsym = Sym::Len(fpk);
+                    ok &= core.tighten_interval(&lsym, liv, env);
+                    if ok
+                        && let Some(src) = ff.len_eq
+                        && src != lsym
+                        && !src.place_key().is_some_and(|pk| pk.overlaps_write(dest_pk))
+                    {
+                        ok &= core.add_eq_offset(lsym, src, 0, env);
+                    }
                 }
             }
         }

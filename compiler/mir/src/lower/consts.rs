@@ -97,7 +97,13 @@ fn eval_const_int_binary(op: BinaryOp, a: i128, b: i128, k: IntKind) -> Option<i
         BinaryOp::Sub => a.checked_sub(b),
         BinaryOp::Mul => a.checked_mul(b),
         BinaryOp::Div if b != 0 => a.checked_div(b),
-        BinaryOp::Rem if b != 0 => a.checked_rem(b),
+        BinaryOp::Rem if b != 0 => {
+            if b == -1 {
+                Some(0)
+            } else {
+                a.checked_rem(b)
+            }
+        }
         BinaryOp::BitAnd => Some(a & b),
         BinaryOp::BitOr => Some(a | b),
         BinaryOp::BitXor => Some(a ^ b),

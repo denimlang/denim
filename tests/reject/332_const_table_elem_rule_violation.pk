@@ -1,6 +1,5 @@
-// spec: CNT-02
 // error-contains: does not satisfy `ExtraBits`
-// error-line: 6
+// error-line: 5
 type ExtraBits = u8 in 0..=16
 
 const BAD_EXTRA: [2]ExtraBits = [0, 99]

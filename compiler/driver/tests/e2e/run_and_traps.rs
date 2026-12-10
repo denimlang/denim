@@ -12,8 +12,7 @@ fn proto_run_builds_and_runs_m1_sum_program() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("proto-driver-e2e-{}", std::process::id()));
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = temp_dir("driver-e2e");
     let src_path = dir.join("sum.pk");
     let src = "\
 fn main() {
@@ -32,8 +31,6 @@ fn main() {
         .output()
         .expect("invoke proto run");
 
-    let _ = fs::remove_dir_all(&dir);
-
     assert!(
         output.status.success(),
         "proto run failed:\nstdout: {}\nstderr: {}",
@@ -43,36 +40,33 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "sum is 45\n");
 }
 
-// spec: CAP-07, CAP-04, STM-10
 #[test]
 fn m4a_main_int_exit_code_and_with_restore_and_os_var() {
     if !clang_available() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("proto-m4a-int-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = temp_dir("m4a-int");
 
     let src_path = dir.join("ctx.pk");
     let src = "\
 use std.fs
 use std.io
 use std.os
-use std.fake
+use std.sim
 
 fn read_early(inner: Fs) -> Result[string, fs.Error] {
-    with Fs(inner) {
+    with Fs = inner {
         return Ok(fs.read(\"a.txt\")?)
     }
 }
 
 fn main() -> int {
-    mut outer := fake.Disk.new()
+    mut outer := sim.Disk.new()
     outer.add(\"a.txt\", \"outer\")
-    mut inner := fake.Disk.new()
+    mut inner := sim.Disk.new()
     inner.add(\"a.txt\", \"inner\")
-    with Fs(outer.fs()) {
+    with Fs = outer.fs() {
         r1 := read_early(inner.fs()) or \"bad\"
         r2 := fs.read(\"a.txt\") or \"bad\"
         v := os.var(\"PROTO_M4A_TEST_VAR\") or \"none\"
@@ -107,7 +101,6 @@ fn main() -> int {
         .env_remove("PROTO_M4A_MISSING_VAR")
         .output()
         .expect("run binary");
-    let _ = fs::remove_dir_all(&dir);
 
     assert_eq!(run.status.code(), Some(7));
     assert_eq!(
@@ -117,28 +110,25 @@ fn main() -> int {
     assert_eq!(String::from_utf8_lossy(&run.stderr), "err-ok\n");
 }
 
-// spec: CAP-07
 #[test]
 fn m4a_stdout_flushed_before_stderr_when_piped() {
     if !clang_available() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("proto-m4a-flush-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = temp_dir("m4a-flush");
 
     // 1. print then io.stderr().write, then main Err: piped together via `2>&1`.
     let src1 = "\
 use std.fs
 use std.io
-use std.fake
+use std.sim
 fn main() -> Result[void, fs.Error] {
     print(\"first\")
     _ := io.stderr().write(\"second\\n\")
     print(\"third\")
-    disk := fake.Disk.new()
-    with Fs(disk.fs()) {
+    disk := sim.Disk.new()
+    with Fs = disk.fs() {
         _ := fs.read(\"missing.txt\")?
     }
     return Ok()
@@ -164,7 +154,7 @@ fn main() -> Result[void, fs.Error] {
     assert_eq!(combined1.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&combined1.stdout),
-        "first\nsecond\nthird\nerror: fs.Error.NotFound\n"
+        "first\nsecond\nthird\nerror: fs.Error.NotFound(path: \"missing.txt\")\n"
     );
 
     // 2. print then panic trap: piped together via `2>&1`.
@@ -191,14 +181,12 @@ fn main() {
         .args(["-c", &format!("\"{}\" 2>&1", b2.display())])
         .output()
         .expect("run combined 2");
-    assert_eq!(combined2.status.code(), Some(1));
+    assert_eq!(combined2.status.code(), Some(70));
     let out2 = String::from_utf8_lossy(&combined2.stdout);
     assert!(
         out2.starts_with("before-trap\n") && out2.contains("trap: boom\n"),
         "expected stdout before trap stderr:\n{out2}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -260,7 +248,6 @@ fn proto_run_reports_signal_crash_and_exits_128_plus_sig() {
     );
 }
 
-// spec: CHK-09, CNT-02, CNT-06
 #[test]
 fn g2_failed_rule_traps_show_all_referenced_values_under_sanitizers() {
     let dir = temp_dir("g2-rule-values");
@@ -269,8 +256,8 @@ fn g2_failed_rule_traps_show_all_referenced_values_under_sanitizers() {
     let corpus_src = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/run/185_m5c_g2_trap_rule_both_values.pk");
     let (_, run1, san1) = build_emit_and_run_san(&corpus_src, &dir, "g2_param_cmp");
-    assert_eq!(run1.status.code(), Some(1));
-    assert_eq!(san1.status.code(), Some(1));
+    assert_eq!(run1.status.code(), Some(70));
+    assert_eq!(san1.status.code(), Some(70));
     assert!(
         String::from_utf8_lossy(&san1.stderr).contains("rule failed: hi >= lo (hi = 0, lo = 10)"),
         "expected both param values in trap:\n{}",
@@ -296,7 +283,7 @@ fn main() {
     )
     .expect("write g2_param_range.pk");
     let (_, _, san2) = build_emit_and_run_san(&range_src, &dir, "g2_param_range");
-    assert_eq!(san2.status.code(), Some(1));
+    assert_eq!(san2.status.code(), Some(70));
     assert!(
         String::from_utf8_lossy(&san2.stderr)
             .contains("rule failed: x in lo..=hi (x = 5, lo = 10, hi = 20)"),
@@ -327,7 +314,7 @@ fn main() {
     )
     .expect("write g2_struct_field.pk");
     let (_, _, san3) = build_emit_and_run_san(&struct_src, &dir, "g2_struct_field");
-    assert_eq!(san3.status.code(), Some(1));
+    assert_eq!(san3.status.code(), Some(70));
     assert!(
         String::from_utf8_lossy(&san3.stderr)
             .contains("rule failed: pos <= items.len (pos = 5, items.len = 2)"),
@@ -354,25 +341,22 @@ fn main() {
     )
     .expect("write g2_ret_range.pk");
     let (_, _, san4) = build_emit_and_run_san(&ret_src, &dir, "g2_ret_range");
-    assert_eq!(san4.status.code(), Some(1));
+    assert_eq!(san4.status.code(), Some(70));
     assert!(
         String::from_utf8_lossy(&san4.stderr)
             .contains("rule failed: result in lo..=hi (result = 99, lo = 0, hi = 10)"),
         "expected return rule values in trap:\n{}",
         String::from_utf8_lossy(&san4.stderr)
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CHK-04
 #[test]
 fn trap_dependency_package_three_frames_mark_and_known_missing() {
     let dir = temp_dir("trap_dep_stack");
     let dep_dir = dir.join("dep");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&dep_dir).expect("mkdir dep");
-    fs::create_dir_all(&app_dir).expect("mkdir app");
+    fs::create_dir_all(dep_dir.join("src")).expect("mkdir dep/src");
+    fs::create_dir_all(app_dir.join("src")).expect("mkdir app/src");
 
     fs::write(
         dep_dir.join("package.toml"),
@@ -380,7 +364,7 @@ fn trap_dependency_package_three_frames_mark_and_known_missing() {
     )
     .expect("write dep package.toml");
     fs::write(
-        dep_dir.join("tokens.pk"),
+        dep_dir.join("src/tokens.pk"),
         "pub fn token_at(tokens: []int, i: int) -> int {\n    if i < 0 {\n        return 0\n    }\n    return tokens[i]\n}\n",
     )
     .expect("write dep/tokens.pk");
@@ -390,7 +374,7 @@ fn trap_dependency_package_three_frames_mark_and_known_missing() {
     )
     .expect("write app package.toml");
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "use dep\n\nfn load_config(i: int) -> int {\n    xs := [10, 20, 30]\n    return dep.token_at(xs, i)\n}\n\nfn main() {\n    print(\"{load_config(8)}\")\n}\n",
     )
     .expect("write app/main.pk");
@@ -463,11 +447,8 @@ fn trap_dependency_package_three_frames_mark_and_known_missing() {
         "without a symbolizer, trap must print first line only:\n{no_sym_stderr}"
     );
     assert!(no_sym_stderr.contains("tokens.pk:5: trap: index 8 is out of bounds for length 3"));
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CHK-04
 #[test]
 fn trap_binary_run_directly_prints_one_line_only() {
     let dir = temp_dir("trap_direct_bin");
@@ -505,11 +486,8 @@ fn trap_binary_run_directly_prints_one_line_only() {
         stderr.trim(),
         "oob.pk:2: trap: index 8 is out of bounds for length 3"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CHK-01
 #[test]
 fn trap_overflow_shows_both_operands() {
     let dir = temp_dir("trap_ovf_operands");
@@ -531,11 +509,8 @@ fn trap_overflow_shows_both_operands() {
         stderr.contains("ovf.pk:2: trap: 7 + 9223372036854775807 overflows i64"),
         "expected overflow trap showing both operands:\n{stderr}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-04, CNT-10, CHK-09
 #[test]
 fn r7_split_assert_and_req_trap_frame_line_and_missing_match_second_part() {
     let dir = temp_dir("r7_split_trap");
@@ -573,11 +548,8 @@ fn r7_split_assert_and_req_trap_frame_line_and_missing_match_second_part() {
         stderr.contains("missing  i < xs.len") && !stderr.contains("missing  i >= 0"),
         "expected missing line for failing part 2 (`i < xs.len`):\n{stderr}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-04, CNT-10, CHK-09
 #[test]
 fn r7_nested_call_trap_checks_every_frame_line() {
     let dir = temp_dir("r7_nested_trap");
@@ -672,11 +644,8 @@ fn r7_nested_call_trap_checks_every_frame_line() {
         stderr.contains("in main") && stderr.contains("deep_nested.pk:13\n"),
         "expected `main` frame on line 13:\n{stderr}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CNT-04, EXP-14, CNT-10
 #[test]
 fn r7_refuted_split_req_and_struct_double_move_diagnostics() {
     let dir = temp_dir("r7_reject_diags");
@@ -731,14 +700,19 @@ fn r7_refuted_split_req_and_struct_double_move_diagnostics() {
             && !mv_err.contains("in this call"),
         "expected `in this expression` for struct double move:\n{mv_err}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn s2_proc_run_source(sub_str: &str) -> String {
     format!(
         "\
 use std.proc
+
+fn exit_code(e: proc.Exit) -> int {{
+    return switch e {{
+        case proc.Exit.Code(c): c
+        case proc.Exit.Signal(s): -s
+    }}
+}}
 
 fn main() {{
     r1 := proc.run(proc.Cmd{{
@@ -750,7 +724,7 @@ fn main() {{
         print(\"r1 err {{e}}\")
         return
     }}
-    print(\"r1:{{r1.status}}:{{r1.stdout}}|{{r1.stderr}}\")
+    print(\"r1:{{exit_code(r1.exit)}}:{{r1.stdout}}|{{r1.stderr}}\")
 
     r2 := proc.run(proc.Cmd{{
         bin: \"/bin/cat\",
@@ -761,7 +735,7 @@ fn main() {{
         print(\"r2 err {{e}}\")
         return
     }}
-    print(\"r2:{{r2.status}}:{{r2.stdout}}\")
+    print(\"r2:{{exit_code(r2.exit)}}:{{r2.stdout}}\")
 
     r3 := proc.run(proc.Cmd{{
         bin: \"/bin/cat\",
@@ -772,7 +746,7 @@ fn main() {{
         print(\"r3 err {{e}}\")
         return
     }}
-    print(\"r3:{{r3.status}}:{{r3.stdout}}\")
+    print(\"r3:{{exit_code(r3.exit)}}:{{r3.stdout}}\")
 
     r4 := proc.run(proc.Cmd{{
         bin: \"/bin/test\",
@@ -783,7 +757,7 @@ fn main() {{
         print(\"r4 err {{e}}\")
         return
     }}
-    print(\"r4:{{r4.status}}\")
+    print(\"r4:{{exit_code(r4.exit)}}\")
 
     r5 := proc.run(proc.Cmd{{
         bin: \"/bin/cat\",
@@ -795,7 +769,7 @@ fn main() {{
         return
     }}
     has_err := r5.stderr.len > 0
-    print(\"r5:{{r5.status}}:{{has_err}}\")
+    print(\"r5:{{exit_code(r5.exit)}}:{{has_err}}\")
 
     switch proc.run(proc.Cmd{{
         bin: \"/nonexistent_proto_proc_binary_xyz\",
@@ -805,7 +779,7 @@ fn main() {{
     }}) {{
     case Ok(_):
         print(\"r6:unexpected_ok\")
-    case Err(proc.Error.NotFound):
+    case Err(proc.Error.NotFound(_)):
         print(\"r6:NotFound\")
     case Err(_):
         print(\"r6:other_err\")
@@ -815,7 +789,6 @@ fn main() {{
     )
 }
 
-// spec: CAP-03, CAP-02
 #[test]
 fn s2_proc_run_args_input_dir_status_missing_under_san() {
     if !clang_available() {
@@ -854,7 +827,6 @@ r6:NotFound
     }
 }
 
-// spec: CAP-02
 #[test]
 fn s3_fs_list_sorted_files_subdir_and_missing_under_san() {
     if !clang_available() {
@@ -895,7 +867,7 @@ fn main() {{
     switch fs.list(\"{missing_str}\") {{
     case Ok(_):
         print(\"missing:unexpected_ok\")
-    case Err(fs.Error.NotFound):
+    case Err(fs.Error.NotFound(_)):
         print(\"missing:NotFound\")
     case Err(_):
         print(\"missing:other_err\")
@@ -928,7 +900,6 @@ missing:NotFound
     }
 }
 
-// spec: CAP-05
 #[test]
 fn s4_proc_run_tight_limit_returns_out_of_memory_under_san() {
     if !clang_available() {
@@ -950,7 +921,7 @@ fn main() {
         input: \"\",
     }
     mut lim := mem.Limit.new(8)
-    with Alloc(lim.alloc()) {
+    with Alloc = lim.alloc() {
         switch proc.run(cmd) {
         case Ok(_):
             print(\"unexpected_ok\")
@@ -982,7 +953,6 @@ fn main() {
     }
 }
 
-// spec: CAP-04
 #[test]
 fn s4_fs_list_on_fake_disk_under_san() {
     if !clang_available() {
@@ -993,17 +963,17 @@ fn s4_fs_list_on_fake_disk_under_san() {
     fs::write(
         &src_path,
         "\
-use std.fake
+use std.sim
 use std.fs
 
 fn main() {
-    mut disk := fake.Disk.new()
+    mut disk := sim.Disk.new()
     disk.add(\"root/z.txt\", \"z\")
     disk.add(\"root/sub/b.txt\", \"b\")
     disk.add(\"root/sub/a.txt\", \"a\")
     disk.add(\"root/a.txt\", \"a\")
     disk.add(\"other/x.txt\", \"x\")
-    with Fs(disk.fs()) {
+    with Fs = disk.fs() {
         entries := fs.list(\"root\") or e {
             print(\"err {e}\")
             return
@@ -1023,8 +993,8 @@ fn main() {
         switch fs.list(\"missing\") {
         case Ok(_):
             print(\"missing:unexpected_ok\")
-        case Err(fs.Error.NotFound):
-            print(\"missing:NotFound\")
+        case Err(fs.Error.NotFound(p)):
+            print(\"missing:NotFound:{p}\")
         case Err(_):
             print(\"missing:other_err\")
         }
@@ -1050,7 +1020,7 @@ z.txt:false
 sub=2
 a.txt:false
 b.txt:false
-missing:NotFound
+missing:NotFound:missing
 ";
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),
@@ -1060,7 +1030,6 @@ missing:NotFound
     }
 }
 
-// spec: CNT-04, CNT-10, CHK-09
 #[test]
 fn r8_known_lines_trap_exact_text_no_temps_or_duplicates() {
     let dir = temp_dir("r8_known_trap");
@@ -1136,8 +1105,6 @@ body.pk:5: trap: assertion failed: i < xs.len (i = 6, xs.len = 3)
 ",
         "unexpected body trap output:\n{body_stderr}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn read_exact_with_timeout(
@@ -1233,7 +1200,6 @@ fn build_r14_san_binary(
     san_bin
 }
 
-// spec: CAP-07, CNT-03, TYP-05
 #[test]
 fn r14_live_pipe_two_turn_interactive_and_read_buf_proved() {
     use std::io::{Read, Write};
@@ -1325,7 +1291,6 @@ fn main() -> Result[void, _] {
     assert!(status.success(), "child exited non-zero: {status:?}");
 }
 
-// spec: CAP-07, TYP-05
 #[test]
 fn r14_pipe_large_write_over_64kb_arrives_whole_under_san() {
     use std::io::Read;
@@ -1380,7 +1345,6 @@ fn main() -> Result[void, _] {{
     assert_eq!(out_bytes, expected);
 }
 
-// spec: CAP-07
 #[test]
 fn r14_trap_and_main_err_order_after_stdout_pipe() {
     if !clang_available() {
@@ -1438,7 +1402,6 @@ fn main() {
     );
 }
 
-// spec: CAP-07, CNT-04, CNT-10
 #[test]
 fn r14_stream_read_builds_with_no_hint_and_std_locations_name_std_file() {
     if !clang_available() {
@@ -1492,7 +1455,8 @@ fn main() -> Result[void, io.Error] {
 
     let c_text = fs::read_to_string(&out_c).expect("read emitted echo.c");
     assert!(
-        c_text.contains("proto_rt_trap(\"std/io/io.pk\", 20, \"assertion failed:"),
+        c_text.contains("proto_rt_trap(\"std/io/io.pk\", 20,")
+            && c_text.contains("\"assertion failed:"),
         "expected Stream.read assert trap to name std/io/io.pk:20:\n{c_text}"
     );
     assert!(
@@ -1541,7 +1505,6 @@ fn main() -> Result[void, io.Error] {
     );
 }
 
-// spec: CAP-07, TYP-05
 #[test]
 fn stdin_bytes_utf8_lines_and_reuse_buffer_under_san() {
     use std::io::{Read, Write};
@@ -1616,4 +1579,917 @@ fn main() -> Result[void, _] {
     let status = guard.0.take().unwrap().wait().expect("wait child");
     let _ = reader.join();
     assert!(status.success(), "child exited non-zero: {status:?}");
+}
+
+#[test]
+fn mut_slices_overlap_proved_disjoint_or_trapped() {
+    let dir = TempDir::new("mut_slice_overlap");
+
+    let pair_pk = dir.0.join("pair_dyn.pk");
+    fs::write(
+        &pair_pk,
+        "use std.os\nstruct Pair { a: []int, b: []int }\nimpl Pair {\n    fn write_both(mut self) {\n        if self.a.len > 0 { self.a[0] = 100 }\n        if self.b.len > 0 { self.b[0] = 200 }\n    }\n}\nfn main() {\n    mut arr := [10, 20, 30, 40]\n    i := os.args().len\n    j := if os.args().len > 2 then 2 else 1\n    with mut p := Pair{ a: arr[0..i], b: arr[j..4] } { p.write_both() }\n    print(\"{arr[0]},{arr[1]},{arr[2]},{arr[3]}\")\n}\n",
+    )
+    .unwrap();
+    let pair_bin = build_r14_san_binary(&pair_pk, &dir.0, "pair_dyn");
+    let ok_disjoint = Command::new(&pair_bin).output().unwrap();
+    assert!(ok_disjoint.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&ok_disjoint.stdout),
+        "100,200,30,40\n"
+    );
+    let bad_overlap = Command::new(&pair_bin).arg("x").output().unwrap();
+    assert!(!bad_overlap.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_overlap.stderr)
+            .contains("aliasing mutable borrow: ranges 0..2 and 1..4 overlap")
+    );
+
+    let split_pk = dir.0.join("split_proved.pk");
+    fs::write(
+        &split_pk,
+        "use std.os\nfn main() {\n    mut arr := [10, 20, 30, 40]\n    mid := if os.args().len > 1 then 2 else 1\n    mut left := arr[0..mid]\n    mut right := arr[mid..arr.len]\n    left[0] = 1\n    right[0] = 2\n    print(\"{arr[0]},{arr[1]},{arr[2]},{arr[3]}\")\n}\n",
+    )
+    .unwrap();
+    let split_c = dir.0.join("split_proved.c");
+    let split_bin = dir.0.join("split_proved_bin");
+    let build = crate::common::proto_cmd()
+        .args([
+            "build",
+            split_pk.to_str().unwrap(),
+            "--emit-c",
+            split_c.to_str().unwrap(),
+            "-o",
+            split_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(
+        !fs::read_to_string(&split_c)
+            .unwrap()
+            .contains("proto_rt_check_borrow_distinct")
+    );
+    let split_run = Command::new(&split_bin).arg("two").output().unwrap();
+    assert!(split_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&split_run.stdout), "1,20,2,40\n");
+
+    let ro_pk = dir.0.join("ro_overlap.pk");
+    fs::write(
+        &ro_pk,
+        "struct Pair { a: []int, b: []int }\nfn main() {\n    arr := [10, 20, 30]\n    with p := Pair{ a: arr[0..2], b: arr[1..3] } { print(\"{p.a[1]},{p.b[0]}\") }\n}\n",
+    )
+    .unwrap();
+    let ro_bin = build_r14_san_binary(&ro_pk, &dir.0, "ro_overlap");
+    let ro_out = Command::new(&ro_bin).output().unwrap();
+    assert!(ro_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&ro_out.stdout), "20,20\n");
+}
+
+#[test]
+fn trap_identifies_exact_check_on_same_line() {
+    let dir = TempDir::new("trap_exact_check");
+
+    // Two bounds checks on one line (`a[i] + b[j]`): first passes, second fails.
+    let two_idx = dir.0.join("two_idx.pk");
+    fs::write(
+        &two_idx,
+        "\
+fn sum(a: []int, i: int, b: []int, j: int) -> int {
+    return a[i] + b[j]
+}
+fn main() {
+    a := [1, 2, 3]
+    b := [4, 5]
+    print(\"{sum(a, 1, b, 9)}\")
+}
+",
+    )
+    .unwrap();
+    let out_idx = crate::common::proto_cmd()
+        .args(["run", two_idx.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out_idx.status.success());
+    let err_idx = String::from_utf8_lossy(&out_idx.stderr);
+    assert!(
+        err_idx.contains("index 9 is out of bounds for length 2")
+            && err_idx.contains("j < b.len")
+            && !err_idx.contains("i < a.len"),
+        "expected trap on second bounds check to name `j` and `b.len`, not `i` and `a.len`:\n{err_idx}"
+    );
+}
+
+#[test]
+fn closed_pipe_stream_returns_io_error() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("closed_pipe_stream");
+    let stream_pk = dir.0.join("stream_pipe.pk");
+    let stream_bin = dir.0.join("stream_pipe_bin");
+    fs::write(
+        &stream_pk,
+        "\
+use std.io
+
+fn main() {
+    out := io.stdout()
+    err := io.stderr()
+    mut i := 0
+    for i < 20000 {
+        switch out.write(\"line {i} abcdefghijklmnopqrstuvwxyz0123456789\\n\") {
+            case Ok(_):
+            case Err(io.Error.Closed):
+                _ := err.write(\"caught:Closed\\n\")
+                return
+            case Err(e):
+                _ := err.write(\"caught:{e}\\n\")
+                return
+        }
+        i += 1
+    }
+    _ := err.write(\"no_err\\n\")
+}
+",
+    )
+    .unwrap();
+    let b1 = crate::common::proto_cmd()
+        .args([
+            "build",
+            stream_pk.to_str().unwrap(),
+            "-o",
+            stream_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        b1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&b1.stderr)
+    );
+    let r1 = Command::new("/bin/sh")
+        .args([
+            "-c",
+            &format!(
+                "\"{}\" | /usr/bin/head -n 1 >/dev/null",
+                stream_bin.display()
+            ),
+        ])
+        .output()
+        .unwrap();
+    assert!(r1.status.success(), "{:?}", r1.status);
+    assert_eq!(String::from_utf8_lossy(&r1.stderr), "caught:Closed\n");
+}
+
+#[test]
+fn closed_pipe_print_dies_by_sigpipe() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("closed_pipe_print");
+    let print_pk = dir.0.join("print_pipe.pk");
+    let print_bin = dir.0.join("print_pipe_bin");
+    fs::write(
+        &print_pk,
+        "\
+use std.io
+
+fn main() {
+    mut i := 0
+    for i < 20000 {
+        print(\"row {i} abcdefghijklmnopqrstuvwxyz0123456789\")
+        i += 1
+    }
+    _ := io.stderr().write(\"unexpected_finish\\n\")
+}
+",
+    )
+    .unwrap();
+    let b2 = crate::common::proto_cmd()
+        .args([
+            "build",
+            print_pk.to_str().unwrap(),
+            "-o",
+            print_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        b2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&b2.stderr)
+    );
+    let r2 = Command::new("/bin/bash")
+        .args([
+            "-o",
+            "pipefail",
+            "-c",
+            &format!(
+                "\"{}\" | /usr/bin/head -n 1 >/dev/null",
+                print_bin.display()
+            ),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        r2.status.code(),
+        Some(141),
+        "expected SIGPIPE exit 141 under pipefail, got {:?}",
+        r2.status
+    );
+    assert_eq!(String::from_utf8_lossy(&r2.stderr), "");
+}
+
+#[test]
+fn os_exit_skips_defers() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("os_exit_r7");
+    let exit_pk = dir.0.join("exit_test.pk");
+    let exit_bin = dir.0.join("exit_bin");
+    fs::write(
+        &exit_pk,
+        "\
+use std.os
+
+fn die(code: int in 0..=255) -> never {
+    os.exit(code)
+}
+
+fn pick(flag: bool) -> int {
+    defer print(\"should_not_run\")
+    if flag {
+        print(\"before_exit\")
+        die(42)
+    }
+    return 1
+}
+
+fn main() {
+    v := pick(true)
+    print(\"{v}\")
+}
+",
+    )
+    .unwrap();
+    let b = crate::common::proto_cmd()
+        .args([
+            "build",
+            exit_pk.to_str().unwrap(),
+            "-o",
+            exit_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    let run = Command::new(&exit_bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(42));
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "before_exit\n");
+}
+
+#[test]
+fn os_exit_runtime_out_of_range_traps() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("os_exit_oob");
+    let oob_pk = dir.0.join("exit_oob.pk");
+    let oob_bin = dir.0.join("exit_oob_bin");
+    fs::write(
+        &oob_pk,
+        "\
+use std.os
+
+fn main() {
+    code := os.args().len + 255
+    os.exit(code)
+}
+",
+    )
+    .unwrap();
+    let b = crate::common::proto_cmd()
+        .args([
+            "build",
+            oob_pk.to_str().unwrap(),
+            "-o",
+            oob_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    let run = Command::new(&oob_bin).output().unwrap();
+    assert_eq!(
+        run.status.code(),
+        Some(70),
+        "expected runtime trap exit 70 for os.exit(256), got {:?}",
+        run.status
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("rule failed: code in 0..=255"),
+        "expected rule failure trap on stderr, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn os_vars_lists_sorted_env_under_san() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("os_vars_r7");
+    let vars_pk = dir.0.join("vars_test.pk");
+    fs::write(
+        &vars_pk,
+        "\
+use std.os
+
+fn str_lt(a: string, b: string) -> bool {
+    ab := []u8(a)
+    bb := []u8(b)
+    mut i := 0
+    for i < ab.len && i < bb.len {
+        if ab[i] != bb[i] {
+            return ab[i] < bb[i]
+        }
+        i += 1
+    }
+    return ab.len < bb.len
+}
+
+fn main() {
+    vs := os.vars()
+    mut found := \"\"
+    mut prev := \"\"
+    mut sorted := true
+    for v in vs {
+        if prev.len > 0 && str_lt(v.name, prev) {
+            sorted = false
+        }
+        prev = v.name.clone()
+        if v.name == \"PROTO_R7_TEST_VAR\" {
+            found = v.value.clone()
+        }
+    }
+    print(\"sorted={sorted} found={found}\")
+}
+",
+    )
+    .unwrap();
+    let c_path = dir.0.join("vars_test.c");
+    let san_bin = dir.0.join("vars_san");
+    let emit = crate::common::proto_cmd()
+        .args([
+            "build",
+            vars_pk.to_str().unwrap(),
+            "--emit-c",
+            c_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let cc = Command::new("clang")
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pedantic",
+            "-fno-strict-aliasing",
+            "-fsanitize=undefined,address",
+            "-fno-omit-frame-pointer",
+            "-DPROTO_CHECK_LEAKS",
+            c_path.to_str().unwrap(),
+            "-o",
+            san_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cc.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    let san_run = Command::new(&san_bin)
+        .env("PROTO_R7_TEST_VAR", "a=b=c")
+        .output()
+        .unwrap();
+    assert!(
+        san_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&san_run.stdout),
+        "sorted=true found=a=b=c\n"
+    );
+}
+
+const PROC_R7_SRC: &str = "\
+use std.os
+use std.proc
+
+fn show_exit(e: proc.Exit) -> string {
+    return switch e {
+        case proc.Exit.Code(c): \"code:{c}\"
+        case proc.Exit.Signal(s): \"sig:{s}\"
+    }
+}
+
+fn main() {
+    r_env := proc.run(proc.Cmd{
+        bin: \"/bin/sh\",
+        args: list(\"-c\", \"has_path=0; [ -n \\\"$PATH\\\" ] && has_path=1; printf '%s|%s|%s' \\\"$A\\\" \\\"$PROTO_OVERRIDE\\\" \\\"$has_path\\\"\"),
+        dir: None,
+        env: Some(list(
+            os.Var{ name: \"A\", value: \"1\" },
+            os.Var{ name: \"PROTO_OVERRIDE\", value: \"after\" },
+        )),
+        input: \"\",
+    }) or e {
+        print(\"env err {e}\")
+        return
+    }
+    print(\"env:{show_exit(r_env.exit)}:{r_env.stdout}\")
+
+    r_empty := proc.run(proc.Cmd{
+        bin: \"/bin/sh\",
+        args: list(\"-c\", \"has_path=0; [ -n \\\"$PATH\\\" ] && has_path=1; printf '%s|%s' \\\"$PROTO_OVERRIDE\\\" \\\"$has_path\\\"\"),
+        dir: None,
+        env: Some([..]os.Var{}),
+        input: \"\",
+    }) or e {
+        print(\"empty err {e}\")
+        return
+    }
+    print(\"empty:{show_exit(r_empty.exit)}:{r_empty.stdout}\")
+
+    r_sig := proc.run(proc.Cmd{
+        bin: \"/bin/sh\",
+        args: list(\"-c\", \"kill -9 $$\"),
+        dir: None,
+        input: \"\",
+    }) or e {
+        print(\"sig err {e}\")
+        return
+    }
+    r_code := proc.run(proc.Cmd{
+        bin: \"/bin/sh\",
+        args: list(\"-c\", \"exit 137\"),
+        dir: None,
+        input: \"\",
+    }) or e {
+        print(\"code err {e}\")
+        return
+    }
+    print(\"kill:{show_exit(r_sig.exit)} exit137:{show_exit(r_code.exit)}\")
+
+    switch proc.run(proc.Cmd{
+        bin: \"/bin/pwd\",
+        args: [..]string{},
+        dir: Some(\"/no/such/proto_r7_dir_xyz\"),
+        input: \"\",
+    }) {
+        case Ok(_): print(\"dir:ok\")
+        case Err(proc.Error.BadDir(dir)): print(\"dir:BadDir:{dir}\")
+        case Err(e): print(\"dir:{e}\")
+    }
+    switch proc.run(proc.Cmd{
+        bin: \"/no/such/proto_r7_bin_xyz\",
+        args: [..]string{},
+        dir: None,
+        input: \"\",
+    }) {
+        case Ok(_): print(\"bin:ok\")
+        case Err(proc.Error.NotFound(bin)): print(\"bin:NotFound:{bin}\")
+        case Err(e): print(\"bin:{e}\")
+    }
+}
+";
+
+#[test]
+fn proc_env_exit_signal_and_bad_dir_vs_not_found_under_san() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("proc_r7");
+    let src_path = dir.0.join("proc_r7.pk");
+    fs::write(&src_path, PROC_R7_SRC).unwrap();
+    let bin = dir.0.join("proc_r7");
+    let c_path = dir.0.join("proc_r7.c");
+    let san_bin = dir.0.join("proc_r7_san");
+    let b = crate::common::proto_cmd()
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "-o",
+            bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    let emit = crate::common::proto_cmd()
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--emit-c",
+            c_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let cc = Command::new("clang")
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pedantic",
+            "-fno-strict-aliasing",
+            "-fsanitize=undefined,address",
+            "-fno-omit-frame-pointer",
+            "-DPROTO_CHECK_LEAKS",
+            c_path.to_str().unwrap(),
+            "-o",
+            san_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cc.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    let run = Command::new(&bin)
+        .env("PROTO_OVERRIDE", "before")
+        .output()
+        .unwrap();
+    let san_run = Command::new(&san_bin)
+        .env("PROTO_OVERRIDE", "before")
+        .output()
+        .unwrap();
+    let expected = "\
+env:code:0:1|after|1
+empty:code:0:before|1
+kill:sig:9 exit137:code:137
+dir:BadDir:/no/such/proto_r7_dir_xyz
+bin:NotFound:/no/such/proto_r7_bin_xyz
+";
+    for (label, out) in [("normal", run), ("san", san_run)] {
+        assert!(
+            out.status.success(),
+            "proc_r7 ({label}) failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            expected,
+            "mismatch in {label}"
+        );
+    }
+}
+
+#[test]
+fn proc_error_main_err_prints_bin_and_dir_under_san() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("proc_err_main");
+    let cases = [
+        (
+            "bad_dir",
+            "\
+use std.proc
+
+fn main() -> Result[void, proc.Error] {
+    _ := proc.run(proc.Cmd{
+        bin: \"/bin/pwd\",
+        args: [..]string{},
+        dir: Some(\"/no/such/proto_r7_dir_xyz\"),
+        input: \"\",
+    })?
+    return Ok()
+}
+",
+            "error: proc.Error.BadDir(dir: \"/no/such/proto_r7_dir_xyz\")\n",
+        ),
+        (
+            "not_found",
+            "\
+use std.proc
+
+fn main() -> Result[void, proc.Error] {
+    _ := proc.run(proc.Cmd{
+        bin: \"/no/such/proto_r7_bin_xyz\",
+        args: [..]string{},
+        dir: None,
+        input: \"\",
+    })?
+    return Ok()
+}
+",
+            "error: proc.Error.NotFound(bin: \"/no/such/proto_r7_bin_xyz\")\n",
+        ),
+    ];
+    for (name, src, expected_stderr) in cases {
+        let pk = dir.0.join(format!("{name}.pk"));
+        let c_path = dir.0.join(format!("{name}.c"));
+        let san_bin = dir.0.join(format!("{name}_san"));
+        fs::write(&pk, src).unwrap();
+        let emit = crate::common::proto_cmd()
+            .args([
+                "build",
+                pk.to_str().unwrap(),
+                "--emit-c",
+                c_path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            emit.status.success(),
+            "{name} emit failed:\n{}",
+            String::from_utf8_lossy(&emit.stderr)
+        );
+        let cc = Command::new("clang")
+            .args([
+                "-std=c11",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-pedantic",
+                "-fno-strict-aliasing",
+                "-fsanitize=undefined,address",
+                "-fno-omit-frame-pointer",
+                "-DPROTO_CHECK_LEAKS",
+                c_path.to_str().unwrap(),
+                "-o",
+                san_bin.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cc.status.success(),
+            "{name} clang failed:\n{}",
+            String::from_utf8_lossy(&cc.stderr)
+        );
+        let out = Command::new(&san_bin).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name} expected exit 1");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            expected_stderr,
+            "{name} stderr mismatch"
+        );
+    }
+}
+
+#[test]
+fn proc_exit_code_proves_for_os_exit() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("proc_exit_to_os_exit");
+    let pk = dir.0.join("pass_code.pk");
+    let bin = dir.0.join("pass_code_bin");
+    fs::write(
+        &pk,
+        "\
+use std.os
+use std.proc
+
+fn main() {
+    r := proc.run(proc.Cmd{
+        bin: \"/bin/sh\",
+        args: list(\"-c\", \"exit 7\"),
+        dir: None,
+        input: \"\",
+    }) or _ {
+        os.exit(1)
+    }
+    switch r.exit {
+        case proc.Exit.Code(c): os.exit(c)
+        case proc.Exit.Signal(_): os.exit(1)
+    }
+}
+",
+    )
+    .unwrap();
+    let b = crate::common::proto_cmd()
+        .args(["build", pk.to_str().unwrap(), "-o", bin.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(7));
+}
+
+#[test]
+fn trap_report_and_debug_interp_escape_newlines_and_control_bytes() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("trap_and_dbg_escape");
+    let pk = dir.0.join("escape_ctrl.pk");
+    fs::write(
+        &pk,
+        "\
+struct Msg {
+    body: string
+}
+
+fn main() {
+    raw := [u8(0x61), u8(0x0a), u8(0x1b), u8(0x5b), u8(0x33), u8(0x31), u8(0x6d), u8(0x0d), u8(0x62)]
+    s := raw.raw_str()
+    m := Msg{ body: s.clone() }
+    print(\"{s=}\")
+    print(\"{m=}\")
+    panic(\"bad: {s}\\nproto-trap-frames: 0x0\")
+}
+",
+    )
+    .unwrap();
+    let out = crate::common::proto_cmd()
+        .args(["run", pk.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "expected panic trap");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout,
+        "s = \"a\\n\\x1b[31m\\rb\"\nm = Msg{body: \"a\\n\\x1b[31m\\rb\"}\n"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let first_line = stderr.lines().next().unwrap_or("");
+    assert!(
+        first_line.contains("trap: bad: a\\n\\x1b[31m\\rb\\nproto-trap-frames: 0x0"),
+        "expected escaped trap line, got:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains('\x1b'),
+        "raw ESC byte leaked into trap stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn exit_codes_trap_panic_oom_err_and_main_int_range() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("exit_codes_70");
+    let cache = dir.0.join("cache");
+    let run_proto = |name: &str, src: &str| -> (std::process::Output, std::process::Output) {
+        let pk = dir.0.join(format!("{name}.pk"));
+        fs::write(&pk, src).unwrap();
+        let via_run = crate::common::proto_cmd()
+            .env("PROTO_CACHE_DIR", &cache)
+            .args(["run", pk.to_str().unwrap()])
+            .output()
+            .unwrap();
+        let (_, _, via_san) = build_emit_and_run_san(&pk, &dir.0, name);
+        (via_run, via_san)
+    };
+
+    // 1. Runtime bounds trap exits 70 (and `proto run` forwards 70 unchanged).
+    let (r_trap, s_trap) = run_proto(
+        "trap_70",
+        "use std.os\nfn main() {\n    xs := [10, 20]\n    print(\"{xs[os.args().len + 5]}\")\n}\n",
+    );
+    assert_eq!(r_trap.status.code(), Some(70));
+    assert_eq!(s_trap.status.code(), Some(70));
+
+    // 2. `panic` exits 70.
+    let (r_panic, s_panic) = run_proto("panic_70", "fn main() {\n    panic(\"stop\")\n}\n");
+    assert_eq!(r_panic.status.code(), Some(70));
+    assert_eq!(s_panic.status.code(), Some(70));
+
+    // 3. Plain out-of-memory exits 70.
+    let (r_oom, s_oom) = run_proto(
+        "oom_70",
+        "use std.mem\nfn main() {\n    lim := mem.Limit.new(8)\n    with Alloc = lim.alloc() {\n        mut xs := [..]int{}\n        for i in 0..32 {\n            xs.push(i)\n        }\n        print(\"{xs.len}\")\n    }\n}\n",
+    );
+    assert_eq!(r_oom.status.code(), Some(70));
+    assert_eq!(s_oom.status.code(), Some(70));
+    assert!(
+        String::from_utf8_lossy(&s_oom.stderr).contains("trap: out of memory"),
+        "expected OOM trap stderr, got:\n{}",
+        String::from_utf8_lossy(&s_oom.stderr)
+    );
+
+    // 4. `main` returning `Err` stays exit 1.
+    let (r_err, s_err) = run_proto(
+        "main_err_1",
+        "enum Fail { Bad }\nfn main() -> Result[void, Fail] {\n    return Err(Fail.Bad)\n}\n",
+    );
+    assert_eq!(r_err.status.code(), Some(1));
+    assert_eq!(s_err.status.code(), Some(1));
+
+    // 5. `main() -> int` returning 255 exits 255.
+    let (r_255, s_255) = run_proto("main_255", "fn main() -> int {\n    return 255\n}\n");
+    assert_eq!(r_255.status.code(), Some(255));
+    assert_eq!(s_255.status.code(), Some(255));
+
+    // 6. `main() -> int` runtime 256 traps with exit 70.
+    let (r_256, s_256) = run_proto(
+        "main_rt_256",
+        "use std.os\nfn main() -> int {\n    return os.args().len + 255\n}\n",
+    );
+    assert_eq!(r_256.status.code(), Some(70));
+    assert_eq!(s_256.status.code(), Some(70));
+    assert!(
+        String::from_utf8_lossy(&s_256.stderr).contains("rule failed: result in 0..=255"),
+        "expected range rule trap on stderr, got:\n{}",
+        String::from_utf8_lossy(&s_256.stderr)
+    );
+
+    // 7. Constant `return 256` is a compile error with a fix-free message.
+    let bad_pk = dir.0.join("main_const_256.pk");
+    fs::write(&bad_pk, "fn main() -> int {\n    return 256\n}\n").unwrap();
+    let chk = crate::common::proto_cmd()
+        .args(["check", bad_pk.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(chk.status.code(), Some(1));
+    let chk_err = String::from_utf8_lossy(&chk.stderr);
+    assert!(
+        chk_err.contains("result in 0..=255"),
+        "expected range rule error, got:\n{chk_err}"
+    );
+    assert!(
+        !chk_err.contains("fix │") && !chk_err.contains("fix:"),
+        "expected fix-free error for constant return 256, got:\n{chk_err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn path_name_and_parent_handle_non_utf8_runtime_arg_without_trapping() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("path_non_utf8_arg");
+    let cache = dir.0.join("cache");
+    let pk = dir.0.join("path_raw.pk");
+    fs::write(
+        &pk,
+        "\
+use std.os
+use std.path
+
+fn main() {
+    args := os.args()
+    assert(args.len >= 2)
+    p := path.of(args[1])
+    n := p.name()
+    par := p.parent().str()
+    nb := []u8(n)
+    print(\"par={par}|len={nb.len}|b0={nb[0]}|tail={n[1..]}\")
+}
+",
+    )
+    .unwrap();
+
+    let raw_arg = OsStr::from_bytes(b"/tmp/\x80foo");
+    let run = crate::common::proto_cmd()
+        .env("PROTO_CACHE_DIR", &cache)
+        .args(["run", pk.to_str().unwrap(), "--"])
+        .arg(raw_arg)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "expected path.of on non-UTF-8 arg to succeed, stderr:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "par=/tmp|len=4|b0=128|tail=foo\n"
+    );
+
+    // `proto report` on std/path shows no UTF-8 character-boundary checks.
+    let rep = crate::common::proto_cmd()
+        .args(["report", pk.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(rep.status.success());
+    let rep_out = String::from_utf8_lossy(&rep.stdout);
+    assert!(
+        !rep_out.contains("UTF-8 character boundary"),
+        "unexpected UTF-8 boundary check in report:\n{rep_out}"
+    );
 }

@@ -4,7 +4,7 @@ pub struct Arena {
 
 impl Arena {
     pub fn new(cap: int) -> Arena {
-        return Arena{ handle: __rt_mem_arena_new(cap) }
+        return Arena{handle: __rt_mem_arena_new(cap)}
     }
 
     pub fn alloc(self) -> Alloc {
@@ -22,7 +22,7 @@ pub struct FixedBuf {
 
 impl FixedBuf {
     pub fn new(cap: int) -> FixedBuf {
-        return FixedBuf{ handle: __rt_mem_fixed_new(cap) }
+        return FixedBuf{handle: __rt_mem_fixed_new(cap)}
     }
 
     pub fn alloc(self) -> Alloc {
@@ -40,7 +40,7 @@ pub struct Limit {
 
 impl Limit {
     pub fn new(max_bytes: int) -> Limit {
-        return Limit{ handle: __rt_mem_limit_new(max_bytes) }
+        return Limit{handle: __rt_mem_limit_new(max_bytes)}
     }
 
     pub fn alloc(self) -> Alloc {

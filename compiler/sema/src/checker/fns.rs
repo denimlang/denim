@@ -6,7 +6,7 @@ use proto_syntax::Span;
 use proto_syntax::ast::FnDecl;
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirFn, HirParam};
+use crate::hir::{HirExpr, HirExprKind, HirFn, HirParam, HirReturnRule, HirRule, HirRuleKind};
 use crate::types::{FnId, IntKind, Type};
 
 use super::Checker;
@@ -69,7 +69,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                 } else {
-                    self.resolve_type(rt)
+                    self.resolve_return_type(rt)
                 }
             }
             None => Type::Void,
@@ -108,6 +108,22 @@ impl<'a> Checker<'a> {
                 )
                 .with_fix("use `fn main()`, `fn main() -> int`, or `fn main() -> Result[void, E]`"),
             );
+        } else if sig.return_type == Type::Int(IntKind::Int) && sig.return_rule.is_none() {
+            let ret_span = decl.return_type.as_ref().map_or(decl.name.span, |t| t.span);
+            let lit = |v: i128| HirExpr {
+                kind: HirExprKind::IntLit(v),
+                ty: Type::Int(IntKind::Int),
+                span: ret_span,
+            };
+            self.fn_sigs[fid.0].return_rule = Some(HirReturnRule::Value(HirRule {
+                kind: HirRuleKind::Range {
+                    lo: Box::new(lit(0)),
+                    hi: Box::new(lit(255)),
+                    inclusive: true,
+                },
+                text: "result in 0..=255".to_string(),
+                span: ret_span,
+            }));
         }
     }
 
@@ -126,6 +142,7 @@ impl<'a> Checker<'a> {
                 LocalOrigin::Param,
             );
             ctx.locals[local_id.0].elem_rule = p.elem_rule.clone();
+            ctx.local_rules[local_id.0] = p.rule.clone();
             hir_params.push(HirParam {
                 local_id,
                 mutable: p.mutable,
@@ -153,20 +170,32 @@ impl<'a> Checker<'a> {
             self.report_unused_locals(&ctx);
             if !matches!(sig.return_type, Type::Void | Type::Error) && !block_always_returns(&body)
             {
-                let ret_name = self.type_name(&sig.return_type);
-                let art = super::a_or_an(&ret_name);
-                self.errors.push(
-                    SemaError::new(
-                        format!(
-                            "`{}` can reach the end without returning {art} `{ret_name}`",
-                            sig.name
+                if sig.return_type == Type::Never {
+                    self.errors.push(
+                        SemaError::new(
+                            format!("`{}` returns `never` and cannot reach the end", sig.name),
+                            decl.name.span,
+                        )
+                        .with_fix(
+                            "end every path with `os.exit(...)`, `panic(...)`, or an infinite loop",
                         ),
-                        decl.name.span,
-                    )
-                    .with_fix(format!(
-                        "add `return ...` returning `{ret_name}` on every path"
-                    )),
-                );
+                    );
+                } else {
+                    let ret_name = self.type_name(&sig.return_type);
+                    let art = super::a_or_an(&ret_name);
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "`{}` can reach the end without returning {art} `{ret_name}`",
+                                sig.name
+                            ),
+                            decl.name.span,
+                        )
+                        .with_fix(format!(
+                            "add `return ...` returning `{ret_name}` on every path"
+                        )),
+                    );
+                }
             }
         }
 

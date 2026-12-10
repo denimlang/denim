@@ -1,5 +1,4 @@
-// spec: LEX-12
-// error-line: 7
+// error-line: 6
 // error-contains: cannot format `[..]int` inside a string
 // error-contains: "{xs=}"
 fn main() {

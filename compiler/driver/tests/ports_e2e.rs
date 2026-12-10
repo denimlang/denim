@@ -275,12 +275,11 @@ int main(void) {
 }
 "#;
 
-fn temp_dir(tag: &str) -> PathBuf {
+fn temp_dir(tag: &str) -> common::TestDir {
     common::temp_dir_with_prefix("ports", tag)
 }
 
 fn ports_dir(name: &str) -> PathBuf {
-    common::install_spec_tag_panic_hook(file!());
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/ports")
         .join(name)
@@ -315,11 +314,12 @@ fn build_and_run_proto_sanitized(
     name: &str,
 ) -> String {
     let pkg_dir = dir.join("pkg");
-    fs::create_dir_all(&pkg_dir).expect("create pkg dir");
+    let src_dir = pkg_dir.join("src");
+    fs::create_dir_all(&src_dir).expect("create pkg/src dir");
     let pkg_toml = format!("[package]\nname = \"{name}_parity\"\nversion = \"0.1.0\"\n");
     fs::write(pkg_dir.join("package.toml"), pkg_toml).expect("write package.toml");
-    fs::copy(port_file, pkg_dir.join(port_file.file_name().unwrap())).expect("copy port file");
-    fs::write(pkg_dir.join("main.pk"), main_pk).expect("write main.pk");
+    fs::copy(port_file, src_dir.join(port_file.file_name().unwrap())).expect("copy port file");
+    fs::write(src_dir.join("main.pk"), main_pk).expect("write src/main.pk");
 
     let proto = env!("CARGO_BIN_EXE_proto");
     let mut proved_stdout = String::new();
@@ -433,7 +433,6 @@ fn port_jsmn_tests_sanitizers_and_c_parity() {
     let proto_out = build_and_run_proto_sanitized(&pk_path, JSMN_PROTO_MAIN, &dir, "jsmn");
     let c_out = compile_and_run_c_reference(JSMN_C_REF, &[], &jsmn_dir, &dir, "jsmn");
     assert_eq!(proto_out, c_out, "jsmn proto output diverged from jsmn.h");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -447,7 +446,6 @@ fn port_puff_tests_sanitizers_and_c_parity() {
     let proto_out = build_and_run_proto_sanitized(&pk_path, PUFF_PROTO_MAIN, &dir, "puff");
     let c_out = compile_and_run_c_reference(PUFF_C_REF, &[&puff_c], &puff_dir, &dir, "puff");
     assert_eq!(proto_out, c_out, "puff proto output diverged from puff.c");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -464,5 +462,4 @@ fn port_puff_masked_tests_sanitizers_and_c_parity() {
         proto_out, c_out,
         "puff_masked proto output diverged from puff.c"
     );
-    let _ = fs::remove_dir_all(&dir);
 }

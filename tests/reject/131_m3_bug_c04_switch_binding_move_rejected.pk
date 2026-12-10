@@ -1,5 +1,4 @@
-// spec: STM-14, TYP-18
-// error-line: 11
+// error-line: 10
 // error-contains: cannot move out of borrowed binding `v`
 fn drop_list(own v: [..]int) { _ := v.len }
 fn main() {

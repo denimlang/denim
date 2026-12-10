@@ -1,5 +1,4 @@
-// spec: EXP-11
-// error-line: 5
+// error-line: 4
 // error-contains: ||
 fn f(a: bool, b: bool) -> bool {
     return a or b

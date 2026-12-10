@@ -4,12 +4,13 @@ use crate::common::{TempDir, temp_dir};
 use std::fs;
 use std::process::Command;
 
-// spec: CNT-05, CAP-05
 #[test]
 fn proved_allocating_ghost_inside_alloc_none_is_erased_and_runs_cleanly() {
     let source = "\
+use std.mem
+
 fn check_non_empty(xs: [..]int) -> int {
-    with Alloc.none {
+    with Alloc = mem.none {
         // `before` allocates via `.clone()`, but the assert is trivially proved
         // (`before.len >= 0`), so the prover erases both assert and ghost before codegen.
         before := xs.clone()
@@ -42,11 +43,11 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "len=2\n");
 }
 
-// spec: CAP-05, CAP-07, LEX-12
 #[test]
 fn alloc_none_stderr_debug_write_flushes_stdout_and_never_allocates() {
     let source = "\
 use std.io
+use std.mem
 
 struct Pair {
     a: int
@@ -55,7 +56,7 @@ struct Pair {
 
 fn main() {
     p := Pair{ a: 1, b: 2 }
-    with Alloc.none {
+    with Alloc = mem.none {
         print(\"first\")
         _ := io.stderr().write(\"second: {p=}\\n\")
     }
@@ -85,7 +86,6 @@ fn main() {
     assert_eq!(text, "first\nsecond: p = Pair{a: 1, b: 2}\n");
 }
 
-// spec: CAP-05, CNT-10
 #[test]
 fn arena_escape_diagnostic_names_alloc_line_and_shows_clone_in_code_fix() {
     let source = "\
@@ -94,7 +94,7 @@ use std.mem
 fn main() {
     arena := mem.Arena.new(1024)
     mut kept := [..]int{}
-    with Alloc(arena) {
+    with Alloc = arena {
         mut xs := [..]int{}
         xs.push(1)
         kept = xs
@@ -119,14 +119,13 @@ fn main() {
     );
 }
 
-// spec: CAP-05, CNT-10
 #[test]
 fn m5a_arena_escape_in_two_package_m4_tour_names_local_alloc_line() {
     let dir = temp_dir("m4-tour-escape");
     let helper_dir = dir.join("helper");
     let app_dir = dir.join("app");
-    fs::create_dir_all(&helper_dir).expect("mkdir helper");
-    fs::create_dir_all(&app_dir).expect("mkdir app");
+    fs::create_dir_all(helper_dir.join("src")).expect("mkdir helper/src");
+    fs::create_dir_all(app_dir.join("src")).expect("mkdir app/src");
 
     fs::write(
         helper_dir.join("package.toml"),
@@ -134,7 +133,7 @@ fn m5a_arena_escape_in_two_package_m4_tour_names_local_alloc_line() {
     )
     .expect("write helper manifest");
     fs::write(
-        helper_dir.join("lib.pk"),
+        helper_dir.join("src/lib.pk"),
         "\
 use std.fs
 
@@ -157,15 +156,15 @@ helper = { path = \"../helper\", allow = [\"fs\"] }
 ",
     )
     .expect("write app manifest");
-    // Exact `archive/tours/m4.md` "The escape" program:
-    // L20: with Alloc(arena) {
+    // Arena escape example program:
+    // L20: with Alloc = arena {
     // L21:     msg := "config has {n} bytes"
     // L23:     last = msg
     // L27: print(last)
     fs::write(
-        app_dir.join("main.pk"),
+        app_dir.join("src/main.pk"),
         "\
-use std.fake
+use std.sim
 use std.mem
 use helper
 
@@ -178,13 +177,13 @@ fn read_config() -> Result[int, _] {
 }
 
 fn main() -> Result[void, _] {
-    mut disk := fake.Disk.new()
+    mut disk := sim.Disk.new()
     disk.add(\"cfg.txt\", \"port=80\")
     mut last := \"\"
-    with Fs(disk.fs()) {
+    with Fs = disk.fs() {
         n := read_config()?
         with arena := mem.Arena.new(4096) {
-            with Alloc(arena) {
+            with Alloc = arena {
                 msg := \"config has {n} bytes\"
                 print(msg)
                 last = msg
@@ -203,19 +202,20 @@ fn main() -> Result[void, _] {
         .current_dir(&app_dir)
         .output()
         .expect("proto check .");
-    let _ = fs::remove_dir_all(&dir);
     assert!(!out.status.success(), "expected arena escape error");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let expected = "\
-main.pk:23:24: value cannot leave the arena block
+    let expected = "\n\
+src/main.pk:23:24: value cannot leave the arena block
    23 │ last = msg
       │        ─── allocated in the arena on line 21; arena block starts on line 20
   fix │ last = msg.clone_in(mem.heap)
+
+app: 1 error
+
 ";
     assert_eq!(stderr, expected, "exact diagnostic mismatch:\n{stderr}");
 }
 
-// spec: TYP-10, CAP-05
 #[test]
 fn r8_leak_counter_catches_leaked_list_only_under_check_leaks() {
     let dir = TempDir::new("r8_leak_e2e");
@@ -314,9 +314,17 @@ fn main() {
 }
 
 fn check_probe_b_case(dir: &std::path::Path, main_src: &str, expect_ok: bool) -> String {
-    fs::write(dir.join("main.pk"), main_src).expect("write main.pk");
+    let target = if dir.join("package.toml").is_file() {
+        let src_dir = dir.join("src");
+        fs::create_dir_all(&src_dir).expect("mkdir src");
+        fs::write(src_dir.join("main.pk"), main_src).expect("write src/main.pk");
+        "."
+    } else {
+        fs::write(dir.join("main.pk"), main_src).expect("write main.pk");
+        "main.pk"
+    };
     let out = crate::common::proto_cmd()
-        .args(["check", "."])
+        .args(["check", target])
         .current_dir(dir)
         .output()
         .expect("proto check probe_b");
@@ -329,7 +337,6 @@ fn check_probe_b_case(dir: &std::path::Path, main_src: &str, expect_ok: bool) ->
     stderr
 }
 
-// spec: TYP-19, CAP-05
 #[test]
 fn r10_probe_b_oom_error_and_try_make_mut_under_san() {
     let dir = TempDir::new("r10_probe_b");
@@ -337,7 +344,7 @@ fn r10_probe_b_oom_error_and_try_make_mut_under_san() {
     fs::create_dir_all(&b_dir).expect("mkdir probe_b");
     fs::write(
         b_dir.join("package.toml"),
-        "[package]\nname = \"b\"\n[checks]\noom = \"error\"\n",
+        "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[checks]\noom = \"error\"\n",
     )
     .expect("write package.toml");
 
@@ -411,13 +418,12 @@ fn main() -> int {
         true,
     );
     let (_, run_ok, san_ok) =
-        crate::common::build_emit_and_run_san(&b_dir.join("main.pk"), &dir.0, "try_mm_ok");
+        crate::common::build_emit_and_run_san(&b_dir.join("src/main.pk"), &dir.0, "try_mm_ok");
     // r2.xs[0] == 1, r.xs[0] == 2 -> exit code 3.
     assert_eq!(run_ok.status.code(), Some(3));
     assert_eq!(san_ok.status.code(), Some(3));
 }
 
-// spec: TYP-19, TYP-10, CAP-05
 #[test]
 fn r10_ref_readonly_and_make_mut_weak_clone_in_rejects() {
     let dir = TempDir::new("r10_rejects");
@@ -464,8 +470,8 @@ fn r10_ref_readonly_and_make_mut_weak_clone_in_rejects() {
         ),
         (
             "try_make_mut_alloc_none.pk",
-            "struct S { x: int }\nfn f() -> Result[void, _] {\n    mut r := ref S{ x: 1 }\n    with Alloc.none {\n        with mut s := r.try_make_mut()? { s.x = 2 }\n    }\n    return Ok()\n}\nfn main() { _ := f() }\n",
-            &["`.try_make_mut()` allocation is not allowed inside `with Alloc.none`"],
+            "use std.mem\nstruct S { x: int }\nfn f() -> Result[void, _] {\n    mut r := ref S{ x: 1 }\n    with Alloc = mem.none {\n        with mut s := r.try_make_mut()? { s.x = 2 }\n    }\n    return Ok()\n}\nfn main() { _ := f() }\n",
+            &["`.try_make_mut()` allocation is not allowed inside `with Alloc = mem.none`"],
         ),
         (
             "try_clone_in_weak_list.pk",
@@ -495,12 +501,11 @@ fn r10_ref_readonly_and_make_mut_weak_clone_in_rejects() {
     }
 }
 
-// spec: TYP-19, CNT-06, CAP-05
 #[test]
 fn r10_make_mut_cnt06_exits_and_oom_under_san() {
     let dir = TempDir::new("r10_cnt06_san");
 
-    // Fallthrough, break, return, nested ruled struct, and early `?` all enforce CNT-06 on `make_mut`.
+    // Fallthrough, break, return, nested ruled struct, and early `?` all enforce struct rules on `make_mut`.
     let src_ok = "\
 struct Inner { n: int in 0..=3 }
 struct Outer {
@@ -575,7 +580,8 @@ fn bad(mut r: ref Outer, x: int, early: bool) -> int {
 }
 fn main() {
     mut r := ref Outer{ inner: Inner{ n: 1 } }
-    print(\"{bad(mut r, os.args().len * 5, true)}\")
+    res := bad(mut r, os.args().len * 5, true)
+    print(\"{res}\")
 }
 ",
     )
@@ -589,7 +595,6 @@ fn main() {
     );
 }
 
-// spec: TYP-19, TYP-10, STM-09
 #[test]
 fn r10_ref_readonly_extra_forms_and_borrow_rejects() {
     let dir = TempDir::new("r10_extra_rejects");
@@ -637,7 +642,6 @@ fn r10_ref_readonly_extra_forms_and_borrow_rejects() {
     }
 }
 
-// spec: TYP-19, CNT-06
 #[test]
 fn r10_make_mut_continue_and_or_break_exits_and_field_ref_under_san() {
     let dir = TempDir::new("r10_exits_field");
@@ -660,7 +664,7 @@ fn main() {
         "1 42"
     );
 
-    // `continue` exit inside `with mut s := r.make_mut()` traps on broken CNT-06 rule.
+    // `continue` exit inside `with mut s := r.make_mut()` traps on broken struct rule.
     let trap_cont = dir.0.join("trap_continue.pk");
     fs::write(
         &trap_cont,
@@ -690,7 +694,7 @@ fn main() {
         "unexpected continue trap:\n{err_cont}"
     );
 
-    // `or { break }` exit inside `with mut s := r.make_mut()` traps on broken CNT-06 rule.
+    // `or { break }` exit inside `with mut s := r.make_mut()` traps on broken struct rule.
     let trap_or_break = dir.0.join("trap_or_break.pk");
     fs::write(
         &trap_or_break,
@@ -724,7 +728,6 @@ fn main() {
     );
 }
 
-// spec: CAP-05
 #[test]
 fn r12_arena_err_and_try_fix_snapshots_q1_q1b() {
     let dir = TempDir::new("r12_q1_q1b");
@@ -736,7 +739,7 @@ fn fail_here(pos: int) -> Result[int, ParseError] {
 }
 fn parse_request() -> Result[int, ParseError] {
     arena := mem.Arena.new(4096)
-    with Alloc(arena) {
+    with Alloc = arena {
         n := fail_here(12)?
         return Ok(n)
     }
@@ -763,10 +766,14 @@ fn main() {
     assert!(!out_q1.status.success(), "q1 must fail");
     let err_q1 = String::from_utf8_lossy(&out_q1.stderr);
     insta::assert_snapshot!(err_q1, @r#"
+
     q1.pk:9:14: value cannot leave the arena block
         9 │ n := fail_here(12)?
           │      ───────────── allocated in the arena on line 9; arena block starts on line 8
       fix │ n := fail_here(12) or e { return Err(e.clone_in(mem.heap)) }
+
+    q1.pk: 1 error
+
     "#);
 
     let out_q1b = crate::common::proto_cmd()
@@ -777,10 +784,15 @@ fn main() {
     assert!(!out_q1b.status.success(), "q1b must fail");
     let err_q1b = String::from_utf8_lossy(&out_q1b.stderr);
     insta::assert_snapshot!(err_q1b, @r#"
+
     q1b.pk:9:35: value cannot leave the arena block
         9 │ n := fail_here(12) or e { return Err(e) }
-          │                           ───────────── allocated in the arena on line 9; arena block starts on line 8
+          │      ───────────── allocated in the arena
+          │                           ───────────── arena block starts on line 8
       fix │ n := fail_here(12) or e { return Err(e.clone_in(mem.heap)) }
+
+    q1b.pk: 1 error
+
     "#);
 
     // Also check `return Ok(own xs)` inside an arena unwraps `Ok(...)` cleanly.
@@ -789,7 +801,7 @@ use std.mem
 enum E { Fail }
 fn bad() -> Result[[..]int, E] {
     arena := mem.Arena.new(1024)
-    with Alloc(arena) {
+    with Alloc = arena {
         mut xs := [..]int{}
         xs.push(1)
         return Ok(own xs)
@@ -821,7 +833,6 @@ fn main() { _ := bad() }
     );
 }
 
-// spec: CAP-05, STM-08
 #[test]
 fn r12_direct_return_err_fix_and_no_false_unused_e() {
     let dir = TempDir::new("r12_direct_err");
@@ -835,7 +846,7 @@ use std.mem
 enum ParseError { Msg(s: string) }
 fn parse_request(pos: int) -> Result[int, ParseError] {
     arena := mem.Arena.new(4096)
-    with Alloc(arena) {
+    with Alloc = arena {
         e := ParseError.Msg(\"bad at {pos}\")
         return Err(e)
     }
@@ -865,7 +876,7 @@ fn main() { _ := parse_request(1) }
 use std.mem
 fn bad(pos: int) -> Result[int, string] {
     arena := mem.Arena.new(1024)
-    with Alloc(arena) {
+    with Alloc = arena {
         msg := \"bad {pos}\"
         return Err(own msg)
     }
@@ -898,7 +909,7 @@ fn fail_here(pos: int) -> Result[int, ParseError] {
 }
 fn parse_request() -> Result[int, ParseError] {
     arena := mem.Arena.new(4096)
-    with Alloc(arena) {
+    with Alloc = arena {
         n := fail_here(12) or e { return Err(e).clone_in(mem.heap) }
         return Ok(n)
     }
@@ -921,7 +932,6 @@ fn main() { _ := parse_request() }
     );
 }
 
-// spec: TYP-09, EXP-14, CAP-05
 #[test]
 fn r11_part1_probes_and_depth_rules_under_san() {
     let dir = TempDir::new("r11_part1");
@@ -955,7 +965,7 @@ fn r11_part1_probes_and_depth_rules_under_san() {
         ),
         (
             "p2a.pk",
-            "use std.mem\nfn main() {\n    mut outer := \"ok\"\n    mut set := mut () => { outer = \"{99}\" }\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) { set() }\n    print(outer)\n}\n",
+            "use std.mem\nfn main() {\n    mut outer := \"ok\"\n    mut set := mut () => { outer = \"{99}\" }\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { set() }\n    print(outer)\n}\n",
             &["value cannot leave the arena block", "clone_in(mem.heap)"],
         ),
         (
@@ -965,7 +975,7 @@ fn r11_part1_probes_and_depth_rules_under_san() {
         ),
         (
             "arena_reset_uaf_guard.pk",
-            "use std.mem\nfn main() {\n    mut arena := mem.Arena.new(256)\n    mut saved := \"\"\n    with Alloc(arena) {\n        saved = \"hi {1}\"\n    }\n    arena.reset()\n    print(saved)\n}\n",
+            "use std.mem\nfn main() {\n    mut arena := mem.Arena.new(256)\n    mut saved := \"\"\n    with Alloc = arena {\n        saved = \"hi {1}\"\n    }\n    arena.reset()\n    print(saved)\n}\n",
             &[
                 "value cannot leave the arena block",
                 "saved = \"hi {1}\".clone_in(mem.heap)",
@@ -1022,7 +1032,6 @@ fn main() {
     );
 }
 
-// spec: TYP-09, EXP-14, CAP-05
 #[test]
 fn r11_part1_defer_order_option_and_with_mut_depth_under_san() {
     let dir = TempDir::new("r11_part1_extra");
@@ -1046,7 +1055,7 @@ fn r11_part1_defer_order_option_and_with_mut_depth_under_san() {
         ),
         (
             "with_mut_alias_arena_write.pk",
-            "use std.mem\nstruct Box { s: string }\nfn main() {\n    mut b := Box{ s: \"ok\" }\n    arena := mem.Arena.new(1024)\n    with mut p := b {\n        with Alloc(arena) {\n            p.s = \"hi {1}\"\n        }\n    }\n    print(b.s)\n}\n",
+            "use std.mem\nstruct Box { s: string }\nfn main() {\n    mut b := Box{ s: \"ok\" }\n    arena := mem.Arena.new(1024)\n    with mut p := b {\n        with Alloc = arena {\n            p.s = \"hi {1}\"\n        }\n    }\n    print(b.s)\n}\n",
             &[
                 "value cannot leave the arena block",
                 "p.s = \"hi {1}\".clone_in(mem.heap)",
@@ -1119,7 +1128,7 @@ use std.mem
 fn main() {
     mut f := (x: int) => x > 0
     arena := mem.Arena.new(1024)
-    with Alloc(arena) {
+    with Alloc = arena {
         f = (x: int) => x > 10
     }
     print(\"{f(15)}\")
@@ -1131,7 +1140,6 @@ fn main() {
     );
 }
 
-// spec: TYP-09, TYP-10, CAP-05
 #[test]
 fn r11_part1_clone_ref_weak_and_clone_in_arena_under_san() {
     let dir = TempDir::new("r11_part1_clone_fixes");
@@ -1141,19 +1149,19 @@ fn r11_part1_clone_ref_weak_and_clone_in_arena_under_san() {
     let reject_cases: &[(&str, &str)] = &[
         (
             "clone_box_ref.pk",
-            "use std.mem\nstruct Node { x: int }\nstruct Box { r: ref Node }\nfn main() {\n    mut saved := Box{ r: ref Node{ x: 1 } }\n    arena := mem.Arena.new(1024)\n    with Alloc(arena) {\n        b := Box{ r: ref Node{ x: 42 } }\n        with Alloc(mem.heap) {\n            saved = b.clone()\n        }\n    }\n    print(\"{saved.r.x}\")\n}\n",
+            "use std.mem\nstruct Node { x: int }\nstruct Box { r: ref Node }\nfn main() {\n    mut saved := Box{ r: ref Node{ x: 1 } }\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        b := Box{ r: ref Node{ x: 42 } }\n        with Alloc = mem.heap {\n            saved = b.clone()\n        }\n    }\n    print(\"{saved.r.x}\")\n}\n",
         ),
         (
             "clone_box_weak.pk",
-            "use std.mem\nstruct Node { x: int }\nstruct Box { w: weak Node }\nfn main() {\n    r0 := ref Node{ x: 1 }\n    mut saved := Box{ w: weak r0 }\n    arena := mem.Arena.new(1024)\n    with Alloc(arena) {\n        r := ref Node{ x: 42 }\n        b := Box{ w: weak r }\n        with Alloc(mem.heap) {\n            saved = b.clone()\n        }\n    }\n    _ := saved.w.upgrade()\n}\n",
+            "use std.mem\nstruct Node { x: int }\nstruct Box { w: weak Node }\nfn main() {\n    r0 := ref Node{ x: 1 }\n    mut saved := Box{ w: weak r0 }\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        r := ref Node{ x: 42 }\n        b := Box{ w: weak r }\n        with Alloc = mem.heap {\n            saved = b.clone()\n        }\n    }\n    _ := saved.w.upgrade()\n}\n",
         ),
         (
             "clone_list_ref.pk",
-            "use std.mem\nstruct Node { x: int }\nfn main() {\n    mut saved := [..]ref Node{}\n    arena := mem.Arena.new(1024)\n    with Alloc(arena) {\n        xs := list(ref Node{ x: 42 })\n        with Alloc(mem.heap) {\n            saved = xs.clone()\n        }\n    }\n    print(\"{saved[0].x}\")\n}\n",
+            "use std.mem\nstruct Node { x: int }\nfn main() {\n    mut saved := [..]ref Node{}\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        xs := list(ref Node{ x: 42 })\n        with Alloc = mem.heap {\n            saved = xs.clone()\n        }\n    }\n    print(\"{saved[0].x}\")\n}\n",
         ),
         (
             "clone_view_ref.pk",
-            "use std.mem\nstruct Node { x: int }\nfn main() {\n    mut saved := [..]ref Node{}\n    arena := mem.Arena.new(1024)\n    with Alloc(arena) {\n        xs := list(ref Node{ x: 42 })\n        v := xs[..]\n        with Alloc(mem.heap) {\n            saved = v.clone()\n        }\n    }\n    print(\"{saved[0].x}\")\n}\n",
+            "use std.mem\nstruct Node { x: int }\nfn main() {\n    mut saved := [..]ref Node{}\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        xs := list(ref Node{ x: 42 })\n        v := xs[..]\n        with Alloc = mem.heap {\n            saved = v.clone()\n        }\n    }\n    print(\"{saved[0].x}\")\n}\n",
         ),
     ];
 
@@ -1174,7 +1182,6 @@ fn r11_part1_clone_ref_weak_and_clone_in_arena_under_san() {
     }
 }
 
-// spec: TYP-10, CAP-05
 #[test]
 fn r11_part1_clone_in_mem_heap_only_under_san() {
     let dir = TempDir::new("r11_part1_clone_in_heap");
@@ -1201,7 +1208,7 @@ fn r11_part1_clone_in_mem_heap_only_under_san() {
         ),
         (
             "clone_in_arena_inside_with.pk",
-            "use std.mem\nfn main() {\n    s := \"hello\"\n    arena := mem.Arena.new(1024)\n    with Alloc(arena) {\n        mut xs := [..]string{}\n        xs.push(own s.clone_in(arena))\n        print(\"{xs[0]}\")\n    }\n}\n",
+            "use std.mem\nfn main() {\n    s := \"hello\"\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        mut xs := [..]string{}\n        xs.push(own s.clone_in(arena))\n        print(\"{xs[0]}\")\n    }\n}\n",
             &[
                 "`clone_in` only takes `mem.heap`",
                 "fix │ xs.push(own s.clone())",
@@ -1209,7 +1216,7 @@ fn r11_part1_clone_in_mem_heap_only_under_san() {
         ),
         (
             "try_clone_in_arena_inside_with.pk",
-            "use std.mem\nfn f() -> Result[int, _] {\n    s := \"hello\"\n    arena := mem.Arena.new(1024)\n    with Alloc(arena) {\n        c := s.try_clone_in(arena)?\n        return Ok(c.len)\n    }\n}\nfn main() { _ := f() }\n",
+            "use std.mem\nfn f() -> Result[int, _] {\n    s := \"hello\"\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        c := s.try_clone_in(arena)?\n        return Ok(c.len)\n    }\n}\nfn main() { _ := f() }\n",
             &[
                 "`try_clone_in` only takes `mem.heap`",
                 "fix │ c := s.try_clone()?",
@@ -1252,7 +1259,7 @@ fn main() {
     mut arena := mem.Arena.new(4096)
     s := \"hello\"
     mut kept := ref Bag{ xs: list(0) }
-    with Alloc(arena) {
+    with Alloc = arena {
         mut xs := [..]string{}
         xs.push(own s.clone())
         r := ref Bag{ xs: list(7, 8, 9) }
@@ -1269,7 +1276,6 @@ fn main() {
     );
 }
 
-// spec: TYP-10, CAP-05
 #[test]
 fn heap_clone_in_and_try_clone_in_survive_arena_reset_under_san() {
     let dir = TempDir::new("heap_clone_in_arena_reset");
@@ -1278,7 +1284,7 @@ use std.mem
 struct Bag { label: string, xs: [..]int }
 fn copy_try(mut arena: mem.Arena) -> Result[string, _] {
     mut out := \"\"
-    with Alloc(arena) {
+    with Alloc = arena {
         n := 99
         s := \"world-{n}\"
         out = s.try_clone_in(mem.heap)?
@@ -1289,13 +1295,13 @@ fn copy_try(mut arena: mem.Arena) -> Result[string, _] {
 fn main() {
     mut arena := mem.Arena.new(4096)
     mut kept := ref Bag{ label: \"\", xs: [..]int{} }
-    with Alloc(arena) {
+    with Alloc = arena {
         n := 42
         b := ref Bag{ label: \"hello-{n}\", xs: list(10, 20, 30) }
         kept = b.clone_in(mem.heap)
     }
     arena.reset()
-    with Alloc(arena) {
+    with Alloc = arena {
         _ := list(1, 2, 3, 4, 5, 6, 7, 8)
     }
     try_label := copy_try(mut arena) or \"err\"
@@ -1308,7 +1314,6 @@ fn main() {
     );
 }
 
-// spec: TYP-09, TYP-10
 #[test]
 fn option_view_clone_and_clone_in_keep_borrow_under_san() {
     let dir = TempDir::new("option_view_clone_borrow");
@@ -1383,7 +1388,6 @@ fn main() {
     );
 }
 
-// spec: TYP-09, TYP-10
 #[test]
 fn option_view_local_copy_and_top_view_clone_run_under_san() {
     let dir = TempDir::new("option_view_local_copy");
@@ -1397,7 +1401,7 @@ fn copy_top() -> [..]int {
 fn copy_top_heap() -> [..]int {
     mut arena := mem.Arena.new(4096)
     mut out := [..]int{}
-    with Alloc(arena) {
+    with Alloc = arena {
         xs := list(10, 20)
         v := xs[..]
         out = v.clone_in(mem.heap)
@@ -1430,7 +1434,6 @@ fn main() {
     );
 }
 
-// spec: TYP-09, EXP-14
 #[test]
 fn own_param_view_return_rejected_and_return_own_runs_under_san() {
     let dir = TempDir::new("own_param_view");
@@ -1519,14 +1522,13 @@ fn main() {
     );
 }
 
-// spec: TYP-09, EXP-14, CAP-05
 #[test]
 fn r11_part2_reject_probes_and_messages() {
     let dir = TempDir::new("r11_part2_reject");
     let reject_cases: &[(&str, &str, &[&str])] = &[
         (
             "p2b.pk",
-            "use std.mem\nfn main() {\n    mut outer := \"ok\"\n    mut set2 := mut (own s: string) => { outer = s }\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) { set2(\"{99}\") }\n    print(outer)\n}\n",
+            "use std.mem\nfn main() {\n    mut outer := \"ok\"\n    mut set2 := mut (own s: string) => { outer = s }\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { set2(\"{99}\") }\n    print(outer)\n}\n",
             &[
                 "value cannot leave the arena block",
                 "this `mut` closure may store an arena allocation",
@@ -1535,7 +1537,7 @@ fn r11_part2_reject_probes_and_messages() {
         ),
         (
             "p6.pk",
-            "use std.mem\nstruct Shared { name: Lock[string] }\nfn remember(s: ref Shared, n: int) { s.name.set(\"{n}\") }\nfn main() {\n    sh := ref Shared{ name: Lock.new(\"start\") }\n    if true {\n        arena := mem.Arena.new(4096)\n        with Alloc(arena) { remember(sh.clone(), 42) }\n    }\n    print(sh.name.replace(\"x\"))\n}\n",
+            "use std.mem\nstruct Shared { name: Lock[string] }\nfn remember(s: ref Shared, n: int) { s.name.set(\"{n}\") }\nfn main() {\n    sh := ref Shared{ name: Lock.new(\"start\") }\n    if true {\n        arena := mem.Arena.new(4096)\n        with Alloc = arena { remember(sh.clone(), 42) }\n    }\n    print(sh.name.replace(\"x\"))\n}\n",
             &[
                 "value cannot leave the arena block",
                 "store an arena allocation in a `Lock`",
@@ -1544,7 +1546,7 @@ fn r11_part2_reject_probes_and_messages() {
         ),
         (
             "c3.pk",
-            "use std.mem\nfn each_row(n: int, mut cb: mut fn(int)) {\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) {\n        for i in 0..n { cb(i) }\n    }\n}\nfn main() {\n    mut saved := list(\"start\")\n    mut add := mut (i: int) => { saved.push(\"{i}\") }\n    each_row(2, mut add)\n    print(saved[1])\n}\n",
+            "use std.mem\nfn each_row(n: int, mut cb: mut fn(int)) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        for i in 0..n { cb(i) }\n    }\n}\nfn main() {\n    mut saved := list(\"start\")\n    mut add := mut (i: int) => { saved.push(\"{i}\") }\n    each_row(2, mut add)\n    print(saved[1])\n}\n",
             &[
                 "value cannot leave the arena block in `each_row` (stored into `saved`)",
                 "`saved` declared on line 9",
@@ -1553,7 +1555,7 @@ fn r11_part2_reject_probes_and_messages() {
         ),
         (
             "stored_mut_fn.pk",
-            "use std.mem\nstruct Runner { cb: mut fn() }\nfn run_in_arena(mut r: Runner) {\n    arena := mem.Arena.new(1024)\n    with Alloc(arena) { r.cb() }\n}\nfn main() {\n    mut n := 0\n    mut r := Runner{ cb: mut own () => { n += 1 } }\n    run_in_arena(mut r)\n}\n",
+            "use std.mem\nstruct Runner { cb: mut fn() }\nfn run_in_arena(mut r: Runner) {\n    arena := mem.Arena.new(1024)\n    with Alloc = arena { r.cb() }\n}\nfn main() {\n    mut n := 0\n    mut r := Runner{ cb: mut own () => { n += 1 } }\n    run_in_arena(mut r)\n}\n",
             &[
                 "value cannot leave the arena block",
                 "this stored function value may store an arena allocation",
@@ -1561,7 +1563,7 @@ fn r11_part2_reject_probes_and_messages() {
         ),
         (
             "captured_closure_mut_arg_callee_arena.pk",
-            "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc(arena) {\n        cb()\n    }\n}\nfn main() {\n    mut saved := list(\"start\")\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut () => { inner(mut saved) })\n    print(saved[1])\n}\n",
+            "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        cb()\n    }\n}\nfn main() {\n    mut saved := list(\"start\")\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut () => { inner(mut saved) })\n    print(saved[1])\n}\n",
             &[
                 "value cannot leave the arena block in `run` (stored into `saved`)",
                 "`saved` declared on line 9",
@@ -1587,7 +1589,6 @@ fn r11_part2_reject_probes_and_messages() {
     }
 }
 
-// spec: TYP-09, EXP-14, CAP-05
 #[test]
 fn r11_part2_must_compile_under_san() {
     let dir = TempDir::new("r11_part2_ok");
@@ -1595,7 +1596,7 @@ fn r11_part2_must_compile_under_san() {
 use std.mem
 fn each_row(n: int, mut cb: mut fn(int)) {
     arena := mem.Arena.new(4096)
-    with Alloc(arena) {
+    with Alloc = arena {
         for i in 0..n { cb(i) }
     }
 }
@@ -1621,7 +1622,7 @@ fn main() {
     mut saved := \"\"
     mut keep := [..]string{}
     mut arena := mem.Arena.new(4096)
-    with Alloc(arena) {
+    with Alloc = arena {
         data := list(-2, 4, 7)
         pos = count_if(data[..], x => x > 0)
         s := \"a-{10}\"
@@ -1640,7 +1641,6 @@ fn main() {
     );
 }
 
-// spec: TYP-09, EXP-14
 #[test]
 fn own_param_view_summary_locks_source_and_runs_under_san() {
     let dir = TempDir::new("own_param_view_summary");
@@ -1699,7 +1699,7 @@ fn string_slicing_and_may_own_run_under_san_and_reject_if_join_and_fixed_array()
         include_str!("../../../../tests/reject/301_fixed_array_param_view_escape.pk");
     let err2 = check_probe_b_case(&dir.0, fixed_arr_src, false);
     assert!(
-        err2.contains("cannot return") && err2.contains("arr"),
+        err2.contains("borrows `arr`, which is freed when `bad` returns"),
         "expected fixed-array param borrow escape, got:\n{err2}"
     );
 }
@@ -1748,23 +1748,26 @@ fn containers_hold_views_all_six_kinds_run_under_san() {
     }
 }
 
-// spec: CAP-05
 #[test]
 fn oq26_oom_error_follows_calls_and_builder_streams_under_san() {
     let dir = TempDir::new("oq26_oom_error");
     let dep_dir = dir.0.join("dep");
     let app_dir = dir.0.join("app");
-    fs::create_dir_all(&dep_dir).expect("mkdir dep");
-    fs::create_dir_all(&app_dir).expect("mkdir app");
-    fs::write(dep_dir.join("package.toml"), "[package]\nname = \"dep\"\n").expect("write dep toml");
+    fs::create_dir_all(dep_dir.join("src")).expect("mkdir dep/src");
+    fs::create_dir_all(app_dir.join("src")).expect("mkdir app/src");
     fs::write(
-        dep_dir.join("dep.pk"),
+        dep_dir.join("package.toml"),
+        "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write dep toml");
+    fs::write(
+        dep_dir.join("src/dep.pk"),
         "pub fn make_items() -> [..]int {\n    mut xs := [..]int{}\n    xs.push(1)\n    return xs\n}\n",
     )
     .expect("write dep.pk");
     fs::write(
         app_dir.join("package.toml"),
-        "[package]\nname = \"app\"\n[deps]\ndep = { path = \"../dep\" }\n[checks]\noom = \"error\"\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\ndep = { path = \"../dep\" }\n[checks]\noom = \"error\"\n",
     )
     .expect("write app toml");
 
@@ -1835,7 +1838,7 @@ fn add_one(mut xs: [..]int) -> Result[void, AllocError] {
 fn build_under_limit(n: int) -> Result[string, AllocError] {
     lim := mem.Limit.new(40)
     mut s := \"\"
-    with Alloc(lim) {
+    with Alloc = lim {
         mut b := strings.Builder.try_with_cap(32)?
         before := lim.used()
         b.try_write(\"x={n}\")?
@@ -1843,7 +1846,7 @@ fn build_under_limit(n: int) -> Result[string, AllocError] {
             panic(\"unexpected extra allocation during builder try_write\")
         }
         mut out := \"\"
-        with Alloc.none {
+        with Alloc = mem.none {
             out = b.finish()
         }
         s = out.try_clone_in(mem.heap)?
@@ -1857,7 +1860,7 @@ fn main() -> Result[void, _] {
     s := build_under_limit(42)?
     tiny := mem.Limit.new(8)
     mut hit_oom := false
-    with Alloc(tiny) {
+    with Alloc = tiny {
         mut b2 := strings.Builder{}
         switch b2.try_write(\"01234567890123456789={xs.len}\") {
             case Ok(): panic(\"expected OOM\")
@@ -1873,7 +1876,7 @@ fn main() -> Result[void, _] {
 ";
     check_probe_b_case(app_dir, ok_src, true);
     let (_, run_ok, san_ok) =
-        crate::common::build_emit_and_run_san(&app_dir.join("main.pk"), work_dir, "oq26_ok");
+        crate::common::build_emit_and_run_san(&app_dir.join("src/main.pk"), work_dir, "oq26_ok");
     assert_eq!(String::from_utf8_lossy(&run_ok.stdout).trim(), "1:x=42");
     assert_eq!(String::from_utf8_lossy(&san_ok.stdout).trim(), "1:x=42");
 }

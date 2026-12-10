@@ -1,5 +1,4 @@
-// spec: CHK-08, EXP-14, STM-09
-// error-line: 11
+// error-line: 10
 // error-contains: cannot both read and mutate `xs` in the same call
 fn both(f: mut fn(), b: []int) -> int {
     f()

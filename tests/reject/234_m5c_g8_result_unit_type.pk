@@ -1,5 +1,4 @@
-// spec: TYP-14
-// error-line: 5
+// error-line: 4
 // error-contains: the empty type is written `void`, not `()`
 // error-contains: Result[void, _]
 fn f() -> Result[(), _] {

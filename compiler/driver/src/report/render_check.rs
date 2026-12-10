@@ -125,7 +125,7 @@ pub(super) fn describe_fact(fact: &CheckFact, ctx: &ReportCtx<'_>) -> String {
             origin,
             ..
         } => {
-            if *origin == proto_mir::AssertOrigin::LoopTermination {
+            if matches!(origin, proto_mir::AssertOrigin::LoopTermination { .. }) {
                 "loop termination".to_string()
             } else if *is_test {
                 format!("test assert({})", fmt_operand(cond, ctx))
@@ -133,8 +133,27 @@ pub(super) fn describe_fact(fact: &CheckFact, ctx: &ReportCtx<'_>) -> String {
                 format!("assert({})", fmt_operand(cond, ctx))
             }
         }
-        CheckFact::NotEqual { lhs, rhs } => {
-            format!("{} != {}", fmt_operand(lhs, ctx), fmt_operand(rhs, ctx))
+        CheckFact::DisjointRanges {
+            a_start,
+            a_end,
+            a_incl,
+            b_start,
+            b_end,
+            b_incl,
+        } => {
+            if let Some((lhs, rhs)) = fact.as_point_pair() {
+                format!("{} != {}", fmt_operand(lhs, ctx), fmt_operand(rhs, ctx))
+            } else {
+                let op_a = if *a_incl { "..=" } else { ".." };
+                let op_b = if *b_incl { "..=" } else { ".." };
+                format!(
+                    "{}{op_a}{} disjoint from {}{op_b}{}",
+                    fmt_operand(a_start, ctx),
+                    fmt_operand(a_end, ctx),
+                    fmt_operand(b_start, ctx),
+                    fmt_operand(b_end, ctx),
+                )
+            }
         }
     }
 }
@@ -168,7 +187,7 @@ pub(super) fn build_unproved_report(
             let (d_name, d_ok) = fmt_operand_report(divisor, ctx);
             let dc = expr_for_cmp(&d_name);
             let reason = if *is_rem {
-                "remainder divisor could be 0".to_string()
+                "remainder (%) divisor could be 0".to_string()
             } else {
                 "divisor could be 0".to_string()
             };
@@ -206,30 +225,72 @@ pub(super) fn build_unproved_report(
             origin,
             ..
         } => report_assert_check(ev, cond, *is_test, message, origin, ctx),
-        CheckFact::NotEqual { lhs, rhs } => {
-            let (a_name, a_ok) = fmt_operand_report(lhs, ctx);
-            let (b_name, b_ok) = fmt_operand_report(rhs, ctx);
-            let known = collect_known_facts(
-                &ev.core,
-                &[
-                    (&ev.operands[0], &a_name, a_ok),
-                    (&ev.operands[1], &b_name, b_ok),
-                ],
-                ctx,
-            );
-            let fixes = if a_ok && b_ok {
-                guard_hint(format!("{a_name} != {b_name}"))
-            } else {
-                Vec::new()
-            };
-            UnprovedReport {
-                reason: "values could be equal".to_string(),
-                full_reason: None,
-                known,
-                missing: Some(format!("{a_name} != {b_name}")),
-                fixes,
-            }
-        }
+        CheckFact::DisjointRanges { .. } => report_disjoint_ranges(ev, fact, ctx),
+    }
+}
+
+fn report_disjoint_ranges(
+    ev: &UnprovedEvidence,
+    fact: &CheckFact,
+    ctx: &ReportCtx<'_>,
+) -> UnprovedReport {
+    let CheckFact::DisjointRanges {
+        a_start,
+        a_end,
+        a_incl,
+        b_start,
+        b_end,
+        b_incl,
+    } = fact
+    else {
+        unreachable!("report_disjoint_ranges called with non-DisjointRanges fact");
+    };
+    if let Some((lhs, rhs)) = fact.as_point_pair() {
+        let (a_name, a_ok) = fmt_operand_report(lhs, ctx);
+        let (b_name, b_ok) = fmt_operand_report(rhs, ctx);
+        let known = collect_known_facts(
+            &ev.core,
+            &[
+                (&ev.operands[0], &a_name, a_ok),
+                (&ev.operands[1], &b_name, b_ok),
+            ],
+            ctx,
+        );
+        let fixes = if a_ok && b_ok {
+            guard_hint(format!("{a_name} != {b_name}"))
+        } else {
+            Vec::new()
+        };
+        return UnprovedReport {
+            reason: "values could be equal".to_string(),
+            full_reason: None,
+            known,
+            missing: Some(format!("{a_name} != {b_name}")),
+            fixes,
+        };
+    }
+    let (a0, a0_ok) = fmt_operand_report(a_start, ctx);
+    let (a1, a1_ok) = fmt_operand_report(a_end, ctx);
+    let (b0, b0_ok) = fmt_operand_report(b_start, ctx);
+    let (b1, b1_ok) = fmt_operand_report(b_end, ctx);
+    let known = collect_known_facts(
+        &ev.core,
+        &[
+            (&ev.operands[0], &a0, a0_ok),
+            (&ev.operands[1], &a1, a1_ok),
+            (&ev.operands[2], &b0, b0_ok),
+            (&ev.operands[3], &b1, b1_ok),
+        ],
+        ctx,
+    );
+    let op_a = if *a_incl { "..=" } else { ".." };
+    let op_b = if *b_incl { "..=" } else { ".." };
+    UnprovedReport {
+        reason: "ranges could overlap".to_string(),
+        full_reason: None,
+        known,
+        missing: Some(format!("{a0}{op_a}{a1} and {b0}{op_b}{b1} do not overlap")),
+        fixes: Vec::new(),
     }
 }
 
@@ -327,7 +388,7 @@ fn report_assert_check(
     origin: &proto_mir::AssertOrigin,
     ctx: &ReportCtx<'_>,
 ) -> UnprovedReport {
-    if matches!(origin, proto_mir::AssertOrigin::LoopTermination)
+    if matches!(origin, proto_mir::AssertOrigin::LoopTermination { .. })
         && let Some(proto_mir::MirPrintPart::Literal(lit)) = message.first()
     {
         return UnprovedReport {
@@ -1003,6 +1064,56 @@ fn is_exact_const_iv(iv: Interval) -> bool {
     matches!((iv.lo, iv.hi), (Some(a), Some(b)) if a == b)
 }
 
+/// True when `name` is pure constant arithmetic (digits, numeric literals, and
+/// arithmetic/grouping operators, with no variables), so printing `known 1 + 1 == 2`
+/// would only restate the arithmetic of the checked value.
+fn is_const_arith_expr(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let mut i = 0;
+    let mut saw_digit = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_digit() {
+            saw_digit = true;
+            if b == b'0'
+                && i + 1 < bytes.len()
+                && matches!(bytes[i + 1], b'x' | b'X' | b'b' | b'B' | b'o' | b'O')
+            {
+                i += 2;
+                while i < bytes.len() && (bytes[i].is_ascii_hexdigit() || bytes[i] == b'_') {
+                    i += 1;
+                }
+            } else {
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                    i += 1;
+                }
+            }
+        } else if matches!(
+            b,
+            b' ' | b'\t'
+                | b'+'
+                | b'-'
+                | b'*'
+                | b'/'
+                | b'%'
+                | b'('
+                | b')'
+                | b'&'
+                | b'|'
+                | b'^'
+                | b'<'
+                | b'>'
+                | b'~'
+        ) {
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    saw_digit
+}
+
 fn core_syms_equal(core: &CoreState, a: &Sym, b: &Sym) -> bool {
     core.diffs.get(&(a.clone(), b.clone())) == Some(&0)
         && core.diffs.get(&(b.clone(), a.clone())) == Some(&0)
@@ -1102,6 +1213,7 @@ fn collect_known_facts(
                 v.interval == v.type_bounds && v.interval.lo.is_some() && v.interval.hi.is_some();
             if *ok
                 && !is_hidden_temp_name(name)
+                && !is_const_arith_expr(name)
                 && v.sym.is_some()
                 && !is_full_type_range
                 && let Some(text) = display_interval(v.interval, name)
@@ -1132,6 +1244,7 @@ fn collect_sym_known_facts(
     let is_trivial_len_nonneg = name.ends_with(".len") && iv == Interval::at_least(0);
     if iv != type_b
         && !is_trivial_len_nonneg
+        && !is_const_arith_expr(name)
         && let Some(text) = display_interval(iv, name)
     {
         let lo_l = (iv.lo != type_b.lo)

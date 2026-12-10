@@ -1,0 +1,16 @@
+---
+source: compiler/syntax/src/tests/fmt.rs
+expression: formatted
+---
+struct Doc {
+    body: string
+}
+
+fn make() -> Doc {
+    raw := `first line
+        indented {second} "line"
+    third\line`
+    return Doc{
+        body: raw,
+    }
+}

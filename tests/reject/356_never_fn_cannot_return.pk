@@ -1,0 +1,10 @@
+// error-line: 5
+// error-contains: a function returning `never` cannot return
+
+fn bad_return() -> never {
+    return
+}
+
+fn main() {
+    bad_return()
+}

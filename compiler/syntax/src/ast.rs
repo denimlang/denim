@@ -67,7 +67,7 @@ pub enum Item {
     Test(TestDecl),
 }
 
-/// A top-level type alias / distinct / ruled type definition (`[pub] type Name = [distinct] T [rule]`; `TYP-19`, `CNT-02`).
+/// A top-level type alias / distinct / ruled type definition (`[pub] type Name = [distinct] T [rule]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeDecl {
     pub vis: Visibility,
@@ -77,7 +77,7 @@ pub struct TypeDecl {
     pub span: Span,
 }
 
-/// A top-level `test "name" { ... }` block (`CNT-12`).
+/// A top-level `test "name" { ... }` block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestDecl {
     pub name: String,
@@ -86,14 +86,14 @@ pub struct TestDecl {
     pub span: Span,
 }
 
-/// A package import (`use std.fs`, `use helper`; `TYP-25`).
+/// A package import (`use std.fs`, `use helper`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UseDecl {
     pub path: Vec<Ident>,
     pub span: Span,
 }
 
-/// A top-level mutable global declaration (`[pub] mut NAME [: Type] = expr`; `STM-13`).
+/// A top-level mutable global declaration (`[pub] mut NAME [: Type] = expr`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlobalDecl {
     pub vis: Visibility,
@@ -133,7 +133,7 @@ pub struct Param {
     pub span: Span,
 }
 
-/// A struct-level `assert(cond)` or `test assert(cond)` invariant (`CNT-06`).
+/// A struct-level `assert(cond)` or `test assert(cond)` invariant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructRule {
     pub is_test: bool,
@@ -147,7 +147,7 @@ pub struct StructDecl {
     pub vis: Visibility,
     pub name: Ident,
     pub fields: Vec<StructField>,
-    /// Struct-level `assert(cond)` / `test assert(cond)` invariant rules (`CNT-06`, `TYP-25`).
+    /// Struct-level `assert(cond)` / `test assert(cond)` invariant rules.
     pub rules: Vec<StructRule>,
     pub span: Span,
 }
@@ -218,7 +218,7 @@ pub struct TypeExpr {
 pub enum TypeKind {
     /// A named type (`int`, `u8`, `w32`, `bool`, `string`, `void`, `Fs`, `Point`, ...).
     Named(Ident),
-    /// A package-qualified type (`fs.Error`, `io.Stream`; `TYP-25`).
+    /// A package-qualified type (`fs.Error`, `io.Stream`).
     Qualified(Box<QualifiedType>),
     /// A parameterized type (`Option[int]`, `Result[int, ParseError]`, `Result[void, string]`).
     Generic(Box<GenericType>),
@@ -234,21 +234,21 @@ pub enum TypeKind {
     Weak { inner: Box<TypeExpr> },
     /// A function/closure type (`fn(int, mut []u8) -> bool`).
     Fn(Box<FnType>),
-    /// A type constrained by an inline rule (`int in 0..=100`, `int >= lo`; `CNT-02`).
+    /// A type constrained by an inline rule (`int in 0..=100`, `int >= lo`).
     Ruled {
         base: Box<TypeExpr>,
         rule: Box<TypeRule>,
     },
 }
 
-/// An inline rule attached to a type (`in lo..hi`, `in lo..=hi`, `>= lo`; `CNT-02`).
+/// An inline rule attached to a type (`in lo..hi`, `in lo..=hi`, `>= lo`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeRule {
     pub kind: TypeRuleKind,
     pub span: Span,
 }
 
-/// Kinds of inline type rules (`CNT-02`).
+/// Kinds of inline type rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeRuleKind {
     Range {
@@ -278,7 +278,7 @@ pub struct FnTypeParam {
     pub span: Span,
 }
 
-/// A package-qualified type name (`fs.Error`, `io.Stream`; `TYP-25`).
+/// A package-qualified type name (`fs.Error`, `io.Stream`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QualifiedType {
     pub pkg: Ident,
@@ -319,6 +319,7 @@ pub enum StmtKind {
     Assign {
         target: Expr,
         op: AssignOp,
+        op_span: Span,
         value: Expr,
     },
     /// Conditional statement: `if cond { ... } [else if ...] [else { ... }]`.
@@ -329,11 +330,11 @@ pub enum StmtKind {
     Switch(Box<SwitchExpr>),
     /// `defer stmt` or `defer { ... }`
     Defer(Box<Block>),
-    /// Scoped loan / view-struct block: `with [mut] name := place { ... }` (`STM-09`).
+    /// Scoped loan / view-struct block: `with [mut] name := place { ... }`.
     With(Box<WithStmt>),
-    /// Scoped context override: `with Kind(value) { ... }` (`STM-10`, `CAP-04`).
+    /// Scoped context override: `with Kind = value { ... }`.
     WithContext(Box<WithContextStmt>),
-    /// `assert(cond)` or `test assert(cond)` (`CNT-05` / M3).
+    /// `assert(cond)` or `test assert(cond)`.
     Assert { is_test: bool, cond: Box<Expr> },
     /// `return [expr]`
     Return(Option<Expr>),
@@ -381,7 +382,7 @@ impl AssignOp {
     }
 }
 
-/// A `with [mut] name := place { ... }` scoped loan block (`STM-09`).
+/// A `with [mut] name := place { ... }` scoped loan block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WithStmt {
     pub mutable: bool,
@@ -391,7 +392,7 @@ pub struct WithStmt {
     pub span: Span,
 }
 
-/// A `with Kind(value) { ... }` or `with Alloc.none { ... }` context-override block (`STM-10`, `CAP-04`, `CAP-05`).
+/// A `with Kind = value { ... }` context-override block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WithContextStmt {
     pub kind: Ident,
@@ -590,9 +591,9 @@ pub enum ExprKind {
         ty: TypeExpr,
         fields: Vec<FieldInit>,
     },
-    /// Explicit type conversion with a compound type target: `[..]int(own r)`, `[4]u8(a)` (`TYP-19`).
+    /// Explicit type conversion with a compound type target: `[..]int(own r)`, `[4]u8(a)`.
     TypeConv(Box<TypeConvExpr>),
-    /// Explicit generic call: `list[u8](0x89, 0x50)`, `try_list[int](1, 2)` (`TYP-10`, `EXP-16`).
+    /// Explicit generic call: `list[u8](0x89, 0x50)`, `try_list[int](1, 2)`.
     GenericCall(Box<GenericCallExpr>),
     /// `if cond then a else b` used as a value expression.
     If(Box<IfExpr>),
@@ -605,22 +606,39 @@ pub enum ExprKind {
         expr: Box<Expr>,
         fallback: Box<OrFallback>,
     },
-    /// `ref expr` — allocate an ARC-managed shared reference (`TYP-19`).
+    /// `ref expr` — allocate an ARC-managed shared reference.
     Ref(Box<Expr>),
-    /// `weak expr` — create a weak handle to an existing `ref` (`TYP-19`).
+    /// `weak expr` — create a weak handle to an existing `ref`.
     Weak(Box<Expr>),
-    /// Arrow closure: `x => expr`, `(a, b) => { ... }`, `own (x) => ...` (`EXP-14`).
+    /// Arrow closure: `x => expr`, `(a, b) => { ... }`, `own (x) => ...`.
     Closure(Box<ClosureExpr>),
+    /// Brackets placed before an identifier without `{}` or `()`, e.g. `[..]data`, `[]data`, `[N]data`.
+    PrefixBracket(Box<PrefixBracketExpr>),
 }
 
-/// Explicit conversion with a non-identifier type target: `[..]int(own r)`, `[4]u8(a)` (`TYP-19`).
+/// Prefix-bracket form written in expression position without `{}` or `()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrefixBracketKind {
+    List,
+    View,
+    Array(Box<Expr>),
+}
+
+/// Expression with brackets written on the left of a name, diagnosed by `proto-sema`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrefixBracketExpr {
+    pub kind: PrefixBracketKind,
+    pub name: Ident,
+}
+
+/// Explicit conversion with a non-identifier type target: `[..]int(own r)`, `[4]u8(a)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeConvExpr {
     pub ty: TypeExpr,
     pub args: Vec<CallArg>,
 }
 
-/// Explicit generic call: `list[T](e0, ...)`, `try_list[T](e0, ...)` (`TYP-10`, `EXP-16`).
+/// Explicit generic call: `list[T](e0, ...)`, `try_list[T](e0, ...)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenericCallExpr {
     pub callee: Ident,
@@ -628,7 +646,7 @@ pub struct GenericCallExpr {
     pub args: Vec<CallArg>,
 }
 
-/// An arrow closure expression (`EXP-14`).
+/// An arrow closure expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosureExpr {
     pub is_mut: bool,
@@ -660,7 +678,7 @@ pub enum ClosureBody {
 pub enum StringPart {
     Literal(String),
     Expr(Expr),
-    /// Debug interpolation `{expr=}` (`LEX-12`): prints `<text> = <value>`.
+    /// Debug interpolation `{expr=}`: prints `<text> = <value>`.
     DebugExpr {
         expr: Expr,
         text: String,

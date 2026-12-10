@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use proto_mir::{
     CheckFact, MirFn, MirLocalId, MirModule, MirPrintPart, MirStmt, MirType, Operand, Place,
-    PlaceBase, Projection, Rvalue, Terminator,
+    PlaceBase, Rvalue, Terminator,
 };
 use proto_sema::{EnumId, StructId};
 
@@ -400,90 +400,25 @@ fn step_liveness_stmt(stmt: &MirStmt, live: &mut HashSet<MirLocalId>) {
 }
 
 fn collect_place_locals(p: &Place, out: &mut HashSet<MirLocalId>) {
-    match p.base {
-        PlaceBase::Local(id) | PlaceBase::Deref(id) => {
-            out.insert(id);
-        }
-        PlaceBase::Global(_) => {}
-    }
-    for proj in &p.projections {
-        if let Projection::Index { index, .. } = proj {
-            collect_operand_locals(index, out);
-        }
-    }
+    p.visit_locals(&mut |id| {
+        out.insert(id);
+    });
 }
 
 fn collect_operand_locals(op: &Operand, out: &mut HashSet<MirLocalId>) {
-    if let Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) = op {
-        collect_place_locals(p, out);
-    }
+    op.visit_locals(&mut |id| {
+        out.insert(id);
+    });
 }
 
 fn collect_rvalue_locals(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
-    rv.visit_operands(|op| collect_operand_locals(op, out));
-    match rv {
-        Rvalue::ArrayToView { place, .. }
-        | Rvalue::Len { place, .. }
-        | Rvalue::ReadTag(place)
-        | Rvalue::ReadPayload { place, .. }
-        | Rvalue::AddrOfPayload { place, .. }
-        | Rvalue::Slice { place, .. }
-        | Rvalue::ListToView { place, .. }
-        | Rvalue::ListPop { place, .. }
-        | Rvalue::ListClone { place, .. }
-        | Rvalue::ListTryClone { place, .. }
-        | Rvalue::ValueClone { place, .. }
-        | Rvalue::ValueTryClone { place, .. }
-        | Rvalue::CloneIn { place, .. }
-        | Rvalue::TryCloneIn { place, .. }
-        | Rvalue::ListTryPush { place, .. }
-        | Rvalue::ListTryReserve { place, .. }
-        | Rvalue::RefClone { place, .. }
-        | Rvalue::RefGet { place, .. }
-        | Rvalue::RefMakeMut { place, .. }
-        | Rvalue::RefTryMakeMut { place, .. }
-        | Rvalue::WeakNew { place, .. }
-        | Rvalue::WeakUpgrade { place, .. }
-        | Rvalue::WeakClone { place, .. }
-        | Rvalue::AtomicLoad { place, .. }
-        | Rvalue::AtomicAdd { place, .. }
-        | Rvalue::LockGet { place, .. }
-        | Rvalue::LockReplace { place, .. } => collect_place_locals(place, out),
-        _ => {}
-    }
+    rv.visit_locals(&mut |id| {
+        out.insert(id);
+    });
 }
 
 fn collect_check_fact_locals(fact: &CheckFact, out: &mut HashSet<MirLocalId>) {
-    match fact {
-        CheckFact::ArithNoOverflow { lhs, rhs, .. }
-        | CheckFact::DivNoOverflow { lhs, rhs, .. }
-        | CheckFact::ShlNoOverflow { lhs, rhs, .. }
-        | CheckFact::NotEqual { lhs, rhs } => {
-            collect_operand_locals(lhs, out);
-            collect_operand_locals(rhs, out);
-        }
-        CheckFact::NegNoOverflow { operand, .. } => collect_operand_locals(operand, out),
-        CheckFact::NonZero { divisor, .. } => collect_operand_locals(divisor, out),
-        CheckFact::ShiftInRange { shift, .. } => collect_operand_locals(shift, out),
-        CheckFact::InBounds { index, len } => {
-            collect_operand_locals(index, out);
-            collect_operand_locals(len, out);
-        }
-        CheckFact::SliceInBounds {
-            start, end, len, ..
-        } => {
-            collect_operand_locals(start, out);
-            collect_operand_locals(end, out);
-            collect_operand_locals(len, out);
-        }
-        CheckFact::InIntRange { value, .. } => collect_operand_locals(value, out),
-        CheckFact::Panic { parts } => {
-            for p in parts {
-                if let MirPrintPart::Value { operand, .. } = p {
-                    collect_operand_locals(operand, out);
-                }
-            }
-        }
-        CheckFact::Assert { cond, .. } => collect_operand_locals(cond, out),
-    }
+    fact.visit_locals(false, &mut |id| {
+        out.insert(id);
+    });
 }

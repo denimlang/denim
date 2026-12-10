@@ -1,4 +1,3 @@
-// spec: CHK-12, CNT-04, EXP-07
 // expect: 30 60 1 true false
 fn pick(xs: []int, i: int) -> int {
     if i >= 0 && i < xs.len {

@@ -1,5 +1,4 @@
-// spec: CNT-10, TYP-10, EXP-14
-// error-line: 6
+// error-line: 5
 // error-contains: `a` is moved twice in this call
 fn main() {
     a := list(1, 2)

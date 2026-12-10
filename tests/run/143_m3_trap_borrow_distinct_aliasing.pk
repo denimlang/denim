@@ -1,5 +1,4 @@
-// spec: CHK-08
-// trap: 143_m3_trap_borrow_distinct_aliasing.pk:11
+// trap: 143_m3_trap_borrow_distinct_aliasing.pk:10
 // trap-contains: aliasing mutable borrow: indices 1 and 1 must be distinct
 fn swap(mut a: int, mut b: int) {
     t := a

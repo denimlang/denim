@@ -1,5 +1,4 @@
-// spec: CHK-09, CHK-12
-// trap: 196_m5c_15b_trap_assert_or.pk:8
+// trap: 196_m5c_15b_trap_assert_or.pk:7
 // trap-contains: assertion failed: x == 0 || x == 1 (x = 5)
 use std.os
 

@@ -1,9 +1,8 @@
-// spec: CAP-05, STM-10
 // expect: sum=42
 use std.mem
 
 fn sum_only(xs: []int) -> int {
-    with Alloc.none {
+    with Alloc = mem.none {
         mut s := 0
         for x in xs {
             s += x
@@ -15,7 +14,7 @@ fn sum_only(xs: []int) -> int {
 fn main() {
     arena := mem.Arena.new(4096)
     mut kept := [..]int{}
-    with Alloc(arena) {
+    with Alloc = arena {
         mut xs := [..]int{}
         xs.push(10)
         xs.push(32)

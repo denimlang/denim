@@ -25,7 +25,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Returns true if `expr` yields a writable view source (`mut` local/param/field/slice,
-    /// `None`, or `Some` of a writable source). Returned views from calls are always read-only (`TYP-09`).
+    /// `None`, or `Some` of a writable source). Returned views from calls are always read-only.
     pub(super) fn expr_is_writable_view_source(&self, expr: &HirExpr, ctx: &FnContext) -> bool {
         match &expr.kind {
             HirExprKind::Error | HirExprKind::OptionNone => true,
@@ -137,7 +137,7 @@ impl<'a> Checker<'a> {
             });
         }
 
-        // Plain `fn(...)` widens safely to `mut fn(...)` (`EXP-14`).
+        // Plain `fn(...)` widens safely to `mut fn(...)`.
         if let (
             Type::Fn {
                 is_mut: false,
@@ -207,6 +207,9 @@ impl<'a> Checker<'a> {
         let found_name = self.type_name(&expr.ty);
         let exp_name = self.type_name(expected);
         let expr_text = self.slice(expr.span).to_string();
+        if self.try_report_char_as_string(&expr, expected, &expr_text) {
+            return hir_error(expr.span);
+        }
         let mut err = SemaError::new(
             format!("expected `{exp_name}`, got `{found_name}`"),
             expr.span,
@@ -291,6 +294,38 @@ impl<'a> Checker<'a> {
         hir_error(expr.span)
     }
 
+    fn try_report_char_as_string(
+        &mut self,
+        expr: &HirExpr,
+        expected: &Type,
+        expr_text: &str,
+    ) -> bool {
+        if *expected.peel_alias() != Type::String
+            || !expr_text.starts_with('\'')
+            || !expr_text.ends_with('\'')
+            || expr_text.len() < 2
+        {
+            return false;
+        }
+        let inner = &expr_text[1..expr_text.len() - 1];
+        let str_lit = match inner {
+            "\"" => "\"\\\"\"".to_string(),
+            "\\'" => "\"'\"".to_string(),
+            other => format!("\"{other}\""),
+        };
+        self.errors.push(
+            SemaError::new(
+                format!(
+                    "expected `string`, got byte literal `{expr_text}` (single quotes make one byte, not a string)"
+                ),
+                expr.span,
+            )
+            .with_label("expected `string` here")
+            .with_code_fix(expr.span, str_lit),
+        );
+        true
+    }
+
     fn hidden_cast_type_name(&self, ty: &Type) -> Option<String> {
         match ty {
             Type::Enum(eid) => Some(self.enum_defs[eid.0].name.clone()),
@@ -303,7 +338,12 @@ impl<'a> Checker<'a> {
 
     /// Coercion rules for `mut` call-site arguments: exact type match or `[N]T` -> `[]T`
     /// (never widens an integer in place because mutations write back to the caller's slot).
-    pub(super) fn coerce_mut_arg_or_error(&mut self, expr: HirExpr, expected: &Type) -> HirExpr {
+    pub(super) fn coerce_mut_arg_or_error(
+        &mut self,
+        expr: HirExpr,
+        expected: &Type,
+        callee_name: Option<&str>,
+    ) -> HirExpr {
         if expr.ty.is_error() || expected.is_error() || expr.ty == *expected {
             return expr;
         }
@@ -328,12 +368,23 @@ impl<'a> Checker<'a> {
 
         let found_name = self.type_name(&expr.ty);
         let exp_name = self.type_name(expected);
+        let hint = if let Type::Ref(inner) = expr.ty.peel_alias()
+            && inner.peel_alias() == expected.peel_alias()
+        {
+            let arg_src = self.slice(expr.span).trim();
+            let call_part = callee_name
+                .map(|c| format!("{c}(mut s)"))
+                .unwrap_or_else(|| "...".to_string());
+            format!("write `with mut s := {arg_src}.make_mut() {{ {call_part} }}`")
+        } else {
+            format!("pass a `mut` variable of type `{exp_name}`")
+        };
         self.errors.push(
             SemaError::new(
                 format!("`mut` argument expects exact type `{exp_name}`, got `{found_name}`"),
                 expr.span,
             )
-            .with_fix(format!("pass a `mut` variable of type `{exp_name}`")),
+            .with_fix(hint),
         );
         hir_error(expr.span)
     }

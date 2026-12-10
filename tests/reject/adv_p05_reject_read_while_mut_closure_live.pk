@@ -1,5 +1,4 @@
-// spec: EXP-14, STM-09
-// error-line: 8
+// error-line: 7
 // error-contains: cannot read `x` while it is mutably borrowed by `f`
 fn main() {
     mut x := 0

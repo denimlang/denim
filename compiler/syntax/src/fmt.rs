@@ -1,6 +1,6 @@
-//! Narrow EXP-15 comma formatter for proto-lang (M2b).
+//! Narrow comma formatter for proto-lang.
 //!
-//! Enforces only the EXP-15 comma rule while preserving all other layout,
+//! Enforces only the multiline trailing-comma rule while preserving all other layout,
 //! comments, and blank lines verbatim:
 //! - Declarations (struct fields, enum variants and payload fields, function/method
 //!   parameters): drop commas that appear at the end of a line.
@@ -21,7 +21,7 @@ struct Edit {
     replacement: &'static str,
 }
 
-/// Formats `source` according to the M2b EXP-15 comma rule.
+/// Formats `source` according to the multiline trailing-comma rule.
 ///
 /// Returns `Err(errors)` without modifying anything if `source` has syntax errors.
 pub fn format_source(source: &str) -> Result<String, Vec<SyntaxError>> {
@@ -37,17 +37,22 @@ fn format_parsed(source: &str, file: &SourceFile) -> String {
     for item in &file.items {
         collect_item_edits(source, item, &mut edits);
     }
-    if edits.is_empty() {
-        return source.to_string();
+    let after_commas = if edits.is_empty() {
+        source.to_string()
+    } else {
+        edits.sort_by_key(|e| (e.start, e.end));
+        edits.dedup();
+        let mut out = source.to_string();
+        for edit in edits.into_iter().rev() {
+            out.replace_range(edit.start..edit.end, edit.replacement);
+        }
+        out
+    };
+    let reparsed = parse(&after_commas);
+    if !reparsed.errors.is_empty() {
+        return after_commas;
     }
-    edits.sort_by_key(|e| (e.start, e.end));
-    edits.dedup();
-
-    let mut out = source.to_string();
-    for edit in edits.into_iter().rev() {
-        out.replace_range(edit.start..edit.end, edit.replacement);
-    }
-    out
+    crate::fmt_layout::format_layout(&after_commas, &reparsed.file)
 }
 
 fn collect_item_edits(source: &str, item: &Item, edits: &mut Vec<Edit>) {
@@ -283,6 +288,11 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
             collect_type_edits(source, &tc.ty, edits);
             collect_call_arg_edits(source, &tc.args, expr.span.end, edits);
         }
+        ExprKind::PrefixBracket(pb) => {
+            if let crate::ast::PrefixBracketKind::Array(len) = &pb.kind {
+                collect_expr_edits(source, len, edits);
+            }
+        }
         ExprKind::GenericCall(gc) => {
             for ty in &gc.type_args {
                 collect_type_edits(source, ty, edits);
@@ -296,15 +306,7 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
             }
             collect_expr_edits(source, &ie.else_expr, edits);
         }
-        ExprKind::Switch(sw) => {
-            collect_expr_edits(source, &sw.scrutinee, edits);
-            for case in &sw.cases {
-                match &case.body {
-                    SwitchCaseBody::Stmts(blk) => collect_block_edits(source, blk, edits),
-                    SwitchCaseBody::Expr(e) => collect_expr_edits(source, e, edits),
-                }
-            }
-        }
+        ExprKind::Switch(sw) => collect_switch_edits(source, sw, edits),
         ExprKind::Or {
             expr: inner,
             fallback,
@@ -314,6 +316,16 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
                 OrFallback::Default(def) => collect_expr_edits(source, def, edits),
                 OrFallback::Block { body, .. } => collect_block_edits(source, body, edits),
             }
+        }
+    }
+}
+
+fn collect_switch_edits(source: &str, sw: &crate::ast::SwitchExpr, edits: &mut Vec<Edit>) {
+    collect_expr_edits(source, &sw.scrutinee, edits);
+    for case in &sw.cases {
+        match &case.body {
+            SwitchCaseBody::Stmts(blk) => collect_block_edits(source, blk, edits),
+            SwitchCaseBody::Expr(e) => collect_expr_edits(source, e, edits),
         }
     }
 }

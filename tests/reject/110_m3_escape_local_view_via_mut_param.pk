@@ -1,5 +1,4 @@
-// spec: TYP-09
-// error-line: 6
+// error-line: 5
 // error-contains: cannot store a view of local `arr` into `mut` parameter `out`
 fn escape(mut out: []int) {
     mut arr := [1, 2, 3]

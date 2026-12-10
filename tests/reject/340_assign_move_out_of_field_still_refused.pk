@@ -1,0 +1,15 @@
+// error-line: 13
+// error-contains: cannot move out of a field or element of `o`
+struct Inner {
+    ys: [..]int
+}
+
+struct Outer {
+    items: [..]Inner
+}
+
+fn main() {
+    o := Outer{items: list(Inner{ys: list(1, 2)})}
+    x := o.items[0]
+    print("{x.ys.len}")
+}

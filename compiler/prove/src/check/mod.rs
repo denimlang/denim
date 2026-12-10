@@ -330,7 +330,20 @@ fn check_fact_core(core: &CoreState, fact: &CheckFact, env: &FnEnv<'_>) -> bool 
             false
         }
         CheckFact::Panic { .. } | CheckFact::Assert { .. } => false,
-        CheckFact::NotEqual { lhs, rhs } => check_not_equal(core, lhs, rhs, env),
+        CheckFact::DisjointRanges {
+            a_start,
+            a_end,
+            a_incl,
+            b_start,
+            b_end,
+            b_incl,
+        } => {
+            if let Some((lhs, rhs)) = fact.as_point_pair() {
+                check_not_equal(core, lhs, rhs, env)
+            } else {
+                check_disjoint_ranges(core, a_start, a_end, *a_incl, b_start, b_end, *b_incl, env)
+            }
+        }
     }
 }
 
@@ -355,6 +368,35 @@ fn check_slice_in_bounds(
         let e_le_l = operand_diff_bound(core, &e, &l, env).is_some_and(|c| c <= 0);
         s_non_neg && s_le_e && e_le_l
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_disjoint_ranges(
+    core: &CoreState,
+    a_start: &Operand,
+    a_end: &Operand,
+    a_incl: bool,
+    b_start: &Operand,
+    b_end: &Operand,
+    b_incl: bool,
+    env: &FnEnv<'_>,
+) -> bool {
+    let a0 = eval_operand(core, a_start, env);
+    let a1 = eval_operand(core, a_end, env);
+    let b0 = eval_operand(core, b_start, env);
+    let b1 = eval_operand(core, b_end, env);
+    let a_lim = if a_incl { -1 } else { 0 };
+    let b_lim = if b_incl { -1 } else { 0 };
+    let le_limit = |x: &OperandVal, y: &OperandVal, lim: i128| {
+        x.iv.hi
+            .zip(y.iv.lo)
+            .is_some_and(|(xh, yl)| xh.checked_sub(yl).is_some_and(|d| d <= lim))
+            || operand_diff_bound(core, x, y, env).is_some_and(|c| c <= lim)
+    };
+    le_limit(&a1, &b0, a_lim)
+        || le_limit(&b1, &a0, b_lim)
+        || le_limit(&a1, &a0, a_lim)
+        || le_limit(&b1, &b0, b_lim)
 }
 
 fn check_not_equal(core: &CoreState, lhs: &Operand, rhs: &Operand, env: &FnEnv<'_>) -> bool {

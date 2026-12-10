@@ -77,7 +77,7 @@ test.pk:2:10: cannot create capability `Fs` directly
     2 │ f := Fs{}
       │      ────
 
-  hint: use the runtime context or a test fake such as `fake.Disk.new().fs()`
+  hint: use the runtime context or a test stand-in such as `sim.Disk.new().fs()`
 "
     );
 
@@ -220,4 +220,95 @@ fn main() {
     let first_idx = rendered.find("unknown_first").expect("first");
     let second_idx = rendered.find("unknown_second").expect("second");
     assert!(first_idx < second_idx);
+}
+
+#[test]
+fn trailing_binary_op_before_void_or_never_call_points_at_operator() {
+    let void_src = "\
+fn main() {
+    mut y := 1
+    y = y +
+    print(\"{y}\")
+}
+";
+    let void_err = check_single_error(void_src);
+    assert_eq!(
+        void_err,
+        "\
+test.pk:3:11: `+` has no right side on this line
+    3 │ y = y +
+      │       ─ continues onto line 4, which gives no value
+"
+    );
+
+    let never_src = "\
+fn main() {
+    mut y := 1
+    y = y +
+    panic(\"stop\")
+}
+";
+    let never_err = check_single_error(never_src);
+    assert_eq!(
+        never_err,
+        "\
+test.pk:3:11: `+` has no right side on this line
+    3 │ y = y +
+      │       ─ continues onto line 4, which gives no value
+"
+    );
+
+    // Same-line void call keeps the regular type error.
+    let same_line =
+        check_single_error("fn main() {\n    mut y := 1\n    y = y + print(\"{y}\")\n}\n");
+    assert!(
+        same_line.contains("`+` expects integers, got `void`"),
+        "expected regular type error on same line:\n{same_line}"
+    );
+
+    // Trailing operator followed by a non-void/non-never call keeps the regular type error.
+    let other_type = check_single_error(
+        "fn word() -> string { return \"hi\" }\nfn main() {\n    mut y := 1\n    y = y +\n    word()\n}\n",
+    );
+    assert!(
+        other_type.contains("`+` expects integers, got `string`"),
+        "expected regular type error for non-void call:\n{other_type}"
+    );
+}
+
+#[test]
+fn brackets_on_wrong_side_of_value_name_suggest_postfix_form() {
+    let list_err =
+        check_single_error("fn test() -> []int {\n    data := [..]int{}\n    return [..]data\n}\n");
+    assert!(
+        list_err
+            .contains("test.pk:3:12: `[..]data` is a list type; a view of `data` is `data[..]`")
+            && list_err.contains("  fix │ return data[..]"),
+        "unexpected `[..]data` error:\n{list_err}"
+    );
+
+    let view_err =
+        check_single_error("fn test() -> []int {\n    data := [..]int{}\n    return []data\n}\n");
+    assert!(
+        view_err.contains("test.pk:3:12: `[]data` is a view type; a view of `data` is `data[..]`")
+            && view_err.contains("  fix │ return data[..]"),
+        "unexpected `[]data` error:\n{view_err}"
+    );
+
+    let arr_err =
+        check_single_error("fn test() -> int {\n    data := [1, 2, 3]\n    return [0]data\n}\n");
+    assert!(
+        arr_err.contains(
+            "test.pk:3:12: `[0]data` is an array type; an element of `data` is `data[0]`"
+        ) && arr_err.contains("  fix │ return data[0]"),
+        "unexpected `[0]data` error:\n{arr_err}"
+    );
+
+    // When the name is a type, not a value in scope, do not suggest `int[..]`.
+    let type_err = check_single_error("fn test() -> [..]int {\n    return [..]int\n}\n");
+    assert!(
+        type_err.contains("expected `{` after `[..]int`")
+            && type_err.contains("  fix │ return [..]int{}"),
+        "unexpected `[..]int` error:\n{type_err}"
+    );
 }

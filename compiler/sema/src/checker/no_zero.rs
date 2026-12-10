@@ -46,7 +46,7 @@ impl<'a> Checker<'a> {
                 leaf: NoZeroLeaf::Enum(*eid),
                 steps: Vec::new(),
             }),
-            // TYP-20: `Option[T]` has empty value `None` (even when `T` is an enum or `Result`).
+            // `Option[T]` has empty value `None` (even when `T` is an enum or `Result`).
             Type::Option(_) => None,
             Type::Result { ok, err } => {
                 let mut ok_visited = visited.clone();

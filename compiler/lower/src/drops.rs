@@ -1,4 +1,4 @@
-//! ARC/destructor insertion, overwrite drops, and borrow-marker stripping (`TYP-18`).
+//! ARC/destructor insertion, overwrite drops, and borrow-marker stripping.
 
 use std::collections::HashSet;
 

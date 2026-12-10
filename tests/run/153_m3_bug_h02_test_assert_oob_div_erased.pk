@@ -1,4 +1,3 @@
-// spec: CNT-05, CNT-07
 // expect: a=42 b=42 c=42
 fn check_oob(idx: int) -> int {
     a := [1, 2, 3]

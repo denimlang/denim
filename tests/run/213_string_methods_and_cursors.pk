@@ -1,5 +1,5 @@
-// spec: TYP-05, TYP-11
 // expect: ok:true:true:true:true:2:6:hi:bar:foo:k=v:3:3:0:3:a:b:c
+use std.mem
 fn main() {
     s := "  hello,world  "
     mut r_empty := false
@@ -18,7 +18,7 @@ fn main() {
     mut n_empty_in := 0
     mut n_lines := 0
 
-    with Alloc.none {
+    with Alloc = mem.none {
         r_empty = "".is_empty() && !s.is_empty()
         r_starts = "hello".starts_with("he") && !"hello".starts_with("lo")
         r_ends = "hello".ends_with("lo") && !"hello".ends_with("he")

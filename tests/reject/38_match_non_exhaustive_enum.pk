@@ -1,5 +1,4 @@
-// spec: STM-07
-// error-line: 11
+// error-line: 10
 // error-contains: `switch` does not cover all cases
 enum Shape {
     Point

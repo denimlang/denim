@@ -1,4 +1,3 @@
-// spec: TYP-09, TYP-10
 // expect: 10:30:70:ab:cd
 fn split_bytes(buf: []u8) -> [..][]u8 {
     mut parts := [..][]u8{}

@@ -39,7 +39,7 @@ impl<'a> Checker<'a> {
             | BinaryOp::BitXor => self.check_arith_binary(op, lhs, rhs, span, expected, ctx),
             BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
                 let (h_lhs, h_rhs, res_ty) =
-                    self.check_int_pair_with_expected(lhs, rhs, None, op.as_str(), ctx);
+                    self.check_int_pair_with_expected(lhs, rhs, None, op.as_str(), Some(op), ctx);
                 if res_ty.is_error() {
                     return hir_error(span);
                 }
@@ -75,6 +75,9 @@ impl<'a> Checker<'a> {
         };
         let h_rhs = self.check_expr(rhs, Some(&target_bool_ty), ctx);
         let mut had_err = h_lhs.ty.is_error() || h_rhs.ty.is_error();
+        if !had_err && self.check_trailing_op_void_or_never(op, lhs, rhs, &h_rhs.ty) {
+            return hir_error(span);
+        }
         if !h_lhs.ty.is_error() && !h_lhs.ty.is_never() && h_lhs.ty != target_bool_ty {
             had_err = true;
             let found = self.type_name(&h_lhs.ty);
@@ -132,6 +135,9 @@ impl<'a> Checker<'a> {
         let h_rhs = self.check_expr(rhs, None, ctx);
 
         if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
+            return hir_error(span);
+        }
+        if self.check_trailing_op_void_or_never(op, lhs, rhs, &h_rhs.ty) {
             return hir_error(span);
         }
         if h_lhs.ty.is_never() || h_rhs.ty.is_never() {
@@ -217,7 +223,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         let (h_lhs, h_rhs, res_ty) =
-            self.check_int_pair_with_expected(lhs, rhs, expected, op.as_str(), ctx);
+            self.check_int_pair_with_expected(lhs, rhs, expected, op.as_str(), Some(op), ctx);
         if res_ty.is_error() {
             return hir_error(span);
         }
@@ -257,8 +263,8 @@ impl<'a> Checker<'a> {
                     }
                 }
                 BinaryOp::Rem => {
-                    if res_k.is_signed() && a == res_k.min_value() && b == -1 {
-                        None
+                    if b == -1 {
+                        Some(0)
                     } else {
                         a.checked_rem(b)
                     }
@@ -293,6 +299,9 @@ impl<'a> Checker<'a> {
         let (mut h_lhs, mut h_rhs) = self.check_equality_operands(lhs, rhs, ctx);
 
         if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
+            return hir_error(span);
+        }
+        if self.check_trailing_op_void_or_never(op, lhs, rhs, &h_rhs.ty) {
             return hir_error(span);
         }
         if h_lhs.ty.is_never() || h_rhs.ty.is_never() {
@@ -489,7 +498,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> (HirExpr, HirExpr, Type) {
         let hint_ty = hint.map(Type::Int);
-        self.check_int_pair_with_expected(lhs, rhs, hint_ty.as_ref(), op_desc, ctx)
+        self.check_int_pair_with_expected(lhs, rhs, hint_ty.as_ref(), op_desc, None, ctx)
     }
 
     fn check_int_pair_operands(
@@ -543,6 +552,7 @@ impl<'a> Checker<'a> {
         rhs: &Expr,
         expected: Option<&Type>,
         op_desc: &str,
+        trailing_op: Option<BinaryOp>,
         ctx: &mut FnContext,
     ) -> (HirExpr, HirExpr, Type) {
         let hint = expected.and_then(Type::as_int);
@@ -550,6 +560,11 @@ impl<'a> Checker<'a> {
         let (mut h_lhs, mut h_rhs) = self.check_int_pair_operands(lhs, rhs, hint, hint_ty, ctx);
 
         if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
+            return (h_lhs, h_rhs, Type::Error);
+        }
+        if let Some(op) = trailing_op
+            && self.check_trailing_op_void_or_never(op, lhs, rhs, &h_rhs.ty)
+        {
             return (h_lhs, h_rhs, Type::Error);
         }
         if h_lhs.ty.is_never() || h_rhs.ty.is_never() {
@@ -573,7 +588,7 @@ impl<'a> Checker<'a> {
             return (h_lhs, h_rhs, Type::Error);
         }
 
-        // Distinct integer types operate only with values of the exact same distinct type (`TYP-19`).
+        // Distinct integer types operate only with values of the exact same distinct type.
         if self.distinct_id_of(&h_lhs.ty).is_some() || self.distinct_id_of(&h_rhs.ty).is_some() {
             if h_lhs.ty == h_rhs.ty {
                 let res_ty = h_lhs.ty.clone();
@@ -634,5 +649,79 @@ impl<'a> Checker<'a> {
         }
 
         (h_lhs, h_rhs, Type::Int(target))
+    }
+
+    fn check_trailing_op_void_or_never(
+        &mut self,
+        op: BinaryOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        rhs_ty: &Type,
+    ) -> bool {
+        if !matches!(rhs_ty, Type::Void | Type::Never)
+            || !matches!(
+                rhs.kind,
+                ExprKind::Call { .. } | ExprKind::MethodCall { .. }
+            )
+        {
+            return false;
+        }
+        let Some(op_span) = self.trailing_line_op_span(op, lhs, rhs) else {
+            return false;
+        };
+        self.errors.push(
+            SemaError::new(
+                format!("`{}` has no right side on this line", op.as_str()),
+                op_span,
+            )
+            .with_secondary(rhs.span, "continues onto line {line}, which gives no value"),
+        );
+        true
+    }
+
+    fn trailing_line_op_span(&self, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Option<Span> {
+        if lhs.span.end > rhs.span.start
+            || rhs.span.start > self.source.len()
+            || !self.source.is_char_boundary(lhs.span.end)
+            || !self.source.is_char_boundary(rhs.span.start)
+        {
+            return None;
+        }
+        let gap = &self.source[lhs.span.end..rhs.span.start];
+        let op_str = op.as_str();
+        let bytes = gap.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+                b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                    i += 2;
+                    while i < bytes.len() && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                }
+                _ => break,
+            }
+        }
+        if !gap[i..].starts_with(op_str) {
+            return None;
+        }
+        let op_start = lhs.span.end + i;
+        let op_end = op_start + op_str.len();
+        let mut j = i + op_str.len();
+        while j < bytes.len() {
+            match bytes[j] {
+                b' ' | b'\t' | b'\r' => j += 1,
+                b'/' if j + 1 < bytes.len() && bytes[j + 1] == b'/' => {
+                    j += 2;
+                    while j < bytes.len() && bytes[j] != b'\n' {
+                        j += 1;
+                    }
+                }
+                b'\n' => return Some(Span::new(op_start, op_end)),
+                _ => return None,
+            }
+        }
+        None
     }
 }

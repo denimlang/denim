@@ -47,7 +47,7 @@ impl Emitter<'_> {
     }
 
     /// Emits `bool proto_rt_try_clone_view_to_list_<E>(View<E> src, void *alloc, List<E> *out)`
-    /// (`TYP-10`: `view.clone()`, `try_clone()`, `clone_in(alloc)` return `[..]T`).
+    /// (`view.clone()`, `try_clone()`, `clone_in(alloc)` return `[..]T`).
     pub(super) fn ensure_try_clone_view_to_list_helper(&mut self, elem: &MirType) -> String {
         let fn_name = format!("proto_rt_try_clone_view_to_list_{}", self.type_mangle(elem));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {

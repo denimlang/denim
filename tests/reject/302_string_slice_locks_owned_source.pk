@@ -1,5 +1,4 @@
-// spec: TYP-05
-// error-line: 7
+// error-line: 6
 // error-contains: borrowed
 fn main() {
     mut s := "{1}hello"

@@ -5,8 +5,15 @@ mod liveness;
 mod ownership;
 mod views;
 
-use proto_mir::{MirModule, Span};
+use proto_mir::{FnId, MirLocalId, MirModule, Span};
 use proto_syntax::{Fix, FixTarget, SyntaxError};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyViewSite {
+    Return,
+    Lock,
+    Store,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckFix {
@@ -21,8 +28,25 @@ pub enum CheckFix {
     CalleeLocalCallback,
     OwnParamViewReturn,
     OwnParamViewStore,
+    ReturnLocalView {
+        fn_id: FnId,
+        local_id: MirLocalId,
+    },
     ViewInOwnedSlot,
     ViewInOwnedSlotParam,
+    BorrowIndexElem,
+    InnerLocalBorrow {
+        fn_id: FnId,
+        src_id: MirLocalId,
+        dest_id: MirLocalId,
+    },
+    CopyViewEscape {
+        fn_id: FnId,
+        src_id: MirLocalId,
+        dest_id: Option<MirLocalId>,
+        site: CopyViewSite,
+        clone_in: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +128,7 @@ pub fn check_module(source: &str, mir: &mut MirModule) -> Vec<CheckError> {
     let mut errors = Vec::new();
     let fn_count = mir.functions.len();
     let escape_summaries = views::infer_escape_summaries(mir);
+    let impure_fns = ghost::compute_impure_fns(mir);
 
     for fn_idx in 0..fn_count {
         let flow_info = views::check_fn_views(source, mir, fn_idx, &escape_summaries, &mut errors);
@@ -117,7 +142,7 @@ pub fn check_module(source: &str, mir: &mut MirModule) -> Vec<CheckError> {
             &mut errors,
         );
 
-        ghost::check_fn_ghosts(source, mir, fn_idx, &mut errors);
+        ghost::check_fn_ghosts(source, mir, fn_idx, &impure_fns, &mut errors);
     }
 
     errors.sort_by_key(|e| (e.span.start, e.span.end));

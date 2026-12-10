@@ -1,4 +1,3 @@
-// spec: TYP-09
 // expect: 20:99
 fn opt_slice(buf: []int) -> Option[[]int] {
     if buf.len >= 2 {

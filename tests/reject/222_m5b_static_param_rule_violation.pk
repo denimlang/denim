@@ -1,0 +1,11 @@
+// error-line: 10
+// error-contains: `150` does not satisfy `Percent` (`Percent in 0..=100`)
+type Percent = int in 0..=100
+
+fn show(p: Percent) -> string {
+    return "{p}%"
+}
+
+fn main() {
+    print(show(150))
+}

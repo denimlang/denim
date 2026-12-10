@@ -1,0 +1,28 @@
+// expect: r=20 x=3
+fn rec_steps(n: int) -> int {
+    if n <= 0 {
+        return 0
+    }
+    return rec_steps(n - 1) + 1
+}
+
+fn rec_bump(mut x: int, n: int) {
+    if n <= 0 {
+        return
+    }
+    x += 1
+    rec_bump(mut x, n - 1)
+}
+
+fn main() {
+    arr := [10, 20, 30, 40]
+    idx := rec_steps(1)
+    v := if idx < arr.len then arr[idx] else 0
+
+    mut x := 0
+    rec_bump(mut x, 3)
+    if x < arr.len {
+        _ := arr[x]
+    }
+    print("r={v} x={x}")
+}

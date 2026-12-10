@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: `main` breaks its promised return/exit rule: `result in 0..=255`
+fn main() -> int {
+    return 256
+}

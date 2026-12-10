@@ -1,0 +1,20 @@
+// error-line: 18
+// error-contains: cannot mutate `o.inner` while it is borrowed by `v`
+struct Inner {
+    ys: [..]int
+}
+
+struct Outer {
+    inner: Inner
+}
+
+fn first_view(x: Inner) -> []int {
+    return x.ys[0..1]
+}
+
+fn main() {
+    mut o := Outer{inner: Inner{ys: list(1, 2, 3)}}
+    v := first_view(o.inner)
+    o.inner.ys.push(4)
+    print("{v[0]}")
+}

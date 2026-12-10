@@ -1,5 +1,4 @@
-// spec: TYP-09, EXP-14
-// error-line: 6
+// error-line: 5
 // error-contains: the parameter is dropped when the function returns
 // error-contains: return the list itself or a copy
 fn bad(own xs: [..]int) -> Option[[]int] {

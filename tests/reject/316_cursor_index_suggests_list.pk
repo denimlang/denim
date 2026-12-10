@@ -1,5 +1,4 @@
-// spec: TYP-05
-// error-line: 6
+// error-line: 5
 // error-contains: cannot index into cursor
 fn main() {
     parts := "a,b,c".split(",")

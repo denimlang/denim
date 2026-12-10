@@ -41,7 +41,7 @@ pub enum PlaceBase {
     Local(MirLocalId),
     /// Dereference of a `MirType::Ptr` local (`mut` parameter, `mut self`, or `for mut` binding).
     Deref(MirLocalId),
-    /// Top-level synchronized global (`Atomic[T]` / `Lock[T]`, `STM-13`).
+    /// Top-level synchronized global (`Atomic[T]` / `Lock[T]`).
     Global(GlobalId),
 }
 
@@ -76,7 +76,7 @@ pub enum Projection {
         elem_ty: MirType,
         container: IndexContainer,
     },
-    /// Dereference of a `ref T` handle to access inner fields/value (`TYP-19`).
+    /// Dereference of a `ref T` handle to access inner fields/value.
     RefDeref { inner_ty: MirType },
 }
 
@@ -84,7 +84,7 @@ pub enum Projection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operand {
     Copy(Place),
-    /// Ownership-transferring move of a non-copy place (`TYP-18`, `TYP-22`).
+    /// Ownership-transferring move of a non-copy place.
     Move(Place),
     ConstInt(i128, IntKind),
     ConstBool(bool),
@@ -178,7 +178,7 @@ pub enum Rvalue {
         move_out: bool,
     },
     /// Take the address (`MirType::Ptr`) of a tagged union variant's payload field in place
-    /// (used for `mut` `switch`/`case` bindings on mutable scrutinees, `STM-14`).
+    /// (used for `mut` `switch`/`case` bindings on mutable scrutinees).
     AddrOfPayload {
         place: Place,
         kind: PayloadKind,
@@ -193,12 +193,12 @@ pub enum Rvalue {
     ListZero {
         elem_ty: MirType,
     },
-    /// Built-in `list(e0, ...)` constructor (`TYP-10`): single allocation of capacity `elems.len()`, traps on OOM.
+    /// Built-in `list(e0, ...)` constructor: single allocation of capacity `elems.len()`, traps on OOM.
     ListLit {
         elem_ty: MirType,
         elems: Vec<Operand>,
     },
-    /// Built-in `try_list(e0, ...)` constructor (`TYP-10`, `CAP-05`): returns `Result[[..]T, AllocError]`,
+    /// Built-in `try_list(e0, ...)` constructor: returns `Result[[..]T, AllocError]`,
     /// freeing moved `elems` in reverse order on OOM.
     TryListLit {
         elem_ty: MirType,
@@ -235,7 +235,7 @@ pub enum Rvalue {
         cap: Operand,
         err_enum: EnumId,
     },
-    /// Allocate an ARC control block (`ref val`, `TYP-19`).
+    /// Allocate an ARC control block (`ref val`).
     RefNew {
         inner_ty: MirType,
         value: Operand,
@@ -245,7 +245,7 @@ pub enum Rvalue {
         place: Place,
         inner_ty: MirType,
     },
-    /// Fallible ARC allocation (`ref.try_new(val) -> Result[ref T, AllocError]`, `CAP-05`).
+    /// Fallible ARC allocation (`ref.try_new(val) -> Result[ref T, AllocError]`).
     RefTryNew {
         inner_ty: MirType,
         value: Operand,
@@ -289,13 +289,13 @@ pub enum Rvalue {
         inner_ty: MirType,
         err_enum: EnumId,
     },
-    /// Identity comparison on two `ref T` handles (`ref.same(a, b)`, `TYP-23`).
+    /// Identity comparison on two `ref T` handles (`ref.same(a, b)`).
     RefSame {
         lhs: Operand,
         rhs: Operand,
         inner_ty: MirType,
     },
-    /// Create a weak handle from `ref T` (`weak r`, `TYP-19`).
+    /// Create a weak handle from `ref T` (`weak r`).
     WeakNew {
         place: Place,
         inner_ty: MirType,
@@ -348,7 +348,7 @@ pub enum Rvalue {
         args: Vec<Operand>,
         ret_ty: MirType,
     },
-    /// Construct an arrow closure (`EXP-14`).
+    /// Construct an arrow closure.
     MakeClosure {
         fn_id: FnId,
         is_own: bool,
@@ -356,7 +356,7 @@ pub enum Rvalue {
         captures: Vec<MirCaptureInit>,
         fn_ty: MirType,
     },
-    /// Format interpolated string into an allocated `string` or directly into an `io.Stream` (`LEX-12`).
+    /// Format interpolated string into an allocated `string` or directly into an `io.Stream`.
     Format {
         kind: FormatKind,
         parts: Vec<MirPrintPart>,
@@ -370,7 +370,7 @@ pub enum FormatKind {
     String,
     /// Allocation-free formatted write into `io.Stream`, returning `Result[int, io.Error]`.
     StreamWrite { stream: Operand, ret_ty: MirType },
-    /// Streamed formatted write into `strings.Builder` (`CAP-05`, no temporary string).
+    /// Streamed formatted write into `strings.Builder` (no temporary string).
     BuilderWrite {
         builder: Operand,
         fallible: bool,
@@ -394,7 +394,11 @@ impl Rvalue {
                 | Self::ValueClone { .. }
                 | Self::ValueTryClone { .. }
                 | Self::StdIntrinsic {
-                    kind: StdIntrinsic::FsRead | StdIntrinsic::FsList | StdIntrinsic::ProcRun,
+                    kind: StdIntrinsic::OsVars
+                        | StdIntrinsic::FsRead
+                        | StdIntrinsic::FsWrite
+                        | StdIntrinsic::FsList
+                        | StdIntrinsic::ProcRun,
                     ..
                 }
                 | Self::MakeClosure { is_own: true, .. }
@@ -567,7 +571,7 @@ pub enum PayloadKind {
     ResultErr,
 }
 
-/// Kind of proof obligation / runtime check in MIR (`plan.md` §4.1).
+/// Kind of proof obligation / runtime check in MIR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckKind {
     Overflow,
@@ -580,33 +584,35 @@ pub enum CheckKind {
     Assert,
     /// `test assert(cond)` (compiled only under `proto test`; prover NEVER assumes `cond`).
     TestAssert,
-    /// `CHK-08`: two simultaneous indexed accesses to the same container with a writer require `i != j`.
+    /// Two simultaneous indexed accesses to the same container with a writer require `i != j`.
     BorrowDistinct,
 }
 
-/// Origin of an `Assert` check in MIR (`CNT-02`..`CNT-09`).
+/// Origin of an `Assert` check in MIR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AssertOrigin {
     /// Ordinary body `assert(...)` or `test assert(...)`.
     #[default]
     Body,
-    /// Caller requirement checked at a call site (`CNT-02` param rule / `CNT-04` top `assert`).
+    /// Caller requirement checked at a call site (param rule or top `assert`).
     CallerReq { callee: FnId, req_span: Span },
     /// Prover-only assumption (function entry req, ruled field/elem read); never emitted at runtime.
     EntryAssume,
-    /// Callee promise checked at return/exit (`CNT-02`/`CNT-03` return rule / `CNT-04` top `defer assert`).
+    /// Callee promise checked at return/exit (return rule or top `defer assert`).
     CalleePromise { promise_span: Span },
-    /// Struct field rule or struct `assert(...)` invariant (`CNT-02` / `CNT-06`).
+    /// Struct field rule or struct `assert(...)` invariant.
     StructInvariant {
         struct_id: StructId,
         rule_span: Span,
     },
-    /// Element rule check (`[]CodeLen`, `[..]CodeLen`; `CNT-02`).
+    /// Enum variant payload field rule (`Code(code: int in 0..=255)`).
+    EnumFieldRule { enum_id: EnumId, rule_span: Span },
+    /// Element rule check (`[]CodeLen`, `[..]CodeLen`).
     ElemRule { rule_span: Span },
-    /// Top `assert(...)` in a loop body (loop invariant; `CNT-09`).
+    /// Top `assert(...)` in a loop body (loop invariant).
     LoopInvariant { header_bb: BlockId },
-    /// Synthesized loop termination check under `unproved = "error"` (`CNT-09`, `CHK-12`).
-    LoopTermination,
+    /// Synthesized loop termination check under `unproved = "error"`.
+    LoopTermination { arm_span: Option<Span> },
 }
 
 /// Structured safety fact that a `MirStmt::Check` requires to hold.
@@ -658,22 +664,59 @@ pub enum CheckFact {
     },
     /// Unreachable / explicit `panic("...")` obligation.
     Panic { parts: Vec<MirPrintPart> },
-    /// `assert(cond)`, `test assert(cond)`, or contract rule obligation (`CNT-02`..`CNT-09`).
+    /// `assert(cond)`, `test assert(cond)`, or contract rule obligation.
     Assert {
         cond: Operand,
         is_test: bool,
         /// Optional custom trap message with formatted runtime values (`rule failed: hi >= lo (lo = 3, hi = 1)`).
         message: Vec<MirPrintPart>,
-        /// True when this check walks a list / calls a looping predicate (`CNT-06`).
+        /// True when this check walks a list / calls a looping predicate.
         walks_list: bool,
         /// Contract origin metadata (blame, entry assumptions, loop invariants).
         origin: AssertOrigin,
     },
-    /// `CHK-08`: two index expressions must be distinct (`lhs != rhs`).
-    NotEqual { lhs: Operand, rhs: Operand },
+    /// Two index or slice ranges on the same container must not overlap.
+    /// A single element `xs[i]` is represented as `start = i, end = i, incl = true`.
+    DisjointRanges {
+        a_start: Operand,
+        a_end: Operand,
+        a_incl: bool,
+        b_start: Operand,
+        b_end: Operand,
+        b_incl: bool,
+    },
 }
 
 impl CheckFact {
+    /// Builds a point-vs-point distinct-index fact (`lhs != rhs`).
+    #[must_use]
+    pub fn point_not_equal(lhs: Operand, rhs: Operand) -> Self {
+        Self::DisjointRanges {
+            a_start: lhs.clone(),
+            a_end: lhs,
+            a_incl: true,
+            b_start: rhs.clone(),
+            b_end: rhs,
+            b_incl: true,
+        }
+    }
+
+    /// Returns `Some((lhs, rhs))` when this fact is a single-element `lhs != rhs` check.
+    #[must_use]
+    pub fn as_point_pair(&self) -> Option<(&Operand, &Operand)> {
+        match self {
+            Self::DisjointRanges {
+                a_start,
+                a_end,
+                a_incl: true,
+                b_start,
+                b_end,
+                b_incl: true,
+            } if a_start == a_end && b_start == b_end => Some((a_start, b_start)),
+            _ => None,
+        }
+    }
+
     /// Returns the operands referenced by this check fact in canonical field order.
     #[must_use]
     pub fn operands(&self) -> Vec<&Operand> {
@@ -685,8 +728,20 @@ impl CheckFact {
             Self::NonZero { divisor, .. } => vec![divisor],
             Self::ArithNoOverflow { lhs, rhs, .. }
             | Self::DivNoOverflow { lhs, rhs, .. }
-            | Self::ShlNoOverflow { lhs, rhs, .. }
-            | Self::NotEqual { lhs, rhs } => vec![lhs, rhs],
+            | Self::ShlNoOverflow { lhs, rhs, .. } => vec![lhs, rhs],
+            Self::DisjointRanges {
+                a_start,
+                a_end,
+                b_start,
+                b_end,
+                ..
+            } => {
+                if let Some((lhs, rhs)) = self.as_point_pair() {
+                    vec![lhs, rhs]
+                } else {
+                    vec![a_start, a_end, b_start, b_end]
+                }
+            }
             Self::NegNoOverflow { operand, .. } => vec![operand],
             Self::ShiftInRange { shift, .. } => vec![shift],
             Self::InIntRange { value, .. } => vec![value],
@@ -703,7 +758,7 @@ pub enum MirPrintPart {
     Value {
         operand: Operand,
         ty: MirType,
-        /// `Some(expr_text)` for debug form `{expr=}` (`LEX-12`); `None` for plain `{expr}`.
+        /// `Some(expr_text)` for debug form `{expr=}`; `None` for plain `{expr}`.
         debug_label: Option<String>,
     },
 }
@@ -716,6 +771,8 @@ pub enum LoanKind {
     Switch,
     View,
     Closure,
+    Call,
+    Comparison,
 }
 
 /// A single straight-line MIR statement inside a `BasicBlock`.
@@ -735,6 +792,7 @@ pub enum MirStmt {
         fact: Box<CheckFact>,
         proved: bool,
         certified: bool,
+        check_id: u32,
     },
     Call {
         dest: Option<Place>,
@@ -744,7 +802,7 @@ pub enum MirStmt {
         span: Span,
         line: u32,
     },
-    /// Indirect call through a `fn(...) -> R` value or closure (`EXP-14`).
+    /// Indirect call through a `fn(...) -> R` value or closure.
     CallIndirect {
         dest: Option<Place>,
         callee: Operand,
@@ -819,7 +877,7 @@ pub enum MirStmt {
     LiveEnd { local: MirLocalId },
     /// Destructor inserted by `proto-lower` (runs idempotent null-safe cleanup + zeroes slot).
     Drop { place: Place, ty: MirType },
-    /// Saves the current context slot for `kind` into `slot_id` and installs `value` (`STM-10`).
+    /// Saves the current context slot for `kind` into `slot_id` and installs `value`.
     ContextPush {
         kind: CapKind,
         value: Operand,
@@ -827,7 +885,7 @@ pub enum MirStmt {
         holder: Option<MirLocalId>,
         is_alloc_none: bool,
     },
-    /// Restores the saved context slot `slot_id` for `kind` (`STM-10`).
+    /// Restores the saved context slot `slot_id` for `kind`.
     ContextPop {
         kind: CapKind,
         slot_id: u32,

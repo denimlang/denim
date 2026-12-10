@@ -1,0 +1,28 @@
+// expect: low mid high low high
+type Percent = int in 0..=100
+
+fn grade(p: Percent) -> string {
+    switch p {
+        case 0..50:
+            return "low"
+        case 50..90:
+            return "mid"
+        case 90..=100:
+            return "high"
+    }
+}
+
+fn grade_expr(p: int in 0..=100) -> string {
+    return switch p {
+        case 0..50: "low"
+        case 50..90: "mid"
+        case 90..=100: "high"
+    }
+}
+
+fn main() {
+    p1 := Percent(10)
+    p2 := Percent(70)
+    p3 := Percent(100)
+    print("{grade(p1)} {grade(p2)} {grade(p3)} {grade_expr(0)} {grade_expr(95)}")
+}

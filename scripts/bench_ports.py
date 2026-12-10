@@ -283,10 +283,11 @@ def build_c(src: str, include: Path, out: Path, opt: str) -> None:
 def emit_proto_c(proto: str, port_file: Path, main_src: str, work: Path, name: str) -> tuple[Path, str]:
     pkg = work / f"{name}_pkg"
     shutil.rmtree(pkg, ignore_errors=True)
-    pkg.mkdir(parents=True)
+    src_dir = pkg / "src"
+    src_dir.mkdir(parents=True)
     (pkg / "package.toml").write_text(f'[package]\nname = "{name}_bench"\nversion = "0.1.0"\n')
-    shutil.copy(port_file, pkg / port_file.name)
-    (pkg / "main.pk").write_text(main_src)
+    shutil.copy(port_file, src_dir / port_file.name)
+    (src_dir / "main.pk").write_text(main_src)
     c = work / f"{name}_proto.c"
     r = run([proto, "build", str(pkg), "--emit-c", str(c), "-o", str(work / f"{name}_proto_build")])
     if r.returncode:

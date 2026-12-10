@@ -1,0 +1,7 @@
+// error-line: 6
+// error-contains: capability call `var` is not allowed inside string interpolation `{}`
+use std.os
+
+fn main() {
+    print("{os.var("HOME") or ""}")
+}

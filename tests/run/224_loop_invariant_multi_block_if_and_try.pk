@@ -1,4 +1,4 @@
-// Multi-block loop invariant with `if` and `?` inside the loop body (CNT-09).
+// Multi-block loop invariant with `if` and `?` inside the loop body.
 // expect: 1
 
 enum E { Stop }

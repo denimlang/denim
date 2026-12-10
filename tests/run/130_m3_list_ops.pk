@@ -1,4 +1,3 @@
-// spec: TYP-10
 // expect: len=3 sum=60 eq=true neq=true
 // expect: pop=30 rem=2 after_trunc=1 after_clear=0
 // expect: cloned=2,11,21 try_cloned=2

@@ -1,4 +1,7 @@
-//! Readable TOML lockfile (`package.lock`) generation, parsing, and capability diffing (`CAP-03`).
+//! Readable TOML lockfile (`package.lock`) generation, parsing, and capability diffing.
+//!
+//! Records `toolchain` plus one `[[package]]` table per package (`name`, optional `version`
+//! and `path`, FNV-1a content `hash`, inferred `caps`, and `[package.pub_fn_allocs]`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -13,6 +16,22 @@ pub struct LockedPackage {
     pub hash: String,
     pub caps: Vec<String>,
     pub pub_fn_allocs: BTreeMap<String, bool>,
+}
+
+/// Error returned when `package.lock` cannot be parsed as valid TOML.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockfileParseError {
+    pub line: Option<usize>,
+    pub message: String,
+}
+
+impl std::fmt::Display for LockfileParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.line {
+            Some(line) => write!(f, "line {line}: {}", self.message),
+            None => f.write_str(&self.message),
+        }
+    }
 }
 
 /// Complete contents of a `package.lock` file.
@@ -83,9 +102,14 @@ pub fn read_lockfile(path: &Path) -> Option<Lockfile> {
 }
 
 /// Parses `package.lock` TOML text into a [`Lockfile`].
-pub fn parse_lockfile(source: &str) -> Result<Lockfile, String> {
-    let table: toml::Table =
-        toml::from_str(source).map_err(|e| format!("invalid lockfile: {e}"))?;
+pub fn parse_lockfile(source: &str) -> Result<Lockfile, LockfileParseError> {
+    let table: toml::Table = toml::from_str(source).map_err(|e| LockfileParseError {
+        line: e.span().map(|span| {
+            let prefix = &source.as_bytes()[..span.start.min(source.len())];
+            prefix.iter().filter(|&&b| b == b'\n').count() + 1
+        }),
+        message: "not a valid lockfile".to_string(),
+    })?;
     let toolchain = table
         .get("toolchain")
         .and_then(toml::Value::as_str)

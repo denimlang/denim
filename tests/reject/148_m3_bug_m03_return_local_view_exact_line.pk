@@ -1,6 +1,5 @@
-// spec: TYP-09
-// error-line: 8
-// error-contains: cannot return a view borrowing local `local`
+// error-line: 7
+// error-contains: borrows `local`, which is freed when `bad` returns
 fn bad(mut p: []int) -> []int {
     mut local := [11, 22, 33]
     mut v := p

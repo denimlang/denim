@@ -1,5 +1,4 @@
-// spec: LEX-08
-// error-line: 5
+// error-line: 4
 // error-contains: interpolation
 fn main() {
     print("empty={}")

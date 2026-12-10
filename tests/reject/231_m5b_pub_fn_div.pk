@@ -1,0 +1,9 @@
+// error-line: 5
+// error-contains: `pub fn div` must require or check `b != 0`
+// error-contains: hint: add `assert(b != 0)`
+// error-contains: if b == 0 { return ... }
+pub fn div(a: int, b: int) -> int { return a / b }
+
+fn main() {
+    print("{div(10, 2)}")
+}

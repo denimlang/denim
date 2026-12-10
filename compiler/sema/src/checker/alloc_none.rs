@@ -1,4 +1,4 @@
-//! Static `with Alloc.none` allocation checker (`CAP-05`, outside the trusted core).
+//! Static `with Alloc.none` allocation checker (outside the trusted core).
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,7 +16,7 @@ use super::Checker;
 impl<'a> Checker<'a> {
     /// Checks every `with Alloc.none { ... }` block across user functions so allocating
     /// operations or calls to allocating functions fail at compile time.
-    /// Returns the set of `FnId`s inferred to allocate (also recorded in `package.lock`, `CAP-05`).
+    /// Returns the set of `FnId`s inferred to allocate (also recorded in `package.lock`).
     pub(super) fn check_alloc_none_blocks(&mut self, hir_fns: &[HirFn]) -> HashSet<FnId> {
         let mut ghosts_by_fn: HashMap<FnId, HashSet<LocalId>> = HashMap::new();
         for f in hir_fns {
@@ -190,7 +190,9 @@ impl<'a> Checker<'a> {
                 Some("`own` closure allocation".to_string())
             }
             HirExprKind::StdIntrinsic { kind, .. } => match kind {
+                StdIntrinsic::OsVars => Some("`os.vars` allocation".to_string()),
                 StdIntrinsic::FsRead => Some("`fs.read` allocation".to_string()),
+                StdIntrinsic::FsWrite => Some("`fs.write` allocation".to_string()),
                 StdIntrinsic::FsList => Some("`fs.list` allocation".to_string()),
                 StdIntrinsic::ProcRun => Some("`proc.run` allocation".to_string()),
                 StdIntrinsic::MemArenaNew => Some("`mem.Arena.new` allocation".to_string()),
@@ -385,10 +387,10 @@ impl<'a> Checker<'a> {
     ) {
         if let Some(desc) = self.direct_alloc_desc(expr, fn_allocs) {
             let mut err = SemaError::new(
-                format!("{desc} is not allowed inside `with Alloc.none`"),
+                format!("{desc} is not allowed inside `with Alloc = mem.none`"),
                 expr.span,
             )
-            .with_fix("remove the allocation or move it outside `with Alloc.none`");
+            .with_fix("remove the allocation or move it outside `with Alloc = mem.none`");
             let callee_id = match &expr.kind {
                 HirExprKind::Call { callee, .. }
                 | HirExprKind::MethodCall {

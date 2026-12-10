@@ -1,0 +1,80 @@
+// expect: opt=true false false true
+// expect: res=true false false true true false
+// expect: ints=5:10,20,30,40,50
+// expect: try_ints=true:6:60
+// expect: strs=3:a,b,c
+// expect: bytes=hello!
+// expect: clean1=a/c
+// expect: clean2=/a/c
+// expect: clean3=/
+// expect: clean4=.
+// expect: clean5=../b
+// expect: clean6=C:\b
+// expect: clean7=a/c
+
+use std.path
+
+enum MyErr {
+    Bad
+}
+
+fn make_opt(flag: bool) -> Option[string] {
+    if flag {
+        return Some("hi".clone())
+    }
+    return None
+}
+
+fn make_res(flag: bool) -> Result[string, MyErr] {
+    if flag {
+        return Ok("ok".clone())
+    }
+    return Err(MyErr.Bad)
+}
+
+fn make_void_res(flag: bool) -> Result[void, MyErr] {
+    if flag {
+        return Ok()
+    }
+    return Err(MyErr.Bad)
+}
+
+fn main() {
+    o1 := make_opt(true)
+    o2 := make_opt(false)
+    print("opt={o1.is_some()} {o1.is_none()} {o2.is_some()} {o2.is_none()}")
+
+    r1 := make_res(true)
+    r2 := make_res(false)
+    rv := make_void_res(true)
+    print("res={r1.is_ok()} {r1.is_err()} {r2.is_ok()} {r2.is_err()} {rv.is_ok()} {rv.is_err()}")
+
+    mut xs := list(10, 20)
+    tail := list(30, 40)
+    xs.append(tail)
+    xs.append([50])
+    xs.append([]int(tail[0..0]))
+    print("ints={xs.len}:{xs[0]},{xs[1]},{xs[2]},{xs[3]},{xs[4]}")
+
+    tr := xs.try_append([60])
+    print("try_ints={tr.is_ok()}:{xs.len}:{xs[5]}")
+
+    mut ss := [..]string{}
+    ss.push("a".clone())
+    more := list("b".clone(), "c".clone())
+    ss.append(more)
+    print("strs={ss.len}:{ss[0]},{ss[1]},{ss[2]}")
+
+    mut bs := [..]u8{}
+    bs.append("hello")
+    bs.append([33])
+    print("bytes={bs.raw_str()}")
+
+    print("clean1={path.clean("a//b/../c")}")
+    print("clean2={path.clean("/../a/./b/../c/")}")
+    print("clean3={path.clean("/a/..")}")
+    print("clean4={path.clean("a/..")}")
+    print("clean5={path.clean("a/../../b")}")
+    print("clean6={path.clean("C:\\a\\..\\b\\")}")
+    print("clean7={path.of("a//b/../c").clean()}")
+}

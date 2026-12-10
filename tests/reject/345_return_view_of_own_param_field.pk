@@ -1,0 +1,15 @@
+// error-line: 9
+// error-contains: cannot return a view borrowing `own` parameter `o`
+struct Output {
+    stdout: string
+    stderr: string
+}
+
+fn bad(own o: Output) -> string {
+    return o.stdout[0..4]
+}
+
+fn main() {
+    o := Output{stdout: "hello-{1}", stderr: "err-{2}"}
+    print(bad(own o))
+}

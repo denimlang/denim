@@ -1,18 +1,22 @@
-//! Struct invariant lowering (`CNT-06`): construction/boundary checks and entry assumptions.
+//! Struct invariant lowering: construction/boundary checks and entry assumptions.
 
-use proto_sema::hir::{HirExpr, HirExprKind, HirFn, HirRule};
-use proto_sema::{Span, StructId, Type};
+use std::collections::HashMap;
+
+use proto_sema::hir::{
+    HirBlock, HirExpr, HirExprKind, HirFn, HirModule, HirParam, HirRule, HirStruct,
+};
+use proto_sema::{FnId, LocalId, ParamMode, Span, StructId, Type, Visibility};
 
 use crate::ir::{
-    AssertOrigin, CheckKind, MirLocalId, MirPrintPart, MirType, Operand, Place, PlaceBase,
-    Projection, Rvalue, Terminator,
+    AssertOrigin, CheckKind, MirEnum, MirFn, MirLocalId, MirPrintPart, MirStruct, MirType, Operand,
+    Place, PlaceBase, Projection, Rvalue, Terminator,
 };
 
-use super::super::FnBuilder;
+use super::super::{DeferScope, FnBuilder, FnSigs, LineIndex};
 use super::{RuleMsgValue, format_rule_failure_message};
 
 impl FnBuilder<'_, '_> {
-    /// Emits struct field rules and struct `assert(...)` / `test assert(...)` invariant checks (`CNT-06`).
+    /// Emits struct field rules and struct `assert(...)` / `test assert(...)` invariant checks.
     /// When `changed_fields` is `Some(indices)`, only checks rules/invariants touching those fields (incremental).
     pub(in crate::lower) fn emit_struct_checks_for_place(
         &mut self,
@@ -335,7 +339,7 @@ impl FnBuilder<'_, '_> {
     }
 
     /// Emits prover-only `EntryAssume` checks at function entry for all field rules and
-    /// call-free non-`test` struct invariants of `struct_place` (`CNT-06`).
+    /// call-free non-`test` struct invariants of `struct_place`.
     pub(in crate::lower) fn emit_struct_entry_assumes(
         &mut self,
         sid: StructId,
@@ -424,5 +428,167 @@ pub(super) fn expr_has_call(expr: &HirExpr) -> bool {
         }
         HirExprKind::Try { .. } | HirExprKind::Switch(_) | HirExprKind::Closure(_) => true,
         _ => false,
+    }
+}
+
+fn field_is_in_struct_rule(s: &HirStruct, f_idx: usize) -> bool {
+    if !s.has_rules {
+        return false;
+    }
+    let f = &s.fields[f_idx];
+    if f.rule.is_some() || f.elem_rule.is_some() {
+        return true;
+    }
+    if s.fields
+        .iter()
+        .any(|other| other.rule_deps.contains(&f_idx))
+    {
+        return true;
+    }
+    s.invariants
+        .iter()
+        .any(|inv| inv.referenced_fields.is_empty() || inv.referenced_fields.contains(&f_idx))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::lower) fn build_struct_field_rule_checks(
+    hir: &HirModule,
+    source: &str,
+    structs: &[MirStruct],
+    enums: &[MirEnum],
+    line_index: &LineIndex,
+    fn_sigs: &FnSigs,
+    base_fn_count: usize,
+    extra_fns: &mut Vec<MirFn>,
+    wrapper_map: &mut HashMap<FnId, FnId>,
+    next_loan_id: &mut u32,
+) -> Vec<Vec<(usize, MirFn)>> {
+    hir.structs
+        .iter()
+        .map(|s| {
+            if !s.has_rules {
+                return Vec::new();
+            }
+            let mut checks = Vec::new();
+            for f_idx in 0..s.fields.len() {
+                if !field_is_in_struct_rule(s, f_idx) {
+                    continue;
+                }
+                let mf = build_one_field_rule_check(
+                    s,
+                    f_idx,
+                    hir,
+                    source,
+                    structs,
+                    enums,
+                    line_index,
+                    fn_sigs,
+                    base_fn_count,
+                    extra_fns,
+                    wrapper_map,
+                    next_loan_id,
+                );
+                checks.push((f_idx, mf));
+            }
+            checks
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_one_field_rule_check(
+    s: &HirStruct,
+    f_idx: usize,
+    hir: &HirModule,
+    source: &str,
+    structs: &[MirStruct],
+    enums: &[MirEnum],
+    line_index: &LineIndex,
+    fn_sigs: &FnSigs,
+    base_fn_count: usize,
+    extra_fns: &mut Vec<MirFn>,
+    wrapper_map: &mut HashMap<FnId, FnId>,
+    next_loan_id: &mut u32,
+) -> MirFn {
+    let synthetic_hir = HirFn {
+        id: FnId(0),
+        vis: Visibility::Private,
+        pkg: s.pkg.clone(),
+        owner: None,
+        name: format!("__struct_rule_{}_{}", s.id.0, f_idx),
+        receiver: None,
+        params: vec![HirParam {
+            local_id: LocalId(0),
+            mutable: false,
+            mode: ParamMode::Read,
+            name: "self".to_string(),
+            ty: Type::Struct(s.id),
+            rule: None,
+            elem_rule: None,
+            span: s.span,
+        }],
+        return_type: Type::Void,
+        return_rule: None,
+        top_stmt_count: 0,
+        has_loop: false,
+        locals: Vec::new(),
+        body: HirBlock {
+            stmts: Vec::new(),
+            span: s.span,
+        },
+        span: s.span,
+    };
+    let mut builder = FnBuilder::new(
+        &synthetic_hir,
+        hir,
+        source,
+        structs,
+        enums,
+        line_index,
+        fn_sigs,
+        base_fn_count,
+        extra_fns,
+        wrapper_map,
+        next_loan_id,
+    );
+    builder.defer_scopes.push(DeferScope {
+        cleanups: Vec::new(),
+        depth: 1,
+    });
+    let self_place = Place::local(MirLocalId(0), MirType::Struct(s.id));
+    builder.emit_struct_checks_for_place(
+        s.id,
+        &self_place,
+        Some(&[f_idx]),
+        None,
+        s.span,
+        &synthetic_hir,
+    );
+    builder.pop_and_run_scope(&synthetic_hir);
+    if !builder.terminated {
+        builder.terminate(Terminator::Return(None));
+    }
+    MirFn {
+        id: FnId(0),
+        vis_pub: false,
+        pkg: s.pkg.clone(),
+        name: synthetic_hir.name,
+        owner: None,
+        params: builder.params,
+        param_modes: builder.param_modes,
+        return_type: builder.return_type,
+        has_declared_return_rule: false,
+        is_std: false,
+        is_test: false,
+        locals: builder.locals,
+        blocks: builder.blocks,
+        is_closure: false,
+        is_own_closure: false,
+        closure_captures: Vec::new(),
+        is_global_init: false,
+        test_assert_regions: builder.test_assert_regions,
+        entry_assume_regions: builder.entry_assume_regions,
+        span: s.span,
+        decl_line: line_index.line_of(s.span.start),
     }
 }

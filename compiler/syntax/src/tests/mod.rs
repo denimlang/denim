@@ -65,7 +65,7 @@ pub(super) fn parse_stmts(body_src: &str) -> Vec<Stmt> {
 }
 
 // ===========================================================================
-// Snapshot tests of full CNT-10 rendered error messages
+// Snapshot tests of full rendered error messages
 // (kept directly in `tests/mod.rs` so `module_path!()` stays `proto_syntax::tests`)
 // ===========================================================================
 
@@ -97,16 +97,19 @@ fn main() {
           │ ───
       fix │ x := 1
 
+
     test.pk:3:13: leading zero in number
         3 │ mode := 0755
           │         ────
 
       hint: C reads a leading zero as octal; write `0o755` for octal, or `755`
 
+
     test.pk:4:11: use `:=` to declare a new variable
         4 │ mut y = 2
           │       ─
       fix │ mut y := 2
+
 
     test.pk:5:11: semicolons are not used; statements end at the end of the line
         5 │ z := 3;
@@ -792,7 +795,6 @@ fn snapshot_error_r2_unit_value_in_binding() {
     ");
 }
 
-// spec: TYP-13, TYP-14, CNT-10
 #[test]
 fn snapshot_error_r3_option_unit_with_none_or_some() {
     let none_rendered = parse_single_error_rendered("fn f() -> Option[()] { return None }\n");

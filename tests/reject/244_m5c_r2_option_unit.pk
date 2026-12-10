@@ -1,5 +1,4 @@
-// spec: TYP-13, TYP-14
-// error-line: 5
+// error-line: 4
 // error-contains: `Option[()]` can only say "present or not"; use `bool`
 // error-contains: fix │ fn f() -> bool {
 fn f() -> Option[()] {

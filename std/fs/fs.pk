@@ -1,7 +1,7 @@
 pub enum Error {
-    NotFound
-    PermissionDenied
-    Io
+    NotFound(path: string)
+    PermissionDenied(path: string)
+    Io(path: string)
 }
 
 pub struct DirEntry {

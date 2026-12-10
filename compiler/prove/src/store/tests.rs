@@ -1,4 +1,4 @@
-//! Unit tests for the proof store: codec round-trips, key invalidation, re-checking, and size-cap eviction (`CHK-12`).
+//! Unit tests for the proof store: codec round-trips, key invalidation, re-checking, and size-cap eviction.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -197,7 +197,6 @@ fn sample_live_summary() -> LinearSummary {
     }
 }
 
-// spec: CHK-12
 #[test]
 fn codec_round_trips_all_linear_cert_variants_and_rejects_corruption() {
     let cert = sample_full_cert();
@@ -216,7 +215,6 @@ fn codec_round_trips_all_linear_cert_variants_and_rejects_corruption() {
     assert!(decode_cert_bundle(&bad_magic).is_none());
 }
 
-// spec: CHK-12
 #[test]
 fn proof_store_hits_on_repeat_and_still_recertifies() {
     let dir = fresh_store_dir("hits");
@@ -266,7 +264,6 @@ fn main() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CHK-12
 #[test]
 fn proof_store_invalidates_on_body_contract_summary_and_prover_version() {
     let dir = fresh_store_dir("invalidation");
@@ -333,7 +330,6 @@ fn main() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CHK-12
 #[test]
 fn tampered_cached_cert_is_rejected_by_certify_and_corrupt_bytes_recover() {
     let dir = fresh_store_dir("tamper");
@@ -414,7 +410,6 @@ fn main() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CHK-12
 #[test]
 fn proof_store_enforces_size_cap_by_evicting_oldest_entries() {
     let dir = fresh_store_dir("cap");
@@ -461,7 +456,6 @@ fn proof_store_enforces_size_cap_by_evicting_oldest_entries() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CHK-12
 #[test]
 fn proof_store_caches_cyclic_scc_partial_hit_and_evidence_mode() {
     let dir = fresh_store_dir("cyclic_partial");
@@ -540,7 +534,6 @@ fn main() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: CHK-12
 #[test]
 fn proof_store_preserves_dead_block_certified_checks_on_warm_hit() {
     let dir = fresh_store_dir("dead_block");

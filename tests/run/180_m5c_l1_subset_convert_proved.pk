@@ -1,4 +1,3 @@
-// spec: CNT-02, TYP-19
 // expect: 7 5 42 100
 type Digit = u8 in 0..=9
 type Percent = int in 0..=100

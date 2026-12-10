@@ -1,0 +1,21 @@
+// error-line: 17
+// error-contains: overlapping
+struct Pair {
+    a: []int
+    b: []int
+}
+
+impl Pair {
+    fn clobber(mut self) {
+        self.a[1] = 100
+        self.b[0] = 200
+    }
+}
+
+fn main() {
+    mut arr := [10, 20, 30]
+    with mut p := Pair{ a: arr[0..2], b: arr[1..3] } {
+        p.clobber()
+    }
+    print("arr={arr[0]},{arr[1]},{arr[2]}")
+}

@@ -1,0 +1,16 @@
+// error-line: 10
+// error-contains: borrows `s`, which is freed when
+struct Output {
+    stdout: string
+    stderr: string
+}
+
+fn bad(own o: Output) -> string {
+    s := o.stdout
+    return s[0..4]
+}
+
+fn main() {
+    o := Output{stdout: "hello-{1}", stderr: "err-{2}"}
+    print(bad(own o))
+}

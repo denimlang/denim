@@ -1,0 +1,7 @@
+// error-line: 6
+// error-contains: value violates rule on `Exit`
+use std.proc
+
+fn main() {
+    _ := proc.Exit.Code(256)
+}

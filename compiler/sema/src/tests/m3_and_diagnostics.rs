@@ -153,15 +153,15 @@ fn single_sema_mistakes_do_not_cascade() {
 
 #[test]
 fn string_interp_everywhere_and_struct_debug_fix() {
-    // Interpolation works everywhere outside `with Alloc.none`.
+    // Interpolation works everywhere outside `with Alloc = mem.none`.
     let _ = check_ok("fn main() {\n    x := 42\n    s := \"val={x}\"\n    _ := s\n}\n");
 
-    // Interpolation allocating a string inside `with Alloc.none` is rejected.
+    // Interpolation allocating a string inside `with Alloc = mem.none` is rejected.
     let err_none = check_single_error(
-        "fn main() {\n    x := 42\n    with Alloc.none {\n        s := \"val={x}\"\n        _ := s\n    }\n}\n",
+        "use std.mem\nfn main() {\n    x := 42\n    with Alloc = mem.none {\n        s := \"val={x}\"\n        _ := s\n    }\n}\n",
     );
     assert!(
-        err_none.contains("string interpolation is not allowed inside `with Alloc.none`"),
+        err_none.contains("string interpolation is not allowed inside `with Alloc = mem.none`"),
         "{err_none}"
     );
 
@@ -178,7 +178,7 @@ fn string_interp_everywhere_and_struct_debug_fix() {
 
 #[test]
 fn rejects_omitted_enum_fields_in_struct_and_array_literals() {
-    // 1. Direct S{} omitting enum field matches exact contracts.md §5 shape.
+    // 1. Direct S{} omitting enum field renders with the standard diagnostic frame.
     let rendered = check_single_error(
         "\
 enum Mode {
@@ -287,7 +287,7 @@ fn main() {
         "{nested}"
     );
 
-    // TYP-20: Option fields (even Option[Enum]) default to None and zero-initialize cleanly.
+    // Option fields (even Option[Enum]) default to None and zero-initialize cleanly.
     let _ = check_ok(
         "\
 enum Mode {
@@ -361,7 +361,6 @@ fn main() {
     );
 }
 
-// spec: STM-15
 #[test]
 fn checks_stm15_defer_control_flow_rules() {
     // Valid defer with inner loop break/continue
@@ -486,15 +485,14 @@ fn free_print_and_with_context_and_std_imports_work() {
 
     // Wrong capability kind in `with` reports clear mismatch.
     let wrong_swap = check_single_error(
-        "use std.fake\nfn main() {\n    disk := fake.Disk.new()\n    with Clock(disk.fs()) {}\n}\n",
+        "use std.sim\nfn main() {\n    disk := sim.Disk.new()\n    with Clock = disk.fs() {}\n}\n",
     );
     assert!(
-        wrong_swap.contains("`with Clock(...)` expects `Clock`, got `Fs`"),
+        wrong_swap.contains("`with Clock = ...` expects `Clock`, got `Fs`"),
         "{wrong_swap}"
     );
 }
 
-// spec: EXP-12
 #[test]
 fn if_then_else_in_stmt_position_reports_missing_return() {
     let res_err = check_single_error(
@@ -606,4 +604,241 @@ fn main() {
 ",
     );
     assert_eq!(err_no_discard, err);
+}
+
+#[test]
+fn unused_pure_call_hint_fires_only_for_pure_non_void_calls() {
+    let hint = check_single_hint(
+        "\
+fn test() -> [..]int {
+    data := [..]int{}
+    return data
+}
+
+fn main() {
+    test()
+}
+",
+    );
+    assert_eq!(
+        hint,
+        "\
+test.pk:7:5: hint: the result of `test()` is never used
+    7 │ test()
+"
+    );
+
+    // Pure calls that can trap still emit the hint without claiming they have no effect.
+    let trap_hint = check_single_hint(
+        "\
+fn checked(x: int) -> int {
+    return 10 / x
+}
+
+fn main() {
+    checked(0)
+}
+",
+    );
+    assert_eq!(
+        trap_hint,
+        "\
+test.pk:6:5: hint: the result of `checked(0)` is never used
+    6 │ checked(0)
+"
+    );
+
+    // Calls with effects (`xs.pop()`, `mut` params, `print`, globals) and `void` calls stay quiet.
+    let quiet = crate::check(
+        "\
+mut g: Atomic[int] = Atomic.new(0)
+
+fn bump(mut x: int) -> int {
+    x = x + 1
+    return x
+}
+
+fn noisy() -> int {
+    print(\"hi\")
+    return 1
+}
+
+fn touch_global() -> int {
+    return g.add(1)
+}
+
+fn noop() {}
+
+fn main() {
+    mut xs := [..]int{}
+    xs.push(1)
+    xs.pop()
+    mut n := 0
+    bump(mut n)
+    noisy()
+    touch_global()
+    noop()
+    _ := n
+}
+",
+    );
+    assert!(quiet.errors.is_empty(), "errors: {:?}", quiet.errors);
+    assert!(
+        quiet.hints.is_empty(),
+        "expected no hints for effectful or void calls: {:?}",
+        quiet.hints
+    );
+}
+
+#[test]
+fn same_type_conversion_emits_hint_with_fix_and_skips_aliases_and_distinct() {
+    let hint = check_single_hint(
+        "\
+fn f(x: int) -> int {
+    return int(x)
+}
+",
+    );
+    assert_eq!(
+        hint,
+        "\
+test.pk:2:12: hint: `x` already has type `int`
+    2 │ return int(x)
+      │        ──────
+  fix │ return x
+"
+    );
+
+    let bin_hint = check_single_hint(
+        "\
+fn f(x: int) -> int {
+    return int(x + 1) * 2
+}
+",
+    );
+    assert_eq!(
+        bin_hint,
+        "\
+test.pk:2:12: hint: `x + 1` already has type `int`
+    2 │ return int(x + 1) * 2
+      │        ──────────
+  fix │ return (x + 1) * 2
+"
+    );
+
+    let str_hint = check_single_hint(
+        "\
+fn f(s: string) -> string {
+    return string(s)
+}
+",
+    );
+    assert_eq!(
+        str_hint,
+        "\
+test.pk:2:12: hint: `s` already has type `string`
+    2 │ return string(s)
+      │        ─────────
+  fix │ return s
+"
+    );
+
+    // Aliases, distinct types, and untyped integer literals must not trigger the hint.
+    let quiet = crate::check(
+        "\
+type Count = int
+type UserId = distinct int
+
+fn f(x: int, c: Count, u: UserId) -> int {
+    a := int(42)
+    b := Count(x)
+    d := int(c)
+    e := UserId(x)
+    g := int(u)
+    return a + b + d + int(e) + g
+}
+",
+    );
+    assert!(quiet.errors.is_empty(), "errors: {:?}", quiet.errors);
+    assert!(
+        quiet.hints.is_empty(),
+        "expected no hints for aliases/distinct/literals: {:?}",
+        quiet.hints
+    );
+}
+
+#[test]
+fn unused_imports_and_private_items_are_hints_not_errors() {
+    let res = crate::check(
+        "\
+use std.fs
+
+const DEAD_C = 1
+const USED_LEN = 2
+mut DEAD_G: Atomic[int] = Atomic.new(0)
+struct DeadS { x: int }
+impl DeadS {
+    fn dead_m(self) -> int { return self.x }
+}
+enum DeadE { A, B }
+type DeadT = distinct int
+fn dead_fn() -> int { return dead_fn() }
+fn test_helper() -> int { return 7 }
+
+fn main() {
+    a := [USED_LEN]int{}
+    _ := a
+}
+
+test \"uses helper\" {
+    test assert(test_helper() == 7)
+}
+",
+    );
+    assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
+    let msgs: Vec<&str> = res.hints.iter().map(|h| h.message.as_str()).collect();
+    for expected in [
+        "unused import `std.fs`",
+        "unused function `dead_fn`",
+        "unused method `DeadS.dead_m`",
+        "unused constant `DEAD_C`",
+        "unused global `DEAD_G`",
+        "unused struct `DeadS`",
+        "unused enum `DeadE`",
+        "unused type `DeadT`",
+    ] {
+        assert!(
+            msgs.contains(&expected),
+            "missing expected hint `{expected}` in {msgs:?}"
+        );
+    }
+    assert!(
+        !msgs
+            .iter()
+            .any(|m| m.contains("USED_LEN") || m.contains("test_helper")),
+        "false unused hint for array-len const or test-only helper: {msgs:?}"
+    );
+
+    // `strings.Builder` has one `write` / `try_write` taking `[]u8` (old `write_byte`/`write_bytes` removed).
+    let err_old = check_single_error(
+        "\
+use std.strings
+fn main() {
+    mut b := strings.Builder{}
+    b.write_byte(65)
+}
+",
+    );
+    assert!(
+        err_old.contains("write_byte"),
+        "unexpected error:\n{err_old}"
+    );
+
+    // `std.fake` was renamed to `std.sim`.
+    let err_fake = check_single_error("use std.fake\nfn main() {}\n");
+    assert!(
+        err_fake.contains("unknown standard library package `std.fake`")
+            && err_fake.contains("`std.sim`"),
+        "unexpected error:\n{err_fake}"
+    );
 }

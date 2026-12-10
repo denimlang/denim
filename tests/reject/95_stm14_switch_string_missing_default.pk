@@ -1,8 +1,0 @@
-// spec: STM-14
-// error-line: 5
-// error-contains: does not cover all cases
-fn f(s: string) -> int {
-    return switch s {
-        case "help": 1
-    }
-}

@@ -1,5 +1,4 @@
-// spec: CHK-09, CNT-02
-// trap: 185_m5c_g2_trap_rule_both_values.pk:12
+// trap: 185_m5c_g2_trap_rule_both_values.pk:11
 // trap-contains: rule failed: hi >= lo (hi = 0, lo = 10)
 use std.os
 

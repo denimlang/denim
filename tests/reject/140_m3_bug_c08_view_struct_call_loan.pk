@@ -1,5 +1,4 @@
-// spec: TYP-09
-// error-line: 10
+// error-line: 9
 // error-contains: cannot mutate `xs` while it is borrowed by `p`
 struct Parser { text: []int, pos: int }
 fn id(xs: []int) -> []int { return xs }

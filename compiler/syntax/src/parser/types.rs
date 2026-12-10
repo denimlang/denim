@@ -44,7 +44,7 @@ impl Parser<'_> {
         result
     }
 
-    /// Parses an optional inline rule on a type (`int in 0..10`, `int in lo..=hi`, `int >= lo`; `CNT-02`).
+    /// Parses an optional inline rule on a type (`int in 0..10`, `int in lo..=hi`, `int >= lo`).
     #[inline(never)]
     fn parse_type_rule(&mut self, ty: TypeExpr) -> TypeExpr {
         if let Some(in_span) = self.eat_span(&TokenKind::In) {

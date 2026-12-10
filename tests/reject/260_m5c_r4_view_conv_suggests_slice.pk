@@ -1,5 +1,4 @@
-// spec: TYP-19
-// error-line: 9
+// error-line: 8
 // error-contains: take a read-only view with `r[..]`
 type Row = distinct [..]int
 

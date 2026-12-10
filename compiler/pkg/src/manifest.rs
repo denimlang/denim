@@ -1,11 +1,19 @@
-//! Parsing and validation of `package.toml` manifests (`TYP-25`, `CAP-03`, `CNT-12`).
+//! Parsing and validation of `package.toml` manifests.
+//!
+//! Supported sections and keys:
+//! - `[package]`: `name` (valid lowercase package name) and `version`.
+//! - `[deps]` and `[test-deps]`: `<name> = { path = "<dir>", allow = ["fs", "net", "proc", "vars"] }`.
+//! - `[checks]`: `unproved = "runtime" | "error"` (default `"runtime"`),
+//!   `oom = "stop" | "error"` (default `"stop"`).
+//!
+//! Unknown sections, unknown keys, invalid package names, and unknown capabilities are refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The four gated capability kinds allowed in `[deps]` `allow = [...]` (`CAP-03`).
+/// The four gated capability kinds allowed in `[deps]` `allow = [...]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AllowCap {
     Fs,
@@ -39,7 +47,7 @@ impl AllowCap {
     }
 }
 
-/// How unproved runtime checks are handled (`[checks] unproved`, `CNT-12`).
+/// How unproved runtime checks are handled (`[checks] unproved`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UnprovedMode {
     #[default]
@@ -47,7 +55,7 @@ pub enum UnprovedMode {
     Error,
 }
 
-/// How out-of-memory allocations are handled (`[checks] oom`, `CAP-05`, `CNT-12`).
+/// How out-of-memory allocations are handled (`[checks] oom`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OomMode {
     #[default]
@@ -251,20 +259,104 @@ fn parse_package_section(
     validate_pkg_name(path, "[package].name", &name, name_span, true)?;
 
     let version = match tbl.get("version") {
-        None => "0.1.0".to_string(),
-        Some(toml::Value::String(s)) if !s.is_empty() => s.clone(),
+        None => {
+            let span = find_section_header(source, "package").map_or((0, 0), |h| h.line_span);
+            return Err(
+                ManifestError::new(path, "missing required `[package].version`", span)
+                    .with_hint("add `version = \"0.1.0\"` under `[package]`"),
+            );
+        }
+        Some(toml::Value::String(s)) if is_valid_semver(s) => s.clone(),
+        Some(toml::Value::String(s)) => {
+            let hit = find_key_in_section(source, Some("package"), "version");
+            let val_span = hit.map_or((0, 0), |h| find_val_span(source, h.line_span));
+            return Err(ManifestError::new(
+                path,
+                format!("invalid `[package].version` `{s}`: expected `major.minor.patch`"),
+                val_span,
+            )
+            .with_code_fix(val_span, "\"0.1.0\""));
+        }
         Some(_) => {
             let hit = find_key_in_section(source, Some("package"), "version");
             let val_span = hit.map_or((0, 0), |h| find_val_span(source, h.line_span));
             return Err(ManifestError::new(
                 path,
-                "`[package].version` must be a non-empty string",
+                "`[package].version` must be a `major.minor.patch` string",
                 val_span,
             )
             .with_code_fix(val_span, "\"0.1.0\""));
         }
     };
     Ok(PackageMeta { name, version })
+}
+
+fn is_valid_semver(s: &str) -> bool {
+    let core = s.split_once('-').map_or(s, |(c, pre)| {
+        if pre.is_empty()
+            || !pre
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        {
+            ""
+        } else {
+            c
+        }
+    });
+    let mut parts = core.split('.');
+    let (Some(maj), Some(min), Some(pat), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    [maj, min, pat]
+        .iter()
+        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Reason a package name was rejected, together with a valid suggested replacement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PkgNameError {
+    pub reason: String,
+    pub suggestion: String,
+}
+
+/// Validates a package name (`[a-z][a-z0-9_]*`, not `std`, a keyword, or a built-in type name).
+pub fn check_pkg_name(name: &str) -> Result<(), PkgNameError> {
+    if name == "std" {
+        return Err(PkgNameError {
+            reason: "`std` is reserved".to_string(),
+            suggestion: "my_std".to_string(),
+        });
+    }
+    if name.starts_with("std_") {
+        return Err(PkgNameError {
+            reason: format!("`{name}` is reserved (`std_` names are reserved)"),
+            suggestion: format!("my_{name}"),
+        });
+    }
+    if proto_syntax::TokenKind::keyword_from_str(name).is_some() {
+        return Err(PkgNameError {
+            reason: format!("`{name}` is a keyword"),
+            suggestion: format!("{name}_pkg"),
+        });
+    }
+    if proto_syntax::is_builtin_type_name(name) {
+        return Err(PkgNameError {
+            reason: format!("`{name}` is a built-in type name"),
+            suggestion: format!("{name}_pkg"),
+        });
+    }
+    let mut chars = name.chars();
+    let first_ok = chars.next().is_some_and(|c| c.is_ascii_lowercase());
+    let rest_ok = chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if !first_ok || !rest_ok {
+        return Err(PkgNameError {
+            reason: format!("invalid package name `{name}`"),
+            suggestion: sanitize_pkg_name(name),
+        });
+    }
+    Ok(())
 }
 
 fn validate_pkg_name(
@@ -274,33 +366,19 @@ fn validate_pkg_name(
     span: (usize, usize),
     quoted: bool,
 ) -> Result<(), ManifestError> {
-    if name == "std" || name.starts_with("std_") {
-        return Err(ManifestError::new(
-            path,
-            format!("`{field}` cannot be `{name}` (`std` is reserved)"),
-            span,
-        ));
-    }
-    let mut chars = name.chars();
-    let first_ok = chars
-        .next()
-        .is_some_and(|c| c.is_ascii_lowercase() || c == '_');
-    let rest_ok =
-        chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
-    if !first_ok || !rest_ok {
-        let suggested = sanitize_pkg_name(name);
+    if let Err(err) = check_pkg_name(name) {
         let repl = if quoted {
-            format!("\"{suggested}\"")
+            format!("\"{}\"", err.suggestion)
         } else {
-            suggested
+            err.suggestion
         };
-        return Err(ManifestError::new(
-            path,
-            format!("invalid package name `{name}` in `{field}`"),
-            span,
-        )
-        .with_code_fix(span, repl)
-        .with_hint("use lowercase letters, digits, `_`, or `-`"));
+        return Err(
+            ManifestError::new(path, format!("{} in `{field}`", err.reason), span)
+                .with_code_fix(span, repl)
+                .with_hint(
+                    "use lowercase letters, digits, and `_`, starting with a letter (`[a-z][a-z0-9_]*`)",
+                ),
+        );
     }
     Ok(())
 }
@@ -309,16 +387,28 @@ fn sanitize_pkg_name(name: &str) -> String {
     let mut out = String::new();
     for ch in name.chars() {
         let lower = ch.to_ascii_lowercase();
-        if lower.is_ascii_lowercase() || lower.is_ascii_digit() || lower == '_' || lower == '-' {
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() || lower == '_' {
             out.push(lower);
         } else {
             out.push('_');
         }
     }
-    if out.is_empty() || !out.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') {
-        out.insert(0, 'p');
+    let trimmed = out.trim_start_matches('_');
+    let mut candidate = if trimmed.is_empty() {
+        "pkg".to_string()
+    } else if trimmed.starts_with(|c: char| c.is_ascii_lowercase()) {
+        trimmed.to_string()
+    } else {
+        format!("p{trimmed}")
+    };
+    if candidate == "std" || candidate.starts_with("std_") {
+        candidate = format!("my_{candidate}");
+    } else if proto_syntax::TokenKind::keyword_from_str(&candidate).is_some()
+        || proto_syntax::is_builtin_type_name(&candidate)
+    {
+        candidate.push_str("_pkg");
     }
-    out
+    candidate
 }
 
 fn parse_deps_section(
@@ -492,13 +582,16 @@ fn parse_allow_list(
         let Some(cap) = AllowCap::from_name(name) else {
             let span = find_quoted_str(source, line_span, name).unwrap_or(line_span);
             let valid_caps = collect_valid_allow_caps(Some(val));
-            return Err(ManifestError::new(
-                path,
-                format!("unknown capability `{name}` in `[{section}].{dep_name}.allow`"),
-                span,
-            )
-            .with_code_fix(line_span, format_dep_line(dep_name, raw_path, &valid_caps))
-            .with_hint("valid capability kinds are \"fs\", \"net\", \"proc\", and \"vars\""));
+            let msg = if name == "user" {
+                format!("capability `user` in `[{section}].{dep_name}.allow` is not built yet")
+            } else {
+                format!("unknown capability `{name}` in `[{section}].{dep_name}.allow`")
+            };
+            return Err(ManifestError::new(path, msg, span)
+                .with_code_fix(line_span, format_dep_line(dep_name, raw_path, &valid_caps))
+                .with_hint(
+                    "valid capability kinds are \"fs\", \"net\", \"proc\", \"vars\", and \"user\" (not built yet)",
+                ));
         };
         caps.insert(cap);
     }
@@ -746,12 +839,12 @@ oom = "error"
         assert!(err.message.contains("unknown key `extra`"), "{err}");
         assert_eq!(&top[err.span.0..err.span.1], "[extra]");
 
-        let pkg = "[package]\nname = \"a\"\nauthor = \"me\"\n";
+        let pkg = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nauthor = \"me\"\n";
         let err = parse_manifest("package.toml", pkg).unwrap_err();
         assert!(err.message.contains("unknown key `author`"), "{err}");
         assert_eq!(&pkg[err.span.0..err.span.1], "author");
 
-        let dep = "[package]\nname = \"a\"\n[deps]\nh = { path = \"../h\", version = \"1.0\" }\n";
+        let dep = "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[deps]\nh = { path = \"../h\", version = \"1.0\" }\n";
         let err = parse_manifest("package.toml", dep).unwrap_err();
         assert!(err.message.contains("unknown key `version`"), "{err}");
         assert_eq!(&dep[err.span.0..err.span.1], "version");
@@ -760,7 +853,7 @@ oom = "error"
             Some("h = { path = \"../h\" }")
         );
 
-        let chk = "[package]\nname = \"a\"\n[checks]\nstrict = true\n";
+        let chk = "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[checks]\nstrict = true\n";
         let err = parse_manifest("package.toml", chk).unwrap_err();
         assert!(err.message.contains("unknown key `strict`"), "{err}");
         assert_eq!(&chk[err.span.0..err.span.1], "strict");
@@ -768,7 +861,7 @@ oom = "error"
 
     #[test]
     fn rejects_registry_shorthand_and_unknown_allow_cap() {
-        let reg = "[package]\nname = \"a\"\n[deps]\nhttp = \"1.0\"\n";
+        let reg = "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[deps]\nhttp = \"1.0\"\n";
         let err = parse_manifest("package.toml", reg).unwrap_err();
         assert!(
             err.message
@@ -780,7 +873,7 @@ oom = "error"
             Some("http = { path = \"../http\" }")
         );
 
-        let cap = "[package]\nname = \"a\"\n[deps]\nh = { path = \"../h\", allow = [\"clock\"] }\n";
+        let cap = "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[deps]\nh = { path = \"../h\", allow = [\"clock\"] }\n";
         let err = parse_manifest("package.toml", cap).unwrap_err();
         assert!(err.message.contains("unknown capability `clock`"), "{err}");
         assert_eq!(&cap[err.span.0..err.span.1], "\"clock\"");
@@ -788,16 +881,70 @@ oom = "error"
 
     #[test]
     fn rejects_invalid_checks_values() {
-        let bad_u = "[package]\nname = \"a\"\n[checks]\nunproved = \"warn\"\n";
+        let bad_u = "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[checks]\nunproved = \"warn\"\n";
         let err = parse_manifest("package.toml", bad_u).unwrap_err();
         assert!(err.message.contains("[checks].unproved"), "{err}");
         assert_eq!(&bad_u[err.span.0..err.span.1], "\"warn\"");
         assert_eq!(err.code_fix().map(|(_, r)| r), Some("\"error\""));
 
-        let bad_o = "[package]\nname = \"a\"\n[checks]\noom = \"panic\"\n";
+        let bad_o = "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[checks]\noom = \"panic\"\n";
         let err = parse_manifest("package.toml", bad_o).unwrap_err();
         assert!(err.message.contains("[checks].oom"), "{err}");
         assert_eq!(&bad_o[err.span.0..err.span.1], "\"panic\"");
         assert_eq!(err.code_fix().map(|(_, r)| r), Some("\"error\""));
+    }
+
+    #[test]
+    fn requires_and_validates_package_version() {
+        let missing = "[package]\nname = \"a\"\n";
+        let err = parse_manifest("package.toml", missing).unwrap_err();
+        assert!(
+            err.message.contains("missing required `[package].version`"),
+            "{err}"
+        );
+
+        let bad = "[package]\nname = \"a\"\nversion = \"banana\"\n";
+        let err = parse_manifest("package.toml", bad).unwrap_err();
+        assert!(
+            err.message.contains("invalid `[package].version` `banana`"),
+            "{err}"
+        );
+        assert_eq!(err.code_fix().map(|(_, r)| r), Some("\"0.1.0\""));
+
+        let pre = "[package]\nname = \"a\"\nversion = \"1.2.3-rc.1\"\n";
+        let m = parse_manifest("package.toml", pre).expect("valid prerelease");
+        assert_eq!(m.package.version, "1.2.3-rc.1");
+    }
+
+    #[test]
+    fn validates_package_names_and_suggests_fixes() {
+        assert!(check_pkg_name("app").is_ok());
+        assert!(check_pkg_name("my_pkg_2").is_ok());
+
+        let hyphen = check_pkg_name("my-pkg").unwrap_err();
+        assert_eq!(hyphen.suggestion, "my_pkg");
+
+        let upper = check_pkg_name("MyApp").unwrap_err();
+        assert_eq!(upper.suggestion, "myapp");
+
+        let digit = check_pkg_name("123app").unwrap_err();
+        assert_eq!(digit.suggestion, "p123app");
+
+        let std_err = check_pkg_name("std").unwrap_err();
+        assert_eq!(std_err.reason, "`std` is reserved");
+        assert!(check_pkg_name(&std_err.suggestion).is_ok());
+
+        let std_pref_err = check_pkg_name("std_foo").unwrap_err();
+        assert_eq!(
+            std_pref_err.reason,
+            "`std_foo` is reserved (`std_` names are reserved)"
+        );
+        assert!(check_pkg_name(&std_pref_err.suggestion).is_ok());
+
+        let kw_err = check_pkg_name("fn").unwrap_err();
+        assert_eq!(kw_err.suggestion, "fn_pkg");
+
+        let ty_err = check_pkg_name("int").unwrap_err();
+        assert_eq!(ty_err.suggestion, "int_pkg");
     }
 }

@@ -1,4 +1,3 @@
-// spec: STM-11
 // expect: size=16 max=2147483647 min=-2147483648 flag=true tbl=6
 pub const SIZE = MAX_BITS + 1
 const MAX_BITS = 15

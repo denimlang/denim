@@ -1,8 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use proto_mir::{
-    CheckKind, FnId, MirFn, MirLocalId, MirModule, MirPrintPart, MirStmt, MirType, Operand,
-    ParamMode, PlaceBase, Rvalue, Terminator,
+    CallGraphEdges, CheckKind, FnId, MirFn, MirLocalId, MirModule, MirPrintPart, MirStmt, MirType,
+    Operand, ParamMode, PlaceBase, Rvalue, Terminator, build_call_graph,
 };
 
 use crate::liveness::{
@@ -10,53 +10,23 @@ use crate::liveness::{
 };
 use crate::{CheckError, effective_span, line_of_offset};
 
-fn compute_impure_fns(mir: &MirModule) -> HashSet<FnId> {
+pub(crate) fn compute_impure_fns(mir: &MirModule) -> HashSet<FnId> {
     let mut impure: HashSet<FnId> = HashSet::new();
-    let mut callees: HashMap<FnId, Vec<FnId>> = HashMap::new();
-
     for f in &mir.functions {
-        let mut dir_impure = f.param_modes.contains(&ParamMode::Mut)
-            || f.params
-                .iter()
-                .any(|pid| matches!(f.locals[pid.0].ty, MirType::Cap(_)));
-        let mut called = Vec::new();
-        for bb in &f.blocks {
-            for stmt in &bb.stmts {
-                match stmt {
-                    MirStmt::Print { .. }
-                    | MirStmt::ContextPush { .. }
-                    | MirStmt::CallIndirect { .. }
-                    | MirStmt::AtomicStore { .. }
-                    | MirStmt::LockSet { .. } => {
-                        dir_impure = true;
-                    }
-                    MirStmt::Call { callee, args, .. } => {
-                        called.push(*callee);
-                        if args.iter().any(operand_touches_global) {
-                            dir_impure = true;
-                        }
-                    }
-                    MirStmt::Assign { place, rvalue, .. }
-                        if matches!(place.base, PlaceBase::Global(_))
-                            || rvalue_touches_global(rvalue)
-                            || rvalue_is_impure(rvalue) =>
-                    {
-                        dir_impure = true;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if dir_impure {
+        if fn_directly_impure(f) {
             impure.insert(f.id);
         }
-        callees.insert(f.id, called);
     }
-
+    let adj = build_call_graph(&mir.functions, CallGraphEdges::DirectCalls);
     loop {
         let mut changed = false;
-        for (&fid, cs) in &callees {
-            if !impure.contains(&fid) && cs.iter().any(|c| impure.contains(c)) {
+        for (idx, callees) in adj.iter().enumerate() {
+            let fid = mir.functions[idx].id;
+            if !impure.contains(&fid)
+                && callees
+                    .iter()
+                    .any(|&c| impure.contains(&mir.functions[c].id))
+            {
                 impure.insert(fid);
                 changed = true;
             }
@@ -68,6 +38,39 @@ fn compute_impure_fns(mir: &MirModule) -> HashSet<FnId> {
     impure
 }
 
+fn fn_directly_impure(f: &MirFn) -> bool {
+    if f.param_modes.contains(&ParamMode::Mut)
+        || f.params
+            .iter()
+            .any(|pid| matches!(f.locals[pid.0].ty, MirType::Cap(_)))
+    {
+        return true;
+    }
+    for bb in &f.blocks {
+        for stmt in &bb.stmts {
+            match stmt {
+                MirStmt::Print { .. }
+                | MirStmt::ContextPush { .. }
+                | MirStmt::CallIndirect { .. }
+                | MirStmt::AtomicStore { .. }
+                | MirStmt::LockSet { .. } => return true,
+                MirStmt::Call { args, .. } if args.iter().any(operand_touches_global) => {
+                    return true;
+                }
+                MirStmt::Assign { place, rvalue, .. }
+                    if matches!(place.base, PlaceBase::Global(_))
+                        || rvalue_touches_global(rvalue)
+                        || rvalue_is_impure(rvalue) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 fn operand_touches_global(op: &Operand) -> bool {
     matches!(
         op,
@@ -77,39 +80,25 @@ fn operand_touches_global(op: &Operand) -> bool {
 }
 
 fn rvalue_touches_global(rv: &Rvalue) -> bool {
-    match rv {
-        Rvalue::Use(op)
-        | Rvalue::Unary { operand: op, .. }
-        | Rvalue::Widen { operand: op, .. }
-        | Rvalue::Convert { operand: op, .. }
-        | Rvalue::OptionSome(op)
-        | Rvalue::ResultErr(op)
-        | Rvalue::RefNew { value: op, .. }
-        | Rvalue::RefTryNew { value: op, .. }
-        | Rvalue::AtomicNew { value: op, .. }
-        | Rvalue::LockNew { value: op, .. } => operand_touches_global(op),
-        Rvalue::ResultOk(Some(op)) => operand_touches_global(op),
-        Rvalue::Binary { lhs, rhs, .. } | Rvalue::RefSame { lhs, rhs, .. } => {
-            operand_touches_global(lhs) || operand_touches_global(rhs)
+    let mut touches = false;
+    rv.visit_operands(|op| {
+        if operand_touches_global(op) {
+            touches = true;
         }
-        Rvalue::AtomicLoad { place, .. }
-        | Rvalue::AtomicAdd { place, .. }
-        | Rvalue::LockGet { place, .. }
-        | Rvalue::LockReplace { place, .. }
-        | Rvalue::ArrayToView { place, .. }
-        | Rvalue::ListToView { place, .. }
-        | Rvalue::Len { place, .. }
-        | Rvalue::ReadTag(place)
-        | Rvalue::ReadPayload { place, .. }
-        | Rvalue::AddrOfPayload { place, .. } => matches!(place.base, PlaceBase::Global(_)),
-        _ => false,
-    }
+    });
+    rv.visit_places(|p| {
+        if matches!(p.base, PlaceBase::Global(_)) {
+            touches = true;
+        }
+    });
+    touches
 }
 
 pub(crate) fn check_fn_ghosts(
     source: &str,
     mir: &mut MirModule,
     fn_idx: usize,
+    impure_fns: &HashSet<FnId>,
     errors: &mut Vec<CheckError>,
 ) {
     let (assert_used, real_used) = {
@@ -135,7 +124,6 @@ pub(crate) fn check_fn_ghosts(
         return;
     }
 
-    let impure_fns = compute_impure_fns(mir);
     let func = &mir.functions[fn_idx];
     let mut cur_line = line_of_offset(source, func.span.start);
     let mut impure_ghosts: HashSet<MirLocalId> = HashSet::new();
@@ -146,7 +134,7 @@ pub(crate) fn check_fn_ghosts(
                 func,
                 stmt,
                 &ghost_locals,
-                &impure_fns,
+                impure_fns,
                 &mut cur_line,
                 &mut impure_ghosts,
                 errors,
@@ -366,39 +354,12 @@ fn classify_stmt_uses(
             }
         }
         MirStmt::Call { dest, args, .. } => {
-            let mut arg_locals = HashSet::new();
-            let mut has_mut_arg = false;
-            for a in args {
-                if matches!(a, Operand::AddrOf(_)) {
-                    has_mut_arg = true;
-                }
-                collect_operand_locals(a, &mut arg_locals);
-            }
-            if let Some(d) = dest
-                && d.projections.is_empty()
-                && let PlaceBase::Local(dest_id) = d.base
-            {
-                deps.push((dest_id, arg_locals.clone()));
-                if has_mut_arg {
-                    real_seeds.extend(arg_locals);
-                }
-            } else {
-                if let Some(d) = dest {
-                    collect_place_locals(d, real_seeds);
-                }
-                real_seeds.extend(arg_locals);
-            }
+            classify_call_uses(dest.as_ref(), None, args, real_seeds, deps);
         }
         MirStmt::CallIndirect {
             dest, callee, args, ..
         } => {
-            if let Some(d) = dest {
-                collect_place_locals(d, real_seeds);
-            }
-            collect_operand_locals(callee, real_seeds);
-            for a in args {
-                collect_operand_locals(a, real_seeds);
-            }
+            classify_call_uses(dest.as_ref(), Some(callee), args, real_seeds, deps);
         }
         MirStmt::ListPush { place, value, .. }
         | MirStmt::AtomicStore { place, value, .. }
@@ -430,6 +391,40 @@ fn classify_stmt_uses(
         | MirStmt::LoanEnd(_)
         | MirStmt::LiveEnd { .. }
         | MirStmt::Drop { .. } => {}
+    }
+}
+
+fn classify_call_uses(
+    dest: Option<&proto_mir::Place>,
+    callee: Option<&Operand>,
+    args: &[Operand],
+    real_seeds: &mut HashSet<MirLocalId>,
+    deps: &mut Vec<(MirLocalId, HashSet<MirLocalId>)>,
+) {
+    let mut arg_locals = HashSet::new();
+    if let Some(c) = callee {
+        collect_operand_locals(c, &mut arg_locals);
+    }
+    let mut has_mut_arg = false;
+    for a in args {
+        if matches!(a, Operand::AddrOf(_)) {
+            has_mut_arg = true;
+        }
+        collect_operand_locals(a, &mut arg_locals);
+    }
+    if let Some(d) = dest
+        && d.projections.is_empty()
+        && let PlaceBase::Local(dest_id) = d.base
+    {
+        deps.push((dest_id, arg_locals.clone()));
+        if has_mut_arg {
+            real_seeds.extend(arg_locals);
+        }
+    } else {
+        if let Some(d) = dest {
+            collect_place_locals(d, real_seeds);
+        }
+        real_seeds.extend(arg_locals);
     }
 }
 

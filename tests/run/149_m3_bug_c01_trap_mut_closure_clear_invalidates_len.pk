@@ -1,5 +1,4 @@
-// spec: CHK-04, CHK-11, EXP-14
-// trap: 149_m3_bug_c01_trap_mut_closure_clear_invalidates_len.pk:16
+// trap: 149_m3_bug_c01_trap_mut_closure_clear_invalidates_len.pk:15
 // trap-contains: is out of bounds for length
 fn apply(cb: mut fn()) {
     cb()

@@ -1,5 +1,4 @@
-// spec: TYP-18
-// error-line: 8
+// error-line: 7
 // error-contains: cannot move out of borrowed parameter `xs`
 fn consume(own xs: [..]int) -> int {
     return xs.len

@@ -1,5 +1,4 @@
-// spec: TYP-09, EXP-14
-// error-line: 19
+// error-line: 18
 // error-contains: cannot hold a borrow of inner local `inner`
 struct Holder {
     v: []int,

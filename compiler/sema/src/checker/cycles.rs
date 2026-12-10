@@ -142,7 +142,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `TYP-19`: Conservative type-level leak check.
+    /// Conservative type-level leak check.
     ///
     /// Read-only `ref` values cannot form a reference cycle on their own.
     /// A compile error is emitted when any cycle in the type graph passes

@@ -193,3 +193,41 @@ impl TokenKind {
         }
     }
 }
+
+/// Returns whether `name` is a built-in type name.
+#[must_use]
+pub fn is_builtin_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "int"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "w8"
+            | "w16"
+            | "w32"
+            | "w64"
+            | "f32"
+            | "f64"
+            | "bool"
+            | "string"
+            | "void"
+            | "Option"
+            | "Result"
+            | "Atomic"
+            | "Lock"
+            | "AllocError"
+            | "Fs"
+            | "Net"
+            | "Proc"
+            | "Vars"
+            | "Clock"
+            | "Random"
+            | "Alloc"
+    )
+}

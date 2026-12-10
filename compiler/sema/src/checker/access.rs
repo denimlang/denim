@@ -114,11 +114,25 @@ impl<'a> Checker<'a> {
             return None;
         }
         if let Some(exports) = self.pkg_exports.get(&pkg_ident.name).cloned() {
+            if exports.is_error {
+                return Some(hir_error(span));
+            }
             if pkg_ident.name == "mem" && field.name == "heap" {
                 self.mark_pkg_used("mem");
                 return Some(HirExpr {
                     kind: HirExprKind::StdIntrinsic {
                         kind: StdIntrinsic::MemHeap,
+                        args: Vec::new(),
+                    },
+                    ty: Type::Cap(CapKind::Alloc),
+                    span,
+                });
+            }
+            if pkg_ident.name == "mem" && field.name == "none" {
+                self.mark_pkg_used("mem");
+                return Some(HirExpr {
+                    kind: HirExprKind::StdIntrinsic {
+                        kind: StdIntrinsic::AllocNone,
                         args: Vec::new(),
                     },
                     ty: Type::Cap(CapKind::Alloc),
@@ -217,6 +231,9 @@ impl<'a> Checker<'a> {
             && !ctx.outer_locals.contains_key(&pkg_ident.name)
         {
             if let Some(exports) = self.pkg_exports.get(&pkg_ident.name) {
+                if exports.is_error {
+                    return Some(hir_error(span));
+                }
                 let &eid = exports.enums.get(&enum_ident.name)?;
                 self.mark_pkg_used(&pkg_ident.name);
                 (eid, format!("{}.{}", pkg_ident.name, enum_ident.name))
@@ -407,6 +424,9 @@ impl<'a> Checker<'a> {
                 Type::View(elem) => (None, *elem, true, false),
                 Type::List(elem) => (None, *elem, false, false),
                 Type::String if is_range => (None, Type::Int(IntKind::U8), true, true),
+                Type::String => {
+                    return self.report_string_index(object.span, index.span, span);
+                }
                 Type::Struct(sid) if self.struct_defs[sid.0].is_cursor => {
                     return self.report_cursor_index(&hir_obj, object.span, span);
                 }
@@ -487,6 +507,26 @@ impl<'a> Checker<'a> {
             ty: elem_ty,
             span,
         }
+    }
+
+    fn report_string_index(&mut self, obj_span: Span, idx_span: Span, span: Span) -> HirExpr {
+        let mut err = SemaError::new("cannot index into `string`", span);
+        if let (Some(obj_src), Some(idx_src)) = (
+            self.source.get(obj_span.start..obj_span.end),
+            self.source.get(idx_span.start..idx_span.end),
+        ) {
+            err = err
+                .with_code_fix(span, format!("[]u8({obj_src})[{idx_src}]"))
+                .with_fix(
+                    "strings are UTF-8 bytes; use `[]u8(s)[i]` for byte access or `s[a..b]` for a slice",
+                );
+        } else {
+            err = err.with_fix(
+                "strings are UTF-8 bytes; use `[]u8(s)[i]` for byte access or `s[a..b]` for a slice",
+            );
+        }
+        self.errors.push(err);
+        hir_error(span)
     }
 
     fn check_const_index_bounds(&mut self, arr_len: usize, coerced_idx: &HirExpr, idx_span: Span) {

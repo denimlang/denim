@@ -1,4 +1,4 @@
-//! Unit tests for recipes, goals, all 4 hand-checks in `certify-linear.md`, SCC soundness,
+//! Unit tests for recipes, goals, hand-checked linear examples, SCC soundness,
 //! corruption hook, and the `#[ignore]` growth scaling test.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -127,6 +127,7 @@ fn check_stmt(kind: CheckKind, fact: CheckFact) -> MirStmt {
         fact: Box::new(fact),
         proved: true,
         certified: false,
+        check_id: 0,
     }
 }
 
@@ -276,12 +277,23 @@ fn goals_cover_every_check_fact_kind() {
         &CheckCert::choice(1, Recipe::bank(f_y_ge1)),
         &mir
     ));
-    // NotEqual (branch 0: x < y)
+    // DisjointRanges point pair (branch 0: x < y)
     assert!(verify_check_cert(
         &bank,
-        &CheckFact::NotEqual {
-            lhs: Operand::Copy(int_place(0)),
-            rhs: Operand::Copy(int_place(1))
+        &CheckFact::point_not_equal(Operand::Copy(int_place(0)), Operand::Copy(int_place(1))),
+        &CheckCert::choice(0, Recipe::bank(f_x_lt_y)),
+        &mir
+    ));
+    // DisjointRanges slice pair (branch 0: 0..x disjoint from y..10 since x < y => x <= y)
+    assert!(verify_check_cert(
+        &bank,
+        &CheckFact::DisjointRanges {
+            a_start: Operand::ConstInt(0, IntKind::Int),
+            a_end: Operand::Copy(int_place(0)),
+            a_incl: false,
+            b_start: Operand::Copy(int_place(1)),
+            b_end: Operand::ConstInt(10, IntKind::Int),
+            b_incl: false,
         },
         &CheckCert::choice(0, Recipe::bank(f_x_lt_y)),
         &mir
@@ -1094,7 +1106,7 @@ fn hand_check_3_binary_search_midpoint_with_round() {
                 (FactRef::Step(2), 1),
             ]),
         ]),
-        // mid - _t5 <= -1: exact sum from Hand-check 3 in certify-linear.md + Round!
+        // mid - _t5 <= -1: exact sum for binary-search midpoint + Round
         Recipe::from_steps(vec![
             // Step 0: -_t2 <= -1
             Step::Add(vec![(FactRef::Bank(3), 1), (FactRef::Bank(7), -1)]),
@@ -1212,6 +1224,7 @@ fn hand_check_4_option_summary_and_write_effect() {
         is_resource: false,
         is_copy: true,
         needs_drop: false,
+        field_rule_checks: Vec::new(),
     });
     let parser_ty = MirType::Struct(StructId(0));
     let toks_ty = MirType::View {
@@ -1369,6 +1382,7 @@ fn hand_check_4_option_summary_and_write_effect() {
                         }),
                         proved: false,
                         certified: false,
+                        check_id: 0,
                     },
                     MirStmt::Call {
                         dest: Some(Place::local(MirLocalId(2), opt_int.clone())),
@@ -2041,7 +2055,6 @@ fn empty_block_function_cannot_claim_live_summary() {
     assert_eq!(report.rejected_checks, 1);
 }
 
-// spec: CHK-12
 #[test]
 fn empty_block_function_cannot_claim_dead_summary() {
     // fn 0 has NO blocks (extern/body-less), yet tries to claim `LinearSummary::Dead`.

@@ -1,5 +1,4 @@
-// spec: STM-07
-// error-line: 6
+// error-line: 5
 // error-contains: default:
 fn f(x: Option[int]) -> int {
     return switch x {

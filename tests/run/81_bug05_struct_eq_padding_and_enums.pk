@@ -1,4 +1,3 @@
-// spec: TYP-16
 // expect: true true true
 // expect: true false
 struct Padded {
@@ -17,7 +16,7 @@ struct Wrap {
 }
 
 fn main() {
-    x := Padded{ a: 1, b: 2 }
+    x := Padded{a: 1, b: 2}
     mut y := Padded{}
     y.a = 1
     y.b = 2
@@ -25,9 +24,9 @@ fn main() {
     oy := Some(y)
     print("{x == y} {ox == oy} {x != y == false}")
 
-    mut w1 := Wrap{ e: E.Big(999999999), label: "ok" }
+    mut w1 := Wrap{e: E.Big(999999999), label: "ok"}
     w1.e = E.Small(1)
-    w2 := Wrap{ e: E.Small(1), label: "ok" }
-    w3 := Wrap{ e: E.Small(1), label: "no" }
+    w2 := Wrap{e: E.Small(1), label: "ok"}
+    w3 := Wrap{e: E.Small(1), label: "no"}
     print("{w1 == w2} {w1 == w3}")
 }

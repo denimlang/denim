@@ -80,6 +80,11 @@ impl Parser<'_> {
                 }
                 ExprKind::TypeConv(tc) => stack.extend(tc.args.iter().rev().map(|a| &a.value)),
                 ExprKind::GenericCall(gc) => stack.extend(gc.args.iter().rev().map(|a| &a.value)),
+                ExprKind::PrefixBracket(pb) => {
+                    if let crate::ast::PrefixBracketKind::Array(len) = &pb.kind {
+                        stack.push(len);
+                    }
+                }
                 ExprKind::StringInterp(parts) => {
                     for part in parts.iter().rev() {
                         if let StringPart::Expr(e) | StringPart::DebugExpr { expr: e, .. } = part {

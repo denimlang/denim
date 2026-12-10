@@ -1,0 +1,21 @@
+// error-line: 20
+// error-contains: use of partially moved value `p`
+// error-contains: field `p.nodes`
+struct Parsed {
+    nodes: [..]int
+    src: string
+}
+
+struct Doc {
+    nodes: [..]int
+}
+
+fn inspect(p: Parsed) -> int {
+    return p.nodes.len
+}
+
+fn main() {
+    p := Parsed{nodes: list(1, 2), src: "src"}
+    _ := Doc{nodes: p.nodes}
+    print("{inspect(p)}")
+}

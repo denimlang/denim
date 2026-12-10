@@ -1,10 +1,9 @@
-// spec: STM-09, TYP-09
-// error-line: 8
+// error-line: 7
 // error-contains: cannot mutate `disk` while it is borrowed
-use std.fake
+use std.sim
 fn main() {
-    mut disk := fake.Disk.new()
-    with Fs(disk.fs()) {
+    mut disk := sim.Disk.new()
+    with Fs = disk.fs() {
         disk.add("a.txt", "hi")
     }
 }

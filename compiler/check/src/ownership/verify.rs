@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use proto_mir::{
-    CheckFact, MirFn, MirLocalId, MirModule, MirPrintPart, MirStmt, MirType, Operand, ParamMode,
-    Place, PlaceBase, Projection, Rvalue, Span,
+    CheckFact, IndexContainer, LoanKind, MirFn, MirLocalId, MirModule, MirPrintPart, MirStmt,
+    MirType, Operand, ParamMode, Place, PlaceBase, Projection, Rvalue, Span,
 };
 
 use crate::{CheckError, push_unique};
@@ -13,9 +13,15 @@ use super::borrows::{
 };
 use super::diag::{
     check_loans_for_access, describe_loan_holder, describe_loan_secondary, find_conflicting_loan,
-    loan_conflict_fix, place_display, report_moved_twice_in_call, report_use_after_move,
+    loan_conflict_fix, move_path_display, place_display, report_moved_twice_in_call,
+    report_use_after_move, report_use_of_partially_moved,
 };
-use super::{ActiveLoan, FlowState, MoveInfo, Pos, clear_moved_if_plain_local};
+use super::ranges::{
+    SliceOrigin, SliceRange, check_mut_aggregate_slice_overlap, holder_slice_range_for_target,
+    operand_is_stable, same_container_place,
+};
+use super::rule_lend::{PendingRuleCheck, record_ended_mut_loan, record_temp_mut_call_ends};
+use super::{ActiveLoan, FlowState, MoveInfo, MovePath, Pos, clear_moved_if_plain_local};
 
 pub(super) struct VerifyCtx<'a> {
     pub mir: &'a MirModule,
@@ -23,12 +29,19 @@ pub(super) struct VerifyCtx<'a> {
     pub closure_mut_captures: &'a HashMap<MirLocalId, Vec<Place>>,
     pub place_borrows: &'a HashMap<MirLocalId, Vec<Place>>,
     pub mut_borrowed_places: &'a HashMap<MirLocalId, Vec<Place>>,
+    pub slice_origins: &'a HashMap<MirLocalId, Vec<SliceOrigin>>,
+    pub write_counts: &'a [usize],
     pub state: &'a mut FlowState,
-    pub moved_in_stmt: HashSet<MirLocalId>,
+    pub moved_in_stmt: HashSet<MovePath>,
     pub stmt_is_call: bool,
     pub reported: &'a mut HashSet<(u32, String)>,
     pub errors: &'a mut Vec<CheckError>,
     pub chk08_out: &'a mut Vec<MirStmt>,
+    pub rule_checks_out: &'a mut Vec<PendingRuleCheck>,
+    pub prev_span: Span,
+    pub prev_line: u32,
+    pub skip_loan_holder: Option<MirLocalId>,
+    pub access_range: Option<SliceRange>,
 }
 
 pub(super) fn verify_and_step_stmt(
@@ -46,18 +59,16 @@ pub(super) fn verify_and_step_stmt(
             args,
             arg_spans,
             ..
-        } => {
-            let param_modes = ctx
-                .mir
-                .functions
-                .get(callee.0)
-                .map(|f| f.param_modes.as_slice())
-                .unwrap_or(&[]);
-            check_call_aliasing_and_uses(ctx, args, arg_spans, param_modes, pos, span, line);
-            if let Some(d) = dest {
-                verify_call_dest(ctx, d, pos, span, line);
-            }
-        }
+        } => verify_direct_call(
+            ctx,
+            dest.as_ref(),
+            callee.0,
+            args,
+            arg_spans,
+            pos,
+            span,
+            line,
+        ),
         MirStmt::CallIndirect {
             dest,
             callee,
@@ -104,7 +115,12 @@ pub(super) fn verify_and_step_stmt(
             span: lspan,
             line: lline,
         } => {
+            let slice_range = holder_slice_range_for_target(ctx.slice_origins, *holder, target);
+            ctx.skip_loan_holder = Some(*holder);
+            ctx.access_range = slice_range.clone();
             check_place_access(ctx, target, *mutable, pos, *lspan, *lline);
+            ctx.access_range = None;
+            ctx.skip_loan_holder = None;
             ctx.state.loans.insert(
                 *loan_id,
                 ActiveLoan {
@@ -113,14 +129,14 @@ pub(super) fn verify_and_step_stmt(
                     target: target.clone(),
                     mutable: *mutable,
                     kind: *kind,
+                    slice_range,
+                    start_pos: pos,
                     span: *lspan,
                     line: *lline,
                 },
             );
         }
-        MirStmt::LoanEnd(id) => {
-            ctx.state.loans.remove(id);
-        }
+        MirStmt::LoanEnd(id) => step_loan_end(ctx, *id, pos),
         MirStmt::Check { fact, .. } => check_fact_uses(ctx, fact, pos, span, line),
         MirStmt::Print { parts, .. } => {
             for part in parts {
@@ -160,6 +176,7 @@ fn verify_assign(
     if !is_loan_holder_init {
         check_rvalue_uses(ctx, rvalue, pos, span, line);
     }
+    check_mut_aggregate_slice_overlap(ctx, place, rvalue, span, line);
     if let Rvalue::ListPop { place: lp, .. }
     | Rvalue::ListTryPush { place: lp, .. }
     | Rvalue::ListTryReserve { place: lp, .. } = rvalue
@@ -169,6 +186,63 @@ fn verify_assign(
     verify_call_dest(ctx, place, pos, span, line);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn verify_direct_call(
+    ctx: &mut VerifyCtx<'_>,
+    dest: Option<&Place>,
+    callee_idx: usize,
+    args: &[Operand],
+    arg_spans: &[Span],
+    pos: Pos,
+    span: Span,
+    line: u32,
+) {
+    let param_modes = ctx
+        .mir
+        .functions
+        .get(callee_idx)
+        .map(|f| f.param_modes.as_slice())
+        .unwrap_or(&[]);
+    check_call_aliasing_and_uses(ctx, args, arg_spans, param_modes, pos, span, line);
+    if let Some(d) = dest {
+        verify_call_dest(ctx, d, pos, span, line);
+    }
+    record_temp_mut_call_ends(
+        ctx.mir,
+        ctx.func,
+        ctx.state,
+        ctx.place_borrows,
+        args,
+        param_modes,
+        pos.bb.0,
+        pos.stmt_idx + 1,
+        span,
+        line,
+        ctx.rule_checks_out,
+    );
+}
+
+fn step_loan_end(ctx: &mut VerifyCtx<'_>, id: u32, pos: Pos) {
+    if let Some(loan) = ctx.state.loans.remove(&id) {
+        let (ls, ll) = if ctx.prev_line > 0 {
+            (ctx.prev_span, ctx.prev_line)
+        } else {
+            (loan.span, loan.line)
+        };
+        record_ended_mut_loan(
+            ctx.mir,
+            ctx.state,
+            ctx.place_borrows,
+            &loan,
+            pos.bb.0,
+            pos.stmt_idx,
+            ls,
+            ll,
+            ctx.rule_checks_out,
+        );
+    }
+}
+
 fn verify_call_dest(ctx: &mut VerifyCtx<'_>, dest: &Place, pos: Pos, span: Span, line: u32) {
     if dest.projections.is_empty()
         && let PlaceBase::Local(id) = dest.base
@@ -176,7 +250,7 @@ fn verify_call_dest(ctx: &mut VerifyCtx<'_>, dest: &Place, pos: Pos, span: Span,
         if !ctx.func.locals[id.0].is_temp {
             check_loans_for_access(ctx, dest, true, span, line);
         }
-        ctx.state.moved.remove(&id);
+        ctx.state.moved.retain(|mp, _| mp.local != id);
     } else {
         check_place_access(ctx, dest, true, pos, span, line);
     }
@@ -225,6 +299,7 @@ fn verify_call_indirect(
                         arg_idx: usize::MAX,
                         place: cap_place.clone(),
                         is_write: true,
+                        slice_range: None,
                         span,
                         line,
                     },
@@ -232,6 +307,7 @@ fn verify_call_indirect(
                         arg_idx,
                         place: ap,
                         is_write: arg_is_write,
+                        slice_range: None,
                         span,
                         line,
                     },
@@ -242,6 +318,19 @@ fn verify_call_indirect(
     if let Some(d) = dest {
         clear_moved_if_plain_local(ctx.state, d);
     }
+    record_temp_mut_call_ends(
+        ctx.mir,
+        ctx.func,
+        ctx.state,
+        ctx.place_borrows,
+        args,
+        arg_modes,
+        pos.bb.0,
+        pos.stmt_idx + 1,
+        span,
+        line,
+        ctx.rule_checks_out,
+    );
 }
 
 fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span, line: u32) {
@@ -299,12 +388,15 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
             check_place_access(ctx, place, true, pos, span, line);
         }
         Rvalue::Slice {
-            place, start, end, ..
-        } => {
-            check_place_access(ctx, place, false, pos, span, line);
-            check_operand_use(ctx, start, pos, span, line);
-            check_operand_use(ctx, end, pos, span, line);
-        }
+            place,
+            container,
+            start,
+            end,
+            inclusive,
+            ..
+        } => check_slice_rvalue_use(
+            ctx, place, *container, start, end, *inclusive, pos, span, line,
+        ),
         Rvalue::StructLit { fields, .. } => {
             for (_, op) in fields {
                 check_operand_use(ctx, op, pos, span, line);
@@ -321,15 +413,7 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         }
         Rvalue::MakeClosure {
             is_own, captures, ..
-        } => {
-            for c in captures {
-                if *is_own {
-                    check_operand_use(ctx, &c.operand, pos, c.span, line);
-                } else {
-                    check_place_access(ctx, &c.outer_place, false, pos, c.span, line);
-                }
-            }
-        }
+        } => check_closure_captures(ctx, *is_own, captures, pos, line),
         Rvalue::Format { .. } => {
             rv.visit_format_operands(|op| check_operand_use(ctx, op, pos, span, line))
         }
@@ -341,14 +425,76 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
     }
 }
 
+fn check_closure_captures(
+    ctx: &mut VerifyCtx<'_>,
+    is_own: bool,
+    captures: &[proto_mir::MirCaptureInit],
+    pos: Pos,
+    line: u32,
+) {
+    for c in captures {
+        let is_view_capture = ctx.mir.is_view_type(&c.ty)
+            || (c.outer_place.projections.is_empty()
+                && matches!(
+                    c.outer_place.base,
+                    PlaceBase::Local(id) if ctx.place_borrows.contains_key(&id)
+                ));
+        if is_own && !is_view_capture {
+            check_operand_use(ctx, &c.operand, pos, c.span, line);
+        } else {
+            check_place_access(ctx, &c.outer_place, false, pos, c.span, line);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_slice_rvalue_use(
+    ctx: &mut VerifyCtx<'_>,
+    place: &Place,
+    container: IndexContainer,
+    start: &Operand,
+    end: &Operand,
+    inclusive: bool,
+    pos: Pos,
+    span: Span,
+    line: u32,
+) {
+    let prev_range = ctx.access_range.take();
+    if container != IndexContainer::View
+        && operand_is_stable(ctx.func, ctx.write_counts, start)
+        && operand_is_stable(ctx.func, ctx.write_counts, end)
+    {
+        ctx.access_range = Some(SliceRange {
+            start: start.clone(),
+            end: end.clone(),
+            inclusive,
+        });
+    }
+    check_place_access(ctx, place, false, pos, span, line);
+    ctx.access_range = prev_range;
+    check_operand_use(ctx, start, pos, span, line);
+    check_operand_use(ctx, end, pos, span, line);
+}
+
 fn check_fact_uses(ctx: &mut VerifyCtx<'_>, fact: &CheckFact, pos: Pos, span: Span, line: u32) {
     match fact {
         CheckFact::ArithNoOverflow { lhs, rhs, .. }
         | CheckFact::DivNoOverflow { lhs, rhs, .. }
-        | CheckFact::ShlNoOverflow { lhs, rhs, .. }
-        | CheckFact::NotEqual { lhs, rhs } => {
+        | CheckFact::ShlNoOverflow { lhs, rhs, .. } => {
             check_operand_use(ctx, lhs, pos, span, line);
             check_operand_use(ctx, rhs, pos, span, line);
+        }
+        CheckFact::DisjointRanges {
+            a_start,
+            a_end,
+            b_start,
+            b_end,
+            ..
+        } => {
+            check_operand_use(ctx, a_start, pos, span, line);
+            check_operand_use(ctx, a_end, pos, span, line);
+            check_operand_use(ctx, b_start, pos, span, line);
+            check_operand_use(ctx, b_end, pos, span, line);
         }
         CheckFact::NegNoOverflow { operand, .. }
         | CheckFact::NonZero {
@@ -400,22 +546,39 @@ pub(super) fn check_operand_use(
 }
 
 fn check_move_place(ctx: &mut VerifyCtx<'_>, p: &Place, pos: Pos, span: Span, line: u32) {
-    if p.projections.is_empty()
-        && let PlaceBase::Local(id) = p.base
+    if let Some(path) = MovePath::from_field_move_place(p)
         && !ctx.mir.is_copy_type(&p.ty)
-        && ctx.moved_in_stmt.contains(&id)
+        && ctx.moved_in_stmt.iter().any(|mp| mp.overlaps(&path))
     {
-        report_moved_twice_in_call(ctx, &ctx.func.locals[id.0].name, span, line);
+        let name = move_path_display(ctx.mir, ctx.func, &path);
+        report_moved_twice_in_call(ctx, &name, span, line);
         return;
     }
     check_place_access(ctx, p, false, pos, span, line);
     if ctx.mir.is_copy_type(&p.ty) {
         return;
     }
-    match p.base {
-        PlaceBase::Local(id) if p.projections.is_empty() => {
-            check_move_local(ctx, id, p, pos, span, line)
+    if let Some(path) = MovePath::from_field_move_place(p) {
+        if let Some(res_name) = drop_action_struct_in_chain(ctx.mir, p) {
+            push_unique(
+                ctx.errors,
+                ctx.reported,
+                line,
+                format!("move_drop_action_{}_{}", path.local.0, res_name),
+                CheckError::new(
+                    format!(
+                        "cannot move a field out of `{res_name}` because it has its own drop action"
+                    ),
+                    span,
+                )
+                .with_fix("call `.clone()` instead"),
+            );
+            return;
         }
+        check_move_local(ctx, path, p, pos, span, line);
+        return;
+    }
+    match p.base {
         PlaceBase::Deref(id) => {
             let loc = &ctx.func.locals[id.0];
             let (msg, fix) = if loc.is_temp {
@@ -444,12 +607,20 @@ fn check_move_place(ctx: &mut VerifyCtx<'_>, p: &Place, pos: Pos, span: Span, li
             } else {
                 format!("cannot move out of a field or element of `{}`", loc.name)
             };
+            let mut err =
+                CheckError::new(msg, span).with_fix("call `.clone()` or `.pop()` instead");
+            if p.projections
+                .iter()
+                .any(|proj| matches!(proj, Projection::Index { .. }))
+            {
+                err = err.with_check_fix(crate::CheckFix::BorrowIndexElem);
+            }
             push_unique(
                 ctx.errors,
                 ctx.reported,
                 line,
                 format!("move_proj_{}", id.0),
-                CheckError::new(msg, span).with_fix("call `.clone()` or `.pop()` instead"),
+                err,
             );
         }
         PlaceBase::Global(gid) => {
@@ -465,22 +636,39 @@ fn check_move_place(ctx: &mut VerifyCtx<'_>, p: &Place, pos: Pos, span: Span, li
     }
 }
 
+/// Refuses moving a field out when any struct along the chain has its own drop action
+/// (`is_resource`), since leaving a zeroed field behind would break that drop action.
+fn drop_action_struct_in_chain<'a>(mir: &'a MirModule, p: &Place) -> Option<&'a str> {
+    for proj in &p.projections {
+        if let Projection::Field { struct_id, .. } = proj
+            && let Some(st) = mir.structs.get(struct_id.0)
+            && st.is_resource
+        {
+            return Some(&st.name);
+        }
+    }
+    None
+}
+
 fn check_move_local(
     ctx: &mut VerifyCtx<'_>,
-    id: MirLocalId,
+    path: MovePath,
     p: &Place,
     pos: Pos,
     span: Span,
     line: u32,
 ) {
+    let id = path.local;
     let loc = &ctx.func.locals[id.0];
     if loc.is_temp {
         return;
     }
-    if let Some(loan) = find_conflicting_loan(ctx.mir, ctx.state, p, ctx.place_borrows, true) {
-        let name = &loc.name;
+    if let Some(loan) =
+        find_conflicting_loan(ctx.mir, ctx.func, ctx.state, p, ctx.place_borrows, true)
+    {
+        let name = move_path_display(ctx.mir, ctx.func, &path);
         let holder_desc = describe_loan_holder(ctx.func, loan);
-        let fix = loan_conflict_fix(ctx.func, loan, name, line);
+        let fix = loan_conflict_fix(ctx.func, loan, &name, line);
         push_unique(
             ctx.errors,
             ctx.reported,
@@ -528,11 +716,50 @@ fn check_move_local(
         );
         return;
     }
-    ctx.moved_in_stmt.insert(id);
+    ctx.moved_in_stmt.insert(path.clone());
     ctx.state
         .moved
-        .entry(id)
+        .entry(path)
         .or_insert(MoveInfo { span, line, pos });
+}
+
+fn check_moved_access(
+    ctx: &mut VerifyCtx<'_>,
+    place: &Place,
+    pos: Pos,
+    span: Span,
+    line: u32,
+) -> bool {
+    let Some(access) = MovePath::from_place_prefix(place) else {
+        return false;
+    };
+    let conflict = ctx
+        .state
+        .moved
+        .iter()
+        .find(|(mp, _)| mp.overlaps(&access))
+        .map(|(mp, &info)| (mp.clone(), info));
+    let Some((moved_path, origin)) = conflict else {
+        return false;
+    };
+    let same_stmt = ctx.moved_in_stmt.iter().any(|mp| mp.overlaps(&access));
+    let moved_name = move_path_display(ctx.mir, ctx.func, &moved_path);
+    if moved_path.fields.len() > access.fields.len() {
+        let whole_name = move_path_display(ctx.mir, ctx.func, &access);
+        report_use_of_partially_moved(
+            ctx,
+            &whole_name,
+            &moved_name,
+            span,
+            line,
+            pos,
+            origin,
+            same_stmt,
+        );
+    } else {
+        report_use_after_move(ctx, &moved_name, span, line, pos, origin, same_stmt);
+    }
+    true
 }
 
 pub(super) fn check_place_access(
@@ -543,53 +770,21 @@ pub(super) fn check_place_access(
     span: Span,
     line: u32,
 ) {
-    if let PlaceBase::Local(id) | PlaceBase::Deref(id) = place.base
-        && let Some(&origin) = ctx.state.moved.get(&id)
-    {
-        report_use_after_move(
-            ctx,
-            &ctx.func.locals[id.0].name,
-            span,
-            line,
-            pos,
-            origin,
-            ctx.moved_in_stmt.contains(&id),
-        );
+    if check_moved_access(ctx, place, pos, span, line) {
         return;
     }
     for proj in &place.projections {
         if let Projection::Index { index, .. } = proj
             && let Some(idx_p) = operand_place(index)
-            && let PlaceBase::Local(id) | PlaceBase::Deref(id) = idx_p.base
-            && let Some(&origin) = ctx.state.moved.get(&id)
         {
-            report_use_after_move(
-                ctx,
-                &ctx.func.locals[id.0].name,
-                span,
-                line,
-                pos,
-                origin,
-                ctx.moved_in_stmt.contains(&id),
-            );
+            check_moved_access(ctx, idx_p, pos, span, line);
         }
     }
     check_loans_for_access(ctx, place, is_write, span, line);
 }
 
 fn check_place_len_access(ctx: &mut VerifyCtx<'_>, place: &Place, pos: Pos, span: Span, line: u32) {
-    if let PlaceBase::Local(id) | PlaceBase::Deref(id) = place.base
-        && let Some(&origin) = ctx.state.moved.get(&id)
-    {
-        report_use_after_move(
-            ctx,
-            &ctx.func.locals[id.0].name,
-            span,
-            line,
-            pos,
-            origin,
-            ctx.moved_in_stmt.contains(&id),
-        );
+    if check_moved_access(ctx, place, pos, span, line) {
         return;
     }
     let access_root = match place.base {
@@ -606,7 +801,10 @@ fn check_place_len_access(ctx: &mut VerifyCtx<'_>, place: &Place, pos: Pos, span
                 loan.target.projections.get(place.projections.len()),
                 Some(Projection::Index { .. })
             );
-        if is_element_loan {
+        let is_slice_loan = loan.kind == LoanKind::View
+            && loan.slice_range.is_some()
+            && same_container_place(&loan.target, place);
+        if is_element_loan || is_slice_loan {
             continue;
         }
         if matches!(places_overlap(ctx.func, &loan.target, place), Overlap::Same) {

@@ -1,5 +1,4 @@
-// spec: TYP-09, EXP-14
-// error-line: 24
+// error-line: 23
 // error-contains: cannot both read and mutate `src` in the same call
 struct Holder {
     v: []int,

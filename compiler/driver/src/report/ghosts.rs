@@ -1,10 +1,10 @@
-//! Formats user ghost declarations kept alive by an unproved runtime check (`CNT-05`).
+//! Formats user ghost declarations kept alive by an unproved runtime check.
 
 use proto_mir::{MirFn, MirLocalId, MirModule, MirStmt, PlaceBase};
 use proto_prove::CheckReportEntry;
 
 /// Returns the trimmed source declaration lines of any allocating/owning user ghost locals
-/// (`CNT-05`) kept alive by `entry` when it remains unproved at runtime.
+/// declarations kept alive by `entry` when it remains unproved at runtime.
 pub(crate) fn kept_ghost_lines(
     source: &str,
     mir: &MirModule,
@@ -56,7 +56,7 @@ fn ghost_has_runtime_cost(mir: &MirModule, func: &MirFn, id: MirLocalId) -> bool
     })
 }
 
-/// Formats `kept_ghost_lines` into `"keeps <line1>; keeps <line2>"` (`CNT-05`).
+/// Formats `kept_ghost_lines` into `"keeps <line1>; keeps <line2>"`.
 pub(crate) fn format_kept_ghosts(lines: &[String]) -> Option<String> {
     if lines.is_empty() {
         return None;

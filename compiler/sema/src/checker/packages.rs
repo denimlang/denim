@@ -1,4 +1,4 @@
-//! Multi-package workspace checking (`TYP-25`).
+//! Multi-package workspace checking.
 //!
 //! Checks dependency packages in topological order before the root package, scoping
 //! `use` imports per file and exporting only `pub` items across package boundaries.
@@ -28,7 +28,7 @@ pub struct PackageInput {
     pub name: Option<String>,
     /// True for the root package (owns `main` and holds all authority).
     pub is_root: bool,
-    /// Capabilities granted to this package by its parent manifest (`CAP-03`).
+    /// Capabilities granted to this package by its parent manifest.
     pub allowed: AllowedCaps,
     /// Alias name used in parent's `[deps]` (for the exact manifest fix line).
     pub dep_alias: Option<String>,
@@ -129,7 +129,8 @@ impl<'a> Checker<'a> {
         self.check_recursive_types();
         self.check_ref_leak_cycles();
         self.check_storable_container_fields();
-        self.check_impure_asserts(&all_functions);
+        let impure_fns = self.check_impure_asserts(&all_functions);
+        self.report_unused_pure_calls(&all_functions, &impure_fns);
         self.compute_struct_invariant_walks_list(&mut all_functions);
         let allocating_fns = self.check_alloc_none_blocks(&all_functions);
         if options.oom_error {
@@ -164,6 +165,10 @@ impl<'a> Checker<'a> {
         all_tests: &mut Vec<HirTest>,
         entry_fn: &mut Option<FnId>,
     ) {
+        let errs_before = self.errors.len();
+        let const_start = all_consts.len();
+        let global_start = all_globals.len();
+        let fn_start = all_functions.len();
         self.begin_package(pkg);
         let CollectedUses {
             file_imports,
@@ -223,16 +228,25 @@ impl<'a> Checker<'a> {
             all_globals.push(self.check_global_decl(gid, decl));
         }
 
-        // Pass 2g: Resolve struct field rules and struct `assert(...)` invariants now that
-        // all fields, consts, and function signatures are known.
+        // Pass 2g: Resolve struct field rules, struct `assert(...)` invariants, and enum
+        // variant field rules now that all fields, consts, and function signatures are known.
         for &(f_idx, sid, decl) in &decls.structs {
             self.activate_file(&file_imports, f_idx);
             self.resolve_struct_contracts(sid, decl);
         }
+        for &(f_idx, eid, decl) in &decls.enums {
+            self.activate_file(&file_imports, f_idx);
+            self.resolve_enum_contracts(eid, decl);
+        }
 
         // Pass 3: Check function and method bodies (in callee-first order so `Result[T, _]`
         // error sets are populated before callers propagate or `switch` on them).
-        let pkg_fns: Vec<_> = decls.free_fns.iter().copied().chain(method_ast).collect();
+        let pkg_fns: Vec<_> = decls
+            .free_fns
+            .iter()
+            .copied()
+            .chain(method_ast.iter().copied())
+            .collect();
         let order = super::error_sets::order_fns_for_body_check(&pkg_fns);
         let mut checked_slots: Vec<Option<HirFn>> = vec![None; pkg_fns.len()];
         for idx in order {
@@ -256,6 +270,17 @@ impl<'a> Checker<'a> {
         }
 
         self.report_unused_package_imports(&use_records, is_test_build && pkg.is_root);
+        if self.errors.len() == errs_before {
+            self.report_unused_private_items(
+                pkg,
+                is_test_build,
+                &decls,
+                &method_ast,
+                &all_functions[fn_start..],
+                &all_consts[const_start..],
+                &all_globals[global_start..],
+            );
+        }
         if let Some(ref pkg_name) = pkg.name {
             let exports = self.build_exports(&decls);
             self.compiled_pkg_exports.insert(pkg_name.clone(), exports);
@@ -325,6 +350,40 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn process_std_pkg_use(
+        &mut self,
+        file_idx: usize,
+        decl: &UseDecl,
+        imports: &mut HashMap<String, PkgExports>,
+        records: &mut Vec<UseRecord>,
+        out_fns: &mut Vec<HirFn>,
+    ) {
+        let pkg_name = &decl.path[1].name;
+        let Some(std_pkg) = StdPkg::from_name(pkg_name) else {
+            self.errors.push(
+                SemaError::new(
+                    format!("unknown standard library package `std.{pkg_name}`"),
+                    decl.span,
+                )
+                .with_fix("available built-in packages are `std.io`, `std.os`, `std.fs`, `std.proc`, `std.mem`, `std.sim`, `std.strings`, `std.path`, and `std.utf8`"),
+            );
+            insert_error_pkg(imports, pkg_name);
+            return;
+        };
+        if imports.contains_key(std_pkg.name()) {
+            return;
+        }
+        let exports = self.ensure_std_pkg_loaded(std_pkg, out_fns);
+        imports.insert(std_pkg.name().to_string(), exports);
+        records.push(UseRecord {
+            file_idx,
+            name: std_pkg.name().to_string(),
+            is_std: true,
+            is_test_only_dep: false,
+            span: decl.span,
+        });
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn process_pkg_use(
         &mut self,
@@ -338,29 +397,7 @@ impl<'a> Checker<'a> {
         out_fns: &mut Vec<HirFn>,
     ) {
         if decl.path.len() == 2 && decl.path[0].name == "std" {
-            let pkg_name = &decl.path[1].name;
-            let Some(std_pkg) = StdPkg::from_name(pkg_name) else {
-                self.errors.push(
-                    SemaError::new(
-                        format!("unknown standard library package `std.{pkg_name}`"),
-                        decl.span,
-                    )
-                    .with_fix("available built-in packages are `std.io`, `std.os`, `std.fs`, `std.mem`, and `std.fake`"),
-                );
-                return;
-            };
-            if imports.contains_key(std_pkg.name()) {
-                return;
-            }
-            let exports = self.ensure_std_pkg_loaded(std_pkg, out_fns);
-            imports.insert(std_pkg.name().to_string(), exports);
-            records.push(UseRecord {
-                file_idx,
-                name: std_pkg.name().to_string(),
-                is_std: true,
-                is_test_only_dep: false,
-                span: decl.span,
-            });
+            self.process_std_pkg_use(file_idx, decl, imports, records, out_fns);
             return;
         }
 
@@ -409,6 +446,7 @@ impl<'a> Checker<'a> {
                     )
                     .with_fix(format!("write `use std.{dep_name}`")),
                 );
+                insert_error_pkg(imports, dep_name);
                 return;
             }
             self.errors.push(
@@ -420,6 +458,7 @@ impl<'a> Checker<'a> {
                     "add `{dep_name} = {{ path = \"../{dep_name}\" }}` under `[deps]` in `package.toml`"
                 )),
             );
+            insert_error_pkg(imports, dep_name);
             return;
         }
 
@@ -434,6 +473,9 @@ impl<'a> Checker<'a> {
             )
             .with_fix(format!("write `use {}`", decl.path[0].name)),
         );
+        if let Some(last) = decl.path.last() {
+            insert_error_pkg(imports, &last.name);
+        }
     }
 
     fn report_unused_package_imports(&mut self, records: &[UseRecord], check_test_deps: bool) {
@@ -454,8 +496,8 @@ impl<'a> Checker<'a> {
                 rec.name.clone()
             };
             let line_span = full_line_span(self.source, rec.span);
-            self.errors.push(
-                SemaError::new(format!("unused import `{display}`"), rec.span).with_safe_fix(
+            self.hints.push(
+                SemaError::hint(format!("unused import `{display}`"), rec.span).with_safe_fix(
                     line_span,
                     "",
                     format!("removed unused `use {display}`"),
@@ -624,4 +666,13 @@ impl<'a> Checker<'a> {
         }
         exports
     }
+}
+
+fn insert_error_pkg(imports: &mut HashMap<String, PkgExports>, name: &str) {
+    imports
+        .entry(name.to_string())
+        .or_insert_with(|| PkgExports {
+            is_error: true,
+            ..Default::default()
+        });
 }

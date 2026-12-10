@@ -1,5 +1,4 @@
-// spec: CHK-09, CNT-04, CNT-09
-// trap: 163_m5b_trap_fn_value_req.pk:5
+// trap: 163_m5b_trap_fn_value_req.pk:4
 // trap-contains: requirement failed: i < xs.len (i = 1000, xs.len = 3)
 fn get(xs: []int, i: int) -> int {
     assert(i >= 0 && i < xs.len)

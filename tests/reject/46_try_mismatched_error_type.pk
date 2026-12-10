@@ -1,5 +1,4 @@
-// spec: EXP-10
-// error-line: 12
+// error-line: 11
 // error-contains: `?` cannot return error `ErrA` from a function returning `ErrB`
 enum ErrA { A }
 enum ErrB { B }

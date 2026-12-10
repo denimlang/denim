@@ -1,14 +1,13 @@
-// spec: CAP-02, CAP-04, CAP-07, STM-10
 // expect: ok argc=1
 use std.fs
 use std.io
 use std.os
-use std.fake
+use std.sim
 fn main() -> Result[void, fs.Error] {
-    mut disk := fake.Disk.new()
+    mut disk := sim.Disk.new()
     disk.add("cfg.txt", "ok")
     mut text := ""
-    with Fs(disk.fs()) { text = fs.read("cfg.txt")? }
+    with Fs = disk.fs() { text = fs.read("cfg.txt")? }
     print("{text} argc={os.args().len}")
     _ := io.stderr().write("done\n")
     return Ok()

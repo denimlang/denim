@@ -1,5 +1,4 @@
-// spec: TYP-19
-// error-line: 11
+// error-line: 10
 // error-contains: expected `Bytes`, got `int`
 type Bytes = [..]u8
 

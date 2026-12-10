@@ -20,20 +20,108 @@ pub(crate) struct LockPkgMeta {
     pub content_hash: String,
 }
 
+/// Lightweight manifest-graph identity for verifying an existing `package.lock` against `package.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ExpectedLockPkg {
+    pub name: String,
+    pub version: Option<String>,
+    pub path: Option<String>,
+}
+
+/// Structured manifest/package diagnostic preserved for both plain-text and JSON output.
+pub(crate) struct StructuredLoadError {
+    pub file: String,
+    pub source: String,
+    pub diag: SyntaxError,
+    pub short_mode: bool,
+}
+
 /// Error returned when loading a target or workspace.
 pub(crate) enum LoadError {
-    /// Already rendered in standard CNT-10 diagnostic format (print verbatim).
-    Diagnostic(String),
+    /// Structured diagnostic against a specific file and source text (e.g. `package.toml`).
+    Structured(Box<StructuredLoadError>),
+    /// No `package.toml` found when searching upward from cwd.
+    NoPackage { cmd: String },
     /// Plain CLI / I/O error (printed with `proto <cmd>:` prefix).
-    Message(String),
+    Message { file: Option<String>, msg: String },
+    /// Command-prefixed error with a `fix │` line (rendered in the usual layout).
+    FixMessage {
+        file: Option<String>,
+        headline: String,
+        fix: String,
+    },
 }
 
 impl LoadError {
+    pub(crate) fn structured(
+        file: String,
+        source: String,
+        diag: SyntaxError,
+        short_mode: bool,
+    ) -> Self {
+        Self::Structured(Box::new(StructuredLoadError {
+            file,
+            source,
+            diag,
+            short_mode,
+        }))
+    }
+
+    pub(crate) fn msg(msg: impl Into<String>) -> Self {
+        Self::Message {
+            file: None,
+            msg: msg.into(),
+        }
+    }
+
+    pub(crate) fn msg_in_file(file: impl Into<String>, msg: impl Into<String>) -> Self {
+        Self::Message {
+            file: Some(file.into()),
+            msg: msg.into(),
+        }
+    }
+
     pub(crate) fn print(&self, cmd: &str) {
         match self {
-            Self::Diagnostic(diag) => eprint!("{diag}"),
-            Self::Message(msg) => eprintln!("{cmd}: {msg}"),
+            Self::Structured(s) => {
+                eprint!(
+                    "{}",
+                    render_manifest_diag(&s.file, &s.source, &s.diag, s.short_mode)
+                );
+            }
+            Self::NoPackage { cmd: subcmd } => {
+                eprint!(
+                    "{}",
+                    format_no_package_toml(subcmd, crate::help::stderr_color())
+                );
+            }
+            Self::Message { msg, .. } => eprintln!("{cmd}: {msg}"),
+            Self::FixMessage { headline, fix, .. } => {
+                eprint!(
+                    "{}",
+                    format_fix_message(cmd, headline, fix, crate::help::stderr_color())
+                );
+            }
         }
+    }
+}
+
+fn format_fix_message(cmd: &str, headline: &str, fix: &str, color: bool) -> String {
+    if color {
+        use proto_syntax::ansi;
+        format!(
+            "\n{cmd}: {}{headline}{}\n  {}fix{} {}│{} {}{fix}{}\n\n",
+            ansi::BOLD,
+            ansi::RESET,
+            ansi::GREEN,
+            ansi::RESET,
+            ansi::GREY,
+            ansi::RESET,
+            ansi::GREEN,
+            ansi::RESET
+        )
+    } else {
+        format!("\n{cmd}: {headline}\n  fix │ {fix}\n\n")
     }
 }
 
@@ -50,6 +138,7 @@ pub(crate) struct LoadedTarget {
     pub std_offsets: Vec<(StdPkg, usize)>,
     pub packages: Vec<PackageInput>,
     pub lock_meta: Vec<LockPkgMeta>,
+    pub expected_lock_pkgs: Vec<ExpectedLockPkg>,
     pub parse_errors: Vec<SyntaxError>,
 }
 
@@ -133,13 +222,157 @@ fn relative_between(base: &Path, target: &Path) -> PathBuf {
     }
 }
 
-/// Loads `path` as either a single `.pk` file or a flat folder package (plus its `[deps]`).
-/// If `path` is a file inside a folder containing `package.toml`, loads that package folder.
+fn path_to_slash_string(path: &Path) -> String {
+    let parts: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::ParentDir => Some("..".to_string()),
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join("/")
+    }
+}
+
+fn abs_lexical(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        lexical_normalize(path)
+    } else if let Ok(cwd) = std::env::current_dir() {
+        lexical_normalize(&cwd.join(path))
+    } else {
+        lexical_normalize(path)
+    }
+}
+
+/// Finds the owning package for a `.pk` file: the nearest ancestor holding
+/// `package.toml`, iff `path` sits under that ancestor's `src/` folder.
+/// Returns `(package_root, slash_relative_path_from_root)`.
+fn find_owning_package(path: &Path) -> Option<(PathBuf, String)> {
+    let abs = abs_lexical(path);
+    let mut cur = abs.parent()?;
+    loop {
+        if cur.join("package.toml").is_file() {
+            let src_dir = cur.join("src");
+            if abs.strip_prefix(&src_dir).is_ok() {
+                let rel = abs.strip_prefix(cur).ok()?;
+                return Some((cur.to_path_buf(), path_to_slash_string(rel)));
+            }
+            return None;
+        }
+        cur = cur.parent()?;
+    }
+}
+
+/// Finds the package root holding the current working directory (nearest ancestor with
+/// `package.toml`). If none exists, returns one diagnostic offering `proto new <name>` or a file path.
+pub(crate) fn find_current_package_root(cmd: &str) -> Result<PathBuf, LoadError> {
+    let cwd = std::env::current_dir()
+        .map_err(|e| LoadError::msg(format!("cannot read current directory: {e}")))?;
+    let abs = lexical_normalize(&cwd);
+    for anc in abs.ancestors() {
+        if anc.join("package.toml").is_file() {
+            return Ok(anc.to_path_buf());
+        }
+    }
+    Err(LoadError::NoPackage {
+        cmd: cmd.to_string(),
+    })
+}
+
+pub(crate) const NO_PACKAGE_HEADLINE: &str = "no `package.toml` found in this folder or any parent";
+
+fn format_no_package_toml(cmd: &str, color: bool) -> String {
+    if color {
+        use proto_syntax::ansi;
+        format!(
+            "\nproto {cmd}: {}{NO_PACKAGE_HEADLINE}{}\n  {}fix{} {}│{} {}proto new <name>{}\n   {}or{} {}│{} {}proto {cmd} <file.pk>{}\n\n",
+            ansi::BOLD,
+            ansi::RESET,
+            ansi::GREEN,
+            ansi::RESET,
+            ansi::GREY,
+            ansi::RESET,
+            ansi::GREEN,
+            ansi::RESET,
+            ansi::GREEN,
+            ansi::RESET,
+            ansi::GREY,
+            ansi::RESET,
+            ansi::GREEN,
+            ansi::RESET
+        )
+    } else {
+        format!(
+            "\nproto {cmd}: {NO_PACKAGE_HEADLINE}\n  fix │ proto new <name>\n   or │ proto {cmd} <file.pk>\n\n"
+        )
+    }
+}
+
+fn find_enclosing_package_dir(dir: &Path) -> Option<PathBuf> {
+    if dir.join("package.toml").is_file() {
+        return Some(dir.to_path_buf());
+    }
+    let abs = abs_lexical(dir);
+    for anc in abs.ancestors().skip(1) {
+        if anc.join("package.toml").is_file() {
+            return Some(anc.to_path_buf());
+        }
+    }
+    None
+}
+
+/// Validates a package's fixed folders and returns all `src/**/*.pk` paths in deterministic
+/// `/`-separated relative order (used by `proto fmt` and `proto fix`).
+pub(crate) fn collect_pkg_src_pk_paths(dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
+    let resolved = find_enclosing_package_dir(dir).unwrap_or_else(|| dir.to_path_buf());
+    let dir = resolved.as_path();
+    if !dir.join("package.toml").is_file() {
+        let dir_label = normalize_display_path(dir);
+        let manifest_label = normalize_display_path(&dir.join("package.toml"));
+        return Err(LoadError::msg_in_file(
+            manifest_label,
+            format!(
+                "no `package.toml` found in `{dir_label}` (run `proto new <dir>` to create a package, or pass a single `.pk` file)"
+            ),
+        ));
+    }
+    validate_root_files(dir)?;
+    let facts_dir = dir.join("facts");
+    if facts_dir.is_dir() && !facts_dir.is_symlink() {
+        validate_facts_dir(dir, &facts_dir)?;
+    }
+    let c_dir = dir.join("c");
+    if c_dir.is_dir() && !c_dir.is_symlink() {
+        validate_c_dir(dir, &c_dir)?;
+    }
+    let src_dir = dir.join("src");
+    let mut pk_entries: Vec<(String, Option<PathBuf>)> = Vec::new();
+    if src_dir.is_dir() && !src_dir.is_symlink() {
+        walk_src_dir(dir, &src_dir, &mut pk_entries)?;
+    }
+    pk_entries.sort_by(|a, b| a.0.cmp(&b.0));
+    if pk_entries.is_empty() {
+        let src_label = normalize_display_path(&src_dir);
+        return Err(LoadError::msg_in_file(
+            src_label.clone(),
+            format!("no `.pk` files found in `{src_label}`"),
+        ));
+    }
+    Ok(pk_entries.into_iter().filter_map(|(_, p)| p).collect())
+}
+
+/// Loads `path` as either a single `.pk` file or a fixed-folder package (plus its `[deps]`).
+/// A `.pk` file belongs to the nearest ancestor holding `package.toml` when it sits under `src/`.
 pub(crate) fn load_target(path: &Path, short_mode: bool) -> Result<LoadedTarget, LoadError> {
     load_target_inner(path, false, short_mode)
 }
 
-/// Loads `path` for `proto test`, also including `[test-deps]` declared in the root `package.toml`.
+/// Loads `path` for `proto test` or `proto update`, also including `[test-deps]` declared in the
+/// root `package.toml`.
 pub(crate) fn load_target_for_tests(
     path: &Path,
     short_mode: bool,
@@ -148,46 +381,40 @@ pub(crate) fn load_target_for_tests(
 }
 
 /// Loads `path` using `stdin_source` as its file contents (without reading `path` from disk).
-/// Its parent folder still decides whether it belongs to a `package.toml` package.
+/// Uses the same nearest-`package.toml` + `src/` ownership rule as `load_target`.
 pub(crate) fn load_target_with_stdin(
     path: &Path,
     stdin_source: String,
     short_mode: bool,
 ) -> Result<LoadedTarget, LoadError> {
     if path.is_dir() {
-        return Err(LoadError::Message(format!(
-            "`--stdin` requires a file path, not directory `{}`",
-            normalize_display_path(path)
-        )));
+        let dir_label = normalize_display_path(path);
+        return Err(LoadError::msg_in_file(
+            dir_label.clone(),
+            format!("`--stdin` requires a file path, not directory `{dir_label}`"),
+        ));
     }
     let file_label = normalize_display_path(path);
-    if let Some(parent) = path.parent() {
-        let parent_dir = if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        };
-        if parent_dir.join("package.toml").is_file() {
-            let file_name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .ok_or_else(|| LoadError::Message(format!("invalid file path `{file_label}`")))?
-                .to_string();
-            let mut loaded = load_workspace_from_dir(
-                parent_dir,
-                false,
-                short_mode,
-                Some(StdinOverride {
-                    file_name,
-                    label: file_label.clone(),
-                    content: stdin_source,
-                }),
-            )?;
-            loaded.target_file_label = Some(file_label);
-            return Ok(loaded);
-        }
+    if let Some((pkg_root, rel_path)) = find_owning_package(path) {
+        let mut loaded = load_workspace_from_dir(
+            &pkg_root,
+            false,
+            short_mode,
+            Some(StdinOverride {
+                rel_path,
+                label: file_label.clone(),
+                content: stdin_source,
+            }),
+        )?;
+        loaded.target_file_label = Some(file_label);
+        return Ok(loaded);
     }
     Ok(load_single_file_from_source(path, file_label, stdin_source))
+}
+
+/// Loads source text read from stdin without requiring a path on disk.
+pub(crate) fn load_stdin_only(stdin_source: String) -> LoadedTarget {
+    load_single_file_from_source(Path::new("<stdin>"), "<stdin>".to_string(), stdin_source)
 }
 
 fn load_target_inner(
@@ -196,30 +423,24 @@ fn load_target_inner(
     short_mode: bool,
 ) -> Result<LoadedTarget, LoadError> {
     if path.is_dir() {
-        let mut loaded = load_workspace_from_dir(path, include_test_deps, short_mode, None)?;
-        loaded.target_file_label = Some(normalize_display_path(path));
+        let pkg_dir = find_enclosing_package_dir(path).unwrap_or_else(|| path.to_path_buf());
+        let mut loaded = load_workspace_from_dir(&pkg_dir, include_test_deps, short_mode, None)?;
+        loaded.target_file_label = Some(normalize_display_path(&pkg_dir));
         return Ok(loaded);
     }
-    if let Some(parent) = path.parent() {
-        let parent_dir = if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        };
-        if parent_dir.join("package.toml").is_file() {
-            let mut loaded =
-                load_workspace_from_dir(parent_dir, include_test_deps, short_mode, None)?;
-            loaded.target_file_label = Some(normalize_display_path(path));
-            return Ok(loaded);
-        }
+    if let Some((pkg_root, _)) = find_owning_package(path) {
+        let mut loaded = load_workspace_from_dir(&pkg_root, include_test_deps, short_mode, None)?;
+        loaded.target_file_label = Some(normalize_display_path(path));
+        return Ok(loaded);
     }
     load_single_file(path)
 }
 
 fn load_single_file(path: &Path) -> Result<LoadedTarget, LoadError> {
     let file_label = normalize_display_path(path);
-    let source = fs::read_to_string(path)
-        .map_err(|e| LoadError::Message(format!("cannot read `{file_label}`: {e}")))?;
+    let source = fs::read_to_string(path).map_err(|e| {
+        LoadError::msg_in_file(&file_label, format!("cannot read `{file_label}`: {e}"))
+    })?;
     Ok(load_single_file_from_source(path, file_label, source))
 }
 
@@ -255,11 +476,12 @@ fn load_single_file_from_source(path: &Path, file_label: String, source: String)
         std_offsets,
         packages: vec![pkg],
         lock_meta: Vec::new(),
+        expected_lock_pkgs: Vec::new(),
         parse_errors: parsed.errors,
     }
 }
 
-/// Where a dependency was declared in its parent `package.toml` (for CNT-10 diagnostics and fixes).
+/// Where a dependency was declared in its parent `package.toml` (for diagnostics and fixes).
 #[derive(Debug, Clone)]
 struct ParentDepDecl {
     manifest_path: String,
@@ -277,6 +499,7 @@ struct RawPackage {
     allowed: AllowedCaps,
     dep_alias: Option<String>,
     dep_path: Option<String>,
+    lock_rel_path: Option<String>,
     manifest_path: Option<String>,
     dep_line: Option<usize>,
     deps: HashMap<String, String>,
@@ -292,14 +515,15 @@ struct LoadedDeps {
 }
 
 struct ReadManifest {
-    manifest: Option<Manifest>,
-    raw: Option<String>,
-    label: Option<String>,
+    manifest: Manifest,
+    raw: String,
+    label: String,
     pkg_name: String,
 }
 
 struct StdinOverride {
-    file_name: String,
+    /// `/`-separated path relative to package root (e.g. `src/sub/foo.pk`).
+    rel_path: String,
     label: String,
     content: String,
 }
@@ -307,12 +531,15 @@ struct StdinOverride {
 struct WorkspaceLoader {
     short_mode: bool,
     stdin_override: Option<StdinOverride>,
+    root_canon: Option<PathBuf>,
     visiting: Vec<(PathBuf, String)>,
     visited: HashMap<PathBuf, String>,
     claimed_names: HashMap<String, PathBuf>,
     all_files: Vec<(String, String)>,
     manifest_raws: Vec<String>,
     raw_pkgs: Vec<RawPackage>,
+    expected_lock_pkgs: BTreeSet<ExpectedLockPkg>,
+    manifest_visited: BTreeSet<PathBuf>,
     root_manifest: Option<Manifest>,
 }
 
@@ -321,14 +548,42 @@ impl WorkspaceLoader {
         Self {
             short_mode,
             stdin_override,
+            root_canon: None,
             visiting: Vec::new(),
             visited: HashMap::new(),
             claimed_names: HashMap::new(),
             all_files: Vec::new(),
             manifest_raws: Vec::new(),
             raw_pkgs: Vec::new(),
+            expected_lock_pkgs: BTreeSet::new(),
+            manifest_visited: BTreeSet::new(),
             root_manifest: None,
         }
+    }
+
+    fn rel_path_from_root(&self, canon: &Path) -> Option<String> {
+        let root = self.root_canon.as_ref()?;
+        Some(path_to_slash_string(&relative_between(root, canon)))
+    }
+
+    fn cycle_error(
+        &self,
+        pos: usize,
+        dir: &Path,
+        parent_decl: Option<&ParentDepDecl>,
+    ) -> LoadError {
+        let mut chain: Vec<&str> = self.visiting[pos..]
+            .iter()
+            .map(|(_, n)| n.as_str())
+            .collect();
+        chain.push(&self.visiting[pos].1);
+        let file = parent_decl
+            .map(|d| d.manifest_path.clone())
+            .unwrap_or_else(|| normalize_display_path(&dir.join("package.toml")));
+        LoadError::msg_in_file(
+            file,
+            format!("dependency cycle detected: {}", chain.join(" -> ")),
+        )
     }
 
     fn load_pkg(
@@ -341,8 +596,14 @@ impl WorkspaceLoader {
     ) -> Result<String, LoadError> {
         let dir_label = normalize_display_path(dir);
         let canon = fs::canonicalize(dir).map_err(|e| {
-            LoadError::Message(format!("cannot access directory `{dir_label}`: {e}"))
+            LoadError::msg_in_file(
+                &dir_label,
+                format!("cannot access directory `{dir_label}`: {e}"),
+            )
         })?;
+        if is_root {
+            self.root_canon = Some(canon.clone());
+        }
 
         if let Some(name) = self.visited.get(&canon) {
             if let Some(rp) = self.raw_pkgs.iter_mut().find(|p| p.name == *name) {
@@ -351,52 +612,38 @@ impl WorkspaceLoader {
             return Ok(name.clone());
         }
         if let Some(pos) = self.visiting.iter().position(|(p, _)| p == &canon) {
-            let mut chain: Vec<&str> = self.visiting[pos..]
-                .iter()
-                .map(|(_, n)| n.as_str())
-                .collect();
-            chain.push(&self.visiting[pos].1);
-            return Err(LoadError::Message(format!(
-                "dependency cycle detected: {}",
-                chain.join(" -> ")
-            )));
+            return Err(self.cycle_error(pos, dir, parent_decl));
         }
 
-        let fallback = parent_decl.map(|d| d.dep_alias.as_str());
-        let rm = self.read_pkg_manifest(dir, fallback, is_root)?;
+        let rm = self.read_pkg_manifest(dir, is_root, parent_decl)?;
         let (manifest, manifest_raw, manifest_label, pkg_name) =
             (rm.manifest, rm.raw, rm.label, rm.pkg_name);
         if let Some(prev) = self.claimed_names.get(&pkg_name)
             && prev != &canon
         {
-            return Err(LoadError::Message(format!(
-                "duplicate package name `{pkg_name}` at `{}` and `{}`",
-                normalize_display_path(prev),
-                normalize_display_path(&canon),
-            )));
+            return Err(LoadError::msg_in_file(
+                &manifest_label,
+                format!(
+                    "duplicate package name `{pkg_name}` at `{}` and `{}`",
+                    normalize_display_path(prev),
+                    normalize_display_path(&canon),
+                ),
+            ));
         }
 
         self.visiting.push((canon.clone(), pkg_name.clone()));
 
-        let loaded_deps = if let (Some(m), Some(raw), Some(m_label)) = (
-            manifest.as_ref(),
-            manifest_raw.as_deref(),
-            manifest_label.as_deref(),
-        ) {
-            self.load_pkg_deps(
-                dir,
-                m,
-                m_label,
-                raw,
-                &pkg_name,
-                is_root,
-                include_test_deps,
-                granted,
-                parent_decl,
-            )?
-        } else {
-            LoadedDeps::default()
-        };
+        let loaded_deps = self.load_pkg_deps(
+            dir,
+            &manifest,
+            &manifest_label,
+            &manifest_raw,
+            &pkg_name,
+            is_root,
+            include_test_deps,
+            granted,
+            parent_decl,
+        )?;
 
         let file_start = self.all_files.len();
         let override_ref = if is_root {
@@ -404,20 +651,33 @@ impl WorkspaceLoader {
         } else {
             None
         };
-        collect_folder_pk_files(dir, override_ref, &mut self.all_files)?;
+        let rel_files = collect_package_files(dir, override_ref, &mut self.all_files)?;
         let file_end = self.all_files.len();
 
         let content_hash = hash_pkg_files(
-            manifest_raw.as_deref(),
+            &manifest_raw,
+            &rel_files,
             &self.all_files[file_start..file_end],
         );
+
+        let lock_rel_path = if is_root {
+            None
+        } else {
+            self.rel_path_from_root(&canon)
+        };
+        let version = Some(manifest.package.version.clone());
+        self.expected_lock_pkgs.insert(ExpectedLockPkg {
+            name: pkg_name.clone(),
+            version: version.clone(),
+            path: lock_rel_path.clone(),
+        });
+        self.manifest_visited.insert(canon.clone());
 
         self.visiting.pop();
         self.visited.insert(canon.clone(), pkg_name.clone());
         self.claimed_names.insert(pkg_name.clone(), canon);
-        let version = manifest.as_ref().map(|m| m.package.version.clone());
         if is_root {
-            self.root_manifest = manifest;
+            self.root_manifest = Some(manifest);
         }
         self.raw_pkgs.push(RawPackage {
             name: pkg_name.clone(),
@@ -426,6 +686,7 @@ impl WorkspaceLoader {
             allowed: granted,
             dep_alias: parent_decl.map(|d| d.dep_alias.clone()),
             dep_path: parent_decl.map(|d| d.dep_raw_path.clone()),
+            lock_rel_path,
             manifest_path: parent_decl.map(|d| d.manifest_path.clone()),
             dep_line: parent_decl.map(|d| d.dep_line),
             deps: loaded_deps.deps,
@@ -482,21 +743,22 @@ impl WorkspaceLoader {
         let mut test_dep_map = HashMap::new();
         if is_root {
             for (child_alias, spec) in &m.test_deps {
+                let child_decl = ParentDepDecl {
+                    manifest_path: manifest_label.to_string(),
+                    manifest_src: manifest_raw.to_string(),
+                    dep_alias: child_alias.clone(),
+                    dep_raw_path: spec.raw_path.clone(),
+                    dep_line: spec.line,
+                    dep_line_span: spec.line_span,
+                };
+                let dep_dir = dir.join(&spec.path);
                 if include_test_deps {
                     let child_allowed = allow_set_to_caps(&spec.allow);
-                    let child_decl = ParentDepDecl {
-                        manifest_path: manifest_label.to_string(),
-                        manifest_src: manifest_raw.to_string(),
-                        dep_alias: child_alias.clone(),
-                        dep_raw_path: spec.raw_path.clone(),
-                        dep_line: spec.line,
-                        dep_line_span: spec.line_span,
-                    };
-                    let dep_dir = dir.join(&spec.path);
                     let canonical_dep =
                         self.load_pkg(&dep_dir, false, false, child_allowed, Some(&child_decl))?;
                     test_dep_map.insert(child_alias.clone(), canonical_dep);
                 } else {
+                    self.collect_manifest_only_dep(&dep_dir, &child_decl)?;
                     test_dep_map.insert(child_alias.clone(), child_alias.clone());
                 }
             }
@@ -507,64 +769,114 @@ impl WorkspaceLoader {
         })
     }
 
+    /// Walks `[test-deps]` manifests during non-test builds so `expected_lock_pkgs` matches
+    /// `package.lock` without parsing or compiling test-only dependencies.
+    fn collect_manifest_only_dep(
+        &mut self,
+        dir: &Path,
+        parent_decl: &ParentDepDecl,
+    ) -> Result<(), LoadError> {
+        let dir_label = normalize_display_path(dir);
+        let canon = fs::canonicalize(dir).map_err(|e| {
+            LoadError::msg_in_file(
+                &dir_label,
+                format!("cannot access directory `{dir_label}`: {e}"),
+            )
+        })?;
+        if !self.manifest_visited.insert(canon.clone()) {
+            return Ok(());
+        }
+        let rm = self.read_pkg_manifest(dir, false, Some(parent_decl))?;
+        let lock_rel_path = self.rel_path_from_root(&canon);
+        self.expected_lock_pkgs.insert(ExpectedLockPkg {
+            name: rm.pkg_name,
+            version: Some(rm.manifest.package.version.clone()),
+            path: lock_rel_path,
+        });
+        validate_dep_paths(dir, &rm.manifest, &rm.label, &rm.raw, self.short_mode)?;
+        for (alias, spec) in &rm.manifest.deps {
+            let child_decl = ParentDepDecl {
+                manifest_path: rm.label.clone(),
+                manifest_src: rm.raw.clone(),
+                dep_alias: alias.clone(),
+                dep_raw_path: spec.raw_path.clone(),
+                dep_line: spec.line,
+                dep_line_span: spec.line_span,
+            };
+            self.collect_manifest_only_dep(&dir.join(&spec.path), &child_decl)?;
+        }
+        Ok(())
+    }
+
     fn read_pkg_manifest(
         &mut self,
         dir: &Path,
-        fallback_name: Option<&str>,
         is_root: bool,
+        parent_decl: Option<&ParentDepDecl>,
     ) -> Result<ReadManifest, LoadError> {
         let manifest_path = dir.join("package.toml");
-        if manifest_path.is_file() {
-            let manifest_label = normalize_display_path(&manifest_path);
-            let raw = fs::read_to_string(&manifest_path)
-                .map_err(|e| LoadError::Message(format!("cannot read `{manifest_label}`: {e}")))?;
-            let m = proto_pkg::parse_manifest(&manifest_label, &raw).map_err(|e| {
-                LoadError::Diagnostic(render_manifest_error(
-                    &manifest_label,
-                    &raw,
-                    &e,
+        let manifest_label = normalize_display_path(&manifest_path);
+        if !manifest_path.is_file() {
+            let dir_label = normalize_display_path(dir);
+            if let Some(decl) = parent_decl {
+                let span = Span::new(decl.dep_line_span.0, decl.dep_line_span.1);
+                let diag = SyntaxError::new(
+                    format!(
+                        "dependency `{}` at `{dir_label}` has no `package.toml`",
+                        decl.dep_alias
+                    ),
+                    span,
+                );
+                return Err(LoadError::structured(
+                    decl.manifest_path.clone(),
+                    decl.manifest_src.clone(),
+                    diag,
                     self.short_mode,
-                ))
-            })?;
-            let name = m.package.name.clone();
-            self.manifest_raws.push(raw.clone());
-            return Ok(ReadManifest {
-                manifest: Some(m),
-                raw: Some(raw),
-                label: Some(manifest_label),
-                pkg_name: name,
-            });
+                ));
+            }
+            if is_root {
+                return Err(LoadError::msg_in_file(
+                    manifest_label,
+                    format!(
+                        "no `package.toml` found in `{dir_label}` (run `proto new <dir>` to create a package, or pass a single `.pk` file)"
+                    ),
+                ));
+            }
+            return Err(LoadError::msg_in_file(
+                manifest_label,
+                format!("no `package.toml` found in `{dir_label}`"),
+            ));
         }
-        let name = fallback_name.map_or_else(
-            || {
-                fs::canonicalize(dir)
-                    .ok()
-                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-                    .or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
-                    .unwrap_or_else(|| if is_root { "pkg" } else { "dep" }.to_string())
-            },
-            ToString::to_string,
-        );
+        let raw = fs::read_to_string(&manifest_path).map_err(|e| {
+            LoadError::msg_in_file(
+                &manifest_label,
+                format!("cannot read `{manifest_label}`: {e}"),
+            )
+        })?;
+        let m = proto_pkg::parse_manifest(&manifest_label, &raw).map_err(|e| {
+            LoadError::structured(
+                manifest_label.clone(),
+                raw.clone(),
+                manifest_error_to_syntax_error(&e),
+                self.short_mode,
+            )
+        })?;
+        let name = m.package.name.clone();
+        self.manifest_raws.push(raw.clone());
         Ok(ReadManifest {
-            manifest: None,
-            raw: None,
-            label: None,
+            manifest: m,
+            raw,
+            label: manifest_label,
             pkg_name: name,
         })
     }
 }
 
-fn hash_pkg_files(manifest_raw: Option<&str>, files: &[(String, String)]) -> String {
-    let mut hash_chunks: Vec<(&str, &str)> = Vec::new();
-    if let Some(raw) = manifest_raw {
-        hash_chunks.push(("package.toml", raw));
-    }
-    for (fname, content) in files {
-        let short = Path::new(fname)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(fname.as_str());
-        hash_chunks.push((short, content.as_str()));
+fn hash_pkg_files(manifest_raw: &str, rel_paths: &[String], files: &[(String, String)]) -> String {
+    let mut hash_chunks: Vec<(&str, &str)> = Vec::with_capacity(files.len() + 1);
+    hash_chunks.push(("package.toml", manifest_raw));
+    for (rel, (_, content)) in rel_paths.iter().zip(files.iter()) {
+        hash_chunks.push((rel.as_str(), content.as_str()));
     }
     hash_package_content(&hash_chunks)
 }
@@ -595,11 +907,7 @@ fn load_workspace_from_dir(
         lock_meta.push(LockPkgMeta {
             name: rp.name.clone(),
             version: rp.version,
-            path: if rp.is_root {
-                None
-            } else {
-                rp.dep_path.clone()
-            },
+            path: if rp.is_root { None } else { rp.lock_rel_path },
             content_hash: rp.content_hash,
         });
         packages.push(PackageInput {
@@ -615,6 +923,23 @@ fn load_workspace_from_dir(
             files,
         });
     }
+    lock_meta.sort_by(|a, b| {
+        a.path
+            .is_some()
+            .cmp(&b.path.is_some())
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+
+    let mut expected_lock_pkgs: Vec<ExpectedLockPkg> =
+        loader.expected_lock_pkgs.into_iter().collect();
+    expected_lock_pkgs.sort_by(|a, b| {
+        a.path
+            .is_some()
+            .cmp(&b.path.is_some())
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.path.cmp(&b.path))
+    });
 
     let mut fingerprint = String::new();
     for raw in &loader.manifest_raws {
@@ -635,46 +960,222 @@ fn load_workspace_from_dir(
         std_offsets,
         packages,
         lock_meta,
+        expected_lock_pkgs,
         parse_errors,
     })
 }
 
-fn collect_folder_pk_files(
+fn sorted_dir_entries(dir: &Path) -> Result<Vec<(String, PathBuf, fs::FileType)>, LoadError> {
+    let dir_label = normalize_display_path(dir);
+    let entries = fs::read_dir(dir).map_err(|e| {
+        LoadError::msg_in_file(
+            &dir_label,
+            format!("cannot read directory `{dir_label}`: {e}"),
+        )
+    })?;
+    let mut items = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            LoadError::msg_in_file(
+                &dir_label,
+                format!("cannot read directory `{dir_label}`: {e}"),
+            )
+        })?;
+        let ft = entry.file_type().map_err(|e| {
+            LoadError::msg_in_file(
+                &dir_label,
+                format!("cannot read directory `{dir_label}`: {e}"),
+            )
+        })?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        items.push((name, entry.path(), ft));
+    }
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(items)
+}
+
+fn is_skipped_subfolder(name: &str, path: &Path, ft: fs::FileType) -> bool {
+    if ft.is_symlink() {
+        return path.is_dir();
+    }
+    ft.is_dir() && name.starts_with('.')
+}
+
+fn misplaced_error(root: &Path, file_path: &Path, target_folder: &str) -> LoadError {
+    let label = normalize_display_path(file_path);
+    let file_name = file_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| label.clone());
+    let dest = normalize_display_path(&root.join(target_folder).join(file_name));
+    LoadError::FixMessage {
+        file: Some(label.clone()),
+        headline: format!("`{label}` belongs in `{target_folder}/`"),
+        fix: format!("move it to {dest}"),
+    }
+}
+
+fn misplaced_manifest_error(file_path: &Path, folder: &str) -> LoadError {
+    let label = normalize_display_path(file_path);
+    LoadError::FixMessage {
+        file: Some(label.clone()),
+        headline: format!("`{label}` cannot live inside `{folder}/`"),
+        fix: "move it to its own package folder".to_string(),
+    }
+}
+
+pub(crate) const EMIT_C_MARKER: &str = "/* Generated by proto --emit-c */\n";
+
+fn is_generated_emit_c_file(path: &Path) -> bool {
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    use std::io::Read as _;
+    let mut buf = [0u8; 64];
+    let Ok(n) = file.read(&mut buf) else {
+        return false;
+    };
+    buf[..n].starts_with(EMIT_C_MARKER.as_bytes())
+}
+
+fn validate_root_files(root: &Path) -> Result<(), LoadError> {
+    for (_, path, ft) in sorted_dir_entries(root)? {
+        if ft.is_dir() || (ft.is_symlink() && path.is_dir()) {
+            continue;
+        }
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("pk") => return Err(misplaced_error(root, &path, "src")),
+            Some("facts") => return Err(misplaced_error(root, &path, "facts")),
+            Some("c") if is_generated_emit_c_file(&path) => {}
+            Some("c" | "h") => return Err(misplaced_error(root, &path, "c")),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn walk_src_dir(
+    root: &Path,
+    cur: &Path,
+    out_entries: &mut Vec<(String, Option<PathBuf>)>,
+) -> Result<(), LoadError> {
+    for (name, path, ft) in sorted_dir_entries(cur)? {
+        if is_skipped_subfolder(&name, &path, ft) {
+            continue;
+        }
+        if ft.is_dir() {
+            walk_src_dir(root, &path, out_entries)?;
+            continue;
+        }
+        if name == "package.toml" {
+            return Err(misplaced_manifest_error(&path, "src"));
+        }
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("pk") => {
+                let rel = path.strip_prefix(root).unwrap_or(&path);
+                out_entries.push((path_to_slash_string(rel), Some(path)));
+            }
+            Some("c") if is_generated_emit_c_file(&path) => {}
+            Some("c" | "h") => return Err(misplaced_error(root, &path, "c")),
+            Some("facts") => return Err(misplaced_error(root, &path, "facts")),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_facts_dir(root: &Path, facts_dir: &Path) -> Result<(), LoadError> {
+    for (name, path, ft) in sorted_dir_entries(facts_dir)? {
+        if is_skipped_subfolder(&name, &path, ft) {
+            continue;
+        }
+        if ft.is_dir() {
+            let label = normalize_display_path(&path);
+            let facts_dest = normalize_display_path(facts_dir);
+            return Err(LoadError::FixMessage {
+                file: Some(label.clone()),
+                headline: format!("`facts/` is flat; `{label}` cannot be a subfolder"),
+                fix: format!("move *.facts files directly into {facts_dest}/"),
+            });
+        }
+        if name == "package.toml" {
+            return Err(misplaced_manifest_error(&path, "facts"));
+        }
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("pk") => return Err(misplaced_error(root, &path, "src")),
+            Some("c" | "h") => return Err(misplaced_error(root, &path, "c")),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_c_dir(root: &Path, cur: &Path) -> Result<(), LoadError> {
+    for (name, path, ft) in sorted_dir_entries(cur)? {
+        if is_skipped_subfolder(&name, &path, ft) {
+            continue;
+        }
+        if ft.is_dir() {
+            validate_c_dir(root, &path)?;
+            continue;
+        }
+        if name == "package.toml" {
+            return Err(misplaced_manifest_error(&path, "c"));
+        }
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("pk") => return Err(misplaced_error(root, &path, "src")),
+            Some("facts") => return Err(misplaced_error(root, &path, "facts")),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Validates fixed package folders (`src/`, `facts/`, `c/`) and collects `src/**/*.pk` in
+/// deterministic `/`-separated relative path order.
+fn collect_package_files(
     dir: &Path,
     stdin_override: Option<&StdinOverride>,
     out: &mut Vec<(String, String)>,
-) -> Result<(), LoadError> {
-    let dir_label = normalize_display_path(dir);
+) -> Result<Vec<String>, LoadError> {
+    validate_root_files(dir)?;
+
+    let facts_dir = dir.join("facts");
+    if facts_dir.is_dir() && !facts_dir.is_symlink() {
+        validate_facts_dir(dir, &facts_dir)?;
+    }
+    let c_dir = dir.join("c");
+    if c_dir.is_dir() && !c_dir.is_symlink() {
+        validate_c_dir(dir, &c_dir)?;
+    }
+
+    let src_dir = dir.join("src");
     let mut pk_entries: Vec<(String, Option<PathBuf>)> = Vec::new();
-    let entries = fs::read_dir(dir)
-        .map_err(|e| LoadError::Message(format!("cannot read directory `{dir_label}`: {e}")))?;
-    for entry in entries {
-        let entry = entry
-            .map_err(|e| LoadError::Message(format!("cannot read directory `{dir_label}`: {e}")))?;
-        let p = entry.path();
-        if p.is_file()
-            && p.extension().and_then(|e| e.to_str()) == Some("pk")
-            && let Some(fname) = p.file_name().and_then(|s| s.to_str())
-        {
-            pk_entries.push((fname.to_string(), Some(p)));
-        }
+    if src_dir.is_dir() && !src_dir.is_symlink() {
+        walk_src_dir(dir, &src_dir, &mut pk_entries)?;
     }
     if let Some(ov) = stdin_override
-        && !pk_entries.iter().any(|(name, _)| name == &ov.file_name)
+        && !pk_entries.iter().any(|(rel, _)| rel == &ov.rel_path)
     {
-        pk_entries.push((ov.file_name.clone(), None));
+        pk_entries.push((ov.rel_path.clone(), None));
     }
     pk_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
     if pk_entries.is_empty() {
-        return Err(LoadError::Message(format!(
-            "no `.pk` files found in `{dir_label}`"
-        )));
+        let src_label = normalize_display_path(&src_dir);
+        return Err(LoadError::msg_in_file(
+            src_label.clone(),
+            format!("no `.pk` files found in `{src_label}`"),
+        ));
     }
-    for (fname, path_opt) in &pk_entries {
+
+    let mut rel_paths = Vec::with_capacity(pk_entries.len());
+    for (rel_path, path_opt) in pk_entries {
         if let Some(ov) = stdin_override
-            && fname == &ov.file_name
+            && rel_path == ov.rel_path
         {
             out.push((ov.label.clone(), ov.content.clone()));
+            rel_paths.push(rel_path);
             continue;
         }
         let p = path_opt
@@ -682,10 +1183,11 @@ fn collect_folder_pk_files(
             .expect("non-overridden entry always has a disk path");
         let label = normalize_display_path(p);
         let content = fs::read_to_string(p)
-            .map_err(|e| LoadError::Message(format!("cannot read `{label}`: {e}")))?;
+            .map_err(|e| LoadError::msg_in_file(&label, format!("cannot read `{label}`: {e}")))?;
         out.push((label, content));
+        rel_paths.push(rel_path);
     }
-    Ok(())
+    Ok(rel_paths)
 }
 
 fn allow_set_to_caps(set: &BTreeSet<AllowCap>) -> AllowedCaps {
@@ -720,19 +1222,17 @@ fn render_manifest_diag(
     diag: &SyntaxError,
     short_mode: bool,
 ) -> String {
-    if short_mode {
-        proto_syntax::render_error_short(file_label, source, diag)
+    let color = crate::help::stderr_color();
+    let rendered = if short_mode {
+        proto_syntax::render_error_short_colored(file_label, source, diag, color)
     } else {
-        proto_syntax::render_error(file_label, source, diag)
-    }
+        proto_syntax::render_error_colored(file_label, source, diag, color)
+    };
+    let closing = crate::help::format_closing_line(file_label, 1, false);
+    crate::help::wrap_message_output(&rendered, short_mode, Some(&closing))
 }
 
-fn render_manifest_error(
-    file_label: &str,
-    source: &str,
-    err: &ManifestError,
-    short_mode: bool,
-) -> String {
+fn manifest_error_to_syntax_error(err: &ManifestError) -> SyntaxError {
     let mut diag = SyntaxError::new(err.message.clone(), Span::new(err.span.0, err.span.1));
     if let Some((fspan, repl)) = err.code_fix() {
         diag = diag.with_code_fix(Span::new(fspan.0, fspan.1), repl);
@@ -740,7 +1240,7 @@ fn render_manifest_error(
     if let Some(hint) = &err.hint {
         diag = diag.with_hint(hint.clone());
     }
-    render_manifest_diag(file_label, source, &diag, short_mode)
+    diag
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -773,21 +1273,21 @@ fn check_transitive_grant(
                 let fix_line = format_dep_line(&pdecl.dep_alias, &pdecl.dep_raw_path, &new_caps);
                 let span = Span::new(pdecl.dep_line_span.0, pdecl.dep_line_span.1);
                 let diag = SyntaxError::new(msg, span).with_code_fix(span, fix_line);
-                return Err(LoadError::Diagnostic(render_manifest_diag(
-                    &pdecl.manifest_path,
-                    &pdecl.manifest_src,
-                    &diag,
+                return Err(LoadError::structured(
+                    pdecl.manifest_path.clone(),
+                    pdecl.manifest_src.clone(),
+                    diag,
                     short_mode,
-                )));
+                ));
             }
             let span = Span::new(child_line_span.0, child_line_span.1);
             let diag = SyntaxError::new(msg, span);
-            return Err(LoadError::Diagnostic(render_manifest_diag(
-                child_manifest_label,
-                child_manifest_src,
-                &diag,
+            return Err(LoadError::structured(
+                child_manifest_label.to_string(),
+                child_manifest_src.to_string(),
+                diag,
                 short_mode,
-            )));
+            ));
         }
     }
     Ok(())
@@ -823,14 +1323,74 @@ fn validate_dep_paths(
                 diag = diag.with_hint(format!(
                     "check that the path exists relative to `{manifest_label}`"
                 ));
-                return Err(LoadError::Diagnostic(render_manifest_diag(
-                    manifest_label,
-                    manifest_raw,
-                    &diag,
+                return Err(LoadError::structured(
+                    manifest_label.to_string(),
+                    manifest_raw.to_string(),
+                    diag,
                     short_mode,
-                )));
+                ));
             }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proto_syntax::ansi;
+
+    #[test]
+    fn no_package_toml_colors_fix_and_or_identically() {
+        let out = format_no_package_toml("check", true);
+        assert!(!out.contains("\x1b[31m") && !out.contains("\x1b[91m"));
+        assert!(out.contains(&format!(
+            "  {}fix{} {}│{} {}proto new <name>{}",
+            ansi::GREEN,
+            ansi::RESET,
+            ansi::GREY,
+            ansi::RESET,
+            ansi::GREEN,
+            ansi::RESET
+        )));
+        assert!(out.contains(&format!(
+            "   {}or{} {}│{} {}proto check <file.pk>{}",
+            ansi::GREEN,
+            ansi::RESET,
+            ansi::GREY,
+            ansi::RESET,
+            ansi::GREEN,
+            ansi::RESET
+        )));
+    }
+
+    #[test]
+    fn misplaced_fix_message_renders_plain_and_colored() {
+        let plain = format_fix_message(
+            "proto build",
+            "`extra.pk` belongs in `src/`",
+            "move it to src/extra.pk",
+            false,
+        );
+        assert_eq!(
+            plain,
+            "\nproto build: `extra.pk` belongs in `src/`\n  fix │ move it to src/extra.pk\n\n"
+        );
+
+        let colored = format_fix_message(
+            "proto build",
+            "`extra.pk` belongs in `src/`",
+            "move it to src/extra.pk",
+            true,
+        );
+        assert!(colored.contains(&format!(
+            "  {}fix{} {}│{} {}move it to src/extra.pk{}",
+            ansi::GREEN,
+            ansi::RESET,
+            ansi::GREY,
+            ansi::RESET,
+            ansi::GREEN,
+            ansi::RESET
+        )));
+    }
 }

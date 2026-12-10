@@ -2,7 +2,6 @@
 
 use super::{check_ok, check_single_error};
 
-// spec: CHK-10, CHK-01, TYP-01
 #[test]
 fn rejects_constant_overflow_and_int_above_32_bits() {
     // Literal above 2^31 - 1 as `int` -> suggests `i64`
@@ -62,7 +61,6 @@ fn main() {
     let _ = check_ok(ok_src);
 }
 
-// spec: CHK-10, CHK-03
 #[test]
 fn rejects_constant_shift_counts_out_of_range() {
     let rendered = check_single_error("fn f(x: int) -> int {\n    return x << 32\n}\n");
@@ -106,7 +104,6 @@ fn ok(b: u8, x: int, y: i64) {
     );
 }
 
-// spec: CHK-10, CHK-02
 #[test]
 fn rejects_division_or_remainder_by_constant_zero() {
     let rendered = check_single_error("fn f(x: int) -> int {\n    return x / 0\n}\n");
@@ -139,7 +136,6 @@ test.pk:2:16: division by zero
     );
 }
 
-// spec: CHK-10, CHK-04, CHK-05
 #[test]
 fn rejects_constant_index_and_slice_out_of_fixed_array_bounds() {
     let rendered =

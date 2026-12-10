@@ -1,12 +1,14 @@
 mod borrows;
 mod diag;
+mod ranges;
+mod rule_lend;
 mod verify;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use proto_mir::{
-    BlockId, LoanKind, MirFn, MirLocalId, MirModule, MirStmt, Operand, Place, PlaceBase, Rvalue,
-    Span, Terminator,
+    BlockId, LoanKind, MirFn, MirLocalId, MirModule, MirStmt, Operand, Place, PlaceBase,
+    Projection, Rvalue, Span, Terminator,
 };
 
 use crate::liveness::{block_successors, compute_view_holder_liveness};
@@ -18,6 +20,8 @@ use borrows::{
     collect_place_borrows, collect_synthetic_view_loans, insert_synthetic_loans,
 };
 use diag::{exact_stmt_span, stmt_line};
+use ranges::{SliceOrigin, SliceRange, collect_slice_origins, holder_slice_range_for_target};
+use rule_lend::{PendingRuleCheck, apply_pending_edits, record_ended_mut_loan};
 use verify::{VerifyCtx, check_operand_use, verify_and_step_stmt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,21 +44,67 @@ pub(super) struct ActiveLoan {
     pub target: Place,
     pub mutable: bool,
     pub kind: LoanKind,
+    pub(super) slice_range: Option<SliceRange>,
+    pub start_pos: Pos,
     pub span: Span,
     pub line: u32,
 }
 
+/// Identifies a moved local (fields empty) or a moved struct-field chain; two paths
+/// conflict if and only if one is a prefix of the other.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct MovePath {
+    pub local: MirLocalId,
+    pub fields: Vec<usize>,
+}
+
+impl MovePath {
+    pub(super) fn from_place_prefix(place: &Place) -> Option<Self> {
+        let local = match place.base {
+            PlaceBase::Local(id) | PlaceBase::Deref(id) => id,
+            PlaceBase::Global(_) => return None,
+        };
+        let mut fields = Vec::new();
+        for proj in &place.projections {
+            match proj {
+                Projection::Field { field_idx, .. } => fields.push(*field_idx),
+                _ => break,
+            }
+        }
+        Some(Self { local, fields })
+    }
+
+    pub(super) fn from_field_move_place(place: &Place) -> Option<Self> {
+        let PlaceBase::Local(local) = place.base else {
+            return None;
+        };
+        let mut fields = Vec::with_capacity(place.projections.len());
+        for proj in &place.projections {
+            match proj {
+                Projection::Field { field_idx, .. } => fields.push(*field_idx),
+                _ => return None,
+            }
+        }
+        Some(Self { local, fields })
+    }
+
+    pub(super) fn overlaps(&self, other: &Self) -> bool {
+        self.local == other.local
+            && (self.fields.starts_with(&other.fields) || other.fields.starts_with(&self.fields))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct FlowState {
-    pub moved: BTreeMap<MirLocalId, MoveInfo>,
+    pub moved: BTreeMap<MovePath, MoveInfo>,
     pub loans: BTreeMap<u32, ActiveLoan>,
 }
 
 impl FlowState {
     fn join_from(&mut self, other: &Self) -> bool {
         let mut changed = false;
-        for (&lid, &info) in &other.moved {
-            if let std::collections::btree_map::Entry::Vacant(e) = self.moved.entry(lid) {
+        for (path, &info) in &other.moved {
+            if let std::collections::btree_map::Entry::Vacant(e) = self.moved.entry(path.clone()) {
                 e.insert(info);
                 changed = true;
             }
@@ -90,6 +140,7 @@ pub(crate) fn check_fn_ownership(
         flow_info,
         &place_borrows,
     );
+    let (slice_origins, write_counts) = collect_slice_origins(&mir.functions[fn_idx]);
     let view_live_before = compute_view_holder_liveness(&mir.functions[fn_idx], &extra_tracked);
     let in_states = compute_block_entry_states(
         source,
@@ -97,10 +148,12 @@ pub(crate) fn check_fn_ownership(
         &mir.functions[fn_idx],
         &view_live_before,
         &synthetic_loans,
+        &slice_origins,
     );
     let closure_mut_captures = collect_closure_mut_captures(&mir.functions[fn_idx]);
 
-    let pending_checks = verify_all_blocks(
+    let errors_before = errors.len();
+    let (pending_checks, pending_rules) = verify_all_blocks(
         source,
         mir,
         &mir.functions[fn_idx],
@@ -110,14 +163,17 @@ pub(crate) fn check_fn_ownership(
         &place_borrows,
         &mut_borrowed_places,
         &synthetic_loans,
+        &slice_origins,
+        &write_counts,
         errors,
     );
 
-    for (bb_idx, stmt_idx, chk) in pending_checks.into_iter().rev() {
-        mir.functions[fn_idx].blocks[bb_idx]
-            .stmts
-            .insert(stmt_idx, chk);
-    }
+    let rules_to_apply = if errors.len() == errors_before {
+        pending_rules
+    } else {
+        Vec::new()
+    };
+    apply_pending_edits(mir, fn_idx, pending_checks, rules_to_apply);
 }
 
 fn compute_block_entry_states(
@@ -126,6 +182,7 @@ fn compute_block_entry_states(
     func: &MirFn,
     view_live_before: &[Vec<HashSet<MirLocalId>>],
     synthetic_loans: &SyntheticLoanMap,
+    slice_origins: &HashMap<MirLocalId, Vec<SliceOrigin>>,
 ) -> Vec<Option<FlowState>> {
     let mut in_states: Vec<Option<FlowState>> = vec![None; func.blocks.len()];
     in_states[0] = Some(FlowState::default());
@@ -142,9 +199,26 @@ fn compute_block_entry_states(
                 bb: bb_id,
                 stmt_idx,
             };
-            step_state_only(mir, func, stmt, pos, &mut state, &mut cur_line, source);
+            step_state_only(
+                mir,
+                func,
+                stmt,
+                pos,
+                slice_origins,
+                &mut state,
+                &mut cur_line,
+                source,
+            );
             let s = exact_stmt_span(source, stmt, cur_line);
-            insert_synthetic_loans(synthetic_loans, pos, s, cur_line, &mut state);
+            insert_synthetic_loans(
+                func,
+                synthetic_loans,
+                slice_origins,
+                pos,
+                s,
+                cur_line,
+                &mut state,
+            );
         }
         if let Some(term_live) = view_live_before[bb_id.0].last() {
             expire_dead_view_loans(&mut state, term_live);
@@ -177,59 +251,64 @@ fn verify_all_blocks(
     place_borrows: &HashMap<MirLocalId, Vec<Place>>,
     mut_borrowed_places: &HashMap<MirLocalId, Vec<Place>>,
     synthetic_loans: &SyntheticLoanMap,
+    slice_origins: &HashMap<MirLocalId, Vec<SliceOrigin>>,
+    write_counts: &[usize],
     errors: &mut Vec<CheckError>,
-) -> Vec<(usize, usize, MirStmt)> {
+) -> (Vec<(usize, usize, MirStmt)>, Vec<PendingRuleCheck>) {
     let mut reported: HashSet<(u32, String)> = HashSet::new();
     let mut pending_checks: Vec<(usize, usize, MirStmt)> = Vec::new();
+    let mut pending_rules: Vec<PendingRuleCheck> = Vec::new();
     let fn_start_line = line_of_offset(source, func.span.start);
 
     for (bb_idx, opt_state) in in_states.into_iter().enumerate() {
         let Some(mut state) = opt_state else {
             continue;
         };
-        let bb_id = BlockId(bb_idx);
-        let mut cur_line = fn_start_line;
-        let mut chk08_scratch: Vec<MirStmt> = Vec::new();
+        let (cur_line, prev_line, prev_span) = verify_block_stmts(
+            source,
+            mir,
+            func,
+            bb_idx,
+            fn_start_line,
+            &view_live_before[bb_idx],
+            closure_mut_captures,
+            place_borrows,
+            mut_borrowed_places,
+            synthetic_loans,
+            slice_origins,
+            write_counts,
+            &mut state,
+            &mut reported,
+            errors,
+            &mut pending_checks,
+            &mut pending_rules,
+        );
 
-        for (stmt_idx, stmt) in func.blocks[bb_idx].stmts.iter().enumerate() {
-            expire_dead_view_loans(&mut state, &view_live_before[bb_idx][stmt_idx]);
-            let l = stmt_line(stmt);
-            if l > 0 {
-                cur_line = l;
-            }
-            let span = exact_stmt_span(source, stmt, cur_line);
-            let pos = Pos {
-                bb: bb_id,
-                stmt_idx,
-            };
-            chk08_scratch.clear();
-            let stmt_is_call = match stmt {
-                MirStmt::Call { .. } | MirStmt::CallIndirect { .. } => true,
-                MirStmt::Assign { rvalue, .. } => {
-                    matches!(
-                        rvalue.as_ref(),
-                        Rvalue::ListLit { .. } | Rvalue::TryListLit { .. }
+        if let Some(term_live) = view_live_before[bb_idx].last() {
+            let expired = expire_dead_view_loans(&mut state, term_live);
+            if !expired.is_empty() {
+                let bb = &func.blocks[bb_idx];
+                let (end_span, end_line) = if prev_line > 0 {
+                    (prev_span, prev_line)
+                } else if bb.term_line > 0 {
+                    (
+                        effective_span(source, bb.term_span, bb.term_line),
+                        bb.term_line,
                     )
-                }
-                _ => false,
-            };
-            let mut ctx = VerifyCtx {
-                mir,
-                func,
-                closure_mut_captures,
-                place_borrows,
-                mut_borrowed_places,
-                state: &mut state,
-                moved_in_stmt: HashSet::new(),
-                stmt_is_call,
-                reported: &mut reported,
-                errors,
-                chk08_out: &mut chk08_scratch,
-            };
-            verify_and_step_stmt(&mut ctx, stmt, pos, span, cur_line);
-            insert_synthetic_loans(synthetic_loans, pos, span, cur_line, &mut state);
-            for chk in chk08_scratch.drain(..) {
-                pending_checks.push((bb_idx, stmt_idx, chk));
+                } else {
+                    (Span::new(0, 0), 0)
+                };
+                record_expired_loans(
+                    mir,
+                    &state,
+                    place_borrows,
+                    &expired,
+                    bb_idx,
+                    bb.stmts.len(),
+                    end_span,
+                    end_line,
+                    &mut pending_rules,
+                );
             }
         }
 
@@ -237,17 +316,165 @@ fn verify_all_blocks(
             source,
             mir,
             func,
-            bb_id,
+            BlockId(bb_idx),
             cur_line,
             closure_mut_captures,
             place_borrows,
             mut_borrowed_places,
+            slice_origins,
+            write_counts,
             &mut state,
             &mut reported,
             errors,
         );
     }
-    pending_checks
+    (pending_checks, pending_rules)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_block_stmts(
+    source: &str,
+    mir: &MirModule,
+    func: &MirFn,
+    bb_idx: usize,
+    fn_start_line: u32,
+    block_live_before: &[HashSet<MirLocalId>],
+    closure_mut_captures: &HashMap<MirLocalId, Vec<Place>>,
+    place_borrows: &HashMap<MirLocalId, Vec<Place>>,
+    mut_borrowed_places: &HashMap<MirLocalId, Vec<Place>>,
+    synthetic_loans: &SyntheticLoanMap,
+    slice_origins: &HashMap<MirLocalId, Vec<SliceOrigin>>,
+    write_counts: &[usize],
+    state: &mut FlowState,
+    reported: &mut HashSet<(u32, String)>,
+    errors: &mut Vec<CheckError>,
+    pending_checks: &mut Vec<(usize, usize, MirStmt)>,
+    pending_rules: &mut Vec<PendingRuleCheck>,
+) -> (u32, u32, Span) {
+    let bb_id = BlockId(bb_idx);
+    let mut cur_line = fn_start_line;
+    let mut prev_line = 0u32;
+    let mut prev_span = Span::new(0, 0);
+    let mut chk08_scratch: Vec<MirStmt> = Vec::new();
+
+    for (stmt_idx, stmt) in func.blocks[bb_idx].stmts.iter().enumerate() {
+        let expired = expire_dead_view_loans(state, &block_live_before[stmt_idx]);
+        let l = stmt_line(stmt);
+        if l > 0 {
+            cur_line = l;
+        }
+        let span = exact_stmt_span(source, stmt, cur_line);
+        if !expired.is_empty() {
+            let (end_span, end_line) = if prev_line > 0 {
+                (prev_span, prev_line)
+            } else if l > 0 {
+                (span, l)
+            } else {
+                (span, cur_line)
+            };
+            record_expired_loans(
+                mir,
+                state,
+                place_borrows,
+                &expired,
+                bb_idx,
+                stmt_idx,
+                end_span,
+                end_line,
+                pending_rules,
+            );
+        }
+        let pos = Pos {
+            bb: bb_id,
+            stmt_idx,
+        };
+        chk08_scratch.clear();
+        let stmt_is_call = match stmt {
+            MirStmt::Call { .. } | MirStmt::CallIndirect { .. } => true,
+            MirStmt::Assign { rvalue, .. } => {
+                matches!(
+                    rvalue.as_ref(),
+                    Rvalue::ListLit { .. } | Rvalue::TryListLit { .. }
+                )
+            }
+            _ => false,
+        };
+        let mut ctx = VerifyCtx {
+            mir,
+            func,
+            closure_mut_captures,
+            place_borrows,
+            mut_borrowed_places,
+            slice_origins,
+            write_counts,
+            state,
+            moved_in_stmt: HashSet::new(),
+            stmt_is_call,
+            reported,
+            errors,
+            chk08_out: &mut chk08_scratch,
+            rule_checks_out: pending_rules,
+            prev_span,
+            prev_line,
+            skip_loan_holder: None,
+            access_range: None,
+        };
+        verify_and_step_stmt(&mut ctx, stmt, pos, span, cur_line);
+        insert_synthetic_loans(
+            func,
+            synthetic_loans,
+            slice_origins,
+            pos,
+            span,
+            cur_line,
+            state,
+        );
+        if l > 0 {
+            prev_line = l;
+            prev_span = span;
+        }
+        for chk in chk08_scratch.drain(..) {
+            let dup = pending_checks
+                .iter()
+                .any(|(b, _, existing)| *b == bb_idx && existing == &chk);
+            if !dup {
+                pending_checks.push((bb_idx, stmt_idx, chk));
+            }
+        }
+    }
+    (cur_line, prev_line, prev_span)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_expired_loans(
+    mir: &MirModule,
+    state: &FlowState,
+    place_borrows: &HashMap<MirLocalId, Vec<Place>>,
+    expired: &[ActiveLoan],
+    bb_idx: usize,
+    stmt_idx: usize,
+    end_span: Span,
+    end_line: u32,
+    pending_rules: &mut Vec<PendingRuleCheck>,
+) {
+    for loan in expired {
+        let (ls, ll) = if end_line > 0 {
+            (end_span, end_line)
+        } else {
+            (loan.span, loan.line)
+        };
+        record_ended_mut_loan(
+            mir,
+            state,
+            place_borrows,
+            loan,
+            bb_idx,
+            stmt_idx,
+            ls,
+            ll,
+            pending_rules,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -260,6 +487,8 @@ fn verify_terminator(
     closure_mut_captures: &HashMap<MirLocalId, Vec<Place>>,
     place_borrows: &HashMap<MirLocalId, Vec<Place>>,
     mut_borrowed_places: &HashMap<MirLocalId, Vec<Place>>,
+    slice_origins: &HashMap<MirLocalId, Vec<SliceOrigin>>,
+    write_counts: &[usize],
     state: &mut FlowState,
     reported: &mut HashSet<(u32, String)>,
     errors: &mut Vec<CheckError>,
@@ -276,18 +505,26 @@ fn verify_terminator(
     };
     let term_span = effective_span(source, bb.term_span, term_line);
     let mut unused_chk = Vec::new();
+    let mut unused_rules = Vec::new();
     let mut ctx = VerifyCtx {
         mir,
         func,
         closure_mut_captures,
         place_borrows,
         mut_borrowed_places,
+        slice_origins,
+        write_counts,
         state,
         moved_in_stmt: HashSet::new(),
         stmt_is_call: false,
         reported,
         errors,
         chk08_out: &mut unused_chk,
+        rule_checks_out: &mut unused_rules,
+        prev_span: term_span,
+        prev_line: term_line,
+        skip_loan_holder: None,
+        access_range: None,
     };
     match &bb.terminator {
         Terminator::Branch { cond, line, .. } => {
@@ -301,11 +538,13 @@ fn verify_terminator(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn step_state_only(
     mir: &MirModule,
     func: &MirFn,
     stmt: &MirStmt,
     pos: Pos,
+    slice_origins: &HashMap<MirLocalId, Vec<SliceOrigin>>,
     state: &mut FlowState,
     cur_line: &mut u32,
     source: &str,
@@ -359,6 +598,8 @@ fn step_state_only(
                     target: target.clone(),
                     mutable: *mutable,
                     kind: *kind,
+                    slice_range: holder_slice_range_for_target(slice_origins, *holder, target),
+                    start_pos: pos,
                     span: *span,
                     line: *line,
                 },
@@ -375,7 +616,7 @@ pub(super) fn clear_moved_if_plain_local(state: &mut FlowState, place: &Place) {
     if place.projections.is_empty()
         && let PlaceBase::Local(id) = place.base
     {
-        state.moved.remove(&id);
+        state.moved.retain(|mp, _| mp.local != id);
     }
 }
 
@@ -390,13 +631,12 @@ fn record_operand_move(
 ) {
     if let Operand::Move(p) = op
         && !mir.is_copy_type(&p.ty)
-        && p.projections.is_empty()
-        && let PlaceBase::Local(id) = p.base
-        && !func.locals[id.0].is_temp
+        && let Some(path) = MovePath::from_field_move_place(p)
+        && !func.locals[path.local.0].is_temp
     {
         state
             .moved
-            .entry(id)
+            .entry(path)
             .or_insert(MoveInfo { span, line, pos });
     }
 }
@@ -427,7 +667,10 @@ fn record_rvalue_moves(
                 record_operand_move(mir, func, op, pos, span, line, state);
             }
         }
-        Rvalue::EnumLit { args, .. } | Rvalue::ArrayLit { elems: args, .. } => {
+        Rvalue::EnumLit { args, .. }
+        | Rvalue::ArrayLit { elems: args, .. }
+        | Rvalue::ListLit { elems: args, .. }
+        | Rvalue::TryListLit { elems: args, .. } => {
             for op in args {
                 record_operand_move(mir, func, op, pos, span, line, state);
             }
@@ -460,9 +703,18 @@ fn record_rvalue_moves(
     }
 }
 
-fn expire_dead_view_loans(state: &mut FlowState, live_holders: &HashSet<MirLocalId>) {
+fn expire_dead_view_loans(
+    state: &mut FlowState,
+    live_holders: &HashSet<MirLocalId>,
+) -> Vec<ActiveLoan> {
+    let mut expired = Vec::new();
     state.loans.retain(|_, loan| {
-        !matches!(loan.kind, LoanKind::View | LoanKind::Closure)
-            || live_holders.contains(&loan.holder)
+        let keep = !matches!(loan.kind, LoanKind::View | LoanKind::Closure)
+            || live_holders.contains(&loan.holder);
+        if !keep {
+            expired.push(loan.clone());
+        }
+        keep
     });
+    expired
 }

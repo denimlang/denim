@@ -90,7 +90,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Detects jagged nested array literals like `[[4], [5, 6]]` and reports them with a
-    /// `fix │ list(list(4), list(5, 6))` code fix (`TYP-07`, `TYP-10`).
+    /// `fix │ list(list(4), list(5, 6))` code fix.
     fn check_empty_array_lit(
         &mut self,
         span: Span,
@@ -229,7 +229,7 @@ impl<'a> Checker<'a> {
                 self.errors.push(
                     SemaError::new(format!("cannot create capability `{name}` directly"), span)
                         .with_fix(
-                            "use the runtime context or a test fake such as `fake.Disk.new().fs()`",
+                            "use the runtime context or a test stand-in such as `sim.Disk.new().fs()`",
                         ),
                 );
                 hir_error(span)

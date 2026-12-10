@@ -42,8 +42,6 @@ const SANITIZER_MARKERS: &[&str] = &[
     "runtime error:",
 ];
 
-static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
 #[derive(Debug, Clone)]
 enum RunExpectation {
     Output(String),
@@ -58,7 +56,6 @@ struct RunCase {
     path: PathBuf,
     file_name: String,
     source: String,
-    spec_tags: Vec<String>,
     expectation: RunExpectation,
 }
 
@@ -67,44 +64,8 @@ struct RejectCase {
     path: PathBuf,
     file_name: String,
     source: String,
-    spec_tags: Vec<String>,
     error_line: usize,
     error_contains: Vec<String>,
-}
-
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(tag: &str) -> Result<Self, String> {
-        let pid = std::process::id();
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let sanitized: String = tag
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let path = std::env::temp_dir().join(format!("proto-corpus-{sanitized}-{pid}-{seq}"));
-        fs::create_dir_all(&path)
-            .map_err(|e| format!("failed to create temp dir `{}`: {e}", path.display()))?;
-        Ok(Self { path })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
 }
 
 fn corpus_dir(subdir: &str) -> PathBuf {
@@ -160,31 +121,6 @@ fn byte_offset_to_line(source: &str, byte_offset: usize) -> usize {
         .filter(|&&b| b == b'\n')
         .count()
         + 1
-}
-
-fn parse_spec_tags(source: &str) -> Vec<String> {
-    let Some(first_line) = source.lines().next() else {
-        return Vec::new();
-    };
-    let Some(rest) = first_line.trim_start().strip_prefix("// spec:") else {
-        return Vec::new();
-    };
-    rest.split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .collect()
-}
-
-fn format_failure_with_spec_tags(spec_tags: &[String], err: String) -> String {
-    if spec_tags.is_empty() {
-        return err;
-    }
-    let tag_text = format!("fails {}", spec_tags.join(", "));
-    match err.split_once('\n') {
-        Some((first, rest)) => format!("{first} ({tag_text})\n{rest}"),
-        None => format!("{err} ({tag_text})"),
-    }
 }
 
 fn parse_run_case(path: PathBuf) -> Result<RunCase, String> {
@@ -264,13 +200,10 @@ fn parse_run_case(path: PathBuf) -> Result<RunCase, String> {
         },
     };
 
-    let spec_tags = parse_spec_tags(&source);
-
     Ok(RunCase {
         path,
         file_name,
         source,
-        spec_tags,
         expectation,
     })
 }
@@ -320,13 +253,10 @@ fn parse_reject_case(path: PathBuf) -> Result<RejectCase, String> {
         ));
     }
 
-    let spec_tags = parse_spec_tags(&source);
-
     Ok(RejectCase {
         path,
         file_name,
         source,
-        spec_tags,
         error_line,
         error_contains,
     })
@@ -335,7 +265,7 @@ fn parse_reject_case(path: PathBuf) -> Result<RejectCase, String> {
 /// Compiles a `.pk` source through sema -> MIR -> check -> prove -> certify -> lower -> C11,
 /// returning `(safety_net_c, proved_c, reachable_proof_counts)`.
 /// `safety_net_c` keeps all proved checks AND all `EntryAssume` checks (`elems.rs`, `forall.rs`,
-/// `structs.rs`, parameter/requirement entries) as runtime asserts (`C9`).
+/// `structs.rs`, parameter/requirement entries) as runtime asserts.
 fn compile_to_c_pair(
     file_name: &str,
     source: &str,
@@ -383,11 +313,10 @@ fn compile_to_c_pair(
     Ok((c_safety_net, c_proved, counts))
 }
 
-/// Compiles emitted C11 source with clang + ASan/UBSan in an isolated temp dir and executes it.
-fn compile_and_run_c(tag: &str, c_source: &str) -> Result<Output, String> {
-    let tmp = TempDir::new(tag)?;
-    let c_path = tmp.path().join("prog.c");
-    let bin_path = tmp.path().join("prog");
+/// Compiles emitted C11 source with clang + ASan/UBSan in `dir` and executes it.
+fn compile_and_run_c(dir: &Path, c_source: &str) -> Result<Output, String> {
+    let c_path = dir.join("prog.c");
+    let bin_path = dir.join("prog");
 
     fs::write(&c_path, c_source)
         .map_err(|e| format!("failed to write C file `{}`: {e}", c_path.display()))?;
@@ -432,59 +361,91 @@ fn check_no_sanitizer_errors(file_name: &str, stderr: &str) -> Result<(), String
 }
 
 /// Compiles and runs a single `tests/run/*.pk` case against the provided C source and checks its expectation.
-fn run_single_case(case: &RunCase, tag_suffix: &str, c_source: &str) -> Result<Output, String> {
+/// Returns the output alongside its per-test directory so the caller keeps it on failure and removes it on pass.
+fn run_single_case(
+    case: &RunCase,
+    tag_suffix: &str,
+    c_source: &str,
+) -> Result<(Output, common::TestDir), String> {
     let tag = format!("{}-{tag_suffix}", case.file_name);
-    let output = compile_and_run_c(&tag, c_source).map_err(|e| {
-        format!(
-            "{} [{tag_suffix}] ({}): {e}",
-            case.file_name,
-            case.path.display()
+    let mut dir = common::TestDir::new("corpus", &tag);
+    let keep_err = |dir: &mut common::TestDir, msg: String| -> String {
+        dir.keep();
+        format!("{msg}\ntest dir kept: {}", dir.path().display())
+    };
+    let output = compile_and_run_c(dir.path(), c_source).map_err(|e| {
+        keep_err(
+            &mut dir,
+            format!(
+                "{} [{tag_suffix}] ({}): {e}",
+                case.file_name,
+                case.path.display()
+            ),
         )
     })?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
-    check_no_sanitizer_errors(&case.file_name, &stderr)?;
+    if let Err(e) = check_no_sanitizer_errors(&case.file_name, &stderr) {
+        return Err(keep_err(&mut dir, e));
+    }
 
     match &case.expectation {
         RunExpectation::Output(expected) => {
             if !output.status.success() {
-                return Err(format!(
-                    "{} [{tag_suffix}]: expected exit 0, got {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-                    case.file_name,
-                    output.status.code()
+                return Err(keep_err(
+                    &mut dir,
+                    format!(
+                        "{} [{tag_suffix}]: expected exit 0, got {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                        case.file_name,
+                        output.status.code()
+                    ),
                 ));
             }
             if stdout != *expected {
-                return Err(format!(
-                    "{} [{tag_suffix}]: stdout mismatch\nexpected:\n{expected:?}\nactual:\n{stdout:?}\nstderr:\n{stderr}",
-                    case.file_name
+                return Err(keep_err(
+                    &mut dir,
+                    format!(
+                        "{} [{tag_suffix}]: stdout mismatch\nexpected:\n{expected:?}\nactual:\n{stdout:?}\nstderr:\n{stderr}",
+                        case.file_name
+                    ),
                 ));
             }
-            Ok(output)
+            Ok((output, dir))
         }
         RunExpectation::Trap { location, contains } => {
-            if output.status.success() {
-                return Err(format!(
-                    "{} [{tag_suffix}]: expected non-zero trap exit (`{location}`), but exited 0\nstdout:\n{stdout}\nstderr:\n{stderr}",
-                    case.file_name
+            if output.status.code() != Some(i32::from(proto_cgen::TRAP_EXIT_CODE)) {
+                return Err(keep_err(
+                    &mut dir,
+                    format!(
+                        "{} [{tag_suffix}]: expected trap exit {} (`{location}`), got {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                        case.file_name,
+                        proto_cgen::TRAP_EXIT_CODE,
+                        output.status.code()
+                    ),
                 ));
             }
             if !stderr.contains(location.as_str()) {
-                return Err(format!(
-                    "{} [{tag_suffix}]: expected trap stderr to contain `{location}`\nactual stderr:\n{stderr}",
-                    case.file_name
+                return Err(keep_err(
+                    &mut dir,
+                    format!(
+                        "{} [{tag_suffix}]: expected trap stderr to contain `{location}`\nactual stderr:\n{stderr}",
+                        case.file_name
+                    ),
                 ));
             }
             for needle in contains {
                 if !stderr.contains(needle.as_str()) {
-                    return Err(format!(
-                        "{} [{tag_suffix}]: expected trap stderr to contain `{needle}`\nactual stderr:\n{stderr}",
-                        case.file_name
+                    return Err(keep_err(
+                        &mut dir,
+                        format!(
+                            "{} [{tag_suffix}]: expected trap stderr to contain `{needle}`\nactual stderr:\n{stderr}",
+                            case.file_name
+                        ),
                     ));
                 }
             }
-            Ok(output)
+            Ok((output, dir))
         }
     }
 }
@@ -494,32 +455,41 @@ fn run_single_case(case: &RunCase, tag_suffix: &str, c_source: &str) -> Result<O
 /// identical behavior and zero firing asserts.
 fn run_soundness_gate(case: &RunCase) -> Result<proto_prove::ProofCounts, String> {
     let (c_safety_net, c_proved, counts) = compile_to_c_pair(&case.file_name, &case.source)?;
-    let out_off = run_single_case(case, "safety-net", &c_safety_net)?;
+    let (out_off, mut dir_off) = run_single_case(case, "safety-net", &c_safety_net)?;
     if c_proved != c_safety_net {
-        let out_on = run_single_case(case, "prover-on", &c_proved)?;
+        let (out_on, mut dir_on) = run_single_case(case, "prover-on", &c_proved)?;
+        let mut keep_both = |msg: String| -> String {
+            dir_off.keep();
+            dir_on.keep();
+            format!(
+                "{msg}\ntest dirs kept:\n  safety-net: {}\n  prover-on:  {}",
+                dir_off.path().display(),
+                dir_on.path().display()
+            )
+        };
         if out_off.status.success() != out_on.status.success() {
-            return Err(format!(
+            return Err(keep_both(format!(
                 "{}: SOUNDNESS VIOLATION: safety-net exit {:?} != prover-on exit {:?}",
                 case.file_name,
                 out_off.status.code(),
                 out_on.status.code()
-            ));
+            )));
         }
         if out_off.stdout != out_on.stdout {
-            return Err(format!(
+            return Err(keep_both(format!(
                 "{}: SOUNDNESS VIOLATION: safety-net stdout != prover-on stdout\nsafety-net: {:?}\nprover-on:  {:?}",
                 case.file_name,
                 String::from_utf8_lossy(&out_off.stdout),
                 String::from_utf8_lossy(&out_on.stdout)
-            ));
+            )));
         }
         if !out_off.status.success() && out_off.stderr != out_on.stderr {
-            return Err(format!(
+            return Err(keep_both(format!(
                 "{}: SOUNDNESS VIOLATION: trap stderr differed between safety-net and prover-on\nsafety-net: {}\nprover-on:  {}",
                 case.file_name,
                 String::from_utf8_lossy(&out_off.stderr),
                 String::from_utf8_lossy(&out_on.stderr)
-            ));
+            )));
         }
     }
     Ok(counts)
@@ -707,8 +677,7 @@ fn corpus_run_tests() {
                             proved_checks.fetch_add(counts.proved_checks, Ordering::Relaxed);
                         }
                         Err(err) => {
-                            let formatted = format_failure_with_spec_tags(&case.spec_tags, err);
-                            failures.lock().expect("lock failures").push(formatted);
+                            failures.lock().expect("lock failures").push(err);
                         }
                     }
                 }
@@ -766,7 +735,7 @@ fn corpus_reject_tests() {
             }
         };
         if let Err(e) = check_single_reject_case(&case) {
-            failures.push(format_failure_with_spec_tags(&case.spec_tags, e));
+            failures.push(e);
         }
     }
 
@@ -908,7 +877,7 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
                 || rendered.contains("::: ")
             {
                 violations.push(format!(
-                    "{}: check diagnostic did not use CNT-10 `│` frame:\n{rendered}",
+                    "{}: check diagnostic did not use standard `│` frame:\n{rendered}",
                     path.display()
                 ));
             }
@@ -927,36 +896,6 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
         violations.len(),
         violations.join("\n\n")
     );
-}
-
-#[test]
-fn corpus_spec_tags_parse_and_format_failure_output() {
-    let src = concat!(
-        "// spec: CNT-06, CHK-09\n",
-        "// expect: ok\n",
-        "fn main() {}\n",
-    );
-    let tags = parse_spec_tags(src);
-    assert_eq!(tags, vec!["CNT-06", "CHK-09"]);
-
-    // Only the first line is parsed as a corpus spec tag.
-    let second_line_only = concat!("// expect: ok\n", "// spec: CNT-06\n", "fn main() {}\n",);
-    assert!(parse_spec_tags(second_line_only).is_empty());
-
-    let multi = format_failure_with_spec_tags(
-        &tags,
-        "10_demo.pk [prover-off]: stdout mismatch\nexpected: \"ok\"".to_string(),
-    );
-    assert_eq!(
-        multi,
-        "10_demo.pk [prover-off]: stdout mismatch (fails CNT-06, CHK-09)\nexpected: \"ok\""
-    );
-
-    let single = format_failure_with_spec_tags(&tags, "10_demo.pk: failed".to_string());
-    assert_eq!(single, "10_demo.pk: failed (fails CNT-06, CHK-09)");
-
-    let untagged = format_failure_with_spec_tags(&[], "10_demo.pk: failed".to_string());
-    assert_eq!(untagged, "10_demo.pk: failed");
 }
 
 #[test]

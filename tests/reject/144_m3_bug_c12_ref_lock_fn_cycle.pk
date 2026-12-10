@@ -1,5 +1,4 @@
-// spec: TYP-19
-// error-line: 13
+// error-line: 12
 // error-contains: reference cycle
 struct Cb {
     f: fn() -> int

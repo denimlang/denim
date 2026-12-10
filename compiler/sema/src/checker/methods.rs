@@ -57,6 +57,8 @@ impl<'a> Checker<'a> {
             Type::List(elem) => {
                 self.check_list_method_call(hir_recv, *elem, method, args, span, ctx)
             }
+            Type::Option(_) => self.check_option_method_call(hir_recv, method, args, span, ctx),
+            Type::Result { .. } => self.check_result_method_call(hir_recv, method, args, span, ctx),
             Type::Ref(inner) => {
                 self.check_ref_method_call(hir_recv, *inner, receiver.span, method, args, span, ctx)
             }
@@ -135,7 +137,7 @@ impl<'a> Checker<'a> {
         res
     }
 
-    /// Dispatches methods on a `distinct` type (`TYP-19`): own `impl` methods first, then
+    /// Dispatches methods on a `distinct` type: own `impl` methods first, then
     /// built-in methods of the underlying representation (never `impl` methods of a user base).
     #[allow(clippy::too_many_arguments)]
     fn check_distinct_method_call(
@@ -164,6 +166,8 @@ impl<'a> Checker<'a> {
             Type::List(elem) => {
                 self.check_list_method_call(hir_recv, *elem, method, args, span, ctx)
             }
+            Type::Option(_) => self.check_option_method_call(hir_recv, method, args, span, ctx),
+            Type::Result { .. } => self.check_result_method_call(hir_recv, method, args, span, ctx),
             Type::Ref(inner) => {
                 self.check_ref_method_call(hir_recv, *inner, recv_span, method, args, span, ctx)
             }
@@ -326,6 +330,9 @@ impl<'a> Checker<'a> {
             return None;
         }
         if let Some(exports) = self.pkg_exports.get(&pkg_ident.name).cloned() {
+            if exports.is_error {
+                return Some(hir_error(span));
+            }
             self.mark_pkg_used(&pkg_ident.name);
             if !exports.fns.contains_key(&method.name)
                 && let Some(td) = exports.types.get(&method.name)
@@ -395,6 +402,9 @@ impl<'a> Checker<'a> {
             return None;
         }
         if let Some(exports) = self.pkg_exports.get(&pkg_ident.name).cloned() {
+            if exports.is_error {
+                return Some(hir_error(span));
+            }
             self.mark_pkg_used(&pkg_ident.name);
             if let Some(&eid) = exports.enums.get(&type_ident.name) {
                 if let Some(v_idx) = self.enum_defs[eid.0]

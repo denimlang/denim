@@ -1,8 +1,7 @@
-// spec: TYP-25
-// error-line: 7
-// error-contains: cannot construct `fake.Disk` outside its package because field `handle` is private
-use std.fake
+// error-line: 6
+// error-contains: cannot construct `sim.Disk` outside its package because field `handle` is private
+use std.sim
 
 fn main() {
-    _ := fake.Disk{}
+    _ := sim.Disk{}
 }

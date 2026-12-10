@@ -1,8 +1,7 @@
-//! Formatter round-trip and `EXP-15` comma/newline preservation tests for `proto-syntax`.
+//! Formatter round-trip and comma/newline preservation tests for `proto-syntax`.
 
 use crate::parse;
 
-// spec: EXP-15
 #[test]
 fn parses_exp15_newlines_in_decls_and_commas_in_values_with_fmt() {
     let src = "\
@@ -76,4 +75,111 @@ fn parse(
         .expect("safe fix");
     assert_eq!(sf.code, ",");
     assert_eq!(sf.description.as_deref(), Some("added \",\""));
+}
+
+#[test]
+fn fmt_keeps_indented_multiline_raw_string_unchanged() {
+    let src = "\
+struct Doc {
+    body: string
+}
+
+fn make() -> Doc {
+    raw := `first line
+        indented {second} \"line\"
+    third\\line`
+    return Doc{
+        body: raw,
+    }
+}
+";
+    let formatted = crate::format_source(src).expect("raw string source formats");
+    assert_eq!(formatted, src);
+    insta::assert_snapshot!(formatted);
+}
+
+#[test]
+fn fmt_normalizes_tabs_indent_and_token_spacing() {
+    let messy = "\tfn  main(){\n        x:=1+2\n\t\tprint(  \"x\"  )\n}\n";
+    let expected = "fn main() {\n    x := 1 + 2\n    print(\"x\")\n}\n";
+    let formatted = crate::format_source(messy).expect("messy source formats");
+    assert_eq!(formatted, expected);
+    let second = crate::format_source(&formatted).expect("idempotent format");
+    assert_eq!(second, expected);
+}
+
+#[test]
+fn fmt_golden_multi_opener_indent_distinct_and_struct_lit_braces() {
+    let messy = "\
+type MyBytes = distinct[..]u8
+
+struct Pair {
+    first: int
+    second: int
+}
+
+struct Runner {
+    cb: mut fn(mut int)
+}
+
+fn demo() {
+    out := proc.run(proc.Cmd{
+            bin: \"proto\",
+            args: list(\"check\")
+        }) or e {
+        return
+    }
+    mut n := 0
+    mut r := Runner{ cb: mut own (mut v: int) => {
+            n += 1
+            v = n
+        }}
+    p := Pair{ first: 1, second: 2 }
+    empty := [..]int{}
+    distinct := [1, 2]
+    _ := distinct[0]
+    _ := out
+    _ := r
+    _ := p
+    _ := empty
+}
+";
+    let expected = "\
+type MyBytes = distinct [..]u8
+
+struct Pair {
+    first: int
+    second: int
+}
+
+struct Runner {
+    cb: mut fn(mut int)
+}
+
+fn demo() {
+    out := proc.run(proc.Cmd{
+        bin: \"proto\",
+        args: list(\"check\"),
+    }) or e {
+        return
+    }
+    mut n := 0
+    mut r := Runner{cb: mut own (mut v: int) => {
+        n += 1
+        v = n
+    }}
+    p := Pair{first: 1, second: 2}
+    empty := [..]int{}
+    distinct := [1, 2]
+    _ := distinct[0]
+    _ := out
+    _ := r
+    _ := p
+    _ := empty
+}
+";
+    let formatted = crate::format_source(messy).expect("messy source formats");
+    assert_eq!(formatted, expected);
+    let second = crate::format_source(&formatted).expect("idempotent second pass");
+    assert_eq!(second, expected);
 }

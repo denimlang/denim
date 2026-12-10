@@ -1,0 +1,20 @@
+// error-line: 18
+// error-contains: cannot both read and mutate `o.inner` in the same call
+struct Inner {
+    ys: [..]int
+}
+
+struct Outer {
+    inner: Inner
+}
+
+fn both(x: Inner, mut o: Outer) -> int {
+    o.inner.ys.push(9)
+    return x.ys.len
+}
+
+fn main() {
+    mut o := Outer{inner: Inner{ys: list(1, 2)}}
+    r := both(o.inner, mut o)
+    print("{r}")
+}

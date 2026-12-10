@@ -1,5 +1,4 @@
-// spec: TYP-05
-// error-line: 6
+// error-line: 5
 // error-contains: has no method
 fn main() {
     parts := "a,b".split(",")

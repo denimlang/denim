@@ -1,5 +1,4 @@
-// spec: CAP-05
-// error-line: 20
+// error-line: 19
 // error-contains: cannot leave the arena block
 use std.mem
 
@@ -16,7 +15,7 @@ fn try_make() -> Result[[..]int, ErrKind] {
 fn run() -> Result[[..]int, ErrKind] {
     arena := mem.Arena.new(1024)
     mut out := [..]int{}
-    with Alloc(arena) {
+    with Alloc = arena {
         out = try_make()?
     }
     return Ok(own out)

@@ -413,6 +413,7 @@ impl Emitter<'_> {
                         delta_id,
                         CExpr::Ident("file".to_string()),
                         CExpr::Ident("line".to_string()),
+                        CExpr::IntLit(0, IntKind::I32),
                     ],
                 },
             });
@@ -796,6 +797,7 @@ fn build_rc_alloc_stmts(
                 args: vec![
                     CExpr::Ident("file".to_string()),
                     CExpr::Ident("line".to_string()),
+                    CExpr::IntLit(0, IntKind::I32),
                     CExpr::StringLit("out of memory".to_string()),
                 ],
             })],

@@ -1,4 +1,4 @@
-// Assumption sources: dirty struct (`CNT-06`) must not assume element rules or forall invariants.
+// Assumption sources: dirty struct must not assume element rules or forall invariants.
 // trap: 235_forall_trap_dirty_struct_refusal.pk:12
 
 struct Bag {
@@ -6,7 +6,7 @@ struct Bag {
 }
 
 fn main() {
-    mut b := Bag{ xs: [1, 2] }
+    mut b := Bag{xs: [1, 2]}
     b.xs = [-5, 2]
     v := b.xs[0]
     assert(v >= 0)

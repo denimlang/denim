@@ -4,25 +4,22 @@ use crate::common::{clang_available, compile_and_run_sanitized, temp_dir};
 use std::fs;
 use std::process::Command;
 
-// spec: CAP-07, TYP-14
 #[test]
 fn m4a_main_result_err_prints_enum_name_to_stderr_and_exits_one() {
     if !clang_available() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("proto-m4a-err-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = temp_dir("m4a-err");
 
     let src_path = dir.join("missing.pk");
     let src = "\
 use std.fs
-use std.fake
+use std.sim
 fn main() -> Result[void, fs.Error] {
-    mut disk := fake.Disk.new()
+    mut disk := sim.Disk.new()
     disk.add(\"cfg.txt\", \"ok\")
-    with Fs(disk.fs()) {
+    with Fs = disk.fs() {
         _ := fs.read(\"nope.txt\")?
     }
     return Ok()
@@ -47,17 +44,15 @@ fn main() -> Result[void, fs.Error] {
     );
 
     let run = Command::new(&bin_path).output().expect("run binary");
-    let _ = fs::remove_dir_all(&dir);
 
     assert_eq!(run.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&run.stdout), "");
     assert_eq!(
         String::from_utf8_lossy(&run.stderr),
-        "error: fs.Error.NotFound\n"
+        "error: fs.Error.NotFound(path: \"nope.txt\")\n"
     );
 }
 
-// spec: TYP-14, EXP-10
 #[test]
 fn m4d_inferred_error_sets_merge_via_try_and_match_exhaustively() {
     if !clang_available() {
@@ -105,7 +100,6 @@ fn main() {
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
         .expect("proto run");
-    let _ = fs::remove_dir_all(&dir);
     assert!(
         run.status.success(),
         "proto run failed:\n{}",
@@ -117,7 +111,6 @@ fn main() {
     );
 }
 
-// spec: TYP-14, CAP-07
 #[test]
 fn m4d_main_inferred_err_prints_enum_name_and_never_fails_hint() {
     if !clang_available() {
@@ -131,12 +124,12 @@ fn m4d_main_inferred_err_prints_enum_name_and_never_fails_hint() {
         &err_pk,
         "\
 use std.fs
-use std.fake
+use std.sim
 
 fn main() -> Result[void, _] {
-    mut disk := fake.Disk.new()
+    mut disk := sim.Disk.new()
     disk.add(\"a.txt\", \"hi\")
-    with Fs(disk.fs()) {
+    with Fs = disk.fs() {
         _ := fs.read(\"missing.txt\")?
     }
     return Ok()
@@ -184,10 +177,8 @@ fn main() {
         stderr.contains("`load` never fails; return `int`"),
         "expected never-fails hint, got:\n{stderr}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
-// spec: EXP-10, TYP-14
 #[test]
 fn m4d_try_wraps_single_error_and_inferred_set_into_written_enum() {
     if !clang_available() {
@@ -199,7 +190,7 @@ fn m4d_try_wraps_single_error_and_inferred_set_into_written_enum() {
         &src_path,
         "\
 use std.fs
-use std.fake
+use std.sim
 
 enum E1 { Bad }
 enum E2 { Missing(code: int) }
@@ -234,13 +225,13 @@ fn show(r: Result[int, AppErr]) -> string {
 }
 
 fn main() {
-    mut d := fake.Disk.new()
+    mut d := sim.Disk.new()
     d.add(\"x.txt\", \"yes\")
     mut disk_res := \"\"
-    with Fs(d.fs()) {
+    with Fs = d.fs() {
         disk_res = switch wrap_single(\"nope.txt\") {
             case Ok(s): s
-            case Err(AppErr.Disk(fs.Error.NotFound)): \"notfound\"
+            case Err(AppErr.Disk(fs.Error.NotFound(p))): \"notfound:{p}\"
             default: \"other\"
         }
     }
@@ -255,7 +246,6 @@ fn main() {
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
         .expect("proto run wrap");
-    let _ = fs::remove_dir_all(&dir);
     assert!(
         run.status.success(),
         "proto run failed:\n{}",
@@ -263,11 +253,10 @@ fn main() {
     );
     assert_eq!(
         String::from_utf8_lossy(&run.stdout).trim(),
-        "ok:5 one two:9 notfound"
+        "ok:5 one two:9 notfound:nope.txt"
     );
 }
 
-// spec: TYP-14
 #[test]
 fn m4d_return_result_directly_from_inferred_error_set_fn() {
     if !clang_available() {
@@ -275,7 +264,7 @@ fn m4d_return_result_directly_from_inferred_error_set_fn() {
     }
     let dir = temp_dir("return-result-inferred");
     let src = "\
-use std.fake
+use std.sim
 use std.fs
 
 enum E1 { Empty }
@@ -301,23 +290,26 @@ fn describe(kind: int) -> string {
         case Ok(s): \"ok:{s}\"
         case Err(E1.Empty): \"empty\"
         case Err(E2.BadInput): \"bad\"
-        case Err(fs.Error.NotFound): \"notfound\"
-        case Err(fs.Error.PermissionDenied): \"denied\"
-        case Err(fs.Error.Io): \"io\"
+        case Err(fs.Error.NotFound(p)): \"notfound:{p}\"
+        case Err(fs.Error.PermissionDenied(_)): \"denied\"
+        case Err(fs.Error.Io(_)): \"io\"
     }
 }
 
 fn main() {
-    mut d := fake.Disk.new()
+    mut d := sim.Disk.new()
     d.add(\"a.txt\", \"hello\")
-    with Fs(d.fs()) {
+    with Fs = d.fs() {
         _ := save_only()
         b := fs.read(\"b.txt\") or \"err\"
-        print(\"{describe(0)} {describe(1)} {describe(2)} {describe(3)} {b}\")
+        d0 := describe(0)
+        d1 := describe(1)
+        d2 := describe(2)
+        d3 := describe(3)
+        print(\"{d0} {d1} {d2} {d3} {b}\")
     }
 }
 ";
     let out = compile_and_run_sanitized(&dir, src, false);
-    let _ = fs::remove_dir_all(&dir);
-    assert_eq!(out, "empty notfound ok:hello bad saved");
+    assert_eq!(out, "empty notfound:missing.txt ok:hello bad saved");
 }

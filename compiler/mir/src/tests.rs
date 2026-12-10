@@ -180,7 +180,6 @@ fn has_const_bool_assign(f: &crate::MirFn, val: bool) -> bool {
     })
 }
 
-// spec: CHK-12, CNT-04, EXP-07
 #[test]
 fn conditions_lower_as_jumps_and_value_and_keeps_merged_bool() {
     let sema = check(COND_JUMPS_SRC);

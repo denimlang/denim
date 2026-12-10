@@ -1,5 +1,4 @@
-// spec: STM-15
-// trap: 103_trap_defer_not_run.pk:7
+// trap: 103_trap_defer_not_run.pk:6
 // trap-contains: boom
 fn main() {
     defer print("should-not-run")

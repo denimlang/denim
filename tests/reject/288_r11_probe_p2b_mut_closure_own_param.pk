@@ -1,7 +1,6 @@
-// spec: CAP-05, EXP-14
-// error-line: 12
+// error-line: 11
 // error-contains: cannot leave the arena block
-// error-contains: allocated in the arena on line 12
+// error-contains: allocated in the arena on line 11
 // error-contains: clone_in(mem.heap)
 use std.mem
 
@@ -9,6 +8,6 @@ fn main() {
     mut outer := "ok"
     mut set2 := mut (own s: string) => { outer = s }
     arena := mem.Arena.new(4096)
-    with Alloc(arena) { set2("{99}") }
+    with Alloc = arena { set2("{99}") }
     print(outer)
 }

@@ -1,7 +1,6 @@
-// spec: CAP-05
-// error-line: 15
+// error-line: 14
 // error-contains: cannot leave the arena block
-// error-contains: allocated in the arena on line 15
+// error-contains: allocated in the arena on line 14
 use std.mem
 
 fn main() {
@@ -11,7 +10,7 @@ fn main() {
         s := "item={1}"
         outer.push(own s)
     }
-    with Alloc(arena) {
+    with Alloc = arena {
         add()
     }
     _ := outer

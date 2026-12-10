@@ -1,4 +1,3 @@
-// spec: CHK-12, CNT-10
 // expect: -936780 936780 936780
 fn f(k: int in -1..=5) -> int {
     mut sum := 0

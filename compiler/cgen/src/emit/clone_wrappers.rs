@@ -312,6 +312,7 @@ impl Emitter<'_> {
                     args: vec![
                         CExpr::Ident("file".to_string()),
                         CExpr::Ident("line".to_string()),
+                        CExpr::IntLit(0, IntKind::I32),
                         CExpr::StringLit("out of memory".to_string()),
                     ],
                 })],
@@ -383,6 +384,7 @@ impl Emitter<'_> {
                     args: vec![
                         CExpr::Ident("file".to_string()),
                         CExpr::Ident("line".to_string()),
+                        CExpr::IntLit(0, IntKind::I32),
                         CExpr::StringLit("out of memory".to_string()),
                     ],
                 })],

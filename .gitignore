@@ -1,6 +1,4 @@
 target/
 .DS_Store
-tests/run/*.bin
-tests/run/*.dSYM/
-tests/**/*.bin
-tests/**/*.dSYM/
+*.pending-snap
+*.snap.new

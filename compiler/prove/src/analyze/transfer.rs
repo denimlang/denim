@@ -37,6 +37,16 @@ pub fn transfer_stmt(
             if let AbsState::Live { core, .. } = state {
                 core.prov.cur_line = *line;
             }
+            if matches!(
+                rvalue.as_ref(),
+                Rvalue::StdIntrinsic {
+                    kind: proto_sema::StdIntrinsic::OsExit,
+                    ..
+                }
+            ) {
+                *state = AbsState::Bottom;
+                return;
+            }
             invalidate_rvalue_side_effects(state, rvalue, env);
             transfer_assign(state, place, rvalue, env);
         }
@@ -59,7 +69,7 @@ pub fn transfer_stmt(
             dest, callee, args, ..
         } => {
             apply_call_summary(state, dest.as_ref(), *callee, args, env, summaries);
-            // `EXP-14`: plain `fn(...)` arguments cannot change caller locals, so keep all
+            // Plain `fn(...)` arguments cannot change caller locals, so keep all
             // caller facts; for `mut fn(...)` arguments, forget only their captured places.
             for arg in args {
                 invalidate_mut_fn_operand(state, arg, env);

@@ -1,10 +1,10 @@
-// spec: CAP-05
 // error-line: 8
-// error-contains: `.try_push()` allocation is not allowed inside `with Alloc.none`
+// error-contains: `.try_push()` allocation is not allowed inside `with Alloc = mem.none`
 
+use std.mem
 fn main() -> Result[void, AllocError] {
     mut xs := [..]int{}
-    with Alloc.none {
+    with Alloc = mem.none {
         xs.try_push(1)?
     }
     return Ok()

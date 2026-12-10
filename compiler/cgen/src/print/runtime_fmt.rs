@@ -1,4 +1,4 @@
-//! C11 runtime preamble for `{expr}` string formatting and `{expr=}` debug layout (`LEX-12`).
+//! C11 runtime preamble for `{expr}` string formatting and `{expr=}` debug layout.
 
 use crate::c_ast::{CFile, StdRuntimeHelper};
 
@@ -29,6 +29,7 @@ fn print_fmt_writer_core(out: &mut String, file: &CFile) {
     out.push_str(
         "\ntypedef struct {\n\
          \x20\x20\x20\x20bool to_fd;\n\
+         \x20\x20\x20\x20bool is_print;\n\
          \x20\x20\x20\x20int fd;\n\
          \x20\x20\x20\x20char *sbuf;\n\
          \x20\x20\x20\x20size_t slen;\n\
@@ -49,10 +50,21 @@ fn print_fmt_writer_core(out: &mut String, file: &CFile) {
     );
     if has_fd_fmt {
         out.push_str(
-            "static inline void proto_rt_fmt_flush(proto_rt_fmt_writer *w) {\n\
+            "static inline _Noreturn void proto_rt_die_sigpipe(void) {\n\
+             #ifdef SIGPIPE\n\
+             \x20\x20\x20\x20(void)signal(SIGPIPE, SIG_DFL);\n\
+             \x20\x20\x20\x20(void)raise(SIGPIPE);\n\
+             #endif\n\
+             \x20\x20\x20\x20_exit(141);\n\
+             }\n\
+             static inline void proto_rt_fmt_flush(proto_rt_fmt_writer *w) {\n\
              \x20\x20\x20\x20if (!w->to_fd || w->err != 0 || w->slen == 0) { return; }\n\
              \x20\x20\x20\x20intptr_t wrote = 0;\n\
-             \x20\x20\x20\x20if (!proto_rt_write_all(w->fd, w->sbuf, w->slen, &wrote)) { w->err = 1; }\n\
+             \x20\x20\x20\x20int rc = proto_rt_write_all(w->fd, w->sbuf, w->slen, &wrote);\n\
+             \x20\x20\x20\x20if (rc != 0) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (w->is_print && rc == 2) { proto_rt_die_sigpipe(); }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20w->err = rc;\n\
+             \x20\x20\x20\x20}\n\
              \x20\x20\x20\x20w->written += wrote;\n\
              \x20\x20\x20\x20w->slen = 0;\n\
              }\n",
@@ -63,6 +75,7 @@ fn print_fmt_writer_core(out: &mut String, file: &CFile) {
             "static inline proto_rt_fmt_writer proto_rt_fmt_writer_stdout(char *sbuf, size_t scap) {\n\
              \x20\x20\x20\x20proto_rt_fmt_writer w = {0};\n\
              \x20\x20\x20\x20w.to_fd = true;\n\
+             \x20\x20\x20\x20w.is_print = true;\n\
              \x20\x20\x20\x20w.fd = 1;\n\
              \x20\x20\x20\x20w.sbuf = sbuf;\n\
              \x20\x20\x20\x20w.scap = scap;\n\
@@ -111,7 +124,11 @@ fn print_fmt_write_bytes(out: &mut String, file: &CFile, has_fd_fmt: bool) {
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}\n\
              \x20\x20\x20\x20\x20\x20\x20\x20}\n\
              \x20\x20\x20\x20\x20\x20\x20\x20intptr_t wrote = 0;\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20if (!proto_rt_write_all(w->fd, s, n, &wrote)) { w->err = 1; }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20int rc = proto_rt_write_all(w->fd, s, n, &wrote);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (rc != 0) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (w->is_print && rc == 2) { proto_rt_die_sigpipe(); }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20w->err = rc;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20}\n\
              \x20\x20\x20\x20\x20\x20\x20\x20w->written += wrote;\n\
              \x20\x20\x20\x20\x20\x20\x20\x20return;\n\
              \x20\x20\x20\x20}\n",
@@ -121,7 +138,7 @@ fn print_fmt_write_bytes(out: &mut String, file: &CFile, has_fd_fmt: bool) {
         let oom_branch = if file.needs_trap {
             "\x20\x20\x20\x20\x20\x20\x20\x20if (nb == NULL) {\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (w->fallible) { w->err = 1; return; }\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_trap(w->trap_file, w->trap_line, \"out of memory\");\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_trap(w->trap_file, w->trap_line, 0, \"out of memory\");\n\
              \x20\x20\x20\x20\x20\x20\x20\x20}\n"
         } else {
             "\x20\x20\x20\x20\x20\x20\x20\x20if (nb == NULL) { w->err = 1; return; }\n"

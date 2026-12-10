@@ -1,5 +1,4 @@
-// spec: TYP-10
-// error-line: 5
+// error-line: 4
 // error-contains: `list()` takes at least one element
 fn main() {
     _ := list()

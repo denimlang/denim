@@ -78,7 +78,7 @@ impl Lexer<'_> {
         (10, self.pos)
     }
 
-    /// Detects decided-but-unbuilt float literals (`1.5`, `1e-3`, `0x1.8p4`, M7 `TYP-21`)
+    /// Detects unbuilt float literals (`1.5`, `1e-3`, `0x1.8p4`)
     /// without touching ranges (`0..10`), field/method access (`1.foo`), or bad int digits (`123abc`).
     fn try_lex_float(&mut self, start: usize, radix: u32, digits_start: usize) -> bool {
         let raw = &self.source[digits_start..self.pos];
@@ -96,10 +96,8 @@ impl Lexer<'_> {
         }
 
         let span = Span::new(start, self.pos);
-        self.errors.push(SyntaxError::new(
-            "float literals are not built yet (M7, TYP-21)",
-            span,
-        ));
+        self.errors
+            .push(SyntaxError::new("float literals are not built yet", span));
         self.at_line_start = false;
         self.tokens.push(Token::new(TokenKind::IntLit(0), span));
         true
@@ -436,6 +434,7 @@ impl Lexer<'_> {
         self.advance();
 
         let mut content = String::new();
+        let mut escaped_brace_depth: usize = 0;
         while !self.at_end() {
             let cur = self.pos;
             let Some(ch) = self.source[cur..].chars().next() else {
@@ -444,6 +443,25 @@ impl Lexer<'_> {
 
             match ch {
                 '"' => {
+                    if escaped_brace_depth > 0
+                        && let Some(close_pos) =
+                            self.find_escaped_brace_string_end(cur + 1, escaped_brace_depth)
+                    {
+                        self.errors.push(
+                            SyntaxError::new(
+                                "unescaped `\"` ends the string inside `\\{ ... \\}`",
+                                Span::new(cur, cur + 1),
+                            )
+                            .with_secondary(Span::new(start, start + 1), "string started here")
+                            .with_fix(
+                                "escape inner quotes as `\\\"` or use a raw string `` `...` ``",
+                            ),
+                        );
+                        self.pos = close_pos + 1;
+                        let kind = string_end_token(continuing_interp, content);
+                        self.push(kind, start);
+                        return;
+                    }
                     self.pos += 1;
                     let kind = string_end_token(continuing_interp, content);
                     self.push(kind, start);
@@ -479,7 +497,7 @@ impl Lexer<'_> {
                     return;
                 }
                 '\\' => {
-                    if !self.lex_string_escape(cur, &mut content) {
+                    if !self.lex_string_escape(cur, &mut content, &mut escaped_brace_depth) {
                         break;
                     }
                 }
@@ -498,7 +516,109 @@ impl Lexer<'_> {
         self.push(kind, start);
     }
 
-    fn lex_string_escape(&mut self, cur: usize, content: &mut String) -> bool {
+    fn find_escaped_brace_string_end(&self, after_quote: usize, mut depth: usize) -> Option<usize> {
+        let rest = &self.source[after_quote..];
+        let trimmed = rest.trim_start_matches([' ', '\t']);
+        let first = trimmed.as_bytes().first().copied()?;
+        if matches!(
+            first,
+            b'\n'
+                | b'\r'
+                | b','
+                | b')'
+                | b']'
+                | b'}'
+                | b'+'
+                | b'='
+                | b'!'
+                | b'<'
+                | b'>'
+                | b'&'
+                | b'|'
+                | b'?'
+                | b'/'
+        ) {
+            return None;
+        }
+        if rest.starts_with([' ', '\t'])
+            && (trimmed.starts_with("else")
+                || trimmed.starts_with("then")
+                || trimmed.starts_with("or")
+                || trimmed.starts_with("in"))
+        {
+            return None;
+        }
+        let mut i = after_quote;
+        let bytes = self.source.as_bytes();
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\n' | b'\r' => return None,
+                b'\\' => {
+                    if i + 1 >= bytes.len() {
+                        return None;
+                    }
+                    match bytes[i + 1] {
+                        b'{' => depth += 1,
+                        b'}' => depth = depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    i += 2;
+                }
+                b'"' => {
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+        }
+        None
+    }
+
+    pub(super) fn lex_raw_string(&mut self) {
+        let start = self.pos;
+        // Skip opening backtick.
+        self.advance();
+
+        let mut content = String::new();
+        while !self.at_end() {
+            let cur = self.pos;
+            let Some(ch) = self.source[cur..].chars().next() else {
+                break;
+            };
+
+            match ch {
+                '`' => {
+                    self.pos += 1;
+                    self.push(TokenKind::StringLit(content), start);
+                    return;
+                }
+                '\r' if self.peek_at(1) == Some(b'\n') => {
+                    self.pos += 2;
+                    content.push('\n');
+                }
+                _ => {
+                    self.pos += ch.len_utf8();
+                    content.push(ch);
+                }
+            }
+        }
+
+        self.errors.push(
+            SyntaxError::new("unclosed raw string", Span::new(start, start + 1))
+                .with_label("raw string starts here")
+                .with_fix("add a closing backtick"),
+        );
+        self.push(TokenKind::StringLit(content), start);
+    }
+
+    fn lex_string_escape(
+        &mut self,
+        cur: usize,
+        content: &mut String,
+        escaped_brace_depth: &mut usize,
+    ) -> bool {
         self.pos += 1;
         let Some(esc_ch) = self.source[self.pos..].chars().next() else {
             self.errors.push(
@@ -520,8 +640,14 @@ impl Lexer<'_> {
             '\\' => content.push('\\'),
             '"' => content.push('"'),
             '0' => content.push('\0'),
-            '{' => content.push('{'),
-            '}' => content.push('}'),
+            '{' => {
+                *escaped_brace_depth += 1;
+                content.push('{');
+            }
+            '}' => {
+                *escaped_brace_depth = escaped_brace_depth.saturating_sub(1);
+                content.push('}');
+            }
             other => {
                 self.errors.push(
                     SyntaxError::new(

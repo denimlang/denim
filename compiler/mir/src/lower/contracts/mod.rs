@@ -1,10 +1,10 @@
-//! Lowering contracts (`CNT-02`..`CNT-09`) into MIR `Check` statements,
+//! Lowering contracts into MIR `Check` statements,
 //! entry assumptions, and function-value requirement wrappers.
 
 mod dirty;
 mod elems;
 pub(super) mod forall;
-mod structs;
+pub(super) mod structs;
 mod wrappers;
 
 use proto_sema::hir::{
@@ -189,9 +189,9 @@ impl FnBuilder<'_, '_> {
     }
 
     /// Emits prover-only `EntryAssume` checks at function entry for parameter rules and
-    /// `self` struct field rules (`CNT-02`, `CNT-06`).
+    /// `self` struct field rules.
     pub(super) fn emit_param_and_receiver_entry_assumes(&mut self, hir_fn: &HirFn) {
-        // 1. Parameter rules (`hi: int >= lo`, `p: Percent`) and struct parameter rules (`CNT-06`).
+        // 1. Parameter rules (`hi: int >= lo`, `p: Percent`) and struct parameter rules.
         for p in &hir_fn.params {
             let Some(&(mir_id, by_ptr)) = self.hir_local_map.get(&p.local_id) else {
                 continue;
@@ -235,7 +235,7 @@ impl FnBuilder<'_, '_> {
     }
 
     /// Emits prover-only `EntryAssume` checks inside the function body scope for leading top
-    /// `assert(...)` caller requirements (plus top ghosts they use, `CNT-04`).
+    /// `assert(...)` caller requirements (plus top ghosts they use).
     pub(super) fn emit_top_req_entry_assumes(&mut self, hir_fn: &HirFn) {
         let top_stmts = &hir_fn.body.stmts[..hir_fn.top_stmt_count.min(hir_fn.body.stmts.len())];
         let has_top_req = top_stmts
@@ -280,7 +280,7 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    /// Emits caller-side requirement checks (`CNT-02` param rules & element rules, `CNT-04` top `assert`s)
+    /// Emits caller-side requirement checks (param rules, element rules, and top `assert`s)
     /// right before a direct function or method call, blaming `call_span`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_call_site_requirements(
@@ -748,7 +748,7 @@ impl FnBuilder<'_, '_> {
         Some(Operand::Copy(Place::local(len_id, int_ty)))
     }
 
-    /// Lowers a `return` expression together with its return-rule check (`CNT-02`, `CNT-03`).
+    /// Lowers a `return` expression together with its return-rule check.
     ///
     /// For direct `return Ok(inner)` / `return Some(inner)` under a `ResultOk`/`OptionSome` rule,
     /// checks the rule on `inner` *before* constructing `ResultOk`/`OptionSome` so the post-check
@@ -844,7 +844,7 @@ impl FnBuilder<'_, '_> {
         Some(self.operand_for_move(ret_place))
     }
 
-    /// Emits return-rule checks right before `return` (`CNT-02` direct/element, `CNT-03` Result/Option).
+    /// Emits return-rule checks right before `return` (direct/element or Result/Option).
     pub(super) fn emit_return_rule_check(
         &mut self,
         ret_op: &Operand,

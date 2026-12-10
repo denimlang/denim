@@ -1,5 +1,4 @@
-// spec: TYP-19
-// error-line: 17
+// error-line: 16
 // error-contains: `Pt2` has no method `get`
 struct Point {
     x: int

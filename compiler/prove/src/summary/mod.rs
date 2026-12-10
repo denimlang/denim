@@ -1,4 +1,4 @@
-//! CHK-13: Bottom-up Layer 1 summaries for private functions.
+//! Bottom-up Layer 1 summaries for private functions.
 //!
 //! Computes a deterministic call graph and strongly connected components (SCCs)
 //! over MIR functions so callees are analyzed before callers:
@@ -10,11 +10,10 @@
 mod apply;
 mod effects;
 mod extract;
-mod scc;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use proto_mir::{MirFn, MirModule, MirType};
+use proto_mir::{CallGraphEdges, MirFn, MirModule, MirType};
 
 use crate::domain::{
     Interval, PayloadVariant, SymLeaf, leaf_bounds_for_type, resolve_field_chain,
@@ -24,8 +23,13 @@ use crate::domain::{
 pub use apply::apply_call_summary;
 pub use effects::{build_entry_state, collect_param_needs_for_check, find_mutated_value_params};
 pub use extract::extract_fn_summary;
-pub use scc::CallScc;
-pub use scc::compute_call_sccs;
+pub use proto_mir::CallScc;
+
+/// Computes direct-call SCCs in reverse topological order via `proto_mir`.
+#[must_use]
+pub fn compute_call_sccs(functions: &[MirFn]) -> Vec<CallScc> {
+    proto_mir::compute_call_sccs(functions, CallGraphEdges::DirectCalls)
+}
 
 /// Maximum number of relational difference edges kept in a single `SummaryFacts`.
 const MAX_SUMMARY_DIFFS: usize = 512;

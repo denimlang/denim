@@ -1,5 +1,4 @@
-// spec: TYP-18, TYP-22
-// error-line: 11
+// error-line: 10
 // error-contains: use of moved value `a`
 fn consume(own xs: [..]int) -> int {
     return xs.len

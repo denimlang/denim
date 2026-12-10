@@ -1,0 +1,9 @@
+// error-line: 8
+// error-contains: `or { ... }` is not allowed inside string interpolation `{}`
+fn get() -> Option[int] {
+    return Some(1)
+}
+
+fn main() {
+    print("val={get() or { return }}")
+}

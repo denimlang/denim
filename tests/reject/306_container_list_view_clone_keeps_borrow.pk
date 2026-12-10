@@ -1,5 +1,4 @@
-// spec: TYP-09, TYP-10
-// error-line: 8
+// error-line: 7
 // error-contains: copy
 fn bad() -> [..][]u8 {
     buf := [u8(1), u8(2), u8(3)]

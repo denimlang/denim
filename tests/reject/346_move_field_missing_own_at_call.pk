@@ -1,0 +1,15 @@
+// error-line: 14
+// error-contains: mark it `own` here
+struct Output {
+    stdout: string
+    stderr: string
+}
+
+fn take(own s: string) -> string {
+    return s
+}
+
+fn main() {
+    o := Output{stdout: "hello-{1}", stderr: "err-{2}"}
+    print(take(o.stdout))
+}

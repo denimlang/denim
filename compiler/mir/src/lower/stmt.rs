@@ -191,7 +191,7 @@ impl FnBuilder<'_, '_> {
             if op == AssignOp::Assign {
                 self.clear_dirty_structs_under(&place);
             }
-            // Struct rules (`CNT-06`): container/ref/global writes check immediately;
+            // Struct rules: container/ref/global writes check immediately;
             // local/parameter field writes mark the enclosing struct dirty until a boundary.
             self.mark_place_write_for_structs_inner(&place, pre_field_rule.is_some(), span, hir_fn);
         }
@@ -779,7 +779,7 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    /// Lowers a loop body, tagging leading non-test `assert(...)` statements as `LoopInvariant` (`CNT-09`).
+    /// Lowers a loop body, tagging leading non-test `assert(...)` statements as `LoopInvariant`.
     pub(super) fn lower_loop_body_with_invariants(
         &mut self,
         body: &HirBlock,
@@ -935,9 +935,15 @@ impl FnBuilder<'_, '_> {
             }
             HirExprKind::Call { callee, args } => {
                 self.lower_direct_call(None, *callee, args, expr.span, hir_fn);
+                if expr.ty.is_never() && !self.terminated {
+                    self.terminate(Terminator::Unreachable);
+                }
             }
             HirExprKind::CallIndirect { callee, args } => {
                 self.lower_indirect_call(None, callee, args, expr.span, hir_fn);
+                if expr.ty.is_never() && !self.terminated {
+                    self.terminate(Terminator::Unreachable);
+                }
             }
             HirExprKind::MethodCall {
                 receiver,
@@ -945,6 +951,9 @@ impl FnBuilder<'_, '_> {
                 args,
             } => {
                 self.lower_user_method_stmt(receiver, *fid, args, expr.span, hir_fn);
+                if expr.ty.is_never() && !self.terminated {
+                    self.terminate(Terminator::Unreachable);
+                }
             }
             HirExprKind::MethodCall {
                 receiver,

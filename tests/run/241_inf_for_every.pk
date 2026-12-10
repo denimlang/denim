@@ -1,4 +1,4 @@
-// Item 19 (CHK-12, inflate.md): element-wise `forall` rule inference (obligation 23).
+// Element-wise `forall` rule inference.
 // expect: 99
 
 const MAX_BITS = 15
@@ -54,7 +54,7 @@ fn main() {
     symbol[0] = 10
     symbol[1] = 99
     symbol[2] = 77
-    h := Huffman{ count: count, offs: offs, symbol: symbol, n: 3 }
+    h := Huffman{count: count, offs: offs, symbol: symbol, n: 3}
     mut bits := [MAX_BITS + 1]u8{}
     bits[1] = 1
     bits[2] = 0

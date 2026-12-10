@@ -1,5 +1,4 @@
-// spec: STM-09, TYP-18
-// error-line: 11
+// error-line: 10
 // error-contains: cannot move out of borrowed binding `s`
 fn consume(own v: [..]int) { _ := v.len }
 fn main() {

@@ -1,5 +1,4 @@
-// spec: CHK-08
-// trap: adv_p09_trap_runtime_equal_swap_indices.pk:20
+// trap: adv_p09_trap_runtime_equal_swap_indices.pk:19
 // trap-contains: must be distinct
 fn unknown(n: int) -> int {
     mut h := w32(7)

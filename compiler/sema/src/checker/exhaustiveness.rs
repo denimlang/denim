@@ -2,7 +2,9 @@
 
 use std::collections::HashSet;
 
-use crate::hir::HirPattern;
+use proto_syntax::ast::BinaryOp;
+
+use crate::hir::{ConstValue, HirPattern, HirRule, HirRuleKind};
 use crate::types::{EnumId, IntKind, Type};
 
 use super::Checker;
@@ -75,11 +77,84 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(super) fn int_domain_for_type(
+        &self,
+        ty: &Type,
+        explicit_rule: Option<&HirRule>,
+    ) -> Option<(i128, i128)> {
+        let k = self.underlying_int_kind(ty)?;
+        let mut bounds = if k != IntKind::Int {
+            Some((k.min_value(), k.max_value()))
+        } else {
+            None
+        };
+        let mut cur = ty;
+        loop {
+            match cur {
+                Type::Alias { target, .. } => {
+                    if let Some((_, rule)) = self.alias_rule_of(cur) {
+                        bounds = self.narrow_int_domain(bounds, &rule);
+                    }
+                    cur = target;
+                }
+                Type::Distinct(did) => {
+                    if let Some(rule) = self.distinct_defs.get(did.0).and_then(|d| d.rule.as_ref())
+                    {
+                        bounds = self.narrow_int_domain(bounds, rule);
+                    }
+                    cur = &self.distinct_defs[did.0].repr_ty;
+                }
+                _ => break,
+            }
+        }
+        if let Some(rule) = explicit_rule {
+            bounds = self.narrow_int_domain(bounds, rule);
+        }
+        bounds.filter(|(lo, hi)| lo <= hi)
+    }
+
+    fn narrow_int_domain(
+        &self,
+        bounds: Option<(i128, i128)>,
+        rule: &HirRule,
+    ) -> Option<(i128, i128)> {
+        match &rule.kind {
+            HirRuleKind::Range { lo, hi, inclusive } => {
+                let (Some(ConstValue::Int(l)), Some(ConstValue::Int(h))) =
+                    (self.eval_hir_const_value(lo), self.eval_hir_const_value(hi))
+                else {
+                    return bounds;
+                };
+                let hi_incl = if *inclusive { h } else { h.checked_sub(1)? };
+                match bounds {
+                    Some((b_lo, b_hi)) => Some((b_lo.max(l), b_hi.min(hi_incl))),
+                    None => Some((l, hi_incl)),
+                }
+            }
+            HirRuleKind::Cmp { op, rhs } => {
+                let (b_lo, b_hi) = bounds?;
+                let Some(ConstValue::Int(r)) = self.eval_hir_const_value(rhs) else {
+                    return Some((b_lo, b_hi));
+                };
+                let (lo, hi) = match op {
+                    BinaryOp::Lt => (b_lo, b_hi.min(r.checked_sub(1)?)),
+                    BinaryOp::LtEq => (b_lo, b_hi.min(r)),
+                    BinaryOp::Gt => (b_lo.max(r.checked_add(1)?), b_hi),
+                    BinaryOp::GtEq => (b_lo.max(r), b_hi),
+                    BinaryOp::Eq => (b_lo.max(r), b_hi.min(r)),
+                    _ => (b_lo, b_hi),
+                };
+                Some((lo, hi))
+            }
+        }
+    }
+
     pub(super) fn pat_is_useful(
         &self,
         matrix: &[Vec<CheckPat>],
         row: &[CheckPat],
         tys: &[Type],
+        top_rule: Option<&HirRule>,
     ) -> bool {
         if row.is_empty() {
             return matrix.is_empty();
@@ -93,27 +168,25 @@ impl<'a> Checker<'a> {
                 spec_row.extend_from_slice(&row[1..]);
                 let mut spec_tys = field_tys;
                 spec_tys.extend_from_slice(&tys[1..]);
-                self.pat_is_useful(&spec_matrix, &spec_row, &spec_tys)
+                self.pat_is_useful(&spec_matrix, &spec_row, &spec_tys, None)
             }
             CheckPat::IntRange(lo, hi) => {
                 let segs = split_int_intervals(*lo, *hi, matrix);
                 segs.into_iter().any(|(s, e)| {
                     let spec_matrix = specialize_matrix_int_range(matrix, s, e);
-                    self.pat_is_useful(&spec_matrix, &row[1..], &tys[1..])
+                    self.pat_is_useful(&spec_matrix, &row[1..], &tys[1..], None)
                 })
             }
             CheckPat::StringLit(lit) => {
                 let spec_matrix = specialize_matrix_string(matrix, lit);
-                self.pat_is_useful(&spec_matrix, &row[1..], &tys[1..])
+                self.pat_is_useful(&spec_matrix, &row[1..], &tys[1..], None)
             }
             CheckPat::Wild => {
-                if let Type::Int(k) = tys[0]
-                    && k != IntKind::Int
-                {
-                    let segs = split_int_intervals(k.min_value(), k.max_value(), matrix);
+                if let Some((lo, hi)) = self.int_domain_for_type(&tys[0], top_rule) {
+                    let segs = split_int_intervals(lo, hi, matrix);
                     return segs.into_iter().any(|(s, e)| {
                         let spec_matrix = specialize_matrix_int_range(matrix, s, e);
-                        self.pat_is_useful(&spec_matrix, &row[1..], &tys[1..])
+                        self.pat_is_useful(&spec_matrix, &row[1..], &tys[1..], None)
                     });
                 }
                 if let Some(all_ctors) = self.all_ctors_for_type(&tys[0]) {
@@ -134,12 +207,12 @@ impl<'a> Checker<'a> {
                             spec_row.extend_from_slice(&row[1..]);
                             let mut spec_tys = field_tys;
                             spec_tys.extend_from_slice(&tys[1..]);
-                            self.pat_is_useful(&spec_matrix, &spec_row, &spec_tys)
+                            self.pat_is_useful(&spec_matrix, &spec_row, &spec_tys, None)
                         });
                     }
                 }
                 let def_matrix = default_matrix(matrix);
-                self.pat_is_useful(&def_matrix, &row[1..], &tys[1..])
+                self.pat_is_useful(&def_matrix, &row[1..], &tys[1..], None)
             }
         }
     }
@@ -148,6 +221,7 @@ impl<'a> Checker<'a> {
         &self,
         matrix: &[Vec<CheckPat>],
         tys: &[Type],
+        top_rule: Option<&HirRule>,
         limit: usize,
     ) -> Vec<Vec<PatWitness>> {
         if tys.is_empty() {
@@ -157,10 +231,8 @@ impl<'a> Checker<'a> {
                 Vec::new()
             };
         }
-        if let Some(k) = self.underlying_int_kind(&tys[0])
-            && k != IntKind::Int
-        {
-            let segs = split_int_intervals(k.min_value(), k.max_value(), matrix);
+        if let Some((lo, hi)) = self.int_domain_for_type(&tys[0], top_rule) {
+            let segs = split_int_intervals(lo, hi, matrix);
             let mut out = Vec::new();
             for (s, e) in segs {
                 if out.len() >= limit {
@@ -168,7 +240,7 @@ impl<'a> Checker<'a> {
                 }
                 let spec_matrix = specialize_matrix_int_range(matrix, s, e);
                 let sub_missing =
-                    self.find_missing_witnesses(&spec_matrix, &tys[1..], limit - out.len());
+                    self.find_missing_witnesses(&spec_matrix, &tys[1..], None, limit - out.len());
                 for mut rest in sub_missing {
                     rest.insert(0, PatWitness::IntRange(s, e));
                     out.push(rest);
@@ -179,7 +251,7 @@ impl<'a> Checker<'a> {
         let Some(all_ctors) = self.all_ctors_for_type(&tys[0]) else {
             let def_matrix = default_matrix(matrix);
             return self
-                .find_missing_witnesses(&def_matrix, &tys[1..], limit)
+                .find_missing_witnesses(&def_matrix, &tys[1..], None, limit)
                 .into_iter()
                 .map(|mut rest| {
                     rest.insert(0, PatWitness::Wild);
@@ -204,7 +276,7 @@ impl<'a> Checker<'a> {
                 let mut spec_tys = field_tys;
                 spec_tys.extend_from_slice(&tys[1..]);
                 let sub_missing =
-                    self.find_missing_witnesses(&spec_matrix, &spec_tys, limit - out.len());
+                    self.find_missing_witnesses(&spec_matrix, &spec_tys, None, limit - out.len());
                 for mut sub_row in sub_missing {
                     let tail = sub_row.split_off(arity);
                     let mut full = vec![PatWitness::Ctor(ctor, sub_row)];

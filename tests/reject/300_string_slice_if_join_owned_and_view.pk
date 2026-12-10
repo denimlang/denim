@@ -1,5 +1,4 @@
-// spec: TYP-05
-// error-line: 11
+// error-line: 10
 // error-contains: borrow
 fn bad(p: string, n: int, flag: bool) -> string {
     mut out := ""

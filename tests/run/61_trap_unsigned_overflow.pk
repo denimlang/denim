@@ -1,6 +1,5 @@
-// spec: CHK-01, TYP-02
-// trap: 61_trap_unsigned_overflow.pk:5
-// trap-contains: overflows 
+// trap: 61_trap_unsigned_overflow.pk:4
+// trap-contains: overflows
 fn add_u8(a: u8, b: u8) -> u8 {
     return a + b
 }

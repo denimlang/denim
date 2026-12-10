@@ -1,8 +1,0 @@
-// spec: STM-14
-// error-line: 5
-// error-contains: missing `101..=255`
-fn f(c: u8) -> int {
-    return switch c {
-        case 0..=100: 1
-    }
-}

@@ -80,7 +80,7 @@ fn main() {
 
 #[test]
 fn destination_widening_before_shift_and_wrapping_mix() {
-    // Direct examples from principles.md §6:
+    // Direct examples from principles.md:
     //   `self.hold |= input[pos] << count` (u8 widened to u32 before shift)
     //   `h = (h ^ b) * 16777619` (u8 mixed automatically into w32)
     let src = "\

@@ -1,5 +1,4 @@
-// spec: TYP-09, TYP-10
-// error-line: 7
+// error-line: 6
 // error-contains: a copy of an `Option` holding a view still borrows local `ys`
 fn f() -> Option[[]int] {
     ys := list(1, 2, 3)

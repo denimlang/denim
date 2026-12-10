@@ -7,7 +7,7 @@ use proto_syntax::ast::{
 
 use crate::diagnostic::SemaError;
 use crate::hir::{
-    HirCallArg, HirExpr, HirExprKind, HirRule, HirRuleKind, is_copy_type, is_view_type,
+    HirCallArg, HirExpr, HirExprKind, HirField, HirRule, HirRuleKind, is_copy_type, is_view_type,
 };
 use crate::types::{IntKind, StdIntrinsic, Type};
 
@@ -157,13 +157,13 @@ impl<'a> Checker<'a> {
     ) -> Option<HirExpr> {
         // Explicit checked/wrapping integer conversion: `u16(x)`, `w32(x)`, `int(x)`, ...
         if let Some(target_k) = IntKind::from_name(&ident.name) {
-            return Some(self.check_int_conversion(target_k, args, span, ctx));
+            return Some(self.check_int_conversion(target_k, args, span, ctx, true));
         }
 
         let is_local =
             ctx.lookup(&ident.name).is_some() || ctx.outer_locals.contains_key(&ident.name);
 
-        // Explicit conversion into a `type` / distinct / subset type (`Digit(x)`, `UserId(x)`, `TYP-19`).
+        // Explicit conversion into a `type` / distinct / subset type (`Digit(x)`, `UserId(x)`).
         if !is_local && let Some(td) = self.type_map.get(&ident.name).cloned() {
             let err_before = self.errors.len();
             let res = self.check_type_def_conversion(&ident.name, &td, args, span, ctx);
@@ -177,12 +177,13 @@ impl<'a> Checker<'a> {
             && let Some(target_ty) = self.lookup_distinct_cast_target(&ident.name)
         {
             let err_before = self.errors.len();
-            let res = self.check_distinct_repr_conversion(&ident.name, target_ty, args, span, ctx);
+            let res =
+                self.check_distinct_repr_conversion(&ident.name, target_ty, args, span, ctx, true);
             self.annotate_conversion_errors_if_hidden_builtin(err_before, &ident.name);
             return Some(res);
         }
 
-        // Built-in `list(...)` / `try_list(...)` (shadowable by a local variable, `TYP-10`, `TYP-25`).
+        // Built-in `list(...)` / `try_list(...)` (shadowable by a local variable).
         if !is_local && matches!(ident.name.as_str(), "list" | "try_list") {
             return Some(self.check_list_builtin_call(
                 &ident.name,
@@ -194,7 +195,7 @@ impl<'a> Checker<'a> {
             ));
         }
 
-        // Prelude constructors and built-in `panic` / `print` (shadowable by locals, `TYP-25`).
+        // Prelude constructors and built-in `panic` / `print` (shadowable by locals).
         match ident.name.as_str() {
             "Some" => return Some(self.check_prelude_some(args, span, expected, ctx)),
             "Ok" => return Some(self.check_prelude_ok(args, span, expected, ctx)),
@@ -230,6 +231,28 @@ impl<'a> Checker<'a> {
         }
 
         self.mark_call_args_used(args, ctx);
+        if let Some(cap) = crate::types::CapKind::from_name(&ident.name) {
+            let hint = if let [arg] = args {
+                let arg_src = self.slice(arg.value.span).trim();
+                format!(
+                    "use `with {} = {arg_src} {{ ... }}` to override this capability",
+                    cap.name()
+                )
+            } else {
+                format!(
+                    "use `with {} = <value> {{ ... }}` to override this capability",
+                    cap.name()
+                )
+            };
+            self.errors.push(
+                SemaError::new(
+                    format!("`{}` is a capability kind, not a function", cap.name()),
+                    ident.span,
+                )
+                .with_fix(hint),
+            );
+            return Some(hir_error(span));
+        }
         self.errors.push(
             SemaError::new(format!("unknown function `{}`", ident.name), ident.span).with_fix(
                 format!(
@@ -259,7 +282,9 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
         ctx: &mut FnContext,
+        allow_same_type_hint: bool,
     ) -> HirExpr {
+        let err_before = self.errors.len();
         if args.len() != 1 {
             self.mark_call_args_used(args, ctx);
             self.errors.push(
@@ -315,6 +340,13 @@ impl<'a> Checker<'a> {
 
         if from == target {
             if hir_arg.ty == Type::Int(target) {
+                if allow_same_type_hint
+                    && !matches!(hir_arg.ty, Type::Alias { .. })
+                    && self.checking_std_pkg.is_none()
+                    && self.errors.len() == err_before
+                {
+                    self.emit_same_type_conversion_hint(target.name(), &arg.value, span);
+                }
                 return hir_arg;
             }
             return HirExpr {
@@ -394,14 +426,14 @@ impl<'a> Checker<'a> {
                 return self
                     .check_subset_conversion(type_name, target, result_ty, rule, args, span, ctx);
             }
-            let mut conv = self.check_int_conversion(target, args, span, ctx);
+            let mut conv = self.check_int_conversion(target, args, span, ctx, false);
             if !conv.ty.is_error() {
                 conv.ty = result_ty;
                 conv.span = span;
             }
             return conv;
         }
-        self.check_distinct_repr_conversion(type_name, result_ty, args, span, ctx)
+        self.check_distinct_repr_conversion(type_name, result_ty, args, span, ctx, false)
     }
 
     pub(super) fn check_type_conv_expr(
@@ -417,7 +449,8 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         }
         let target_name = self.type_name(&target_ty);
-        self.check_distinct_repr_conversion(&target_name, target_ty, args, span, ctx)
+        let allow_hint = !matches!(target_ty, Type::Alias { .. } | Type::Distinct(_));
+        self.check_distinct_repr_conversion(&target_name, target_ty, args, span, ctx, allow_hint)
     }
 
     pub(super) fn check_generic_call_expr(
@@ -430,7 +463,7 @@ impl<'a> Checker<'a> {
         let is_local =
             ctx.lookup(&gc.callee.name).is_some() || ctx.outer_locals.contains_key(&gc.callee.name);
         if is_local {
-            // `TYP-25` / `EXP-16`: a local hides the built-in `list`/`try_list`; re-parse `list[i](x)` as index + call
+            // A local hides the built-in `list`/`try_list`; re-parse `list[i](x)` as index + call
             // only when `i` resolves to a value (not a type name like `u8`).
             if gc.type_args.len() == 1
                 && let TypeKind::Named(idx_ident) = &gc.type_args[0].kind
@@ -628,13 +661,7 @@ impl<'a> Checker<'a> {
                 &self.enum_defs,
                 &self.distinct_defs,
             );
-            if !is_copy
-                && arg.mode != ParamMode::Own
-                && matches!(
-                    elem_expr.kind,
-                    HirExprKind::Local(_) | HirExprKind::SelfRef | HirExprKind::Field { .. }
-                )
-            {
+            if !is_copy && arg.mode != ParamMode::Own && is_named_place_for_own(&elem_expr) {
                 let mut err = SemaError::new(
                     format!("`{name}` moves `{arg_text}`, so mark it `own` here"),
                     arg.span,
@@ -688,7 +715,9 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
         ctx: &mut FnContext,
+        allow_same_type_hint: bool,
     ) -> HirExpr {
+        let err_before = self.errors.len();
         if args.len() != 1 {
             self.mark_call_args_used(args, ctx);
             self.errors.push(
@@ -748,16 +777,29 @@ impl<'a> Checker<'a> {
             );
             return hir_error(span);
         }
+        if hir_arg.ty == target_ty {
+            if allow_same_type_hint
+                && !Self::is_hidden_builtin_callable(target_name)
+                && !matches!(hir_arg.ty, Type::Alias { .. } | Type::Distinct(_))
+                && !matches!(target_ty, Type::Alias { .. } | Type::Distinct(_))
+                && self.checking_std_pkg.is_none()
+                && self.errors.len() == err_before
+            {
+                self.emit_same_type_conversion_hint(target_name, &arg.value, span);
+            }
+            return HirExpr {
+                kind: HirExprKind::DistinctCast(Box::new(hir_arg)),
+                ty: target_ty,
+                span,
+            };
+        }
         if !is_copy_type(
             &hir_arg.ty,
             &self.struct_defs,
             &self.enum_defs,
             &self.distinct_defs,
         ) && arg.mode != ParamMode::Own
-            && matches!(
-                hir_arg.kind,
-                HirExprKind::Local(_) | HirExprKind::SelfRef | HirExprKind::Field { .. }
-            )
+            && is_named_place_for_own(&hir_arg)
         {
             let arg_text = self.slice(arg.value.span);
             self.errors.push(
@@ -773,6 +815,30 @@ impl<'a> Checker<'a> {
             ty: target_ty,
             span,
         }
+    }
+
+    fn emit_same_type_conversion_hint(&mut self, target_name: &str, arg_expr: &Expr, span: Span) {
+        let raw = self.slice(arg_expr.span).trim();
+        let single_line = !raw.is_empty() && !raw.contains(['\n', '\r']);
+        let msg = if single_line {
+            format!("`{raw}` already has type `{target_name}`")
+        } else {
+            format!("this value already has type `{target_name}`")
+        };
+        let mut diag = SemaError::hint(msg, span);
+        if single_line && !self.slice(span).contains(['\n', '\r']) {
+            let repl = if needs_parens_when_unwrapped(&arg_expr.kind) {
+                format!("({raw})")
+            } else {
+                raw.to_string()
+            };
+            diag = diag.with_safe_fix(
+                span,
+                repl,
+                format!("removed redundant `{target_name}(...)`"),
+            );
+        }
+        self.hints.push(diag);
     }
 
     fn try_check_string_to_u8_view_conv(
@@ -1025,7 +1091,7 @@ impl<'a> Checker<'a> {
                         self.mark_capture_mutated(&raw, ctx);
                     }
                 }
-                self.coerce_mut_arg_or_error(raw, &param.ty)
+                self.coerce_mut_arg_or_error(raw, &param.ty, Some(callee_name))
             } else {
                 self.check_call_arg_mode(callee_name, param, arg, &arg_text);
                 self.check_non_mut_call_arg_value(callee_name, param, arg, &arg_text, ctx)
@@ -1045,7 +1111,7 @@ impl<'a> Checker<'a> {
         hir_args
     }
 
-    /// `TYP-09` / `STM-14`: `mut x: Option[[]T]` — `None` cannot change, so no `mut` at call site;
+    /// `mut x: Option[[]T]`: `None` cannot change, so no `mut` at call site;
     /// `mut Some(xs)` checks that `xs` is a mutable place coercing to `[]T`.
     fn try_check_mut_opt_view_arg(
         &mut self,
@@ -1117,7 +1183,7 @@ impl<'a> Checker<'a> {
             {
                 self.errors.push(*err);
             }
-            let coerced_inner = self.coerce_mut_arg_or_error(inner_raw, inner_view_ty);
+            let coerced_inner = self.coerce_mut_arg_or_error(inner_raw, inner_view_ty, None);
             let wrapped = HirExpr {
                 kind: HirExprKind::OptionSome(Box::new(coerced_inner)),
                 ty: param.ty.clone(),
@@ -1226,7 +1292,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         let raw = self.check_expr(&arg.value, Some(&param.ty), ctx);
-        // `EXP-14` / `TYP-18`: named non-copy variables passed to `own` params require call-site `own`.
+        // Named non-copy variables passed to `own` params require call-site `own`.
         if param.mode == ParamMode::Own
             && !raw.ty.is_error()
             && !is_copy_type(
@@ -1235,7 +1301,7 @@ impl<'a> Checker<'a> {
                 &self.enum_defs,
                 &self.distinct_defs,
             )
-            && matches!(raw.kind, HirExprKind::Local(_) | HirExprKind::SelfRef)
+            && is_named_place_for_own(&raw)
             && arg.mode != ParamMode::Own
         {
             let mut err = SemaError::new(
@@ -1472,4 +1538,29 @@ fn extract_untyped_int_lit(expr: &Expr) -> Option<i128> {
         ExprKind::Group(inner) => extract_untyped_int_lit(inner),
         _ => None,
     }
+}
+
+fn is_named_place_for_own(expr: &HirExpr) -> bool {
+    match &expr.kind {
+        HirExprKind::Local(_) | HirExprKind::SelfRef => true,
+        HirExprKind::Field {
+            object,
+            field: HirField::StructField(_),
+        } => is_named_place_for_own(object),
+        _ => false,
+    }
+}
+
+fn needs_parens_when_unwrapped(kind: &ExprKind) -> bool {
+    matches!(
+        kind,
+        ExprKind::Binary { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Or { .. }
+            | ExprKind::If(_)
+            | ExprKind::Switch(_)
+            | ExprKind::Closure(_)
+            | ExprKind::Ref(_)
+            | ExprKind::Weak(_)
+    )
 }

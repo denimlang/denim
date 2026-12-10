@@ -1,5 +1,4 @@
-// spec: TYP-19, CNT-06
-// trap: 198_r10_trap_make_mut_early_try_exit.pk:26
+// trap: 198_r10_trap_make_mut_early_try_exit.pk:25
 // trap-contains: rule failed: lo <= hi
 use std.os
 
@@ -30,7 +29,7 @@ fn shift_then_maybe_fail(mut r: ref Range, d: int, fail: bool) -> Result[void, S
 }
 
 fn main() {
-    mut r := ref Range{ lo: 1, hi: 5 }
+    mut r := ref Range{lo: 1, hi: 5}
     // Shifting both fields succeeds at block end even though `lo <= hi` broke mid-block.
     _ := shift_then_maybe_fail(mut r, 10, false)
     // Early `?` exit while `lo > hi` must check `Range` rules and trap.

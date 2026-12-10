@@ -1,5 +1,4 @@
-// spec: TYP-12
-// error-line: 10
+// error-line: 9
 // error-contains: Purple
 enum Color {
     Red
