@@ -92,6 +92,8 @@ pub(super) fn approx_type_bytes(mir: &MirModule, ty: &MirType, depth: usize) -> 
             IntKind::I32 | IntKind::U32 | IntKind::W32 => 4,
             IntKind::I64 | IntKind::U64 | IntKind::W64 | IntKind::Int => 8,
         },
+        MirType::Float(proto_sema::FloatKind::F32) => 4,
+        MirType::Float(proto_sema::FloatKind::F64) => 8,
         MirType::Ptr(_)
         | MirType::Ref { .. }
         | MirType::Weak { .. }
@@ -122,6 +124,7 @@ pub(super) fn approx_type_bytes(mir: &MirModule, ty: &MirType, depth: usize) -> 
             }
         }
         MirType::Option(inner) => 8usize.saturating_add(approx_type_bytes(mir, inner, depth + 1)),
+        MirType::TypeParam { .. } => 8,
         MirType::Result { ok, err } => {
             let payload =
                 approx_type_bytes(mir, ok, depth + 1).max(approx_type_bytes(mir, err, depth + 1));
@@ -254,7 +257,7 @@ fn visit_stmt_for_disqualified(stmt: &MirStmt, bad: &mut HashSet<MirLocalId>) {
             mark_place_root(place, bad);
             visit_rvalue_for_disqualified(rvalue, bad);
         }
-        MirStmt::Call { dest, args, .. } => {
+        MirStmt::Call { dest, args, .. } | MirStmt::ConceptCall { dest, args, .. } => {
             if let Some(p) = dest {
                 mark_place_root(p, bad);
             }
@@ -354,6 +357,7 @@ fn visit_rvalue_for_disqualified(rv: &Rvalue, bad: &mut HashSet<MirLocalId>) {
             ..
         } => mark_place_root(place, bad),
         Rvalue::Use(_)
+        | Rvalue::ConstFloat { .. }
         | Rvalue::Unary { .. }
         | Rvalue::Binary { .. }
         | Rvalue::Widen { .. }

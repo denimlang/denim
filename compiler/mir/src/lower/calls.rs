@@ -106,6 +106,88 @@ impl FnBuilder<'_, '_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn lower_concept_method_call(
+        &mut self,
+        dest: Option<Place>,
+        receiver: &HirExpr,
+        concept: proto_sema::ConceptId,
+        method_idx: usize,
+        args: &[HirCallArg],
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        self.call_temp_loans.push(Vec::new());
+        let (recv_mode, param_modes) = self
+            .hir_mod
+            .concepts
+            .get(concept.0)
+            .and_then(|c| c.methods.get(method_idx))
+            .map_or_else(
+                || (ParamMode::Read, args.iter().map(|a| a.mode).collect()),
+                |m| {
+                    (
+                        m.receiver_mode,
+                        m.params
+                            .iter()
+                            .map(|(_, mode, _)| *mode)
+                            .collect::<Vec<_>>(),
+                    )
+                },
+            );
+        let raw_recv = match recv_mode {
+            ParamMode::Mut => Operand::AddrOf(self.lower_place(receiver, hir_fn)),
+            ParamMode::Own => self.lower_expr_move(receiver, hir_fn),
+            ParamMode::Read => self.lower_expr_operand(receiver, hir_fn),
+        };
+        let recv_op = if !self.terminated
+            && recv_mode != ParamMode::Mut
+            && args.iter().any(|a| expr_may_mutate(&a.value))
+        {
+            self.protect_read_operand_before_mut(raw_recv, receiver.span)
+        } else {
+            raw_recv
+        };
+        let mut arg_spans = Vec::with_capacity(args.len() + 1);
+        arg_spans.push(receiver.span);
+        arg_spans.extend(args.iter().map(|a| a.span));
+        let mut arg_modes = Vec::with_capacity(args.len() + 1);
+        arg_modes.push(recv_mode);
+        arg_modes.extend(param_modes.iter().copied());
+        let mut lowered_args = Vec::with_capacity(args.len() + 1);
+        lowered_args.push(recv_op);
+        lowered_args.extend(self.lower_indirect_call_args(&param_modes, args, hir_fn));
+        let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
+        if !self.terminated {
+            for op in &lowered_args {
+                self.emit_dirty_struct_checks_for_operand(op, span, hir_fn);
+            }
+        }
+        if !self.terminated {
+            self.emit(MirStmt::ConceptCall {
+                dest,
+                args: lowered_args.clone(),
+                arg_spans,
+                arg_modes,
+                span,
+                line: self.current_line,
+            });
+            for op in &lowered_args {
+                if let Operand::AddrOf(p) = op {
+                    self.mark_place_write_for_structs(p, span, hir_fn);
+                }
+            }
+            for loan_id in temp_loans.into_iter().rev() {
+                self.emit(MirStmt::LoanEnd(loan_id));
+                self.release_active_mut_loan(loan_id);
+            }
+        } else {
+            for loan_id in temp_loans {
+                self.release_active_mut_loan(loan_id);
+            }
+        }
+    }
+
     pub(super) fn lower_user_method_stmt(
         &mut self,
         receiver: &HirExpr,
@@ -113,6 +195,7 @@ impl FnBuilder<'_, '_> {
         args: &[HirCallArg],
         span: Span,
         hir_fn: &HirFn,
+        suppress_req_idx: bool,
     ) {
         self.call_temp_loans.push(Vec::new());
         let raw_recv = self.lower_method_receiver(fid, receiver, hir_fn);
@@ -142,6 +225,10 @@ impl FnBuilder<'_, '_> {
             }
         }
         if !self.terminated {
+            let prev = self.suppress_template_check_idx;
+            if suppress_req_idx {
+                self.suppress_template_check_idx = true;
+            }
             self.emit_call_site_requirements(
                 fid,
                 Some(&lowered_args[0]),
@@ -150,6 +237,7 @@ impl FnBuilder<'_, '_> {
                 span,
                 hir_fn,
             );
+            self.suppress_template_check_idx = prev;
         }
         if !self.terminated {
             self.emit(MirStmt::Call {
@@ -172,6 +260,7 @@ impl FnBuilder<'_, '_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn lower_user_method_expr(
         &mut self,
         dest: Place,
@@ -180,6 +269,7 @@ impl FnBuilder<'_, '_> {
         args: &[HirCallArg],
         span: Span,
         hir_fn: &HirFn,
+        suppress_req_idx: bool,
     ) {
         self.call_temp_loans.push(Vec::new());
         let raw_recv = self.lower_method_receiver(fid, receiver, hir_fn);
@@ -223,6 +313,10 @@ impl FnBuilder<'_, '_> {
             }
             return;
         }
+        let prev = self.suppress_template_check_idx;
+        if suppress_req_idx {
+            self.suppress_template_check_idx = true;
+        }
         self.emit_call_site_requirements(
             fid,
             Some(&lowered_args[0]),
@@ -231,6 +325,7 @@ impl FnBuilder<'_, '_> {
             span,
             hir_fn,
         );
+        self.suppress_template_check_idx = prev;
         if self.terminated {
             for loan_id in temp_loans {
                 self.release_active_mut_loan(loan_id);
@@ -380,9 +475,11 @@ impl FnBuilder<'_, '_> {
             match part {
                 HirStringPart::Literal(s) => out.push(MirPrintPart::Literal(s.clone())),
                 HirStringPart::Expr { expr: e, .. } | HirStringPart::DebugExpr { expr: e, .. } => {
-                    let (debug_label, spec) = match part {
-                        HirStringPart::DebugExpr { text, .. } => (Some(text.clone()), None),
-                        HirStringPart::Expr { spec, .. } => (None, *spec),
+                    let (debug_label, spec, format_fn) = match part {
+                        HirStringPart::DebugExpr { text, .. } => (Some(text.clone()), None, None),
+                        HirStringPart::Expr {
+                            spec, format_fn, ..
+                        } => (None, *spec, *format_fn),
                         HirStringPart::Literal(_) => unreachable!(),
                     };
                     let ty = self.lower_ty(&e.ty);
@@ -405,6 +502,7 @@ impl FnBuilder<'_, '_> {
                         ty,
                         debug_label,
                         spec,
+                        format_fn,
                     });
                 }
             }
@@ -487,6 +585,28 @@ impl FnBuilder<'_, '_> {
                         builder: Operand::AddrOf(b_place),
                         fallible,
                         ret_ty,
+                    },
+                    parts: mir_parts,
+                },
+            );
+        }
+    }
+
+    pub(super) fn lower_fmt_writer_write_fmt(
+        &mut self,
+        receiver: &HirExpr,
+        parts: &[HirStringPart],
+        dest: Place,
+        hir_fn: &HirFn,
+    ) {
+        let w_place = self.lower_place(receiver, hir_fn);
+        let mir_parts = self.lower_fmt_parts(parts, hir_fn);
+        if !self.terminated {
+            self.emit_assign(
+                dest,
+                crate::ir::Rvalue::Format {
+                    kind: crate::ir::FormatKind::FmtWriter {
+                        writer: Operand::AddrOf(w_place),
                     },
                     parts: mir_parts,
                 },

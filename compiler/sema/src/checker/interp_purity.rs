@@ -35,7 +35,8 @@ impl<'a> Checker<'a> {
                     | HirExprKind::Print { parts, .. }
                     | HirExprKind::Panic { parts }
                     | HirExprKind::StreamWriteFmt { parts, .. }
-                    | HirExprKind::BuilderWriteFmt { parts, .. } => parts.as_slice(),
+                    | HirExprKind::BuilderWriteFmt { parts, .. }
+                    | HirExprKind::FmtWriterWriteFmt { parts, .. } => parts.as_slice(),
                     _ => return,
                 };
                 if span_inside_any(expr.span, &checked_spans) {
@@ -202,6 +203,7 @@ fn is_cap_acting_intrinsic(kind: StdIntrinsic) -> bool {
             | StdIntrinsic::FsDirClose
             | StdIntrinsic::ProcRun
             | StdIntrinsic::OsExit
+            | StdIntrinsic::OsCwd
             | StdIntrinsic::OsVar
             | StdIntrinsic::OsVars
             | StdIntrinsic::StreamWrite

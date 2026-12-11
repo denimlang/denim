@@ -23,13 +23,13 @@ fn check_alloc_free_views(s: string) -> Result[int, utf8.Error] {
         bad := [u8(0xFF), u8(0xFE)]
         raw_bad := bad.raw_str()
         assert(raw_bad.len == 2)
-        return Ok(b.len + s_arr.len + raw_bad.len)
+        return (b.len + s_arr.len + raw_bad.len)
     }
 }
 
 fn check_inferred_err(b: []u8) -> Result[string, _] {
     s := b.utf8()?
-    return Ok(s)
+    return s
 }
 
 fn expect_invalid_at(b: []u8, expected_offset: int) {
@@ -110,5 +110,5 @@ fn main() -> Result[void, _] {
     assert(buf[0..3].utf8()? == "xyz")
 
     print("ok")
-    return Ok()
+    return
 }

@@ -9,10 +9,11 @@ use proto_syntax::ast::{
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirIfExpr, HirIfExprBranch, HirStringPart, is_view_type};
-use crate::types::{FnParamType, IntKind, Type};
+use crate::types::{FloatKind, FnParamType, IntKind, Type};
 
 use super::Checker;
 use super::context::FnContext;
+use super::lift::{ArmErrorFlags, peel_for_none, peel_lift_target};
 use super::types::{contains_capability, is_builtin_type_name};
 
 impl<'a> Checker<'a> {
@@ -22,8 +23,12 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
+        if !matches!(&expr.kind, ExprKind::Call { .. } | ExprKind::Group(_)) {
+            ctx.needs_own_on_unwrap = false;
+        }
         match &expr.kind {
             ExprKind::IntLit(v) => self.check_int_lit(*v, false, expr.span, expected),
+            ExprKind::FloatLit(raw) => self.check_float_lit(raw, false, expr.span, expected),
             ExprKind::BoolLit(b) => HirExpr {
                 kind: HirExprKind::BoolLit(*b),
                 ty: Type::Bool,
@@ -60,8 +65,9 @@ impl<'a> Checker<'a> {
             ExprKind::MethodCall {
                 receiver,
                 method,
+                type_args,
                 args,
-            } => self.check_method_call(receiver, method, args, expr.span, ctx),
+            } => self.check_method_call(receiver, method, type_args, args, expr.span, ctx),
             ExprKind::Field { object, field } => {
                 self.check_field_expr(object, field, expr.span, ctx)
             }
@@ -74,6 +80,15 @@ impl<'a> Checker<'a> {
             }
             ExprKind::TypeConv(tc) => self.check_type_conv_expr(&tc.ty, &tc.args, expr.span, ctx),
             ExprKind::GenericCall(gc) => self.check_generic_call_expr(gc, expr.span, expected, ctx),
+            ExprKind::GenericTypeRef(_) => {
+                self.errors.push(
+                    SemaError::new("type expression cannot be used as a value", expr.span)
+                        .with_fix(
+                            "construct a value with `{...}` or call a method with `.name(...)`",
+                        ),
+                );
+                hir_error(expr.span)
+            }
             ExprKind::If(ie) => self.check_if_expr(ie, expected, ctx),
             ExprKind::Switch(sw) => {
                 let hir_sw = self.check_switch(sw, expected, true, ctx);
@@ -178,38 +193,26 @@ impl<'a> Checker<'a> {
                 StringPart::Expr { expr: inner, spec } => {
                     self.interp_part_spans.insert(inner.span);
                     let hir_e = self.check_expr(inner, None, ctx);
-                    let repr = self.peel_distinct(&hir_e.ty);
-                    let is_err_or_never = repr.is_error() || repr.is_never();
-                    let is_int = matches!(repr, Type::Int(_));
-                    let is_string = matches!(repr, Type::String);
-                    let can_plain_fmt =
-                        is_err_or_never || repr.is_printable() || matches!(repr, Type::Enum(_));
-                    if !can_plain_fmt {
-                        let ty_name = self.type_name(&hir_e.ty);
-                        if hir_e.ty == Type::Void {
-                            self.errors.push(
-                                SemaError::new("cannot format `void` inside a string", inner.span)
-                                    .with_fix("interpolate a value instead of a `void` expression"),
-                            );
-                        } else {
-                            let expr_text = self.slice(inner.span).trim().to_string();
-                            let mut err = SemaError::new(
-                                format!("cannot format `{ty_name}` inside a string"),
+                    let mut format_fn = None;
+                    if let Some(ff) = self.check_plain_fmt_expr(&hir_e, None) {
+                        format_fn = ff;
+                        if let Some(spec) = *spec {
+                            let repr = self.peel_distinct(&hir_e.ty);
+                            let is_custom_or_tp = format_fn.is_some()
+                                || matches!(hir_e.ty.peel_alias(), Type::TypeParam { .. });
+                            self.check_format_spec(
                                 inner.span,
+                                !is_custom_or_tp && matches!(repr, Type::Int(_)),
+                                !is_custom_or_tp && matches!(repr, Type::Float(_)),
+                                is_custom_or_tp || matches!(repr, Type::String),
+                                spec,
                             );
-                            err = if expr_text.contains('\n') {
-                                err.with_hint(format!("use debug form `{{{expr_text}=}}`"))
-                            } else {
-                                err.with_code_fix(inner.span, format!("{expr_text}="))
-                            };
-                            self.errors.push(err);
                         }
-                    } else if !is_err_or_never && let Some(spec) = *spec {
-                        self.check_format_spec(inner.span, is_int, is_string, spec);
                     }
                     hir_parts.push(HirStringPart::Expr {
                         expr: hir_e,
                         spec: *spec,
+                        format_fn,
                     });
                 }
                 StringPart::DebugExpr { expr: inner, text } => {
@@ -235,31 +238,111 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Checks whether `hir_e` can be formatted with plain `{x}` (when `call_name` is `None`)
+    /// or passed directly to `print`/`eprint` (when `call_name` is `Some(name)`).
+    /// Emits the format error and debug-form fix on failure and returns `false`.
+    pub(super) fn check_plain_fmt_expr(
+        &mut self,
+        hir_e: &HirExpr,
+        call_name: Option<&str>,
+    ) -> Option<Option<crate::types::FnId>> {
+        if let Some(fid) = self.find_user_format_fn(&hir_e.ty) {
+            self.concept_used_fns.insert(fid);
+            return Some(Some(fid));
+        }
+        if let Type::TypeParam { id, .. } = hir_e.ty.peel_alias() {
+            if self.type_param_has_format_bound(*id) {
+                return Some(None);
+            }
+        } else {
+            let repr = self.peel_distinct(&hir_e.ty);
+            if repr.is_error()
+                || repr.is_never()
+                || repr.is_printable()
+                || matches!(repr, Type::Enum(_))
+            {
+                return Some(None);
+            }
+        }
+        let in_interp = call_name.is_none();
+        let where_desc = match call_name {
+            Some(name) => format!("in `{name}`"),
+            None => "inside a string".to_string(),
+        };
+        let ty_name = self.type_name(&hir_e.ty);
+        if hir_e.ty == Type::Void {
+            let fix = if in_interp {
+                "interpolate a value instead of a `void` expression"
+            } else {
+                "pass a value instead of a `void` expression"
+            };
+            self.errors.push(
+                SemaError::new(format!("cannot format `void` {where_desc}"), hir_e.span)
+                    .with_fix(fix),
+            );
+            return None;
+        }
+        let expr_text = self.slice(hir_e.span).trim().to_string();
+        let mut err = SemaError::new(
+            format!("cannot format `{ty_name}` {where_desc}"),
+            hir_e.span,
+        );
+        err = if expr_text.contains('\n') {
+            let hint_form = if in_interp {
+                format!("{{{expr_text}=}}")
+            } else {
+                format!("\"{{{expr_text}=}}\"")
+            };
+            err.with_hint(format!("use debug form `{hint_form}`"))
+        } else {
+            let repl = if in_interp {
+                format!("{expr_text}=")
+            } else {
+                format!("\"{{{expr_text}=}}\"")
+            };
+            err.with_code_fix(hir_e.span, repl)
+        };
+        self.errors.push(err);
+        None
+    }
+
     fn check_format_spec(
         &mut self,
         expr_span: Span,
         is_int: bool,
+        is_float: bool,
         is_string: bool,
         spec: proto_syntax::ast::FormatSpec,
     ) {
         if let Some(prec) = spec.precision {
-            let err = if is_string {
-                let expr_text = self.slice(expr_span).trim();
-                let sliced = if expr_text.contains(char::is_whitespace) {
-                    format!("({expr_text})[..{prec}]")
+            if !is_float {
+                let err = if is_string {
+                    let expr_text = self.slice(expr_span).trim();
+                    let sliced = if expr_text.contains(char::is_whitespace) {
+                        format!("({expr_text})[..{prec}]")
+                    } else {
+                        format!("{expr_text}[..{prec}]")
+                    };
+                    SemaError::new("precision needs a float", spec.span)
+                        .with_code_fix(Span::new(expr_span.start, spec.span.end), sliced)
                 } else {
-                    format!("{expr_text}[..{prec}]")
+                    SemaError::new("precision needs a float", spec.span)
+                        .with_code_fix(spec.span, spec.render_filtered(true, false, true))
                 };
-                SemaError::new("precision needs a float", spec.span)
-                    .with_code_fix(Span::new(expr_span.start, spec.span.end), sliced)
-            } else {
-                SemaError::new("precision needs a float", spec.span)
-                    .with_code_fix(spec.span, spec.render_filtered(true, false, true))
-            };
-            self.errors.push(err);
-            return;
+                self.errors.push(err);
+                return;
+            }
+            if prec > 20 {
+                let mut clamped = spec;
+                clamped.precision = Some(20);
+                self.errors.push(
+                    SemaError::new("float precision must be between 0 and 20", spec.span)
+                        .with_code_fix(spec.span, clamped.render_filtered(true, true, true)),
+                );
+                return;
+            }
         }
-        if spec.zero_pad && !is_int {
+        if spec.zero_pad && !(is_int || is_float) {
             self.errors.push(
                 SemaError::new("zero padding needs a number", spec.span)
                     .with_code_fix(spec.span, spec.render_filtered(false, true, true)),
@@ -310,9 +393,16 @@ impl<'a> Checker<'a> {
         {
             return self.check_int_lit(mag, true, span, expected);
         }
+        if op == UnaryOp::Neg
+            && let ExprKind::FloatLit(raw) = &inner.kind
+        {
+            return self.check_float_lit(raw, true, span, expected);
+        }
 
         let hir_inner = match op {
-            UnaryOp::Neg | UnaryOp::BitNot => self.check_expr(inner, expected, ctx),
+            UnaryOp::Neg | UnaryOp::BitNot => {
+                self.check_expr(inner, expected.map(peel_lift_target), ctx)
+            }
             UnaryOp::Not => self.check_expr(inner, Some(&Type::Bool), ctx),
         };
 
@@ -358,6 +448,19 @@ impl<'a> Checker<'a> {
                 }
             }
             UnaryOp::BitNot => {
+                if let Type::TypeParam { id, .. } = hir_inner.ty.peel_alias()
+                    && self.type_param_bound(*id) == Some(crate::types::ConceptBound::Int)
+                {
+                    let res_ty = hir_inner.ty.clone();
+                    return HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: UnaryOp::BitNot,
+                            expr: Box::new(hir_inner),
+                        },
+                        ty: res_ty,
+                        span,
+                    };
+                }
                 if let Some(k) = self.underlying_int_kind(&hir_inner.ty) {
                     let res_ty = if self.distinct_id_of(&hir_inner.ty).is_some() {
                         hir_inner.ty.clone()
@@ -391,6 +494,21 @@ impl<'a> Checker<'a> {
     }
 
     fn check_unary_neg(&mut self, hir_inner: HirExpr, inner_span: Span, span: Span) -> HirExpr {
+        if let Some(fk) = self.peel_distinct(&hir_inner.ty).as_float() {
+            let res_ty = if self.distinct_id_of(&hir_inner.ty).is_some() {
+                hir_inner.ty.clone()
+            } else {
+                Type::Float(fk)
+            };
+            return HirExpr {
+                ty: res_ty,
+                kind: HirExprKind::Unary {
+                    op: UnaryOp::Neg,
+                    expr: Box::new(hir_inner),
+                },
+                span,
+            };
+        }
         match self.underlying_int_kind(&hir_inner.ty) {
             Some(k) if k.is_signed() => {
                 if let Some(v) = self.eval_hir_const_int(&hir_inner)
@@ -441,7 +559,7 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        let exp_inner = match expected.map(Type::peel_alias) {
+        let exp_inner = match expected.map(|t| peel_lift_target(t).peel_alias()) {
             Some(Type::Ref(t)) => Some(t.as_ref()),
             _ => None,
         };
@@ -502,7 +620,7 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        let exp_ref = match expected.map(Type::peel_alias) {
+        let exp_ref = match expected.map(|t| peel_lift_target(t).peel_alias()) {
             Some(Type::Weak(t)) => Some(Type::Ref(t.clone())),
             _ => None,
         };
@@ -529,6 +647,43 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_int_param_lit(
+        &mut self,
+        mag: u128,
+        negative: bool,
+        span: Span,
+        tp_ty: &Type,
+        name: &str,
+    ) -> HirExpr {
+        if negative {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "negative number `-{mag}` cannot be `{name}` (`Int` includes unsigned types)"
+                    ),
+                    span,
+                )
+                .with_fix("use a non-negative literal or a signed integer type"),
+            );
+            return hir_error(span);
+        }
+        if !IntKind::I8.fits_non_negative(mag) {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{mag}` does not fit every `Int` type (`i8` holds -128..=127)"),
+                    span,
+                )
+                .with_fix("use a literal in `0..=127` or convert explicitly"),
+            );
+            return hir_error(span);
+        }
+        HirExpr {
+            kind: HirExprKind::IntLit(i128::try_from(mag).unwrap_or(0)),
+            ty: tp_ty.clone(),
+            span,
+        }
+    }
+
     fn check_int_lit(
         &mut self,
         mag: u128,
@@ -536,6 +691,12 @@ impl<'a> Checker<'a> {
         span: Span,
         expected: Option<&Type>,
     ) -> HirExpr {
+        let expected = expected.map(peel_lift_target);
+        if let Some(tp_ty @ Type::TypeParam { id, name, .. }) = expected.map(Type::peel_alias)
+            && self.type_param_bound(*id) == Some(crate::types::ConceptBound::Int)
+        {
+            return self.check_int_param_lit(mag, negative, span, tp_ty, name);
+        }
         let distinct_id = expected.and_then(|t| self.distinct_id_of(t));
         let (target, res_ty, target_label) = match distinct_id {
             Some(did) => match self.distinct_defs[did.0].repr_ty.as_int() {
@@ -626,6 +787,57 @@ impl<'a> Checker<'a> {
 
         HirExpr {
             kind: HirExprKind::IntLit(val),
+            ty: res_ty,
+            span,
+        }
+    }
+
+    fn check_float_lit(
+        &mut self,
+        raw: &str,
+        neg: bool,
+        span: Span,
+        expected: Option<&Type>,
+    ) -> HirExpr {
+        let expected = expected.map(peel_lift_target);
+        let (kind, res_ty) = match expected {
+            Some(ty) if ty.as_float().is_some() => {
+                let k = ty.as_float().unwrap();
+                (k, Type::Float(k))
+            }
+            Some(ty) if self.distinct_id_of(ty).is_some() => {
+                if let Some(k) = self.peel_distinct(ty).as_float() {
+                    (k, ty.clone())
+                } else {
+                    (FloatKind::F64, Type::Float(FloatKind::F64))
+                }
+            }
+            _ => (FloatKind::F64, Type::Float(FloatKind::F64)),
+        };
+
+        let Some(bits) = kind.parse_literal(raw, neg) else {
+            let shown = if neg {
+                format!("-{raw}")
+            } else {
+                raw.to_string()
+            };
+            let fix = if kind == FloatKind::F32 {
+                "use a smaller value, `f64`, or `f32.INF`"
+            } else {
+                "use a smaller value or `f64.INF`"
+            };
+            self.errors.push(
+                SemaError::new(
+                    format!("float literal `{shown}` overflows `{}`", kind.name()),
+                    span,
+                )
+                .with_fix(fix),
+            );
+            return hir_error(span);
+        };
+
+        HirExpr {
+            kind: HirExprKind::FloatLit { bits, kind },
             ty: res_ty,
             span,
         }
@@ -722,10 +934,10 @@ impl<'a> Checker<'a> {
             };
         }
         if ident.name == "None" && self.hidden_builtin_type_decl("None").is_none() {
-            if let Some(Type::Option(inner)) = expected.map(Type::peel_alias) {
+            if let Some(opt_ty) = expected.and_then(peel_for_none) {
                 return HirExpr {
                     kind: HirExprKind::OptionNone,
-                    ty: Type::Option(inner.clone()),
+                    ty: opt_ty.clone(),
                     span: ident.span,
                 };
             }
@@ -875,64 +1087,108 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        let mut inferred_ty: Option<Type> = expected.cloned();
-        let mut had_error = false;
-        let mut hir_branches = Vec::with_capacity(ie.branches.len());
-
-        for br in &ie.branches {
-            let cond = self.check_bool_condition(&br.cond, "if", ctx);
-            let raw_val = self.check_expr(&br.value, inferred_ty.as_ref(), ctx);
-            let value = if raw_val.ty.is_error() {
-                had_error = true;
-                raw_val
-            } else if raw_val.ty.is_never() {
-                raw_val
-            } else if let Some(target) = &inferred_ty {
-                if target.is_error() {
-                    raw_val
-                } else {
-                    self.coerce_or_error(raw_val, target)
-                }
-            } else {
-                inferred_ty = Some(raw_val.ty.clone());
-                raw_val
-            };
-            hir_branches.push(HirIfExprBranch {
-                cond,
-                value,
-                span: br.span,
-            });
+        if let Some(target) = expected {
+            return self.check_if_expr_with_expected(ie, target, ctx);
         }
 
-        let raw_else = self.check_expr(&ie.else_expr, inferred_ty.as_ref(), ctx);
-        let else_expr = if raw_else.ty.is_error() {
-            had_error = true;
-            raw_else
-        } else if raw_else.ty.is_never() {
-            raw_else
-        } else if let Some(target) = &inferred_ty {
-            if target.is_error() {
-                raw_else
+        let mut hint: Option<Type> = None;
+        let mut heads = Vec::with_capacity(ie.branches.len());
+        let mut pending = Vec::with_capacity(ie.branches.len() + 1);
+        for br in &ie.branches {
+            if let Some(bind) = &br.bind {
+                let (cond, inner_ty) = self.check_opt_bind_expr(&br.cond, "if", bind, ctx);
+                ctx.push_scope();
+                let lid = self.declare_opt_bind_local(bind, &cond, inner_ty, br.span, ctx);
+                let arm = self.check_joinable_arm(&br.value, &mut hint, ctx);
+                ctx.pop_scope();
+                heads.push((Some(lid), cond, br.span));
+                pending.push(arm);
             } else {
-                self.coerce_or_error(raw_else, target)
+                let cond = self.check_bool_condition(&br.cond, "if", ctx);
+                let arm = self.check_joinable_arm(&br.value, &mut hint, ctx);
+                heads.push((None, cond, br.span));
+                pending.push(arm);
             }
-        } else {
-            inferred_ty = Some(raw_else.ty.clone());
-            raw_else
-        };
+        }
+        pending.push(self.check_joinable_arm(&ie.else_expr, &mut hint, ctx));
 
-        let result_ty = match inferred_ty {
+        let joined = self.join_pending_arms(&pending);
+        let mut flags = ArmErrorFlags::default();
+        let mut finalized: Vec<HirExpr> = pending
+            .into_iter()
+            .map(|arm| self.finalize_pending_arm(arm, joined.as_ref(), &mut flags))
+            .collect();
+        let else_expr = finalized.pop().unwrap_or_else(|| hir_error(ie.span));
+        let had_error = else_expr.ty.is_error() || finalized.iter().any(|e| e.ty.is_error());
+        let hir_branches = heads
+            .into_iter()
+            .zip(finalized)
+            .map(|((binding, cond, span), value)| HirIfExprBranch {
+                binding,
+                cond,
+                value,
+                span,
+            })
+            .collect();
+        let result_ty = match joined {
             Some(t) => t,
             None if had_error => Type::Error,
             None => Type::Never,
         };
-
         HirExpr {
             kind: HirExprKind::If(Box::new(HirIfExpr {
                 branches: hir_branches,
                 else_expr,
             })),
             ty: result_ty,
+            span: ie.span,
+        }
+    }
+
+    fn check_if_expr_with_expected(
+        &mut self,
+        ie: &IfExpr,
+        target: &Type,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let mut hir_branches = Vec::with_capacity(ie.branches.len());
+        for br in &ie.branches {
+            let (binding, cond, raw_val) = if let Some(bind) = &br.bind {
+                let (cond, inner_ty) = self.check_opt_bind_expr(&br.cond, "if", bind, ctx);
+                ctx.push_scope();
+                let lid = self.declare_opt_bind_local(bind, &cond, inner_ty, br.span, ctx);
+                let val = self.check_expr(&br.value, Some(target), ctx);
+                ctx.pop_scope();
+                (Some(lid), cond, val)
+            } else {
+                let cond = self.check_bool_condition(&br.cond, "if", ctx);
+                let val = self.check_expr(&br.value, Some(target), ctx);
+                (None, cond, val)
+            };
+            let value = if raw_val.ty.is_error() || raw_val.ty.is_never() || target.is_error() {
+                raw_val
+            } else {
+                self.coerce_or_error(raw_val, target)
+            };
+            hir_branches.push(HirIfExprBranch {
+                binding,
+                cond,
+                value,
+                span: br.span,
+            });
+        }
+        let raw_else = self.check_expr(&ie.else_expr, Some(target), ctx);
+        let else_expr = if raw_else.ty.is_error() || raw_else.ty.is_never() || target.is_error() {
+            raw_else
+        } else {
+            self.coerce_or_error(raw_else, target)
+        };
+        HirExpr {
+            kind: HirExprKind::If(Box::new(HirIfExpr {
+                branches: hir_branches,
+                else_expr,
+            })),
+            ty: target.clone(),
             span: ie.span,
         }
     }
@@ -968,6 +1224,18 @@ pub(super) fn wrap_widen(expr: HirExpr, from: IntKind, to: IntKind) -> HirExpr {
         },
         ty: Type::Int(to),
         span,
+    }
+}
+
+pub(super) fn is_untyped_float_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::FloatLit(_) => true,
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => matches!(inner.kind, ExprKind::FloatLit(_)),
+        ExprKind::Group(inner) => is_untyped_float_expr(inner),
+        _ => false,
     }
 }
 

@@ -367,6 +367,7 @@ pub(super) fn disjoint_ranges_check(
         proved: false,
         certified: false,
         check_id: 0,
+        template_check_idx: None,
     }
 }
 

@@ -16,7 +16,7 @@ fn maybe_fail(fail: bool) -> Result[void, StepErr] {
     if fail {
         return Err(StepErr.Fail)
     }
-    return Ok()
+    return
 }
 
 fn shift_then_maybe_fail(mut r: ref Range, d: int, fail: bool) -> Result[void, StepErr] {
@@ -25,7 +25,7 @@ fn shift_then_maybe_fail(mut r: ref Range, d: int, fail: bool) -> Result[void, S
         maybe_fail(fail)?
         s.hi += d
     }
-    return Ok()
+    return
 }
 
 fn main() {

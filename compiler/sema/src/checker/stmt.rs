@@ -2,8 +2,8 @@
 
 use proto_syntax::Span;
 use proto_syntax::ast::{
-    AssignOp, Block, Expr, ExprKind, ForKind, ForStmt, Ident, IfExpr, IfStmt, Stmt, StmtKind,
-    WithContextStmt, WithStmt,
+    AssignOp, Block, Expr, ExprKind, ForKind, ForStmt, Ident, IfBind, IfExpr, IfStmt, Stmt,
+    StmtKind, WithContextStmt, WithStmt,
 };
 
 use crate::diagnostic::SemaError;
@@ -13,6 +13,7 @@ use crate::types::{CapKind, Type, TypeOwner};
 use super::Checker;
 use super::context::{FnContext, LocalOrigin};
 use super::expr::{hir_error, is_untyped_int_expr, needs_expected_type_hint};
+use super::lift::is_result_void;
 
 impl<'a> Checker<'a> {
     pub(super) fn check_fn_body_block(&mut self, block: &Block, ctx: &mut FnContext) -> HirBlock {
@@ -253,6 +254,42 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_float_compound_assign(
+        &mut self,
+        op_span: Span,
+        target_ty: &Type,
+        op: AssignOp,
+        value: &Expr,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if op == AssignOp::RemAssign {
+            self.errors.push(
+                SemaError::new("modulo `%=` is not supported on floats", op_span)
+                    .with_fix("compute `a = a - (a / b).trunc() * b` instead"),
+            );
+            self.check_expr(value, None, ctx)
+        } else if matches!(
+            op,
+            AssignOp::BitAndAssign | AssignOp::BitOrAssign | AssignOp::BitXorAssign
+        ) {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`{}` only works on integers, got `{}`",
+                        op.as_str(),
+                        self.type_name(target_ty)
+                    ),
+                    op_span,
+                )
+                .with_fix("use `.to_bits()` for bitwise operations on floats"),
+            );
+            self.check_expr(value, None, ctx)
+        } else {
+            let v = self.check_expr(value, Some(target_ty), ctx);
+            self.coerce_or_error(v, target_ty)
+        }
+    }
+
     fn check_assign_rhs(
         &mut self,
         op_span: Span,
@@ -318,7 +355,9 @@ impl<'a> Checker<'a> {
             | AssignOp::BitAndAssign
             | AssignOp::BitOrAssign
             | AssignOp::BitXorAssign => {
-                if !target_ty.is_error() && self.underlying_int_kind(target_ty).is_none() {
+                if !target_ty.is_error() && self.peel_distinct(target_ty).is_float() {
+                    self.check_float_compound_assign(op_span, target_ty, op, value, ctx)
+                } else if !target_ty.is_error() && self.underlying_int_kind(target_ty).is_none() {
                     let mut err = SemaError::new(
                         format!(
                             "`{}` only works on integers, got `{}`",
@@ -508,6 +547,7 @@ impl<'a> Checker<'a> {
             receiver,
             method,
             args,
+            ..
         } = &val_expr.kind
             && method.name == "alloc"
             && args.is_empty()
@@ -594,6 +634,11 @@ impl<'a> Checker<'a> {
         let expected_ret = ctx.return_type.clone();
         match (opt_expr, &expected_ret) {
             (None, Type::Void | Type::Error) => HirStmtKind::Return(None),
+            (None, ty) if is_result_void(ty) => HirStmtKind::Return(Some(HirExpr {
+                kind: HirExprKind::ResultOk(None),
+                ty: expected_ret,
+                span: stmt_span,
+            })),
             (None, Type::Never) => {
                 self.errors.push(
                     SemaError::new("a function returning `never` cannot return", stmt_span)
@@ -633,13 +678,56 @@ impl<'a> Checker<'a> {
                 }
                 HirStmtKind::Return(Some(hir_e))
             }
-            (Some(expr), _) => {
-                let hir_e = self.check_expr(expr, Some(&expected_ret), ctx);
-                let hir_e = self.try_lift_result_for_inferred_return(hir_e, &expected_ret);
-                let coerced = self.coerce_or_error(hir_e, &expected_ret);
-                HirStmtKind::Return(Some(coerced))
-            }
+            (Some(expr), _) => self.check_return_value_expr(expr, stmt_span, &expected_ret, ctx),
         }
+    }
+
+    fn check_return_value_expr(
+        &mut self,
+        expr: &Expr,
+        stmt_span: Span,
+        expected_ret: &Type,
+        ctx: &mut FnContext,
+    ) -> HirStmtKind {
+        let hir_e = self.check_expr(expr, Some(expected_ret), ctx);
+        if is_result_void(expected_ret)
+            && matches!(hir_e.kind, HirExprKind::ResultOk(None))
+            && matches!(
+                &expr.kind,
+                ExprKind::Call { callee, args }
+                    if args.is_empty()
+                        && matches!(&callee.kind, ExprKind::Ident(id) if id.name == "Ok")
+            )
+        {
+            let ret_name = self.type_name(expected_ret);
+            self.hints.push(
+                SemaError::hint(
+                    format!("`Ok()` is not needed on `return`; `{ret_name}` is already expected"),
+                    expr.span,
+                )
+                .with_safe_fix(stmt_span, "return", "removed redundant `Ok()`"),
+            );
+        }
+        if is_result_void(expected_ret)
+            && !hir_e.ty.is_error()
+            && *hir_e.ty.peel_alias() == Type::Void
+        {
+            let ret_name = self.type_name(expected_ret);
+            let expr_text = self.slice(expr.span);
+            self.errors.push(
+                SemaError::new(
+                    format!("cannot return a `void` value from `{ret_name}`"),
+                    expr.span,
+                )
+                .with_fix(format!(
+                    "call `{expr_text}` on its own line and write `return`"
+                )),
+            );
+            return HirStmtKind::Return(Some(hir_error(expr.span)));
+        }
+        let hir_e = self.try_lift_result_for_inferred_return(hir_e, expected_ret);
+        let coerced = self.coerce_or_error(hir_e, expected_ret);
+        HirStmtKind::Return(Some(coerced))
     }
 
     fn check_loop_jump_stmt(
@@ -718,8 +806,11 @@ impl<'a> Checker<'a> {
                 hir_e.kind,
                 HirExprKind::Call { .. }
                     | HirExprKind::CallIndirect { .. }
+                    | HirExprKind::GenericCall { .. }
+                    | HirExprKind::ConceptMethodCall { .. }
                     | HirExprKind::MethodCall { .. }
                     | HirExprKind::BuilderWriteFmt { .. }
+                    | HirExprKind::FmtWriterWriteFmt { .. }
                     | HirExprKind::Print { .. }
                     | HirExprKind::StdIntrinsic { .. }
                     | HirExprKind::Panic { .. }
@@ -733,7 +824,7 @@ impl<'a> Checker<'a> {
         let looks_like_return = !matches!(ctx.return_type, Type::Void | Type::Never | Type::Error)
             && !hir_e.ty.is_error()
             && !hir_e.ty.is_never()
-            && self.can_assign_or_widen(&hir_e.ty, &ctx.return_type);
+            && self.can_lift_to(&hir_e.ty, &ctx.return_type);
         if looks_like_return {
             if !ctx.reported_implicit_return {
                 ctx.reported_implicit_return = true;
@@ -777,7 +868,7 @@ impl<'a> Checker<'a> {
         let can_return = is_last_fn_stmt
             && !matches!(ctx.return_type, Type::Void | Type::Never | Type::Error)
             && !hir_e.ty.is_never()
-            && self.can_assign_or_widen(&hir_e.ty, &ctx.return_type);
+            && self.can_lift_to(&hir_e.ty, &ctx.return_type);
         if can_return {
             if !ctx.reported_implicit_return {
                 ctx.reported_implicit_return = true;
@@ -820,7 +911,15 @@ impl<'a> Checker<'a> {
             }
             let cond = self.slice(br.cond.span).trim();
             let val = self.slice(br.value.span).trim();
-            out.push_str(&format!("if {cond} {{ {val} }}"));
+            if let Some(bind) = &br.bind {
+                let kw_mut = if bind.mutable { "mut " } else { "" };
+                out.push_str(&format!(
+                    "if {kw_mut}{} := {cond} {{ {val} }}",
+                    bind.name.name
+                ));
+            } else {
+                out.push_str(&format!("if {cond} {{ {val} }}"));
+            }
         }
         let else_val = self.slice(ie.else_expr.span).trim();
         out.push_str(&format!(" else {{ {else_val} }}"));
@@ -830,13 +929,28 @@ impl<'a> Checker<'a> {
     fn check_if_stmt(&mut self, if_stmt: &IfStmt, ctx: &mut FnContext) -> HirStmtKind {
         let mut branches = Vec::with_capacity(if_stmt.branches.len());
         for br in &if_stmt.branches {
-            let cond = self.check_bool_condition(&br.cond, "if", ctx);
-            let body = self.check_block(&br.body, ctx, true);
-            branches.push(HirIfBranch {
-                cond,
-                body,
-                span: br.span,
-            });
+            if let Some(bind) = &br.bind {
+                let (cond, inner_ty) = self.check_opt_bind_expr(&br.cond, "if", bind, ctx);
+                ctx.push_scope();
+                let lid = self.declare_opt_bind_local(bind, &cond, inner_ty, br.span, ctx);
+                let body = self.check_block(&br.body, ctx, false);
+                ctx.pop_scope();
+                branches.push(HirIfBranch {
+                    binding: Some(lid),
+                    cond,
+                    body,
+                    span: br.span,
+                });
+            } else {
+                let cond = self.check_bool_condition(&br.cond, "if", ctx);
+                let body = self.check_block(&br.body, ctx, true);
+                branches.push(HirIfBranch {
+                    binding: None,
+                    cond,
+                    body,
+                    span: br.span,
+                });
+            }
         }
         let else_block = if_stmt
             .else_block
@@ -848,6 +962,90 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(super) fn check_opt_bind_expr(
+        &mut self,
+        expr: &Expr,
+        kw: &str,
+        bind: &IfBind,
+        ctx: &mut FnContext,
+    ) -> (HirExpr, Type) {
+        let hir_opt = self.check_expr(expr, None, ctx);
+        if hir_opt.ty.is_error() || hir_opt.ty.is_never() {
+            return (hir_opt, Type::Error);
+        }
+        if let Type::Option(inner) = hir_opt.ty.peel_alias() {
+            let inner_ty = inner.as_ref().clone();
+            return (hir_opt, inner_ty);
+        }
+        let expr_text = self.slice(expr.span).trim();
+        let found = self.type_name(&hir_opt.ty);
+        let name = &bind.name.name;
+        let fix = if hir_opt.ty == Type::Bool {
+            format!("write `{kw} {expr_text} {{ ... }}` without `:=`")
+        } else if matches!(hir_opt.ty.peel_alias(), Type::Result { .. }) {
+            if kw == "for" {
+                format!(
+                    "write `for {{ {name} := {expr_text} or e {{ ... }} }}` or `switch` on the `Result`"
+                )
+            } else {
+                format!(
+                    "handle the error with `{name} := {expr_text} or e {{ ... }}` or `switch {expr_text} {{ case Ok({name}): ... case Err(e): ... }}`"
+                )
+            }
+        } else if kw == "for" {
+            "use an expression returning `Option[T]`".to_string()
+        } else {
+            format!(
+                "use an `Option` expression, or bind it on its own line with `{name} := {expr_text}`"
+            )
+        };
+        self.errors.push(
+            SemaError::new(
+                format!("`{kw} {name} := ...` takes an `Option`, got `{found}`"),
+                expr.span,
+            )
+            .with_fix(fix),
+        );
+        (hir_opt, Type::Error)
+    }
+
+    pub(super) fn declare_opt_bind_local(
+        &mut self,
+        bind: &IfBind,
+        hir_opt: &HirExpr,
+        inner_ty: Type,
+        stmt_span: Span,
+        ctx: &mut FnContext,
+    ) -> crate::types::LocalId {
+        if bind.mutable
+            && self.type_is_or_opt_view(&inner_ty)
+            && !self.expr_is_writable_view_source(hir_opt, ctx)
+        {
+            self.errors.push(
+                SemaError::new(
+                    format!("cannot bind read-only view to `mut {}`", bind.name.name),
+                    stmt_span,
+                )
+                .with_fix(format!(
+                    "bind `{}` without `mut`, or use a `mut` view source",
+                    bind.name.name
+                )),
+            );
+        }
+        let lid = ctx.declare_with_origin(
+            bind.name.name.clone(),
+            bind.mutable,
+            inner_ty,
+            bind.name.span,
+            LocalOrigin::LocalDecl,
+        );
+        self.record_def(bind.name.span, bind.name.span);
+        if bind.mutable {
+            ctx.set_decl_span(lid, Span::new(stmt_span.start, bind.name.span.end));
+        }
+        lid
+    }
+
     pub(super) fn check_bool_condition(
         &mut self,
         cond: &Expr,
@@ -856,10 +1054,14 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         let hir_cond = self.check_expr(cond, Some(&Type::Bool), ctx);
         if !hir_cond.ty.is_error() && !hir_cond.ty.is_never() && hir_cond.ty != Type::Bool {
-            let cond_text = self.slice(cond.span).to_string();
+            let cond_text = self.slice(cond.span).trim().to_string();
             let found = self.type_name(&hir_cond.ty);
             let fix = if hir_cond.ty.as_int().is_some() {
                 format!("write `{kw} {cond_text} != 0`")
+            } else if kw == "if" && matches!(hir_cond.ty.peel_alias(), Type::Option(_)) {
+                format!(
+                    "write `{cond_text} or default` or `if x := {cond_text} then ... else ...` (or `if x := {cond_text} {{ ... }}` for a statement)"
+                )
             } else {
                 format!("use a `bool` expression as the `{kw}` condition")
             };
@@ -892,6 +1094,31 @@ impl<'a> Checker<'a> {
                 ctx.loop_depth -= 1;
                 HirStmtKind::For {
                     kind: HirForKind::While(hir_cond),
+                    body,
+                }
+            }
+            ForKind::ForOpt {
+                mutable,
+                binding,
+                expr,
+            } => {
+                let bind = IfBind {
+                    mutable: *mutable,
+                    name: binding.clone(),
+                };
+                let (hir_opt, inner_ty) = self.check_opt_bind_expr(expr, "for", &bind, ctx);
+                ctx.push_scope();
+                let lid =
+                    self.declare_opt_bind_local(&bind, &hir_opt, inner_ty, for_stmt.span, ctx);
+                ctx.loop_depth += 1;
+                let body = self.check_block(&for_stmt.body, ctx, false);
+                ctx.loop_depth -= 1;
+                ctx.pop_scope();
+                HirStmtKind::For {
+                    kind: HirForKind::ForOpt {
+                        binding: lid,
+                        expr: hir_opt,
+                    },
                     body,
                 }
             }

@@ -300,9 +300,25 @@ impl Parser<'_> {
         let ident = self.expect_ident("a type name")?;
         if self.eat_span(&TokenKind::Dot).is_some() {
             let name = self.expect_ident("a type name after `.`")?;
+            if let Some(lbracket) = self.eat_span(&TokenKind::LBracket) {
+                let (args, rbracket) = self.parse_type_arg_list(lbracket)?;
+                let span = Span::new(ident.span.start, rbracket.end);
+                return Some(TypeExpr {
+                    kind: TypeKind::Qualified(Box::new(QualifiedType {
+                        pkg: ident,
+                        name,
+                        args,
+                    })),
+                    span,
+                });
+            }
             let span = Span::new(ident.span.start, name.span.end);
             return Some(TypeExpr {
-                kind: TypeKind::Qualified(Box::new(QualifiedType { pkg: ident, name })),
+                kind: TypeKind::Qualified(Box::new(QualifiedType {
+                    pkg: ident,
+                    name,
+                    args: Vec::new(),
+                })),
                 span,
             });
         }
@@ -331,44 +347,7 @@ impl Parser<'_> {
                     span: full_span,
                 });
             }
-            let mut args = Vec::new();
-            let mut arg_err = false;
-            while !self.at(&TokenKind::RBracket)
-                && !self.at_eof()
-                && (!self.at_item_start() || self.at(&TokenKind::Fn))
-                && !self.depth_exceeded
-            {
-                let Some(arg) = self.parse_type() else {
-                    arg_err = true;
-                    break;
-                };
-                args.push(arg);
-                if self.eat_span(&TokenKind::Comma).is_none() {
-                    break;
-                }
-            }
-            if arg_err {
-                while !matches!(
-                    self.peek_kind(),
-                    TokenKind::RBracket
-                        | TokenKind::RParen
-                        | TokenKind::LBrace
-                        | TokenKind::Newline
-                        | TokenKind::Eof
-                ) && (!self.at_item_start() || self.at(&TokenKind::Fn))
-                {
-                    self.pos += 1;
-                }
-                let _ = self.eat_span(&TokenKind::RBracket);
-                return None;
-            }
-            let rbracket = self.expect_closing(
-                &TokenKind::RBracket,
-                "`[`",
-                "`]`",
-                lbracket,
-                "type argument list opened here",
-            )?;
+            let (args, rbracket) = self.parse_type_arg_list(lbracket)?;
             let span = Span::new(ident.span.start, rbracket.end);
             Some(TypeExpr {
                 kind: TypeKind::Generic(Box::new(GenericType { name: ident, args })),
@@ -381,6 +360,48 @@ impl Parser<'_> {
                 span,
             })
         }
+    }
+
+    pub(super) fn parse_type_arg_list(&mut self, lbracket: Span) -> Option<(Vec<TypeExpr>, Span)> {
+        let mut args = Vec::new();
+        let mut arg_err = false;
+        while !self.at(&TokenKind::RBracket)
+            && !self.at_eof()
+            && (!self.at_item_start() || self.at(&TokenKind::Fn))
+            && !self.depth_exceeded
+        {
+            let Some(arg) = self.parse_type() else {
+                arg_err = true;
+                break;
+            };
+            args.push(arg);
+            if self.eat_span(&TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+        if arg_err {
+            while !matches!(
+                self.peek_kind(),
+                TokenKind::RBracket
+                    | TokenKind::RParen
+                    | TokenKind::LBrace
+                    | TokenKind::Newline
+                    | TokenKind::Eof
+            ) && (!self.at_item_start() || self.at(&TokenKind::Fn))
+            {
+                self.pos += 1;
+            }
+            let _ = self.eat_span(&TokenKind::RBracket);
+            return None;
+        }
+        let rbracket = self.expect_closing(
+            &TokenKind::RBracket,
+            "`[`",
+            "`]`",
+            lbracket,
+            "type argument list opened here",
+        )?;
+        Some((args, rbracket))
     }
 
     /// Diagnoses a Rust-style `-> ()` empty return type and offers a code fix removing it.

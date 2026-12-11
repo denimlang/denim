@@ -74,6 +74,14 @@ impl Parser<'_> {
                     span,
                 })
             }
+            TokenKind::FloatLit(_) => {
+                let span = self.advance_span();
+                self.push_error(
+                    SyntaxError::new("cannot switch on float values", span)
+                        .with_fix("use `if` / `else if` instead"),
+                );
+                None
+            }
             TokenKind::CharLit(b) => {
                 let val = u128::from(*b);
                 let span = self.advance_span();
@@ -158,6 +166,17 @@ impl Parser<'_> {
                     kind: PatternKind::NegConst(ident),
                     span,
                 })
+            }
+            TokenKind::FloatLit(_) => {
+                let lit_span = self.advance_span();
+                self.push_error(
+                    SyntaxError::new(
+                        "cannot switch on float values",
+                        Span::new(minus.start, lit_span.end),
+                    )
+                    .with_fix("use `if` / `else if` instead"),
+                );
+                None
             }
             _ => {
                 self.push_error(

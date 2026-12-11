@@ -169,6 +169,8 @@ pub(super) fn build_and_run_c(tag: &str, c_source: &str) -> Option<Output> {
             "-Werror",
             "-pedantic",
             "-fno-strict-aliasing",
+            "-ffp-contract=off",
+            "-fno-math-errno",
             "-fsanitize=undefined,address",
             "-fno-omit-frame-pointer",
         ])
@@ -207,6 +209,8 @@ pub(super) fn build_and_run_c_mode(tag: &str, c_source: &str, check_leaks: bool)
         "-Werror",
         "-pedantic",
         "-fno-strict-aliasing",
+        "-ffp-contract=off",
+        "-fno-math-errno",
         "-fsanitize=undefined,address",
         "-fno-omit-frame-pointer",
     ]);
@@ -287,7 +291,10 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     static _Noreturn void proto_rt_trap(const char *file, int32_t line, int32_t check_id, const char *fmt, ...) {
         va_list ap, ap2;
         (void)fflush(stdout);
+        const char *tf_path = getenv("PROTO_TRAP_FILE");
+        FILE *tf = (tf_path != NULL && tf_path[0] != '\0') ? fopen(tf_path, "w") : NULL;
         fprintf(stderr, "%s:%d: trap: ", file, (int)line);
+        if (tf != NULL) { fprintf(tf, "%s:%d: trap: ", file, (int)line); }
         char sbuf[512];
         va_start(ap, fmt);
         va_copy(ap2, ap);
@@ -295,24 +302,29 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         va_end(ap);
         if (need >= 0 && (size_t)need < sizeof(sbuf)) {
             proto_rt_fputs_escaped(stderr, sbuf, (size_t)need);
+            if (tf != NULL) { proto_rt_fputs_escaped(tf, sbuf, (size_t)need); }
         } else if (need > 0) {
             char *hbuf = (char *)malloc((size_t)need + 1);
             if (hbuf != NULL) {
                 (void)vsnprintf(hbuf, (size_t)need + 1, fmt, ap2);
                 proto_rt_fputs_escaped(stderr, hbuf, (size_t)need);
+                if (tf != NULL) { proto_rt_fputs_escaped(tf, hbuf, (size_t)need); }
                 free(hbuf);
             } else {
                 proto_rt_fputs_escaped(stderr, sbuf, sizeof(sbuf) - 1);
+                if (tf != NULL) { proto_rt_fputs_escaped(tf, sbuf, sizeof(sbuf) - 1); }
             }
         }
         va_end(ap2);
         fputc('\n', stderr);
-        if (check_id > 0 && getenv("PROTO_TRAP_FRAMES") != NULL) {
-            fprintf(stderr, "proto-trap-check: %d\n", (int)check_id);
-        }
+        if (tf != NULL) { fputc('\n', tf); }
+        FILE *meta = (tf != NULL) ? tf : (getenv("PROTO_TRAP_FRAMES") != NULL ? stderr : NULL);
+        if (meta != NULL) {
+            if (check_id > 0) {
+                fprintf(meta, "proto-trap-check: %d\n", (int)check_id);
+            }
     #if defined(__has_include)
     #if __has_include(<execinfo.h>)
-        if (getenv("PROTO_TRAP_FRAMES") != NULL) {
             void *frames[64];
             int n = backtrace(frames, 64);
             uintptr_t base = 0;
@@ -325,14 +337,15 @@ fn snapshot_emitted_c_for_m1_sum_program() {
                 base = (uintptr_t)info.dli_fbase;
             }
     #endif
-            fprintf(stderr, "proto-trap-frames: 0x%" PRIxPTR, base);
+            fprintf(meta, "proto-trap-frames: 0x%" PRIxPTR, base);
             for (int i = 0; i < n; i++) {
-                fprintf(stderr, " 0x%" PRIxPTR, (uintptr_t)frames[i]);
+                fprintf(meta, " 0x%" PRIxPTR, (uintptr_t)frames[i]);
             }
-            fputc('\n', stderr);
+            fputc('\n', meta);
+    #endif
+    #endif
         }
-    #endif
-    #endif
+        if (tf != NULL) { (void)fclose(tf); }
         (void)fflush(stderr);
         exit(70);
     }

@@ -6,7 +6,7 @@ use proto_syntax::Span;
 use proto_syntax::ast::{ConstDecl, ParamMode, Receiver, Visibility};
 
 use crate::hir::{ConstValue, HirCapture, HirLocal, HirReturnRule, HirRule};
-use crate::types::{ConstId, DistinctId, LocalId, StructId, Type, TypeOwner};
+use crate::types::{ConstId, DistinctId, LocalId, StructId, Type, TypeOwner, TypeParamId};
 
 #[derive(Debug, Clone)]
 pub(super) struct TypeDefInfo {
@@ -24,6 +24,8 @@ pub(super) struct FnSigInfo {
     pub(super) pkg: Option<String>,
     pub(super) owner: Option<TypeOwner>,
     pub(super) name: String,
+    pub(super) type_params: Vec<TypeParamId>,
+    pub(super) is_generic_template: bool,
     pub(super) receiver: Option<Receiver>,
     pub(super) params: Vec<ParamSig>,
     pub(super) return_type: Type,
@@ -134,6 +136,8 @@ pub(super) struct FnContext {
     /// Mutable locals holding a view stored in a container (`for mut`, `switch` on `Result`/`enum`):
     /// the slot may be rebound, but elements behind the view stay read-only.
     pub(super) readonly_view_locals: HashSet<LocalId>,
+    /// True when checking the direct value of an `own` argument that did not already write `own`.
+    pub(super) needs_own_on_unwrap: bool,
 }
 
 impl FnContext {
@@ -166,6 +170,7 @@ impl FnContext {
             allowing_make_mut_span: None,
             in_scoped_alloc: false,
             readonly_view_locals: HashSet::new(),
+            needs_own_on_unwrap: false,
         }
     }
 

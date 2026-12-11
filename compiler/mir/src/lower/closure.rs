@@ -58,9 +58,15 @@ impl FnBuilder<'_, '_> {
             pkg: None,
             name: format!("__closure_{}", fn_id.0),
             owner: None,
+            is_generic_template: false,
+            type_params: Vec::new(),
+            c_name: None,
+            instantiated_from: None,
             params: Vec::new(),
             param_modes: Vec::new(),
+            param_enters_type_param: Vec::new(),
             return_type: MirType::Void,
+            returns_type_param: closure.returns_type_param,
             has_declared_return_rule: false,
             is_std: false,
             is_test: false,
@@ -124,6 +130,10 @@ impl FnBuilder<'_, '_> {
             pkg: None,
             owner: None,
             name: format!("__closure_{}", fn_id.0),
+            type_params: Vec::new(),
+            is_generic_template: false,
+            c_name: None,
+            instantiated_from: None,
             receiver: None,
             params: closure.params.clone(),
             return_type: closure.return_type.clone(),
@@ -199,6 +209,7 @@ impl FnBuilder<'_, '_> {
         let mut mir_fn = cbuilder.lower_fn(&synthetic_hir);
         mir_fn.is_closure = true;
         mir_fn.is_own_closure = closure.is_own;
+        mir_fn.returns_type_param = closure.returns_type_param;
         mir_fn.closure_captures = mir_captures;
         mir_fn
     }

@@ -186,7 +186,10 @@ impl Emitter<'_> {
                     args: vec![CExpr::AddrOf(Box::new(p_expr))],
                 }));
             }
-            MirStmt::LoanStart { .. } | MirStmt::LoanEnd(_) | MirStmt::LiveEnd { .. } => {
+            MirStmt::LoanStart { .. }
+            | MirStmt::LoanEnd(_)
+            | MirStmt::LiveEnd { .. }
+            | MirStmt::ConceptCall { .. } => {
                 // Stripped by `proto-lower` (no-op if emitted directly without `proto-lower`).
             }
             MirStmt::ContextPush {
@@ -441,6 +444,10 @@ impl Emitter<'_> {
                             debug_label: Some(_),
                             ..
                         }
+                ) || matches!(
+                    p,
+                    MirPrintPart::Value { ty, .. }
+                        if !matches!(ty, MirType::Int(_) | MirType::Bool | MirType::String)
                 )
             }) {
                 self.emit_fmt_panic(f, parts, line, check_id, out);

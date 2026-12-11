@@ -10,6 +10,6 @@ fn main() {
     mut ks := [..]ref Node{}
     ks.push(kid.clone())
     root := ref Node{val: 1, parent: Lock.new(no_parent()), kids: ks}
-    kid.parent.set(Some(weak root))
+    kid.parent.set((weak root))
     print("ok")
 }

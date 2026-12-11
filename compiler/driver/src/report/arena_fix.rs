@@ -95,6 +95,19 @@ fn check_error_to_syntax_error(
         } => {
             apply_copy_view_escape_hint(mir, fn_id, src_id, dest_id, site, clone_in, &mut diag);
         }
+        CheckFix::BorrowIntoTypeParam => {
+            if let Some((fspan, repl)) = build_borrow_into_type_param_fix(source, err.span) {
+                diag.fix = Some(Fix {
+                    target: FixTarget::SameLine(fspan),
+                    code: repl,
+                    safe: false,
+                    description: None,
+                });
+            }
+            if diag.hint.is_none() {
+                diag.hint = Some("add `.clone()` so the value owns its data".to_string());
+            }
+        }
         other => {
             if let Some(hint) = static_check_fix_hint(other) {
                 diag.hint = Some(hint.to_string());
@@ -157,10 +170,58 @@ fn build_arena_fix(source: &str, span: Span, kind: CheckFix) -> Option<(Span, St
         | CheckFix::ReturnLocalView { .. }
         | CheckFix::ViewInOwnedSlot
         | CheckFix::ViewInOwnedSlotParam
+        | CheckFix::BorrowIntoTypeParam
         | CheckFix::BorrowIndexElem
         | CheckFix::InnerLocalBorrow { .. }
         | CheckFix::CopyViewEscape { .. } => None,
     }
+}
+
+fn build_borrow_into_type_param_fix(source: &str, span: Span) -> Option<(Span, String)> {
+    let raw = source.get(span.start..span.end)?;
+    if raw.contains('\n') || raw.contains(":=") || raw.contains('{') || raw.contains('}') {
+        return None;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix("return ") {
+        let expr = rest.trim();
+        if expr.is_empty() {
+            return None;
+        }
+        return Some((span, format!("return {}", clone_inside_wrapper(expr))));
+    }
+    Some((span, clone_inside_wrapper(trimmed)))
+}
+
+/// `Some(x)`, `Ok(x)` and `Err(x)` get `.clone()` on `x`, since a bare `Ok(x).clone()`
+/// has no `Result` type to build; anything else gets it at the end.
+fn clone_inside_wrapper(expr: &str) -> String {
+    for wrapper in ["Some(", "Ok(", "Err("] {
+        if let Some(inner) = expr.strip_prefix(wrapper).and_then(|r| r.strip_suffix(')'))
+            && parens_balanced(inner)
+        {
+            return format!("{wrapper}{}.clone())", inner.trim());
+        }
+    }
+    format!("{expr}.clone()")
+}
+
+fn parens_balanced(text: &str) -> bool {
+    let mut depth = 0i32;
+    for c in text.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    depth == 0
 }
 
 fn apply_copy_view_escape_hint(
@@ -565,6 +626,7 @@ fn find_fn_return_type_span(source: &str, start_line: u32, view_ty: &str) -> Opt
 fn format_mir_type(mir: &MirModule, ty: &MirType) -> String {
     match ty {
         MirType::Int(k) => k.name().to_string(),
+        MirType::Float(k) => k.name().to_string(),
         MirType::Bool => "bool".to_string(),
         MirType::String => "string".to_string(),
         MirType::Void => "void".to_string(),

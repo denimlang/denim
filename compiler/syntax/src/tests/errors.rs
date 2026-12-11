@@ -504,14 +504,30 @@ fn decided_but_unbuilt_syntax_reports_clear_milestone_messages() {
 
     let _ = parse_ok("fn f() -> Result[int, _] {\n    return Ok(1)\n}\n");
 
-    for lit in ["1.5", "1e-3", "1e3", "0x1.8p4", "0x1p-2"] {
+    for lit in ["1.5", "1e-3", "1e3", "2.5e3", "1_000.25"] {
+        let src = format!("fn f() {{\n    x := {lit}\n}}\n");
+        let _ = parse_ok(&src);
+    }
+    for lit in ["0x1.8p4", "0x1p-2"] {
         let src = format!("fn f() {{\n    x := {lit}\n}}\n");
         let err = parse_single_error_rendered(&src);
         assert!(
-            err.contains("float literals are not built yet"),
-            "expected float error for `{lit}`:\n{err}"
+            err.contains("hex float literals are not supported"),
+            "expected hex float error for `{lit}`:\n{err}"
         );
     }
+    let err_lead = parse_single_error_rendered("fn f() {\n    x := .5\n}\n");
+    assert!(
+        err_lead.contains("float literal needs a digit before '.'")
+            && err_lead.contains("fix │ x := 0.5"),
+        "{err_lead}"
+    );
+    let err_trail = parse_single_error_rendered("fn f() {\n    x := 5.\n}\n");
+    assert!(
+        err_trail.contains("float literal needs digits after '.'")
+            && err_trail.contains("fix │ x := 5.0"),
+        "{err_trail}"
+    );
 
     // Ranges like `0..10` and `0..=10` must NOT be misread as floats.
     let _ = parse_ok(

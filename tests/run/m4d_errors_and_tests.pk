@@ -9,10 +9,10 @@ enum AppErr {
 fn inner(x: int) -> Result[int, _] {
     if x == 0 { return Err(E1.Bad) }
     if x < 0 { return Err(E2.Missing) }
-    return Ok(x)
+    return x
 }
 
-pub fn wrap(x: int) -> Result[int, AppErr] { return Ok(inner(x)?) }
+pub fn wrap(x: int) -> Result[int, AppErr] { return inner(x)? }
 
 test "wraps and matches" {
     assert(inner(5)? == 5)

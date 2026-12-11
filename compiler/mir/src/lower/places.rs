@@ -345,6 +345,8 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
     match &expr.kind {
         HirExprKind::Call { .. }
         | HirExprKind::CallIndirect { .. }
+        | HirExprKind::GenericCall { .. }
+        | HirExprKind::ConceptMethodCall { .. }
         | HirExprKind::MethodCall { .. }
         | HirExprKind::Switch(_)
         | HirExprKind::Or { .. }
@@ -352,6 +354,7 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
         | HirExprKind::Print { .. }
         | HirExprKind::StreamWriteFmt { .. }
         | HirExprKind::BuilderWriteFmt { .. }
+        | HirExprKind::FmtWriterWriteFmt { .. }
         | HirExprKind::StdIntrinsic { .. }
         | HirExprKind::Panic { .. } => true,
         HirExprKind::If(ie) => {
@@ -363,6 +366,7 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
         HirExprKind::Unary { expr: inner, .. }
         | HirExprKind::Widen { expr: inner, .. }
         | HirExprKind::Convert { expr: inner, .. }
+        | HirExprKind::FloatConv { expr: inner, .. }
         | HirExprKind::DistinctCast(inner)
         | HirExprKind::ArrayToView(inner)
         | HirExprKind::ListToView(inner)
@@ -397,6 +401,7 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
             HirStringPart::Literal(_) => false,
         }),
         HirExprKind::IntLit(_)
+        | HirExprKind::FloatLit { .. }
         | HirExprKind::BoolLit(_)
         | HirExprKind::StringLit(_)
         | HirExprKind::Local(_)

@@ -38,7 +38,7 @@ use std.io
 fn main() -> Result[void, io.Error] {
     mut buf := [8]u8{}
     _ := io.stdin().read(mut buf)?
-    return Ok()
+    return
 }
 ";
     let mut sm = proto_syntax::SourceMap::single("echo.pk", user_src);
@@ -765,6 +765,123 @@ fn f(x: int, c: Count, u: UserId) -> int {
         quiet.hints.is_empty(),
         "expected no hints for aliases/distinct/literals: {:?}",
         quiet.hints
+    );
+}
+
+#[test]
+fn redundant_some_ok_hint_and_exclusions() {
+    let some_hint = check_single_hint(
+        "\
+fn f(x: int) -> Option[int] {
+    return Some(x)
+}
+",
+    );
+    assert!(
+        some_hint.contains("`Some` is not needed here; `Option[int]` is already expected")
+            && some_hint.contains("fix │ return x"),
+        "got:\n{some_hint}"
+    );
+
+    let ok_hint = check_single_hint(
+        "\
+enum E { Bad }
+fn f(x: int) -> Result[int, E] {
+    return Ok(x)
+}
+",
+    );
+    assert!(
+        ok_hint.contains("`Ok` is not needed here; `Result[int, E]` is already expected")
+            && ok_hint.contains("fix │ return x"),
+        "got:\n{ok_hint}"
+    );
+
+    let quiet = crate::check(
+        "\
+enum E { Bad }
+fn keep_nested() -> Option[Option[int]] {
+    return Some(None)
+}
+fn keep_ok_err() -> Result[Result[int, E], E] {
+    return Ok(Err(E.Bad))
+}
+fn main() {
+    mut best := Some(0)
+    best = 1
+    _ := best
+    _ := keep_nested()
+    _ := keep_ok_err()
+}
+",
+    );
+    assert!(quiet.errors.is_empty(), "errors: {:?}", quiet.errors);
+    assert!(
+        quiet.hints.is_empty(),
+        "unexpected hints: {:?}",
+        quiet.hints
+    );
+}
+
+#[test]
+fn print_and_eprint_accept_any_printable_value_and_reuse_fmt_error() {
+    check_ok(
+        "\
+enum Color { Red }
+fn main() {
+    print(42)
+    print(true)
+    print(3.5)
+    print(Color.Red)
+    eprint(99)
+}
+",
+    );
+
+    let err_struct = check_single_error(
+        "\
+struct P { x: int }
+fn main() {
+    p := P{x: 1}
+    print(p)
+}
+",
+    );
+    assert!(
+        err_struct.contains("cannot format `P` in `print`")
+            && !err_struct.contains("inside a string")
+            && err_struct.contains("fix │ print(\"{p=}\")"),
+        "got:\n{err_struct}"
+    );
+
+    let err_eprint = check_single_error(
+        "\
+struct P { x: int }
+fn main() {
+    p := P{x: 1}
+    eprint(p)
+}
+",
+    );
+    assert!(
+        err_eprint.contains("cannot format `P` in `eprint`")
+            && !err_eprint.contains("inside a string")
+            && err_eprint.contains("fix │ eprint(\"{p=}\")"),
+        "got:\n{err_eprint}"
+    );
+
+    let err_void = check_single_error(
+        "\
+fn noop() {}
+fn main() {
+    print(noop())
+}
+",
+    );
+    assert!(
+        err_void.contains("cannot format `void` in `print`")
+            && !err_void.contains("inside a string"),
+        "got:\n{err_void}"
     );
 }
 

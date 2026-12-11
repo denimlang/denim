@@ -33,6 +33,7 @@ impl<'a> Checker<'a> {
             HirExprKind::Unary { expr: inner, .. }
             | HirExprKind::Widen { expr: inner, .. }
             | HirExprKind::Convert { expr: inner, .. }
+            | HirExprKind::FloatConv { expr: inner, .. }
             | HirExprKind::DistinctCast(inner)
             | HirExprKind::ArrayToView(inner)
             | HirExprKind::ListToView(inner)
@@ -72,6 +73,7 @@ impl<'a> Checker<'a> {
             HirExprKind::Print { .. }
             | HirExprKind::StreamWriteFmt { .. }
             | HirExprKind::BuilderWriteFmt { .. }
+            | HirExprKind::FmtWriterWriteFmt { .. }
             | HirExprKind::StdIntrinsic { .. } => {
                 self.errors.push(
                     SemaError::new("`assert` cannot perform I/O or runtime effects", expr.span)
@@ -343,8 +345,11 @@ impl<'a> Checker<'a> {
                 args,
             } => {
                 let method_pure = match method {
-                    HirMethod::User(fid) => known_fns.contains(fid) && !impure.contains(fid),
-                    other => !is_mutating_builtin_method(*other),
+                    HirMethod::User(fid) | HirMethod::ConceptDispatched(fid) => {
+                        known_fns.contains(fid) && !impure.contains(fid)
+                    }
+                    HirMethod::UserGeneric { .. } => false,
+                    other => !is_mutating_builtin_method(other),
                 };
                 method_pure
                     && expr_has_no_effect(receiver, known_fns, impure)
@@ -413,6 +418,9 @@ impl<'a> Checker<'a> {
                     HirForKind::ForEach { iter, .. } | HirForKind::ForCursor { iter, .. } => {
                         Self::scan_expr_impurity(iter, is_impure, called);
                     }
+                    HirForKind::ForOpt { expr, .. } => {
+                        Self::scan_expr_impurity(expr, is_impure, called);
+                    }
                 }
                 Self::scan_block_impurity(body, is_impure, called);
             }
@@ -455,6 +463,7 @@ impl<'a> Checker<'a> {
             | HirExprKind::Print { .. }
             | HirExprKind::StreamWriteFmt { .. }
             | HirExprKind::BuilderWriteFmt { .. }
+            | HirExprKind::FmtWriterWriteFmt { .. }
             | HirExprKind::StdIntrinsic { .. } => {
                 *is_impure = true;
             }
@@ -488,6 +497,7 @@ impl<'a> Checker<'a> {
             HirExprKind::Unary { expr: operand, .. }
             | HirExprKind::Widen { expr: operand, .. }
             | HirExprKind::Convert { expr: operand, .. }
+            | HirExprKind::FloatConv { expr: operand, .. }
             | HirExprKind::ArrayToView(operand)
             | HirExprKind::ListToView(operand)
             | HirExprKind::Field {
@@ -651,6 +661,7 @@ impl<'a> Checker<'a> {
             HirExprKind::Unary { expr: operand, .. }
             | HirExprKind::Widen { expr: operand, .. }
             | HirExprKind::Convert { expr: operand, .. }
+            | HirExprKind::FloatConv { expr: operand, .. }
             | HirExprKind::ArrayToView(operand)
             | HirExprKind::ListToView(operand)
             | HirExprKind::Field {
@@ -733,7 +744,7 @@ impl<'a> Checker<'a> {
     }
 }
 
-fn is_mutating_builtin_method(method: HirMethod) -> bool {
+fn is_mutating_builtin_method(method: &HirMethod) -> bool {
     matches!(
         method,
         HirMethod::ListPush
@@ -766,6 +777,7 @@ fn expr_has_no_effect(expr: &HirExpr, known_fns: &HashSet<FnId>, impure: &HashSe
             | HirExprKind::Print { .. }
             | HirExprKind::StreamWriteFmt { .. }
             | HirExprKind::BuilderWriteFmt { .. }
+            | HirExprKind::FmtWriterWriteFmt { .. }
             | HirExprKind::Panic { .. } => pure = false,
             HirExprKind::StdIntrinsic { kind, .. }
                 if !matches!(kind, StdIntrinsic::BytesToStr | StdIntrinsic::ListCap)
@@ -783,8 +795,11 @@ fn expr_has_no_effect(expr: &HirExpr, known_fns: &HashSet<FnId>, impure: &HashSe
             }
             HirExprKind::MethodCall { method, args, .. } => {
                 let bad_method = match method {
-                    HirMethod::User(fid) => !known_fns.contains(fid) || impure.contains(fid),
-                    other => is_mutating_builtin_method(*other),
+                    HirMethod::User(fid) | HirMethod::ConceptDispatched(fid) => {
+                        !known_fns.contains(fid) || impure.contains(fid)
+                    }
+                    HirMethod::UserGeneric { .. } => true,
+                    other => is_mutating_builtin_method(other),
                 };
                 if bad_method || args.iter().any(|a| a.mutable) {
                     pure = false;

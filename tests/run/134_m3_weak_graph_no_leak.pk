@@ -19,13 +19,13 @@ fn main() {
         }
         root := ref Node{
             val: 10,
-            next: Some(child.clone()),
+            next: child.clone(),
             back: Lock.new(no_weak()),
         }
         // Store weak back-pointer from child to root (breaks cycle!).
         w_root := weak root
-        child.back.set(Some(w_root.clone()))
-        w_check = Some(w_root)
+        child.back.set(w_root.clone())
+        w_check = w_root
 
         // Verify weak back-pointer upgrades while root is alive.
         back_val := switch child.back.replace(None) {
@@ -36,7 +36,7 @@ fn main() {
             case None: -2
         }
         // Re-install back-pointer so destructor must tear down the cycle cleanly.
-        child.back.set(Some(weak root))
+        child.back.set((weak root))
         print("alive={back_val} child={child.val} dead={false}")
     }
     // Outside the block, all strong refs are dropped; weak upgrade must return None.

@@ -291,11 +291,54 @@ impl FnBuilder<'_, '_> {
             self.current_line = self.line_index.line_of(br.cond.span.start);
             let then_bb = self.new_block();
             let is_last = idx + 1 == branches.len();
-            let next_bb = if is_last && else_block.is_none() {
+            let next_bb = if is_last && else_block.is_none() && br.binding.is_none() {
                 join_bb
             } else {
                 self.new_block()
             };
+
+            if let Some(bind_lid) = br.binding {
+                let Some((src_place, src_temp)) =
+                    self.lower_opt_bind_branch(&br.cond, then_bb, next_bb, hir_fn)
+                else {
+                    break;
+                };
+                let pre_branch_dirty = self.dirty_structs.clone();
+
+                self.switch_to(then_bb);
+                self.dirty_structs = pre_branch_dirty.clone();
+                let branch_reads = self.imm_index_reads.len();
+                self.defer_scopes.push(super::DeferScope {
+                    cleanups: Vec::new(),
+                    depth: self.current_scope_depth() + 1,
+                });
+                self.bind_opt_payload_in_scope(bind_lid, &src_place, src_temp, &br.cond, hir_fn);
+                for stmt in &br.body.stmts {
+                    if self.terminated {
+                        break;
+                    }
+                    self.lower_stmt(stmt, hir_fn);
+                }
+                self.pop_and_run_scope(hir_fn);
+                self.imm_index_reads.truncate(branch_reads);
+                if !self.terminated {
+                    any_reaches_join = true;
+                    Self::merge_dirty_structs(&mut join_dirty, &self.dirty_structs);
+                    self.terminate(Terminator::Goto(join_bb));
+                }
+
+                self.switch_to(next_bb);
+                self.dirty_structs = pre_branch_dirty.clone();
+                if let Some(tid) = src_temp {
+                    self.emit(MirStmt::LiveEnd { local: tid });
+                }
+                if is_last && else_block.is_none() {
+                    any_reaches_join = true;
+                    Self::merge_dirty_structs(&mut join_dirty, &pre_branch_dirty);
+                    self.terminate(Terminator::Goto(join_bb));
+                }
+                continue;
+            }
 
             let out = self.lower_cond_branch(&br.cond, then_bb, next_bb, hir_fn);
 
@@ -344,6 +387,129 @@ impl FnBuilder<'_, '_> {
         self.dirty_structs = join_dirty;
         if !any_reaches_join {
             self.terminated = true;
+        }
+    }
+
+    /// Evaluates an `Option` expression for `if x := opt` or `for x := expr`, reads its tag,
+    /// and branches to `some_bb` when `Some` or `none_bb` when `None`. Returns `(src_place, temp_id)`
+    /// where `temp_id` is `Some` when a fresh temporary was allocated and needs `LiveEnd` in each arm.
+    pub(super) fn lower_opt_bind_branch(
+        &mut self,
+        opt_expr: &HirExpr,
+        some_bb: crate::ir::BlockId,
+        none_bb: crate::ir::BlockId,
+        hir_fn: &HirFn,
+    ) -> Option<(Place, Option<MirLocalId>)> {
+        let (src_place, src_temp) = match &opt_expr.kind {
+            HirExprKind::Local(_)
+            | HirExprKind::Global(_)
+            | HirExprKind::SelfRef
+            | HirExprKind::RefDeref(_)
+            | HirExprKind::Field {
+                field: proto_sema::hir::HirField::StructField(_),
+                ..
+            }
+            | HirExprKind::Index { .. } => (self.lower_place(opt_expr, hir_fn), None),
+            _ => {
+                let ty = self.lower_ty(&opt_expr.ty);
+                let temp = self.alloc_temp_no_drop(ty.clone());
+                let place = Place::local(temp, ty);
+                self.lower_expr_into(opt_expr, place.clone(), hir_fn);
+                (place, Some(temp))
+            }
+        };
+        if self.terminated {
+            return None;
+        }
+        let i32_ty = MirType::Int(proto_sema::IntKind::I32);
+        let tag_id = self.alloc_temp(i32_ty.clone());
+        let tag_place = Place::local(tag_id, i32_ty.clone());
+        self.emit_assign(tag_place.clone(), Rvalue::ReadTag(src_place.clone()));
+        let is_some_id = self.alloc_temp(MirType::Bool);
+        let is_some_place = Place::local(is_some_id, MirType::Bool);
+        self.emit_assign(
+            is_some_place.clone(),
+            Rvalue::Binary {
+                op: proto_sema::BinaryOp::Eq,
+                lhs: Operand::Copy(tag_place),
+                rhs: Operand::ConstInt(1, proto_sema::IntKind::I32),
+                operand_ty: i32_ty,
+                result_ty: MirType::Bool,
+            },
+        );
+        self.terminate(Terminator::Branch {
+            cond: Operand::Copy(is_some_place),
+            then_bb: some_bb,
+            else_bb: none_bb,
+            line: self.current_line,
+        });
+        Some((src_place, src_temp))
+    }
+
+    /// Extracts the `Some` payload into `binding` inside the current block/iteration scope,
+    /// starting any view loan and pushing drop/liveness cleanup so borrows end with the block.
+    pub(super) fn bind_opt_payload_in_scope(
+        &mut self,
+        binding: LocalId,
+        src_place: &Place,
+        src_temp: Option<MirLocalId>,
+        opt_expr: &HirExpr,
+        hir_fn: &HirFn,
+    ) {
+        let info = &hir_fn.locals[binding.0];
+        let ty = self.lower_ty(&info.ty);
+        let mir_id = if let Some(&(existing, _)) = self.hir_local_map.get(&binding) {
+            existing
+        } else {
+            let id = self.alloc_local_full(
+                info.name.clone(),
+                ty.clone(),
+                false,
+                false,
+                info.mutable,
+                info.mode,
+                false,
+                None,
+                info.span,
+            );
+            if !info.mutable {
+                self.immutable_locals.insert(id);
+            }
+            self.hir_local_map.insert(binding, (id, false));
+            id
+        };
+        let move_out = !ty.is_copy(self.structs, self.enums);
+        self.emit_assign(
+            Place::local(mir_id, ty.clone()),
+            Rvalue::ReadPayload {
+                place: src_place.clone(),
+                kind: crate::ir::PayloadKind::OptionSome,
+                field_idx: 0,
+                move_out,
+            },
+        );
+        self.check_hover_probe(info.span);
+        if self.is_view_or_opt_view(&ty) {
+            let borrowed = self.extract_view_borrow_places(opt_expr, hir_fn);
+            for bp in borrowed {
+                let loan_id = self.fresh_loan_id();
+                self.emit(MirStmt::LoanStart {
+                    loan_id,
+                    holder: mir_id,
+                    target: bp,
+                    mutable: info.mutable,
+                    kind: LoanKind::View,
+                    span: opt_expr.span,
+                    line: self.current_line,
+                });
+                self.push_loan_end(loan_id);
+            }
+            self.push_live_end(mir_id);
+        } else if ty.needs_drop(self.structs, self.enums) {
+            self.push_live_end(mir_id);
+        }
+        if let Some(tid) = src_temp {
+            self.emit(MirStmt::LiveEnd { local: tid });
         }
     }
 
@@ -935,36 +1101,68 @@ impl FnBuilder<'_, '_> {
                     hir_fn,
                 );
             }
-            HirExprKind::Call { callee, args } => {
+            HirExprKind::FmtWriterWriteFmt { receiver, parts } => {
+                let dummy = self.alloc_temp(MirType::Bool);
+                self.lower_fmt_writer_write_fmt(
+                    receiver,
+                    parts,
+                    Place::local(dummy, MirType::Bool),
+                    hir_fn,
+                );
+            }
+            HirExprKind::Call { callee, args } | HirExprKind::GenericCall { callee, args, .. } => {
                 self.lower_direct_call(None, *callee, args, expr.span, hir_fn);
-                if expr.ty.is_never() && !self.terminated {
-                    self.terminate(Terminator::Unreachable);
-                }
             }
             HirExprKind::CallIndirect { callee, args } => {
                 self.lower_indirect_call(None, callee, args, expr.span, hir_fn);
-                if expr.ty.is_never() && !self.terminated {
-                    self.terminate(Terminator::Unreachable);
-                }
+            }
+            HirExprKind::ConceptMethodCall {
+                receiver,
+                concept,
+                method_idx,
+                args,
+            } => {
+                self.lower_concept_method_call(
+                    None,
+                    receiver,
+                    *concept,
+                    *method_idx,
+                    args,
+                    expr.span,
+                    hir_fn,
+                );
             }
             HirExprKind::MethodCall {
                 receiver,
-                method: HirMethod::User(fid),
+                method: HirMethod::User(fid) | HirMethod::UserGeneric { fn_id: fid, .. },
                 args,
             } => {
-                self.lower_user_method_stmt(receiver, *fid, args, expr.span, hir_fn);
-                if expr.ty.is_never() && !self.terminated {
-                    self.terminate(Terminator::Unreachable);
-                }
+                self.lower_user_method_stmt(receiver, *fid, args, expr.span, hir_fn, false);
+            }
+            HirExprKind::MethodCall {
+                receiver,
+                method: HirMethod::ConceptDispatched(fid),
+                args,
+            } => {
+                self.lower_user_method_stmt(receiver, *fid, args, expr.span, hir_fn, true);
             }
             HirExprKind::MethodCall {
                 receiver,
                 method,
                 args,
-            } if self.lower_builtin_void_method(receiver, *method, args, expr.span, hir_fn) => {}
+            } if self.lower_builtin_void_method(
+                receiver,
+                method.clone(),
+                args,
+                expr.span,
+                hir_fn,
+            ) => {}
             _ => {
                 let _ = self.lower_expr_operand(expr, hir_fn);
             }
+        }
+        if expr.ty.is_never() && !self.terminated {
+            self.terminate(Terminator::Unreachable);
         }
         self.current_span = prev_span;
     }

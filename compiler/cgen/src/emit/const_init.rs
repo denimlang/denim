@@ -40,6 +40,10 @@ impl Emitter<'_> {
     pub(super) fn lower_const_init(&mut self, init: &MirConstInit, ty: &MirType) -> CInit {
         match init {
             MirConstInit::Int(v, k) => CInit::Expr(CExpr::IntLit(*v, *k)),
+            MirConstInit::Float(bits, fk) => CInit::Expr(CExpr::FloatLit {
+                bits: *bits,
+                kind: *fk,
+            }),
             MirConstInit::Bool(b) => CInit::Expr(CExpr::BoolLit(*b)),
             MirConstInit::String(s) => self.str_lit_init(s),
             MirConstInit::Array { elem_ty, elems } => {

@@ -95,8 +95,10 @@ impl Parser<'_> {
                     }
                 }
                 ExprKind::IntLit(_)
+                | ExprKind::FloatLit(_)
                 | ExprKind::BoolLit(_)
                 | ExprKind::StringLit(_)
+                | ExprKind::GenericTypeRef(_)
                 | ExprKind::Ident(_)
                 | ExprKind::SelfExpr => {}
             }

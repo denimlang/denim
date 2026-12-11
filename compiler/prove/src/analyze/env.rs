@@ -348,7 +348,7 @@ fn step_liveness_stmt(stmt: &MirStmt, live: &mut HashSet<MirLocalId>) {
             collect_rvalue_locals(rvalue, live);
         }
         MirStmt::Check { fact, .. } => collect_check_fact_locals(fact, live),
-        MirStmt::Call { dest, args, .. } => {
+        MirStmt::Call { dest, args, .. } | MirStmt::ConceptCall { dest, args, .. } => {
             if let Some(d) = dest {
                 kill_or_use_dest(d, live);
             }

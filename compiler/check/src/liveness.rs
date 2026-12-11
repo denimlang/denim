@@ -200,7 +200,7 @@ fn step_stmt_liveness_backward(
             }
             collect_rvalue_locals(rvalue, &mut reads);
         }
-        MirStmt::Call { dest, args, .. } => {
+        MirStmt::Call { dest, args, .. } | MirStmt::ConceptCall { dest, args, .. } => {
             if let Some(d) = dest {
                 if d.projections.is_empty()
                     && let PlaceBase::Local(id) = d.base

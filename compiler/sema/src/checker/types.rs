@@ -7,7 +7,7 @@ use proto_syntax::ast::{Expr, FnType, GenericType, Ident, QualifiedType, TypeExp
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirDistinct, HirEnum, HirStruct, is_view_type};
-use crate::types::{CapKind, EnumId, FnParamType, IntKind, StructId, Type, TypeOwner};
+use crate::types::{CapKind, EnumId, FloatKind, FnParamType, IntKind, StructId, Type, TypeOwner};
 
 use super::Checker;
 
@@ -59,46 +59,7 @@ impl<'a> Checker<'a> {
         let pkg = qt.pkg.name.as_str();
         let name = qt.name.name.as_str();
         if let Some(exports) = self.pkg_exports.get(pkg).cloned() {
-            if exports.is_error {
-                return Type::Error;
-            }
-            self.mark_pkg_used_at(pkg, qt.pkg.span);
-            if let Some(&sid) = exports.structs.get(name) {
-                self.record_def(qt.name.span, self.struct_defs[sid.0].span);
-                return Type::Struct(sid);
-            }
-            if let Some(&eid) = exports.enums.get(name) {
-                self.record_def(qt.name.span, self.enum_defs[eid.0].span);
-                return Type::Enum(eid);
-            }
-            if let Some(td) = exports.types.get(name) {
-                self.record_def(qt.name.span, td.span);
-                if let Some(did) = td.distinct_id {
-                    return Type::Distinct(did);
-                }
-                if td.base_ty.is_error() {
-                    return Type::Error;
-                }
-                return Type::Alias {
-                    name: format!("{pkg}.{name}"),
-                    target: Box::new(td.base_ty.clone()),
-                };
-            }
-            if exports.private_names.contains(name) {
-                self.errors.push(
-                    SemaError::new(format!("type `{pkg}.{name}` is private"), qt.name.span)
-                        .with_fix(format!("mark `{name}` as `pub` in package `{pkg}`")),
-                );
-            } else {
-                self.errors.push(
-                    SemaError::new(
-                        format!("package `{pkg}` has no type `{name}`"),
-                        qt.name.span,
-                    )
-                    .with_fix("check the type name exported by the package"),
-                );
-            }
-            return Type::Error;
+            return self.resolve_exported_type(&exports, qt, span);
         }
         if self.report_unimported_pkg(pkg, qt.pkg.span) {
             return Type::Error;
@@ -115,9 +76,111 @@ impl<'a> Checker<'a> {
         Type::Error
     }
 
+    fn resolve_exported_type(
+        &mut self,
+        exports: &super::PkgExports,
+        qt: &QualifiedType,
+        span: Span,
+    ) -> Type {
+        let pkg = qt.pkg.name.as_str();
+        let name = qt.name.name.as_str();
+        if exports.is_error {
+            return Type::Error;
+        }
+        self.mark_pkg_used_at(pkg, qt.pkg.span);
+        if let Some(&sid) = exports.structs.get(name) {
+            self.record_def(qt.name.span, self.struct_defs[sid.0].span);
+            if !qt.args.is_empty() {
+                let args: Vec<Type> = qt.args.iter().map(|a| self.resolve_type(a)).collect();
+                if args.iter().any(Type::is_error) {
+                    return Type::Error;
+                }
+                return Type::Struct(self.instantiate_struct(sid, &args, span));
+            }
+            if !self.struct_defs[sid.0].type_params.is_empty() {
+                self.errors.push(
+                    SemaError::new(
+                        format!("generic struct `{pkg}.{name}` needs type arguments"),
+                        span,
+                    )
+                    .with_fix(format!("write `{pkg}.{name}[...]`")),
+                );
+                return Type::Error;
+            }
+            return Type::Struct(sid);
+        }
+        if let Some(&eid) = exports.enums.get(name) {
+            self.record_def(qt.name.span, self.enum_defs[eid.0].span);
+            if !qt.args.is_empty() {
+                let args: Vec<Type> = qt.args.iter().map(|a| self.resolve_type(a)).collect();
+                if args.iter().any(Type::is_error) {
+                    return Type::Error;
+                }
+                return Type::Enum(self.instantiate_enum(eid, &args, span));
+            }
+            if !self.enum_defs[eid.0].type_params.is_empty() {
+                self.errors.push(
+                    SemaError::new(
+                        format!("generic enum `{pkg}.{name}` needs type arguments"),
+                        span,
+                    )
+                    .with_fix(format!("write `{pkg}.{name}[...]`")),
+                );
+                return Type::Error;
+            }
+            return Type::Enum(eid);
+        }
+        if exports.concepts.contains_key(name) {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`{pkg}.{name}` is a concept and can only be used as a type parameter bound"
+                    ),
+                    span,
+                )
+                .with_fix(format!("use `[T: {pkg}.{name}]` on a generic declaration")),
+            );
+            return Type::Error;
+        }
+        if let Some(td) = exports.types.get(name) {
+            self.record_def(qt.name.span, td.span);
+            if let Some(did) = td.distinct_id {
+                return Type::Distinct(did);
+            }
+            if td.base_ty.is_error() {
+                return Type::Error;
+            }
+            return Type::Alias {
+                name: format!("{pkg}.{name}"),
+                target: Box::new(td.base_ty.clone()),
+            };
+        }
+        if exports.private_names.contains(name) {
+            self.errors.push(
+                SemaError::new(format!("type `{pkg}.{name}` is private"), qt.name.span)
+                    .with_fix(format!("mark `{name}` as `pub` in package `{pkg}`")),
+            );
+        } else {
+            self.errors.push(
+                SemaError::new(
+                    format!("package `{pkg}` has no type `{name}`"),
+                    qt.name.span,
+                )
+                .with_fix("check the type name exported by the package"),
+            );
+        }
+        Type::Error
+    }
+
     fn resolve_named_type(&mut self, ident: &Ident, allow_void: bool, allow_never: bool) -> Type {
+        if let Some(tp_ty) = self.lookup_type_param(&ident.name) {
+            return tp_ty;
+        }
         if let Some(int_k) = IntKind::from_name(&ident.name) {
             return Type::Int(int_k);
+        }
+        if let Some(flt_k) = FloatKind::from_name(&ident.name) {
+            return Type::Float(flt_k);
         }
         if let Some(cap_k) = CapKind::from_name(&ident.name) {
             return Type::Cap(cap_k);
@@ -165,47 +228,77 @@ impl<'a> Checker<'a> {
                 Type::Error
             }
             "AllocError" => Type::Enum(self.ensure_alloc_error_enum()),
-            other => {
-                if let Some(&sid) = self.struct_map.get(other) {
-                    let def_span = self.struct_defs[sid.0].span;
-                    self.record_def(ident.span, def_span);
-                    Type::Struct(sid)
-                } else if let Some(&eid) = self.enum_map.get(other) {
-                    let def_span = self.enum_defs[eid.0].span;
-                    self.record_def(ident.span, def_span);
-                    Type::Enum(eid)
-                } else if let Some(td) = self.type_map.get(other).cloned() {
-                    self.record_def(ident.span, td.span);
-                    if let Some(did) = td.distinct_id {
-                        Type::Distinct(did)
-                    } else if td.base_ty.is_error() {
-                        Type::Error
-                    } else {
-                        Type::Alias {
-                            name: td.display_name,
-                            target: Box::new(td.base_ty),
-                        }
-                    }
-                } else if other == "_" {
-                    self.errors.push(
-                        SemaError::new(
-                            "`_` can only be used as the error type in a function return `Result[T, _]`",
-                            ident.span,
-                        )
-                        .with_fix("write an explicit type here"),
-                    );
-                    Type::Error
-                } else {
-                    self.errors.push(
-                        SemaError::new(format!("unknown type `{other}`"), ident.span).with_fix(
-                            format!(
-                                "define `struct {other} {{ ... }}` or `enum {other} {{ ... }}`, or check the spelling"
-                            ),
-                        ),
-                    );
-                    Type::Error
+            other => self.resolve_user_named_type(other, ident.span),
+        }
+    }
+
+    fn resolve_user_named_type(&mut self, other: &str, span: Span) -> Type {
+        if let Some(&sid) = self.struct_map.get(other) {
+            let def_span = self.struct_defs[sid.0].span;
+            self.record_def(span, def_span);
+            if !self.struct_defs[sid.0].type_params.is_empty() {
+                self.errors.push(
+                    SemaError::new(
+                        format!("generic struct `{other}` needs type arguments"),
+                        span,
+                    )
+                    .with_fix(format!("write `{other}[...]`")),
+                );
+                return Type::Error;
+            }
+            Type::Struct(sid)
+        } else if let Some(&eid) = self.enum_map.get(other) {
+            let def_span = self.enum_defs[eid.0].span;
+            self.record_def(span, def_span);
+            if !self.enum_defs[eid.0].type_params.is_empty() {
+                self.errors.push(
+                    SemaError::new(format!("generic enum `{other}` needs type arguments"), span)
+                        .with_fix(format!("write `{other}[...]`")),
+                );
+                return Type::Error;
+            }
+            Type::Enum(eid)
+        } else if self.concept_map.contains_key(other)
+            || super::generics::is_builtin_concept_name(other)
+        {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`{other}` is a concept and can only be used as a type parameter bound"
+                    ),
+                    span,
+                )
+                .with_fix(format!("use `[T: {other}]` on a generic declaration")),
+            );
+            Type::Error
+        } else if let Some(td) = self.type_map.get(other).cloned() {
+            self.record_def(span, td.span);
+            if let Some(did) = td.distinct_id {
+                Type::Distinct(did)
+            } else if td.base_ty.is_error() {
+                Type::Error
+            } else {
+                Type::Alias {
+                    name: td.display_name,
+                    target: Box::new(td.base_ty),
                 }
             }
+        } else if other == "_" {
+            self.errors.push(
+                SemaError::new(
+                    "`_` can only be used as the error type in a function return `Result[T, _]`",
+                    span,
+                )
+                .with_fix("write an explicit type here"),
+            );
+            Type::Error
+        } else {
+            self.errors.push(
+                SemaError::new(format!("unknown type `{other}`"), span).with_fix(format!(
+                    "define `struct {other} {{ ... }}` or `enum {other} {{ ... }}`, or check the spelling"
+                )),
+            );
+            Type::Error
         }
     }
 
@@ -262,11 +355,39 @@ impl<'a> Checker<'a> {
                 self.wrap_resolved_type(&gty.args[0], Type::Lock)
             }
             other => {
+                if let Some(&sid) = self.struct_map.get(other) {
+                    self.record_def(gty.name.span, self.struct_defs[sid.0].span);
+                    if self.struct_defs[sid.0].type_params.is_empty() {
+                        self.errors.push(
+                            SemaError::new(format!("`{other}` does not take type arguments"), span)
+                                .with_fix(format!("write `{other}` without `[...]`")),
+                        );
+                        return Type::Error;
+                    }
+                    let args: Vec<Type> = gty.args.iter().map(|a| self.resolve_type(a)).collect();
+                    if args.iter().any(Type::is_error) {
+                        return Type::Error;
+                    }
+                    return Type::Struct(self.instantiate_struct(sid, &args, span));
+                }
+                if let Some(&eid) = self.enum_map.get(other) {
+                    self.record_def(gty.name.span, self.enum_defs[eid.0].span);
+                    if self.enum_defs[eid.0].type_params.is_empty() {
+                        self.errors.push(
+                            SemaError::new(format!("`{other}` does not take type arguments"), span)
+                                .with_fix(format!("write `{other}` without `[...]`")),
+                        );
+                        return Type::Error;
+                    }
+                    let args: Vec<Type> = gty.args.iter().map(|a| self.resolve_type(a)).collect();
+                    if args.iter().any(Type::is_error) {
+                        return Type::Error;
+                    }
+                    return Type::Enum(self.instantiate_enum(eid, &args, span));
+                }
                 self.errors.push(
                     SemaError::new(format!("`{other}` does not take type arguments"), span)
-                        .with_fix(format!(
-                            "write `{other}` without `[...]`; only `Option[T]`, `Result[T, E]`, `Atomic[T]`, and `Lock[T]` take type arguments"
-                        )),
+                        .with_fix(format!("write `{other}` without `[...]`")),
                 );
                 Type::Error
             }

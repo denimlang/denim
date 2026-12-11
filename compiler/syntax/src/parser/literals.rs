@@ -456,7 +456,8 @@ impl Parser<'_> {
         self.advance_span(); // `..`
         self.advance_span(); // `]`
         let elem_ty = self.parse_type()?;
-        let ty_span = Span::new(lbracket.start, elem_ty.span.end);
+        let elem_span = elem_ty.span;
+        let ty_span = Span::new(lbracket.start, elem_span.end);
         if self.at(&TokenKind::LParen) {
             let list_ty = TypeExpr {
                 kind: TypeKind::List {
@@ -483,7 +484,80 @@ impl Parser<'_> {
             },
             span: ty_span,
         };
-        self.parse_struct_lit_body(list_ty)
+        let lbrace = self.expect(&TokenKind::LBrace, "`{`")?;
+        if !self.enter_nesting(lbrace) {
+            return None;
+        }
+        let result = self.parse_list_zero_lit_body(lbracket.start, elem_span, list_ty, lbrace);
+        self.leave_nesting();
+        result
+    }
+
+    #[inline(never)]
+    fn parse_list_zero_lit_body(
+        &mut self,
+        start: usize,
+        elem_span: Span,
+        list_ty: TypeExpr,
+        lbrace: Span,
+    ) -> Option<Expr> {
+        self.skip_newlines();
+        if let Some(rbrace) = self.eat_span(&TokenKind::RBrace) {
+            return Some(Expr {
+                kind: ExprKind::StructLit {
+                    ty: list_ty,
+                    fields: Vec::new(),
+                },
+                span: Span::new(start, rbrace.end),
+            });
+        }
+        let inner_start = self.current().span.start;
+        let is_field = matches!(self.peek_kind(), TokenKind::Ident(_))
+            && matches!(self.peek_kind_at(1), TokenKind::Colon);
+        let mut inner_end = self.current().span.end;
+        let mut depth = 0usize;
+        while !self.at_eof() {
+            match self.peek_kind() {
+                TokenKind::RBrace if depth == 0 => break,
+                _ if depth == 0 && self.at_item_start() => break,
+                TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
+                    depth = depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+            inner_end = self.advance_span().end;
+        }
+        let elem_text = self.slice(elem_span).to_string();
+        let err_span = Span::new(inner_start, inner_end.max(inner_start));
+        let err = if is_field {
+            SyntaxError::new("list literal `[..]T{}` cannot have fields", err_span).with_fix(
+                format!("write `[..]{elem_text}{{}}` and add elements with `.push(...)`"),
+            )
+        } else {
+            SyntaxError::new("list literal `[..]T{}` cannot have elements", err_span).with_fix(
+                format!(
+                    "write `list(...)` for a non-empty list, or `[..]{elem_text}{{}}` for an empty list"
+                ),
+            )
+        };
+        self.push_error(err);
+        let end = self
+            .expect_closing(
+                &TokenKind::RBrace,
+                "`{`",
+                "`}`",
+                lbrace,
+                "list literal opened here",
+            )
+            .map_or(inner_end, |s| s.end);
+        Some(Expr {
+            kind: ExprKind::StructLit {
+                ty: list_ty,
+                fields: Vec::new(),
+            },
+            span: Span::new(start, end),
+        })
     }
 
     fn take_ident(&mut self) -> Ident {
@@ -811,11 +885,7 @@ fn parse_format_spec_parts(raw: &str, spec_span: Span) -> Result<FormatSpec, Box
         if i == p_start {
             return Err(format_spec_shape_err(raw, spec_span));
         }
-        Some(
-            raw[p_start..i]
-                .parse::<u32>()
-                .map_err(|_| format_spec_shape_err(raw, spec_span))?,
-        )
+        Some(raw[p_start..i].parse::<u32>().unwrap_or(u32::MAX))
     } else {
         None
     };

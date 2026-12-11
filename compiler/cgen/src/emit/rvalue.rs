@@ -6,7 +6,7 @@ use proto_mir::{
 };
 use proto_sema::IntKind;
 
-use crate::c_ast::{CBitOp, CCmpOp, CDivOp, CExpr, CInit, CShiftOp, CType, CWrapOp};
+use crate::c_ast::{CBitOp, CCmpOp, CDivOp, CExpr, CFloatOp, CInit, CShiftOp, CType, CWrapOp};
 
 use super::types::OptionLayout;
 use super::{Emitter, field_access};
@@ -21,20 +21,11 @@ impl Emitter<'_> {
     ) -> CExpr {
         match rv {
             Rvalue::Use(op) => self.emit_operand(f, op),
-            Rvalue::Unary { op, operand, ty } => {
-                let inner = self.emit_operand(f, operand);
-                match op {
-                    UnaryOp::Not => CExpr::BoolNot(Box::new(inner)),
-                    UnaryOp::BitNot => CExpr::BitNot {
-                        expr: Box::new(inner),
-                        kind: ty.as_int().unwrap_or(IntKind::Int),
-                    },
-                    UnaryOp::Neg => CExpr::WrapNeg {
-                        kind: ty.as_int().unwrap_or(IntKind::Int),
-                        expr: Box::new(inner),
-                    },
-                }
-            }
+            Rvalue::ConstFloat { bits, kind } => CExpr::FloatLit {
+                bits: *bits,
+                kind: *kind,
+            },
+            Rvalue::Unary { op, operand, ty } => self.emit_unary_rvalue(f, *op, operand, ty),
             Rvalue::Binary {
                 op,
                 lhs,
@@ -120,6 +111,80 @@ impl Emitter<'_> {
         }
     }
 
+    fn emit_unary_rvalue(
+        &mut self,
+        f: &MirFn,
+        op: UnaryOp,
+        operand: &Operand,
+        ty: &MirType,
+    ) -> CExpr {
+        let inner = self.emit_operand(f, operand);
+        match op {
+            UnaryOp::Not => CExpr::BoolNot(Box::new(inner)),
+            UnaryOp::BitNot => CExpr::BitNot {
+                expr: Box::new(inner),
+                kind: ty.as_int().unwrap_or(IntKind::Int),
+            },
+            UnaryOp::Neg => {
+                if ty.as_float().is_some() {
+                    CExpr::FloatNeg(Box::new(inner))
+                } else {
+                    CExpr::WrapNeg {
+                        kind: ty.as_int().unwrap_or(IntKind::Int),
+                        expr: Box::new(inner),
+                    }
+                }
+            }
+        }
+    }
+
+    fn emit_float_binary(op: BinaryOp, lhs_c: CExpr, rhs_c: CExpr) -> CExpr {
+        let fop = match op {
+            BinaryOp::Add => CFloatOp::Add,
+            BinaryOp::Sub => CFloatOp::Sub,
+            BinaryOp::Mul => CFloatOp::Mul,
+            BinaryOp::Div => CFloatOp::Div,
+            _ => unreachable!("non-arithmetic float op"),
+        };
+        CExpr::FloatArith {
+            op: fop,
+            lhs: Box::new(lhs_c),
+            rhs: Box::new(rhs_c),
+        }
+    }
+
+    fn emit_cmp_rvalue(
+        &mut self,
+        op: BinaryOp,
+        operand_ty: &MirType,
+        lhs_c: CExpr,
+        rhs_c: CExpr,
+    ) -> CExpr {
+        let cmp = match op {
+            BinaryOp::Lt => CCmpOp::Lt,
+            BinaryOp::LtEq => CCmpOp::LtEq,
+            BinaryOp::Gt => CCmpOp::Gt,
+            BinaryOp::GtEq => CCmpOp::GtEq,
+            _ => unreachable!(),
+        };
+        if *operand_ty == MirType::String {
+            let helper = self.ensure_str_cmp_helper();
+            return CExpr::Cmp {
+                op: cmp,
+                lhs: Box::new(CExpr::Call {
+                    callee: helper,
+                    args: vec![lhs_c, rhs_c],
+                }),
+                rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
+            };
+        }
+        CExpr::Cmp {
+            op: cmp,
+            lhs: Box::new(lhs_c),
+            rhs: Box::new(rhs_c),
+        }
+    }
+
     fn emit_binary_rvalue(
         &mut self,
         f: &MirFn,
@@ -148,18 +213,7 @@ impl Emitter<'_> {
                 self.emit_eq_rvalue(op == BinaryOp::NotEq, operand_ty, lhs_c, rhs_c)
             }
             BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
-                let cmp = match op {
-                    BinaryOp::Lt => CCmpOp::Lt,
-                    BinaryOp::LtEq => CCmpOp::LtEq,
-                    BinaryOp::Gt => CCmpOp::Gt,
-                    BinaryOp::GtEq => CCmpOp::GtEq,
-                    _ => unreachable!(),
-                };
-                CExpr::Cmp {
-                    op: cmp,
-                    lhs: Box::new(lhs_c),
-                    rhs: Box::new(rhs_c),
-                }
+                self.emit_cmp_rvalue(op, operand_ty, lhs_c, rhs_c)
             }
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
                 let bop = match op {
@@ -186,6 +240,9 @@ impl Emitter<'_> {
                 rhs: Box::new(rhs_c),
             },
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
+                if operand_ty.as_float().is_some() {
+                    return Self::emit_float_binary(op, lhs_c, rhs_c);
+                }
                 let wop = match op {
                     BinaryOp::Add => CWrapOp::Add,
                     BinaryOp::Sub => CWrapOp::Sub,
@@ -200,6 +257,9 @@ impl Emitter<'_> {
                 }
             }
             BinaryOp::Div | BinaryOp::Rem => {
+                if operand_ty.as_float().is_some() {
+                    return Self::emit_float_binary(BinaryOp::Div, lhs_c, rhs_c);
+                }
                 let kind = result_ty.as_int().unwrap_or(IntKind::Int);
                 if op == BinaryOp::Rem && kind.is_signed() {
                     self.helpers

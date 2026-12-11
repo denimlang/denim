@@ -10,5 +10,5 @@ fn main() -> Result[void, fs.Error] {
     with Fs = disk.fs() { text = fs.read("cfg.txt")? }
     print("{text} argc={os.args().len}")
     _ := io.stderr().write("done\n")
-    return Ok()
+    return
 }

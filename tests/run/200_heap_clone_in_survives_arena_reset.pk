@@ -14,7 +14,7 @@ fn copy_try(mut arena: mem.Arena) -> Result[string, _] {
         out = s.try_clone_in(mem.heap)?
     }
     arena.reset()
-    return Ok(out)
+    return out
 }
 
 fn main() {

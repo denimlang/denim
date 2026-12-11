@@ -8,20 +8,20 @@ fn step1(x: int) -> Result[int, StepErr] {
     if x < 0 {
         return Err(StepErr.Stage1)
     }
-    return Ok(x + 3)
+    return (x + 3)
 }
 
 fn step2(x: int) -> Result[int, StepErr] {
     if x > 100 {
         return Err(StepErr.Stage2)
     }
-    return Ok(x + 10)
+    return (x + 10)
 }
 
 fn pipeline(x: int) -> Result[int, StepErr] {
     a := step1(x)?
     b := step2(a)?
-    return Ok(b)
+    return b
 }
 
 fn eval_res(r: Result[int, StepErr]) -> int {

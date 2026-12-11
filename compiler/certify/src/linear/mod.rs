@@ -26,6 +26,6 @@ pub use summary::{
 };
 pub use vars::{BaseVar, MIN_MAXINT, PlacePath, Var, VarLeaf, payload_tag};
 pub use verify::{
-    EdgeCert, LinearBlockCert, LinearCertRejection, LinearCertReport, LinearFnCert,
+    EdgeCert, IntSpecCerts, LinearBlockCert, LinearCertRejection, LinearCertReport, LinearFnCert,
     LinearModuleCert, certify_linear_module, corrupt_first_linear_fact,
 };

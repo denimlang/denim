@@ -21,6 +21,56 @@ struct CompletionItem {
     detail: String,
     doc: Option<String>,
     sort_text: String,
+    snippet: Option<String>,
+    replace_start: Option<usize>,
+}
+
+impl CompletionItem {
+    fn plain(
+        label: impl Into<String>,
+        kind: &'static str,
+        detail: impl Into<String>,
+        doc: Option<String>,
+        sort_text: impl Into<String>,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            kind,
+            detail: detail.into(),
+            doc,
+            sort_text: sort_text.into(),
+            snippet: None,
+            replace_start: None,
+        }
+    }
+
+    fn snippet_item(
+        label: impl Into<String>,
+        detail: impl Into<String>,
+        snippet: impl Into<String>,
+        replace_start: usize,
+        sort_text: impl Into<String>,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            kind: "snippet",
+            detail: detail.into(),
+            doc: None,
+            sort_text: sort_text.into(),
+            snippet: Some(snippet.into()),
+            replace_start: Some(replace_start),
+        }
+    }
+}
+
+struct DotCtx<'a> {
+    target: &'a LoadedTarget,
+    hir: &'a HirModule,
+    names: &'a TypeNames,
+    root_pkg: Option<&'a str>,
+    enclosing_fn: Option<&'a HirFn>,
+    recv: &'a str,
+    replace_start: usize,
 }
 
 struct TypeNames {
@@ -49,13 +99,26 @@ pub(crate) fn run_complete_json(
     }
 
     let (ident_prefix, dot_receiver) = split_cursor_context(&line_prefix);
+    let replace_start = dot_receiver.map_or(col_1, |recv| {
+        let before_ident = line_prefix
+            .strip_suffix(ident_prefix)
+            .unwrap_or(&line_prefix);
+        let before_dot = before_ident.strip_suffix('.').unwrap_or(before_ident);
+        before_dot.trim_end().len().saturating_sub(recv.len()) + 1
+    });
     let sanitized = sanitize_for_completion(&raw_src, line_1);
     let target = load_target_for_complete(path, &raw_src, &sanitized, short_mode);
 
     let items = match target {
-        Ok(loaded) => {
-            compute_completions(&loaded, &raw_src, line_1, col_1, ident_prefix, dot_receiver)
-        }
+        Ok(loaded) => compute_completions(
+            &loaded,
+            &raw_src,
+            line_1,
+            col_1,
+            ident_prefix,
+            dot_receiver,
+            replace_start,
+        ),
         Err(_) => {
             let mut fallback = Vec::new();
             if dot_receiver.is_none() {
@@ -221,6 +284,8 @@ fn try_complete_use_import(path: &Path, line_prefix: &str) -> Option<Vec<Complet
                 detail: "standard library".to_string(),
                 doc: None,
                 sort_text: "0_std".to_string(),
+                snippet: None,
+                replace_start: None,
             });
         }
         for dep in find_manifest_dep_names(path) {
@@ -231,6 +296,8 @@ fn try_complete_use_import(path: &Path, line_prefix: &str) -> Option<Vec<Complet
                     detail: format!("package {dep}"),
                     doc: None,
                     sort_text: format!("1_{dep}"),
+                    snippet: None,
+                    replace_start: None,
                 });
             }
         }
@@ -253,6 +320,8 @@ fn collect_std_pkg_items(prefix: &str) -> Vec<CompletionItem> {
                 detail: format!("std.{name}"),
                 doc: None,
                 sort_text: format!("0_{name}"),
+                snippet: None,
+                replace_start: None,
             });
         }
     }
@@ -281,6 +350,7 @@ fn compute_completions(
     col_1: usize,
     prefix: &str,
     dot_receiver: Option<&str>,
+    replace_start: usize,
 ) -> Vec<CompletionItem> {
     let source = target.source_map.combined();
     let oom_error = target
@@ -315,16 +385,16 @@ fn compute_completions(
     let enclosing_fn = find_enclosing_fn(hir, root_pkg_ref, target_offset);
 
     if let Some(recv) = dot_receiver {
-        return complete_dot(
+        let dot_ctx = DotCtx {
             target,
             hir,
-            &names,
-            root_pkg_ref,
-            &imports,
+            names: &names,
+            root_pkg: root_pkg_ref,
             enclosing_fn,
             recv,
-            prefix,
-        );
+            replace_start,
+        };
+        return complete_dot(&dot_ctx, &imports, prefix);
     }
 
     let mut items = Vec::new();
@@ -413,15 +483,11 @@ fn find_enclosing_fn<'a>(
 
 #[allow(clippy::too_many_arguments)]
 fn complete_dot(
-    target: &LoadedTarget,
-    hir: &HirModule,
-    names: &TypeNames,
-    root_pkg: Option<&str>,
+    ctx: &DotCtx<'_>,
     imports: &HashMap<String, ImportedPkg>,
-    enclosing_fn: Option<&HirFn>,
-    recv: &str,
     prefix: &str,
 ) -> Vec<CompletionItem> {
+    let recv = ctx.recv;
     if recv == "std" {
         return collect_std_pkg_items(prefix);
     }
@@ -433,17 +499,25 @@ fn complete_dot(
     if let Some(imp) = imports.get(recv) {
         return match imp {
             ImportedPkg::Std(pkg) => complete_std_pkg_members(*pkg, prefix),
-            ImportedPkg::Dep(dep) => complete_dep_pkg_members(target, dep, prefix),
+            ImportedPkg::Dep(dep) => complete_dep_pkg_members(ctx.target, dep, prefix),
         };
     }
     if let Some(items) = complete_builtin_static(recv, prefix) {
         return items;
     }
-    if let Some(items) = complete_type_static(target, hir, names, root_pkg, imports, recv, prefix) {
+    if let Some(items) = complete_type_static(
+        ctx.target,
+        ctx.hir,
+        ctx.names,
+        ctx.root_pkg,
+        imports,
+        recv,
+        prefix,
+    ) {
         return items;
     }
-    if let Some(ty) = resolve_expr_type(hir, root_pkg, imports, enclosing_fn, recv) {
-        return complete_value_members(target, hir, names, root_pkg, &ty, prefix);
+    if let Some(ty) = resolve_expr_type(ctx.hir, ctx.root_pkg, imports, ctx.enclosing_fn, recv) {
+        return complete_value_members(ctx, &ty, prefix);
     }
     Vec::new()
 }
@@ -462,6 +536,8 @@ fn complete_std_pkg_members(pkg: StdPkg, prefix: &str) -> Vec<CompletionItem> {
             detail: format!("Alloc · {origin}"),
             doc: None,
             sort_text: "0_heap".to_string(),
+            snippet: None,
+            replace_start: None,
         });
     }
     items
@@ -506,6 +582,8 @@ fn collect_pub_ast_members(
                     detail: format_detail_with_origin(sig, Some(origin)),
                     doc: doc_at(d.span.start),
                     sort_text: format!("0_{}", d.name.name),
+                    snippet: None,
+                    replace_start: None,
                 });
             }
             Item::Struct(d) if d.vis == Visibility::Pub && matches_prefix(&d.name.name, prefix) => {
@@ -515,6 +593,8 @@ fn collect_pub_ast_members(
                     detail: format!("struct {} · {origin}", d.name.name),
                     doc: doc_at(d.span.start),
                     sort_text: format!("1_{}", d.name.name),
+                    snippet: None,
+                    replace_start: None,
                 });
             }
             Item::Enum(d) if d.vis == Visibility::Pub && matches_prefix(&d.name.name, prefix) => {
@@ -524,6 +604,8 @@ fn collect_pub_ast_members(
                     detail: format!("enum {} · {origin}", d.name.name),
                     doc: doc_at(d.span.start),
                     sort_text: format!("1_{}", d.name.name),
+                    snippet: None,
+                    replace_start: None,
                 });
             }
             Item::Type(d) if d.vis == Visibility::Pub && matches_prefix(&d.name.name, prefix) => {
@@ -533,6 +615,8 @@ fn collect_pub_ast_members(
                     detail: format!("type {} · {origin}", d.name.name),
                     doc: doc_at(d.span.start),
                     sort_text: format!("1_{}", d.name.name),
+                    snippet: None,
+                    replace_start: None,
                 });
             }
             Item::Const(d) if d.vis == Visibility::Pub && matches_prefix(&d.name.name, prefix) => {
@@ -542,6 +626,8 @@ fn collect_pub_ast_members(
                     detail: format!("const {} · {origin}", d.name.name),
                     doc: doc_at(d.span.start),
                     sort_text: format!("1_{}", d.name.name),
+                    snippet: None,
+                    replace_start: None,
                 });
             }
             _ => {}
@@ -563,6 +649,8 @@ fn complete_builtin_static(recv: &str, prefix: &str) -> Option<Vec<CompletionIte
         "Atomic" => &[("new", "fn", "fn new(value: T) -> Atomic[T]")],
         "Lock" => &[("new", "fn", "fn new(own value: T) -> Lock[T]")],
         "Alloc" => &[("none", "const", "Alloc (disallows heap allocation)")],
+        "f64" => &[("from_bits", "fn", "fn from_bits(bits: u64) -> f64")],
+        "f32" => &[("from_bits", "fn", "fn from_bits(bits: u32) -> f32")],
         _ => return None,
     };
     let mut items = Vec::new();
@@ -574,6 +662,8 @@ fn complete_builtin_static(recv: &str, prefix: &str) -> Option<Vec<CompletionIte
                 detail: (*detail).to_string(),
                 doc: None,
                 sort_text: format!("0_{label}"),
+                snippet: None,
+                replace_start: None,
             });
         }
     }
@@ -634,6 +724,8 @@ fn complete_std_type_static(
                             detail: format!("{}.{} · {origin}", d.name.name, v.name.name),
                             doc: doc_comment_above(src, v.span.start),
                             sort_text: format!("0_{}", v.name.name),
+                            snippet: None,
+                            replace_start: None,
                         });
                     }
                 }
@@ -656,6 +748,8 @@ fn complete_std_type_static(
                             detail: format_detail_with_origin(sig, Some(&origin)),
                             doc: doc_comment_above(src, m.span.start),
                             sort_text: format!("0_{}", m.name.name),
+                            snippet: None,
+                            replace_start: None,
                         });
                     }
                 }
@@ -694,6 +788,8 @@ fn complete_hir_type_static(
                     ),
                     doc: doc_comment_at_span(&target.source_map, v.span.start),
                     sort_text: format!("0_{}", v.name),
+                    snippet: None,
+                    replace_start: None,
                 });
             }
         }
@@ -713,6 +809,8 @@ fn complete_hir_type_static(
                 detail: format_detail_with_origin(format_hir_fn_sig(f, names), origin.as_deref()),
                 doc: doc_comment_at_span(&target.source_map, f.span.start),
                 sort_text: format!("1_{}", f.name),
+                snippet: None,
+                replace_start: None,
             });
         }
     }
@@ -761,6 +859,13 @@ fn resolve_expr_type(
     }
     if e.starts_with('"') || e.starts_with('`') {
         return Some(Type::String);
+    }
+    if let Some(inner) = strip_outer_parens(e) {
+        return resolve_expr_type(hir, root_pkg, imports, enclosing_fn, inner);
+    }
+    if let Some((base, index_inner)) = split_trailing_brackets(e) {
+        let base_ty = resolve_expr_type(hir, root_pkg, imports, enclosing_fn, base)?;
+        return resolve_index_or_slice_type(&base_ty, index_inner.contains(".."));
     }
     if let Some(base) = e.strip_suffix('?') {
         let inner = resolve_expr_type(hir, root_pkg, imports, enclosing_fn, base)?;
@@ -878,110 +983,238 @@ fn find_field_type(hir: &HirModule, ty: &Type, field_name: &str) -> Option<Type>
     }
 }
 
+fn strip_outer_parens(expr: &str) -> Option<&str> {
+    let bytes = expr.as_bytes();
+    if bytes.len() < 2 || bytes[0] != b'(' || bytes[bytes.len() - 1] != b')' {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && i + 1 < bytes.len() {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    (depth == 0).then(|| &expr[1..bytes.len() - 1])
+}
+
+fn split_trailing_brackets(expr: &str) -> Option<(&str, &str)> {
+    let bytes = expr.as_bytes();
+    if bytes.last() != Some(&b']') {
+        return None;
+    }
+    let mut depth = 0usize;
+    for i in (0..bytes.len()).rev() {
+        match bytes[i] {
+            b']' => depth += 1,
+            b'[' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    let base = expr[..i].trim_end();
+                    if base.is_empty() {
+                        return None;
+                    }
+                    return Some((base, &expr[i + 1..bytes.len() - 1]));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn resolve_index_or_slice_type(base_ty: &Type, is_slice: bool) -> Option<Type> {
+    match base_ty.peel_alias() {
+        Type::List(el) | Type::View(el) | Type::Array { elem: el, .. } => {
+            if is_slice {
+                Some(Type::View(el.clone()))
+            } else {
+                Some((**el).clone())
+            }
+        }
+        Type::String => {
+            if is_slice {
+                Some(Type::String)
+            } else {
+                Some(Type::Int(proto_sema::IntKind::U8))
+            }
+        }
+        Type::Ref(inner) => resolve_index_or_slice_type(inner, is_slice),
+        _ => None,
+    }
+}
+
 fn find_method_return_type(hir: &HirModule, ty: &Type, method_name: &str) -> Option<Type> {
-    let owner = match ty.peel_alias() {
-        Type::Struct(id) => TypeOwner::Struct(*id),
-        Type::Enum(id) => TypeOwner::Enum(*id),
-        Type::Distinct(id) => TypeOwner::Distinct(*id),
-        Type::Ref(inner) => return find_method_return_type(hir, inner, method_name),
-        _ => return None,
-    };
+    match ty.peel_alias() {
+        Type::Struct(id) => find_owner_method_return(hir, TypeOwner::Struct(*id), method_name),
+        Type::Enum(id) => find_owner_method_return(hir, TypeOwner::Enum(*id), method_name),
+        Type::Distinct(id) => find_owner_method_return(hir, TypeOwner::Distinct(*id), method_name),
+        Type::Ref(inner) => match method_name {
+            "clone" | "clone_in" => Some(ty.clone()),
+            "downgrade" => Some(Type::Weak(inner.clone())),
+            "make_mut" | "get" => Some((**inner).clone()),
+            _ => find_method_return_type(hir, inner, method_name),
+        },
+        Type::Weak(inner) => match method_name {
+            "upgrade" => Some(Type::Option(Box::new(Type::Ref(inner.clone())))),
+            "clone" => Some(ty.clone()),
+            _ => None,
+        },
+        Type::Atomic(inner) => match method_name {
+            "load" | "swap" | "add" => Some((**inner).clone()),
+            _ => None,
+        },
+        Type::Lock(inner) => match method_name {
+            "get" | "replace" => Some((**inner).clone()),
+            _ => None,
+        },
+        Type::List(elem) => match method_name {
+            "pop" => Some(Type::Option(elem.clone())),
+            "clone" | "clone_in" => Some(ty.clone()),
+            "utf8" if *elem.peel_alias() == Type::Int(proto_sema::IntKind::U8) => {
+                find_owner_method_return(hir, TypeOwner::BuiltinBytes, "utf8")
+            }
+            "raw_str" if *elem.peel_alias() == Type::Int(proto_sema::IntKind::U8) => {
+                Some(Type::String)
+            }
+            _ => None,
+        },
+        Type::View(elem) | Type::Array { elem, .. } => match method_name {
+            "clone" | "clone_in" => Some(if matches!(ty.peel_alias(), Type::View(_)) {
+                Type::List(elem.clone())
+            } else {
+                ty.clone()
+            }),
+            "utf8" if *elem.peel_alias() == Type::Int(proto_sema::IntKind::U8) => {
+                find_owner_method_return(hir, TypeOwner::BuiltinBytes, "utf8")
+            }
+            "raw_str" if *elem.peel_alias() == Type::Int(proto_sema::IntKind::U8) => {
+                Some(Type::String)
+            }
+            _ => None,
+        },
+        Type::String => match method_name {
+            "clone" | "clone_in" => Some(Type::String),
+            _ => find_owner_method_return(hir, TypeOwner::BuiltinString, method_name),
+        },
+        Type::Int(k) => match method_name {
+            "checked_add" | "checked_sub" | "checked_mul" => {
+                Some(Type::Option(Box::new(Type::Int(*k))))
+            }
+            "sat_add" | "sat_sub" | "sat_mul" | "clone" | "clone_in" => Some(Type::Int(*k)),
+            _ => find_owner_method_return(hir, TypeOwner::BuiltinInt(*k), method_name),
+        },
+        Type::Float(k) => match method_name {
+            "sqrt" | "abs" | "floor" | "ceil" | "trunc" | "round" | "clone" | "clone_in" => {
+                Some(Type::Float(*k))
+            }
+            "is_nan" | "is_finite" => Some(Type::Bool),
+            "to_bits" => Some(Type::Int(k.bits_int_kind())),
+            "checked_int" => Some(Type::Option(Box::new(Type::Int(proto_sema::IntKind::Int)))),
+            _ => None,
+        },
+        Type::Result { .. } if matches!(method_name, "is_ok" | "is_err") => Some(Type::Bool),
+        _ => None,
+    }
+}
+
+fn find_owner_method_return(hir: &HirModule, owner: TypeOwner, method_name: &str) -> Option<Type> {
     hir.functions
         .iter()
         .find(|f| f.owner == Some(owner) && f.receiver.is_some() && f.name == method_name)
         .map(|f| f.return_type.clone())
 }
 
-fn complete_value_members(
-    target: &LoadedTarget,
-    hir: &HirModule,
-    names: &TypeNames,
-    root_pkg: Option<&str>,
-    ty: &Type,
-    prefix: &str,
-) -> Vec<CompletionItem> {
+fn complete_value_members(ctx: &DotCtx<'_>, ty: &Type, prefix: &str) -> Vec<CompletionItem> {
     let mut items = Vec::new();
-    collect_value_members_inner(target, hir, names, root_pkg, ty, prefix, &mut items);
+    collect_value_members_inner(ctx, ty, prefix, true, &mut items);
     items
 }
 
 fn collect_value_members_inner(
-    target: &LoadedTarget,
-    hir: &HirModule,
-    names: &TypeNames,
-    root_pkg: Option<&str>,
+    ctx: &DotCtx<'_>,
     ty: &Type,
     prefix: &str,
+    include_snippets: bool,
     items: &mut Vec<CompletionItem>,
 ) {
+    let ty_str = ty.display(&ctx.names.structs, &ctx.names.enums, &ctx.names.distincts);
     match ty.peel_alias() {
-        Type::Struct(sid) => {
-            if let Some(s) = hir.structs.get(sid.0) {
-                let external = s.pkg.as_deref() != root_pkg;
-                let origin = external
-                    .then(|| hir_pkg_display_name(target, s.pkg.as_deref()))
-                    .flatten();
-                for f in &s.fields {
-                    if (!external || f.vis == Visibility::Pub) && matches_prefix(&f.name, prefix) {
-                        items.push(CompletionItem {
-                            label: f.name.clone(),
-                            kind: "field",
-                            detail: format_detail_with_origin(
-                                f.ty.display(&names.structs, &names.enums, &names.distincts),
-                                origin.as_deref(),
-                            ),
-                            doc: doc_comment_at_span(&target.source_map, f.span.start),
-                            sort_text: format!("0_{}", f.name),
-                        });
-                    }
-                }
-                add_owner_instance_methods(
-                    target,
-                    hir,
-                    names,
-                    TypeOwner::Struct(*sid),
-                    external,
-                    prefix,
-                    items,
-                );
-            }
-        }
+        Type::Struct(sid) => add_struct_members(ctx, *sid, &ty_str, prefix, items),
         Type::Enum(eid) => {
-            let external = hir
+            let external = ctx
+                .hir
                 .enums
                 .get(eid.0)
-                .is_some_and(|e| e.pkg.as_deref() != root_pkg);
+                .is_some_and(|e| e.pkg.as_deref() != ctx.root_pkg);
             add_owner_instance_methods(
-                target,
-                hir,
-                names,
+                ctx.target,
+                ctx.hir,
+                ctx.names,
                 TypeOwner::Enum(*eid),
                 external,
                 prefix,
                 items,
             );
+            add_clone_members(&ty_str, prefix, items);
         }
         Type::Distinct(did) => {
-            let external = hir
+            let external = ctx
+                .hir
                 .distincts
                 .get(did.0)
-                .is_some_and(|d| d.pkg.as_deref() != root_pkg);
+                .is_some_and(|d| d.pkg.as_deref() != ctx.root_pkg);
             add_owner_instance_methods(
-                target,
-                hir,
-                names,
+                ctx.target,
+                ctx.hir,
+                ctx.names,
                 TypeOwner::Distinct(*did),
                 external,
                 prefix,
                 items,
             );
+            if let Some(d) = ctx.hir.distincts.get(did.0) {
+                collect_value_members_inner(ctx, &d.repr_ty, prefix, include_snippets, items);
+            }
         }
         Type::String => add_string_members(prefix, items),
-        Type::List(elem) => add_seq_members(true, elem, prefix, items),
-        Type::View(elem) | Type::Array { elem, .. } => add_seq_members(false, elem, prefix, items),
+        Type::List(elem) => add_seq_members(SeqKind::List, elem, ctx.names, prefix, items),
+        Type::View(elem) => add_seq_members(SeqKind::View, elem, ctx.names, prefix, items),
+        Type::Array { elem, len } => {
+            add_seq_members(SeqKind::Array(*len), elem, ctx.names, prefix, items);
+        }
+        Type::Int(kind) => add_int_members(*kind, prefix, items),
+        Type::Float(kind) => add_float_members(*kind, prefix, items),
+        Type::Bool => {}
+        Type::Option(_) => {
+            if include_snippets {
+                add_option_snippets(ctx, prefix, items);
+            }
+            add_clone_members(&ty_str, prefix, items);
+        }
+        Type::Result { ok, err } => {
+            if include_snippets {
+                add_result_snippets(ctx, ok, err, prefix, items);
+            }
+            add_static_list(
+                &[
+                    ("is_ok", "method", "fn is_ok(self) -> bool"),
+                    ("is_err", "method", "fn is_err(self) -> bool"),
+                ],
+                prefix,
+                items,
+            );
+            add_clone_members(&ty_str, prefix, items);
+        }
         Type::Ref(inner) => {
             add_ref_members(prefix, items);
-            collect_value_members_inner(target, hir, names, root_pkg, inner, prefix, items);
+            collect_value_members_inner(ctx, inner, prefix, false, items);
         }
         Type::Weak(_) => add_static_list(
             &[
@@ -995,24 +1228,63 @@ fn collect_value_members_inner(
             &[
                 ("load", "method", "fn load(self) -> T"),
                 ("store", "method", "fn store(self, value: T)"),
-                ("swap", "method", "fn swap(self, value: T) -> T"),
-                ("fetch_add", "method", "fn fetch_add(self, delta: T) -> T"),
-                ("fetch_sub", "method", "fn fetch_sub(self, delta: T) -> T"),
-                (
-                    "compare_exchange",
-                    "method",
-                    "fn compare_exchange(self, expected: T, desired: T) -> bool",
-                ),
+                ("add", "method", "fn add(self, delta: T) -> T"),
             ],
             prefix,
             items,
         ),
         Type::Lock(_) => add_static_list(
-            &[("with", "method", "fn with(self, f: fn(mut T) -> R) -> R")],
+            &[
+                ("get", "method", "fn get(self) -> T"),
+                ("set", "method", "fn set(self, value: T)"),
+                ("replace", "method", "fn replace(self, value: T) -> T"),
+            ],
             prefix,
             items,
         ),
         _ => {}
+    }
+}
+
+fn add_struct_members(
+    ctx: &DotCtx<'_>,
+    sid: proto_sema::StructId,
+    ty_str: &str,
+    prefix: &str,
+    items: &mut Vec<CompletionItem>,
+) {
+    let Some(s) = ctx.hir.structs.get(sid.0) else {
+        return;
+    };
+    let external = s.pkg.as_deref() != ctx.root_pkg;
+    let origin = external
+        .then(|| hir_pkg_display_name(ctx.target, s.pkg.as_deref()))
+        .flatten();
+    for f in &s.fields {
+        if (!external || f.vis == Visibility::Pub) && matches_prefix(&f.name, prefix) {
+            items.push(CompletionItem::plain(
+                f.name.clone(),
+                "field",
+                format_detail_with_origin(
+                    f.ty.display(&ctx.names.structs, &ctx.names.enums, &ctx.names.distincts),
+                    origin.as_deref(),
+                ),
+                doc_comment_at_span(&ctx.target.source_map, f.span.start),
+                format!("0_{}", f.name),
+            ));
+        }
+    }
+    add_owner_instance_methods(
+        ctx.target,
+        ctx.hir,
+        ctx.names,
+        TypeOwner::Struct(sid),
+        external,
+        prefix,
+        items,
+    );
+    if !s.is_cursor {
+        add_clone_members(ty_str, prefix, items);
     }
 }
 
@@ -1025,11 +1297,14 @@ fn add_owner_instance_methods(
     prefix: &str,
     items: &mut Vec<CompletionItem>,
 ) {
+    let mut seen: HashSet<String> = HashSet::new();
     for f in &hir.functions {
         if f.owner == Some(owner)
             && f.receiver.is_some()
+            && f.instantiated_from.is_none()
             && (!external || f.vis == Visibility::Pub)
             && matches_prefix(&f.name, prefix)
+            && seen.insert(f.name.clone())
         {
             let origin = external
                 .then(|| hir_pkg_display_name(target, f.pkg.as_deref()))
@@ -1040,7 +1315,60 @@ fn add_owner_instance_methods(
                 detail: format_detail_with_origin(format_hir_fn_sig(f, names), origin.as_deref()),
                 doc: doc_comment_at_span(&target.source_map, f.span.start),
                 sort_text: format!("1_{}", f.name),
+                snippet: None,
+                replace_start: None,
             });
+        }
+    }
+    let tmpl_info = match owner {
+        TypeOwner::Struct(sid) => hir.structs.get(sid.0).and_then(|s| {
+            s.template.as_ref().map(|(tid, args)| {
+                let tps = &hir.structs[tid.0].type_params;
+                let subst: Vec<(proto_sema::TypeParamId, Type)> = tps
+                    .iter()
+                    .zip(args.iter())
+                    .map(|(&tp, ty)| (tp, ty.clone()))
+                    .collect();
+                (TypeOwner::Struct(*tid), subst)
+            })
+        }),
+        TypeOwner::Enum(eid) => hir.enums.get(eid.0).and_then(|e| {
+            e.template.as_ref().map(|(tid, args)| {
+                let tps = &hir.enums[tid.0].type_params;
+                let subst: Vec<(proto_sema::TypeParamId, Type)> = tps
+                    .iter()
+                    .zip(args.iter())
+                    .map(|(&tp, ty)| (tp, ty.clone()))
+                    .collect();
+                (TypeOwner::Enum(*tid), subst)
+            })
+        }),
+        _ => None,
+    };
+    if let Some((tmpl_owner, subst)) = tmpl_info {
+        for f in &hir.functions {
+            if f.owner == Some(tmpl_owner)
+                && f.receiver.is_some()
+                && (!external || f.vis == Visibility::Pub)
+                && matches_prefix(&f.name, prefix)
+                && seen.insert(f.name.clone())
+            {
+                let origin = external
+                    .then(|| hir_pkg_display_name(target, f.pkg.as_deref()))
+                    .flatten();
+                items.push(CompletionItem {
+                    label: f.name.clone(),
+                    kind: "method",
+                    detail: format_detail_with_origin(
+                        format_hir_fn_sig_subst(f, hir, names, &subst),
+                        origin.as_deref(),
+                    ),
+                    doc: doc_comment_at_span(&target.source_map, f.span.start),
+                    sort_text: format!("1_{}", f.name),
+                    snippet: None,
+                    replace_start: None,
+                });
+            }
         }
     }
 }
@@ -1083,6 +1411,8 @@ fn add_string_members(prefix: &str, items: &mut Vec<CompletionItem>) {
                         detail: format_ast_fn_sig(&m.name.name, &m.params, m.return_type.as_ref()),
                         doc: doc_comment_above(core_src, m.span.start),
                         sort_text: format!("1_{}", m.name.name),
+                        snippet: None,
+                        replace_start: None,
                     });
                 }
             }
@@ -1090,47 +1420,121 @@ fn add_string_members(prefix: &str, items: &mut Vec<CompletionItem>) {
     }
 }
 
-fn add_seq_members(is_list: bool, elem: &Type, prefix: &str, items: &mut Vec<CompletionItem>) {
+#[derive(Clone, Copy)]
+enum SeqKind {
+    List,
+    View,
+    Array(usize),
+}
+
+fn add_clone_members(ret_ty: &str, prefix: &str, items: &mut Vec<CompletionItem>) {
+    let entries = [
+        ("clone", format!("fn clone(self) -> {ret_ty}")),
+        (
+            "try_clone",
+            format!("fn try_clone(self) -> Result[{ret_ty}, AllocError]"),
+        ),
+        (
+            "clone_in",
+            format!("fn clone_in(self, alloc: Alloc) -> {ret_ty}"),
+        ),
+        (
+            "try_clone_in",
+            format!("fn try_clone_in(self, alloc: Alloc) -> Result[{ret_ty}, AllocError]"),
+        ),
+    ];
+    for (label, detail) in entries {
+        if matches_prefix(label, prefix) {
+            items.push(CompletionItem::plain(
+                label,
+                "method",
+                detail,
+                None,
+                format!("2_{label}"),
+            ));
+        }
+    }
+}
+
+fn add_seq_members(
+    kind: SeqKind,
+    elem: &Type,
+    names: &TypeNames,
+    prefix: &str,
+    items: &mut Vec<CompletionItem>,
+) {
+    let elem_s = elem.display(&names.structs, &names.enums, &names.distincts);
     add_static_list(&[("len", "field", "int")], prefix, items);
-    if is_list {
-        add_static_list(
-            &[
-                ("cap", "field", "int"),
-                ("push", "method", "fn push(mut self, value: T)"),
+    match kind {
+        SeqKind::List => {
+            let list_ty = format!("[..]{elem_s}");
+            let entries = [
+                ("cap", "field", "int".to_string()),
+                (
+                    "push",
+                    "method",
+                    format!("fn push(mut self, value: {elem_s})"),
+                ),
                 (
                     "try_push",
                     "method",
-                    "fn try_push(mut self, value: T) -> Result[void, AllocError]",
+                    format!("fn try_push(mut self, value: {elem_s}) -> Result[void, AllocError]"),
                 ),
-                ("pop", "method", "fn pop(mut self) -> Option[T]"),
-                ("clear", "method", "fn clear(mut self)"),
-                ("truncate", "method", "fn truncate(mut self, len: int)"),
-                ("reserve", "method", "fn reserve(mut self, extra: int)"),
+                (
+                    "append",
+                    "method",
+                    format!("fn append(mut self, items: []{elem_s})"),
+                ),
+                (
+                    "try_append",
+                    "method",
+                    format!(
+                        "fn try_append(mut self, items: []{elem_s}) -> Result[void, AllocError]"
+                    ),
+                ),
+                (
+                    "pop",
+                    "method",
+                    format!("fn pop(mut self) -> Option[{elem_s}]"),
+                ),
+                ("clear", "method", "fn clear(mut self)".to_string()),
+                (
+                    "truncate",
+                    "method",
+                    "fn truncate(mut self, new_len: int)".to_string(),
+                ),
+                (
+                    "reserve",
+                    "method",
+                    "fn reserve(mut self, cap: int)".to_string(),
+                ),
                 (
                     "try_reserve",
                     "method",
-                    "fn try_reserve(mut self, extra: int) -> Result[void, AllocError]",
+                    "fn try_reserve(mut self, cap: int) -> Result[void, AllocError]".to_string(),
                 ),
-                ("clone", "method", "fn clone(self) -> [..]T"),
-                (
-                    "try_clone",
-                    "method",
-                    "fn try_clone(self) -> Result[[..]T, AllocError]",
-                ),
-                (
-                    "clone_in",
-                    "method",
-                    "fn clone_in(self, alloc: Alloc) -> [..]T",
-                ),
-                (
-                    "try_clone_in",
-                    "method",
-                    "fn try_clone_in(self, alloc: Alloc) -> Result[[..]T, AllocError]",
-                ),
-            ],
-            prefix,
-            items,
-        );
+            ];
+            for (label, item_kind, detail) in entries {
+                if matches_prefix(label, prefix) {
+                    items.push(CompletionItem::plain(
+                        label,
+                        item_kind,
+                        detail,
+                        None,
+                        format!("1_{label}"),
+                    ));
+                }
+            }
+            add_clone_members(&list_ty, prefix, items);
+        }
+        SeqKind::View => {
+            let list_ty = format!("[..]{elem_s}");
+            add_clone_members(&list_ty, prefix, items);
+        }
+        SeqKind::Array(len) => {
+            let arr_ty = format!("[{len}]{elem_s}");
+            add_clone_members(&arr_ty, prefix, items);
+        }
     }
     if *elem.peel_alias() == Type::Int(proto_sema::IntKind::U8) {
         add_static_list(
@@ -1146,6 +1550,191 @@ fn add_seq_members(is_list: bool, elem: &Type, prefix: &str, items: &mut Vec<Com
             items,
         );
     }
+}
+
+fn add_int_members(kind: proto_sema::IntKind, prefix: &str, items: &mut Vec<CompletionItem>) {
+    let type_name = kind.name();
+    let core_src = StdPkg::Core.source();
+    let parsed = proto_syntax::parse(core_src);
+    for item in &parsed.file.items {
+        if let Item::Impl(imp) = item
+            && imp.target.name == type_name
+        {
+            for m in &imp.methods {
+                if m.vis == Visibility::Pub && matches_prefix(&m.name.name, prefix) {
+                    items.push(CompletionItem::plain(
+                        m.name.name.clone(),
+                        "method",
+                        format_ast_fn_sig(&m.name.name, &m.params, m.return_type.as_ref()),
+                        doc_comment_above(core_src, m.span.start),
+                        format!("1_{}", m.name.name),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn add_float_members(kind: proto_sema::FloatKind, prefix: &str, items: &mut Vec<CompletionItem>) {
+    let f = kind.name();
+    let bits = kind.bits_int_kind().name();
+    let entries = [
+        ("sqrt", format!("fn sqrt(self) -> {f}")),
+        ("abs", format!("fn abs(self) -> {f}")),
+        ("floor", format!("fn floor(self) -> {f}")),
+        ("ceil", format!("fn ceil(self) -> {f}")),
+        ("trunc", format!("fn trunc(self) -> {f}")),
+        ("round", format!("fn round(self) -> {f}")),
+        ("is_nan", "fn is_nan(self) -> bool".to_string()),
+        ("is_finite", "fn is_finite(self) -> bool".to_string()),
+        ("to_bits", format!("fn to_bits(self) -> {bits}")),
+        (
+            "checked_int",
+            "fn checked_int(self) -> Option[int]".to_string(),
+        ),
+    ];
+    for (label, detail) in entries {
+        if matches_prefix(label, prefix) {
+            items.push(CompletionItem::plain(
+                label,
+                "method",
+                detail,
+                None,
+                format!("1_{label}"),
+            ));
+        }
+    }
+}
+
+fn add_option_snippets(ctx: &DotCtx<'_>, prefix: &str, items: &mut Vec<CompletionItem>) {
+    let recv = ctx.recv;
+    if matches_prefix("or", prefix) {
+        items.push(CompletionItem::snippet_item(
+            "or",
+            format!("{recv} or default"),
+            format!("{recv} or $0"),
+            ctx.replace_start,
+            "0_or",
+        ));
+    }
+    if matches_prefix("if", prefix) {
+        items.push(CompletionItem::snippet_item(
+            "if",
+            format!("if v := {recv} {{ }}"),
+            format!("if ${{1:v}} := {recv} {{\n    $0\n}}"),
+            ctx.replace_start,
+            "0_if",
+        ));
+    }
+    if matches_prefix("switch", prefix) {
+        items.push(CompletionItem::snippet_item(
+            "switch",
+            format!("switch {recv} {{ case Some(v): ... case None: ... }}"),
+            format!("switch {recv} {{\n    case Some(${{1:v}}):\n        $0\n    case None:\n}}"),
+            ctx.replace_start,
+            "0_switch",
+        ));
+    }
+    let can_try = ctx
+        .enclosing_fn
+        .is_some_and(|f| matches!(f.return_type.peel_alias(), Type::Option(_)));
+    if can_try && matches_prefix("?", prefix) {
+        items.push(CompletionItem::snippet_item(
+            "?",
+            format!("{recv}?"),
+            format!("{recv}?"),
+            ctx.replace_start,
+            "0_?",
+        ));
+    }
+}
+
+fn add_result_snippets(
+    ctx: &DotCtx<'_>,
+    ok: &Type,
+    err: &Type,
+    prefix: &str,
+    items: &mut Vec<CompletionItem>,
+) {
+    let recv = ctx.recv;
+    let is_void_ok = *ok.peel_alias() == Type::Void;
+    if matches_prefix("or", prefix) {
+        let (detail, snippet) = if is_void_ok {
+            (
+                format!("{recv} or e {{ }}"),
+                format!("{recv} or ${{1:e}} {{\n    $0\n}}"),
+            )
+        } else {
+            (format!("{recv} or default"), format!("{recv} or $0"))
+        };
+        items.push(CompletionItem::snippet_item(
+            "or",
+            detail,
+            snippet,
+            ctx.replace_start,
+            "0_or",
+        ));
+    }
+    if matches_prefix("switch", prefix) {
+        let (detail, snippet) = if is_void_ok {
+            (
+                format!("switch {recv} {{ case Ok(): ... case Err(e): ... }}"),
+                format!(
+                    "switch {recv} {{\n    case Ok():\n        $0\n    case Err(${{1:e}}):\n}}"
+                ),
+            )
+        } else {
+            (
+                format!("switch {recv} {{ case Ok(v): ... case Err(e): ... }}"),
+                format!(
+                    "switch {recv} {{\n    case Ok(${{1:v}}):\n        $0\n    case Err(${{2:e}}):\n}}"
+                ),
+            )
+        };
+        items.push(CompletionItem::snippet_item(
+            "switch",
+            detail,
+            snippet,
+            ctx.replace_start,
+            "0_switch",
+        ));
+    }
+    if can_propagate_result_err(ctx.hir, ctx.enclosing_fn, err) && matches_prefix("?", prefix) {
+        items.push(CompletionItem::snippet_item(
+            "?",
+            format!("{recv}?"),
+            format!("{recv}?"),
+            ctx.replace_start,
+            "0_?",
+        ));
+    }
+}
+
+fn can_propagate_result_err(hir: &HirModule, enclosing_fn: Option<&HirFn>, err_ty: &Type) -> bool {
+    let Some(func) = enclosing_fn else {
+        return false;
+    };
+    let Type::Result { err: fn_err, .. } = func.return_type.peel_alias() else {
+        return false;
+    };
+    if fn_err.as_ref() == err_ty {
+        return true;
+    }
+    let Type::Enum(eid) = fn_err.peel_alias() else {
+        return false;
+    };
+    let Some(edef) = hir.enums.get(eid.0) else {
+        return false;
+    };
+    if edef.is_error_set {
+        return true;
+    }
+    let wrapping = edef
+        .variants
+        .iter()
+        .filter(|v| v.fields.len() == 1 && v.fields[0].ty == *err_ty)
+        .count();
+    wrapping == 1
 }
 
 fn add_ref_members(prefix: &str, items: &mut Vec<CompletionItem>) {
@@ -1178,6 +1767,8 @@ fn add_static_list(
                 detail: (*detail).to_string(),
                 doc: None,
                 sort_text: format!("1_{label}"),
+                snippet: None,
+                replace_start: None,
             });
         }
     }
@@ -1198,6 +1789,8 @@ fn add_local_items(
                 detail: p.ty.display(&names.structs, &names.enums, &names.distincts),
                 doc: None,
                 sort_text: format!("0_{}", p.name),
+                snippet: None,
+                replace_start: None,
             });
         }
     }
@@ -1214,6 +1807,8 @@ fn add_local_items(
                     .display(&names.structs, &names.enums, &names.distincts),
                 doc: None,
                 sort_text: format!("0_{}", loc.name),
+                snippet: None,
+                replace_start: None,
             });
         }
     }
@@ -1237,6 +1832,8 @@ fn add_import_alias_items(
                 detail,
                 doc: None,
                 sort_text: format!("1_{alias}"),
+                snippet: None,
+                replace_start: None,
             });
         }
     }
@@ -1258,6 +1855,8 @@ fn add_root_pkg_items(
                 detail: format_hir_fn_sig(f, names),
                 doc: doc_comment_at_span(&target.source_map, f.span.start),
                 sort_text: format!("2_{}", f.name),
+                snippet: None,
+                replace_start: None,
             });
         }
     }
@@ -1269,6 +1868,8 @@ fn add_root_pkg_items(
                 detail: format!("struct {}", s.name),
                 doc: doc_comment_at_span(&target.source_map, s.span.start),
                 sort_text: format!("2_{}", s.name),
+                snippet: None,
+                replace_start: None,
             });
         }
     }
@@ -1280,6 +1881,8 @@ fn add_root_pkg_items(
                 detail: format!("enum {}", e.name),
                 doc: doc_comment_at_span(&target.source_map, e.span.start),
                 sort_text: format!("2_{}", e.name),
+                snippet: None,
+                replace_start: None,
             });
         }
     }
@@ -1291,6 +1894,8 @@ fn add_root_pkg_items(
                 detail: c.ty.display(&names.structs, &names.enums, &names.distincts),
                 doc: doc_comment_at_span(&target.source_map, c.span.start),
                 sort_text: format!("2_{}", c.name),
+                snippet: None,
+                replace_start: None,
             });
         }
     }
@@ -1302,6 +1907,8 @@ fn add_root_pkg_items(
                 detail: g.ty.display(&names.structs, &names.enums, &names.distincts),
                 doc: doc_comment_at_span(&target.source_map, g.span.start),
                 sort_text: format!("2_{}", g.name),
+                snippet: None,
+                replace_start: None,
             });
         }
     }
@@ -1320,6 +1927,8 @@ fn add_root_pkg_items(
                         detail: format!("type {}", d.name.name),
                         doc: doc_comment_at_span(&target.source_map, d.span.start),
                         sort_text: format!("2_{}", d.name.name),
+                        snippet: None,
+                        replace_start: None,
                     });
                 }
             }
@@ -1352,6 +1961,8 @@ fn add_builtins_and_keywords(prefix: &str, items: &mut Vec<CompletionItem>) {
                 detail: (*detail).to_string(),
                 doc: None,
                 sort_text: format!("3_{label}"),
+                snippet: None,
+                replace_start: None,
             });
         }
     }
@@ -1368,6 +1979,8 @@ fn add_builtins_and_keywords(prefix: &str, items: &mut Vec<CompletionItem>) {
                 detail: "builtin type".to_string(),
                 doc: None,
                 sort_text: format!("4_{ty}"),
+                snippet: None,
+                replace_start: None,
             });
         }
     }
@@ -1384,6 +1997,8 @@ fn add_builtins_and_keywords(prefix: &str, items: &mut Vec<CompletionItem>) {
                 detail: "keyword".to_string(),
                 doc: None,
                 sort_text: format!("5_{kw}"),
+                snippet: None,
+                replace_start: None,
             });
         }
     }
@@ -1420,6 +2035,126 @@ fn hir_pkg_display_name(target: &LoadedTarget, hir_pkg: Option<&str>) -> Option<
         }
     }
     None
+}
+
+fn subst_type_for_display(
+    ty: &Type,
+    hir: &HirModule,
+    subst: &[(proto_sema::TypeParamId, Type)],
+) -> Type {
+    match ty {
+        Type::TypeParam { id, .. } => subst
+            .iter()
+            .find_map(|(k, v)| (*k == *id).then(|| v.clone()))
+            .unwrap_or_else(|| ty.clone()),
+        Type::Array { elem, len } => Type::Array {
+            elem: Box::new(subst_type_for_display(elem, hir, subst)),
+            len: *len,
+        },
+        Type::View(e) => Type::View(Box::new(subst_type_for_display(e, hir, subst))),
+        Type::List(e) => Type::List(Box::new(subst_type_for_display(e, hir, subst))),
+        Type::Option(e) => Type::Option(Box::new(subst_type_for_display(e, hir, subst))),
+        Type::Ref(e) => Type::Ref(Box::new(subst_type_for_display(e, hir, subst))),
+        Type::Weak(e) => Type::Weak(Box::new(subst_type_for_display(e, hir, subst))),
+        Type::Atomic(e) => Type::Atomic(Box::new(subst_type_for_display(e, hir, subst))),
+        Type::Lock(e) => Type::Lock(Box::new(subst_type_for_display(e, hir, subst))),
+        Type::Result { ok, err } => Type::Result {
+            ok: Box::new(subst_type_for_display(ok, hir, subst)),
+            err: Box::new(subst_type_for_display(err, hir, subst)),
+        },
+        Type::Fn {
+            is_mut,
+            params,
+            ret,
+        } => Type::Fn {
+            is_mut: *is_mut,
+            params: params
+                .iter()
+                .map(|p| proto_sema::FnParamType {
+                    mode: p.mode,
+                    ty: subst_type_for_display(&p.ty, hir, subst),
+                })
+                .collect(),
+            ret: Box::new(subst_type_for_display(ret, hir, subst)),
+        },
+        Type::Struct(sid) => {
+            if let Some(s) = hir.structs.get(sid.0)
+                && let Some((tid, args)) = &s.template
+            {
+                let new_args: Vec<Type> = args
+                    .iter()
+                    .map(|a| subst_type_for_display(a, hir, subst))
+                    .collect();
+                if let Some(inst) = hir
+                    .structs
+                    .iter()
+                    .find(|cand| cand.template.as_ref() == Some(&(*tid, new_args.clone())))
+                {
+                    return Type::Struct(inst.id);
+                }
+            }
+            ty.clone()
+        }
+        Type::Enum(eid) => {
+            if let Some(e) = hir.enums.get(eid.0)
+                && let Some((tid, args)) = &e.template
+            {
+                let new_args: Vec<Type> = args
+                    .iter()
+                    .map(|a| subst_type_for_display(a, hir, subst))
+                    .collect();
+                if let Some(inst) = hir
+                    .enums
+                    .iter()
+                    .find(|cand| cand.template.as_ref() == Some(&(*tid, new_args.clone())))
+                {
+                    return Type::Enum(inst.id);
+                }
+            }
+            ty.clone()
+        }
+        _ => ty.clone(),
+    }
+}
+
+fn format_hir_fn_sig_subst(
+    f: &HirFn,
+    hir: &HirModule,
+    names: &TypeNames,
+    subst: &[(proto_sema::TypeParamId, Type)],
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(recv) = f.receiver {
+        parts.push(match recv.mode {
+            ParamMode::Read => "self".to_string(),
+            ParamMode::Mut => "mut self".to_string(),
+            ParamMode::Own => "own self".to_string(),
+        });
+    }
+    for p in &f.params {
+        let mode = match p.mode {
+            proto_sema::ParamMode::Read => "",
+            proto_sema::ParamMode::Mut => "mut ",
+            proto_sema::ParamMode::Own => "own ",
+        };
+        let ty = subst_type_for_display(&p.ty, hir, subst);
+        parts.push(format!(
+            "{mode}{}: {}",
+            p.name,
+            ty.display(&names.structs, &names.enums, &names.distincts)
+        ));
+    }
+    let ret_ty = subst_type_for_display(&f.return_type, hir, subst);
+    if matches!(ret_ty.peel_alias(), Type::Void) {
+        format!("fn {}({})", f.name, parts.join(", "))
+    } else {
+        format!(
+            "fn {}({}) -> {}",
+            f.name,
+            parts.join(", "),
+            ret_ty.display(&names.structs, &names.enums, &names.distincts)
+        )
+    }
 }
 
 fn format_hir_fn_sig(f: &HirFn, names: &TypeNames) -> String {
@@ -1521,6 +2256,13 @@ fn render_items_json(items: &[CompletionItem]) -> String {
         }
         out.push_str(",\"sortText\":");
         push_json_str(&mut out, &item.sort_text);
+        if let Some(snippet) = &item.snippet {
+            out.push_str(",\"snippet\":");
+            push_json_str(&mut out, snippet);
+        }
+        if let Some(col) = item.replace_start {
+            let _ = write!(out, ",\"replaceStart\":{col}");
+        }
         out.push('}');
     }
     out.push_str("]}\n");

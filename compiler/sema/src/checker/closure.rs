@@ -11,6 +11,7 @@ use super::Checker;
 use super::context::{FnContext, LocalOrigin};
 use super::control_flow::block_always_returns;
 use super::expr::hir_error;
+use super::lift::{is_result_void, peel_lift_target};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_closure_expr(
@@ -19,8 +20,11 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         outer_ctx: &mut FnContext,
     ) -> HirExpr {
-        let (exp_params, exp_ret) = match expected.map(Type::peel_alias) {
-            Some(Type::Fn { params, ret, .. }) => (Some(params.as_slice()), Some(ret.as_ref())),
+        let (exp_params, exp_ret) = match expected.map(|t| peel_lift_target(t).peel_alias()) {
+            Some(Type::Fn { params, ret, .. }) => (
+                Some(params.as_slice()),
+                (!ret.is_error()).then_some(ret.as_ref()),
+            ),
             _ => (None, None),
         };
 
@@ -89,6 +93,7 @@ impl<'a> Checker<'a> {
                 locals: inner_ctx.locals,
                 captures: inner_ctx.captures,
                 mutates_capture,
+                returns_type_param: false,
                 body,
                 span: closure.span,
             })),
@@ -151,6 +156,7 @@ impl<'a> Checker<'a> {
                 ty: pty.clone(),
                 rule: None,
                 elem_rule: None,
+                enters_type_param: false,
                 span: p.span,
             });
             fn_param_tys.push(FnParamType { mode, ty: pty });
@@ -202,8 +208,20 @@ impl<'a> Checker<'a> {
                 )
             }
             ClosureBody::Block(blk) => {
-                let hblk = self.check_fn_body_block(blk, inner_ctx);
-                if !matches!(target_ret, Type::Void | Type::Error) && !block_always_returns(&hblk) {
+                let mut hblk = self.check_fn_body_block(blk, inner_ctx);
+                if is_result_void(&target_ret) && !block_always_returns(&hblk) {
+                    let end_span = Span::new(blk.span.end.saturating_sub(1), blk.span.end);
+                    hblk.stmts.push(HirStmt {
+                        kind: HirStmtKind::Return(Some(HirExpr {
+                            kind: HirExprKind::ResultOk(None),
+                            ty: target_ret.clone(),
+                            span: end_span,
+                        })),
+                        span: end_span,
+                    });
+                } else if !matches!(target_ret, Type::Void | Type::Error)
+                    && !block_always_returns(&hblk)
+                {
                     let rname = self.type_name(&target_ret);
                     self.errors.push(
                         SemaError::new(

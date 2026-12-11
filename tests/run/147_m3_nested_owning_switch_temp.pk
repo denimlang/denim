@@ -3,7 +3,7 @@ fn make_ok_some() -> Result[Option[[..]int], int] {
     mut xs := [..]int{}
     xs.push(10)
     xs.push(20)
-    return Ok(Some(xs))
+    return xs
 }
 
 fn main() {

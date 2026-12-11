@@ -463,7 +463,7 @@ fn collect_item_braces(source: &str, item: &Item, info: &mut BraceInfo) {
         Item::Const(c) => collect_expr_braces(source, &c.value, info),
         Item::Global(g) => collect_expr_braces(source, &g.value, info),
         Item::Test(t) => collect_block_braces(source, &t.body, info),
-        Item::Use(_) | Item::Enum(_) => {}
+        Item::Use(_) | Item::Enum(_) | Item::Concept(_) => {}
     }
 }
 
@@ -498,6 +498,7 @@ fn collect_stmt_braces(source: &str, stmt: &Stmt, info: &mut BraceInfo) {
                 crate::ast::ForKind::Infinite => {}
                 crate::ast::ForKind::While(c) => collect_expr_braces(source, c, info),
                 crate::ast::ForKind::ForIn { iter, .. } => collect_expr_braces(source, iter, info),
+                crate::ast::ForKind::ForOpt { expr, .. } => collect_expr_braces(source, expr, info),
             }
             collect_block_braces(source, &for_stmt.body, info);
         }
@@ -533,6 +534,7 @@ fn collect_stmt_braces(source: &str, stmt: &Stmt, info: &mut BraceInfo) {
 fn collect_expr_braces(source: &str, expr: &Expr, info: &mut BraceInfo) {
     match &expr.kind {
         ExprKind::IntLit(_)
+        | ExprKind::FloatLit(_)
         | ExprKind::BoolLit(_)
         | ExprKind::StringLit(_)
         | ExprKind::Ident(_)

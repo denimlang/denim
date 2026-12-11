@@ -11,7 +11,7 @@ fn safe_div(a: int, b: int) -> Result[int, MathErr] {
     if b == 0 {
         return Err(MathErr.DivZero)
     }
-    return Ok(a / b)
+    return (a / b)
 }
 
 fn unpack(r: Result[int, MathErr]) -> int {

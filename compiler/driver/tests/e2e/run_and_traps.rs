@@ -191,6 +191,90 @@ fn main() {
 
 #[cfg(unix)]
 #[test]
+fn proto_run_preserves_stdout_stderr_order_and_trap_stack() {
+    if !clang_available() {
+        return;
+    }
+
+    let dir = temp_dir("proto_run_stream_order");
+    let cache_dir = dir.join("cache");
+    let proto_bin = env!("CARGO_BIN_EXE_proto");
+
+    // 1. Interleaved stderr and stdout arrive in write order through `proto run`.
+    let p1 = dir.join("interleave.pk");
+    fs::write(
+        &p1,
+        "\
+fn main() {
+    eprint(\"e1\")
+    print(\"o1\")
+    eprint(\"e2\")
+    print(\"o2\")
+}
+",
+    )
+    .expect("write interleave.pk");
+    let out1 = Command::new("/bin/sh")
+        .env("PROTO_CACHE_DIR", &cache_dir)
+        .args([
+            "-c",
+            &format!("\"{proto_bin}\" run \"{}\" 2>&1", p1.display()),
+        ])
+        .output()
+        .expect("run interleave");
+    assert!(
+        out1.status.success(),
+        "interleave failed:\n{}",
+        String::from_utf8_lossy(&out1.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out1.stdout),
+        "e1\no1\ne2\no2\n",
+        "stderr and stdout must stay in write order"
+    );
+
+    // 2. Trapping program keeps write order before the trap and still prints the call stack.
+    let p2 = dir.join("trap_order.pk");
+    fs::write(
+        &p2,
+        "\
+fn boom() {
+    panic(\"kaboom\")
+}
+fn main() {
+    eprint(\"before-err\")
+    print(\"before-out\")
+    boom()
+}
+",
+    )
+    .expect("write trap_order.pk");
+    let out2 = Command::new("/bin/sh")
+        .env("PROTO_CACHE_DIR", &cache_dir)
+        .args([
+            "-c",
+            &format!("\"{proto_bin}\" run \"{}\" 2>&1", p2.display()),
+        ])
+        .output()
+        .expect("run trap_order");
+    assert_eq!(out2.status.code(), Some(70));
+    let merged = String::from_utf8_lossy(&out2.stdout);
+    assert!(
+        merged.starts_with("before-err\nbefore-out\n"),
+        "expected stderr/stdout in write order before trap:\n{merged}"
+    );
+    assert!(
+        merged.contains("trap: kaboom\n") && !merged.contains("proto-trap-frames:"),
+        "expected clean trap line without raw marker:\n{merged}"
+    );
+    assert!(
+        merged.contains("boom") && merged.contains("main"),
+        "expected symbolized trap call stack:\n{merged}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn proto_run_reports_signal_crash_and_exits_128_plus_sig() {
     let source = "fn main() {}\n";
     let tmp = TempDir::new("sigsegv");
@@ -1418,7 +1502,7 @@ fn main() -> Result[void, io.Error] {
     mut buf := [64]u8{}
     n := io.stdin().read(mut buf)?
     _ := io.stdout().write(buf[0..n])?
-    return Ok()
+    return
 }
 ",
     )
@@ -1994,6 +2078,104 @@ fn main() {
     );
 }
 
+#[test]
+fn os_cwd_returns_current_folder_under_san() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("os_cwd_m8");
+    let sub = dir.0.join("nested_folder");
+    fs::create_dir_all(&sub).unwrap();
+    let cwd_pk = dir.0.join("cwd_test.pk");
+    fs::write(
+        &cwd_pk,
+        "\
+use std.os
+
+fn main() {
+    d := os.cwd()
+    print(\"{d}\")
+}
+",
+    )
+    .unwrap();
+    let c_path = dir.0.join("cwd_test.c");
+    let san_bin = dir.0.join("cwd_san");
+    let emit = crate::common::proto_cmd()
+        .args([
+            "build",
+            cwd_pk.to_str().unwrap(),
+            "--emit-c",
+            c_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let cc = Command::new("clang")
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pedantic",
+            "-fno-strict-aliasing",
+            "-fsanitize=undefined,address",
+            "-fno-omit-frame-pointer",
+            "-DPROTO_CHECK_LEAKS",
+            c_path.to_str().unwrap(),
+            "-o",
+            san_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cc.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    let san_run = Command::new(&san_bin).current_dir(&sub).output().unwrap();
+    assert!(
+        san_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    let expected = fs::canonicalize(&sub).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&san_run.stdout).trim(),
+        expected.to_string_lossy()
+    );
+
+    let none_pk = dir.0.join("cwd_none.pk");
+    fs::write(
+        &none_pk,
+        "\
+use std.mem
+use std.os
+
+fn main() {
+    with Alloc = mem.none {
+        _ := os.cwd()
+    }
+}
+",
+    )
+    .unwrap();
+    let chk = crate::common::proto_cmd()
+        .args(["check", none_pk.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!chk.status.success());
+    let stderr = String::from_utf8_lossy(&chk.stderr);
+    assert!(
+        stderr.contains("alloc") || stderr.contains("mem.none"),
+        "{stderr}"
+    );
+}
+
 const PROC_R7_SRC: &str = "\
 use std.os
 use std.proc
@@ -2365,7 +2547,7 @@ fn exit_codes_trap_panic_oom_err_and_main_int_range() {
     // 1. Runtime bounds trap exits 70 (and `proto run` forwards 70 unchanged).
     let (r_trap, s_trap) = run_proto(
         "trap_70",
-        "use std.os\nfn main() {\n    xs := [10, 20]\n    print(\"{xs[os.args().len + 5]}\")\n}\n",
+        "use std.os\nfn main() {\n    xs := [10, 20]\n    print(\"{xs[os.args().len + 1]}\")\n}\n",
     );
     assert_eq!(r_trap.status.code(), Some(70));
     assert_eq!(s_trap.status.code(), Some(70));
@@ -3548,5 +3730,78 @@ fn main() -> Result[void, _] {
         r.status.success(),
         "stderr:\n{}",
         String::from_utf8_lossy(&r.stderr)
+    );
+}
+
+#[test]
+fn certain_traps_are_compile_errors_under_every_unproved_setting() {
+    let cases = [
+        (
+            "index_past_end",
+            "fn main() {\n    xs := list(1, 2)\n    print(\"{xs[5]}\")\n}\n",
+            "3:13: index is out of bounds every time it runs",
+            "xs.len == 2",
+        ),
+        (
+            "divisor_zero",
+            "fn main() {\n    n := 7\n    print(\"{10 / (n - n)}\")\n}\n",
+            "3:13: divisor is zero every time it runs",
+            "n - n == 0",
+        ),
+        (
+            "rule_always_broken",
+            "type Pct = distinct int in 0..=100\n\nfn main() {\n    q := Pct(60) + Pct(50)\n    print(\"{int(q)}\")\n}\n",
+            "4:10: assertion or rule fails every time it runs",
+            "q == 110",
+        ),
+    ];
+    for unproved in ["runtime", "error"] {
+        for (name, src, headline, known) in cases {
+            let dir = temp_dir(&format!("certain_trap_{name}_{unproved}"));
+            fs::create_dir_all(dir.join("src")).expect("mkdir src");
+            fs::write(
+                dir.join("package.toml"),
+                format!(
+                    "[package]\nname = \"certain\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"{unproved}\"\n"
+                ),
+            )
+            .expect("write package.toml");
+            fs::write(dir.join("src/main.pk"), src).expect("write main.pk");
+            let out = crate::common::proto_cmd()
+                .args(["check", dir.to_str().unwrap()])
+                .output()
+                .expect("proto check");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !out.status.success(),
+                "`{name}` should not build with unproved = {unproved}"
+            );
+            assert!(
+                stderr.contains(headline) && stderr.contains(known),
+                "`{name}` with unproved = {unproved} missing `{headline}` or `{known}`:\n{stderr}"
+            );
+            assert!(
+                !stderr.contains("guard with")
+                    && !stderr.contains("missing")
+                    && !stderr.contains(" in main"),
+                "`{name}` certain trap should use the plain error form with no guard hint:\n{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn written_panic_still_builds() {
+    let dir = temp_dir("written_panic_builds");
+    let path = dir.join("boom.pk");
+    fs::write(&path, "fn main() {\n    panic(\"boom\")\n}\n").expect("write boom.pk");
+    let out = crate::common::proto_cmd()
+        .args(["check", path.to_str().unwrap()])
+        .output()
+        .expect("proto check");
+    assert!(
+        out.status.success(),
+        "a written panic must build:\n{}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }

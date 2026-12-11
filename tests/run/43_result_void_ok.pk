@@ -7,18 +7,18 @@ fn require_pos(x: int) -> Result[void, CheckErr] {
     if x <= 0 {
         return Err(CheckErr.TooSmall(x))
     }
-    return Ok()
+    return
 }
 
 fn check_both(a: int, b: int) -> Result[void, CheckErr] {
     require_pos(a)?
     require_pos(b)?
-    return Ok()
+    return
 }
 
 fn add_checked(a: int, b: int) -> Result[int, CheckErr] {
     check_both(a, b)?
-    return Ok(a + b)
+    return (a + b)
 }
 
 fn main() {

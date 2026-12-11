@@ -10,13 +10,15 @@ use proto_syntax::ast::{
 use crate::diagnostic::SemaError;
 use crate::hir::{
     HirBlock, HirExpr, HirExprKind, HirField, HirPattern, HirReturnRule, HirRule, HirStmt,
-    HirStmtKind, HirSwitch, HirSwitchCase,
+    HirStmtKind, HirSwitch, HirSwitchCase, is_copy_type,
 };
 use crate::types::{LocalId, Type};
 
 use super::Checker;
+use super::calls::is_named_place_for_own;
 use super::context::{FnContext, LocalOrigin};
 use super::exhaustiveness::{CheckPat, PatWitness, hir_to_check_pat, row_has_literal_overlap};
+use super::lift::{ArmErrorFlags, PendingArm};
 
 struct SwitchCheckState {
     matrix: Vec<Vec<CheckPat>>,
@@ -43,31 +45,16 @@ impl<'a> Checker<'a> {
             Type::Option(inner) if matches!(self.peel_distinct(inner), Type::View(_))
         ) && self.expr_is_writable_view_source(&scrutinee, ctx);
 
-        let switchable = matches!(
-            self.peel_distinct(&scrut_ty),
-            Type::Enum(_)
-                | Type::Option(_)
-                | Type::Result { .. }
-                | Type::Bool
-                | Type::Int(_)
-                | Type::String
-        );
-        if !switchable && !scrut_ty.is_error() {
-            let name = self.type_name(&scrut_ty);
-            self.errors.push(
-                SemaError::new(format!("cannot `switch` on `{name}`"), sw.scrutinee.span)
-                    .with_fix(
-                        "only enums, `Option`, `Result`, `bool`, integers, and `string` can be used in `switch`",
-                    ),
-            );
-        }
+        let switchable = self.check_switch_scrutinee_type(&scrut_ty, sw.scrutinee.span);
 
+        let join_unhinted = as_expr && expected.is_none();
         let mut inferred_res_ty: Option<Type> = if as_expr {
             expected.cloned()
         } else {
             Some(Type::Void)
         };
         let mut hir_cases = Vec::with_capacity(sw.cases.len());
+        let mut pending_arms: Vec<Option<(PendingArm, Span)>> = Vec::new();
         let mut state = SwitchCheckState {
             matrix: Vec::new(),
             matrix_spans: Vec::new(),
@@ -97,8 +84,16 @@ impl<'a> Checker<'a> {
                 ),
             };
 
-            let (hir_body, case_val) =
-                self.check_switch_case_body(&case.body, &mut inferred_res_ty, ctx);
+            let (hir_body, case_val) = if join_unhinted {
+                self.check_unhinted_switch_case_body(
+                    &case.body,
+                    &mut inferred_res_ty,
+                    &mut pending_arms,
+                    ctx,
+                )
+            } else {
+                self.check_switch_case_body(&case.body, &mut inferred_res_ty, ctx)
+            };
             ctx.pop_scope();
 
             hir_cases.push(HirSwitchCase {
@@ -107,6 +102,10 @@ impl<'a> Checker<'a> {
                 value: case_val,
                 span: case.span,
             });
+        }
+
+        if join_unhinted {
+            inferred_res_ty = self.finalize_unhinted_switch_cases(&mut hir_cases, pending_arms);
         }
 
         // Exhaustiveness check using pattern-matrix missing witnesses.
@@ -118,6 +117,16 @@ impl<'a> Checker<'a> {
                 scrut_rule.as_ref(),
                 sw.span,
             );
+            if !as_expr {
+                self.maybe_hint_option_switch_to_if(
+                    sw,
+                    &scrutinee,
+                    &scrut_ty,
+                    scrutinee_is_mut,
+                    &hir_cases,
+                    ctx,
+                );
+            }
         }
 
         let result_ty = if !switchable || scrut_ty.is_error() {
@@ -134,6 +143,311 @@ impl<'a> Checker<'a> {
             cases: hir_cases,
             result_ty,
             span: sw.span,
+        }
+    }
+
+    fn maybe_hint_option_switch_to_if(
+        &mut self,
+        sw: &SwitchExpr,
+        scrutinee: &HirExpr,
+        scrut_ty: &Type,
+        scrutinee_is_mut: bool,
+        hir_cases: &[HirSwitchCase],
+        ctx: &FnContext,
+    ) {
+        let Type::Option(inner_ty) = self.peel_distinct(scrut_ty) else {
+            return;
+        };
+        if sw.cases.len() != 2 || hir_cases.len() != 2 {
+            return;
+        }
+        let mut some_arm: Option<(usize, String, Option<LocalId>)> = None;
+        let mut empty_none_idx: Option<usize> = None;
+        for (idx, (ast_c, hir_c)) in sw.cases.iter().zip(hir_cases.iter()).enumerate() {
+            let SwitchCaseBody::Stmts(blk) = &ast_c.body else {
+                return;
+            };
+            if hir_c.patterns.len() != 1 {
+                return;
+            }
+            match &hir_c.patterns[0] {
+                HirPattern::OptionSome(sub) => match sub.as_ref() {
+                    HirPattern::Binding(lid) => {
+                        some_arm = Some((idx, ctx.locals[lid.0].name.clone(), Some(*lid)));
+                    }
+                    HirPattern::Wildcard => {
+                        some_arm = Some((idx, "_".to_string(), None));
+                    }
+                    _ => return,
+                },
+                HirPattern::OptionNone | HirPattern::Wildcard if blk.stmts.is_empty() => {
+                    if !self.slice(ast_c.span).contains("//") {
+                        empty_none_idx = Some(idx);
+                    }
+                }
+                _ => return,
+            }
+        }
+        let (Some((some_idx, bind_name, bind_lid)), Some(_)) = (some_arm, empty_none_idx) else {
+            return;
+        };
+        if scrutinee_is_mut
+            && bind_lid.is_some_and(|lid| {
+                ctx.local_written[lid.0] || block_mutates_local(&hir_cases[some_idx].body, lid)
+            })
+        {
+            return;
+        }
+        let scrut_text = self.slice(sw.scrutinee.span).trim();
+        let msg = format!(
+            "`switch` with one `Some` arm and an empty `None` arm can be written `if {bind_name} := {scrut_text}`"
+        );
+        let SwitchCaseBody::Stmts(some_blk) = &sw.cases[some_idx].body else {
+            return;
+        };
+        let is_copy_inner = is_copy_type(
+            inner_ty,
+            &self.struct_defs,
+            &self.enum_defs,
+            &self.distinct_defs,
+        );
+        let safe_to_move = is_copy_inner || !is_named_place_for_own(scrutinee);
+        let mut hint = SemaError::hint(msg, sw.span);
+        if safe_to_move && !scrut_text.contains(['\n', '\r']) {
+            let repl = self.format_option_switch_as_if(sw.span, &bind_name, scrut_text, some_blk);
+            hint = hint.with_safe_fix(
+                sw.span,
+                repl,
+                format!("rewrote `switch` as `if {bind_name} :=`"),
+            );
+        } else {
+            hint = hint.with_fix(format!("write `if {bind_name} := {scrut_text} {{ ... }}`"));
+        }
+        self.hints.push(hint);
+    }
+
+    fn format_option_switch_as_if(
+        &self,
+        sw_span: Span,
+        bind_name: &str,
+        scrut_text: &str,
+        some_blk: &proto_syntax::ast::Block,
+    ) -> String {
+        let before = self.source.get(..sw_span.start).unwrap_or("");
+        let line_start = before.rfind('\n').map_or(0, |p| p + 1);
+        let base_indent: String = before[line_start..]
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        if some_blk.stmts.is_empty() {
+            return format!("if {bind_name} := {scrut_text} {{\n{base_indent}}}");
+        }
+        let first_start = some_blk
+            .stmts
+            .first()
+            .map_or(some_blk.span.start, |s| s.span.start);
+        let last_end = some_blk
+            .stmts
+            .last()
+            .map_or(some_blk.span.end, |s| s.span.end);
+        let stmt_line_start = self
+            .source
+            .get(..first_start)
+            .and_then(|s| s.rfind('\n').map(|p| p + 1))
+            .unwrap_or(first_start);
+        let inline_first = self
+            .source
+            .get(stmt_line_start..first_start)
+            .is_some_and(|prefix| !prefix.trim().is_empty());
+        let mut out = format!("if {bind_name} := {scrut_text} {{\n");
+        if inline_first {
+            let raw_body = self.source.get(first_start..last_end).unwrap_or("");
+            for (idx, line) in raw_body.lines().enumerate() {
+                if idx == 0 {
+                    out.push_str(&base_indent);
+                    out.push_str("    ");
+                    out.push_str(line.trim_start());
+                    out.push('\n');
+                } else if line.trim().is_empty() {
+                    out.push('\n');
+                } else if let Some(rest) = line.strip_prefix("    ") {
+                    out.push_str(rest);
+                    out.push('\n');
+                } else if let Some(rest) = line.strip_prefix('\t') {
+                    out.push_str(rest);
+                    out.push('\n');
+                } else {
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+        } else {
+            let raw_body = self.source.get(stmt_line_start..last_end).unwrap_or("");
+            for line in raw_body.lines() {
+                if line.trim().is_empty() {
+                    out.push('\n');
+                } else if let Some(rest) = line.strip_prefix("    ") {
+                    out.push_str(rest);
+                    out.push('\n');
+                } else if let Some(rest) = line.strip_prefix('\t') {
+                    out.push_str(rest);
+                    out.push('\n');
+                } else {
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+        }
+        out.push_str(&base_indent);
+        out.push('}');
+        out
+    }
+}
+
+fn block_mutates_local(block: &HirBlock, target: LocalId) -> bool {
+    block.stmts.iter().any(|s| stmt_mutates_local(s, target))
+}
+
+fn stmt_mutates_local(stmt: &HirStmt, target: LocalId) -> bool {
+    match &stmt.kind {
+        HirStmtKind::Assign { target: lhs, .. } => expr_root_is_local(lhs, target),
+        HirStmtKind::If {
+            branches,
+            else_block,
+        } => {
+            branches
+                .iter()
+                .any(|b| block_mutates_local(&b.body, target))
+                || else_block
+                    .as_ref()
+                    .is_some_and(|eb| block_mutates_local(eb, target))
+        }
+        HirStmtKind::For { body, .. }
+        | HirStmtKind::Defer(body)
+        | HirStmtKind::With { body, .. }
+        | HirStmtKind::WithContext { body, .. } => block_mutates_local(body, target),
+        HirStmtKind::Switch(sw) => sw
+            .cases
+            .iter()
+            .any(|c| block_mutates_local(&c.body, target)),
+        HirStmtKind::Expr(e) | HirStmtKind::LocalDecl { value: e, .. } => {
+            expr_mutates_local(e, target)
+        }
+        _ => false,
+    }
+}
+
+fn expr_mutates_local(expr: &HirExpr, target: LocalId) -> bool {
+    match &expr.kind {
+        HirExprKind::Call { args, .. } => args
+            .iter()
+            .any(|a| a.mutable && expr_root_is_local(&a.value, target)),
+        HirExprKind::MethodCall { receiver, args, .. } => {
+            expr_root_is_local(receiver, target)
+                || args
+                    .iter()
+                    .any(|a| a.mutable && expr_root_is_local(&a.value, target))
+        }
+        _ => false,
+    }
+}
+
+fn expr_root_is_local(expr: &HirExpr, target: LocalId) -> bool {
+    match &expr.kind {
+        HirExprKind::Local(lid) => *lid == target,
+        HirExprKind::Field { object, .. }
+        | HirExprKind::Index { object, .. }
+        | HirExprKind::Slice { object, .. } => expr_root_is_local(object, target),
+        _ => false,
+    }
+}
+
+impl<'a> Checker<'a> {
+    fn check_switch_scrutinee_type(&mut self, scrut_ty: &Type, span: Span) -> bool {
+        let switchable = matches!(
+            self.peel_distinct(scrut_ty),
+            Type::Enum(_)
+                | Type::Option(_)
+                | Type::Result { .. }
+                | Type::Bool
+                | Type::Int(_)
+                | Type::String
+        );
+        if !switchable && !scrut_ty.is_error() {
+            let name = self.type_name(scrut_ty);
+            let fix = if self.peel_distinct(scrut_ty).is_float() {
+                "floats cannot be used in `switch`; use `if` / `else if` instead"
+            } else {
+                "only enums, `Option`, `Result`, `bool`, integers, and `string` can be used in `switch`"
+            };
+            self.errors
+                .push(SemaError::new(format!("cannot `switch` on `{name}`"), span).with_fix(fix));
+        }
+        switchable
+    }
+
+    fn check_unhinted_switch_case_body(
+        &mut self,
+        body: &SwitchCaseBody,
+        inferred_res_ty: &mut Option<Type>,
+        pending_arms: &mut Vec<Option<(PendingArm, Span)>>,
+        ctx: &mut FnContext,
+    ) -> (HirBlock, Option<HirExpr>) {
+        match body {
+            SwitchCaseBody::Stmts(blk) => {
+                pending_arms.push(None);
+                (self.check_block(blk, ctx, false), None)
+            }
+            SwitchCaseBody::Expr(expr) => {
+                let arm = self.check_joinable_arm(expr, inferred_res_ty, ctx);
+                pending_arms.push(Some((arm, expr.span)));
+                (
+                    HirBlock {
+                        stmts: Vec::new(),
+                        span: expr.span,
+                    },
+                    None,
+                )
+            }
+        }
+    }
+
+    fn finalize_unhinted_switch_cases(
+        &mut self,
+        hir_cases: &mut [HirSwitchCase],
+        pending_arms: Vec<Option<(PendingArm, Span)>>,
+    ) -> Option<Type> {
+        let joined = self.join_pending_arms(
+            pending_arms
+                .iter()
+                .filter_map(|opt| opt.as_ref().map(|(a, _)| a)),
+        );
+        let mut flags = ArmErrorFlags::default();
+        let mut had_error = false;
+        for (case, slot) in hir_cases.iter_mut().zip(pending_arms) {
+            let Some((arm, expr_span)) = slot else {
+                continue;
+            };
+            let val = self.finalize_pending_arm(arm, joined.as_ref(), &mut flags);
+            if val.ty.is_error() {
+                had_error = true;
+            }
+            if val.ty.is_never() {
+                case.body = HirBlock {
+                    stmts: vec![HirStmt {
+                        kind: HirStmtKind::Expr(val),
+                        span: expr_span,
+                    }],
+                    span: expr_span,
+                };
+            } else {
+                case.value = Some(val);
+            }
+        }
+        match joined {
+            Some(t) => Some(t),
+            None if had_error => Some(Type::Error),
+            None => None,
         }
     }
 

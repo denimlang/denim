@@ -18,7 +18,7 @@ impl Stream {
         if n < 0 || n > data.len {
             return Err(Error.Io)
         }
-        return Ok(n)
+        return n
     }
 
     pub fn write_all(self, data: []u8) -> Result[void, Error] {
@@ -34,7 +34,7 @@ impl Stream {
             }
             written += n
         }
-        return Ok()
+        return
     }
 
     pub fn read(self, mut buf: []u8) -> Result[int in 0..=buf.len, Error] {
@@ -43,7 +43,7 @@ impl Stream {
         if n < 0 || n > len || n > buf.len {
             return Err(Error.Io)
         }
-        return Ok(n)
+        return n
     }
 
     pub fn close(own self) -> Result[void, Error] {
@@ -70,19 +70,19 @@ impl Reader {
                 }
                 start := self.pos
                 self.pos = scan + 1
-                return Ok(Some(self.buf[start..line_end]))
+                return self.buf[start..line_end]
             }
             scan += 1
         }
 
         if self.eof {
             if self.pos >= self.filled {
-                return Ok(None)
+                return None
             }
             start := self.pos
             end := self.filled
             self.pos = end
-            return Ok(Some(self.buf[start..end]))
+            return self.buf[start..end]
         }
 
         if self.pos > 0 {
@@ -109,12 +109,12 @@ impl Reader {
             if n == 0 {
                 self.eof = true
                 if self.pos >= self.filled {
-                    return Ok(None)
+                    return None
                 }
                 start := self.pos
                 end := self.filled
                 self.pos = end
-                return Ok(Some(self.buf[start..end]))
+                return self.buf[start..end]
             }
             cur := self.filled
             if n > buf_len - cur {
@@ -130,7 +130,7 @@ impl Reader {
                     }
                     start := self.pos
                     self.pos = scan + 1
-                    return Ok(Some(self.buf[start..line_end]))
+                    return self.buf[start..line_end]
                 }
                 scan += 1
             }
@@ -141,12 +141,12 @@ impl Reader {
         if n == 0 {
             self.eof = true
             if self.pos >= self.filled {
-                return Ok(None)
+                return None
             }
             start := self.pos
             end := self.filled
             self.pos = end
-            return Ok(Some(self.buf[start..end]))
+            return self.buf[start..end]
         }
         if one[0] == '\n' {
             mut line_end := self.filled
@@ -155,7 +155,7 @@ impl Reader {
             }
             start := self.pos
             self.pos = self.filled
-            return Ok(Some(self.buf[start..line_end]))
+            return self.buf[start..line_end]
         }
         return Err(Error.LineTooLong)
     }
@@ -192,7 +192,7 @@ impl Reader {
             }
             got += n
         }
-        return Ok()
+        return
     }
 
     pub fn buffered(self) -> int >= 0 {
@@ -233,13 +233,13 @@ pub fn try_reader(own stream: Stream, cap: int) -> Result[Reader, AllocError] {
             i += 1
         }
     }
-    return Ok(Reader{
+    return Reader{
         stream: stream,
         buf: buf,
         pos: 0,
         filled: 0,
         eof: false,
-    })
+    }
 }
 
 pub fn stdout() -> Stream {

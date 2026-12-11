@@ -138,7 +138,7 @@ fn check_stmt_escapes(
         } => {
             check_lock_set_escapes(ctx, place, value, *stmt_span, *line, cur_line);
         }
-        MirStmt::Call { .. } | MirStmt::CallIndirect { .. } => {
+        MirStmt::Call { .. } | MirStmt::CallIndirect { .. } | MirStmt::ConceptCall { .. } => {
             check_stmt_call_escapes(ctx, stmt, cur_arena, cur_line);
         }
         MirStmt::Check { line, .. } | MirStmt::LoanStart { line, .. } if *line > 0 => {
@@ -421,6 +421,20 @@ fn check_rvalue_operand_rule2(ctx: &mut ViewCheckCtx<'_>, rvalue: &Rvalue, span:
             ),
             _ => return,
         };
+    if let Rvalue::EnumLit {
+        enum_id,
+        variant_idx,
+        args,
+    } = rvalue
+        && let Some(edef) = ctx.mir.enums.get(enum_id.0)
+        && let Some(vdef) = edef.variants.get(*variant_idx)
+    {
+        for (op, field) in args.iter().zip(&vdef.fields) {
+            if field.enters_type_param && operand_origin(ctx.mir, ctx.func, op, ctx.info).is_view {
+                report_borrow_into_type_param(ctx, span, line);
+            }
+        }
+    }
     for op in ops {
         if operand_origin(ctx.mir, ctx.func, op, ctx.info).is_view {
             let is_fn = is_fn_type(&value_ty(op));
@@ -440,8 +454,10 @@ fn check_struct_lit_rule2(
 ) {
     let sdef = &ctx.mir.structs[struct_idx];
     for (fidx, op) in fields {
-        let fty = &sdef.fields[*fidx].ty;
-        if is_fn_type(fty) && operand_origin(ctx.mir, ctx.func, op, ctx.info).is_view {
+        let field = &sdef.fields[*fidx];
+        let fty = &field.ty;
+        let orig = operand_origin(ctx.mir, ctx.func, op, ctx.info);
+        if is_fn_type(fty) && orig.is_view {
             let sname = &sdef.name;
             push_unique(
                 ctx.errors,
@@ -454,6 +470,8 @@ fn check_struct_lit_rule2(
                 )
                 .with_fix("write `own (...) => ...` so the closure owns its captures"),
             );
+        } else if field.enters_type_param && orig.is_view {
+            report_borrow_into_type_param(ctx, span, line);
         }
     }
 }
@@ -499,6 +517,11 @@ fn check_return_escapes(
         return;
     };
     let ret_orig = operand_origin(ctx.mir, ctx.func, ret_op, ctx.info);
+    if ctx.func.returns_type_param && ret_orig.is_view {
+        let span = effective_span(ctx.source, term_span, ret_line);
+        report_borrow_into_type_param(ctx, span, ret_line);
+        return;
+    }
     if ret_orig.max_scope == 0 {
         return;
     }
@@ -512,6 +535,18 @@ fn check_return_escapes(
         0,
         span,
         ret_line,
+    );
+}
+
+pub(super) fn report_borrow_into_type_param(ctx: &mut ViewCheckCtx<'_>, span: Span, line: u32) {
+    push_unique(
+        ctx.errors,
+        ctx.reported,
+        line,
+        "borrow_into_type_param".to_string(),
+        CheckError::new("a value entering a type parameter cannot borrow", span)
+            .with_fix("add `.clone()` so the value owns its data")
+            .with_check_fix(CheckFix::BorrowIntoTypeParam),
     );
 }
 

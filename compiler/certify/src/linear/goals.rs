@@ -129,6 +129,9 @@ pub fn check_goal(bank: &FactBank, fact: &CheckFact, mir: &MirModule) -> Option<
             b_incl,
         } => disjoint_ranges_goal(bank, a_start, a_end, *a_incl, b_start, b_end, *b_incl, mir),
         CheckFact::DivNoOverflow { kind, lhs, rhs } => {
+            if !kind.is_signed() {
+                return Some(Goal::All(Vec::new()));
+            }
             let a = operand_affine(bank, lhs, mir)?;
             let b = operand_affine(bank, rhs, mir)?;
             Some(Goal::Any(vec![

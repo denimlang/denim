@@ -360,6 +360,7 @@ pub(super) fn check_loans_for_access(
                                 proved: false,
                                 certified: false,
                                 check_id: 0,
+                                template_check_idx: None,
                             },
                         );
                     }

@@ -39,17 +39,19 @@ pub(super) const fn enum_tag_kind(variant_count: usize) -> IntKind {
 impl Emitter<'_> {
     pub(super) fn struct_c_name(&self, sid: StructId) -> String {
         let s = &self.mir.structs[sid.0];
+        let base = s.c_name.as_deref().unwrap_or(&s.name);
         match &s.pkg {
-            Some(pkg) => format!("proto_ty_{pkg}_{}", s.name),
-            None => format!("proto_ty_{}", s.name),
+            Some(pkg) => format!("proto_ty_{pkg}_{base}"),
+            None => format!("proto_ty_{base}"),
         }
     }
 
     pub(super) fn enum_c_name(&self, eid: EnumId) -> String {
         let e = &self.mir.enums[eid.0];
+        let base = e.c_name.as_deref().unwrap_or(&e.name);
         match &e.pkg {
-            Some(pkg) => format!("proto_ty_{pkg}_{}", e.name),
-            None => format!("proto_ty_{}", e.name),
+            Some(pkg) => format!("proto_ty_{pkg}_{base}"),
+            None => format!("proto_ty_{base}"),
         }
     }
 
@@ -285,6 +287,7 @@ impl Emitter<'_> {
     pub(super) fn type_mangle(&self, ty: &MirType) -> String {
         match ty {
             MirType::Int(k) => k.name().to_string(),
+            MirType::Float(fk) => fk.name().to_string(),
             MirType::Bool => "bool".to_string(),
             MirType::String => "str".to_string(),
             MirType::Void => "void".to_string(),
@@ -310,8 +313,14 @@ impl Emitter<'_> {
                 s.push_str(&format!("_R{}_{rm}", rm.len()));
                 s
             }
-            MirType::Struct(sid) => format!("s{}_{}", sid.0, self.mir.structs[sid.0].name),
-            MirType::Enum(eid) => format!("e{}_{}", eid.0, self.mir.enums[eid.0].name),
+            MirType::Struct(sid) => {
+                let s = &self.mir.structs[sid.0];
+                format!("s{}_{}", sid.0, s.c_name.as_deref().unwrap_or(&s.name))
+            }
+            MirType::Enum(eid) => {
+                let e = &self.mir.enums[eid.0];
+                format!("e{}_{}", eid.0, e.c_name.as_deref().unwrap_or(&e.name))
+            }
             MirType::Option(inner) => format!("opt_{}", self.type_mangle(inner)),
             MirType::Result { ok, err } => {
                 let ok_m = self.type_mangle(ok);
@@ -320,6 +329,7 @@ impl Emitter<'_> {
             }
             MirType::Ptr(inner) => format!("ptr_{}", self.type_mangle(inner)),
             MirType::Cap(kind) => format!("cap_{}", kind.name()),
+            MirType::TypeParam { id, .. } => format!("tp_{}", id.0),
         }
     }
 
@@ -328,6 +338,7 @@ impl Emitter<'_> {
             MirType::Void => CType::Void,
             MirType::Bool => CType::Bool,
             MirType::Int(k) => CType::Int(*k),
+            MirType::Float(fk) => CType::Float(*fk),
             MirType::String => {
                 self.ensure_str_type();
                 CType::Named("proto_rt_str".to_string())
@@ -377,6 +388,7 @@ impl Emitter<'_> {
                 self.mark_cap_context_needed();
                 CType::Named(format!("proto_rt_cap_{}", kind.name()))
             }
+            MirType::TypeParam { .. } => CType::Void,
         }
     }
 

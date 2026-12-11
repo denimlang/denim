@@ -5,13 +5,114 @@ use proto_syntax::ast::{CallArg, Ident, ParamMode};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirCallArg, HirExpr, HirExprKind, HirMethod, is_copy_type};
-use crate::types::{CapKind, IntKind, StdIntrinsic, Type, TypeOwner};
+use crate::types::{CapKind, FloatKind, IntKind, StdIntrinsic, Type, TypeOwner};
 
 use super::Checker;
 use super::context::{FnContext, ParamSig};
 use super::expr::hir_error;
 
 impl<'a> Checker<'a> {
+    pub(super) fn check_float_from_bits_call(
+        &mut self,
+        kind: FloatKind,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let bits_k = kind.bits_int_kind();
+        let params = vec![ParamSig::plain(
+            ParamMode::Read,
+            "bits",
+            Type::Int(bits_k),
+            span,
+        )];
+        let name = format!("{}.from_bits", kind.name());
+        let hir_args = self.check_call_args(&name, &params, args, span, ctx);
+        HirExpr {
+            kind: HirExprKind::StdIntrinsic {
+                kind: StdIntrinsic::FloatFromBits,
+                args: hir_args,
+            },
+            ty: Type::Float(kind),
+            span,
+        }
+    }
+
+    pub(super) fn check_float_method_call(
+        &mut self,
+        hir_recv: HirExpr,
+        kind: FloatKind,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if matches!(
+            method.name.as_str(),
+            "clone" | "try_clone" | "clone_in" | "try_clone_in"
+        ) {
+            return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
+        }
+        let (intrinsic, ret_ty) = match method.name.as_str() {
+            "sqrt" => (StdIntrinsic::FloatSqrt, Type::Float(kind)),
+            "abs" => (StdIntrinsic::FloatAbs, Type::Float(kind)),
+            "floor" => (StdIntrinsic::FloatFloor, Type::Float(kind)),
+            "ceil" => (StdIntrinsic::FloatCeil, Type::Float(kind)),
+            "trunc" => (StdIntrinsic::FloatTrunc, Type::Float(kind)),
+            "round" => (StdIntrinsic::FloatRound, Type::Float(kind)),
+            "is_nan" => (StdIntrinsic::FloatIsNan, Type::Bool),
+            "is_finite" => (StdIntrinsic::FloatIsFinite, Type::Bool),
+            "to_bits" => (StdIntrinsic::FloatToBits, Type::Int(kind.bits_int_kind())),
+            "checked_int" => (
+                StdIntrinsic::FloatCheckedInt,
+                Type::Option(Box::new(Type::Int(IntKind::Int))),
+            ),
+            _ => {
+                self.mark_call_args_used(args, ctx);
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{}` has no method `{}`", kind.name(), method.name),
+                        method.span,
+                    )
+                    .with_fix(
+                        "available float methods: `sqrt`, `abs`, `floor`, `ceil`, `trunc`, `round`, `is_nan`, `is_finite`, `to_bits`, `checked_int`",
+                    ),
+                );
+                return hir_error(span);
+            }
+        };
+        if !args.is_empty() {
+            self.mark_call_args_used(args, ctx);
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`{}.{}` takes 0 arguments, but got {}",
+                        kind.name(),
+                        method.name,
+                        args.len()
+                    ),
+                    span,
+                )
+                .with_fix(format!("call `.{}()` with no arguments", method.name)),
+            );
+            return hir_error(span);
+        }
+        let recv_span = hir_recv.span;
+        HirExpr {
+            kind: HirExprKind::StdIntrinsic {
+                kind: intrinsic,
+                args: vec![HirCallArg {
+                    mutable: false,
+                    mode: ParamMode::Read,
+                    value: hir_recv,
+                    span: recv_span,
+                }],
+            },
+            ty: ret_ty,
+            span,
+        }
+    }
+
     pub(super) fn check_list_method_call(
         &mut self,
         hir_recv: HirExpr,
@@ -55,25 +156,38 @@ impl<'a> Checker<'a> {
         ) {
             return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
         }
-        let hir_method = match method.name.as_str() {
-            "is_some" => HirMethod::OptionIsSome,
-            "is_none" => HirMethod::OptionIsNone,
-            _ => {
-                self.mark_call_args_used(args, ctx);
-                self.report_missing_method(&hir_recv, hir_recv.span, method, args);
-                return hir_error(span);
+        if matches!(method.name.as_str(), "is_some" | "is_none") {
+            let cmp_op = if method.name == "is_some" { "!=" } else { "==" };
+            let recv_text = self.slice(hir_recv.span).trim();
+            let prefix = self.source.get(..span.start).unwrap_or("").trim_end();
+            let repl = if prefix.ends_with('!') {
+                format!("({recv_text} {cmp_op} None)")
+            } else {
+                format!("{recv_text} {cmp_op} None")
+            };
+            let mut err = SemaError::new(
+                format!(
+                    "`Option` has no `.{}()` method; compare with `None` instead",
+                    method.name
+                ),
+                span,
+            );
+            if args.is_empty() && !recv_text.contains(['\n', '\r']) {
+                err = err.with_safe_fix(
+                    span,
+                    repl,
+                    format!("replaced `.{}()` with `{cmp_op} None`", method.name),
+                );
+            } else {
+                err = err.with_fix(format!("write `{recv_text} {cmp_op} None`"));
             }
-        };
-        let hir_args = self.check_call_args(&method.name, &[], args, span, ctx);
-        HirExpr {
-            kind: HirExprKind::MethodCall {
-                receiver: Box::new(hir_recv),
-                method: hir_method,
-                args: hir_args,
-            },
-            ty: Type::Bool,
-            span,
+            self.mark_call_args_used(args, ctx);
+            self.errors.push(err);
+            return hir_error(span);
         }
+        self.mark_call_args_used(args, ctx);
+        self.report_missing_method(&hir_recv, hir_recv.span, method, args);
+        hir_error(span)
     }
 
     pub(super) fn check_result_method_call(

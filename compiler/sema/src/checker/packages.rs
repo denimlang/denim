@@ -133,7 +133,12 @@ impl<'a> Checker<'a> {
         all_functions.extend(std::mem::take(&mut self.deferred_std_fns));
         all_functions.sort_by_key(|f| f.id.0);
 
+        // Monomorphize generic functions/methods into concrete copies before workspace checks.
+        self.monomorphize_workspace(&mut all_functions, &mut all_globals, &mut all_consts);
+        self.drop_repeated_errors();
+
         // Run cross-package type, purity, allocation, and authority checks once on the full workspace.
+        self.check_format_method_restrictions(&all_functions);
         self.check_recursive_types();
         self.check_ref_leak_cycles();
         self.check_storable_container_fields();
@@ -149,6 +154,8 @@ impl<'a> Checker<'a> {
 
         (
             HirModule {
+                concepts: self.concept_defs.clone(),
+                type_params: self.type_params.clone(),
                 structs: self.struct_defs.clone(),
                 enums: self.enum_defs.clone(),
                 distincts: self.distinct_defs.clone(),
@@ -160,6 +167,31 @@ impl<'a> Checker<'a> {
             },
             pkg_reports,
         )
+    }
+
+    fn resolve_package_type_defs(
+        &mut self,
+        decls: &super::decls::CollectedDecls<'_>,
+        file_imports: &[HashMap<String, PkgExports>],
+    ) {
+        self.resolve_all_type_decls(&decls.types, file_imports);
+        for &(f_idx, cid, decl) in &decls.concepts {
+            self.activate_file(file_imports, f_idx);
+            self.resolve_concept_methods(cid, decl);
+        }
+        for &(f_idx, sid, decl) in &decls.structs {
+            self.activate_file(file_imports, f_idx);
+            self.resolve_struct_fields(sid, decl);
+        }
+        for &(f_idx, eid, decl) in &decls.enums {
+            self.activate_file(file_imports, f_idx);
+            self.resolve_enum_variants(eid, decl);
+        }
+        crate::hir::compute_copy_and_drop_flags(
+            &mut self.struct_defs,
+            &mut self.enum_defs,
+            &mut self.distinct_defs,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -195,23 +227,8 @@ impl<'a> Checker<'a> {
             self.eval_const_decl_int(idx, &decls.consts, &mut const_eval_state);
         }
 
-        // Pass 2a.5: Resolve `type Name = [distinct] T [rule]` definitions so structs/fns can use them.
-        self.resolve_all_type_decls(&decls.types, &file_imports);
-
-        // Pass 2b: Resolve struct fields and enum variants, then refresh copy/drop flags.
-        for &(f_idx, sid, decl) in &decls.structs {
-            self.activate_file(&file_imports, f_idx);
-            self.resolve_struct_fields(sid, decl);
-        }
-        for &(f_idx, eid, decl) in &decls.enums {
-            self.activate_file(&file_imports, f_idx);
-            self.resolve_enum_variants(eid, decl);
-        }
-        crate::hir::compute_copy_and_drop_flags(
-            &mut self.struct_defs,
-            &mut self.enum_defs,
-            &mut self.distinct_defs,
-        );
+        // Pass 2a.5-2b: Resolve types, concepts, struct fields, and enum variants.
+        self.resolve_package_type_defs(&decls, &file_imports);
 
         // Pass 2c: Resolve declared constant types.
         let declared_const_tys = self.resolve_const_declared_types(&decls.consts, &file_imports);
@@ -568,6 +585,8 @@ impl<'a> Checker<'a> {
             pkg: self.active_pkg_prefix(),
             owner: None,
             name: fn_name.clone(),
+            type_params: Vec::new(),
+            is_generic_template: false,
             receiver: None,
             params: Vec::new(),
             return_type: ret_ty.clone(),
@@ -602,6 +621,7 @@ impl<'a> Checker<'a> {
                 name: fn_name.clone(),
                 span: t.name_span,
             },
+            type_params: Vec::new(),
             receiver: None,
             params: Vec::new(),
             return_type: None,
@@ -616,6 +636,10 @@ impl<'a> Checker<'a> {
             pkg: self.active_pkg_prefix(),
             owner: None,
             name: fn_name,
+            type_params: Vec::new(),
+            is_generic_template: false,
+            c_name: None,
+            instantiated_from: None,
             receiver: None,
             params: Vec::new(),
             return_type: ret_ty,
@@ -650,6 +674,13 @@ impl<'a> Checker<'a> {
 
     fn build_exports(&self, decls: &super::decls::CollectedDecls<'_>) -> PkgExports {
         let mut exports = PkgExports::default();
+        for &(_, cid, decl) in &decls.concepts {
+            if decl.vis == Visibility::Pub {
+                exports.concepts.insert(decl.name.name.clone(), cid);
+            } else {
+                exports.private_names.insert(decl.name.name.clone());
+            }
+        }
         for &(_, sid, decl) in &decls.structs {
             if decl.vis == Visibility::Pub {
                 exports.structs.insert(decl.name.name.clone(), sid);

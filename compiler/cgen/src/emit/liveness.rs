@@ -9,24 +9,26 @@ use proto_mir::{
 use proto_sema::FnId;
 
 pub(super) fn rvalue_has_side_effect(rv: &Rvalue) -> bool {
-    matches!(
-        rv,
+    match rv {
         Rvalue::ListLit { .. }
-            | Rvalue::TryListLit { .. }
-            | Rvalue::ListPop { .. }
-            | Rvalue::ListTryPush { .. }
-            | Rvalue::ListTryReserve { .. }
-            | Rvalue::RefMakeMut { .. }
-            | Rvalue::RefTryMakeMut { .. }
-            | Rvalue::AtomicAdd { .. }
-            | Rvalue::LockReplace { .. }
-            | Rvalue::StdIntrinsic { .. }
-            | Rvalue::Format {
-                kind: proto_mir::FormatKind::StreamWrite { .. }
-                    | proto_mir::FormatKind::BuilderWrite { .. },
-                ..
-            }
-    )
+        | Rvalue::TryListLit { .. }
+        | Rvalue::ListPop { .. }
+        | Rvalue::ListTryPush { .. }
+        | Rvalue::ListTryReserve { .. }
+        | Rvalue::RefMakeMut { .. }
+        | Rvalue::RefTryMakeMut { .. }
+        | Rvalue::AtomicAdd { .. }
+        | Rvalue::LockReplace { .. }
+        | Rvalue::Format {
+            kind:
+                proto_mir::FormatKind::StreamWrite { .. }
+                | proto_mir::FormatKind::BuilderWrite { .. }
+                | proto_mir::FormatKind::FmtWriter { .. },
+            ..
+        } => true,
+        Rvalue::StdIntrinsic { kind, .. } => !kind.is_pure_int_op(),
+        _ => false,
+    }
 }
 
 pub(super) fn place_indexes_zero_array(place: &Place) -> bool {
@@ -122,7 +124,10 @@ pub(super) fn rvalue_indexes_zero_array(rv: &Rvalue) -> bool {
             });
             found
         }
-        Rvalue::ArrayZero { .. } | Rvalue::ListZero { .. } | Rvalue::OptionNone => false,
+        Rvalue::ConstFloat { .. }
+        | Rvalue::ArrayZero { .. }
+        | Rvalue::ListZero { .. }
+        | Rvalue::OptionNone => false,
     }
 }
 
@@ -170,8 +175,16 @@ pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<
                     }
                     MirStmt::Print { parts, .. } => {
                         for p in parts {
-                            if let MirPrintPart::Value { operand, .. } = p {
+                            if let MirPrintPart::Value {
+                                operand, format_fn, ..
+                            } = p
+                            {
                                 collect_operand_fn_refs(operand, &reachable, &mut stack);
+                                if let Some(fid) = format_fn
+                                    && !reachable.contains(fid)
+                                {
+                                    stack.push(*fid);
+                                }
                             }
                         }
                     }
@@ -249,6 +262,21 @@ fn collect_rvalue_fn_refs(rv: &Rvalue, reachable: &HashSet<FnId>, stack: &mut Ve
                 collect_operand_fn_refs(op, reachable, stack);
             }
         }
+        Rvalue::Format { parts, .. } => {
+            for p in parts {
+                if let MirPrintPart::Value {
+                    operand, format_fn, ..
+                } = p
+                {
+                    collect_operand_fn_refs(operand, reachable, stack);
+                    if let Some(fid) = format_fn
+                        && !reachable.contains(fid)
+                    {
+                        stack.push(*fid);
+                    }
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -324,7 +352,7 @@ fn seed_stmt_liveness(
                 visit_check_fact(fact, live);
             }
         }
-        MirStmt::Call { dest, args, .. } => {
+        MirStmt::Call { dest, args, .. } | MirStmt::ConceptCall { dest, args, .. } => {
             if let Some(d) = dest
                 && is_root_write_place(d, own_caps)
             {

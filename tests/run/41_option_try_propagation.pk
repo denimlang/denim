@@ -2,7 +2,7 @@
 fn find(xs: []int, target: int) -> Option[int] {
     for i in 0..xs.len {
         if xs[i] == target {
-            return Some(i)
+            return i
         }
     }
     return None
@@ -11,7 +11,7 @@ fn find(xs: []int, target: int) -> Option[int] {
 fn find_sum_indices(xs: []int, t1: int, t2: int) -> Option[int] {
     i1 := find(xs, t1)?
     i2 := find(xs, t2)?
-    return Some((i1 * 10) + i2)
+    return ((i1 * 10) + i2)
 }
 
 fn main() {

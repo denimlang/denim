@@ -14,6 +14,23 @@ pub struct EnumId(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DistinctId(pub usize);
 
+/// Identifier of a user-defined `concept` within a module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ConceptId(pub usize);
+
+/// Identifier of a generic type parameter within a module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TypeParamId(pub usize);
+
+/// A single concept bound on a type parameter (`[T: Key]`, `[T: Ordered]`, `[T: Int]`, `[T: Stepper]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConceptBound {
+    Key,
+    Ordered,
+    Int,
+    User(ConceptId),
+}
+
 /// Owner of an `impl` method (`struct`, `enum`, `distinct` type, or core-defined built-in).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TypeOwner {
@@ -60,6 +77,19 @@ pub enum IntKind {
 }
 
 impl IntKind {
+    /// All trapping (non-wrapping) integer types in fixed order.
+    pub const TRAPPING: [Self; 9] = [
+        Self::Int,
+        Self::I8,
+        Self::I16,
+        Self::I32,
+        Self::I64,
+        Self::U8,
+        Self::U16,
+        Self::U32,
+        Self::U64,
+    ];
+
     /// Parses a built-in integer type name.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
@@ -98,6 +128,31 @@ impl IntKind {
             Self::W16 => "w16",
             Self::W32 => "w32",
             Self::W64 => "w64",
+        }
+    }
+
+    #[must_use]
+    pub const fn to_tag(self) -> u8 {
+        self as u8
+    }
+
+    #[must_use]
+    pub const fn from_tag(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(Self::Int),
+            1 => Some(Self::I8),
+            2 => Some(Self::I16),
+            3 => Some(Self::I32),
+            4 => Some(Self::I64),
+            5 => Some(Self::U8),
+            6 => Some(Self::U16),
+            7 => Some(Self::U32),
+            8 => Some(Self::U64),
+            9 => Some(Self::W8),
+            10 => Some(Self::W16),
+            11 => Some(Self::W32),
+            12 => Some(Self::W64),
+            _ => None,
         }
     }
 
@@ -338,6 +393,93 @@ impl IntKind {
     }
 }
 
+/// Floating-point scalar types (`f32`, `f64`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FloatKind {
+    F32,
+    F64,
+}
+
+impl FloatKind {
+    /// Parses a built-in float type name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "f32" => Some(Self::F32),
+            "f64" => Some(Self::F64),
+            _ => None,
+        }
+    }
+
+    /// Returns the source name of this float type.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::F32 => "f32",
+            Self::F64 => "f64",
+        }
+    }
+
+    /// Returns the matching unsigned integer type for `to_bits`/`from_bits`.
+    #[must_use]
+    pub const fn bits_int_kind(self) -> IntKind {
+        match self {
+            Self::F32 => IntKind::U32,
+            Self::F64 => IntKind::U64,
+        }
+    }
+
+    /// Canonical quiet NaN bit pattern.
+    #[must_use]
+    pub const fn nan_bits(self) -> u64 {
+        match self {
+            Self::F32 => 0x7fc0_0000,
+            Self::F64 => 0x7ff8_0000_0000_0000,
+        }
+    }
+
+    /// Positive infinity bit pattern.
+    #[must_use]
+    pub const fn inf_bits(self) -> u64 {
+        match self {
+            Self::F32 => 0x7f80_0000,
+            Self::F64 => 0x7ff0_0000_0000_0000,
+        }
+    }
+
+    /// Sign-bit mask for negating a float bit pattern.
+    #[must_use]
+    pub const fn sign_bit(self) -> u64 {
+        match self {
+            Self::F32 => 1u64 << 31,
+            Self::F64 => 1u64 << 63,
+        }
+    }
+
+    /// Parses a decimal float literal string directly into this type's IEEE bits.
+    /// Returns `None` if the literal overflows this float type (becomes infinite).
+    #[must_use]
+    pub fn parse_literal(self, raw: &str, neg: bool) -> Option<u64> {
+        let bits = match self {
+            Self::F32 => {
+                let v: f32 = raw.parse().ok()?;
+                if !v.is_finite() {
+                    return None;
+                }
+                u64::from(v.to_bits())
+            }
+            Self::F64 => {
+                let v: f64 = raw.parse().ok()?;
+                if !v.is_finite() {
+                    return None;
+                }
+                v.to_bits()
+            }
+        };
+        Some(if neg { bits ^ self.sign_bit() } else { bits })
+    }
+}
+
 /// One parameter in a resolved `fn(...)` type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FnParamType {
@@ -409,6 +551,7 @@ pub enum StdIntrinsic {
     StreamRead,
     StreamClose,
     OsArgs,
+    OsCwd,
     OsVar,
     OsVars,
     OsExit,
@@ -438,6 +581,9 @@ pub enum StdIntrinsic {
     AllocNone,
     BytesToStr,
     ListCap,
+    FmtWriterWriteStr,
+    FmtWriterWriteBytes,
+    FmtWriterWriteByte,
     BytesIntoStr,
     IntSatAdd,
     IntSatSub,
@@ -445,6 +591,22 @@ pub enum StdIntrinsic {
     IntCheckedAdd,
     IntCheckedSub,
     IntCheckedMul,
+    FloatSqrt,
+    FloatAbs,
+    FloatFloor,
+    FloatCeil,
+    FloatTrunc,
+    FloatRound,
+    FloatIsNan,
+    FloatIsFinite,
+    FloatToBits,
+    FloatFromBits,
+    FloatCheckedInt,
+    IntToFloat,
+    FloatToFloat,
+    FloatInIntRange,
+    FloatToInt,
+    ParseF64,
 }
 
 impl StdIntrinsic {
@@ -458,6 +620,22 @@ impl StdIntrinsic {
                 | Self::IntCheckedAdd
                 | Self::IntCheckedSub
                 | Self::IntCheckedMul
+                | Self::FloatSqrt
+                | Self::FloatAbs
+                | Self::FloatFloor
+                | Self::FloatCeil
+                | Self::FloatTrunc
+                | Self::FloatRound
+                | Self::FloatIsNan
+                | Self::FloatIsFinite
+                | Self::FloatToBits
+                | Self::FloatFromBits
+                | Self::FloatCheckedInt
+                | Self::IntToFloat
+                | Self::FloatToFloat
+                | Self::FloatInIntRange
+                | Self::FloatToInt
+                | Self::ParseF64
         )
     }
 
@@ -471,6 +649,7 @@ impl StdIntrinsic {
             "__rt_stream_read" => Some(Self::StreamRead),
             "__rt_stream_close" => Some(Self::StreamClose),
             "__rt_os_args" => Some(Self::OsArgs),
+            "__rt_os_cwd" => Some(Self::OsCwd),
             "__rt_os_var" => Some(Self::OsVar),
             "__rt_os_vars" => Some(Self::OsVars),
             "__rt_os_exit" => Some(Self::OsExit),
@@ -500,6 +679,9 @@ impl StdIntrinsic {
             "__rt_alloc_none" => Some(Self::AllocNone),
             "__rt_bytes_to_str" => Some(Self::BytesToStr),
             "__rt_list_cap" => Some(Self::ListCap),
+            "__rt_fmt_writer_write_str" => Some(Self::FmtWriterWriteStr),
+            "__rt_fmt_writer_write_bytes" => Some(Self::FmtWriterWriteBytes),
+            "__rt_fmt_writer_write_byte" => Some(Self::FmtWriterWriteByte),
             "__rt_bytes_into_str" => Some(Self::BytesIntoStr),
             "__rt_int_sat_add" => Some(Self::IntSatAdd),
             "__rt_int_sat_sub" => Some(Self::IntSatSub),
@@ -507,6 +689,7 @@ impl StdIntrinsic {
             "__rt_int_checked_add" => Some(Self::IntCheckedAdd),
             "__rt_int_checked_sub" => Some(Self::IntCheckedSub),
             "__rt_int_checked_mul" => Some(Self::IntCheckedMul),
+            "__rt_parse_f64" => Some(Self::ParseF64),
             _ => None,
         }
     }
@@ -516,6 +699,7 @@ impl StdIntrinsic {
 #[derive(Debug, Clone)]
 pub enum Type {
     Int(IntKind),
+    Float(FloatKind),
     Bool,
     String,
     Void,
@@ -559,6 +743,13 @@ pub enum Type {
     },
     /// Built-in capability handle (`Fs`, `Net`, `Proc`, `Vars`, `Clock`, `Random`, `Alloc`).
     Cap(CapKind),
+    /// Generic type parameter (`T` inside a generic struct, enum, or function).
+    TypeParam {
+        id: TypeParamId,
+        name: String,
+        /// True only when bounded by `Int` (all trapping integers copy freely).
+        is_copy: bool,
+    },
     /// Poison type emitted after an error to prevent cascading diagnostics.
     Error,
 }
@@ -568,6 +759,7 @@ impl PartialEq for Type {
         let other = other.peel_alias();
         match self.peel_alias() {
             Self::Int(a) => matches!(other, Self::Int(b) if a == b),
+            Self::Float(a) => matches!(other, Self::Float(b) if a == b),
             Self::Bool => matches!(other, Self::Bool),
             Self::String => matches!(other, Self::String),
             Self::Void => matches!(other, Self::Void),
@@ -602,6 +794,9 @@ impl PartialEq for Type {
                 matches!(other, Self::Result { ok: o2, err: e2 } if o1 == o2 && e1 == e2)
             }
             Self::Cap(a) => matches!(other, Self::Cap(b) if a == b),
+            Self::TypeParam { id: a, .. } => {
+                matches!(other, Self::TypeParam { id: b, .. } if a == b)
+            }
             Self::Error => matches!(other, Self::Error),
         }
     }
@@ -637,7 +832,10 @@ impl Type {
 
     #[must_use]
     pub fn is_printable(&self) -> bool {
-        matches!(self.peel_alias(), Self::Int(_) | Self::Bool | Self::String)
+        matches!(
+            self.peel_alias(),
+            Self::Int(_) | Self::Float(_) | Self::Bool | Self::String
+        )
     }
 
     #[must_use]
@@ -645,6 +843,40 @@ impl Type {
         match self.peel_alias() {
             Self::Int(k) => Some(*k),
             _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_float(&self) -> Option<FloatKind> {
+        match self.peel_alias() {
+            Self::Float(k) => Some(*k),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_float(&self) -> bool {
+        self.as_float().is_some()
+    }
+
+    /// Returns `true` if `self` is or contains any `Type::TypeParam`.
+    #[must_use]
+    pub fn contains_type_param(&self) -> bool {
+        match self.peel_alias() {
+            Self::TypeParam { .. } => true,
+            Self::Array { elem, .. }
+            | Self::View(elem)
+            | Self::List(elem)
+            | Self::Ref(elem)
+            | Self::Weak(elem)
+            | Self::Atomic(elem)
+            | Self::Lock(elem)
+            | Self::Option(elem) => elem.contains_type_param(),
+            Self::Result { ok, err } => ok.contains_type_param() || err.contains_type_param(),
+            Self::Fn { params, ret, .. } => {
+                params.iter().any(|p| p.ty.contains_type_param()) || ret.contains_type_param()
+            }
+            _ => false,
         }
     }
 
@@ -658,6 +890,7 @@ impl Type {
     ) -> String {
         match self {
             Self::Int(k) => k.name().to_string(),
+            Self::Float(k) => k.name().to_string(),
             Self::Bool => "bool".to_string(),
             Self::String => "string".to_string(),
             Self::Void => "void".to_string(),
@@ -745,6 +978,7 @@ impl Type {
                 err.display(struct_names, enum_names, distinct_names)
             ),
             Self::Cap(kind) => kind.name().to_string(),
+            Self::TypeParam { name, .. } => name.clone(),
             Self::Error => "<error>".to_string(),
         }
     }

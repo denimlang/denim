@@ -459,6 +459,23 @@ fn step_origin_stmt(
             };
             changed |= step_indirect_call_origin(ctx, &call, cur_arena, *span, info);
         }
+        MirStmt::ConceptCall {
+            dest,
+            args,
+            arg_modes,
+            span,
+            ..
+        } => {
+            changed |= step_concept_call_origin(
+                ctx,
+                dest.as_ref(),
+                args,
+                arg_modes,
+                cur_arena,
+                *span,
+                info,
+            );
+        }
         _ => {}
     }
     changed
@@ -686,29 +703,95 @@ fn collect_indirect_call_effects(
     }
 
     if needs_opaque_fallback {
-        let worst =
+        let mut worst =
             opaque_stored_worst_case(ctx.mir, &arg_origins.vals, &arg_origins.tys, ctx_alloc);
+        worst = worst.join(&operand_origin(ctx.mir, ctx.func, call.callee, info));
         ret_acc = ret_acc.join(&worst);
         if let Some(d) = call.dest
-            && (ctx.mir.is_view_type(&d.ty) || matches!(d.ty, MirType::Cap(_)))
+            && !owns_nothing(ctx.mir, &d.ty)
         {
-            for (ab, &mode) in arg_origins.borrows.iter().zip(call.arg_modes) {
-                if mode != ParamMode::Own {
-                    ret_acc = ret_acc.join(ab);
+            if ctx.mir.holds_type_param_without_view(&d.ty) {
+                ret_acc.is_view = false;
+            } else {
+                for (ab, &mode) in arg_origins.borrows.iter().zip(call.arg_modes) {
+                    if mode != ParamMode::Own {
+                        ret_acc = ret_acc.join(ab);
+                    }
+                }
+                if ctx.mir.is_view_type(&d.ty) || matches!(d.ty, MirType::Cap(_)) {
+                    ret_acc.is_view = true;
                 }
             }
-            ret_acc.is_view = true;
         }
-        for (slot, (arg, &mode)) in mut_acc.iter_mut().zip(call.args.iter().zip(call.arg_modes)) {
+        for (i, (slot, (arg, &mode))) in mut_acc
+            .iter_mut()
+            .zip(call.args.iter().zip(call.arg_modes))
+            .enumerate()
+        {
             if mode == ParamMode::Mut
                 && let Operand::AddrOf(ap) = arg
                 && !owns_nothing(ctx.mir, &ap.ty)
             {
-                *slot = slot.join(&worst);
+                let mut mw = worst.clone();
+                for (j, (ab, &amode)) in arg_origins.borrows.iter().zip(call.arg_modes).enumerate()
+                {
+                    if j != i && amode != ParamMode::Own {
+                        mw = mw.join(ab);
+                    }
+                }
+                *slot = slot.join(&mw);
             }
         }
     }
     (ret_acc, mut_acc)
+}
+
+fn step_concept_call_origin(
+    ctx: &OriginCtx<'_>,
+    dest: Option<&Place>,
+    args: &[Operand],
+    arg_modes: &[ParamMode],
+    cur_arena: Option<MirLocalId>,
+    span: Span,
+    info: &mut FlowInfo,
+) -> bool {
+    let mut changed = false;
+    let arg_origins = call_arg_origins(ctx.mir, ctx.func, args, info);
+    let ctx_alloc = cur_alloc_origin(ctx.func, cur_arena, span);
+    let worst = opaque_stored_worst_case(ctx.mir, &arg_origins.vals, &arg_origins.tys, &ctx_alloc);
+    if let Some(d) = dest
+        && !owns_nothing(ctx.mir, &d.ty)
+    {
+        let mut ret_orig = worst.clone();
+        if matches!(d.ty, MirType::TypeParam { .. }) {
+            ret_orig.is_view = false;
+        } else {
+            for (ab, &mode) in arg_origins.borrows.iter().zip(arg_modes) {
+                if mode != ParamMode::Own {
+                    ret_orig = ret_orig.join(ab);
+                }
+            }
+            if ctx.mir.is_view_type(&d.ty) || matches!(d.ty, MirType::Cap(_)) {
+                ret_orig.is_view = true;
+            }
+        }
+        changed |= join_place_write_origin(ctx.mir, ctx.func, d, &ret_orig, info);
+    }
+    for (i, (arg, &mode)) in args.iter().zip(arg_modes).enumerate() {
+        if mode == ParamMode::Mut
+            && let Operand::AddrOf(ap) = arg
+            && !owns_nothing(ctx.mir, &ap.ty)
+        {
+            let mut mw = worst.clone();
+            for (j, (ab, &amode)) in arg_origins.borrows.iter().zip(arg_modes).enumerate() {
+                if j != i && amode != ParamMode::Own {
+                    mw = mw.join(ab);
+                }
+            }
+            changed |= join_place_write_origin(ctx.mir, ctx.func, ap, &mw, info);
+        }
+    }
+    changed
 }
 
 fn join_target_call_effects(
@@ -1085,11 +1168,13 @@ fn type_contains_rc_inner(
                 })
         }
         MirType::Int(_)
+        | MirType::Float(_)
         | MirType::Bool
         | MirType::String
         | MirType::Void
         | MirType::Fn { .. }
-        | MirType::Cap(_) => false,
+        | MirType::Cap(_)
+        | MirType::TypeParam { .. } => false,
     }
 }
 
@@ -1168,7 +1253,9 @@ pub(super) fn rvalue_origin(
         Rvalue::ListZero { .. } => cur_alloc_origin(func, cur_arena, stmt_span),
         Rvalue::Format { kind, .. } => match kind {
             FormatKind::String => cur_alloc_origin(func, cur_arena, stmt_span),
-            FormatKind::StreamWrite { .. } | FormatKind::BuilderWrite { .. } => Origin::empty(),
+            FormatKind::StreamWrite { .. }
+            | FormatKind::BuilderWrite { .. }
+            | FormatKind::FmtWriter { .. } => Origin::empty(),
         },
         Rvalue::ListClone { place, .. } | Rvalue::ListTryClone { place, .. } => {
             clone_rvalue_origin(mir, place, None, dest_ty, &alloc(), info)
@@ -1200,7 +1287,8 @@ pub(super) fn rvalue_origin(
             std_intrinsic_origin(mir, func, *kind, args, cur_arena, stmt_span, info)
         }
         Rvalue::MakeClosure { .. } => closure_origin(mir, func, rv, &alloc(), info),
-        Rvalue::Unary { .. }
+        Rvalue::ConstFloat { .. }
+        | Rvalue::Unary { .. }
         | Rvalue::Binary { .. }
         | Rvalue::Widen { .. }
         | Rvalue::Convert { .. }
@@ -1248,13 +1336,32 @@ fn std_intrinsic_origin(
         StdIntrinsic::MemHeap
         | StdIntrinsic::AllocNone
         | StdIntrinsic::ListCap
+        | StdIntrinsic::FmtWriterWriteStr
+        | StdIntrinsic::FmtWriterWriteBytes
+        | StdIntrinsic::FmtWriterWriteByte
         | StdIntrinsic::OsExit
         | StdIntrinsic::IntSatAdd
         | StdIntrinsic::IntSatSub
         | StdIntrinsic::IntSatMul
         | StdIntrinsic::IntCheckedAdd
         | StdIntrinsic::IntCheckedSub
-        | StdIntrinsic::IntCheckedMul => Origin::empty(),
+        | StdIntrinsic::IntCheckedMul
+        | StdIntrinsic::FloatSqrt
+        | StdIntrinsic::FloatAbs
+        | StdIntrinsic::FloatFloor
+        | StdIntrinsic::FloatCeil
+        | StdIntrinsic::FloatTrunc
+        | StdIntrinsic::FloatRound
+        | StdIntrinsic::FloatIsNan
+        | StdIntrinsic::FloatIsFinite
+        | StdIntrinsic::FloatToBits
+        | StdIntrinsic::FloatFromBits
+        | StdIntrinsic::FloatCheckedInt
+        | StdIntrinsic::IntToFloat
+        | StdIntrinsic::FloatToFloat
+        | StdIntrinsic::FloatInIntRange
+        | StdIntrinsic::FloatToInt
+        | StdIntrinsic::ParseF64 => Origin::empty(),
         StdIntrinsic::OsArgs => Origin {
             sources: BTreeSet::new(),
             max_scope: 0,
@@ -1263,7 +1370,8 @@ fn std_intrinsic_origin(
             may_own: false,
             min_sink: None,
         },
-        StdIntrinsic::OsVars
+        StdIntrinsic::OsCwd
+        | StdIntrinsic::OsVars
         | StdIntrinsic::FsRead
         | StdIntrinsic::FsWrite
         | StdIntrinsic::FsList
@@ -1604,7 +1712,9 @@ fn type_always_owns_storage_inner(
                     .any(|f| type_always_owns_storage_inner(mir, &f.ty, visited_s, visited_e))
             })
         }
+        MirType::TypeParam { is_copy, .. } => !*is_copy,
         MirType::Int(_)
+        | MirType::Float(_)
         | MirType::Bool
         | MirType::Void
         | MirType::View { .. }

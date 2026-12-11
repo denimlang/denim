@@ -1875,6 +1875,31 @@ fn compute_blocks_reaching_goal(
     reaches
 }
 
+fn step_needed_opaque_call(
+    dest: Option<&Place>,
+    callee: Option<&Operand>,
+    args: &[Operand],
+    needed: &mut HashSet<MirLocalId>,
+) {
+    let dest_needed = dest
+        .and_then(place_base_local)
+        .is_some_and(|id| needed.contains(&id));
+    let arg_mut_needed = args.iter().any(|a| {
+        matches!(a, Operand::AddrOf(p) if place_base_local(p).is_some_and(|id| needed.contains(&id)))
+    });
+    if dest_needed || arg_mut_needed {
+        if let Some(d) = dest {
+            kill_or_keep_place(d, needed);
+        }
+        if let Some(c) = callee {
+            collect_op_locals(c, needed);
+        }
+        for a in args {
+            collect_op_locals(a, needed);
+        }
+    }
+}
+
 fn step_needed_stmt(
     stmt: &MirStmt,
     block_reaches_goal: bool,
@@ -1923,23 +1948,9 @@ fn step_needed_stmt(
         }
         MirStmt::CallIndirect {
             dest, callee, args, ..
-        } => {
-            let dest_needed = dest
-                .as_ref()
-                .and_then(place_base_local)
-                .is_some_and(|id| needed.contains(&id));
-            let arg_mut_needed = args.iter().any(|a| {
-                matches!(a, Operand::AddrOf(p) if place_base_local(p).is_some_and(|id| needed.contains(&id)))
-            });
-            if dest_needed || arg_mut_needed {
-                if let Some(d) = dest {
-                    kill_or_keep_place(d, needed);
-                }
-                collect_op_locals(callee, needed);
-                for a in args {
-                    collect_op_locals(a, needed);
-                }
-            }
+        } => step_needed_opaque_call(dest.as_ref(), Some(callee), args, needed),
+        MirStmt::ConceptCall { dest, args, .. } => {
+            step_needed_opaque_call(dest.as_ref(), None, args, needed);
         }
         MirStmt::ListPush { place, value, .. }
         | MirStmt::AtomicStore { place, value, .. }

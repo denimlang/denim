@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use proto_sema::IntKind;
+use proto_sema::{FloatKind, IntKind};
 
 /// A complete C11 translation unit ready to be printed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +51,7 @@ pub enum StdRuntimeHelper {
     StreamRead,
     StreamClose,
     StreamDrop,
+    OsCwd,
     OsVar,
     OsVars,
     OsExit,
@@ -91,9 +92,16 @@ pub enum StdRuntimeHelper {
     FmtPadded,
     FmtStrPadded,
     FmtBoolPadded,
+    FmtWriteByte,
     FmtI64Spec,
     FmtU64Spec,
     FmtFixed,
+    FloatOps,
+    FloatPrintF64,
+    FloatPrintF32,
+    FloatPrintFixed,
+    FloatParseF64,
+    FmtFloatBuf,
 }
 
 /// On-demand `static inline void` runtime check helpers emitted only when referenced.
@@ -204,6 +212,7 @@ pub enum CType {
     CInt,
     Bool,
     Int(IntKind),
+    Float(FloatKind),
     Size,
     ConstCharPtr,
     CharPtrPtr,
@@ -390,6 +399,15 @@ pub enum CWrapOp {
     Mul,
 }
 
+/// IEEE 754 floating-point binary arithmetic operators (`+`, `-`, `*`, `/`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CFloatOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
 /// Shift operators (preceded by `CStmt::Check` in MIR; `Shl` uses unsigned shift in C).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CShiftOp {
@@ -421,8 +439,18 @@ pub enum CCmpOp {
 pub enum CExpr {
     Ident(String),
     IntLit(i128, IntKind),
+    FloatLit {
+        bits: u64,
+        kind: FloatKind,
+    },
     BoolLit(bool),
     StringLit(String),
+    FloatNeg(Box<CExpr>),
+    FloatArith {
+        op: CFloatOp,
+        lhs: Box<CExpr>,
+        rhs: Box<CExpr>,
+    },
     Cmp {
         op: CCmpOp,
         lhs: Box<CExpr>,

@@ -18,9 +18,13 @@ mod error_sets;
 mod exhaustiveness;
 mod expr;
 mod fns;
+mod format_check;
+mod generics;
 mod interp_purity;
+mod lift;
 mod literals;
 mod methods;
+mod mono;
 mod no_zero;
 mod oom_error;
 mod packages;
@@ -39,10 +43,13 @@ use proto_syntax::Span;
 use proto_syntax::ast::{SourceFile, Visibility};
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirDistinct, HirEnum, HirEnumVariant, HirModule, HirStruct};
+use crate::hir::{
+    HirConcept, HirDistinct, HirEnum, HirEnumVariant, HirModule, HirStruct, HirTypeParam,
+};
 use crate::std_lib::StdPkg;
 use crate::types::{
-    ConstId, DistinctId, EnumId, FnId, GlobalId, IntKind, StructId, Type, TypeOwner,
+    ConceptId, ConstId, DistinctId, EnumId, FnId, GlobalId, IntKind, StructId, Type, TypeOwner,
+    TypeParamId,
 };
 
 pub use authority::{AllowedCaps, InferredCaps, PackageReport};
@@ -70,6 +77,8 @@ pub fn check(source: &str) -> CheckResult {
         errors.sort_by_key(|e| (e.span.start, e.span.end));
         return CheckResult {
             module: HirModule {
+                concepts: Vec::new(),
+                type_params: Vec::new(),
                 structs: Vec::new(),
                 enums: Vec::new(),
                 distincts: Vec::new(),
@@ -151,6 +160,14 @@ struct Checker<'a> {
     hints: Vec<SemaError>,
 
     // Collected declarations
+    concept_map: HashMap<String, ConceptId>,
+    concept_defs: Vec<HirConcept>,
+    concept_used_fns: HashSet<FnId>,
+    type_params: Vec<HirTypeParam>,
+    active_type_params: Vec<HashMap<String, TypeParamId>>,
+    struct_inst_cache: HashMap<(StructId, Vec<String>), StructId>,
+    enum_inst_cache: HashMap<(EnumId, Vec<String>), EnumId>,
+
     struct_map: HashMap<String, StructId>,
     struct_names: Vec<String>,
     struct_defs: Vec<HirStruct>,
@@ -199,6 +216,13 @@ impl<'a> Checker<'a> {
             source,
             errors: Vec::new(),
             hints: Vec::new(),
+            concept_map: HashMap::new(),
+            concept_defs: Vec::new(),
+            concept_used_fns: HashSet::new(),
+            type_params: Vec::new(),
+            active_type_params: Vec::new(),
+            struct_inst_cache: HashMap::new(),
+            enum_inst_cache: HashMap::new(),
             struct_map: HashMap::new(),
             struct_names: Vec::new(),
             struct_defs: Vec::new(),
@@ -309,6 +333,10 @@ impl<'a> Checker<'a> {
             vis: Visibility::Pub,
             pkg: None,
             name: "AllocError".to_string(),
+            type_params: Vec::new(),
+            is_generic_template: false,
+            c_name: None,
+            template: None,
             variants: vec![HirEnumVariant {
                 name: "OutOfMemory".to_string(),
                 fields: Vec::new(),

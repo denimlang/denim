@@ -32,7 +32,9 @@ pub fn find_mutated_value_params(func: &MirFn, env: &FnEnv<'_>) -> BTreeSet<MirL
                 | MirStmt::ListClear { place, .. }
                 | MirStmt::ListTruncate { place, .. }
                 | MirStmt::ListReserve { place, .. } => Some(place),
-                MirStmt::Call { dest, .. } | MirStmt::CallIndirect { dest, .. } => dest.as_ref(),
+                MirStmt::Call { dest, .. }
+                | MirStmt::CallIndirect { dest, .. }
+                | MirStmt::ConceptCall { dest, .. } => dest.as_ref(),
                 MirStmt::Check { .. }
                 | MirStmt::Print { .. }
                 | MirStmt::AtomicStore { .. }
@@ -240,7 +242,7 @@ pub(super) fn compute_mut_writes(
                         module,
                     );
                 }
-                MirStmt::CallIndirect { dest, .. } => {
+                MirStmt::CallIndirect { dest, .. } | MirStmt::ConceptCall { dest, .. } => {
                     if let Some(d) = dest {
                         record_deref_place_write(&mut effects, d, &param_index_of, module);
                     }

@@ -82,6 +82,7 @@ impl Rvalue {
             | Self::LockNew { .. }
             | Self::MakeClosure { .. }
             | Self::Format { .. }
+            | Self::ConstFloat { .. }
             | Self::StdIntrinsic { .. } => {}
         }
     }

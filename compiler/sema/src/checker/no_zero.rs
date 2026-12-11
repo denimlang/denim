@@ -87,6 +87,7 @@ impl<'a> Checker<'a> {
                 None
             }
             Type::Int(_)
+            | Type::Float(_)
             | Type::Bool
             | Type::String
             | Type::View(_)
@@ -95,10 +96,12 @@ impl<'a> Checker<'a> {
             | Type::Never
             | Type::Error
             | Type::Cap(_) => None,
-            Type::Ref(_) | Type::Weak(_) | Type::Fn { .. } => Some(NoZeroReason {
-                leaf: NoZeroLeaf::NonZeroable(self.type_name(ty)),
-                steps: Vec::new(),
-            }),
+            Type::Ref(_) | Type::Weak(_) | Type::Fn { .. } | Type::TypeParam { .. } => {
+                Some(NoZeroReason {
+                    leaf: NoZeroLeaf::NonZeroable(self.type_name(ty)),
+                    steps: Vec::new(),
+                })
+            }
             Type::Atomic(inner) | Type::Lock(inner) => {
                 self.find_no_zero_value_inner(inner, visited)
             }

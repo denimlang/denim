@@ -61,11 +61,11 @@ fn make_opt_none() -> Option[int] {
 }
 
 fn make_res_ok() -> Result[int, fs.Error] {
-    return Ok(7)
+    return 7
 }
 
 fn make_res_void() -> Result[void, fs.Error] {
-    return Ok()
+    return
 }
 
 fn make_res_err() -> Result[int, fs.Error] {

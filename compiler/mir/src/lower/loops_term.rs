@@ -293,7 +293,9 @@ impl FnBuilder<'_, '_> {
             HirStmtKind::If {
                 branches,
                 else_block,
-            } => self.lower_tail_if_stmt(branches, else_block.as_ref(), hir_fn),
+            } if branches.iter().all(|b| b.binding.is_none()) => {
+                self.lower_tail_if_stmt(branches, else_block.as_ref(), hir_fn);
+            }
             HirStmtKind::Switch(sw) => self.lower_switch_tail(sw, hir_fn),
             _ => self.lower_stmt(stmt, hir_fn),
         }

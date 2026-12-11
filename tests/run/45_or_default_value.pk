@@ -1,7 +1,7 @@
 // expect: o1=7 o2=99 r1=40 r2=-1
 fn maybe(flag: bool) -> Option[int] {
     if flag {
-        return Some(7)
+        return 7
     }
     return None
 }
@@ -10,7 +10,7 @@ fn fallible(x: int) -> Result[int, string] {
     if x <= 0 {
         return Err("non-positive")
     }
-    return Ok(x * 10)
+    return (x * 10)
 }
 
 fn main() {

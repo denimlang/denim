@@ -60,11 +60,13 @@ impl UsedItems {
                 self.record_type(ret);
             }
             Type::Int(_)
+            | Type::Float(_)
             | Type::Bool
             | Type::String
             | Type::Void
             | Type::Never
             | Type::Cap(_)
+            | Type::TypeParam { .. }
             | Type::Error => {}
         }
     }
@@ -123,13 +125,18 @@ impl UsedItems {
                     self.record_type(&expr.ty);
                 }
                 match &expr.kind {
-                    HirExprKind::Call { callee, .. } | HirExprKind::FnRef(callee) => {
+                    HirExprKind::Call { callee, .. }
+                    | HirExprKind::GenericCall { callee, .. }
+                    | HirExprKind::FnRef(callee) => {
                         if current_fn != Some(*callee) {
                             self.fns.insert(*callee);
                         }
                     }
                     HirExprKind::MethodCall {
-                        method: HirMethod::User(fid),
+                        method:
+                            HirMethod::User(fid)
+                            | HirMethod::UserGeneric { fn_id: fid, .. }
+                            | HirMethod::ConceptDispatched(fid),
                         ..
                     } => {
                         if current_fn != Some(*fid) {
@@ -210,6 +217,26 @@ fn package_has_entry_point(
 
 impl<'a> Checker<'a> {
     /// Emits non-blocking hints for private items declared in `pkg` that are never referenced.
+    fn mark_instantiated_templates_used(&self, used: &mut UsedItems) {
+        let tmpl_structs: Vec<StructId> = used
+            .structs
+            .iter()
+            .filter_map(|sid| {
+                self.struct_defs[sid.0]
+                    .template
+                    .as_ref()
+                    .map(|(tid, _)| *tid)
+            })
+            .collect();
+        used.structs.extend(tmpl_structs);
+        let tmpl_enums: Vec<EnumId> = used
+            .enums
+            .iter()
+            .filter_map(|eid| self.enum_defs[eid.0].template.as_ref().map(|(tid, _)| *tid))
+            .collect();
+        used.enums.extend(tmpl_enums);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn report_unused_private_items(
         &mut self,
@@ -225,6 +252,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let mut used = UsedItems::default();
+        used.fns.extend(self.concept_used_fns.iter().copied());
         collect_ast_item_ref_idents(&pkg.files, !is_test_build, &mut used.ast_idents);
 
         for f in pkg_fns {
@@ -274,6 +302,7 @@ impl<'a> Checker<'a> {
                 used.record_expr(inv, None, Some(TypeOwner::Struct(sid)));
             }
         }
+        self.mark_instantiated_templates_used(&mut used);
         for &(_, eid, _) in &decls.enums {
             let fields: Vec<Type> = self.enum_defs[eid.0]
                 .variants

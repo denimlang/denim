@@ -38,7 +38,7 @@ fn try_owning() -> Option[int] {
     mut local := [..]int{}
     local.push(10)
     got := fail_opt()?
-    return Some(got.len + local.len)
+    return (got.len + local.len)
 }
 
 fn main() {

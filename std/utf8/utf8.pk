@@ -31,7 +31,7 @@ fn decode_at(b: []u8, i: int) -> Option[Decoded] {
     }
     c0 := b[i]
     if c0 <= 127 {
-        return Some(Decoded{code: u32(c0), len: 1})
+        return Decoded{code: u32(c0), len: 1}
     }
     if c0 >= 194 && c0 <= 223 {
         if b.len - i < 2 {
@@ -42,7 +42,7 @@ fn decode_at(b: []u8, i: int) -> Option[Decoded] {
             return None
         }
         cp := (u32(c0 & 0x1F) << 6) | u32(c1 & 0x3F)
-        return Some(Decoded{code: cp, len: 2})
+        return Decoded{code: cp, len: 2}
     }
     if c0 >= 224 && c0 <= 239 {
         if b.len - i < 3 {
@@ -67,7 +67,7 @@ fn decode_at(b: []u8, i: int) -> Option[Decoded] {
             }
         }
         cp := ((u32(c0 & 0x0F) << 12) | (u32(c1 & 0x3F) << 6)) | u32(c2 & 0x3F)
-        return Some(Decoded{code: cp, len: 3})
+        return Decoded{code: cp, len: 3}
     }
     if c0 >= 240 && c0 <= 244 {
         if b.len - i < 4 {
@@ -94,18 +94,18 @@ fn decode_at(b: []u8, i: int) -> Option[Decoded] {
         }
         hi := (u32(c0 & 0x07) << 18) | (u32(c1 & 0x3F) << 12)
         lo := (u32(c2 & 0x3F) << 6) | u32(c3 & 0x3F)
-        return Some(Decoded{code: hi | lo, len: 4})
+        return Decoded{code: hi | lo, len: 4}
     }
     return None
 }
 
 pub fn decode(b: []u8) -> Result[Option[Decoded], Error] {
     if b.len == 0 {
-        return Ok(None)
+        return None
     }
     switch decode_at(b, 0) {
         case Some(d):
-            return Ok(Some(d))
+            return d
         case None:
             return Err(Error.Invalid(0))
     }
@@ -132,10 +132,10 @@ impl Runes {
                 } else {
                     self.pos = self.bytes.len
                 }
-                return Some(d.code)
+                return d.code
             case None:
                 self.pos += 1
-                return Some(u32(0xFFFD))
+                return u32(0xFFFD)
         }
     }
 }
@@ -153,5 +153,5 @@ pub fn validate(b: []u8) -> Result[void, Error] {
                 return Err(Error.Invalid(i))
         }
     }
-    return Ok()
+    return
 }

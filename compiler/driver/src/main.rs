@@ -1481,29 +1481,38 @@ fn execute_cached_binary(
         None => Path::new(".").join(&target.display_name),
     };
     cmd.env("PROTO_RUN_ARGV0", argv0);
+    let trap_path = {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("proto-trap-{}-{seq}.tmp", std::process::id()))
+    };
+    let _ = fs::remove_file(&trap_path);
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
     let (run_res, run_dur) = verbose::measure(|| {
         cmd.args(prog_args)
-            .env(trap::TRAP_FRAMES_ENV, "1")
+            .env(trap::TRAP_FILE_ENV, &trap_path)
+            .env_remove(trap::TRAP_FRAMES_ENV)
             .stdin(std::process::Stdio::inherit())
             .stdout(std::process::Stdio::inherit())
-            .stderr(std::process::Stdio::piped())
-            .output()
+            .stderr(std::process::Stdio::inherit())
+            .status()
     });
+    let raw_trap = fs::read_to_string(&trap_path).ok();
+    let _ = fs::remove_file(&trap_path);
     match run_res {
-        Ok(output) => {
-            if !output.stderr.is_empty() {
-                let raw = String::from_utf8_lossy(&output.stderr);
-                if raw.contains("proto-trap-frames: ") {
-                    let proved = check_and_prove_target(target, short_mode, false, false).ok();
-                    let formatted =
-                        trap::format_trap_stderr(&cache.bin_path, target, proved.as_ref(), &raw);
-                    eprint!("{formatted}");
-                } else {
-                    let _ = std::io::stderr().write_all(&output.stderr);
-                }
+        Ok(status) => {
+            if let Some(raw) = raw_trap
+                && raw.contains("proto-trap-frames: ")
+            {
+                let proved = check_and_prove_target(target, short_mode, false, false).ok();
+                let suffix =
+                    trap::format_trap_suffix(&cache.bin_path, target, proved.as_ref(), &raw);
+                eprint!("{suffix}");
             }
             let _ = std::io::stdout().flush();
-            let (code, exit_summary) = exit_outcome_from_status(output.status);
+            let (code, exit_summary) = exit_outcome_from_status(status);
             stages.record_ran_program(
                 &target.display_name,
                 &cache.bin_path,
@@ -2091,6 +2100,8 @@ pub(crate) const CLANG_BUILD_FLAGS: &[&str] = &[
     "-Werror",
     "-pedantic",
     "-fno-strict-aliasing",
+    "-ffp-contract=off",
+    "-fno-math-errno",
 ];
 
 pub(crate) fn compile_c_with_clang(

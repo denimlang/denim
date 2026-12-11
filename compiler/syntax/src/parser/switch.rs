@@ -1,8 +1,8 @@
 //! `switch` (statement and value expression) and `if ... then ... else` expression parsing.
 
 use crate::ast::{
-    Block, Expr, ExprKind, IfExpr, IfExprBranch, Pattern, PatternKind, Stmt, StmtKind, SwitchCase,
-    SwitchCaseBody, SwitchCaseHeader, SwitchExpr,
+    Block, Expr, ExprKind, IfBind, IfExpr, IfExprBranch, Pattern, PatternKind, Stmt, StmtKind,
+    SwitchCase, SwitchCaseBody, SwitchCaseHeader, SwitchExpr,
 };
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
@@ -339,8 +339,11 @@ impl Parser<'_> {
         if !self.enter_nesting(first_kw) {
             return None;
         }
+        let first_bind = self.try_parse_opt_bind();
         let res = match self.parse_expr_bp(0, false) {
-            Some(cond) => self.parse_if_expr_after_cond(first_kw, cond, allow_struct_lit),
+            Some(cond) => {
+                self.parse_if_expr_after_cond(first_kw, first_bind, cond, allow_struct_lit)
+            }
             None => None,
         };
         self.leave_nesting();
@@ -350,17 +353,22 @@ impl Parser<'_> {
     pub(super) fn parse_if_expr_after_cond(
         &mut self,
         first_kw: Span,
+        first_bind: Option<IfBind>,
         first_cond: Expr,
         allow_struct_lit: bool,
     ) -> Option<Expr> {
         let mut branches = Vec::new();
         let mut cur_kw = first_kw;
-        let mut next_cond = Some(first_cond);
+        let mut next_cond = Some((first_bind, first_cond));
 
         loop {
-            let cond = match next_cond.take() {
-                Some(c) => c,
-                None => self.parse_expr_bp(0, false)?,
+            let (bind, cond) = match next_cond.take() {
+                Some(pair) => pair,
+                None => {
+                    let b = self.try_parse_opt_bind();
+                    let c = self.parse_expr_bp(0, false)?;
+                    (b, c)
+                }
             };
             if self.at(&TokenKind::LBrace) {
                 self.report_braced_if_as_value(cur_kw, &cond);
@@ -393,6 +401,7 @@ impl Parser<'_> {
             let val = self.parse_expr_bp(0, true)?;
             let br_span = Span::new(cur_kw.start, val.span.end);
             branches.push(IfExprBranch {
+                bind,
                 cond,
                 value: val,
                 span: br_span,

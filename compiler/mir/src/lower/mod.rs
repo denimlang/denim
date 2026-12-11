@@ -143,9 +143,31 @@ fn stub_mir_fn(f: &HirFn, distincts: &[HirDistinct], line_index: &LineIndex) -> 
         pkg: f.pkg.clone(),
         name: f.name.clone(),
         owner: f.owner,
+        is_generic_template: f.is_generic_template,
+        type_params: f
+            .type_params
+            .iter()
+            .map(|id| proto_sema::HirTypeParam {
+                id: *id,
+                name: String::new(),
+                bound: None,
+                span: f.span,
+            })
+            .collect(),
+        c_name: f.c_name.clone(),
+        instantiated_from: f
+            .instantiated_from
+            .as_ref()
+            .map(|i| crate::ir::MirInstantiation {
+                template_fn: i.template_fn,
+                call_span: i.call_span,
+                call_line: 0,
+            }),
         params: Vec::new(),
         param_modes: Vec::new(),
+        param_enters_type_param: Vec::new(),
         return_type: lower_type(&f.return_type, distincts),
+        returns_type_param: false,
         has_declared_return_rule: f.return_rule.is_some(),
         is_std: f.pkg.as_deref().is_some_and(|p| p.starts_with("std_")),
         is_test: false,
@@ -282,12 +304,15 @@ fn lower_structs(hir: &HirModule) -> Vec<MirStruct> {
             id: s.id,
             pkg: s.pkg.clone(),
             name: s.name.clone(),
+            is_generic_template: s.is_generic_template,
+            c_name: s.c_name.clone(),
             fields: s
                 .fields
                 .iter()
                 .map(|f| MirField {
                     name: f.name.clone(),
                     ty: lower_type(&f.ty, &hir.distincts),
+                    enters_type_param: f.enters_type_param,
                 })
                 .collect(),
             is_resource: s.is_resource,
@@ -305,6 +330,8 @@ fn lower_enums(hir: &HirModule) -> Vec<MirEnum> {
             id: e.id,
             pkg: e.pkg.clone(),
             name: e.name.clone(),
+            is_generic_template: e.is_generic_template,
+            c_name: e.c_name.clone(),
             variants: e
                 .variants
                 .iter()
@@ -316,6 +343,7 @@ fn lower_enums(hir: &HirModule) -> Vec<MirEnum> {
                         .map(|f| MirField {
                             name: f.name.clone(),
                             ty: lower_type(&f.ty, &hir.distincts),
+                            enters_type_param: f.enters_type_param,
                         })
                         .collect(),
                 })
@@ -390,9 +418,15 @@ fn lower_globals(
             pkg: g.pkg.clone(),
             name: format!("__global_init_{}", g.name),
             owner: None,
+            is_generic_template: false,
+            type_params: Vec::new(),
+            c_name: None,
+            instantiated_from: None,
             params: Vec::new(),
             param_modes: Vec::new(),
+            param_enters_type_param: Vec::new(),
             return_type: MirType::Void,
+            returns_type_param: false,
             has_declared_return_rule: false,
             is_std: false,
             is_test: false,
@@ -454,6 +488,10 @@ fn lower_global_init_fn(
         pkg: g.pkg.clone(),
         owner: None,
         name: format!("__global_init_{}", g.name),
+        type_params: Vec::new(),
+        is_generic_template: false,
+        c_name: None,
+        instantiated_from: None,
         receiver: None,
         params: Vec::new(),
         return_type: g.ty.clone(),
@@ -515,6 +553,7 @@ impl LineIndex {
 pub(super) fn lower_type(ty: &Type, distincts: &[HirDistinct]) -> MirType {
     match ty {
         Type::Int(k) => MirType::Int(*k),
+        Type::Float(k) => MirType::Float(*k),
         Type::Bool => MirType::Bool,
         Type::String => MirType::String,
         Type::Void | Type::Never | Type::Error => MirType::Void,
@@ -567,5 +606,9 @@ pub(super) fn lower_type(ty: &Type, distincts: &[HirDistinct]) -> MirType {
             err: Box::new(lower_type(err, distincts)),
         },
         Type::Cap(kind) => MirType::Cap(*kind),
+        Type::TypeParam { id, is_copy, .. } => MirType::TypeParam {
+            id: *id,
+            is_copy: *is_copy,
+        },
     }
 }

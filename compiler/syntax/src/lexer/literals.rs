@@ -5,6 +5,13 @@ use crate::token::{Token, TokenKind};
 
 use super::{Delim, Lexer};
 
+enum DecFloatOutcome {
+    NotFloat,
+    Valid,
+    TrailingDot,
+    MissingExpDigits,
+}
+
 impl Lexer<'_> {
     pub(super) fn lex_int(&mut self) {
         let start = self.pos;
@@ -78,70 +85,146 @@ impl Lexer<'_> {
         (10, self.pos)
     }
 
-    /// Detects unbuilt float literals (`1.5`, `1e-3`, `0x1.8p4`)
-    /// without touching ranges (`0..10`), field/method access (`1.foo`), or bad int digits (`123abc`).
+    /// Lexes a malformed leading-dot float literal (`.5`, `.25e2`) and emits an error with a fix.
+    pub(super) fn lex_leading_dot_float(&mut self, start: usize) {
+        self.eat_digits_and_underscores(10);
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            let _ = self.eat_float_exponent();
+        }
+        let span = Span::new(start, self.pos);
+        let raw = &self.source[start..self.pos];
+        let fixed = format!("0{raw}");
+        self.errors.push(
+            SyntaxError::new("float literal needs a digit before '.'", span)
+                .with_code_fix(span, fixed.clone()),
+        );
+        self.at_line_start = false;
+        let clean: String = fixed.chars().filter(|&c| c != '_').collect();
+        self.tokens
+            .push(Token::new(TokenKind::FloatLit(clean), span));
+    }
+
+    /// Lexes decimal float literals (`1.5`, `1e-9`, `2.5e3`), reports malformed trailing-dot
+    /// (`5.`) or hex floats (`0x1.8p4`) with fixes, without touching ranges (`0..10`),
+    /// field/method access (`1.foo`), or bad int digits (`123abc`).
     fn try_lex_float(&mut self, start: usize, radix: u32, digits_start: usize) -> bool {
         let raw = &self.source[digits_start..self.pos];
         if raw.is_empty() || raw.bytes().all(|b| b == b'_') {
             return false;
         }
 
-        let is_float = match radix {
-            10 => self.try_finish_dec_float(raw),
-            16 => self.try_finish_hex_float(raw),
-            _ => false,
-        };
-        if !is_float {
+        if radix == 16 {
+            if !self.try_finish_hex_float(raw) {
+                return false;
+            }
+            let span = Span::new(start, self.pos);
+            self.errors.push(
+                SyntaxError::new("hex float literals are not supported", span)
+                    .with_fix("write a decimal float literal, or use `f64.from_bits(...)`"),
+            );
+            self.at_line_start = false;
+            self.tokens
+                .push(Token::new(TokenKind::FloatLit("0.0".to_string()), span));
+            return true;
+        }
+
+        if radix != 10 {
             return false;
         }
 
-        let span = Span::new(start, self.pos);
-        self.errors
-            .push(SyntaxError::new("float literals are not built yet", span));
-        self.at_line_start = false;
-        self.tokens.push(Token::new(TokenKind::IntLit(0), span));
-        true
+        match self.try_finish_dec_float(raw) {
+            DecFloatOutcome::NotFloat => false,
+            DecFloatOutcome::Valid => {
+                let span = Span::new(start, self.pos);
+                let clean: String = self.source[start..self.pos]
+                    .chars()
+                    .filter(|&c| c != '_')
+                    .collect();
+                self.at_line_start = false;
+                self.tokens
+                    .push(Token::new(TokenKind::FloatLit(clean), span));
+                true
+            }
+            DecFloatOutcome::TrailingDot => {
+                let span = Span::new(start, self.pos);
+                let text = &self.source[start..self.pos];
+                let fixed = format!("{text}0");
+                self.errors.push(
+                    SyntaxError::new("float literal needs digits after '.'", span)
+                        .with_code_fix(span, fixed.clone()),
+                );
+                self.at_line_start = false;
+                let clean: String = fixed.chars().filter(|&c| c != '_').collect();
+                self.tokens
+                    .push(Token::new(TokenKind::FloatLit(clean), span));
+                true
+            }
+            DecFloatOutcome::MissingExpDigits => {
+                let span = Span::new(start, self.pos);
+                self.errors.push(
+                    SyntaxError::new("missing exponent digits in float literal", span)
+                        .with_fix("write digits after `e`, e.g. `1.5e0`"),
+                );
+                self.at_line_start = false;
+                self.tokens
+                    .push(Token::new(TokenKind::FloatLit("0.0".to_string()), span));
+                true
+            }
+        }
     }
 
-    fn try_finish_dec_float(&mut self, raw: &str) -> bool {
-        // Case 1: `1.5`, `1.5e-3` (dot followed by a digit, never `..`).
-        if raw.bytes().all(|b| b.is_ascii_digit() || b == b'_')
-            && self.peek() == Some(b'.')
-            && self.peek_at(1).is_some_and(|b| b.is_ascii_digit())
-        {
-            self.pos += 1;
-            self.eat_digits_and_underscores(10);
-            if matches!(self.peek(), Some(b'e' | b'E')) {
-                self.eat_float_exponent();
+    fn try_finish_dec_float(&mut self, raw: &str) -> DecFloatOutcome {
+        // Case 1: `1.5`, `1.5e-3`, or malformed `5.` (dot not followed by `.` or ident start).
+        if raw.bytes().all(|b| b.is_ascii_digit() || b == b'_') && self.peek() == Some(b'.') {
+            let next = self.peek_at(1);
+            if next.is_some_and(|b| b.is_ascii_digit()) {
+                self.pos += 1;
+                self.eat_digits_and_underscores(10);
+                if matches!(self.peek(), Some(b'e' | b'E')) && !self.eat_float_exponent() {
+                    return DecFloatOutcome::MissingExpDigits;
+                }
+                return DecFloatOutcome::Valid;
             }
-            return true;
+            let is_range_or_member =
+                next.is_some_and(|b| b == b'.' || b.is_ascii_alphabetic() || b == b'_');
+            if !is_range_or_member {
+                self.pos += 1;
+                return DecFloatOutcome::TrailingDot;
+            }
+            return DecFloatOutcome::NotFloat;
         }
 
         // Case 2: `1e3` or `1e-3` (digits followed by `e`/`E`).
         let Some(exp_idx) = raw.bytes().position(|b| matches!(b, b'e' | b'E')) else {
-            return false;
+            return DecFloatOutcome::NotFloat;
         };
         if exp_idx == 0
             || !raw[..exp_idx]
                 .bytes()
                 .all(|b| b.is_ascii_digit() || b == b'_')
         {
-            return false;
+            return DecFloatOutcome::NotFloat;
         }
         let after_exp = &raw[exp_idx + 1..];
         if after_exp.is_empty() {
             // `1e-3` / `1e+3`: sign sits right after `self.pos`.
-            if matches!(self.peek(), Some(b'+' | b'-'))
-                && self.peek_at(1).is_some_and(|b| b.is_ascii_digit())
-            {
+            if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.pos += 1;
-                self.eat_digits_and_underscores(10);
-                return true;
+                if self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                    self.eat_digits_and_underscores(10);
+                    return DecFloatOutcome::Valid;
+                }
+                return DecFloatOutcome::MissingExpDigits;
             }
-            return false;
+            return DecFloatOutcome::MissingExpDigits;
         }
-        after_exp.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+        if after_exp.bytes().all(|b| b.is_ascii_digit() || b == b'_')
             && after_exp.bytes().any(|b| b.is_ascii_digit())
+        {
+            DecFloatOutcome::Valid
+        } else {
+            DecFloatOutcome::NotFloat
+        }
     }
 
     fn try_finish_hex_float(&mut self, raw: &str) -> bool {
@@ -153,7 +236,7 @@ impl Lexer<'_> {
             self.pos += 1;
             self.eat_digits_and_underscores(16);
             if matches!(self.peek(), Some(b'p' | b'P')) {
-                self.eat_float_exponent();
+                let _ = self.eat_float_exponent();
             }
             return true;
         }
@@ -199,16 +282,16 @@ impl Lexer<'_> {
         }
     }
 
-    fn eat_float_exponent(&mut self) {
-        let saved = self.pos;
+    fn eat_float_exponent(&mut self) -> bool {
         self.pos += 1; // skip `e`/`E`/`p`/`P`
         if matches!(self.peek(), Some(b'+' | b'-')) {
             self.pos += 1;
         }
         if self.peek().is_some_and(|b| b.is_ascii_digit()) {
             self.eat_digits_and_underscores(10);
+            true
         } else {
-            self.pos = saved;
+            false
         }
     }
 

@@ -13,5 +13,5 @@ fn main() -> Result[void, _] {
         _ := io.stdout().write("ef")?
         print(":{part.len}:ok")
     }
-    return Ok()
+    return
 }

@@ -4,15 +4,17 @@ use std::collections::{HashMap, HashSet};
 
 use proto_syntax::Span;
 use proto_syntax::ast::{
-    ConstDecl, EnumDecl, Expr, ExprKind, FnDecl, GlobalDecl, ImplBlock, Item, SourceFile,
-    StructDecl, TypeDecl,
+    ConceptDecl, ConstDecl, EnumDecl, Expr, ExprKind, FnDecl, GlobalDecl, ImplBlock, Item,
+    SourceFile, StructDecl, TypeDecl,
 };
 
 use crate::diagnostic::SemaError;
 use crate::hir::{
     ConstValue, HirConst, HirEnum, HirEnumField, HirEnumVariant, HirFieldDef, HirGlobal, HirStruct,
 };
-use crate::types::{CapKind, ConstId, EnumId, FnId, GlobalId, IntKind, StructId, Type, TypeOwner};
+use crate::types::{
+    CapKind, ConceptId, ConstId, EnumId, FnId, GlobalId, IntKind, StructId, Type, TypeOwner,
+};
 
 use super::Checker;
 use super::context::{ConstInfo, EvalState, FnContext, FnSigInfo, GlobalInfo};
@@ -20,6 +22,7 @@ use super::std_pkgs::PkgExports;
 use super::types::{contains_capability, is_builtin_type_name};
 
 pub(super) struct CollectedDecls<'src> {
+    pub(super) concepts: Vec<(usize, ConceptId, &'src ConceptDecl)>,
     pub(super) structs: Vec<(usize, StructId, &'src StructDecl)>,
     pub(super) enums: Vec<(usize, EnumId, &'src EnumDecl)>,
     pub(super) types: Vec<(usize, &'src TypeDecl)>,
@@ -34,6 +37,7 @@ impl<'a> Checker<'a> {
         files: &'src [SourceFile],
     ) -> CollectedDecls<'src> {
         let mut decls = CollectedDecls {
+            concepts: Vec::new(),
             structs: Vec::new(),
             enums: Vec::new(),
             types: Vec::new(),
@@ -46,6 +50,9 @@ impl<'a> Checker<'a> {
             for item in &file.items {
                 match item {
                     Item::Use(_) => {}
+                    Item::Concept(c) => {
+                        self.register_concept_decl(file_idx, c, &mut decls.concepts);
+                    }
                     Item::Struct(s) => self.register_struct_decl(file_idx, s, &mut decls.structs),
                     Item::Enum(e) => self.register_enum_decl(file_idx, e, &mut decls.enums),
                     Item::Type(t) => self.register_type_decl(file_idx, t, &mut decls.types),
@@ -121,6 +128,7 @@ impl<'a> Checker<'a> {
         } else {
             let id = StructId(self.struct_defs.len());
             let display_name = self.format_decl_display_name(&s.name.name);
+            let is_gen = !s.type_params.is_empty();
             self.struct_map.insert(s.name.name.clone(), id);
             self.struct_names.push(display_name);
             self.struct_defs.push(HirStruct {
@@ -128,6 +136,10 @@ impl<'a> Checker<'a> {
                 vis: s.vis,
                 pkg: self.active_pkg_prefix(),
                 name: s.name.name.clone(),
+                type_params: Vec::new(),
+                is_generic_template: is_gen,
+                c_name: None,
+                template: None,
                 fields: Vec::new(),
                 invariants: Vec::new(),
                 is_resource: false,
@@ -190,6 +202,7 @@ impl<'a> Checker<'a> {
         } else {
             let id = EnumId(self.enum_defs.len());
             let display_name = self.format_decl_display_name(&e.name.name);
+            let is_gen = !e.type_params.is_empty();
             self.enum_map.insert(e.name.name.clone(), id);
             self.enum_names.push(display_name);
             self.enum_defs.push(HirEnum {
@@ -197,6 +210,10 @@ impl<'a> Checker<'a> {
                 vis: e.vis,
                 pkg: self.active_pkg_prefix(),
                 name: e.name.name.clone(),
+                type_params: Vec::new(),
+                is_generic_template: is_gen,
+                c_name: None,
+                template: None,
                 variants: Vec::new(),
                 is_error_set: false,
                 is_copy: true,
@@ -275,12 +292,15 @@ impl<'a> Checker<'a> {
             );
         } else {
             let id = FnId(self.fn_sigs.len());
+            let is_gen = !f.type_params.is_empty();
             self.fn_map.insert(f.name.name.clone(), id);
             self.fn_sigs.push(FnSigInfo {
                 vis: f.vis,
                 pkg: self.active_pkg_prefix(),
                 owner: None,
                 name: f.name.name.clone(),
+                type_params: Vec::new(),
+                is_generic_template: is_gen,
                 receiver: f.receiver,
                 params: Vec::new(),
                 return_type: Type::Void,
@@ -467,6 +487,11 @@ impl<'a> Checker<'a> {
         let Some(owner) = self.resolve_impl_owner(imp) else {
             return;
         };
+        let owner_tps = self.validate_impl_type_params(owner, imp);
+        let owner_is_gen = !owner_tps.is_empty();
+        if owner_is_gen {
+            self.push_type_params(&owner_tps);
+        }
 
         for method in &imp.methods {
             if self.method_collides_with_member(owner, &imp.target.name, method) {
@@ -489,6 +514,7 @@ impl<'a> Checker<'a> {
             }
 
             let fid = FnId(self.fn_sigs.len());
+            let is_gen = owner_is_gen || !method.type_params.is_empty();
             self.method_map
                 .insert((owner, method.name.name.clone()), fid);
             self.fn_sigs.push(FnSigInfo {
@@ -496,6 +522,8 @@ impl<'a> Checker<'a> {
                 pkg: self.active_pkg_prefix(),
                 owner: Some(owner),
                 name: method.name.name.clone(),
+                type_params: Vec::new(),
+                is_generic_template: is_gen,
                 receiver: method.receiver,
                 params: Vec::new(),
                 return_type: Type::Void,
@@ -505,6 +533,77 @@ impl<'a> Checker<'a> {
             self.resolve_fn_signature(fid, method);
             out.push((file_idx, fid, method));
         }
+
+        if owner_is_gen {
+            self.pop_type_params();
+        }
+    }
+
+    fn validate_impl_type_params(
+        &mut self,
+        owner: TypeOwner,
+        imp: &ImplBlock,
+    ) -> Vec<crate::types::TypeParamId> {
+        let decl_tps = match owner {
+            TypeOwner::Struct(sid) => self.struct_defs[sid.0].type_params.clone(),
+            TypeOwner::Enum(eid) => self.enum_defs[eid.0].type_params.clone(),
+            _ => Vec::new(),
+        };
+        if decl_tps.is_empty() {
+            if !imp.type_params.is_empty() {
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{}` is not a generic type", imp.target.name),
+                        imp.type_params[0].span,
+                    )
+                    .with_fix(format!("write `impl {}` without `[...]`", imp.target.name)),
+                );
+            }
+            return Vec::new();
+        }
+        let expected_names: Vec<String> = decl_tps
+            .iter()
+            .map(|id| self.type_params[id.0].name.clone())
+            .collect();
+        let expected_list = expected_names.join(", ");
+        if imp.type_params.len() != decl_tps.len() {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`impl {}` must repeat its {} type parameter(s)",
+                        imp.target.name,
+                        decl_tps.len()
+                    ),
+                    imp.target.span,
+                )
+                .with_fix(format!("write `impl {}[{expected_list}]`", imp.target.name)),
+            );
+            return decl_tps;
+        }
+        for (got, want) in imp.type_params.iter().zip(expected_names.iter()) {
+            if got.name.name != *want {
+                let is_concrete = is_builtin_type_name(&got.name.name)
+                    || self.struct_map.contains_key(&got.name.name)
+                    || self.enum_map.contains_key(&got.name.name)
+                    || self.type_map.contains_key(&got.name.name);
+                let msg = if is_concrete {
+                    format!(
+                        "cannot write `impl` for concrete type `{}` on generic `{}`",
+                        got.name.name, imp.target.name
+                    )
+                } else {
+                    format!(
+                        "`impl {}` must repeat the declaration's type parameter `{want}`, got `{}`",
+                        imp.target.name, got.name.name
+                    )
+                };
+                self.errors.push(
+                    SemaError::new(msg, got.name.span)
+                        .with_fix(format!("write `impl {}[{expected_list}]`", imp.target.name)),
+                );
+            }
+        }
+        decl_tps
     }
 
     fn method_collides_with_member(
@@ -628,6 +727,11 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn resolve_struct_fields(&mut self, sid: StructId, decl: &StructDecl) {
+        let tp_ids = self.register_type_params(&decl.type_params);
+        self.struct_defs[sid.0].type_params = tp_ids.clone();
+        if !tp_ids.is_empty() {
+            self.push_type_params(&tp_ids);
+        }
         let mut seen: HashMap<String, Span> = HashMap::new();
         let mut fields = Vec::with_capacity(decl.fields.len());
         let mut rule_named: HashSet<String> = HashSet::new();
@@ -653,6 +757,7 @@ impl<'a> Checker<'a> {
             seen.insert(field.name.name.clone(), field.name.span);
             let ty = self.resolve_type(&field.ty);
             let read_only_outside = rule_named.contains(&field.name.name);
+            let enters_type_param = ty.contains_type_param();
             fields.push(HirFieldDef {
                 vis: field.vis,
                 name: field.name.name.clone(),
@@ -661,14 +766,20 @@ impl<'a> Checker<'a> {
                 elem_rule: None,
                 rule_deps: Vec::new(),
                 read_only_outside,
+                enters_type_param,
                 span: field.name.span,
             });
         }
 
+        if !tp_ids.is_empty() {
+            self.pop_type_params();
+        }
         self.struct_defs[sid.0].fields = fields;
     }
 
     pub(super) fn resolve_enum_variants(&mut self, eid: EnumId, decl: &EnumDecl) {
+        let tp_ids = self.register_type_params(&decl.type_params);
+        self.enum_defs[eid.0].type_params = tp_ids.clone();
         if decl.variants.is_empty() {
             self.errors.push(
                 SemaError::new(
@@ -681,6 +792,9 @@ impl<'a> Checker<'a> {
                 )),
             );
             return;
+        }
+        if !tp_ids.is_empty() {
+            self.push_type_params(&tp_ids);
         }
         let mut seen_variants: HashMap<String, Span> = HashMap::new();
         let mut variants = Vec::with_capacity(decl.variants.len());
@@ -721,10 +835,12 @@ impl<'a> Checker<'a> {
                 }
                 seen_fields.insert(field.name.name.clone(), field.name.span);
                 let ty = self.resolve_type(&field.ty);
+                let enters_type_param = ty.contains_type_param();
                 fields.push(HirEnumField {
                     name: field.name.name.clone(),
                     ty,
                     rule: None,
+                    enters_type_param,
                     span: field.span,
                 });
             }
@@ -736,6 +852,9 @@ impl<'a> Checker<'a> {
             });
         }
 
+        if !tp_ids.is_empty() {
+            self.pop_type_params();
+        }
         self.enum_defs[eid.0].variants = variants;
     }
 

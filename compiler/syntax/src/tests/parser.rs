@@ -103,6 +103,7 @@ fn assert_m1_print_call(stmt: &Stmt) {
         receiver,
         method,
         args,
+        ..
     } = &expr.kind
     else {
         panic!("expected MethodCall, got {:?}", expr.kind);

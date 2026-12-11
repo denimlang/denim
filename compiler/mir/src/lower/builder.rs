@@ -95,6 +95,7 @@ pub(super) struct FnBuilder<'a, 'b> {
     pub(super) immutable_locals: HashSet<MirLocalId>,
     pub(super) params: Vec<MirLocalId>,
     pub(super) param_modes: Vec<ParamMode>,
+    pub(super) param_enters_type_param: Vec<bool>,
     pub(super) hir_local_map: HashMap<LocalId, (MirLocalId, bool)>,
     pub(super) self_local: Option<(MirLocalId, bool, MirType)>,
     pub(super) return_type: MirType,
@@ -138,6 +139,9 @@ pub(super) struct FnBuilder<'a, 'b> {
     pub(super) current_span: Span,
     pub(super) hover_probe: Option<Span>,
     pub(super) hover_point: Option<super::HoverProbeResult>,
+    pub(super) track_template_checks: bool,
+    pub(super) suppress_template_check_idx: bool,
+    pub(super) next_template_check_idx: usize,
 }
 
 impl<'a, 'b> FnBuilder<'a, 'b> {
@@ -170,6 +174,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             immutable_locals: HashSet::new(),
             params: Vec::new(),
             param_modes: Vec::new(),
+            param_enters_type_param: Vec::new(),
             hir_local_map: HashMap::new(),
             self_local: None,
             return_type: lower_type(&hir_fn.return_type, &hir_mod.distincts),
@@ -201,6 +206,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             current_span: Span::new(0, 0),
             hover_probe: None,
             hover_point: None,
+            track_template_checks: hir_fn.is_generic_template || hir_fn.instantiated_from.is_some(),
+            suppress_template_check_idx: false,
+            next_template_check_idx: 0,
         };
 
         let entry = builder.new_block();
@@ -249,6 +257,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             }
             self.params.push(id);
             self.param_modes.push(recv.mode);
+            self.param_enters_type_param.push(false);
             self.self_local = Some((id, recv.mutable, owner_ty));
         }
 
@@ -282,6 +291,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             }
             self.params.push(id);
             self.param_modes.push(p.mode);
+            self.param_enters_type_param.push(p.enters_type_param);
             self.hir_local_map.insert(p.local_id, (id, by_ptr));
         }
     }
@@ -530,6 +540,14 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
 
     pub(super) fn emit_check(&mut self, kind: CheckKind, span: Span, fact: CheckFact) {
         let line = self.line_index.line_of(span.start);
+        let template_check_idx = if self.track_template_checks && !self.suppress_template_check_idx
+        {
+            let idx = self.next_template_check_idx;
+            self.next_template_check_idx += 1;
+            Some(idx)
+        } else {
+            None
+        };
         self.emit(MirStmt::Check {
             kind,
             span,
@@ -538,6 +556,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             proved: false,
             certified: false,
             check_id: 0,
+            template_check_idx,
         });
     }
 
@@ -551,7 +570,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         span: Span,
     ) {
         let result_ty = dest.ty.clone();
-        if let Some(k) = result_ty.as_int() {
+        let eff_int_kind = result_ty.as_int().or_else(|| {
+            matches!(result_ty, MirType::TypeParam { is_copy: true, .. }).then_some(IntKind::Int)
+        });
+        if let Some(k) = eff_int_kind {
             match op {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul if !k.is_wrapping() => {
                     self.emit_check(
@@ -766,15 +788,44 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         let hover_point = self.hover_point;
         let local_map = self.hir_local_map;
         let self_local = self.self_local.map(|(id, by_ptr, _)| (id, by_ptr));
+        let mut all_tp_ids = Vec::new();
+        if let Some(owner) = hir_fn.owner {
+            match owner {
+                TypeOwner::Struct(sid) => {
+                    all_tp_ids.extend_from_slice(&self.hir_mod.structs[sid.0].type_params);
+                }
+                TypeOwner::Enum(eid) => {
+                    all_tp_ids.extend_from_slice(&self.hir_mod.enums[eid.0].type_params);
+                }
+                _ => {}
+            }
+        }
+        all_tp_ids.extend_from_slice(&hir_fn.type_params);
+        let type_params: Vec<proto_sema::HirTypeParam> = all_tp_ids
+            .iter()
+            .filter_map(|id| self.hir_mod.type_params.get(id.0).cloned())
+            .collect();
         let mf = MirFn {
             id: hir_fn.id,
             vis_pub: hir_fn.vis == proto_sema::Visibility::Pub,
             pkg: hir_fn.pkg.clone(),
             name: hir_fn.name.clone(),
             owner: hir_fn.owner,
+            is_generic_template: hir_fn.is_generic_template,
+            type_params,
+            c_name: hir_fn.c_name.clone(),
+            instantiated_from: hir_fn.instantiated_from.as_ref().map(|i| {
+                crate::ir::MirInstantiation {
+                    template_fn: i.template_fn,
+                    call_span: i.call_span,
+                    call_line: self.line_index.line_of(i.call_span.start),
+                }
+            }),
             params: self.params,
             param_modes: self.param_modes,
+            param_enters_type_param: self.param_enters_type_param,
             return_type: self.return_type,
+            returns_type_param: false,
             has_declared_return_rule: hir_fn.return_rule.is_some(),
             is_std,
             is_test: false,

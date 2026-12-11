@@ -3,12 +3,12 @@ fn parse_pos(x: int) -> Result[int, int] {
     if x < 0 {
         return Err(x)
     }
-    return Ok(x)
+    return x
 }
 
 fn maybe_nine(ok: bool) -> Option[int] {
     if ok {
-        return Some(9)
+        return 9
     }
     return None
 }

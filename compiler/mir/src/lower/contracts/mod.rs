@@ -1055,6 +1055,7 @@ pub(super) fn format_rule_failure_message(
             ty,
             debug_label: None,
             spec: None,
+            format_fn: None,
         });
     }
     parts.push(MirPrintPart::Literal(")".to_string()));

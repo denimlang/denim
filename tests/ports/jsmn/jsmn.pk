@@ -33,12 +33,12 @@ impl Token {
         if self.start < 0 || self.end < self.start || self.end > src.len {
             return None
         }
-        return Some(src[self.start..self.end])
+        return src[self.start..self.end]
     }
 
     fn opened(kind: TokenKind, start: int >= 0, parent: int >= -1) -> Token {
         return Token{
-            kind: Some(kind),
+            kind: kind,
             start: start,
             end: -1,
             size: 0,
@@ -48,7 +48,7 @@ impl Token {
 
     fn filled(kind: TokenKind, start: int >= 0, end: int >= 0, parent: int >= -1) -> Token {
         return Token{
-            kind: Some(kind),
+            kind: kind,
             start: start,
             end: end,
             size: 0,
@@ -110,7 +110,7 @@ impl Parser {
                     }
                     mut parent := -1
                     if toksuper >= 0 && toksuper < toknext {
-                        if strict && tokens[toksuper].kind == Some(TokenKind.Object) {
+                        if strict && tokens[toksuper].kind == TokenKind.Object {
                             return Err(ParseError.Invalid)
                         }
                         sz := tokens[toksuper].size
@@ -158,7 +158,7 @@ impl Parser {
                 case ',':
                     if toksuper >= 0 && toksuper < toknext {
                         k := tokens[toksuper].kind
-                        if k != Some(TokenKind.Array) && k != Some(TokenKind.Object) {
+                        if k != TokenKind.Array && k != TokenKind.Object {
                             p := tokens[toksuper].parent
                             toksuper = if p >= -1 && p < toknext then p else -1
                         }
@@ -195,7 +195,7 @@ impl Parser {
             }
         }
 
-        return Ok(toknext)
+        return toknext
     }
 
     pub fn count(mut self, js: []u8) -> Result[int >= 0, ParseError] {
@@ -237,7 +237,7 @@ impl Parser {
         }
 
         self.pos = pos
-        return Ok(total)
+        return total
     }
 }
 
@@ -252,11 +252,11 @@ fn check_strict_primitive(
     }
     if toksuper >= 0 && toksuper < toknext {
         t := tokens[toksuper]
-        if t.kind == Some(TokenKind.Object) || (t.kind == Some(TokenKind.String) && t.size != 0) {
+        if t.kind == TokenKind.Object || (t.kind == TokenKind.String && t.size != 0) {
             return Err(ParseError.Invalid)
         }
     }
-    return Ok()
+    return
 }
 
 fn close_container(
@@ -278,14 +278,14 @@ fn close_container(
             if parent < -1 || parent >= toknext {
                 return Err(ParseError.Invalid)
             }
-            return Ok(parent)
+            return parent
         }
         parent := tokens[idx].parent
         if parent == -1 {
             if tokens[idx].kind != want_opt || toksuper == -1 {
                 return Err(ParseError.Invalid)
             }
-            return Ok(toksuper)
+            return toksuper
         }
         if parent < 0 || parent >= toknext {
             return Err(ParseError.Invalid)
@@ -323,7 +323,7 @@ fn scan_primitive(js: []u8, start: int in 0..js.len, strict: bool) -> Result[int
     if strict && !found {
         return Err(ParseError.Part)
     }
-    return Ok(pos)
+    return pos
 }
 
 fn scan_string(js: []u8, start: int in 0..js.len) -> Result[int in start..js.len, ParseError] {
@@ -335,7 +335,7 @@ fn scan_string(js: []u8, start: int in 0..js.len) -> Result[int in start..js.len
             break
         }
         if c == '"' {
-            return Ok(pos)
+            return pos
         }
         if c == '\\' && pos + 1 < js.len {
             pos += 1

@@ -1,7 +1,7 @@
 //! Lowering top-level constants and compile-time constant expressions.
 
 use proto_sema::hir::{ConstValue, HirConst, HirDistinct, HirExpr, HirExprKind};
-use proto_sema::{BinaryOp, IntKind, Type, UnaryOp};
+use proto_sema::{BinaryOp, FloatKind, IntKind, Type, UnaryOp};
 
 use crate::ir::{MirConst, MirConstInit, MirType};
 
@@ -183,6 +183,7 @@ fn lower_const_expr(
 ) -> MirConstInit {
     match &expr.kind {
         HirExprKind::IntLit(v) => MirConstInit::Int(*v, ty.as_int().unwrap_or(IntKind::Int)),
+        HirExprKind::FloatLit { bits, kind } => MirConstInit::Float(*bits, *kind),
         HirExprKind::BoolLit(b) => MirConstInit::Bool(*b),
         HirExprKind::StringLit(s) => MirConstInit::String(s.clone()),
         HirExprKind::Const(cid) => {
@@ -209,7 +210,25 @@ fn lower_const_expr(
                 lower_const_expr(inner, &MirType::Int(*to), all_consts, distincts)
             }
         }
+        HirExprKind::FloatConv { .. } => {
+            if let Some(fk) = ty.as_float()
+                && let Some((bits, _)) = eval_const_float_mir(expr, all_consts)
+            {
+                return MirConstInit::Float(bits, fk);
+            }
+            if let Some(k) = ty.as_int()
+                && let Some(v) = eval_const_int_mir(expr, all_consts)
+            {
+                return MirConstInit::Int(v, k);
+            }
+            MirConstInit::Int(0, IntKind::Int)
+        }
         HirExprKind::Unary { .. } | HirExprKind::Binary { .. } => {
+            if let Some(fk) = ty.as_float()
+                && let Some((bits, _)) = eval_const_float_mir(expr, all_consts)
+            {
+                return MirConstInit::Float(bits, fk);
+            }
             if let Some(k) = ty.as_int()
                 && let Some(v) = eval_const_int_mir(expr, all_consts)
             {
@@ -312,5 +331,85 @@ fn lower_const_aggregate(
             )))
         }
         _ => MirConstInit::Int(0, IntKind::Int),
+    }
+}
+
+fn eval_const_float_mir(expr: &HirExpr, all_consts: &[HirConst]) -> Option<(u64, FloatKind)> {
+    match &expr.kind {
+        HirExprKind::FloatLit { bits, kind } => Some((*bits, *kind)),
+        HirExprKind::Const(cid) => match all_consts.get(cid.0).and_then(|c| c.const_val.as_ref()) {
+            Some(ConstValue::Float(bits, fk)) => Some((*bits, *fk)),
+            _ => all_consts
+                .get(cid.0)
+                .and_then(|c| eval_const_float_mir(&c.value, all_consts)),
+        },
+        HirExprKind::DistinctCast(inner) => eval_const_float_mir(inner, all_consts),
+        HirExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => {
+            let (bits, fk) = eval_const_float_mir(inner, all_consts)?;
+            Some((bits ^ fk.sign_bit(), fk))
+        }
+        HirExprKind::Binary { op, lhs, rhs } => {
+            let (a, fk) = eval_const_float_mir(lhs, all_consts)?;
+            let (b, _) = eval_const_float_mir(rhs, all_consts)?;
+            let bits = match fk {
+                FloatKind::F32 => {
+                    let fa = f32::from_bits(a as u32);
+                    let fb = f32::from_bits(b as u32);
+                    let r = match op {
+                        BinaryOp::Add => fa + fb,
+                        BinaryOp::Sub => fa - fb,
+                        BinaryOp::Mul => fa * fb,
+                        BinaryOp::Div => fa / fb,
+                        _ => return None,
+                    };
+                    u64::from(r.to_bits())
+                }
+                FloatKind::F64 => {
+                    let fa = f64::from_bits(a);
+                    let fb = f64::from_bits(b);
+                    let r = match op {
+                        BinaryOp::Add => fa + fb,
+                        BinaryOp::Sub => fa - fb,
+                        BinaryOp::Mul => fa * fb,
+                        BinaryOp::Div => fa / fb,
+                        _ => return None,
+                    };
+                    r.to_bits()
+                }
+            };
+            Some((bits, fk))
+        }
+        HirExprKind::FloatConv {
+            expr: inner,
+            from,
+            to,
+        } => match (from.peel_alias(), to.peel_alias()) {
+            (Type::Int(_), Type::Float(fk)) => {
+                let v = eval_const_int_mir(inner, all_consts)?;
+                let bits = match fk {
+                    FloatKind::F32 => u64::from((v as f32).to_bits()),
+                    FloatKind::F64 => (v as f64).to_bits(),
+                };
+                Some((bits, *fk))
+            }
+            (Type::Float(from_f), Type::Float(to_f)) => {
+                let (b, _) = eval_const_float_mir(inner, all_consts)?;
+                let bits = match (from_f, to_f) {
+                    (FloatKind::F32, FloatKind::F64) => {
+                        f64::from(f32::from_bits(b as u32)).to_bits()
+                    }
+                    (FloatKind::F64, FloatKind::F32) => {
+                        u64::from((f64::from_bits(b) as f32).to_bits())
+                    }
+                    _ => b,
+                };
+                Some((bits, *to_f))
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }

@@ -332,26 +332,26 @@ fn main() {
 fn l4_ruled_distinct_traps_under_san() {
     let dir = temp_dir("l4_trap");
 
-    // Ruled distinct operator result traps (`Port(1) - Port(1)`).
+    // Ruled distinct operator result traps (`a - Port(2)` with `a == 2` at runtime).
     let trap_src = dir.join("port_trap.pk");
     fs::write(
         &trap_src,
         "\
+use std.os
+
 type Port = distinct u16 in 1..=65535
 
 fn main() {
-    p := Port(1) - Port(1)
+    a := Port(os.args().len + 1)
+    p := a - Port(2)
     print(\"{p}\")
 }
 ",
     )
     .expect("write port_trap.pk");
     let (_, run, san_run) = build_emit_and_run_san(&trap_src, &dir, "port_trap");
-    assert!(!run.status.success(), "Port(1) - Port(1) must trap");
-    assert!(
-        !san_run.status.success(),
-        "Port(1) - Port(1) must trap under san"
-    );
+    assert!(!run.status.success(), "a - Port(2) must trap");
+    assert!(!san_run.status.success(), "a - Port(2) must trap under san");
     let trap_err = String::from_utf8_lossy(&san_run.stderr);
     assert!(
         trap_err.contains("rule failed: Port in 1..=65535"),
@@ -2052,5 +2052,324 @@ fn integer_sat_and_checked_helpers_at_limits() {
         "san failed: {}",
         String::from_utf8_lossy(&san_run.stderr)
     );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), want);
+}
+
+#[test]
+fn option_result_lifting_and_void_result_e2e_under_san() {
+    let dir = temp_dir("lift_e2e");
+    let src = dir.join("lift.pk");
+    fs::write(
+        &src,
+        "\
+enum E {
+    Bad
+}
+
+struct Holder {
+    v: Option[u8]
+}
+
+fn deep(k: int) -> Result[Option[u8], E] {
+    if k == 0 {
+        return None
+    }
+    if k < 0 {
+        return Err(E.Bad)
+    }
+    return 7
+}
+
+fn outer_none() -> Option[Option[int]] {
+    return None
+}
+
+fn take(x: Option[int]) -> int {
+    return x or 99
+}
+
+fn void_steps(stop_early: bool) -> Result[void, E] {
+    if stop_early {
+        return
+    }
+}
+
+fn main() {
+    d1 := deep(1) or Option[u8](None)
+    d2 := deep(0) or Option[u8](None)
+    h := Holder { v: 5 }
+    mut slot := Option[int](None)
+    slot = 12
+    a := if true then 3 else None
+    b := if false then None else 4
+    c := if true then 8 else Err(E.Bad)
+    sw := switch 2 {
+        case 1: None
+        default: 6
+    }
+    ok1 := void_steps(true)
+    ok2 := void_steps(false)
+    o_tag := switch outer_none() {
+        case None: 1
+        case Some(_): 2
+    }
+    _ := ok1
+    _ := ok2
+    print(\"{d1 or 0} {d2 or 0} {h.v or 0} {slot or 0} {take(11)} {a or 0} {b or 0} {c or 0} {sw or 0} {o_tag}\")
+}
+",
+    )
+    .expect("write lift.pk");
+    let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "lift_e2e");
+    let want = "7 0 5 12 11 3 4 8 6 1";
+    assert!(
+        run.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), want);
+    assert!(
+        san_run.status.success(),
+        "san failed: {}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), want);
+}
+
+#[test]
+fn option_equality_with_value_and_none_e2e_under_san() {
+    let dir = temp_dir("opt_eq_e2e");
+    let src = dir.join("opt_eq.pk");
+    fs::write(
+        &src,
+        "\
+fn peek(c: bool) -> Option[u8] {
+    if c {
+        return ':'
+    }
+    return None
+}
+
+fn name(c: bool) -> Option[string] {
+    if c {
+        return \"hello\"
+    }
+    return None
+}
+
+fn one() -> int { return 1 }
+
+fn main() {
+    s := \"hello\"
+    o1 := name(true)
+    o2 := name(false)
+    cb := Option[fn() -> int](None)
+    cb2 := Some(one)
+    a := peek(true) == ':'
+    b := peek(false) == ':'
+    c := peek(false) != ':'
+    d := ':' == peek(true)
+    e := o1 == s
+    f := o2 == s
+    g := cb == None
+    h := cb2 != None
+    print(\"{a} {b} {c} {d} {e} {f} {g} {h} {s}\")
+}
+",
+    )
+    .expect("write opt_eq.pk");
+    let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "opt_eq");
+    let want = "true false true true true false true true hello";
+    assert!(
+        run.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), want);
+    assert!(
+        san_run.status.success(),
+        "san failed: {}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), want);
+}
+
+#[test]
+fn if_bind_and_for_bind_option_e2e_under_san() {
+    let dir = temp_dir("if_for_bind_e2e");
+    let src = dir.join("if_for_bind.pk");
+    fs::write(
+        &src,
+        "\
+struct Counter {
+    n: int
+}
+
+impl Counter {
+    fn next(mut self) -> Option[int] {
+        if self.n <= 0 {
+            return None
+        }
+        v := self.n
+        self.n -= 1
+        return v
+    }
+}
+
+fn head_view(xs: []int, want: bool) -> Option[[]int] {
+    if want && xs.len > 0 {
+        return xs[0..1]
+    }
+    return None
+}
+
+fn make_str(flag: bool) -> Option[string] {
+    if flag {
+        return \"hi\"
+    }
+    return None
+}
+
+fn main() {
+    mut buf := list(10, 20)
+    mut got := 0
+    if s := head_view(buf, true) {
+        got = s[0]
+    } else {
+        buf.push(99)
+    }
+    if s := head_view(buf, false) {
+        got += s[0]
+    } else {
+        buf.push(30)
+    }
+    mut owned_len := 0
+    if txt := make_str(true) {
+        owned_len = txt.len
+    }
+    mut c := Counter{n: 4}
+    mut sum := 0
+    for v := c.next() {
+        sum += v
+    }
+    print(\"{got} {buf.len} {owned_len} {sum}\")
+}
+",
+    )
+    .expect("write if_for_bind.pk");
+    let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "if_for_bind");
+    let want = "10 3 2 10";
+    assert!(
+        run.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), want);
+    assert!(
+        san_run.status.success(),
+        "san failed: {}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), want);
+}
+
+#[test]
+fn lifted_option_switch_patterns_e2e_under_san() {
+    let dir = temp_dir("lifted_opt_pat");
+    let src = dir.join("lifted_opt_pat.pk");
+    fs::write(
+        &src,
+        "\
+fn kind(ch: Option[u8]) -> int {
+    return switch ch {
+    case ':': 1
+    case '0'..='9': 2
+    case None: 0
+    default: 3
+    }
+}
+
+fn main() {
+    print(\"{kind(':')} {kind('5')} {kind('a')} {kind(None)}\")
+}
+",
+    )
+    .expect("write lifted_opt_pat.pk");
+    let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "lifted_opt_pat");
+    let want = "1 2 3 0";
+    assert!(
+        run.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), want);
+    assert!(
+        san_run.status.success(),
+        "san failed: {}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), want);
+}
+
+#[test]
+fn print_and_eprint_any_printable_value_e2e_under_san() {
+    let dir = temp_dir("print_any");
+    let src = dir.join("print_any.pk");
+    fs::write(
+        &src,
+        "\
+use std.mem
+
+enum Mode {
+    Fast
+}
+
+fn main() {
+    with Alloc = mem.none {
+        print(42)
+        print(true)
+        print(1.5)
+        print(Mode.Fast)
+        eprint(7)
+    }
+}
+",
+    )
+    .expect("write print_any.pk");
+    let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "print_any");
+    let want_out = "42\ntrue\n1.5\nMode.Fast";
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), want_out);
+    assert_eq!(String::from_utf8_lossy(&run.stderr).trim(), "7");
+    assert!(san_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), want_out);
+    assert_eq!(String::from_utf8_lossy(&san_run.stderr).trim(), "7");
+}
+
+#[test]
+fn if_bind_then_else_e2e_under_san() {
+    let dir = temp_dir("if_bind_then");
+    let src = dir.join("if_bind_then.pk");
+    fs::write(
+        &src,
+        "\
+fn label(own o1: Option[string], o2: Option[int]) -> int {
+    return if s := o1 then s.len else if n := o2 then n * 10 else -1
+}
+
+fn main() {
+    a := label(\"abc\", None)
+    b := label(None, 4)
+    c := label(None, None)
+    print(\"{a} {b} {c}\")
+}
+",
+    )
+    .expect("write if_bind_then.pk");
+    let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "if_bind_then");
+    let want = "3 40 -1";
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), want);
+    assert!(san_run.status.success());
     assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), want);
 }

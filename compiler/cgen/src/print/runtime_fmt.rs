@@ -160,6 +160,14 @@ fn print_fmt_writer_core(out: &mut String, file: &CFile) {
         print_fmt_count_chars(out);
     }
     print_fmt_write_bytes(out, file, has_fd_fmt, has_fixed_fmt, has_padded);
+    if file.std_helpers.contains(&StdRuntimeHelper::FmtWriteByte) {
+        out.push_str(
+            "static inline void proto_rt_fmt_write_byte(proto_rt_fmt_writer *w, uint8_t b) {\n\
+             \x20\x20\x20\x20char c = (char)b;\n\
+             \x20\x20\x20\x20proto_rt_fmt_write_bytes(w, &c, 1u);\n\
+             }\n",
+        );
+    }
 }
 
 fn print_fmt_count_chars(out: &mut String) {
@@ -387,11 +395,18 @@ fn print_fmt_scalar_helpers(out: &mut String, file: &CFile) {
         );
     }
     let has_int_spec = has(StdRuntimeHelper::FmtI64Spec) || has(StdRuntimeHelper::FmtU64Spec);
-    if has(StdRuntimeHelper::FmtPadded) || has_int_spec {
+    let has_float_fmt = has(StdRuntimeHelper::FmtFloatBuf);
+    if has(StdRuntimeHelper::FmtPadded) || has_int_spec || has_float_fmt {
         print_fmt_padded_helpers(out, file);
+    }
+    if has_int_spec || has_float_fmt {
+        print_fmt_pad_zeros_helper(out);
     }
     if has_int_spec {
         print_fmt_int_spec_helpers(out, file);
+    }
+    if has_float_fmt {
+        print_fmt_float_helpers(out, file);
     }
 }
 
@@ -407,7 +422,7 @@ fn print_fmt_padded_helpers(out: &mut String, file: &CFile) {
          \x20\x20\x20\x20}\n\
          }\n",
     );
-    if has(StdRuntimeHelper::FmtPadded) {
+    if has(StdRuntimeHelper::FmtStrPadded) || has(StdRuntimeHelper::FmtBoolPadded) {
         out.push_str(
             "typedef void (*proto_rt_fmt_emit_fn)(proto_rt_fmt_writer *w, const void *ctx);\n\
              static inline void proto_rt_fmt_padded(\n\
@@ -461,7 +476,7 @@ fn print_fmt_padded_helpers(out: &mut String, file: &CFile) {
     }
 }
 
-fn print_fmt_int_spec_helpers(out: &mut String, file: &CFile) {
+fn print_fmt_pad_zeros_helper(out: &mut String) {
     out.push_str(
         "static inline void proto_rt_fmt_pad_zeros(proto_rt_fmt_writer *w, size_t n) {\n\
          \x20\x20\x20\x20static const char zeros[] = \"0000000000000000\";\n\
@@ -470,8 +485,13 @@ fn print_fmt_int_spec_helpers(out: &mut String, file: &CFile) {
          \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fmt_write_bytes(w, zeros, chunk);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20n -= chunk;\n\
          \x20\x20\x20\x20}\n\
-         }\n\
-         static inline void proto_rt_fmt_int_spec(\n\
+         }\n",
+    );
+}
+
+fn print_fmt_int_spec_helpers(out: &mut String, file: &CFile) {
+    out.push_str(
+        "static inline void proto_rt_fmt_int_spec(\n\
          \x20\x20\x20\x20proto_rt_fmt_writer *w,\n\
          \x20\x20\x20\x20bool neg,\n\
          \x20\x20\x20\x20uint64_t mag,\n\
@@ -543,6 +563,88 @@ fn print_fmt_int_spec_helpers(out: &mut String, file: &CFile) {
              \x20\x20\x20\x20bool zero_pad\n\
              ) {\n\
              \x20\x20\x20\x20proto_rt_fmt_int_spec(w, false, v, radix, upper, width, left_align, zero_pad);\n\
+             }\n",
+        );
+    }
+}
+
+fn print_fmt_float_helpers(out: &mut String, file: &CFile) {
+    out.push_str(
+        "static inline void proto_rt_fmt_write_float_buf(\n\
+         \x20\x20\x20\x20proto_rt_fmt_writer *w,\n\
+         \x20\x20\x20\x20const char *buf,\n\
+         \x20\x20\x20\x20size_t len,\n\
+         \x20\x20\x20\x20bool is_special,\n\
+         \x20\x20\x20\x20size_t width,\n\
+         \x20\x20\x20\x20bool left_align,\n\
+         \x20\x20\x20\x20bool zero_pad\n\
+         ) {\n\
+         \x20\x20\x20\x20size_t pad = width > len ? width - len : 0u;\n\
+         \x20\x20\x20\x20if (zero_pad && !is_special && !left_align) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (len > 0u && buf[0] == '-') {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fmt_write_bytes(w, \"-\", 1u);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (pad > 0u) { proto_rt_fmt_pad_zeros(w, pad); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fmt_write_bytes(w, buf + 1u, len - 1u);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20} else {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (pad > 0u) { proto_rt_fmt_pad_zeros(w, pad); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fmt_write_bytes(w, buf, len);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20} else {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (!left_align && pad > 0u) { proto_rt_fmt_pad_spaces(w, pad); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fmt_write_bytes(w, buf, len);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (left_align && pad > 0u) { proto_rt_fmt_pad_spaces(w, pad); }\n\
+         \x20\x20\x20\x20}\n\
+         }\n",
+    );
+    if file.std_helpers.contains(&StdRuntimeHelper::FloatPrintF64) {
+        out.push_str(
+            "static inline void proto_rt_fmt_f64(\n\
+             \x20\x20\x20\x20proto_rt_fmt_writer *w,\n\
+             \x20\x20\x20\x20double v,\n\
+             \x20\x20\x20\x20size_t width,\n\
+             \x20\x20\x20\x20bool left_align,\n\
+             \x20\x20\x20\x20bool zero_pad\n\
+             ) {\n\
+             \x20\x20\x20\x20char buf[32];\n\
+             \x20\x20\x20\x20bool is_special = false;\n\
+             \x20\x20\x20\x20size_t len = proto_rt_ryu_f64_str(v, buf, &is_special);\n\
+             \x20\x20\x20\x20proto_rt_fmt_write_float_buf(w, buf, len, is_special, width, left_align, zero_pad);\n\
+             }\n",
+        );
+    }
+    if file.std_helpers.contains(&StdRuntimeHelper::FloatPrintF32) {
+        out.push_str(
+            "static inline void proto_rt_fmt_f32(\n\
+             \x20\x20\x20\x20proto_rt_fmt_writer *w,\n\
+             \x20\x20\x20\x20float v,\n\
+             \x20\x20\x20\x20size_t width,\n\
+             \x20\x20\x20\x20bool left_align,\n\
+             \x20\x20\x20\x20bool zero_pad\n\
+             ) {\n\
+             \x20\x20\x20\x20char buf[32];\n\
+             \x20\x20\x20\x20bool is_special = false;\n\
+             \x20\x20\x20\x20size_t len = proto_rt_ryu_f32_str(v, buf, &is_special);\n\
+             \x20\x20\x20\x20proto_rt_fmt_write_float_buf(w, buf, len, is_special, width, left_align, zero_pad);\n\
+             }\n",
+        );
+    }
+    if file
+        .std_helpers
+        .contains(&StdRuntimeHelper::FloatPrintFixed)
+    {
+        out.push_str(
+            "static inline void proto_rt_fmt_f64_fixed(\n\
+             \x20\x20\x20\x20proto_rt_fmt_writer *w,\n\
+             \x20\x20\x20\x20double v,\n\
+             \x20\x20\x20\x20uint32_t prec,\n\
+             \x20\x20\x20\x20size_t width,\n\
+             \x20\x20\x20\x20bool left_align,\n\
+             \x20\x20\x20\x20bool zero_pad\n\
+             ) {\n\
+             \x20\x20\x20\x20char buf[352];\n\
+             \x20\x20\x20\x20bool is_special = false;\n\
+             \x20\x20\x20\x20size_t len = proto_rt_f64_fixed_str(v, prec, buf, &is_special);\n\
+             \x20\x20\x20\x20proto_rt_fmt_write_float_buf(w, buf, len, is_special, width, left_align, zero_pad);\n\
              }\n",
         );
     }

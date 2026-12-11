@@ -1027,6 +1027,7 @@ pub(super) fn check_pair_conflict(ctx: &mut VerifyCtx<'_>, a: &Access, b: &Acces
                         proved: false,
                         certified: false,
                         check_id: 0,
+                        template_check_idx: None,
                     },
                 );
             }

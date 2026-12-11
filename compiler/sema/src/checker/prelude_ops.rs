@@ -4,13 +4,15 @@ use proto_syntax::Span;
 use proto_syntax::ast::{Block, CallArg, Expr, Ident, OrFallback};
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirExpr, HirExprKind, HirOrFallback, HirStringPart, HirTryKind};
+use crate::hir::{HirExpr, HirExprKind, HirOrFallback, HirStringPart, HirTryKind, is_copy_type};
 use crate::types::{EnumId, Type};
 
 use super::Checker;
+use super::calls::is_named_place_for_own;
 use super::context::FnContext;
 use super::control_flow::block_always_leaves;
 use super::expr::hir_error;
+use super::lift::{expr_has_top_level_wrapper, peel_for_none, peel_for_ok, peel_for_some};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_enum_variant_ctor(
@@ -123,10 +125,9 @@ impl<'a> Checker<'a> {
                     .with_fix(format!("write `Some({})`", self.slice(arg.value.span))),
             );
         }
-        let exp_inner = match expected.map(Type::peel_alias) {
-            Some(Type::Option(inner)) => Some(inner.as_ref()),
-            _ => None,
-        };
+        let needs_own = ctx.needs_own_on_unwrap;
+        ctx.needs_own_on_unwrap = false;
+        let exp_inner = expected.and_then(peel_for_some);
         let raw = self.check_expr(&arg.value, exp_inner, ctx);
         if raw.ty.is_error() {
             return hir_error(span);
@@ -146,6 +147,11 @@ impl<'a> Checker<'a> {
             }
             raw
         };
+        if let (Some(exp), Some(target)) = (expected, exp_inner)
+            && !(peel_for_none(target).is_some() && expr_has_top_level_wrapper(&arg.value, "None"))
+        {
+            self.maybe_hint_redundant_wrapper("Some", exp, &arg.value, &val, span, needs_own);
+        }
         let inner_ty = val.ty.clone();
         HirExpr {
             kind: HirExprKind::OptionSome(Box::new(val)),
@@ -161,7 +167,7 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        let Some(Type::Result { ok, err }) = expected.map(Type::peel_alias) else {
+        let Some((ok, err)) = expected.and_then(peel_for_ok) else {
             self.mark_call_args_used(args, ctx);
             self.errors.push(
                 SemaError::new("cannot tell the error type for `Ok` here", span).with_fix(
@@ -171,7 +177,7 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         };
 
-        if **ok == Type::Void {
+        if *ok.peel_alias() == Type::Void {
             if !args.is_empty() {
                 self.mark_call_args_used(args, ctx);
                 self.errors.push(
@@ -190,8 +196,8 @@ impl<'a> Checker<'a> {
             return HirExpr {
                 kind: HirExprKind::ResultOk(None),
                 ty: Type::Result {
-                    ok: ok.clone(),
-                    err: err.clone(),
+                    ok: Box::new(ok.clone()),
+                    err: Box::new(err.clone()),
                 },
                 span,
             };
@@ -215,16 +221,54 @@ impl<'a> Checker<'a> {
                     .with_fix(format!("write `Ok({})`", self.slice(arg.value.span))),
             );
         }
+        let needs_own = ctx.needs_own_on_unwrap;
+        ctx.needs_own_on_unwrap = false;
         let raw = self.check_expr(&arg.value, Some(ok), ctx);
         let val = self.coerce_or_error(raw, ok);
+        if let Some(exp) = expected
+            && !(matches!(exp.peel_alias(), Type::Option(_))
+                && expr_has_top_level_wrapper(&arg.value, "None"))
+        {
+            self.maybe_hint_redundant_wrapper("Ok", exp, &arg.value, &val, span, needs_own);
+        }
         HirExpr {
             kind: HirExprKind::ResultOk(Some(Box::new(val))),
             ty: Type::Result {
-                ok: ok.clone(),
-                err: err.clone(),
+                ok: Box::new(ok.clone()),
+                err: Box::new(err.clone()),
             },
             span,
         }
+    }
+
+    fn maybe_hint_redundant_wrapper(
+        &mut self,
+        wrapper_name: &str,
+        expected: &Type,
+        arg_expr: &Expr,
+        val: &HirExpr,
+        span: Span,
+        needs_own: bool,
+    ) {
+        if val.ty.is_error() || val.ty.is_never() || expr_has_top_level_wrapper(arg_expr, "Err") {
+            return;
+        }
+        let prefix_own = needs_own
+            && !is_copy_type(
+                &val.ty,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
+            )
+            && is_named_place_for_own(val);
+        let exp_name = self.type_name(expected);
+        self.emit_redundant_wrapper_hint(
+            wrapper_name,
+            format!("`{wrapper_name}` is not needed here; `{exp_name}` is already expected"),
+            arg_expr,
+            span,
+            prefix_own,
+        );
     }
 
     pub(super) fn check_prelude_err(
@@ -236,11 +280,18 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         let Some(Type::Result { ok, err }) = expected.map(Type::peel_alias) else {
             self.mark_call_args_used(args, ctx);
-            self.errors.push(
-                SemaError::new("cannot tell the success type for `Err` here", span).with_fix(
-                    "use `Err(...)` where a `Result[T, E]` is expected, such as a function returning `-> Result[T, E]`",
-                ),
-            );
+            if expected.and_then(peel_for_ok).is_some() {
+                self.errors.push(
+                    SemaError::new("`Err` does not lift into `Option`", span)
+                        .with_fix("write `Some(Err(...))`"),
+                );
+            } else {
+                self.errors.push(
+                    SemaError::new("cannot tell the success type for `Err` here", span).with_fix(
+                        "use `Err(...)` where a `Result[T, E]` is expected, such as a function returning `-> Result[T, E]`",
+                    ),
+                );
+            }
             return hir_error(span);
         };
 
@@ -310,9 +361,10 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         let name = if to_stderr { "eprint" } else { "print" };
         if args.len() != 1 {
+            self.mark_call_args_used(args, ctx);
             self.errors.push(
                 SemaError::new(
-                    format!("`{name}` takes 1 message string, but got {}", args.len()),
+                    format!("`{name}` takes 1 value, but got {}", args.len()),
                     span,
                 )
                 .with_fix(format!("write `{name}(\"message\")`")),
@@ -330,22 +382,28 @@ impl<'a> Checker<'a> {
         if arg.mutable {
             self.errors.push(
                 SemaError::new(
-                    format!("`{name}` does not change its argument `msg`, so remove `mut` here"),
+                    format!("`{name}` does not change its argument, so remove `mut` here"),
                     arg.span,
                 )
                 .with_fix(format!("write `{name}({})`", self.slice(arg.value.span))),
             );
         }
-        let checked = self.check_expr(&arg.value, Some(&Type::String), ctx);
-        let coerced = self.coerce_or_error(checked, &Type::String);
-        let parts = match coerced.kind {
+        let checked = self.check_expr(&arg.value, None, ctx);
+        let parts = match checked.kind {
             HirExprKind::StringLit(s) => vec![HirStringPart::Literal(s)],
             HirExprKind::StringInterp(ps) => ps,
             HirExprKind::Error => Vec::new(),
-            _ => vec![HirStringPart::Expr {
-                expr: coerced,
-                spec: None,
-            }],
+            _ => {
+                if let Some(format_fn) = self.check_plain_fmt_expr(&checked, Some(name)) {
+                    vec![HirStringPart::Expr {
+                        expr: checked,
+                        spec: None,
+                        format_fn,
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
         };
         HirExpr {
             kind: HirExprKind::Print { parts, to_stderr },
@@ -390,6 +448,7 @@ impl<'a> Checker<'a> {
             _ => vec![HirStringPart::Expr {
                 expr: coerced,
                 spec: None,
+                format_fn: None,
             }],
         };
         HirExpr {
@@ -424,17 +483,25 @@ impl<'a> Checker<'a> {
             Type::Option(ok_ty) => {
                 if !matches!(fn_ret.peel_alias(), Type::Option(_) | Type::Error) {
                     let ret_name = self.type_name(&fn_ret);
-                    self.errors.push(
-                        SemaError::new(
-                            format!(
-                                "`?` on `Option` requires this function to return `Option[...]`, but it returns `{ret_name}`"
-                            ),
-                            span,
-                        )
-                        .with_fix(format!(
-                            "handle `None` with `{inner_text} or {{ return ... }}` or change the return type to `Option[...]`"
-                        )),
+                    let mut err = SemaError::new(
+                        format!(
+                            "`?` on `Option` requires this function to return `Option[...]`, but it returns `{ret_name}`"
+                        ),
+                        span,
                     );
+                    if matches!(fn_ret.peel_alias(), Type::Result { .. }) {
+                        let repl = format!("{inner_text} or {{ return Err(...) }}");
+                        err = if inner_text.contains(['\n', '\r']) {
+                            err.with_fix(format!("handle `None` with `{repl}`"))
+                        } else {
+                            err.with_code_fix(span, repl)
+                        };
+                    } else {
+                        err = err.with_fix(format!(
+                            "handle `None` with `{inner_text} or {{ return ... }}` or change the return type to `Option[...]`"
+                        ));
+                    }
+                    self.errors.push(err);
                     return hir_error(span);
                 }
                 let ty = (**ok_ty).clone();

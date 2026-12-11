@@ -7,10 +7,8 @@ fn main() -> Result[void, _] {
     with Alloc = mem.none {
         // Empty input
         empty := [0]u8{}
-        switch utf8.decode(empty[..])? {
-            case None:
-            case Some(_):
-                panic("expected None for empty decode")
+        if _ := utf8.decode(empty[..])? {
+            panic("expected None for empty decode")
         }
         mut empty_count := 0
         for _ in utf8.runes(empty[..]) {
@@ -122,5 +120,5 @@ fn main() -> Result[void, _] {
     }
 
     print("ok")
-    return Ok()
+    return
 }

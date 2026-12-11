@@ -1,8 +1,8 @@
 //! MIR places, operands, rvalues, checks, statements, and terminators.
 
 use proto_sema::{
-    BinaryOp, CapKind, ConstId, EnumId, FnId, GlobalId, IntKind, ParamMode, Span, StdIntrinsic,
-    StructId, UnaryOp,
+    BinaryOp, CapKind, ConstId, EnumId, FloatKind, FnId, GlobalId, IntKind, ParamMode, Span,
+    StdIntrinsic, StructId, UnaryOp,
 };
 
 use super::types::{BlockId, MirLocalId, MirType};
@@ -102,6 +102,11 @@ pub enum Operand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rvalue {
     Use(Operand),
+    /// Constant float bit pattern (`f32` in low 32 bits, `f64` in all 64 bits).
+    ConstFloat {
+        bits: u64,
+        kind: FloatKind,
+    },
     Unary {
         op: UnaryOp,
         operand: Operand,
@@ -376,6 +381,8 @@ pub enum FormatKind {
         fallible: bool,
         ret_ty: MirType,
     },
+    /// Streamed formatted write into `fmt.Writer` (no temporary string).
+    FmtWriter { writer: Operand },
 }
 
 impl Rvalue {
@@ -394,7 +401,8 @@ impl Rvalue {
                 | Self::ValueClone { .. }
                 | Self::ValueTryClone { .. }
                 | Self::StdIntrinsic {
-                    kind: StdIntrinsic::OsVars
+                    kind: StdIntrinsic::OsCwd
+                        | StdIntrinsic::OsVars
                         | StdIntrinsic::FsRead
                         | StdIntrinsic::FsWrite
                         | StdIntrinsic::FsList
@@ -446,7 +454,8 @@ impl Rvalue {
                 captures.iter().for_each(|c| visit(&c.operand));
             }
             Self::Format { .. } => self.visit_format_operands(visit),
-            Self::ArrayToView { .. }
+            Self::ConstFloat { .. }
+            | Self::ArrayToView { .. }
             | Self::ListToView { .. }
             | Self::ListZero { .. }
             | Self::ListPop { .. }
@@ -481,6 +490,7 @@ impl Rvalue {
             match kind {
                 FormatKind::StreamWrite { stream, .. } => f(stream),
                 FormatKind::BuilderWrite { builder, .. } => f(builder),
+                FormatKind::FmtWriter { writer } => f(writer),
                 FormatKind::String => {}
             }
             for p in parts {
@@ -762,6 +772,8 @@ pub enum MirPrintPart {
         debug_label: Option<String>,
         /// Optional `{expr:spec}` formatting specification.
         spec: Option<proto_sema::FormatSpec>,
+        /// Resolved user `fn format(self, mut w: fmt.Writer)`, if any (`None` for built-in path).
+        format_fn: Option<FnId>,
     },
 }
 
@@ -795,6 +807,9 @@ pub enum MirStmt {
         proved: bool,
         certified: bool,
         check_id: u32,
+        /// Sequential check index shared between a generic template and its concrete copies.
+        /// `None` for checks outside generics or copy-only checks (like concept entry requirements).
+        template_check_idx: Option<usize>,
     },
     Call {
         dest: Option<Place>,
@@ -812,6 +827,15 @@ pub enum MirStmt {
         arg_spans: Vec<Span>,
         arg_modes: Vec<ParamMode>,
         ret_ty: MirType,
+        span: Span,
+        line: u32,
+    },
+    /// Concept method or generic call inside a generic template (checked conservatively by `proto-check`).
+    ConceptCall {
+        dest: Option<Place>,
+        args: Vec<Operand>,
+        arg_spans: Vec<Span>,
+        arg_modes: Vec<ParamMode>,
         span: Span,
         line: u32,
     },
@@ -911,6 +935,7 @@ impl MirStmt {
             | Self::Check { span, line, .. }
             | Self::Call { span, line, .. }
             | Self::CallIndirect { span, line, .. }
+            | Self::ConceptCall { span, line, .. }
             | Self::ListPush { span, line, .. }
             | Self::ListClear { span, line, .. }
             | Self::ListTruncate { span, line, .. }

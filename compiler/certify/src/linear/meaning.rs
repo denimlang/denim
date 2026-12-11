@@ -162,6 +162,9 @@ pub fn step_stmt(
         MirStmt::CallIndirect {
             dest, callee, args, ..
         } => step_call_indirect(bank, dest.as_ref(), callee, args, func, addr_taken, mir),
+        MirStmt::ConceptCall { dest, args, .. } => {
+            step_concept_call(bank, dest.as_ref(), args, mir);
+        }
         MirStmt::ListReserve { .. }
         | MirStmt::AtomicStore { .. }
         | MirStmt::LockSet { .. }
@@ -309,6 +312,23 @@ fn step_list_truncate(bank: &mut FactBank, place: &Place, new_len_op: &Operand, 
         }
         if let (Some(g), Some(eq)) = (old_aff.le(&n), new_aff.eq_ineq(&old_aff)) {
             bank.add_guarded(vec![g], eq, true);
+        }
+    }
+}
+
+fn step_concept_call(bank: &mut FactBank, dest: Option<&Place>, args: &[Operand], mir: &MirModule) {
+    if let Some(d) = dest
+        && let Some(dp) = PlacePath::from_place(d)
+    {
+        bank.forget_path(&dp);
+        bank.add_type_bounds(&dp, &d.ty, mir);
+    }
+    for arg in args {
+        if let Operand::AddrOf(p) = arg
+            && let Some(path) = PlacePath::from_place(p)
+        {
+            bank.forget_path(&path);
+            bank.add_type_bounds(&path, &p.ty, mir);
         }
     }
 }

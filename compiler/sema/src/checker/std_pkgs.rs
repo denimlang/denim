@@ -8,7 +8,9 @@ use proto_syntax::ast::{CallArg, ParamMode, SourceFile, Visibility};
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirFn};
 use crate::std_lib::StdPkg;
-use crate::types::{CapKind, ConstId, EnumId, FnId, IntKind, StdIntrinsic, StructId, Type};
+use crate::types::{
+    CapKind, ConceptId, ConstId, EnumId, FloatKind, FnId, IntKind, StdIntrinsic, StructId, Type,
+};
 
 use super::Checker;
 use super::context::{FnContext, ParamSig, TypeDefInfo};
@@ -22,6 +24,7 @@ pub(super) struct PkgExports {
     pub(super) enums: HashMap<String, EnumId>,
     pub(super) consts: HashMap<String, ConstId>,
     pub(super) types: HashMap<String, TypeDefInfo>,
+    pub(super) concepts: HashMap<String, ConceptId>,
     pub(super) is_std: bool,
     pub(super) is_error: bool,
     pub(super) use_span: Option<Span>,
@@ -310,6 +313,7 @@ impl<'a> Checker<'a> {
                 res(Type::Void, local_err()),
             ),
             StdIntrinsic::OsArgs => (Vec::new(), Type::View(Box::new(Type::String))),
+            StdIntrinsic::OsCwd => (Vec::new(), Type::String),
             StdIntrinsic::OsVar => (
                 vec![r("name", Type::String)],
                 Type::Option(Box::new(Type::String)),
@@ -369,6 +373,16 @@ impl<'a> Checker<'a> {
             StdIntrinsic::MemLimitUsed => (vec![r("handle", int_ty.clone())], int_ty),
             StdIntrinsic::BytesToStr => (vec![r("bytes", bytes_view)], Type::String),
             StdIntrinsic::ListCap => (vec![p("list", ParamMode::Mut, bytes_list)], int_ty),
+            StdIntrinsic::FmtWriterWriteStr => {
+                (vec![r("ptr", int_ty), r("s", Type::String)], Type::Void)
+            }
+            StdIntrinsic::FmtWriterWriteBytes => {
+                (vec![r("ptr", int_ty), r("b", bytes_view)], Type::Void)
+            }
+            StdIntrinsic::FmtWriterWriteByte => (
+                vec![r("ptr", int_ty), r("b", Type::Int(IntKind::U8))],
+                Type::Void,
+            ),
             StdIntrinsic::BytesIntoStr => {
                 (vec![p("buf", ParamMode::Mut, bytes_list)], Type::String)
             }
@@ -381,6 +395,20 @@ impl<'a> Checker<'a> {
                 vec![r("a", int_ty.clone()), r("b", int_ty.clone())],
                 Type::Option(Box::new(int_ty)),
             ),
+            StdIntrinsic::ParseF64 => {
+                let err_ty = self
+                    .enum_map
+                    .get("ParseError")
+                    .copied()
+                    .map_or(Type::Error, Type::Enum);
+                (
+                    vec![r("s", Type::String)],
+                    Type::Result {
+                        ok: Box::new(Type::Float(FloatKind::F64)),
+                        err: Box::new(err_ty),
+                    },
+                )
+            }
             _ => unreachable!("unexpected core/mem intrinsic: {kind:?}"),
         }
     }

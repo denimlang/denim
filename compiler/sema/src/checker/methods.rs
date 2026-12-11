@@ -1,11 +1,11 @@
 //! Method call dispatch on user types, static associated calls, and `Out.print`.
 
 use proto_syntax::Span;
-use proto_syntax::ast::{CallArg, Expr, ExprKind, Ident};
+use proto_syntax::ast::{CallArg, Expr, ExprKind, Ident, TypeExpr};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirField, HirMethod};
-use crate::types::{FnId, Type, TypeOwner};
+use crate::types::{FloatKind, FnId, Type, TypeOwner};
 
 use super::Checker;
 use super::context::{FnContext, ParamSig};
@@ -29,15 +29,17 @@ impl<'a> Checker<'a> {
         &mut self,
         receiver: &Expr,
         method: &Ident,
+        type_args: &[TypeExpr],
         args: &[CallArg],
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        if let Some(pkg_res) = self.try_check_pkg_call(receiver, method, args, span, ctx) {
+        if let Some(pkg_res) = self.try_check_pkg_call(receiver, method, type_args, args, span, ctx)
+        {
             return pkg_res;
         }
         if let Some(static_res) =
-            self.try_check_static_method_call(receiver, method, args, span, ctx)
+            self.try_check_static_method_call(receiver, method, type_args, args, span, ctx)
         {
             return static_res;
         }
@@ -50,11 +52,24 @@ impl<'a> Checker<'a> {
 
         let err_before = self.errors.len();
         let res = match hir_recv.ty.peel_alias().clone() {
+            Type::TypeParam { id, name, .. } => self.check_type_param_method_call(
+                id,
+                &name,
+                hir_recv,
+                receiver.span,
+                method,
+                args,
+                span,
+                ctx,
+            ),
             ty if is_bytes_view_method(&ty, &method.name) => {
                 self.check_bytes_method_call(hir_recv, method, args, span, ctx)
             }
             Type::String => self.check_string_method_call(hir_recv, method, args, span, ctx),
             Type::Int(kind) => self.check_int_method_call(hir_recv, kind, method, args, span, ctx),
+            Type::Float(kind) => {
+                self.check_float_method_call(hir_recv, kind, method, args, span, ctx)
+            }
             Type::List(elem) => {
                 self.check_list_method_call(hir_recv, *elem, method, args, span, ctx)
             }
@@ -72,28 +87,26 @@ impl<'a> Checker<'a> {
             Type::Lock(inner) => {
                 self.check_lock_method_call(hir_recv, *inner, method, args, span, ctx)
             }
-            Type::Struct(sid) => {
-                self.check_struct_method_call(sid, hir_recv, receiver.span, method, args, span, ctx)
-            }
-            Type::Enum(eid) => {
-                let owner = TypeOwner::Enum(eid);
-                if is_clone_method(&method.name)
-                    && !self.method_map.contains_key(&(owner, method.name.clone()))
-                {
-                    return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
-                }
-                let ename = self.enum_names[eid.0].clone();
-                self.check_owner_method_call(
-                    owner,
-                    &ename,
-                    hir_recv,
-                    receiver.span,
-                    method,
-                    args,
-                    span,
-                    ctx,
-                )
-            }
+            Type::Struct(sid) => self.check_struct_method_call(
+                sid,
+                hir_recv,
+                receiver.span,
+                method,
+                type_args,
+                args,
+                span,
+                ctx,
+            ),
+            Type::Enum(eid) => self.check_enum_method_call(
+                eid,
+                hir_recv,
+                receiver.span,
+                method,
+                type_args,
+                args,
+                span,
+                ctx,
+            ),
             Type::Distinct(did) => self.check_distinct_method_call(
                 did,
                 hir_recv,
@@ -123,15 +136,17 @@ impl<'a> Checker<'a> {
         hir_recv: HirExpr,
         recv_span: Span,
         method: &Ident,
+        type_args: &[TypeExpr],
         args: &[CallArg],
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
         let owner = TypeOwner::Struct(sid);
-        if !self.struct_defs[sid.0].is_cursor
-            && is_clone_method(&method.name)
-            && !self.method_map.contains_key(&(owner, method.name.clone()))
-        {
+        let has_own_method = self.method_map.contains_key(&(owner, method.name.clone()))
+            || self.owner_type_bindings(owner).is_some_and(|(tmpl, _)| {
+                self.method_map.contains_key(&(tmpl, method.name.clone()))
+            });
+        if !self.struct_defs[sid.0].is_cursor && is_clone_method(&method.name) && !has_own_method {
             return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
         }
         if let Some(fmt_write) =
@@ -140,7 +155,74 @@ impl<'a> Checker<'a> {
             return fmt_write;
         }
         let sname = self.struct_names[sid.0].clone();
-        self.check_owner_method_call(owner, &sname, hir_recv, recv_span, method, args, span, ctx)
+        self.check_owner_method_call_generic(
+            owner, &sname, hir_recv, recv_span, method, type_args, args, span, ctx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_type_param_method_call(
+        &mut self,
+        tp_id: crate::types::TypeParamId,
+        tp_name: &str,
+        hir_recv: HirExpr,
+        recv_span: Span,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if is_clone_method(&method.name) {
+            return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
+        }
+        if let Some(crate::types::ConceptBound::User(cid)) = self.type_param_bound(tp_id)
+            && let Some(m_idx) = self.concept_defs[cid.0]
+                .methods
+                .iter()
+                .position(|m| m.name == method.name)
+        {
+            let mdef = self.concept_defs[cid.0].methods[m_idx].clone();
+            self.record_def(method.span, mdef.span);
+            if mdef.receiver_mode.is_mut()
+                && let Err(err) = self.check_place_mutability(&hir_recv, ctx)
+            {
+                self.errors.push(*err);
+            }
+            if mdef.receiver_mode.is_mut() {
+                self.mark_capture_mutated(&hir_recv, ctx);
+            }
+            let param_sigs: Vec<ParamSig> = mdef
+                .params
+                .iter()
+                .map(|(pname, pmode, pty)| {
+                    ParamSig::plain(*pmode, pname.clone(), pty.clone(), mdef.span)
+                })
+                .collect();
+            let hir_args = self.check_call_args(&mdef.name, &param_sigs, args, span, ctx);
+            return HirExpr {
+                kind: HirExprKind::ConceptMethodCall {
+                    receiver: Box::new(hir_recv),
+                    concept: cid,
+                    method_idx: m_idx,
+                    args: hir_args,
+                },
+                ty: mdef.return_type,
+                span,
+            };
+        }
+        self.mark_call_args_used(args, ctx);
+        self.errors.push(
+            SemaError::new(
+                format!("type parameter `{tp_name}` has no method `{}`", method.name),
+                method.span,
+            )
+            .with_fix(format!(
+                "bound `{tp_name}` with a `concept` declaring `fn {}(...)`",
+                method.name
+            )),
+        );
+        let _ = recv_span;
+        hir_error(span)
     }
 
     /// Dispatches methods on a `distinct` type: own `impl` methods first, then
@@ -170,6 +252,9 @@ impl<'a> Checker<'a> {
             }
             Type::String => self.check_string_method_call(hir_recv, method, args, span, ctx),
             Type::Int(kind) => self.check_int_method_call(hir_recv, kind, method, args, span, ctx),
+            Type::Float(kind) => {
+                self.check_float_method_call(hir_recv, kind, method, args, span, ctx)
+            }
             Type::List(elem) => {
                 self.check_list_method_call(hir_recv, *elem, method, args, span, ctx)
             }
@@ -209,6 +294,7 @@ impl<'a> Checker<'a> {
     ) -> Option<HirExpr> {
         self.try_check_stream_write_fmt(sid, hir_recv, method, args, span, ctx)
             .or_else(|| self.try_check_builder_write_fmt(sid, hir_recv, method, args, span, ctx))
+            .or_else(|| self.try_check_fmt_writer_write_fmt(sid, hir_recv, method, args, span, ctx))
     }
 
     fn try_check_stream_write_fmt(
@@ -301,17 +387,62 @@ impl<'a> Checker<'a> {
         })
     }
 
+    fn try_check_fmt_writer_write_fmt(
+        &mut self,
+        sid: crate::types::StructId,
+        hir_recv: &HirExpr,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> Option<HirExpr> {
+        if self.struct_defs[sid.0].pkg.as_deref() != Some("std_fmt")
+            || self.struct_defs[sid.0].name != "Writer"
+            || method.name != "write"
+            || args.len() != 1
+            || args[0].mutable
+            || args[0].mode != proto_syntax::ast::ParamMode::Read
+        {
+            return None;
+        }
+        let ExprKind::StringInterp(parts) = &args[0].value.kind else {
+            return None;
+        };
+        let &fid = self
+            .method_map
+            .get(&(TypeOwner::Struct(sid), method.name.clone()))?;
+        self.record_def(method.span, self.fn_sigs[fid.0].span);
+        if let Err(err) = self.check_place_mutability(hir_recv, ctx) {
+            self.errors.push(*err);
+        }
+        self.mark_capture_mutated(hir_recv, ctx);
+        let interp = self.check_string_interp_expr(parts, args[0].value.span, ctx);
+        let hir_parts = match interp.kind {
+            HirExprKind::StringInterp(ps) => ps,
+            _ => Vec::new(),
+        };
+        Some(HirExpr {
+            kind: HirExprKind::FmtWriterWriteFmt {
+                receiver: Box::new(hir_recv.clone()),
+                parts: hir_parts,
+            },
+            ty: Type::Void,
+            span,
+        })
+    }
+
     fn try_check_pkg_call(
         &mut self,
         receiver: &Expr,
         method: &Ident,
+        type_args: &[TypeExpr],
         args: &[CallArg],
         span: Span,
         ctx: &mut FnContext,
     ) -> Option<HirExpr> {
         match &receiver.kind {
             ExprKind::Ident(pkg_ident) => {
-                self.try_check_pkg_fn_call(pkg_ident, method, args, span, ctx)
+                self.try_check_pkg_fn_call(pkg_ident, method, type_args, args, span, ctx)
             }
             ExprKind::Field { object, field } => {
                 let ExprKind::Ident(pkg_ident) = &object.kind else {
@@ -327,6 +458,7 @@ impl<'a> Checker<'a> {
         &mut self,
         pkg_ident: &Ident,
         method: &Ident,
+        type_args: &[TypeExpr],
         args: &[CallArg],
         span: Span,
         ctx: &mut FnContext,
@@ -383,6 +515,14 @@ impl<'a> Checker<'a> {
             };
             let sig = self.fn_sigs[fid.0].clone();
             self.record_def(method.span, sig.span);
+            if sig.is_generic_template {
+                let explicit: Vec<Type> = type_args.iter().map(|t| self.resolve_type(t)).collect();
+                if explicit.iter().any(Type::is_error) {
+                    self.mark_call_args_used(args, ctx);
+                    return Some(hir_error(span));
+                }
+                return Some(self.check_generic_free_call(fid, &explicit, args, span, ctx));
+            }
             let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
             return Some(HirExpr {
                 kind: HirExprKind::Call {
@@ -508,14 +648,46 @@ impl<'a> Checker<'a> {
         None
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn check_enum_method_call(
+        &mut self,
+        eid: crate::EnumId,
+        hir_recv: HirExpr,
+        recv_span: Span,
+        method: &Ident,
+        type_args: &[TypeExpr],
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let owner = TypeOwner::Enum(eid);
+        let has_own_method = self.method_map.contains_key(&(owner, method.name.clone()))
+            || self.owner_type_bindings(owner).is_some_and(|(tmpl, _)| {
+                self.method_map.contains_key(&(tmpl, method.name.clone()))
+            });
+        if is_clone_method(&method.name) && !has_own_method {
+            return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
+        }
+        let ename = self.enum_names[eid.0].clone();
+        self.check_owner_method_call_generic(
+            owner, &ename, hir_recv, recv_span, method, type_args, args, span, ctx,
+        )
+    }
+
     fn try_check_static_method_call(
         &mut self,
         receiver: &Expr,
         method: &Ident,
+        type_args: &[TypeExpr],
         args: &[CallArg],
         span: Span,
         ctx: &mut FnContext,
     ) -> Option<HirExpr> {
+        if let ExprKind::GenericTypeRef(ty_expr) = &receiver.kind {
+            return Some(
+                self.check_generic_type_ref_call(ty_expr, method, type_args, args, span, ctx),
+            );
+        }
         let ExprKind::Ident(type_ident) = &receiver.kind else {
             return None;
         };
@@ -572,35 +744,7 @@ impl<'a> Checker<'a> {
             return Some(hir_error(span));
         }
         if let Some(&sid) = self.struct_map.get(&type_ident.name) {
-            self.record_def(type_ident.span, self.struct_defs[sid.0].span);
-            let Some(&fid) = self
-                .method_map
-                .get(&(TypeOwner::Struct(sid), method.name.clone()))
-            else {
-                self.errors.push(
-                    SemaError::new(
-                        format!(
-                            "`{}` has no function named `{}`",
-                            type_ident.name, method.name
-                        ),
-                        method.span,
-                    )
-                    .with_fix(format!(
-                        "define `fn {}(...)` inside `impl {}`",
-                        method.name, type_ident.name
-                    )),
-                );
-                self.mark_call_args_used(args, ctx);
-                return Some(hir_error(span));
-            };
-            return Some(self.check_associated_fn_call(
-                &type_ident.name,
-                method,
-                fid,
-                args,
-                span,
-                ctx,
-            ));
+            return Some(self.check_struct_static_call(type_ident, sid, method, args, span, ctx));
         }
         if let Some(td) = self.type_map.get(&type_ident.name).cloned() {
             self.record_def(type_ident.span, td.span);
@@ -630,6 +774,12 @@ impl<'a> Checker<'a> {
             ("ref", "try_new") => Some(self.check_ref_new_call(true, args, span, ctx)),
             ("Atomic", "new") => Some(self.check_atomic_new_call(args, span, ctx)),
             ("Lock", "new") => Some(self.check_lock_new_call(args, span, ctx)),
+            ("f64", "from_bits") => {
+                Some(self.check_float_from_bits_call(FloatKind::F64, args, span, ctx))
+            }
+            ("f32", "from_bits") => {
+                Some(self.check_float_from_bits_call(FloatKind::F32, args, span, ctx))
+            }
             _ => None,
         }
     }
@@ -731,6 +881,281 @@ impl<'a> Checker<'a> {
             ty: sig.return_type,
             span,
         }
+    }
+
+    fn check_struct_static_call(
+        &mut self,
+        type_ident: &Ident,
+        sid: crate::StructId,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        self.record_def(type_ident.span, self.struct_defs[sid.0].span);
+        let Some(&fid) = self
+            .method_map
+            .get(&(TypeOwner::Struct(sid), method.name.clone()))
+        else {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`{}` has no function named `{}`",
+                        type_ident.name, method.name
+                    ),
+                    method.span,
+                )
+                .with_fix(format!(
+                    "define `fn {}(...)` inside `impl {}`",
+                    method.name, type_ident.name
+                )),
+            );
+            self.mark_call_args_used(args, ctx);
+            return hir_error(span);
+        };
+        self.check_associated_fn_call(&type_ident.name, method, fid, args, span, ctx)
+    }
+
+    fn check_generic_type_ref_call(
+        &mut self,
+        ty_expr: &TypeExpr,
+        method: &Ident,
+        fn_type_args: &[TypeExpr],
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let resolved = self.resolve_type(ty_expr);
+        if resolved.is_error() {
+            self.mark_call_args_used(args, ctx);
+            return hir_error(span);
+        }
+        let type_name = self.type_name(&resolved);
+        match resolved.peel_alias().clone() {
+            Type::Enum(eid) => {
+                if let Some(v_idx) = self.enum_defs[eid.0]
+                    .variants
+                    .iter()
+                    .position(|v| v.name == method.name)
+                {
+                    let vspan = self.enum_defs[eid.0].variants[v_idx].span;
+                    self.record_def(method.span, vspan);
+                    return self.check_enum_variant_ctor(eid, v_idx, args, span, ctx);
+                }
+                let owner = TypeOwner::Enum(eid);
+                if let Some((tmpl_owner, owner_bindings)) = self.owner_type_bindings(owner)
+                    && let Some(&fid) = self.method_map.get(&(tmpl_owner, method.name.clone()))
+                {
+                    return self.check_generic_associated_fn_call(
+                        &type_name,
+                        method,
+                        fid,
+                        &owner_bindings,
+                        fn_type_args,
+                        args,
+                        span,
+                        ctx,
+                    );
+                }
+            }
+            Type::Struct(sid) => {
+                let owner = TypeOwner::Struct(sid);
+                if let Some((tmpl_owner, owner_bindings)) = self.owner_type_bindings(owner)
+                    && let Some(&fid) = self.method_map.get(&(tmpl_owner, method.name.clone()))
+                {
+                    return self.check_generic_associated_fn_call(
+                        &type_name,
+                        method,
+                        fid,
+                        &owner_bindings,
+                        fn_type_args,
+                        args,
+                        span,
+                        ctx,
+                    );
+                }
+            }
+            _ => {}
+        }
+        self.mark_call_args_used(args, ctx);
+        self.errors.push(SemaError::new(
+            format!("`{type_name}` has no associated function `{}`", method.name),
+            method.span,
+        ));
+        hir_error(span)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_generic_associated_fn_call(
+        &mut self,
+        type_name: &str,
+        method: &Ident,
+        fid: FnId,
+        owner_bindings: &[(crate::types::TypeParamId, Type)],
+        explicit_fn_args: &[TypeExpr],
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let sig = self.fn_sigs[fid.0].clone();
+        self.record_def(method.span, sig.span);
+        if sig.pkg != self.active_pkg_prefix() && sig.vis != proto_syntax::ast::Visibility::Pub {
+            self.errors.push(
+                SemaError::new(
+                    format!("function `{type_name}.{}` is private", method.name),
+                    method.span,
+                )
+                .with_fix(format!(
+                    "mark `fn {}` as `pub fn` in its package",
+                    method.name
+                )),
+            );
+            return hir_error(span);
+        }
+        if sig.receiver.is_some() {
+            self.errors.push(SemaError::new(
+                format!(
+                    "`{type_name}.{}` needs a `{type_name}` value to run on",
+                    method.name
+                ),
+                method.span,
+            ));
+            return hir_error(span);
+        }
+        let explicit: Vec<Type> = explicit_fn_args
+            .iter()
+            .map(|t| self.resolve_type(t))
+            .collect();
+        if explicit.iter().any(Type::is_error) {
+            self.mark_call_args_used(args, ctx);
+            return hir_error(span);
+        }
+        let Some((subst, subst_params, ret_ty)) = self.resolve_generic_call_sig(
+            &sig.name,
+            &sig.type_params,
+            owner_bindings,
+            &explicit,
+            &sig.params,
+            &sig.return_type,
+            args,
+            span,
+            ctx,
+        ) else {
+            self.mark_call_args_used(args, ctx);
+            return hir_error(span);
+        };
+        let mut hir_args = self.check_call_args(&sig.name, &subst_params, args, span, ctx);
+        self.mark_closures_returning_type_param(&sig.params, &mut hir_args);
+        let type_args: Vec<Type> = subst.into_iter().map(|(_, t)| t).collect();
+        HirExpr {
+            kind: HirExprKind::GenericCall {
+                callee: fid,
+                type_args,
+                args: hir_args,
+            },
+            ty: ret_ty,
+            span,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_owner_method_call_generic(
+        &mut self,
+        owner: TypeOwner,
+        owner_name: &str,
+        hir_recv: HirExpr,
+        recv_span: Span,
+        method: &Ident,
+        explicit_fn_args: &[TypeExpr],
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let (lookup_owner, owner_bindings) = self
+            .owner_type_bindings(owner)
+            .unwrap_or((owner, Vec::new()));
+        if let Some(&fid) = self.method_map.get(&(lookup_owner, method.name.clone())) {
+            let sig = self.fn_sigs[fid.0].clone();
+            if sig.is_generic_template || !owner_bindings.is_empty() {
+                self.record_def(method.span, sig.span);
+                if sig.pkg != self.active_pkg_prefix()
+                    && sig.vis != proto_syntax::ast::Visibility::Pub
+                {
+                    self.errors.push(
+                        SemaError::new(
+                            format!("method `{}` on `{owner_name}` is private", method.name),
+                            method.span,
+                        )
+                        .with_fix(format!(
+                            "mark `fn {}` as `pub fn` in its package",
+                            method.name
+                        )),
+                    );
+                    return hir_error(span);
+                }
+                let Some(recv) = sig.receiver else {
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "`{owner_name}.{}` does not take `self`, so call it on the type",
+                                method.name
+                            ),
+                            method.span,
+                        )
+                        .with_fix(format!("write `{owner_name}.{}(...)`", method.name)),
+                    );
+                    return hir_error(span);
+                };
+                if recv.mutable
+                    && let Err(err) = self.check_place_mutability(&hir_recv, ctx)
+                {
+                    self.errors.push(*err);
+                }
+                if recv.mutable {
+                    self.mark_capture_mutated(&hir_recv, ctx);
+                }
+                let explicit: Vec<Type> = explicit_fn_args
+                    .iter()
+                    .map(|t| self.resolve_type(t))
+                    .collect();
+                if explicit.iter().any(Type::is_error) {
+                    self.mark_call_args_used(args, ctx);
+                    return hir_error(span);
+                }
+                let Some((subst, subst_params, ret_ty)) = self.resolve_generic_call_sig(
+                    &sig.name,
+                    &sig.type_params,
+                    &owner_bindings,
+                    &explicit,
+                    &sig.params,
+                    &sig.return_type,
+                    args,
+                    span,
+                    ctx,
+                ) else {
+                    self.mark_call_args_used(args, ctx);
+                    return hir_error(span);
+                };
+                let mut hir_args = self.check_call_args(&sig.name, &subst_params, args, span, ctx);
+                self.mark_closures_returning_type_param(&sig.params, &mut hir_args);
+                let type_args: Vec<Type> = subst.into_iter().map(|(_, t)| t).collect();
+                return HirExpr {
+                    kind: HirExprKind::MethodCall {
+                        receiver: Box::new(hir_recv),
+                        method: HirMethod::UserGeneric {
+                            fn_id: fid,
+                            type_args,
+                        },
+                        args: hir_args,
+                    },
+                    ty: ret_ty,
+                    span,
+                };
+            }
+        }
+        self.check_owner_method_call(
+            owner, owner_name, hir_recv, recv_span, method, args, span, ctx,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

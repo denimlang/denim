@@ -1149,7 +1149,133 @@ fn diff_upper_bound(rhs: &str, c: i128) -> (String, bool) {
     }
 }
 
+fn strip_outer_parens(mut s: &str) -> &str {
+    loop {
+        let t = s.trim();
+        let bytes = t.as_bytes();
+        if bytes.len() >= 2 && bytes[0] == b'(' && bytes[bytes.len() - 1] == b')' {
+            let mut depth = 0i32;
+            let mut closes_outer = true;
+            for (i, &b) in bytes.iter().enumerate() {
+                if b == b'(' {
+                    depth += 1;
+                } else if b == b')' {
+                    depth -= 1;
+                    if depth == 0 && i + 1 < bytes.len() {
+                        closes_outer = false;
+                        break;
+                    }
+                }
+            }
+            if closes_outer && depth == 0 {
+                s = &t[1..t.len() - 1];
+                continue;
+            }
+        }
+        return t;
+    }
+}
+
+fn parse_linear_term(raw: &str) -> (Option<&str>, i128) {
+    let mut s = strip_outer_parens(raw);
+    let mut offset: i128 = 0;
+    loop {
+        if let Ok(v) = s.parse::<i128>() {
+            return match offset.checked_add(v) {
+                Some(total) => (None, total),
+                None => (Some(s), offset),
+            };
+        }
+        if let Some((head, tail)) = split_trailing_const_term(s)
+            && let Some(next_off) = offset.checked_add(tail)
+        {
+            offset = next_off;
+            s = strip_outer_parens(head);
+            continue;
+        }
+        if let Some((head_val, rest)) = split_leading_const_add(s)
+            && let Some(next_off) = offset.checked_add(head_val)
+        {
+            offset = next_off;
+            s = strip_outer_parens(rest);
+            continue;
+        }
+        return (Some(s), offset);
+    }
+}
+
+fn split_trailing_const_term(s: &str) -> Option<(&str, i128)> {
+    let bytes = s.as_bytes();
+    let mut depth = 0i32;
+    let mut i = bytes.len();
+    while i >= 3 {
+        i -= 1;
+        match bytes[i] {
+            b')' | b']' => depth += 1,
+            b'(' | b'[' => depth -= 1,
+            b'+' | b'-'
+                if depth == 0
+                    && i >= 1
+                    && i + 1 < bytes.len()
+                    && bytes[i - 1] == b' '
+                    && bytes[i + 1] == b' ' =>
+            {
+                let tail = s[i + 2..].trim();
+                if let Ok(v) = tail.parse::<i128>() {
+                    let signed = if bytes[i] == b'+' {
+                        v
+                    } else {
+                        v.checked_neg()?
+                    };
+                    return Some((s[..i - 1].trim(), signed));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_leading_const_add(s: &str) -> Option<(i128, &str)> {
+    let (lhs, rhs) = s.split_once(" + ")?;
+    let v = lhs.trim().parse::<i128>().ok()?;
+    Some((v, rhs.trim()))
+}
+
+fn split_fact_relation(text: &str) -> Option<(&str, &str, &str)> {
+    for op in [" == ", " != ", " <= ", " >= ", " < ", " > "] {
+        if let Some((lhs, rhs)) = text.split_once(op) {
+            return Some((lhs.trim(), op.trim(), rhs.trim()));
+        }
+    }
+    None
+}
+
+fn is_always_true_fact(text: &str) -> bool {
+    let Some((lhs, op, rhs)) = split_fact_relation(text) else {
+        return false;
+    };
+    let (base_l, off_l) = parse_linear_term(lhs);
+    let (base_r, off_r) = parse_linear_term(rhs);
+    if base_l != base_r {
+        return false;
+    }
+    match op {
+        "==" => off_l == off_r,
+        "!=" => off_l != off_r,
+        "<=" => off_l <= off_r,
+        "<" => off_l < off_r,
+        ">=" => off_l >= off_r,
+        ">" => off_l > off_r,
+        _ => false,
+    }
+}
+
 fn finalize_known_facts(raw: Vec<RawKnownFact>) -> Vec<KnownFact> {
+    let raw: Vec<RawKnownFact> = raw
+        .into_iter()
+        .filter(|item| !is_always_true_fact(&item.fact.text))
+        .collect();
     let mut consumed = vec![false; raw.len()];
     let mut merged: Vec<Option<KnownFact>> = vec![None; raw.len()];
     for i in 0..raw.len() {
@@ -1372,6 +1498,9 @@ fn collect_operand_pair_facts(
                     continue;
                 }
                 let (text, bound) = make_diff_fact(name_a, name_b, c, is_eq);
+                if is_always_true_fact(&text) {
+                    continue;
+                }
                 let line = core
                     .prov
                     .diff_line
@@ -1523,6 +1652,9 @@ fn collect_sym_diff_facts(
                 continue;
             }
             let (text, bound) = make_diff_fact(name, &w_name, c, is_eq);
+            if is_always_true_fact(&text) {
+                continue;
+            }
             let line = core
                 .prov
                 .diff_line
@@ -1700,4 +1832,76 @@ fn fmt_place(p: &Place, ctx: &ReportCtx<'_>) -> String {
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn always_true_facts_are_detected_and_filtered() {
+        for taut in [
+            "i + 1 <= i + 1",
+            "x == x",
+            "x <= x",
+            "x >= x",
+            "i <= i + 1",
+            "i < i + 1",
+            "i - 1 < i",
+            "i - 1 <= i",
+            "1 + i == i + 1",
+            "x != x + 1",
+            "0 <= 1",
+            "3 == 3",
+        ] {
+            assert!(is_always_true_fact(taut), "expected always-true: {taut}");
+        }
+
+        for real in [
+            "i >= 0",
+            "i < items.len",
+            "i + 1 <= items.len",
+            "x == y",
+            "x != 0",
+            "i + 1 <= i",
+            "i + 1 < i",
+            "i == i + 1",
+        ] {
+            assert!(!is_always_true_fact(real), "must keep real fact: {real}");
+        }
+
+        // Filtering happens before range merging so `i + 1 >= 0` does not merge with `i + 1 <= i + 1`.
+        let out = finalize_known_facts(vec![
+            RawKnownFact {
+                fact: KnownFact {
+                    text: "i + 1 >= 0".to_string(),
+                    line: Some(3),
+                },
+                bound: FactBound::Lower {
+                    name: "i + 1".to_string(),
+                    lo: 0,
+                },
+            },
+            RawKnownFact {
+                fact: KnownFact {
+                    text: "i + 1 <= i + 1".to_string(),
+                    line: Some(4),
+                },
+                bound: FactBound::Upper {
+                    name: "i + 1".to_string(),
+                    hi: "i + 1".to_string(),
+                    inclusive: true,
+                },
+            },
+            RawKnownFact {
+                fact: KnownFact {
+                    text: "x == x".to_string(),
+                    line: Some(5),
+                },
+                bound: FactBound::Other,
+            },
+        ]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].text, "i + 1 >= 0");
+    }
 }

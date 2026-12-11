@@ -6,7 +6,7 @@ enum FindErr {
 fn find_bounded(xs: []int, target: int) -> Result[int, FindErr] {
     for i in 0..xs.len {
         if xs[i] == target {
-            return Ok(i)
+            return i
         }
     }
     return Err(FindErr.NotFound)
@@ -14,7 +14,7 @@ fn find_bounded(xs: []int, target: int) -> Result[int, FindErr] {
 
 fn fetch_or_neg(xs: []int, target: int) -> Result[int, FindErr] {
     idx := find_bounded(xs, target)?
-    return Ok(xs[idx])
+    return xs[idx]
 }
 
 fn main() {

@@ -796,6 +796,35 @@ fn print_std_os_helpers(out: &mut String, file: &CFile) {
              }\n",
         );
     }
+    if file.std_helpers.contains(&StdRuntimeHelper::OsCwd) {
+        out.push_str(
+            "\nstatic inline proto_rt_str proto_rt_os_cwd(void) {\n\
+             \x20\x20\x20\x20size_t cap = 256;\n\
+             \x20\x20\x20\x20char *tmp = (char *)malloc(cap);\n\
+             \x20\x20\x20\x20if (tmp == NULL) { proto_rt_trap(\"std/os/os.pk\", 1, 0, \"out of memory\"); }\n\
+             \x20\x20\x20\x20for (;;) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (getcwd(tmp, cap) != NULL) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t len = strlen(tmp);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20void *al = proto_rt_cur_alloc();\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char *buf = (char *)proto_rt_a_alloc(al, len + 1);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (buf == NULL) { free(tmp); proto_rt_trap(\"std/os/os.pk\", 1, 0, \"out of memory\"); }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (len > 0) { memcpy(buf, tmp, len); }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20buf[len] = '\\0';\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20free(tmp);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return (proto_rt_str){ buf, (intptr_t)len, al };\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (errno != ERANGE || cap > ((size_t)1 << 20)) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20free(tmp);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return (proto_rt_str){ \"\", 0, NULL };\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20cap *= 2;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20char *next = (char *)realloc(tmp, cap);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (next == NULL) { free(tmp); proto_rt_trap(\"std/os/os.pk\", 1, 0, \"out of memory\"); }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20tmp = next;\n\
+             \x20\x20\x20\x20}\n\
+             }\n",
+        );
+    }
     if file.std_helpers.contains(&StdRuntimeHelper::OsVar) {
         out.push_str(
             "\nstatic inline bool proto_rt_os_var_raw(proto_rt_str name, proto_rt_str *out_val) {\n\

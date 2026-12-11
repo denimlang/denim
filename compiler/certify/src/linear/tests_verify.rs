@@ -83,9 +83,15 @@ fn mk_fn(
         pkg: None,
         name: name.into(),
         owner: None,
+        type_params: Vec::new(),
+        is_generic_template: false,
+        c_name: None,
+        instantiated_from: None,
         params: (0..param_count).map(MirLocalId).collect(),
         param_modes: vec![ParamMode::Read; param_count],
+        param_enters_type_param: vec![false; param_count],
         return_type,
+        returns_type_param: false,
         has_declared_return_rule: false,
         is_std: false,
         is_test: false,
@@ -128,6 +134,7 @@ fn check_stmt(kind: CheckKind, fact: CheckFact) -> MirStmt {
         proved: true,
         certified: false,
         check_id: 0,
+        template_check_idx: None,
     }
 }
 
@@ -660,6 +667,7 @@ fn hand_check_1_loop_over_list() {
     let mut cert = LinearModuleCert {
         scc_order: vec![vec![0]],
         functions: BTreeMap::from([(0, fc)]),
+        ..LinearModuleCert::default()
     };
 
     let report = certify_linear_module(&mut mir, &cert);
@@ -897,6 +905,7 @@ fn hand_check_2_merged_bool_guarded_state() {
     let cert = LinearModuleCert {
         scc_order: vec![vec![0]],
         functions: BTreeMap::from([(0, fc)]),
+        ..LinearModuleCert::default()
     };
 
     let report = certify_linear_module(&mut mir, &cert);
@@ -1182,6 +1191,7 @@ fn hand_check_3_binary_search_midpoint_with_round() {
     let cert = LinearModuleCert {
         scc_order: vec![vec![0]],
         functions: BTreeMap::from([(0, fc)]),
+        ..LinearModuleCert::default()
     };
     let report = certify_linear_module(&mut mir, &cert);
     assert_eq!(
@@ -1211,14 +1221,18 @@ fn hand_check_4_option_summary_and_write_effect() {
         id: StructId(0),
         pkg: None,
         name: "Parser".to_string(),
+        is_generic_template: false,
+        c_name: None,
         fields: vec![
             MirField {
                 name: "pos".to_string(),
                 ty: MirType::Int(IntKind::Int),
+                enters_type_param: false,
             },
             MirField {
                 name: "toknext".to_string(),
                 ty: MirType::Int(IntKind::Int),
+                enters_type_param: false,
             },
         ],
         is_resource: false,
@@ -1383,6 +1397,7 @@ fn hand_check_4_option_summary_and_write_effect() {
                         proved: false,
                         certified: false,
                         check_id: 0,
+                        template_check_idx: None,
                     },
                     MirStmt::Call {
                         dest: Some(Place::local(MirLocalId(2), opt_int.clone())),
@@ -1706,6 +1721,7 @@ fn hand_check_4_option_summary_and_write_effect() {
     let cert = LinearModuleCert {
         scc_order: vec![vec![0], vec![1]],
         functions: BTreeMap::from([(0, callee_cert), (1, caller_cert)]),
+        ..LinearModuleCert::default()
     };
     let report = certify_linear_module(&mut mir, &cert);
     assert_eq!(
@@ -1879,6 +1895,7 @@ fn scc_unverified_summary_never_leaks_to_callers() {
     let cert = LinearModuleCert {
         scc_order: vec![vec![0, 1], vec![2]],
         functions: BTreeMap::from([(0, mk_scc_cert()), (1, mk_scc_cert()), (2, caller_cert)]),
+        ..LinearModuleCert::default()
     };
 
     // Sanity check: when both SCC members genuinely return 10, the exact same cert certifies caller.
@@ -2040,6 +2057,7 @@ fn empty_block_function_cannot_claim_live_summary() {
     let real_cert = LinearModuleCert {
         scc_order: vec![vec![0], vec![1]],
         functions: BTreeMap::from([(0, real_callee_cert), (1, caller_cert.clone())]),
+        ..LinearModuleCert::default()
     };
     let real_report = certify_linear_module(&mut real_mir, &real_cert);
     assert_eq!(real_report.certified_checks, 1);
@@ -2048,6 +2066,7 @@ fn empty_block_function_cannot_claim_live_summary() {
     let cert = LinearModuleCert {
         scc_order: vec![vec![0], vec![1]],
         functions: BTreeMap::from([(0, callee_cert), (1, caller_cert)]),
+        ..LinearModuleCert::default()
     };
 
     let report = certify_linear_module(&mut mir, &cert);
@@ -2150,6 +2169,7 @@ fn empty_block_function_cannot_claim_dead_summary() {
     let diverging_cert = LinearModuleCert {
         scc_order: vec![vec![0], vec![1]],
         functions: BTreeMap::from([(0, diverging_callee_cert), (1, caller_cert.clone())]),
+        ..LinearModuleCert::default()
     };
     let diverging_report = certify_linear_module(&mut diverging_mir, &diverging_cert);
     assert_eq!(diverging_report.certified_checks, 1);
@@ -2158,6 +2178,7 @@ fn empty_block_function_cannot_claim_dead_summary() {
     let cert = LinearModuleCert {
         scc_order: vec![vec![0], vec![1]],
         functions: BTreeMap::from([(0, callee_cert), (1, caller_cert)]),
+        ..LinearModuleCert::default()
     };
 
     let report = certify_linear_module(&mut mir, &cert);
@@ -2288,6 +2309,7 @@ fn build_chain_module(n: usize) -> (MirModule, LinearModuleCert) {
         LinearModuleCert {
             scc_order,
             functions,
+            ..LinearModuleCert::default()
         },
     )
 }
@@ -2403,6 +2425,7 @@ fn build_scc_ring_module(n: usize) -> (MirModule, LinearModuleCert) {
         LinearModuleCert {
             scc_order: vec![group],
             functions,
+            ..LinearModuleCert::default()
         },
     )
 }
@@ -2580,6 +2603,7 @@ fn scalar_mut_summary_promises_nothing_leaves_caller_with_no_fact() {
     let ro_cert = LinearModuleCert {
         scc_order: vec![vec![0], vec![1]],
         functions: BTreeMap::from([(0, ro_callee_cert), (1, caller_cert.clone())]),
+        ..LinearModuleCert::default()
     };
     let ro_report = certify_linear_module(&mut ro_mir, &ro_cert);
     assert_eq!(ro_report.certified_checks, 1);
@@ -2588,6 +2612,7 @@ fn scalar_mut_summary_promises_nothing_leaves_caller_with_no_fact() {
     let cert = LinearModuleCert {
         scc_order: vec![vec![0], vec![1]],
         functions: BTreeMap::from([(0, callee_cert), (1, caller_cert)]),
+        ..LinearModuleCert::default()
     };
 
     let report = certify_linear_module(&mut mir, &cert);

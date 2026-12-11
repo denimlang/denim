@@ -1,7 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use proto_mir::{AssertOrigin, CheckFact, MirFn, MirModule, MirStmt, Terminator};
-use proto_sema::FnId;
+use proto_mir::{
+    AssertOrigin, CheckFact, MirFn, MirModule, MirStmt, TemplateCheckKey, Terminator,
+    collect_template_check_keys, int_bound_type_params, int_kind_specializations,
+    specialize_fn_for_int_kinds,
+};
+use proto_sema::{FnId, IntKind, TypeParamId};
 
 use super::facts::{FactBank, StateFact, StateNe};
 use super::goals::{CheckCert, verify_check_cert};
@@ -68,10 +72,13 @@ pub struct LinearFnCert {
     pub summary: Option<LinearSummary>,
 }
 
+pub type IntSpecCerts = Vec<(Vec<(TypeParamId, IntKind)>, LinearFnCert)>;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinearModuleCert {
     pub scc_order: Vec<Vec<usize>>,
     pub functions: BTreeMap<usize, LinearFnCert>,
+    pub int_specializations: BTreeMap<usize, IntSpecCerts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +137,7 @@ pub fn certify_linear_module(mir: &mut MirModule, cert: &LinearModuleCert) -> Li
             &mut report,
         );
     }
+    propagate_template_certs(&mut fns);
     mir.functions = fns;
     report
 }
@@ -161,7 +169,10 @@ fn certify_group(
     let mut verdicts: Vec<(usize, FnVerdict)> = Vec::with_capacity(members.len());
     let mut all_summaries_ok = !group_sums.is_empty();
     for &fn_idx in members {
-        let verdict = verify_fn(mir, &fns[fn_idx], cert.functions.get(&fn_idx), &lookup);
+        if fns[fn_idx].instantiated_from.is_some() {
+            continue;
+        }
+        let verdict = verify_member_fn(mir, &fns[fn_idx], fn_idx, cert, &lookup);
         if !verdict.summary_ok {
             all_summaries_ok = false;
         }
@@ -176,7 +187,10 @@ fn certify_group(
         };
         verdicts.clear();
         for &fn_idx in members {
-            let verdict = verify_fn(mir, &fns[fn_idx], cert.functions.get(&fn_idx), &fallback);
+            if fns[fn_idx].instantiated_from.is_some() {
+                continue;
+            }
+            let verdict = verify_member_fn(mir, &fns[fn_idx], fn_idx, cert, &fallback);
             verdicts.push((fn_idx, verdict));
         }
     } else if all_summaries_ok {
@@ -187,6 +201,116 @@ fn certify_group(
 
     for (fn_idx, verdict) in verdicts {
         apply_verdict(mir, &mut fns[fn_idx], &verdict, report);
+    }
+}
+
+fn verify_member_fn(
+    mir: &MirModule,
+    func: &MirFn,
+    fn_idx: usize,
+    cert: &LinearModuleCert,
+    sums: &SummaryLookup<'_>,
+) -> FnVerdict {
+    if func.is_generic_template {
+        let int_params = int_bound_type_params(func);
+        if !int_params.is_empty() {
+            return verify_int_template_fn(
+                mir,
+                func,
+                &int_params,
+                cert.int_specializations.get(&fn_idx),
+                sums,
+            );
+        }
+    }
+    verify_fn(mir, func, cert.functions.get(&fn_idx), sums)
+}
+
+fn verify_int_template_fn(
+    mir: &MirModule,
+    func: &MirFn,
+    int_params: &[(TypeParamId, String)],
+    specs: Option<&IntSpecCerts>,
+    sums: &SummaryLookup<'_>,
+) -> FnVerdict {
+    let expected = int_kind_specializations(int_params);
+    let Some(spec_certs) = specs else {
+        return FnVerdict {
+            ok_checks: BTreeSet::new(),
+            failure: Some("missing Int specialization certificates".to_string()),
+            summary_ok: false,
+        };
+    };
+    let mut intersected: Option<BTreeSet<(usize, usize)>> = None;
+    let mut failure: Option<String> = None;
+    for mapping in &expected {
+        let Some((_, fc)) = spec_certs.iter().find(|(m, _)| m == mapping) else {
+            return FnVerdict {
+                ok_checks: BTreeSet::new(),
+                failure: Some("incomplete Int specialization certificates".to_string()),
+                summary_ok: false,
+            };
+        };
+        let spec_fn = specialize_fn_for_int_kinds(func, mapping);
+        let verdict = verify_fn(mir, &spec_fn, Some(fc), sums);
+        if verdict.failure.is_some() && failure.is_none() {
+            failure = verdict.failure;
+        }
+        intersected = Some(match intersected {
+            None => verdict.ok_checks,
+            Some(prev) => prev.intersection(&verdict.ok_checks).copied().collect(),
+        });
+    }
+    FnVerdict {
+        ok_checks: intersected.unwrap_or_default(),
+        failure,
+        summary_ok: false,
+    }
+}
+
+fn propagate_template_certs(fns: &mut [MirFn]) {
+    let mut verified_by_template: HashMap<usize, HashSet<TemplateCheckKey>> = HashMap::new();
+    for tpl in fns.iter().filter(|f| f.is_generic_template) {
+        let mut keys = HashSet::new();
+        for (bi, si, key) in collect_template_check_keys(tpl) {
+            if matches!(
+                tpl.blocks[bi].stmts[si],
+                MirStmt::Check {
+                    certified: true,
+                    ..
+                }
+            ) {
+                keys.insert(key);
+            }
+        }
+        verified_by_template.insert(tpl.id.0, keys);
+    }
+
+    for copy in fns.iter_mut() {
+        let Some(inst) = &copy.instantiated_from else {
+            continue;
+        };
+        for bb in &mut copy.blocks {
+            for stmt in &mut bb.stmts {
+                if let MirStmt::Check { certified, .. } = stmt {
+                    *certified = false;
+                }
+            }
+        }
+        let Some(verified) = verified_by_template.get(&inst.template_fn.0) else {
+            continue;
+        };
+        let keys = collect_template_check_keys(copy);
+        for (bi, si, key) in keys {
+            if verified.contains(&key)
+                && let MirStmt::Check {
+                    proved, certified, ..
+                } = &mut copy.blocks[bi].stmts[si]
+            {
+                *proved = true;
+                *certified = true;
+            }
+        }
     }
 }
 
@@ -465,6 +589,18 @@ pub fn corrupt_first_linear_fact(cert: &mut LinearModuleCert) -> bool {
             {
                 first.body.rhs = first.body.rhs.saturating_sub(999_999);
                 return true;
+            }
+        }
+    }
+    for specs in cert.int_specializations.values_mut() {
+        for (_, fc) in specs {
+            for blk in &mut fc.blocks {
+                if let LinearBlockCert::Live(facts) = blk
+                    && let Some(first) = facts.first_mut()
+                {
+                    first.body.rhs = first.body.rhs.saturating_sub(999_999);
+                    return true;
+                }
             }
         }
     }

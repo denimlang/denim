@@ -83,14 +83,12 @@ fn add_u64_to_int(base: int, delta: u64) -> int {
         }
     }
     if c2 > 0 {
-        switch step30.checked_mul(step30) {
-            case Some(step60):
-                for k in 0..16 {
-                    if k < c2 {
-                        res = res.sat_add(step60)
-                    }
+        if step60 := step30.checked_mul(step30) {
+            for k in 0..16 {
+                if k < c2 {
+                    res = res.sat_add(step60)
                 }
-            case None:
+            }
         }
     }
     return res

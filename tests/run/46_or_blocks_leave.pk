@@ -9,7 +9,7 @@ enum OuterErr {
 
 fn maybe(flag: bool) -> Option[int] {
     if flag {
-        return Some(7)
+        return 7
     }
     return None
 }
@@ -18,7 +18,7 @@ fn parse_pos(x: int) -> Result[int, InnerErr] {
     if x <= 0 {
         return Err(InnerErr.Bad(x))
     }
-    return Ok(x * 10)
+    return (x * 10)
 }
 
 fn convert_err(x: int) -> Result[int, OuterErr] {
@@ -28,7 +28,7 @@ fn convert_err(x: int) -> Result[int, OuterErr] {
                 return Err(OuterErr.Wrapped(n - 100))
         }
     }
-    return Ok(v)
+    return v
 }
 
 fn early_opt(flag: bool) -> int {

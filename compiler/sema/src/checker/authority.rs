@@ -153,6 +153,9 @@ impl<'a> Checker<'a> {
 
         // Accumulate inferred caps and `pub fn` allocation status per package.
         for f in hir_fns {
+            if f.is_generic_template || f.instantiated_from.is_some() {
+                continue;
+            }
             let Some(ref pfx) = f.pkg else {
                 continue;
             };
@@ -179,6 +182,9 @@ impl<'a> Checker<'a> {
             BTreeMap::new();
         let mut pkg_meta: HashMap<String, &PackageInput> = HashMap::new();
         for f in hir_fns {
+            if f.is_generic_template || f.instantiated_from.is_some() {
+                continue;
+            }
             let Some(ref pfx) = f.pkg else {
                 continue;
             };
@@ -288,7 +294,7 @@ fn collect_fn_missing_caps(
         let callee_id = match &expr.kind {
             HirExprKind::Call { callee, .. } | HirExprKind::FnRef(callee) => Some(*callee),
             HirExprKind::MethodCall {
-                method: HirMethod::User(fid),
+                method: HirMethod::User(fid) | HirMethod::ConceptDispatched(fid),
                 ..
             } => Some(*fid),
             _ => None,
@@ -355,7 +361,7 @@ fn infer_fn_caps(hir_fns: &[HirFn]) -> HashMap<FnId, InferredCaps> {
             }
             HirExprKind::Call { callee, .. } | HirExprKind::FnRef(callee) => callees.push(*callee),
             HirExprKind::MethodCall {
-                method: HirMethod::User(fid),
+                method: HirMethod::User(fid) | HirMethod::ConceptDispatched(fid),
                 ..
             } => callees.push(*fid),
             _ => {}
@@ -395,7 +401,7 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
             c.fs_write = true;
         }
         StdIntrinsic::ProcRun | StdIntrinsic::OsExit => c.proc = true,
-        StdIntrinsic::OsVar | StdIntrinsic::OsVars => c.vars = true,
+        StdIntrinsic::OsCwd | StdIntrinsic::OsVar | StdIntrinsic::OsVars => c.vars = true,
         StdIntrinsic::IoStdout
         | StdIntrinsic::IoStderr
         | StdIntrinsic::IoStdin
@@ -421,13 +427,32 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
         | StdIntrinsic::MemLimitUsed
         | StdIntrinsic::BytesToStr
         | StdIntrinsic::ListCap
+        | StdIntrinsic::FmtWriterWriteStr
+        | StdIntrinsic::FmtWriterWriteBytes
+        | StdIntrinsic::FmtWriterWriteByte
         | StdIntrinsic::BytesIntoStr
         | StdIntrinsic::IntSatAdd
         | StdIntrinsic::IntSatSub
         | StdIntrinsic::IntSatMul
         | StdIntrinsic::IntCheckedAdd
         | StdIntrinsic::IntCheckedSub
-        | StdIntrinsic::IntCheckedMul => {}
+        | StdIntrinsic::IntCheckedMul
+        | StdIntrinsic::FloatSqrt
+        | StdIntrinsic::FloatAbs
+        | StdIntrinsic::FloatFloor
+        | StdIntrinsic::FloatCeil
+        | StdIntrinsic::FloatTrunc
+        | StdIntrinsic::FloatRound
+        | StdIntrinsic::FloatIsNan
+        | StdIntrinsic::FloatIsFinite
+        | StdIntrinsic::FloatToBits
+        | StdIntrinsic::FloatFromBits
+        | StdIntrinsic::FloatCheckedInt
+        | StdIntrinsic::IntToFloat
+        | StdIntrinsic::FloatToFloat
+        | StdIntrinsic::FloatInIntRange
+        | StdIntrinsic::FloatToInt
+        | StdIntrinsic::ParseF64 => {}
     }
     c
 }

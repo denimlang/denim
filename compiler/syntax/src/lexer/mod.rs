@@ -315,16 +315,18 @@ impl<'a> Lexer<'a> {
                 }
             }
             b'.' => {
-                let kind = if self.eat_byte(b'.') {
-                    if self.eat_byte(b'=') {
+                if self.eat_byte(b'.') {
+                    let kind = if self.eat_byte(b'=') {
                         TokenKind::DotDotEq
                     } else {
                         TokenKind::DotDot
-                    }
+                    };
+                    self.push(kind, start);
+                } else if self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                    self.lex_leading_dot_float(start);
                 } else {
-                    TokenKind::Dot
-                };
-                self.push(kind, start);
+                    self.push(TokenKind::Dot, start);
+                }
             }
             _ => return false,
         }

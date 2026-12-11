@@ -101,6 +101,16 @@ fn collect_item_edits(source: &str, item: &Item, edits: &mut Vec<Edit>) {
         }
         Item::Type(t) => collect_type_edits(source, &t.ty, edits),
         Item::Test(t) => collect_block_edits(source, &t.body, edits),
+        Item::Concept(c) => {
+            for m in &c.methods {
+                for p in &m.params {
+                    collect_type_edits(source, &p.ty, edits);
+                }
+                if let Some(ret) = &m.return_type {
+                    collect_type_edits(source, ret, edits);
+                }
+            }
+        }
     }
 }
 
@@ -125,7 +135,12 @@ fn collect_fn_edits(source: &str, f: &FnDecl, edits: &mut Vec<Edit>) {
 
 fn collect_type_edits(source: &str, ty: &TypeExpr, edits: &mut Vec<Edit>) {
     match &ty.kind {
-        TypeKind::Named(_) | TypeKind::Qualified(_) => {}
+        TypeKind::Named(_) => {}
+        TypeKind::Qualified(q) => {
+            for arg in &q.args {
+                collect_type_edits(source, arg, edits);
+            }
+        }
         TypeKind::Generic(g) => {
             for arg in &g.args {
                 collect_type_edits(source, arg, edits);
@@ -191,6 +206,7 @@ fn collect_stmt_edits(source: &str, stmt: &Stmt, edits: &mut Vec<Edit>) {
                 crate::ast::ForKind::Infinite => {}
                 crate::ast::ForKind::While(cond) => collect_expr_edits(source, cond, edits),
                 crate::ast::ForKind::ForIn { iter, .. } => collect_expr_edits(source, iter, edits),
+                crate::ast::ForKind::ForOpt { expr, .. } => collect_expr_edits(source, expr, edits),
             }
             collect_block_edits(source, &for_stmt.body, edits);
         }
@@ -223,19 +239,12 @@ fn collect_stmt_edits(source: &str, stmt: &Stmt, edits: &mut Vec<Edit>) {
 fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
     match &expr.kind {
         ExprKind::IntLit(_)
+        | ExprKind::FloatLit(_)
         | ExprKind::BoolLit(_)
         | ExprKind::StringLit(_)
         | ExprKind::Ident(_)
         | ExprKind::SelfExpr => {}
-        ExprKind::StringInterp(parts) => {
-            for part in parts {
-                if let StringPart::Expr { expr: e, .. } | StringPart::DebugExpr { expr: e, .. } =
-                    part
-                {
-                    collect_expr_edits(source, e, edits);
-                }
-            }
-        }
+        ExprKind::StringInterp(parts) => collect_interp_edits(source, parts, edits),
         ExprKind::Unary { expr: inner, .. }
         | ExprKind::Group(inner)
         | ExprKind::Try(inner)
@@ -301,6 +310,7 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
             }
             collect_call_arg_edits(source, &gc.args, expr.span.end, edits);
         }
+        ExprKind::GenericTypeRef(ty) => collect_type_edits(source, ty, edits),
         ExprKind::If(ie) => {
             for br in &ie.branches {
                 collect_expr_edits(source, &br.cond, edits);
@@ -318,6 +328,14 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
                 OrFallback::Default(def) => collect_expr_edits(source, def, edits),
                 OrFallback::Block { body, .. } => collect_block_edits(source, body, edits),
             }
+        }
+    }
+}
+
+fn collect_interp_edits(source: &str, parts: &[StringPart], edits: &mut Vec<Edit>) {
+    for part in parts {
+        if let StringPart::Expr { expr: e, .. } | StringPart::DebugExpr { expr: e, .. } = part {
+            collect_expr_edits(source, e, edits);
         }
     }
 }

@@ -22,6 +22,35 @@ impl FnBuilder<'_, '_> {
             self.current_line = self.line_index.line_of(br.cond.span.start);
             let then_bb = self.new_block();
             let next_bb = self.new_block();
+            if let Some(bind_lid) = br.binding {
+                let Some((src_place, src_temp)) =
+                    self.lower_opt_bind_branch(&br.cond, then_bb, next_bb, hir_fn)
+                else {
+                    break;
+                };
+                let pre_branch_dirty = self.dirty_structs.clone();
+                self.switch_to(then_bb);
+                self.dirty_structs = pre_branch_dirty.clone();
+                self.defer_scopes.push(DeferScope {
+                    cleanups: Vec::new(),
+                    depth: self.current_scope_depth() + 1,
+                });
+                self.bind_opt_payload_in_scope(bind_lid, &src_place, src_temp, &br.cond, hir_fn);
+                self.current_line = self.line_index.line_of(br.value.span.start);
+                self.lower_expr_into(&br.value, dest.clone(), hir_fn);
+                self.pop_and_run_scope(hir_fn);
+                if !self.terminated {
+                    any_reaches_join = true;
+                    Self::merge_dirty_structs(&mut joined_dirty, &self.dirty_structs);
+                    self.terminate(Terminator::Goto(join_bb));
+                }
+                self.switch_to(next_bb);
+                self.dirty_structs = pre_branch_dirty;
+                if let Some(tid) = src_temp {
+                    self.emit(crate::ir::MirStmt::LiveEnd { local: tid });
+                }
+                continue;
+            }
             let out = self.lower_cond_branch(&br.cond, then_bb, next_bb, hir_fn);
 
             if out.reaches_true {

@@ -5,14 +5,15 @@ use proto_syntax::ast::{BinaryOp, Expr, ExprKind};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, contains_fn_or_sync_type};
-use crate::types::{IntKind, Type};
+use crate::types::{FloatKind, IntKind, Type};
 
 use super::Checker;
 use super::context::FnContext;
 use super::expr::{
-    choose_literal_target, hir_error, is_untyped_int_expr, literal_fits_kind,
-    needs_expected_type_hint, wrap_widen,
+    choose_literal_target, hir_error, is_untyped_float_expr, is_untyped_int_expr,
+    literal_fits_kind, needs_expected_type_hint, wrap_widen,
 };
+use super::lift::peel_lift_target;
 
 impl<'a> Checker<'a> {
     pub(super) fn check_binary_expr(
@@ -24,6 +25,7 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
+        let expected = expected.map(peel_lift_target);
         match op {
             BinaryOp::And | BinaryOp::Or => self.check_logical_binary(op, lhs, rhs, span, ctx),
             BinaryOp::Shl | BinaryOp::Shr => {
@@ -38,22 +40,94 @@ impl<'a> Checker<'a> {
             | BinaryOp::BitOr
             | BinaryOp::BitXor => self.check_arith_binary(op, lhs, rhs, span, expected, ctx),
             BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
-                let (h_lhs, h_rhs, res_ty) =
-                    self.check_int_pair_with_expected(lhs, rhs, None, op.as_str(), Some(op), ctx);
-                if res_ty.is_error() {
+                self.check_ordered_binary(op, lhs, rhs, span, ctx)
+            }
+            BinaryOp::Eq | BinaryOp::NotEq => self.check_equality_binary(op, lhs, rhs, span, ctx),
+        }
+    }
+
+    fn check_ordered_binary(
+        &mut self,
+        op: BinaryOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let probe_lhs = self.check_expr(lhs, None, ctx);
+        if probe_lhs.ty.is_error() {
+            let _ = self.check_expr(rhs, None, ctx);
+            return hir_error(span);
+        }
+        if *self.peel_distinct(&probe_lhs.ty) == Type::String {
+            let expected_rhs = probe_lhs.ty.clone();
+            let h_rhs = self.check_expr(rhs, Some(&expected_rhs), ctx);
+            if h_rhs.ty.is_error() {
+                return hir_error(span);
+            }
+            if h_rhs.ty != expected_rhs {
+                self.report_cannot_compare(&probe_lhs.ty, &h_rhs.ty, rhs.span, span);
+                return hir_error(span);
+            }
+            return HirExpr {
+                kind: HirExprKind::Binary {
+                    op,
+                    lhs: Box::new(probe_lhs),
+                    rhs: Box::new(h_rhs),
+                },
+                ty: Type::Bool,
+                span,
+            };
+        }
+        if let Type::TypeParam { id, name, .. } = probe_lhs.ty.peel_alias().clone() {
+            if matches!(
+                self.type_param_bound(id),
+                Some(crate::types::ConceptBound::Ordered | crate::types::ConceptBound::Int)
+            ) {
+                let h_rhs = self.check_expr(rhs, Some(&probe_lhs.ty), ctx);
+                if h_rhs.ty.is_error() {
                     return hir_error(span);
                 }
-                HirExpr {
+                if h_rhs.ty != probe_lhs.ty {
+                    self.report_cannot_compare(&probe_lhs.ty, &h_rhs.ty, rhs.span, span);
+                    return hir_error(span);
+                }
+                return HirExpr {
                     kind: HirExprKind::Binary {
                         op,
-                        lhs: Box::new(h_lhs),
+                        lhs: Box::new(probe_lhs),
                         rhs: Box::new(h_rhs),
                     },
                     ty: Type::Bool,
                     span,
-                }
+                };
             }
-            BinaryOp::Eq | BinaryOp::NotEq => self.check_equality_binary(op, lhs, rhs, span, ctx),
+            let _ = self.check_expr(rhs, None, ctx);
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "cannot compare type parameter `{name}` with `{}`",
+                        op.as_str()
+                    ),
+                    span,
+                )
+                .with_fix(format!("add bound `[{name}: Ordered]`")),
+            );
+            return hir_error(span);
+        }
+        let (h_lhs, h_rhs, res_ty) =
+            self.check_num_pair_with_expected(lhs, rhs, None, op.as_str(), Some(op), true, ctx);
+        if res_ty.is_error() {
+            return hir_error(span);
+        }
+        HirExpr {
+            kind: HirExprKind::Binary {
+                op,
+                lhs: Box::new(h_lhs),
+                rhs: Box::new(h_rhs),
+            },
+            ty: Type::Bool,
+            span,
         }
     }
 
@@ -120,6 +194,37 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_int_param_shift(
+        &mut self,
+        op: BinaryOp,
+        h_lhs: HirExpr,
+        h_rhs: HirExpr,
+        rhs_span: Span,
+        span: Span,
+    ) -> HirExpr {
+        if self.underlying_int_kind(&h_rhs.ty).is_none() && h_rhs.ty != h_lhs.ty {
+            let found = self.type_name(&h_rhs.ty);
+            self.errors.push(SemaError::new(
+                format!(
+                    "`{}` shift count expects an integer, got `{found}`",
+                    op.as_str()
+                ),
+                rhs_span,
+            ));
+            return hir_error(span);
+        }
+        let res_ty = h_lhs.ty.clone();
+        HirExpr {
+            kind: HirExprKind::Binary {
+                op,
+                lhs: Box::new(h_lhs),
+                rhs: Box::new(h_rhs),
+            },
+            ty: res_ty,
+            span,
+        }
+    }
+
     fn check_shift_binary(
         &mut self,
         op: BinaryOp,
@@ -130,12 +235,20 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         let hint = expected.and_then(Type::as_int);
-        let lhs_exp = expected.filter(|t| self.underlying_int_kind(t).is_some());
+        let lhs_exp = expected.filter(|t| {
+            self.underlying_int_kind(t).is_some()
+                || matches!(t.peel_alias(), Type::TypeParam { id, .. } if self.type_param_bound(*id) == Some(crate::types::ConceptBound::Int))
+        });
         let mut h_lhs = self.check_expr(lhs, lhs_exp, ctx);
         let h_rhs = self.check_expr(rhs, None, ctx);
 
         if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
             return hir_error(span);
+        }
+        if let Type::TypeParam { id, .. } = h_lhs.ty.peel_alias()
+            && self.type_param_bound(*id) == Some(crate::types::ConceptBound::Int)
+        {
+            return self.check_int_param_shift(op, h_lhs, h_rhs, rhs.span, span);
         }
         if self.check_trailing_op_void_or_never(op, lhs, rhs, &h_rhs.ty) {
             return hir_error(span);
@@ -222,10 +335,43 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        let (h_lhs, h_rhs, res_ty) =
-            self.check_int_pair_with_expected(lhs, rhs, expected, op.as_str(), Some(op), ctx);
+        let allow_float = matches!(
+            op,
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem
+        );
+        if let Some(tp_res) = self.try_check_int_type_param_arith(op, lhs, rhs, span, expected, ctx)
+        {
+            return tp_res;
+        }
+        let (h_lhs, h_rhs, res_ty) = self.check_num_pair_with_expected(
+            lhs,
+            rhs,
+            expected,
+            op.as_str(),
+            Some(op),
+            allow_float,
+            ctx,
+        );
         if res_ty.is_error() {
             return hir_error(span);
+        }
+        if self.peel_distinct(&res_ty).is_float() {
+            if op == BinaryOp::Rem {
+                self.errors.push(
+                    SemaError::new("modulo `%` is not supported on floats", span)
+                        .with_fix("compute `a - (a / b).trunc() * b` instead"),
+                );
+                return hir_error(span);
+            }
+            return HirExpr {
+                kind: HirExprKind::Binary {
+                    op,
+                    lhs: Box::new(h_lhs),
+                    rhs: Box::new(h_rhs),
+                },
+                ty: res_ty,
+                span,
+            };
         }
 
         if matches!(op, BinaryOp::Div | BinaryOp::Rem) && self.eval_hir_const_int(&h_rhs) == Some(0)
@@ -316,6 +462,26 @@ impl<'a> Checker<'a> {
             };
         }
 
+        if matches!(h_lhs.ty.peel_alias(), Type::Option(_))
+            && h_lhs.ty == h_rhs.ty
+            && (matches!(h_lhs.kind, HirExprKind::OptionNone)
+                || matches!(h_rhs.kind, HirExprKind::OptionNone))
+        {
+            return HirExpr {
+                kind: HirExprKind::Binary {
+                    op,
+                    lhs: Box::new(h_lhs),
+                    rhs: Box::new(h_rhs),
+                },
+                ty: Type::Bool,
+                span,
+            };
+        }
+
+        if let Some(opt_eq) = self.try_check_option_value_eq(op, &mut h_lhs, &mut h_rhs, span) {
+            return opt_eq;
+        }
+
         if let (Some(lk), Some(rk)) = (h_lhs.ty.as_int(), h_rhs.ty.as_int()) {
             if let Some(common) = IntKind::common_widened(lk, rk) {
                 if lk != common {
@@ -384,6 +550,26 @@ impl<'a> Checker<'a> {
 
     fn check_type_comparable(&mut self, ty: &Type, span: Span) -> bool {
         let repr = self.peel_distinct(ty);
+        if let Type::TypeParam { id, name, .. } = repr {
+            if matches!(
+                self.type_param_bound(*id),
+                Some(
+                    crate::types::ConceptBound::Key
+                        | crate::types::ConceptBound::Ordered
+                        | crate::types::ConceptBound::Int
+                )
+            ) {
+                return true;
+            }
+            self.errors.push(
+                SemaError::new(
+                    format!("cannot compare type parameter `{name}` with `==` or `!=`"),
+                    span,
+                )
+                .with_fix(format!("add bound `[{name}: Key]`")),
+            );
+            return false;
+        }
         if repr.is_capability() || *repr == Type::Void {
             let lt = self.type_name(ty);
             self.errors.push(SemaError::new(
@@ -416,15 +602,119 @@ impl<'a> Checker<'a> {
         let lt = self.type_name(lhs_ty);
         let rt = self.type_name(rhs_ty);
         let mut err = SemaError::new(format!("cannot compare `{lt}` and `{rt}`"), span);
-        if (self.distinct_id_of(lhs_ty).is_some() || self.distinct_id_of(rhs_ty).is_some())
-            && (self.peel_distinct(lhs_ty) == self.peel_distinct(rhs_ty)
-                || (self.underlying_int_kind(lhs_ty).is_some()
-                    && self.underlying_int_kind(rhs_ty).is_some()))
+        let is_num_mix = (self.underlying_int_kind(lhs_ty).is_some()
+            || self.peel_distinct(lhs_ty).is_float())
+            && (self.underlying_int_kind(rhs_ty).is_some()
+                || self.peel_distinct(rhs_ty).is_float());
+        if is_num_mix
+            || ((self.distinct_id_of(lhs_ty).is_some() || self.distinct_id_of(rhs_ty).is_some())
+                && self.peel_distinct(lhs_ty) == self.peel_distinct(rhs_ty))
         {
             let rhs_text = self.slice(rhs_span);
             err = err.with_fix(format!("convert one side first, e.g. `{lt}({rhs_text})`"));
         }
         self.errors.push(err);
+    }
+
+    fn try_check_option_value_eq(
+        &mut self,
+        op: BinaryOp,
+        h_lhs: &mut HirExpr,
+        h_rhs: &mut HirExpr,
+        span: Span,
+    ) -> Option<HirExpr> {
+        if h_lhs.ty == h_rhs.ty {
+            return None;
+        }
+        let (opt_inner, val_is_rhs) = match (h_lhs.ty.peel_alias(), h_rhs.ty.peel_alias()) {
+            (Type::Option(inner), _) => (inner.as_ref().clone(), true),
+            (_, Type::Option(inner)) => (inner.as_ref().clone(), false),
+            _ => return None,
+        };
+        let val = if val_is_rhs { &mut *h_rhs } else { &mut *h_lhs };
+        let compatible = if opt_inner == val.ty {
+            true
+        } else if let (Some(ok), Some(vk)) = (opt_inner.as_int(), val.ty.as_int()) {
+            IntKind::common_widened(ok, vk).is_some()
+        } else if matches!(
+            (opt_inner.peel_alias(), val.ty.peel_alias()),
+            (Type::View(ve), Type::Array { elem: ae, .. }) if ve == ae
+        ) {
+            let vspan = val.span;
+            let orig = std::mem::replace(val, hir_error(vspan));
+            *val = HirExpr {
+                kind: HirExprKind::ArrayToView(Box::new(orig)),
+                ty: opt_inner.clone(),
+                span: vspan,
+            };
+            true
+        } else if matches!(
+            (opt_inner.peel_alias(), val.ty.peel_alias()),
+            (Type::View(ve), Type::List(ae)) if ve == ae
+        ) || (matches!(
+            opt_inner.peel_alias(),
+            Type::View(ve) if **ve == Type::Int(IntKind::U8)
+        ) && val.ty == Type::String)
+        {
+            let vspan = val.span;
+            let orig = std::mem::replace(val, hir_error(vspan));
+            *val = HirExpr {
+                kind: HirExprKind::ListToView(Box::new(orig)),
+                ty: opt_inner.clone(),
+                span: vspan,
+            };
+            true
+        } else {
+            false
+        };
+        if !compatible {
+            return None;
+        }
+        if !self.check_type_comparable(&opt_inner, span) {
+            return Some(hir_error(span));
+        }
+        let lhs_e = std::mem::replace(h_lhs, hir_error(span));
+        let rhs_e = std::mem::replace(h_rhs, hir_error(span));
+        Some(HirExpr {
+            kind: HirExprKind::Binary {
+                op,
+                lhs: Box::new(lhs_e),
+                rhs: Box::new(rhs_e),
+            },
+            ty: Type::Bool,
+            span,
+        })
+    }
+
+    fn equality_hint_for_other(&self, expr: &Expr, other_ty: &Type) -> Option<Type> {
+        if needs_expected_type_hint(expr) {
+            return Some(other_ty.clone());
+        }
+        let target = match other_ty.peel_alias() {
+            Type::Option(inner) => inner.as_ref(),
+            _ => other_ty,
+        };
+        if is_untyped_float_expr(expr) && self.peel_distinct(target).is_float() {
+            return Some(target.clone());
+        }
+        if let Some(did) = self.distinct_id_of(target)
+            && self.distinct_defs[did.0].repr_ty.as_int().is_some()
+            && is_untyped_int_expr(expr)
+        {
+            return Some(Type::Distinct(did));
+        }
+        if let Some(k) = target.as_int()
+            && is_untyped_int_expr(expr)
+            && literal_fits_kind(expr, k)
+        {
+            return Some(Type::Int(k));
+        }
+        if matches!(expr.kind, ExprKind::ArrayLit(_))
+            && matches!(target.peel_alias(), Type::View(_))
+        {
+            return Some(target.clone());
+        }
+        None
     }
 
     fn check_equality_operands(
@@ -435,50 +725,22 @@ impl<'a> Checker<'a> {
     ) -> (HirExpr, HirExpr) {
         let lhs_arr = matches!(lhs.kind, ExprKind::ArrayLit(_));
         let rhs_arr = matches!(rhs.kind, ExprKind::ArrayLit(_));
-        let lhs_needs_hint = is_untyped_int_expr(lhs) || needs_expected_type_hint(lhs) || lhs_arr;
-        let rhs_needs_hint = is_untyped_int_expr(rhs) || needs_expected_type_hint(rhs) || rhs_arr;
+        let lhs_flt = is_untyped_float_expr(lhs);
+        let rhs_flt = is_untyped_float_expr(rhs);
+        let lhs_needs_hint =
+            is_untyped_int_expr(lhs) || lhs_flt || needs_expected_type_hint(lhs) || lhs_arr;
+        let rhs_needs_hint =
+            is_untyped_int_expr(rhs) || rhs_flt || needs_expected_type_hint(rhs) || rhs_arr;
 
         if lhs_needs_hint && !rhs_needs_hint {
             let r = self.check_expr(rhs, None, ctx);
-            let l = if let Some(did) = self.distinct_id_of(&r.ty)
-                && self.distinct_defs[did.0].repr_ty.as_int().is_some()
-                && is_untyped_int_expr(lhs)
-            {
-                self.check_expr(lhs, Some(&Type::Distinct(did)), ctx)
-            } else if let Some(k) = r.ty.as_int() {
-                if literal_fits_kind(lhs, k) {
-                    self.check_expr(lhs, Some(&Type::Int(k)), ctx)
-                } else {
-                    self.check_expr(lhs, None, ctx)
-                }
-            } else if needs_expected_type_hint(lhs)
-                || (lhs_arr && matches!(r.ty.peel_alias(), Type::View(_)))
-            {
-                self.check_expr(lhs, Some(&r.ty), ctx)
-            } else {
-                self.check_expr(lhs, None, ctx)
-            };
+            let hint = self.equality_hint_for_other(lhs, &r.ty);
+            let l = self.check_expr(lhs, hint.as_ref(), ctx);
             (l, r)
         } else if rhs_needs_hint && !lhs_needs_hint {
             let l = self.check_expr(lhs, None, ctx);
-            let r = if let Some(did) = self.distinct_id_of(&l.ty)
-                && self.distinct_defs[did.0].repr_ty.as_int().is_some()
-                && is_untyped_int_expr(rhs)
-            {
-                self.check_expr(rhs, Some(&Type::Distinct(did)), ctx)
-            } else if let Some(k) = l.ty.as_int() {
-                if literal_fits_kind(rhs, k) {
-                    self.check_expr(rhs, Some(&Type::Int(k)), ctx)
-                } else {
-                    self.check_expr(rhs, None, ctx)
-                }
-            } else if needs_expected_type_hint(rhs)
-                || (rhs_arr && matches!(l.ty.peel_alias(), Type::View(_)))
-            {
-                self.check_expr(rhs, Some(&l.ty), ctx)
-            } else {
-                self.check_expr(rhs, None, ctx)
-            };
+            let hint = self.equality_hint_for_other(rhs, &l.ty);
+            let r = self.check_expr(rhs, hint.as_ref(), ctx);
             (l, r)
         } else {
             (
@@ -546,18 +808,24 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_int_pair_with_expected(
+    #[allow(clippy::too_many_arguments)]
+    fn check_num_pair_with_expected(
         &mut self,
         lhs: &Expr,
         rhs: &Expr,
         expected: Option<&Type>,
         op_desc: &str,
         trailing_op: Option<BinaryOp>,
+        allow_float: bool,
         ctx: &mut FnContext,
     ) -> (HirExpr, HirExpr, Type) {
         let hint = expected.and_then(Type::as_int);
-        let hint_ty = expected.filter(|t| self.underlying_int_kind(t).is_some());
-        let (mut h_lhs, mut h_rhs) = self.check_int_pair_operands(lhs, rhs, hint, hint_ty, ctx);
+        let hint_ty = expected.filter(|t| {
+            self.underlying_int_kind(t).is_some()
+                || (allow_float && self.peel_distinct(t).is_float())
+        });
+        let (mut h_lhs, mut h_rhs) =
+            self.check_num_pair_operands(lhs, rhs, hint, hint_ty, allow_float, ctx);
 
         if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
             return (h_lhs, h_rhs, Type::Error);
@@ -569,6 +837,12 @@ impl<'a> Checker<'a> {
         }
         if h_lhs.ty.is_never() || h_rhs.ty.is_never() {
             return (h_lhs, h_rhs, Type::Never);
+        }
+
+        let lhs_flt = self.peel_distinct(&h_lhs.ty).as_float();
+        let rhs_flt = self.peel_distinct(&h_rhs.ty).as_float();
+        if allow_float && (lhs_flt.is_some() || rhs_flt.is_some()) {
+            return self.finish_float_pair(h_lhs, h_rhs, lhs_flt, rhs_flt, lhs, rhs, op_desc);
         }
 
         if self.underlying_int_kind(&h_lhs.ty).is_none() {
@@ -651,6 +925,98 @@ impl<'a> Checker<'a> {
         (h_lhs, h_rhs, Type::Int(target))
     }
 
+    fn check_num_pair_operands(
+        &mut self,
+        lhs: &Expr,
+        rhs: &Expr,
+        hint: Option<IntKind>,
+        hint_ty: Option<&Type>,
+        allow_float: bool,
+        ctx: &mut FnContext,
+    ) -> (HirExpr, HirExpr) {
+        let lhs_flt = allow_float && is_untyped_float_expr(lhs);
+        let rhs_flt = allow_float && is_untyped_float_expr(rhs);
+        if lhs_flt && rhs_flt {
+            let flt_hint = hint_ty.filter(|t| self.peel_distinct(t).is_float());
+            return (
+                self.check_expr(lhs, flt_hint, ctx),
+                self.check_expr(rhs, flt_hint, ctx),
+            );
+        }
+        if lhs_flt {
+            let r = self.check_expr(rhs, hint_ty, ctx);
+            let l_hint = if self.peel_distinct(&r.ty).is_float() {
+                Some(&r.ty)
+            } else {
+                hint_ty.filter(|t| self.peel_distinct(t).is_float())
+            };
+            let l = self.check_expr(lhs, l_hint, ctx);
+            return (l, r);
+        }
+        if rhs_flt {
+            let l = self.check_expr(lhs, hint_ty, ctx);
+            let r_hint = if self.peel_distinct(&l.ty).is_float() {
+                Some(&l.ty)
+            } else {
+                hint_ty.filter(|t| self.peel_distinct(t).is_float())
+            };
+            let r = self.check_expr(rhs, r_hint, ctx);
+            return (l, r);
+        }
+        let int_hint_ty = hint_ty.filter(|t| self.underlying_int_kind(t).is_some());
+        self.check_int_pair_operands(lhs, rhs, hint, int_hint_ty, ctx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_float_pair(
+        &mut self,
+        h_lhs: HirExpr,
+        h_rhs: HirExpr,
+        lhs_flt: Option<FloatKind>,
+        rhs_flt: Option<FloatKind>,
+        lhs: &Expr,
+        rhs: &Expr,
+        op_desc: &str,
+    ) -> (HirExpr, HirExpr, Type) {
+        if lhs_flt.is_some() && rhs_flt.is_some() && h_lhs.ty == h_rhs.ty {
+            let res_ty = h_lhs.ty.clone();
+            return (h_lhs, h_rhs, res_ty);
+        }
+        let lt = self.type_name(&h_lhs.ty);
+        let rt = self.type_name(&h_rhs.ty);
+        let rhs_text = self.slice(rhs.span);
+        let lhs_text = self.slice(lhs.span);
+        let fix = if lhs_flt.is_some() && self.underlying_int_kind(&h_rhs.ty).is_some() {
+            format!("convert the integer first, e.g. `{lt}({rhs_text})`")
+        } else if rhs_flt.is_some() && self.underlying_int_kind(&h_lhs.ty).is_some() {
+            format!("convert the integer first, e.g. `{rt}({lhs_text})`")
+        } else if lhs_flt.is_some() && rhs_flt.is_some() {
+            format!("convert one side first, e.g. `{lt}({rhs_text})`")
+        } else {
+            format!("both operands of `{op_desc}` must have the same float type")
+        };
+        self.errors.push(
+            SemaError::new(
+                format!("cannot mix `{lt}` and `{rt}` with `{op_desc}`"),
+                lhs.span.merge(rhs.span),
+            )
+            .with_fix(fix),
+        );
+        (h_lhs, h_rhs, Type::Error)
+    }
+
+    fn check_int_pair_with_expected(
+        &mut self,
+        lhs: &Expr,
+        rhs: &Expr,
+        expected: Option<&Type>,
+        op_desc: &str,
+        trailing_op: Option<BinaryOp>,
+        ctx: &mut FnContext,
+    ) -> (HirExpr, HirExpr, Type) {
+        self.check_num_pair_with_expected(lhs, rhs, expected, op_desc, trailing_op, false, ctx)
+    }
+
     fn check_trailing_op_void_or_never(
         &mut self,
         op: BinaryOp,
@@ -723,5 +1089,79 @@ impl<'a> Checker<'a> {
             }
         }
         None
+    }
+
+    fn try_check_int_type_param_arith(
+        &mut self,
+        op: BinaryOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> Option<HirExpr> {
+        let exp_tp = expected.filter(|t| matches!(t.peel_alias(), Type::TypeParam { .. }));
+        let lhs_untyped = is_untyped_int_expr(lhs);
+        let rhs_untyped = is_untyped_int_expr(rhs);
+        let probe_tp = if let Some(tp) = exp_tp {
+            Some(tp.clone())
+        } else if !lhs_untyped {
+            let saved_errs = self.errors.len();
+            let saved_hints = self.hints.len();
+            let l = self.check_expr(lhs, None, ctx);
+            self.errors.truncate(saved_errs);
+            self.hints.truncate(saved_hints);
+            matches!(l.ty.peel_alias(), Type::TypeParam { .. }).then_some(l.ty)
+        } else if !rhs_untyped {
+            let saved_errs = self.errors.len();
+            let saved_hints = self.hints.len();
+            let r = self.check_expr(rhs, None, ctx);
+            self.errors.truncate(saved_errs);
+            self.hints.truncate(saved_hints);
+            matches!(r.ty.peel_alias(), Type::TypeParam { .. }).then_some(r.ty)
+        } else {
+            None
+        }?;
+        let Type::TypeParam { id, name, .. } = probe_tp.peel_alias().clone() else {
+            return None;
+        };
+        if self.type_param_bound(id) != Some(crate::types::ConceptBound::Int) {
+            let _ = self.check_expr(lhs, None, ctx);
+            let _ = self.check_expr(rhs, None, ctx);
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "operator `{}` cannot be used on type parameter `{name}`",
+                        op.as_str()
+                    ),
+                    span,
+                )
+                .with_fix(format!("add bound `[{name}: Int]`")),
+            );
+            return Some(hir_error(span));
+        }
+        let h_lhs = self.check_expr(lhs, Some(&probe_tp), ctx);
+        let h_rhs = self.check_expr(rhs, Some(&probe_tp), ctx);
+        if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
+            return Some(hir_error(span));
+        }
+        if h_lhs.ty != probe_tp || h_rhs.ty != probe_tp {
+            let lt = self.type_name(&h_lhs.ty);
+            let rt = self.type_name(&h_rhs.ty);
+            self.errors.push(SemaError::new(
+                format!("cannot apply `{}` to `{lt}` and `{rt}`", op.as_str()),
+                span,
+            ));
+            return Some(hir_error(span));
+        }
+        Some(HirExpr {
+            kind: HirExprKind::Binary {
+                op,
+                lhs: Box::new(h_lhs),
+                rhs: Box::new(h_rhs),
+            },
+            ty: probe_tp,
+            span,
+        })
     }
 }

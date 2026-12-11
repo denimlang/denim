@@ -3,7 +3,7 @@
 use proto_mir::{
     EnumId, FormatAlign, FormatKind, FormatRadix, FormatSpec, MirFn, MirPrintPart, MirType, Place,
 };
-use proto_sema::{IntKind, StructId};
+use proto_sema::{FloatKind, IntKind, StructId};
 
 use crate::c_ast::{CCmpOp, CExpr, CFn, CFnProto, CInit, CStmt, CType, StdRuntimeHelper};
 
@@ -126,6 +126,14 @@ impl Emitter<'_> {
                 ret_ty,
             } => {
                 self.emit_fmt_builder_assign(f, dest, builder, *fallible, ret_ty, parts, line, out);
+            }
+            FormatKind::FmtWriter { writer } => {
+                let w_val = self.emit_operand(f, writer);
+                let w_ptr = CExpr::Cast {
+                    expr: Box::new(field_access_ptr(w_val, "f_ptr")),
+                    ty: CType::Ptr(Box::new(CType::Named("proto_rt_fmt_writer".to_string()))),
+                };
+                self.emit_fmt_parts_to_writer(f, parts, &w_ptr, out);
             }
         }
     }
@@ -441,6 +449,7 @@ impl Emitter<'_> {
                     ty,
                     debug_label,
                     spec,
+                    format_fn,
                 } => {
                     let val_c = self.emit_operand(f, operand);
                     if let Some(label) = debug_label {
@@ -456,6 +465,8 @@ impl Emitter<'_> {
                                 CExpr::BoolLit(false),
                             ],
                         }));
+                    } else if let Some(fid) = format_fn {
+                        self.emit_user_format_value(w_ptr, val_c, ty, *fid, *spec, out);
                     } else if let Some(spec) = spec {
                         self.emit_spec_fmt_value(w_ptr, val_c, ty, *spec, out);
                     } else {
@@ -463,6 +474,174 @@ impl Emitter<'_> {
                     }
                 }
             }
+        }
+    }
+
+    fn emit_user_format_value(
+        &mut self,
+        w_ptr: &CExpr,
+        val_c: CExpr,
+        ty: &MirType,
+        fid: proto_sema::FnId,
+        spec: Option<FormatSpec>,
+        out: &mut Vec<CStmt>,
+    ) {
+        self.mark_fmt_writer_needed();
+        let writer_ty = self.mir.functions[fid.0]
+            .params
+            .get(1)
+            .map(|pid| match &self.mir.functions[fid.0].locals[pid.0].ty {
+                MirType::Ptr(inner) => (**inner).clone(),
+                other => other.clone(),
+            })
+            .unwrap_or(MirType::Void);
+        let writer_c_ty = self.lower_type(&writer_ty);
+        let fn_name = self.fn_c_names[fid.0].clone();
+        let pass_by_ptr = self.const_ptr_params[fid.0]
+            .first()
+            .copied()
+            .unwrap_or(false);
+
+        let val_c_ty = self.lower_type(ty);
+        let arg_idx = self.cur_extra_locals.len();
+        let arg_tmp = format!("proto_fmt_v_{arg_idx}");
+        self.cur_extra_locals.push((arg_tmp.clone(), val_c_ty));
+        out.push(CStmt::Assign {
+            lhs: CExpr::Ident(arg_tmp.clone()),
+            rhs: val_c,
+        });
+        let arg0 = if pass_by_ptr {
+            CExpr::AddrOf(Box::new(CExpr::Ident(arg_tmp)))
+        } else {
+            CExpr::Ident(arg_tmp)
+        };
+
+        let fw_name = format!("proto_fmt_w_{arg_idx}");
+        self.cur_extra_locals.push((fw_name.clone(), writer_c_ty));
+        let fw_id = CExpr::Ident(fw_name);
+
+        let width = spec.and_then(|s| s.width).unwrap_or(0);
+        if width == 0 {
+            out.push(CStmt::Assign {
+                lhs: field_access(fw_id.clone(), "f_ptr"),
+                rhs: CExpr::Cast {
+                    expr: Box::new(w_ptr.clone()),
+                    ty: CType::Int(IntKind::Int),
+                },
+            });
+            out.push(CStmt::Expr(CExpr::Call {
+                callee: fn_name,
+                args: vec![arg0, CExpr::AddrOf(Box::new(fw_id))],
+            }));
+            return;
+        }
+        let left_align = spec.is_some_and(|s| s.align == FormatAlign::Left);
+        self.emit_user_format_padded(w_ptr, arg_idx, arg0, fw_id, fn_name, width, left_align, out);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_user_format_padded(
+        &mut self,
+        w_ptr: &CExpr,
+        arg_idx: usize,
+        arg0: CExpr,
+        fw_id: CExpr,
+        fn_name: String,
+        width: u32,
+        left_align: bool,
+        out: &mut Vec<CStmt>,
+    ) {
+        self.std_helpers.insert(StdRuntimeHelper::FmtPadded);
+        let mw_name = format!("proto_fmt_mw_{arg_idx}");
+        self.cur_extra_locals.push((
+            mw_name.clone(),
+            CType::Named("proto_rt_fmt_writer".to_string()),
+        ));
+        let mw_id = CExpr::Ident(mw_name);
+        out.push(CStmt::Assign {
+            lhs: mw_id.clone(),
+            rhs: CExpr::CompoundLit {
+                ty: CType::Named("proto_rt_fmt_writer".to_string()),
+                init: Box::new(crate::c_ast::CInit::Zero),
+            },
+        });
+        out.push(CStmt::Assign {
+            lhs: field_access(mw_id.clone(), "measure_only"),
+            rhs: CExpr::BoolLit(true),
+        });
+        out.push(CStmt::Assign {
+            lhs: field_access(mw_id.clone(), "count_chars"),
+            rhs: CExpr::BoolLit(true),
+        });
+        out.push(CStmt::Assign {
+            lhs: field_access(fw_id.clone(), "f_ptr"),
+            rhs: CExpr::Cast {
+                expr: Box::new(CExpr::AddrOf(Box::new(mw_id.clone()))),
+                ty: CType::Int(IntKind::Int),
+            },
+        });
+        out.push(CStmt::Expr(CExpr::Call {
+            callee: fn_name.clone(),
+            args: vec![arg0.clone(), CExpr::AddrOf(Box::new(fw_id.clone()))],
+        }));
+
+        let width_expr =
+            CExpr::CastToSize(Box::new(CExpr::IntLit(i128::from(width), IntKind::U64)));
+        let chars_expr = field_access(mw_id, "char_count");
+        let pad_cond = CExpr::Cmp {
+            op: crate::c_ast::CCmpOp::Gt,
+            lhs: Box::new(width_expr.clone()),
+            rhs: Box::new(chars_expr.clone()),
+        };
+        let pad_call = CStmt::Expr(CExpr::Call {
+            callee: "proto_rt_fmt_pad_spaces".to_string(),
+            args: vec![
+                w_ptr.clone(),
+                CExpr::CastToSize(Box::new(CExpr::WrapArith {
+                    op: crate::c_ast::CWrapOp::Sub,
+                    kind: IntKind::U64,
+                    lhs: Box::new(CExpr::IntCast {
+                        expr: Box::new(width_expr),
+                        to: IntKind::U64,
+                    }),
+                    rhs: Box::new(CExpr::IntCast {
+                        expr: Box::new(chars_expr),
+                        to: IntKind::U64,
+                    }),
+                })),
+            ],
+        });
+        let lbl_pad = format!("proto_fmt_pad_{arg_idx}");
+        let lbl_done = format!("proto_fmt_done_{arg_idx}");
+        let emit_pad = |out: &mut Vec<CStmt>| {
+            out.push(CStmt::IfGoto {
+                cond: pad_cond,
+                then_label: lbl_pad.clone(),
+                else_label: lbl_done.clone(),
+            });
+            out.push(CStmt::Label(lbl_pad));
+            out.push(pad_call);
+            out.push(CStmt::Label(lbl_done));
+        };
+        let emit_call = |out: &mut Vec<CStmt>| {
+            out.push(CStmt::Assign {
+                lhs: field_access(fw_id.clone(), "f_ptr"),
+                rhs: CExpr::Cast {
+                    expr: Box::new(w_ptr.clone()),
+                    ty: CType::Int(IntKind::Int),
+                },
+            });
+            out.push(CStmt::Expr(CExpr::Call {
+                callee: fn_name,
+                args: vec![arg0, CExpr::AddrOf(Box::new(fw_id))],
+            }));
+        };
+        if left_align {
+            emit_call(out);
+            emit_pad(out);
+        } else {
+            emit_pad(out);
+            emit_call(out);
         }
     }
 
@@ -477,6 +656,9 @@ impl Emitter<'_> {
             MirType::Int(k) => {
                 self.mark_fmt_int(*k);
                 out.push(call_fmt_int(w_ptr, val_c, *k));
+            }
+            MirType::Float(fk) => {
+                self.emit_float_fmt_call(w_ptr, val_c, *fk, None, out);
             }
             MirType::Bool => {
                 self.std_helpers.insert(StdRuntimeHelper::FmtBool);
@@ -570,6 +752,9 @@ impl Emitter<'_> {
                         CExpr::BoolLit(spec.zero_pad),
                     ],
                 }));
+            }
+            MirType::Float(fk) => {
+                self.emit_float_fmt_call(w_ptr, val_c, *fk, Some(spec), out);
             }
             MirType::String => {
                 self.ensure_str_type();
@@ -722,6 +907,56 @@ impl Emitter<'_> {
         fn_name
     }
 
+    fn emit_float_fmt_call(
+        &mut self,
+        w_ptr: &CExpr,
+        val_c: CExpr,
+        fk: FloatKind,
+        spec: Option<FormatSpec>,
+        out: &mut Vec<CStmt>,
+    ) {
+        self.needs_string_h = true;
+        self.needs_stddef_h = true;
+        self.std_helpers.insert(StdRuntimeHelper::FmtFloatBuf);
+        let width_c = CExpr::CastToSize(Box::new(CExpr::IntLit(
+            i128::from(spec.and_then(|s| s.width).unwrap_or(0)),
+            IntKind::U64,
+        )));
+        let left_c = CExpr::BoolLit(spec.is_some_and(|s| s.align == FormatAlign::Left));
+        let zero_c = CExpr::BoolLit(spec.is_some_and(|s| s.zero_pad));
+        if let Some(prec) = spec.and_then(|s| s.precision) {
+            self.std_helpers.insert(StdRuntimeHelper::FloatPrintFixed);
+            let f64_val = match fk {
+                FloatKind::F64 => val_c,
+                FloatKind::F32 => CExpr::Cast {
+                    ty: CType::Float(FloatKind::F64),
+                    expr: Box::new(val_c),
+                },
+            };
+            out.push(CStmt::Expr(CExpr::Call {
+                callee: "proto_rt_fmt_f64_fixed".to_string(),
+                args: vec![
+                    w_ptr.clone(),
+                    f64_val,
+                    CExpr::IntLit(i128::from(prec), IntKind::U32),
+                    width_c,
+                    left_c,
+                    zero_c,
+                ],
+            }));
+        } else {
+            let (helper, callee) = match fk {
+                FloatKind::F64 => (StdRuntimeHelper::FloatPrintF64, "proto_rt_fmt_f64"),
+                FloatKind::F32 => (StdRuntimeHelper::FloatPrintF32, "proto_rt_fmt_f32"),
+            };
+            self.std_helpers.insert(helper);
+            out.push(CStmt::Expr(CExpr::Call {
+                callee: callee.to_string(),
+                args: vec![w_ptr.clone(), val_c, width_c, left_c, zero_c],
+            }));
+        }
+    }
+
     fn mark_fmt_int(&mut self, kind: IntKind) {
         if kind.is_signed() {
             self.std_helpers.insert(StdRuntimeHelper::FmtI64);
@@ -750,6 +985,10 @@ impl Emitter<'_> {
                 self.mark_fmt_int(*k);
                 unused_params.extend(["indent".into(), "one_line".into()]);
                 body.push(call_fmt_int(&w, v, *k));
+            }
+            MirType::Float(fk) => {
+                unused_params.extend(["indent".into(), "one_line".into()]);
+                self.emit_float_fmt_call(&w, v, *fk, None, body);
             }
             MirType::Bool => {
                 self.std_helpers.insert(StdRuntimeHelper::FmtBool);
@@ -793,24 +1032,12 @@ impl Emitter<'_> {
                 self.build_dbg_ref_body(inner, body);
             }
             MirType::Atomic { inner } | MirType::Lock { inner } => {
-                self.std_helpers.insert(StdRuntimeHelper::FmtCstr);
                 let label = if matches!(ty, MirType::Atomic { .. }) {
                     "Atomic("
                 } else {
                     "Lock("
                 };
-                let inner_fn = self.ensure_dbg_helper(inner);
-                body.push(call_fmt_cstr(&w, label));
-                body.push(CStmt::Expr(CExpr::Call {
-                    callee: inner_fn,
-                    args: vec![
-                        w.clone(),
-                        field_access(v, "val"),
-                        CExpr::Ident("indent".to_string()),
-                        CExpr::Ident("one_line".to_string()),
-                    ],
-                }));
-                body.push(call_fmt_cstr(&w, ")"));
+                self.build_dbg_sync_body(label, inner, &w, v, body);
             }
             MirType::Struct(sid) => {
                 self.build_dbg_struct_body(*sid, self_fn, unused_params, body);
@@ -842,7 +1069,38 @@ impl Emitter<'_> {
                     ],
                 }));
             }
+            MirType::TypeParam { .. } => {
+                unused_params.extend([
+                    "w".to_string(),
+                    "v".to_string(),
+                    "indent".to_string(),
+                    "one_line".to_string(),
+                ]);
+            }
         }
+    }
+
+    fn build_dbg_sync_body(
+        &mut self,
+        label: &str,
+        inner: &MirType,
+        w: &CExpr,
+        v: CExpr,
+        body: &mut Vec<CStmt>,
+    ) {
+        self.std_helpers.insert(StdRuntimeHelper::FmtCstr);
+        let inner_fn = self.ensure_dbg_helper(inner);
+        body.push(call_fmt_cstr(w, label));
+        body.push(CStmt::Expr(CExpr::Call {
+            callee: inner_fn,
+            args: vec![
+                w.clone(),
+                field_access(v, "val"),
+                CExpr::Ident("indent".to_string()),
+                CExpr::Ident("one_line".to_string()),
+            ],
+        }));
+        body.push(call_fmt_cstr(w, ")"));
     }
 
     fn build_dbg_ref_body(&mut self, inner: &MirType, body: &mut Vec<CStmt>) {

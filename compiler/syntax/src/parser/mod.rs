@@ -142,17 +142,21 @@ impl<'a> Parser<'a> {
     }
 
     fn at_item_start(&self) -> bool {
-        matches!(
-            self.peek_kind(),
-            TokenKind::Use
-                | TokenKind::Pub
-                | TokenKind::Fn
-                | TokenKind::Struct
-                | TokenKind::Enum
-                | TokenKind::Impl
-                | TokenKind::Const
-                | TokenKind::Type
-        ) && !matches!(self.peek_kind_at(1), TokenKind::ColonEq | TokenKind::Eq)
+        let is_concept = matches!(self.peek_kind(), TokenKind::Ident(s) if s == "concept")
+            && matches!(self.peek_kind_at(1), TokenKind::Ident(_))
+            && matches!(self.peek_kind_at(2), TokenKind::LBrace);
+        is_concept
+            || (matches!(
+                self.peek_kind(),
+                TokenKind::Use
+                    | TokenKind::Pub
+                    | TokenKind::Fn
+                    | TokenKind::Struct
+                    | TokenKind::Enum
+                    | TokenKind::Impl
+                    | TokenKind::Const
+                    | TokenKind::Type
+            ) && !matches!(self.peek_kind_at(1), TokenKind::ColonEq | TokenKind::Eq))
     }
 
     fn advance(&mut self) -> Token {
@@ -366,6 +370,7 @@ const fn can_start_expr(kind: &TokenKind) -> bool {
     matches!(
         kind,
         TokenKind::IntLit(_)
+            | TokenKind::FloatLit(_)
             | TokenKind::CharLit(_)
             | TokenKind::True
             | TokenKind::False
@@ -419,6 +424,7 @@ fn describe_token(kind: &TokenKind) -> Cow<'static, str> {
         TokenKind::Type => Cow::Borrowed("`type`"),
         TokenKind::Ident(name) => Cow::Owned(format!("`{name}`")),
         TokenKind::IntLit(v) => Cow::Owned(format!("`{v}`")),
+        TokenKind::FloatLit(s) => Cow::Owned(format!("`{s}`")),
         TokenKind::CharLit(b) => Cow::Owned(format!("character literal ({b})")),
         TokenKind::StringLit(_) | TokenKind::InterpStart(_) => Cow::Borrowed("a string"),
         TokenKind::InterpMid(_) | TokenKind::InterpEnd(_) => Cow::Borrowed("`}`"),

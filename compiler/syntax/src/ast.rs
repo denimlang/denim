@@ -60,11 +60,40 @@ pub enum Item {
     Fn(FnDecl),
     Struct(StructDecl),
     Enum(EnumDecl),
+    Concept(ConceptDecl),
     Impl(ImplBlock),
     Const(ConstDecl),
     Global(GlobalDecl),
     Type(TypeDecl),
     Test(TestDecl),
+}
+
+/// A generic type parameter (`T`, `T: Bound`, or `T: pkg.Bound`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeParam {
+    pub name: Ident,
+    pub bound_pkg: Option<Ident>,
+    pub bound: Option<Ident>,
+    pub span: Span,
+}
+
+/// A `concept Name { fn method(...) ... }` declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConceptDecl {
+    pub vis: Visibility,
+    pub name: Ident,
+    pub methods: Vec<ConceptMethod>,
+    pub span: Span,
+}
+
+/// One method signature inside a `concept` declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConceptMethod {
+    pub name: Ident,
+    pub receiver: Option<Receiver>,
+    pub params: Vec<Param>,
+    pub return_type: Option<TypeExpr>,
+    pub span: Span,
 }
 
 /// A top-level type alias / distinct / ruled type definition (`[pub] type Name = [distinct] T [rule]`).
@@ -108,6 +137,7 @@ pub struct GlobalDecl {
 pub struct FnDecl {
     pub vis: Visibility,
     pub name: Ident,
+    pub type_params: Vec<TypeParam>,
     pub receiver: Option<Receiver>,
     pub params: Vec<Param>,
     pub return_type: Option<TypeExpr>,
@@ -146,6 +176,7 @@ pub struct StructRule {
 pub struct StructDecl {
     pub vis: Visibility,
     pub name: Ident,
+    pub type_params: Vec<TypeParam>,
     pub fields: Vec<StructField>,
     /// Struct-level `assert(cond)` / `test assert(cond)` invariant rules.
     pub rules: Vec<StructRule>,
@@ -166,6 +197,7 @@ pub struct StructField {
 pub struct EnumDecl {
     pub vis: Visibility,
     pub name: Ident,
+    pub type_params: Vec<TypeParam>,
     pub variants: Vec<EnumVariant>,
     pub span: Span,
 }
@@ -192,6 +224,7 @@ pub struct ImplBlock {
     /// Optional package qualifier (e.g. `helper` in `impl helper.Box`) so sema can reject external `impl`s.
     pub target_pkg: Option<Ident>,
     pub target: Ident,
+    pub type_params: Vec<TypeParam>,
     pub methods: Vec<FnDecl>,
     pub span: Span,
 }
@@ -278,11 +311,12 @@ pub struct FnTypeParam {
     pub span: Span,
 }
 
-/// A package-qualified type name (`fs.Error`, `io.Stream`).
+/// A package-qualified type name (`fs.Error`, `io.Stream`, `pkg.Stack[int]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QualifiedType {
     pub pkg: Ident,
     pub name: Ident,
+    pub args: Vec<TypeExpr>,
 }
 
 /// A generic type instantiation (`Option[T]`, `Result[T, E]`).
@@ -402,9 +436,17 @@ pub struct WithContextStmt {
     pub span: Span,
 }
 
+/// Optional binding in `if [mut] x := opt { ... }` or `if x := opt then ... else ...`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IfBind {
+    pub mutable: bool,
+    pub name: Ident,
+}
+
 /// One `if` or `else if` branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IfBranch {
+    pub bind: Option<IfBind>,
     pub cond: Expr,
     pub body: Block,
     pub span: Span,
@@ -439,11 +481,18 @@ pub enum ForKind {
         binding: Ident,
         iter: Expr,
     },
+    /// `for [mut] binding := expr { ... }`
+    ForOpt {
+        mutable: bool,
+        binding: Ident,
+        expr: Expr,
+    },
 }
 
 /// One `if` or `else if` branch in a value `if ... then ... else ...` expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IfExprBranch {
+    pub bind: Option<IfBind>,
     pub cond: Expr,
     pub value: Expr,
     pub span: Span,
@@ -548,6 +597,7 @@ pub struct Expr {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExprKind {
     IntLit(u128),
+    FloatLit(String),
     BoolLit(bool),
     StringLit(String),
     StringInterp(Vec<StringPart>),
@@ -575,6 +625,7 @@ pub enum ExprKind {
     MethodCall {
         receiver: Box<Expr>,
         method: Ident,
+        type_args: Vec<TypeExpr>,
         args: Vec<CallArg>,
     },
     Field {
@@ -593,8 +644,10 @@ pub enum ExprKind {
     },
     /// Explicit type conversion with a compound type target: `[..]int(own r)`, `[4]u8(a)`.
     TypeConv(Box<TypeConvExpr>),
-    /// Explicit generic call: `list[u8](0x89, 0x50)`, `try_list[int](1, 2)`.
+    /// Explicit generic call: `list[u8](0x89, 0x50)`, `f[Option[int]](1, Some(2))`.
     GenericCall(Box<GenericCallExpr>),
+    /// Parameterized type receiver before `.`: `Stack[int].new()`, `Tree[int].Leaf(1)`.
+    GenericTypeRef(Box<TypeExpr>),
     /// `if cond then a else b` used as a value expression.
     If(Box<IfExpr>),
     /// `switch expr { case ...: expr ... }` used as an expression.

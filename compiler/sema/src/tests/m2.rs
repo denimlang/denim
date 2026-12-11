@@ -382,3 +382,315 @@ fn step() -> Result[void, string] {
     assert!(err_enum_zero.contains("cannot create enum `Color` with `Color{}`"));
     assert!(err_enum_zero.contains("  hint: pick a variant, e.g. `Color.Red`"));
 }
+
+#[test]
+fn option_result_lifting_and_void_result_rules() {
+    check_ok(
+        "\
+enum E {
+    Bad
+}
+struct BoxOpt {
+    val: Option[u8]
+}
+fn deep_ret(c: bool) -> Result[Option[u8], E] {
+    if c {
+        return 7
+    }
+    return None
+}
+fn outer_none() -> Option[Option[int]] {
+    return None
+}
+fn take_opt(x: Option[u8]) -> u8 {
+    return x or 0
+}
+fn void_ok(flag: bool) -> Result[void, E] {
+    if flag {
+        return
+    }
+    if !flag {
+        return Err(E.Bad)
+    }
+}
+fn main() {
+    _ := deep_ret(true)
+    _ := outer_none()
+    _ := take_opt(9)
+    b := BoxOpt { val: 4 }
+    _ := b.val
+    mut m := Option[int](None)
+    m = 42
+    _ := m
+    a := if true then 1 else None
+    c := if false then None else 2
+    d := if true then 3 else Err(E.Bad)
+    e := if false then Err(E.Bad) else 4
+    s := switch 1 {
+        case 1: 10
+        default: None
+    }
+    r := switch 1 {
+        case 1: 20
+        default: Err(E.Bad)
+    }
+    _ := a
+    _ := c
+    _ := d
+    _ := e
+    _ := s
+    _ := r
+    _ := void_ok(true)
+}
+",
+    );
+}
+
+#[test]
+fn option_result_lifting_rejects_err_try_and_void_return() {
+    assert!(
+        check_single_error(
+            "\
+enum E {
+    Bad
+}
+fn bad() -> Option[Result[int, E]] {
+    return Err(E.Bad)
+}
+"
+        )
+        .contains("`Err` does not lift into `Option`")
+    );
+    assert!(
+        check_single_error(
+            "\
+enum E1 { A }
+enum E2 { B }
+fn bad() -> Result[Result[int, E2], E1] {
+    return Err(E2.B)
+}
+"
+        )
+        .contains("expected `E1`, got `E2`")
+    );
+    assert!(
+        check_single_error(
+            "\
+enum E { Bad }
+fn opt_try(x: Option[int]) -> Result[Option[int], E] {
+    v := x?
+    return v
+}
+"
+        )
+        .contains("`?` on `Option` requires this function to return `Option[...]`")
+    );
+    assert!(
+        check_single_error(
+            "\
+enum E { Bad }
+fn noop() {}
+fn bad() -> Result[void, E] {
+    return noop()
+}
+"
+        )
+        .contains("cannot return a `void` value from `Result[void, E]`")
+    );
+}
+
+#[test]
+fn option_equality_and_removed_is_some_is_none() {
+    check_ok(
+        "\
+fn peek(c: bool) -> Option[u8] {
+    if c {
+        return ':'
+    }
+    return None
+}
+fn main() {
+    a := peek(true) == ':'
+    b := ':' == peek(false)
+    c := peek(true) != None
+    d := None == peek(false)
+    mut cb := Option[fn() -> int](None)
+    e := cb == None
+    f := cb != None
+    _ := a
+    _ := b
+    _ := c
+    _ := d
+    _ := e
+    _ := f
+}
+",
+    );
+
+    let err_some = check_single_error(
+        "\
+fn f(x: Option[int]) -> bool {
+    return x.is_some()
+}
+",
+    );
+    assert!(
+        err_some.contains("`Option` has no `.is_some()` method")
+            && err_some.contains("fix │ return x != None"),
+        "got:\n{err_some}"
+    );
+
+    let err_none = check_single_error(
+        "\
+fn f(x: Option[int]) -> bool {
+    return x.is_none()
+}
+",
+    );
+    assert!(
+        err_none.contains("`Option` has no `.is_none()` method")
+            && err_none.contains("fix │ return x == None"),
+        "got:\n{err_none}"
+    );
+
+    let err_fn_eq = check_single_error(
+        "\
+fn g() -> int { return 1 }
+fn f(x: Option[fn() -> int]) -> bool {
+    return x == g
+}
+",
+    );
+    assert!(
+        err_fn_eq.contains("values of function or closure type cannot be compared"),
+        "got:\n{err_fn_eq}"
+    );
+}
+
+#[test]
+fn if_bind_and_for_bind_option_checks() {
+    check_ok(
+        "\
+fn step(mut n: int) -> Option[int] {
+    if n > 0 {
+        n -= 1
+        return n
+    }
+    return None
+}
+fn main() {
+    mut n := 3
+    if x := step(mut n) {
+        _ := x
+    } else if y := step(mut n) {
+        _ := y
+    } else {
+        n = 0
+    }
+    for v := step(mut n) {
+        _ := v
+    }
+}
+",
+    );
+
+    let err_if_bool = check_single_error(
+        "\
+fn main() {
+    if x := true {
+        _ := x
+    }
+}
+",
+    );
+    assert!(
+        err_if_bool.contains("takes an `Option`, got `bool`")
+            && err_if_bool.contains("without `:=`"),
+        "got:\n{err_if_bool}"
+    );
+
+    let err_if_res = check_single_error(
+        "\
+enum E { Bad }
+fn f() -> Result[int, E] { return 1 }
+fn main() {
+    if x := f() {
+        _ := x
+    }
+}
+",
+    );
+    assert!(
+        err_if_res.contains("takes an `Option`, got `Result[int, E]`")
+            && err_if_res.contains("or e"),
+        "got:\n{err_if_res}"
+    );
+
+    let err_for_bool = check_single_error(
+        "\
+fn main() {
+    for x := true {
+        _ := x
+    }
+}
+",
+    );
+    assert!(
+        err_for_bool.contains("takes an `Option`, got `bool`")
+            && err_for_bool.contains("without `:=`"),
+        "got:\n{err_for_bool}"
+    );
+
+    let err_for_res = check_single_error(
+        "\
+enum E { Bad }
+fn f() -> Result[int, E] { return 1 }
+fn main() {
+    for x := f() {
+        _ := x
+    }
+}
+",
+    );
+    assert!(
+        err_for_res.contains("takes an `Option`, got `Result[int, E]`"),
+        "got:\n{err_for_res}"
+    );
+}
+
+#[test]
+fn if_bind_then_else_and_option_if_and_try_fixes() {
+    check_ok(
+        "\
+fn pick(a: Option[int], b: Option[int]) -> int {
+    return if x := a then x + 1 else if y := b then y * 2 else 0
+}
+",
+    );
+
+    let err_if_opt = check_single_error(
+        "\
+fn f(my_opt: Option[int]) -> int {
+    return if my_opt then 1 else 0
+}
+",
+    );
+    assert!(
+        err_if_opt.contains("my_opt or default") && err_if_opt.contains("if x := my_opt then"),
+        "got:\n{err_if_opt}"
+    );
+
+    let err_opt_try = check_single_error(
+        "\
+fn maybe() -> Option[int] { return None }
+fn f() -> Result[int, string] {
+    v := maybe()?
+    return v
+}
+",
+    );
+    assert!(
+        err_opt_try.contains("fix │ v := maybe() or { return Err(...) }"),
+        "got:\n{err_opt_try}"
+    );
+}

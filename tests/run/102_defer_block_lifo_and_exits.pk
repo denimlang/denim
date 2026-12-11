@@ -30,7 +30,7 @@ fn try_defer() -> Option[int] {
     defer print("try-defer")
     x := fail_opt()?
     defer print("unreachable-defer")
-    return Some(x)
+    return x
 }
 
 fn main() {

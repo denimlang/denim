@@ -12,9 +12,9 @@ struct P { x: int }
 const S1: P = P{x: N}
 const ARR: [2]int = [1 + 2, N]
 
-const O1: Option[int] = Some(42)
+const O1: Option[int] = 42
 const O2: Option[int] = None
-const R1: Result[int, int] = Ok(7)
+const R1: Result[int, int] = 7
 const R2: Result[int, int] = Err(9)
 const R3: Result[void, int] = Ok()
 

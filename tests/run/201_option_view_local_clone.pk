@@ -33,16 +33,13 @@ fn main() {
 
     mut a := 0
     mut b := 0
-    switch c1 {
-        case Some(v):
-            a = v[0]
-            b = v[2]
-        default:
+    if v := c1 {
+        a = v[0]
+        b = v[2]
     }
     mut mid := 0
-    switch c2 {
-        case Some(v): mid = v[1]
-        default:
+    if v := c2 {
+        mid = v[1]
     }
     mut tag := "some"
     switch c3 {

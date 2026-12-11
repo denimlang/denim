@@ -23,65 +23,24 @@ impl<'a> Checker<'a> {
         }
         match &pat.kind {
             PatternKind::Wildcard => HirPattern::Wildcard,
-            PatternKind::BoolLit(b) => {
-                if *self.peel_distinct(ty) == Type::Bool {
-                    HirPattern::BoolLit(*b)
-                } else {
-                    self.errors.push(
-                        SemaError::new(
-                            format!(
-                                "`{b}` is a boolean pattern and does not match `{}`",
-                                self.type_name(ty)
-                            ),
-                            pat.span,
-                        )
-                        .with_fix(format!(
-                            "use a pattern matching `{}` or `_`",
-                            self.type_name(ty)
-                        )),
-                    );
-                    HirPattern::Wildcard
-                }
-            }
+            PatternKind::BoolLit(b) => self.check_bool_lit_pattern(pat, *b, ty, ctx),
             PatternKind::IntLit { .. } | PatternKind::NegConst(_) => {
-                if let Some(k) = self.underlying_int_kind(ty) {
-                    if let Some(val) = self.resolve_pattern_int_const(pat, k) {
-                        HirPattern::IntRange { lo: val, hi: val }
-                    } else {
-                        HirPattern::Wildcard
-                    }
-                } else {
-                    let ty_name = self.type_name(ty);
-                    self.errors.push(
-                        SemaError::new(
-                            format!("integer pattern does not match `{ty_name}`"),
-                            pat.span,
-                        )
-                        .with_fix(format!("use a pattern matching `{ty_name}`")),
-                    );
-                    HirPattern::Wildcard
-                }
+                self.check_int_lit_pattern(pat, ty, ctx)
             }
-            PatternKind::StringLit(s) => {
-                if *self.peel_distinct(ty) == Type::String {
-                    HirPattern::StringLit(s.clone())
-                } else {
-                    let ty_name = self.type_name(ty);
-                    self.errors.push(
-                        SemaError::new(
-                            format!("string pattern does not match `{ty_name}`"),
-                            pat.span,
-                        )
-                        .with_fix(format!("use a pattern matching `{ty_name}`")),
-                    );
-                    HirPattern::Wildcard
-                }
-            }
+            PatternKind::StringLit(s) => self.check_string_lit_pattern(pat, s, ty, ctx),
             PatternKind::Range {
                 start,
                 end,
                 inclusive,
-            } => self.check_range_pattern(start, end, *inclusive, pat.span, ty),
+            } => {
+                if let Type::Option(inner) = self.peel_distinct(ty).clone()
+                    && self.option_inner_matches_int(&inner)
+                {
+                    let sub = self.check_pattern(pat, &inner, false, ctx);
+                    return HirPattern::OptionSome(Box::new(sub));
+                }
+                self.check_range_pattern(start, end, *inclusive, pat.span, ty)
+            }
             PatternKind::Variant {
                 pkg,
                 qualifier,
@@ -97,6 +56,98 @@ impl<'a> Checker<'a> {
                 allow_bare_binding,
                 ctx,
             ),
+        }
+    }
+
+    fn check_bool_lit_pattern(
+        &mut self,
+        pat: &Pattern,
+        b: bool,
+        ty: &Type,
+        ctx: &mut FnContext,
+    ) -> HirPattern {
+        if let Type::Option(inner) = self.peel_distinct(ty).clone()
+            && self.option_inner_matches_bool(&inner)
+        {
+            let sub = self.check_pattern(pat, &inner, false, ctx);
+            return HirPattern::OptionSome(Box::new(sub));
+        }
+        if *self.peel_distinct(ty) == Type::Bool {
+            HirPattern::BoolLit(b)
+        } else {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`{b}` is a boolean pattern and does not match `{}`",
+                        self.type_name(ty)
+                    ),
+                    pat.span,
+                )
+                .with_fix(format!(
+                    "use a pattern matching `{}` or `_`",
+                    self.type_name(ty)
+                )),
+            );
+            HirPattern::Wildcard
+        }
+    }
+
+    fn check_int_lit_pattern(
+        &mut self,
+        pat: &Pattern,
+        ty: &Type,
+        ctx: &mut FnContext,
+    ) -> HirPattern {
+        if let Type::Option(inner) = self.peel_distinct(ty).clone()
+            && self.option_inner_matches_int(&inner)
+        {
+            let sub = self.check_pattern(pat, &inner, false, ctx);
+            return HirPattern::OptionSome(Box::new(sub));
+        }
+        if let Some(k) = self.underlying_int_kind(ty) {
+            if let Some(val) = self.resolve_pattern_int_const(pat, k) {
+                HirPattern::IntRange { lo: val, hi: val }
+            } else {
+                HirPattern::Wildcard
+            }
+        } else {
+            let ty_name = self.type_name(ty);
+            self.errors.push(
+                SemaError::new(
+                    format!("integer pattern does not match `{ty_name}`"),
+                    pat.span,
+                )
+                .with_fix(format!("use a pattern matching `{ty_name}`")),
+            );
+            HirPattern::Wildcard
+        }
+    }
+
+    fn check_string_lit_pattern(
+        &mut self,
+        pat: &Pattern,
+        s: &str,
+        ty: &Type,
+        ctx: &mut FnContext,
+    ) -> HirPattern {
+        if let Type::Option(inner) = self.peel_distinct(ty).clone()
+            && self.option_inner_matches_string(&inner)
+        {
+            let sub = self.check_pattern(pat, &inner, false, ctx);
+            return HirPattern::OptionSome(Box::new(sub));
+        }
+        if *self.peel_distinct(ty) == Type::String {
+            HirPattern::StringLit(s.to_string())
+        } else {
+            let ty_name = self.type_name(ty);
+            self.errors.push(
+                SemaError::new(
+                    format!("string pattern does not match `{ty_name}`"),
+                    pat.span,
+                )
+                .with_fix(format!("use a pattern matching `{ty_name}`")),
+            );
+            HirPattern::Wildcard
         }
     }
 
@@ -166,7 +217,7 @@ impl<'a> Checker<'a> {
 
         match self.peel_distinct(ty).clone() {
             Type::Option(inner) => {
-                self.check_option_pattern(qualifier, name, args, pat.span, &inner, ctx)
+                self.check_option_pattern(pat, pkg, qualifier, name, args, &inner, ctx)
             }
             Type::Result { ok, err } => {
                 self.check_result_pattern(qualifier, name, args, pat.span, &ok, &err, ctx)
@@ -270,15 +321,61 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn option_inner_matches_bool(&self, ty: &Type) -> bool {
+        match self.peel_distinct(ty) {
+            Type::Bool => true,
+            Type::Option(inner) => self.option_inner_matches_bool(inner),
+            _ => false,
+        }
+    }
+
+    fn option_inner_matches_int(&self, ty: &Type) -> bool {
+        if self.underlying_int_kind(ty).is_some() {
+            return true;
+        }
+        matches!(self.peel_distinct(ty), Type::Option(inner) if self.option_inner_matches_int(inner))
+    }
+
+    fn option_inner_matches_string(&self, ty: &Type) -> bool {
+        match self.peel_distinct(ty) {
+            Type::String => true,
+            Type::Option(inner) => self.option_inner_matches_string(inner),
+            _ => false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn check_option_pattern(
         &mut self,
+        pat: &Pattern,
+        pkg: Option<&Ident>,
         qualifier: Option<&Ident>,
         name: &Ident,
         args: Option<&[Pattern]>,
-        span: Span,
         inner: &Type,
         ctx: &mut FnContext,
     ) -> HirPattern {
+        let span = pat.span;
+        if pkg.is_none()
+            && qualifier.is_none()
+            && args.is_none()
+            && name.name != "Some"
+            && name.name != "None"
+            && self.const_map.contains_key(&name.name)
+            && (self.option_inner_matches_int(inner) || self.option_inner_matches_string(inner))
+        {
+            let sub = self.check_pattern(pat, inner, false, ctx);
+            return HirPattern::OptionSome(Box::new(sub));
+        }
+        if args.is_none()
+            && name.name != "Some"
+            && name.name != "None"
+            && qualifier.is_some_and(|q| q.name != "Option")
+            && matches!(self.peel_distinct(inner), Type::Enum(eid) if !self.is_error_set_enum(*eid))
+        {
+            let sub = self.check_pattern(pat, inner, false, ctx);
+            return HirPattern::OptionSome(Box::new(sub));
+        }
         if let Some(q) = qualifier
             && q.name != "Option"
         {
@@ -441,7 +538,19 @@ impl<'a> Checker<'a> {
                 Some(p) => format!("{}.{}", p.name, q.name),
                 None => q.name.clone(),
             };
+            let tmpl_match = self.enum_defs[eid.0]
+                .template
+                .as_ref()
+                .is_some_and(|(tid, _)| {
+                    let tname = &self.enum_defs[tid.0].name;
+                    let tdisp = &self.enum_names[tid.0];
+                    full_q == *tdisp
+                        || (pkg.is_none()
+                            && q.name == *tname
+                            && self.enum_defs[tid.0].pkg == self.active_pkg_prefix())
+                });
             let matches_name = full_q == ename
+                || tmpl_match
                 || (pkg.is_none()
                     && q.name == self.enum_defs[eid.0].name
                     && self.enum_defs[eid.0].pkg == self.active_pkg_prefix());

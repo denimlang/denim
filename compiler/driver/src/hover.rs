@@ -703,6 +703,15 @@ fn hover_for_def(
     if let Some((ast_file, ast_fn)) = find_fn_decl(&ast_files, def_span)
         && let Some(f) = hir.functions.iter().find(|f| f.span == ast_fn.span)
     {
+        if use_span != def_span
+            && f.is_generic_template
+            && let Some(inst_fn) = find_instantiated_fn_at_cursor(hir, f.id, cursor_offset)
+        {
+            return Some((
+                hover_instantiated_fn(tctx, hir, inst_fn, ast_fn, range),
+                None,
+            ));
+        }
         return Some((hover_fn(tctx, hir, f, ast_file, ast_fn, range), None));
     }
     if let Some(s) = hir.structs.iter().find(|s| s.span == def_span) {
@@ -817,6 +826,126 @@ fn hover_global(
         ),
         doc: doc_comment_at_span(&tctx.target.source_map, ast_g.span.start),
         package: external_pkg_name(tctx.target, tctx.file_pkg, g.pkg.as_deref()),
+        facts: Vec::new(),
+        range,
+    }
+}
+
+fn find_instantiated_fn_at_cursor<'a>(
+    hir: &'a HirModule,
+    tmpl_id: proto_sema::FnId,
+    cursor_offset: usize,
+) -> Option<&'a HirFn> {
+    let mut best: Option<(usize, &'a HirFn)> = None;
+    for f in &hir.functions {
+        if f.is_generic_template {
+            continue;
+        }
+        if f.span.start <= cursor_offset && cursor_offset < f.span.end {
+            find_inst_call_in_block(hir, &f.body, tmpl_id, cursor_offset, &mut best);
+        }
+    }
+    if best.is_some() {
+        return best.map(|(_, f)| f);
+    }
+    for f in &hir.functions {
+        if let Some(inst) = &f.instantiated_from
+            && inst.template_fn == tmpl_id
+            && inst.call_span.start <= cursor_offset
+            && cursor_offset < inst.call_span.end
+        {
+            let width = inst.call_span.end - inst.call_span.start;
+            if best.is_none_or(|(bw, _)| width < bw) {
+                best = Some((width, f));
+            }
+        }
+    }
+    best.map(|(_, f)| f)
+}
+
+fn find_inst_call_in_block<'a>(
+    hir: &'a HirModule,
+    block: &proto_sema::hir::HirBlock,
+    tmpl_id: proto_sema::FnId,
+    cursor: usize,
+    best: &mut Option<(usize, &'a HirFn)>,
+) {
+    proto_sema::hir_walk::walk_block_exprs(block, &mut |e| {
+        if !(e.span.start <= cursor && cursor < e.span.end) {
+            return;
+        }
+        let callee_id = match &e.kind {
+            proto_sema::hir::HirExprKind::Call { callee, .. } => Some(*callee),
+            proto_sema::hir::HirExprKind::MethodCall {
+                method:
+                    proto_sema::hir::HirMethod::User(id)
+                    | proto_sema::hir::HirMethod::ConceptDispatched(id),
+                ..
+            } => Some(*id),
+            _ => None,
+        };
+        if let Some(cid) = callee_id
+            && let Some(cf) = hir.functions.get(cid.0)
+            && cf
+                .instantiated_from
+                .as_ref()
+                .is_some_and(|i| i.template_fn == tmpl_id)
+        {
+            let width = e.span.end - e.span.start;
+            if best.is_none_or(|(bw, _)| width < bw) {
+                *best = Some((width, cf));
+            }
+        }
+    });
+}
+
+fn hover_instantiated_fn(
+    tctx: &HoverTypeCtx<'_>,
+    hir: &HirModule,
+    f: &HirFn,
+    ast_fn: &FnDecl,
+    range: HoverRange,
+) -> HoverInfo {
+    let mut parts = Vec::new();
+    if let Some(recv) = f.receiver {
+        parts.push(match recv.mode {
+            ParamMode::Read => "self".to_string(),
+            ParamMode::Mut => "mut self".to_string(),
+            ParamMode::Own => "own self".to_string(),
+        });
+    }
+    for p in &f.params {
+        let mode = param_mode_prefix(p.mode, false);
+        let ty_s = p.ty.display(
+            &tctx.names.structs,
+            &tctx.names.enums,
+            &tctx.names.distincts,
+        );
+        parts.push(format!("{mode}{}: {ty_s}", p.name));
+    }
+    let owner_prefix = f
+        .owner
+        .map(|o| format!("{}.", owner_bare_name(hir, o)))
+        .unwrap_or_default();
+    let vis = if f.vis == Visibility::Pub { "pub " } else { "" };
+    let code = if matches!(f.return_type.peel_alias(), Type::Void) {
+        format!("{vis}fn {owner_prefix}{}({})", f.name, parts.join(", "))
+    } else {
+        let ret_s = f.return_type.display(
+            &tctx.names.structs,
+            &tctx.names.enums,
+            &tctx.names.distincts,
+        );
+        format!(
+            "{vis}fn {owner_prefix}{}({}) -> {ret_s}",
+            f.name,
+            parts.join(", ")
+        )
+    };
+    HoverInfo {
+        code,
+        doc: doc_comment_at_span(&tctx.target.source_map, ast_fn.span.start),
+        package: external_pkg_name(tctx.target, tctx.file_pkg, f.pkg.as_deref()),
         facts: Vec::new(),
         range,
     }

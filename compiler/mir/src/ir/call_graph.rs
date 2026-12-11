@@ -20,7 +20,8 @@ pub struct CallScc {
 pub enum CallGraphEdges {
     /// Direct `MirStmt::Call` edges only.
     DirectCalls,
-    /// Direct calls plus closures (`Rvalue::MakeClosure`) and function values (`Operand::FnRef`).
+    /// Direct calls plus closures (`Rvalue::MakeClosure`), function values (`Operand::FnRef`)
+    /// and, for a generic instance, its template.
     CallsAndFnRefs,
 }
 
@@ -31,6 +32,12 @@ pub fn build_call_graph(functions: &[MirFn], mode: CallGraphEdges) -> Vec<Vec<us
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (u, func) in functions.iter().enumerate() {
         let mut callees = BTreeSet::new();
+        if mode == CallGraphEdges::CallsAndFnRefs
+            && let Some(inst) = &func.instantiated_from
+            && inst.template_fn.0 < n
+        {
+            callees.insert(inst.template_fn.0);
+        }
         for bb in &func.blocks {
             for stmt in &bb.stmts {
                 collect_stmt_edges(stmt, n, mode, &mut callees);
@@ -83,7 +90,31 @@ fn collect_stmt_edges(
             {
                 out.insert(fn_id.0);
             }
+            if let Rvalue::Format { parts, .. } = rvalue.as_ref() {
+                for p in parts {
+                    if let super::stmt::MirPrintPart::Value {
+                        format_fn: Some(fid),
+                        ..
+                    } = p
+                        && fid.0 < fn_count
+                    {
+                        out.insert(fid.0);
+                    }
+                }
+            }
             rvalue.visit_operands(|op| record_op(op, out));
+        }
+        MirStmt::Print { parts, .. } => {
+            for p in parts {
+                if let super::stmt::MirPrintPart::Value {
+                    format_fn: Some(fid),
+                    ..
+                } = p
+                    && fid.0 < fn_count
+                {
+                    out.insert(fid.0);
+                }
+            }
         }
         MirStmt::ListPush { value, .. } | MirStmt::LockSet { value, .. }
             if mode == CallGraphEdges::CallsAndFnRefs =>

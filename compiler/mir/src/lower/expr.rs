@@ -107,6 +107,15 @@ impl FnBuilder<'_, '_> {
 
     fn lower_expr_into_inner(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
         match &expr.kind {
+            HirExprKind::FloatLit { bits, kind } => {
+                self.emit_assign(
+                    dest,
+                    Rvalue::ConstFloat {
+                        bits: *bits,
+                        kind: *kind,
+                    },
+                );
+            }
             HirExprKind::IntLit(_)
             | HirExprKind::BoolLit(_)
             | HirExprKind::StringLit(_)
@@ -128,6 +137,7 @@ impl FnBuilder<'_, '_> {
             },
             HirExprKind::Widen { .. }
             | HirExprKind::Convert { .. }
+            | HirExprKind::FloatConv { .. }
             | HirExprKind::DistinctCast(_)
             | HirExprKind::ArrayToView(_)
             | HirExprKind::ListToView(_)
@@ -155,6 +165,8 @@ impl FnBuilder<'_, '_> {
             ),
             HirExprKind::Call { .. }
             | HirExprKind::CallIndirect { .. }
+            | HirExprKind::GenericCall { .. }
+            | HirExprKind::ConceptMethodCall { .. }
             | HirExprKind::MethodCall { .. }
             | HirExprKind::StdIntrinsic { .. } => {
                 self.lower_call_like_expr(expr, dest, hir_fn);
@@ -187,6 +199,7 @@ impl FnBuilder<'_, '_> {
             HirExprKind::Print { .. }
             | HirExprKind::StreamWriteFmt { .. }
             | HirExprKind::BuilderWriteFmt { .. }
+            | HirExprKind::FmtWriterWriteFmt { .. }
             | HirExprKind::StringInterp(_) => self.lower_fmt_expr(expr, dest, hir_fn),
             HirExprKind::Panic { parts } => self.lower_panic_expr(parts, expr.span, hir_fn),
             HirExprKind::Error => {}
@@ -209,12 +222,50 @@ impl FnBuilder<'_, '_> {
                     self.terminate(Terminator::Unreachable);
                 }
             }
+            HirExprKind::GenericCall { callee, args, .. } => {
+                let opt_dest = (!expr.ty.is_never()).then_some(dest);
+                self.lower_direct_call(opt_dest, *callee, args, expr.span, hir_fn);
+                if expr.ty.is_never() && !self.terminated {
+                    self.terminate(Terminator::Unreachable);
+                }
+            }
+            HirExprKind::ConceptMethodCall {
+                receiver,
+                concept,
+                method_idx,
+                args,
+            } => {
+                let ret_ty = self.lower_ty(&expr.ty);
+                let opt_dest = (!expr.ty.is_never() && ret_ty != MirType::Void).then_some(dest);
+                self.lower_concept_method_call(
+                    opt_dest,
+                    receiver,
+                    *concept,
+                    *method_idx,
+                    args,
+                    expr.span,
+                    hir_fn,
+                );
+                if expr.ty.is_never() && !self.terminated {
+                    self.terminate(Terminator::Unreachable);
+                }
+            }
             HirExprKind::MethodCall {
                 receiver,
-                method: HirMethod::User(fid),
+                method: HirMethod::User(fid) | HirMethod::UserGeneric { fn_id: fid, .. },
                 args,
             } if expr.ty.is_never() => {
-                self.lower_user_method_stmt(receiver, *fid, args, expr.span, hir_fn);
+                self.lower_user_method_stmt(receiver, *fid, args, expr.span, hir_fn, false);
+                if !self.terminated {
+                    self.terminate(Terminator::Unreachable);
+                }
+            }
+            HirExprKind::MethodCall {
+                receiver,
+                method: HirMethod::ConceptDispatched(fid),
+                args,
+            } if expr.ty.is_never() => {
+                self.lower_user_method_stmt(receiver, *fid, args, expr.span, hir_fn, true);
                 if !self.terminated {
                     self.terminate(Terminator::Unreachable);
                 }
@@ -223,7 +274,9 @@ impl FnBuilder<'_, '_> {
                 receiver,
                 method,
                 args,
-            } => self.lower_method_call_into(dest, receiver, *method, args, expr.span, hir_fn),
+            } => {
+                self.lower_method_call_into(dest, receiver, method.clone(), args, expr.span, hir_fn)
+            }
             HirExprKind::StdIntrinsic { kind, args } => {
                 self.lower_std_intrinsic(*kind, args, dest, hir_fn);
                 if expr.ty.is_never() && !self.terminated {
@@ -247,6 +300,9 @@ impl FnBuilder<'_, '_> {
                 parts,
                 fallible,
             } => self.lower_builder_write_fmt(receiver, parts, *fallible, dest, hir_fn),
+            HirExprKind::FmtWriterWriteFmt { receiver, parts } => {
+                self.lower_fmt_writer_write_fmt(receiver, parts, dest, hir_fn);
+            }
             HirExprKind::StringInterp(parts) => self.lower_string_interp(parts, dest, hir_fn),
             _ => unreachable!(),
         }
@@ -320,8 +376,11 @@ impl FnBuilder<'_, '_> {
     ) {
         let operand = self.lower_expr_operand(inner, hir_fn);
         let ty = self.lower_ty(&expr.ty);
+        let eff_int_kind = ty.as_int().or_else(|| {
+            matches!(ty, MirType::TypeParam { is_copy: true, .. }).then_some(IntKind::Int)
+        });
         if op == UnaryOp::Neg
-            && let Some(k) = ty.as_int()
+            && let Some(k) = eff_int_kind
             && !k.is_wrapping()
         {
             self.emit_check(
@@ -425,6 +484,23 @@ impl FnBuilder<'_, '_> {
         dest: Place,
         hir_fn: &HirFn,
     ) {
+        if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
+            if matches!(lhs.ty.peel_alias(), Type::Option(_))
+                && lhs.ty == rhs.ty
+                && (matches!(lhs.kind, HirExprKind::OptionNone)
+                    || matches!(rhs.kind, HirExprKind::OptionNone))
+            {
+                self.lower_option_none_cmp(op, lhs, rhs, dest, hir_fn);
+                return;
+            }
+            if lhs.ty != rhs.ty
+                && (matches!(lhs.ty.peel_alias(), Type::Option(_))
+                    || matches!(rhs.ty.peel_alias(), Type::Option(_)))
+            {
+                self.lower_option_val_cmp(op, lhs, rhs, dest, hir_fn);
+                return;
+            }
+        }
         let span = expr.span;
         let raw_lhs = self.lower_expr_operand(lhs, hir_fn);
         if self.terminated {
@@ -500,6 +576,305 @@ impl FnBuilder<'_, '_> {
         }
     }
 
+    fn lower_option_none_cmp(
+        &mut self,
+        op: BinaryOp,
+        lhs: &HirExpr,
+        rhs: &HirExpr,
+        dest: Place,
+        hir_fn: &HirFn,
+    ) {
+        let opt_expr = match (&lhs.kind, &rhs.kind) {
+            (HirExprKind::OptionNone, HirExprKind::OptionNone) => {
+                self.emit_assign(dest, Rvalue::Use(Operand::ConstBool(op == BinaryOp::Eq)));
+                return;
+            }
+            (HirExprKind::OptionNone, _) => rhs,
+            (_, HirExprKind::OptionNone) => lhs,
+            _ => unreachable!("lower_option_none_cmp requires at least one OptionNone"),
+        };
+        let place = self.lower_place(opt_expr, hir_fn);
+        if self.terminated {
+            return;
+        }
+        let i32_ty = MirType::Int(IntKind::I32);
+        let tag_id = self.alloc_temp(i32_ty.clone());
+        let tag_place = Place::local(tag_id, i32_ty.clone());
+        self.emit_assign(tag_place.clone(), Rvalue::ReadTag(place));
+        let expected = if op == BinaryOp::Eq { 0 } else { 1 };
+        self.emit_assign(
+            dest,
+            Rvalue::Binary {
+                op: BinaryOp::Eq,
+                lhs: Operand::Copy(tag_place),
+                rhs: Operand::ConstInt(expected, IntKind::I32),
+                operand_ty: i32_ty,
+                result_ty: MirType::Bool,
+            },
+        );
+    }
+
+    fn lower_option_val_cmp(
+        &mut self,
+        op: BinaryOp,
+        lhs: &HirExpr,
+        rhs: &HirExpr,
+        dest: Place,
+        hir_fn: &HirFn,
+    ) {
+        let raw_lhs = self.lower_expr_operand(lhs, hir_fn);
+        if self.terminated {
+            return;
+        }
+        let mut lhs_loan = None;
+        let lhs_op = if expr_may_mutate(rhs) {
+            if let Operand::Copy(ref place) = raw_lhs
+                && !place.ty.is_copy(self.structs, self.enums)
+            {
+                lhs_loan =
+                    self.start_temp_call_loan(place.clone(), lhs.span, crate::LoanKind::Comparison);
+                raw_lhs
+            } else {
+                self.snapshot_operand_if_mutable_place(raw_lhs)
+            }
+        } else {
+            raw_lhs
+        };
+        let rhs_op = self.lower_expr_operand(rhs, hir_fn);
+        if self.terminated {
+            return;
+        }
+
+        let opt_is_lhs = matches!(lhs.ty.peel_alias(), Type::Option(_));
+        let (opt_op, val_op, opt_ty, val_ty) = if opt_is_lhs {
+            (lhs_op, rhs_op, &lhs.ty, &rhs.ty)
+        } else {
+            (rhs_op, lhs_op, &rhs.ty, &lhs.ty)
+        };
+        let Type::Option(inner_hir_ty) = opt_ty.peel_alias() else {
+            unreachable!("lower_option_val_cmp expects an Option side");
+        };
+        let (opt_place, inner_mir_ty, is_some_place) =
+            self.emit_option_tag_check(opt_op, opt_ty, inner_hir_ty);
+
+        let some_bb = self.new_block();
+        let none_bb = self.new_block();
+        let done_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+            cond: Operand::Copy(is_some_place),
+            then_bb: some_bb,
+            else_bb: none_bb,
+            line: self.current_line,
+        });
+
+        self.switch_to(none_bb);
+        self.emit_assign(
+            dest.clone(),
+            Rvalue::Use(Operand::ConstBool(op == BinaryOp::NotEq)),
+        );
+        self.terminate(Terminator::Goto(done_bb));
+
+        self.switch_to(some_bb);
+        let pay_id = self.alloc_temp_no_drop(inner_mir_ty.clone());
+        let pay_place = Place::local(pay_id, inner_mir_ty.clone());
+        self.emit_assign(
+            pay_place.clone(),
+            Rvalue::ReadPayload {
+                place: opt_place,
+                kind: crate::ir::PayloadKind::OptionSome,
+                field_idx: 0,
+                move_out: false,
+            },
+        );
+        let (pay_cmp, val_cmp, cmp_ty) = self.widen_option_cmp_operands(
+            Operand::Copy(pay_place),
+            val_op,
+            inner_hir_ty,
+            val_ty,
+            inner_mir_ty,
+        );
+        let (cmp_lhs, cmp_rhs) = if opt_is_lhs {
+            (pay_cmp, val_cmp)
+        } else {
+            (val_cmp, pay_cmp)
+        };
+        self.emit_assign(
+            dest,
+            Rvalue::Binary {
+                op,
+                lhs: cmp_lhs,
+                rhs: cmp_rhs,
+                operand_ty: cmp_ty,
+                result_ty: MirType::Bool,
+            },
+        );
+        self.terminate(Terminator::Goto(done_bb));
+
+        self.switch_to(done_bb);
+        if let Some(loan_id) = lhs_loan {
+            self.emit(MirStmt::LoanEnd(loan_id));
+        }
+    }
+
+    fn emit_option_tag_check(
+        &mut self,
+        opt_op: Operand,
+        opt_ty: &Type,
+        inner_hir_ty: &Type,
+    ) -> (Place, MirType, Place) {
+        let opt_place = match opt_op {
+            Operand::Copy(p) | Operand::Move(p) => p,
+            other => {
+                let mir_opt_ty = self.lower_ty(opt_ty);
+                let tmp = self.alloc_temp_no_drop(mir_opt_ty.clone());
+                let p = Place::local(tmp, mir_opt_ty);
+                self.emit_assign(p.clone(), Rvalue::Use(other));
+                p
+            }
+        };
+        let inner_mir_ty = self.lower_ty(inner_hir_ty);
+        let i32_ty = MirType::Int(IntKind::I32);
+        let tag_id = self.alloc_temp(i32_ty.clone());
+        let tag_place = Place::local(tag_id, i32_ty.clone());
+        self.emit_assign(tag_place.clone(), Rvalue::ReadTag(opt_place.clone()));
+        let is_some_id = self.alloc_temp(MirType::Bool);
+        let is_some_place = Place::local(is_some_id, MirType::Bool);
+        self.emit_assign(
+            is_some_place.clone(),
+            Rvalue::Binary {
+                op: BinaryOp::Eq,
+                lhs: Operand::Copy(tag_place),
+                rhs: Operand::ConstInt(1, IntKind::I32),
+                operand_ty: i32_ty,
+                result_ty: MirType::Bool,
+            },
+        );
+        (opt_place, inner_mir_ty, is_some_place)
+    }
+
+    fn widen_option_cmp_operands(
+        &mut self,
+        pay_op: Operand,
+        val_op: Operand,
+        inner_ty: &Type,
+        val_ty: &Type,
+        inner_mir_ty: MirType,
+    ) -> (Operand, Operand, MirType) {
+        if let (Some(ok), Some(vk)) = (inner_ty.as_int(), val_ty.as_int())
+            && ok != vk
+            && let Some(common) = IntKind::common_widened(ok, vk)
+        {
+            let common_ty = MirType::Int(common);
+            let p = if ok != common {
+                let id = self.alloc_temp(common_ty.clone());
+                let pl = Place::local(id, common_ty.clone());
+                self.emit_assign(
+                    pl.clone(),
+                    Rvalue::Widen {
+                        operand: pay_op,
+                        from: ok,
+                        to: common,
+                    },
+                );
+                Operand::Copy(pl)
+            } else {
+                pay_op
+            };
+            let v = if vk != common {
+                let id = self.alloc_temp(common_ty.clone());
+                let pl = Place::local(id, common_ty.clone());
+                self.emit_assign(
+                    pl.clone(),
+                    Rvalue::Widen {
+                        operand: val_op,
+                        from: vk,
+                        to: common,
+                    },
+                );
+                Operand::Copy(pl)
+            } else {
+                val_op
+            };
+            return (p, v, common_ty);
+        }
+        (pay_op, val_op, inner_mir_ty)
+    }
+
+    fn lower_float_conv_expr(
+        &mut self,
+        inner: &HirExpr,
+        from: &Type,
+        to: &Type,
+        span: proto_sema::Span,
+        dest: Place,
+        hir_fn: &HirFn,
+    ) {
+        let operand = self.lower_expr_operand(inner, hir_fn);
+        if self.terminated {
+            return;
+        }
+        match (from.peel_alias(), to.peel_alias()) {
+            (Type::Int(_), Type::Float(fk)) => {
+                self.emit_assign(
+                    dest,
+                    Rvalue::StdIntrinsic {
+                        kind: proto_sema::StdIntrinsic::IntToFloat,
+                        args: vec![operand],
+                        ret_ty: MirType::Float(*fk),
+                    },
+                );
+            }
+            (Type::Float(_), Type::Float(fk)) => {
+                self.emit_assign(
+                    dest,
+                    Rvalue::StdIntrinsic {
+                        kind: proto_sema::StdIntrinsic::FloatToFloat,
+                        args: vec![operand],
+                        ret_ty: MirType::Float(*fk),
+                    },
+                );
+            }
+            (Type::Float(_), Type::Int(ik)) => {
+                let ok_local = self.alloc_temp(MirType::Bool);
+                let ok_place = Place::local(ok_local, MirType::Bool);
+                self.emit_assign(
+                    ok_place.clone(),
+                    Rvalue::StdIntrinsic {
+                        kind: proto_sema::StdIntrinsic::FloatInIntRange,
+                        args: vec![
+                            operand.clone(),
+                            Operand::ConstInt(i128::from(ik.to_tag()), IntKind::U8),
+                        ],
+                        ret_ty: MirType::Bool,
+                    },
+                );
+                self.emit_check(
+                    CheckKind::ConvRange,
+                    span,
+                    CheckFact::Assert {
+                        cond: Operand::Copy(ok_place),
+                        is_test: false,
+                        message: vec![crate::ir::MirPrintPart::Literal(format!(
+                            "float out of range for `{}`",
+                            ik.name()
+                        ))],
+                        walks_list: false,
+                        origin: AssertOrigin::Body,
+                    },
+                );
+                self.emit_assign(
+                    dest,
+                    Rvalue::StdIntrinsic {
+                        kind: proto_sema::StdIntrinsic::FloatToInt,
+                        args: vec![operand],
+                        ret_ty: MirType::Int(*ik),
+                    },
+                );
+            }
+            _ => unreachable!("invalid FloatConv types"),
+        }
+    }
+
     fn lower_conversion_expr(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
         match &expr.kind {
             HirExprKind::Widen {
@@ -533,6 +908,11 @@ impl FnBuilder<'_, '_> {
                     hir_fn,
                 );
             }
+            HirExprKind::FloatConv {
+                expr: inner,
+                from,
+                to,
+            } => self.lower_float_conv_expr(inner, from, to, expr.span, dest, hir_fn),
             HirExprKind::DistinctCast(inner) => {
                 self.lower_expr_into(inner, dest, hir_fn);
             }

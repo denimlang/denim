@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use proto_sema::IntKind;
+use proto_sema::{FloatKind, IntKind};
 
 use crate::c_ast::{CFn, CFnProto, CGlobal, CType, CTypedef, CTypedefKind};
 
@@ -59,6 +59,8 @@ pub(super) fn print_type(out: &mut String, ty: &CType) {
         CType::CInt => out.push_str("int"),
         CType::Bool => out.push_str("bool"),
         CType::Int(k) => out.push_str(c_int_type(*k)),
+        CType::Float(FloatKind::F32) => out.push_str("float"),
+        CType::Float(FloatKind::F64) => out.push_str("double"),
         CType::Size => out.push_str("size_t"),
         CType::ConstCharPtr => out.push_str("const char *"),
         CType::CharPtrPtr => out.push_str("char **"),
@@ -110,6 +112,8 @@ pub(super) fn print_zero_init(out: &mut String, ty: &CType) {
     match ty {
         CType::Bool => out.push_str("false"),
         CType::Int(_) | CType::CInt | CType::Void | CType::Size => out.push('0'),
+        CType::Float(FloatKind::F32) => out.push_str("0x0p+0f"),
+        CType::Float(FloatKind::F64) => out.push_str("0x0p+0"),
         CType::ConstCharPtr
         | CType::CharPtrPtr
         | CType::VoidPtr

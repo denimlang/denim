@@ -40,14 +40,14 @@ fn none_list() -> Option[[..]int] {
 fn try_make(v: int) -> Result[[..]int, CopyErr] {
     mut xs := [..]int{}
     xs.push(v)
-    return Ok(own xs)
+    return xs
 }
 
 fn try_copy(ok: bool) -> Result[int, CopyErr] {
     if !ok {
         return Err(CopyErr.Bad)
     }
-    return Ok(42)
+    return 42
 }
 
 fn run_try_routes() -> Result[int, CopyErr] {
@@ -60,7 +60,7 @@ fn run_try_routes() -> Result[int, CopyErr] {
         sum = try_copy(true)?
     }
     print("try_ok_out={kept[0]}")
-    return Ok(sum)
+    return sum
 }
 
 fn main() {
@@ -95,7 +95,7 @@ fn main() {
         _ := alias_r
         kept_ref = inner_r.clone_in(mem.heap)
         kept_enum = Payload.List(own make_val(5).clone_in(mem.heap))
-        kept_opt = Some(own make_val(9).clone_in(mem.heap))
+        kept_opt = make_val(9).clone_in(mem.heap)
     }
 
     print("kept_call={kept_call[0]}")

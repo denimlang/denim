@@ -173,7 +173,7 @@ enum ConfigErr { Empty }
 fn read_config() -> Result[int, _] {
     text := helper.load(\"cfg.txt\")?
     if text.len == 0 { return Err(ConfigErr.Empty) }
-    return Ok(text.len)
+    return text.len
 }
 
 fn main() -> Result[void, _] {
@@ -191,7 +191,7 @@ fn main() -> Result[void, _] {
         }
     }
     print(last)
-    return Ok()
+    return
 }
 ",
     )
@@ -741,7 +741,7 @@ fn parse_request() -> Result[int, ParseError] {
     arena := mem.Arena.new(4096)
     with Alloc = arena {
         n := fail_here(12)?
-        return Ok(n)
+        return n
     }
 }
 fn main() {

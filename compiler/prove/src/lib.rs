@@ -20,8 +20,12 @@ use std::collections::{BTreeMap, HashSet};
 use proto_certify::linear::{
     LinearBlockCert, LinearFnCert, LinearModuleCert, LinearSummary, SummaryLookup,
 };
-use proto_mir::{AssertOrigin, CheckFact, CheckKind, MirModule, MirStmt, Span};
-use proto_sema::FnId;
+use proto_mir::{
+    AssertOrigin, CheckFact, CheckKind, MirModule, MirStmt, Span, TemplateCheckKey,
+    collect_template_check_keys, int_bound_type_params, int_kind_specializations,
+    specialize_fn_for_int_kinds,
+};
+use proto_sema::{FnId, IntKind, TypeParamId};
 
 pub use analyze::core_state_at_point;
 pub use domain::{CoreState, Interval, PlaceBaseKey, PlaceKey, Provenance, Sym};
@@ -89,8 +93,16 @@ pub struct CheckReportEntry {
     /// True if a contract check (`CalleePromise` / `CallerReq` / `StructInvariant` / `ElemRule`)
     /// is statically refuted (provably always false on a reachable path).
     pub statically_refuted: bool,
+    /// True if the prover shows this check fails every time it is reached (`xs[5]` with
+    /// `xs.len == 2`); it is a compile error under every `unproved` setting. A written `panic`
+    /// is never marked.
+    pub always_fails: bool,
     /// `Some(...)` when this unproved check triggers a `pub fn` missing-requirement error.
     pub pub_missing_req: Option<PubMissingReq>,
+    /// `Some("when T is i8")` when a `[T: Int]` template check fails for a specific integer type.
+    pub when_type: Option<String>,
+    /// True for monomorphized copy checks already represented on their generic template.
+    pub report_hidden: bool,
 }
 
 /// Module-wide summary returned by [`prove_module`].
@@ -123,7 +135,7 @@ impl ProofSummary {
     pub fn counts_for_fns(&self, reachable: &HashSet<FnId>) -> ProofCounts {
         let mut counts = ProofCounts::default();
         for entry in &self.entries {
-            if reachable.contains(&entry.fn_id) {
+            if !entry.report_hidden && reachable.contains(&entry.fn_id) {
                 counts.total_checks += 1;
                 if entry.proved {
                     counts.proved_checks += 1;
@@ -161,8 +173,21 @@ impl ProofSummary {
     /// (or all non-`std` entries if `entry_fn` is `None`).
     #[must_use]
     pub fn reachable_entries(&self, mir: &MirModule) -> Vec<&CheckReportEntry> {
-        let is_user =
-            |e: &&CheckReportEntry| !mir.functions.get(e.fn_id.0).is_some_and(|f| f.is_std);
+        let is_user = |e: &&CheckReportEntry| {
+            !e.report_hidden && !mir.functions.get(e.fn_id.0).is_some_and(|f| f.is_std)
+        };
+        let expand_templates = |mut reachable: HashSet<FnId>| {
+            let templates: Vec<FnId> = reachable
+                .iter()
+                .filter_map(|id| {
+                    mir.functions
+                        .get(id.0)
+                        .and_then(|f| f.instantiated_from.as_ref().map(|i| i.template_fn))
+                })
+                .collect();
+            reachable.extend(templates);
+            reachable
+        };
         if mir.test_harness {
             let mut roots: Vec<FnId> = mir.tests.iter().map(|t| t.fn_id).collect();
             if let Some(entry) = mir.entry_fn {
@@ -171,7 +196,7 @@ impl ProofSummary {
             if roots.is_empty() {
                 return self.entries.iter().filter(is_user).collect();
             }
-            let reachable = mir.collect_reachable_fns(&roots);
+            let reachable = expand_templates(mir.collect_reachable_fns(&roots));
             return self
                 .entries
                 .iter()
@@ -180,7 +205,7 @@ impl ProofSummary {
         }
         match mir.entry_fn {
             Some(entry) => {
-                let reachable = mir.collect_reachable_fns(&[entry]);
+                let reachable = expand_templates(mir.collect_reachable_fns(&[entry]));
                 self.entries
                     .iter()
                     .filter(|e| is_user(e) && reachable.contains(&e.fn_id))
@@ -219,13 +244,17 @@ impl ProofSummary {
                 }
             }
         }
-        self.total_checks = self.entries.len();
-        self.proved_checks = self.entries.iter().filter(|e| e.proved).count();
+        self.total_checks = self.entries.iter().filter(|e| !e.report_hidden).count();
+        self.proved_checks = self
+            .entries
+            .iter()
+            .filter(|e| !e.report_hidden && e.proved)
+            .count();
         self.runtime_checks = self.total_checks - self.proved_checks;
         self.runtime_walks_list = self
             .entries
             .iter()
-            .filter(|e| !e.proved && e.walks_list)
+            .filter(|e| !e.report_hidden && !e.proved && e.walks_list)
             .count();
     }
 
@@ -306,6 +335,7 @@ struct ProveState<'a> {
     linear_sums: BTreeMap<usize, LinearSummary>,
     entries_by_fn: Vec<Vec<CheckReportEntry>>,
     fn_certs: BTreeMap<usize, LinearFnCert>,
+    int_specializations: BTreeMap<usize, proto_certify::linear::IntSpecCerts>,
     build_certs: bool,
     need_evidence: bool,
 }
@@ -343,6 +373,7 @@ fn prove_module_inner(
         linear_sums: BTreeMap::new(),
         entries_by_fn: vec![Vec::new(); functions.len()],
         fn_certs: BTreeMap::new(),
+        int_specializations: BTreeMap::new(),
         build_certs,
         need_evidence,
     };
@@ -375,20 +406,29 @@ fn prove_module_inner(
     }
 
     let ProveState {
-        entries_by_fn,
+        mut entries_by_fn,
         summaries,
         fn_certs,
+        int_specializations,
+        fn_names,
         ..
     } = ps;
+    populate_copy_check_entries(&mut functions, &fn_names, &mut entries_by_fn);
     mir.functions = functions;
     let mut entries = Vec::new();
     for fn_entries in entries_by_fn {
         entries.extend(fn_entries);
     }
-    let total_checks = entries.len();
-    let proved_checks = entries.iter().filter(|e| e.proved).count();
+    let total_checks = entries.iter().filter(|e| !e.report_hidden).count();
+    let proved_checks = entries
+        .iter()
+        .filter(|e| !e.report_hidden && e.proved)
+        .count();
     let runtime_checks = total_checks - proved_checks;
-    let runtime_walks_list = entries.iter().filter(|e| !e.proved && e.walks_list).count();
+    let runtime_walks_list = entries
+        .iter()
+        .filter(|e| !e.report_hidden && !e.proved && e.walks_list)
+        .count();
 
     (
         ProofSummary {
@@ -405,6 +445,7 @@ fn prove_module_inner(
         LinearModuleCert {
             scc_order,
             functions: fn_certs,
+            int_specializations,
         },
     )
 }
@@ -416,6 +457,20 @@ fn prove_single_scc(
     mut store: Option<&mut ProofStore>,
 ) -> Option<std::time::Duration> {
     let idx = ps.sccs[scc_i].members[0];
+    if functions[idx].instantiated_from.is_some() {
+        ps.analyzed_sccs[scc_i] = true;
+        return Some(std::time::Duration::ZERO);
+    }
+    if functions[idx].is_generic_template {
+        let int_params = int_bound_type_params(&functions[idx]);
+        if !int_params.is_empty() {
+            let start = std::time::Instant::now();
+            ensure_prereq_summaries(ps, functions, scc_i);
+            prove_int_template_fn(ps, &mut functions[idx], idx, &int_params);
+            ps.analyzed_sccs[scc_i] = true;
+            return Some(start.elapsed());
+        }
+    }
     let entry_fn = ps.mir.entry_fn;
     let fn_specs: Vec<Vec<(usize, i128)>> = ps
         .const_call_sites
@@ -539,6 +594,52 @@ fn apply_cached_single_fn(
     ps.fn_certs.insert(idx, fc);
 }
 
+fn prove_int_template_scc(
+    ps: &mut ProveState<'_>,
+    functions: &mut [proto_mir::MirFn],
+    scc_i: usize,
+    members: &[usize],
+) -> std::time::Duration {
+    let start = std::time::Instant::now();
+    ensure_prereq_summaries(ps, functions, scc_i);
+    for &idx in members {
+        if functions[idx].instantiated_from.is_some() {
+            continue;
+        }
+        let int_params = int_bound_type_params(&functions[idx]);
+        if functions[idx].is_generic_template && !int_params.is_empty() {
+            prove_int_template_fn(ps, &mut functions[idx], idx, &int_params);
+        } else {
+            let (in_states, _) = analyze::analyze_fn(ps.mir, &functions[idx], &ps.summaries);
+            ps.entries_by_fn[idx] = analyze::discharge_fn(
+                ps.mir,
+                ps.fn_names[idx].clone(),
+                &mut functions[idx],
+                &in_states,
+                &ps.summaries,
+            );
+            if ps.build_certs {
+                let empty_group = BTreeMap::new();
+                let lookup = SummaryLookup {
+                    group: &empty_group,
+                    certified: &ps.linear_sums,
+                };
+                let (fc, _) = cert::build_linear_fn_cert(
+                    ps.mir,
+                    &functions[idx],
+                    &in_states,
+                    &[],
+                    None,
+                    &lookup,
+                );
+                ps.fn_certs.insert(idx, fc);
+            }
+        }
+    }
+    ps.analyzed_sccs[scc_i] = true;
+    start.elapsed()
+}
+
 fn prove_cyclic_scc_with_store(
     ps: &mut ProveState<'_>,
     functions: &mut [proto_mir::MirFn],
@@ -546,6 +647,18 @@ fn prove_cyclic_scc_with_store(
     mut store: Option<&mut ProofStore>,
 ) -> Option<std::time::Duration> {
     let members = ps.sccs[scc_i].members.clone();
+    if members
+        .iter()
+        .all(|&idx| functions[idx].instantiated_from.is_some())
+    {
+        ps.analyzed_sccs[scc_i] = true;
+        return Some(std::time::Duration::ZERO);
+    }
+    if members.iter().any(|&idx| {
+        functions[idx].is_generic_template && !int_bound_type_params(&functions[idx]).is_empty()
+    }) {
+        return Some(prove_int_template_scc(ps, functions, scc_i, &members));
+    }
     let entry_fn = ps.mir.entry_fn;
     let store_key = store.as_deref().map(|s| {
         store::key::compute_scc_key(
@@ -870,7 +983,7 @@ fn eval_const_int_op(
 fn has_contract_errors(entries: &[CheckReportEntry]) -> bool {
     entries
         .iter()
-        .any(|e| e.statically_refuted || e.pub_missing_req.is_some())
+        .any(|e| e.statically_refuted || e.always_fails || e.pub_missing_req.is_some())
 }
 
 fn is_entry_assume(fact: &CheckFact) -> bool {
@@ -945,11 +1058,189 @@ fn apply_cert_to_fn_without_analysis(
                 evidence: None,
                 walks_list,
                 statically_refuted: false,
+                always_fails: false,
                 pub_missing_req: None,
+                when_type: None,
+                report_hidden: false,
             });
         }
     }
     entries
+}
+
+fn prove_int_template_fn(
+    ps: &mut ProveState<'_>,
+    func: &mut proto_mir::MirFn,
+    idx: usize,
+    int_params: &[(TypeParamId, String)],
+) {
+    let mappings = int_kind_specializations(int_params);
+    let mut merged: Option<Vec<CheckReportEntry>> = None;
+    let mut spec_certs: Vec<(Vec<(TypeParamId, IntKind)>, LinearFnCert)> =
+        Vec::with_capacity(mappings.len());
+
+    for mapping in mappings {
+        let mut spec_fn = specialize_fn_for_int_kinds(func, &mapping);
+        let (in_states, _) = analyze::analyze_fn(ps.mir, &spec_fn, &ps.summaries);
+        let spec_entries = analyze::discharge_fn(
+            ps.mir,
+            ps.fn_names[idx].clone(),
+            &mut spec_fn,
+            &in_states,
+            &ps.summaries,
+        );
+        let label = format_int_mapping(int_params, &mapping);
+        match &mut merged {
+            None => {
+                let mut init = spec_entries;
+                for e in &mut init {
+                    if !e.proved {
+                        e.when_type = Some(label.clone());
+                    }
+                }
+                merged = Some(init);
+            }
+            Some(acc) => {
+                for (a, s) in acc.iter_mut().zip(spec_entries) {
+                    if a.proved && !s.proved {
+                        a.proved = false;
+                        a.evidence = s.evidence;
+                        a.fact = s.fact;
+                        a.when_type = Some(label.clone());
+                    }
+                    a.statically_refuted |= s.statically_refuted;
+                    a.always_fails &= s.always_fails;
+                }
+            }
+        }
+        if ps.build_certs {
+            let empty_group = BTreeMap::new();
+            let lookup = SummaryLookup {
+                group: &empty_group,
+                certified: &ps.linear_sums,
+            };
+            let (fc, _) =
+                cert::build_linear_fn_cert(ps.mir, &spec_fn, &in_states, &[], None, &lookup);
+            spec_certs.push((mapping, fc));
+        }
+    }
+
+    let entries = merged.unwrap_or_default();
+    let mut entry_idx = 0usize;
+    for bb in &mut func.blocks {
+        for stmt in &mut bb.stmts {
+            if let MirStmt::Check { fact, proved, .. } = stmt {
+                if is_entry_assume(fact) {
+                    *proved = true;
+                    continue;
+                }
+                if let Some(e) = entries.get(entry_idx) {
+                    *proved = e.proved;
+                }
+                entry_idx += 1;
+            }
+        }
+    }
+    ps.entries_by_fn[idx] = entries;
+    if ps.build_certs {
+        ps.int_specializations.insert(idx, spec_certs);
+    }
+}
+
+fn format_int_mapping(
+    int_params: &[(TypeParamId, String)],
+    mapping: &[(TypeParamId, IntKind)],
+) -> String {
+    let parts: Vec<String> = int_params
+        .iter()
+        .filter_map(|(id, name)| {
+            mapping
+                .iter()
+                .find_map(|&(mid, k)| (mid == *id).then(|| format!("{name} is {}", k.name())))
+        })
+        .collect();
+    format!("when {}", parts.join(", "))
+}
+
+fn populate_copy_check_entries(
+    functions: &mut [proto_mir::MirFn],
+    fn_names: &[String],
+    entries_by_fn: &mut [Vec<CheckReportEntry>],
+) {
+    let mut template_keys: BTreeMap<usize, HashSet<TemplateCheckKey>> = BTreeMap::new();
+    for tpl in functions.iter().filter(|f| f.is_generic_template) {
+        let keys: HashSet<TemplateCheckKey> = collect_template_check_keys(tpl)
+            .into_iter()
+            .map(|(_, _, k)| k)
+            .collect();
+        template_keys.insert(tpl.id.0, keys);
+    }
+
+    for (idx, func) in functions.iter_mut().enumerate() {
+        let Some(inst) = func.instantiated_from.clone() else {
+            continue;
+        };
+        let tpl_keys = template_keys.get(&inst.template_fn.0);
+        let copy_keys: BTreeMap<(usize, usize), TemplateCheckKey> =
+            collect_template_check_keys(func)
+                .into_iter()
+                .map(|(bi, si, k)| ((bi, si), k))
+                .collect();
+        let mut entries = Vec::new();
+        for (bi, bb) in func.blocks.iter_mut().enumerate() {
+            for (si, stmt) in bb.stmts.iter_mut().enumerate() {
+                let MirStmt::Check {
+                    kind,
+                    span,
+                    line,
+                    fact,
+                    proved,
+                    ..
+                } = stmt
+                else {
+                    continue;
+                };
+                if is_entry_assume(fact) {
+                    *proved = true;
+                    continue;
+                }
+                *proved = false;
+                let from_template = copy_keys
+                    .get(&(bi, si))
+                    .is_some_and(|k| tpl_keys.is_some_and(|set| set.contains(k)));
+                let walks_list = matches!(
+                    fact.as_ref(),
+                    CheckFact::Assert {
+                        is_test: false,
+                        walks_list: true,
+                        ..
+                    }
+                );
+                let (rep_span, rep_line) = if from_template {
+                    (*span, *line)
+                } else {
+                    (inst.call_span, inst.call_line)
+                };
+                entries.push(CheckReportEntry {
+                    fn_id: func.id,
+                    fn_name: fn_names[idx].clone(),
+                    line: rep_line,
+                    span: rep_span,
+                    kind: *kind,
+                    proved: false,
+                    fact: (**fact).clone(),
+                    evidence: None,
+                    walks_list,
+                    statically_refuted: false,
+                    always_fails: false,
+                    pub_missing_req: None,
+                    when_type: None,
+                    report_hidden: from_template,
+                });
+            }
+        }
+        entries_by_fn[idx] = entries;
+    }
 }
 
 fn sync_fn_and_entries_to_cert(

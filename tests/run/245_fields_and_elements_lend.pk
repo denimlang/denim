@@ -130,5 +130,5 @@ fn main() -> Result[void, io.Error] {
     if false {
         _ := sr.pull()?
     }
-    return Ok()
+    return
 }

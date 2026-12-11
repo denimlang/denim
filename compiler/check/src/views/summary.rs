@@ -197,13 +197,13 @@ pub(crate) fn infer_escape_summaries(mir: &MirModule) -> Vec<FnEscapeSummary> {
     for scc in sccs {
         if !scc.is_cyclic {
             let fid = scc.members[0];
-            summaries[fid] = summarize_fn(mir, fid, &summaries);
+            summaries[fid] = summarize_or_take_template(mir, fid, &summaries);
             continue;
         }
         loop {
             let mut changed = false;
             for &fid in &scc.members {
-                let next = summarize_fn(mir, fid, &summaries);
+                let next = summarize_or_take_template(mir, fid, &summaries);
                 changed |= summaries[fid].join(&next);
             }
             if !changed {
@@ -212,6 +212,21 @@ pub(crate) fn infer_escape_summaries(mir: &MirModule) -> Vec<FnEscapeSummary> {
         }
     }
     summaries
+}
+
+fn summarize_or_take_template(
+    mir: &MirModule,
+    fid: usize,
+    summaries: &[FnEscapeSummary],
+) -> FnEscapeSummary {
+    let own = summarize_fn(mir, fid, summaries);
+    match &mir.functions[fid].instantiated_from {
+        Some(inst) => FnEscapeSummary {
+            shared_write_origin: own.shared_write_origin,
+            ..summaries[inst.template_fn.0].clone()
+        },
+        None => own,
+    }
 }
 
 fn strip_local_scope(orig: &Origin) -> Origin {
@@ -1055,6 +1070,31 @@ fn summarize_stmt(
             span,
             ..
         } => ctx.apply_indirect_call(callee, args, arg_modes, cur_arena, *span, out),
+        MirStmt::ConceptCall {
+            args,
+            arg_modes,
+            span,
+            ..
+        } => {
+            let arg_origins = call_arg_origins(ctx.mir, ctx.func, args, ctx.info);
+            let ctx_alloc = cur_alloc_origin(ctx.func, cur_arena, *span);
+            let worst =
+                opaque_stored_worst_case(ctx.mir, &arg_origins.vals, &arg_origins.tys, &ctx_alloc);
+            for (i, (arg, &mode)) in args.iter().zip(arg_modes).enumerate() {
+                if mode == ParamMode::Mut
+                    && let Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap) = arg
+                    && !owns_nothing(ctx.mir, &ap.ty)
+                {
+                    let mut mw = worst.clone();
+                    for (j, (ab, &amode)) in arg_origins.borrows.iter().zip(arg_modes).enumerate() {
+                        if j != i && amode != ParamMode::Own {
+                            mw = mw.join(ab);
+                        }
+                    }
+                    ctx.record_place_write(ap, &mw, *span, out);
+                }
+            }
+        }
         _ => {}
     }
 }

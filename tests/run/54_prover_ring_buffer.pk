@@ -31,7 +31,7 @@ impl Ring {
             val := self.data[self.head]
             self.head = (self.head + 1) % 4
             self.count -= 1
-            return Some(val)
+            return val
         }
         return None
     }

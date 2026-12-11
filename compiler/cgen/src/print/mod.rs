@@ -2,9 +2,12 @@
 
 mod decl;
 mod expr;
+mod runtime_float;
 mod runtime_fmt;
 mod runtime_mem;
+mod runtime_ryu;
 mod runtime_std;
+mod runtime_wuffs;
 mod stmt;
 
 use std::fmt::Write as _;
@@ -55,6 +58,7 @@ pub fn print_c_file(file: &CFile) -> String {
     print_type_decls(&mut out, file);
     runtime_mem::print_mem_helpers(&mut out, file);
     runtime_std::print_std_runtime(&mut out, file);
+    runtime_float::print_float_runtime(&mut out, file);
     runtime_fmt::print_fmt_runtime(&mut out, file);
     print_globals_and_protos(&mut out, file);
 
@@ -78,10 +82,12 @@ fn print_includes(out: &mut String, file: &CFile) {
         || file.std_helpers.contains(&StdRuntimeHelper::FsDir);
     let needs_fs_open = file.std_helpers.contains(&StdRuntimeHelper::FsOpen);
     let needs_os_vars = file.std_helpers.contains(&StdRuntimeHelper::OsVars);
+    let needs_os_cwd = file.std_helpers.contains(&StdRuntimeHelper::OsCwd);
     let needs_proc_run = file.std_helpers.contains(&StdRuntimeHelper::ProcRun);
     let needs_fmt_int = file.std_helpers.contains(&StdRuntimeHelper::FmtI64)
         || file.std_helpers.contains(&StdRuntimeHelper::FmtU64);
-    let needs_unistd = file.needs_unistd_h || needs_proc_run || needs_os_vars || needs_fs_open;
+    let needs_unistd =
+        file.needs_unistd_h || needs_proc_run || needs_os_vars || needs_os_cwd || needs_fs_open;
     if file.needs_trap {
         out.push_str(
             "#if defined(__linux__) && !defined(_GNU_SOURCE)\n\
@@ -108,7 +114,14 @@ fn print_includes(out: &mut String, file: &CFile) {
     }
     out.push_str("#include <stdbool.h>\n");
     let needs_alloc = runtime_mem::needs_alloc_runtime(file);
-    if file.needs_stddef_h || needs_alloc {
+    let needs_float_rt = file.std_helpers.contains(&StdRuntimeHelper::FloatOps)
+        || file.std_helpers.contains(&StdRuntimeHelper::FloatPrintF64)
+        || file.std_helpers.contains(&StdRuntimeHelper::FloatPrintF32)
+        || file
+            .std_helpers
+            .contains(&StdRuntimeHelper::FloatPrintFixed)
+        || file.std_helpers.contains(&StdRuntimeHelper::FloatParseF64);
+    if file.needs_stddef_h || needs_alloc || needs_float_rt {
         out.push_str("#include <stddef.h>\n");
     }
     out.push_str("#include <stdint.h>\n");
@@ -120,7 +133,7 @@ fn print_includes(out: &mut String, file: &CFile) {
     if file.needs_stdlib_h || file.needs_trap || needs_alloc {
         out.push_str("#include <stdlib.h>\n");
     }
-    if file.needs_string_h || needs_alloc {
+    if file.needs_string_h || needs_alloc || needs_float_rt {
         out.push_str("#include <string.h>\n");
     }
     if needs_fs_dir_hdr {
@@ -186,7 +199,10 @@ fn print_trap_runtime(out: &mut String) {
          static _Noreturn void proto_rt_trap(const char *file, int32_t line, int32_t check_id, const char *fmt, ...) {\n\
          \x20\x20\x20\x20va_list ap, ap2;\n\
          \x20\x20\x20\x20(void)fflush(stdout);\n\
+         \x20\x20\x20\x20const char *tf_path = getenv(\"PROTO_TRAP_FILE\");\n\
+         \x20\x20\x20\x20FILE *tf = (tf_path != NULL && tf_path[0] != '\\0') ? fopen(tf_path, \"w\") : NULL;\n\
          \x20\x20\x20\x20fprintf(stderr, \"%s:%d: trap: \", file, (int)line);\n\
+         \x20\x20\x20\x20if (tf != NULL) { fprintf(tf, \"%s:%d: trap: \", file, (int)line); }\n\
          \x20\x20\x20\x20char sbuf[512];\n\
          \x20\x20\x20\x20va_start(ap, fmt);\n\
          \x20\x20\x20\x20va_copy(ap2, ap);\n\
@@ -194,24 +210,29 @@ fn print_trap_runtime(out: &mut String) {
          \x20\x20\x20\x20va_end(ap);\n\
          \x20\x20\x20\x20if (need >= 0 && (size_t)need < sizeof(sbuf)) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fputs_escaped(stderr, sbuf, (size_t)need);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (tf != NULL) { proto_rt_fputs_escaped(tf, sbuf, (size_t)need); }\n\
          \x20\x20\x20\x20} else if (need > 0) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20char *hbuf = (char *)malloc((size_t)need + 1);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (hbuf != NULL) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20(void)vsnprintf(hbuf, (size_t)need + 1, fmt, ap2);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fputs_escaped(stderr, hbuf, (size_t)need);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (tf != NULL) { proto_rt_fputs_escaped(tf, hbuf, (size_t)need); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20free(hbuf);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20} else {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fputs_escaped(stderr, sbuf, sizeof(sbuf) - 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (tf != NULL) { proto_rt_fputs_escaped(tf, sbuf, sizeof(sbuf) - 1); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20va_end(ap2);\n\
          \x20\x20\x20\x20fputc('\\n', stderr);\n\
-         \x20\x20\x20\x20if (check_id > 0 && getenv(\"PROTO_TRAP_FRAMES\") != NULL) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20fprintf(stderr, \"proto-trap-check: %d\\n\", (int)check_id);\n\
-         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20if (tf != NULL) { fputc('\\n', tf); }\n\
+         \x20\x20\x20\x20FILE *meta = (tf != NULL) ? tf : (getenv(\"PROTO_TRAP_FRAMES\") != NULL ? stderr : NULL);\n\
+         \x20\x20\x20\x20if (meta != NULL) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (check_id > 0) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20fprintf(meta, \"proto-trap-check: %d\\n\", (int)check_id);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          #if defined(__has_include)\n\
          #if __has_include(<execinfo.h>)\n\
-         \x20\x20\x20\x20if (getenv(\"PROTO_TRAP_FRAMES\") != NULL) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20void *frames[64];\n\
          \x20\x20\x20\x20\x20\x20\x20\x20int n = backtrace(frames, 64);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20uintptr_t base = 0;\n\
@@ -224,14 +245,15 @@ fn print_trap_runtime(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20base = (uintptr_t)info.dli_fbase;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          #endif\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20fprintf(stderr, \"proto-trap-frames: 0x%\" PRIxPTR, base);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20fprintf(meta, \"proto-trap-frames: 0x%\" PRIxPTR, base);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20for (int i = 0; i < n; i++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20fprintf(stderr, \" 0x%\" PRIxPTR, (uintptr_t)frames[i]);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20fprintf(meta, \" 0x%\" PRIxPTR, (uintptr_t)frames[i]);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20fputc('\\n', stderr);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20fputc('\\n', meta);\n\
+         #endif\n\
+         #endif\n\
          \x20\x20\x20\x20}\n\
-         #endif\n\
-         #endif\n\
+         \x20\x20\x20\x20if (tf != NULL) { (void)fclose(tf); }\n\
          \x20\x20\x20\x20(void)fflush(stderr);\n",
     );
     let _ = writeln!(out, "    exit({});\n}}", crate::TRAP_EXIT_CODE);

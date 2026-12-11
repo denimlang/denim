@@ -353,7 +353,7 @@ fn classify_stmt_uses(
                 real_seeds.extend(rhs_locals);
             }
         }
-        MirStmt::Call { dest, args, .. } => {
+        MirStmt::Call { dest, args, .. } | MirStmt::ConceptCall { dest, args, .. } => {
             classify_call_uses(dest.as_ref(), None, args, real_seeds, deps);
         }
         MirStmt::CallIndirect {

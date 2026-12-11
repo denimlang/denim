@@ -603,7 +603,8 @@ fn place_needs_overwrite_drop(
 
 fn rvalue_is_trivial_no_read(rv: &Rvalue) -> bool {
     match rv {
-        Rvalue::ArrayZero { .. }
+        Rvalue::ConstFloat { .. }
+        | Rvalue::ArrayZero { .. }
         | Rvalue::ListZero { .. }
         | Rvalue::OptionNone
         | Rvalue::ResultOk(None) => true,
@@ -742,7 +743,8 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
             });
             found
         }
-        Rvalue::ArrayZero { .. }
+        Rvalue::ConstFloat { .. }
+        | Rvalue::ArrayZero { .. }
         | Rvalue::ListZero { .. }
         | Rvalue::OptionNone
         | Rvalue::ResultOk(None) => false,

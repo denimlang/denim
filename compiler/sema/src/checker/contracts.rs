@@ -308,6 +308,17 @@ impl<'a> Checker<'a> {
         let raw_rule = self.slice(rule.span).trim();
         let text = format!("{subject_name} {raw_rule}");
         let repr = self.peel_distinct(val_ty).clone();
+        if repr.is_float() {
+            let ty_name = self.type_name(val_ty);
+            self.errors.push(
+                SemaError::new(
+                    format!("floats carry no rules; `{ty_name}` cannot have `{raw_rule}`"),
+                    rule.span,
+                )
+                .with_fix("remove the rule and check float values explicitly with `if`"),
+            );
+            return None;
+        }
         match &rule.kind {
             TypeRuleKind::Range { lo, hi, inclusive } => {
                 if !matches!(repr, Type::Int(_)) {

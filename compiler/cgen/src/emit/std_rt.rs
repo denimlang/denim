@@ -1,7 +1,7 @@
 //! C11 AST emission for M4a `std` intrinsics and `main() -> Result[void, E]` error output.
 
 use proto_mir::{MirFn, MirType, Operand, StdIntrinsic};
-use proto_sema::IntKind;
+use proto_sema::{FloatKind, IntKind};
 
 use crate::c_ast::{CCmpOp, CExpr, CFmtPart, CFn, CInit, CStmt, CType, CWrapOp, StdRuntimeHelper};
 
@@ -19,6 +19,47 @@ impl Emitter<'_> {
         self.ensure_str_type();
     }
 
+    fn emit_fmt_writer_intrinsic_rvalue(
+        &mut self,
+        kind: StdIntrinsic,
+        c_args: Vec<CExpr>,
+    ) -> CExpr {
+        self.mark_fmt_writer_needed();
+        let w_ptr = CExpr::Cast {
+            expr: Box::new(c_args[0].clone()),
+            ty: CType::Ptr(Box::new(CType::Named("proto_rt_fmt_writer".to_string()))),
+        };
+        match kind {
+            StdIntrinsic::FmtWriterWriteStr => {
+                self.ensure_str_type();
+                self.std_helpers.insert(StdRuntimeHelper::FmtStr);
+                CExpr::Call {
+                    callee: "proto_rt_fmt_str".to_string(),
+                    args: vec![w_ptr, c_args[1].clone()],
+                }
+            }
+            StdIntrinsic::FmtWriterWriteBytes => CExpr::Call {
+                callee: "proto_rt_fmt_write_bytes".to_string(),
+                args: vec![
+                    w_ptr,
+                    CExpr::Cast {
+                        expr: Box::new(field_access(c_args[1].clone(), "data")),
+                        ty: CType::ConstCharPtr,
+                    },
+                    CExpr::CastToSize(Box::new(field_access(c_args[1].clone(), "len"))),
+                ],
+            },
+            StdIntrinsic::FmtWriterWriteByte => {
+                self.std_helpers.insert(StdRuntimeHelper::FmtWriteByte);
+                CExpr::Call {
+                    callee: "proto_rt_fmt_write_byte".to_string(),
+                    args: vec![w_ptr, c_args[1].clone()],
+                }
+            }
+            _ => unreachable!("unexpected fmt writer intrinsic: {kind:?}"),
+        }
+    }
+
     pub(super) fn emit_std_intrinsic_rvalue(
         &mut self,
         f: &MirFn,
@@ -31,34 +72,11 @@ impl Emitter<'_> {
             StdIntrinsic::IoStdout => self.emit_io_std_stream(ret_ty, 1),
             StdIntrinsic::IoStderr => self.emit_io_std_stream(ret_ty, 2),
             StdIntrinsic::IoStdin => self.emit_io_std_stream(ret_ty, 0),
-            StdIntrinsic::StreamWrite => {
-                self.mark_std_io_needed();
-                self.std_helpers.insert(StdRuntimeHelper::StreamWrite);
-                let helper = self.ensure_stream_write_wrapper(ret_ty);
-                CExpr::Call {
-                    callee: helper,
-                    args: c_args,
-                }
-            }
-            StdIntrinsic::StreamRead => {
-                self.mark_std_io_needed();
-                self.std_helpers.insert(StdRuntimeHelper::StreamRead);
-                let helper = self.ensure_stream_read_wrapper(ret_ty);
-                CExpr::Call {
-                    callee: helper,
-                    args: c_args,
-                }
-            }
-            StdIntrinsic::StreamClose => {
-                self.mark_std_io_needed();
-                self.std_helpers.insert(StdRuntimeHelper::StreamClose);
-                let helper = self.ensure_stream_close_wrapper(ret_ty);
-                CExpr::Call {
-                    callee: helper,
-                    args: c_args,
-                }
+            StdIntrinsic::StreamWrite | StdIntrinsic::StreamRead | StdIntrinsic::StreamClose => {
+                self.emit_stream_intrinsic_rvalue(kind, c_args, ret_ty)
             }
             StdIntrinsic::OsArgs
+            | StdIntrinsic::OsCwd
             | StdIntrinsic::OsVar
             | StdIntrinsic::OsVars
             | StdIntrinsic::OsExit => self.emit_os_intrinsic_rvalue(kind, c_args, ret_ty),
@@ -100,6 +118,11 @@ impl Emitter<'_> {
             }
             StdIntrinsic::BytesToStr => self.emit_bytes_to_str_rvalue(&c_args[0]),
             StdIntrinsic::ListCap => field_access_ptr(c_args[0].clone(), "cap"),
+            StdIntrinsic::FmtWriterWriteStr
+            | StdIntrinsic::FmtWriterWriteBytes
+            | StdIntrinsic::FmtWriterWriteByte => {
+                self.emit_fmt_writer_intrinsic_rvalue(kind, c_args)
+            }
             StdIntrinsic::BytesIntoStr => {
                 let helper = self.ensure_bytes_into_str_helper();
                 CExpr::Call {
@@ -124,6 +147,52 @@ impl Emitter<'_> {
             | StdIntrinsic::MemLimitNew
             | StdIntrinsic::MemLimitAlloc
             | StdIntrinsic::MemLimitUsed => self.emit_mem_intrinsic_rvalue(kind, c_args),
+            StdIntrinsic::FloatSqrt
+            | StdIntrinsic::FloatAbs
+            | StdIntrinsic::FloatFloor
+            | StdIntrinsic::FloatCeil
+            | StdIntrinsic::FloatTrunc
+            | StdIntrinsic::FloatRound
+            | StdIntrinsic::FloatIsNan
+            | StdIntrinsic::FloatIsFinite
+            | StdIntrinsic::FloatToBits
+            | StdIntrinsic::FloatFromBits
+            | StdIntrinsic::FloatCheckedInt
+            | StdIntrinsic::IntToFloat
+            | StdIntrinsic::FloatToFloat
+            | StdIntrinsic::FloatInIntRange
+            | StdIntrinsic::FloatToInt
+            | StdIntrinsic::ParseF64 => {
+                self.emit_float_intrinsic_rvalue(kind, args, c_args, ret_ty)
+            }
+        }
+    }
+
+    fn emit_stream_intrinsic_rvalue(
+        &mut self,
+        kind: StdIntrinsic,
+        c_args: Vec<CExpr>,
+        ret_ty: &MirType,
+    ) -> CExpr {
+        self.mark_std_io_needed();
+        let helper = match kind {
+            StdIntrinsic::StreamWrite => {
+                self.std_helpers.insert(StdRuntimeHelper::StreamWrite);
+                self.ensure_stream_write_wrapper(ret_ty)
+            }
+            StdIntrinsic::StreamRead => {
+                self.std_helpers.insert(StdRuntimeHelper::StreamRead);
+                self.ensure_stream_read_wrapper(ret_ty)
+            }
+            StdIntrinsic::StreamClose => {
+                self.std_helpers.insert(StdRuntimeHelper::StreamClose);
+                self.ensure_stream_close_wrapper(ret_ty)
+            }
+            _ => unreachable!("unexpected stream intrinsic: {kind:?}"),
+        };
+        CExpr::Call {
+            callee: helper,
+            args: c_args,
         }
     }
 
@@ -140,6 +209,18 @@ impl Emitter<'_> {
                 let helper = self.ensure_os_args_wrapper(ret_ty);
                 CExpr::Call {
                     callee: helper,
+                    args: Vec::new(),
+                }
+            }
+            StdIntrinsic::OsCwd => {
+                self.mark_std_os_needed();
+                self.mark_cap_context_needed();
+                self.needs_alloc_fn = true;
+                self.needs_free_fn = true;
+                self.needs_trap = true;
+                self.std_helpers.insert(StdRuntimeHelper::OsCwd);
+                CExpr::Call {
+                    callee: "proto_rt_os_cwd".to_string(),
                     args: Vec::new(),
                 }
             }
@@ -250,6 +331,278 @@ impl Emitter<'_> {
             callee,
             args: c_args,
         }
+    }
+
+    fn emit_float_intrinsic_rvalue(
+        &mut self,
+        kind: StdIntrinsic,
+        args: &[Operand],
+        mut c_args: Vec<CExpr>,
+        ret_ty: &MirType,
+    ) -> CExpr {
+        let arg0_fk = || match args.first() {
+            Some(Operand::Copy(p) | Operand::Move(p)) => p.ty.as_float().unwrap_or(FloatKind::F64),
+            _ => FloatKind::F64,
+        };
+        match kind {
+            StdIntrinsic::IntToFloat => {
+                let fk = ret_ty.as_float().unwrap_or(FloatKind::F64);
+                CExpr::Cast {
+                    ty: CType::Float(fk),
+                    expr: Box::new(c_args.remove(0)),
+                }
+            }
+            StdIntrinsic::FloatToFloat => {
+                let to_fk = ret_ty.as_float().unwrap_or(FloatKind::F64);
+                let from_fk = arg0_fk();
+                match (from_fk, to_fk) {
+                    (FloatKind::F64, FloatKind::F32) => {
+                        self.std_helpers.insert(StdRuntimeHelper::FloatOps);
+                        CExpr::Call {
+                            callee: "proto_rt_f64_to_f32".to_string(),
+                            args: c_args,
+                        }
+                    }
+                    _ => CExpr::Cast {
+                        ty: CType::Float(to_fk),
+                        expr: Box::new(c_args.remove(0)),
+                    },
+                }
+            }
+            StdIntrinsic::FloatInIntRange => {
+                self.std_helpers.insert(StdRuntimeHelper::FloatOps);
+                let callee = match arg0_fk() {
+                    FloatKind::F64 => "proto_rt_f64_in_int_range",
+                    FloatKind::F32 => "proto_rt_f32_in_int_range",
+                };
+                CExpr::Call {
+                    callee: callee.to_string(),
+                    args: c_args,
+                }
+            }
+            StdIntrinsic::FloatToInt => {
+                self.std_helpers.insert(StdRuntimeHelper::FloatOps);
+                let ik = ret_ty.as_int().unwrap_or(IntKind::Int);
+                let trunc_fn = match arg0_fk() {
+                    FloatKind::F64 => "proto_rt_f64_trunc",
+                    FloatKind::F32 => "proto_rt_f32_trunc",
+                };
+                CExpr::Cast {
+                    ty: CType::Int(ik),
+                    expr: Box::new(CExpr::Call {
+                        callee: trunc_fn.to_string(),
+                        args: c_args,
+                    }),
+                }
+            }
+            StdIntrinsic::FloatCheckedInt => {
+                self.std_helpers.insert(StdRuntimeHelper::FloatOps);
+                let helper = self.ensure_float_checked_int_helper(arg0_fk(), ret_ty);
+                CExpr::Call {
+                    callee: helper,
+                    args: c_args,
+                }
+            }
+            StdIntrinsic::ParseF64 => {
+                self.ensure_str_type();
+                self.std_helpers.insert(StdRuntimeHelper::FloatParseF64);
+                let helper = self.ensure_parse_f64_wrapper(ret_ty);
+                CExpr::Call {
+                    callee: helper,
+                    args: c_args,
+                }
+            }
+            _ => self.emit_float_method_intrinsic(kind, arg0_fk(), c_args, ret_ty),
+        }
+    }
+
+    fn emit_float_method_intrinsic(
+        &mut self,
+        kind: StdIntrinsic,
+        arg0_fk: FloatKind,
+        c_args: Vec<CExpr>,
+        ret_ty: &MirType,
+    ) -> CExpr {
+        self.std_helpers.insert(StdRuntimeHelper::FloatOps);
+        let fk = match kind {
+            StdIntrinsic::FloatIsNan | StdIntrinsic::FloatIsFinite => arg0_fk,
+            StdIntrinsic::FloatToBits => match ret_ty.as_int() {
+                Some(IntKind::U32) => FloatKind::F32,
+                _ => FloatKind::F64,
+            },
+            _ => ret_ty.as_float().unwrap_or(FloatKind::F64),
+        };
+        let suffix = match kind {
+            StdIntrinsic::FloatSqrt => "sqrt",
+            StdIntrinsic::FloatAbs => "abs",
+            StdIntrinsic::FloatFloor => "floor",
+            StdIntrinsic::FloatCeil => "ceil",
+            StdIntrinsic::FloatTrunc => "trunc",
+            StdIntrinsic::FloatRound => "round",
+            StdIntrinsic::FloatIsNan => "is_nan",
+            StdIntrinsic::FloatIsFinite => "is_finite",
+            StdIntrinsic::FloatToBits => "to_bits",
+            StdIntrinsic::FloatFromBits => "from_bits",
+            _ => unreachable!("unexpected float intrinsic: {kind:?}"),
+        };
+        let prefix = match fk {
+            FloatKind::F64 => "proto_rt_f64",
+            FloatKind::F32 => "proto_rt_f32",
+        };
+        CExpr::Call {
+            callee: format!("{prefix}_{suffix}"),
+            args: c_args,
+        }
+    }
+
+    fn ensure_float_checked_int_helper(&mut self, fk: FloatKind, ret_ty: &MirType) -> String {
+        let prefix = match fk {
+            FloatKind::F64 => "f64",
+            FloatKind::F32 => "f32",
+        };
+        let fn_name = format!("proto_rt_{prefix}_checked_int_{}", self.type_mangle(ret_ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let opt_ty = self.lower_type(ret_ty);
+        let x_id = CExpr::Ident("x".to_string());
+        let res_id = CExpr::Ident("res".to_string());
+        let body = vec![
+            CStmt::If {
+                cond: CExpr::Call {
+                    callee: format!("proto_rt_{prefix}_in_int_range"),
+                    args: vec![x_id.clone(), CExpr::IntLit(0, IntKind::U8)],
+                },
+                then_body: vec![
+                    CStmt::Assign {
+                        lhs: field_access(res_id.clone(), "tag"),
+                        rhs: CExpr::IntLit(1, IntKind::U8),
+                    },
+                    CStmt::Assign {
+                        lhs: field_access(
+                            field_access(field_access(res_id.clone(), "data"), "some"),
+                            "f_0",
+                        ),
+                        rhs: CExpr::Cast {
+                            ty: CType::Int(IntKind::Int),
+                            expr: Box::new(CExpr::Call {
+                                callee: format!("proto_rt_{prefix}_trunc"),
+                                args: vec![x_id],
+                            }),
+                        },
+                    },
+                ],
+                else_body: Vec::new(),
+            },
+            CStmt::Return(Some(res_id)),
+        ];
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: true,
+            name: fn_name.clone(),
+            params: vec![("x".to_string(), CType::Float(fk))],
+            ret: opt_ty.clone(),
+            locals: vec![("res".to_string(), opt_ty)],
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    fn ensure_parse_f64_wrapper(&mut self, ret_ty: &MirType) -> String {
+        let fn_name = format!("proto_rt_parse_f64_{}", self.type_mangle(ret_ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let res_ty = self.lower_type(ret_ty);
+        let s_id = CExpr::Ident("s".to_string());
+        let res_id = CExpr::Ident("res".to_string());
+        let val_id = CExpr::Ident("val".to_string());
+        let off_id = CExpr::Ident("off".to_string());
+        let rc_id = CExpr::Ident("rc".to_string());
+        let err_obj = field_access(
+            field_access(field_access(res_id.clone(), "data"), "err"),
+            "f_0",
+        );
+        let body = vec![
+            CStmt::Assign {
+                lhs: rc_id.clone(),
+                rhs: CExpr::Call {
+                    callee: "proto_rt_parse_f64_raw".to_string(),
+                    args: vec![
+                        field_access(s_id.clone(), "data"),
+                        CExpr::CastToSize(Box::new(field_access(s_id, "len"))),
+                        CExpr::AddrOf(Box::new(val_id.clone())),
+                        CExpr::AddrOf(Box::new(off_id.clone())),
+                    ],
+                },
+            },
+            CStmt::If {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Eq,
+                    lhs: Box::new(rc_id.clone()),
+                    rhs: Box::new(CExpr::IntLit(0, IntKind::I32)),
+                },
+                then_body: vec![
+                    CStmt::Assign {
+                        lhs: field_access(res_id.clone(), "tag"),
+                        rhs: CExpr::IntLit(0, IntKind::U8),
+                    },
+                    CStmt::Assign {
+                        lhs: field_access(
+                            field_access(field_access(res_id.clone(), "data"), "ok"),
+                            "f_0",
+                        ),
+                        rhs: val_id,
+                    },
+                ],
+                else_body: vec![
+                    CStmt::Assign {
+                        lhs: field_access(res_id.clone(), "tag"),
+                        rhs: CExpr::IntLit(1, IntKind::U8),
+                    },
+                    CStmt::Assign {
+                        lhs: field_access(err_obj.clone(), "tag"),
+                        rhs: CExpr::IntCast {
+                            to: IntKind::U8,
+                            expr: Box::new(rc_id.clone()),
+                        },
+                    },
+                    CStmt::If {
+                        cond: CExpr::Cmp {
+                            op: CCmpOp::Eq,
+                            lhs: Box::new(rc_id),
+                            rhs: Box::new(CExpr::IntLit(2, IntKind::I32)),
+                        },
+                        then_body: vec![CStmt::Assign {
+                            lhs: field_access(
+                                field_access(field_access(err_obj, "data"), "v_1"),
+                                "f_offset",
+                            ),
+                            rhs: off_id,
+                        }],
+                        else_body: Vec::new(),
+                    },
+                ],
+            },
+            CStmt::Return(Some(res_id)),
+        ];
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![("s".to_string(), CType::Named("proto_rt_str".to_string()))],
+            ret: res_ty.clone(),
+            locals: vec![
+                ("res".to_string(), res_ty),
+                ("val".to_string(), CType::Float(FloatKind::F64)),
+                ("off".to_string(), CType::Int(IntKind::Int)),
+                ("rc".to_string(), CType::CInt),
+            ],
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
     }
 
     fn emit_int_op_intrinsic(
@@ -1385,6 +1738,9 @@ impl Emitter<'_> {
                         else_expr: Box::new(CExpr::StringLit("false".to_string())),
                     }],
                 });
+            }
+            MirType::Float(_) => {
+                self.emit_main_err_fmt_print(err_ty, err_val, out);
             }
             _ => {
                 out.push(CStmt::FprintfStderr {

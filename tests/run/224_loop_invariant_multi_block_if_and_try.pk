@@ -7,7 +7,7 @@ fn next_step(flag: bool) -> Result[int in 0..=1, E] {
     if flag {
         return Err(E.Stop)
     }
-    return Ok(1)
+    return 1
 }
 
 fn scan(xs: []u8) -> Result[int >= 0, E] {
@@ -32,7 +32,7 @@ fn scan(xs: []u8) -> Result[int >= 0, E] {
         }
         i += 1
     }
-    return Ok(code - first)
+    return (code - first)
 }
 
 fn main() {

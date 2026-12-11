@@ -449,6 +449,15 @@ impl<'a> KeyBuilder<'a> {
                 self.h.write_u8(17);
                 self.hash_cap_kind(*k);
             }
+            MirType::Float(fk) => {
+                self.h.write_u8(18);
+                self.h.write_u8(*fk as u8);
+            }
+            MirType::TypeParam { id, is_copy } => {
+                self.h.write_u8(19);
+                self.h.write_usize(id.0);
+                self.h.write_bool(*is_copy);
+            }
         }
     }
 
@@ -458,6 +467,11 @@ impl<'a> KeyBuilder<'a> {
                 self.h.write_u8(0);
                 self.h.write_i128(*v);
                 self.hash_int_kind(*k);
+            }
+            MirConstInit::Float(bits, fk) => {
+                self.h.write_u8(11);
+                self.h.write_i128(i128::from(*bits));
+                self.h.write_u8(*fk as u8);
             }
             MirConstInit::Bool(b) => {
                 self.h.write_u8(1);
@@ -693,6 +707,11 @@ impl<'a> KeyBuilder<'a> {
             Rvalue::Use(op) => {
                 self.h.write_u8(0);
                 self.hash_operand(op);
+            }
+            Rvalue::ConstFloat { bits, kind } => {
+                self.h.write_u8(51);
+                self.h.write_i128(i128::from(*bits));
+                self.h.write_u8(*kind as u8);
             }
             Rvalue::Unary { op, operand, ty } => {
                 self.h.write_u8(1);
@@ -1095,6 +1114,10 @@ impl<'a> KeyBuilder<'a> {
                 self.h.write_bool(*fallible);
                 self.hash_type(ret_ty);
             }
+            FormatKind::FmtWriter { writer } => {
+                self.h.write_u8(3);
+                self.hash_operand(writer);
+            }
         }
     }
 
@@ -1289,6 +1312,22 @@ impl<'a> KeyBuilder<'a> {
                     self.hash_param_mode(m);
                 }
                 self.hash_type(ret_ty);
+            }
+            MirStmt::ConceptCall {
+                dest,
+                args,
+                arg_modes,
+                ..
+            } => {
+                self.h.write_u8(19);
+                self.hash_opt_place(dest.as_ref());
+                self.h.write_usize(args.len());
+                for a in args {
+                    self.hash_operand(a);
+                }
+                for &m in arg_modes {
+                    self.hash_param_mode(m);
+                }
             }
             MirStmt::ListPush {
                 place,

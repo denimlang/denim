@@ -17,7 +17,7 @@ impl Builder {
             need := cap.checked_add(1) or { return Err(AllocError.OutOfMemory) }
             b.try_reserve(need)?
         }
-        return Ok(Builder{buf: b})
+        return Builder{buf: b}
     }
 
     pub fn reserve(mut self, cap: int) {
@@ -35,7 +35,7 @@ impl Builder {
         } else if cap < 0 {
             self.buf.try_reserve(cap)?
         }
-        return Ok()
+        return
     }
 
     fn grow_for(mut self, add: int) {
@@ -58,7 +58,7 @@ impl Builder {
 
     fn try_grow_for(mut self, add: int) -> Result[void, AllocError] {
         if add <= 0 {
-            return Ok()
+            return
         }
         with_add := self.buf.len.checked_add(add) or { return Err(AllocError.OutOfMemory) }
         need := with_add.checked_add(1) or { return Err(AllocError.OutOfMemory) }
@@ -73,7 +73,7 @@ impl Builder {
             }
             self.buf.try_reserve(next)?
         }
-        return Ok()
+        return
     }
 
     pub fn len(self) -> int {
@@ -104,7 +104,7 @@ impl Builder {
             self.buf.try_push(b[i])?
             i += 1
         }
-        return Ok()
+        return
     }
 
     pub fn str(self) -> string {
@@ -218,5 +218,9 @@ pub fn parse_int(s: string) -> Result[int, ParseError] {
         }
         i += 1
     }
-    return Ok(acc)
+    return acc
+}
+
+pub fn parse_f64(s: string) -> Result[f64, ParseError] {
+    return __rt_parse_f64(s)
 }

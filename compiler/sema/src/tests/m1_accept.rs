@@ -71,7 +71,7 @@ fn main() {
                     assert_eq!(parts[0], HirStringPart::Literal("sum is ".into()));
                     assert!(matches!(
                         &parts[1],
-                        HirStringPart::Expr { expr: e, spec: None } if e.ty == Type::Int(IntKind::Int)
+                        HirStringPart::Expr { expr: e, spec: None, .. } if e.ty == Type::Int(IntKind::Int)
                     ));
                 }
                 other => panic!("expected Print, got {other:?}"),

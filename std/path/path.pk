@@ -52,7 +52,7 @@ fn find_ext_dot(n: string) -> Option[int] {
     for i > 1 {
         i -= 1
         if b[i] == 46 {
-            return Some(i)
+            return i
         }
     }
     return None
@@ -115,7 +115,7 @@ impl PathParts {
             k += 1
         }
         self.rest = self.rest[k..n]
-        return Some(piece)
+        return piece
     }
 
     pub fn list(self) -> [..]string {
@@ -159,7 +159,7 @@ impl PathParts {
             }
             out.try_push(s[start..pos])?
         }
-        return Ok(out)
+        return out
     }
 }
 

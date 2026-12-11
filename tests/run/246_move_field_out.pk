@@ -45,7 +45,7 @@ fn run_echo() -> Result[string, proc.Error] {
         dir: None,
         input: "",
     }
-    return Ok(proc.run(cmd)?.stdout)
+    return proc.run(cmd)?.stdout
 }
 
 fn branch_move(cond: bool) -> string {
@@ -105,5 +105,5 @@ fn main() -> Result[void, proc.Error] {
 
     ret := with_sibling_defer()
     print("after_defer={ret}")
-    return Ok()
+    return
 }

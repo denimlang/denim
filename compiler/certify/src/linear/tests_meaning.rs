@@ -54,9 +54,15 @@ fn empty_fn(locals: Vec<MirLocal>, param_count: usize) -> MirFn {
         pkg: None,
         name: "f".to_string(),
         owner: None,
+        type_params: Vec::new(),
+        is_generic_template: false,
+        c_name: None,
+        instantiated_from: None,
         params: (0..param_count).map(MirLocalId).collect(),
         param_modes: vec![ParamMode::Read; param_count],
+        param_enters_type_param: vec![false; param_count],
         return_type: MirType::Void,
+        returns_type_param: false,
         has_declared_return_rule: false,
         is_std: false,
         is_test: false,
@@ -163,16 +169,20 @@ fn row_01_use_widen_and_struct_copy() {
         id: StructId(0),
         pkg: None,
         name: "Pair".to_string(),
+        is_generic_template: false,
+        c_name: None,
         fields: vec![
             MirField {
                 name: "x".to_string(),
                 ty: MirType::Int(IntKind::Int),
+                enters_type_param: false,
             },
             MirField {
                 name: "xs".to_string(),
                 ty: MirType::View {
                     elem: Box::new(MirType::Int(IntKind::Int)),
                 },
+                enters_type_param: false,
             },
         ],
         is_resource: false,
@@ -1196,14 +1206,18 @@ fn row_19_struct_lit_sets_each_field() {
         id: StructId(0),
         pkg: None,
         name: "R".to_string(),
+        is_generic_template: false,
+        c_name: None,
         fields: vec![
             MirField {
                 name: "lo".to_string(),
                 ty: MirType::Int(IntKind::Int),
+                enters_type_param: false,
             },
             MirField {
                 name: "hi".to_string(),
                 ty: MirType::Int(IntKind::Int),
+                enters_type_param: false,
             },
         ],
         is_resource: false,
@@ -1240,6 +1254,8 @@ fn row_20_tagged_constructors() {
         id: EnumId(0),
         pkg: None,
         name: "E".to_string(),
+        is_generic_template: false,
+        c_name: None,
         variants: vec![
             MirEnumVariant {
                 name: "A".to_string(),
@@ -1250,6 +1266,7 @@ fn row_20_tagged_constructors() {
                 fields: vec![MirField {
                     name: "v".to_string(),
                     ty: MirType::Int(IntKind::Int),
+                    enters_type_param: false,
                 }],
             },
         ],
@@ -1359,6 +1376,7 @@ fn row_22_check_assumes_goal_but_test_assert_adds_nothing() {
         proved: false,
         certified: false,
         check_id: 0,
+        template_check_idx: None,
     };
     step_one(&mut bank, &test_stmt, &mir);
     assert!(find_bank_fact(&bank, &Ineq::var_ge(val(&bank, 0), 1).unwrap()).is_none());
@@ -1375,6 +1393,7 @@ fn row_22_check_assumes_goal_but_test_assert_adds_nothing() {
         proved: false,
         certified: false,
         check_id: 0,
+        template_check_idx: None,
     };
     step_one(&mut bank, &bounds_stmt, &mir);
     assert!(find_bank_fact(&bank, &Ineq::var_ge(val(&bank, 1), 0).unwrap()).is_some());

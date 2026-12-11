@@ -18,6 +18,40 @@ use super::branch::split_branch;
 use super::env::mir_type_contains_mut_fn;
 use super::int_assign::transfer_assign;
 
+fn invalidate_opaque_call(
+    state: &mut AbsState,
+    dest: Option<&Place>,
+    callee: Option<&Operand>,
+    args: &[Operand],
+    arg_modes: &[ParamMode],
+    env: &FnEnv<'_>,
+) {
+    for (idx, arg) in args.iter().enumerate() {
+        let is_mut_param = arg_modes.get(idx).copied() == Some(ParamMode::Mut);
+        match arg {
+            Operand::AddrOf(p) => invalidate_write(state, p, env),
+            Operand::Copy(p) | Operand::Move(p)
+                if is_mut_param || matches!(p.ty, MirType::Ptr(_)) =>
+            {
+                if let (MirType::Ptr(inner), PlaceBase::Local(id)) = (&p.ty, p.base) {
+                    let deref = Place::deref(id, (**inner).clone());
+                    invalidate_write(state, &deref, env);
+                } else {
+                    invalidate_write(state, p, env);
+                }
+            }
+            _ => {}
+        }
+        invalidate_mut_fn_operand(state, arg, env);
+    }
+    if let Some(c) = callee {
+        invalidate_mut_fn_operand(state, c, env);
+    }
+    if let Some(d) = dest {
+        invalidate_write(state, d, env);
+    }
+}
+
 pub fn transfer_stmt(
     state: &mut AbsState,
     stmt: &MirStmt,
@@ -82,28 +116,15 @@ pub fn transfer_stmt(
             arg_modes,
             ..
         } => {
-            for (idx, arg) in args.iter().enumerate() {
-                let is_mut_param = arg_modes.get(idx).copied() == Some(ParamMode::Mut);
-                match arg {
-                    Operand::AddrOf(p) => invalidate_write(state, p, env),
-                    Operand::Copy(p) | Operand::Move(p)
-                        if is_mut_param || matches!(p.ty, MirType::Ptr(_)) =>
-                    {
-                        if let (MirType::Ptr(inner), PlaceBase::Local(id)) = (&p.ty, p.base) {
-                            let deref = Place::deref(id, (**inner).clone());
-                            invalidate_write(state, &deref, env);
-                        } else {
-                            invalidate_write(state, p, env);
-                        }
-                    }
-                    _ => {}
-                }
-                invalidate_mut_fn_operand(state, arg, env);
-            }
-            invalidate_mut_fn_operand(state, callee, env);
-            if let Some(d) = dest {
-                invalidate_write(state, d, env);
-            }
+            invalidate_opaque_call(state, dest.as_ref(), Some(callee), args, arg_modes, env);
+        }
+        MirStmt::ConceptCall {
+            dest,
+            args,
+            arg_modes,
+            ..
+        } => {
+            invalidate_opaque_call(state, dest.as_ref(), None, args, arg_modes, env);
         }
         MirStmt::ListPush { place, .. }
         | MirStmt::ListClear { place, .. }

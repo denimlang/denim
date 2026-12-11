@@ -6,7 +6,8 @@ use proto_mir::{
 
 use super::origin::{
     ClosureRefInfo, FnTarget, Origin, ScopeCause, cur_alloc_origin, extract_fn_targets, is_fn_type,
-    is_owned_slot_place, operand_origin, owns_nothing, root_local_of_place, write_dest_depth,
+    is_owned_slot_place, operand_origin, owns_nothing, root_local_of_place, strip_ptr,
+    write_dest_depth,
 };
 use super::summary::{
     CallSubst, FnEscapeSummary, FnInvokeSummary, WriteTarget, call_arg_origins,
@@ -56,6 +57,7 @@ pub(super) fn check_stmt_call_escapes(
             dest,
             callee,
             args,
+            arg_spans,
             span: stmt_span,
             line,
             ..
@@ -75,6 +77,8 @@ pub(super) fn check_stmt_call_escapes(
                 span,
                 *cur_line,
             );
+            check_type_param_entry_args(ctx, cf, args, arg_spans, span, *cur_line);
+            check_type_param_fn_args(ctx, cf, args, arg_spans, span, *cur_line);
             check_direct_call_summary(
                 ctx,
                 dest.as_ref(),
@@ -107,7 +111,184 @@ pub(super) fn check_stmt_call_escapes(
             };
             check_indirect_call_summary(ctx, &call, cur_arena, span, *cur_line);
         }
+        MirStmt::ConceptCall {
+            dest,
+            args,
+            arg_modes,
+            span: stmt_span,
+            line,
+            ..
+        } => {
+            if *line > 0 {
+                *cur_line = *line;
+            }
+            let span = effective_span(ctx.source, *stmt_span, *cur_line);
+            check_own_borrowing_closure_args(ctx, None, args, arg_modes, span, *cur_line);
+            check_concept_call_summary(
+                ctx,
+                dest.as_ref(),
+                args,
+                arg_modes,
+                cur_arena,
+                span,
+                *cur_line,
+            );
+        }
         _ => {}
+    }
+}
+
+fn check_type_param_entry_args(
+    ctx: &mut ViewCheckCtx<'_>,
+    cf: &MirFn,
+    args: &[Operand],
+    arg_spans: &[Span],
+    call_span: Span,
+    line: u32,
+) {
+    for (i, arg) in args.iter().enumerate() {
+        if !cf.param_enters_type_param.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let ao = operand_origin(ctx.mir, ctx.func, arg, ctx.info);
+        if ao.is_view {
+            let arg_span = arg_spans
+                .get(i)
+                .copied()
+                .filter(|s| s.end > s.start)
+                .unwrap_or(call_span);
+            let arg_line = line_of_offset(ctx.source, arg_span.start).max(line);
+            super::report_borrow_into_type_param(ctx, arg_span, arg_line);
+        }
+    }
+}
+
+fn check_type_param_fn_args(
+    ctx: &mut ViewCheckCtx<'_>,
+    cf: &MirFn,
+    args: &[Operand],
+    arg_spans: &[Span],
+    call_span: Span,
+    line: u32,
+) {
+    let template = match &cf.instantiated_from {
+        Some(inst) => &ctx.mir.functions[inst.template_fn.0],
+        None if cf.is_generic_template => cf,
+        None => return,
+    };
+    for (i, arg) in args.iter().enumerate() {
+        let Some(param) = template.params.get(i) else {
+            continue;
+        };
+        let MirType::Fn { ret, .. } = strip_ptr(&template.locals[param.0].ty) else {
+            continue;
+        };
+        if !ctx.mir.holds_type_param_without_view(ret) || fn_arg_returns_owned(ctx, arg) {
+            continue;
+        }
+        let arg_span = arg_spans
+            .get(i)
+            .copied()
+            .filter(|s| s.end > s.start)
+            .unwrap_or(call_span);
+        let arg_line = line_of_offset(ctx.source, arg_span.start).max(line);
+        push_unique(
+            ctx.errors,
+            ctx.reported,
+            arg_line,
+            "borrowing_fn_into_type_param".to_string(),
+            CheckError::new(
+                "this function's result enters a type parameter, so it cannot borrow",
+                arg_span,
+            )
+            .with_fix("return an owned value, adding `.clone()` where it borrows"),
+        );
+    }
+}
+
+fn fn_arg_returns_owned(ctx: &ViewCheckCtx<'_>, arg: &Operand) -> bool {
+    if let MirType::Fn { ret, .. } = strip_ptr(&value_ty(arg))
+        && ctx.mir.holds_type_param_without_view(ret)
+    {
+        return true;
+    }
+    let (targets, is_opaque) = extract_fn_targets(arg, ctx.info);
+    if is_opaque || targets.is_empty() {
+        return false;
+    }
+    targets.iter().all(|target| {
+        let fid = match target {
+            FnTarget::DirectFn(fid) => *fid,
+            FnTarget::Closure(cr) => cr.fn_id,
+            FnTarget::Param(_) | FnTarget::ClosureParam(_) => return false,
+        };
+        let marked = ctx
+            .mir
+            .functions
+            .get(fid.0)
+            .is_some_and(|f| f.returns_type_param);
+        marked
+            || ctx
+                .summaries
+                .get(fid.0)
+                .is_some_and(|sum| !sum.ret_origin.is_view)
+    })
+}
+
+fn check_concept_call_summary(
+    ctx: &mut ViewCheckCtx<'_>,
+    dest: Option<&Place>,
+    args: &[Operand],
+    arg_modes: &[ParamMode],
+    cur_arena: Option<MirLocalId>,
+    span: Span,
+    line: u32,
+) {
+    let arg_origins = call_arg_origins(ctx.mir, ctx.func, args, ctx.info);
+    let ctx_alloc = cur_alloc_origin(ctx.func, cur_arena, span);
+    let worst = opaque_stored_worst_case(ctx.mir, &arg_origins.vals, &arg_origins.tys, &ctx_alloc);
+    if let Some(d) = dest
+        && !is_unprojected_temp(ctx.func, d)
+        && !owns_nothing(ctx.mir, &d.ty)
+    {
+        let mut ret_orig = worst.clone();
+        if matches!(d.ty, MirType::TypeParam { .. }) {
+            ret_orig.is_view = false;
+        } else {
+            for (ab, &mode) in arg_origins.borrows.iter().zip(arg_modes) {
+                if mode != ParamMode::Own {
+                    ret_orig = ret_orig.join(ab);
+                }
+            }
+            if ctx.mir.is_view_type(&d.ty) || matches!(d.ty, MirType::Cap(_)) {
+                ret_orig.is_view = true;
+            }
+        }
+        check_call_dest_write(ctx, d, &ret_orig, span, line);
+    }
+    for (i, (arg, &mode)) in args.iter().zip(arg_modes).enumerate() {
+        if mode == ParamMode::Mut
+            && let Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap) = arg
+            && !owns_nothing(ctx.mir, &ap.ty)
+        {
+            let mut mw = worst.clone();
+            for (j, (ab, &amode)) in arg_origins.borrows.iter().zip(arg_modes).enumerate() {
+                if j != i && amode != ParamMode::Own {
+                    mw = mw.join(ab);
+                }
+            }
+            let dest_depth = write_dest_depth(ctx.func, ap, &ctx.info.loan_roots);
+            if dest_depth < mw.max_scope {
+                report_call_origin_escape(
+                    ctx,
+                    CallEscapeKind::MutArg(ap),
+                    &mw,
+                    dest_depth,
+                    span,
+                    line,
+                );
+            }
+        }
     }
 }
 
@@ -213,6 +394,70 @@ fn check_direct_call_mut_and_shared(
     }
 }
 
+fn opaque_indirect_return_origin(
+    ctx: &ViewCheckCtx<'_>,
+    call: &IndirectCall<'_>,
+    dest: &Place,
+    arg_origins: &super::summary::CallArgOrigins,
+    ctx_alloc: &Origin,
+) -> Origin {
+    let mut worst =
+        opaque_stored_worst_case(ctx.mir, &arg_origins.vals, &arg_origins.tys, ctx_alloc);
+    worst = worst.join(&operand_origin(ctx.mir, ctx.func, call.callee, ctx.info));
+    if !owns_nothing(ctx.mir, &dest.ty) {
+        if ctx.mir.holds_type_param_without_view(&dest.ty) {
+            worst.is_view = false;
+        } else {
+            for (ab, &mode) in arg_origins.borrows.iter().zip(call.arg_modes) {
+                if mode != ParamMode::Own {
+                    worst = worst.join(ab);
+                }
+            }
+            if ctx.mir.is_view_type(&dest.ty) || matches!(dest.ty, MirType::Cap(_)) {
+                worst.is_view = true;
+            }
+        }
+    }
+    worst
+}
+
+fn check_generic_closure_param_mut_args(
+    ctx: &mut ViewCheckCtx<'_>,
+    call: &IndirectCall<'_>,
+    arg_origins: &super::summary::CallArgOrigins,
+    ctx_alloc: &Origin,
+    span: Span,
+    line: u32,
+) {
+    let mut worst =
+        opaque_stored_worst_case(ctx.mir, &arg_origins.vals, &arg_origins.tys, ctx_alloc);
+    worst = worst.join(&operand_origin(ctx.mir, ctx.func, call.callee, ctx.info));
+    for (i, (arg, &mode)) in call.args.iter().zip(call.arg_modes).enumerate() {
+        if mode == ParamMode::Mut
+            && let Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap) = arg
+            && !owns_nothing(ctx.mir, &ap.ty)
+        {
+            let mut mw = worst.clone();
+            for (j, (ab, &amode)) in arg_origins.borrows.iter().zip(call.arg_modes).enumerate() {
+                if j != i && amode != ParamMode::Own {
+                    mw = mw.join(ab);
+                }
+            }
+            let dest_depth = write_dest_depth(ctx.func, ap, &ctx.info.loan_roots);
+            if dest_depth < mw.max_scope {
+                report_call_origin_escape(
+                    ctx,
+                    CallEscapeKind::MutArg(ap),
+                    &mw,
+                    dest_depth,
+                    span,
+                    line,
+                );
+            }
+        }
+    }
+}
+
 fn check_indirect_call_summary(
     ctx: &mut ViewCheckCtx<'_>,
     call: &IndirectCall<'_>,
@@ -278,19 +523,18 @@ fn check_indirect_call_summary(
             }
         }
         if needs_fallback {
-            let mut worst =
-                opaque_stored_worst_case(ctx.mir, &arg_origins.vals, &arg_origins.tys, &ctx_alloc);
-            if ctx.mir.is_view_type(&d.ty) || matches!(d.ty, MirType::Cap(_)) {
-                for (ab, &mode) in arg_origins.borrows.iter().zip(call.arg_modes) {
-                    if mode != ParamMode::Own {
-                        worst = worst.join(ab);
-                    }
-                }
-                worst.is_view = true;
-            }
+            let worst = opaque_indirect_return_origin(ctx, call, d, &arg_origins, &ctx_alloc);
             ret_acc = ret_acc.join(&worst);
         }
         check_call_dest_write(ctx, d, &ret_acc, span, line);
+    }
+
+    if ctx.func.is_generic_template
+        && targets
+            .iter()
+            .any(|t| matches!(t, FnTarget::Param(_) | FnTarget::ClosureParam(_)))
+    {
+        check_generic_closure_param_mut_args(ctx, call, &arg_origins, &ctx_alloc, span, line);
     }
 
     let mut mut_targets = vec![Vec::new(); call.args.len()];

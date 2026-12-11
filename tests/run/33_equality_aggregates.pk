@@ -13,12 +13,12 @@ fn mk_opt(x: int) -> Option[int] {
     if x < 0 {
         return None
     }
-    return Some(x)
+    return x
 }
 
 fn mk_res(ok: bool) -> Result[int, Val] {
     if ok {
-        return Ok(7)
+        return 7
     }
     return Err(Val.Num(9))
 }

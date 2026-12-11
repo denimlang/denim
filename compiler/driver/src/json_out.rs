@@ -526,6 +526,9 @@ fn collect_file_outline(target: &LoadedTarget, file: &SourceFile, out: &mut Vec<
                 push_outline(target, d.name.name.clone(), "struct", d.span, None, out);
             }
             Item::Enum(d) => push_outline(target, d.name.name.clone(), "enum", d.span, None, out),
+            Item::Concept(d) => {
+                push_outline(target, d.name.name.clone(), "concept", d.span, None, out);
+            }
             Item::Type(d) => push_outline(target, d.name.name.clone(), "type", d.span, None, out),
             Item::Const(d) => push_outline(target, d.name.name.clone(), "const", d.span, None, out),
             Item::Global(d) => {

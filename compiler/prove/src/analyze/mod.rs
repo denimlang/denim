@@ -13,11 +13,11 @@ mod transfer;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use proto_mir::{
-    AssertOrigin, BlockId, CheckFact, MirFn, MirLocalId, MirModule, MirStmt, Terminator,
+    AssertOrigin, BlockId, CheckFact, MirFn, MirLocalId, MirModule, MirStmt, Operand, Terminator,
 };
 
 use crate::CheckReportEntry;
-use crate::check::{check_fact, collect_unproved_evidence};
+use crate::check::{check_fact, check_fact_always_fails, collect_unproved_evidence};
 use crate::domain::{AbsState, FnEnv};
 use crate::summary::{
     FnSummary, ParamNeed, build_entry_state, collect_param_needs_for_check, extract_fn_summary,
@@ -334,6 +334,56 @@ fn collect_unproved_param_needs(
     needs
 }
 
+/// Whether the check walks a list, and whether it is a contract check refuted on every path.
+fn walks_list_and_refutation(
+    state: &AbsState,
+    fact: &CheckFact,
+    proved: bool,
+    env: &FnEnv<'_>,
+) -> (bool, bool) {
+    match fact {
+        CheckFact::Assert {
+            cond,
+            is_test: false,
+            walks_list,
+            origin,
+            ..
+        } => {
+            let refutable_origin = matches!(
+                origin,
+                AssertOrigin::CalleePromise { .. }
+                    | AssertOrigin::CallerReq { .. }
+                    | AssertOrigin::StructInvariant { .. }
+                    | AssertOrigin::EnumFieldRule { .. }
+                    | AssertOrigin::ElemRule { .. }
+            );
+            let refuted = !proved
+                && refutable_origin
+                && pub_req::is_assert_statically_refuted(state, cond, env);
+            (*walks_list, refuted)
+        }
+        _ => (false, false),
+    }
+}
+
+/// A check that fails every time it is reached. A written `panic` or a literal `assert(false)` is
+/// the programmer's own trap, so neither counts.
+fn fact_always_fails(state: &AbsState, fact: &CheckFact, env: &FnEnv<'_>) -> bool {
+    match fact {
+        CheckFact::Assert {
+            cond,
+            is_test: false,
+            origin: AssertOrigin::Body,
+            ..
+        } => {
+            !matches!(cond, Operand::ConstBool(_))
+                && pub_req::is_assert_statically_refuted(state, cond, env)
+        }
+        CheckFact::Assert { .. } | CheckFact::Panic { .. } => false,
+        _ => check_fact_always_fails(state, fact, env),
+    }
+}
+
 /// Discharges `MirStmt::Check` statements in `func` using verified post-fixpoint `in_states`
 /// and callee `summaries`, marking proved checks in place and returning report entries.
 pub fn discharge_fn(
@@ -382,30 +432,11 @@ pub fn discharge_fn(
                 } else {
                     collect_unproved_evidence(&state, fact, &env)
                 };
-                let (walks_list, statically_refuted) = match fact.as_ref() {
-                    CheckFact::Assert {
-                        cond,
-                        is_test: false,
-                        walks_list,
-                        origin,
-                        ..
-                    } => {
-                        let refutable_origin = matches!(
-                            origin,
-                            AssertOrigin::CalleePromise { .. }
-                                | AssertOrigin::CallerReq { .. }
-                                | AssertOrigin::StructInvariant { .. }
-                                | AssertOrigin::EnumFieldRule { .. }
-                                | AssertOrigin::ElemRule { .. }
-                        );
-                        let refuted = !proved
-                            && refutable_origin
-                            && pub_req::is_assert_statically_refuted(&state, cond, &env);
-                        (*walks_list, refuted)
-                    }
-                    _ => (false, false),
-                };
-                let pub_missing_req = if proved || statically_refuted {
+                let (walks_list, statically_refuted) =
+                    walks_list_and_refutation(&state, fact, proved, &env);
+                let always_fails =
+                    !proved && !statically_refuted && fact_always_fails(&state, fact, &env);
+                let pub_missing_req = if proved || statically_refuted || always_fails {
                     None
                 } else {
                     pub_req::check_pub_missing_req(func, fact, &untouched_params, &param_len_temps)
@@ -425,7 +456,10 @@ pub fn discharge_fn(
                         evidence,
                         walks_list,
                         statically_refuted,
+                        always_fails,
                         pub_missing_req,
+                        when_type: None,
+                        report_hidden: false,
                     }),
                 ));
             }

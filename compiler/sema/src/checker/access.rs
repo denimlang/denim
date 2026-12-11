@@ -5,7 +5,7 @@ use proto_syntax::ast::{Expr, ExprKind, Ident};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirField};
-use crate::types::{CapKind, EnumId, IntKind, StdIntrinsic, StructId, Type};
+use crate::types::{CapKind, EnumId, FloatKind, IntKind, StdIntrinsic, StructId, Type};
 
 use super::Checker;
 use super::context::FnContext;
@@ -21,6 +21,9 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         if let Some(variant_expr) = self.try_check_enum_unit_variant(object, field, span, ctx) {
             return variant_expr;
+        }
+        if let Some(flt_const) = self.try_check_float_const(object, field, span, ctx) {
+            return flt_const;
         }
         if let Some(pkg_expr) = self.try_check_pkg_field_access(object, field, span, ctx) {
             return pkg_expr;
@@ -93,6 +96,49 @@ impl<'a> Checker<'a> {
         };
         self.maybe_annotate_hidden_pkg(err_before, object, field.span, "has no field", ctx);
         res
+    }
+
+    /// Resolves built-in float constants: `f64.NAN`, `f64.INF`, `f32.NAN`, `f32.INF`.
+    fn try_check_float_const(
+        &mut self,
+        object: &Expr,
+        field: &Ident,
+        span: Span,
+        ctx: &FnContext,
+    ) -> Option<HirExpr> {
+        let ExprKind::Ident(ty_ident) = &object.kind else {
+            return None;
+        };
+        let kind = FloatKind::from_name(&ty_ident.name)?;
+        if ctx.lookup(&ty_ident.name).is_some()
+            || ctx.outer_locals.contains_key(&ty_ident.name)
+            || self.const_map.contains_key(&ty_ident.name)
+            || self.global_map.contains_key(&ty_ident.name)
+        {
+            return None;
+        }
+        let bits = match field.name.as_str() {
+            "NAN" => kind.nan_bits(),
+            "INF" => kind.inf_bits(),
+            _ => {
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{}` has no constant `{}`", kind.name(), field.name),
+                        field.span,
+                    )
+                    .with_fix(format!(
+                        "available constants on `{}` are `NAN` and `INF`",
+                        kind.name()
+                    )),
+                );
+                return Some(hir_error(span));
+            }
+        };
+        Some(HirExpr {
+            kind: HirExprKind::FloatLit { bits, kind },
+            ty: Type::Float(kind),
+            span,
+        })
     }
 
     /// Resolves `pkg.item` accesses such as `mem.heap` or `helper.MAX`.
@@ -246,6 +292,17 @@ impl<'a> Checker<'a> {
                 (eid, format!("{}.{}", pkg_ident.name, enum_ident.name))
             } else if self.report_unimported_pkg(&pkg_ident.name, pkg_ident.span) {
                 return Some(hir_error(span));
+            } else {
+                return None;
+            }
+        } else if let ExprKind::GenericTypeRef(ty_expr) = &object.kind {
+            let resolved = self.resolve_type(ty_expr);
+            if resolved.is_error() {
+                return Some(hir_error(span));
+            }
+            if let Type::Enum(eid) = resolved.peel_alias() {
+                let display_name = self.type_name(&resolved);
+                (*eid, display_name)
             } else {
                 return None;
             }
@@ -429,7 +486,7 @@ impl<'a> Checker<'a> {
         }
 
         let is_range = matches!(index.kind, ExprKind::Range { .. });
-        let (fixed_len, elem_ty, is_view_base, is_string_base) =
+        let (fixed_len, elem_ty, _is_view_base, is_string_base) =
             match self.peel_distinct(&hir_obj.ty).clone() {
                 Type::Array { len, elem } => (Some(len), *elem, false, false),
                 Type::View(elem) => (None, *elem, true, false),
@@ -480,13 +537,7 @@ impl<'a> Checker<'a> {
             }
 
             let slice_ty = if is_string_base {
-                if self.distinct_id_of(&hir_obj.ty).is_some() {
-                    hir_obj.ty.clone()
-                } else {
-                    Type::String
-                }
-            } else if is_view_base && self.distinct_id_of(&hir_obj.ty).is_some() {
-                hir_obj.ty.clone()
+                Type::String
             } else {
                 Type::View(Box::new(elem_ty))
             };

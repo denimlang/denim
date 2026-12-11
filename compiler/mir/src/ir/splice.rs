@@ -100,11 +100,13 @@ impl SpliceCtx<'_> {
                     ty,
                     debug_label,
                     spec,
+                    format_fn,
                 } => MirPrintPart::Value {
                     operand: self.remap_operand(operand),
                     ty: ty.clone(),
                     debug_label: debug_label.clone(),
                     spec: *spec,
+                    format_fn: *format_fn,
                 },
             })
             .collect()
@@ -540,6 +542,9 @@ impl SpliceCtx<'_> {
                         fallible: *fallible,
                         ret_ty: ret_ty.clone(),
                     },
+                    FormatKind::FmtWriter { writer } => FormatKind::FmtWriter {
+                        writer: self.remap_operand(writer),
+                    },
                 },
                 parts: self.remap_print_parts(parts),
             },
@@ -563,6 +568,7 @@ impl SpliceCtx<'_> {
                 proved,
                 certified,
                 check_id,
+                template_check_idx,
                 ..
             } => MirStmt::Check {
                 kind: *kind,
@@ -572,6 +578,7 @@ impl SpliceCtx<'_> {
                 proved: *proved,
                 certified: *certified,
                 check_id: *check_id,
+                template_check_idx: *template_check_idx,
             },
             MirStmt::Call {
                 dest, callee, args, ..
@@ -600,6 +607,19 @@ impl SpliceCtx<'_> {
                 span,
                 line,
             },
+            MirStmt::ConceptCall {
+                dest,
+                args,
+                arg_modes,
+                ..
+            } => MirStmt::ConceptCall {
+                dest: dest.as_ref().map(|p| self.remap_place(p)),
+                args: self.remap_operands(args),
+                arg_spans: vec![span; args.len()],
+                arg_modes: arg_modes.clone(),
+                span,
+                line,
+            },
             MirStmt::ListPush {
                 place,
                 elem_ty,
@@ -618,6 +638,14 @@ impl SpliceCtx<'_> {
                 span,
                 line,
             },
+            other => return self.remap_stmt_extra(other),
+        })
+    }
+
+    fn remap_stmt_extra(&self, stmt: &MirStmt) -> Option<MirStmt> {
+        let span = self.span;
+        let line = self.line;
+        Some(match stmt {
             MirStmt::ListTruncate {
                 place,
                 elem_ty,
@@ -642,14 +670,6 @@ impl SpliceCtx<'_> {
                 span,
                 line,
             },
-            other => return self.remap_stmt_extra(other),
-        })
-    }
-
-    fn remap_stmt_extra(&self, stmt: &MirStmt) -> Option<MirStmt> {
-        let span = self.span;
-        let line = self.line;
-        Some(match stmt {
             MirStmt::AtomicStore {
                 place,
                 inner_ty,

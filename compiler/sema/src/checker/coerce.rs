@@ -10,7 +10,7 @@ use super::Checker;
 use super::context::{FnContext, LocalOrigin};
 use super::expr::{hir_error, wrap_widen};
 
-enum CoerceOutcome {
+pub(super) enum CoerceOutcome {
     Handled(HirExpr),
     Unchanged(HirExpr),
 }
@@ -126,7 +126,7 @@ impl<'a> Checker<'a> {
             });
         }
         if allow_string_to_u8_view
-            && expr.ty == Type::String
+            && *self.peel_distinct(&expr.ty) == Type::String
             && matches!(expected.peel_alias(), Type::View(to_el) if **to_el == Type::Int(IntKind::U8))
         {
             let span = expr.span;
@@ -204,6 +204,15 @@ impl<'a> Checker<'a> {
             CoerceOutcome::Unchanged(orig) => orig,
         };
 
+        let expr = match self.try_lift_into_expected(expr, expected) {
+            CoerceOutcome::Handled(lifted) => return lifted,
+            CoerceOutcome::Unchanged(orig) => orig,
+        };
+
+        self.report_coerce_mismatch(expr, expected)
+    }
+
+    fn report_coerce_mismatch(&mut self, expr: HirExpr, expected: &Type) -> HirExpr {
         let found_name = self.type_name(&expr.ty);
         let exp_name = self.type_name(expected);
         let expr_text = self.slice(expr.span).to_string();
@@ -326,7 +335,7 @@ impl<'a> Checker<'a> {
         true
     }
 
-    fn hidden_cast_type_name(&self, ty: &Type) -> Option<String> {
+    pub(super) fn hidden_cast_type_name(&self, ty: &Type) -> Option<String> {
         match ty {
             Type::Enum(eid) => Some(self.enum_defs[eid.0].name.clone()),
             Type::Struct(sid) => Some(self.struct_defs[sid.0].name.clone()),
@@ -365,6 +374,20 @@ impl<'a> Checker<'a> {
             CoerceOutcome::Handled(coerced) => return coerced,
             CoerceOutcome::Unchanged(orig) => orig,
         };
+
+        if let Type::Option(inner) = expected.peel_alias()
+            && matches!(inner.peel_alias(), Type::View(_))
+            && !matches!(expr.ty.peel_alias(), Type::Option(_))
+            && (expr.ty == **inner || self.can_assign_or_widen(&expr.ty, inner))
+        {
+            let span = expr.span;
+            let coerced_inner = self.coerce_mut_arg_or_error(expr, inner, callee_name);
+            return HirExpr {
+                kind: HirExprKind::OptionSome(Box::new(coerced_inner)),
+                ty: expected.clone(),
+                span,
+            };
+        }
 
         let found_name = self.type_name(&expr.ty);
         let exp_name = self.type_name(expected);

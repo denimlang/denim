@@ -4,13 +4,54 @@ use proto_syntax::Span;
 use proto_syntax::ast::{AssignOp, BinaryOp, ParamMode, Receiver, UnaryOp, Visibility};
 
 use crate::types::{
-    CapKind, ConstId, DistinctId, EnumId, FnId, GlobalId, IntKind, LocalId, StdIntrinsic, StructId,
-    Type, TypeOwner,
+    CapKind, ConceptBound, ConceptId, ConstId, DistinctId, EnumId, FloatKind, FnId, GlobalId,
+    IntKind, LocalId, StdIntrinsic, StructId, Type, TypeOwner, TypeParamId,
 };
+
+/// A resolved generic type parameter (`T` or `T: Bound`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirTypeParam {
+    pub id: TypeParamId,
+    pub name: String,
+    pub bound: Option<ConceptBound>,
+    pub span: Span,
+}
+
+/// A resolved `concept Name { fn method(...) ... }` declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirConcept {
+    pub id: ConceptId,
+    pub vis: Visibility,
+    pub pkg: Option<String>,
+    pub name: String,
+    pub methods: Vec<HirConceptMethod>,
+    pub span: Span,
+}
+
+/// One resolved method signature inside a `concept`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirConceptMethod {
+    pub name: String,
+    pub receiver_mode: ParamMode,
+    pub params: Vec<(String, ParamMode, Type)>,
+    pub return_type: Type,
+    pub span: Span,
+}
+
+/// Provenance recorded on a monomorphized concrete copy of a generic function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirInstantiation {
+    pub template_fn: FnId,
+    pub type_args: Vec<(TypeParamId, Type)>,
+    /// Call site in user code that first demanded this concrete copy.
+    pub call_span: Span,
+}
 
 /// A fully resolved and type-checked module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirModule {
+    pub concepts: Vec<HirConcept>,
+    pub type_params: Vec<HirTypeParam>,
     pub structs: Vec<HirStruct>,
     pub enums: Vec<HirEnum>,
     pub distincts: Vec<HirDistinct>,
@@ -120,6 +161,14 @@ pub struct HirStruct {
     /// Package prefix for built-in std packages (e.g. `Some("std_io")`); `None` for user items.
     pub pkg: Option<String>,
     pub name: String,
+    /// Non-empty for generic struct templates (`struct Stack[T]`).
+    pub type_params: Vec<TypeParamId>,
+    /// True if this struct is a generic template or parameterized over an outer type param (never emitted to C).
+    pub is_generic_template: bool,
+    /// Readable C identifier stem for concrete generic instantiations (e.g., `Stack_int`).
+    pub c_name: Option<String>,
+    /// For a concrete instantiation, the generic template struct and its concrete type arguments.
+    pub template: Option<(StructId, Vec<Type>)>,
     pub fields: Vec<HirFieldDef>,
     /// Struct-level `assert(cond)` and `test assert(cond)` invariants.
     pub invariants: Vec<HirStructInvariant>,
@@ -150,6 +199,8 @@ pub struct HirFieldDef {
     pub rule_deps: Vec<usize>,
     /// True if this `pub` field is named in a struct rule and therefore read-only outside its package.
     pub read_only_outside: bool,
+    /// True if this field's type in the generic template was or contained a type parameter `T`.
+    pub enters_type_param: bool,
     pub span: Span,
 }
 
@@ -161,6 +212,14 @@ pub struct HirEnum {
     /// Package prefix for built-in std packages (e.g. `Some("std_fs")`); `None` for user items.
     pub pkg: Option<String>,
     pub name: String,
+    /// Non-empty for generic enum templates (`enum Tree[T]`).
+    pub type_params: Vec<TypeParamId>,
+    /// True if this enum is a generic template or parameterized over an outer type param (never emitted to C).
+    pub is_generic_template: bool,
+    /// Readable C identifier stem for concrete generic instantiations (e.g., `Tree_int`).
+    pub c_name: Option<String>,
+    /// For a concrete instantiation, the generic template enum and its concrete type arguments.
+    pub template: Option<(EnumId, Vec<Type>)>,
     pub variants: Vec<HirEnumVariant>,
     /// True iff this enum was synthesized for an inferred error set `Result[T, _]`.
     pub is_error_set: bool,
@@ -185,6 +244,8 @@ pub struct HirEnumField {
     pub name: String,
     pub ty: Type,
     pub rule: Option<HirRule>,
+    /// True if this variant field's type in the generic template was or contained a type parameter `T`.
+    pub enters_type_param: bool,
     pub span: Span,
 }
 
@@ -192,6 +253,7 @@ pub struct HirEnumField {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConstValue {
     Int(i128),
+    Float(u64, FloatKind),
     Bool(bool),
     String(String),
 }
@@ -221,6 +283,14 @@ pub struct HirFn {
     pub pkg: Option<String>,
     pub owner: Option<TypeOwner>,
     pub name: String,
+    /// Generic type parameters declared on this function or method (not counting the owner struct/enum's params).
+    pub type_params: Vec<TypeParamId>,
+    /// True if this function is a generic template (checked and proved once; never emitted directly to C).
+    pub is_generic_template: bool,
+    /// Readable C identifier stem for concrete generic instantiations (e.g., `max_i8`, `Stack_int`).
+    pub c_name: Option<String>,
+    /// Present on monomorphized concrete copies of generic functions/methods.
+    pub instantiated_from: Option<HirInstantiation>,
     pub receiver: Option<Receiver>,
     pub params: Vec<HirParam>,
     pub return_type: Type,
@@ -247,6 +317,8 @@ pub struct HirParam {
     pub rule: Option<HirRule>,
     /// Optional element rule on a collection parameter (`xs: []CodeLen`).
     pub elem_rule: Option<HirRule>,
+    /// True if this `own` parameter's type in the generic template was or contained a type parameter `T`.
+    pub enters_type_param: bool,
     pub span: Span,
 }
 
@@ -327,6 +399,7 @@ pub enum HirStmtKind {
 /// One typed `if` or `else if` branch in a value `if ... then ... else ...` expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirIfExprBranch {
+    pub binding: Option<LocalId>,
     pub cond: HirExpr,
     pub value: HirExpr,
     pub span: Span,
@@ -420,6 +493,7 @@ pub enum HirOrFallback {
 /// One typed `if` or `else if` branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirIfBranch {
+    pub binding: Option<LocalId>,
     pub cond: HirExpr,
     pub body: HirBlock,
     pub span: Span,
@@ -448,6 +522,10 @@ pub enum HirForKind {
         next_fn: FnId,
         elem_ty: Type,
     },
+    ForOpt {
+        binding: LocalId,
+        expr: HirExpr,
+    },
 }
 
 /// A typed expression.
@@ -462,6 +540,10 @@ pub struct HirExpr {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HirExprKind {
     IntLit(i128),
+    FloatLit {
+        bits: u64,
+        kind: FloatKind,
+    },
     BoolLit(bool),
     StringLit(String),
     StringInterp(Vec<HirStringPart>),
@@ -491,6 +573,12 @@ pub enum HirExprKind {
         to: IntKind,
         /// Optional subset-type rule (e.g., `Digit(x)`) checked in one step.
         rule: Option<Box<(String, HirRule)>>,
+    },
+    /// Explicit conversion involving a float: `int <-> float` or `f32 <-> f64`.
+    FloatConv {
+        expr: Box<HirExpr>,
+        from: Type,
+        to: Type,
     },
     /// Zero-cost representation-preserving cast between a `distinct` type and its base.
     DistinctCast(Box<HirExpr>),
@@ -531,6 +619,19 @@ pub enum HirExprKind {
     },
     Call {
         callee: FnId,
+        args: Vec<HirCallArg>,
+    },
+    /// Call to a generic template function with resolved type arguments (monomorphized to `Call`).
+    GenericCall {
+        callee: FnId,
+        type_args: Vec<Type>,
+        args: Vec<HirCallArg>,
+    },
+    /// Call to a method declared on a concept bound (`x.step(1)` inside a generic body).
+    ConceptMethodCall {
+        receiver: Box<HirExpr>,
+        concept: ConceptId,
+        method_idx: usize,
         args: Vec<HirCallArg>,
     },
     MethodCall {
@@ -613,6 +714,11 @@ pub enum HirExprKind {
         parts: Vec<HirStringPart>,
         fallible: bool,
     },
+    /// Streamed formatted write into `fmt.Writer` (no temp string).
+    FmtWriterWriteFmt {
+        receiver: Box<HirExpr>,
+        parts: Vec<HirStringPart>,
+    },
     /// Compiler-internal runtime intrinsic (only inside `std/` packages).
     StdIntrinsic {
         kind: StdIntrinsic,
@@ -633,6 +739,7 @@ pub enum HirStringPart {
     Expr {
         expr: HirExpr,
         spec: Option<proto_syntax::ast::FormatSpec>,
+        format_fn: Option<FnId>,
     },
     /// Debug interpolation `{expr=}`: prints `<text> = <value>`.
     DebugExpr {
@@ -651,6 +758,8 @@ pub struct HirClosure {
     pub locals: Vec<HirLocal>,
     pub captures: Vec<HirCapture>,
     pub mutates_capture: bool,
+    /// True if this closure is passed where a generic function expects a closure returning a type parameter `T`.
+    pub returns_type_param: bool,
     pub body: HirBlock,
     pub span: Span,
 }
@@ -678,9 +787,16 @@ pub struct HirCallArg {
 }
 
 /// Resolved target of a method call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HirMethod {
     User(FnId),
+    /// Generic method call on a generic type or generic method (monomorphized to `User`).
+    UserGeneric {
+        fn_id: FnId,
+        type_args: Vec<Type>,
+    },
+    /// Concrete method resolved from a concept method call; runs entry requirements at call.
+    ConceptDispatched(FnId),
     ListPush,
     ListTryPush,
     ListAppend,
@@ -692,8 +808,6 @@ pub enum HirMethod {
     ListTryReserve,
     ListClone,
     ListTryClone,
-    OptionIsSome,
-    OptionIsNone,
     ResultIsOk,
     ResultIsErr,
     ValueClone,
@@ -842,6 +956,7 @@ fn compute_type_needs_drop(
         | Type::Weak(_)
         | Type::Fn { .. }
         | Type::Cap(_) => true,
+        Type::TypeParam { is_copy, .. } => !*is_copy,
         Type::Lock(inner) | Type::Array { elem: inner, .. } | Type::Option(inner) => {
             compute_type_needs_drop(inner, structs, enums, distincts, visited_s, visited_e)
         }
@@ -892,7 +1007,13 @@ fn compute_type_is_copy(
     visited_e: &mut std::collections::HashSet<EnumId>,
 ) -> bool {
     match ty.peel_alias() {
-        Type::Int(_) | Type::Bool | Type::Void | Type::Never | Type::View(_) | Type::Error => true,
+        Type::Int(_)
+        | Type::Float(_)
+        | Type::Bool
+        | Type::Void
+        | Type::Never
+        | Type::View(_)
+        | Type::Error => true,
         Type::String
         | Type::List(_)
         | Type::Ref(_)
@@ -934,6 +1055,7 @@ fn compute_type_is_copy(
         Type::Distinct(did) => distincts.get(did.0).is_none_or(|d| {
             compute_type_is_copy(&d.repr_ty, structs, enums, distincts, visited_s, visited_e)
         }),
+        Type::TypeParam { is_copy, .. } => *is_copy,
         Type::Alias { .. } => unreachable!("peeled above"),
     }
 }
@@ -949,7 +1071,13 @@ pub fn is_copy_type(
     distincts: &[HirDistinct],
 ) -> bool {
     match ty.peel_alias() {
-        Type::Int(_) | Type::Bool | Type::Void | Type::Never | Type::View(_) | Type::Error => true,
+        Type::Int(_)
+        | Type::Float(_)
+        | Type::Bool
+        | Type::Void
+        | Type::Never
+        | Type::View(_)
+        | Type::Error => true,
         Type::String
         | Type::List(_)
         | Type::Ref(_)
@@ -968,6 +1096,7 @@ pub fn is_copy_type(
         Type::Struct(sid) => structs.get(sid.0).is_none_or(|s| s.is_copy),
         Type::Enum(eid) => enums.get(eid.0).is_none_or(|e| e.is_copy),
         Type::Distinct(did) => distincts.get(did.0).is_none_or(|d| d.is_copy),
+        Type::TypeParam { is_copy, .. } => *is_copy,
         Type::Alias { .. } => unreachable!("peeled above"),
     }
 }
@@ -989,6 +1118,7 @@ pub fn type_needs_drop(
         | Type::Weak(_)
         | Type::Fn { .. }
         | Type::Cap(_) => true,
+        Type::TypeParam { is_copy, .. } => !*is_copy,
         Type::Lock(inner) | Type::Array { elem: inner, .. } | Type::Option(inner) => {
             type_needs_drop(inner, structs, enums, distincts)
         }

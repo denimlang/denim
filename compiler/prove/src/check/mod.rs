@@ -347,6 +347,51 @@ fn check_fact_core(core: &CoreState, fact: &CheckFact, env: &FnEnv<'_>) -> bool 
     }
 }
 
+/// True when `fact` fails on every execution that reaches it in `state`, judged only from
+/// intervals and known differences: an index past the end, a zero divisor, a conversion or an
+/// addition, subtraction or multiplication whose whole result is outside the type. `int` is
+/// skipped for the two range checks because its width is 32 or 64 bits.
+#[must_use]
+pub fn check_fact_always_fails(state: &AbsState, fact: &CheckFact, env: &FnEnv<'_>) -> bool {
+    let AbsState::Live { core, .. } = state else {
+        return false;
+    };
+    match fact {
+        CheckFact::InBounds { index, len } => {
+            let idx = eval_operand(core, index, env);
+            let len_v = eval_operand(core, len, env);
+            let negative = idx.iv.hi.is_some_and(|h| h < 0);
+            let past_end = operand_diff_bound(core, &len_v, &idx, env).is_some_and(|c| c <= 0);
+            negative || past_end
+        }
+        CheckFact::NonZero { divisor, .. } => {
+            eval_operand(core, divisor, env).iv.as_exact() == Some(0)
+        }
+        CheckFact::InIntRange { value, to, .. } if !to.is_wrapping() && *to != IntKind::Int => {
+            let v = eval_operand(core, value, env);
+            lies_outside(v.iv, *to)
+        }
+        CheckFact::ArithNoOverflow { op, kind, lhs, rhs }
+            if !kind.is_wrapping() && *kind != IntKind::Int =>
+        {
+            let a = eval_operand(core, lhs, env).iv;
+            let b = eval_operand(core, rhs, env).iv;
+            let result = match op {
+                BinaryOp::Add => a.add(b),
+                BinaryOp::Sub => a.sub(b),
+                BinaryOp::Mul => a.mul(b),
+                _ => Interval::TOP,
+            };
+            lies_outside(result, *kind)
+        }
+        _ => false,
+    }
+}
+
+fn lies_outside(iv: Interval, kind: IntKind) -> bool {
+    iv.hi.is_some_and(|h| h < kind.min_value()) || iv.lo.is_some_and(|l| l > kind.max_value())
+}
+
 fn check_slice_in_bounds(
     core: &CoreState,
     start: &Operand,

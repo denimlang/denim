@@ -49,14 +49,14 @@ impl Split {
             if self.rest.len == 0 {
                 self.done = true
             }
-            return Some(piece)
+            return piece
         }
         switch self.rest[..].index_of(self.sep[..]) {
             case Some(i):
                 if self.sep.len <= self.rest.len && i <= self.rest.len - self.sep.len {
                     piece := self.rest[0..i]
                     self.rest = self.rest[i + self.sep.len..self.rest.len]
-                    return Some(piece)
+                    return piece
                 }
                 self.done = true
                 return None
@@ -64,7 +64,7 @@ impl Split {
                 piece := self.rest[..]
                 self.rest = self.rest[self.rest.len..self.rest.len]
                 self.done = true
-                return Some(piece)
+                return piece
         }
     }
 
@@ -112,7 +112,7 @@ impl Split {
     pub fn try_list(self) -> Result[[..]string, AllocError] {
         mut out := [..]string{}
         if self.done {
-            return Ok(out)
+            return out
         }
         s := self.rest[..]
         if self.sep.len == 0 {
@@ -126,7 +126,7 @@ impl Split {
                 out.try_push(s[pos..next])?
                 pos = next
             }
-            return Ok(out)
+            return out
         }
         sep := self.sep[..]
         mut pos := 0
@@ -147,7 +147,7 @@ impl Split {
             }
         }
         out.try_push(s[pos..s.len])?
-        return Ok(out)
+        return out
     }
 }
 
@@ -186,7 +186,7 @@ impl Lines {
         if self.rest.len == 0 {
             return None
         }
-        return Some(self.next_line())
+        return self.next_line()
     }
 
     pub fn list(self) -> [..]string {
@@ -230,7 +230,7 @@ impl Lines {
                 break
             }
         }
-        return Ok(out)
+        return out
     }
 }
 
@@ -259,7 +259,7 @@ impl string {
 
     pub fn index_of(self, sub: string) -> Option[int in 0..=self.len - sub.len] {
         if sub.len == 0 {
-            return Some(0)
+            return 0
         }
         if sub.len > self.len {
             return None
@@ -270,7 +270,7 @@ impl string {
         mut i := 0
         for i <= limit {
             if sb[i..i + nb.len] == nb {
-                return Some(i)
+                return i
             }
             i += 1
         }
@@ -279,7 +279,7 @@ impl string {
 
     pub fn last_index_of(self, sub: string) -> Option[int] {
         if sub.len == 0 {
-            return Some(self.len)
+            return self.len
         }
         if sub.len > self.len {
             return None
@@ -291,7 +291,7 @@ impl string {
         for i >= 0 {
             assert(i <= limit)
             if sb[i..i + nb.len] == nb {
-                return Some(i)
+                return i
             }
             if i == 0 {
                 return None
@@ -341,10 +341,10 @@ impl string {
         switch self.index_of(sep) {
             case Some(i):
                 if sep.len <= self.len && i <= self.len - sep.len {
-                    return Some(SplitOnce{
+                    return SplitOnce{
                         before: self[0..i],
                         after: self[i + sep.len..self.len],
-                    })
+                    }
                 }
                 return None
             case None:
@@ -368,7 +368,7 @@ impl []u8 {
 
     pub fn utf8(self) -> Result[string, utf8.Error] {
         utf8.validate(self)?
-        return Ok(__rt_bytes_to_str(self))
+        return __rt_bytes_to_str(self)
     }
 }
 
@@ -384,9 +384,9 @@ fn neg_u64_to_i64(mag: u64) -> Option[i64] {
         return None
     }
     if mag == u64(9223372036854775808) {
-        return Some(i64(-9223372036854775807) - i64(1))
+        return (i64(-9223372036854775807) - i64(1))
     }
-    return Some(-i64(mag))
+    return (-i64(mag))
 }
 
 impl int {
@@ -420,15 +420,15 @@ impl i64 {
         max_v := i64(9223372036854775807)
         if rhs >= i64(0) {
             if self < i64(0) {
-                return Some(self + rhs)
+                return self + rhs
             }
             if self > max_v - rhs {
                 return None
             }
-            return Some(self + rhs)
+            return self + rhs
         }
         if self >= i64(0) {
-            return Some(self + rhs)
+            return self + rhs
         }
         mag := i64_abs_u64(self).checked_add(i64_abs_u64(rhs))?
         return neg_u64_to_i64(mag)
@@ -449,16 +449,16 @@ impl i64 {
     pub fn checked_sub(self, rhs: i64) -> Option[i64] {
         if self >= i64(0) {
             if rhs >= i64(0) {
-                return Some(self - rhs)
+                return self - rhs
             }
             mag := u64(self).checked_add(i64_abs_u64(rhs))?
             if mag > u64(9223372036854775807) {
                 return None
             }
-            return Some(i64(mag))
+            return i64(mag)
         }
         if rhs <= i64(0) {
-            return Some(self - rhs)
+            return self - rhs
         }
         mag := i64_abs_u64(self).checked_add(u64(rhs))?
         return neg_u64_to_i64(mag)
@@ -478,7 +478,7 @@ impl i64 {
 
     pub fn checked_mul(self, rhs: i64) -> Option[i64] {
         if self == i64(0) || rhs == i64(0) {
-            return Some(i64(0))
+            return i64(0)
         }
         neg := (self < i64(0)) != (rhs < i64(0))
         mag := i64_abs_u64(self).checked_mul(i64_abs_u64(rhs))?
@@ -488,7 +488,7 @@ impl i64 {
         if mag > u64(9223372036854775807) {
             return None
         }
-        return Some(i64(mag))
+        return i64(mag)
     }
 
     pub fn sat_mul(self, rhs: i64) -> i64 {
@@ -510,7 +510,7 @@ impl u64 {
         if rhs > max_v - self {
             return None
         }
-        return Some(self + rhs)
+        return self + rhs
     }
 
     pub fn sat_add(self, rhs: u64) -> u64 {
@@ -521,7 +521,7 @@ impl u64 {
         if self < rhs {
             return None
         }
-        return Some(self - rhs)
+        return self - rhs
     }
 
     pub fn sat_sub(self, rhs: u64) -> u64 {
@@ -556,7 +556,7 @@ impl u32 {
         if rhs > max_v - self {
             return None
         }
-        return Some(self + rhs)
+        return self + rhs
     }
 
     pub fn sat_add(self, rhs: u32) -> u32 {
@@ -567,7 +567,7 @@ impl u32 {
         if self < rhs {
             return None
         }
-        return Some(self - rhs)
+        return self - rhs
     }
 
     pub fn sat_sub(self, rhs: u32) -> u32 {
@@ -579,7 +579,7 @@ impl u32 {
         if prod > w64(4294967295) {
             return None
         }
-        return Some(u32(prod))
+        return u32(prod)
     }
 
     pub fn sat_mul(self, rhs: u32) -> u32 {
@@ -593,7 +593,7 @@ impl u8 {
         if rhs > max_v - self {
             return None
         }
-        return Some(self + rhs)
+        return self + rhs
     }
 
     pub fn sat_add(self, rhs: u8) -> u8 {
@@ -604,7 +604,7 @@ impl u8 {
         if self < rhs {
             return None
         }
-        return Some(self - rhs)
+        return self - rhs
     }
 
     pub fn sat_sub(self, rhs: u8) -> u8 {
@@ -616,7 +616,7 @@ impl u8 {
         if prod > w32(255) {
             return None
         }
-        return Some(u8(prod))
+        return u8(prod)
     }
 
     pub fn sat_mul(self, rhs: u8) -> u8 {

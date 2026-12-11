@@ -19,8 +19,11 @@ use crate::ProvedModule;
 use crate::report;
 use crate::target::LoadedTarget;
 
-/// Env var enabling raw frame address output in `proto_rt_trap`.
+/// Env var enabling raw frame address output to stderr in `proto_rt_trap` (used by `proto test`).
 pub(crate) const TRAP_FRAMES_ENV: &str = "PROTO_TRAP_FRAMES";
+
+/// Env var giving a side-channel file path for trap metadata in `proto_rt_trap` (used by `proto run`).
+pub(crate) const TRAP_FILE_ENV: &str = "PROTO_TRAP_FILE";
 
 const TRAP_FRAMES_PREFIX: &str = "proto-trap-frames: ";
 const TRAP_CHECK_PREFIX: &str = "proto-trap-check: ";
@@ -46,7 +49,7 @@ struct DisplayFrame {
     pkg_version: Option<String>,
 }
 
-/// Processes child `stderr` from `proto run` or `proto test`.
+/// Processes child `stderr` from `proto test`.
 ///
 /// Strips any `proto-trap-frames:` marker line. If a trap occurred and a symbolizer is
 /// available, appends the formatted Proto call stack and prover `known`/`missing` lines.
@@ -56,10 +59,31 @@ pub(crate) fn format_trap_stderr(
     proved: Option<&ProvedModule>,
     raw_stderr: &str,
 ) -> String {
+    format_trap_output(bin_path, target, proved, raw_stderr, true)
+}
+
+/// Formats only the symbolized call stack and `known`/`missing` lines from a `PROTO_TRAP_FILE`
+/// side-channel payload written by `proto_rt_trap` (the trap line itself already went to stderr).
+pub(crate) fn format_trap_suffix(
+    bin_path: &Path,
+    target: &LoadedTarget,
+    proved: Option<&ProvedModule>,
+    raw_trap_file: &str,
+) -> String {
+    format_trap_output(bin_path, target, proved, raw_trap_file, false)
+}
+
+fn format_trap_output(
+    bin_path: &Path,
+    target: &LoadedTarget,
+    proved: Option<&ProvedModule>,
+    raw: &str,
+    include_visible: bool,
+) -> String {
     let mut visible_lines: Vec<&str> = Vec::new();
     let mut frames_line: Option<&str> = None;
     let mut trap_check_id: Option<usize> = None;
-    for line in raw_stderr.lines() {
+    for line in raw.lines() {
         if let Some(rest) = line.strip_prefix(TRAP_FRAMES_PREFIX) {
             frames_line = Some(rest.trim());
         } else if let Some(rest) = line.strip_prefix(TRAP_CHECK_PREFIX) {
@@ -70,9 +94,11 @@ pub(crate) fn format_trap_stderr(
     }
 
     let mut out = String::new();
-    for line in &visible_lines {
-        out.push_str(line);
-        out.push('\n');
+    if include_visible {
+        for line in &visible_lines {
+            out.push_str(line);
+            out.push('\n');
+        }
     }
 
     let Some(raw_addrs) = frames_line else {

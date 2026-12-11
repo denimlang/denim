@@ -1,9 +1,9 @@
 //! Top-level item parsing (`fn`, `struct`, `enum`, `impl`, `const`, `mut` globals).
 
 use crate::ast::{
-    ConstDecl, EnumDecl, EnumVariant, EnumVariantField, FnDecl, GlobalDecl, ImplBlock, Item, Param,
-    ParamMode, Receiver, SourceFile, StructDecl, StructField, StructRule, TestDecl, TypeDecl,
-    UseDecl, Visibility,
+    ConceptDecl, ConceptMethod, ConstDecl, EnumDecl, EnumVariant, EnumVariantField, FnDecl,
+    GlobalDecl, ImplBlock, Item, Param, ParamMode, Receiver, SourceFile, StructDecl, StructField,
+    StructRule, TestDecl, TypeDecl, TypeParam, UseDecl, Visibility,
 };
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
@@ -87,6 +87,9 @@ impl Parser<'_> {
             TokenKind::Fn => self.parse_fn_decl(vis, vis_span, false).map(Item::Fn),
             TokenKind::Struct => self.parse_struct_decl(vis, vis_span).map(Item::Struct),
             TokenKind::Enum => self.parse_enum_decl(vis, vis_span).map(Item::Enum),
+            TokenKind::Ident(s) if s == "concept" => {
+                self.parse_concept_decl(vis, vis_span).map(Item::Concept)
+            }
             TokenKind::Impl => {
                 if let Some(ps) = vis_span {
                     self.push_error(
@@ -206,6 +209,7 @@ impl Parser<'_> {
         let fn_span = self.expect(&TokenKind::Fn, "`fn`")?;
         let start = vis_span.map_or(fn_span.start, |s| s.start);
         let name = self.expect_ident("a function name")?;
+        let type_params = self.parse_type_params(true);
 
         let lparen = self.expect(&TokenKind::LParen, "`(` after function name")?;
         let (receiver, params, param_err) = self.parse_param_list(allow_receiver);
@@ -251,6 +255,7 @@ impl Parser<'_> {
         Some(FnDecl {
             vis,
             name,
+            type_params,
             receiver,
             params,
             return_type,
@@ -376,6 +381,7 @@ impl Parser<'_> {
         let kw = self.expect(&TokenKind::Struct, "`struct`")?;
         let start = vis_span.map_or(kw.start, |s| s.start);
         let name = self.expect_ident("a struct name")?;
+        let type_params = self.parse_type_params(true);
         let lbrace = self.expect(&TokenKind::LBrace, "`{` to start struct body")?;
         self.skip_newlines();
 
@@ -457,6 +463,7 @@ impl Parser<'_> {
         Some(StructDecl {
             vis,
             name,
+            type_params,
             fields,
             rules,
             span: Span::new(start, rbrace.end),
@@ -499,6 +506,7 @@ impl Parser<'_> {
         let kw = self.expect(&TokenKind::Enum, "`enum`")?;
         let start = vis_span.map_or(kw.start, |s| s.start);
         let name = self.expect_ident("an enum name")?;
+        let type_params = self.parse_type_params(true);
         let lbrace = self.expect(&TokenKind::LBrace, "`{` to start enum body")?;
         self.skip_newlines();
 
@@ -549,6 +557,7 @@ impl Parser<'_> {
         Some(EnumDecl {
             vis,
             name,
+            type_params,
             variants,
             span: Span::new(start, rbrace.end),
         })
@@ -659,6 +668,7 @@ impl Parser<'_> {
                 (None, first)
             }
         };
+        let type_params = self.parse_type_params(false);
         let lbrace = self.expect(&TokenKind::LBrace, "`{` to start `impl` block")?;
         self.skip_newlines();
 
@@ -718,8 +728,186 @@ impl Parser<'_> {
         Some(ImplBlock {
             target_pkg,
             target,
+            type_params,
             methods,
             span: Span::new(kw.start, rbrace.end),
+        })
+    }
+
+    #[inline(never)]
+    fn parse_type_params(&mut self, allow_bounds: bool) -> Vec<TypeParam> {
+        let Some(lbracket) = self.eat_span(&TokenKind::LBracket) else {
+            return Vec::new();
+        };
+        let mut params = Vec::new();
+        while !self.at(&TokenKind::RBracket) && !self.at_eof() && !self.at_item_start() {
+            let Some(name) = self.expect_ident("a type parameter name") else {
+                while !matches!(
+                    self.peek_kind(),
+                    TokenKind::RBracket | TokenKind::LBrace | TokenKind::LParen | TokenKind::Eof
+                ) && !self.at_item_start()
+                {
+                    self.pos += 1;
+                }
+                break;
+            };
+            let pstart = name.span.start;
+            let mut pend = name.span.end;
+            let mut bound_pkg = None;
+            let mut bound = None;
+            if self.eat_span(&TokenKind::Colon).is_some()
+                && let Some(first) = self.expect_ident("a concept name after `:`")
+            {
+                let (b_pkg, b_name, b_end) = if self.eat_span(&TokenKind::Dot).is_some()
+                    && let Some(second) = self.expect_ident("a concept name after `.`")
+                {
+                    let e = second.span.end;
+                    (Some(first), second, e)
+                } else {
+                    let e = first.span.end;
+                    (None, first, e)
+                };
+                pend = b_end;
+                if !allow_bounds {
+                    self.push_error(
+                        SyntaxError::new(
+                            "bounds belong on the type declaration, not on `impl`",
+                            Span::new(pstart, pend),
+                        )
+                        .with_fix(format!("write `{}` without a bound here", name.name)),
+                    );
+                }
+                if self.eat_span(&TokenKind::Plus).is_some() {
+                    let extra_start = self.current().span.start;
+                    let extra_end = self
+                        .expect_ident("a concept name")
+                        .map_or(extra_start, |id| id.span.end);
+                    self.push_error(
+                        SyntaxError::new(
+                            "a type parameter may have at most one concept bound",
+                            Span::new(extra_start, extra_end),
+                        )
+                        .with_fix("combine the required methods into one `concept`"),
+                    );
+                }
+                bound_pkg = b_pkg;
+                bound = Some(b_name);
+            }
+            params.push(TypeParam {
+                name,
+                bound_pkg,
+                bound,
+                span: Span::new(pstart, pend),
+            });
+            if self.eat_span(&TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+        if params.is_empty() {
+            self.push_error(
+                SyntaxError::new("empty type parameter list `[]`", lbracket)
+                    .with_fix("add a type parameter like `[T]` or remove `[]`"),
+            );
+        }
+        let _ = self.expect_closing(
+            &TokenKind::RBracket,
+            "`[`",
+            "`]`",
+            lbracket,
+            "type parameter list opened here",
+        );
+        params
+    }
+
+    #[inline(never)]
+    fn parse_concept_decl(
+        &mut self,
+        vis: Visibility,
+        vis_span: Option<Span>,
+    ) -> Option<ConceptDecl> {
+        let kw = self.advance_span(); // `concept`
+        let start = vis_span.map_or(kw.start, |s| s.start);
+        let name = self.expect_ident("a concept name")?;
+        let lbrace = self.expect(&TokenKind::LBrace, "`{` to start `concept` body")?;
+        self.skip_newlines();
+
+        let mut methods = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() && !self.depth_exceeded {
+            if matches!(
+                self.peek_kind(),
+                TokenKind::Struct | TokenKind::Enum | TokenKind::Impl | TokenKind::Const
+            ) {
+                break;
+            }
+            if let Some(m) = self.parse_concept_method() {
+                methods.push(m);
+            } else {
+                if self.aborted_by_unclosed {
+                    break;
+                }
+                self.sync_to_statement_end();
+            }
+            self.skip_newlines();
+        }
+        if self.aborted_by_unclosed && !self.at(&TokenKind::RBrace) {
+            return None;
+        }
+        let rbrace = self.expect_closing(
+            &TokenKind::RBrace,
+            "`{`",
+            "`}`",
+            lbrace,
+            "concept opened here",
+        )?;
+        Some(ConceptDecl {
+            vis,
+            name,
+            methods,
+            span: Span::new(start, rbrace.end),
+        })
+    }
+
+    fn parse_concept_method(&mut self) -> Option<ConceptMethod> {
+        let fn_span = self.expect(&TokenKind::Fn, "`fn`")?;
+        let name = self.expect_ident("a method name")?;
+        let lparen = self.expect(&TokenKind::LParen, "`(` after method name")?;
+        let (receiver, params, param_err) = self.parse_param_list(true);
+        if param_err && !self.at(&TokenKind::RParen) {
+            return None;
+        }
+        let rparen = self.expect_closing(
+            &TokenKind::RParen,
+            "`(`",
+            "`)`",
+            lparen,
+            "parameter list opened here",
+        )?;
+        let mut end = rparen.end;
+        let return_type = if let Some(arrow) = self.eat_span(&TokenKind::Arrow) {
+            if self.try_eat_unit_return_type(arrow).is_some() {
+                None
+            } else {
+                let ty = self.parse_type()?;
+                end = ty.span.end;
+                Some(ty)
+            }
+        } else {
+            None
+        };
+        if self.at(&TokenKind::LBrace) {
+            let lb = self.current().span;
+            self.push_error(
+                SyntaxError::new("concept methods cannot have a body", lb)
+                    .with_fix("remove `{ ... }`; a concept lists signatures only"),
+            );
+            let _ = self.parse_block();
+        }
+        Some(ConceptMethod {
+            name,
+            receiver,
+            params,
+            return_type,
+            span: Span::new(fn_span.start, end),
         })
     }
 

@@ -7,12 +7,12 @@ fn parse_head(buf: []int) -> Result[[]int, ParseErr] {
     if buf.len < 2 {
         return Err(ParseErr.TooShort)
     }
-    return Ok(buf[1..3])
+    return buf[1..3]
 }
 
 fn run_parse(buf: []int) -> Result[int, ParseErr] {
     head := parse_head(buf)?
-    return Ok(head[0] + head[1])
+    return (head[0] + head[1])
 }
 
 fn main() {

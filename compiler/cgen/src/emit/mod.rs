@@ -97,22 +97,32 @@ impl<'a> Emitter<'a> {
                     .as_deref()
                     .map_or_else(String::new, |p| format!("{p}_"));
                 let owner_name = match f.owner {
-                    Some(TypeOwner::Struct(sid)) => Some(mir.structs[sid.0].name.as_str()),
-                    Some(TypeOwner::Enum(eid)) => Some(mir.enums[eid.0].name.as_str()),
+                    Some(TypeOwner::Struct(sid)) => Some(
+                        mir.structs[sid.0]
+                            .c_name
+                            .as_deref()
+                            .unwrap_or(mir.structs[sid.0].name.as_str()),
+                    ),
+                    Some(TypeOwner::Enum(eid)) => Some(
+                        mir.enums[eid.0]
+                            .c_name
+                            .as_deref()
+                            .unwrap_or(mir.enums[eid.0].name.as_str()),
+                    ),
                     Some(TypeOwner::Distinct(did)) => Some(mir.distincts[did.0].name.as_str()),
                     Some(TypeOwner::BuiltinString) => Some("string"),
                     Some(TypeOwner::BuiltinBytes) => Some("bytes"),
                     Some(TypeOwner::BuiltinInt(k)) => Some(k.name()),
                     None => None,
                 };
+                let fn_base = f.c_name.as_deref().unwrap_or(f.name.as_str());
                 match owner_name {
                     Some(tname) => format!(
-                        "proto_fn_{pkg_pfx}{}{tname}_{}{}",
+                        "proto_fn_{pkg_pfx}{}{tname}_{}{fn_base}",
                         tname.len(),
-                        f.name.len(),
-                        f.name
+                        fn_base.len(),
                     ),
-                    None => format!("proto_fn_{pkg_pfx}{}", f.name),
+                    None => format!("proto_fn_{pkg_pfx}{fn_base}"),
                 }
             })
             .collect()
@@ -189,9 +199,15 @@ impl<'a> Emitter<'a> {
         // Ensure all structs and enums are declared in dependency order (with forward decls
         // so recursive types via `ref`, `weak`, `[..]T`, `[]T`, or `fn` compile cleanly in C11).
         for idx in 0..self.mir.structs.len() {
+            if self.mir.structs[idx].is_generic_template {
+                continue;
+            }
             self.ensure_struct_declared(StructId(idx));
         }
         for idx in 0..self.mir.enums.len() {
+            if self.mir.enums[idx].is_generic_template {
+                continue;
+            }
             self.ensure_enum_declared(EnumId(idx));
         }
 
@@ -227,6 +243,9 @@ impl<'a> Emitter<'a> {
         // Emit reachable user functions.
         let mut functions = Vec::with_capacity(prototypes.len() + 1);
         for f in &self.mir.functions {
+            if f.is_generic_template {
+                continue;
+            }
             if let Some(ref reachable) = reachable_fns
                 && !reachable.contains(&f.id)
             {
@@ -297,6 +316,9 @@ impl<'a> Emitter<'a> {
     fn collect_fn_prototypes(&mut self, reachable_fns: Option<&HashSet<FnId>>) -> Vec<CFnProto> {
         let mut prototypes = Vec::with_capacity(self.mir.functions.len());
         for f in &self.mir.functions {
+            if f.is_generic_template {
+                continue;
+            }
             if let Some(reachable) = reachable_fns
                 && !reachable.contains(&f.id)
             {
@@ -1015,6 +1037,7 @@ pub(super) fn zero_expr_for_type(ty: &CType) -> CExpr {
     match ty {
         CType::Bool => CExpr::BoolLit(false),
         CType::Int(k) => CExpr::IntLit(0, *k),
+        CType::Float(k) => CExpr::FloatLit { bits: 0, kind: *k },
         CType::CInt | CType::Void | CType::Size => CExpr::IntLit(0, IntKind::Int),
         CType::ConstCharPtr
         | CType::CharPtrPtr

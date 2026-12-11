@@ -249,7 +249,7 @@ fn f(r: Result[int, E]) -> Result[int, E] {
     arena := mem.Arena.new(64)
     with Alloc = arena {
         n := r or e { return Err(e).clone_in(mem.heap) }
-        return Ok(n)
+        return n
     }
 }
 ",
@@ -434,4 +434,51 @@ fn f(s: string) -> int {
 ",
     );
     assert!(dup_str.contains("unreachable switch case"), "{dup_str}");
+}
+
+#[test]
+fn lifted_option_patterns_and_switch_to_if_hint() {
+    check_ok(
+        "\
+fn classify(ch: Option[u8]) -> int {
+    return switch ch {
+    case ':': 1
+    case '0'..='9': 2
+    case None: 0
+    default: 3
+    }
+}
+",
+    );
+
+    let bare_err = check_single_error(
+        "\
+fn f(x: Option[int]) -> int {
+    return switch x {
+    case v: 1
+    case None: 0
+    }
+}
+",
+    );
+    assert!(
+        bare_err.contains("is not a valid `Option` pattern"),
+        "got:\n{bare_err}"
+    );
+
+    let hint = check_single_hint(
+        "\
+fn f(x: Option[int]) {
+    switch x {
+        case Some(v):
+            print(\"{v}\")
+        case None:
+    }
+}
+",
+    );
+    assert!(
+        hint.contains("if v := x"),
+        "expected switch-to-if hint, got:\n{hint}"
+    );
 }

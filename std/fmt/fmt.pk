@@ -1,0 +1,17 @@
+pub struct Writer {
+    ptr: int
+}
+
+impl Writer {
+    pub fn write(mut self, s: string) {
+        __rt_fmt_writer_write_str(self.ptr, s)
+    }
+
+    pub fn write_bytes(mut self, b: []u8) {
+        __rt_fmt_writer_write_bytes(self.ptr, b)
+    }
+
+    pub fn write_byte(mut self, b: u8) {
+        __rt_fmt_writer_write_byte(self.ptr, b)
+    }
+}

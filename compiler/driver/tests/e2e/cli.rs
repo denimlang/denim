@@ -1898,6 +1898,248 @@ fn check_json_complete_details_use_package_names_never_paths() {
     );
 }
 
+#[test]
+fn check_json_complete_all_receivers_and_option_result_snippets() {
+    let dir = temp_dir("complete_all_receivers");
+    let query = |src: &str, line: usize, col: usize| -> String {
+        let pos = format!("{line}:{col}");
+        let out = run_proto_with_stdin(
+            &dir,
+            &["check", "--json", "--complete", &pos, "--stdin", "a.pk"],
+            src,
+        );
+        assert!(
+            out.status.success(),
+            "complete failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    // 1. Lists, views, arrays, numbers (int, f64), and enums.
+    let base = "\
+enum Color {
+    Red
+    Blue
+}
+impl Color {
+    fn tag(self) -> int { return 1 }
+}
+fn main() {
+    xs := list(1, 2)
+    arr := [10, 20]
+    bs := []u8(\"hi\")
+    n := 5
+    f := 2.5
+    c := Color.Red
+    PLACEHOLDER
+}
+";
+    let list_json = query(&base.replace("PLACEHOLDER", "xs."), 15, 8);
+    for want in [
+        "\"label\":\"len\"",
+        "\"label\":\"cap\"",
+        "\"label\":\"push\"",
+        "\"label\":\"append\"",
+        "\"label\":\"pop\"",
+        "\"label\":\"clone\"",
+    ] {
+        assert!(
+            list_json.contains(want),
+            "missing {want} in list:\n{list_json}"
+        );
+    }
+    let arr_json = query(&base.replace("PLACEHOLDER", "arr."), 15, 9);
+    assert!(
+        arr_json.contains("\"label\":\"len\"") && arr_json.contains("\"label\":\"clone\""),
+        "array:\n{arr_json}"
+    );
+    let view_json = query(&base.replace("PLACEHOLDER", "bs."), 15, 8);
+    for want in [
+        "\"label\":\"len\"",
+        "\"label\":\"clone\"",
+        "\"label\":\"utf8\"",
+        "\"label\":\"raw_str\"",
+    ] {
+        assert!(
+            view_json.contains(want),
+            "missing {want} in view:\n{view_json}"
+        );
+    }
+    let int_json = query(&base.replace("PLACEHOLDER", "n."), 15, 7);
+    assert!(
+        int_json.contains("\"label\":\"checked_add\"")
+            && int_json.contains("\"label\":\"sat_add\""),
+        "int:\n{int_json}"
+    );
+    let flt_json = query(&base.replace("PLACEHOLDER", "f."), 15, 7);
+    for want in [
+        "\"label\":\"sqrt\"",
+        "\"label\":\"checked_int\"",
+        "\"label\":\"to_bits\"",
+        "\"label\":\"is_nan\"",
+    ] {
+        assert!(
+            flt_json.contains(want),
+            "missing {want} in f64:\n{flt_json}"
+        );
+    }
+    let enum_json = query(&base.replace("PLACEHOLDER", "c."), 15, 7);
+    assert!(
+        enum_json.contains("\"label\":\"tag\"") && enum_json.contains("\"label\":\"clone\""),
+        "enum:\n{enum_json}"
+    );
+}
+
+#[test]
+fn check_json_complete_list_lit_and_no_primitive_clone() {
+    let dir = temp_dir("complete_list_lit_and_primitives");
+    let query = |src: &str, line: usize, col: usize| -> String {
+        let pos = format!("{line}:{col}");
+        let out = run_proto_with_stdin(
+            &dir,
+            &["check", "--json", "--complete", &pos, "--stdin", "a.pk"],
+            src,
+        );
+        assert!(
+            out.status.success(),
+            "complete failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    let from_call = query("fn main() {\n    xs := list(1, 2)\n    xs.\n}\n", 3, 8);
+    let from_lit = query("fn main() {\n    xs := [..]int{1}\n    xs.\n}\n", 3, 8);
+    assert_eq!(
+        from_lit, from_call,
+        "list literal `[..]int{{1}}` must complete identically to `list(1, 2)`"
+    );
+    let check_lit = run_proto_with_stdin(
+        &dir,
+        &["check", "--stdin", "bad_list_lit.pk"],
+        "fn main() {\n    xs := [..]int{1}\n    _ := xs\n}\n",
+    );
+    assert!(
+        !check_lit.status.success(),
+        "proto check must still reject `[..]int{{1}}`"
+    );
+
+    let base = "fn main() {\n    n := 5\n    f := 2.5\n    b := true\n    PLACEHOLDER\n}\n";
+    let int_json = query(&base.replace("PLACEHOLDER", "n."), 5, 7);
+    let flt_json = query(&base.replace("PLACEHOLDER", "f."), 5, 7);
+    let bool_json = query(&base.replace("PLACEHOLDER", "b."), 5, 7);
+    for (kind, json) in [("int", &int_json), ("f64", &flt_json), ("bool", &bool_json)] {
+        for forbidden in [
+            "\"label\":\"clone\"",
+            "\"label\":\"clone_in\"",
+            "\"label\":\"try_clone\"",
+            "\"label\":\"try_clone_in\"",
+        ] {
+            assert!(
+                !json.contains(forbidden),
+                "{kind} completion must omit {forbidden}:\n{json}"
+            );
+        }
+    }
+}
+
+#[test]
+fn check_json_complete_option_result_snippets() {
+    let dir = temp_dir("complete_opt_res_snippets");
+    let query = |src: &str, line: usize, col: usize| -> String {
+        let pos = format!("{line}:{col}");
+        let out = run_proto_with_stdin(
+            &dir,
+            &["check", "--json", "--complete", &pos, "--stdin", "a.pk"],
+            src,
+        );
+        assert!(
+            out.status.success(),
+            "complete failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    // Option snippets: or, if, switch always; `?` only in Option-returning fn; no is_some/is_none.
+    let opt_void = "\
+fn f(x: Option[int]) {
+    x.
+}
+";
+    let opt_void_json = query(opt_void, 2, 7);
+    for want in [
+        "\"label\":\"or\",\"kind\":\"snippet\"",
+        "\"snippet\":\"x or $0\"",
+        "\"label\":\"if\",\"kind\":\"snippet\"",
+        "\"label\":\"switch\",\"kind\":\"snippet\"",
+        "\"replaceStart\":5",
+    ] {
+        assert!(
+            opt_void_json.contains(want),
+            "missing {want} in opt_void:\n{opt_void_json}"
+        );
+    }
+    assert!(
+        !opt_void_json.contains("\"label\":\"?\"")
+            && !opt_void_json.contains("is_some")
+            && !opt_void_json.contains("is_none"),
+        "unexpected item in opt_void:\n{opt_void_json}"
+    );
+
+    let opt_ret = "\
+fn f(x: Option[int]) -> Option[int] {
+    x.
+    return None
+}
+";
+    let opt_ret_json = query(opt_ret, 2, 7);
+    assert!(
+        opt_ret_json.contains("\"label\":\"?\",\"kind\":\"snippet\"")
+            && opt_ret_json.contains("\"snippet\":\"x?\""),
+        "missing `?` snippet in Option fn:\n{opt_ret_json}"
+    );
+
+    // 3. Result snippets: is_ok, is_err, or, switch; `?` only when Result can propagate; no `if`.
+    let res_void = "\
+enum E { Bad }
+fn f(r: Result[int, E]) {
+    r.
+}
+";
+    let res_void_json = query(res_void, 3, 7);
+    for want in [
+        "\"label\":\"is_ok\"",
+        "\"label\":\"is_err\"",
+        "\"label\":\"or\",\"kind\":\"snippet\"",
+        "\"label\":\"switch\",\"kind\":\"snippet\"",
+    ] {
+        assert!(
+            res_void_json.contains(want),
+            "missing {want} in res_void:\n{res_void_json}"
+        );
+    }
+    assert!(
+        !res_void_json.contains("\"label\":\"?\"") && !res_void_json.contains("\"label\":\"if\""),
+        "unexpected item in res_void:\n{res_void_json}"
+    );
+
+    let res_ret = "\
+enum E { Bad }
+fn f(r: Result[int, E]) -> Result[int, E] {
+    r.
+    return Err(E.Bad)
+}
+";
+    let res_ret_json = query(res_ret, 3, 7);
+    assert!(
+        res_ret_json.contains("\"label\":\"?\",\"kind\":\"snippet\"")
+            && res_ret_json.contains("\"snippet\":\"r?\""),
+        "missing `?` snippet in Result fn:\n{res_ret_json}"
+    );
+}
+
 const DEF_HELPER_SRC: &str = "\
 pub struct Token {
     pub pos: int
@@ -2538,12 +2780,12 @@ fn main() {}
         &["\"code\": \"i: int\"", "\"facts\": [\"i in 0..items.len\"]"],
         &[],
     );
-    // 2. Equality fact (`a == x`).
+    // 2. Equality fact (`a == x`), with no always-true `a == a` or `x == x`.
     assert_hover_contains(
         &hover(16, "a"),
         "equality fact",
         &["\"code\": \"a: int\"", "\"facts\": [\"a == x\"]"],
-        &[],
+        &["a == a", "x == x", "a <= a"],
     );
     // 3. Reassigned local shows only facts at the hovered point (never stale pre-assignment facts).
     assert_hover_contains(

@@ -5,7 +5,7 @@ fn f(ok: bool) -> Result[int, int] {
     if !ok { return Err(1) }
     mut b := [..]int{}
     b.push(2)
-    return Ok(a.len + b.len)
+    return (a.len + b.len)
 }
 fn g() -> Result[int, int] {
     mut c := [..][..]int{}
@@ -13,7 +13,7 @@ fn g() -> Result[int, int] {
     d.push(3)
     c.push(own d)
     v := f(false)?
-    return Ok(v + c.len)
+    return (v + c.len)
 }
 fn main() {
     r := g() or -1

@@ -5,9 +5,9 @@ fn maybe_idx(xs: []int, bad: bool) -> Option[int] {
         return None
     }
     if bad {
-        return Some(xs.len)
+        return xs.len
     }
-    return Some(0)
+    return 0
 }
 
 fn read_at(xs: []int, bad: bool) -> int {

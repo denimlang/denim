@@ -450,6 +450,34 @@ impl Parser<'_> {
     fn parse_dot_postfix(&mut self, expr: Expr) -> Option<Expr> {
         self.advance_span();
         let field = self.expect_ident("a field or method name after `.`")?;
+        if self.at(&TokenKind::LBracket) {
+            let saved_pos = self.pos;
+            let saved_err_len = self.errors.len();
+            let saved_depth_exceeded = self.depth_exceeded;
+            let saved_aborted = self.aborted_by_unclosed;
+            let lbracket = self.advance_span();
+            if let Some((type_args, _)) = self.parse_type_arg_list(lbracket)
+                && !type_args.is_empty()
+                && self.errors.len() == saved_err_len
+                && self.at(&TokenKind::LParen)
+            {
+                let (args, end) = self.parse_call_args()?;
+                let span = Span::new(expr.span.start, end);
+                return Some(Expr {
+                    kind: ExprKind::MethodCall {
+                        receiver: Box::new(expr),
+                        method: field,
+                        type_args,
+                        args,
+                    },
+                    span,
+                });
+            }
+            self.pos = saved_pos;
+            self.errors.truncate(saved_err_len);
+            self.depth_exceeded = saved_depth_exceeded;
+            self.aborted_by_unclosed = saved_aborted;
+        }
         if self.at(&TokenKind::LParen) {
             let (args, end) = self.parse_call_args()?;
             let span = Span::new(expr.span.start, end);
@@ -457,6 +485,7 @@ impl Parser<'_> {
                 kind: ExprKind::MethodCall {
                     receiver: Box::new(expr),
                     method: field,
+                    type_args: Vec::new(),
                     args,
                 },
                 span,
@@ -626,6 +655,16 @@ impl Parser<'_> {
                     span,
                 })
             }
+            TokenKind::FloatLit(_) => {
+                let tok = self.advance();
+                let TokenKind::FloatLit(s) = tok.kind else {
+                    unreachable!()
+                };
+                Some(Expr {
+                    kind: ExprKind::FloatLit(s),
+                    span: tok.span,
+                })
+            }
             TokenKind::CharLit(b) => {
                 let val = u128::from(*b);
                 let span = self.advance_span();
@@ -706,49 +745,9 @@ impl Parser<'_> {
 
     #[inline(never)]
     fn parse_ident_primary(&mut self, allow_struct_lit: bool) -> Option<Expr> {
-        let saved_pos = self.pos;
-        let saved_err_len = self.errors.len();
-        let saved_depth_exceeded = self.depth_exceeded;
-        let saved_aborted = self.aborted_by_unclosed;
-        let is_builtin_generic = matches!(
-            self.peek_kind(),
-            TokenKind::Ident(s) if matches!(s.as_str(), "Option" | "Result" | "Atomic" | "Lock")
-        );
-        let is_generic_list_call = matches!(
-            self.peek_kind(),
-            TokenKind::Ident(s) if matches!(s.as_str(), "list" | "try_list")
-        );
-        if (allow_struct_lit || is_builtin_generic || is_generic_list_call)
-            && matches!(self.peek_kind_at(1), TokenKind::LBracket)
-            && let Some(gen_ty) = self.parse_named_or_generic_type()
-        {
-            if allow_struct_lit && self.at(&TokenKind::LBrace) {
-                return self.parse_struct_lit_body(gen_ty);
-            }
-            if is_builtin_generic && self.at(&TokenKind::LParen) {
-                return self.parse_type_conv(gen_ty);
-            }
-            if is_generic_list_call
-                && self.errors.len() == saved_err_len
-                && self.at(&TokenKind::LParen)
-                && let TypeKind::Generic(g) = gen_ty.kind
-            {
-                let (args, end) = self.parse_call_args()?;
-                let span = Span::new(g.name.span.start, end);
-                return Some(Expr {
-                    kind: ExprKind::GenericCall(Box::new(crate::ast::GenericCallExpr {
-                        callee: g.name,
-                        type_args: g.args,
-                        args,
-                    })),
-                    span,
-                });
-            }
+        if let Some(expr) = self.try_parse_generic_ident_primary(allow_struct_lit) {
+            return Some(expr);
         }
-        self.pos = saved_pos;
-        self.errors.truncate(saved_err_len);
-        self.depth_exceeded = saved_depth_exceeded;
-        self.aborted_by_unclosed = saved_aborted;
 
         if allow_struct_lit
             && matches!(self.peek_kind_at(1), TokenKind::Dot)
@@ -760,7 +759,11 @@ impl Parser<'_> {
             let name = self.expect_ident("a struct name")?;
             let ty = TypeExpr {
                 span: Span::new(pkg.span.start, name.span.end),
-                kind: TypeKind::Qualified(Box::new(QualifiedType { pkg, name })),
+                kind: TypeKind::Qualified(Box::new(QualifiedType {
+                    pkg,
+                    name,
+                    args: Vec::new(),
+                })),
             };
             return self.parse_struct_lit_body(ty);
         }
@@ -789,6 +792,72 @@ impl Parser<'_> {
             kind: ExprKind::Ident(ident),
             span,
         })
+    }
+
+    fn try_parse_generic_ident_primary(&mut self, allow_struct_lit: bool) -> Option<Expr> {
+        let starts_generic_or_qual = matches!(self.peek_kind_at(1), TokenKind::LBracket)
+            || (matches!(self.peek_kind_at(1), TokenKind::Dot)
+                && matches!(self.peek_kind_at(2), TokenKind::Ident(_))
+                && matches!(self.peek_kind_at(3), TokenKind::LBracket));
+        if !starts_generic_or_qual {
+            return None;
+        }
+        let saved_pos = self.pos;
+        let saved_err_len = self.errors.len();
+        let saved_depth_exceeded = self.depth_exceeded;
+        let saved_aborted = self.aborted_by_unclosed;
+        let is_builtin_generic = matches!(
+            self.peek_kind(),
+            TokenKind::Ident(s) if matches!(s.as_str(), "Option" | "Result" | "Atomic" | "Lock")
+        );
+        if let Some(gen_ty) = self.parse_named_or_generic_type()
+            && self.errors.len() == saved_err_len
+        {
+            if allow_struct_lit && self.at(&TokenKind::LBrace) {
+                return self.parse_struct_lit_body(gen_ty);
+            }
+            if is_builtin_generic && self.at(&TokenKind::LParen) {
+                return self.parse_type_conv(gen_ty);
+            }
+            if self.at(&TokenKind::LParen)
+                && matches!(&gen_ty.kind, TypeKind::Generic(g) if !g.args.is_empty())
+            {
+                let TypeKind::Generic(g) = gen_ty.kind else {
+                    unreachable!();
+                };
+                let (args, end) = self.parse_call_args()?;
+                let span = Span::new(g.name.span.start, end);
+                return Some(Expr {
+                    kind: ExprKind::GenericCall(Box::new(crate::ast::GenericCallExpr {
+                        callee: g.name,
+                        type_args: g.args,
+                        args,
+                    })),
+                    span,
+                });
+            }
+            let is_type_path = match &gen_ty.kind {
+                TypeKind::Generic(g) => {
+                    !g.args.is_empty() && g.name.name.starts_with(|c: char| c.is_ascii_uppercase())
+                }
+                TypeKind::Qualified(q) => {
+                    !q.args.is_empty() && q.name.name.starts_with(|c: char| c.is_ascii_uppercase())
+                }
+                _ => false,
+            };
+            if is_type_path && self.at(&TokenKind::Dot) {
+                let span = gen_ty.span;
+                return Some(Expr {
+                    kind: ExprKind::GenericTypeRef(Box::new(gen_ty)),
+                    span,
+                });
+            }
+        }
+        self.pos = saved_pos;
+        self.errors.truncate(saved_err_len);
+        self.depth_exceeded = saved_depth_exceeded;
+        self.aborted_by_unclosed = saved_aborted;
+        None
     }
 
     fn looks_like_struct_lit_in_cond(&self) -> bool {

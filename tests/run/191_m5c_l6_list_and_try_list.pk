@@ -19,7 +19,7 @@ fn proved_third() -> int {
 
 fn try_build() -> Result[int, _] {
     ys := try_list(4, 5)?
-    return Ok(ys[0] + ys[1])
+    return (ys[0] + ys[1])
 }
 
 fn shadow_builtin() -> int {

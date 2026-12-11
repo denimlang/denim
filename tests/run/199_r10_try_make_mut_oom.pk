@@ -16,14 +16,14 @@ fn bump(mut r: ref S) -> Result[int, _] {
     with mut s := r.try_make_mut()? {
         s.xs[0] = 99
     }
-    return Ok(r.xs[0])
+    return r.xs[0]
 }
 
 fn bump_pair(mut p: ref Pair) -> Result[int, _] {
     with mut s := p.try_make_mut()? {
         s.a[0] = 77
     }
-    return Ok(p.a[0])
+    return p.a[0]
 }
 
 fn run_single() -> Result[void, _] {
@@ -48,7 +48,7 @@ fn run_single() -> Result[void, _] {
         }
         print("unshared_ok={unshared_ok} val_after={r.xs[0]}")
     }
-    return Ok()
+    return
 }
 
 fn run_partial_oom() -> Result[void, _] {
@@ -64,7 +64,7 @@ fn run_partial_oom() -> Result[void, _] {
         }
         print("partial_oom={partial_oom} partial_orig={p2.a[0]}")
     }
-    return Ok()
+    return
 }
 
 fn main() {

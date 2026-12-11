@@ -239,6 +239,7 @@ impl Emitter<'_> {
     pub(super) fn format_mir_type_name(&self, ty: &MirType) -> String {
         match ty {
             MirType::Int(k) => k.name().to_string(),
+            MirType::Float(k) => k.name().to_string(),
             MirType::Bool => "bool".to_string(),
             MirType::String => "string".to_string(),
             MirType::Void => "void".to_string(),
@@ -292,6 +293,7 @@ impl Emitter<'_> {
                     )
                 }
             }
+            MirType::TypeParam { id, .. } => format!("T{}", id.0),
         }
     }
 }

@@ -7,7 +7,7 @@ struct Entry {
 fn lookup(entries: []Entry, key: int) -> Option[Entry] {
     for e in entries {
         if e.key == key {
-            return Some(e)
+            return e
         }
     }
     return None

@@ -2,9 +2,9 @@
 
 use std::fmt::Write as _;
 
-use proto_sema::IntKind;
+use proto_sema::{FloatKind, IntKind};
 
-use crate::c_ast::{CBitOp, CCmpOp, CDivOp, CExpr, CInit, CShiftOp, CType, CWrapOp};
+use crate::c_ast::{CBitOp, CCmpOp, CDivOp, CExpr, CFloatOp, CInit, CShiftOp, CType, CWrapOp};
 
 use super::decl::{c_int_type, c_unsigned_for, print_type};
 
@@ -40,6 +40,7 @@ pub(super) fn print_expr(out: &mut String, expr: &CExpr) {
     match expr {
         CExpr::Ident(name) => out.push_str(name),
         CExpr::IntLit(val, k) => print_int_lit(out, *val, *k),
+        CExpr::FloatLit { bits, kind } => print_float_lit(out, *bits, *kind),
         CExpr::BoolLit(b) => out.push_str(if *b { "true" } else { "false" }),
         CExpr::StringLit(s) => print_c_string(out, s),
         CExpr::Cmp { op, lhs, rhs } => {
@@ -56,6 +57,8 @@ pub(super) fn print_expr(out: &mut String, expr: &CExpr) {
             print_expr(out, inner);
             out.push_str("))");
         }
+        CExpr::FloatNeg(inner) => print_wrapped(out, "(-", inner, ")"),
+        CExpr::FloatArith { op, lhs, rhs } => print_float_arith(out, *op, lhs, rhs),
         CExpr::Bitwise { .. }
         | CExpr::WrapNeg { .. }
         | CExpr::WrapArith { .. }
@@ -118,25 +121,43 @@ pub(super) fn print_expr(out: &mut String, expr: &CExpr) {
         } => print_ternary(out, cond, then_expr, else_expr),
         CExpr::CastToCInt(inner) => print_wrapped(out, "(int)(", inner, ")"),
         CExpr::CastToSize(inner) => print_wrapped(out, "(size_t)(", inner, ")"),
-        CExpr::SliceConstruct {
-            view_ty,
-            data_ptr,
-            empty_sentinel,
-            start,
-            end,
-            inclusive,
-            is_string,
-        } => print_slice_construct(
-            out,
-            view_ty,
-            data_ptr,
-            empty_sentinel,
-            start,
-            end,
-            *inclusive,
-            *is_string,
-        ),
+        CExpr::SliceConstruct { .. } => print_slice_construct_expr(out, expr),
     }
+}
+
+fn print_float_arith(out: &mut String, op: CFloatOp, lhs: &CExpr, rhs: &CExpr) {
+    let sym = match op {
+        CFloatOp::Add => " + ",
+        CFloatOp::Sub => " - ",
+        CFloatOp::Mul => " * ",
+        CFloatOp::Div => " / ",
+    };
+    print_paren_infix(out, lhs, sym, rhs);
+}
+
+fn print_slice_construct_expr(out: &mut String, expr: &CExpr) {
+    let CExpr::SliceConstruct {
+        view_ty,
+        data_ptr,
+        empty_sentinel,
+        start,
+        end,
+        inclusive,
+        is_string,
+    } = expr
+    else {
+        unreachable!();
+    };
+    print_slice_construct(
+        out,
+        view_ty,
+        data_ptr,
+        empty_sentinel,
+        start,
+        end,
+        *inclusive,
+        *is_string,
+    );
 }
 
 fn print_ternary(out: &mut String, cond: &CExpr, then_expr: &CExpr, else_expr: &CExpr) {
@@ -328,6 +349,86 @@ pub(super) fn print_int_lit(out: &mut String, val: i128, k: IntKind) {
         }
         _ => {
             let _ = write!(out, "{val}");
+        }
+    }
+}
+
+pub(super) fn print_float_lit(out: &mut String, bits: u64, kind: FloatKind) {
+    match kind {
+        FloatKind::F64 => {
+            let sign = (bits >> 63) != 0;
+            let exp_bits = ((bits >> 52) & 0x7FF) as i32;
+            let mant = bits & 0x000F_FFFF_FFFF_FFFF;
+            if exp_bits == 0x7FF {
+                if mant != 0 {
+                    out.push_str("__builtin_nan(\"\")");
+                } else if sign {
+                    out.push_str("(-__builtin_inf())");
+                } else {
+                    out.push_str("__builtin_inf()");
+                }
+                return;
+            }
+            if exp_bits == 0 && mant == 0 {
+                out.push_str(if sign { "(-0x0p+0)" } else { "0x0p+0" });
+                return;
+            }
+            let (lead, exp) = if exp_bits == 0 {
+                ('0', -1022)
+            } else {
+                ('1', exp_bits - 1023)
+            };
+            let hex = format!("{mant:013x}");
+            let trimmed = hex.trim_end_matches('0');
+            if sign {
+                out.push_str("(-");
+            }
+            if trimmed.is_empty() {
+                let _ = write!(out, "0x{lead}p{exp:+}");
+            } else {
+                let _ = write!(out, "0x{lead}.{trimmed}p{exp:+}");
+            }
+            if sign {
+                out.push(')');
+            }
+        }
+        FloatKind::F32 => {
+            let b32 = bits as u32;
+            let sign = (b32 >> 31) != 0;
+            let exp_bits = ((b32 >> 23) & 0xFF) as i32;
+            let mant = b32 & 0x007F_FFFF;
+            if exp_bits == 0xFF {
+                if mant != 0 {
+                    out.push_str("__builtin_nanf(\"\")");
+                } else if sign {
+                    out.push_str("(-__builtin_inff())");
+                } else {
+                    out.push_str("__builtin_inff()");
+                }
+                return;
+            }
+            if exp_bits == 0 && mant == 0 {
+                out.push_str(if sign { "(-0x0p+0f)" } else { "0x0p+0f" });
+                return;
+            }
+            let (lead, exp) = if exp_bits == 0 {
+                ('0', -126)
+            } else {
+                ('1', exp_bits - 127)
+            };
+            let hex = format!("{:06x}", mant << 1);
+            let trimmed = hex.trim_end_matches('0');
+            if sign {
+                out.push_str("(-");
+            }
+            if trimmed.is_empty() {
+                let _ = write!(out, "0x{lead}p{exp:+}f");
+            } else {
+                let _ = write!(out, "0x{lead}.{trimmed}p{exp:+}f");
+            }
+            if sign {
+                out.push(')');
+            }
         }
     }
 }

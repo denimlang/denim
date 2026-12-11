@@ -4,7 +4,7 @@ fn parse_pos(x: int) -> Result[int, int] {
     if x < 0 {
         return Err(x)
     }
-    return Ok(x)
+    return x
 }
 
 fn main() {

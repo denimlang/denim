@@ -31,7 +31,7 @@ fn build_fallible() -> Result[string, AllocError] {
     b.try_write([]u8("b"))?
     n := 7
     b.try_write("={n}")?
-    return Ok(b.finish())
+    return b.finish()
 }
 
 fn build_streamed_interp() -> string {
@@ -161,5 +161,5 @@ fn main() -> Result[void, _] {
 
     check_parse_int_alloc_free()
     print("ok")
-    return Ok()
+    return
 }

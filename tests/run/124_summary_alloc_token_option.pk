@@ -21,7 +21,7 @@ impl Parser {
         }
         idx := self.toknext
         self.toknext += 1
-        return Some(idx)
+        return idx
     }
 
     fn emit_token(mut self, js: []u8, mut tokens: []Token) -> Result[int, ParseErr] {
@@ -34,13 +34,13 @@ impl Parser {
         _ := js[self.pos]
         tokens[idx].start = self.pos
         tokens[idx].end = self.pos
-        return Ok(idx)
+        return idx
     }
 }
 
 fn run_emit(mut p: Parser, js: []u8, mut tokens: []Token) -> Result[int, ParseErr] {
     idx := p.emit_token(js, mut tokens)?
-    return Ok(tokens[idx].start)
+    return tokens[idx].start
 }
 
 fn main() {

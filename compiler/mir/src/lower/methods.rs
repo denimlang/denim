@@ -159,10 +159,7 @@ impl FnBuilder<'_, '_> {
             | HirMethod::ListTryClone => {
                 self.lower_list_value_method(dest, receiver, method, args, hir_fn);
             }
-            HirMethod::OptionIsSome
-            | HirMethod::OptionIsNone
-            | HirMethod::ResultIsOk
-            | HirMethod::ResultIsErr => {
+            HirMethod::ResultIsOk | HirMethod::ResultIsErr => {
                 self.lower_tag_predicate_method(dest, receiver, method, hir_fn);
             }
             HirMethod::ValueClone
@@ -192,8 +189,11 @@ impl FnBuilder<'_, '_> {
             | HirMethod::LockSet => {
                 let _ = self.lower_builtin_void_method(receiver, method, args, span, hir_fn);
             }
-            HirMethod::User(fid) => {
-                self.lower_user_method_expr(dest, receiver, fid, args, span, hir_fn);
+            HirMethod::User(fid) | HirMethod::UserGeneric { fn_id: fid, .. } => {
+                self.lower_user_method_expr(dest, receiver, fid, args, span, hir_fn, false);
+            }
+            HirMethod::ConceptDispatched(fid) => {
+                self.lower_user_method_expr(dest, receiver, fid, args, span, hir_fn, true);
             }
         }
     }
@@ -452,8 +452,8 @@ impl FnBuilder<'_, '_> {
         let tag_place = Place::local(tag_id, i32_ty.clone());
         self.emit_assign(tag_place.clone(), Rvalue::ReadTag(place));
         let expected = match method {
-            HirMethod::OptionIsSome | HirMethod::ResultIsErr => 1,
-            HirMethod::OptionIsNone | HirMethod::ResultIsOk => 0,
+            HirMethod::ResultIsErr => 1,
+            HirMethod::ResultIsOk => 0,
             _ => unreachable!("non-tag-predicate method"),
         };
         self.emit_assign(

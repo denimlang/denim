@@ -31,6 +31,8 @@ const CLANG_FLAGS: &[&str] = &[
     "-Werror",
     "-pedantic",
     "-fno-strict-aliasing",
+    "-ffp-contract=off",
+    "-fno-math-errno",
     "-fsanitize=undefined,address",
     "-fno-omit-frame-pointer",
     "-DPROTO_CHECK_LEAKS",

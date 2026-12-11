@@ -28,11 +28,9 @@ fn main() {
         r_trim = " \t\nhi\r\n ".trim()
         r_tpre = "foobar".trim_prefix("foo")
         r_tsuf = "foobar".trim_suffix("bar")
-        switch "k=v".split_once("=") {
-            case Some(p):
-                r_before = p.before[..]
-                r_after = p.after[..]
-            case None:
+        if p := "k=v".split_once("=") {
+            r_before = p.before[..]
+            r_after = p.after[..]
         }
         for part in "a,b,c".split(",") {
             if part.len == 1 {

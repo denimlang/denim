@@ -1713,10 +1713,10 @@ fn ok(nodes: []Node) -> bool {
     for i in 0..nodes.len { if nodes[i].parent >= i { return false } }
     return true
 }
-fn run(mut nodes: [..]Node, k: int in 0..nodes.len) -> int {
+fn run(mut nodes: [..]Node, k: int in 0..nodes.len, v: int >= -1) -> int {
     assert(ok(nodes))
     with mut x := nodes[k] {
-        x.parent = k
+        x.parent = v
         p := x.parent
         assert(p < k)
         return p
@@ -1726,7 +1726,7 @@ fn main() {
     mut nodes := [..]Node{}
     nodes.push(Node{ parent: -1 })
     nodes.push(Node{ parent: 0 })
-    res := run(mut nodes, 1)
+    res := run(mut nodes, 1, 1)
     print("{res}")
 }
 "#,
@@ -1740,11 +1740,11 @@ fn ok(nodes: []Node) -> bool {
     for i in 0..nodes.len { if nodes[i].parent >= i { return false } }
     return true
 }
-fn run(mut nodes: [..]Node) -> int {
+fn run(mut nodes: [..]Node, v: int >= -1) -> int {
     assert(ok(nodes))
     mut idx := 0
     for mut x in nodes {
-        x.parent = idx
+        x.parent = v
         p := x.parent
         assert(p < idx)
         idx += 1
@@ -1755,7 +1755,7 @@ fn main() {
     mut nodes := [..]Node{}
     nodes.push(Node{ parent: -1 })
     nodes.push(Node{ parent: 0 })
-    res := run(mut nodes)
+    res := run(mut nodes, 0)
     print("{res}")
 }
 "#,
@@ -1769,11 +1769,11 @@ fn ok(nodes: []Node) -> bool {
     for i in 0..nodes.len { if nodes[i].parent >= i { return false } }
     return true
 }
-fn run(mut nodes: [..]Node) -> int {
+fn run(mut nodes: [..]Node, v: int >= -1) -> int {
     assert(ok(nodes))
     if nodes.len >= 2 {
         mut sub := nodes[0..2]
-        sub[1].parent = 5
+        sub[1].parent = v
         p := sub[1].parent
         assert(p < 1)
         return p
@@ -1784,7 +1784,7 @@ fn main() {
     mut nodes := [..]Node{}
     nodes.push(Node{ parent: -1 })
     nodes.push(Node{ parent: 0 })
-    res := run(mut nodes)
+    res := run(mut nodes, 5)
     print("{res}")
 }
 "#,
@@ -1793,6 +1793,8 @@ fn main() {
     (
         "dirty_forall_and_elem",
         r#"
+use std.os
+
 struct Table {
     vals: [2]int
     n: int >= 0
@@ -1804,7 +1806,7 @@ fn fits(vals: []int, n: int >= 0) -> bool {
 }
 fn main() {
     mut t := Table{ vals: [0, 1], n: 3 }
-    t.n = 0
+    t.n = os.args().len - 1
     v := t.vals[1]
     assert(v < t.n)
     print("{v}")
@@ -2109,6 +2111,7 @@ fn m5e_26_safety_net_traps_on_violated_entry_assume_under_san() {
             proved: true,
             certified: true,
             check_id: 0,
+            template_check_idx: None,
         },
     );
     let mut mir_normal = mir.clone();

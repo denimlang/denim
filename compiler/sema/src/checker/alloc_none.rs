@@ -26,11 +26,17 @@ impl<'a> Checker<'a> {
         let fn_allocs = self.infer_allocating_fns(hir_fns, &ghosts_by_fn);
 
         for f in hir_fns {
-            if f.pkg.as_deref().is_some_and(|p| p.starts_with("std_")) {
+            if f.is_generic_template || f.pkg.as_deref().is_some_and(|p| p.starts_with("std_")) {
                 continue;
             }
+            let errs_before = self.errors.len();
             let ghosts = &ghosts_by_fn[&f.id];
             self.check_block_alloc_none(&f.body, false, ghosts, &fn_allocs);
+            if let Some(inst) = &f.instantiated_from {
+                for err in &mut self.errors[errs_before..] {
+                    err.span = inst.call_span;
+                }
+            }
         }
         fn_allocs.into_keys().collect()
     }
@@ -116,6 +122,9 @@ impl<'a> Checker<'a> {
                     HirForKind::ForEach { iter, .. } | HirForKind::ForCursor { iter, .. } => {
                         self.find_alloc_in_expr(iter, ghosts, fn_allocs)
                     }
+                    HirForKind::ForOpt { expr, .. } => {
+                        self.find_alloc_in_expr(expr, ghosts, fn_allocs)
+                    }
                 };
                 head.or_else(|| self.find_alloc_in_block(body, ghosts, fn_allocs))
             }
@@ -180,6 +189,24 @@ impl<'a> Checker<'a> {
             }),
             HirExprKind::Ref(_) => Some("`ref` allocation".to_string()),
             HirExprKind::RefTryNew(_) => Some("`ref.try_new` allocation".to_string()),
+            HirExprKind::Print { parts, .. }
+            | HirExprKind::StreamWriteFmt { parts, .. }
+            | HirExprKind::FmtWriterWriteFmt { parts, .. } => {
+                for p in parts {
+                    if let HirStringPart::Expr {
+                        format_fn: Some(fid),
+                        ..
+                    } = p
+                        && fn_allocs.contains_key(fid)
+                    {
+                        return Some(format!(
+                            "call to allocating `format` method `{}`",
+                            self.fn_sigs[fid.0].name
+                        ));
+                    }
+                }
+                None
+            }
             HirExprKind::StringInterp(_) => Some("string interpolation".to_string()),
             HirExprKind::BuilderWriteFmt { fallible, .. } => Some(if *fallible {
                 "`.try_write()` allocation".to_string()
@@ -190,6 +217,7 @@ impl<'a> Checker<'a> {
                 Some("`own` closure allocation".to_string())
             }
             HirExprKind::StdIntrinsic { kind, .. } => match kind {
+                StdIntrinsic::OsCwd => Some("`os.cwd` allocation".to_string()),
                 StdIntrinsic::OsVars => Some("`os.vars` allocation".to_string()),
                 StdIntrinsic::FsRead => Some("`fs.read` allocation".to_string()),
                 StdIntrinsic::FsWrite => Some("`fs.write` allocation".to_string()),
@@ -241,10 +269,14 @@ impl<'a> Checker<'a> {
                 {
                     Some("`.clone()` allocation".to_string())
                 }
-                HirMethod::User(callee) if fn_allocs.contains_key(callee) => Some(format!(
-                    "call to allocating method `{}`",
-                    self.fn_sigs[callee.0].name
-                )),
+                HirMethod::User(callee) | HirMethod::ConceptDispatched(callee)
+                    if fn_allocs.contains_key(callee) =>
+                {
+                    Some(format!(
+                        "call to allocating method `{}`",
+                        self.fn_sigs[callee.0].name
+                    ))
+                }
                 _ => None,
             },
             _ => None,
@@ -382,6 +414,7 @@ impl<'a> Checker<'a> {
                 check_e(end);
             }
             HirForKind::ForEach { iter, .. } | HirForKind::ForCursor { iter, .. } => check_e(iter),
+            HirForKind::ForOpt { expr, .. } => check_e(expr),
         }
     }
 
@@ -400,7 +433,7 @@ impl<'a> Checker<'a> {
             let callee_id = match &expr.kind {
                 HirExprKind::Call { callee, .. }
                 | HirExprKind::MethodCall {
-                    method: HirMethod::User(callee),
+                    method: HirMethod::User(callee) | HirMethod::ConceptDispatched(callee),
                     ..
                 } => Some(*callee),
                 _ => None,
@@ -542,6 +575,9 @@ fn collect_block_reads<'a>(
                     HirForKind::ForEach { iter, .. } | HirForKind::ForCursor { iter, .. } => {
                         collect_expr_local_reads(iter, s);
                     }
+                    HirForKind::ForOpt { expr, .. } => {
+                        collect_expr_local_reads(expr, s);
+                    }
                 }
                 collect_block_reads(body, in_assert, assert_reads, real_reads, decl_inits);
             }
@@ -590,6 +626,7 @@ pub(super) fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a H
         HirExprKind::Unary { expr: operand, .. }
         | HirExprKind::Widen { expr: operand, .. }
         | HirExprKind::Convert { expr: operand, .. }
+        | HirExprKind::FloatConv { expr: operand, .. }
         | HirExprKind::DistinctCast(operand)
         | HirExprKind::ArrayToView(operand)
         | HirExprKind::ListToView(operand)
@@ -668,7 +705,8 @@ pub(super) fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a H
         HirExprKind::StreamWriteFmt { receiver, parts }
         | HirExprKind::BuilderWriteFmt {
             receiver, parts, ..
-        } => {
+        }
+        | HirExprKind::FmtWriterWriteFmt { receiver, parts } => {
             f(receiver);
             visit_string_parts(parts, f);
         }

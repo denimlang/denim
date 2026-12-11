@@ -49,11 +49,11 @@ fn main() {
     b2 := radius_or_side(Shape.Square(9))
     b3 := radius_or_side(Shape.Point)
 
-    n1 := nested_commas(Some(Color.Red))
-    n2 := nested_commas(Some(Color.Blue))
+    n1 := nested_commas(Color.Red)
+    n2 := nested_commas(Color.Blue)
     n3 := nested_commas(None)
 
-    i1 := inline_val(Ok(42))
+    i1 := inline_val(42)
     i2 := inline_val(Err("bad"))
 
     mut s1 := 0

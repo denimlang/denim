@@ -1,7 +1,7 @@
 //! Block and statement parsing (`if`, `for`, `defer`, `with`, `assert`, locals, assignments).
 
 use crate::ast::{
-    AssignOp, Block, Expr, ExprKind, ForKind, ForStmt, IfBranch, IfStmt, Stmt, StmtKind,
+    AssignOp, Block, Expr, ExprKind, ForKind, ForStmt, IfBind, IfBranch, IfStmt, Stmt, StmtKind,
     WithContextStmt, WithStmt,
 };
 use crate::span::{Span, SyntaxError};
@@ -967,14 +967,41 @@ impl Parser<'_> {
     /// so thousands of chained `else if` branches never overflow the call stack.
     /// If `if <cond>` is followed by `then`, parses it as a value `if ... then ... else ...`
     /// expression statement so sema can report the missing `return` cleanly.
+    pub(super) fn try_parse_opt_bind(&mut self) -> Option<IfBind> {
+        if self.at(&TokenKind::Mut)
+            && matches!(self.peek_kind_at(1), TokenKind::Ident(_))
+            && matches!(self.peek_kind_at(2), TokenKind::ColonEq)
+        {
+            self.advance_span(); // `mut`
+            let name = self.expect_ident("a variable name")?;
+            self.advance_span(); // `:=`
+            return Some(IfBind {
+                mutable: true,
+                name,
+            });
+        }
+        if matches!(self.peek_kind(), TokenKind::Ident(_))
+            && matches!(self.peek_kind_at(1), TokenKind::ColonEq)
+        {
+            let name = self.expect_ident("a variable name")?;
+            self.advance_span(); // `:=`
+            return Some(IfBind {
+                mutable: false,
+                name,
+            });
+        }
+        None
+    }
+
     fn parse_if_stmt_or_expr(&mut self) -> Option<Stmt> {
         let first_kw = self.expect(&TokenKind::If, "`if`")?;
+        let first_bind = self.try_parse_opt_bind();
         let cond = self.parse_expr_bp(0, false)?;
         if self.at(&TokenKind::Then) {
             if !self.enter_nesting(first_kw) {
                 return None;
             }
-            let expr = self.parse_if_expr_after_cond(first_kw, cond, true);
+            let expr = self.parse_if_expr_after_cond(first_kw, first_bind, cond, true);
             self.leave_nesting();
             let expr = expr?;
             self.check_bitwise_parens(&expr);
@@ -990,6 +1017,7 @@ impl Parser<'_> {
         let mut end = body.span.end;
 
         let mut branches = vec![IfBranch {
+            bind: first_bind,
             cond,
             body,
             span: first_span,
@@ -998,10 +1026,12 @@ impl Parser<'_> {
 
         while self.eat_span(&TokenKind::Else).is_some() {
             if let Some(if_kw) = self.eat_span(&TokenKind::If) {
+                let branch_bind = self.try_parse_opt_bind();
                 let branch_cond = self.parse_expr_checked(false)?;
                 let branch_body = self.parse_block()?;
                 end = branch_body.span.end;
                 branches.push(IfBranch {
+                    bind: branch_bind,
                     cond: branch_cond,
                     body: branch_body,
                     span: Span::new(if_kw.start, end),
@@ -1029,6 +1059,13 @@ impl Parser<'_> {
         let kw = self.expect(&TokenKind::For, "`for`")?;
         let kind = if self.at(&TokenKind::LBrace) {
             ForKind::Infinite
+        } else if let Some(b) = self.try_parse_opt_bind() {
+            let expr = self.parse_expr_checked(false)?;
+            ForKind::ForOpt {
+                mutable: b.mutable,
+                binding: b.name,
+                expr,
+            }
         } else if self.at(&TokenKind::Mut) {
             self.advance_span();
             let binding = self.expect_ident("a loop variable name after `mut`")?;

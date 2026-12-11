@@ -1376,3 +1376,41 @@ fn multifile_known_fact_uses_file_local_line() {
         "expected file-local line 7 for known fact in proto report:\n{rep_out}"
     );
 }
+
+#[test]
+fn report_omits_always_true_facts() {
+    let dir = temp_dir("report-no-tautology");
+    let src = "\
+fn peek_next(xs: []int, i: int) -> int {
+    if i >= 0 && i < 100 && i < xs.len {
+        return xs[i + 1]
+    }
+    return 0
+}
+fn main() {
+    a := [1, 2, 3]
+    _ := peek_next(a, 0)
+}
+";
+    let file = dir.join("taut.pk");
+    fs::write(&file, src).expect("write taut.pk");
+    let rep = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["report", "taut.pk"])
+        .output()
+        .expect("proto report taut.pk");
+    assert!(
+        rep.status.success(),
+        "report failed:\n{}",
+        String::from_utf8_lossy(&rep.stderr)
+    );
+    let out = String::from_utf8_lossy(&rep.stdout);
+    assert!(
+        !out.contains("i + 1 <= i + 1") && !out.contains("i == i") && !out.contains("i <= i + 1"),
+        "report must not contain always-true facts:\n{out}"
+    );
+    assert!(
+        out.contains("i + 1") && out.contains("xs.len"),
+        "expected genuine bounds facts in report:\n{out}"
+    );
+}

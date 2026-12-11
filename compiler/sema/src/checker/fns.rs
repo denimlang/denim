@@ -6,15 +6,24 @@ use proto_syntax::Span;
 use proto_syntax::ast::FnDecl;
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirExpr, HirExprKind, HirFn, HirParam, HirReturnRule, HirRule, HirRuleKind};
+use crate::hir::{
+    HirExpr, HirExprKind, HirFn, HirParam, HirReturnRule, HirRule, HirRuleKind, HirStmt,
+    HirStmtKind,
+};
 use crate::types::{FnId, IntKind, Type};
 
 use super::Checker;
 use super::context::{FnContext, LocalOrigin, ParamSig};
 use super::control_flow::block_always_returns;
+use super::lift::is_result_void;
 
 impl<'a> Checker<'a> {
     pub(super) fn resolve_fn_signature(&mut self, fid: FnId, decl: &FnDecl) {
+        let fn_tps = self.register_type_params(&decl.type_params);
+        self.fn_sigs[fid.0].type_params = fn_tps.clone();
+        if !fn_tps.is_empty() {
+            self.push_type_params(&fn_tps);
+        }
         let mut seen: HashMap<String, Span> = HashMap::new();
         let mut params = Vec::with_capacity(decl.params.len());
 
@@ -79,6 +88,9 @@ impl<'a> Checker<'a> {
         self.fn_sigs[fid.0].params = params;
         self.fn_sigs[fid.0].return_type = return_type;
         self.resolve_fn_signature_rules(fid, decl);
+        if !fn_tps.is_empty() {
+            self.pop_type_params();
+        }
     }
 
     pub(super) fn check_main_signature(&mut self, fid: FnId, decl: &FnDecl) {
@@ -146,8 +158,75 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_fn_body_return(
+        &mut self,
+        sig: &super::context::FnSigInfo,
+        decl: &FnDecl,
+        body: &mut crate::hir::HirBlock,
+    ) {
+        if is_result_void(&sig.return_type) && !block_always_returns(body) {
+            let end_span = Span::new(decl.body.span.end.saturating_sub(1), decl.body.span.end);
+            body.stmts.push(HirStmt {
+                kind: HirStmtKind::Return(Some(HirExpr {
+                    kind: HirExprKind::ResultOk(None),
+                    ty: sig.return_type.clone(),
+                    span: end_span,
+                })),
+                span: end_span,
+            });
+        } else if !matches!(sig.return_type, Type::Void | Type::Error)
+            && !block_always_returns(body)
+        {
+            if sig.return_type == Type::Never {
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{}` returns `never` and cannot reach the end", sig.name),
+                        decl.name.span,
+                    )
+                    .with_fix(
+                        "end every path with `os.exit(...)`, `panic(...)`, or an infinite loop",
+                    ),
+                );
+            } else {
+                let ret_name = self.type_name(&sig.return_type);
+                let art = super::a_or_an(&ret_name);
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`{}` can reach the end without returning {art} `{ret_name}`",
+                            sig.name
+                        ),
+                        decl.name.span,
+                    )
+                    .with_fix(format!(
+                        "add `return ...` returning `{ret_name}` on every path"
+                    )),
+                );
+            }
+        }
+    }
+
     pub(super) fn check_fn_body(&mut self, fid: FnId, decl: &FnDecl) -> HirFn {
         let sig = self.fn_sigs[fid.0].clone();
+        let mut owner_tps = Vec::new();
+        if let Some(owner) = sig.owner {
+            match owner {
+                crate::types::TypeOwner::Struct(sid) => {
+                    owner_tps = self.struct_defs[sid.0].type_params.clone();
+                }
+                crate::types::TypeOwner::Enum(eid) => {
+                    owner_tps = self.enum_defs[eid.0].type_params.clone();
+                }
+                _ => {}
+            }
+        }
+        if !owner_tps.is_empty() {
+            self.push_type_params(&owner_tps);
+        }
+        if !sig.type_params.is_empty() {
+            self.push_type_params(&sig.type_params);
+        }
+
         let mut ctx = FnContext::new(sig.owner, sig.receiver, sig.return_type.clone());
 
         let mut hir_params = Vec::with_capacity(sig.params.len());
@@ -172,11 +251,13 @@ impl<'a> Checker<'a> {
                 ty: p.ty.clone(),
                 rule: p.rule.clone(),
                 elem_rule: p.elem_rule.clone(),
+                enters_type_param: p.mode == proto_syntax::ast::ParamMode::Own
+                    && p.ty.contains_type_param(),
                 span: p.span,
             });
         }
 
-        let body = self.check_fn_body_block(&decl.body, &mut ctx);
+        let mut body = self.check_fn_body_block(&decl.body, &mut ctx);
         for &sp in &ctx.local_name_spans {
             self.record_def(sp, sp);
         }
@@ -192,35 +273,14 @@ impl<'a> Checker<'a> {
 
         if !ctx.reported_implicit_return {
             self.report_unused_locals(&ctx);
-            if !matches!(sig.return_type, Type::Void | Type::Error) && !block_always_returns(&body)
-            {
-                if sig.return_type == Type::Never {
-                    self.errors.push(
-                        SemaError::new(
-                            format!("`{}` returns `never` and cannot reach the end", sig.name),
-                            decl.name.span,
-                        )
-                        .with_fix(
-                            "end every path with `os.exit(...)`, `panic(...)`, or an infinite loop",
-                        ),
-                    );
-                } else {
-                    let ret_name = self.type_name(&sig.return_type);
-                    let art = super::a_or_an(&ret_name);
-                    self.errors.push(
-                        SemaError::new(
-                            format!(
-                                "`{}` can reach the end without returning {art} `{ret_name}`",
-                                sig.name
-                            ),
-                            decl.name.span,
-                        )
-                        .with_fix(format!(
-                            "add `return ...` returning `{ret_name}` on every path"
-                        )),
-                    );
-                }
-            }
+            self.check_fn_body_return(&sig, decl, &mut body);
+        }
+
+        if !sig.type_params.is_empty() {
+            self.pop_type_params();
+        }
+        if !owner_tps.is_empty() {
+            self.pop_type_params();
         }
 
         HirFn {
@@ -229,6 +289,10 @@ impl<'a> Checker<'a> {
             pkg: sig.pkg,
             owner: sig.owner,
             name: sig.name,
+            type_params: sig.type_params,
+            is_generic_template: sig.is_generic_template,
+            c_name: None,
+            instantiated_from: None,
             receiver: sig.receiver,
             params: hir_params,
             return_type: sig.return_type,

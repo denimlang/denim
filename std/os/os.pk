@@ -7,6 +7,10 @@ pub fn args() -> []string {
     return __rt_os_args()
 }
 
+pub fn cwd() -> string {
+    return __rt_os_cwd()
+}
+
 pub fn var(name: string) -> Option[string] {
     return __rt_os_var(name)
 }

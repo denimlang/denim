@@ -81,7 +81,7 @@ impl BitReader {
         self.pos = pos
 
         mask := (w32(1) << need) - 1
-        return Ok(int(u32(val & mask)))
+        return int(u32(val & mask))
     }
 
     fn align_byte(mut self) {
@@ -261,7 +261,7 @@ fn decode(mut r: BitReader, h: Huffman) -> Result[u16, PuffError] {
             r.hold = bitbuf
             r.count = left
             r.pos = pos
-            return Ok(h.symbol[sym_idx])
+            return h.symbol[sym_idx]
         }
         index += cnt
         first = (first + cnt) * 2
@@ -302,7 +302,7 @@ fn stored(mut r: BitReader, mut out: []u8, start: int in 0..=out.len) -> Result[
     }
     tail_rem := tail.len - n
     r.pos = r.input.len - (payload.len - n)
-    return Ok(out.len - tail_rem)
+    return (out.len - tail_rem)
 }
 
 fn codes(
@@ -326,7 +326,7 @@ fn codes(
                 out[at] = u8(sym)
                 at += 1
             case 256:
-                return Ok(at)
+                return at
             default:
                 li := int(sym) - 257
                 if li < 0 || li >= 29 {
@@ -435,7 +435,7 @@ fn dynamic_tables(mut r: BitReader) -> Result[Tables, PuffError] {
         return Err(PuffError.BadDistTable)
     }
 
-    return Ok(Tables{lit: lit, dist: dist})
+    return Tables{lit: lit, dist: dist}
 }
 
 // ---- Public entry point ---------------------------------------------------
@@ -465,7 +465,7 @@ pub fn puff(mut out: []u8, input: []u8) -> Result[int in 0..=out.len, PuffError]
     if at < 0 || at > out.len {
         return Err(PuffError.OutputFull)
     }
-    return Ok(at)
+    return at
 }
 
 // ---- Tests ----------------------------------------------------------------

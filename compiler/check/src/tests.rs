@@ -1021,6 +1021,8 @@ fn wrap_single_fn_mir(func: proto_mir::MirFn) -> proto_mir::MirModule {
             id: proto_mir::EnumId(0),
             pkg: None,
             name: "AllocError".to_string(),
+            is_generic_template: false,
+            c_name: None,
             variants: vec![proto_mir::MirEnumVariant {
                 name: "OutOfMemory".to_string(),
                 fields: Vec::new(),
@@ -1076,9 +1078,15 @@ fn build_raw_clone_in_mir(
         pkg: None,
         name: "copy_raw".to_string(),
         owner: None,
+        type_params: Vec::new(),
+        is_generic_template: false,
+        c_name: None,
+        instantiated_from: None,
         params: vec![src_id],
         param_modes: vec![ParamMode::Read],
+        param_enters_type_param: vec![false],
         return_type: out_ty.clone(),
+        returns_type_param: false,
         has_declared_return_rule: false,
         is_std: false,
         is_test: false,
@@ -1137,6 +1145,8 @@ fn rejects_raw_mir_clone_in_weak_without_sema() {
         id: StructId(0),
         pkg: None,
         name: name.to_string(),
+        is_generic_template: false,
+        c_name: None,
         fields,
         is_copy: false,
         needs_drop: true,
@@ -1150,6 +1160,7 @@ fn rejects_raw_mir_clone_in_weak_without_sema() {
         vec![MirField {
             name: "w".to_string(),
             ty: weak_int,
+            enters_type_param: false,
         }],
     );
     let list_holder = MirType::List {
@@ -1173,6 +1184,7 @@ fn rejects_raw_mir_clone_in_weak_without_sema() {
                         inner: Box::new(MirType::Struct(StructId(0))),
                     }),
                 },
+                enters_type_param: false,
             },
             MirField {
                 name: "parent".to_string(),
@@ -1181,6 +1193,7 @@ fn rejects_raw_mir_clone_in_weak_without_sema() {
                         inner: Box::new(MirType::Struct(StructId(0))),
                     }))),
                 },
+                enters_type_param: false,
             },
         ],
     );
@@ -1202,6 +1215,7 @@ fn rejects_raw_mir_clone_in_weak_without_sema() {
             ty: MirType::List {
                 elem: Box::new(int_ty),
             },
+            enters_type_param: false,
         }],
     );
     let ref_clean = MirType::Ref {
@@ -1412,9 +1426,15 @@ fn build_raw_option_view_copy_mir(use_clone_in: bool) -> proto_mir::MirModule {
         pkg: None,
         name: "raw".to_string(),
         owner: None,
+        type_params: Vec::new(),
+        is_generic_template: false,
+        c_name: None,
+        instantiated_from: None,
         params: Vec::new(),
         param_modes: Vec::new(),
+        param_enters_type_param: Vec::new(),
         return_type: opt_view.clone(),
+        returns_type_param: false,
         has_declared_return_rule: false,
         is_std: false,
         is_test: false,

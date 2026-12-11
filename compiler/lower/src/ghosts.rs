@@ -206,7 +206,8 @@ fn collect_stmt_liveness(
                     rvalue.as_ref(),
                     Rvalue::Format {
                         kind: proto_mir::FormatKind::BuilderWrite { .. }
-                            | proto_mir::FormatKind::StreamWrite { .. },
+                            | proto_mir::FormatKind::StreamWrite { .. }
+                            | proto_mir::FormatKind::FmtWriter { .. },
                         ..
                     }
                 );
@@ -224,7 +225,7 @@ fn collect_stmt_liveness(
                 runtime_live.extend(rhs);
             }
         }
-        MirStmt::Call { dest, args, .. } => {
+        MirStmt::Call { dest, args, .. } | MirStmt::ConceptCall { dest, args, .. } => {
             let mut arg_locals = HashSet::new();
             for a in args {
                 collect_operand_locals(a, &mut arg_locals);

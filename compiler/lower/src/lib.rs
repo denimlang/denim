@@ -46,6 +46,9 @@ fn lower_module_inner(mir: &mut MirModule, opts: LowerOptions, safety_net: bool)
     let fn_ret_types: Vec<MirType> = functions.iter().map(|f| f.return_type.clone()).collect();
 
     for f in &mut functions {
+        if f.is_generic_template {
+            continue;
+        }
         lower_fn(mir, &fn_ret_types, f, opts, safety_net);
     }
 

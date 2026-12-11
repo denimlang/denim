@@ -1,6 +1,6 @@
 // error-line: 4
-// error-contains: float literals are not built yet
+// error-contains: float literal needs a digit before '.'
 fn main() {
-    x := 1.5
+    x := .5
     _ := x
 }

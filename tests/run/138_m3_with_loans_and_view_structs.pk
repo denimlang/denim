@@ -14,7 +14,7 @@ impl SpanView {
 }
 
 fn some_view(v: []int) -> Option[[]int] {
-    return Some(v)
+    return v
 }
 
 fn main() {
@@ -37,17 +37,13 @@ fn main() {
 
     mut arr := [10, 20, 30]
     mut opt := Some(arr[0..3])
-    switch opt {
-        case Some(t):
-            t[1] = 77
-        case None:
+    if mut t := opt {
+        t[1] = 77
     }
     ro_opt := some_view(arr)
     mut opt_ro := 0
-    switch ro_opt {
-        case Some(t):
-            opt_ro = t[1]
-        case None:
+    if t := ro_opt {
+        opt_ro = t[1]
     }
     print("with_ro={ro_sum} view_struct={vs_sum} opt_mut={arr[1]} opt_ro={opt_ro}")
 }

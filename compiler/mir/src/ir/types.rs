@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use proto_sema::hir::ConstValue;
 use proto_sema::{
-    CapKind, ConstId, DistinctId, EnumId, FnId, GlobalId, IntKind, ParamMode, Span, StructId,
-    TypeOwner,
+    CapKind, ConstId, DistinctId, EnumId, FloatKind, FnId, GlobalId, HirTypeParam, IntKind,
+    ParamMode, Span, StructId, TypeOwner, TypeParamId,
 };
 
 use super::stmt::{MirStmt, Terminator};
@@ -161,6 +161,14 @@ impl MirModule {
         }
     }
 
+    /// Returns `true` if `ty` is a value that holds a type parameter and no view,
+    /// such as `T`, `Option[T]`, `[..]T` or `Result[T, E]`: a value entering
+    /// a type parameter borrows nothing, so such a value borrows nothing either.
+    #[must_use]
+    pub fn holds_type_param_without_view(&self, ty: &MirType) -> bool {
+        ty.contains_type_param() && !self.is_view_type(ty) && !ty.contains_fn_or_cap()
+    }
+
     /// Returns `true` if struct `sid` is a view struct.
     #[must_use]
     pub fn is_view_struct(&self, sid: StructId) -> bool {
@@ -236,8 +244,14 @@ impl MirModule {
                                     push_op(op, &mut stack, &reachable);
                                 }
                             }
+                            super::Rvalue::Format { parts, .. } => {
+                                push_format_part_fns(parts, &mut stack, &reachable);
+                            }
                             _ => {}
                         },
+                        super::MirStmt::Print { parts, .. } => {
+                            push_format_part_fns(parts, &mut stack, &reachable);
+                        }
                         super::MirStmt::ListPush { value, .. }
                         | super::MirStmt::LockSet { value, .. } => {
                             push_op(value, &mut stack, &reachable);
@@ -251,6 +265,23 @@ impl MirModule {
             }
         }
         reachable
+    }
+}
+
+fn push_format_part_fns(
+    parts: &[super::MirPrintPart],
+    stack: &mut Vec<FnId>,
+    reachable: &HashSet<FnId>,
+) {
+    for p in parts {
+        if let super::MirPrintPart::Value {
+            format_fn: Some(fid),
+            ..
+        } = p
+            && !reachable.contains(fid)
+        {
+            stack.push(*fid);
+        }
     }
 }
 
@@ -268,6 +299,8 @@ pub struct MirEnum {
     pub id: EnumId,
     pub pkg: Option<String>,
     pub name: String,
+    pub is_generic_template: bool,
+    pub c_name: Option<String>,
     pub variants: Vec<MirEnumVariant>,
     /// True iff this enum was synthesized for an inferred error set `Result[T, _]`.
     pub is_error_set: bool,
@@ -290,6 +323,8 @@ pub struct MirStruct {
     pub id: StructId,
     pub pkg: Option<String>,
     pub name: String,
+    pub is_generic_template: bool,
+    pub c_name: Option<String>,
     pub fields: Vec<MirField>,
     /// True for runtime-owned resource handles like `io.Stream` that close on drop.
     pub is_resource: bool,
@@ -316,6 +351,8 @@ impl MirStruct {
 pub struct MirField {
     pub name: String,
     pub ty: MirType,
+    /// True if this field's type in the generic template was or contained a type parameter `T`.
+    pub enters_type_param: bool,
 }
 
 /// A lowered top-level constant.
@@ -332,6 +369,7 @@ pub struct MirConst {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MirConstInit {
     Int(i128, IntKind),
+    Float(u64, FloatKind),
     Bool(bool),
     String(String),
     Array {
@@ -362,6 +400,9 @@ impl MirConstInit {
     pub fn from_const_value(val: &ConstValue, ty: &MirType) -> Option<Self> {
         match (val, ty) {
             (ConstValue::Int(v), MirType::Int(k)) => Some(Self::Int(*v, *k)),
+            (ConstValue::Float(bits, fk), MirType::Float(tk)) if fk == tk => {
+                Some(Self::Float(*bits, *fk))
+            }
             (ConstValue::Bool(b), MirType::Bool) => Some(Self::Bool(*b)),
             (ConstValue::String(s), MirType::String) => Some(Self::String(s.clone())),
             _ => None,
@@ -380,6 +421,7 @@ pub struct MirFnParamType {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum MirType {
     Int(IntKind),
+    Float(FloatKind),
     Bool,
     String,
     Void,
@@ -427,13 +469,68 @@ pub enum MirType {
     Ptr(Box<MirType>),
     /// Built-in capability handle (`Fs`, `Net`, `Proc`, `Vars`, `Clock`, `Random`, `Alloc`).
     Cap(CapKind),
+    /// Generic type parameter (appears only inside `is_generic_template` functions).
+    TypeParam {
+        id: TypeParamId,
+        is_copy: bool,
+    },
 }
 
 impl MirType {
+    /// Returns `true` if `self` is or contains a `TypeParam`.
+    #[must_use]
+    pub fn contains_type_param(&self) -> bool {
+        match self {
+            Self::TypeParam { .. } => true,
+            Self::Array { elem: inner, .. }
+            | Self::View { elem: inner }
+            | Self::List { elem: inner }
+            | Self::Ref { inner }
+            | Self::Weak { inner }
+            | Self::Atomic { inner }
+            | Self::Lock { inner }
+            | Self::Option(inner)
+            | Self::Ptr(inner) => inner.contains_type_param(),
+            Self::Result { ok, err } => ok.contains_type_param() || err.contains_type_param(),
+            Self::Fn { params, ret, .. } => {
+                params.iter().any(|p| p.ty.contains_type_param()) || ret.contains_type_param()
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns `true` if `self` is or contains a function value or a capability,
+    /// either of which may borrow.
+    #[must_use]
+    pub fn contains_fn_or_cap(&self) -> bool {
+        match self {
+            Self::Fn { .. } | Self::Cap(_) => true,
+            Self::Array { elem: inner, .. }
+            | Self::View { elem: inner }
+            | Self::List { elem: inner }
+            | Self::Ref { inner }
+            | Self::Weak { inner }
+            | Self::Atomic { inner }
+            | Self::Lock { inner }
+            | Self::Option(inner)
+            | Self::Ptr(inner) => inner.contains_fn_or_cap(),
+            Self::Result { ok, err } => ok.contains_fn_or_cap() || err.contains_fn_or_cap(),
+            _ => false,
+        }
+    }
+
     #[must_use]
     pub const fn as_int(&self) -> Option<IntKind> {
         match self {
             Self::Int(k) => Some(*k),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_float(&self) -> Option<FloatKind> {
+        match self {
+            Self::Float(k) => Some(*k),
             _ => None,
         }
     }
@@ -443,7 +540,12 @@ impl MirType {
     #[must_use]
     pub fn is_copy(&self, structs: &[MirStruct], enums: &[MirEnum]) -> bool {
         match self {
-            Self::Int(_) | Self::Bool | Self::Void | Self::View { .. } | Self::Ptr(_) => true,
+            Self::Int(_)
+            | Self::Float(_)
+            | Self::Bool
+            | Self::Void
+            | Self::View { .. }
+            | Self::Ptr(_) => true,
             Self::String
             | Self::List { .. }
             | Self::Ref { .. }
@@ -456,6 +558,7 @@ impl MirType {
             Self::Result { ok, err } => ok.is_copy(structs, enums) && err.is_copy(structs, enums),
             Self::Struct(sid) => structs.get(sid.0).is_none_or(|s| s.is_copy),
             Self::Enum(eid) => enums.get(eid.0).is_none_or(|e| e.is_copy),
+            Self::TypeParam { is_copy, .. } => *is_copy,
         }
     }
 
@@ -478,6 +581,7 @@ impl MirType {
             }
             Self::Struct(sid) => structs.get(sid.0).is_some_and(|s| s.needs_drop),
             Self::Enum(eid) => enums.get(eid.0).is_some_and(|e| e.needs_drop),
+            Self::TypeParam { is_copy, .. } => !*is_copy,
             _ => false,
         }
     }
@@ -493,6 +597,14 @@ pub struct MirClosureCapture {
     pub by_move: bool,
 }
 
+/// Provenance recorded on a monomorphized concrete MIR copy of a generic function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirInstantiation {
+    pub template_fn: FnId,
+    pub call_span: Span,
+    pub call_line: u32,
+}
+
 /// A MIR function represented as a control-flow graph of basic blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirFn {
@@ -501,10 +613,18 @@ pub struct MirFn {
     pub pkg: Option<String>,
     pub name: String,
     pub owner: Option<TypeOwner>,
+    pub is_generic_template: bool,
+    pub type_params: Vec<HirTypeParam>,
+    pub c_name: Option<String>,
+    pub instantiated_from: Option<MirInstantiation>,
     pub params: Vec<MirLocalId>,
     /// Passing mode for each entry in `params` (`Read`, `Mut`, or `Own`).
     pub param_modes: Vec<ParamMode>,
+    /// True for each `own` parameter whose template type was or contained a type parameter `T`.
+    pub param_enters_type_param: Vec<bool>,
     pub return_type: MirType,
+    /// True if this closure returns into a generic type parameter `T`.
+    pub returns_type_param: bool,
     /// True if this function declares an explicit return rule.
     pub has_declared_return_rule: bool,
     /// True if this function is part of a built-in `std.*` package.

@@ -11,6 +11,8 @@ mod contracts;
 mod diagnostics;
 mod error_sets;
 mod fix;
+mod floats;
+mod generics;
 mod language;
 mod lockfile_checks;
 mod packages;

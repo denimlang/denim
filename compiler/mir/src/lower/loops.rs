@@ -41,6 +41,58 @@ impl FnBuilder<'_, '_> {
             } => self.lower_for_cursor(
                 *binding, iter, *start_fn, *next_fn, elem_ty, body, span, hir_fn,
             ),
+            HirForKind::ForOpt { binding, expr } => {
+                self.lower_for_opt(*binding, expr, body, span, hir_fn);
+            }
+        }
+    }
+
+    fn lower_for_opt(
+        &mut self,
+        binding: LocalId,
+        expr: &HirExpr,
+        body: &HirBlock,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        let outer_depth = self.defer_scopes.len();
+        let header_bb = self.new_block();
+        let body_bb = self.new_block();
+        let exit_bb = self.new_block();
+        self.terminate(Terminator::Goto(header_bb));
+
+        self.switch_to(header_bb);
+        self.current_line = self.line_index.line_of(span.start);
+        let Some((src_place, src_temp)) =
+            self.lower_opt_bind_branch(expr, body_bb, exit_bb, hir_fn)
+        else {
+            self.switch_to(exit_bb);
+            return;
+        };
+
+        self.switch_to(body_bb);
+        self.defer_scopes.push(super::DeferScope {
+            cleanups: Vec::new(),
+            depth: self.current_scope_depth() + 1,
+        });
+        self.bind_opt_payload_in_scope(binding, &src_place, src_temp, expr, hir_fn);
+
+        self.loop_stack.push(LoopTargets {
+            break_bb: exit_bb,
+            continue_bb: header_bb,
+            defer_scope_depth: outer_depth,
+            term_plan: None,
+        });
+        self.lower_loop_body_with_invariants(body, header_bb, hir_fn);
+        self.loop_stack.pop();
+        self.pop_and_run_scope(hir_fn);
+        if !self.terminated {
+            self.terminate(Terminator::Goto(header_bb));
+        }
+
+        self.switch_to(exit_bb);
+        if let Some(tid) = src_temp {
+            self.emit(MirStmt::LiveEnd { local: tid });
         }
     }
 

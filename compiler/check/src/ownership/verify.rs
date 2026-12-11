@@ -87,6 +87,18 @@ pub(super) fn verify_and_step_stmt(
             span,
             line,
         ),
+        MirStmt::ConceptCall {
+            dest,
+            args,
+            arg_spans,
+            arg_modes,
+            ..
+        } => {
+            check_call_aliasing_and_uses(ctx, args, arg_spans, arg_modes, pos, span, line);
+            if let Some(d) = dest {
+                clear_moved_if_plain_local(ctx.state, d);
+            }
+        }
         MirStmt::ListPush { place, value, .. } => {
             check_place_access(ctx, place, true, pos, span, line);
             check_operand_use(ctx, value, pos, span, line);
@@ -114,28 +126,9 @@ pub(super) fn verify_and_step_stmt(
             kind,
             span: lspan,
             line: lline,
-        } => {
-            let slice_range = holder_slice_range_for_target(ctx.slice_origins, *holder, target);
-            ctx.skip_loan_holder = Some(*holder);
-            ctx.access_range = slice_range.clone();
-            check_place_access(ctx, target, *mutable, pos, *lspan, *lline);
-            ctx.access_range = None;
-            ctx.skip_loan_holder = None;
-            ctx.state.loans.insert(
-                *loan_id,
-                ActiveLoan {
-                    loan_id: *loan_id,
-                    holder: *holder,
-                    target: target.clone(),
-                    mutable: *mutable,
-                    kind: *kind,
-                    slice_range,
-                    start_pos: pos,
-                    span: *lspan,
-                    line: *lline,
-                },
-            );
-        }
+        } => step_loan_start(
+            ctx, *loan_id, *holder, target, *mutable, *kind, pos, *lspan, *lline,
+        ),
         MirStmt::LoanEnd(id) => step_loan_end(ctx, *id, pos),
         MirStmt::Check { fact, .. } => check_fact_uses(ctx, fact, pos, span, line),
         MirStmt::Print { parts, .. } => {
@@ -148,6 +141,40 @@ pub(super) fn verify_and_step_stmt(
         MirStmt::ContextPush { value, .. } => check_operand_use(ctx, value, pos, span, line),
         MirStmt::ContextPop { .. } | MirStmt::LiveEnd { .. } | MirStmt::Drop { .. } => {}
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_loan_start(
+    ctx: &mut VerifyCtx<'_>,
+    loan_id: u32,
+    holder: MirLocalId,
+    target: &Place,
+    mutable: bool,
+    kind: LoanKind,
+    pos: Pos,
+    lspan: Span,
+    lline: u32,
+) {
+    let slice_range = holder_slice_range_for_target(ctx.slice_origins, holder, target);
+    ctx.skip_loan_holder = Some(holder);
+    ctx.access_range = slice_range.clone();
+    check_place_access(ctx, target, mutable, pos, lspan, lline);
+    ctx.access_range = None;
+    ctx.skip_loan_holder = None;
+    ctx.state.loans.insert(
+        loan_id,
+        ActiveLoan {
+            loan_id,
+            holder,
+            target: target.clone(),
+            mutable,
+            kind,
+            slice_range,
+            start_pos: pos,
+            span: lspan,
+            line: lline,
+        },
+    );
 }
 
 fn verify_assign(
@@ -417,7 +444,8 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         Rvalue::Format { .. } => {
             rv.visit_format_operands(|op| check_operand_use(ctx, op, pos, span, line))
         }
-        Rvalue::ListPop { .. }
+        Rvalue::ConstFloat { .. }
+        | Rvalue::ListPop { .. }
         | Rvalue::ArrayZero { .. }
         | Rvalue::ListZero { .. }
         | Rvalue::OptionNone

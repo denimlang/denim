@@ -317,6 +317,134 @@ impl Emitter<'_> {
         fn_name
     }
 
+    pub(super) fn ensure_str_cmp_helper(&mut self) -> String {
+        let fn_name = "proto_rt_str_cmp".to_string();
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        self.ensure_str_type();
+        self.needs_string_h = true;
+        let str_ty = CType::Named("proto_rt_str".to_string());
+        let a = CExpr::Ident("a".to_string());
+        let b = CExpr::Ident("b".to_string());
+        let a_len = field_access(a.clone(), "len");
+        let b_len = field_access(b.clone(), "len");
+        let min_len = CExpr::Ident("min_len".to_string());
+        let cmp = CExpr::Ident("c".to_string());
+        let memcmp = CExpr::Call {
+            callee: "memcmp".to_string(),
+            args: vec![
+                field_access(a, "data"),
+                field_access(b, "data"),
+                CExpr::CastToSize(Box::new(min_len.clone())),
+            ],
+        };
+        let body = Self::build_str_cmp_body(&a_len, &b_len, &min_len, &cmp, memcmp);
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![("a".to_string(), str_ty.clone()), ("b".to_string(), str_ty)],
+            ret: CType::Int(IntKind::Int),
+            locals: vec![
+                ("min_len".to_string(), CType::Int(IntKind::Int)),
+                ("c".to_string(), CType::Int(IntKind::I32)),
+            ],
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    fn build_str_cmp_body(
+        a_len: &CExpr,
+        b_len: &CExpr,
+        min_len: &CExpr,
+        cmp: &CExpr,
+        memcmp: CExpr,
+    ) -> Vec<CStmt> {
+        vec![
+            CStmt::Assign {
+                lhs: min_len.clone(),
+                rhs: a_len.clone(),
+            },
+            CStmt::IfGoto {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Lt,
+                    lhs: Box::new(b_len.clone()),
+                    rhs: Box::new(min_len.clone()),
+                },
+                then_label: "use_b".to_string(),
+                else_label: "len_ready".to_string(),
+            },
+            CStmt::Label("use_b".to_string()),
+            CStmt::Assign {
+                lhs: min_len.clone(),
+                rhs: b_len.clone(),
+            },
+            CStmt::Label("len_ready".to_string()),
+            CStmt::IfGoto {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Gt,
+                    lhs: Box::new(min_len.clone()),
+                    rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
+                },
+                then_label: "do_cmp".to_string(),
+                else_label: "cmp_len".to_string(),
+            },
+            CStmt::Label("do_cmp".to_string()),
+            CStmt::Assign {
+                lhs: cmp.clone(),
+                rhs: memcmp,
+            },
+            CStmt::IfGoto {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Lt,
+                    lhs: Box::new(cmp.clone()),
+                    rhs: Box::new(CExpr::IntLit(0, IntKind::I32)),
+                },
+                then_label: "ret_lt".to_string(),
+                else_label: "chk_gt".to_string(),
+            },
+            CStmt::Label("chk_gt".to_string()),
+            CStmt::IfGoto {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Gt,
+                    lhs: Box::new(cmp.clone()),
+                    rhs: Box::new(CExpr::IntLit(0, IntKind::I32)),
+                },
+                then_label: "ret_gt".to_string(),
+                else_label: "cmp_len".to_string(),
+            },
+            CStmt::Label("cmp_len".to_string()),
+            CStmt::IfGoto {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Lt,
+                    lhs: Box::new(a_len.clone()),
+                    rhs: Box::new(b_len.clone()),
+                },
+                then_label: "ret_lt".to_string(),
+                else_label: "chk_len_gt".to_string(),
+            },
+            CStmt::Label("chk_len_gt".to_string()),
+            CStmt::IfGoto {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Gt,
+                    lhs: Box::new(a_len.clone()),
+                    rhs: Box::new(b_len.clone()),
+                },
+                then_label: "ret_gt".to_string(),
+                else_label: "ret_eq".to_string(),
+            },
+            CStmt::Label("ret_lt".to_string()),
+            CStmt::Return(Some(CExpr::IntLit(-1, IntKind::Int))),
+            CStmt::Label("ret_gt".to_string()),
+            CStmt::Return(Some(CExpr::IntLit(1, IntKind::Int))),
+            CStmt::Label("ret_eq".to_string()),
+            CStmt::Return(Some(CExpr::IntLit(0, IntKind::Int))),
+        ]
+    }
+
     pub(super) fn emit_value_eq(&mut self, ty: &MirType, lhs: CExpr, rhs: CExpr) -> CExpr {
         match ty {
             MirType::String => {

@@ -9,7 +9,7 @@ use proto_syntax::ast::{
 
 use crate::diagnostic::SemaError;
 use crate::hir::{ConstValue, HirConst, HirExpr, HirExprKind};
-use crate::types::{ConstId, IntKind, Type};
+use crate::types::{ConstId, FloatKind, IntKind, Type};
 
 use super::Checker;
 use super::context::{EvalState, FnContext, PendingConsts};
@@ -533,18 +533,54 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn validate_const_float_conv(
+        &mut self,
+        expr: &HirExpr,
+        inner: &HirExpr,
+        to: &Type,
+        const_name: &str,
+    ) -> bool {
+        if !self.validate_const_expr(inner, const_name) {
+            return false;
+        }
+        if let Some(ik) = to.as_int()
+            && self.eval_hir_const_value(expr).is_none()
+        {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "constant `{const_name}` is out of range for `{}`",
+                        ik.name()
+                    ),
+                    expr.span,
+                )
+                .with_fix(format!(
+                    "use a finite value within `{}` ({})",
+                    ik.name(),
+                    ik.range_desc()
+                )),
+            );
+            return false;
+        }
+        true
+    }
+
     fn validate_const_expr(&mut self, expr: &HirExpr, const_name: &str) -> bool {
         if expr.ty.is_error() {
             return false;
         }
         match &expr.kind {
             HirExprKind::IntLit(_)
+            | HirExprKind::FloatLit { .. }
             | HirExprKind::BoolLit(_)
             | HirExprKind::StringLit(_)
             | HirExprKind::Const(_)
             | HirExprKind::ArrayZero { .. }
             | HirExprKind::OptionNone => true,
             HirExprKind::Error => false,
+            HirExprKind::FloatConv {
+                expr: inner, to, ..
+            } => self.validate_const_float_conv(expr, inner, to, const_name),
             HirExprKind::Widen { expr: inner, .. }
             | HirExprKind::Convert { expr: inner, .. }
             | HirExprKind::DistinctCast(inner)
@@ -612,10 +648,16 @@ impl<'a> Checker<'a> {
     pub(super) fn eval_hir_const_value(&self, expr: &HirExpr) -> Option<ConstValue> {
         match &expr.kind {
             HirExprKind::IntLit(v) => Some(ConstValue::Int(*v)),
+            HirExprKind::FloatLit { bits, kind } => Some(ConstValue::Float(*bits, *kind)),
             HirExprKind::BoolLit(b) => Some(ConstValue::Bool(*b)),
             HirExprKind::StringLit(s) => Some(ConstValue::String(s.clone())),
             HirExprKind::DistinctCast(inner) => self.eval_hir_const_value(inner),
             HirExprKind::Const(cid) => self.const_infos[cid.0].const_val.clone(),
+            HirExprKind::FloatConv {
+                expr: inner,
+                from,
+                to,
+            } => self.eval_const_float_conv(inner, from, to),
             HirExprKind::Unary {
                 op: UnaryOp::Not,
                 expr: inner,
@@ -623,6 +665,17 @@ impl<'a> Checker<'a> {
                 ConstValue::Bool(b) => Some(ConstValue::Bool(!b)),
                 _ => None,
             },
+            HirExprKind::Unary {
+                op: UnaryOp::Neg,
+                expr: inner,
+            } if self.peel_distinct(&expr.ty).is_float() => {
+                match self.eval_hir_const_value(inner)? {
+                    ConstValue::Float(bits, kind) => {
+                        Some(ConstValue::Float(bits ^ kind.sign_bit(), kind))
+                    }
+                    _ => None,
+                }
+            }
             HirExprKind::Binary { op, lhs, rhs } => match op {
                 BinaryOp::And => match (
                     self.eval_hir_const_value(lhs)?,
@@ -639,6 +692,12 @@ impl<'a> Checker<'a> {
                     _ => None,
                 },
                 BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
+                    if let (Some((a, fk)), Some((b, _))) = (
+                        self.eval_hir_const_float(lhs),
+                        self.eval_hir_const_float(rhs),
+                    ) {
+                        return Some(ConstValue::Bool(eval_const_float_cmp(*op, a, b, fk)));
+                    }
                     let a = self.eval_hir_const_int(lhs)?;
                     let b = self.eval_hir_const_int(rhs)?;
                     let res = match op {
@@ -653,12 +712,76 @@ impl<'a> Checker<'a> {
                 BinaryOp::Eq | BinaryOp::NotEq => {
                     let a = self.eval_hir_const_value(lhs)?;
                     let b = self.eval_hir_const_value(rhs)?;
-                    let eq = a == b;
+                    let eq = match (&a, &b) {
+                        (ConstValue::Float(ab, fk), ConstValue::Float(bb, _)) => {
+                            eval_const_float_cmp(BinaryOp::Eq, *ab, *bb, *fk)
+                        }
+                        _ => a == b,
+                    };
                     Some(ConstValue::Bool(if *op == BinaryOp::Eq { eq } else { !eq }))
+                }
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
+                    if self.peel_distinct(&expr.ty).is_float() =>
+                {
+                    let (a, fk) = self.eval_hir_const_float(lhs)?;
+                    let (b, _) = self.eval_hir_const_float(rhs)?;
+                    Some(ConstValue::Float(eval_const_float_arith(*op, a, b, fk), fk))
                 }
                 _ => self.eval_hir_const_int(expr).map(ConstValue::Int),
             },
             _ => self.eval_hir_const_int(expr).map(ConstValue::Int),
+        }
+    }
+
+    fn eval_hir_const_float(&self, expr: &HirExpr) -> Option<(u64, FloatKind)> {
+        match self.eval_hir_const_value(expr)? {
+            ConstValue::Float(bits, fk) => Some((bits, fk)),
+            _ => None,
+        }
+    }
+
+    fn eval_const_float_conv(&self, inner: &HirExpr, from: &Type, to: &Type) -> Option<ConstValue> {
+        match (from.peel_alias(), to.peel_alias()) {
+            (Type::Int(_), Type::Float(fk)) => {
+                let v = self.eval_hir_const_int(inner)?;
+                let bits = match fk {
+                    FloatKind::F32 => u64::from((v as f32).to_bits()),
+                    FloatKind::F64 => (v as f64).to_bits(),
+                };
+                Some(ConstValue::Float(bits, *fk))
+            }
+            (Type::Float(from_f), Type::Float(to_f)) => {
+                let (b, _) = self.eval_hir_const_float(inner)?;
+                let bits = match (from_f, to_f) {
+                    (FloatKind::F32, FloatKind::F64) => {
+                        (f64::from(f32::from_bits(b as u32))).to_bits()
+                    }
+                    (FloatKind::F64, FloatKind::F32) => {
+                        u64::from((f64::from_bits(b) as f32).to_bits())
+                    }
+                    _ => b,
+                };
+                Some(ConstValue::Float(bits, *to_f))
+            }
+            (Type::Float(from_f), Type::Int(to_i)) => {
+                let (b, _) = self.eval_hir_const_float(inner)?;
+                let d = match from_f {
+                    FloatKind::F32 => f64::from(f32::from_bits(b as u32)),
+                    FloatKind::F64 => f64::from_bits(b),
+                };
+                if !d.is_finite() {
+                    return None;
+                }
+                let t = d.trunc();
+                let lo = to_i.min_value() as f64;
+                let hi = (to_i.max_value() as f64) + 1.0;
+                if !(lo <= t && t < hi) {
+                    return None;
+                }
+                let iv = t as i128;
+                to_i.fits_i128(iv).then_some(ConstValue::Int(iv))
+            }
+            _ => None,
         }
     }
 
@@ -965,4 +1088,64 @@ pub(super) fn eval_wrapping_binary_int(op: BinaryOp, k: IntKind, a: i128, b: i12
         _ => return None,
     };
     Some(k.wrap_value(i128::from(raw)))
+}
+
+fn eval_const_float_cmp(op: BinaryOp, a_bits: u64, b_bits: u64, kind: FloatKind) -> bool {
+    match kind {
+        FloatKind::F32 => {
+            let a = f32::from_bits(a_bits as u32);
+            let b = f32::from_bits(b_bits as u32);
+            match op {
+                BinaryOp::Eq => a == b,
+                BinaryOp::NotEq => a != b,
+                BinaryOp::Lt => a < b,
+                BinaryOp::LtEq => a <= b,
+                BinaryOp::Gt => a > b,
+                BinaryOp::GtEq => a >= b,
+                _ => false,
+            }
+        }
+        FloatKind::F64 => {
+            let a = f64::from_bits(a_bits);
+            let b = f64::from_bits(b_bits);
+            match op {
+                BinaryOp::Eq => a == b,
+                BinaryOp::NotEq => a != b,
+                BinaryOp::Lt => a < b,
+                BinaryOp::LtEq => a <= b,
+                BinaryOp::Gt => a > b,
+                BinaryOp::GtEq => a >= b,
+                _ => false,
+            }
+        }
+    }
+}
+
+fn eval_const_float_arith(op: BinaryOp, a_bits: u64, b_bits: u64, kind: FloatKind) -> u64 {
+    match kind {
+        FloatKind::F32 => {
+            let a = f32::from_bits(a_bits as u32);
+            let b = f32::from_bits(b_bits as u32);
+            let r = match op {
+                BinaryOp::Add => a + b,
+                BinaryOp::Sub => a - b,
+                BinaryOp::Mul => a * b,
+                BinaryOp::Div => a / b,
+                _ => unreachable!(),
+            };
+            u64::from(r.to_bits())
+        }
+        FloatKind::F64 => {
+            let a = f64::from_bits(a_bits);
+            let b = f64::from_bits(b_bits);
+            let r = match op {
+                BinaryOp::Add => a + b,
+                BinaryOp::Sub => a - b,
+                BinaryOp::Mul => a * b,
+                BinaryOp::Div => a / b,
+                _ => unreachable!(),
+            };
+            r.to_bits()
+        }
+    }
 }

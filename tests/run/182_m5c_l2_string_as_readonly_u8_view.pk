@@ -44,7 +44,7 @@ fn main() {
     z := parse(h.s)
     v := 42
     dyn_s := "value is {v}"
-    dn := opt_len(Some(dyn_s))
+    dn := opt_len(dyn_s)
     se := slice_edges("012345")
     print("{n} {f} {l} {e} {z} {dn} {se}")
 }

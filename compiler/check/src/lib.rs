@@ -34,6 +34,7 @@ pub enum CheckFix {
     },
     ViewInOwnedSlot,
     ViewInOwnedSlotParam,
+    BorrowIntoTypeParam,
     BorrowIndexElem,
     InnerLocalBorrow {
         fn_id: FnId,
@@ -131,6 +132,9 @@ pub fn check_module(source: &str, mir: &mut MirModule) -> Vec<CheckError> {
     let impure_fns = ghost::compute_impure_fns(mir);
 
     for fn_idx in 0..fn_count {
+        if mir.functions[fn_idx].instantiated_from.is_some() {
+            continue;
+        }
         let flow_info = views::check_fn_views(source, mir, fn_idx, &escape_summaries, &mut errors);
 
         ownership::check_fn_ownership(

@@ -12,6 +12,7 @@ use crate::types::{StructId, Type};
 use super::Checker;
 use super::context::FnContext;
 use super::expr::hir_error;
+use super::lift::peel_lift_target;
 use super::types::contains_capability;
 
 impl<'a> Checker<'a> {
@@ -22,7 +23,8 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        let (expected_len, expected_elem) = match expected.map(Type::peel_alias) {
+        let (expected_len, expected_elem) = match expected.map(|t| peel_lift_target(t).peel_alias())
+        {
             Some(Type::Array { len, elem }) => (Some(*len), Some(elem.as_ref())),
             Some(Type::View(elem)) => (None, Some(elem.as_ref())),
             _ => (None, None),
@@ -366,6 +368,11 @@ impl<'a> Checker<'a> {
                     span,
                 }
             }
+            Type::Float(fk) if fields.is_empty() => HirExpr {
+                kind: HirExprKind::FloatLit { bits: 0, kind: fk },
+                ty: outer_ty,
+                span,
+            },
             Type::Bool if fields.is_empty() => HirExpr {
                 kind: HirExprKind::BoolLit(false),
                 ty: outer_ty,
@@ -630,7 +637,14 @@ impl<'a> Checker<'a> {
                         self.type_name(&elem)
                     )),
             );
-            return hir_error(span);
+            return HirExpr {
+                kind: HirExprKind::ListZero {
+                    elem: (*elem).clone(),
+                    elem_rule: elem_rule.map(Box::new),
+                },
+                ty: Type::List(elem),
+                span,
+            };
         }
         if contains_capability(
             &elem,

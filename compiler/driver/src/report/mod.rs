@@ -57,7 +57,13 @@ pub(crate) fn format_entry(mir: &MirModule, entry: &CheckReportEntry) -> Formatt
             fixes: Vec::new(),
         };
     }
-    let rep = build_unproved_report(entry.evidence.as_ref(), &entry.fact, &ctx);
+    let mut rep = build_unproved_report(entry.evidence.as_ref(), &entry.fact, &ctx);
+    if let Some(ref wt) = entry.when_type {
+        rep.reason = format!("{} ({wt})", rep.reason);
+        if let Some(ref mut full) = rep.full_reason {
+            *full = format!("{full} ({wt})");
+        }
+    }
     FormattedReport {
         fact_desc,
         reason: Some(rep.reason),
@@ -212,7 +218,9 @@ pub(crate) fn collect_contract_error_diags(
 ) -> Vec<SyntaxError> {
     let mut diags = Vec::new();
     for entry in &summary.entries {
-        if entry.statically_refuted {
+        if entry.always_fails {
+            diags.push(build_always_fails_diag(mir, entry));
+        } else if entry.statically_refuted {
             diags.push(build_refuted_contract_diag(entry, mir));
         } else if let Some(ref req) = entry.pub_missing_req {
             let diag = SyntaxError::new(
@@ -232,6 +240,22 @@ pub(crate) fn collect_contract_error_diags(
     }
     diags.sort_by_key(|e| (e.span.start, e.span.end));
     diags
+}
+
+fn build_always_fails_diag(mir: &MirModule, entry: &CheckReportEntry) -> SyntaxError {
+    let message = match entry.kind {
+        proto_mir::CheckKind::Bounds => "index is out of bounds every time it runs",
+        proto_mir::CheckKind::DivZero => "divisor is zero every time it runs",
+        proto_mir::CheckKind::Overflow => "arithmetic overflows every time it runs",
+        proto_mir::CheckKind::ConvRange => "conversion is out of range every time it runs",
+        _ => "assertion or rule fails every time it runs",
+    };
+    let fmt = format_entry(mir, entry);
+    let mut diag = SyntaxError::new(message, entry.span);
+    for known in format_known_facts(mir, entry, &fmt.known) {
+        diag = diag.with_known(known);
+    }
+    diag
 }
 
 fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> SyntaxError {
