@@ -15,6 +15,7 @@ use super::places::expr_may_mutate;
 
 impl FnBuilder<'_, '_> {
     pub(super) fn lower_expr_move(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Operand {
+        self.check_hover_probe(expr.span);
         if expr.ty.is_never() {
             let void_dest = Place::local(MirLocalId(0), MirType::Void);
             self.lower_expr_into(expr, void_dest, hir_fn);
@@ -56,6 +57,7 @@ impl FnBuilder<'_, '_> {
     }
 
     pub(super) fn lower_expr_operand(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Operand {
+        self.check_hover_probe(expr.span);
         if expr.ty.is_never() {
             let void_dest = Place::local(MirLocalId(0), MirType::Void);
             self.lower_expr_into(expr, void_dest, hir_fn);
@@ -96,6 +98,7 @@ impl FnBuilder<'_, '_> {
     }
 
     pub(super) fn lower_expr_into(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
+        self.check_hover_probe(expr.span);
         let prev_span = self.current_span;
         self.current_span = expr.span;
         self.lower_expr_into_inner(expr, dest, hir_fn);

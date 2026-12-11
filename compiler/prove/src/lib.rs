@@ -23,6 +23,7 @@ use proto_certify::linear::{
 use proto_mir::{AssertOrigin, CheckFact, CheckKind, MirModule, MirStmt, Span};
 use proto_sema::FnId;
 
+pub use analyze::core_state_at_point;
 pub use domain::{CoreState, Interval, PlaceBaseKey, PlaceKey, Provenance, Sym};
 pub use store::{ProofStore, ProofStoreStats};
 pub use summary::{FnSummary, ParamNeed, ParamWriteEffect, ReachableSummary};

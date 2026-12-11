@@ -192,6 +192,7 @@ impl FnBuilder<'_, '_> {
         );
 
         self.switch_to(body_bb);
+        self.check_hover_probe(info.span);
         self.loop_stack.push(LoopTargets {
             break_bb: exit_bb,
             continue_bb: step_bb,

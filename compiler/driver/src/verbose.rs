@@ -224,6 +224,19 @@ impl StageLog {
         self.push("listed", text, false, Some(ProfileStage::Report), duration);
     }
 
+    pub(crate) fn record_hover(&mut self, duration: Duration) {
+        if !self.active() {
+            return;
+        }
+        self.push(
+            "hovered",
+            String::new(),
+            false,
+            Some(ProfileStage::Hover),
+            duration,
+        );
+    }
+
     pub(crate) fn record_ran_program(
         &mut self,
         program_name: &str,

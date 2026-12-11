@@ -72,6 +72,13 @@ pub(super) struct DeferScope {
     pub(super) depth: u32,
 }
 
+pub(super) struct LoweredFnMeta {
+    pub(super) func: MirFn,
+    pub(super) hover_point: Option<super::HoverProbeResult>,
+    pub(super) local_map: HashMap<LocalId, (MirLocalId, bool)>,
+    pub(super) self_local: Option<(MirLocalId, bool)>,
+}
+
 pub(super) struct FnBuilder<'a, 'b> {
     pub(super) hir_mod: &'a HirModule,
     pub(super) source: &'a str,
@@ -129,6 +136,8 @@ pub(super) struct FnBuilder<'a, 'b> {
     pub(super) active_mut_loans: Vec<(u32, Place)>,
     pub(super) current_line: u32,
     pub(super) current_span: Span,
+    pub(super) hover_probe: Option<Span>,
+    pub(super) hover_point: Option<super::HoverProbeResult>,
 }
 
 impl<'a, 'b> FnBuilder<'a, 'b> {
@@ -190,6 +199,8 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             active_mut_loans: Vec::new(),
             current_line: 0,
             current_span: Span::new(0, 0),
+            hover_probe: None,
+            hover_point: None,
         };
 
         let entry = builder.new_block();
@@ -683,7 +694,39 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         }
     }
 
-    pub(super) fn lower_fn(mut self, hir_fn: &HirFn) -> MirFn {
+    pub(super) fn check_hover_probe(&mut self, span: Span) {
+        if self.hover_probe == Some(span) && !self.terminated {
+            self.hover_point = Some(super::HoverProbeResult {
+                block: self.current_bb,
+                stmt_idx: self.blocks[self.current_bb.0].stmts.len(),
+            });
+        }
+    }
+
+    fn check_header_hover_probe(&mut self, hir_fn: &HirFn) {
+        let Some(probe) = self.hover_probe else {
+            return;
+        };
+        let in_param = hir_fn
+            .params
+            .iter()
+            .any(|p| p.span.start <= probe.start && probe.end <= p.span.end);
+        let in_recv = hir_fn
+            .receiver
+            .is_some_and(|r| r.span.start <= probe.start && probe.end <= r.span.end);
+        if (in_param || in_recv) && !self.terminated {
+            self.hover_point = Some(super::HoverProbeResult {
+                block: self.current_bb,
+                stmt_idx: self.blocks[self.current_bb.0].stmts.len(),
+            });
+        }
+    }
+
+    pub(super) fn lower_fn(self, hir_fn: &HirFn) -> MirFn {
+        self.lower_fn_with_meta(hir_fn).func
+    }
+
+    pub(super) fn lower_fn_with_meta(mut self, hir_fn: &HirFn) -> LoweredFnMeta {
         // Outer function scope holds `own` parameters so they drop at function exit.
         let mut param_cleanups = Vec::new();
         for (&pid, &mode) in self.params.iter().zip(self.param_modes.iter()) {
@@ -708,6 +751,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         });
         // Seed entry assumptions for param rules and `self` field rules.
         self.emit_param_and_receiver_entry_assumes(hir_fn);
+        self.check_header_hover_probe(hir_fn);
         self.lower_fn_body_block(hir_fn);
         self.pop_and_run_scope(hir_fn);
         if !self.terminated {
@@ -719,7 +763,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         }
 
         let is_std = hir_fn.pkg.as_deref().is_some_and(|p| p.starts_with("std_"));
-        MirFn {
+        let hover_point = self.hover_point;
+        let local_map = self.hir_local_map;
+        let self_local = self.self_local.map(|(id, by_ptr, _)| (id, by_ptr));
+        let mf = MirFn {
             id: hir_fn.id,
             vis_pub: hir_fn.vis == proto_sema::Visibility::Pub,
             pkg: hir_fn.pkg.clone(),
@@ -741,6 +788,12 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             entry_assume_regions: self.entry_assume_regions,
             span: hir_fn.span,
             decl_line: self.line_index.line_of(hir_fn.span.start),
+        };
+        LoweredFnMeta {
+            func: mf,
+            hover_point,
+            local_map,
+            self_local,
         }
     }
 

@@ -95,6 +95,7 @@ impl FnBuilder<'_, '_> {
         self.hir_local_map.insert(local, (mir_id, false));
         let dest = Place::local(mir_id, ty.clone());
         self.lower_expr_into(value, dest, hir_fn);
+        self.check_hover_probe(info.span);
         if self.is_view_or_opt_view(&ty) {
             let borrowed = self.extract_view_borrow_places(value, hir_fn);
             for bp in borrowed {
@@ -194,6 +195,7 @@ impl FnBuilder<'_, '_> {
             // Struct rules: container/ref/global writes check immediately;
             // local/parameter field writes mark the enclosing struct dirty until a boundary.
             self.mark_place_write_for_structs_inner(&place, pre_field_rule.is_some(), span, hir_fn);
+            self.check_hover_probe(target.span);
         }
     }
 

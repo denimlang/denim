@@ -1119,16 +1119,223 @@ fn core_syms_equal(core: &CoreState, a: &Sym, b: &Sym) -> bool {
         && core.diffs.get(&(b.clone(), a.clone())) == Some(&0)
 }
 
+struct RawKnownFact {
+    fact: KnownFact,
+    bound: FactBound,
+}
+
+enum FactBound {
+    Lower {
+        name: String,
+        lo: i128,
+    },
+    Upper {
+        name: String,
+        hi: String,
+        inclusive: bool,
+    },
+    Other,
+}
+
+fn diff_upper_bound(rhs: &str, c: i128) -> (String, bool) {
+    if c == 0 {
+        (rhs.to_string(), true)
+    } else if c == -1 {
+        (rhs.to_string(), false)
+    } else if c > 0 {
+        (format!("{rhs} + {c}"), true)
+    } else {
+        (format!("{rhs} - {}", c.unsigned_abs()), true)
+    }
+}
+
+fn finalize_known_facts(raw: Vec<RawKnownFact>) -> Vec<KnownFact> {
+    let mut consumed = vec![false; raw.len()];
+    let mut merged: Vec<Option<KnownFact>> = vec![None; raw.len()];
+    for i in 0..raw.len() {
+        if consumed[i] {
+            continue;
+        }
+        let FactBound::Lower { name: lo_name, lo } = &raw[i].bound else {
+            continue;
+        };
+        let Some(j) = (0..raw.len()).find(|&j| {
+            !consumed[j]
+                && matches!(
+                    &raw[j].bound,
+                    FactBound::Upper { name: hi_name, .. } if hi_name == lo_name
+                )
+        }) else {
+            continue;
+        };
+        let FactBound::Upper { hi, inclusive, .. } = &raw[j].bound else {
+            continue;
+        };
+        let op = if *inclusive { "..=" } else { ".." };
+        let line = match (raw[i].fact.line, raw[j].fact.line) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        merged[i.min(j)] = Some(KnownFact {
+            text: format!("{lo_name} in {lo}{op}{hi}"),
+            line,
+        });
+        consumed[i] = true;
+        consumed[j] = true;
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for (idx, item) in raw.into_iter().enumerate() {
+        if let Some(combined) = merged[idx].take() {
+            out.push(combined);
+        } else if !consumed[idx] {
+            out.push(item.fact);
+        }
+    }
+    out
+}
+
+/// Collects known prover facts about a single hovered symbol (`local`, `param`, or `local.field`),
+/// rendered by the same `collect_sym_known_facts` logic that prints `proto report`'s `known` lines.
+pub(crate) fn collect_hover_known_facts(
+    module: &MirModule,
+    func: &MirFn,
+    core: &CoreState,
+    pk: &PlaceKey,
+    name: &str,
+) -> Vec<String> {
+    let ctx = ReportCtx {
+        module,
+        func,
+        temp_len_names: collect_temp_len_names(module, func),
+    };
+    let mut emitted_pairs = HashSet::new();
+    let mut emitted_diffs = Vec::new();
+    let mut seen = HashSet::new();
+    let mut facts = Vec::new();
+
+    let ty = place_key_ty(pk, &ctx);
+    let (sym, label, type_b) = match ty {
+        Some(MirType::View { .. } | MirType::List { .. } | MirType::String) => (
+            Sym::Len(pk.clone()),
+            format!("{name}.len"),
+            Interval::at_least(0),
+        ),
+        Some(t) => (
+            Sym::Place(pk.clone()),
+            name.to_string(),
+            static_type_bounds(t),
+        ),
+        None => return Vec::new(),
+    };
+    let iv = core.intervals.get(&sym).copied().unwrap_or(type_b);
+    let op_fact = OperandFact {
+        sym: Some(sym.clone()),
+        interval: iv,
+        type_bounds: type_b,
+    };
+    collect_sym_known_facts(
+        core,
+        &sym,
+        &op_fact,
+        &label,
+        &ctx,
+        &mut emitted_pairs,
+        &mut emitted_diffs,
+        &mut seen,
+        &mut facts,
+    );
+    finalize_known_facts(facts)
+        .into_iter()
+        .map(|k| k.text)
+        .collect()
+}
+
+fn make_diff_fact(lhs: &str, rhs: &str, c: i128, is_eq: bool) -> (String, FactBound) {
+    if is_eq {
+        (format!("{lhs} == {rhs}"), FactBound::Other)
+    } else {
+        let (hi, inclusive) = diff_upper_bound(rhs, c);
+        (
+            format_diff_relation(lhs, rhs, c),
+            FactBound::Upper {
+                name: lhs.to_string(),
+                hi,
+                inclusive,
+            },
+        )
+    }
+}
+
 fn collect_known_facts(
     core: &CoreState,
     operands: &[(&OperandFact, &String, bool)],
     ctx: &ReportCtx<'_>,
 ) -> Vec<KnownFact> {
-    let mut facts: Vec<KnownFact> = Vec::new();
+    let mut facts: Vec<RawKnownFact> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut emitted_pairs: HashSet<(Sym, Sym)> = HashSet::new();
     let mut emitted_diffs: Vec<(Sym, Sym, i128)> = Vec::new();
 
+    collect_operand_pair_facts(
+        core,
+        operands,
+        ctx,
+        &mut emitted_pairs,
+        &mut emitted_diffs,
+        &mut seen,
+        &mut facts,
+    );
+
+    for (v, name, ok) in operands {
+        if *ok
+            && !is_hidden_temp_name(name)
+            && let Some(sym) = &v.sym
+        {
+            collect_sym_known_facts(
+                core,
+                sym,
+                v,
+                name,
+                ctx,
+                &mut emitted_pairs,
+                &mut emitted_diffs,
+                &mut seen,
+                &mut facts,
+            );
+        }
+    }
+
+    if facts.is_empty() {
+        for (v, name, ok) in operands {
+            let is_full_type_range =
+                v.interval == v.type_bounds && v.interval.lo.is_some() && v.interval.hi.is_some();
+            if *ok
+                && !is_hidden_temp_name(name)
+                && !is_const_arith_expr(name)
+                && v.sym.is_some()
+                && !is_full_type_range
+                && let Some(text) = display_interval(v.interval, name)
+                && seen.insert(text.clone())
+            {
+                facts.push(RawKnownFact {
+                    fact: KnownFact { text, line: None },
+                    bound: FactBound::Other,
+                });
+            }
+        }
+    }
+    finalize_known_facts(facts)
+}
+
+fn collect_operand_pair_facts(
+    core: &CoreState,
+    operands: &[(&OperandFact, &String, bool)],
+    ctx: &ReportCtx<'_>,
+    emitted_pairs: &mut HashSet<(Sym, Sym)>,
+    emitted_diffs: &mut Vec<(Sym, Sym, i128)>,
+    seen: &mut HashSet<String>,
+    facts: &mut Vec<RawKnownFact>,
+) {
     for (idx_a, (va, name_a, ok_a)) in operands.iter().enumerate() {
         let Some(sa) = ok_a
             .then_some(va.sym.as_ref())
@@ -1164,11 +1371,7 @@ fn collect_known_facts(
                 {
                     continue;
                 }
-                let text = if is_eq {
-                    format!("{name_a} == {name_b}")
-                } else {
-                    format_diff_relation(name_a, name_b, c)
-                };
+                let (text, bound) = make_diff_fact(name_a, name_b, c, is_eq);
                 let line = core
                     .prov
                     .diff_line
@@ -1182,48 +1385,14 @@ fn collect_known_facts(
                     emitted_diffs.push((sb.clone(), sa.clone(), 0));
                 }
                 if seen.insert(text.clone()) {
-                    facts.push(KnownFact { text, line });
+                    facts.push(RawKnownFact {
+                        fact: KnownFact { text, line },
+                        bound,
+                    });
                 }
             }
         }
     }
-
-    for (v, name, ok) in operands {
-        if *ok
-            && !is_hidden_temp_name(name)
-            && let Some(sym) = &v.sym
-        {
-            collect_sym_known_facts(
-                core,
-                sym,
-                v,
-                name,
-                ctx,
-                &mut emitted_pairs,
-                &mut emitted_diffs,
-                &mut seen,
-                &mut facts,
-            );
-        }
-    }
-
-    if facts.is_empty() {
-        for (v, name, ok) in operands {
-            let is_full_type_range =
-                v.interval == v.type_bounds && v.interval.lo.is_some() && v.interval.hi.is_some();
-            if *ok
-                && !is_hidden_temp_name(name)
-                && !is_const_arith_expr(name)
-                && v.sym.is_some()
-                && !is_full_type_range
-                && let Some(text) = display_interval(v.interval, name)
-                && seen.insert(text.clone())
-            {
-                facts.push(KnownFact { text, line: None });
-            }
-        }
-    }
-    facts
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1236,7 +1405,7 @@ fn collect_sym_known_facts(
     emitted_pairs: &mut HashSet<(Sym, Sym)>,
     emitted_diffs: &mut Vec<(Sym, Sym, i128)>,
     seen: &mut HashSet<String>,
-    facts: &mut Vec<KnownFact>,
+    facts: &mut Vec<RawKnownFact>,
 ) {
     let type_b = op_fact.type_bounds;
     let iv = op_fact.interval;
@@ -1257,8 +1426,18 @@ fn collect_sym_known_facts(
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         };
+        let bound = match (iv.lo, iv.hi) {
+            (Some(lo), None) => FactBound::Lower {
+                name: name.to_string(),
+                lo,
+            },
+            _ => FactBound::Other,
+        };
         if seen.insert(text.clone()) {
-            facts.push(KnownFact { text, line });
+            facts.push(RawKnownFact {
+                fact: KnownFact { text, line },
+                bound,
+            });
         }
     }
 
@@ -1273,12 +1452,42 @@ fn collect_sym_known_facts(
                     .copied()
                     .filter(|&l| l != 0);
                 if seen.insert(text.clone()) {
-                    facts.push(KnownFact { text, line });
+                    facts.push(RawKnownFact {
+                        fact: KnownFact { text, line },
+                        bound: FactBound::Other,
+                    });
                 }
             }
         }
     }
 
+    collect_sym_diff_facts(
+        core,
+        sym,
+        iv,
+        exact_const,
+        name,
+        ctx,
+        emitted_pairs,
+        emitted_diffs,
+        seen,
+        facts,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_sym_diff_facts(
+    core: &CoreState,
+    sym: &Sym,
+    iv: Interval,
+    exact_const: bool,
+    name: &str,
+    ctx: &ReportCtx<'_>,
+    emitted_pairs: &mut HashSet<(Sym, Sym)>,
+    emitted_diffs: &mut Vec<(Sym, Sym, i128)>,
+    seen: &mut HashSet<String>,
+    facts: &mut Vec<RawKnownFact>,
+) {
     let mut emitted_eq_targets: Vec<Sym> = Vec::new();
     for ((u, w), &c) in &core.diffs {
         if u == sym && !is_temp_place_sym(w, ctx) {
@@ -1313,11 +1522,7 @@ fn collect_sym_known_facts(
             {
                 continue;
             }
-            let text = if is_eq {
-                format!("{name} == {w_name}")
-            } else {
-                format_diff_relation(name, &w_name, c)
-            };
+            let (text, bound) = make_diff_fact(name, &w_name, c, is_eq);
             let line = core
                 .prov
                 .diff_line
@@ -1332,7 +1537,10 @@ fn collect_sym_known_facts(
                     emitted_diffs.push((w.clone(), u.clone(), 0));
                     emitted_eq_targets.push(w.clone());
                 }
-                facts.push(KnownFact { text, line });
+                facts.push(RawKnownFact {
+                    fact: KnownFact { text, line },
+                    bound,
+                });
             }
         }
     }

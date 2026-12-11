@@ -1,24 +1,28 @@
 //! Compiler-backed hover for `proto check --json --hover <line>:<col>`.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use proto_prove::{PlaceBaseKey, PlaceKey};
 use proto_sema::hir::{
-    HirClosure, HirEnum, HirEnumVariant, HirExpr, HirExprKind, HirFn, HirLocal, HirModule,
-    HirParam, HirStruct,
+    HirClosure, HirEnum, HirEnumVariant, HirExpr, HirExprKind, HirField, HirFn, HirLocal,
+    HirModule, HirParam, HirStruct,
 };
 use proto_sema::hir_walk::{walk_block_exprs, walk_expr};
-use proto_sema::{ParamMode, StdPkg, Type, TypeOwner, Visibility};
+use proto_sema::{FnId, LocalId, ParamMode, StdPkg, Type, TypeOwner, Visibility};
 use proto_syntax::ast::{
     ConstDecl, EnumDecl, EnumVariant, FnDecl, GlobalDecl, Item, Param, SourceFile, StructDecl,
-    StructField, TypeDecl, UseDecl,
+    StructField, TypeDecl, TypeExpr, TypeKind, UseDecl,
 };
 use proto_syntax::render::byte_pos_to_line_col;
 use proto_syntax::{SourceMap, Span, TokenKind};
 
 use crate::definition::{exact_cursor_offset, find_entry_start, lookup_def_entry};
 use crate::json_out::push_json_str;
+use crate::report::collect_hover_known_facts;
 use crate::target::{LoadedTarget, load_target, load_target_with_stdin};
+use crate::verbose::{StageLog, measure};
 
 struct HoverRange {
     line: usize,
@@ -35,10 +39,145 @@ struct HoverInfo {
     range: HoverRange,
 }
 
+enum HoverFactsTarget {
+    Local {
+        fn_id: FnId,
+        local: LocalId,
+        name: String,
+        probe_span: Span,
+    },
+    SelfVal {
+        fn_id: FnId,
+        probe_span: Span,
+    },
+    LocalField {
+        fn_id: FnId,
+        local: LocalId,
+        field_idx: usize,
+        name: String,
+        probe_span: Span,
+    },
+    SelfField {
+        fn_id: FnId,
+        field_idx: usize,
+        name: String,
+        probe_span: Span,
+    },
+}
+
 struct TypeNames {
     structs: Vec<String>,
     enums: Vec<String>,
     distincts: Vec<String>,
+}
+
+struct HoverTypeCtx<'a> {
+    target: &'a LoadedTarget,
+    combined: &'a str,
+    file_pkg: Option<&'a str>,
+    file_aliases: &'a HashMap<String, String>,
+    names: &'a TypeNames,
+}
+
+impl HoverTypeCtx<'_> {
+    fn alias_for_pkg(&self, pkg: Option<&str>) -> Option<String> {
+        alias_for_pkg(self.target, self.file_aliases, self.file_pkg, pkg)
+    }
+
+    fn format_ast_type(
+        &self,
+        ty: &TypeExpr,
+        decl_pkg: Option<&str>,
+        decl_file: Option<&SourceFile>,
+    ) -> String {
+        let decl_uses = decl_file
+            .map(|f| collect_decl_uses(self.target, f, decl_pkg))
+            .unwrap_or_default();
+        self.format_type_expr(ty, decl_pkg, &decl_uses)
+    }
+
+    fn format_type_expr(
+        &self,
+        ty: &TypeExpr,
+        decl_pkg: Option<&str>,
+        decl_uses: &HashMap<String, String>,
+    ) -> String {
+        match &ty.kind {
+            TypeKind::Named(ident) => {
+                if is_builtin_type_name(&ident.name) {
+                    ident.name.clone()
+                } else if let Some(alias) = self.alias_for_pkg(decl_pkg) {
+                    format!("{alias}.{}", ident.name)
+                } else {
+                    ident.name.clone()
+                }
+            }
+            TypeKind::Qualified(qt) => {
+                if let Some(target_pkg) = decl_uses.get(&qt.pkg.name) {
+                    if let Some(alias) = self.alias_for_pkg(Some(target_pkg.as_str())) {
+                        format!("{alias}.{}", qt.name.name)
+                    } else {
+                        qt.name.name.clone()
+                    }
+                } else {
+                    format!("{}.{}", qt.pkg.name, qt.name.name)
+                }
+            }
+            TypeKind::Generic(g) => {
+                let args: Vec<String> = g
+                    .args
+                    .iter()
+                    .map(|a| self.format_type_expr(a, decl_pkg, decl_uses))
+                    .collect();
+                format!("{}[{}]", g.name.name, args.join(", "))
+            }
+            TypeKind::Array { len, elem } => format!(
+                "[{}]{}",
+                collapse_ws(slice_span(self.combined, len.span)),
+                self.format_type_expr(elem, decl_pkg, decl_uses)
+            ),
+            TypeKind::View { elem } => {
+                format!("[]{}", self.format_type_expr(elem, decl_pkg, decl_uses))
+            }
+            TypeKind::List { elem } => {
+                format!("[..]{}", self.format_type_expr(elem, decl_pkg, decl_uses))
+            }
+            TypeKind::Ref { inner } => {
+                format!("ref {}", self.format_type_expr(inner, decl_pkg, decl_uses))
+            }
+            TypeKind::Weak { inner } => {
+                format!("weak {}", self.format_type_expr(inner, decl_pkg, decl_uses))
+            }
+            TypeKind::Fn(f) => {
+                let kw = if f.is_mut { "mut fn" } else { "fn" };
+                let params: Vec<String> = f
+                    .params
+                    .iter()
+                    .map(|p| {
+                        let mode = param_mode_prefix(p.mode, false);
+                        format!(
+                            "{mode}{}",
+                            self.format_type_expr(&p.ty, decl_pkg, decl_uses)
+                        )
+                    })
+                    .collect();
+                if let Some(ret) = &f.return_type {
+                    format!(
+                        "{kw}({}) -> {}",
+                        params.join(", "),
+                        self.format_type_expr(ret, decl_pkg, decl_uses)
+                    )
+                } else {
+                    format!("{kw}({})", params.join(", "))
+                }
+            }
+            TypeKind::Ruled { base, rule } => format!(
+                "{} {}",
+                self.format_type_expr(base, decl_pkg, decl_uses),
+                collapse_ws(slice_span(self.combined, rule.span))
+            ),
+        }
+    }
 }
 
 /// Extracts contiguous `//` comment lines directly above the line containing `decl_local_start`,
@@ -84,8 +223,9 @@ pub(crate) fn run_hover_json(
     short_mode: bool,
     line_1: usize,
     col_1: usize,
+    stages: &mut StageLog,
 ) -> String {
-    let info = resolve_hover(path, stdin_source, short_mode, line_1, col_1);
+    let info = resolve_hover(path, stdin_source, short_mode, line_1, col_1, stages);
     render_hover_json(info.as_ref())
 }
 
@@ -95,6 +235,7 @@ fn resolve_hover(
     short_mode: bool,
     line_1: usize,
     col_1: usize,
+    stages: &mut StageLog,
 ) -> Option<HoverInfo> {
     let raw_src = match &stdin_source {
         Some(s) => s.clone(),
@@ -110,10 +251,14 @@ fn resolve_hover(
         return None;
     }
 
-    let target = match stdin_source {
-        Some(src) => load_target_with_stdin(path, src, short_mode).ok()?,
-        None => load_target(path, short_mode).ok()?,
-    };
+    let (target_res, read_dur) = measure(|| match stdin_source {
+        Some(src) => load_target_with_stdin(path, src, short_mode),
+        None => load_target(path, short_mode),
+    });
+    let target = target_res.ok()?;
+    let file_count: usize = target.packages.iter().map(|p| p.files.len()).sum();
+    stages.record_read(file_count, target.packages.len(), read_dur);
+
     let entry_start = find_entry_start(&target);
     let cursor_offset = entry_start + local_off;
     let file_entry = target.source_map.file_for_offset(entry_start);
@@ -123,61 +268,107 @@ fn resolve_hover(
         .manifest
         .as_ref()
         .is_some_and(|m| m.checks.oom == proto_pkg::OomMode::Error);
-    let checked = proto_sema::check_workspace_with_options(
-        target.source_map.combined(),
-        &target.packages,
-        proto_sema::WorkspaceOptions {
-            oom_error,
-            is_test_build: false,
-            std_offsets: target.std_offsets.clone(),
-            std_sources: Vec::new(),
-        },
-    );
-    let names = TypeNames {
-        structs: checked
-            .module
-            .structs
-            .iter()
-            .map(|s| s.name.clone())
-            .collect(),
-        enums: checked
+    let (checked, check_dur) = measure(|| {
+        proto_sema::check_workspace_with_options(
+            target.source_map.combined(),
+            &target.packages,
+            proto_sema::WorkspaceOptions {
+                oom_error,
+                is_test_build: false,
+                std_offsets: target.std_offsets.clone(),
+                std_sources: Vec::new(),
+            },
+        )
+    });
+    let user_fns = checked
+        .module
+        .functions
+        .iter()
+        .filter(|f| f.pkg.as_deref().is_none_or(|p| !p.starts_with("std_")))
+        .count();
+    let user_types = checked
+        .module
+        .structs
+        .iter()
+        .filter(|s| s.pkg.as_deref().is_none_or(|p| !p.starts_with("std_")))
+        .count()
+        + checked
             .module
             .enums
             .iter()
-            .map(|e| e.name.clone())
-            .collect(),
-        distincts: checked
-            .module
-            .distincts
-            .iter()
-            .map(|d| d.name.clone())
-            .collect(),
+            .filter(|e| !e.is_error_set && e.pkg.as_deref().is_none_or(|p| !p.starts_with("std_")))
+            .count();
+    stages.record_checked(user_fns, user_types, check_dur);
+
+    let (info, hover_dur) = measure(|| {
+        resolve_hover_item(
+            &target,
+            &checked,
+            file_entry.start,
+            file_entry.end,
+            file_src,
+            entry_start,
+            cursor_offset,
+            tok,
+        )
+    });
+    stages.record_hover(hover_dur);
+    info
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_hover_item(
+    target: &LoadedTarget,
+    checked: &proto_sema::CheckResult,
+    entry_start_bound: usize,
+    entry_end_bound: usize,
+    file_src: &str,
+    entry_start: usize,
+    cursor_offset: usize,
+    tok: &proto_syntax::Token,
+) -> Option<HoverInfo> {
+    let file_pkg = root_pkg_prefix(target);
+    let file_aliases = collect_hovered_file_aliases(target, entry_start_bound, entry_end_bound);
+    let names = build_type_names(target, &checked.module, file_pkg.as_deref(), &file_aliases);
+    let tctx = HoverTypeCtx {
+        target,
+        combined: target.source_map.combined(),
+        file_pkg: file_pkg.as_deref(),
+        file_aliases: &file_aliases,
+        names: &names,
     };
-    let file_pkg = root_pkg_prefix(&target);
+    let can_prove = checked.errors.is_empty();
 
     if matches!(tok.kind, TokenKind::SelfKw) {
-        return hover_self(
+        let tok_span = Span::new(entry_start + tok.span.start, entry_start + tok.span.end);
+        let (mut info, fact_target) = hover_self(
             &checked.module,
             &names,
             file_src,
             entry_start,
             cursor_offset,
-            Span::new(entry_start + tok.span.start, entry_start + tok.span.end),
-        );
+            tok_span,
+        )?;
+        if can_prove {
+            info.facts = compute_hover_facts(target, &checked.module, &fact_target);
+        }
+        return Some(info);
     }
 
     if let Some((use_span, def_span)) = lookup_def_entry(&checked.definitions, cursor_offset)
-        && let Some(info) = hover_for_def(
-            &target,
+        && let Some((mut info, fact_target)) = hover_for_def(
+            &tctx,
             &checked.module,
-            &names,
-            file_pkg.as_deref(),
             file_src,
             entry_start,
+            cursor_offset,
             use_span,
             def_span,
         )
     {
+        if can_prove && let Some(ft) = fact_target {
+            info.facts = compute_hover_facts(target, &checked.module, &ft);
+        }
         return Some(info);
     }
 
@@ -232,6 +423,138 @@ fn root_pkg_prefix(target: &LoadedTarget) -> Option<String> {
         .map(proto_sema::sanitize_pkg_c_prefix)
 }
 
+fn build_type_names(
+    target: &LoadedTarget,
+    hir: &HirModule,
+    file_pkg: Option<&str>,
+    file_aliases: &HashMap<String, String>,
+) -> TypeNames {
+    let qualify =
+        |pkg: Option<&str>, name: &str| match alias_for_pkg(target, file_aliases, file_pkg, pkg) {
+            Some(alias) => format!("{alias}.{name}"),
+            None => name.to_string(),
+        };
+    TypeNames {
+        structs: hir
+            .structs
+            .iter()
+            .map(|s| qualify(s.pkg.as_deref(), &s.name))
+            .collect(),
+        enums: hir
+            .enums
+            .iter()
+            .map(|e| qualify(e.pkg.as_deref(), &e.name))
+            .collect(),
+        distincts: hir
+            .distincts
+            .iter()
+            .map(|d| qualify(d.pkg.as_deref(), &d.name))
+            .collect(),
+    }
+}
+
+fn collect_hovered_file_aliases(
+    target: &LoadedTarget,
+    entry_start: usize,
+    entry_end: usize,
+) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Some(root) = target.packages.iter().find(|p| p.is_root) else {
+        return out;
+    };
+    for file in &root.files {
+        for item in &file.items {
+            if let Item::Use(u) = item
+                && entry_start <= u.span.start
+                && u.span.start < entry_end
+            {
+                insert_use_alias(root, u, &mut out);
+            }
+        }
+    }
+    out
+}
+
+fn insert_use_alias(
+    pkg: &proto_sema::PackageInput,
+    u: &UseDecl,
+    out: &mut HashMap<String, String>,
+) {
+    if u.path.len() == 2 && u.path[0].name == "std" {
+        if let Some(sp) = StdPkg::from_name(&u.path[1].name) {
+            out.insert(sp.c_prefix().to_string(), u.path[1].name.clone());
+        }
+    } else if u.path.len() == 1 {
+        let alias = &u.path[0].name;
+        let canonical = pkg
+            .deps
+            .get(alias)
+            .or_else(|| pkg.test_deps.get(alias))
+            .map_or(alias.as_str(), String::as_str);
+        out.insert(proto_sema::sanitize_pkg_c_prefix(canonical), alias.clone());
+    }
+}
+
+fn collect_decl_uses(
+    target: &LoadedTarget,
+    file: &SourceFile,
+    decl_pkg: Option<&str>,
+) -> HashMap<String, String> {
+    let pkg_input = decl_pkg.and_then(|raw| {
+        target.packages.iter().find(|p| {
+            p.name
+                .as_deref()
+                .is_some_and(|n| proto_sema::sanitize_pkg_c_prefix(n) == raw)
+        })
+    });
+    let mut out = HashMap::new();
+    for item in &file.items {
+        let Item::Use(u) = item else {
+            continue;
+        };
+        if u.path.len() == 2 && u.path[0].name == "std" {
+            if let Some(sp) = StdPkg::from_name(&u.path[1].name) {
+                out.insert(u.path[1].name.clone(), sp.c_prefix().to_string());
+            }
+        } else if u.path.len() == 1 {
+            let alias = &u.path[0].name;
+            let canonical = pkg_input
+                .and_then(|p| p.deps.get(alias).or_else(|| p.test_deps.get(alias)))
+                .map_or(alias.as_str(), String::as_str);
+            out.insert(alias.clone(), proto_sema::sanitize_pkg_c_prefix(canonical));
+        }
+    }
+    out
+}
+
+fn alias_for_pkg(
+    target: &LoadedTarget,
+    file_aliases: &HashMap<String, String>,
+    file_pkg: Option<&str>,
+    item_pkg: Option<&str>,
+) -> Option<String> {
+    if item_pkg == file_pkg {
+        return None;
+    }
+    let raw = item_pkg?;
+    if let Some(alias) = file_aliases.get(raw) {
+        return Some(alias.clone());
+    }
+    if let Some(std_sub) = raw.strip_prefix("std_")
+        && StdPkg::from_name(std_sub).is_some()
+    {
+        return Some(std_sub.to_string());
+    }
+    for pkg in &target.packages {
+        if let Some(name) = pkg.name.as_deref()
+            && proto_sema::sanitize_pkg_c_prefix(name) == raw
+        {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
 fn external_pkg_name(
     target: &LoadedTarget,
     file_pkg: Option<&str>,
@@ -256,6 +579,53 @@ fn external_pkg_name(
     None
 }
 
+fn is_builtin_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "int"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "w8"
+            | "w16"
+            | "w32"
+            | "w64"
+            | "bool"
+            | "string"
+            | "void"
+            | "never"
+            | "Alloc"
+            | "Fs"
+            | "Net"
+            | "Proc"
+            | "Vars"
+            | "Clock"
+            | "AllocError"
+            | "Option"
+            | "Result"
+            | "Atomic"
+            | "Lock"
+            | "Slot"
+            | "_"
+    )
+}
+
+fn owner_bare_name(hir: &HirModule, owner: TypeOwner) -> String {
+    match owner {
+        TypeOwner::Struct(sid) => hir.structs[sid.0].name.clone(),
+        TypeOwner::Enum(eid) => hir.enums[eid.0].name.clone(),
+        TypeOwner::Distinct(did) => hir.distincts[did.0].name.clone(),
+        TypeOwner::BuiltinString => "string".to_string(),
+        TypeOwner::BuiltinBytes => "[]u8".to_string(),
+        TypeOwner::BuiltinInt(k) => k.name().to_string(),
+    }
+}
+
 fn hover_self(
     hir: &HirModule,
     names: &TypeNames,
@@ -263,7 +633,7 @@ fn hover_self(
     entry_start: usize,
     cursor_offset: usize,
     tok_span: Span,
-) -> Option<HoverInfo> {
+) -> Option<(HoverInfo, HoverFactsTarget)> {
     let f = hir.functions.iter().find(|f| {
         f.receiver
             .is_some_and(|r| span_contains(r.span, cursor_offset))
@@ -281,28 +651,32 @@ fn hover_self(
     };
     let mode = param_mode_prefix(recv.mode, recv.mutable);
     let ty_str = owner_ty.display(&names.structs, &names.enums, &names.distincts);
-    Some(HoverInfo {
-        code: format!("{mode}self: {ty_str}"),
-        doc: None,
-        package: None,
-        facts: Vec::new(),
-        range: span_to_hover_range(file_src, entry_start, tok_span),
-    })
+    Some((
+        HoverInfo {
+            code: format!("{mode}self: {ty_str}"),
+            doc: None,
+            package: None,
+            facts: Vec::new(),
+            range: span_to_hover_range(file_src, entry_start, tok_span),
+        },
+        HoverFactsTarget::SelfVal {
+            fn_id: f.id,
+            probe_span: tok_span,
+        },
+    ))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn hover_for_def(
-    target: &LoadedTarget,
+    tctx: &HoverTypeCtx<'_>,
     hir: &HirModule,
-    names: &TypeNames,
-    file_pkg: Option<&str>,
     file_src: &str,
     entry_start: usize,
+    cursor_offset: usize,
     use_span: Span,
     def_span: Span,
-) -> Option<HoverInfo> {
+) -> Option<(HoverInfo, Option<HoverFactsTarget>)> {
+    let target = tctx.target;
     let range = span_to_hover_range(file_src, entry_start, use_span);
-    let combined = target.source_map.combined();
 
     if let Some(use_decl) = find_use_decl(target, def_span) {
         let path_str = use_decl
@@ -311,25 +685,28 @@ fn hover_for_def(
             .map(|id| id.name.as_str())
             .collect::<Vec<_>>()
             .join(".");
-        return Some(HoverInfo {
-            code: format!("use {path_str}"),
-            doc: None,
-            package: None,
-            facts: Vec::new(),
-            range,
-        });
+        return Some((
+            HoverInfo {
+                code: format!("use {path_str}"),
+                doc: None,
+                package: None,
+                facts: Vec::new(),
+                range,
+            },
+            None,
+        ));
     }
 
     let std_ast = parse_std_ast_for_span(target, def_span);
     let ast_files = collect_ast_files_for_span(target, std_ast.as_ref());
 
-    if let Some(ast_fn) = find_fn_decl(&ast_files, def_span)
+    if let Some((ast_file, ast_fn)) = find_fn_decl(&ast_files, def_span)
         && let Some(f) = hir.functions.iter().find(|f| f.span == ast_fn.span)
     {
-        return Some(hover_fn(target, f, ast_fn, file_pkg, range));
+        return Some((hover_fn(tctx, hir, f, ast_file, ast_fn, range), None));
     }
     if let Some(s) = hir.structs.iter().find(|s| s.span == def_span) {
-        return Some(hover_struct(target, s, &ast_files, names, file_pkg, range));
+        return Some((hover_struct(tctx, s, &ast_files, range), None));
     }
     for s in &hir.structs {
         if let Some((idx, field)) = s
@@ -338,9 +715,9 @@ fn hover_for_def(
             .enumerate()
             .find(|(_, f)| f.span == def_span)
         {
-            return Some(hover_field(
-                target, s, idx, field, &ast_files, names, file_pkg, range,
-            ));
+            let info = hover_field(tctx, s, idx, field, &ast_files, range);
+            let ft = find_field_facts_target(hir, cursor_offset, idx, &field.name);
+            return Some((info, ft));
         }
     }
     if let Some(e) = hir
@@ -348,7 +725,7 @@ fn hover_for_def(
         .iter()
         .find(|e| !e.is_error_set && e.span == def_span)
     {
-        return Some(hover_enum(target, e, &ast_files, names, file_pkg, range));
+        return Some((hover_enum(tctx, e, &ast_files, range), None));
     }
     for e in &hir.enums {
         if !e.is_error_set
@@ -358,114 +735,125 @@ fn hover_for_def(
                 .enumerate()
                 .find(|(_, v)| v.span == def_span)
         {
-            return Some(hover_variant(
-                target, e, idx, v, &ast_files, names, file_pkg, range,
-            ));
+            return Some((hover_variant(tctx, e, idx, v, &ast_files, range), None));
         }
     }
-    if let Some(ast_c) = find_const_decl(&ast_files, def_span)
+    if let Some((ast_file, ast_c)) = find_const_decl(&ast_files, def_span)
         && let Some(c) = hir
             .consts
             .iter()
             .find(|c| c.span == ast_c.span || c.span == def_span)
     {
-        return Some(hover_const(target, c, ast_c, names, file_pkg, range));
+        return Some((hover_const(tctx, c, ast_file, ast_c, range), None));
     }
-    if let Some(ast_g) = find_global_decl(&ast_files, def_span)
+    if let Some((_, ast_g)) = find_global_decl(&ast_files, def_span)
         && let Some(g) = hir
             .globals
             .iter()
             .find(|g| g.span == ast_g.span || g.span == def_span)
     {
-        return Some(hover_global(target, g, ast_g, names, file_pkg, range));
+        return Some((hover_global(tctx, g, ast_g, range), None));
     }
-    if let Some((td, pkg_prefix)) = find_type_decl(target, std_ast.as_ref(), def_span) {
-        let raw = collapse_ws(slice_span(combined, td.span));
-        let code = raw.strip_prefix("pub ").unwrap_or(&raw).to_string();
-        return Some(HoverInfo {
-            code,
-            doc: doc_comment_at_span(&target.source_map, td.span.start),
-            package: external_pkg_name(target, file_pkg, pkg_prefix.as_deref()),
-            facts: Vec::new(),
-            range,
-        });
+    if let Some((ast_file, td, pkg_prefix)) = find_type_decl(target, std_ast.as_ref(), def_span) {
+        let distinct = if td.is_distinct { "distinct " } else { "" };
+        let ty_str = tctx.format_ast_type(&td.ty, pkg_prefix.as_deref(), Some(ast_file));
+        return Some((
+            HoverInfo {
+                code: format!("type {} = {distinct}{ty_str}", td.name.name),
+                doc: doc_comment_at_span(&target.source_map, td.span.start),
+                package: external_pkg_name(target, tctx.file_pkg, pkg_prefix.as_deref()),
+                facts: Vec::new(),
+                range,
+            },
+            None,
+        ));
     }
 
-    hover_local_or_param(hir, &ast_files, combined, names, def_span, range)
+    hover_local_or_param(tctx, hir, &ast_files, use_span, def_span, range)
 }
 
 fn hover_const(
-    target: &LoadedTarget,
+    tctx: &HoverTypeCtx<'_>,
     c: &proto_sema::hir::HirConst,
+    ast_file: &SourceFile,
     ast_c: &ConstDecl,
-    names: &TypeNames,
-    file_pkg: Option<&str>,
     range: HoverRange,
 ) -> HoverInfo {
-    let combined = target.source_map.combined();
     let ty_str = ast_c
         .ty
         .as_ref()
-        .map(|t| collapse_ws(slice_span(combined, t.span)))
-        .unwrap_or_else(|| c.ty.display(&names.structs, &names.enums, &names.distincts));
+        .map(|t| tctx.format_ast_type(t, c.pkg.as_deref(), Some(ast_file)))
+        .unwrap_or_else(|| {
+            c.ty.display(
+                &tctx.names.structs,
+                &tctx.names.enums,
+                &tctx.names.distincts,
+            )
+        });
     HoverInfo {
         code: format!("const {}: {ty_str}", c.name),
-        doc: doc_comment_at_span(&target.source_map, ast_c.span.start),
-        package: external_pkg_name(target, file_pkg, c.pkg.as_deref()),
+        doc: doc_comment_at_span(&tctx.target.source_map, ast_c.span.start),
+        package: external_pkg_name(tctx.target, tctx.file_pkg, c.pkg.as_deref()),
         facts: Vec::new(),
         range,
     }
 }
 
 fn hover_global(
-    target: &LoadedTarget,
+    tctx: &HoverTypeCtx<'_>,
     g: &proto_sema::hir::HirGlobal,
     ast_g: &GlobalDecl,
-    names: &TypeNames,
-    file_pkg: Option<&str>,
     range: HoverRange,
 ) -> HoverInfo {
     HoverInfo {
         code: format!(
             "mut {}: {}",
             g.name,
-            g.ty.display(&names.structs, &names.enums, &names.distincts)
+            g.ty.display(
+                &tctx.names.structs,
+                &tctx.names.enums,
+                &tctx.names.distincts
+            )
         ),
-        doc: doc_comment_at_span(&target.source_map, ast_g.span.start),
-        package: external_pkg_name(target, file_pkg, g.pkg.as_deref()),
+        doc: doc_comment_at_span(&tctx.target.source_map, ast_g.span.start),
+        package: external_pkg_name(tctx.target, tctx.file_pkg, g.pkg.as_deref()),
         facts: Vec::new(),
         range,
     }
 }
 
 fn hover_fn(
-    target: &LoadedTarget,
+    tctx: &HoverTypeCtx<'_>,
+    hir: &HirModule,
     f: &HirFn,
+    ast_file: &SourceFile,
     ast_fn: &FnDecl,
-    file_pkg: Option<&str>,
     range: HoverRange,
 ) -> HoverInfo {
-    let combined = target.source_map.combined();
+    let owner_name = f.owner.map(|o| owner_bare_name(hir, o));
     HoverInfo {
-        code: format_fn_decl_sig(ast_fn, combined),
-        doc: doc_comment_at_span(&target.source_map, ast_fn.span.start),
-        package: external_pkg_name(target, file_pkg, f.pkg.as_deref()),
+        code: format_fn_decl_sig(
+            tctx,
+            ast_fn,
+            owner_name.as_deref(),
+            f.pkg.as_deref(),
+            ast_file,
+        ),
+        doc: doc_comment_at_span(&tctx.target.source_map, ast_fn.span.start),
+        package: external_pkg_name(tctx.target, tctx.file_pkg, f.pkg.as_deref()),
         facts: Vec::new(),
         range,
     }
 }
 
 fn hover_struct(
-    target: &LoadedTarget,
+    tctx: &HoverTypeCtx<'_>,
     s: &HirStruct,
     ast_files: &[&SourceFile],
-    names: &TypeNames,
-    file_pkg: Option<&str>,
     range: HoverRange,
 ) -> HoverInfo {
-    let combined = target.source_map.combined();
-    let same_pkg = s.pkg.as_deref() == file_pkg;
-    let ast_s = find_struct_decl(ast_files, s.span);
+    let same_pkg = s.pkg.as_deref() == tctx.file_pkg;
+    let ast_hit = find_struct_decl(ast_files, s.span);
     let visible: Vec<String> = s
         .fields
         .iter()
@@ -473,10 +861,16 @@ fn hover_struct(
         .filter(|(_, f)| same_pkg || f.vis == Visibility::Pub)
         .map(|(i, f)| {
             let vis = if f.vis == Visibility::Pub { "pub " } else { "" };
-            let ty_str = ast_s
-                .and_then(|d| d.fields.get(i))
-                .map(|af| collapse_ws(slice_span(combined, af.ty.span)))
-                .unwrap_or_else(|| f.ty.display(&names.structs, &names.enums, &names.distincts));
+            let ty_str = ast_hit
+                .and_then(|(af_file, d)| d.fields.get(i).map(|af| (af_file, af)))
+                .map(|(af_file, af)| tctx.format_ast_type(&af.ty, s.pkg.as_deref(), Some(af_file)))
+                .unwrap_or_else(|| {
+                    f.ty.display(
+                        &tctx.names.structs,
+                        &tctx.names.enums,
+                        &tctx.names.distincts,
+                    )
+                });
             format!("    {vis}{}: {ty_str}", f.name)
         })
         .collect();
@@ -485,64 +879,62 @@ fn hover_struct(
     } else {
         format!("struct {} {{\n{}\n}}", s.name, visible.join("\n"))
     };
-    let doc_off = ast_s.map_or(s.span.start, |d| d.span.start);
+    let doc_off = ast_hit.map_or(s.span.start, |(_, d)| d.span.start);
     HoverInfo {
         code,
-        doc: doc_comment_at_span(&target.source_map, doc_off),
-        package: external_pkg_name(target, file_pkg, s.pkg.as_deref()),
+        doc: doc_comment_at_span(&tctx.target.source_map, doc_off),
+        package: external_pkg_name(tctx.target, tctx.file_pkg, s.pkg.as_deref()),
         facts: Vec::new(),
         range,
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn hover_field(
-    target: &LoadedTarget,
+    tctx: &HoverTypeCtx<'_>,
     s: &HirStruct,
     idx: usize,
     field: &proto_sema::hir::HirFieldDef,
     ast_files: &[&SourceFile],
-    names: &TypeNames,
-    file_pkg: Option<&str>,
     range: HoverRange,
 ) -> HoverInfo {
-    let combined = target.source_map.combined();
-    let ast_f: Option<&StructField> =
-        find_struct_decl(ast_files, s.span).and_then(|d| d.fields.get(idx));
-    let ty_str = ast_f
-        .map(|af| collapse_ws(slice_span(combined, af.ty.span)))
+    let ast_hit: Option<(&SourceFile, &StructField)> = find_struct_decl(ast_files, s.span)
+        .and_then(|(af_file, d)| d.fields.get(idx).map(|f| (af_file, f)));
+    let ty_str = ast_hit
+        .map(|(af_file, af)| tctx.format_ast_type(&af.ty, s.pkg.as_deref(), Some(af_file)))
         .unwrap_or_else(|| {
-            field
-                .ty
-                .display(&names.structs, &names.enums, &names.distincts)
+            field.ty.display(
+                &tctx.names.structs,
+                &tctx.names.enums,
+                &tctx.names.distincts,
+            )
         });
-    let doc_off = ast_f.map_or(field.span.start, |af| af.span.start);
+    let doc_off = ast_hit.map_or(field.span.start, |(_, af)| af.span.start);
     HoverInfo {
         code: format!("{}.{}: {ty_str}", s.name, field.name),
-        doc: doc_comment_at_span(&target.source_map, doc_off),
-        package: external_pkg_name(target, file_pkg, s.pkg.as_deref()),
+        doc: doc_comment_at_span(&tctx.target.source_map, doc_off),
+        package: external_pkg_name(tctx.target, tctx.file_pkg, s.pkg.as_deref()),
         facts: Vec::new(),
         range,
     }
 }
 
 fn hover_enum(
-    target: &LoadedTarget,
+    tctx: &HoverTypeCtx<'_>,
     e: &HirEnum,
     ast_files: &[&SourceFile],
-    names: &TypeNames,
-    file_pkg: Option<&str>,
     range: HoverRange,
 ) -> HoverInfo {
-    let combined = target.source_map.combined();
-    let ast_e = find_enum_decl(ast_files, e.span);
+    let ast_hit = find_enum_decl(ast_files, e.span);
     let variants: Vec<String> = e
         .variants
         .iter()
         .enumerate()
         .map(|(i, v)| {
-            let ast_v = ast_e.and_then(|d| d.variants.get(i));
-            format!("    {}", format_variant_body(v, ast_v, combined, names))
+            let ast_v = ast_hit.and_then(|(af_file, d)| d.variants.get(i).map(|av| (af_file, av)));
+            format!(
+                "    {}",
+                format_variant_body(tctx, e.pkg.as_deref(), v, ast_v)
+            )
         })
         .collect();
     let code = if variants.is_empty() {
@@ -550,45 +942,42 @@ fn hover_enum(
     } else {
         format!("enum {} {{\n{}\n}}", e.name, variants.join("\n"))
     };
-    let doc_off = ast_e.map_or(e.span.start, |d| d.span.start);
+    let doc_off = ast_hit.map_or(e.span.start, |(_, d)| d.span.start);
     HoverInfo {
         code,
-        doc: doc_comment_at_span(&target.source_map, doc_off),
-        package: external_pkg_name(target, file_pkg, e.pkg.as_deref()),
+        doc: doc_comment_at_span(&tctx.target.source_map, doc_off),
+        package: external_pkg_name(tctx.target, tctx.file_pkg, e.pkg.as_deref()),
         facts: Vec::new(),
         range,
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn hover_variant(
-    target: &LoadedTarget,
+    tctx: &HoverTypeCtx<'_>,
     e: &HirEnum,
     idx: usize,
     v: &HirEnumVariant,
     ast_files: &[&SourceFile],
-    names: &TypeNames,
-    file_pkg: Option<&str>,
     range: HoverRange,
 ) -> HoverInfo {
-    let combined = target.source_map.combined();
-    let ast_v = find_enum_decl(ast_files, e.span).and_then(|d| d.variants.get(idx));
-    let body = format_variant_body(v, ast_v, combined, names);
-    let doc_off = ast_v.map_or(v.span.start, |av| av.span.start);
+    let ast_v = find_enum_decl(ast_files, e.span)
+        .and_then(|(af_file, d)| d.variants.get(idx).map(|av| (af_file, av)));
+    let body = format_variant_body(tctx, e.pkg.as_deref(), v, ast_v);
+    let doc_off = ast_v.map_or(v.span.start, |(_, av)| av.span.start);
     HoverInfo {
         code: format!("{}.{body}", e.name),
-        doc: doc_comment_at_span(&target.source_map, doc_off),
-        package: external_pkg_name(target, file_pkg, e.pkg.as_deref()),
+        doc: doc_comment_at_span(&tctx.target.source_map, doc_off),
+        package: external_pkg_name(tctx.target, tctx.file_pkg, e.pkg.as_deref()),
         facts: Vec::new(),
         range,
     }
 }
 
 fn format_variant_body(
+    tctx: &HoverTypeCtx<'_>,
+    decl_pkg: Option<&str>,
     v: &HirEnumVariant,
-    ast_v: Option<&EnumVariant>,
-    combined: &str,
-    names: &TypeNames,
+    ast_v: Option<(&SourceFile, &EnumVariant)>,
 ) -> String {
     if v.fields.is_empty() {
         return v.name.clone();
@@ -599,9 +988,15 @@ fn format_variant_body(
         .enumerate()
         .map(|(i, f)| {
             let ty_str = ast_v
-                .and_then(|av| av.fields.get(i))
-                .map(|af| collapse_ws(slice_span(combined, af.ty.span)))
-                .unwrap_or_else(|| f.ty.display(&names.structs, &names.enums, &names.distincts));
+                .and_then(|(af_file, av)| av.fields.get(i).map(|af| (af_file, af)))
+                .map(|(af_file, af)| tctx.format_ast_type(&af.ty, decl_pkg, Some(af_file)))
+                .unwrap_or_else(|| {
+                    f.ty.display(
+                        &tctx.names.structs,
+                        &tctx.names.enums,
+                        &tctx.names.distincts,
+                    )
+                });
             format!("{}: {ty_str}", f.name)
         })
         .collect();
@@ -609,96 +1004,287 @@ fn format_variant_body(
 }
 
 fn hover_local_or_param(
+    tctx: &HoverTypeCtx<'_>,
     hir: &HirModule,
     ast_files: &[&SourceFile],
-    combined: &str,
-    names: &TypeNames,
+    use_span: Span,
     def_span: Span,
     range: HoverRange,
-) -> Option<HoverInfo> {
+) -> Option<(HoverInfo, Option<HoverFactsTarget>)> {
     for f in &hir.functions {
-        if let Some(info) = find_in_params_and_locals(
+        if let Some((code, local_id, name)) = find_in_params_and_locals(
+            tctx,
             &f.params,
             &f.locals,
-            Some(f.span),
+            Some((f.span, f.pkg.as_deref())),
             ast_files,
-            combined,
-            names,
             def_span,
         ) {
-            return Some(HoverInfo {
-                code: info,
-                doc: None,
-                package: None,
-                facts: Vec::new(),
-                range,
-            });
+            return Some((
+                HoverInfo {
+                    code,
+                    doc: None,
+                    package: None,
+                    facts: Vec::new(),
+                    range,
+                },
+                Some(HoverFactsTarget::Local {
+                    fn_id: f.id,
+                    local: local_id,
+                    name,
+                    probe_span: use_span,
+                }),
+            ));
         }
         let mut closure_hit: Option<String> = None;
         walk_block_exprs(&f.body, &mut |expr| {
             if closure_hit.is_none()
                 && let HirExprKind::Closure(c) = &expr.kind
             {
-                closure_hit = find_in_closure(c, ast_files, combined, names, def_span);
+                closure_hit =
+                    find_in_closure(tctx, c, ast_files, def_span).map(|(code, _, _)| code);
             }
         });
         if let Some(code) = closure_hit {
-            return Some(HoverInfo {
-                code,
-                doc: None,
-                package: None,
-                facts: Vec::new(),
-                range,
-            });
+            return Some((
+                HoverInfo {
+                    code,
+                    doc: None,
+                    package: None,
+                    facts: Vec::new(),
+                    range,
+                },
+                None,
+            ));
         }
     }
     None
 }
 
 fn find_in_closure(
+    tctx: &HoverTypeCtx<'_>,
     c: &HirClosure,
     ast_files: &[&SourceFile],
-    combined: &str,
-    names: &TypeNames,
     def_span: Span,
-) -> Option<String> {
-    find_in_params_and_locals(
-        &c.params, &c.locals, None, ast_files, combined, names, def_span,
-    )
+) -> Option<(String, LocalId, String)> {
+    find_in_params_and_locals(tctx, &c.params, &c.locals, None, ast_files, def_span)
 }
 
 fn find_in_params_and_locals(
+    tctx: &HoverTypeCtx<'_>,
     params: &[HirParam],
     locals: &[HirLocal],
-    fn_span: Option<Span>,
+    fn_info: Option<(Span, Option<&str>)>,
     ast_files: &[&SourceFile],
-    combined: &str,
-    names: &TypeNames,
     def_span: Span,
-) -> Option<String> {
-    let ast_fn = fn_span.and_then(|sp| find_fn_decl_by_span(ast_files, sp));
+) -> Option<(String, LocalId, String)> {
+    let ast_hit = fn_info.and_then(|(sp, pkg)| {
+        find_fn_decl_by_span(ast_files, sp).map(|(af_file, d)| (af_file, d, pkg))
+    });
     for (idx, p) in params.iter().enumerate() {
         if span_encloses(p.span, def_span) {
             let mode = param_mode_prefix(p.mode, p.mutable);
-            let ast_param: Option<&Param> = ast_fn.and_then(|d| d.params.get(idx));
             let ty_str = if p.rule.is_some() || p.elem_rule.is_some() {
-                ast_param
-                    .map(|ap| collapse_ws(slice_span(combined, ap.ty.span)))
-                    .unwrap_or_else(|| p.ty.display(&names.structs, &names.enums, &names.distincts))
+                ast_hit
+                    .and_then(|(af_file, d, pkg)| {
+                        let ap: &Param = d.params.get(idx)?;
+                        Some(tctx.format_ast_type(&ap.ty, pkg, Some(af_file)))
+                    })
+                    .unwrap_or_else(|| {
+                        p.ty.display(
+                            &tctx.names.structs,
+                            &tctx.names.enums,
+                            &tctx.names.distincts,
+                        )
+                    })
             } else {
-                p.ty.display(&names.structs, &names.enums, &names.distincts)
+                p.ty.display(
+                    &tctx.names.structs,
+                    &tctx.names.enums,
+                    &tctx.names.distincts,
+                )
             };
-            return Some(format!("{mode}{}: {ty_str}", p.name));
+            return Some((
+                format!("{mode}{}: {ty_str}", p.name),
+                p.local_id,
+                p.name.clone(),
+            ));
         }
     }
     for l in locals {
-        if span_encloses(l.span, def_span) {
+        if l.span.start < l.span.end && span_encloses(l.span, def_span) {
             let mode = param_mode_prefix(l.mode, l.mutable);
-            let ty_str = l.ty.display(&names.structs, &names.enums, &names.distincts);
-            return Some(format!("{mode}{}: {ty_str}", l.name));
+            let ty_str = l.ty.display(
+                &tctx.names.structs,
+                &tctx.names.enums,
+                &tctx.names.distincts,
+            );
+            return Some((format!("{mode}{}: {ty_str}", l.name), l.id, l.name.clone()));
         }
     }
     None
+}
+
+fn find_field_facts_target(
+    hir: &HirModule,
+    cursor_offset: usize,
+    field_idx: usize,
+    field_name: &str,
+) -> Option<HoverFactsTarget> {
+    let f = hir
+        .functions
+        .iter()
+        .find(|f| span_contains(f.body.span, cursor_offset))?;
+    let mut best: Option<(Span, HoverFactsTarget)> = None;
+    walk_block_exprs(&f.body, &mut |expr| {
+        if !span_contains(expr.span, cursor_offset) {
+            return;
+        }
+        let HirExprKind::Field {
+            object,
+            field: HirField::StructField(fidx),
+        } = &expr.kind
+        else {
+            return;
+        };
+        if *fidx != field_idx {
+            return;
+        }
+        let cand = match &object.kind {
+            HirExprKind::Local(lid) => {
+                let base_name = &f.locals[lid.0].name;
+                HoverFactsTarget::LocalField {
+                    fn_id: f.id,
+                    local: *lid,
+                    field_idx,
+                    name: format!("{base_name}.{field_name}"),
+                    probe_span: expr.span,
+                }
+            }
+            HirExprKind::SelfRef => HoverFactsTarget::SelfField {
+                fn_id: f.id,
+                field_idx,
+                name: format!("self.{field_name}"),
+                probe_span: expr.span,
+            },
+            _ => return,
+        };
+        let len = expr.span.end - expr.span.start;
+        let replace = match &best {
+            None => true,
+            Some((prev, _)) => len <= prev.end - prev.start,
+        };
+        if replace {
+            best = Some((expr.span, cand));
+        }
+    });
+    best.map(|(_, t)| t)
+}
+
+fn compute_hover_facts(
+    target: &LoadedTarget,
+    hir: &HirModule,
+    fact_target: &HoverFactsTarget,
+) -> Vec<String> {
+    let (fn_id, probe_span) = fact_target_fn_and_span(fact_target);
+    let file_label = target.target_file_label.as_deref().unwrap_or("<hover>");
+    let lowered = proto_mir::lower_single_fn_with_probe(
+        file_label,
+        target.source_map.combined(),
+        hir,
+        fn_id,
+        probe_span,
+    );
+    let Some(hp) = lowered.hover_point else {
+        return Vec::new();
+    };
+    let Some((pk, name)) = place_key_for_fact_target(&lowered, fact_target) else {
+        return Vec::new();
+    };
+    let mir_fn = &lowered.module.functions[fn_id.0];
+    let Some(core) =
+        proto_prove::core_state_at_point(&lowered.module, mir_fn, hp.block, hp.stmt_idx)
+    else {
+        return Vec::new();
+    };
+    collect_hover_known_facts(&lowered.module, mir_fn, &core, &pk, name)
+}
+
+fn fact_target_fn_and_span(fact_target: &HoverFactsTarget) -> (FnId, Span) {
+    match fact_target {
+        HoverFactsTarget::Local {
+            fn_id, probe_span, ..
+        }
+        | HoverFactsTarget::SelfVal { fn_id, probe_span }
+        | HoverFactsTarget::LocalField {
+            fn_id, probe_span, ..
+        }
+        | HoverFactsTarget::SelfField {
+            fn_id, probe_span, ..
+        } => (*fn_id, *probe_span),
+    }
+}
+
+fn place_key_for_fact_target<'a>(
+    lowered: &proto_mir::SingleFnLower,
+    fact_target: &'a HoverFactsTarget,
+) -> Option<(PlaceKey, &'a str)> {
+    let make_base = |id: proto_mir::MirLocalId, by_ptr: bool| {
+        if by_ptr {
+            PlaceBaseKey::Deref(id.0)
+        } else {
+            PlaceBaseKey::Local(id.0)
+        }
+    };
+    match fact_target {
+        HoverFactsTarget::Local { local, name, .. } => {
+            let &(mir_id, by_ptr) = lowered.local_map.get(local)?;
+            Some((
+                PlaceKey {
+                    base: make_base(mir_id, by_ptr),
+                    fields: Vec::new(),
+                },
+                name.as_str(),
+            ))
+        }
+        HoverFactsTarget::SelfVal { .. } => {
+            let (mir_id, by_ptr) = lowered.self_local?;
+            Some((
+                PlaceKey {
+                    base: make_base(mir_id, by_ptr),
+                    fields: Vec::new(),
+                },
+                "self",
+            ))
+        }
+        HoverFactsTarget::LocalField {
+            local,
+            field_idx,
+            name,
+            ..
+        } => {
+            let &(mir_id, by_ptr) = lowered.local_map.get(local)?;
+            Some((
+                PlaceKey {
+                    base: make_base(mir_id, by_ptr),
+                    fields: vec![*field_idx],
+                },
+                name.as_str(),
+            ))
+        }
+        HoverFactsTarget::SelfField {
+            field_idx, name, ..
+        } => {
+            let (mir_id, by_ptr) = lowered.self_local?;
+            Some((
+                PlaceKey {
+                    base: make_base(mir_id, by_ptr),
+                    fields: vec![*field_idx],
+                },
+                name.as_str(),
+            ))
+        }
+    }
 }
 
 fn hover_innermost_expr(
@@ -788,14 +1374,17 @@ fn find_use_decl(target: &LoadedTarget, def_span: Span) -> Option<&UseDecl> {
     None
 }
 
-fn find_fn_decl<'a>(files: &[&'a SourceFile], name_span: Span) -> Option<&'a FnDecl> {
+fn find_fn_decl<'a>(
+    files: &[&'a SourceFile],
+    name_span: Span,
+) -> Option<(&'a SourceFile, &'a FnDecl)> {
     for file in files {
         for item in &file.items {
             match item {
-                Item::Fn(d) if d.name.span == name_span => return Some(d),
+                Item::Fn(d) if d.name.span == name_span => return Some((file, d)),
                 Item::Impl(imp) => {
                     if let Some(m) = imp.methods.iter().find(|m| m.name.span == name_span) {
-                        return Some(m);
+                        return Some((file, m));
                     }
                 }
                 _ => {}
@@ -805,14 +1394,17 @@ fn find_fn_decl<'a>(files: &[&'a SourceFile], name_span: Span) -> Option<&'a FnD
     None
 }
 
-fn find_fn_decl_by_span<'a>(files: &[&'a SourceFile], decl_span: Span) -> Option<&'a FnDecl> {
+fn find_fn_decl_by_span<'a>(
+    files: &[&'a SourceFile],
+    decl_span: Span,
+) -> Option<(&'a SourceFile, &'a FnDecl)> {
     for file in files {
         for item in &file.items {
             match item {
-                Item::Fn(d) if d.span == decl_span => return Some(d),
+                Item::Fn(d) if d.span == decl_span => return Some((file, d)),
                 Item::Impl(imp) => {
                     if let Some(m) = imp.methods.iter().find(|m| m.span == decl_span) {
-                        return Some(m);
+                        return Some((file, m));
                     }
                 }
                 _ => {}
@@ -822,52 +1414,64 @@ fn find_fn_decl_by_span<'a>(files: &[&'a SourceFile], decl_span: Span) -> Option
     None
 }
 
-fn find_struct_decl<'a>(files: &[&'a SourceFile], name_span: Span) -> Option<&'a StructDecl> {
+fn find_struct_decl<'a>(
+    files: &[&'a SourceFile],
+    name_span: Span,
+) -> Option<(&'a SourceFile, &'a StructDecl)> {
     for file in files {
         for item in &file.items {
             if let Item::Struct(d) = item
                 && d.name.span == name_span
             {
-                return Some(d);
+                return Some((file, d));
             }
         }
     }
     None
 }
 
-fn find_enum_decl<'a>(files: &[&'a SourceFile], name_span: Span) -> Option<&'a EnumDecl> {
+fn find_enum_decl<'a>(
+    files: &[&'a SourceFile],
+    name_span: Span,
+) -> Option<(&'a SourceFile, &'a EnumDecl)> {
     for file in files {
         for item in &file.items {
             if let Item::Enum(d) = item
                 && d.name.span == name_span
             {
-                return Some(d);
+                return Some((file, d));
             }
         }
     }
     None
 }
 
-fn find_const_decl<'a>(files: &[&'a SourceFile], name_span: Span) -> Option<&'a ConstDecl> {
+fn find_const_decl<'a>(
+    files: &[&'a SourceFile],
+    name_span: Span,
+) -> Option<(&'a SourceFile, &'a ConstDecl)> {
     for file in files {
         for item in &file.items {
             if let Item::Const(d) = item
                 && d.name.span == name_span
             {
-                return Some(d);
+                return Some((file, d));
             }
         }
     }
     None
 }
 
-fn find_global_decl<'a>(files: &[&'a SourceFile], name_span: Span) -> Option<&'a GlobalDecl> {
+fn find_global_decl<'a>(
+    files: &[&'a SourceFile],
+    name_span: Span,
+) -> Option<(&'a SourceFile, &'a GlobalDecl)> {
     for file in files {
         for item in &file.items {
             if let Item::Global(d) = item
                 && d.name.span == name_span
             {
-                return Some(d);
+                return Some((file, d));
             }
         }
     }
@@ -878,13 +1482,13 @@ fn find_type_decl<'a>(
     target: &'a LoadedTarget,
     std_ast: Option<&'a (StdPkg, SourceFile)>,
     name_span: Span,
-) -> Option<(&'a TypeDecl, Option<String>)> {
+) -> Option<(&'a SourceFile, &'a TypeDecl, Option<String>)> {
     if let Some((pkg, file)) = std_ast {
         for item in &file.items {
             if let Item::Type(d) = item
                 && d.name.span == name_span
             {
-                return Some((d, Some(pkg.c_prefix().to_string())));
+                return Some((file, d, Some(pkg.c_prefix().to_string())));
             }
         }
         return None;
@@ -896,7 +1500,7 @@ fn find_type_decl<'a>(
                 if let Item::Type(d) = item
                     && d.name.span == name_span
                 {
-                    return Some((d, prefix));
+                    return Some((file, d, prefix));
                 }
             }
         }
@@ -904,7 +1508,14 @@ fn find_type_decl<'a>(
     None
 }
 
-fn format_fn_decl_sig(decl: &FnDecl, combined: &str) -> String {
+fn format_fn_decl_sig(
+    tctx: &HoverTypeCtx<'_>,
+    decl: &FnDecl,
+    owner_name: Option<&str>,
+    decl_pkg: Option<&str>,
+    decl_file: &SourceFile,
+) -> String {
+    let decl_uses = collect_decl_uses(tctx.target, decl_file, decl_pkg);
     let mut parts = Vec::new();
     if let Some(recv) = decl.receiver {
         parts.push(match recv.mode {
@@ -915,14 +1526,18 @@ fn format_fn_decl_sig(decl: &FnDecl, combined: &str) -> String {
     }
     for p in &decl.params {
         let mode = param_mode_prefix(p.mode, p.mutable);
-        let ty_src = collapse_ws(slice_span(combined, p.ty.span));
+        let ty_src = tctx.format_type_expr(&p.ty, decl_pkg, &decl_uses);
         parts.push(format!("{mode}{}: {ty_src}", p.name.name));
     }
+    let fn_name = match owner_name {
+        Some(owner) => format!("{owner}.{}", decl.name.name),
+        None => decl.name.name.clone(),
+    };
     if let Some(ret) = &decl.return_type {
-        let ret_src = collapse_ws(slice_span(combined, ret.span));
-        format!("fn {}({}) -> {ret_src}", decl.name.name, parts.join(", "))
+        let ret_src = tctx.format_type_expr(ret, decl_pkg, &decl_uses);
+        format!("fn {fn_name}({}) -> {ret_src}", parts.join(", "))
     } else {
-        format!("fn {}({})", decl.name.name, parts.join(", "))
+        format!("fn {fn_name}({})", parts.join(", "))
     }
 }
 

@@ -863,16 +863,14 @@ fn r8_report_non_equality_diffs_do_not_restate_equalities() {
     );
     let eq_stdout = String::from_utf8_lossy(&eq_out.stdout);
     assert!(
-        eq_stdout
-            .contains("known    i <= c.len (line 5), i >= 0 (line 5), c.len == a.len (line 3)")
+        eq_stdout.contains("known    i in 0..=c.len (line 5), c.len == a.len (line 3)")
             && !eq_stdout.contains("i <= a.len")
             && !eq_stdout.contains("i <= b.len"),
         "chained view non-equality diff should not restate `i <= a.len` or `i <= b.len`:\n{eq_stdout}"
     );
     assert!(
-        eq_stdout.contains(
-            "known    i <= xs.len (line 12), i >= 0 (line 12), xs.len == ys.len (line 11)"
-        ) && !eq_stdout.contains("i <= ys.len"),
+        eq_stdout.contains("known    i in 0..=xs.len (line 12), xs.len == ys.len (line 11)")
+            && !eq_stdout.contains("i <= ys.len"),
         "asserted equality should not restate `i <= ys.len`:\n{eq_stdout}"
     );
 }

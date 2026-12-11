@@ -16,6 +16,7 @@ use proto_mir::{MirLocalId, MirModule};
 use proto_prove::{CheckReportEntry, ProofCounts, ProofSummary};
 use proto_syntax::SyntaxError;
 
+pub(crate) use self::render_check::collect_hover_known_facts;
 use self::render_check::{ReportCtx, build_unproved_report, collect_temp_len_names, describe_fact};
 
 /// A single known fact formatted with its 1-based source line (if any).

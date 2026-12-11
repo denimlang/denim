@@ -17,6 +17,7 @@ pub(crate) enum ProfileStage {
     Lower,
     Clang,
     Report,
+    Hover,
 }
 
 impl ProfileStage {
@@ -29,6 +30,7 @@ impl ProfileStage {
             Self::Lower => "lower",
             Self::Clang => "clang",
             Self::Report => "report",
+            Self::Hover => "hover",
         }
     }
 }

@@ -2393,7 +2393,7 @@ fn check_json_hover_covers_all_kinds_packages_docs_and_nulls() {
         &hover(38, "range"),
         "std method with rules",
         &[
-            "\"code\": \"fn range(mut self, lo: int, hi: int > lo) -> int in lo..hi\"",
+            "\"code\": \"fn Pcg64.range(mut self, lo: int, hi: int > lo) -> int in lo..hi\"",
             "\"package\": \"std.rand\"",
             "\"facts\": []",
         ],
@@ -2403,7 +2403,7 @@ fn check_json_hover_covers_all_kinds_packages_docs_and_nulls() {
         &hover(40, "left"),
         "own method with doc",
         &[
-            "\"code\": \"fn left(mut self, extra: int >= 0) -> int >= 0\"",
+            "\"code\": \"fn LocalBuf.left(mut self, extra: int >= 0) -> int >= 0\"",
             "\"doc\": \"Return remaining unread bytes.\"",
         ],
         &["\"package\":"],
@@ -2422,8 +2422,8 @@ fn check_json_hover_covers_all_kinds_packages_docs_and_nulls() {
     );
     assert_hover_contains(
         &hover(29, "s.close"),
-        "own param",
-        &["\"code\": \"own s: Stream\""],
+        "own param with std.io alias",
+        &["\"code\": \"own s: io.Stream\""],
         &["\"package\":"],
     );
     assert_hover_contains(
@@ -2448,6 +2448,159 @@ fn check_json_hover_covers_all_kinds_packages_docs_and_nulls() {
         &[],
     );
     assert_hover_types_and_exprs(&app_dir);
+}
+
+#[test]
+fn check_json_hover_qualifies_std_types_and_method_owners() {
+    let dir = temp_dir("hover_std_qual");
+    let src = "\
+use std.io
+
+fn main() {
+    stream := io.stdout()
+    _ := stream.write_all(\"hi\")
+    r := io.reader(own io.stdin(), 16)
+    _ := r
+}
+";
+    let hover = |line: usize, needle: &str| {
+        let (l, c) = find_pos(src, line, needle);
+        query_hover(dir.path(), "main.pk", src, l, c)
+    };
+    assert_hover_contains(
+        &hover(5, "write_all"),
+        "std method with owner and qualified error type",
+        &[
+            "\"code\": \"fn Stream.write_all(self, data: []u8) -> Result[void, io.Error]\"",
+            "\"package\": \"std.io\"",
+        ],
+        &[],
+    );
+    assert_hover_contains(
+        &hover(4, "stream :="),
+        "local with std.io.Stream type",
+        &["\"code\": \"stream: io.Stream\""],
+        &["\"package\":"],
+    );
+    assert_hover_contains(
+        &hover(6, "r :="),
+        "local with std.io.Reader type",
+        &["\"code\": \"r: io.Reader\""],
+        &["\"package\":"],
+    );
+    assert_hover_contains(
+        &hover(6, "reader("),
+        "std free function with qualified param and return types",
+        &[
+            "\"code\": \"fn reader(own stream: io.Stream, cap: int) -> io.Reader\"",
+            "\"package\": \"std.io\"",
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn check_json_hover_prover_facts_and_profile_row() {
+    let dir = temp_dir("hover_facts");
+    let src = "\
+struct Buf {
+    filled: int >= 0
+    pos: int in 0..=filled
+}
+
+fn demo(items: []int, x: int, unconstrained: int, b: Buf) -> int {
+    mut acc := 0
+    for i in 0..items.len {
+        acc = items[i]
+    }
+    a := x
+    mut v := 1
+    _ := v
+    v = 10
+    _ := v
+    _ := a
+    _ := unconstrained
+    _ := b.pos
+    return acc
+}
+
+fn main() {}
+";
+    let hover = |line: usize, needle: &str| {
+        let (l, c) = find_pos(src, line, needle);
+        query_hover(dir.path(), "facts.pk", src, l, c)
+    };
+
+    // 1. Loop index combines `i >= 0` and `i < items.len` into `i in 0..items.len`.
+    assert_hover_contains(
+        &hover(9, "i]"),
+        "loop index facts",
+        &["\"code\": \"i: int\"", "\"facts\": [\"i in 0..items.len\"]"],
+        &[],
+    );
+    // 2. Equality fact (`a == x`).
+    assert_hover_contains(
+        &hover(16, "a"),
+        "equality fact",
+        &["\"code\": \"a: int\"", "\"facts\": [\"a == x\"]"],
+        &[],
+    );
+    // 3. Reassigned local shows only facts at the hovered point (never stale pre-assignment facts).
+    assert_hover_contains(
+        &hover(13, "v"),
+        "before reassignment",
+        &["\"code\": \"mut v: int\"", "\"facts\": [\"v == 1\"]"],
+        &["v == 10"],
+    );
+    assert_hover_contains(
+        &hover(15, "v"),
+        "after reassignment",
+        &["\"code\": \"mut v: int\"", "\"facts\": [\"v == 10\"]"],
+        &["v == 1\""],
+    );
+    // 4. Local with no prover facts shows an empty facts array.
+    assert_hover_contains(
+        &hover(17, "unconstrained"),
+        "no facts",
+        &["\"code\": \"unconstrained: int\"", "\"facts\": []"],
+        &[],
+    );
+    // 5. `local.field` combines `b.pos >= 0` and `b.pos <= b.filled` into `b.pos in 0..=b.filled`.
+    assert_hover_contains(
+        &hover(18, "pos"),
+        "local.field facts",
+        &[
+            "\"code\": \"Buf.pos: int in 0..=filled\"",
+            "\"facts\": [\"b.pos in 0..=b.filled\"]",
+        ],
+        &[],
+    );
+    // 6. `--profile` prints a `hover` row to stderr while keeping stdout valid JSON.
+    let (pl, pc) = find_pos(src, 9, "i]");
+    let prof = run_proto_with_stdin(
+        dir.path(),
+        &[
+            "check",
+            "--json",
+            "--profile",
+            "--hover",
+            &format!("{pl}:{pc}"),
+            "--stdin",
+            "facts.pk",
+        ],
+        src,
+    );
+    assert!(prof.status.success());
+    let stdout = String::from_utf8_lossy(&prof.stdout);
+    let stderr = String::from_utf8_lossy(&prof.stderr);
+    assert!(
+        stdout.contains("\"i in 0..items.len\""),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stderr.contains("hover"),
+        "missing `hover` row in profile:\n{stderr}"
+    );
 }
 
 #[cfg(unix)]

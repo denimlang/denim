@@ -768,10 +768,12 @@ fn run_check_hover(parsed: &CheckArgs<'_>, line: usize, col: usize) -> ExitCode 
     } else {
         None
     };
+    let mut stages = verbose::StageLog::new(parsed.verbose, parsed.profile);
     print!(
         "{}",
-        hover::run_hover_json(&path, stdin_src, parsed.short_mode, line, col)
+        hover::run_hover_json(&path, stdin_src, parsed.short_mode, line, col, &mut stages,)
     );
+    stages.print_only();
     ExitCode::SUCCESS
 }
 

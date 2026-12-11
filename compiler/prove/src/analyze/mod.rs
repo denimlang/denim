@@ -45,6 +45,35 @@ struct BlockLiveness {
     bools_in: Vec<HashSet<MirLocalId>>,
 }
 
+/// Runs Layer 1 abstract interpretation on `func` and replays `bb` up to `stmt_idx`,
+/// returning the prover's `CoreState` at that exact program point (used only by `--hover`).
+pub fn core_state_at_point(
+    module: &MirModule,
+    func: &MirFn,
+    bb: BlockId,
+    stmt_idx: usize,
+) -> Option<crate::domain::CoreState> {
+    if func.blocks.is_empty() || bb.0 >= func.blocks.len() {
+        return None;
+    }
+    let summaries = BTreeMap::new();
+    let (in_states, _) = analyze_fn(module, func, &summaries);
+    let mut state = in_states.get(bb.0)?.clone();
+    if matches!(state, AbsState::Bottom) {
+        return None;
+    }
+    let env = build_fn_env(module, func);
+    let stmts = &func.blocks[bb.0].stmts;
+    let limit = stmt_idx.min(stmts.len());
+    for stmt in &stmts[..limit] {
+        transfer_stmt(&mut state, stmt, &env, &summaries);
+    }
+    match state {
+        AbsState::Live { core, .. } => Some(core),
+        AbsState::Bottom => None,
+    }
+}
+
 /// Runs Layer 1 abstract interpretation on `func` using already-computed callee `summaries`,
 /// returning the post-fixpoint block entry states and the extracted `FnSummary` for `func`.
 pub fn analyze_fn(

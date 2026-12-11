@@ -18,11 +18,11 @@ mod switch;
 use std::collections::HashMap;
 
 use proto_sema::hir::{HirBlock, HirDistinct, HirFn, HirGlobal, HirModule, HirStmt, HirStmtKind};
-use proto_sema::{FnId, ParamMode, Type};
+use proto_sema::{FnId, LocalId, ParamMode, Span, Type};
 
 use crate::ir::{
-    MirConst, MirDistinct, MirEnum, MirEnumVariant, MirField, MirFn, MirFnParamType, MirGlobal,
-    MirModule, MirStruct, MirTest, MirType,
+    BlockId, MirConst, MirDistinct, MirEnum, MirEnumVariant, MirField, MirFn, MirFnParamType,
+    MirGlobal, MirLocalId, MirModule, MirStruct, MirTest, MirType,
 };
 
 use self::builder::{DeferScope, FnBuilder, LoopTargets, ScopeCleanup};
@@ -36,6 +36,130 @@ pub struct LowerOptions {
     pub check_termination: bool,
     /// Also emit termination checks on `std` loops (used when checking `std` itself under `unproved = "error"`).
     pub check_std_termination: bool,
+}
+
+/// Program point inside a MIR function where a hover target span was lowered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HoverProbeResult {
+    pub block: BlockId,
+    pub stmt_idx: usize,
+}
+
+/// Output of lowering a single HIR function with a hover probe (used only by `--hover`).
+pub struct SingleFnLower {
+    pub module: MirModule,
+    pub hover_point: Option<HoverProbeResult>,
+    pub local_map: HashMap<LocalId, (MirLocalId, bool)>,
+    pub self_local: Option<(MirLocalId, bool)>,
+}
+
+/// Lowers only `target_fn` (leaving empty stubs for other functions) while recording the
+/// exact `(block, stmt_idx)` where `hover_probe` was lowered.
+#[must_use]
+pub fn lower_single_fn_with_probe(
+    file_name: impl Into<String>,
+    source: &str,
+    hir: &HirModule,
+    target_fn: FnId,
+    hover_probe: Span,
+) -> SingleFnLower {
+    let line_index = LineIndex::new(source);
+    let file_name = file_name.into();
+    let structs = lower_structs(hir);
+    let enums = lower_enums(hir);
+    let distincts = lower_distincts(hir);
+    let consts: Vec<MirConst> = hir
+        .consts
+        .iter()
+        .map(|c| lower_const(c, &hir.consts, &hir.distincts))
+        .collect();
+    let (fn_sigs, entry_fn) = collect_fn_sigs(hir);
+
+    let base_fn_count = hir.functions.len();
+    let mut extra_fns: Vec<MirFn> = Vec::new();
+    let mut wrapper_map: HashMap<FnId, FnId> = HashMap::new();
+    let mut next_loan_id: u32 = 1;
+
+    let mut hover_point = None;
+    let mut local_map = HashMap::new();
+    let mut self_local = None;
+
+    let mut functions: Vec<MirFn> = hir
+        .functions
+        .iter()
+        .map(|f| {
+            if f.id == target_fn {
+                let mut builder = FnBuilder::new(
+                    f,
+                    hir,
+                    source,
+                    &structs,
+                    &enums,
+                    &line_index,
+                    &fn_sigs,
+                    base_fn_count,
+                    &mut extra_fns,
+                    &mut wrapper_map,
+                    &mut next_loan_id,
+                );
+                builder.hover_probe = Some(hover_probe);
+                let meta = builder.lower_fn_with_meta(f);
+                hover_point = meta.hover_point;
+                local_map = meta.local_map;
+                self_local = meta.self_local;
+                meta.func
+            } else {
+                stub_mir_fn(f, &hir.distincts, &line_index)
+            }
+        })
+        .collect();
+    functions.extend(extra_fns);
+
+    let module = MirModule {
+        file_name,
+        source_files: Vec::new(),
+        structs,
+        enums,
+        distincts,
+        consts,
+        globals: Vec::new(),
+        functions,
+        tests: Vec::new(),
+        entry_fn,
+        test_harness: false,
+    };
+    SingleFnLower {
+        module,
+        hover_point,
+        local_map,
+        self_local,
+    }
+}
+
+fn stub_mir_fn(f: &HirFn, distincts: &[HirDistinct], line_index: &LineIndex) -> MirFn {
+    MirFn {
+        id: f.id,
+        vis_pub: f.vis == proto_sema::Visibility::Pub,
+        pkg: f.pkg.clone(),
+        name: f.name.clone(),
+        owner: f.owner,
+        params: Vec::new(),
+        param_modes: Vec::new(),
+        return_type: lower_type(&f.return_type, distincts),
+        has_declared_return_rule: f.return_rule.is_some(),
+        is_std: f.pkg.as_deref().is_some_and(|p| p.starts_with("std_")),
+        is_test: false,
+        locals: Vec::new(),
+        blocks: Vec::new(),
+        is_closure: false,
+        is_own_closure: false,
+        closure_captures: Vec::new(),
+        is_global_init: false,
+        test_assert_regions: Vec::new(),
+        entry_assume_regions: Vec::new(),
+        span: f.span,
+        decl_line: line_index.line_of(f.span.start),
+    }
 }
 
 /// Lowers a type-checked `HirModule` into `MirModule` with default options.
