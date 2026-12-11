@@ -4,7 +4,7 @@ pub struct Disk {
 
 impl Disk {
     pub fn new() -> Disk {
-        return Disk{handle: 0}
+        return Disk{handle: __rt_sim_disk_new()}
     }
 
     pub fn add(mut self, path: string, content: string) {

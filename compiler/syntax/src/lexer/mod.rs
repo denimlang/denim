@@ -303,12 +303,16 @@ impl<'a> Lexer<'a> {
             b',' => self.push(TokenKind::Comma, start),
             b'~' => self.push(TokenKind::Tilde, start),
             b':' => {
-                let kind = if self.eat_byte(b'=') {
-                    TokenKind::ColonEq
+                if self.delims.last() == Some(&Delim::Interp) {
+                    self.lex_fmt_spec(start);
                 } else {
-                    TokenKind::Colon
-                };
-                self.push(kind, start);
+                    let kind = if self.eat_byte(b'=') {
+                        TokenKind::ColonEq
+                    } else {
+                        TokenKind::Colon
+                    };
+                    self.push(kind, start);
+                }
             }
             b'.' => {
                 let kind = if self.eat_byte(b'.') {
@@ -424,6 +428,18 @@ impl<'a> Lexer<'a> {
         self.at_line_start = false;
         self.tokens
             .push(Token::new(kind, Span::new(start, self.pos)));
+    }
+
+    fn lex_fmt_spec(&mut self, start: usize) {
+        let spec_start = self.pos;
+        while let Some(b) = self.peek() {
+            if matches!(b, b'}' | b'"' | b'\n' | b'\r') {
+                break;
+            }
+            self.pos += 1;
+        }
+        let raw = self.source[spec_start..self.pos].to_string();
+        self.push(TokenKind::FmtSpec(raw), start);
     }
 
     fn lex_ident_or_keyword(&mut self) {

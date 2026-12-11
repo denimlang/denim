@@ -185,6 +185,12 @@ fn refine_int_cmp(
             {
                 ok &= next.add_eq_offset(sa.clone(), sb.clone(), 0, env);
             }
+            if ok {
+                ok &= refine_le(&mut next, &a, &b, 0, env);
+            }
+            if ok {
+                ok &= refine_le(&mut next, &b, &a, 0, env);
+            }
             ok
         }
         BinaryOp::NotEq => {
@@ -296,6 +302,8 @@ pub(super) fn resolve_non_temp_alias(
     if !is_temp {
         return sym.clone();
     }
+    let mut best: Option<&crate::domain::Sym> = None;
+    let mut best_depth = usize::MAX;
     for ((u, v), &d) in &core.diffs {
         if d == 0
             && u == sym
@@ -304,10 +312,20 @@ pub(super) fn resolve_non_temp_alias(
                 .is_some_and(|lid| env.func.locals[lid.0].is_temp)
             && core.diffs.get(&(v.clone(), u.clone())) == Some(&0)
         {
-            return v.clone();
+            let depth = match v {
+                crate::domain::Sym::Place(pk) | crate::domain::Sym::Len(pk) => pk.fields.len(),
+                _ => usize::MAX,
+            };
+            if depth < best_depth {
+                best = Some(v);
+                best_depth = depth;
+                if depth == 0 {
+                    break;
+                }
+            }
         }
     }
-    sym.clone()
+    best.cloned().unwrap_or_else(|| sym.clone())
 }
 
 pub(super) fn transfer_terminator(

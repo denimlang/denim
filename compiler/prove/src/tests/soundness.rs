@@ -482,3 +482,131 @@ fn embedded_nul_string_len_sound(b: int) -> int {
         checks_in_fn(&summary, "embedded_nul_string_len_sound")
     );
 }
+
+#[test]
+fn clean_loop_termination_certifies_without_rejections() {
+    let src = r#"
+fn is_sep(b: u8) -> bool {
+    return b == 47
+}
+
+fn clean_loop(b: []u8) -> int {
+    mut count := 0
+    mut i := 0
+    for i < b.len {
+        for i < b.len && is_sep(b[i]) {
+            i += 1
+        }
+        if i >= b.len {
+            break
+        }
+        start := i
+        for i < b.len && !is_sep(b[i]) {
+            i += 1
+        }
+        end := i
+        seg_len := end - start
+        if seg_len == 1 && b[start] == 46 {
+            continue
+        }
+        if seg_len == 2 && b[start] == 46 && b[start + 1] == 46 {
+            continue
+        }
+        count += 1
+    }
+    return count
+}
+"#;
+    let checked = proto_sema::check(src);
+    assert!(checked.errors.is_empty(), "sema: {:?}", checked.errors);
+    let mut mir = proto_mir::lower_with_options(
+        "clean_repro.pk",
+        src,
+        &checked.module,
+        proto_mir::LowerOptions {
+            check_termination: true,
+            check_std_termination: false,
+        },
+    );
+    let (_, cert) = crate::prove_module_with_cert(&mut mir);
+    let report = proto_certify::certify_module(&mut mir, &cert);
+    assert_eq!(
+        report.rejected_checks, 0,
+        "prover must not produce uncertified checks: {:?}",
+        report.rejections
+    );
+}
+
+#[test]
+fn split_list_rem_guard_certifies_without_rejections() {
+    let src = r#"
+struct Sp {
+    rest: string
+    sep: string
+}
+
+pub fn find_pos(s: string, sub: string) -> Option[int in 0..=s.len - sub.len] {
+    if sub.len == 0 {
+        return Some(0)
+    }
+    if sub.len > s.len {
+        return None
+    }
+    sb := []u8(s)
+    nb := []u8(sub)
+    limit := s.len - sub.len
+    mut i := 0
+    for i <= limit {
+        if sb[i..i + nb.len] == nb {
+            return Some(i)
+        }
+        i += 1
+    }
+    return None
+}
+
+fn sp_list(sp: Sp) -> [..]string {
+    mut out := [..]string{}
+    s := sp.rest[..]
+    if sp.sep.len == 0 {
+        return out
+    }
+    sep := sp.sep[..]
+    mut pos := 0
+    for pos < s.len {
+        switch find_pos(s[pos..s.len], sep) {
+            case Some(i):
+                rem := s.len - pos
+                if sep.len <= rem && i <= rem - sep.len {
+                    out.push(s[pos..pos + i])
+                    pos += i + sep.len
+                } else {
+                    break
+                }
+            case None:
+                break
+        }
+    }
+    out.push(s[pos..s.len])
+    return out
+}
+"#;
+    let checked = proto_sema::check(src);
+    assert!(checked.errors.is_empty(), "sema: {:?}", checked.errors);
+    let mut mir = proto_mir::lower_with_options(
+        "split_repro.pk",
+        src,
+        &checked.module,
+        proto_mir::LowerOptions {
+            check_termination: true,
+            check_std_termination: false,
+        },
+    );
+    let (_, cert) = crate::prove_module_with_cert(&mut mir);
+    let report = proto_certify::certify_module(&mut mir, &cert);
+    assert_eq!(
+        report.rejected_checks, 0,
+        "prover must not produce uncertified checks: {:?}",
+        report.rejections
+    );
+}

@@ -64,6 +64,8 @@ pub enum TokenKind {
     InterpMid(String),
     /// Closing segment of an interpolated string, from `}` up to `"`.
     InterpEnd(String),
+    /// Format spec `:spec` directly inside `{expr:spec}` (stores text after `:`).
+    FmtSpec(String),
 
     // Arithmetic operators
     Plus,

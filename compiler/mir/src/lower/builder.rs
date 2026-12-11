@@ -115,6 +115,7 @@ pub(super) struct FnBuilder<'a, 'b> {
     pub(super) in_contract_emit: bool,
     pub(super) term_arm_span: Option<Span>,
     pub(super) check_termination: bool,
+    pub(super) check_std_termination: bool,
     pub(super) is_std: bool,
     /// Locally mutated struct roots `(root_local, field_prefix) -> dirty fields`.
     pub(super) dirty_structs: HashMap<(MirLocalId, Vec<usize>), DirtyFields>,
@@ -180,6 +181,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             in_contract_emit: false,
             term_arm_span: None,
             check_termination: false,
+            check_std_termination: false,
             is_std: hir_fn.pkg.as_deref().is_some_and(|p| p.starts_with("std_")),
             dirty_structs: HashMap::new(),
             mut_exit_roots: HashSet::new(),
@@ -210,6 +212,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 TypeOwner::BuiltinBytes => MirType::View {
                     elem: Box::new(MirType::Int(IntKind::U8)),
                 },
+                TypeOwner::BuiltinInt(k) => MirType::Int(k),
             };
             let param_ty = if recv.mutable {
                 MirType::Ptr(Box::new(owner_ty.clone()))

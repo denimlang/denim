@@ -64,6 +64,7 @@ fn main() -> Result[void, io.Error] {
             oom_error: false,
             is_test_build: false,
             std_offsets: vec![(crate::StdPkg::Io, io_offset)],
+            std_sources: Vec::new(),
         },
     );
     assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
@@ -79,30 +80,30 @@ fn main() -> Result[void, io.Error] {
         .iter()
         .find(|f| f.pkg.as_deref() == Some("std_io") && f.name.ends_with("read"))
         .expect("Stream.read lowered in HIR");
-    let assert_stmt = read_fn
+    let if_stmt = read_fn
         .body
         .stmts
         .iter()
-        .find(|s| matches!(s.kind, crate::hir::HirStmtKind::Assert { .. }))
-        .expect("assert in Stream.read");
+        .find(|s| matches!(s.kind, crate::hir::HirStmtKind::If { .. }))
+        .expect("range check in Stream.read");
     assert!(
-        assert_stmt.span.start >= io_offset,
+        if_stmt.span.start >= io_offset,
         "std span {:?} must start at or after io_offset {io_offset}",
-        assert_stmt.span
+        if_stmt.span
     );
 
-    let diag = proto_syntax::SyntaxError::new("std diagnostic", assert_stmt.span);
+    let diag = proto_syntax::SyntaxError::new("std diagnostic", if_stmt.span);
     let rendered = sm.render_errors(std::slice::from_ref(&diag), false);
     assert!(
-        rendered.contains("std/io/io.pk:20:9:")
-            && rendered.contains("assert(n >= 0 && n <= len)")
+        rendered.contains("std/io/io.pk:43:9:")
+            && rendered.contains("if n < 0 || n > len || n > buf.len {")
             && !rendered.contains("echo.pk"),
         "expected std file name and source line:\n{rendered}"
     );
     let rendered_override =
         sm.render_errors_with_override(std::slice::from_ref(&diag), Some("echo.pk"), false);
     assert!(
-        rendered_override.contains("std/io/io.pk:20:9:") && !rendered_override.contains("echo.pk"),
+        rendered_override.contains("std/io/io.pk:43:9:") && !rendered_override.contains("echo.pk"),
         "first-entry override must not relabel std files:\n{rendered_override}"
     );
 }
@@ -841,4 +842,90 @@ fn main() {
             && err_fake.contains("`std.sim`"),
         "unexpected error:\n{err_fake}"
     );
+}
+
+#[test]
+fn format_spec_type_checks_and_alloc_none() {
+    let err_zero_str =
+        check_single_error("fn main() {\n    name := \"hi\"\n    print(\"{name:04}\")\n}\n");
+    assert!(
+        err_zero_str.contains("zero padding needs a number")
+            && err_zero_str.contains("fix │ print(\"{name:4}\")"),
+        "{err_zero_str}"
+    );
+
+    let err_zero_bool =
+        check_single_error("fn main() {\n    flag := true\n    print(\"{flag:04}\")\n}\n");
+    assert!(
+        err_zero_bool.contains("zero padding needs a number")
+            && err_zero_bool.contains("fix │ print(\"{flag:4}\")"),
+        "{err_zero_bool}"
+    );
+
+    let err_prec_str =
+        check_single_error("fn main() {\n    s := \"hello\"\n    print(\"{s:.3}\")\n}\n");
+    assert!(
+        err_prec_str.contains("precision needs a float")
+            && err_prec_str.contains("fix │ print(\"{s[..3]}\")"),
+        "{err_prec_str}"
+    );
+
+    let err_prec_int = check_single_error("fn main() {\n    n := 42\n    print(\"{n:.3}\")\n}\n");
+    assert!(
+        err_prec_int.contains("precision needs a float")
+            && err_prec_int.contains("fix │ print(\"{n}\")"),
+        "{err_prec_int}"
+    );
+
+    let err_prec_int_width =
+        check_single_error("fn main() {\n    n := 42\n    print(\"{n:7.3}\")\n}\n");
+    assert!(
+        err_prec_int_width.contains("precision needs a float")
+            && err_prec_int_width.contains("fix │ print(\"{n:7}\")"),
+        "{err_prec_int_width}"
+    );
+
+    let err_radix_str =
+        check_single_error("fn main() {\n    s := \"hi\"\n    print(\"{s:x}\")\n}\n");
+    assert!(
+        err_radix_str.contains("`x` formatting needs an integer")
+            && err_radix_str.contains("fix │ print(\"{s}\")"),
+        "{err_radix_str}"
+    );
+
+    let err_radix_bool =
+        check_single_error("fn main() {\n    flag := true\n    print(\"{flag:8b}\")\n}\n");
+    assert!(
+        err_radix_bool.contains("`b` formatting needs an integer")
+            && err_radix_bool.contains("fix │ print(\"{flag:8}\")"),
+        "{err_radix_bool}"
+    );
+
+    // `print` with a format spec is allowed inside `with Alloc = mem.none`.
+    let _ = check_ok(
+        "\
+use std.mem
+fn main() {
+    n := 42
+    with Alloc = mem.none {
+        print(\"{n:7}\")
+    }
+}
+",
+    );
+
+    // Building an interpolated string with a spec still requires allocation.
+    let err_alloc = check_single_error(
+        "\
+use std.mem
+fn main() {
+    n := 42
+    with Alloc = mem.none {
+        s := \"{n:7}\"
+        _ := s
+    }
+}
+",
+    );
+    assert!(err_alloc.contains("mem.none"), "{err_alloc}");
 }

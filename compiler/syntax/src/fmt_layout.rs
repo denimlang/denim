@@ -273,21 +273,22 @@ fn needs_space_between(
     next: Option<&Token>,
     info: &BraceInfo,
 ) -> bool {
-    // Debug interpolation `{expr=}` keeps `=` attached to expr and closing `}`.
+    // Debug interpolation `{expr=}` keeps `=` attached to expr and closing `}` / spec.
     if cur.kind == TokenKind::Eq
         && matches!(
             next.map(|t| &t.kind),
-            Some(TokenKind::InterpMid(_) | TokenKind::InterpEnd(_))
+            Some(TokenKind::InterpMid(_) | TokenKind::InterpEnd(_) | TokenKind::FmtSpec(_))
         )
     {
         return false;
     }
-    if matches!(cur.kind, TokenKind::InterpMid(_) | TokenKind::InterpEnd(_))
-        || matches!(
-            prev.kind,
-            TokenKind::InterpStart(_) | TokenKind::InterpMid(_)
-        )
-    {
+    if matches!(
+        cur.kind,
+        TokenKind::InterpMid(_) | TokenKind::InterpEnd(_) | TokenKind::FmtSpec(_)
+    ) || matches!(
+        prev.kind,
+        TokenKind::InterpStart(_) | TokenKind::InterpMid(_) | TokenKind::FmtSpec(_)
+    ) {
         return false;
     }
     if cur.kind == TokenKind::LBrace {
@@ -538,7 +539,9 @@ fn collect_expr_braces(source: &str, expr: &Expr, info: &mut BraceInfo) {
         | ExprKind::SelfExpr => {}
         ExprKind::StringInterp(parts) => {
             for part in parts {
-                if let StringPart::Expr(e) | StringPart::DebugExpr { expr: e, .. } = part {
+                if let StringPart::Expr { expr: e, .. } | StringPart::DebugExpr { expr: e, .. } =
+                    part
+                {
                     collect_expr_braces(source, e, info);
                 }
             }

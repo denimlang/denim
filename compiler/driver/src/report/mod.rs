@@ -333,7 +333,8 @@ pub(crate) fn format_counts(counts: ProofCounts) -> String {
     )
 }
 
-pub(crate) fn print_short_report(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn format_short_report(
     display_name: &str,
     source_map: &proto_syntax::SourceMap,
     multi_file: bool,
@@ -341,11 +342,23 @@ pub(crate) fn print_short_report(
     counts: ProofCounts,
     unproved: &[(&CheckReportEntry, u32, u32)],
     hints: &[SyntaxError],
-) {
+    verbose: bool,
+) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
     let source = source_map.combined();
-    println!("{display_name}: {}", format_counts(counts));
+    let summary_line = format!("{display_name}: {}", format_counts(counts));
+    let _ = writeln!(
+        out,
+        "{}",
+        crate::verbose::format_closing_line_stdout(
+            &summary_line,
+            verbose,
+            crate::help::stdout_color()
+        )
+    );
     if unproved.is_empty() && hints.is_empty() {
-        return;
+        return out;
     }
     type LocatedCheck<'a> = (
         &'a CheckReportEntry,
@@ -371,9 +384,9 @@ pub(crate) fn print_short_report(
     }
     for (fn_name, items) in &groups {
         if fn_name.starts_with("the closure on line ") || fn_name.starts_with("global ") {
-            println!("\n  {fn_name}");
+            let _ = writeln!(out, "\n  {fn_name}");
         } else {
-            println!("\n  fn {fn_name}");
+            let _ = writeln!(out, "\n  fn {fn_name}");
         }
         let max_loc = items
             .iter()
@@ -389,9 +402,12 @@ pub(crate) fn print_short_report(
             let snip = check_snippet(source, entry, &fmt.fact_desc);
             let reason = fmt.reason.as_deref().unwrap_or("");
             if let Some(k) = keeps {
-                println!("    {loc:<max_loc$}  {snip:<max_snip$}   {reason} ({k})");
+                let _ = writeln!(
+                    out,
+                    "    {loc:<max_loc$}  {snip:<max_snip$}   {reason} ({k})"
+                );
             } else {
-                println!("    {loc:<max_loc$}  {snip:<max_snip$}   {reason}");
+                let _ = writeln!(out, "    {loc:<max_loc$}  {snip:<max_snip$}   {reason}");
             }
         }
     }
@@ -404,25 +420,39 @@ pub(crate) fn print_short_report(
         } else {
             display_name
         };
-        println!("\ndetails: proto report {detail_target}:{first_line}:{first_col}");
+        let _ = writeln!(
+            out,
+            "\ndetails: proto report {detail_target}:{first_line}:{first_col}"
+        );
     }
     if !hints.is_empty() {
-        println!("\n  hints");
-        let locs: Vec<String> = hints
-            .iter()
-            .map(|h| {
-                let (l, c) = super::source_map_line_col(source_map, h.span.start);
-                if multi_file {
-                    let file = &source_map.file_for_offset(h.span.start).name;
-                    format!("{file}:{l}:{c}")
-                } else {
-                    format!("{l}:{c}")
-                }
-            })
-            .collect();
-        let max_loc = locs.iter().map(String::len).max().unwrap_or(0);
-        for (h, loc) in hints.iter().zip(&locs) {
-            println!("    {loc:<max_loc$}  {}", h.message);
-        }
+        write_short_hints(&mut out, source_map, multi_file, hints);
+    }
+    out
+}
+
+fn write_short_hints(
+    out: &mut String,
+    source_map: &proto_syntax::SourceMap,
+    multi_file: bool,
+    hints: &[SyntaxError],
+) {
+    use std::fmt::Write as _;
+    let _ = writeln!(out, "\n  hints");
+    let locs: Vec<String> = hints
+        .iter()
+        .map(|h| {
+            let (l, c) = super::source_map_line_col(source_map, h.span.start);
+            if multi_file {
+                let file = &source_map.file_for_offset(h.span.start).name;
+                format!("{file}:{l}:{c}")
+            } else {
+                format!("{l}:{c}")
+            }
+        })
+        .collect();
+    let max_loc = locs.iter().map(String::len).max().unwrap_or(0);
+    for (h, loc) in hints.iter().zip(&locs) {
+        let _ = writeln!(out, "    {loc:<max_loc$}  {}", h.message);
     }
 }

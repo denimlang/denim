@@ -387,6 +387,15 @@ fn c_fn_name(mir: &MirModule, f: &MirFn) -> String {
         Some(TypeOwner::BuiltinBytes) => {
             format!("proto_fn_{pkg_pfx}5bytes_{}{}", f.name.len(), f.name)
         }
+        Some(TypeOwner::BuiltinInt(k)) => {
+            let tname = k.name();
+            format!(
+                "proto_fn_{pkg_pfx}{}{tname}_{}{}",
+                tname.len(),
+                f.name.len(),
+                f.name
+            )
+        }
         None => format!("proto_fn_{pkg_pfx}{}", f.name),
     }
 }

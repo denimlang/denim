@@ -1,0 +1,8 @@
+// reject: `main` cannot return `Result[string, _]`.
+// error-line: 5
+// error-contains: `main` cannot return `Result[string, _]`
+enum E { Fail }
+fn main() -> Result[string, _] {
+    if false { return Err(E.Fail) }
+    return Ok("hi")
+}

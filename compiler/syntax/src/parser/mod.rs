@@ -422,6 +422,7 @@ fn describe_token(kind: &TokenKind) -> Cow<'static, str> {
         TokenKind::CharLit(b) => Cow::Owned(format!("character literal ({b})")),
         TokenKind::StringLit(_) | TokenKind::InterpStart(_) => Cow::Borrowed("a string"),
         TokenKind::InterpMid(_) | TokenKind::InterpEnd(_) => Cow::Borrowed("`}`"),
+        TokenKind::FmtSpec(_) => Cow::Borrowed("a format spec"),
         TokenKind::Plus => Cow::Borrowed("`+`"),
         TokenKind::Minus => Cow::Borrowed("`-`"),
         TokenKind::Star => Cow::Borrowed("`*`"),

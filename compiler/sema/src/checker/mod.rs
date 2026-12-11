@@ -58,6 +58,7 @@ pub struct CheckResult {
     pub errors: Vec<SemaError>,
     pub hints: Vec<SemaError>,
     pub pkg_reports: HashMap<String, PackageReport>,
+    pub definitions: Vec<(Span, Span)>,
 }
 
 /// Parses and type-checks `source`, returning a typed HIR module and all errors in line order.
@@ -81,6 +82,7 @@ pub fn check(source: &str) -> CheckResult {
             errors,
             hints: Vec::new(),
             pkg_reports: HashMap::new(),
+            definitions: Vec::new(),
         };
     }
     check_ast(source, &parsed.file)
@@ -175,6 +177,7 @@ struct Checker<'a> {
     alloc_error_enum: Option<EnumId>,
     std_cache: HashMap<StdPkg, PkgExports>,
     std_offsets: HashMap<StdPkg, usize>,
+    std_sources: HashMap<StdPkg, Vec<(usize, String)>>,
     deferred_std_fns: Vec<crate::hir::HirFn>,
     compiled_pkg_exports: HashMap<String, PkgExports>,
     pkg_exports: HashMap<String, PkgExports>,
@@ -187,6 +190,7 @@ struct Checker<'a> {
     active_file_idx: usize,
     file_used_pkgs: Vec<HashSet<String>>,
     interp_part_spans: HashSet<Span>,
+    definitions: Vec<(Span, Span)>,
 }
 
 impl<'a> Checker<'a> {
@@ -215,6 +219,7 @@ impl<'a> Checker<'a> {
             alloc_error_enum: None,
             std_cache: HashMap::new(),
             std_offsets: HashMap::new(),
+            std_sources: HashMap::new(),
             deferred_std_fns: Vec::new(),
             compiled_pkg_exports: HashMap::new(),
             pkg_exports: HashMap::new(),
@@ -227,6 +232,46 @@ impl<'a> Checker<'a> {
             active_file_idx: 0,
             file_used_pkgs: Vec::new(),
             interp_part_spans: HashSet::new(),
+            definitions: Vec::new(),
+        }
+    }
+
+    pub(super) fn record_def(&mut self, use_span: Span, def_span: Span) {
+        if use_span.start < use_span.end && def_span.start < def_span.end {
+            self.definitions.push((use_span, def_span));
+        }
+    }
+
+    pub(super) fn record_decl_self_defs(&mut self) {
+        let mut spans = Vec::new();
+        for s in &self.struct_defs {
+            spans.push(s.span);
+            for f in &s.fields {
+                spans.push(f.span);
+            }
+        }
+        for e in &self.enum_defs {
+            if !e.is_error_set {
+                spans.push(e.span);
+                for v in &e.variants {
+                    spans.push(v.span);
+                }
+            }
+        }
+        for d in &self.distinct_defs {
+            spans.push(d.span);
+        }
+        for c in &self.const_infos {
+            spans.push(c.span);
+        }
+        for g in &self.global_infos {
+            spans.push(g.span);
+        }
+        for f in &self.fn_sigs {
+            spans.push(f.span);
+        }
+        for sp in spans {
+            self.record_def(sp, sp);
         }
     }
 
@@ -244,8 +289,16 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(super) fn mark_pkg_used_at(&mut self, name: &str, use_span: Span) {
+        self.mark_pkg_used(name);
+        if let Some(def_span) = self.pkg_exports.get(name).and_then(|e| e.use_span) {
+            self.record_def(use_span, def_span);
+        }
+    }
+
     fn ensure_alloc_error_enum(&mut self) -> EnumId {
         if let Some(eid) = self.alloc_error_enum {
+            self.enum_map.entry("AllocError".to_string()).or_insert(eid);
             return eid;
         }
         let id = EnumId(self.enum_defs.len());
@@ -309,6 +362,7 @@ impl<'a> Checker<'a> {
             TypeOwner::Distinct(did) => Type::Distinct(did),
             TypeOwner::BuiltinString => Type::String,
             TypeOwner::BuiltinBytes => Type::View(Box::new(Type::Int(IntKind::U8))),
+            TypeOwner::BuiltinInt(k) => Type::Int(k),
         }
     }
 }

@@ -62,14 +62,17 @@ impl<'a> Checker<'a> {
             if exports.is_error {
                 return Type::Error;
             }
-            self.mark_pkg_used(pkg);
+            self.mark_pkg_used_at(pkg, qt.pkg.span);
             if let Some(&sid) = exports.structs.get(name) {
+                self.record_def(qt.name.span, self.struct_defs[sid.0].span);
                 return Type::Struct(sid);
             }
             if let Some(&eid) = exports.enums.get(name) {
+                self.record_def(qt.name.span, self.enum_defs[eid.0].span);
                 return Type::Enum(eid);
             }
             if let Some(td) = exports.types.get(name) {
+                self.record_def(qt.name.span, td.span);
                 if let Some(did) = td.distinct_id {
                     return Type::Distinct(did);
                 }
@@ -164,18 +167,23 @@ impl<'a> Checker<'a> {
             "AllocError" => Type::Enum(self.ensure_alloc_error_enum()),
             other => {
                 if let Some(&sid) = self.struct_map.get(other) {
+                    let def_span = self.struct_defs[sid.0].span;
+                    self.record_def(ident.span, def_span);
                     Type::Struct(sid)
                 } else if let Some(&eid) = self.enum_map.get(other) {
+                    let def_span = self.enum_defs[eid.0].span;
+                    self.record_def(ident.span, def_span);
                     Type::Enum(eid)
-                } else if let Some(td) = self.type_map.get(other) {
+                } else if let Some(td) = self.type_map.get(other).cloned() {
+                    self.record_def(ident.span, td.span);
                     if let Some(did) = td.distinct_id {
                         Type::Distinct(did)
                     } else if td.base_ty.is_error() {
                         Type::Error
                     } else {
                         Type::Alias {
-                            name: td.display_name.clone(),
-                            target: Box::new(td.base_ty.clone()),
+                            name: td.display_name,
+                            target: Box::new(td.base_ty),
                         }
                     }
                 } else if other == "_" {

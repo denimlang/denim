@@ -505,6 +505,7 @@ impl<'a> Checker<'a> {
             TypeOwner::Distinct(did) => self.distinct_names[did.0].as_str(),
             TypeOwner::BuiltinString => "string",
             TypeOwner::BuiltinBytes => "[]u8",
+            TypeOwner::BuiltinInt(k) => k.name(),
         });
         match (pkg_name, owner_name) {
             (Some(p), Some(o)) => format!("{p}.{o}.{}", sig.name),

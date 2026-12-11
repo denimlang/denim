@@ -1,6 +1,7 @@
 //! Implementation of `proto test [path] [filter]`.
 
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -9,24 +10,72 @@ use proto_syntax::SyntaxError;
 use crate::help;
 use crate::lock;
 use crate::target::{LoadedTarget, find_current_package_root, load_target_for_tests};
+use crate::verbose::{self, StageLog};
 use crate::{
-    ProvedModule, compile_c_with_clang, create_temp_dir, has_help_flag, line_col_of, trap,
+    ProvedModule, compile_c_with_clang, has_help_flag, line_col_of, prepare_out_dir, trap,
 };
 
-/// `proto test [--short] [path] [filter]`: reads a file or package (defaulting to the
-/// nearest enclosing package) including `[test-deps]`, verifies `package.lock`, creates
-/// `package.lock` if missing, builds and runs matching `test` blocks in a temp directory,
+struct TestArgs {
+    target_arg: Option<String>,
+    filter: Option<String>,
+    short_mode: bool,
+    verbose: bool,
+    profile: bool,
+}
+
+struct TestBuildPaths {
+    c_path: PathBuf,
+    obj_path: PathBuf,
+    bin_path: PathBuf,
+}
+
+fn prepare_test_build_paths(path: &Path, target: &LoadedTarget) -> Result<TestBuildPaths, String> {
+    if let Some(ref root_dir) = target.root_dir {
+        let stem = target.display_name.as_str();
+        let out_dir = root_dir.join("out");
+        let build_dir = out_dir.join("build");
+        prepare_out_dir(&out_dir)
+            .map_err(|e| format!("cannot prepare `{}`: {e}", out_dir.display()))?;
+        fs::create_dir_all(&build_dir)
+            .map_err(|e| format!("cannot prepare `{}`: {e}", build_dir.display()))?;
+        let bin_name = if cfg!(windows) {
+            format!("{stem}-tests.exe")
+        } else {
+            format!("{stem}-tests")
+        };
+        return Ok(TestBuildPaths {
+            c_path: build_dir.join(format!("{stem}-tests.c")),
+            obj_path: build_dir.join(format!("{stem}-tests.o")),
+            bin_path: build_dir.join(bin_name),
+        });
+    }
+    let cache = crate::run_cache::RunCacheEntry::for_source(
+        path,
+        &format!("{}-tests", target.display_name),
+        &target.cache_fingerprint,
+    )
+    .map_err(|e| format!("cannot prepare build directory: {e}"))?;
+    Ok(TestBuildPaths {
+        c_path: cache.c_path(),
+        obj_path: cache.obj_path(),
+        bin_path: cache.bin_path,
+    })
+}
+
+/// `proto test [--short] [-v|--verbose] [path] [filter]`: reads a file or package (defaulting to
+/// the nearest enclosing package) including `[test-deps]`, verifies `package.lock`, creates
+/// `package.lock` if missing, builds and runs matching `test` blocks under `out/build/`,
 /// and refuses stale lockfiles, compile errors, or failing tests.
 pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     if has_help_flag(args) {
         help::print_command_help("test");
         return ExitCode::SUCCESS;
     }
-    let (target_arg, filter, short_mode) = match parse_test_args(args) {
+    let parsed = match parse_test_args(args) {
         Ok(v) => v,
         Err(code) => return code,
     };
-    let path = match target_arg {
+    let path = match parsed.target_arg {
         Some(p) => PathBuf::from(p),
         None => match find_current_package_root("test") {
             Ok(root) => root,
@@ -36,73 +85,96 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
             }
         },
     };
-    let target = match load_target_for_tests(&path, short_mode) {
+    let (loaded, read_dur) = verbose::measure(|| load_target_for_tests(&path, parsed.short_mode));
+    let target = match loaded {
         Ok(t) => t,
         Err(e) => {
             e.print("proto test");
             return ExitCode::from(1);
         }
     };
+    let mut stages = StageLog::new(parsed.verbose, parsed.profile);
+    stages.record_read(target.user_file_count, target.packages.len(), read_dur);
     if let Err(err) = lock::verify_existing_lockfile(&target) {
+        stages.print_only();
         eprint!("{}", err.render_text());
         return ExitCode::from(1);
     }
 
-    let (c_source, test_names, proved) = match compile_tests_to_c(&target, short_mode) {
-        Ok(v) => v,
-        Err(diag) => {
-            eprint!("{diag}");
-            return ExitCode::from(1);
-        }
-    };
+    let (c_source, test_names, proved, lower_dur) =
+        match compile_tests_to_c(&target, parsed.short_mode, &mut stages) {
+            Ok(v) => v,
+            Err(diag) => {
+                stages.print_only();
+                eprint!("{diag}");
+                return ExitCode::from(1);
+            }
+        };
 
     let selected: Vec<(usize, &str)> = test_names
         .iter()
         .enumerate()
-        .filter(|(_, name)| filter.as_deref().is_none_or(|f| name.contains(f)))
+        .filter(|(_, name)| parsed.filter.as_deref().is_none_or(|f| name.contains(f)))
         .map(|(i, n)| (i, n.as_str()))
         .collect();
 
     if selected.is_empty() {
-        if let Some(ref f) = filter {
-            println!("0 tests matched `{f}`");
+        stages.print_before_closing();
+        if let Some(ref f) = parsed.filter {
+            verbose::print_closing_stdout(&format!("0 tests matched `{f}`"), parsed.verbose);
             return ExitCode::from(1);
         }
-        println!("0 tests found");
+        verbose::print_closing_stdout("0 tests found", parsed.verbose);
         return ExitCode::SUCCESS;
     }
 
-    let tmp_dir = match create_temp_dir("proto-test") {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("proto test: cannot create temporary directory: {e}");
+    let build = match prepare_test_build_paths(&path, &target) {
+        Ok(b) => b,
+        Err(msg) => {
+            stages.print_only();
+            eprintln!("proto test: {msg}");
             return ExitCode::from(1);
         }
     };
-    let c_path = tmp_dir.join("tests.c");
-    let bin_path = tmp_dir.join("tests_bin");
-
-    let exit = (|| -> ExitCode {
-        if let Err(e) = fs::write(&c_path, &c_source) {
-            eprintln!("proto test: cannot write `{}`: {e}", c_path.display());
-            return ExitCode::from(1);
-        }
-        if let Err(code) = compile_c_with_clang("proto test", &c_path, &bin_path) {
+    let (write_res, write_dur) = verbose::measure(|| fs::write(&build.c_path, &c_source));
+    if let Err(e) = write_res {
+        stages.print_only();
+        eprintln!("proto test: cannot write `{}`: {e}", build.c_path.display());
+        return ExitCode::from(1);
+    }
+    stages.record_wrote(&build.c_path, lower_dur + write_dur);
+    match compile_c_with_clang(
+        "proto test",
+        &build.c_path,
+        &build.obj_path,
+        &build.bin_path,
+    ) {
+        Ok(cmds) => stages.record_compiled_all(cmds),
+        Err(code) => {
+            stages.print_only();
             return code;
         }
-        run_selected_tests(&bin_path, &target, &proved, &selected)
-    })();
-
-    let _ = fs::remove_dir_all(&tmp_dir);
-    exit
+    }
+    run_selected_tests(
+        &build.bin_path,
+        &target,
+        &proved,
+        &selected,
+        &mut stages,
+        parsed.verbose,
+    )
 }
 
-fn parse_test_args(args: &[String]) -> Result<(Option<String>, Option<String>, bool), ExitCode> {
+fn parse_test_args(args: &[String]) -> Result<TestArgs, ExitCode> {
     let mut short_mode = false;
+    let mut verbose = false;
+    let mut profile = false;
     let mut positionals: Vec<&str> = Vec::new();
     for arg in args {
         match arg.as_str() {
             "--short" => short_mode = true,
+            "-v" | "--verbose" => verbose = true,
+            "--profile" => profile = true,
             a if a.starts_with('-') => {
                 eprintln!("proto test: unknown flag `{a}`\n\n  hint: run `proto help test`");
                 return Err(ExitCode::from(2));
@@ -110,25 +182,28 @@ fn parse_test_args(args: &[String]) -> Result<(Option<String>, Option<String>, b
             a => positionals.push(a),
         }
     }
-    match positionals.as_slice() {
-        [] => Ok((None, None, short_mode)),
+    let (target_arg, filter) = match positionals.as_slice() {
+        [] => (None, None),
         [only] => {
             if Path::new(only).exists() {
-                Ok((Some((*only).to_string()), None, short_mode))
+                (Some((*only).to_string()), None)
             } else {
-                Ok((None, Some((*only).to_string()), short_mode))
+                (None, Some((*only).to_string()))
             }
         }
-        [path, filter] => Ok((
-            Some((*path).to_string()),
-            Some((*filter).to_string()),
-            short_mode,
-        )),
+        [path, filter] => (Some((*path).to_string()), Some((*filter).to_string())),
         _ => {
             eprintln!("proto test: too many arguments\n\n  hint: run `proto help test`");
-            Err(ExitCode::from(2))
+            return Err(ExitCode::from(2));
         }
-    }
+    };
+    Ok(TestArgs {
+        target_arg,
+        filter,
+        short_mode,
+        verbose,
+        profile,
+    })
 }
 
 fn render_test_errors(target: &LoadedTarget, errs: &[SyntaxError], short_mode: bool) -> String {
@@ -143,26 +218,15 @@ fn render_test_errors(target: &LoadedTarget, errs: &[SyntaxError], short_mode: b
 fn compile_tests_to_c(
     target: &LoadedTarget,
     short_mode: bool,
-) -> Result<(String, Vec<String>, ProvedModule), String> {
+    stages: &mut StageLog,
+) -> Result<(String, Vec<String>, ProvedModule, std::time::Duration), String> {
     if !target.parse_errors.is_empty() {
         let mut errs = target.parse_errors.clone();
         errs.sort_by_key(|e| (e.span.start, e.span.end));
         return Err(render_test_errors(target, &errs, short_mode));
     }
     let source = target.source_map.combined();
-    let oom_error = target
-        .manifest
-        .as_ref()
-        .is_some_and(|m| m.checks.oom == proto_pkg::OomMode::Error);
-    let checked = proto_sema::check_workspace_with_options(
-        source,
-        &target.packages,
-        proto_sema::WorkspaceOptions {
-            oom_error,
-            is_test_build: true,
-            std_offsets: target.std_offsets.clone(),
-        },
-    );
+    let checked = crate::run_sema_checked(target, true, stages);
     if !checked.errors.is_empty() {
         let errs: Vec<SyntaxError> = checked
             .errors
@@ -171,62 +235,72 @@ fn compile_tests_to_c(
             .collect();
         return Err(render_test_errors(target, &errs, short_mode));
     }
+    let unproved_is_error = target
+        .manifest
+        .as_ref()
+        .is_some_and(|m| m.checks.unproved == proto_pkg::UnprovedMode::Error);
+    let (mut mir, mir_dur) = verbose::measure(|| {
+        let mut mir = proto_mir::lower_with_options(
+            &target.display_name,
+            source,
+            &checked.module,
+            proto_mir::LowerOptions {
+                check_termination: unproved_is_error,
+                check_std_termination: false,
+            },
+        );
+        mir.test_harness = true;
+        mir.source_files = crate::mir_source_files(&target.source_map);
+        mir
+    });
+    stages.record_lowered_mir(mir.functions.len(), mir_dur);
+    let (check_errors, lend_dur) = verbose::measure(|| proto_check::check_module(source, &mut mir));
+    stages.record_verified(mir.functions.len(), lend_dur);
+    if !check_errors.is_empty() {
+        let errs = crate::report::check_errors_to_syntax_errors(source, &mir, &check_errors);
+        return Err(render_test_errors(target, &errs, short_mode));
+    }
+    let (prove_res, prove_dur) = verbose::measure(|| crate::prove_and_certify(&mut mir, true));
+    let summary = prove_res?;
+    let counts = summary.reachable_counts(&mir);
+    stages.record_proved(
+        counts,
+        summary.fn_times.clone(),
+        summary.cached_fns,
+        summary.total_fns,
+        prove_dur,
+    );
+    let post_errors =
+        crate::collect_post_prove_errors(source, &summary, &mir, true, true, unproved_is_error);
+    if !post_errors.is_empty() {
+        return Err(render_test_errors(target, &post_errors, short_mode));
+    }
     if !checked.hints.is_empty() {
         let hints: Vec<SyntaxError> = checked
             .hints
             .iter()
             .map(proto_sema::SemaError::to_syntax_error)
             .collect();
-        let color = help::stderr_color();
-        let rendered = target
-            .source_map
-            .render_errors_colored(&hints, short_mode, color);
+        let rendered =
+            target
+                .source_map
+                .render_errors_colored(&hints, short_mode, help::stderr_color());
         eprint!("{}", help::wrap_message_output(&rendered, short_mode, None));
     }
-    let unproved_is_error = target
-        .manifest
-        .as_ref()
-        .is_some_and(|m| m.checks.unproved == proto_pkg::UnprovedMode::Error);
-    let mut mir = proto_mir::lower_with_options(
-        &target.display_name,
-        source,
-        &checked.module,
-        proto_mir::LowerOptions {
-            check_termination: unproved_is_error,
-        },
-    );
-    mir.test_harness = true;
-    mir.source_files = crate::mir_source_files(&target.source_map);
-    let check_errors = proto_check::check_module(source, &mut mir);
-    if !check_errors.is_empty() {
-        let errs = crate::report::check_errors_to_syntax_errors(source, &mir, &check_errors);
-        return Err(render_test_errors(target, &errs, short_mode));
-    }
-    let summary = crate::prove_and_certify(&mut mir, true)?;
-    let mut contract_errors = crate::report::collect_contract_error_diags(&summary, &mir);
-    if contract_errors.is_empty() && unproved_is_error {
-        contract_errors = crate::report::collect_unproved_error_diags(source, &summary, &mir);
-    }
-    if !contract_errors.is_empty() {
-        return Err(render_test_errors(target, &contract_errors, short_mode));
-    }
-    let counts = summary.reachable_counts(&mir);
     let test_opts = proto_lower::LowerOptions {
         is_test_build: true,
     };
-    let ghost_errors = proto_lower::check_alloc_none_ghosts(&mir, test_opts);
-    if !ghost_errors.is_empty() {
-        return Err(render_test_errors(target, &ghost_errors, short_mode));
-    }
     lock::create_lockfile_if_missing(target, &checked.pkg_reports, true, short_mode);
-    if crate::safety_net_enabled() {
-        proto_lower::lower_module_safety_net(&mut mir, test_opts);
-    } else {
-        proto_lower::lower_module(&mut mir, test_opts);
-    }
-    mir.test_harness = true;
-    let test_names = mir.tests.iter().map(|t| t.name.clone()).collect();
-    let c_source = proto_cgen::emit_c(&mir);
+    let ((c_source, test_names), lower_dur) = verbose::measure(|| {
+        if crate::safety_net_enabled() {
+            proto_lower::lower_module_safety_net(&mut mir, test_opts);
+        } else {
+            proto_lower::lower_module(&mut mir, test_opts);
+        }
+        mir.test_harness = true;
+        let test_names = mir.tests.iter().map(|t| t.name.clone()).collect();
+        (proto_cgen::emit_c(&mir), test_names)
+    });
     Ok((
         c_source,
         test_names,
@@ -235,6 +309,7 @@ fn compile_tests_to_c(
             summary,
             counts,
         },
+        lower_dur,
     ))
 }
 
@@ -243,43 +318,55 @@ fn run_selected_tests(
     target: &LoadedTarget,
     proved: &ProvedModule,
     selected: &[(usize, &str)],
+    stages: &mut StageLog,
+    verbose: bool,
 ) -> ExitCode {
-    let mut passed = 0usize;
-    let mut failed = 0usize;
-    let mut trapped = 0usize;
-    let trap_code = i32::from(proto_cgen::TRAP_EXIT_CODE);
-    for &(idx, name) in selected {
-        let out = match Command::new(bin_path)
-            .arg(idx.to_string())
-            .env(trap::TRAP_FRAMES_ENV, "1")
-            .output()
-        {
-            Ok(o) => o,
-            Err(e) => {
+    let ((passed, failed, trapped), test_dur) = verbose::measure(|| {
+        let mut passed = 0usize;
+        let mut failed = 0usize;
+        let mut trapped = 0usize;
+        let trap_code = i32::from(proto_cgen::TRAP_EXIT_CODE);
+        for &(idx, name) in selected {
+            let out = match Command::new(bin_path)
+                .arg(idx.to_string())
+                .env(trap::TRAP_FRAMES_ENV, "1")
+                .output()
+            {
+                Ok(o) => o,
+                Err(e) => {
+                    println!("FAIL {name}");
+                    eprintln!("  failed to execute test runner: {e}");
+                    failed += 1;
+                    continue;
+                }
+            };
+            if out.status.success() {
+                println!("ok   {name}");
+                passed += 1;
+            } else if out.status.code() == Some(trap_code) {
+                println!("TRAP {name}");
+                print_failed_test_output(bin_path, target, proved, &out.stdout, &out.stderr);
+                trapped += 1;
+            } else {
                 println!("FAIL {name}");
-                eprintln!("  failed to execute test runner: {e}");
+                print_failed_test_output(bin_path, target, proved, &out.stdout, &out.stderr);
                 failed += 1;
-                continue;
             }
-        };
-        if out.status.success() {
-            println!("ok   {name}");
-            passed += 1;
-        } else if out.status.code() == Some(trap_code) {
-            println!("TRAP {name}");
-            print_failed_test_output(bin_path, target, proved, &out.stdout, &out.stderr);
-            trapped += 1;
-        } else {
-            println!("FAIL {name}");
-            print_failed_test_output(bin_path, target, proved, &out.stdout, &out.stderr);
-            failed += 1;
         }
-    }
-    if trapped > 0 {
-        println!("\n{passed} passed, {failed} failed, {trapped} trapped");
+        (passed, failed, trapped)
+    });
+    let _ = std::io::stdout().flush();
+    stages.record_ran_tests(selected.len(), passed, failed, trapped, test_dur);
+    stages.print_only();
+    let summary = if trapped > 0 {
+        format!("{passed} passed, {failed} failed, {trapped} trapped")
     } else {
-        println!("\n{passed} passed, {failed} failed");
-    }
+        format!("{passed} passed, {failed} failed")
+    };
+    println!(
+        "\n{}",
+        verbose::format_closing_line_stdout(&summary, verbose, help::stdout_color())
+    );
     if failed == 0 && trapped == 0 {
         ExitCode::SUCCESS
     } else {

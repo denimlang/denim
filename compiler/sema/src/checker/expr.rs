@@ -175,14 +175,15 @@ impl<'a> Checker<'a> {
         for part in parts {
             match part {
                 StringPart::Literal(s) => hir_parts.push(HirStringPart::Literal(s.clone())),
-                StringPart::Expr(inner) => {
+                StringPart::Expr { expr: inner, spec } => {
                     self.interp_part_spans.insert(inner.span);
                     let hir_e = self.check_expr(inner, None, ctx);
                     let repr = self.peel_distinct(&hir_e.ty);
-                    let can_plain_fmt = repr.is_error()
-                        || repr.is_never()
-                        || repr.is_printable()
-                        || matches!(repr, Type::Enum(_));
+                    let is_err_or_never = repr.is_error() || repr.is_never();
+                    let is_int = matches!(repr, Type::Int(_));
+                    let is_string = matches!(repr, Type::String);
+                    let can_plain_fmt =
+                        is_err_or_never || repr.is_printable() || matches!(repr, Type::Enum(_));
                     if !can_plain_fmt {
                         let ty_name = self.type_name(&hir_e.ty);
                         if hir_e.ty == Type::Void {
@@ -203,8 +204,13 @@ impl<'a> Checker<'a> {
                             };
                             self.errors.push(err);
                         }
+                    } else if !is_err_or_never && let Some(spec) = *spec {
+                        self.check_format_spec(inner.span, is_int, is_string, spec);
                     }
-                    hir_parts.push(HirStringPart::Expr(hir_e));
+                    hir_parts.push(HirStringPart::Expr {
+                        expr: hir_e,
+                        spec: *spec,
+                    });
                 }
                 StringPart::DebugExpr { expr: inner, text } => {
                     self.interp_part_spans.insert(inner.span);
@@ -226,6 +232,47 @@ impl<'a> Checker<'a> {
             kind: HirExprKind::StringInterp(hir_parts),
             ty: Type::String,
             span,
+        }
+    }
+
+    fn check_format_spec(
+        &mut self,
+        expr_span: Span,
+        is_int: bool,
+        is_string: bool,
+        spec: proto_syntax::ast::FormatSpec,
+    ) {
+        if let Some(prec) = spec.precision {
+            let err = if is_string {
+                let expr_text = self.slice(expr_span).trim();
+                let sliced = if expr_text.contains(char::is_whitespace) {
+                    format!("({expr_text})[..{prec}]")
+                } else {
+                    format!("{expr_text}[..{prec}]")
+                };
+                SemaError::new("precision needs a float", spec.span)
+                    .with_code_fix(Span::new(expr_span.start, spec.span.end), sliced)
+            } else {
+                SemaError::new("precision needs a float", spec.span)
+                    .with_code_fix(spec.span, spec.render_filtered(true, false, true))
+            };
+            self.errors.push(err);
+            return;
+        }
+        if spec.zero_pad && !is_int {
+            self.errors.push(
+                SemaError::new("zero padding needs a number", spec.span)
+                    .with_code_fix(spec.span, spec.render_filtered(false, true, true)),
+            );
+            return;
+        }
+        if let Some(ch) = spec.radix.letter()
+            && !is_int
+        {
+            self.errors.push(
+                SemaError::new(format!("`{ch}` formatting needs an integer"), spec.span)
+                    .with_code_fix(spec.span, spec.render_filtered(true, true, false)),
+            );
         }
     }
 
@@ -614,6 +661,7 @@ impl<'a> Checker<'a> {
         }
         if let Some(lid) = ctx.lookup(&ident.name) {
             ctx.mark_used(lid);
+            self.record_def(ident.span, ctx.name_span(lid));
             let ty = ctx.locals[lid.0].ty.clone();
             return HirExpr {
                 kind: HirExprKind::Local(lid),
@@ -628,6 +676,9 @@ impl<'a> Checker<'a> {
                 .enumerate()
                 .find(|(_, f)| f.name == ident.name)
         {
+            let fspan = fdef.span;
+            let ty = fdef.ty.clone();
+            self.record_def(ident.span, fspan);
             return HirExpr {
                 kind: HirExprKind::Field {
                     object: Box::new(HirExpr {
@@ -637,11 +688,12 @@ impl<'a> Checker<'a> {
                     }),
                     field: crate::hir::HirField::StructField(field_idx),
                 },
-                ty: fdef.ty.clone(),
+                ty,
                 span: ident.span,
             };
         }
         if let Some(inner_lid) = ctx.capture_outer(&ident.name, ident.span) {
+            self.record_def(ident.span, ctx.name_span(inner_lid));
             let ty = ctx.locals[inner_lid.0].ty.clone();
             return HirExpr {
                 kind: HirExprKind::Local(inner_lid),
@@ -650,6 +702,8 @@ impl<'a> Checker<'a> {
             };
         }
         if let Some(&cid) = self.const_map.get(&ident.name) {
+            let def_span = self.const_infos[cid.0].span;
+            self.record_def(ident.span, def_span);
             let ty = self.const_infos[cid.0].ty.clone();
             return HirExpr {
                 kind: HirExprKind::Const(cid),
@@ -658,6 +712,8 @@ impl<'a> Checker<'a> {
             };
         }
         if let Some(&gid) = self.global_map.get(&ident.name) {
+            let def_span = self.global_infos[gid.0].span;
+            self.record_def(ident.span, def_span);
             let ty = self.global_infos[gid.0].ty.clone();
             return HirExpr {
                 kind: HirExprKind::Global(gid),
@@ -681,26 +737,32 @@ impl<'a> Checker<'a> {
             return hir_error(ident.span);
         }
         if let Some(&fid) = self.fn_map.get(&ident.name) {
-            let sig = &self.fn_sigs[fid.0];
-            let fn_ty = Type::Fn {
-                is_mut: false,
-                params: sig
-                    .params
-                    .iter()
-                    .map(|p| FnParamType {
-                        mode: p.mode,
-                        ty: p.ty.clone(),
-                    })
-                    .collect(),
-                ret: Box::new(sig.return_type.clone()),
-            };
-            return HirExpr {
-                kind: HirExprKind::FnRef(fid),
-                ty: fn_ty,
-                span: ident.span,
-            };
+            return self.check_fn_ref_ident(fid, ident.span);
         }
         self.report_non_value_ident(ident)
+    }
+
+    fn check_fn_ref_ident(&mut self, fid: crate::types::FnId, span: Span) -> HirExpr {
+        let def_span = self.fn_sigs[fid.0].span;
+        self.record_def(span, def_span);
+        let sig = &self.fn_sigs[fid.0];
+        let fn_ty = Type::Fn {
+            is_mut: false,
+            params: sig
+                .params
+                .iter()
+                .map(|p| FnParamType {
+                    mode: p.mode,
+                    ty: p.ty.clone(),
+                })
+                .collect(),
+            ret: Box::new(sig.return_type.clone()),
+        };
+        HirExpr {
+            kind: HirExprKind::FnRef(fid),
+            ty: fn_ty,
+            span,
+        }
     }
 
     fn report_non_value_ident(&mut self, ident: &Ident) -> HirExpr {
@@ -770,7 +832,7 @@ impl<'a> Checker<'a> {
             ));
             return hir_error(ident.span);
         }
-        if matches!(ident.name.as_str(), "panic" | "print") {
+        if matches!(ident.name.as_str(), "panic" | "print" | "eprint") {
             self.errors.push(
                 SemaError::new(
                     format!("`{}` is a function, not a value", ident.name),

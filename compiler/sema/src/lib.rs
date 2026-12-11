@@ -18,7 +18,9 @@ pub use diagnostic::{
 pub use hir::{
     HirDistinct, HirModule, is_copy_type, is_view_struct, is_view_type, type_needs_drop,
 };
-pub use proto_syntax::ast::{AssignOp, BinaryOp, ParamMode, UnaryOp, Visibility};
+pub use proto_syntax::ast::{
+    AssignOp, BinaryOp, FormatAlign, FormatRadix, FormatSpec, ParamMode, UnaryOp, Visibility,
+};
 pub use proto_syntax::{DiagnosticKind, Span};
 pub use std_lib::StdPkg;
 pub use types::{

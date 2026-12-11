@@ -301,6 +301,7 @@ pub(super) fn format_assert_failure_message(
             operand,
             ty,
             debug_label: None,
+            spec: None,
         });
     }
     parts.push(MirPrintPart::Literal(")".to_string()));

@@ -13,11 +13,12 @@ pub enum StdPkg {
     Utf8,
     Strings,
     Path,
+    Rand,
 }
 
 impl StdPkg {
     /// All built-in standard library packages in fixed order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Core,
         Self::Io,
         Self::Os,
@@ -28,6 +29,7 @@ impl StdPkg {
         Self::Utf8,
         Self::Strings,
         Self::Path,
+        Self::Rand,
     ];
 
     /// Looks up a built-in `std.<name>` package by its short name.
@@ -43,6 +45,7 @@ impl StdPkg {
             "utf8" => Some(Self::Utf8),
             "strings" => Some(Self::Strings),
             "path" => Some(Self::Path),
+            "rand" => Some(Self::Rand),
             _ => None,
         }
     }
@@ -61,6 +64,7 @@ impl StdPkg {
             Self::Utf8 => "utf8",
             Self::Strings => "strings",
             Self::Path => "path",
+            Self::Rand => "rand",
         }
     }
 
@@ -78,6 +82,7 @@ impl StdPkg {
             Self::Utf8 => "std_utf8",
             Self::Strings => "std_strings",
             Self::Path => "std_path",
+            Self::Rand => "std_rand",
         }
     }
 
@@ -95,6 +100,7 @@ impl StdPkg {
             Self::Utf8 => "std/utf8/utf8.pk",
             Self::Strings => "std/strings/strings.pk",
             Self::Path => "std/path/path.pk",
+            Self::Rand => "std/rand/rand.pk",
         }
     }
 
@@ -112,6 +118,7 @@ impl StdPkg {
             Self::Utf8 => include_str!("../../../std/utf8/utf8.pk"),
             Self::Strings => include_str!("../../../std/strings/strings.pk"),
             Self::Path => include_str!("../../../std/path/path.pk"),
+            Self::Rand => include_str!("../../../std/rand/rand.pk"),
         }
     }
 }

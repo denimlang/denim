@@ -1552,27 +1552,20 @@ fn build_output_out_dir_gitignore_and_explicit_o() {
     )
     .expect("main");
 
-    // `proto run` and `proto test` never create `out/`.
+    // `proto run` never creates `out/`; `proto test` writes its build artifacts under `out/build/`.
     let run = crate::common::proto_cmd()
         .args(["run", pkg.to_str().unwrap()])
         .env("PROTO_CACHE_DIR", dir.join("cache"))
         .output()
         .expect("proto run");
-    assert!(
-        run.status.success(),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
+    assert!(run.status.success());
+    assert!(!pkg.join("out").exists(), "run must not create out/");
     let tst = crate::common::proto_cmd()
         .args(["test", pkg.to_str().unwrap()])
         .output()
         .expect("proto test");
-    assert!(
-        tst.status.success(),
-        "{}",
-        String::from_utf8_lossy(&tst.stderr)
-    );
-    assert!(!pkg.join("out").exists(), "run/test must never create out/");
+    assert!(tst.status.success());
+    assert!(pkg.join("out/build/myapp-tests.c").is_file());
 
     // `proto build` writes `out/myapp` and `out/.gitignore` containing `*`.
     let b1 = crate::common::proto_cmd()

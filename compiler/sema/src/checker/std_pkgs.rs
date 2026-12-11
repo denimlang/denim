@@ -24,6 +24,7 @@ pub(super) struct PkgExports {
     pub(super) types: HashMap<String, TypeDefInfo>,
     pub(super) is_std: bool,
     pub(super) is_error: bool,
+    pub(super) use_span: Option<Span>,
     pub(super) private_names: std::collections::HashSet<String>,
 }
 
@@ -46,15 +47,28 @@ impl<'a> Checker<'a> {
         if let Some(exports) = self.std_cache.get(&pkg) {
             return exports.clone();
         }
-        let base_offset = self.std_offsets.get(&pkg).copied();
-        let parsed = proto_syntax::parse_with_offset(pkg.source(), base_offset.unwrap_or(0));
-        debug_assert!(
-            parsed.errors.is_empty(),
-            "built-in std.{} failed to parse: {:?}",
-            pkg.name(),
-            parsed.errors
-        );
-        let exports = self.check_std_package(pkg, &parsed.file, base_offset.is_some(), out_fns);
+        let (files, source_in_map) = if let Some(overrides) = self.std_sources.get(&pkg).cloned() {
+            let mut parsed_files = Vec::with_capacity(overrides.len());
+            for (base_offset, src) in &overrides {
+                let parsed = proto_syntax::parse_with_offset(src, *base_offset);
+                for err in parsed.errors {
+                    self.errors.push(SemaError::new(err.message, err.span));
+                }
+                parsed_files.push(parsed.file);
+            }
+            (parsed_files, true)
+        } else {
+            let base_offset = self.std_offsets.get(&pkg).copied();
+            let parsed = proto_syntax::parse_with_offset(pkg.source(), base_offset.unwrap_or(0));
+            debug_assert!(
+                parsed.errors.is_empty(),
+                "built-in std.{} failed to parse: {:?}",
+                pkg.name(),
+                parsed.errors
+            );
+            (vec![parsed.file], base_offset.is_some())
+        };
+        let exports = self.check_std_package(pkg, &files, source_in_map, out_fns);
         self.std_cache.insert(pkg, exports.clone());
         exports
     }
@@ -62,7 +76,7 @@ impl<'a> Checker<'a> {
     fn check_std_package(
         &mut self,
         pkg: StdPkg,
-        file: &SourceFile,
+        files: &[SourceFile],
         source_in_map: bool,
         out_fns: &mut Vec<HirFn>,
     ) -> PkgExports {
@@ -84,34 +98,25 @@ impl<'a> Checker<'a> {
         self.checking_std_pkg = Some(pkg);
         self.active_file_idx = 0;
 
-        for item in &file.items {
-            if let proto_syntax::ast::Item::Use(decl) = item
-                && decl.path.len() == 2
-                && decl.path[0].name == "std"
-            {
-                let dep_name = &decl.path[1].name;
-                if let Some(dep_pkg) = StdPkg::from_name(dep_name) {
-                    let dep_exports = self.ensure_std_pkg_loaded(dep_pkg, out_fns);
-                    self.pkg_exports.insert(dep_name.clone(), dep_exports);
+        for file in files {
+            for item in &file.items {
+                if let proto_syntax::ast::Item::Use(decl) = item
+                    && decl.path.len() == 2
+                    && decl.path[0].name == "std"
+                {
+                    let dep_name = &decl.path[1].name;
+                    if let Some(dep_pkg) = StdPkg::from_name(dep_name) {
+                        let dep_exports = self.ensure_std_pkg_loaded(dep_pkg, out_fns);
+                        self.pkg_exports.insert(dep_name.clone(), dep_exports);
+                    }
                 }
             }
         }
 
-        let decls = self.collect_top_level_items(std::slice::from_ref(file));
+        let decls = self.collect_top_level_items(files);
         for &(_, sid, decl) in &decls.structs {
             self.resolve_struct_fields(sid, decl);
-            if (pkg == StdPkg::Io && decl.name.name == "Stream")
-                || (pkg == StdPkg::Sim && decl.name.name == "Disk")
-                || (pkg == StdPkg::Mem
-                    && matches!(decl.name.name.as_str(), "Arena" | "FixedBuf" | "Limit"))
-            {
-                self.struct_defs[sid.0].is_resource = true;
-            }
-            if (pkg == StdPkg::Core && matches!(decl.name.name.as_str(), "Split" | "Lines"))
-                || (pkg == StdPkg::Path && decl.name.name == "PathParts")
-            {
-                self.struct_defs[sid.0].is_cursor = true;
-            }
+            self.mark_std_struct_flags(pkg, sid, &decl.name.name);
         }
         for &(_, eid, decl) in &decls.enums {
             self.resolve_enum_variants(eid, decl);
@@ -126,7 +131,10 @@ impl<'a> Checker<'a> {
         for &(_, fid, decl) in &decls.free_fns {
             self.resolve_fn_signature(fid, decl);
         }
-        let method_ast = self.collect_and_resolve_impl_methods(std::slice::from_ref(file));
+        let method_ast = self.collect_and_resolve_impl_methods(files);
+        for &(_, sid, decl) in &decls.structs {
+            self.resolve_struct_contracts(sid, decl);
+        }
         let mut exports = PkgExports {
             is_std: true,
             ..PkgExports::default()
@@ -154,7 +162,8 @@ impl<'a> Checker<'a> {
             }
         }
 
-        for (_, fid, decl) in decls.free_fns.into_iter().chain(method_ast) {
+        for (file_idx, fid, decl) in decls.free_fns.into_iter().chain(method_ast) {
+            self.active_file_idx = file_idx;
             out_fns.push(self.check_fn_body(fid, decl));
         }
 
@@ -202,6 +211,23 @@ impl<'a> Checker<'a> {
         false
     }
 
+    fn mark_std_struct_flags(&mut self, pkg: StdPkg, sid: crate::types::StructId, name: &str) {
+        if (pkg == StdPkg::Io && name == "Stream")
+            || (pkg == StdPkg::Fs && name == "Dir")
+            || (pkg == StdPkg::Sim && name == "Disk")
+            || (pkg == StdPkg::Mem && matches!(name, "Arena" | "FixedBuf" | "Limit"))
+        {
+            self.struct_defs[sid.0].is_resource = true;
+        }
+        if (pkg == StdPkg::Core && matches!(name, "Split" | "Lines"))
+            || (pkg == StdPkg::Path && name == "PathParts")
+            || (pkg == StdPkg::Fs && name == "Dir")
+            || (pkg == StdPkg::Utf8 && name == "Runes")
+        {
+            self.struct_defs[sid.0].is_cursor = true;
+        }
+    }
+
     pub(super) fn report_unimported_std_pkg(&mut self, pkg_name: &str, span: Span) {
         self.errors.push(
             SemaError::new(format!("package `std.{pkg_name}` is not imported"), span)
@@ -236,7 +262,6 @@ impl<'a> Checker<'a> {
         let r = |name: &str, ty: Type| p(name, ParamMode::Read, ty);
         let int_ty = Type::Int(IntKind::Int);
         let bytes_view = Type::View(Box::new(Type::Int(IntKind::U8)));
-        let bytes_list = Type::List(Box::new(Type::Int(IntKind::U8)));
         let io_stream = || {
             self.struct_map
                 .get("Stream")
@@ -265,12 +290,17 @@ impl<'a> Checker<'a> {
                 (Vec::new(), io_stream())
             }
             StdIntrinsic::StreamWrite => (
-                vec![r("fd", int_ty.clone()), r("data", bytes_view)],
+                vec![
+                    r("fd", int_ty.clone()),
+                    r("sim", int_ty.clone()),
+                    r("data", bytes_view),
+                ],
                 res(int_ty, local_err()),
             ),
             StdIntrinsic::StreamRead => (
                 vec![
                     r("fd", int_ty.clone()),
+                    r("sim", int_ty.clone()),
                     p("buf", ParamMode::Mut, bytes_view),
                 ],
                 res(int_ty, local_err()),
@@ -286,22 +316,20 @@ impl<'a> Checker<'a> {
             ),
             StdIntrinsic::OsVars => (Vec::new(), Type::List(Box::new(local_struct("Var")))),
             StdIntrinsic::OsExit => (vec![r("code", int_ty)], Type::Never),
-            StdIntrinsic::FsRead => (
-                vec![r("path", Type::String)],
-                res(Type::String, local_err()),
-            ),
-            StdIntrinsic::FsWrite => (
-                vec![r("path", Type::String), r("data", Type::String)],
-                res(Type::Void, local_err()),
-            ),
-            StdIntrinsic::FsList => (
-                vec![r("path", Type::String)],
-                res(Type::List(Box::new(local_struct("DirEntry"))), local_err()),
-            ),
+            StdIntrinsic::FsRead
+            | StdIntrinsic::FsWrite
+            | StdIntrinsic::FsList
+            | StdIntrinsic::FsOpen
+            | StdIntrinsic::FsCreate
+            | StdIntrinsic::FsOpenAppend
+            | StdIntrinsic::FsDir
+            | StdIntrinsic::FsDirNext
+            | StdIntrinsic::FsDirClose => self.std_fs_intrinsic_sig(kind, span),
             StdIntrinsic::ProcRun => (
                 vec![r("cmd", local_struct("Cmd"))],
                 res(local_struct("Output"), local_err()),
             ),
+            StdIntrinsic::SimDiskNew => (Vec::new(), int_ty),
             StdIntrinsic::SimDiskAdd => (
                 vec![
                     r("handle", int_ty.clone()),
@@ -311,6 +339,21 @@ impl<'a> Checker<'a> {
                 int_ty,
             ),
             StdIntrinsic::SimDiskFs => (vec![r("handle", int_ty)], Type::Cap(CapKind::Fs)),
+            _ => self.std_core_and_mem_intrinsic_sig(kind, span),
+        }
+    }
+
+    fn std_core_and_mem_intrinsic_sig(
+        &self,
+        kind: StdIntrinsic,
+        span: Span,
+    ) -> (Vec<ParamSig>, Type) {
+        let p = |name: &str, mode: ParamMode, ty: Type| ParamSig::plain(mode, name, ty, span);
+        let r = |name: &str, ty: Type| p(name, ParamMode::Read, ty);
+        let int_ty = Type::Int(IntKind::Int);
+        let bytes_view = Type::View(Box::new(Type::Int(IntKind::U8)));
+        let bytes_list = Type::List(Box::new(Type::Int(IntKind::U8)));
+        match kind {
             StdIntrinsic::MemHeap | StdIntrinsic::AllocNone => {
                 (Vec::new(), Type::Cap(CapKind::Alloc))
             }
@@ -329,6 +372,67 @@ impl<'a> Checker<'a> {
             StdIntrinsic::BytesIntoStr => {
                 (vec![p("buf", ParamMode::Mut, bytes_list)], Type::String)
             }
+            StdIntrinsic::IntSatAdd | StdIntrinsic::IntSatSub | StdIntrinsic::IntSatMul => {
+                (vec![r("a", int_ty.clone()), r("b", int_ty.clone())], int_ty)
+            }
+            StdIntrinsic::IntCheckedAdd
+            | StdIntrinsic::IntCheckedSub
+            | StdIntrinsic::IntCheckedMul => (
+                vec![r("a", int_ty.clone()), r("b", int_ty.clone())],
+                Type::Option(Box::new(int_ty)),
+            ),
+            _ => unreachable!("unexpected core/mem intrinsic: {kind:?}"),
+        }
+    }
+
+    fn std_fs_intrinsic_sig(&self, kind: StdIntrinsic, span: Span) -> (Vec<ParamSig>, Type) {
+        let p = |name: &str, mode: ParamMode, ty: Type| ParamSig::plain(mode, name, ty, span);
+        let r = |name: &str, ty: Type| p(name, ParamMode::Read, ty);
+        let int_ty = Type::Int(IntKind::Int);
+        let local_err = self
+            .enum_map
+            .get("Error")
+            .copied()
+            .map_or(Type::Error, Type::Enum);
+        let local_struct = |name: &str| {
+            self.struct_map
+                .get(name)
+                .copied()
+                .map_or(Type::Error, Type::Struct)
+        };
+        let io_stream = self
+            .pkg_exports
+            .get("io")
+            .and_then(|e| e.structs.get("Stream"))
+            .copied()
+            .map_or(Type::Error, Type::Struct);
+        let res = |ok: Type| Type::Result {
+            ok: Box::new(ok),
+            err: Box::new(local_err.clone()),
+        };
+        match kind {
+            StdIntrinsic::FsRead => (vec![r("path", Type::String)], res(Type::String)),
+            StdIntrinsic::FsWrite => (
+                vec![r("path", Type::String), r("data", Type::String)],
+                res(Type::Void),
+            ),
+            StdIntrinsic::FsList => (
+                vec![r("path", Type::String)],
+                res(Type::List(Box::new(local_struct("DirEntry")))),
+            ),
+            StdIntrinsic::FsOpen | StdIntrinsic::FsCreate | StdIntrinsic::FsOpenAppend => {
+                (vec![r("path", Type::String)], res(io_stream))
+            }
+            StdIntrinsic::FsDir => (vec![r("path", Type::String)], res(local_struct("Dir"))),
+            StdIntrinsic::FsDirNext => (
+                vec![r("handle", int_ty)],
+                Type::Option(Box::new(local_struct("DirEntry"))),
+            ),
+            StdIntrinsic::FsDirClose => (
+                vec![p("dir", ParamMode::Own, local_struct("Dir"))],
+                res(Type::Void),
+            ),
+            _ => unreachable!("unexpected fs intrinsic: {kind:?}"),
         }
     }
 }

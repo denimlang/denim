@@ -1,0 +1,13 @@
+// reject: iterating a `fs.Dir` consumes it, so using it after the `for` loop is rejected.
+// error-line: 11
+// error-contains: moved
+
+use std.fs
+
+fn main() -> Result[void, _] {
+    d := fs.dir(".")?
+    for _ in d {
+    }
+    d.close()?
+    return Ok()
+}

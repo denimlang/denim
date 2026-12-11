@@ -535,6 +535,7 @@ impl<'a> Checker<'a> {
                 continue;
             };
 
+            self.record_def(f_init.name.span, fdef.span);
             let val = self.check_expr(&f_init.value, Some(&fdef.ty), ctx);
             let coerced = self.coerce_or_error(val, &fdef.ty);
             init_fields.push((idx, coerced));

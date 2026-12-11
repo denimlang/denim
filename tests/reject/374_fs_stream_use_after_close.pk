@@ -1,0 +1,13 @@
+// reject: `Stream.close` takes `own self`, so using a stream from `fs.open` after closing it is rejected.
+// error-line: 11
+// error-contains: moved
+
+use std.fs
+
+fn main() -> Result[void, _] {
+    s := fs.open("x.txt")?
+    s.close()?
+    mut buf := [4]u8{}
+    _ := s.read(mut buf)?
+    return Ok()
+}

@@ -59,10 +59,12 @@ impl<'a> Checker<'a> {
                         .with_fix("check it with `if ... { panic(...) }` instead, since `assert` must stay pure"),
                 );
             }
-            HirExprKind::StdIntrinsic {
-                kind: crate::types::StdIntrinsic::BytesToStr | crate::types::StdIntrinsic::ListCap,
-                args,
-            } => {
+            HirExprKind::StdIntrinsic { kind, args }
+                if matches!(
+                    kind,
+                    crate::types::StdIntrinsic::BytesToStr | crate::types::StdIntrinsic::ListCap
+                ) || kind.is_pure_int_op() =>
+            {
                 for a in args {
                     self.check_assert_purity(&a.value);
                 }
@@ -438,10 +440,12 @@ impl<'a> Checker<'a> {
 
     fn scan_expr_impurity(expr: &HirExpr, is_impure: &mut bool, called: &mut Vec<FnId>) {
         match &expr.kind {
-            HirExprKind::StdIntrinsic {
-                kind: crate::types::StdIntrinsic::BytesToStr | crate::types::StdIntrinsic::ListCap,
-                args,
-            } => {
+            HirExprKind::StdIntrinsic { kind, args }
+                if matches!(
+                    kind,
+                    crate::types::StdIntrinsic::BytesToStr | crate::types::StdIntrinsic::ListCap
+                ) || kind.is_pure_int_op() =>
+            {
                 for a in args {
                     Self::scan_expr_impurity(&a.value, is_impure, called);
                 }
@@ -764,7 +768,8 @@ fn expr_has_no_effect(expr: &HirExpr, known_fns: &HashSet<FnId>, impure: &HashSe
             | HirExprKind::BuilderWriteFmt { .. }
             | HirExprKind::Panic { .. } => pure = false,
             HirExprKind::StdIntrinsic { kind, .. }
-                if !matches!(kind, StdIntrinsic::BytesToStr | StdIntrinsic::ListCap) =>
+                if !matches!(kind, StdIntrinsic::BytesToStr | StdIntrinsic::ListCap)
+                    && !kind.is_pure_int_op() =>
             {
                 pure = false;
             }

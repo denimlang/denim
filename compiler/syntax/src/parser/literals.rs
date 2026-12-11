@@ -1,8 +1,9 @@
 //! String interpolation, closure, array/list/zero-value, and struct literal parsing.
 
 use crate::ast::{
-    ClosureBody, ClosureExpr, ClosureParam, Expr, ExprKind, FieldInit, Ident, ParamMode,
-    PrefixBracketExpr, PrefixBracketKind, StringPart, TypeExpr, TypeKind,
+    ClosureBody, ClosureExpr, ClosureParam, Expr, ExprKind, FieldInit, FormatAlign, FormatRadix,
+    FormatSpec, Ident, ParamMode, PrefixBracketExpr, PrefixBracketKind, StringPart, TypeExpr,
+    TypeKind,
 };
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
@@ -39,22 +40,11 @@ impl Parser<'_> {
                     ),
                 );
             } else {
-                let Some(expr) = self.parse_expr_bp(0, true) else {
+                let Some(part) = self.parse_interp_part(open_brace_span) else {
                     self.leave_nesting();
                     return None;
                 };
-                if matches!(self.peek_kind(), TokenKind::Eq)
-                    && matches!(
-                        self.peek_kind_at(1),
-                        TokenKind::InterpMid(_) | TokenKind::InterpEnd(_)
-                    )
-                {
-                    self.advance();
-                    let text = self.slice(expr.span).trim().to_string();
-                    parts.push(StringPart::DebugExpr { expr, text });
-                } else {
-                    parts.push(StringPart::Expr(expr));
-                }
+                parts.push(part);
             }
 
             match self.peek_kind() {
@@ -95,6 +85,43 @@ impl Parser<'_> {
                 }
             }
         }
+    }
+
+    fn parse_interp_part(&mut self, open_brace_span: Span) -> Option<StringPart> {
+        let expr = self.parse_expr_bp(0, true)?;
+        if matches!(self.peek_kind(), TokenKind::Eq)
+            && matches!(
+                self.peek_kind_at(1),
+                TokenKind::InterpMid(_) | TokenKind::InterpEnd(_) | TokenKind::FmtSpec(_)
+            )
+        {
+            self.advance();
+            let text = self.slice(expr.span).trim().to_string();
+            if matches!(self.peek_kind(), TokenKind::FmtSpec(_)) {
+                let spec_tok = self.advance();
+                self.push_error(
+                    SyntaxError::new(format!("`{{{text}=}}` takes no spec"), spec_tok.span)
+                        .with_code_fix(spec_tok.span, ""),
+                );
+            }
+            return Some(StringPart::DebugExpr { expr, text });
+        }
+        if matches!(self.peek_kind(), TokenKind::FmtSpec(_)) {
+            let spec_tok = self.advance();
+            let TokenKind::FmtSpec(raw) = spec_tok.kind else {
+                unreachable!()
+            };
+            let expr_text = self.slice(expr.span).trim().to_string();
+            let spec = match parse_format_spec(&raw, spec_tok.span, open_brace_span, &expr_text) {
+                Ok(s) => Some(s),
+                Err(err) => {
+                    self.push_error(*err);
+                    None
+                }
+            };
+            return Some(StringPart::Expr { expr, spec });
+        }
+        Some(StringPart::Expr { expr, spec: None })
     }
 
     fn looks_like_closure_at(&self, offset: usize) -> bool {
@@ -662,4 +689,164 @@ impl Parser<'_> {
             span: Span::new(start, rbrace.end),
         })
     }
+}
+
+fn format_spec_shape_err(raw: &str, span: Span) -> Box<SyntaxError> {
+    Box::new(SyntaxError::new(
+        format!("invalid format spec `:{raw}`; format spec is `[-|0][width][.prec][x|X|b]`"),
+        span,
+    ))
+}
+
+fn parse_format_spec(
+    raw: &str,
+    spec_span: Span,
+    open_brace_span: Span,
+    expr_text: &str,
+) -> Result<FormatSpec, Box<SyntaxError>> {
+    if raw.is_empty() {
+        return Err(Box::new(
+            SyntaxError::new(
+                "empty format spec; format spec is `[-|0][width][.prec][x|X|b]`",
+                spec_span,
+            )
+            .with_code_fix(spec_span, ""),
+        ));
+    }
+    if raw.contains('^') {
+        return Err(Box::new(SyntaxError::new(
+            "centring (`^`) is not supported in format specs",
+            spec_span,
+        )));
+    }
+    if let Some(rest) = raw.strip_prefix('>') {
+        let repl = if rest.is_empty() {
+            String::new()
+        } else {
+            format!(":{rest}")
+        };
+        return Err(Box::new(
+            SyntaxError::new(
+                "`>` alignment is not used; right-alignment is the default",
+                spec_span,
+            )
+            .with_code_fix(spec_span, repl),
+        ));
+    }
+    if let Some(rest) = raw.strip_prefix('<') {
+        return Err(Box::new(
+            SyntaxError::new(
+                "`<` alignment is not used; use `-` to left-align",
+                spec_span,
+            )
+            .with_code_fix(spec_span, format!(":-{rest}")),
+        ));
+    }
+    if raw.contains('#') {
+        let rest: String = raw.chars().filter(|&c| c != '#').collect();
+        let prefix = match rest.chars().last() {
+            Some('b') => "0b",
+            Some('X') => "0X",
+            _ => "0x",
+        };
+        let repl = if rest.is_empty() {
+            format!("{prefix}{{{expr_text}")
+        } else {
+            format!("{prefix}{{{expr_text}:{rest}")
+        };
+        return Err(Box::new(
+            SyntaxError::new(
+                "`#` prefix is not supported; write the prefix before `{...}`",
+                spec_span,
+            )
+            .with_code_fix(Span::new(open_brace_span.start, spec_span.end), repl),
+        ));
+    }
+    parse_format_spec_parts(raw, spec_span)
+}
+
+fn parse_format_spec_parts(raw: &str, spec_span: Span) -> Result<FormatSpec, Box<SyntaxError>> {
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    let mut align = FormatAlign::Right;
+    let mut zero_pad = false;
+    match bytes.get(i) {
+        Some(b'-') => {
+            align = FormatAlign::Left;
+            i += 1;
+            if bytes.get(i) == Some(&b'0') {
+                return Err(format_spec_shape_err(raw, spec_span));
+            }
+        }
+        Some(b'0') => {
+            zero_pad = true;
+            i += 1;
+            if bytes.get(i) == Some(&b'-') {
+                return Err(format_spec_shape_err(raw, spec_span));
+            }
+        }
+        _ => {}
+    }
+
+    let w_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    let width = if i > w_start {
+        Some(
+            raw[w_start..i]
+                .parse::<u32>()
+                .map_err(|_| format_spec_shape_err(raw, spec_span))?,
+        )
+    } else {
+        None
+    };
+
+    let precision = if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        let p_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == p_start {
+            return Err(format_spec_shape_err(raw, spec_span));
+        }
+        Some(
+            raw[p_start..i]
+                .parse::<u32>()
+                .map_err(|_| format_spec_shape_err(raw, spec_span))?,
+        )
+    } else {
+        None
+    };
+
+    let radix = match bytes.get(i) {
+        Some(b'x') => {
+            i += 1;
+            FormatRadix::HexLower
+        }
+        Some(b'X') => {
+            i += 1;
+            FormatRadix::HexUpper
+        }
+        Some(b'b') => {
+            i += 1;
+            FormatRadix::Bin
+        }
+        None => FormatRadix::Dec,
+        Some(_) => return Err(format_spec_shape_err(raw, spec_span)),
+    };
+
+    if i != bytes.len() {
+        return Err(format_spec_shape_err(raw, spec_span));
+    }
+
+    Ok(FormatSpec {
+        align,
+        zero_pad,
+        width,
+        precision,
+        radix,
+        span: spec_span,
+    })
 }

@@ -1,0 +1,126 @@
+// expect: ok
+
+use std.mem
+use std.utf8
+
+fn main() -> Result[void, _] {
+    with Alloc = mem.none {
+        // Empty input
+        empty := [0]u8{}
+        switch utf8.decode(empty[..])? {
+            case None:
+            case Some(_):
+                panic("expected None for empty decode")
+        }
+        mut empty_count := 0
+        for _ in utf8.runes(empty[..]) {
+            empty_count += 1
+        }
+        assert(empty_count == 0)
+
+        // Valid 1, 2, 3, 4-byte code points including U+10FFFF
+        valid := [
+            u8(0x41),
+            u8(0xC3), u8(0xA9),
+            u8(0xE2), u8(0x82), u8(0xAC),
+            u8(0xF0), u8(0x9F), u8(0x98), u8(0x80),
+            u8(0xF4), u8(0x8F), u8(0xBF), u8(0xBF),
+        ]
+        mut cps := [5]u32{}
+        mut lens := [5]int{}
+        mut k := 0
+        mut pos := 0
+        for pos < valid.len {
+            switch utf8.decode(valid[pos..valid.len])? {
+                case Some(d):
+                    assert(k < 5)
+                    cps[k] = d.code
+                    lens[k] = d.len
+                    k += 1
+                    pos += d.len
+                case None:
+                    break
+            }
+        }
+        assert(k == 5)
+        assert(cps[0] == 0x41 && lens[0] == 1)
+        assert(cps[1] == 0x00E9 && lens[1] == 2)
+        assert(cps[2] == 0x20AC && lens[2] == 3)
+        assert(cps[3] == 0x1F600 && lens[3] == 4)
+        assert(cps[4] == 0x10FFFF && lens[4] == 4)
+
+        // runes cursor yields exact same code points
+        mut idx := 0
+        for r in utf8.runes(valid[..]) {
+            assert(idx < 5)
+            assert(r == cps[idx])
+            idx += 1
+        }
+        assert(idx == 5)
+
+        // Invalid bytes: each invalid byte advances by 1 and yields 0xFFFD in runes
+        // Sequence: 'a' (1), 0x80 (bad,1), 0xC0 0xAF (2 bad bytes), 'b' (1),
+        //           0xED 0xA0 0x80 (surrogate: 3 bad bytes), 0xE2 0x82 (truncated: 2 bad bytes), 'c' (1)
+        mixed := [
+            u8(0x61),
+            u8(0x80),
+            u8(0xC0), u8(0xAF),
+            u8(0x62),
+            u8(0xED), u8(0xA0), u8(0x80),
+            u8(0xE2), u8(0x82),
+            u8(0x63),
+        ]
+        expected := [
+            u32(0x61),
+            u32(0xFFFD),
+            u32(0xFFFD), u32(0xFFFD),
+            u32(0x62),
+            u32(0xFFFD), u32(0xFFFD), u32(0xFFFD),
+            u32(0xFFFD), u32(0xFFFD),
+            u32(0x63),
+        ]
+        mut mi := 0
+        for r in utf8.runes(mixed[..]) {
+            assert(mi < 11)
+            assert(r == expected[mi])
+            mi += 1
+        }
+        assert(mi == 11)
+
+        // decode reports Err(Error.Invalid(0)) on invalid lead byte and advances by 1
+        mut dp := 0
+        mut bad_steps := 0
+        mut ok_steps := 0
+        for dp < mixed.len {
+            switch utf8.decode(mixed[dp..mixed.len]) {
+                case Ok(Some(d)):
+                    ok_steps += 1
+                    dp += d.len
+                case Ok(None):
+                    break
+                case Err(e):
+                    assert(e.offset() == 0)
+                    bad_steps += 1
+                    dp += 1
+            }
+        }
+        assert(ok_steps == 3)
+        assert(bad_steps == 8)
+
+        // Overlong 3-byte, > U+10FFFF, 0xFF
+        bad_more := [
+            u8(0xE0), u8(0x80), u8(0xAF),
+            u8(0xF4), u8(0x90), u8(0x80), u8(0x80),
+            u8(0xFF),
+        ]
+        mut bm_count := 0
+        for r in utf8.runes(bad_more[..]) {
+            assert(r == 0xFFFD)
+            bm_count += 1
+        }
+        assert(bm_count == 8)
+    }
+
+    print("ok")
+    return Ok()
+}

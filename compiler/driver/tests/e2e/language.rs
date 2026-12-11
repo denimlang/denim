@@ -1462,3 +1462,595 @@ fn main() {
     assert!(san_run.status.success());
     assert_eq!(String::from_utf8_lossy(&san_run.stdout), expected);
 }
+
+const FORMAT_SPEC_E2E_SRC: &str = r#"
+use std.mem
+use std.strings
+
+struct Boxed {
+    v: int
+}
+
+enum Color {
+    Red
+}
+
+fn main() {
+    n := 42
+    neg := -5
+    neg2 := -255
+    b := u8(10)
+    bmax := u8(255)
+    big := i64(3000000000)
+    neg64 := i64(-255)
+    min64 := i64(-9223372036854775807) - i64(1)
+    name := "ada"
+    cafe := "café"
+    euro := "€"
+    grin := "😀"
+    t := true
+    f := false
+
+    // Compare built strings and print output for every spec on int, u8, i64, string, bool.
+    l1 := "|{n:7}|{n:-7}|{n:04}|{n:x}|{n:X}|{n:b}|{n:08x}|{n:-8x}|{n:08b}|"
+    assert(l1 == "|     42|42     |0042|2a|2A|101010|0000002a|2a      |00101010|")
+    print("|{n:7}|{n:-7}|{n:04}|{n:x}|{n:X}|{n:b}|{n:08x}|{n:-8x}|{n:08b}|")
+
+    l2 := "|{neg:04}|{neg:4}|{neg:-4}|{neg:b}|{neg:06b}|{neg2:x}|{neg2:X}|{neg2:05x}|"
+    assert(l2 == "|-005|  -5|-5  |-101|-00101|-ff|-FF|-00ff|")
+    print("|{neg:04}|{neg:4}|{neg:-4}|{neg:b}|{neg:06b}|{neg2:x}|{neg2:X}|{neg2:05x}|")
+
+    l3 := "|{b:5}|{b:-5}|{b:04}|{b:x}|{b:X}|{b:b}|{b:08b}|{bmax:04x}|{bmax:X}|"
+    assert(l3 == "|   10|10   |0010|a|A|1010|00001010|00ff|FF|")
+    print("|{b:5}|{b:-5}|{b:04}|{b:x}|{b:X}|{b:b}|{b:08b}|{bmax:04x}|{bmax:X}|")
+
+    l4 := "|{big:12}|{big:-12}|{big:012}|{big:x}|{big:X}|{neg64:x}|{neg64:05}|{min64:x}|"
+    assert(l4 == "|  3000000000|3000000000  |003000000000|b2d05e00|B2D05E00|-ff|-0255|-8000000000000000|")
+    print("|{big:12}|{big:-12}|{big:012}|{big:x}|{big:X}|{neg64:x}|{neg64:05}|{min64:x}|")
+
+    l5 := "|{name:6}|{name:-6}|{name:2}|{cafe:6}|{cafe:-6}|{euro:3}|{grin:-3}|"
+    assert(l5 == "|   ada|ada   |ada|  café|café  |  €|😀  |")
+    print("|{name:6}|{name:-6}|{name:2}|{cafe:6}|{cafe:-6}|{euro:3}|{grin:-3}|")
+
+    l6 := "|{t:6}|{t:-6}|{f:7}|{f:-7}|{Boxed{v: 15}.v:04x}|{Color.Red:12}|{Color.Red:-12}|"
+    assert(l6 == "|  true|true  |  false|false  |000f|   Color.Red|Color.Red   |")
+    print("|{t:6}|{t:-6}|{f:7}|{f:-7}|{Boxed{v: 15}.v:04x}|{Color.Red:12}|{Color.Red:-12}|")
+
+    // Non-UTF-8 bytes each count as 1 character.
+    mut b1 := strings.Builder{}
+    b1.write([u8(0x61), u8(0xff), u8(0x62)][..])
+    raw1 := b1.finish()
+    r1 := "|{raw1:5}|{raw1:-5}|"
+    // `raw1` is 3 bytes = 3 chars, so width 5 adds 2 spaces on each side: 3 + 2*(3+2) = 13 bytes.
+    assert(r1.len == 13)
+    rb1 := []u8(r1)
+    assert(rb1[0] == '|' && rb1[1] == ' ' && rb1[2] == ' ' && rb1[3] == 'a' && rb1[4] == 0xff && rb1[5] == 'b')
+    assert(rb1[6] == '|' && rb1[7] == 'a' && rb1[8] == 0xff && rb1[9] == 'b' && rb1[10] == ' ' && rb1[11] == ' ' && rb1[12] == '|')
+
+    mut b2 := strings.Builder{}
+    b2.write([u8(0xc3), u8(0xa9), u8(0xff)][..])
+    raw2 := b2.finish()
+    r2 := "|{raw2:4}|"
+    // `é` (2 bytes, 1 char) + 0xff (1 byte, 1 char) = 2 chars -> 2 leading spaces; len = 1+2+3+1 = 7.
+    assert(r2.len == 7)
+    rb2 := []u8(r2)
+    assert(rb2[1] == ' ' && rb2[2] == ' ' && rb2[3] == 0xc3 && rb2[4] == 0xa9 && rb2[5] == 0xff)
+
+    mut b3 := strings.Builder{}
+    b3.write([u8(0xe2), u8(0x82)][..])
+    raw3 := b3.finish()
+    r3 := "|{raw3:4}|"
+    // Truncated 3-byte UTF-8 -> 2 invalid bytes = 2 chars -> 2 leading spaces; len = 1+2+2+1 = 6.
+    assert(r3.len == 6)
+    print("{r1.len} {r2.len} {r3.len}")
+    print("|{raw1:5}|{raw1:-5}|")
+
+    // `print` with specs works inside `with Alloc = mem.none` without allocating.
+    with Alloc = mem.none {
+        print("|{n:7}|{name:-6}|{t:6}|{neg:04}|{neg2:x}|")
+    }
+}
+"#;
+
+#[test]
+fn format_spec_runtime_print_built_string_utf8_and_alloc_none() {
+    let dir = temp_dir("fmt-spec-e2e");
+    let src = dir.join("fmt_spec.pk");
+    fs::write(&src, FORMAT_SPEC_E2E_SRC).expect("write fmt_spec.pk");
+
+    let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "fmt_spec");
+    let mut expected = Vec::new();
+    expected.extend_from_slice(
+        concat!(
+            "|     42|42     |0042|2a|2A|101010|0000002a|2a      |00101010|\n",
+            "|-005|  -5|-5  |-101|-00101|-ff|-FF|-00ff|\n",
+            "|   10|10   |0010|a|A|1010|00001010|00ff|FF|\n",
+            "|  3000000000|3000000000  |003000000000|b2d05e00|B2D05E00|-ff|-0255|-8000000000000000|\n",
+            "|   ada|ada   |ada|  café|café  |  €|😀  |\n",
+            "|  true|true  |  false|false  |000f|   Color.Red|Color.Red   |\n",
+            "13 7 6\n",
+        )
+        .as_bytes(),
+    );
+    expected.extend_from_slice(b"|  a\xffb|a\xffb  |\n");
+    expected.extend_from_slice(b"|     42|ada   |  true|-005|-ff|\n");
+    assert!(
+        run.status.success(),
+        "binary failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stdout, expected);
+    assert!(
+        san_run.status.success(),
+        "san binary failed: {}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(san_run.stdout, expected);
+}
+
+const STD_RAND_E2E_SRC: &str = r#"
+use std.mem
+use std.rand
+
+enum CheckFail {
+    Mismatch
+}
+
+fn target_int_max() -> int {
+    mut m := 1
+    for _ in 0..70 {
+        m = m.sat_mul(2)
+    }
+    return m
+}
+
+fn check_rand() -> Result[void, CheckFail] {
+    with Alloc = mem.none {
+        // Pin the first six outputs of Pcg64.new(42) so the sequence can never drift.
+        mut rng := rand.Pcg64.new(u64(42))
+        v0 := rng.next_u64()
+        v1 := rng.next_u64()
+        v2 := rng.next_u64()
+        v3 := rng.next_u64()
+        v4 := rng.next_u64()
+        v5 := rng.next_u64()
+        if v0 != u64(7300106876089141621) || v1 != u64(2769834306095859105) {
+            return Err(CheckFail.Mismatch)
+        }
+        if v2 != u64(w64(0xe19f13d2935b5cb6)) || v3 != u64(761262348246853872) {
+            return Err(CheckFail.Mismatch)
+        }
+        if v4 != u64(1614268387396273644) || v5 != u64(3333269977112924024) {
+            return Err(CheckFail.Mismatch)
+        }
+
+        // Same seed gives the exact same sequence.
+        mut again := rand.Pcg64.new(u64(42))
+        if again.next_u64() != v0 || again.next_u64() != v1 || again.next_u64() != v2 {
+            return Err(CheckFail.Mismatch)
+        }
+
+        // Different seed or stream diverges.
+        mut other_seed := rand.Pcg64.new(u64(43))
+        if other_seed.next_u64() == v0 {
+            return Err(CheckFail.Mismatch)
+        }
+        mut other_stream := rand.Pcg64.with_stream(u64(42), u64(99))
+        if other_stream.next_u64() == v0 {
+            return Err(CheckFail.Mismatch)
+        }
+
+        // Range bounds on single-element, positive, negative, and cross-zero intervals.
+        for _ in 0..20 {
+            if rng.range(7, 8) != 7 || rng.range(-5, -4) != -5 {
+                return Err(CheckFail.Mismatch)
+            }
+            a := rng.range(0, 10)
+            b := rng.range(-100, -50)
+            c := rng.range(-5, 5)
+            if a < 0 || a >= 10 || b < -100 || b >= -50 || c < -5 || c >= 5 {
+                return Err(CheckFail.Mismatch)
+            }
+        }
+
+        // Range bounds at the target's int limits.
+        int_max := target_int_max()
+        int_min := 0.sat_sub(int_max).sat_sub(1)
+        if int_min < int_max {
+            mut saw_neg := false
+            mut saw_pos := false
+            for _ in 0..100 {
+                x := rng.range(int_min, int_max)
+                if x < int_min || x >= int_max {
+                    return Err(CheckFail.Mismatch)
+                }
+                if x < 0 {
+                    saw_neg = true
+                } else {
+                    saw_pos = true
+                }
+            }
+            if !saw_neg || !saw_pos {
+                return Err(CheckFail.Mismatch)
+            }
+        }
+        hi_low := int_min.sat_add(2)
+        if int_min < hi_low {
+            mut saw_lo0 := false
+            mut saw_lo1 := false
+            for _ in 0..100 {
+                x := rng.range(int_min, hi_low)
+                if x == int_min {
+                    saw_lo0 = true
+                } else {
+                    if x != int_min.sat_add(1) {
+                        return Err(CheckFail.Mismatch)
+                    }
+                    saw_lo1 = true
+                }
+            }
+            if !saw_lo0 || !saw_lo1 {
+                return Err(CheckFail.Mismatch)
+            }
+        }
+        lo_high := int_max.sat_sub(2)
+        if lo_high < int_max {
+            mut saw_hi0 := false
+            mut saw_hi1 := false
+            for _ in 0..100 {
+                x := rng.range(lo_high, int_max)
+                if x == lo_high {
+                    saw_hi0 = true
+                } else {
+                    if x != int_max.sat_sub(1) {
+                        return Err(CheckFail.Mismatch)
+                    }
+                    saw_hi1 = true
+                }
+            }
+            if !saw_hi0 || !saw_hi1 {
+                return Err(CheckFail.Mismatch)
+            }
+        }
+
+        // Uniform distribution check on a non-power-of-two span.
+        mut b0 := 0
+        mut b1 := 0
+        mut b2 := 0
+        for _ in 0..3000 {
+            v := rng.range(0, 3)
+            if v == 0 {
+                b0 = b0.sat_add(1)
+            } else if v == 1 {
+                b1 = b1.sat_add(1)
+            } else {
+                b2 = b2.sat_add(1)
+            }
+        }
+        if b0 < 850 || b0 > 1150 || b1 < 850 || b1 > 1150 || b2 < 850 || b2 > 1150 {
+            return Err(CheckFail.Mismatch)
+        }
+        return Ok()
+    }
+}
+
+fn main() -> Result[u8, CheckFail] {
+    check_rand()?
+    print("rand-ok")
+    return Ok(u8(0))
+}
+"#;
+
+#[test]
+fn std_rand_pcg64_pinned_sequence_range_and_contracts() {
+    let dir = temp_dir("std-rand-e2e");
+    let pkg = dir.join("rand_app");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"rand_app\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(pkg.join("src/main.pk"), STD_RAND_E2E_SRC).expect("write src/main.pk");
+
+    let chk = crate::common::proto_cmd()
+        .args(["check", pkg.to_str().unwrap()])
+        .output()
+        .expect("proto check");
+    assert!(
+        chk.status.success(),
+        "proto check failed:\n{}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let (_, run, san_run) = build_emit_and_run_san(&pkg.join("src/main.pk"), &dir, "std_rand");
+    assert!(
+        run.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "rand-ok");
+    assert!(
+        san_run.status.success(),
+        "san failed: {}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), "rand-ok");
+
+    // Unseeded Pcg64{} must be rejected at compile time.
+    fs::write(
+        pkg.join("src/main.pk"),
+        "use std.rand\nfn main() {\n    mut r := rand.Pcg64{}\n    _ := r.next_u64()\n}\n",
+    )
+    .expect("write unseeded");
+    let unseeded = crate::common::proto_cmd()
+        .args(["check", pkg.to_str().unwrap()])
+        .output()
+        .expect("check unseeded");
+    assert!(
+        !unseeded.status.success(),
+        "expected unseeded Pcg64{{}} rejection"
+    );
+
+    // Empty or inverted range must be rejected under unproved = "error".
+    fs::write(
+        pkg.join("src/main.pk"),
+        "use std.rand\nfn main() {\n    mut r := rand.Pcg64.new(u64(1))\n    _ := r.range(5, 5)\n}\n",
+    )
+    .expect("write bad range");
+    let bad_range = crate::common::proto_cmd()
+        .args(["check", pkg.to_str().unwrap()])
+        .output()
+        .expect("check bad range");
+    assert!(
+        !bad_range.status.success(),
+        "expected range(5, 5) rejection"
+    );
+}
+
+const INT_HELPERS_E2E_SRC: &str = r#"
+use std.mem
+
+enum CheckFail {
+    Mismatch
+}
+
+fn check(cond: bool) -> Result[void, CheckFail] {
+    if !cond {
+        return Err(CheckFail.Mismatch)
+    }
+    return Ok()
+}
+
+fn check_none_int(v: Option[int]) -> Result[void, CheckFail] {
+    switch v {
+    case Some(_):
+        return Err(CheckFail.Mismatch)
+    case None:
+        return Ok()
+    }
+}
+
+fn check_some_int(v: Option[int], want: int) -> Result[void, CheckFail] {
+    switch v {
+    case Some(x):
+        return check(x == want)
+    case None:
+        return Err(CheckFail.Mismatch)
+    }
+}
+
+fn check_none_i64(v: Option[i64]) -> Result[void, CheckFail] {
+    switch v {
+    case Some(_):
+        return Err(CheckFail.Mismatch)
+    case None:
+        return Ok()
+    }
+}
+
+fn check_some_i64(v: Option[i64], want: i64) -> Result[void, CheckFail] {
+    switch v {
+    case Some(x):
+        return check(x == want)
+    case None:
+        return Err(CheckFail.Mismatch)
+    }
+}
+
+fn check_none_u64(v: Option[u64]) -> Result[void, CheckFail] {
+    switch v {
+    case Some(_):
+        return Err(CheckFail.Mismatch)
+    case None:
+        return Ok()
+    }
+}
+
+fn check_some_u64(v: Option[u64], want: u64) -> Result[void, CheckFail] {
+    switch v {
+    case Some(x):
+        return check(x == want)
+    case None:
+        return Err(CheckFail.Mismatch)
+    }
+}
+
+fn check_none_u32(v: Option[u32]) -> Result[void, CheckFail] {
+    switch v {
+    case Some(_):
+        return Err(CheckFail.Mismatch)
+    case None:
+        return Ok()
+    }
+}
+
+fn check_some_u32(v: Option[u32], want: u32) -> Result[void, CheckFail] {
+    switch v {
+    case Some(x):
+        return check(x == want)
+    case None:
+        return Err(CheckFail.Mismatch)
+    }
+}
+
+fn check_none_u8(v: Option[u8]) -> Result[void, CheckFail] {
+    switch v {
+    case Some(_):
+        return Err(CheckFail.Mismatch)
+    case None:
+        return Ok()
+    }
+}
+
+fn check_some_u8(v: Option[u8], want: u8) -> Result[void, CheckFail] {
+    switch v {
+    case Some(x):
+        return check(x == want)
+    case None:
+        return Err(CheckFail.Mismatch)
+    }
+}
+
+fn test_int_limits() -> Result[int, CheckFail] {
+    mut int_max := 1
+    for _ in 0..70 {
+        int_max = int_max.sat_mul(2)
+    }
+    int_min := 0.sat_sub(int_max).sat_sub(1)
+    check(int_max > 0 && int_min < 0)?
+
+    // sat_add / checked_add
+    check(int_max.sat_add(1) == int_max)?
+    check(int_max.sat_add(int_max) == int_max)?
+    check(int_min.sat_add(-1) == int_min)?
+    check(int_min.sat_add(int_min) == int_min)?
+    check_none_int(int_max.checked_add(1))?
+    check_none_int(int_min.checked_add(-1))?
+    check_some_int(int_max.checked_add(int_min), -1)?
+    check_some_int(int_min.checked_add(int_max), -1)?
+
+    // sat_sub / checked_sub
+    check(int_min.sat_sub(1) == int_min)?
+    check(int_min.sat_sub(int_max) == int_min)?
+    check(int_max.sat_sub(-1) == int_max)?
+    check(int_max.sat_sub(int_min) == int_max)?
+    check_none_int(int_min.checked_sub(1))?
+    check_none_int(int_max.checked_sub(-1))?
+    check_some_int(int_min.checked_sub(int_min), 0)?
+    check_some_int(int_max.checked_sub(int_max), 0)?
+
+    // sat_mul / checked_mul
+    check(int_min.sat_mul(-1) == int_max)?
+    check(int_min.sat_mul(2) == int_min)?
+    check(int_min.sat_mul(-2) == int_max)?
+    check(int_max.sat_mul(2) == int_max)?
+    check(int_max.sat_mul(-2) == int_min)?
+    check(int_min.sat_mul(0) == 0)?
+    check_none_int(int_min.checked_mul(-1))?
+    check_none_int(int_max.checked_mul(2))?
+    check_none_int(int_min.checked_mul(2))?
+    half := int_max / 2
+    check_some_int(half.checked_mul(2), int_max.sat_sub(1))?
+    check_none_int(half.sat_add(1).checked_mul(2))?
+    check_some_int((-7).checked_mul(-6), 42)?
+    return Ok(int_max)
+}
+
+fn test_fixed_sizes() -> Result[void, CheckFail] {
+    // i64
+    i64_max := i64(9223372036854775807)
+    i64_min := i64(-9223372036854775807) - i64(1)
+    check(i64_max.sat_add(i64(1)) == i64_max)?
+    check(i64_min.sat_add(i64(-1)) == i64_min)?
+    check(i64_min.sat_sub(i64(1)) == i64_min)?
+    check(i64_max.sat_sub(i64(-1)) == i64_max)?
+    check(i64_min.sat_mul(i64(-1)) == i64_max)?
+    check(i64_max.sat_mul(i64(-2)) == i64_min)?
+    check_none_i64(i64_max.checked_add(i64(1)))?
+    check_none_i64(i64_min.checked_sub(i64(1)))?
+    check_none_i64(i64_min.checked_mul(i64(-1)))?
+    check_some_i64(i64(3037000499).checked_mul(i64(3037000499)), i64(9223372030926249001))?
+    check_none_i64(i64(3037000500).checked_mul(i64(3037000500)))?
+    check_some_i64(i64(-3037000499).checked_mul(i64(3037000499)), i64(-9223372030926249001))?
+    check_none_i64(i64(-3037000500).checked_mul(i64(3037000500)))?
+    check_some_i64(i64_min.checked_mul(i64(1)), i64_min)?
+
+    // u64
+    u64_max := u64(w64(0) - w64(1))
+    check(u64_max.sat_add(u64(1)) == u64_max)?
+    check(u64(0).sat_sub(u64(1)) == u64(0))?
+    check(u64_max.sat_mul(u64(2)) == u64_max)?
+    check_none_u64(u64_max.checked_add(u64(1)))?
+    check_none_u64(u64(0).checked_sub(u64(1)))?
+    check_some_u64(u64(4294967295).checked_mul(u64(4294967295)), u64(w64(0xfffffffe00000001)))?
+    check_none_u64(u64(4294967296).checked_mul(u64(4294967296)))?
+
+    // u32
+    u32_max := u32(4294967295)
+    check(u32_max.sat_add(u32(1)) == u32_max)?
+    check(u32(0).sat_sub(u32(1)) == u32(0))?
+    check(u32_max.sat_mul(u32(2)) == u32_max)?
+    check_none_u32(u32_max.checked_add(u32(1)))?
+    check_none_u32(u32(0).checked_sub(u32(1)))?
+    check_some_u32(u32(65535).checked_mul(u32(65535)), u32(4294836225))?
+    check_none_u32(u32(65536).checked_mul(u32(65536)))?
+
+    // u8
+    check(u8(255).sat_add(u8(1)) == u8(255))?
+    check(u8(0).sat_sub(u8(1)) == u8(0))?
+    check(u8(20).sat_mul(u8(20)) == u8(255))?
+    check_none_u8(u8(255).checked_add(u8(1)))?
+    check_none_u8(u8(0).checked_sub(u8(1)))?
+    check_some_u8(u8(15).checked_mul(u8(17)), u8(255))?
+    check_none_u8(u8(16).checked_mul(u8(16)))?
+    return Ok()
+}
+
+fn main() -> Result[u8, CheckFail] {
+    with Alloc = mem.none {
+        int_max := test_int_limits()?
+        test_fixed_sizes()?
+        print("int-helpers-ok:{int_max}")
+        return Ok(u8(0))
+    }
+}
+"#;
+
+#[test]
+fn integer_sat_and_checked_helpers_at_limits() {
+    let dir = temp_dir("int-helpers-e2e");
+    let pkg = dir.join("int_helpers_app");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"int_helpers_app\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(pkg.join("src/main.pk"), INT_HELPERS_E2E_SRC).expect("write src/main.pk");
+
+    let chk = crate::common::proto_cmd()
+        .args(["check", pkg.to_str().unwrap()])
+        .output()
+        .expect("proto check");
+    assert!(
+        chk.status.success(),
+        "proto check failed:\n{}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let want = format!("int-helpers-ok:{}", isize::MAX);
+    let (_, run, san_run) = build_emit_and_run_san(&pkg.join("src/main.pk"), &dir, "int_helpers");
+    assert!(
+        run.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), want);
+    assert!(
+        san_run.status.success(),
+        "san failed: {}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), want);
+}

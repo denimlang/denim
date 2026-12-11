@@ -1,0 +1,160 @@
+struct U128 {
+    hi: w64
+    lo: w64
+}
+
+fn u128_add(a: U128, b: U128) -> U128 {
+    lo := a.lo + b.lo
+    carry := if lo < a.lo then w64(1) else w64(0)
+    return U128{hi: a.hi + b.hi + carry, lo: lo}
+}
+
+fn mul64_wide(a: w64, b: w64) -> U128 {
+    mask := w64(4294967295)
+    a0 := a & mask
+    a1 := a >> w64(32)
+    b0 := b & mask
+    b1 := b >> w64(32)
+    p00 := a0 * b0
+    p01 := a0 * b1
+    p10 := a1 * b0
+    p11 := a1 * b1
+    mid1 := (p00 >> w64(32)) + (p01 & mask) + (p10 & mask)
+    lo := (p00 & mask) | (mid1 << w64(32))
+    hi := p11 + (p01 >> w64(32)) + (p10 >> w64(32)) + (mid1 >> w64(32))
+    return U128{hi: hi, lo: lo}
+}
+
+fn u128_mul(a: U128, b: U128) -> U128 {
+    prod := mul64_wide(a.lo, b.lo)
+    hi := prod.hi + (a.hi * b.lo) + (a.lo * b.hi)
+    return U128{hi: hi, lo: prod.lo}
+}
+
+fn rotr64(v: w64, rot: w64) -> w64 {
+    r := rot & w64(63)
+    if r == w64(0) {
+        return v
+    }
+    inv := w64(64) - r
+    return (v >> r) | (v << inv)
+}
+
+fn pcg_step(state: U128, inc: U128) -> U128 {
+    // PCG-XSL-RR-128/64 multiplier: 0x2360ed051fc65da4_4385df649fccf645.
+    mult := U128{
+        hi: w64(2549297995355413924),
+        lo: w64(4865540595714422341),
+    }
+    return u128_add(u128_mul(state, mult), inc)
+}
+
+pub struct Pcg64 {
+    state_hi: w64
+    state_lo: w64
+    inc_hi: w64
+    inc_lo: w64
+    seeded: u8 > u8(0)
+}
+
+// Add an unsigned offset to `base` in 30-bit chunks so every intermediate
+// addition stays within `int` on both 32-bit and 64-bit targets.
+fn add_u64_to_int(base: int, delta: u64) -> int {
+    mask30 := u64(1073741823)
+    c0_u := delta & mask30
+    c1_u := (delta >> u64(30)) & mask30
+    c2_u := (delta >> u64(60)) & u64(15)
+    c0 := if c0_u <= mask30 then int(c0_u) else 0
+    c1 := if c1_u <= mask30 then int(c1_u) else 0
+    c2 := if c2_u <= u64(15) then int(c2_u) else 0
+    mut res := base.sat_add(c0)
+    step30 := 1073741824
+    if c1 > 0 {
+        switch c1.checked_mul(step30) {
+            case Some(v):
+                res = res.sat_add(v)
+            case None:
+                // Only reachable on 32-bit targets where delta < 2^32, so c1 <= 3.
+                for k in 0..4 {
+                    if k < c1 {
+                        res = res.sat_add(step30)
+                    }
+                }
+        }
+    }
+    if c2 > 0 {
+        switch step30.checked_mul(step30) {
+            case Some(step60):
+                for k in 0..16 {
+                    if k < c2 {
+                        res = res.sat_add(step60)
+                    }
+                }
+            case None:
+        }
+    }
+    return res
+}
+
+impl Pcg64 {
+    pub fn with_stream(seed: u64, stream: u64) -> Pcg64 {
+        inc := U128{
+            hi: w64(stream >> u64(63)),
+            lo: (w64(stream) << w64(1)) | w64(1),
+        }
+        s0 := pcg_step(U128{hi: w64(0), lo: w64(0)}, inc)
+        s1 := u128_add(s0, U128{hi: w64(0), lo: w64(seed)})
+        s2 := pcg_step(s1, inc)
+        return Pcg64{
+            state_hi: s2.hi,
+            state_lo: s2.lo,
+            inc_hi: inc.hi,
+            inc_lo: inc.lo,
+            seeded: u8(1),
+        }
+    }
+
+    pub fn new(seed: u64) -> Pcg64 {
+        // Default stream constant from PCG64 (0x14057b7ef767814f / Knuth MMIX).
+        return Pcg64.with_stream(seed, u64(1442695040888963407))
+    }
+
+    pub fn next_u64(mut self) -> u64 {
+        cur := U128{hi: self.state_hi, lo: self.state_lo}
+        inc := U128{hi: self.inc_hi, lo: self.inc_lo}
+        next_s := pcg_step(cur, inc)
+        self.state_hi = next_s.hi
+        self.state_lo = next_s.lo
+        xorshifted := next_s.hi ^ next_s.lo
+        rot := next_s.hi >> w64(58)
+        return u64(rotr64(xorshifted, rot))
+    }
+
+    fn next_below(mut self, span: u64 > u64(0)) -> u64 in u64(0)..span {
+        // Unbiased rejection sampling: threshold = (2^64 - span) % span.
+        // Each draw is accepted with probability > 1/2. After 256 rejected
+        // tries (probability < 2^-256), fall back to `self.next_u64() % span`
+        // so the loop is bounded and provably terminates.
+        thresh := u64((w64(0) - w64(span)) % w64(span))
+        for _ in 0..256 {
+            r := self.next_u64()
+            if r >= thresh {
+                return r % span
+            }
+        }
+        return self.next_u64() % span
+    }
+
+    pub fn range(mut self, lo: int, hi: int > lo) -> int in lo..hi {
+        mut out := lo
+        span := u64(w64(hi) - w64(lo))
+        if span > u64(0) {
+            off := self.next_below(span)
+            res := add_u64_to_int(lo, off)
+            if res >= lo && res < hi {
+                out = res
+            }
+        }
+        return out
+    }
+}

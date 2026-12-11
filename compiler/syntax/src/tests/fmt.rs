@@ -183,3 +183,10 @@ fn demo() {
     let second = crate::format_source(&formatted).expect("idempotent second pass");
     assert_eq!(second, expected);
 }
+
+#[test]
+fn fmt_preserves_format_specs_verbatim() {
+    let src = "fn demo(n: int, name: string) {\n    print(\"{n:7} {name:-16} 0x{n:08x} {n:X} {n:b} {Point{x: 1}.x:04}\")\n}\n";
+    let formatted = crate::format_source(src).expect("format specs format cleanly");
+    assert_eq!(formatted, src);
+}

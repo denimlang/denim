@@ -120,28 +120,44 @@ impl PathParts {
 
     pub fn list(self) -> [..]string {
         mut out := [..]string{}
-        mut cur := self.start()
-        for {
-            switch cur.next() {
-                case Some(item):
-                    out.push(item[..])
-                case None:
-                    break
+        s := self.rest[..]
+        b := []u8(s)
+        mut pos := 0
+        for pos < b.len {
+            for pos < b.len && is_sep(b[pos]) {
+                pos += 1
             }
+            if pos >= b.len {
+                break
+            }
+            start := pos
+            pos += 1
+            for pos < b.len && !is_sep(b[pos]) {
+                pos += 1
+            }
+            out.push(s[start..pos])
         }
         return out
     }
 
     pub fn try_list(self) -> Result[[..]string, AllocError] {
         mut out := [..]string{}
-        mut cur := self.start()
-        for {
-            switch cur.next() {
-                case Some(item):
-                    out.try_push(item[..])?
-                case None:
-                    break
+        s := self.rest[..]
+        b := []u8(s)
+        mut pos := 0
+        for pos < b.len {
+            for pos < b.len && is_sep(b[pos]) {
+                pos += 1
             }
+            if pos >= b.len {
+                break
+            }
+            start := pos
+            pos += 1
+            for pos < b.len && !is_sep(b[pos]) {
+                pos += 1
+            }
+            out.try_push(s[start..pos])?
         }
         return Ok(out)
     }
@@ -229,15 +245,15 @@ impl Path {
 }
 
 struct CleanSeg {
-    start: int
-    end: int
+    start: int >= 0
+    end: int >= start
 }
 
 fn is_dotdot_seg(b: []u8, seg: CleanSeg) -> bool {
     if seg.end - seg.start != 2 {
         return false
     }
-    if seg.start < 0 || seg.start + 1 >= b.len {
+    if b.len < 2 || seg.start > b.len - 2 {
         return false
     }
     return b[seg.start] == 46 && b[seg.start + 1] == 46
@@ -271,6 +287,7 @@ pub fn clean(s: string) -> string {
             break
         }
         start := i
+        i += 1
         for i < b.len && !is_sep(b[i]) {
             i += 1
         }

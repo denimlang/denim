@@ -379,10 +379,11 @@ impl FnBuilder<'_, '_> {
         for (i, part) in parts.iter().enumerate() {
             match part {
                 HirStringPart::Literal(s) => out.push(MirPrintPart::Literal(s.clone())),
-                HirStringPart::Expr(e) | HirStringPart::DebugExpr { expr: e, .. } => {
-                    let debug_label = match part {
-                        HirStringPart::DebugExpr { text, .. } => Some(text.clone()),
-                        _ => None,
+                HirStringPart::Expr { expr: e, .. } | HirStringPart::DebugExpr { expr: e, .. } => {
+                    let (debug_label, spec) = match part {
+                        HirStringPart::DebugExpr { text, .. } => (Some(text.clone()), None),
+                        HirStringPart::Expr { spec, .. } => (None, *spec),
+                        HirStringPart::Literal(_) => unreachable!(),
                     };
                     let ty = self.lower_ty(&e.ty);
                     let op = self.lower_expr_operand(e, hir_fn);
@@ -390,9 +391,8 @@ impl FnBuilder<'_, '_> {
                         return out;
                     }
                     let later_mut = parts[i + 1..].iter().any(|p| match p {
-                        HirStringPart::Expr(ne) | HirStringPart::DebugExpr { expr: ne, .. } => {
-                            expr_may_mutate(ne)
-                        }
+                        HirStringPart::Expr { expr: ne, .. }
+                        | HirStringPart::DebugExpr { expr: ne, .. } => expr_may_mutate(ne),
                         HirStringPart::Literal(_) => false,
                     });
                     let op = if later_mut && ty.is_copy(self.structs, self.enums) {
@@ -404,6 +404,7 @@ impl FnBuilder<'_, '_> {
                         operand: op,
                         ty,
                         debug_label,
+                        spec,
                     });
                 }
             }
@@ -411,11 +412,17 @@ impl FnBuilder<'_, '_> {
         out
     }
 
-    pub(super) fn lower_print_parts(&mut self, parts: &[HirStringPart], hir_fn: &HirFn) {
+    pub(super) fn lower_print_parts(
+        &mut self,
+        parts: &[HirStringPart],
+        to_stderr: bool,
+        hir_fn: &HirFn,
+    ) {
         let out = self.lower_fmt_parts(parts, hir_fn);
         if !self.terminated {
             self.emit(MirStmt::Print {
                 parts: out,
+                to_stderr,
                 span: self.current_span,
                 line: self.current_line,
             });

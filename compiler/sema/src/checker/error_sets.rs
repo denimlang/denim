@@ -250,7 +250,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirPattern {
         if let Some(p) = pkg {
-            self.mark_pkg_used(&p.name);
+            self.mark_pkg_used_at(&p.name, p.span);
         }
         let members = self.error_set_member_types(eid);
         if let Some(q) = qualifier {

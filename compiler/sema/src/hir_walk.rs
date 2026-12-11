@@ -108,7 +108,7 @@ pub fn walk_expr_nodes(expr: &HirExpr, visit: &mut impl FnMut(HirNode<'_>)) {
             fields.iter().for_each(|(_, e)| walk_expr_nodes(e, visit));
         }
         HirExprKind::StringInterp(parts)
-        | HirExprKind::Print { parts }
+        | HirExprKind::Print { parts, .. }
         | HirExprKind::Panic { parts } => walk_parts_exprs(parts, visit),
         HirExprKind::StreamWriteFmt { receiver, parts }
         | HirExprKind::BuilderWriteFmt {
@@ -212,7 +212,7 @@ fn walk_switch_exprs(sw: &HirSwitch, visit: &mut impl FnMut(HirNode<'_>)) {
 
 fn walk_parts_exprs(parts: &[HirStringPart], visit: &mut impl FnMut(HirNode<'_>)) {
     for p in parts {
-        if let HirStringPart::Expr(e) | HirStringPart::DebugExpr { expr: e, .. } = p {
+        if let HirStringPart::Expr { expr: e, .. } | HirStringPart::DebugExpr { expr: e, .. } = p {
             walk_expr_nodes(e, visit);
         }
     }
@@ -602,7 +602,8 @@ fn walk_ast_expr(expr: &Expr, visit: &mut impl FnMut(AstNode<'_>)) {
         },
         ExprKind::StringInterp(parts) => {
             for p in parts {
-                if let StringPart::Expr(e) | StringPart::DebugExpr { expr: e, .. } = p {
+                if let StringPart::Expr { expr: e, .. } | StringPart::DebugExpr { expr: e, .. } = p
+                {
                     walk_ast_expr(e, visit);
                 }
             }

@@ -738,6 +738,22 @@ impl CoreState {
                     {
                         return false;
                     }
+                    if cy.abs() == 1 {
+                        let x_iv = self.interval_of(x, env);
+                        let x_cancel = if cx > 0 {
+                            x_iv.lo.and_then(i128::checked_neg)
+                        } else {
+                            x_iv.hi
+                        };
+                        if let Some(xb) = x_cancel
+                            && let Some(bound) = rhs.checked_add(xb)
+                        {
+                            let (dp, dn) = if cy > 0 { (y, z) } else { (z, y) };
+                            if !self.add_diff(dp.clone(), dn.clone(), bound, env) {
+                                return false;
+                            }
+                        }
+                    }
                 }
                 true
             }

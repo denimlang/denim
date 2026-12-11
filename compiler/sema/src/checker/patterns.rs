@@ -433,7 +433,7 @@ impl<'a> Checker<'a> {
     ) -> HirPattern {
         let (pkg, qualifier) = qual;
         if let Some(p) = pkg {
-            self.mark_pkg_used(&p.name);
+            self.mark_pkg_used_at(&p.name, p.span);
         }
         let ename = self.enum_names[eid.0].clone();
         if let Some(q) = qualifier {
@@ -450,6 +450,9 @@ impl<'a> Checker<'a> {
                     SemaError::new(format!("`{full_q}` does not match enum `{ename}`"), q.span)
                         .with_fix(format!("write `{ename}.{}`", name.name)),
                 );
+            } else {
+                let def_span = self.enum_defs[eid.0].span;
+                self.record_def(q.span, def_span);
             }
         }
         let Some(v_idx) = self.enum_defs[eid.0]
@@ -466,6 +469,8 @@ impl<'a> Checker<'a> {
             );
             return HirPattern::Wildcard;
         };
+        let vspan = self.enum_defs[eid.0].variants[v_idx].span;
+        self.record_def(name.span, vspan);
 
         let fields = self.enum_defs[eid.0].variants[v_idx].fields.clone();
         let mut sub_pats = Vec::with_capacity(fields.len());
@@ -528,6 +533,8 @@ impl<'a> Checker<'a> {
             return HirPattern::Wildcard;
         }
         if let Some(&cid) = self.const_map.get(&name.name) {
+            let def_span = self.const_infos[cid.0].span;
+            self.record_def(name.span, def_span);
             let cinfo = &self.const_infos[cid.0];
             if let Some(ConstValue::String(s)) = &cinfo.const_val {
                 HirPattern::StringLit(s.clone())
@@ -682,6 +689,8 @@ impl<'a> Checker<'a> {
             );
             return None;
         };
+        let def_span = self.const_infos[cid.0].span;
+        self.record_def(ident.span, def_span);
         if negated && !kind.is_signed() {
             self.errors.push(
                 SemaError::new(

@@ -11,80 +11,147 @@ impl Error {
     }
 }
 
+pub struct Decoded {
+    pub code: u32
+    pub len: int in 1..=4
+}
+
+pub struct Runes {
+    bytes: []u8
+    pos: int in 0..=bytes.len
+}
+
 fn is_cont(b: u8) -> bool {
     return b >= 128 && b <= 191
+}
+
+fn decode_at(b: []u8, i: int) -> Option[Decoded] {
+    if i < 0 || i >= b.len {
+        return None
+    }
+    c0 := b[i]
+    if c0 <= 127 {
+        return Some(Decoded{code: u32(c0), len: 1})
+    }
+    if c0 >= 194 && c0 <= 223 {
+        if b.len - i < 2 {
+            return None
+        }
+        c1 := b[i + 1]
+        if !is_cont(c1) {
+            return None
+        }
+        cp := (u32(c0 & 0x1F) << 6) | u32(c1 & 0x3F)
+        return Some(Decoded{code: cp, len: 2})
+    }
+    if c0 >= 224 && c0 <= 239 {
+        if b.len - i < 3 {
+            return None
+        }
+        c1 := b[i + 1]
+        c2 := b[i + 2]
+        if !is_cont(c2) {
+            return None
+        }
+        if c0 == 224 {
+            if c1 < 160 || c1 > 191 {
+                return None
+            }
+        } else if c0 == 237 {
+            if c1 < 128 || c1 > 159 {
+                return None
+            }
+        } else {
+            if !is_cont(c1) {
+                return None
+            }
+        }
+        cp := ((u32(c0 & 0x0F) << 12) | (u32(c1 & 0x3F) << 6)) | u32(c2 & 0x3F)
+        return Some(Decoded{code: cp, len: 3})
+    }
+    if c0 >= 240 && c0 <= 244 {
+        if b.len - i < 4 {
+            return None
+        }
+        c1 := b[i + 1]
+        c2 := b[i + 2]
+        c3 := b[i + 3]
+        if !is_cont(c2) || !is_cont(c3) {
+            return None
+        }
+        if c0 == 240 {
+            if c1 < 144 || c1 > 191 {
+                return None
+            }
+        } else if c0 == 244 {
+            if c1 < 128 || c1 > 143 {
+                return None
+            }
+        } else {
+            if !is_cont(c1) {
+                return None
+            }
+        }
+        hi := (u32(c0 & 0x07) << 18) | (u32(c1 & 0x3F) << 12)
+        lo := (u32(c2 & 0x3F) << 6) | u32(c3 & 0x3F)
+        return Some(Decoded{code: hi | lo, len: 4})
+    }
+    return None
+}
+
+pub fn decode(b: []u8) -> Result[Option[Decoded], Error] {
+    if b.len == 0 {
+        return Ok(None)
+    }
+    switch decode_at(b, 0) {
+        case Some(d):
+            return Ok(Some(d))
+        case None:
+            return Err(Error.Invalid(0))
+    }
+}
+
+pub fn runes(b: []u8) -> Runes {
+    return Runes{bytes: b, pos: 0}
+}
+
+impl Runes {
+    fn start(self) -> Runes {
+        return Runes{bytes: self.bytes[..], pos: self.pos}
+    }
+
+    fn next(mut self) -> Option[u32] {
+        if self.pos >= self.bytes.len {
+            return None
+        }
+        switch decode_at(self.bytes, self.pos) {
+            case Some(d):
+                if d.len <= self.bytes.len - self.pos {
+                    next_pos := self.pos + d.len
+                    self.pos = next_pos
+                } else {
+                    self.pos = self.bytes.len
+                }
+                return Some(d.code)
+            case None:
+                self.pos += 1
+                return Some(u32(0xFFFD))
+        }
+    }
 }
 
 pub fn validate(b: []u8) -> Result[void, Error] {
     mut i := 0
     for i < b.len {
-        c0 := b[i]
-        if c0 <= 127 {
-            i += 1
-            continue
+        switch decode_at(b, i) {
+            case Some(d):
+                if d.len > b.len - i {
+                    return Err(Error.Invalid(i))
+                }
+                i += d.len
+            case None:
+                return Err(Error.Invalid(i))
         }
-        if c0 >= 194 && c0 <= 223 {
-            if b.len - i < 2 {
-                return Err(Error.Invalid(i))
-            }
-            if !is_cont(b[i + 1]) {
-                return Err(Error.Invalid(i))
-            }
-            i += 2
-            continue
-        }
-        if c0 >= 224 && c0 <= 239 {
-            if b.len - i < 3 {
-                return Err(Error.Invalid(i))
-            }
-            c1 := b[i + 1]
-            c2 := b[i + 2]
-            if !is_cont(c2) {
-                return Err(Error.Invalid(i))
-            }
-            if c0 == 224 {
-                if c1 < 160 || c1 > 191 {
-                    return Err(Error.Invalid(i))
-                }
-            } else if c0 == 237 {
-                if c1 < 128 || c1 > 159 {
-                    return Err(Error.Invalid(i))
-                }
-            } else {
-                if !is_cont(c1) {
-                    return Err(Error.Invalid(i))
-                }
-            }
-            i += 3
-            continue
-        }
-        if c0 >= 240 && c0 <= 244 {
-            if b.len - i < 4 {
-                return Err(Error.Invalid(i))
-            }
-            c1 := b[i + 1]
-            c2 := b[i + 2]
-            c3 := b[i + 3]
-            if !is_cont(c2) || !is_cont(c3) {
-                return Err(Error.Invalid(i))
-            }
-            if c0 == 240 {
-                if c1 < 144 || c1 > 191 {
-                    return Err(Error.Invalid(i))
-                }
-            } else if c0 == 244 {
-                if c1 < 128 || c1 > 143 {
-                    return Err(Error.Invalid(i))
-                }
-            } else {
-                if !is_cont(c1) {
-                    return Err(Error.Invalid(i))
-                }
-            }
-            i += 4
-            continue
-        }
-        return Err(Error.Invalid(i))
     }
     return Ok()
 }

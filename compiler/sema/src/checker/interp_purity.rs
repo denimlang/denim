@@ -32,7 +32,7 @@ impl<'a> Checker<'a> {
             walk_block_exprs(&f.body, &mut |expr| {
                 let parts = match &expr.kind {
                     HirExprKind::StringInterp(parts)
-                    | HirExprKind::Print { parts }
+                    | HirExprKind::Print { parts, .. }
                     | HirExprKind::Panic { parts }
                     | HirExprKind::StreamWriteFmt { parts, .. }
                     | HirExprKind::BuilderWriteFmt { parts, .. } => parts.as_slice(),
@@ -43,7 +43,8 @@ impl<'a> Checker<'a> {
                 }
                 checked_spans.push(expr.span);
                 for part in parts {
-                    if let HirStringPart::Expr(e) | HirStringPart::DebugExpr { expr: e, .. } = part
+                    if let HirStringPart::Expr { expr: e, .. }
+                    | HirStringPart::DebugExpr { expr: e, .. } = part
                         && self.interp_part_spans.contains(&e.span)
                     {
                         self.check_interp_expr(e, fn_caps, &io_fns);
@@ -193,6 +194,12 @@ fn is_cap_acting_intrinsic(kind: StdIntrinsic) -> bool {
         StdIntrinsic::FsRead
             | StdIntrinsic::FsWrite
             | StdIntrinsic::FsList
+            | StdIntrinsic::FsOpen
+            | StdIntrinsic::FsCreate
+            | StdIntrinsic::FsOpenAppend
+            | StdIntrinsic::FsDir
+            | StdIntrinsic::FsDirNext
+            | StdIntrinsic::FsDirClose
             | StdIntrinsic::ProcRun
             | StdIntrinsic::OsExit
             | StdIntrinsic::OsVar

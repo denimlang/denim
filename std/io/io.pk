@@ -2,28 +2,244 @@ pub enum Error {
     Io
     Closed
     Invalid
+    UnexpectedEof
+    LineTooLong
 }
 
 pub struct Stream {
     fd: int
     owned: bool
+    sim: int
 }
 
 impl Stream {
-    pub fn write(self, data: []u8) -> Result[int, Error] {
-        return __rt_stream_write(self.fd, data)
+    pub fn write(self, data: []u8) -> Result[int in 0..=data.len, Error] {
+        n := __rt_stream_write(self.fd, self.sim, data)?
+        if n < 0 || n > data.len {
+            return Err(Error.Io)
+        }
+        return Ok(n)
+    }
+
+    pub fn write_all(self, data: []u8) -> Result[void, Error] {
+        mut written := 0
+        for written < data.len {
+            rem := data[written..data.len]
+            n := self.write(rem)?
+            if n <= 0 {
+                return Err(Error.Closed)
+            }
+            if n > data.len - written {
+                return Err(Error.Io)
+            }
+            written += n
+        }
+        return Ok()
     }
 
     pub fn read(self, mut buf: []u8) -> Result[int in 0..=buf.len, Error] {
         len := buf.len
-        n := __rt_stream_read(self.fd, mut buf)?
-        assert(n >= 0 && n <= len)
+        n := __rt_stream_read(self.fd, self.sim, mut buf)?
+        if n < 0 || n > len || n > buf.len {
+            return Err(Error.Io)
+        }
         return Ok(n)
     }
 
     pub fn close(own self) -> Result[void, Error] {
         return __rt_stream_close(own self)
     }
+}
+
+pub struct Reader {
+    stream: Stream
+    buf: [..]u8
+    filled: int in 0..=buf.len
+    pos: int in 0..=filled
+    eof: bool
+}
+
+impl Reader {
+    pub fn read_line(mut self) -> Result[Option[[]u8], Error] {
+        mut scan := self.pos
+        for scan < self.filled {
+            if self.buf[scan] == '\n' {
+                mut line_end := scan
+                if line_end > self.pos && self.buf[line_end - 1] == '\r' {
+                    line_end -= 1
+                }
+                start := self.pos
+                self.pos = scan + 1
+                return Ok(Some(self.buf[start..line_end]))
+            }
+            scan += 1
+        }
+
+        if self.eof {
+            if self.pos >= self.filled {
+                return Ok(None)
+            }
+            start := self.pos
+            end := self.filled
+            self.pos = end
+            return Ok(Some(self.buf[start..end]))
+        }
+
+        if self.pos > 0 {
+            if self.pos >= self.filled {
+                self.pos = 0
+                self.filled = 0
+            } else {
+                rem := self.filled - self.pos
+                mut i := 0
+                for i < rem {
+                    self.buf[i] = self.buf[self.pos + i]
+                    i += 1
+                }
+                self.pos = 0
+                self.filled = rem
+            }
+            scan = self.filled
+        }
+
+        buf_len := self.buf.len
+        for self.filled < buf_len {
+            mut tail := self.buf[self.filled..buf_len]
+            n := self.stream.read(mut tail)?
+            if n == 0 {
+                self.eof = true
+                if self.pos >= self.filled {
+                    return Ok(None)
+                }
+                start := self.pos
+                end := self.filled
+                self.pos = end
+                return Ok(Some(self.buf[start..end]))
+            }
+            cur := self.filled
+            if n > buf_len - cur {
+                return Err(Error.Io)
+            }
+            next_filled := cur + n
+            self.filled = next_filled
+            for scan < self.filled {
+                if self.buf[scan] == '\n' {
+                    mut line_end := scan
+                    if line_end > self.pos && self.buf[line_end - 1] == '\r' {
+                        line_end -= 1
+                    }
+                    start := self.pos
+                    self.pos = scan + 1
+                    return Ok(Some(self.buf[start..line_end]))
+                }
+                scan += 1
+            }
+        }
+
+        mut one := [1]u8{}
+        n := self.stream.read(mut one)?
+        if n == 0 {
+            self.eof = true
+            if self.pos >= self.filled {
+                return Ok(None)
+            }
+            start := self.pos
+            end := self.filled
+            self.pos = end
+            return Ok(Some(self.buf[start..end]))
+        }
+        if one[0] == '\n' {
+            mut line_end := self.filled
+            if line_end > self.pos && self.buf[line_end - 1] == '\r' {
+                line_end -= 1
+            }
+            start := self.pos
+            self.pos = self.filled
+            return Ok(Some(self.buf[start..line_end]))
+        }
+        return Err(Error.LineTooLong)
+    }
+
+    pub fn read_exact(mut self, mut buf: []u8) -> Result[void, Error] {
+        mut got := 0
+        avail := self.filled - self.pos
+        if avail > 0 {
+            take := if avail < buf.len then avail else buf.len
+            mut i := 0
+            for i < take {
+                buf[i] = self.buf[self.pos + i]
+                i += 1
+            }
+            self.pos += take
+            if self.pos >= self.filled {
+                self.pos = 0
+                self.filled = 0
+            }
+            got = take
+        }
+        for got < buf.len {
+            if self.eof {
+                return Err(Error.UnexpectedEof)
+            }
+            mut tail := buf[got..buf.len]
+            n := self.stream.read(mut tail)?
+            if n == 0 {
+                self.eof = true
+                return Err(Error.UnexpectedEof)
+            }
+            if n > buf.len - got {
+                return Err(Error.Io)
+            }
+            got += n
+        }
+        return Ok()
+    }
+
+    pub fn buffered(self) -> int >= 0 {
+        return self.filled - self.pos
+    }
+
+    pub fn close(own self) -> Result[void, Error] {
+        return self.stream.close()
+    }
+}
+
+pub fn reader(own stream: Stream, cap: int) -> Reader {
+    mut buf := [..]u8{}
+    if cap > 0 {
+        buf.reserve(cap)
+        mut i := 0
+        for i < cap {
+            buf.push(0)
+            i += 1
+        }
+    }
+    return Reader{
+        stream: stream,
+        buf: buf,
+        pos: 0,
+        filled: 0,
+        eof: false,
+    }
+}
+
+pub fn try_reader(own stream: Stream, cap: int) -> Result[Reader, AllocError] {
+    mut buf := [..]u8{}
+    if cap > 0 {
+        buf.try_reserve(cap)?
+        mut i := 0
+        for i < cap {
+            buf.try_push(0)?
+            i += 1
+        }
+    }
+    return Ok(Reader{
+        stream: stream,
+        buf: buf,
+        pos: 0,
+        filled: 0,
+        eof: false,
+    })
 }
 
 pub fn stdout() -> Stream {

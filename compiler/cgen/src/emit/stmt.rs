@@ -198,7 +198,9 @@ impl Emitter<'_> {
             MirStmt::ContextPop { kind, slot_id, .. } => {
                 self.emit_context_pop(*kind, *slot_id, out)
             }
-            MirStmt::Print { parts, .. } => self.emit_print_stmt(f, parts, out),
+            MirStmt::Print {
+                parts, to_stderr, ..
+            } => self.emit_print_stmt(f, parts, *to_stderr, out),
         }
     }
 
@@ -244,8 +246,14 @@ impl Emitter<'_> {
                 && matches!(place.base, PlaceBase::Local(id) if !live_locals.contains(&id) && !self.cur_captures.contains_key(&id)))
     }
 
-    fn emit_print_stmt(&mut self, f: &MirFn, parts: &[MirPrintPart], out: &mut Vec<CStmt>) {
-        self.emit_fmt_print(f, parts, out);
+    fn emit_print_stmt(
+        &mut self,
+        f: &MirFn,
+        parts: &[MirPrintPart],
+        to_stderr: bool,
+        out: &mut Vec<CStmt>,
+    ) {
+        self.emit_fmt_print(f, parts, to_stderr, out);
     }
 
     fn emit_assign_stmt(
@@ -425,6 +433,17 @@ impl Emitter<'_> {
                     check_id,
                     message: msg.clone(),
                 });
+            } else if parts.iter().any(|p| {
+                matches!(
+                    p,
+                    MirPrintPart::Value { spec: Some(_), .. }
+                        | MirPrintPart::Value {
+                            debug_label: Some(_),
+                            ..
+                        }
+                )
+            }) {
+                self.emit_fmt_panic(f, parts, line, check_id, out);
             } else {
                 let (fmt_parts, args) = self.build_fmt_parts(f, parts, false);
                 out.push(CStmt::TrapFmt {

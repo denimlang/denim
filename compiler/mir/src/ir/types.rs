@@ -564,6 +564,7 @@ impl MirFn {
             ),
             Some(TypeOwner::BuiltinString) => format!("string.{}", self.name),
             Some(TypeOwner::BuiltinBytes) => format!("[]u8.{}", self.name),
+            Some(TypeOwner::BuiltinInt(k)) => format!("{}.{}", k.name(), self.name),
             None => self.name.clone(),
         }
     }

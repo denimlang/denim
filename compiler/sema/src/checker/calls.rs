@@ -16,8 +16,9 @@ use super::context::{FnContext, ParamSig};
 use super::expr::{hir_error, is_untyped_int_expr};
 use super::types::contains_capability;
 
-const HIDDEN_BUILTIN_CALLABLES: &[&str] =
-    &["Err", "Ok", "Some", "list", "try_list", "print", "panic"];
+const HIDDEN_BUILTIN_CALLABLES: &[&str] = &[
+    "Err", "Ok", "Some", "list", "try_list", "print", "eprint", "panic",
+];
 
 impl<'a> Checker<'a> {
     pub(super) fn is_hidden_builtin_callable(name: &str) -> bool {
@@ -110,6 +111,7 @@ impl<'a> Checker<'a> {
                     rule: None,
                     elem_rule: None,
                     span: callee.span,
+                    name_span: callee.span,
                 })
                 .collect();
             let callee_desc = self.slice(callee.span).to_string();
@@ -126,7 +128,10 @@ impl<'a> Checker<'a> {
             self.mark_call_args_used(args, ctx);
             let found = self.type_name(&h_callee.ty);
             let err = if let ExprKind::Ident(id) = &callee.kind
-                && matches!(id.name.as_str(), "list" | "try_list" | "print" | "panic")
+                && matches!(
+                    id.name.as_str(),
+                    "list" | "try_list" | "print" | "eprint" | "panic"
+                )
                 && let Some(decl_span) = Self::local_decl_span(&id.name, ctx)
             {
                 SemaError::new(format!("cannot call value of type `{found}`"), callee.span)
@@ -165,6 +170,7 @@ impl<'a> Checker<'a> {
 
         // Explicit conversion into a `type` / distinct / subset type (`Digit(x)`, `UserId(x)`).
         if !is_local && let Some(td) = self.type_map.get(&ident.name).cloned() {
+            self.record_def(ident.span, td.span);
             let err_before = self.errors.len();
             let res = self.check_type_def_conversion(&ident.name, &td, args, span, ctx);
             self.annotate_conversion_errors_if_hidden_builtin(err_before, &ident.name);
@@ -176,6 +182,11 @@ impl<'a> Checker<'a> {
             && !self.fn_map.contains_key(&ident.name)
             && let Some(target_ty) = self.lookup_distinct_cast_target(&ident.name)
         {
+            if let Type::Struct(sid) = target_ty {
+                self.record_def(ident.span, self.struct_defs[sid.0].span);
+            } else if let Type::Enum(eid) = target_ty {
+                self.record_def(ident.span, self.enum_defs[eid.0].span);
+            }
             let err_before = self.errors.len();
             let res =
                 self.check_distinct_repr_conversion(&ident.name, target_ty, args, span, ctx, true);
@@ -201,7 +212,8 @@ impl<'a> Checker<'a> {
             "Ok" => return Some(self.check_prelude_ok(args, span, expected, ctx)),
             "Err" => return Some(self.check_prelude_err(args, span, expected, ctx)),
             "panic" if !is_local => return Some(self.check_panic_call(args, span, ctx)),
-            "print" if !is_local => return Some(self.check_print_call(args, span, ctx)),
+            "print" if !is_local => return Some(self.check_print_call(args, span, false, ctx)),
+            "eprint" if !is_local => return Some(self.check_print_call(args, span, true, ctx)),
             _ => {}
         }
 
@@ -219,6 +231,7 @@ impl<'a> Checker<'a> {
         // Direct call to a free function (if not shadowed by a local closure variable).
         if let Some(&fid) = self.fn_map.get(&ident.name) {
             let sig = self.fn_sigs[fid.0].clone();
+            self.record_def(ident.span, sig.span);
             let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
             return Some(HirExpr {
                 kind: HirExprKind::Call {

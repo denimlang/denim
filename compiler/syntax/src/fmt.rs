@@ -229,7 +229,9 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
         | ExprKind::SelfExpr => {}
         ExprKind::StringInterp(parts) => {
             for part in parts {
-                if let StringPart::Expr(e) | StringPart::DebugExpr { expr: e, .. } = part {
+                if let StringPart::Expr { expr: e, .. } | StringPart::DebugExpr { expr: e, .. } =
+                    part
+                {
                     collect_expr_edits(source, e, edits);
                 }
             }

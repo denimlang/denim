@@ -72,6 +72,18 @@ pub(crate) fn format_overview(color: bool) -> String {
         color,
     );
     write_footer_row(&mut out, "proto version", "which compiler this is", color);
+    write_footer_row(
+        &mut out,
+        "-v, --verbose",
+        "print each compiler stage to stderr",
+        color,
+    );
+    write_footer_row(
+        &mut out,
+        "--profile",
+        "print time per compiler stage to stderr",
+        color,
+    );
     out
 }
 
@@ -128,7 +140,11 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
         "run" => HelpPage {
             summary: "Build and run a package or source file.",
             usage: &["proto run [flags] [path] [-- <args...>]"],
-            flags: &[("--short", "print compact one-line diagnostics")],
+            flags: &[
+                ("--short", "print compact one-line diagnostics"),
+                ("-v, --verbose", "print each compiler stage to stderr"),
+                ("--profile", "print time per compiler stage to stderr"),
+            ],
             example: "proto run -- --flag value",
         },
         "build" => HelpPage {
@@ -138,13 +154,19 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
                 ("-o <path>", "write the binary to <path> instead of out/"),
                 ("--emit-c <path>", "also write the emitted C file to <path>"),
                 ("--short", "print compact one-line diagnostics"),
+                ("-v, --verbose", "print each compiler stage to stderr"),
+                ("--profile", "print time per compiler stage to stderr"),
             ],
             example: "proto build",
         },
         "test" => HelpPage {
             summary: "Compile and run test blocks.",
             usage: &["proto test [flags] [path] [filter]"],
-            flags: &[("--short", "print compact one-line diagnostics")],
+            flags: &[
+                ("--short", "print compact one-line diagnostics"),
+                ("-v, --verbose", "print each compiler stage to stderr"),
+                ("--profile", "print time per compiler stage to stderr"),
+            ],
             example: "proto test parser",
         },
         "check" => HelpPage {
@@ -154,13 +176,19 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
                 ("--short", "print compact one-line diagnostics"),
                 ("--json", "emit structured JSON diagnostics and checks"),
                 ("--stdin", "read the file's contents from stdin"),
+                ("-v, --verbose", "print each compiler stage to stderr"),
+                ("--profile", "print time per compiler stage to stderr"),
             ],
             example: "proto check",
         },
         "report" => HelpPage {
             summary: "Show the checks that still run at runtime.",
             usage: &["proto report [flags] [path[:line:col]]"],
-            flags: &[("--short", "print one summary line per check")],
+            flags: &[
+                ("--short", "print one summary line per check"),
+                ("-v, --verbose", "print each compiler stage to stderr"),
+                ("--profile", "print time per compiler stage to stderr"),
+            ],
             example: "proto report --short",
         },
         "fix" => HelpPage {

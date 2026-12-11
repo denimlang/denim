@@ -184,7 +184,10 @@ impl FnBuilder<'_, '_> {
                     self.emit_struct_entry_assumes(*sid, &self_place, hir_fn);
                 }
             }
-            TypeOwner::Enum(_) | TypeOwner::BuiltinString | TypeOwner::BuiltinBytes => {}
+            TypeOwner::Enum(_)
+            | TypeOwner::BuiltinString
+            | TypeOwner::BuiltinBytes
+            | TypeOwner::BuiltinInt(_) => {}
         }
     }
 
@@ -525,6 +528,7 @@ impl FnBuilder<'_, '_> {
                 TypeOwner::BuiltinBytes => MirType::View {
                     elem: Box::new(MirType::Int(IntKind::U8)),
                 },
+                TypeOwner::BuiltinInt(k) => MirType::Int(k),
             };
             let self_ty = if recv.mutable {
                 MirType::Ptr(Box::new(owner_ty.clone()))
@@ -1050,6 +1054,7 @@ pub(super) fn format_rule_failure_message(
             operand,
             ty,
             debug_label: None,
+            spec: None,
         });
     }
     parts.push(MirPrintPart::Literal(")".to_string()));

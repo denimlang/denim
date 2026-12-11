@@ -2,10 +2,13 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use proto_sema::StdPkg;
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -413,4 +416,477 @@ fn tidy_trusted_core_report() {
         del_src.contains("certified: true") && !del_src.contains("proved: true"),
         "compiler/lower/src/delete_checks.rs must delete only `certified: true` checks"
     );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum StdOs {
+    Windows,
+    Linux,
+    Macos,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum StdArch {
+    X86_64,
+    Arm64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct StdTarget {
+    os: StdOs,
+    arch: StdArch,
+}
+
+impl StdTarget {
+    const ALL: [Self; 6] = [
+        Self {
+            os: StdOs::Windows,
+            arch: StdArch::X86_64,
+        },
+        Self {
+            os: StdOs::Windows,
+            arch: StdArch::Arm64,
+        },
+        Self {
+            os: StdOs::Linux,
+            arch: StdArch::X86_64,
+        },
+        Self {
+            os: StdOs::Linux,
+            arch: StdArch::Arm64,
+        },
+        Self {
+            os: StdOs::Macos,
+            arch: StdArch::X86_64,
+        },
+        Self {
+            os: StdOs::Macos,
+            arch: StdArch::Arm64,
+        },
+    ];
+
+    fn label(self) -> &'static str {
+        match (self.os, self.arch) {
+            (StdOs::Windows, StdArch::X86_64) => "windows/x86_64",
+            (StdOs::Windows, StdArch::Arm64) => "windows/arm64",
+            (StdOs::Linux, StdArch::X86_64) => "linux/x86_64",
+            (StdOs::Linux, StdArch::Arm64) => "linux/arm64",
+            (StdOs::Macos, StdArch::X86_64) => "macos/x86_64",
+            (StdOs::Macos, StdArch::Arm64) => "macos/arm64",
+        }
+    }
+}
+
+fn parse_target_suffix(stem: &str) -> (Option<&'static str>, Option<StdArch>) {
+    let (rest, arch) = if let Some(prefix) = stem.strip_suffix("_x86_64") {
+        (prefix, Some(StdArch::X86_64))
+    } else if let Some(prefix) = stem.strip_suffix("_arm64") {
+        (prefix, Some(StdArch::Arm64))
+    } else {
+        (stem, None)
+    };
+    let os = if rest.ends_with("_windows") {
+        Some("windows")
+    } else if rest.ends_with("_posix") {
+        Some("posix")
+    } else if rest.ends_with("_linux") {
+        Some("linux")
+    } else if rest.ends_with("_macos") {
+        Some("macos")
+    } else {
+        None
+    };
+    (os, arch)
+}
+
+fn file_matches_target(path: &Path, target: StdTarget) -> bool {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let (os_tag, arch_tag) = parse_target_suffix(stem);
+    let os_ok = match os_tag {
+        None => true,
+        Some("windows") => target.os == StdOs::Windows,
+        Some("posix") => matches!(target.os, StdOs::Linux | StdOs::Macos),
+        Some("linux") => target.os == StdOs::Linux,
+        Some("macos") => target.os == StdOs::Macos,
+        Some(_) => false,
+    };
+    let arch_ok = arch_tag.is_none_or(|a| a == target.arch);
+    os_ok && arch_ok
+}
+
+fn collect_pkg_pk_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("pk") {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
+}
+
+type StdFileSet = Vec<(StdPkg, Vec<PathBuf>)>;
+
+fn discover_std_target_sets(std_root: &Path) -> Result<Vec<(Vec<StdTarget>, StdFileSet)>, String> {
+    let entries =
+        fs::read_dir(std_root).map_err(|e| format!("read {}: {e}", std_root.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if name != "core" && StdPkg::from_name(name).is_none() {
+            return Err(format!("unregistered std directory: {}", path.display()));
+        }
+    }
+
+    let mut all_pkg_files: Vec<(StdPkg, Vec<PathBuf>)> = Vec::new();
+    for pkg in StdPkg::ALL {
+        let dir = std_root.join(pkg.name());
+        let files = collect_pkg_pk_files(&dir);
+        if files.is_empty() {
+            return Err(format!("no .pk files found in {}", dir.display()));
+        }
+        for file in &files {
+            if !StdTarget::ALL.iter().any(|&t| file_matches_target(file, t)) {
+                return Err(format!(
+                    "std file matches no known target: {}",
+                    file.display()
+                ));
+            }
+        }
+        all_pkg_files.push((pkg, files));
+    }
+
+    let mut grouped: Vec<(Vec<StdTarget>, StdFileSet)> = Vec::new();
+    for target in StdTarget::ALL {
+        let mut selected: StdFileSet = Vec::new();
+        for (pkg, files) in &all_pkg_files {
+            let matching: Vec<PathBuf> = files
+                .iter()
+                .filter(|p| file_matches_target(p, target))
+                .cloned()
+                .collect();
+            if matching.is_empty() {
+                return Err(format!(
+                    "std.{} has no files for target {}",
+                    pkg.name(),
+                    target.label()
+                ));
+            }
+            selected.push((*pkg, matching));
+        }
+        if let Some((targets, _)) = grouped.iter_mut().find(|(_, fs)| *fs == selected) {
+            targets.push(target);
+        } else {
+            grouped.push((vec![target], selected));
+        }
+    }
+    Ok(grouped)
+}
+
+#[derive(Debug, Default)]
+struct StdPkgStats {
+    total: usize,
+    proved: usize,
+    unproved: Vec<String>,
+}
+
+fn line_col_of(src: &str, offset: usize) -> (usize, usize) {
+    let clamped = offset.min(src.len());
+    let prefix = &src[..clamped];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+    let col = prefix.rsplit('\n').next().map_or(1, |s| s.len() + 1);
+    (line, col)
+}
+
+fn build_std_unit_root_source() -> String {
+    let mut src = String::new();
+    for pkg in StdPkg::ALL {
+        if pkg != StdPkg::Core {
+            src.push_str(&format!("use std.{}\n", pkg.name()));
+        }
+    }
+    src.push_str("\nfn _std_unit_anchor() -> bool {\n    return \"\".is_empty()\n}\n");
+    src
+}
+
+fn check_std_unit(
+    display_root: &Path,
+    pkg_files: &[(StdPkg, Vec<PathBuf>)],
+) -> Result<BTreeMap<String, StdPkgStats>, String> {
+    let root_src = build_std_unit_root_source();
+    let mut source_map = proto_syntax::SourceMap::single("<std-unit>", &root_src);
+    let mut std_sources: Vec<(StdPkg, Vec<(usize, String)>)> = Vec::new();
+
+    for (pkg, paths) in pkg_files {
+        let mut parts = Vec::with_capacity(paths.len());
+        for path in paths {
+            let content =
+                fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+            let rel = path
+                .strip_prefix(display_root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let offset = source_map.push_file(rel, &content);
+            parts.push((offset, content));
+        }
+        std_sources.push((*pkg, parts));
+    }
+
+    let root_parsed = proto_syntax::parse(&root_src);
+    assert!(root_parsed.errors.is_empty(), "{:?}", root_parsed.errors);
+    let combined = source_map.combined();
+    let checked = proto_sema::check_workspace_with_options(
+        combined,
+        &[proto_sema::PackageInput {
+            name: None,
+            is_root: true,
+            allowed: proto_sema::AllowedCaps::all(),
+            dep_alias: None,
+            dep_path: None,
+            manifest_path: None,
+            dep_line: None,
+            deps: std::collections::HashMap::new(),
+            test_deps: std::collections::HashMap::new(),
+            files: vec![root_parsed.file],
+        }],
+        proto_sema::WorkspaceOptions {
+            oom_error: false,
+            is_test_build: false,
+            std_offsets: Vec::new(),
+            std_sources,
+        },
+    );
+    if !checked.errors.is_empty() {
+        let diags: Vec<_> = checked
+            .errors
+            .iter()
+            .map(proto_sema::SemaError::to_syntax_error)
+            .collect();
+        return Err(format!(
+            "sema errors in std:\n{}",
+            source_map.render_errors(&diags, true)
+        ));
+    }
+
+    let mut mir = proto_mir::lower_with_options(
+        "<std-unit>",
+        combined,
+        &checked.module,
+        proto_mir::LowerOptions {
+            check_termination: true,
+            check_std_termination: true,
+        },
+    );
+    let combined_bytes = combined.as_bytes();
+    mir.source_files = source_map
+        .entries()
+        .iter()
+        .map(|e| proto_mir::MirSourceFile {
+            name: e.name.clone(),
+            start: e.start,
+            end: e.end,
+            start_line: combined_bytes[..e.start]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count() as u32
+                + 1,
+        })
+        .collect();
+
+    let check_errs = proto_check::check_module(combined, &mut mir);
+    if !check_errs.is_empty() {
+        return Err(format!("proto-check errors in std: {check_errs:?}"));
+    }
+
+    let (mut summary, cert) = proto_prove::prove_module_with_cert(&mut mir);
+    let cert_report = proto_certify::certify_module(&mut mir, &cert);
+    if cert_report.rejected_checks != 0 {
+        return Err(format!(
+            "proto-certify rejected {} std check(s): {:?}",
+            cert_report.rejected_checks, cert_report.rejections
+        ));
+    }
+    summary.sync_certified(&mir);
+    Ok(collect_std_unproved_by_pkg(&mir, &summary, &source_map))
+}
+
+fn collect_std_unproved_by_pkg(
+    mir: &proto_mir::MirModule,
+    summary: &proto_prove::ProofSummary,
+    source_map: &proto_syntax::SourceMap,
+) -> BTreeMap<String, StdPkgStats> {
+    let mut by_pkg: BTreeMap<String, StdPkgStats> = BTreeMap::new();
+    for pkg in StdPkg::ALL {
+        by_pkg.insert(format!("std.{}", pkg.name()), StdPkgStats::default());
+    }
+
+    for entry in &summary.entries {
+        let Some(func) = mir.functions.get(entry.fn_id.0) else {
+            continue;
+        };
+        if !func.is_std || entry.kind == proto_mir::CheckKind::TestAssert {
+            continue;
+        }
+        let pkg_key = func
+            .pkg
+            .as_deref()
+            .and_then(|p| p.strip_prefix("std_"))
+            .map_or_else(|| "std.unknown".to_string(), |n| format!("std.{n}"));
+        let stats = by_pkg.entry(pkg_key).or_default();
+        stats.total += 1;
+        if entry.proved && !entry.statically_refuted {
+            stats.proved += 1;
+            continue;
+        }
+        let file_entry = source_map.file_for_offset(entry.span.start);
+        let local_src = source_map.slice_entry(file_entry);
+        let local_off = entry.span.start.saturating_sub(file_entry.start);
+        let (line, col) = line_col_of(local_src, local_off);
+        let src_line = local_src
+            .lines()
+            .nth(line.saturating_sub(1))
+            .unwrap_or("")
+            .trim();
+        let fact_desc = entry.fact.describe(func);
+        stats.unproved.push(format!(
+            "{}:{line}:{col} [{}] {:?}: {fact_desc} | {src_line}",
+            file_entry.name, entry.fn_name, entry.kind
+        ));
+    }
+    by_pkg
+}
+
+fn format_std_unproved_report(
+    targets: &[StdTarget],
+    by_pkg: &BTreeMap<String, StdPkgStats>,
+) -> Option<String> {
+    let total_unproved: usize = by_pkg.values().map(|s| s.unproved.len()).sum();
+    if total_unproved == 0 {
+        return None;
+    }
+    let target_labels: Vec<&str> = targets.iter().map(|t| t.label()).collect();
+    let mut out = format!(
+        "tidy std (`unproved = \"error\"`) failed for targets [{}]: {total_unproved} unproved check(s)\n",
+        target_labels.join(", ")
+    );
+    for (pkg, stats) in by_pkg {
+        if stats.unproved.is_empty() {
+            continue;
+        }
+        out.push_str(&format!(
+            "\n{pkg} ({} unproved / {} total):\n",
+            stats.unproved.len(),
+            stats.total
+        ));
+        for item in &stats.unproved {
+            out.push_str(&format!("  {item}\n"));
+        }
+    }
+    Some(out)
+}
+
+#[test]
+fn tidy_std_unproved_error() {
+    let root = workspace_root();
+    let target_sets =
+        discover_std_target_sets(&root.join("std")).expect("discover std target file sets");
+    let mut failures = Vec::new();
+    for (targets, pkg_files) in &target_sets {
+        let by_pkg = check_std_unit(&root, pkg_files).expect("check std unit");
+        if let Some(report) = format_std_unproved_report(targets, &by_pkg) {
+            failures.push(report);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn tidy_std_target_files_unit() {
+    let dir = common::TestDir::new("tidy", "std_target_files");
+    let src_std = workspace_root().join("std");
+    let tmp_std = dir.join("std");
+    for pkg in StdPkg::ALL {
+        let dst_dir = tmp_std.join(pkg.name());
+        fs::create_dir_all(&dst_dir).expect("create std pkg dir");
+        for file in collect_pkg_pk_files(&src_std.join(pkg.name())) {
+            let name = file.file_name().expect("file name");
+            fs::copy(&file, dst_dir.join(name)).expect("copy std file");
+        }
+    }
+    // Add target-specific files: Windows-only (with an unproved check), POSIX-only (clean),
+    // and Linux arm64-only (with an unproved check).
+    fs::write(
+        tmp_std.join("os/os_windows.pk"),
+        "fn win_only_bad(x: int) -> int {\n    return x + 1\n}\n",
+    )
+    .expect("write os_windows.pk");
+    fs::write(
+        tmp_std.join("os/os_posix.pk"),
+        "fn posix_only_ok() -> int {\n    return 1\n}\n",
+    )
+    .expect("write os_posix.pk");
+    fs::write(
+        tmp_std.join("os/os_linux_arm64.pk"),
+        "fn linux_arm64_bad(x: int) -> int {\n    return x + 2\n}\n",
+    )
+    .expect("write os_linux_arm64.pk");
+
+    let target_sets = discover_std_target_sets(&tmp_std).expect("discover target sets");
+    assert_eq!(
+        target_sets.len(),
+        3,
+        "expected 3 distinct target sets (windows, linux/arm64, other posix), got {}",
+        target_sets.len()
+    );
+
+    let mut saw_win = false;
+    let mut saw_linux_arm64 = false;
+    let mut saw_other_posix = false;
+    for (targets, pkg_files) in &target_sets {
+        let by_pkg = check_std_unit(&dir, pkg_files).expect("check target set");
+        let os_unproved = &by_pkg["std.os"].unproved;
+        if targets.iter().all(|t| t.os == StdOs::Windows) {
+            saw_win = true;
+            assert!(
+                os_unproved
+                    .iter()
+                    .any(|s| s.contains("std/os/os_windows.pk:2:")),
+                "expected unproved check in os_windows.pk, got: {os_unproved:?}"
+            );
+            assert!(
+                !os_unproved.iter().any(|s| s.contains("os_linux_arm64.pk")),
+                "windows set must not include linux_arm64 file"
+            );
+        } else if targets
+            == &[StdTarget {
+                os: StdOs::Linux,
+                arch: StdArch::Arm64,
+            }]
+        {
+            saw_linux_arm64 = true;
+            assert!(
+                os_unproved
+                    .iter()
+                    .any(|s| s.contains("std/os/os_linux_arm64.pk:2:")),
+                "expected unproved check in os_linux_arm64.pk, got: {os_unproved:?}"
+            );
+        } else {
+            saw_other_posix = true;
+            assert!(
+                !os_unproved
+                    .iter()
+                    .any(|s| s.contains("os_windows.pk") || s.contains("os_linux_arm64.pk")),
+                "other posix targets must not include windows or linux_arm64 files: {os_unproved:?}"
+            );
+        }
+    }
+    assert!(saw_win && saw_linux_arm64 && saw_other_posix);
 }

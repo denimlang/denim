@@ -1377,7 +1377,10 @@ impl<'a> KeyBuilder<'a> {
                 self.h.write_u8(16);
                 self.hash_cap_kind(*kind);
             }
-            MirStmt::Print { .. } => self.h.write_u8(17),
+            MirStmt::Print { to_stderr, .. } => {
+                self.h.write_u8(17);
+                self.h.write_u8(u8::from(*to_stderr));
+            }
             _ => unreachable!("handled in hash_stmt"),
         }
     }

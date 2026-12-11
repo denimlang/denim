@@ -87,7 +87,9 @@ impl Parser<'_> {
                 }
                 ExprKind::StringInterp(parts) => {
                     for part in parts.iter().rev() {
-                        if let StringPart::Expr(e) | StringPart::DebugExpr { expr: e, .. } = part {
+                        if let StringPart::Expr { expr: e, .. }
+                        | StringPart::DebugExpr { expr: e, .. } = part
+                        {
                             stack.push(e);
                         }
                     }

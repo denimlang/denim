@@ -25,6 +25,9 @@ fn main() {
     };
 
     println!("cargo:rustc-env=PROTO_GIT_COMMIT={stamp}");
+    let std_dir = root.join("std");
+    let std_abs = fs::canonicalize(&std_dir).unwrap_or(std_dir);
+    println!("cargo:rustc-env=PROTO_STD_DIR={}", std_abs.display());
 }
 
 fn watch_if_exists(path: &Path) {

@@ -194,6 +194,12 @@ impl<'a> Checker<'a> {
                 StdIntrinsic::FsRead => Some("`fs.read` allocation".to_string()),
                 StdIntrinsic::FsWrite => Some("`fs.write` allocation".to_string()),
                 StdIntrinsic::FsList => Some("`fs.list` allocation".to_string()),
+                StdIntrinsic::FsOpen => Some("`fs.open` allocation".to_string()),
+                StdIntrinsic::FsCreate => Some("`fs.create` allocation".to_string()),
+                StdIntrinsic::FsOpenAppend => Some("`fs.open_append` allocation".to_string()),
+                StdIntrinsic::FsDir => Some("`fs.dir` allocation".to_string()),
+                StdIntrinsic::FsDirNext => Some("`fs.Dir` iteration allocation".to_string()),
+                StdIntrinsic::FsDirClose => Some("`fs.Dir.close` allocation".to_string()),
                 StdIntrinsic::ProcRun => Some("`proc.run` allocation".to_string()),
                 StdIntrinsic::MemArenaNew => Some("`mem.Arena.new` allocation".to_string()),
                 StdIntrinsic::MemFixedNew => Some("`mem.FixedBuf.new` allocation".to_string()),
@@ -657,7 +663,7 @@ pub(super) fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a H
             }
         }
         HirExprKind::StringInterp(parts)
-        | HirExprKind::Print { parts }
+        | HirExprKind::Print { parts, .. }
         | HirExprKind::Panic { parts } => visit_string_parts(parts, f),
         HirExprKind::StreamWriteFmt { receiver, parts }
         | HirExprKind::BuilderWriteFmt {
@@ -672,7 +678,7 @@ pub(super) fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a H
 
 fn visit_string_parts<'a>(parts: &'a [HirStringPart], f: &mut dyn FnMut(&'a HirExpr)) {
     for p in parts {
-        if let HirStringPart::Expr(e) | HirStringPart::DebugExpr { expr: e, .. } = p {
+        if let HirStringPart::Expr { expr: e, .. } | HirStringPart::DebugExpr { expr: e, .. } = p {
             f(e);
         }
     }

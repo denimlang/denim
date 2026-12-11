@@ -233,7 +233,9 @@ impl FnBuilder<'_, '_> {
 
     fn lower_fmt_expr(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
         match &expr.kind {
-            HirExprKind::Print { parts } => self.lower_print_parts(parts, hir_fn),
+            HirExprKind::Print { parts, to_stderr } => {
+                self.lower_print_parts(parts, *to_stderr, hir_fn);
+            }
             HirExprKind::StreamWriteFmt { receiver, parts } => {
                 self.lower_stream_write_fmt(receiver, parts, dest, hir_fn);
             }

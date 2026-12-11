@@ -99,10 +99,12 @@ impl SpliceCtx<'_> {
                     operand,
                     ty,
                     debug_label,
+                    spec,
                 } => MirPrintPart::Value {
                     operand: self.remap_operand(operand),
                     ty: ty.clone(),
                     debug_label: debug_label.clone(),
+                    spec: *spec,
                 },
             })
             .collect()
@@ -704,8 +706,11 @@ impl SpliceCtx<'_> {
                 prev_holder: prev_holder.map(|h| self.remap_local(h)),
                 prev_alloc_none: *prev_alloc_none,
             },
-            MirStmt::Print { parts, .. } => MirStmt::Print {
+            MirStmt::Print {
+                parts, to_stderr, ..
+            } => MirStmt::Print {
                 parts: self.remap_print_parts(parts),
+                to_stderr: *to_stderr,
                 span,
                 line,
             },

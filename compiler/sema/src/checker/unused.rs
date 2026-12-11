@@ -300,7 +300,9 @@ impl<'a> Checker<'a> {
                     TypeOwner::Distinct(did) => {
                         used.distincts.insert(did);
                     }
-                    TypeOwner::BuiltinString | TypeOwner::BuiltinBytes => {}
+                    TypeOwner::BuiltinString
+                    | TypeOwner::BuiltinBytes
+                    | TypeOwner::BuiltinInt(_) => {}
                 }
             }
         }
@@ -337,6 +339,7 @@ impl<'a> Checker<'a> {
                     Some(TypeOwner::Distinct(did)) => self.distinct_defs[did.0].name.clone(),
                     Some(TypeOwner::BuiltinString) => "string".to_string(),
                     Some(TypeOwner::BuiltinBytes) => "[]u8".to_string(),
+                    Some(TypeOwner::BuiltinInt(k)) => k.name().to_string(),
                     None => String::new(),
                 };
                 self.hints.push(SemaError::hint(

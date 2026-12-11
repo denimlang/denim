@@ -760,6 +760,8 @@ pub enum MirPrintPart {
         ty: MirType,
         /// `Some(expr_text)` for debug form `{expr=}`; `None` for plain `{expr}`.
         debug_label: Option<String>,
+        /// Optional `{expr:spec}` formatting specification.
+        spec: Option<proto_sema::FormatSpec>,
     },
 }
 
@@ -894,6 +896,7 @@ pub enum MirStmt {
     },
     Print {
         parts: Vec<MirPrintPart>,
+        to_stderr: bool,
         span: Span,
         line: u32,
     },

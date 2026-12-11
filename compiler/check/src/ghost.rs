@@ -459,10 +459,12 @@ fn rvalue_is_impure(rv: &Rvalue) -> bool {
         | Rvalue::LockReplace { .. }
         | Rvalue::RefMakeMut { .. }
         | Rvalue::RefTryMakeMut { .. } => true,
-        Rvalue::StdIntrinsic { kind, .. } => !matches!(
-            kind,
-            proto_mir::StdIntrinsic::BytesToStr | proto_mir::StdIntrinsic::ListCap
-        ),
+        Rvalue::StdIntrinsic { kind, .. } => {
+            !matches!(
+                kind,
+                proto_mir::StdIntrinsic::BytesToStr | proto_mir::StdIntrinsic::ListCap
+            ) && !kind.is_pure_int_op()
+        }
         Rvalue::Format {
             kind:
                 proto_mir::FormatKind::StreamWrite { .. } | proto_mir::FormatKind::BuilderWrite { .. },

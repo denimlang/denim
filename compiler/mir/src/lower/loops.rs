@@ -257,6 +257,24 @@ impl FnBuilder<'_, '_> {
         self.terminate(Terminator::Goto(header_bb));
     }
 
+    fn lower_cursor_start_arg(
+        &mut self,
+        iter: &HirExpr,
+        start_fn: proto_sema::FnId,
+        hir_fn: &HirFn,
+    ) -> (MirType, Operand) {
+        let start_takes_own =
+            self.fn_sigs.receiver_mode.get(&start_fn).copied() == Some(ParamMode::Own);
+        if start_takes_own {
+            let op = self.lower_expr_move(iter, hir_fn);
+            (self.lower_ty(&iter.ty), op)
+        } else {
+            let iter_place = self.lower_as_addressable_place(iter, hir_fn);
+            let ty = iter_place.ty.clone();
+            (ty, Operand::Copy(iter_place))
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn lower_for_cursor(
         &mut self,
@@ -269,18 +287,24 @@ impl FnBuilder<'_, '_> {
         span: Span,
         hir_fn: &HirFn,
     ) {
-        let iter_place = self.lower_as_addressable_place(iter, hir_fn);
-        let cursor_ty = iter_place.ty.clone();
+        let (cursor_ty, iter_arg) = self.lower_cursor_start_arg(iter, start_fn, hir_fn);
+        if self.terminated {
+            return;
+        }
         let mir_elem_ty = self.lower_ty(elem_ty);
         let opt_ty = MirType::Option(Box::new(mir_elem_ty.clone()));
         let int_ty = MirType::Int(IntKind::Int);
         let line = self.line_index.line_of(span.start);
 
+        self.defer_scopes.push(super::DeferScope {
+            cleanups: Vec::new(),
+            depth: self.current_scope_depth().saturating_add(1),
+        });
         let cur_id = self.alloc_temp(cursor_ty.clone());
         self.emit(MirStmt::Call {
             dest: Some(Place::local(cur_id, cursor_ty.clone())),
             callee: start_fn,
-            args: vec![Operand::Copy(iter_place)],
+            args: vec![iter_arg],
             arg_spans: vec![iter.span],
             span,
             line,
@@ -353,6 +377,7 @@ impl FnBuilder<'_, '_> {
         }
 
         self.switch_to(exit_bb);
+        self.pop_and_run_scope(hir_fn);
     }
 
     fn lower_for_each(

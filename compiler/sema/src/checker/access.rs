@@ -118,7 +118,7 @@ impl<'a> Checker<'a> {
                 return Some(hir_error(span));
             }
             if pkg_ident.name == "mem" && field.name == "heap" {
-                self.mark_pkg_used("mem");
+                self.mark_pkg_used_at("mem", pkg_ident.span);
                 return Some(HirExpr {
                     kind: HirExprKind::StdIntrinsic {
                         kind: StdIntrinsic::MemHeap,
@@ -129,7 +129,7 @@ impl<'a> Checker<'a> {
                 });
             }
             if pkg_ident.name == "mem" && field.name == "none" {
-                self.mark_pkg_used("mem");
+                self.mark_pkg_used_at("mem", pkg_ident.span);
                 return Some(HirExpr {
                     kind: HirExprKind::StdIntrinsic {
                         kind: StdIntrinsic::AllocNone,
@@ -140,7 +140,9 @@ impl<'a> Checker<'a> {
                 });
             }
             if let Some(&cid) = exports.consts.get(&field.name) {
-                self.mark_pkg_used(&pkg_ident.name);
+                self.mark_pkg_used_at(&pkg_ident.name, pkg_ident.span);
+                let def_span = self.const_infos[cid.0].span;
+                self.record_def(field.span, def_span);
                 let ty = self.const_infos[cid.0].ty.clone();
                 return Some(HirExpr {
                     kind: HirExprKind::Const(cid),
@@ -149,7 +151,9 @@ impl<'a> Checker<'a> {
                 });
             }
             if let Some(&fid) = exports.fns.get(&field.name) {
-                self.mark_pkg_used(&pkg_ident.name);
+                self.mark_pkg_used_at(&pkg_ident.name, pkg_ident.span);
+                let def_span = self.fn_sigs[fid.0].span;
+                self.record_def(field.span, def_span);
                 let sig = &self.fn_sigs[fid.0];
                 let fn_ty = Type::Fn {
                     is_mut: false,
@@ -211,16 +215,17 @@ impl<'a> Checker<'a> {
             {
                 return None;
             }
-            let eid = if let Some(&eid) = self.enum_map.get(&type_ident.name) {
-                eid
+            let (eid, type_def_span) = if let Some(&eid) = self.enum_map.get(&type_ident.name) {
+                (eid, self.enum_defs[eid.0].span)
             } else if let Some(td) = self.type_map.get(&type_ident.name)
                 && td.distinct_id.is_none()
                 && let Type::Enum(eid) = td.base_ty.peel_alias()
             {
-                *eid
+                (*eid, td.span)
             } else {
                 return None;
             };
+            self.record_def(type_ident.span, type_def_span);
             (eid, type_ident.name.clone())
         } else if let ExprKind::Field {
             object: pkg_expr,
@@ -235,7 +240,9 @@ impl<'a> Checker<'a> {
                     return Some(hir_error(span));
                 }
                 let &eid = exports.enums.get(&enum_ident.name)?;
-                self.mark_pkg_used(&pkg_ident.name);
+                self.mark_pkg_used_at(&pkg_ident.name, pkg_ident.span);
+                let def_span = self.enum_defs[eid.0].span;
+                self.record_def(enum_ident.span, def_span);
                 (eid, format!("{}.{}", pkg_ident.name, enum_ident.name))
             } else if self.report_unimported_pkg(&pkg_ident.name, pkg_ident.span) {
                 return Some(hir_error(span));
@@ -261,6 +268,8 @@ impl<'a> Checker<'a> {
             .iter()
             .position(|v| v.name == field.name)
         {
+            let vspan = self.enum_defs[eid.0].variants[v_idx].span;
+            self.record_def(field.span, vspan);
             let vdef = &self.enum_defs[eid.0].variants[v_idx];
             if !vdef.fields.is_empty() {
                 let count = vdef.fields.len();
@@ -327,6 +336,8 @@ impl<'a> Checker<'a> {
                 return hir_error(span);
             }
             let ty = fdef.ty.clone();
+            let fspan = fdef.span;
+            self.record_def(field.span, fspan);
             let base = if through_ref {
                 let deref_span = hir_obj.span;
                 HirExpr {

@@ -141,6 +141,8 @@ impl<'a> Checker<'a> {
                 p.span,
                 LocalOrigin::Param,
             );
+            inner_ctx.set_name_span(lid, p.name.span);
+            self.record_def(p.name.span, p.name.span);
             hir_params.push(HirParam {
                 local_id: lid,
                 mutable: mode.is_mut(),

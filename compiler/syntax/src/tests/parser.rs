@@ -122,7 +122,8 @@ fn assert_m1_print_call(stmt: &Stmt) {
             assert_eq!(parts.len(), 2);
             assert_eq!(parts[0], StringPart::Literal("sum is ".to_string()));
             match &parts[1] {
-                StringPart::Expr(e) => {
+                StringPart::Expr { expr: e, spec } => {
+                    assert!(spec.is_none());
                     assert!(matches!(&e.kind, ExprKind::Ident(id) if id.name == "total"));
                 }
                 other => panic!("expected Expr part, got {other:?}"),

@@ -673,11 +673,78 @@ pub enum ClosureBody {
     Block(Block),
 }
 
+/// Alignment direction in a `{expr:spec}` format spec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FormatAlign {
+    Right,
+    Left,
+}
+
+/// Integer radix in a `{expr:spec}` format spec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FormatRadix {
+    Dec,
+    HexLower,
+    HexUpper,
+    Bin,
+}
+
+impl FormatRadix {
+    /// Returns the single-letter suffix for non-decimal radixes.
+    #[must_use]
+    pub const fn letter(self) -> Option<char> {
+        match self {
+            Self::Dec => None,
+            Self::HexLower => Some('x'),
+            Self::HexUpper => Some('X'),
+            Self::Bin => Some('b'),
+        }
+    }
+}
+
+/// Parsed `{expr:spec}` formatting spec (`[-|0][width][.prec][x|X|b]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FormatSpec {
+    pub align: FormatAlign,
+    pub zero_pad: bool,
+    pub width: Option<u32>,
+    pub precision: Option<u32>,
+    pub radix: FormatRadix,
+    pub span: Span,
+}
+
+impl FormatSpec {
+    /// Formats this spec back as `:spec` (or empty if no fields remain) with selected flags dropped.
+    #[must_use]
+    pub fn render_filtered(self, keep_zero: bool, keep_prec: bool, keep_radix: bool) -> String {
+        let mut s = String::new();
+        if self.align == FormatAlign::Left {
+            s.push('-');
+        } else if keep_zero && self.zero_pad {
+            s.push('0');
+        }
+        if let Some(w) = self.width {
+            s.push_str(&w.to_string());
+        }
+        if keep_prec && let Some(p) = self.precision {
+            s.push('.');
+            s.push_str(&p.to_string());
+        }
+        if keep_radix && let Some(ch) = self.radix.letter() {
+            s.push(ch);
+        }
+        if s.is_empty() { s } else { format!(":{s}") }
+    }
+}
+
 /// One segment of an interpolated string literal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StringPart {
     Literal(String),
-    Expr(Expr),
+    Expr {
+        expr: Expr,
+        spec: Option<FormatSpec>,
+    },
     /// Debug interpolation `{expr=}`: prints `<text> = <value>`.
     DebugExpr {
         expr: Expr,

@@ -100,6 +100,9 @@ pub struct ProofSummary {
     pub runtime_checks: usize,
     pub runtime_walks_list: usize,
     pub entries: Vec<CheckReportEntry>,
+    pub fn_times: Vec<(String, std::time::Duration)>,
+    pub cached_fns: usize,
+    pub total_fns: usize,
 }
 
 impl ProofSummary {
@@ -343,11 +346,30 @@ fn prove_module_inner(
         need_evidence,
     };
 
+    let mut fn_times: Vec<(String, std::time::Duration)> = Vec::with_capacity(functions.len());
+    let mut cached_fns = 0usize;
+    let total_fns = functions.len();
     for scc_i in 0..ps.sccs.len() {
         if !ps.sccs[scc_i].is_cyclic {
-            prove_single_scc(&mut ps, &mut functions, scc_i, store.as_deref_mut());
+            if let Some(elapsed) =
+                prove_single_scc(&mut ps, &mut functions, scc_i, store.as_deref_mut())
+            {
+                let idx = ps.sccs[scc_i].members[0];
+                fn_times.push((ps.fn_names[idx].clone(), elapsed));
+            } else {
+                cached_fns += 1;
+            }
+        } else if let Some(elapsed) =
+            prove_cyclic_scc_with_store(&mut ps, &mut functions, scc_i, store.as_deref_mut())
+        {
+            let members = &ps.sccs[scc_i].members;
+            let divisor = u32::try_from(members.len().max(1)).unwrap_or(1);
+            let share = elapsed / divisor;
+            for &idx in members {
+                fn_times.push((ps.fn_names[idx].clone(), share));
+            }
         } else {
-            prove_cyclic_scc_with_store(&mut ps, &mut functions, scc_i, store.as_deref_mut());
+            cached_fns += ps.sccs[scc_i].members.len();
         }
     }
 
@@ -374,6 +396,9 @@ fn prove_module_inner(
             runtime_checks,
             runtime_walks_list,
             entries,
+            fn_times,
+            cached_fns,
+            total_fns,
         },
         summaries,
         LinearModuleCert {
@@ -388,7 +413,7 @@ fn prove_single_scc(
     functions: &mut [proto_mir::MirFn],
     scc_i: usize,
     mut store: Option<&mut ProofStore>,
-) {
+) -> Option<std::time::Duration> {
     let idx = ps.sccs[scc_i].members[0];
     let entry_fn = ps.mir.entry_fn;
     let fn_specs: Vec<Vec<(usize, i128)>> = ps
@@ -414,9 +439,10 @@ fn prove_single_scc(
     {
         let fc = certs.remove(0);
         apply_cached_single_fn(ps, functions, scc_i, idx, fc);
-        return;
+        return None;
     }
 
+    let start = std::time::Instant::now();
     ensure_prereq_summaries(ps, functions, scc_i);
     let (in_states, mut fn_sum) = analyze::analyze_fn(ps.mir, &functions[idx], &ps.summaries);
     let spec_states = if entry_fn != Some(functions[idx].id) {
@@ -465,13 +491,15 @@ fn prove_single_scc(
         if let Some(fn_sum) = ps.summaries.get_mut(&functions[idx].id.0) {
             cert::filter_const_specs_to_certified(fn_sum, fc.summary.as_ref());
         }
-        if let (Some(key), Some(s)) = (&store_key, store)
-            && !has_contract_errors(&ps.entries_by_fn[idx])
-        {
-            s.save(key, std::slice::from_ref(&fc));
-        }
         ps.fn_certs.insert(idx, fc);
     }
+    let elapsed = start.elapsed();
+    if let (Some(key), Some(s), Some(fc)) = (&store_key, store, ps.fn_certs.get(&idx))
+        && !has_contract_errors(&ps.entries_by_fn[idx])
+    {
+        s.save(key, std::slice::from_ref(fc));
+    }
+    Some(elapsed)
 }
 
 fn apply_cached_single_fn(
@@ -515,7 +543,7 @@ fn prove_cyclic_scc_with_store(
     functions: &mut [proto_mir::MirFn],
     scc_i: usize,
     mut store: Option<&mut ProofStore>,
-) {
+) -> Option<std::time::Duration> {
     let members = ps.sccs[scc_i].members.clone();
     let entry_fn = ps.mir.entry_fn;
     let store_key = store.as_deref().map(|s| {
@@ -534,9 +562,10 @@ fn prove_cyclic_scc_with_store(
         && certs.len() == members.len()
     {
         apply_cached_cyclic_scc(ps, functions, scc_i, &members, certs);
-        return;
+        return None;
     }
 
+    let start = std::time::Instant::now();
     ensure_prereq_summaries(ps, functions, scc_i);
     prove_cyclic_scc(
         ps.mir,
@@ -554,6 +583,7 @@ fn prove_cyclic_scc_with_store(
     if let Some(eid) = entry_fn {
         ps.summaries.remove(&eid.0);
     }
+    let elapsed = start.elapsed();
     if let (Some(key), Some(s)) = (&store_key, store)
         && members
             .iter()
@@ -567,6 +597,7 @@ fn prove_cyclic_scc_with_store(
             s.save(key, &bundle);
         }
     }
+    Some(elapsed)
 }
 
 fn apply_cached_cyclic_scc(

@@ -141,7 +141,7 @@ impl TermExpr {
 
 impl FnBuilder<'_, '_> {
     pub(super) fn should_check_termination(&self) -> bool {
-        self.check_termination && !self.is_std
+        self.check_termination && (!self.is_std || self.check_std_termination)
     }
 
     pub(super) fn alloc_term_ghost(

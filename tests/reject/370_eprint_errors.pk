@@ -1,0 +1,7 @@
+// reject: `eprint` requires a single non-mut string argument just like `print`.
+// error-line: 6
+// error-contains: `eprint` takes 1 message string
+
+fn main() {
+    eprint()
+}

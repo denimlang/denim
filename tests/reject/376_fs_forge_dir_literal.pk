@@ -1,0 +1,9 @@
+// reject: `fs.Dir` cannot be forged outside `std.fs`.
+// error-line: 8
+// error-contains: cannot construct `fs.Dir` outside its package because field `handle` is private
+
+use std.fs
+
+fn main() {
+    _ := fs.Dir{}
+}

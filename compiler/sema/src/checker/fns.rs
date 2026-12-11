@@ -42,6 +42,7 @@ impl<'a> Checker<'a> {
                 rule: None,
                 elem_rule: None,
                 span: p.span,
+                name_span: p.name.span,
             });
         }
 
@@ -89,13 +90,17 @@ impl<'a> Checker<'a> {
             );
         }
 
-        let valid_ret = matches!(
-            &sig.return_type,
-            Type::Void | Type::Int(IntKind::Int) | Type::Error
-        ) || matches!(
-            &sig.return_type,
-            Type::Result { ok, .. } if matches!(**ok, Type::Void | Type::Error)
-        );
+        let is_exit_code_ty = |t: &Type| {
+            matches!(
+                t,
+                Type::Void | Type::Int(IntKind::Int | IntKind::U8) | Type::Error
+            )
+        };
+        let valid_ret = is_exit_code_ty(&sig.return_type)
+            || matches!(
+                &sig.return_type,
+                Type::Result { ok, .. } if is_exit_code_ty(ok)
+            );
 
         if !valid_ret {
             self.errors.push(
@@ -106,24 +111,38 @@ impl<'a> Checker<'a> {
                     ),
                     decl.return_type.as_ref().map_or(decl.name.span, |t| t.span),
                 )
-                .with_fix("use `fn main()`, `fn main() -> int`, or `fn main() -> Result[void, E]`"),
+                .with_fix(
+                    "use `fn main()`, `fn main() -> u8`, `fn main() -> int`, or `fn main() -> Result[void, E]` / `Result[u8, E]` / `Result[int, E]`",
+                ),
             );
-        } else if sig.return_type == Type::Int(IntKind::Int) && sig.return_rule.is_none() {
-            let ret_span = decl.return_type.as_ref().map_or(decl.name.span, |t| t.span);
-            let lit = |v: i128| HirExpr {
-                kind: HirExprKind::IntLit(v),
-                ty: Type::Int(IntKind::Int),
-                span: ret_span,
-            };
-            self.fn_sigs[fid.0].return_rule = Some(HirReturnRule::Value(HirRule {
-                kind: HirRuleKind::Range {
-                    lo: Box::new(lit(0)),
-                    hi: Box::new(lit(255)),
-                    inclusive: true,
-                },
-                text: "result in 0..=255".to_string(),
-                span: ret_span,
-            }));
+        } else if sig.return_rule.is_none() {
+            let needs_int_rule = sig.return_type == Type::Int(IntKind::Int);
+            let needs_result_int_rule = matches!(
+                &sig.return_type,
+                Type::Result { ok, .. } if **ok == Type::Int(IntKind::Int)
+            );
+            if needs_int_rule || needs_result_int_rule {
+                let ret_span = decl.return_type.as_ref().map_or(decl.name.span, |t| t.span);
+                let lit = |v: i128| HirExpr {
+                    kind: HirExprKind::IntLit(v),
+                    ty: Type::Int(IntKind::Int),
+                    span: ret_span,
+                };
+                let rule = HirRule {
+                    kind: HirRuleKind::Range {
+                        lo: Box::new(lit(0)),
+                        hi: Box::new(lit(255)),
+                        inclusive: true,
+                    },
+                    text: "result in 0..=255".to_string(),
+                    span: ret_span,
+                };
+                self.fn_sigs[fid.0].return_rule = Some(if needs_result_int_rule {
+                    HirReturnRule::ResultOk(rule)
+                } else {
+                    HirReturnRule::Value(rule)
+                });
+            }
         }
     }
 
@@ -141,6 +160,8 @@ impl<'a> Checker<'a> {
                 p.span,
                 LocalOrigin::Param,
             );
+            ctx.set_name_span(local_id, p.name_span);
+            self.record_def(p.name_span, p.name_span);
             ctx.locals[local_id.0].elem_rule = p.elem_rule.clone();
             ctx.local_rules[local_id.0] = p.rule.clone();
             hir_params.push(HirParam {
@@ -156,6 +177,9 @@ impl<'a> Checker<'a> {
         }
 
         let body = self.check_fn_body_block(&decl.body, &mut ctx);
+        for &sp in &ctx.local_name_spans {
+            self.record_def(sp, sp);
+        }
         let top_stmt_count = if sig.owner.is_none() && sig.name == "main" {
             0
         } else {

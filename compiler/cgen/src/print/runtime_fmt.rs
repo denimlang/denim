@@ -10,7 +10,7 @@ pub(super) fn print_fmt_runtime(out: &mut String, file: &CFile) {
     print_fmt_writer_core(out, file);
     print_fmt_scalar_helpers(out, file);
     if file.needs_fmt_stream {
-        print_fmt_stream_init(out);
+        print_fmt_stream_init(out, file);
     }
     if file.needs_fmt_str {
         print_fmt_str_init_finish(out);
@@ -20,18 +20,32 @@ pub(super) fn print_fmt_runtime(out: &mut String, file: &CFile) {
     }
 }
 
-fn print_fmt_writer_core(out: &mut String, file: &CFile) {
-    let has_fd_fmt =
-        file.std_helpers.contains(&StdRuntimeHelper::FmtStdout) || file.needs_fmt_stream;
-    if has_fd_fmt {
+fn print_fmt_writer_struct(
+    out: &mut String,
+    has_fd_fmt: bool,
+    has_sim_stream: bool,
+    has_fixed_fmt: bool,
+    has_padded: bool,
+) {
+    if has_fd_fmt || has_fixed_fmt {
         out.push_str("\ntypedef struct { char data[1024]; } proto_rt_io_buf;\n");
     }
     out.push_str(
         "\ntypedef struct {\n\
-         \x20\x20\x20\x20bool to_fd;\n\
-         \x20\x20\x20\x20bool is_print;\n\
-         \x20\x20\x20\x20int fd;\n\
-         \x20\x20\x20\x20char *sbuf;\n\
+         \x20\x20\x20\x20bool to_fd;\n",
+    );
+    if has_fixed_fmt {
+        out.push_str("\x20\x20\x20\x20bool to_fixed;\n");
+    }
+    out.push_str(
+        "\x20\x20\x20\x20bool is_print;\n\
+         \x20\x20\x20\x20int fd;\n",
+    );
+    if has_sim_stream {
+        out.push_str("\x20\x20\x20\x20intptr_t sim;\n");
+    }
+    out.push_str(
+        "\x20\x20\x20\x20char *sbuf;\n\
          \x20\x20\x20\x20size_t slen;\n\
          \x20\x20\x20\x20size_t scap;\n\
          \x20\x20\x20\x20char *buf;\n\
@@ -41,34 +55,58 @@ fn print_fmt_writer_core(out: &mut String, file: &CFile) {
          \x20\x20\x20\x20int err;\n\
          \x20\x20\x20\x20intptr_t written;\n\
          \x20\x20\x20\x20int col;\n\
-         \x20\x20\x20\x20bool measure_only;\n\
-         \x20\x20\x20\x20bool overflow;\n\
+         \x20\x20\x20\x20bool measure_only;\n",
+    );
+    if has_padded {
+        out.push_str(
+            "\x20\x20\x20\x20bool count_chars;\n\
+             \x20\x20\x20\x20size_t char_count;\n",
+        );
+    }
+    out.push_str(
+        "\x20\x20\x20\x20bool overflow;\n\
          \x20\x20\x20\x20bool fallible;\n\
          \x20\x20\x20\x20const char *trap_file;\n\
          \x20\x20\x20\x20int32_t trap_line;\n\
          } proto_rt_fmt_writer;\n",
     );
+}
+
+fn print_fmt_writer_core(out: &mut String, file: &CFile) {
+    let has_fd_fmt = file.std_helpers.contains(&StdRuntimeHelper::FmtStdout)
+        || file.std_helpers.contains(&StdRuntimeHelper::FmtStderr)
+        || file.needs_fmt_stream;
+    let has_sim_stream = file.std_helpers.contains(&StdRuntimeHelper::SimDiskFs)
+        && file.std_helpers.contains(&StdRuntimeHelper::FsOpen);
+    let has_fixed_fmt = file.std_helpers.contains(&StdRuntimeHelper::FmtFixed);
+    let has_padded = file.std_helpers.contains(&StdRuntimeHelper::FmtPadded);
+    print_fmt_writer_struct(out, has_fd_fmt, has_sim_stream, has_fixed_fmt, has_padded);
     if has_fd_fmt {
-        out.push_str(
-            "static inline _Noreturn void proto_rt_die_sigpipe(void) {\n\
+        let flush_write_call = if has_sim_stream {
+            "w->sim != 0 ? proto_rt_sim_stream_write(w->sim, (const uint8_t *)w->sbuf, (intptr_t)w->slen, &wrote) : proto_rt_write_all(w->fd, w->sbuf, w->slen, &wrote)"
+        } else {
+            "proto_rt_write_all(w->fd, w->sbuf, w->slen, &wrote)"
+        };
+        out.push_str(&format!(
+            "static inline _Noreturn void proto_rt_die_sigpipe(void) {{\n\
              #ifdef SIGPIPE\n\
              \x20\x20\x20\x20(void)signal(SIGPIPE, SIG_DFL);\n\
              \x20\x20\x20\x20(void)raise(SIGPIPE);\n\
              #endif\n\
              \x20\x20\x20\x20_exit(141);\n\
-             }\n\
-             static inline void proto_rt_fmt_flush(proto_rt_fmt_writer *w) {\n\
-             \x20\x20\x20\x20if (!w->to_fd || w->err != 0 || w->slen == 0) { return; }\n\
+             }}\n\
+             static inline void proto_rt_fmt_flush(proto_rt_fmt_writer *w) {{\n\
+             \x20\x20\x20\x20if (!w->to_fd || w->err != 0 || w->slen == 0) {{ return; }}\n\
              \x20\x20\x20\x20intptr_t wrote = 0;\n\
-             \x20\x20\x20\x20int rc = proto_rt_write_all(w->fd, w->sbuf, w->slen, &wrote);\n\
-             \x20\x20\x20\x20if (rc != 0) {\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20if (w->is_print && rc == 2) { proto_rt_die_sigpipe(); }\n\
+             \x20\x20\x20\x20int rc = {flush_write_call};\n\
+             \x20\x20\x20\x20if (rc != 0) {{\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (w->is_print && rc == 2) {{ proto_rt_die_sigpipe(); }}\n\
              \x20\x20\x20\x20\x20\x20\x20\x20w->err = rc;\n\
-             \x20\x20\x20\x20}\n\
+             \x20\x20\x20\x20}}\n\
              \x20\x20\x20\x20w->written += wrote;\n\
              \x20\x20\x20\x20w->slen = 0;\n\
-             }\n",
-        );
+             }}\n"
+        ));
     }
     if file.std_helpers.contains(&StdRuntimeHelper::FmtStdout) {
         out.push_str(
@@ -77,6 +115,19 @@ fn print_fmt_writer_core(out: &mut String, file: &CFile) {
              \x20\x20\x20\x20w.to_fd = true;\n\
              \x20\x20\x20\x20w.is_print = true;\n\
              \x20\x20\x20\x20w.fd = 1;\n\
+             \x20\x20\x20\x20w.sbuf = sbuf;\n\
+             \x20\x20\x20\x20w.scap = scap;\n\
+             \x20\x20\x20\x20return w;\n\
+             }\n",
+        );
+    }
+    if file.std_helpers.contains(&StdRuntimeHelper::FmtStderr) {
+        out.push_str(
+            "static inline proto_rt_fmt_writer proto_rt_fmt_writer_stderr(char *sbuf, size_t scap) {\n\
+             \x20\x20\x20\x20proto_rt_fmt_writer w = {0};\n\
+             \x20\x20\x20\x20w.to_fd = true;\n\
+             \x20\x20\x20\x20w.is_print = false;\n\
+             \x20\x20\x20\x20w.fd = 2;\n\
              \x20\x20\x20\x20w.sbuf = sbuf;\n\
              \x20\x20\x20\x20w.scap = scap;\n\
              \x20\x20\x20\x20return w;\n\
@@ -93,46 +144,135 @@ fn print_fmt_writer_core(out: &mut String, file: &CFile) {
              }\n",
         );
     }
-    print_fmt_write_bytes(out, file, has_fd_fmt);
+    if has_fixed_fmt {
+        out.push_str(
+            "static inline proto_rt_fmt_writer proto_rt_fmt_writer_fixed(char *sbuf, size_t scap) {\n\
+             \x20\x20\x20\x20proto_rt_fmt_writer w = {0};\n\
+             \x20\x20\x20\x20w.to_fixed = true;\n\
+             \x20\x20\x20\x20w.sbuf = sbuf;\n\
+             \x20\x20\x20\x20w.scap = scap;\n\
+             \x20\x20\x20\x20if (sbuf != NULL && scap > 0u) { sbuf[0] = '\\0'; }\n\
+             \x20\x20\x20\x20return w;\n\
+             }\n",
+        );
+    }
+    if has_padded {
+        print_fmt_count_chars(out);
+    }
+    print_fmt_write_bytes(out, file, has_fd_fmt, has_fixed_fmt, has_padded);
 }
 
-fn print_fmt_write_bytes(out: &mut String, file: &CFile, has_fd_fmt: bool) {
+fn print_fmt_count_chars(out: &mut String) {
+    out.push_str(
+        "static inline size_t proto_rt_fmt_count_chars(const char *s, size_t n) {\n\
+         \x20\x20\x20\x20const unsigned char *p = (const unsigned char *)s;\n\
+         \x20\x20\x20\x20size_t i = 0u;\n\
+         \x20\x20\x20\x20size_t count = 0u;\n\
+         \x20\x20\x20\x20while (i < n) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20unsigned char b0 = p[i];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (b0 < 0x80u) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20i += 1u;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20} else if (b0 >= 0xC2u && b0 <= 0xDFu) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (i + 1u < n && (p[i + 1u] & 0xC0u) == 0x80u) { i += 2u; } else { i += 1u; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20} else if (b0 >= 0xE0u && b0 <= 0xEFu) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (i + 2u < n && (p[i + 1u] & 0xC0u) == 0x80u && (p[i + 2u] & 0xC0u) == 0x80u\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20&& !(b0 == 0xE0u && p[i + 1u] < 0xA0u) && !(b0 == 0xEDu && p[i + 1u] > 0x9Fu)) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20i += 3u;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20} else {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20i += 1u;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20} else if (b0 >= 0xF0u && b0 <= 0xF4u) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (i + 3u < n && (p[i + 1u] & 0xC0u) == 0x80u && (p[i + 2u] & 0xC0u) == 0x80u\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20&& (p[i + 3u] & 0xC0u) == 0x80u\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20&& !(b0 == 0xF0u && p[i + 1u] < 0x90u) && !(b0 == 0xF4u && p[i + 1u] > 0x8Fu)) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20i += 4u;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20} else {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20i += 1u;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20} else {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20i += 1u;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20count += 1u;\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20return count;\n\
+         }\n",
+    );
+}
+
+fn print_fmt_write_bytes(
+    out: &mut String,
+    file: &CFile,
+    has_fd_fmt: bool,
+    has_fixed_fmt: bool,
+    has_padded: bool,
+) {
     out.push_str(
         "static inline void proto_rt_fmt_write_bytes(proto_rt_fmt_writer *w, const char *s, size_t n) {\n\
-         \x20\x20\x20\x20if (n == 0 || w->err != 0 || w->overflow) { return; }\n\
-         \x20\x20\x20\x20for (size_t i = 0; i < n; i++) {\n\
+         \x20\x20\x20\x20if (n == 0 || w->err != 0 || w->overflow) { return; }\n",
+    );
+    if has_padded {
+        out.push_str(
+            "\x20\x20\x20\x20if (w->count_chars) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20w->char_count += proto_rt_fmt_count_chars(s, n);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (w->measure_only) { return; }\n\
+             \x20\x20\x20\x20}\n",
+        );
+    }
+    out.push_str(
+        "\x20\x20\x20\x20for (size_t i = 0; i < n; i++) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (s[i] == '\\n') { w->col = 0; } else { w->col += 1; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (w->measure_only && w->col > 80) { w->overflow = true; return; }\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20if (w->measure_only) { return; }\n",
     );
-    if has_fd_fmt {
+    if has_fixed_fmt {
         out.push_str(
-            "\x20\x20\x20\x20if (w->to_fd) {\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20if (w->sbuf != NULL && w->scap > 0) {\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (n <= w->scap - w->slen) {\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20memcpy(w->sbuf + w->slen, s, n);\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20w->slen += n;\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return;\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fmt_flush(w);\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (w->err != 0) { return; }\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (n < w->scap) {\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20memcpy(w->sbuf, s, n);\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20w->slen = n;\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return;\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}\n\
+            "\x20\x20\x20\x20if (w->to_fixed) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (w->sbuf != NULL && w->scap > 1u && w->slen < w->scap - 1u) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t avail = (w->scap - 1u) - w->slen;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t copy = n < avail ? n : avail;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20memcpy(w->sbuf + w->slen, s, copy);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20w->slen += copy;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20w->sbuf[w->slen] = '\\0';\n\
              \x20\x20\x20\x20\x20\x20\x20\x20}\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20intptr_t wrote = 0;\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20int rc = proto_rt_write_all(w->fd, s, n, &wrote);\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20if (rc != 0) {\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (w->is_print && rc == 2) { proto_rt_die_sigpipe(); }\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20w->err = rc;\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20}\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20w->written += wrote;\n\
              \x20\x20\x20\x20\x20\x20\x20\x20return;\n\
              \x20\x20\x20\x20}\n",
         );
+    }
+    if has_fd_fmt {
+        let direct_write_call = if file.std_helpers.contains(&StdRuntimeHelper::SimDiskFs)
+            && file.std_helpers.contains(&StdRuntimeHelper::FsOpen)
+        {
+            "w->sim != 0 ? proto_rt_sim_stream_write(w->sim, (const uint8_t *)s, (intptr_t)n, &wrote) : proto_rt_write_all(w->fd, s, n, &wrote)"
+        } else {
+            "proto_rt_write_all(w->fd, s, n, &wrote)"
+        };
+        out.push_str(&format!(
+            "\x20\x20\x20\x20if (w->to_fd) {{\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (w->sbuf != NULL && w->scap > 0) {{\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (n <= w->scap - w->slen) {{\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20memcpy(w->sbuf + w->slen, s, n);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20w->slen += n;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fmt_flush(w);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (w->err != 0) {{ return; }}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (n < w->scap) {{\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20memcpy(w->sbuf, s, n);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20w->slen = n;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20}}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20intptr_t wrote = 0;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20int rc = {direct_write_call};\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (rc != 0) {{\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (w->is_print && rc == 2) {{ proto_rt_die_sigpipe(); }}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20w->err = rc;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20}}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20w->written += wrote;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20return;\n\
+             \x20\x20\x20\x20}}\n"
+        ));
     }
     if file.needs_fmt_str || file.needs_fmt_builder {
         let oom_branch = if file.needs_trap {
@@ -246,21 +386,189 @@ fn print_fmt_scalar_helpers(out: &mut String, file: &CFile) {
              }\n",
         );
     }
+    let has_int_spec = has(StdRuntimeHelper::FmtI64Spec) || has(StdRuntimeHelper::FmtU64Spec);
+    if has(StdRuntimeHelper::FmtPadded) || has_int_spec {
+        print_fmt_padded_helpers(out, file);
+    }
+    if has_int_spec {
+        print_fmt_int_spec_helpers(out, file);
+    }
 }
 
-fn print_fmt_stream_init(out: &mut String) {
+fn print_fmt_padded_helpers(out: &mut String, file: &CFile) {
+    let has = |h: StdRuntimeHelper| file.std_helpers.contains(&h);
     out.push_str(
-        "static inline proto_rt_fmt_writer proto_rt_fmt_writer_stream(intptr_t fd, char *sbuf, size_t scap) {\n\
-         \x20\x20\x20\x20proto_rt_fmt_writer w = {0};\n\
-         \x20\x20\x20\x20if (fd < 0) { w.err = 2; return w; }\n\
-         \x20\x20\x20\x20if (fd == 0) { w.err = 3; return w; }\n\
+        "static inline void proto_rt_fmt_pad_spaces(proto_rt_fmt_writer *w, size_t n) {\n\
+         \x20\x20\x20\x20static const char spaces[] = \"                \";\n\
+         \x20\x20\x20\x20while (n > 0u) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20size_t chunk = n < 16u ? n : 16u;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fmt_write_bytes(w, spaces, chunk);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20n -= chunk;\n\
+         \x20\x20\x20\x20}\n\
+         }\n",
+    );
+    if has(StdRuntimeHelper::FmtPadded) {
+        out.push_str(
+            "typedef void (*proto_rt_fmt_emit_fn)(proto_rt_fmt_writer *w, const void *ctx);\n\
+             static inline void proto_rt_fmt_padded(\n\
+             \x20\x20\x20\x20proto_rt_fmt_writer *w,\n\
+             \x20\x20\x20\x20size_t width,\n\
+             \x20\x20\x20\x20bool left_align,\n\
+             \x20\x20\x20\x20proto_rt_fmt_emit_fn emit_fn,\n\
+             \x20\x20\x20\x20const void *ctx\n\
+             ) {\n\
+             \x20\x20\x20\x20if (width == 0u) { emit_fn(w, ctx); return; }\n\
+             \x20\x20\x20\x20if (left_align) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20bool prev_count = w->count_chars;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20size_t prev_chars = w->char_count;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20w->count_chars = true;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20w->char_count = 0u;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20emit_fn(w, ctx);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20size_t written = w->char_count;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20w->count_chars = prev_count;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20w->char_count = prev_chars + (prev_count ? written : 0u);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (width > written) { proto_rt_fmt_pad_spaces(w, width - written); }\n\
+             \x20\x20\x20\x20} else {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fmt_writer mw = {0};\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20mw.measure_only = true;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20mw.count_chars = true;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20emit_fn(&mw, ctx);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (width > mw.char_count) { proto_rt_fmt_pad_spaces(w, width - mw.char_count); }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20emit_fn(w, ctx);\n\
+             \x20\x20\x20\x20}\n\
+             }\n",
+        );
+    }
+    if has(StdRuntimeHelper::FmtStrPadded) {
+        out.push_str(
+            "static inline void proto_rt_fmt_emit_str(proto_rt_fmt_writer *w, const void *ctx) {\n\
+             \x20\x20\x20\x20proto_rt_fmt_str(w, *(const proto_rt_str *)ctx);\n\
+             }\n\
+             static inline void proto_rt_fmt_str_padded(proto_rt_fmt_writer *w, proto_rt_str s, size_t width, bool left_align) {\n\
+             \x20\x20\x20\x20proto_rt_fmt_padded(w, width, left_align, proto_rt_fmt_emit_str, &s);\n\
+             }\n",
+        );
+    }
+    if has(StdRuntimeHelper::FmtBoolPadded) {
+        out.push_str(
+            "static inline void proto_rt_fmt_emit_bool(proto_rt_fmt_writer *w, const void *ctx) {\n\
+             \x20\x20\x20\x20proto_rt_fmt_bool(w, *(const bool *)ctx);\n\
+             }\n\
+             static inline void proto_rt_fmt_bool_padded(proto_rt_fmt_writer *w, bool v, size_t width, bool left_align) {\n\
+             \x20\x20\x20\x20proto_rt_fmt_padded(w, width, left_align, proto_rt_fmt_emit_bool, &v);\n\
+             }\n",
+        );
+    }
+}
+
+fn print_fmt_int_spec_helpers(out: &mut String, file: &CFile) {
+    out.push_str(
+        "static inline void proto_rt_fmt_pad_zeros(proto_rt_fmt_writer *w, size_t n) {\n\
+         \x20\x20\x20\x20static const char zeros[] = \"0000000000000000\";\n\
+         \x20\x20\x20\x20while (n > 0u) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20size_t chunk = n < 16u ? n : 16u;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fmt_write_bytes(w, zeros, chunk);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20n -= chunk;\n\
+         \x20\x20\x20\x20}\n\
+         }\n\
+         static inline void proto_rt_fmt_int_spec(\n\
+         \x20\x20\x20\x20proto_rt_fmt_writer *w,\n\
+         \x20\x20\x20\x20bool neg,\n\
+         \x20\x20\x20\x20uint64_t mag,\n\
+         \x20\x20\x20\x20unsigned radix,\n\
+         \x20\x20\x20\x20bool upper,\n\
+         \x20\x20\x20\x20size_t width,\n\
+         \x20\x20\x20\x20bool left_align,\n\
+         \x20\x20\x20\x20bool zero_pad\n\
+         ) {\n\
+         \x20\x20\x20\x20static const char lower_hex[] = \"0123456789abcdef\";\n\
+         \x20\x20\x20\x20static const char upper_hex[] = \"0123456789ABCDEF\";\n\
+         \x20\x20\x20\x20const char *tbl = upper ? upper_hex : lower_hex;\n\
+         \x20\x20\x20\x20char digits[64];\n\
+         \x20\x20\x20\x20size_t dlen = 0u;\n\
+         \x20\x20\x20\x20if (mag == 0u) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20digits[dlen++] = '0';\n\
+         \x20\x20\x20\x20} else {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20uint64_t x = mag;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20while (x > 0u) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20digits[dlen++] = tbl[x % (uint64_t)radix];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20x /= (uint64_t)radix;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20for (size_t i = 0u; i < dlen / 2u; i++) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char tmp = digits[i];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20digits[i] = digits[dlen - 1u - i];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20digits[dlen - 1u - i] = tmp;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20size_t total = dlen + (neg ? 1u : 0u);\n\
+         \x20\x20\x20\x20size_t pad = width > total ? width - total : 0u;\n\
+         \x20\x20\x20\x20if (zero_pad) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (neg) { proto_rt_fmt_write_bytes(w, \"-\", 1u); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (pad > 0u) { proto_rt_fmt_pad_zeros(w, pad); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fmt_write_bytes(w, digits, dlen);\n\
+         \x20\x20\x20\x20} else {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (!left_align && pad > 0u) { proto_rt_fmt_pad_spaces(w, pad); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (neg) { proto_rt_fmt_write_bytes(w, \"-\", 1u); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fmt_write_bytes(w, digits, dlen);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (left_align && pad > 0u) { proto_rt_fmt_pad_spaces(w, pad); }\n\
+         \x20\x20\x20\x20}\n\
+         }\n",
+    );
+    if file.std_helpers.contains(&StdRuntimeHelper::FmtI64Spec) {
+        out.push_str(
+            "static inline void proto_rt_fmt_i64_spec(\n\
+             \x20\x20\x20\x20proto_rt_fmt_writer *w,\n\
+             \x20\x20\x20\x20int64_t v,\n\
+             \x20\x20\x20\x20unsigned radix,\n\
+             \x20\x20\x20\x20bool upper,\n\
+             \x20\x20\x20\x20size_t width,\n\
+             \x20\x20\x20\x20bool left_align,\n\
+             \x20\x20\x20\x20bool zero_pad\n\
+             ) {\n\
+             \x20\x20\x20\x20bool neg = v < 0;\n\
+             \x20\x20\x20\x20uint64_t mag = neg ? ((uint64_t)0 - (uint64_t)v) : (uint64_t)v;\n\
+             \x20\x20\x20\x20proto_rt_fmt_int_spec(w, neg, mag, radix, upper, width, left_align, zero_pad);\n\
+             }\n",
+        );
+    }
+    if file.std_helpers.contains(&StdRuntimeHelper::FmtU64Spec) {
+        out.push_str(
+            "static inline void proto_rt_fmt_u64_spec(\n\
+             \x20\x20\x20\x20proto_rt_fmt_writer *w,\n\
+             \x20\x20\x20\x20uint64_t v,\n\
+             \x20\x20\x20\x20unsigned radix,\n\
+             \x20\x20\x20\x20bool upper,\n\
+             \x20\x20\x20\x20size_t width,\n\
+             \x20\x20\x20\x20bool left_align,\n\
+             \x20\x20\x20\x20bool zero_pad\n\
+             ) {\n\
+             \x20\x20\x20\x20proto_rt_fmt_int_spec(w, false, v, radix, upper, width, left_align, zero_pad);\n\
+             }\n",
+        );
+    }
+}
+
+fn print_fmt_stream_init(out: &mut String, file: &CFile) {
+    let has_sim_stream = file.std_helpers.contains(&StdRuntimeHelper::SimDiskFs)
+        && file.std_helpers.contains(&StdRuntimeHelper::FsOpen);
+    let sim_check = if has_sim_stream {
+        "\x20\x20\x20\x20if (sim != 0) { w.to_fd = true; w.fd = -1; w.sim = sim; w.sbuf = sbuf; w.scap = scap; return w; }\n"
+    } else {
+        "\x20\x20\x20\x20(void)sim;\n"
+    };
+    out.push_str(&format!(
+        "static inline proto_rt_fmt_writer proto_rt_fmt_writer_stream(intptr_t fd, intptr_t sim, char *sbuf, size_t scap) {{\n\
+         \x20\x20\x20\x20proto_rt_fmt_writer w = {{0}};\n\
+         {sim_check}\
+         \x20\x20\x20\x20if (fd < 0) {{ w.err = 2; return w; }}\n\
+         \x20\x20\x20\x20if (fd == 0) {{ w.err = 3; return w; }}\n\
          \x20\x20\x20\x20w.to_fd = true;\n\
          \x20\x20\x20\x20w.fd = (int)fd;\n\
          \x20\x20\x20\x20w.sbuf = sbuf;\n\
          \x20\x20\x20\x20w.scap = scap;\n\
          \x20\x20\x20\x20return w;\n\
-         }\n",
-    );
+         }}\n"
+    ));
 }
 
 fn print_fmt_str_init_finish(out: &mut String) {

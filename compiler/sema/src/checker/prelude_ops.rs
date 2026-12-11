@@ -305,18 +305,23 @@ impl<'a> Checker<'a> {
         &mut self,
         args: &[CallArg],
         span: Span,
+        to_stderr: bool,
         ctx: &mut FnContext,
     ) -> HirExpr {
+        let name = if to_stderr { "eprint" } else { "print" };
         if args.len() != 1 {
             self.errors.push(
                 SemaError::new(
-                    format!("`print` takes 1 message string, but got {}", args.len()),
+                    format!("`{name}` takes 1 message string, but got {}", args.len()),
                     span,
                 )
-                .with_fix("write `print(\"message\")`"),
+                .with_fix(format!("write `{name}(\"message\")`")),
             );
             return HirExpr {
-                kind: HirExprKind::Print { parts: Vec::new() },
+                kind: HirExprKind::Print {
+                    parts: Vec::new(),
+                    to_stderr,
+                },
                 ty: Type::Void,
                 span,
             };
@@ -325,10 +330,10 @@ impl<'a> Checker<'a> {
         if arg.mutable {
             self.errors.push(
                 SemaError::new(
-                    "`print` does not change its argument `msg`, so remove `mut` here",
+                    format!("`{name}` does not change its argument `msg`, so remove `mut` here"),
                     arg.span,
                 )
-                .with_fix(format!("write `print({})`", self.slice(arg.value.span))),
+                .with_fix(format!("write `{name}({})`", self.slice(arg.value.span))),
             );
         }
         let checked = self.check_expr(&arg.value, Some(&Type::String), ctx);
@@ -337,10 +342,13 @@ impl<'a> Checker<'a> {
             HirExprKind::StringLit(s) => vec![HirStringPart::Literal(s)],
             HirExprKind::StringInterp(ps) => ps,
             HirExprKind::Error => Vec::new(),
-            _ => vec![HirStringPart::Expr(coerced)],
+            _ => vec![HirStringPart::Expr {
+                expr: coerced,
+                spec: None,
+            }],
         };
         HirExpr {
-            kind: HirExprKind::Print { parts },
+            kind: HirExprKind::Print { parts, to_stderr },
             ty: Type::Void,
             span,
         }
@@ -379,7 +387,10 @@ impl<'a> Checker<'a> {
             HirExprKind::StringLit(s) => vec![HirStringPart::Literal(s)],
             HirExprKind::StringInterp(ps) => ps,
             HirExprKind::Error => Vec::new(),
-            _ => vec![HirStringPart::Expr(coerced)],
+            _ => vec![HirStringPart::Expr {
+                expr: coerced,
+                spec: None,
+            }],
         };
         HirExpr {
             kind: HirExprKind::Panic { parts },

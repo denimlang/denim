@@ -1,6 +1,9 @@
 //! Expression parsing tests: operator precedence, bit-op parentheses, ranges, literals, and string interpolation.
 
-use crate::ast::{BinaryOp, Expr, ExprKind, StmtKind, StringPart, TypeExpr, TypeKind, UnaryOp};
+use crate::ast::{
+    BinaryOp, Expr, ExprKind, FormatAlign, FormatRadix, StmtKind, StringPart, TypeExpr, TypeKind,
+    UnaryOp,
+};
 
 use super::{parse_single_error_rendered, parse_single_expr, parse_stmts};
 
@@ -260,18 +263,24 @@ fn parses_string_interpolation_edge_cases() {
             assert_eq!(parts[0], StringPart::Literal("{k}=".into()));
             assert!(matches!(
                 parts[1],
-                StringPart::Expr(Expr {
-                    kind: ExprKind::Binary {
-                        op: BinaryOp::Add,
+                StringPart::Expr {
+                    expr: Expr {
+                        kind: ExprKind::Binary {
+                            op: BinaryOp::Add,
+                            ..
+                        },
                         ..
                     },
-                    ..
-                })
+                    spec: None,
+                }
             ));
             assert_eq!(parts[2], StringPart::Literal(", ok=".into()));
             assert!(matches!(
                 &parts[3],
-                StringPart::Expr(Expr { kind: ExprKind::Ident(id), .. }) if id.name == "flag"
+                StringPart::Expr {
+                    expr: Expr { kind: ExprKind::Ident(id), .. },
+                    spec: None,
+                } if id.name == "flag"
             ));
         }
         other => panic!("expected StringInterp, got {other:?}"),
@@ -283,10 +292,13 @@ fn parses_string_interpolation_edge_cases() {
             assert_eq!(parts.len(), 2);
             assert!(matches!(
                 &parts[1],
-                StringPart::Expr(Expr {
-                    kind: ExprKind::Field { object, field },
-                    ..
-                }) if matches!(object.kind, ExprKind::StructLit { .. }) && field.name == "x"
+                StringPart::Expr {
+                    expr: Expr {
+                        kind: ExprKind::Field { object, field },
+                        ..
+                    },
+                    spec: None,
+                } if matches!(object.kind, ExprKind::StructLit { .. }) && field.name == "x"
             ));
         }
         other => panic!("expected StringInterp, got {other:?}"),
@@ -298,11 +310,38 @@ fn parses_string_interpolation_edge_cases() {
             assert_eq!(parts.len(), 2);
             assert!(matches!(
                 parts[1],
-                StringPart::Expr(Expr {
-                    kind: ExprKind::StringInterp(_),
-                    ..
-                })
+                StringPart::Expr {
+                    expr: Expr {
+                        kind: ExprKind::StringInterp(_),
+                        ..
+                    },
+                    spec: None,
+                }
             ));
+        }
+        other => panic!("expected StringInterp, got {other:?}"),
+    }
+
+    let nested_with_spec = parse_single_expr(r#""x={Point{x: 1}.x:08x}""#);
+    match nested_with_spec.kind {
+        ExprKind::StringInterp(parts) => {
+            assert_eq!(parts.len(), 2);
+            match &parts[1] {
+                StringPart::Expr { expr, spec } => {
+                    assert!(matches!(
+                        &expr.kind,
+                        ExprKind::Field { object, field }
+                            if matches!(object.kind, ExprKind::StructLit { .. }) && field.name == "x"
+                    ));
+                    let spec = spec.expect("expected format spec");
+                    assert_eq!(spec.align, FormatAlign::Right);
+                    assert!(spec.zero_pad);
+                    assert_eq!(spec.width, Some(8));
+                    assert_eq!(spec.precision, None);
+                    assert_eq!(spec.radix, FormatRadix::HexLower);
+                }
+                other => panic!("expected Expr part, got {other:?}"),
+            }
         }
         other => panic!("expected StringInterp, got {other:?}"),
     }
@@ -350,4 +389,36 @@ fn parses_calls_with_mut_args_and_multiline_expressions() {
             ..
         })
     ));
+}
+
+#[test]
+fn format_spec_syntax_errors_and_fixes() {
+    let dbg_err = parse_single_error_rendered("fn main() {\n    print(\"{x=:7}\")\n}\n");
+    assert!(dbg_err.contains("`{x=}` takes no spec"), "{dbg_err}");
+    assert!(dbg_err.contains("fix │ print(\"{x=}\")"), "{dbg_err}");
+
+    let gt_err = parse_single_error_rendered("fn main() {\n    print(\"{n:>7}\")\n}\n");
+    assert!(gt_err.contains("fix │ print(\"{n:7}\")"), "{gt_err}");
+
+    let lt_err = parse_single_error_rendered("fn main() {\n    print(\"{n:<7}\")\n}\n");
+    assert!(lt_err.contains("fix │ print(\"{n:-7}\")"), "{lt_err}");
+
+    let hash_err = parse_single_error_rendered("fn main() {\n    print(\"{n:#x}\")\n}\n");
+    assert!(hash_err.contains("fix │ print(\"0x{n:x}\")"), "{hash_err}");
+
+    let caret_err = parse_single_error_rendered("fn main() {\n    print(\"{n:^7}\")\n}\n");
+    assert!(caret_err.contains("centring"), "{caret_err}");
+    assert!(!caret_err.contains("fix │"), "{caret_err}");
+
+    let both_err = parse_single_error_rendered("fn main() {\n    print(\"{n:-07}\")\n}\n");
+    assert!(
+        both_err.contains("[-|0][width][.prec][x|X|b]"),
+        "{both_err}"
+    );
+
+    let bad_letter = parse_single_error_rendered("fn main() {\n    print(\"{n:z}\")\n}\n");
+    assert!(
+        bad_letter.contains("[-|0][width][.prec][x|X|b]"),
+        "{bad_letter}"
+    );
 }

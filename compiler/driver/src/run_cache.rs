@@ -11,7 +11,6 @@ use std::time::UNIX_EPOCH;
 
 /// Cache entry paths for one source file.
 pub(crate) struct RunCacheEntry {
-    pub dir: PathBuf,
     pub bin_path: PathBuf,
     pub stamp_path: PathBuf,
     pub content_hash: String,
@@ -56,7 +55,6 @@ impl RunCacheEntry {
         chunks.extend_from_slice(&[file_name.as_bytes(), b"\0", source.as_bytes()]);
         let content_hash = fnv1a_128_hex(&chunks);
         Ok(Self {
-            dir,
             bin_path,
             stamp_path,
             content_hash,
@@ -85,17 +83,16 @@ impl RunCacheEntry {
         }
     }
 
-    /// Atomically replaces the cached binary, hints, and content hash stamp.
-    pub(crate) fn commit(&self, tmp_bin: &Path, hints: Option<&str>) -> std::io::Result<()> {
-        fs::rename(tmp_bin, &self.bin_path)?;
-        let tmp_dsym = dsym_path_for(tmp_bin);
-        if tmp_dsym.exists() {
-            let dst_dsym = dsym_path_for(&self.bin_path);
-            let _ = fs::remove_dir_all(&dst_dsym);
-            if fs::rename(&tmp_dsym, &dst_dsym).is_err() {
-                let _ = fs::remove_dir_all(&tmp_dsym);
-            }
-        }
+    pub(crate) fn c_path(&self) -> PathBuf {
+        self.bin_path.with_extension("c")
+    }
+
+    pub(crate) fn obj_path(&self) -> PathBuf {
+        self.bin_path.with_extension("o")
+    }
+
+    /// Atomically updates the content hash stamp and cached hints for the compiled binary.
+    pub(crate) fn write_stamp(&self, hints: Option<&str>) -> std::io::Result<()> {
         let tmp_stamp = self
             .stamp_path
             .with_extension(format!("hash.tmp-{}", std::process::id()));
@@ -109,12 +106,6 @@ impl RunCacheEntry {
         fs::write(&tmp_stamp, &stamp_body)?;
         fs::rename(&tmp_stamp, &self.stamp_path)
     }
-}
-
-fn dsym_path_for(bin: &Path) -> PathBuf {
-    let mut os = bin.as_os_str().to_os_string();
-    os.push(".dSYM");
-    PathBuf::from(os)
 }
 
 fn resolve_cache_dir() -> std::io::Result<PathBuf> {

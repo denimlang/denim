@@ -102,6 +102,7 @@ impl<'a> Emitter<'a> {
                     Some(TypeOwner::Distinct(did)) => Some(mir.distincts[did.0].name.as_str()),
                     Some(TypeOwner::BuiltinString) => Some("string"),
                     Some(TypeOwner::BuiltinBytes) => Some("bytes"),
+                    Some(TypeOwner::BuiltinInt(k)) => Some(k.name()),
                     None => None,
                 };
                 match owner_name {
@@ -444,6 +445,7 @@ impl<'a> Emitter<'a> {
     fn needs_sigpipe_ignore(&self) -> bool {
         self.std_helpers.contains(&StdRuntimeHelper::StreamWrite)
             || self.std_helpers.contains(&StdRuntimeHelper::FmtStdout)
+            || self.std_helpers.contains(&StdRuntimeHelper::FmtStderr)
             || self.needs_fmt_stream
     }
 
@@ -595,8 +597,8 @@ impl<'a> Emitter<'a> {
             MirType::Void => {
                 body.push(CStmt::Expr(call));
             }
-            MirType::Result { err, .. } => {
-                self.emit_main_result_call(&entry_ret, err, call, &mut body);
+            MirType::Result { ok, err } => {
+                self.emit_main_result_call(&entry_ret, ok, err, call, &mut body);
                 exit_var = Some("proto_exit".to_string());
             }
             _ => {
@@ -674,6 +676,7 @@ impl<'a> Emitter<'a> {
     fn emit_main_result_call(
         &mut self,
         entry_ret: &MirType,
+        ok: &MirType,
         err: &MirType,
         call: CExpr,
         body: &mut Vec<CStmt>,
@@ -695,6 +698,21 @@ impl<'a> Emitter<'a> {
             lhs: CExpr::Ident("proto_exit".to_string()),
             rhs: CExpr::IntLit(1, IntKind::I32),
         });
+        let ok_body = if *ok != MirType::Void {
+            let ok_val = field_access(
+                field_access(
+                    field_access(CExpr::Ident("proto_res".to_string()), "data"),
+                    "ok",
+                ),
+                "f_0",
+            );
+            vec![CStmt::Assign {
+                lhs: CExpr::Ident("proto_exit".to_string()),
+                rhs: CExpr::CastToCInt(Box::new(ok_val)),
+            }]
+        } else {
+            Vec::new()
+        };
         body.push(CStmt::If {
             cond: CExpr::Cmp {
                 op: crate::c_ast::CCmpOp::NotEq,
@@ -702,7 +720,7 @@ impl<'a> Emitter<'a> {
                 rhs: Box::new(CExpr::IntLit(0, IntKind::U8)),
             },
             then_body: err_body,
-            else_body: Vec::new(),
+            else_body: ok_body,
         });
         if self.mir.needs_drop(entry_ret) {
             let drop_fn = self.ensure_drop_helper(entry_ret);

@@ -389,14 +389,9 @@ impl<'a> Checker<'a> {
         method_ast
     }
 
-    fn collect_impl_block_methods<'src>(
-        &mut self,
-        file_idx: usize,
-        imp: &'src ImplBlock,
-        out: &mut Vec<(usize, FnId, &'src FnDecl)>,
-    ) {
+    fn resolve_impl_owner(&mut self, imp: &ImplBlock) -> Option<TypeOwner> {
         if let Some(ref pkg) = imp.target_pkg {
-            self.mark_pkg_used(&pkg.name);
+            self.mark_pkg_used_at(&pkg.name, pkg.span);
             let full = format!("{}.{}", pkg.name, imp.target.name);
             let span = Span::new(pkg.span.start, imp.target.span.end);
             self.errors.push(
@@ -408,28 +403,36 @@ impl<'a> Checker<'a> {
                     "write a helper function or wrap `{full}` in a local struct"
                 )),
             );
-            return;
+            return None;
         }
-        let owner = if let Some(&sid) = self.struct_map.get(&imp.target.name) {
-            TypeOwner::Struct(sid)
-        } else if let Some(&eid) = self.enum_map.get(&imp.target.name) {
-            TypeOwner::Enum(eid)
-        } else if let Some(td) = self.type_map.get(&imp.target.name).cloned() {
+        if let Some(&sid) = self.struct_map.get(&imp.target.name) {
+            self.record_def(imp.target.span, self.struct_defs[sid.0].span);
+            return Some(TypeOwner::Struct(sid));
+        }
+        if let Some(&eid) = self.enum_map.get(&imp.target.name) {
+            self.record_def(imp.target.span, self.enum_defs[eid.0].span);
+            return Some(TypeOwner::Enum(eid));
+        }
+        if let Some(td) = self.type_map.get(&imp.target.name).cloned() {
             if let Some(did) = td.distinct_id {
-                TypeOwner::Distinct(did)
-            } else {
-                self.report_impl_on_alias(&imp.target, &td);
-                return;
+                self.record_def(imp.target.span, td.span);
+                return Some(TypeOwner::Distinct(did));
             }
-        } else if self.checking_std_pkg == Some(crate::std_lib::StdPkg::Core)
-            && imp.target.name == "string"
-        {
-            TypeOwner::BuiltinString
-        } else if self.checking_std_pkg == Some(crate::std_lib::StdPkg::Core)
-            && imp.target.name == "[]u8"
-        {
-            TypeOwner::BuiltinBytes
-        } else if is_builtin_type_name(&imp.target.name) || imp.target.name.starts_with("[]") {
+            self.report_impl_on_alias(&imp.target, &td);
+            return None;
+        }
+        if self.checking_std_pkg == Some(crate::std_lib::StdPkg::Core) {
+            if imp.target.name == "string" {
+                return Some(TypeOwner::BuiltinString);
+            }
+            if imp.target.name == "[]u8" {
+                return Some(TypeOwner::BuiltinBytes);
+            }
+            if let Some(kind) = IntKind::from_name(&imp.target.name) {
+                return Some(TypeOwner::BuiltinInt(kind));
+            }
+        }
+        if is_builtin_type_name(&imp.target.name) || imp.target.name.starts_with("[]") {
             self.errors.push(
                 SemaError::new(
                     format!(
@@ -440,18 +443,28 @@ impl<'a> Checker<'a> {
                 )
                 .with_fix("write a plain function or wrap the type in a local struct"),
             );
-            return;
-        } else {
-            self.errors.push(
-                SemaError::new(
-                    format!("cannot add methods to unknown type `{}`", imp.target.name),
-                    imp.target.span,
-                )
-                .with_fix(format!(
-                    "define `struct {} {{ ... }}` or `enum {} {{ ... }}` first",
-                    imp.target.name, imp.target.name
-                )),
-            );
+            return None;
+        }
+        self.errors.push(
+            SemaError::new(
+                format!("cannot add methods to unknown type `{}`", imp.target.name),
+                imp.target.span,
+            )
+            .with_fix(format!(
+                "define `struct {} {{ ... }}` or `enum {} {{ ... }}` first",
+                imp.target.name, imp.target.name
+            )),
+        );
+        None
+    }
+
+    fn collect_impl_block_methods<'src>(
+        &mut self,
+        file_idx: usize,
+        imp: &'src ImplBlock,
+        out: &mut Vec<(usize, FnId, &'src FnDecl)>,
+    ) {
+        let Some(owner) = self.resolve_impl_owner(imp) else {
             return;
         };
 
@@ -541,7 +554,10 @@ impl<'a> Checker<'a> {
                     return true;
                 }
             }
-            TypeOwner::Distinct(_) | TypeOwner::BuiltinString | TypeOwner::BuiltinBytes => {}
+            TypeOwner::Distinct(_)
+            | TypeOwner::BuiltinString
+            | TypeOwner::BuiltinBytes
+            | TypeOwner::BuiltinInt(_) => {}
         }
         false
     }
@@ -716,7 +732,7 @@ impl<'a> Checker<'a> {
             variants.push(HirEnumVariant {
                 name: variant.name.name.clone(),
                 fields,
-                span: variant.span,
+                span: variant.name.span,
             });
         }
 

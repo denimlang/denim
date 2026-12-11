@@ -54,6 +54,7 @@ impl<'a> Checker<'a> {
                 self.check_bytes_method_call(hir_recv, method, args, span, ctx)
             }
             Type::String => self.check_string_method_call(hir_recv, method, args, span, ctx),
+            Type::Int(kind) => self.check_int_method_call(hir_recv, kind, method, args, span, ctx),
             Type::List(elem) => {
                 self.check_list_method_call(hir_recv, *elem, method, args, span, ctx)
             }
@@ -72,29 +73,7 @@ impl<'a> Checker<'a> {
                 self.check_lock_method_call(hir_recv, *inner, method, args, span, ctx)
             }
             Type::Struct(sid) => {
-                let owner = TypeOwner::Struct(sid);
-                if !self.struct_defs[sid.0].is_cursor
-                    && is_clone_method(&method.name)
-                    && !self.method_map.contains_key(&(owner, method.name.clone()))
-                {
-                    return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
-                }
-                if let Some(fmt_write) =
-                    self.try_check_fmt_write_method(sid, &hir_recv, method, args, span, ctx)
-                {
-                    return fmt_write;
-                }
-                let sname = self.struct_names[sid.0].clone();
-                self.check_owner_method_call(
-                    owner,
-                    &sname,
-                    hir_recv,
-                    receiver.span,
-                    method,
-                    args,
-                    span,
-                    ctx,
-                )
+                self.check_struct_method_call(sid, hir_recv, receiver.span, method, args, span, ctx)
             }
             Type::Enum(eid) => {
                 let owner = TypeOwner::Enum(eid);
@@ -137,6 +116,33 @@ impl<'a> Checker<'a> {
         res
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn check_struct_method_call(
+        &mut self,
+        sid: crate::types::StructId,
+        hir_recv: HirExpr,
+        recv_span: Span,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let owner = TypeOwner::Struct(sid);
+        if !self.struct_defs[sid.0].is_cursor
+            && is_clone_method(&method.name)
+            && !self.method_map.contains_key(&(owner, method.name.clone()))
+        {
+            return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
+        }
+        if let Some(fmt_write) =
+            self.try_check_fmt_write_method(sid, &hir_recv, method, args, span, ctx)
+        {
+            return fmt_write;
+        }
+        let sname = self.struct_names[sid.0].clone();
+        self.check_owner_method_call(owner, &sname, hir_recv, recv_span, method, args, span, ctx)
+    }
+
     /// Dispatches methods on a `distinct` type: own `impl` methods first, then
     /// built-in methods of the underlying representation (never `impl` methods of a user base).
     #[allow(clippy::too_many_arguments)]
@@ -163,6 +169,7 @@ impl<'a> Checker<'a> {
                 self.check_bytes_method_call(hir_recv, method, args, span, ctx)
             }
             Type::String => self.check_string_method_call(hir_recv, method, args, span, ctx),
+            Type::Int(kind) => self.check_int_method_call(hir_recv, kind, method, args, span, ctx),
             Type::List(elem) => {
                 self.check_list_method_call(hir_recv, *elem, method, args, span, ctx)
             }
@@ -227,6 +234,7 @@ impl<'a> Checker<'a> {
         let &fid = self
             .method_map
             .get(&(TypeOwner::Struct(sid), method.name.clone()))?;
+        self.record_def(method.span, self.fn_sigs[fid.0].span);
         let ret_ty = self.fn_sigs[fid.0].return_type.clone();
         let interp = self.check_string_interp_expr(parts, args[0].value.span, ctx);
         let hir_parts = match interp.kind {
@@ -271,6 +279,7 @@ impl<'a> Checker<'a> {
         let &fid = self
             .method_map
             .get(&(TypeOwner::Struct(sid), method.name.clone()))?;
+        self.record_def(method.span, self.fn_sigs[fid.0].span);
         let ret_ty = self.fn_sigs[fid.0].return_type.clone();
         if let Err(err) = self.check_place_mutability(hir_recv, ctx) {
             self.errors.push(*err);
@@ -333,10 +342,11 @@ impl<'a> Checker<'a> {
             if exports.is_error {
                 return Some(hir_error(span));
             }
-            self.mark_pkg_used(&pkg_ident.name);
+            self.mark_pkg_used_at(&pkg_ident.name, pkg_ident.span);
             if !exports.fns.contains_key(&method.name)
                 && let Some(td) = exports.types.get(&method.name)
             {
+                self.record_def(method.span, td.span);
                 return Some(self.check_type_def_conversion(&method.name, td, args, span, ctx));
             }
             let Some(&fid) = exports.fns.get(&method.name) else {
@@ -372,6 +382,7 @@ impl<'a> Checker<'a> {
                 return Some(hir_error(span));
             };
             let sig = self.fn_sigs[fid.0].clone();
+            self.record_def(method.span, sig.span);
             let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
             return Some(HirExpr {
                 kind: HirExprKind::Call {
@@ -405,13 +416,16 @@ impl<'a> Checker<'a> {
             if exports.is_error {
                 return Some(hir_error(span));
             }
-            self.mark_pkg_used(&pkg_ident.name);
+            self.mark_pkg_used_at(&pkg_ident.name, pkg_ident.span);
             if let Some(&eid) = exports.enums.get(&type_ident.name) {
+                self.record_def(type_ident.span, self.enum_defs[eid.0].span);
                 if let Some(v_idx) = self.enum_defs[eid.0]
                     .variants
                     .iter()
                     .position(|v| v.name == method.name)
                 {
+                    let vspan = self.enum_defs[eid.0].variants[v_idx].span;
+                    self.record_def(method.span, vspan);
                     return Some(self.check_enum_variant_ctor(eid, v_idx, args, span, ctx));
                 }
                 if let Some(&fid) = self
@@ -433,6 +447,7 @@ impl<'a> Checker<'a> {
                     .method_map
                     .get(&(TypeOwner::Struct(sid), method.name.clone()))
             {
+                self.record_def(type_ident.span, self.struct_defs[sid.0].span);
                 return Some(self.check_associated_fn_call(
                     &format!("{}.{}", pkg_ident.name, type_ident.name),
                     method,
@@ -443,6 +458,7 @@ impl<'a> Checker<'a> {
                 ));
             }
             if let Some(td) = exports.types.get(&type_ident.name) {
+                self.record_def(type_ident.span, td.span);
                 let target_owner = if let Some(did) = td.distinct_id {
                     Some(TypeOwner::Distinct(did))
                 } else {
@@ -459,6 +475,8 @@ impl<'a> Checker<'a> {
                         .iter()
                         .position(|v| v.name == method.name)
                 {
+                    let vspan = self.enum_defs[eid.0].variants[v_idx].span;
+                    self.record_def(method.span, vspan);
                     return Some(self.check_enum_variant_ctor(eid, v_idx, args, span, ctx));
                 }
                 if let Some(owner) = target_owner
@@ -509,24 +527,20 @@ impl<'a> Checker<'a> {
             return None;
         }
 
-        if type_ident.name == "ref" && method.name == "same" {
-            return Some(self.check_ref_same_call(args, span, ctx));
-        }
-        if type_ident.name == "ref" && (method.name == "new" || method.name == "try_new") {
-            return Some(self.check_ref_new_call(method.name == "try_new", args, span, ctx));
-        }
-        if type_ident.name == "Atomic" && method.name == "new" {
-            return Some(self.check_atomic_new_call(args, span, ctx));
-        }
-        if type_ident.name == "Lock" && method.name == "new" {
-            return Some(self.check_lock_new_call(args, span, ctx));
+        if let Some(res) =
+            self.try_check_builtin_static_call(&type_ident.name, &method.name, args, span, ctx)
+        {
+            return Some(res);
         }
         if let Some(&eid) = self.enum_map.get(&type_ident.name) {
+            self.record_def(type_ident.span, self.enum_defs[eid.0].span);
             if let Some(v_idx) = self.enum_defs[eid.0]
                 .variants
                 .iter()
                 .position(|v| v.name == method.name)
             {
+                let vspan = self.enum_defs[eid.0].variants[v_idx].span;
+                self.record_def(method.span, vspan);
                 return Some(self.check_enum_variant_ctor(eid, v_idx, args, span, ctx));
             }
             if let Some(&fid) = self
@@ -558,6 +572,7 @@ impl<'a> Checker<'a> {
             return Some(hir_error(span));
         }
         if let Some(&sid) = self.struct_map.get(&type_ident.name) {
+            self.record_def(type_ident.span, self.struct_defs[sid.0].span);
             let Some(&fid) = self
                 .method_map
                 .get(&(TypeOwner::Struct(sid), method.name.clone()))
@@ -588,6 +603,7 @@ impl<'a> Checker<'a> {
             ));
         }
         if let Some(td) = self.type_map.get(&type_ident.name).cloned() {
+            self.record_def(type_ident.span, td.span);
             return self.try_check_type_def_static_call(
                 &type_ident.name,
                 &td,
@@ -598,6 +614,24 @@ impl<'a> Checker<'a> {
             );
         }
         None
+    }
+
+    fn try_check_builtin_static_call(
+        &mut self,
+        type_name: &str,
+        method_name: &str,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> Option<HirExpr> {
+        match (type_name, method_name) {
+            ("ref", "same") => Some(self.check_ref_same_call(args, span, ctx)),
+            ("ref", "new") => Some(self.check_ref_new_call(false, args, span, ctx)),
+            ("ref", "try_new") => Some(self.check_ref_new_call(true, args, span, ctx)),
+            ("Atomic", "new") => Some(self.check_atomic_new_call(args, span, ctx)),
+            ("Lock", "new") => Some(self.check_lock_new_call(args, span, ctx)),
+            _ => None,
+        }
     }
 
     fn try_check_type_def_static_call(
@@ -625,6 +659,8 @@ impl<'a> Checker<'a> {
                 .iter()
                 .position(|v| v.name == method.name)
         {
+            let vspan = self.enum_defs[eid.0].variants[v_idx].span;
+            self.record_def(method.span, vspan);
             return Some(self.check_enum_variant_ctor(eid, v_idx, args, span, ctx));
         }
         let owner = target_owner?;
@@ -655,6 +691,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         let sig = self.fn_sigs[fid.0].clone();
+        self.record_def(method.span, sig.span);
         if sig.pkg != self.active_pkg_prefix() && sig.vis != proto_syntax::ast::Visibility::Pub {
             self.errors.push(
                 SemaError::new(
@@ -710,6 +747,7 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         if let Some(&fid) = self.method_map.get(&(owner, method.name.clone())) {
             let sig = self.fn_sigs[fid.0].clone();
+            self.record_def(method.span, sig.span);
             if sig.pkg != self.active_pkg_prefix() && sig.vis != proto_syntax::ast::Visibility::Pub
             {
                 self.errors.push(

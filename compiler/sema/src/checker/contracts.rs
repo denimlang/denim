@@ -100,6 +100,7 @@ impl<'a> Checker<'a> {
                     span: decl.name.span,
                 },
             );
+            self.record_def(decl.name.span, decl.name.span);
             out.push((file_idx, decl));
         }
     }

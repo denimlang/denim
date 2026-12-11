@@ -22,6 +22,7 @@ pub enum TypeOwner {
     Distinct(DistinctId),
     BuiltinString,
     BuiltinBytes,
+    BuiltinInt(IntKind),
 }
 
 /// Identifier of a function or method within a module.
@@ -414,7 +415,14 @@ pub enum StdIntrinsic {
     FsRead,
     FsWrite,
     FsList,
+    FsOpen,
+    FsCreate,
+    FsOpenAppend,
+    FsDir,
+    FsDirNext,
+    FsDirClose,
     ProcRun,
+    SimDiskNew,
     SimDiskAdd,
     SimDiskFs,
     MemHeap,
@@ -431,9 +439,28 @@ pub enum StdIntrinsic {
     BytesToStr,
     ListCap,
     BytesIntoStr,
+    IntSatAdd,
+    IntSatSub,
+    IntSatMul,
+    IntCheckedAdd,
+    IntCheckedSub,
+    IntCheckedMul,
 }
 
 impl StdIntrinsic {
+    #[must_use]
+    pub const fn is_pure_int_op(self) -> bool {
+        matches!(
+            self,
+            Self::IntSatAdd
+                | Self::IntSatSub
+                | Self::IntSatMul
+                | Self::IntCheckedAdd
+                | Self::IntCheckedSub
+                | Self::IntCheckedMul
+        )
+    }
+
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
@@ -450,7 +477,14 @@ impl StdIntrinsic {
             "__rt_fs_read" => Some(Self::FsRead),
             "__rt_fs_write" => Some(Self::FsWrite),
             "__rt_fs_list" => Some(Self::FsList),
+            "__rt_fs_open" => Some(Self::FsOpen),
+            "__rt_fs_create" => Some(Self::FsCreate),
+            "__rt_fs_open_append" => Some(Self::FsOpenAppend),
+            "__rt_fs_dir" => Some(Self::FsDir),
+            "__rt_fs_dir_next" => Some(Self::FsDirNext),
+            "__rt_fs_dir_close" => Some(Self::FsDirClose),
             "__rt_proc_run" => Some(Self::ProcRun),
+            "__rt_sim_disk_new" => Some(Self::SimDiskNew),
             "__rt_sim_disk_add" => Some(Self::SimDiskAdd),
             "__rt_sim_disk_fs" => Some(Self::SimDiskFs),
             "__rt_mem_heap" => Some(Self::MemHeap),
@@ -467,6 +501,12 @@ impl StdIntrinsic {
             "__rt_bytes_to_str" => Some(Self::BytesToStr),
             "__rt_list_cap" => Some(Self::ListCap),
             "__rt_bytes_into_str" => Some(Self::BytesIntoStr),
+            "__rt_int_sat_add" => Some(Self::IntSatAdd),
+            "__rt_int_sat_sub" => Some(Self::IntSatSub),
+            "__rt_int_sat_mul" => Some(Self::IntSatMul),
+            "__rt_int_checked_add" => Some(Self::IntCheckedAdd),
+            "__rt_int_checked_sub" => Some(Self::IntCheckedSub),
+            "__rt_int_checked_mul" => Some(Self::IntCheckedMul),
             _ => None,
         }
     }

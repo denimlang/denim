@@ -573,8 +573,11 @@ fn proto_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
             let path = entry.expect("dir entry").path();
             if path.extension().and_then(|s| s.to_str()) == Some("hash") {
                 stamps += 1;
-            } else if path.extension().and_then(|s| s.to_str()) == Some("dSYM") {
-                // macOS `clang -g` writes a companion `.dSYM` bundle alongside the binary.
+            } else if matches!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("dSYM" | "c" | "o")
+            ) {
+                // Companion debug bundle and kept C/object build artifacts live beside the binary.
             } else {
                 bins += 1;
             }
@@ -1728,8 +1731,805 @@ fn check_json_complete_std_module_type_and_value_members() {
     assert!(
         val_json.contains("\"label\":\"write\"")
             && val_json.contains("\"label\":\"read\"")
-            && val_json.contains("\"label\":\"close\""),
+            && val_json.contains("\"label\":\"close\"")
+            && val_json.contains(" · std.io\""),
         "unexpected Stream completions:\n{val_json}"
+    );
+}
+
+const COMPLETE_HELPER_SRC: &str = "\
+pub struct Token {
+    pub pos: int
+}
+pub enum Kind {
+    Ident
+    Num
+}
+pub type Pos = distinct int
+pub const VERSION: int = 1
+// Scan input bytes and return their length.
+pub fn scan(src: string) -> int {
+    return src.len
+}
+";
+
+const COMPLETE_LSP_SRC: &str = "\
+use helper
+use std.fs
+use std.proc
+
+struct OpenDoc {
+    uri: string
+}
+
+enum Mode {
+    Fast
+}
+
+type DocId = distinct int
+const MAX_DOCS: int = 8
+
+// Handle an open document.
+fn handle(doc: OpenDoc) -> int {
+    return doc.uri.len
+}
+
+fn main() {
+    PLACEHOLDER
+}
+";
+
+fn setup_complete_pkg_workspace(name: &str) -> (crate::common::TestDir, PathBuf, PathBuf) {
+    let dir = temp_dir(name);
+    let dep_dir = dir.join("helper");
+    fs::create_dir_all(dep_dir.join("src")).unwrap();
+    fs::write(
+        dep_dir.join("package.toml"),
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(dep_dir.join("src/lib.pk"), COMPLETE_HELPER_SRC).unwrap();
+
+    let root_dir = dir.join("lsp");
+    fs::create_dir_all(root_dir.join("src")).unwrap();
+    fs::write(
+        root_dir.join("package.toml"),
+        "[package]\nname = \"lsp\"\nversion = \"0.1.0\"\n\n[deps]\nhelper = { path = \"../helper\" }\n",
+    )
+    .unwrap();
+    let main_pk = root_dir.join("src/main.pk");
+    fs::write(
+        &main_pk,
+        COMPLETE_LSP_SRC.replace("PLACEHOLDER", "_ := MAX_DOCS"),
+    )
+    .unwrap();
+    (dir, root_dir, main_pk)
+}
+
+#[test]
+fn check_json_complete_details_use_package_names_never_paths() {
+    let (dir, root_dir, main_pk) = setup_complete_pkg_workspace("complete_pkg_details");
+    let temp_folder_name = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .expect("temp folder name");
+    let home = std::env::var("HOME").unwrap_or_default();
+
+    let run_comp = |line_text: &str, col: usize| -> String {
+        let src = COMPLETE_LSP_SRC.replace("PLACEHOLDER", line_text);
+        let out = run_proto_with_stdin(
+            &root_dir,
+            &[
+                "check",
+                "--json",
+                "--complete",
+                &format!("22:{col}"),
+                "--stdin",
+                main_pk.to_str().unwrap(),
+            ],
+            &src,
+        );
+        assert!(
+            out.status.success(),
+            "complete failed for `{line_text}`:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let json = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            !json.contains('/') && !json.contains('\\'),
+            "completion JSON must never contain path separators (`{line_text}`):\n{json}"
+        );
+        assert!(
+            !json.contains(temp_folder_name) && (home.is_empty() || !json.contains(&home)),
+            "completion JSON must never contain temp folder or home path (`{line_text}`):\n{json}"
+        );
+        json
+    };
+
+    // 1. Items from the edited file's own package carry no `· lsp`, and carry their doc comments.
+    let root_json = run_comp("", 5);
+    assert!(
+        !root_json.contains("· lsp"),
+        "own-package completions must omit `· lsp`:\n{root_json}"
+    );
+    for expected in [
+        "\"detail\":\"struct OpenDoc\"",
+        "\"detail\":\"enum Mode\"",
+        "\"detail\":\"type DocId\"",
+        "\"detail\":\"fn handle(doc: OpenDoc) -> int\",\"doc\":\"Handle an open document.\"",
+    ] {
+        assert!(
+            root_json.contains(expected),
+            "missing `{expected}` in root completions:\n{root_json}"
+        );
+    }
+
+    // 2. Dependency package members and static enum variants name package `helper` and carry docs.
+    let dep_json = run_comp("helper.", 12);
+    for expected in [
+        "\"detail\":\"struct Token · helper\"",
+        "\"detail\":\"enum Kind · helper\"",
+        "\"detail\":\"type Pos · helper\"",
+        "\"detail\":\"const VERSION · helper\"",
+        "\"detail\":\"fn scan(src: string) -> int · helper\",\"doc\":\"Scan input bytes and return their length.\"",
+    ] {
+        assert!(
+            dep_json.contains(expected),
+            "missing `{expected}` in dep completions:\n{dep_json}"
+        );
+    }
+    let dep_enum_json = run_comp("helper.Kind.", 17);
+    assert!(
+        dep_enum_json.contains("\"detail\":\"Kind.Ident · helper\""),
+        "missing enum variant package detail:\n{dep_enum_json}"
+    );
+
+    // 3. Std members name `std.<pkg>` with signatures kept on functions.
+    let fs_json = run_comp("fs.", 8);
+    assert!(
+        fs_json.contains("\"detail\":\"fn read(path: string) -> Result[string, Error] · std.fs\""),
+        "missing std.fs fn detail:\n{fs_json}"
+    );
+    let proc_json = run_comp("proc.", 10);
+    assert!(
+        proc_json.contains("\"detail\":\"enum Exit · std.proc\"")
+            && proc_json.contains("\"detail\":\"struct Cmd · std.proc\""),
+        "missing std.proc details:\n{proc_json}"
+    );
+}
+
+const DEF_HELPER_SRC: &str = "\
+pub struct Token {
+    pub pos: int
+}
+
+impl Token {
+    pub fn advance(self) -> int {
+        return self.pos + 1
+    }
+}
+
+pub enum Kind {
+    Ident
+    Num
+}
+
+pub const VERSION: int = 7
+
+pub fn scan(s: string) -> int {
+    return s.len
+}
+";
+
+const DEF_MAIN_SRC: &str = "\
+use helper
+use std.fs
+use std.proc
+
+struct Doc {
+    title: string
+}
+
+impl Doc {
+    fn title_len(self) -> int {
+        return self.title.len
+    }
+}
+
+enum Mode {
+    Fast
+    Slow
+}
+
+const LIMIT: int = 10
+
+fn compute(arg: int) -> int {
+    local := arg + LIMIT
+    return local
+}
+
+fn main() {
+    d := Doc{ title: \"hi\" }
+    m := Mode.Fast
+    t := helper.Token{ pos: 3 }
+    k := helper.Kind.Ident
+    n := helper.scan(d.title) + helper.VERSION + compute(1) + d.title_len() + t.advance()
+    _ := fs.read(\"a\")
+    ex := proc.Exit.Code(0)
+    _ := m
+    _ := k
+    _ := n
+    _ := ex
+}
+";
+
+fn parse_def_json(json: &str) -> Option<(String, usize, usize, usize, usize)> {
+    if json.contains("\"definition\": null") {
+        return None;
+    }
+    let file_key = "\"file\": \"";
+    let f_start = json.find(file_key)? + file_key.len();
+    let f_end = f_start + json[f_start..].find('"')?;
+    let file = json[f_start..f_end].to_string();
+    let num = |key: &str| -> Option<usize> {
+        let pos = json.find(key)? + key.len();
+        let rest = &json[pos..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    };
+    Some((
+        file,
+        num("\"line\": ")?,
+        num("\"col\": ")?,
+        num("\"end_line\": ")?,
+        num("\"end_col\": ")?,
+    ))
+}
+
+fn slice_line_col_range(
+    src: &str,
+    line: usize,
+    col: usize,
+    end_line: usize,
+    end_col: usize,
+) -> &str {
+    assert_eq!(line, end_line, "expected single-line name span");
+    let line_str = src.lines().nth(line - 1).expect("line in range");
+    &line_str[col - 1..end_col - 1]
+}
+
+fn find_pos(src: &str, line_1: usize, needle: &str) -> (usize, usize) {
+    let line_str = src.lines().nth(line_1 - 1).expect("needle line");
+    let col_0 = line_str.find(needle).expect("needle on line");
+    (line_1, col_0 + 1)
+}
+
+struct DefCase<'a> {
+    query: (usize, usize),
+    exp_file: &'a Path,
+    exp_src: &'a str,
+    exp_line: usize,
+    exp_ident: &'a str,
+}
+
+fn setup_def_workspace(name: &str) -> (crate::common::TestDir, PathBuf, PathBuf, PathBuf) {
+    let dir = temp_dir(name);
+    let dep_dir = dir.join("helper");
+    fs::create_dir_all(dep_dir.join("src")).unwrap();
+    fs::write(
+        dep_dir.join("package.toml"),
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let dep_lib = dep_dir.join("src/lib.pk");
+    fs::write(&dep_lib, DEF_HELPER_SRC).unwrap();
+    let dep_lib_abs = fs::canonicalize(&dep_lib).unwrap();
+
+    let app_dir = dir.join("app");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::write(
+        app_dir.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\nhelper = { path = \"../helper\" }\n",
+    )
+    .unwrap();
+    let main_pk = app_dir.join("src/main.pk");
+    fs::write(&main_pk, DEF_MAIN_SRC).unwrap();
+    let main_abs = fs::canonicalize(&main_pk).unwrap();
+    (dir, app_dir, main_abs, dep_lib_abs)
+}
+
+fn query_def(app_dir: &Path, src: &str, line: usize, col: usize) -> String {
+    let out = run_proto_with_stdin(
+        app_dir,
+        &[
+            "check",
+            "--json",
+            "--definition",
+            &format!("{line}:{col}"),
+            "--stdin",
+            "src/main.pk",
+        ],
+        src,
+    );
+    assert!(
+        out.status.success(),
+        "definition failed at {line}:{col}:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn assert_def_cases(app_dir: &Path, main_abs: &Path, dep_lib_abs: &Path) {
+    let c = |ql, needle, exp_file, exp_src, exp_line, exp_ident| DefCase {
+        query: find_pos(DEF_MAIN_SRC, ql, needle),
+        exp_file,
+        exp_src,
+        exp_line,
+        exp_ident,
+    };
+    let cases = [
+        c(24, "local", main_abs, DEF_MAIN_SRC, 23, "local"),
+        c(23, "arg", main_abs, DEF_MAIN_SRC, 22, "arg"),
+        c(23, "LIMIT", main_abs, DEF_MAIN_SRC, 20, "LIMIT"),
+        c(28, "Doc", main_abs, DEF_MAIN_SRC, 5, "Doc"),
+        c(28, "title", main_abs, DEF_MAIN_SRC, 6, "title"),
+        c(29, "Mode", main_abs, DEF_MAIN_SRC, 15, "Mode"),
+        c(29, "Fast", main_abs, DEF_MAIN_SRC, 16, "Fast"),
+        c(32, "title", main_abs, DEF_MAIN_SRC, 6, "title"),
+        c(32, "compute", main_abs, DEF_MAIN_SRC, 22, "compute"),
+        c(32, "title_len", main_abs, DEF_MAIN_SRC, 10, "title_len"),
+        c(30, "Token", dep_lib_abs, DEF_HELPER_SRC, 1, "Token"),
+        c(30, "pos", dep_lib_abs, DEF_HELPER_SRC, 2, "pos"),
+        c(31, "Kind", dep_lib_abs, DEF_HELPER_SRC, 11, "Kind"),
+        c(31, "Ident", dep_lib_abs, DEF_HELPER_SRC, 12, "Ident"),
+        c(32, "scan", dep_lib_abs, DEF_HELPER_SRC, 18, "scan"),
+        c(32, "VERSION", dep_lib_abs, DEF_HELPER_SRC, 16, "VERSION"),
+        c(32, "advance", dep_lib_abs, DEF_HELPER_SRC, 6, "advance"),
+    ];
+    for tc in &cases {
+        let json = query_def(app_dir, DEF_MAIN_SRC, tc.query.0, tc.query.1);
+        let (file, l, col, el, ec) = parse_def_json(&json)
+            .unwrap_or_else(|| panic!("expected def for `{}`:\n{json}", tc.exp_ident));
+        assert_eq!(Path::new(&file), tc.exp_file, "file `{}`", tc.exp_ident);
+        assert_eq!(l, tc.exp_line, "line `{}`: {json}", tc.exp_ident);
+        assert_eq!(
+            slice_line_col_range(tc.exp_src, l, col, el, ec),
+            tc.exp_ident
+        );
+    }
+}
+
+#[test]
+fn check_json_definition_resolves_all_kinds_stdin_std_and_errors() {
+    let (_dir, app_dir, main_abs, dep_lib_abs) = setup_def_workspace("check_definition");
+
+    // 1. Locals, params, functions, structs, enums, variants, consts, fields, methods, dep members.
+    assert_def_cases(&app_dir, &main_abs, &dep_lib_abs);
+
+    // 2. Std members resolve to the real absolute std source file on disk.
+    for ((ql, qc), suffix, ident) in [
+        (find_pos(DEF_MAIN_SRC, 33, "read"), "std/fs/fs.pk", "read"),
+        (
+            find_pos(DEF_MAIN_SRC, 34, "Exit"),
+            "std/proc/proc.pk",
+            "Exit",
+        ),
+        (
+            find_pos(DEF_MAIN_SRC, 34, "Code"),
+            "std/proc/proc.pk",
+            "Code",
+        ),
+    ] {
+        let json = query_def(&app_dir, DEF_MAIN_SRC, ql, qc);
+        let (file, l, col, el, ec) = parse_def_json(&json)
+            .unwrap_or_else(|| panic!("expected std def for `{ident}`:\n{json}"));
+        let p = Path::new(&file);
+        assert!(p.is_absolute() && p.is_file(), "std file missing: {file}");
+        assert!(file.replace('\\', "/").ends_with(suffix));
+        let disk_src = fs::read_to_string(p).unwrap();
+        assert_eq!(slice_line_col_range(&disk_src, l, col, el, ec), ident);
+    }
+
+    // 3. Unsaved edit via stdin resolves to real path (never `<stdin>`) and unsaved line.
+    let edited = DEF_MAIN_SRC.replace(
+        "    return local",
+        "    unsaved_val := local + 1\n    return unsaved_val",
+    );
+    let (ul, uc) = find_pos(&edited, 25, "unsaved_val");
+    let (file, l, col, el, ec) =
+        parse_def_json(&query_def(&app_dir, &edited, ul, uc)).expect("unsaved def");
+    assert_eq!(Path::new(&file), main_abs.as_path());
+    assert!(!file.contains("stdin") && l == 24);
+    assert_eq!(slice_line_col_range(&edited, l, col, el, ec), "unsaved_val");
+
+    // 4. Null cases: keyword, literal, whitespace, built-in type.
+    for (ql, qc) in [
+        find_pos(DEF_MAIN_SRC, 24, "return"),
+        find_pos(DEF_MAIN_SRC, 20, "10"),
+        (23, 1),
+        find_pos(DEF_MAIN_SRC, 22, "int"),
+    ] {
+        assert_eq!(
+            query_def(&app_dir, DEF_MAIN_SRC, ql, qc).trim(),
+            "{\"version\": 1, \"definition\": null}"
+        );
+    }
+
+    // 5. File with a type error elsewhere still resolves a local.
+    let broken = format!("{DEF_MAIN_SRC}\nfn broken() -> int {{\n    return \"not an int\"\n}}\n");
+    let (bl, bc) = find_pos(&broken, 24, "local");
+    let (file, l, col, el, ec) =
+        parse_def_json(&query_def(&app_dir, &broken, bl, bc)).expect("broken file def");
+    assert_eq!(Path::new(&file), main_abs.as_path());
+    assert_eq!(l, 23);
+    assert_eq!(slice_line_col_range(&broken, l, col, el, ec), "local");
+}
+
+const HOVER_HELPER_SRC: &str = "\
+// A public counter with a private internal limit.
+pub struct Counter {
+    pub cur: int in 0..=limit
+    limit: int >= 0
+}
+
+impl Counter {
+    pub fn new(limit: int >= 0) -> Counter {
+        return Counter{ cur: 0, limit: limit }
+    }
+
+    // Advance the counter when below limit.
+    pub fn step(mut self, delta: int >= 0) -> int >= 0 {
+        if self.cur + delta <= self.limit {
+            self.cur += delta
+        }
+        return self.cur
+    }
+}
+
+pub enum State {
+    Idle
+    Busy(code: int in 0..=255)
+}
+";
+
+const HOVER_MAIN_SRC: &str = "\
+use helper
+use std.io
+use std.rand
+use std.utf8
+
+// Separated by a blank line: not a doc comment.
+
+// Local buffer with an inline field rule.
+// Second doc line.
+struct LocalBuf {
+    pub filled: int >= 0
+    pos: int in 0..=filled
+}
+
+impl LocalBuf {
+    // Return remaining unread bytes.
+    fn left(mut self, extra: int >= 0) -> int >= 0 {
+        return (self.filled - self.pos) + extra
+    }
+}
+
+enum Mode {
+    Fast
+    Slow(ms: int >= 0)
+}
+
+fn take_own(own s: io.Stream, mut count: int) -> int {
+    count += 1
+    _ := s.close()
+    return count
+}
+
+fn main() {
+    // Plain comment inside function.
+    mut i := 0
+    i += 1
+    mut rng := rand.Pcg64.new(u64(1))
+    n := rng.range(0, 10)
+    mut b := LocalBuf{ filled: 5, pos: 2 }
+    rem := b.left(1)
+    mut c := helper.Counter.new(10)
+    cur := c.cur + c.step(1)
+    st := helper.State.Busy(7)
+    m := Mode.Fast
+    dec := utf8.decode(\"a\")
+    r := io.reader(own io.stdin(), 16)
+    _ := take_own(own io.stdin(), mut i)
+    _ := n + rem + cur + b.pos
+    _ := st
+    _ := m
+    _ := dec
+    _ := r
+}
+";
+
+fn query_hover(cwd: &Path, path_arg: &str, src: &str, line: usize, col: usize) -> String {
+    let out = run_proto_with_stdin(
+        cwd,
+        &[
+            "check",
+            "--json",
+            "--hover",
+            &format!("{line}:{col}"),
+            "--stdin",
+            path_arg,
+        ],
+        src,
+    );
+    assert!(
+        out.status.success(),
+        "hover failed at {line}:{col}:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn assert_hover_contains(json: &str, label: &str, needles: &[&str], forbidden: &[&str]) {
+    for n in needles {
+        assert!(json.contains(n), "{label}: missing `{n}` in:\n{json}");
+    }
+    for f in forbidden {
+        assert!(!json.contains(f), "{label}: unexpected `{f}` in:\n{json}");
+    }
+}
+
+fn setup_hover_workspace(name: &str) -> (crate::common::TestDir, PathBuf) {
+    let dir = temp_dir(name);
+    let dep_dir = dir.join("helper");
+    fs::create_dir_all(dep_dir.join("src")).unwrap();
+    fs::write(
+        dep_dir.join("package.toml"),
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(dep_dir.join("src/lib.pk"), HOVER_HELPER_SRC).unwrap();
+
+    let app_dir = dir.join("app");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::write(
+        app_dir.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\nhelper = { path = \"../helper\" }\n",
+    )
+    .unwrap();
+    fs::write(app_dir.join("src/main.pk"), HOVER_MAIN_SRC).unwrap();
+    (dir, app_dir)
+}
+
+fn assert_hover_types_and_exprs(app_dir: &Path) {
+    let hover = |line: usize, needle: &str| {
+        let (l, c) = find_pos(HOVER_MAIN_SRC, line, needle);
+        query_hover(app_dir, "src/main.pk", HOVER_MAIN_SRC, l, c)
+    };
+    assert_hover_contains(
+        &hover(39, "LocalBuf"),
+        "own struct",
+        &[
+            "\"code\": \"struct LocalBuf {\\n    pub filled: int >= 0\\n    pos: int in 0..=filled\\n}\"",
+            "\"doc\": \"Local buffer with an inline field rule.\\nSecond doc line.\"",
+        ],
+        &["\"package\":", "Separated by a blank line"],
+    );
+    assert_hover_contains(
+        &hover(41, "Counter"),
+        "external struct hides private fields",
+        &[
+            "\"code\": \"struct Counter {\\n    pub cur: int in 0..=limit\\n}\"",
+            "\"doc\": \"A public counter with a private internal limit.\"",
+            "\"package\": \"helper\"",
+        ],
+        &["limit: int"],
+    );
+    assert_hover_contains(
+        &hover(44, "Mode"),
+        "own enum",
+        &["\"code\": \"enum Mode {\\n    Fast\\n    Slow(ms: int >= 0)\\n}\""],
+        &["\"package\":"],
+    );
+    assert_hover_contains(
+        &hover(44, "Fast"),
+        "own unit variant",
+        &["\"code\": \"Mode.Fast\""],
+        &["\"package\":"],
+    );
+    assert_hover_contains(
+        &hover(43, "Busy"),
+        "dep payload variant",
+        &[
+            "\"code\": \"State.Busy(code: int in 0..=255)\"",
+            "\"package\": \"helper\"",
+        ],
+        &[],
+    );
+    assert_hover_contains(
+        &hover(46, "io.reader"),
+        "std package name",
+        &["\"code\": \"use std.io\""],
+        &["\"package\":"],
+    );
+    assert_hover_contains(
+        &hover(41, "helper.Counter"),
+        "dep package name",
+        &["\"code\": \"use helper\""],
+        &["\"package\":"],
+    );
+    assert_hover_contains(
+        &hover(48, "+ rem"),
+        "operator expression type",
+        &["\"code\": \"int\""],
+        &["\"package\":", "\"doc\":"],
+    );
+    assert_hover_contains(
+        &hover(45, "\"a\""),
+        "string literal expression type",
+        &["\"code\": \"string\""],
+        &["\"package\":"],
+    );
+    for (ql, qc) in [
+        find_pos(HOVER_MAIN_SRC, 30, "return"),
+        find_pos(HOVER_MAIN_SRC, 34, "Plain"),
+        (35, 1),
+    ] {
+        assert_eq!(
+            query_hover(app_dir, "src/main.pk", HOVER_MAIN_SRC, ql, qc).trim(),
+            "{\"version\": 1, \"hover\": null}"
+        );
+    }
+}
+
+#[test]
+fn check_json_hover_covers_all_kinds_packages_docs_and_nulls() {
+    let (_dir, app_dir) = setup_hover_workspace("check_hover");
+    let hover = |line: usize, needle: &str| {
+        let (l, c) = find_pos(HOVER_MAIN_SRC, line, needle);
+        query_hover(&app_dir, "src/main.pk", HOVER_MAIN_SRC, l, c)
+    };
+
+    assert_hover_contains(
+        &hover(38, "range"),
+        "std method with rules",
+        &[
+            "\"code\": \"fn range(mut self, lo: int, hi: int > lo) -> int in lo..hi\"",
+            "\"package\": \"std.rand\"",
+            "\"facts\": []",
+        ],
+        &[],
+    );
+    assert_hover_contains(
+        &hover(40, "left"),
+        "own method with doc",
+        &[
+            "\"code\": \"fn left(mut self, extra: int >= 0) -> int >= 0\"",
+            "\"doc\": \"Return remaining unread bytes.\"",
+        ],
+        &["\"package\":"],
+    );
+    assert_hover_contains(
+        &hover(18, "self.filled"),
+        "mut self receiver",
+        &["\"code\": \"mut self: LocalBuf\""],
+        &["\"package\":"],
+    );
+    assert_hover_contains(
+        &hover(36, "i +="),
+        "mut local",
+        &["\"code\": \"mut i: int\""],
+        &["\"package\":", "\"doc\":"],
+    );
+    assert_hover_contains(
+        &hover(29, "s.close"),
+        "own param",
+        &["\"code\": \"own s: Stream\""],
+        &["\"package\":"],
+    );
+    assert_hover_contains(
+        &hover(28, "count += 1"),
+        "mut param",
+        &["\"code\": \"mut count: int\""],
+        &["\"package\":"],
+    );
+    assert_hover_contains(
+        &hover(48, "pos"),
+        "own field with rule",
+        &["\"code\": \"LocalBuf.pos: int in 0..=filled\""],
+        &["\"package\":"],
+    );
+    assert_hover_contains(
+        &hover(42, "cur +"),
+        "dep field with rule",
+        &[
+            "\"code\": \"Counter.cur: int in 0..=limit\"",
+            "\"package\": \"helper\"",
+        ],
+        &[],
+    );
+    assert_hover_types_and_exprs(&app_dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn check_json_definition_and_hover_keep_symlinked_caller_paths() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir("symlink_paths");
+    let real = dir.path().join("real");
+    let link = dir.path().join("link");
+
+    let dep_dir = real.join("helper");
+    fs::create_dir_all(dep_dir.join("src")).unwrap();
+    fs::write(
+        dep_dir.join("package.toml"),
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(dep_dir.join("src/lib.pk"), DEF_HELPER_SRC).unwrap();
+
+    let app_dir = real.join("app");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::write(
+        app_dir.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\nhelper = { path = \"../helper\" }\n",
+    )
+    .unwrap();
+    let other_src = "fn sibling_val() -> int {\n    return 7\n}\n";
+    let main_src =
+        "use helper\n\nfn main() {\n    x := sibling_val() + helper.VERSION\n    _ := x\n}\n";
+    fs::write(app_dir.join("src/other.pk"), other_src).unwrap();
+    fs::write(app_dir.join("src/main.pk"), main_src).unwrap();
+    symlink(&real, &link).unwrap();
+
+    let caller_main = link.join("app/src/main.pk");
+    let caller_other = link.join("app/src/other.pk");
+    let caller_dep = link.join("helper/src/lib.pk");
+    let caller_main_s = caller_main.to_str().unwrap();
+
+    let def_at = |line: usize, needle: &str| {
+        let (l, c) = find_pos(main_src, line, needle);
+        let out = run_proto_with_stdin(
+            dir.path(),
+            &[
+                "check",
+                "--json",
+                "--definition",
+                &format!("{l}:{c}"),
+                "--stdin",
+                caller_main_s,
+            ],
+            main_src,
+        );
+        assert!(
+            out.status.success(),
+            "def failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let json = String::from_utf8_lossy(&out.stdout).into_owned();
+        parse_def_json(&json).unwrap_or_else(|| panic!("expected def for `{needle}`:\n{json}"))
+    };
+
+    for (line, needle, exp_path) in [
+        (5, "x", &caller_main),
+        (4, "sibling_val", &caller_other),
+        (4, "VERSION", &caller_dep),
+    ] {
+        let (file, _, _, _, _) = def_at(line, needle);
+        assert!(
+            !file.contains(".."),
+            "path for `{needle}` contains `..`: {file}"
+        );
+        assert_eq!(Path::new(&file), exp_path.as_path(), "path for `{needle}`");
+    }
+
+    let (hl, hc) = find_pos(main_src, 4, "sibling_val");
+    let h_json = query_hover(dir.path(), caller_main_s, main_src, hl, hc);
+    assert_hover_contains(
+        &h_json,
+        "hover under symlink",
+        &["\"code\": \"fn sibling_val() -> int\""],
+        &["\"package\":"],
     );
 }
 
@@ -1801,8 +2601,10 @@ fn round4_command_edges_stdin_outline_and_reproducible_binary() {
     .unwrap();
 
     // 1. `--emit-c` outside `c/` does not break later builds, and two builds give identical bytes.
-    let bin1 = dir.join("bin1");
-    let bin2 = dir.join("bin2");
+    fs::create_dir_all(dir.join("r1")).unwrap();
+    fs::create_dir_all(dir.join("r2")).unwrap();
+    let bin1 = dir.join("r1/app");
+    let bin2 = dir.join("r2/app");
     let b1 = crate::common::proto_cmd()
         .current_dir(&pkg)
         .args(["build", "--emit-c", "c1.c", "-o", bin1.to_str().unwrap()])
@@ -2415,4 +3217,753 @@ fn proto_fmt_check_lists_unformatted_files_and_exits_one() {
         .unwrap();
     assert!(chk_ok.status.success());
     assert!(chk_ok.stdout.is_empty());
+}
+
+fn make_verbose_sample_pkg(name: &str) -> (crate::common::TestDir, PathBuf) {
+    let dir = temp_dir(name);
+    let pkg = dir.join("hello");
+    fs::create_dir_all(pkg.join("src")).unwrap();
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"hello\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/util.pk"),
+        concat!(
+            "pub struct Pair {\n",
+            "    pub a: int,\n",
+            "    pub b: int,\n",
+            "}\n",
+            "pub fn safe_div(p: Pair) -> int {\n",
+            "    return p.a / p.b\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/main.pk"),
+        concat!(
+            "fn main() {\n",
+            "    p := Pair { a: 10, b: 2 }\n",
+            "    print(\"{safe_div(p)}\")\n",
+            "}\n",
+            "test \"one\" {\n",
+            "    assert(safe_div(Pair { a: 6, b: 2 }) == 3)\n",
+            "}\n",
+            "test \"two\" {\n",
+            "    assert(safe_div(Pair { a: 8, b: 4 }) == 2)\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    (dir, pkg)
+}
+
+fn assert_verbose_common(stderr: &str, cmd: &str) {
+    assert!(
+        !stderr.contains('\x1b'),
+        "{cmd} -v piped must emit no ANSI:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("  read      2 files in 1 package, "),
+        "{cmd} -v missing read stage:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("  checked   ") && stderr.contains(" functions, "),
+        "{cmd} -v missing checked stage:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("  lowered   ") && stderr.contains(" function"),
+        "{cmd} -v missing lowered stage:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("  verified  lending in "),
+        "{cmd} -v missing verified stage:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("  proved    ") && stderr.contains(" kept at runtime"),
+        "{cmd} -v missing proved stage:\n{stderr}"
+    );
+}
+
+#[test]
+fn verbose_flag_on_check_report_and_build_preserves_stdout_and_help() {
+    // Help overview and all five command pages document -v, --verbose.
+    let overview = crate::common::proto_cmd().arg("help").output().unwrap();
+    assert!(String::from_utf8_lossy(&overview.stdout).contains("-v, --verbose"));
+    for cmd in ["build", "check", "report", "run", "test"] {
+        let page = crate::common::proto_cmd()
+            .args(["help", cmd])
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&page.stdout).contains("-v, --verbose"),
+            "missing -v, --verbose on `proto help {cmd}`"
+        );
+    }
+
+    let (_dir, pkg) = make_verbose_sample_pkg("verbose-crb");
+
+    // 1. proto check / check -v: single closing line on stdout, stages + blank line on stderr.
+    let chk = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .arg("check")
+        .output()
+        .unwrap();
+    let chk_v = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .args(["check", "-v"])
+        .output()
+        .unwrap();
+    assert!(chk.status.success() && chk_v.status.success());
+    assert_eq!(chk.stdout, chk_v.stdout, "check stdout must be unchanged");
+    let chk_err = String::from_utf8_lossy(&chk_v.stderr);
+    assert_verbose_common(&chk_err, "check");
+    assert!(!chk_err.contains("  wrote     ") && !chk_err.contains("  compiled  "));
+    assert!(
+        !chk_err.contains("hello: no errors"),
+        "extra closing line:\n{chk_err}"
+    );
+    assert!(
+        chk_err.ends_with("\n\n"),
+        "expected blank line before closing:\n{chk_err}"
+    );
+
+    // 2. proto report / report --verbose
+    let rep = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .arg("report")
+        .output()
+        .unwrap();
+    let rep_v = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .args(["report", "--verbose"])
+        .output()
+        .unwrap();
+    assert!(rep.status.success() && rep_v.status.success());
+    assert_eq!(rep.stdout, rep_v.stdout, "report stdout must be unchanged");
+    let rep_err = String::from_utf8_lossy(&rep_v.stderr);
+    assert_verbose_common(&rep_err, "report");
+    assert!(
+        rep_err.contains("  listed    ")
+            && (rep_err.contains("that run at runtime")
+                || rep_err.contains("that runs at runtime")),
+        "got:\n{rep_err}"
+    );
+    assert!(
+        !rep_err.contains("hello: "),
+        "report -v must not add extra closing line:\n{rep_err}"
+    );
+
+    // 3. proto build / build -v: keeps C and objects under out/build/, no extra closing line.
+    let bld = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .arg("build")
+        .output()
+        .unwrap();
+    let bld_v = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .args(["build", "-v"])
+        .output()
+        .unwrap();
+    assert!(bld.status.success() && bld_v.status.success());
+    assert_eq!(bld.stdout, bld_v.stdout, "build stdout must be unchanged");
+    let bld_err = String::from_utf8_lossy(&bld_v.stderr);
+    assert_verbose_common(&bld_err, "build");
+    assert!(
+        bld_err.contains("  wrote     out/build/hello.c\n"),
+        "got:\n{bld_err}"
+    );
+    assert!(pkg.join("out/build/hello.c").is_file());
+    assert!(bld_err.contains("  compiled  clang ") && !bld_err.contains(" && "));
+    assert!(
+        !bld_err.contains("hello: built "),
+        "build -v must not add extra closing line:\n{bld_err}"
+    );
+    assert!(
+        bld_err.ends_with("\n\n"),
+        "expected blank line before closing:\n{bld_err}"
+    );
+}
+
+#[test]
+fn verbose_flag_on_run_and_test_preserves_stdout_and_shows_cache_reuse() {
+    let (_dir, pkg) = make_verbose_sample_pkg("verbose-rt");
+    let cache_plain = pkg.parent().unwrap().join("cache-plain");
+    let cache_verb = pkg.parent().unwrap().join("cache-verb");
+
+    // 4. proto run / run -v (cold build keeps C in cache, cached reuse prints `reused`).
+    let run_plain = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .env("PROTO_CACHE_DIR", &cache_plain)
+        .arg("run")
+        .output()
+        .unwrap();
+    let run_cold = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .env("PROTO_CACHE_DIR", &cache_verb)
+        .args(["run", "-v"])
+        .output()
+        .unwrap();
+    assert!(run_plain.status.success() && run_cold.status.success());
+    assert_eq!(
+        run_plain.stdout, run_cold.stdout,
+        "run stdout must be unchanged"
+    );
+    let cold_err = String::from_utf8_lossy(&run_cold.stderr);
+    assert_verbose_common(&cold_err, "run");
+    assert!(cold_err.contains("  wrote     ") && cold_err.contains("  compiled  clang "));
+    assert!(!cold_err.contains(" && "));
+    assert!(cold_err.contains("  ran       ") && cold_err.contains(", exit 0\n"));
+    assert!(
+        !cold_err.contains("hello: exit 0"),
+        "run -v must not add extra closing line:\n{cold_err}"
+    );
+
+    let run_cached = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .env("PROTO_CACHE_DIR", &cache_verb)
+        .args(["run", "--verbose"])
+        .output()
+        .unwrap();
+    assert!(run_cached.status.success());
+    assert_eq!(run_plain.stdout, run_cached.stdout);
+    let cached_err = String::from_utf8_lossy(&run_cached.stderr);
+    assert!(!cached_err.contains('\x1b'));
+    assert!(cached_err.contains("  read      2 files in 1 package, "));
+    assert!(
+        cached_err.contains("  reused    cached build, sources unchanged\n"),
+        "expected cache-hit line:\n{cached_err}"
+    );
+    assert!(
+        !cached_err.contains("  checked   ")
+            && !cached_err.contains("  verified  ")
+            && !cached_err.contains("  proved    ")
+            && !cached_err.contains("  wrote     ")
+            && !cached_err.contains("  compiled  "),
+        "cached run must not print skipped build stages:\n{cached_err}"
+    );
+    assert!(cached_err.contains("  ran       ") && cached_err.contains(", exit 0\n"));
+    assert!(!cached_err.contains("hello: exit 0"));
+
+    // 5. proto test / test -v
+    let tst = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .arg("test")
+        .output()
+        .unwrap();
+    let tst_v = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .args(["test", "-v"])
+        .output()
+        .unwrap();
+    assert!(tst.status.success() && tst_v.status.success());
+    assert_eq!(tst.stdout, tst_v.stdout, "test stdout must be unchanged");
+    let tst_err = String::from_utf8_lossy(&tst_v.stderr);
+    assert_verbose_common(&tst_err, "test");
+    assert!(
+        tst_err.contains("  wrote     out/build/hello-tests.c\n"),
+        "got:\n{tst_err}"
+    );
+    assert!(pkg.join("out/build/hello-tests.c").is_file());
+    assert!(tst_err.contains("  compiled  clang ") && !tst_err.contains(" && "));
+    assert!(
+        tst_err.contains("  ran       2 tests, 2 passed\n"),
+        "got:\n{tst_err}"
+    );
+    assert!(
+        !tst_err.contains("hello: 2 passed"),
+        "test -v must not add extra closing line:\n{tst_err}"
+    );
+}
+
+#[test]
+fn verbose_compiled_commands_reproduce_identical_binary_from_package_dir() {
+    let (_dir, pkg) = make_verbose_sample_pkg("verbose-repro");
+    let built = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .args(["build", "-v"])
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "proto build -v failed:\n{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let bin_path = pkg.join(if cfg!(windows) {
+        "out/hello.exe"
+    } else {
+        "out/hello"
+    });
+    let original_bytes = fs::read(&bin_path).expect("read original binary");
+
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    let cmds: Vec<&str> = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("  compiled  "))
+        .collect();
+    assert!(!cmds.is_empty(), "expected compiled lines:\n{stderr}");
+    for cmd in &cmds {
+        assert!(
+            !cmd.contains(" && "),
+            "compiled line must be one command: {cmd}"
+        );
+    }
+
+    fs::remove_file(&bin_path).unwrap();
+    let _ = fs::remove_file(pkg.join("out/build/hello.o"));
+    for cmd in &cmds {
+        let status = if cfg!(windows) {
+            Command::new("cmd")
+                .args(["/C", cmd])
+                .current_dir(&pkg)
+                .status()
+        } else {
+            Command::new("sh")
+                .args(["-c", cmd])
+                .current_dir(&pkg)
+                .status()
+        }
+        .expect("run compiled command");
+        assert!(status.success(), "pasted command failed: {cmd}");
+    }
+
+    let rebuilt_bytes = fs::read(&bin_path).expect("read rebuilt binary");
+    assert_eq!(
+        rebuilt_bytes, original_bytes,
+        "pasting printed compiled lines from package dir must reproduce identical binary bytes"
+    );
+}
+
+#[test]
+fn verbose_flag_on_failing_package_lists_completed_stages_before_diagnostics() {
+    let dir = temp_dir("verbose-fail");
+    let pkg = dir.join("broken");
+    fs::create_dir_all(pkg.join("src")).unwrap();
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"broken\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/main.pk"),
+        "fn bad() -> int {\n    return \"not an int\"\n}\nfn main() {\n    print(\"{bad()}\")\n}\n",
+    )
+    .unwrap();
+
+    let out = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .args(["build", "-v"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains('\x1b'),
+        "piped failure must emit no ANSI:\n{stderr}"
+    );
+
+    let read_pos = stderr.find("  read      1 file in 1 package, ");
+    let checked_pos = stderr.find("  checked   ");
+    let diag_pos = stderr.find("src/main.pk:2:");
+    let closing_pos = stderr.find("broken: 1 error, not built");
+    assert!(
+        read_pos.is_some() && checked_pos.is_some() && diag_pos.is_some() && closing_pos.is_some(),
+        "expected read, checked, error diagnostic, and closing line:\n{stderr}"
+    );
+    assert!(read_pos < checked_pos && checked_pos < diag_pos && diag_pos < closing_pos);
+    assert!(
+        !stderr.contains("  verified  ")
+            && !stderr.contains("  proved    ")
+            && !stderr.contains("  wrote     ")
+            && !stderr.contains("  compiled  "),
+        "stages that did not run must not print:\n{stderr}"
+    );
+}
+
+fn assert_profile_rows(stderr: &str, cmd: &str, expected: &[&str], forbidden: &[&str]) {
+    assert!(
+        !stderr.contains('\x1b'),
+        "{cmd} --profile piped must emit no ANSI:\n{stderr}"
+    );
+    assert!(
+        stderr.contains(" compiling\n"),
+        "{cmd} --profile missing compile total:\n{stderr}"
+    );
+    for stage in expected {
+        let prefix = format!("  {stage:<8}  ");
+        assert!(
+            stderr.contains(&prefix),
+            "{cmd} --profile missing `{stage}` row:\n{stderr}"
+        );
+    }
+    for stage in forbidden {
+        let prefix = format!("  {stage:<8}  ");
+        assert!(
+            !stderr.contains(&prefix),
+            "{cmd} --profile should not include `{stage}` row:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn profile_flag_on_check_report_and_build_preserves_stdout_and_combines_with_verbose() {
+    let overview = crate::common::proto_cmd().arg("help").output().unwrap();
+    assert!(String::from_utf8_lossy(&overview.stdout).contains("--profile"));
+    for cmd in ["build", "check", "report", "run", "test"] {
+        let page = crate::common::proto_cmd()
+            .args(["help", cmd])
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&page.stdout).contains("--profile"),
+            "missing --profile on `proto help {cmd}`"
+        );
+    }
+
+    let (_dir, pkg) = make_verbose_sample_pkg("profile-crb");
+    let cold_proof_dir = pkg.parent().unwrap().join("proof-cold");
+
+    // 1. check --profile (cold proof cache)
+    let chk = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .env(
+            "PROTO_PROOF_STORE_DIR",
+            pkg.parent().unwrap().join("proof-plain"),
+        )
+        .arg("check")
+        .output()
+        .unwrap();
+    let chk_p = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .env("PROTO_PROOF_STORE_DIR", &cold_proof_dir)
+        .args(["check", "--profile"])
+        .output()
+        .unwrap();
+    assert!(chk.status.success() && chk_p.status.success());
+    assert_eq!(chk.stdout, chk_p.stdout);
+    let chk_err = String::from_utf8_lossy(&chk_p.stderr);
+    assert_profile_rows(
+        &chk_err,
+        "check",
+        &["parse", "check", "lower", "lend", "prove"],
+        &["clang", "report"],
+    );
+    assert!(
+        chk_err.contains("            ") && chk_err.contains("safe_div"),
+        "expected slowest proved functions under prove:\n{chk_err}"
+    );
+
+    // 2. report --profile
+    let rep = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .arg("report")
+        .output()
+        .unwrap();
+    let rep_p = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .args(["report", "--profile"])
+        .output()
+        .unwrap();
+    assert!(rep.status.success() && rep_p.status.success());
+    assert_eq!(rep.stdout, rep_p.stdout);
+    assert_profile_rows(
+        &String::from_utf8_lossy(&rep_p.stderr),
+        "report",
+        &["parse", "check", "lower", "lend", "prove", "report"],
+        &["clang"],
+    );
+
+    // 3. build --profile and build -v --profile
+    let bld = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .arg("build")
+        .output()
+        .unwrap();
+    let bld_vp = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .args(["build", "-v", "--profile"])
+        .output()
+        .unwrap();
+    assert!(bld.status.success() && bld_vp.status.success());
+    assert_eq!(bld.stdout, bld_vp.stdout);
+    let bld_err = String::from_utf8_lossy(&bld_vp.stderr);
+    assert_profile_rows(
+        &bld_err,
+        "build",
+        &["parse", "check", "lower", "lend", "prove", "clang"],
+        &["report"],
+    );
+    let wrote_pos = bld_err.find("  wrote     out/build/hello.c\n");
+    let prof_pos = bld_err.find(" compiling\n");
+    assert!(
+        wrote_pos.is_some() && prof_pos.is_some() && wrote_pos < prof_pos,
+        "-v stages must precede --profile output:\n{bld_err}"
+    );
+}
+
+#[test]
+fn profile_flag_on_run_test_cache_hit_and_compile_failure() {
+    let (_dir, pkg) = make_verbose_sample_pkg("profile-rt");
+    let cache_dir = pkg.parent().unwrap().join("cache-prof");
+
+    // 4. run --profile (cold + cache hit)
+    let run_plain = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .env("PROTO_CACHE_DIR", pkg.parent().unwrap().join("cache-plain"))
+        .arg("run")
+        .output()
+        .unwrap();
+    let run_cold = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .env("PROTO_CACHE_DIR", &cache_dir)
+        .args(["run", "--profile"])
+        .output()
+        .unwrap();
+    assert!(run_plain.status.success() && run_cold.status.success());
+    assert_eq!(run_plain.stdout, run_cold.stdout);
+    let cold_err = String::from_utf8_lossy(&run_cold.stderr);
+    assert_profile_rows(
+        &cold_err,
+        "run",
+        &["parse", "check", "lower", "lend", "prove", "clang"],
+        &["report"],
+    );
+    assert!(
+        cold_err.contains(" running hello\n")
+            && !cold_err.contains(cache_dir.to_string_lossy().as_ref()),
+        "expected program name (not cache path) in --profile:\n{cold_err}"
+    );
+
+    let run_cached = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .env("PROTO_CACHE_DIR", &cache_dir)
+        .args(["run", "--profile"])
+        .output()
+        .unwrap();
+    assert!(run_cached.status.success());
+    assert_eq!(run_plain.stdout, run_cached.stdout);
+    let cached_err = String::from_utf8_lossy(&run_cached.stderr);
+    assert!(!cached_err.contains('\x1b'));
+    assert!(
+        cached_err.contains("  cached build, 0 ms compiling\n\n")
+            && cached_err.contains(" running hello\n")
+            && !cached_err.contains("  clang     "),
+        "expected cache-hit profile output:\n{cached_err}"
+    );
+
+    // 5. test --profile
+    let tst = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .arg("test")
+        .output()
+        .unwrap();
+    let tst_p = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .args(["test", "--profile"])
+        .output()
+        .unwrap();
+    assert!(tst.status.success() && tst_p.status.success());
+    assert_eq!(tst.stdout, tst_p.stdout);
+    let tst_err = String::from_utf8_lossy(&tst_p.stderr);
+    assert_profile_rows(
+        &tst_err,
+        "test",
+        &["parse", "check", "lower", "lend", "prove", "clang"],
+        &["report"],
+    );
+    assert!(
+        tst_err.contains(" running 2 tests\n"),
+        "expected test run time line:\n{tst_err}"
+    );
+
+    // 6. compile failure prints completed stages then diagnostics.
+    let fail_pkg = pkg.parent().unwrap().join("broken");
+    fs::create_dir_all(fail_pkg.join("src")).unwrap();
+    fs::write(
+        fail_pkg.join("package.toml"),
+        "[package]\nname = \"broken\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        fail_pkg.join("src/main.pk"),
+        "fn bad() -> int {\n    return \"no\"\n}\nfn main() {\n    print(\"{bad()}\")\n}\n",
+    )
+    .unwrap();
+    let failed = crate::common::proto_cmd()
+        .current_dir(&fail_pkg)
+        .args(["build", "--profile"])
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    let fail_err = String::from_utf8_lossy(&failed.stderr);
+    assert_profile_rows(
+        &fail_err,
+        "failed build",
+        &["parse", "check"],
+        &["lend", "prove", "clang"],
+    );
+    assert!(fail_err.find(" compiling\n") < fail_err.find("src/main.pk:2:"));
+}
+
+fn verbose_stage_set(stderr: &str) -> std::collections::BTreeSet<&'static str> {
+    let mut set = std::collections::BTreeSet::new();
+    for line in stderr.lines() {
+        let Some(rest) = line.strip_prefix("  ") else {
+            continue;
+        };
+        let Some(verb) = rest.split_whitespace().next() else {
+            continue;
+        };
+        let mapped = match verb {
+            "read" => "parse",
+            "checked" => "check",
+            "lowered" | "wrote" => "lower",
+            "verified" => "lend",
+            "proved" => "prove",
+            "compiled" => "clang",
+            "listed" => "report",
+            _ => continue,
+        };
+        set.insert(mapped);
+    }
+    set
+}
+
+fn profile_stage_set(stderr: &str) -> std::collections::BTreeSet<&'static str> {
+    let mut set = std::collections::BTreeSet::new();
+    for line in stderr.lines() {
+        let Some(rest) = line.strip_prefix("  ") else {
+            continue;
+        };
+        let Some(stage) = rest.split_whitespace().next() else {
+            continue;
+        };
+        let known = match stage {
+            "parse" => "parse",
+            "check" => "check",
+            "lower" => "lower",
+            "lend" => "lend",
+            "prove" => "prove",
+            "clang" => "clang",
+            "report" => "report",
+            _ => continue,
+        };
+        set.insert(known);
+    }
+    set
+}
+
+#[test]
+fn profile_proof_cache_program_name_and_stage_parity() {
+    let (_dir, pkg) = make_verbose_sample_pkg("profile-fixes");
+    let proof_dir = pkg.parent().unwrap().join("proof-store");
+    let run_cache_dir = pkg.parent().unwrap().join("run-cache");
+
+    // 1. Cold proof cache: functions proved are listed, no `cached N of M` suffix.
+    let cold = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .env("PROTO_PROOF_STORE_DIR", &proof_dir)
+        .args(["check", "--profile"])
+        .output()
+        .unwrap();
+    assert!(cold.status.success());
+    let cold_err = String::from_utf8_lossy(&cold.stderr);
+    assert!(
+        !cold_err.contains("cached "),
+        "cold proof cache should not show cached count:\n{cold_err}"
+    );
+    assert!(
+        cold_err.contains("            ") && cold_err.contains("safe_div"),
+        "cold proof cache should list proved functions:\n{cold_err}"
+    );
+
+    // 2. Warm proof cache: `cached N of M` shown on prove row, no slowest-functions line.
+    let warm = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .env("PROTO_PROOF_STORE_DIR", &proof_dir)
+        .args(["check", "--profile"])
+        .output()
+        .unwrap();
+    assert!(warm.status.success());
+    let warm_err = String::from_utf8_lossy(&warm.stderr);
+    let prove_line = warm_err
+        .lines()
+        .find(|l| l.starts_with("  prove     "))
+        .expect("missing prove row on warm cache");
+    assert!(
+        prove_line.contains("  cached ") && prove_line.contains(" of "),
+        "warm proof cache should show `cached N of M` on prove row:\n{warm_err}"
+    );
+    assert!(
+        !warm_err.contains("            "),
+        "warm proof cache with nothing proved must omit slowest-functions line:\n{warm_err}"
+    );
+
+    // 3. Program line uses package/file name; -v `ran` line keeps full cache path.
+    let run_pkg = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .env("PROTO_CACHE_DIR", &run_cache_dir)
+        .env("PROTO_PROOF_STORE_DIR", &proof_dir)
+        .args(["run", "-v", "--profile"])
+        .output()
+        .unwrap();
+    assert!(run_pkg.status.success());
+    let run_pkg_err = String::from_utf8_lossy(&run_pkg.stderr);
+    let ran_line = run_pkg_err
+        .lines()
+        .find(|l| l.starts_with("  ran       "))
+        .expect("missing -v ran line");
+    assert!(
+        ran_line.contains("run-cache"),
+        "-v ran line should keep full cache path:\n{run_pkg_err}"
+    );
+    let last_line = run_pkg_err.lines().last().unwrap_or("");
+    assert!(
+        last_line.ends_with(" running hello") && !last_line.contains("run-cache"),
+        "--profile program line should show package name, not cache path:\n{run_pkg_err}"
+    );
+
+    let single = pkg.parent().unwrap().join("solo.pk");
+    fs::write(&single, "fn main() {\n    print(\"hi\")\n}\n").unwrap();
+    let run_file = crate::common::proto_cmd()
+        .env("PROTO_CACHE_DIR", &run_cache_dir)
+        .env("PROTO_PROOF_STORE_DIR", &proof_dir)
+        .args(["run", "--profile", single.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(run_file.status.success());
+    let run_file_err = String::from_utf8_lossy(&run_file.stderr);
+    let file_last = run_file_err.lines().last().unwrap_or("");
+    assert!(
+        file_last.ends_with(" running solo.pk") && !file_last.contains("run-cache"),
+        "--profile program line should show file name:\n{run_file_err}"
+    );
+
+    // 4. -v and --profile list the same stages on check and build.
+    for cmd in ["check", "build"] {
+        let v_out = crate::common::proto_cmd()
+            .current_dir(&pkg)
+            .env("PROTO_PROOF_STORE_DIR", &proof_dir)
+            .args([cmd, "-v"])
+            .output()
+            .unwrap();
+        let p_out = crate::common::proto_cmd()
+            .current_dir(&pkg)
+            .env("PROTO_PROOF_STORE_DIR", &proof_dir)
+            .args([cmd, "--profile"])
+            .output()
+            .unwrap();
+        assert!(v_out.status.success() && p_out.status.success());
+        let v_err = String::from_utf8_lossy(&v_out.stderr);
+        let p_err = String::from_utf8_lossy(&p_out.stderr);
+        let v_stages = verbose_stage_set(&v_err);
+        let p_stages = profile_stage_set(&p_err);
+        assert_eq!(
+            v_stages, p_stages,
+            "-v and --profile stage mismatch on `{cmd}`:\n-v:\n{v_err}\n--profile:\n{p_err}"
+        );
+    }
 }

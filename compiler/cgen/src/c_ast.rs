@@ -57,7 +57,10 @@ pub enum StdRuntimeHelper {
     FsRead,
     FsWrite,
     FsList,
+    FsOpen,
+    FsDir,
     ProcRun,
+    SimDiskNew,
     SimDiskAdd,
     SimDiskFs,
     SimDiskDrop,
@@ -76,6 +79,7 @@ pub enum StdRuntimeHelper {
     StrDrop,
     StrClone,
     FmtStdout,
+    FmtStderr,
     FmtMeasure,
     FmtCstr,
     FmtStr,
@@ -84,6 +88,12 @@ pub enum StdRuntimeHelper {
     FmtU64,
     FmtBool,
     FmtNlIndent,
+    FmtPadded,
+    FmtStrPadded,
+    FmtBoolPadded,
+    FmtI64Spec,
+    FmtU64Spec,
+    FmtFixed,
 }
 
 /// On-demand `static inline void` runtime check helpers emitted only when referenced.

@@ -241,6 +241,7 @@ pub fn compile_and_run_sanitized(dir: &std::path::Path, src: &str, is_test: bool
             oom_error: false,
             is_test_build: is_test,
             std_offsets: Vec::new(),
+            std_sources: Vec::new(),
         },
     );
     assert!(

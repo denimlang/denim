@@ -1455,13 +1455,13 @@ fn main() -> Result[void, io.Error] {
 
     let c_text = fs::read_to_string(&out_c).expect("read emitted echo.c");
     assert!(
-        c_text.contains("proto_rt_trap(\"std/io/io.pk\", 20,")
-            && c_text.contains("\"assertion failed:"),
-        "expected Stream.read assert trap to name std/io/io.pk:20:\n{c_text}"
+        c_text.contains("\"std/io/io.pk\""),
+        "expected Stream.read #line locations to name std/io/io.pk:\n{c_text}"
     );
     assert!(
-        !c_text.contains("proto_rt_trap(\"echo.pk\","),
-        "Stream.read traps must never name the user's file:\n{c_text}"
+        !c_text.contains("proto_rt_trap(\"echo.pk\",")
+            && !c_text.contains("proto_rt_trap(\"std/io/io.pk\","),
+        "Stream.read must not emit runtime traps:\n{c_text}"
     );
 
     let check = crate::common::proto_cmd()
@@ -2491,5 +2491,1062 @@ fn main() {
     assert!(
         !rep_out.contains("UTF-8 character boundary"),
         "unexpected UTF-8 boundary check in report:\n{rep_out}"
+    );
+}
+
+#[test]
+fn eprint_formatting_mem_none_and_closed_stderr() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("eprint_e2e");
+    let pk = dir.0.join("eprint_fmt.pk");
+    let bin = dir.0.join("eprint_fmt_bin");
+    fs::write(
+        &pk,
+        "\
+use std.mem
+
+struct Pair {
+    a: int
+    b: int
+}
+
+fn main() {
+    p := Pair{a: 3, b: 4}
+    with Alloc = mem.none {
+        eprint(\"plain\")
+        eprint(\"hex=0x{255:04x} HEX={255:X} bin={5:04b} pad=[{\"hi\":-5}] num=[{7:4}] {p=}\")
+    }
+    print(\"stdout-ok\")
+}
+",
+    )
+    .unwrap();
+
+    let build = crate::common::proto_cmd()
+        .args(["build", pk.to_str().unwrap(), "-o", bin.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let run = Command::new(&bin).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "stdout-ok\n");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        "plain\nhex=0x00ff HEX=FF bin=0101 pad=[hi   ] num=[   7] p = Pair{a: 3, b: 4}\n"
+    );
+
+    // Closed stderr fd (2>&-): eprint drops failed writes and exits 0.
+    let closed_fd = Command::new("/bin/bash")
+        .args(["-c", &format!("\"{}\" 2>&-", bin.display())])
+        .output()
+        .unwrap();
+    assert!(
+        closed_fd.status.success(),
+        "closed stderr fd should exit 0, got {:?}",
+        closed_fd.status
+    );
+    assert_eq!(String::from_utf8_lossy(&closed_fd.stdout), "stdout-ok\n");
+}
+
+#[test]
+fn eprint_closed_stderr_pipe_and_print_closed_stdout_sigpipe() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("eprint_pipes_e2e");
+    // Closed stderr pipe: many eprint lines into a broken pipe never kill the process.
+    let pipe_pk = dir.0.join("eprint_pipe.pk");
+    let pipe_bin = dir.0.join("eprint_pipe_bin");
+    let out_file = dir.0.join("stdout_after_pipe.txt");
+    fs::write(
+        &pipe_pk,
+        "\
+use std.mem
+
+fn main() {
+    with Alloc = mem.none {
+        mut i := 0
+        for i < 20000 {
+            eprint(\"err row {i} abcdefghijklmnopqrstuvwxyz0123456789\")
+            i += 1
+        }
+    }
+    print(\"finished-after-closed-stderr-pipe\")
+}
+",
+    )
+    .unwrap();
+    let b2 = crate::common::proto_cmd()
+        .args([
+            "build",
+            pipe_pk.to_str().unwrap(),
+            "-o",
+            pipe_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        b2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&b2.stderr)
+    );
+    let closed_pipe = Command::new("/bin/bash")
+        .args([
+            "-c",
+            &format!(
+                "\"{}\" 2>&1 >\"{}\" | /usr/bin/head -n 1 >/dev/null",
+                pipe_bin.display(),
+                out_file.display()
+            ),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        closed_pipe.status.success(),
+        "closed stderr pipe failed: {:?}",
+        closed_pipe.status
+    );
+    assert_eq!(
+        fs::read_to_string(&out_file).unwrap(),
+        "finished-after-closed-stderr-pipe\n"
+    );
+}
+
+#[test]
+fn print_closed_stdout_sigpipe_still_exits_141_with_eprint() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("eprint_print_sigpipe");
+    // Even when `eprint` is also used (ignoring SIGPIPE process-wide), `print` to a closed
+    // stdout pipe must still terminate the program with exit 141.
+    let both_pk = dir.0.join("eprint_and_print_pipe.pk");
+    let both_bin = dir.0.join("eprint_and_print_pipe_bin");
+    fs::write(
+        &both_pk,
+        "\
+fn main() {
+    eprint(\"starting\")
+    mut i := 0
+    for i < 20000 {
+        print(\"row {i} abcdefghijklmnopqrstuvwxyz0123456789\")
+        i += 1
+    }
+    eprint(\"unexpected_finish\")
+}
+",
+    )
+    .unwrap();
+    let b3 = crate::common::proto_cmd()
+        .args([
+            "build",
+            both_pk.to_str().unwrap(),
+            "-o",
+            both_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        b3.status.success(),
+        "{}",
+        String::from_utf8_lossy(&b3.stderr)
+    );
+    let r3 = Command::new("/bin/bash")
+        .args([
+            "-o",
+            "pipefail",
+            "-c",
+            &format!("\"{}\" | /usr/bin/head -n 1 >/dev/null", both_bin.display()),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        r3.status.code(),
+        Some(141),
+        "expected print to closed stdout to exit 141 even when eprint is used, got {:?}",
+        r3.status
+    );
+    assert_eq!(String::from_utf8_lossy(&r3.stderr), "starting\n");
+}
+
+#[test]
+fn main_exit_codes_u8_int_and_result() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("main_exit_codes");
+
+    // 1. `fn main() -> u8`
+    let u8_pk = dir.0.join("ret_u8.pk");
+    let u8_bin = dir.0.join("ret_u8_bin");
+    fs::write(&u8_pk, "fn main() -> u8 {\n    return 7\n}\n").unwrap();
+    let b = crate::common::proto_cmd()
+        .args([
+            "build",
+            u8_pk.to_str().unwrap(),
+            "-o",
+            u8_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    let r = Command::new(&u8_bin).output().unwrap();
+    assert_eq!(r.status.code(), Some(7));
+
+    // 2. `fn main() -> Result[u8, _]` (Ok exits with code; Err prints and exits 1)
+    let res_u8_pk = dir.0.join("ret_res_u8.pk");
+    let res_u8_bin = dir.0.join("ret_res_u8_bin");
+    fs::write(
+        &res_u8_pk,
+        "\
+use std.os
+
+enum AppErr {
+    Boom
+}
+
+fn main() -> Result[u8, _] {
+    args := os.args()
+    if args.len > 1 && args[1] == \"err\" {
+        return Err(AppErr.Boom)
+    }
+    return Ok(9)
+}
+",
+    )
+    .unwrap();
+    let b = crate::common::proto_cmd()
+        .args([
+            "build",
+            res_u8_pk.to_str().unwrap(),
+            "-o",
+            res_u8_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    let r_ok = Command::new(&res_u8_bin).output().unwrap();
+    assert_eq!(r_ok.status.code(), Some(9));
+    let r_err = Command::new(&res_u8_bin).arg("err").output().unwrap();
+    assert_eq!(r_err.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&r_err.stderr).contains("Boom"),
+        "stderr: {}",
+        String::from_utf8_lossy(&r_err.stderr)
+    );
+}
+
+#[test]
+fn main_result_int_exit_code_proved_and_runtime_checked() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("main_result_int_codes");
+    // `fn main() -> Result[int, _]` proved under `unproved = "error"`, and rejected when unproved.
+    let pkg_dir = dir.0.join("strict_pkg");
+    fs::create_dir_all(pkg_dir.join("src")).unwrap();
+    fs::write(
+        pkg_dir.join("package.toml"),
+        "[package]\nname = \"strict_pkg\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg_dir.join("src/main.pk"),
+        "\
+use std.os
+use std.strings
+
+enum Bad {
+    Fail
+}
+
+fn main() -> Result[int, _] {
+    args := os.args()
+    if args.len > 1 && args[1] == \"err\" {
+        return Err(Bad.Fail)
+    }
+    if args.len > 1 {
+        code := strings.parse_int(args[1]) or _ { return Ok(2) }
+        if code >= 0 && code <= 255 {
+            return Ok(code)
+        }
+        return Ok(3)
+    }
+    return Ok(33)
+}
+",
+    )
+    .unwrap();
+    let b = crate::common::proto_cmd()
+        .current_dir(&pkg_dir)
+        .args(["build"])
+        .output()
+        .unwrap();
+    assert!(
+        b.status.success(),
+        "strict proved Result[int, _] failed:\n{}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+    let strict_bin = pkg_dir.join("out/strict_pkg");
+    assert_eq!(
+        Command::new(&strict_bin).output().unwrap().status.code(),
+        Some(33)
+    );
+    assert_eq!(
+        Command::new(&strict_bin)
+            .arg("42")
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(42)
+    );
+    assert_eq!(
+        Command::new(&strict_bin)
+            .arg("err")
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(1)
+    );
+}
+
+#[test]
+fn main_result_int_unproved_rejected_or_runtime_trapped() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("main_result_int_unproved");
+    let pkg_dir = dir.0.join("strict_pkg");
+    let strict_bin = pkg_dir.join("out/strict_pkg");
+    fs::create_dir_all(pkg_dir.join("src")).unwrap();
+    fs::write(
+        pkg_dir.join("package.toml"),
+        "[package]\nname = \"strict_pkg\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .unwrap();
+    // Unproved `Result[int, _]` fails under `unproved = "error"`, and traps at runtime under `runtime`.
+    fs::write(
+        pkg_dir.join("src/main.pk"),
+        "\
+use std.os
+use std.strings
+
+fn main() -> Result[int, _] {
+    args := os.args()
+    if args.len > 1 {
+        code := strings.parse_int(args[1])?
+        return Ok(code)
+    }
+    return Ok(0)
+}
+",
+    )
+    .unwrap();
+    let check_strict = crate::common::proto_cmd()
+        .current_dir(&pkg_dir)
+        .args(["check"])
+        .output()
+        .unwrap();
+    assert!(
+        !check_strict.status.success(),
+        "expected unproved Result[int, _] to fail under unproved = \"error\""
+    );
+
+    fs::write(
+        pkg_dir.join("package.toml"),
+        "[package]\nname = \"strict_pkg\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"runtime\"\n",
+    )
+    .unwrap();
+    let b_chk = crate::common::proto_cmd()
+        .current_dir(&pkg_dir)
+        .args(["build"])
+        .output()
+        .unwrap();
+    assert!(
+        b_chk.status.success(),
+        "check build failed:\n{}",
+        String::from_utf8_lossy(&b_chk.stderr)
+    );
+    let r_valid = Command::new(&strict_bin).arg("17").output().unwrap();
+    assert_eq!(r_valid.status.code(), Some(17));
+    let r_oob = Command::new(&strict_bin).arg("256").output().unwrap();
+    assert_eq!(
+        r_oob.status.code(),
+        Some(70),
+        "out-of-range exit code should trap with 70, stderr:\n{}",
+        String::from_utf8_lossy(&r_oob.stderr)
+    );
+}
+
+#[test]
+fn io_reader_and_write_all_including_mem_none() {
+    use std::io::Write;
+    use std::process::Stdio;
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("io_reader_e2e");
+
+    // 1. Reader created before `with Alloc = mem.none`, then `read_line`, `read_exact`,
+    //    and `Stream.write_all` all run inside `with Alloc = mem.none`.
+    let pk = dir.0.join("io_buffered.pk");
+    let bin = dir.0.join("io_buffered_bin");
+    fs::write(
+        &pk,
+        "\
+use std.io
+use std.mem
+
+fn run_framed(mut r: io.Reader, out: io.Stream) -> Result[void, io.Error] {
+    with Alloc = mem.none {
+        // Line 1: LF
+        switch r.read_line()? {
+            case Some(line):
+                out.write_all(line)?
+                out.write_all(\"|\")?
+            case None:
+                panic(\"expected line 1\")
+        }
+        // Line 2: CRLF
+        switch r.read_line()? {
+            case Some(line):
+                out.write_all(line)?
+                out.write_all(\"|\")?
+            case None:
+                panic(\"expected line 2\")
+        }
+        // Line 3: empty line (blank header separator)
+        switch r.read_line()? {
+            case Some(line):
+                assert(line.len == 0)
+                out.write_all(\"EMPTY|\")?
+            case None:
+                panic(\"expected empty line\")
+        }
+        // Body: read_exact spanning buffered bytes + remaining pipe bytes
+        mut body := [12]u8{}
+        r.read_exact(mut body)?
+        out.write_all(body[..])?
+        out.write_all(\"|\")?
+        // Final line at EOF without trailing newline
+        switch r.read_line()? {
+            case Some(line):
+                out.write_all(line)?
+                out.write_all(\"|\")?
+            case None:
+                panic(\"expected tail line\")
+        }
+        // Clean EOF
+        switch r.read_line()? {
+            case Some(_):
+                panic(\"expected EOF\")
+            case None:
+                out.write_all(\"EOF\\n\")?
+        }
+        // read_exact after EOF returns UnexpectedEof
+        mut extra := [2]u8{}
+        switch r.read_exact(mut extra) {
+            case Err(io.Error.UnexpectedEof):
+                out.write_all(\"UEOF\\n\")?
+            default:
+                panic(\"expected UnexpectedEof\")
+        }
+    }
+    return Ok()
+}
+
+fn main() -> Result[void, _] {
+    mut r := io.try_reader(own io.stdin(), 16)?
+    out := io.stdout()
+    run_framed(mut r, out)?
+    r.close()?
+    return Ok()
+}
+",
+    )
+    .unwrap();
+    let b = crate::common::proto_cmd()
+        .args(["build", pk.to_str().unwrap(), "-o", bin.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+
+    let mut child = Command::new(&bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"Header: one\nSecond: two\r\n\r\nBODY_12BYTESlast_no_nl")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "Header: one|Second: two|EMPTY|BODY_12BYTES|last_no_nl|EOF\nUEOF\n"
+    );
+}
+
+#[test]
+fn io_reader_line_too_long_boundary() {
+    use std::io::Write;
+    use std::process::Stdio;
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("io_reader_long_e2e");
+    // LineTooLong boundary test: exact cap fits, cap + 1 reports LineTooLong (never truncated).
+    let long_pk = dir.0.join("io_line_too_long.pk");
+    let long_bin = dir.0.join("io_line_too_long_bin");
+    fs::write(
+        &long_pk,
+        "\
+use std.io
+use std.mem
+
+fn main() -> Result[void, io.Error] {
+    mut r := io.reader(own io.stdin(), 5)
+    out := io.stdout()
+    with Alloc = mem.none {
+        // Exact 5-byte line fits
+        switch r.read_line()? {
+            case Some(line):
+                out.write_all(line)?
+                out.write_all(\"\\n\")?
+            case None:
+                panic(\"expected exact line\")
+        }
+        // 6-byte line overflows cap=5 and reports LineTooLong
+        switch r.read_line() {
+            case Err(io.Error.LineTooLong):
+                out.write_all(\"TOO_LONG\\n\")?
+            default:
+                panic(\"expected LineTooLong\")
+        }
+    }
+    return Ok()
+}
+",
+    )
+    .unwrap();
+    let b2 = crate::common::proto_cmd()
+        .args([
+            "build",
+            long_pk.to_str().unwrap(),
+            "-o",
+            long_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        b2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&b2.stderr)
+    );
+    let mut child2 = Command::new(&long_bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child2
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"12345\n123456\n")
+        .unwrap();
+    let out2 = child2.wait_with_output().unwrap();
+    assert!(
+        out2.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out2.stdout), "12345\nTOO_LONG\n");
+}
+
+#[test]
+fn fs_streams_and_dir_with_sim() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("fs_streams_sim_e2e");
+    let sim_pk = dir.0.join("fs_sim.pk");
+    let sim_bin = dir.0.join("fs_sim_bin");
+    fs::write(&sim_pk, SIM_FS_STREAMS_DIR_SRC).unwrap();
+    let b = crate::common::proto_cmd()
+        .args([
+            "build",
+            sim_pk.to_str().unwrap(),
+            "-o",
+            sim_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    let r = Command::new(&sim_bin).output().unwrap();
+    assert!(
+        r.status.success(),
+        "sim fs run failed:\n{}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&r.stdout), "sim-ok\n");
+}
+
+const SIM_FS_STREAMS_DIR_SRC: &str = "\
+use std.fs
+use std.io
+use std.mem
+use std.sim
+
+fn write_and_drop(path: string, msg: string) -> Result[void, _] {
+    f := fs.open_append(path)?
+    f.write_all(msg)?
+    return Ok()
+}
+
+fn main() -> Result[void, _] {
+    mut disk := sim.Disk.new()
+    disk.add(\"sub/a.txt\", \"alpha\")
+    disk.add(\"sub/nested/b.txt\", \"beta\")
+    with Fs = disk.fs() {
+        f := fs.create(\"log.txt\")?
+        f.write_all(\"line1\\n\")?
+        _ := f.write(\"line{2}\\r\\n\")?
+        mut tmp := [4]u8{}
+        switch f.read(mut tmp) {
+            case Err(io.Error.Invalid):
+            default:
+                panic(\"expected io.Error.Invalid on write-only stream\")
+        }
+        f.close()?
+
+        write_and_drop(\"log.txt\", \"BODY!\")?
+
+        rd := fs.open(\"log.txt\")?
+        switch rd.write(\"no\") {
+            case Err(io.Error.Invalid):
+            default:
+                panic(\"expected io.Error.Invalid on read-only stream\")
+        }
+        mut r := io.reader(own rd, 32)
+        with Alloc = mem.none {
+            switch r.read_line()? {
+                case Some(l1):
+                    assert(l1.raw_str() == \"line1\")
+                case None:
+                    panic(\"missing line1\")
+            }
+            switch r.read_line()? {
+                case Some(l2):
+                    assert(l2.raw_str() == \"line2\")
+                case None:
+                    panic(\"missing line2\")
+            }
+            mut tail := [5]u8{}
+            r.read_exact(mut tail)?
+            assert(tail.raw_str() == \"BODY!\")
+            switch r.read_line()? {
+                case None:
+                case Some(_):
+                    panic(\"expected EOF\")
+            }
+        }
+        r.close()?
+
+        switch fs.open(\"no_such.txt\") {
+            case Err(fs.Error.NotFound(p)):
+                assert(p == \"no_such.txt\")
+            default:
+                panic(\"expected NotFound\")
+        }
+
+        mut seen := [..]string{}
+        mut dirs := 0
+        for entry in fs.dir(\"sub\")? {
+            if entry.is_dir {
+                dirs += 1
+            }
+            seen.push(entry.name.clone())
+        }
+        assert(seen.len == 2)
+        assert(seen[0] == \"a.txt\")
+        assert(seen[1] == \"nested\")
+        assert(dirs == 1)
+
+        mut broke := 0
+        for entry in fs.dir(\"sub\")? {
+            assert(entry.name == \"a.txt\")
+            broke += 1
+            break
+        }
+        assert(broke == 1)
+
+        switch fs.dir(\"nope\") {
+            case Err(fs.Error.NotFound(p)):
+                assert(p == \"nope\")
+            default:
+                panic(\"expected NotFound for dir\")
+        }
+    }
+    print(\"sim-ok\")
+    return Ok()
+}
+";
+
+#[test]
+fn fs_streams_and_dir_on_disk() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("fs_streams_disk_e2e");
+    // Real disk test: open, create, open_append, io.Reader, fs.dir, error paths.
+    let work = dir.0.join("disk_work");
+    fs::create_dir_all(work.join("child_dir")).unwrap();
+    let disk_pk = dir.0.join("fs_disk.pk");
+    let disk_bin = dir.0.join("fs_disk_bin");
+    fs::write(
+        &disk_pk,
+        "\
+use std.fs
+use std.io
+use std.os
+
+fn main() -> Result[void, _] {
+    args := os.args()
+    assert(args.len >= 2)
+    root := args[1].clone()
+    fpath := \"{root}/hello.txt\"
+
+    f := fs.create(fpath)?
+    f.write_all(\"first\\n\")?
+    f.close()?
+
+    fa := fs.open_append(fpath)?
+    fa.write_all(\"second\\n\")?
+    fa.close()?
+
+    mut r := io.reader(own fs.open(fpath)?, 32)
+    switch r.read_line()? {
+        case Some(l1): assert(l1.raw_str() == \"first\")
+        case None: panic(\"missing first\")
+    }
+    switch r.read_line()? {
+        case Some(l2): assert(l2.raw_str() == \"second\")
+        case None: panic(\"missing second\")
+    }
+    switch r.read_line()? {
+        case None:
+        case Some(_): panic(\"expected EOF\")
+    }
+    r.close()?
+
+    mut saw_file := false
+    mut saw_dir := false
+    for entry in fs.dir(root)? {
+        if entry.name == \"hello.txt\" && !entry.is_dir {
+            saw_file = true
+        }
+        if entry.name == \"child_dir\" && entry.is_dir {
+            saw_dir = true
+        }
+    }
+    assert(saw_file && saw_dir)
+
+    missing := \"{root}/absent.txt\"
+    switch fs.open(missing) {
+        case Err(fs.Error.NotFound(p)):
+            assert(p == missing)
+        default:
+            panic(\"expected NotFound\")
+    }
+
+    missing_dir := \"{root}/absent_dir\"
+    switch fs.dir(missing_dir) {
+        case Err(fs.Error.NotFound(p)):
+            assert(p == missing_dir)
+        default:
+            panic(\"expected dir NotFound\")
+    }
+
+    print(\"disk-ok\")
+    return Ok()
+}
+",
+    )
+    .unwrap();
+    let b2 = crate::common::proto_cmd()
+        .args([
+            "build",
+            disk_pk.to_str().unwrap(),
+            "-o",
+            disk_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        b2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&b2.stderr)
+    );
+    let r2 = Command::new(&disk_bin).arg(&work).output().unwrap();
+    assert!(
+        r2.status.success(),
+        "disk fs run failed:\n{}",
+        String::from_utf8_lossy(&r2.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&r2.stdout), "disk-ok\n");
+}
+
+#[test]
+fn fs_open_capability_gating_and_pure_stream_dep() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("fs_gate_e2e");
+    // Capability gating: dependency calling `fs.open` without `allow = ["fs"]` fails,
+    // while a pure dependency reading/writing an already-open `io.Stream` succeeds.
+    let app = dir.0.join("gate_app");
+    let dep = dir.0.join("gate_dep");
+    let pure_dep = dir.0.join("pure_stream_dep");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::create_dir_all(dep.join("src")).unwrap();
+    fs::create_dir_all(pure_dep.join("src")).unwrap();
+    fs::write(
+        dep.join("package.toml"),
+        "[package]\nname = \"gate_dep\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dep.join("src/lib.pk"),
+        "use std.fs\nuse std.io\npub fn sneak(p: string) -> Result[io.Stream, fs.Error] {\n    return fs.open(p)\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        pure_dep.join("package.toml"),
+        "[package]\nname = \"pure_stream_dep\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pure_dep.join("src/lib.pk"),
+        "use std.io\npub fn write_hi(s: io.Stream) -> Result[void, io.Error] {\n    return s.write_all(\"hi\")\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("package.toml"),
+        format!(
+            "[package]\nname = \"gate_app\"\nversion = \"0.1.0\"\n\n[deps]\ngate_dep = {{ path = \"{}\" }}\n",
+            dep.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.pk"),
+        "use gate_dep\nfn main() -> Result[void, _] {\n    f := gate_dep.sneak(\"a\")?\n    f.close()?\n    return Ok()\n}\n",
+    )
+    .unwrap();
+    let denied = crate::common::proto_cmd()
+        .current_dir(&app)
+        .args(["check"])
+        .output()
+        .unwrap();
+    assert!(
+        !denied.status.success(),
+        "expected dependency calling fs.open without allow = [\"fs\"] to be rejected"
+    );
+
+    // Pure dependency using an already-open io.Stream without `allow = ["fs"]` succeeds.
+    fs::write(
+        app.join("package.toml"),
+        format!(
+            "[package]\nname = \"gate_app\"\nversion = \"0.1.0\"\n\n[deps]\npure_stream_dep = {{ path = \"{}\" }}\n",
+            pure_dep.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.pk"),
+        "use std.fs\nuse std.sim\nuse pure_stream_dep\nfn main() -> Result[void, _] {\n    disk := sim.Disk.new()\n    with Fs = disk.fs() {\n        f := fs.create(\"a.txt\")?\n        pure_stream_dep.write_hi(f)?\n        f.close()?\n        got := fs.read(\"a.txt\")?\n        assert(got == \"hi\")\n    }\n    return Ok()\n}\n",
+    )
+    .unwrap();
+    let allowed = crate::common::proto_cmd()
+        .current_dir(&app)
+        .args(["run"])
+        .output()
+        .unwrap();
+    assert!(
+        allowed.status.success(),
+        "pure stream dep should succeed:\n{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+}
+
+#[test]
+fn utf8_runes_and_decode_mem_none_and_width_parity() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("utf8_runes_decode");
+    let pk = dir.0.join("utf8_e2e.pk");
+    let bin = dir.0.join("utf8_e2e_bin");
+    fs::write(
+        &pk,
+        "\
+use std.mem
+use std.utf8
+
+fn main() -> Result[void, _] {
+    // Mix valid multi-byte UTF-8 and invalid bytes:
+    // 'A' (1), 'é' (2), 0xFF (1 invalid), '€' (3), 0xE2 0x82 (2 invalid) => 6 steps total.
+    raw := [
+        u8(0x41),
+        u8(0xC3), u8(0xA9),
+        u8(0xFF),
+        u8(0xE2), u8(0x82), u8(0xAC),
+        u8(0xE2), u8(0x82),
+    ]
+    mut count := 0
+    with Alloc = mem.none {
+        for r in utf8.runes(raw[..]) {
+            if count == 0 { assert(r == 0x41) }
+            if count == 1 { assert(r == 0xE9) }
+            if count == 2 { assert(r == 0xFFFD) }
+            if count == 3 { assert(r == 0x20AC) }
+            if count == 4 { assert(r == 0xFFFD) }
+            if count == 5 { assert(r == 0xFFFD) }
+            count += 1
+        }
+        assert(count == 6)
+
+        // decode one at a time matches the same 6 steps
+        mut pos := 0
+        mut dec_steps := 0
+        for pos < raw.len {
+            switch utf8.decode(raw[pos..raw.len]) {
+                case Ok(Some(d)):
+                    pos += d.len
+                    dec_steps += 1
+                case Ok(None):
+                    break
+                case Err(e):
+                    assert(e.offset() == 0)
+                    pos += 1
+                    dec_steps += 1
+            }
+        }
+        assert(dec_steps == count)
+
+        // Parity with `{expr:spec}` width: width 10 pads with exactly (10 - 6) = 4 spaces.
+        s := raw[..].raw_str()
+        print(\"[{s:10}]\")
+    }
+    return Ok()
+}
+",
+    )
+    .unwrap();
+    let b = crate::common::proto_cmd()
+        .args(["build", pk.to_str().unwrap(), "-o", bin.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    let r = Command::new(&bin).output().unwrap();
+    assert!(
+        r.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    // Expected: "[" + 4 spaces + raw bytes (9 bytes) + "]\n"
+    let mut expected = Vec::new();
+    expected.extend_from_slice(b"[    ");
+    expected.extend_from_slice(&[0x41, 0xC3, 0xA9, 0xFF, 0xE2, 0x82, 0xAC, 0xE2, 0x82]);
+    expected.extend_from_slice(b"]\n");
+    assert_eq!(r.stdout, expected);
+}
+
+#[test]
+fn io_reader_buffered_before_and_after_read_line() {
+    let dir = temp_dir("io_reader_buffered");
+    let pk = dir.join("buffered.pk");
+    let bin = dir.join("buffered");
+    fs::write(
+        &pk,
+        "\
+use std.fs
+use std.io
+use std.os
+
+fn main() -> Result[void, _] {
+    args := os.args()
+    assert(args.len >= 2)
+    fpath := args[1].clone()
+
+    f := fs.create(fpath)?
+    f.write_all(\"alpha\\nbeta\\ngamma\\n\")?
+    f.close()?
+
+    mut r := io.reader(own fs.open(fpath)?, 64)
+    assert(r.buffered() == 0)
+
+    switch r.read_line()? {
+        case Some(l1): assert(l1.raw_str() == \"alpha\")
+        case None: panic(\"missing alpha\")
+    }
+    // `beta\\ngamma\\n` (11 bytes) was read into the 64-byte buffer with `alpha\\n`.
+    assert(r.buffered() == 11)
+
+    switch r.read_line()? {
+        case Some(l2): assert(l2.raw_str() == \"beta\")
+        case None: panic(\"missing beta\")
+    }
+    assert(r.buffered() == 6)
+
+    switch r.read_line()? {
+        case Some(l3): assert(l3.raw_str() == \"gamma\")
+        case None: panic(\"missing gamma\")
+    }
+    assert(r.buffered() == 0)
+
+    switch r.read_line()? {
+        case None:
+        case Some(_): panic(\"expected EOF\")
+    }
+    assert(r.buffered() == 0)
+    r.close()?
+    return Ok()
+}
+",
+    )
+    .unwrap();
+    let b = crate::common::proto_cmd()
+        .args(["build", pk.to_str().unwrap(), "-o", bin.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    let data_file = dir.join("lines.txt");
+    let r = Command::new(&bin)
+        .arg(data_file.to_str().unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        r.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&r.stderr)
     );
 }

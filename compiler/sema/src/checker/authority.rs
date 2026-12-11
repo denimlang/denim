@@ -217,6 +217,7 @@ impl<'a> Checker<'a> {
             }
             Some(TypeOwner::BuiltinString) => format!("string.{}", f.name),
             Some(TypeOwner::BuiltinBytes) => format!("[]u8.{}", f.name),
+            Some(TypeOwner::BuiltinInt(k)) => format!("{}.{}", k.name(), f.name),
             None => f.name.clone(),
         }
     }
@@ -386,8 +387,13 @@ fn infer_fn_caps(hir_fns: &[HirFn]) -> HashMap<FnId, InferredCaps> {
 fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
     let mut c = InferredCaps::default();
     match kind {
-        StdIntrinsic::FsRead | StdIntrinsic::FsList => c.fs_read = true,
-        StdIntrinsic::FsWrite => c.fs_write = true,
+        StdIntrinsic::FsRead
+        | StdIntrinsic::FsList
+        | StdIntrinsic::FsOpen
+        | StdIntrinsic::FsDir => c.fs_read = true,
+        StdIntrinsic::FsWrite | StdIntrinsic::FsCreate | StdIntrinsic::FsOpenAppend => {
+            c.fs_write = true;
+        }
         StdIntrinsic::ProcRun | StdIntrinsic::OsExit => c.proc = true,
         StdIntrinsic::OsVar | StdIntrinsic::OsVars => c.vars = true,
         StdIntrinsic::IoStdout
@@ -396,7 +402,10 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
         | StdIntrinsic::StreamWrite
         | StdIntrinsic::StreamRead
         | StdIntrinsic::StreamClose
+        | StdIntrinsic::FsDirNext
+        | StdIntrinsic::FsDirClose
         | StdIntrinsic::OsArgs
+        | StdIntrinsic::SimDiskNew
         | StdIntrinsic::SimDiskAdd
         | StdIntrinsic::SimDiskFs
         | StdIntrinsic::MemHeap
@@ -412,7 +421,13 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
         | StdIntrinsic::MemLimitUsed
         | StdIntrinsic::BytesToStr
         | StdIntrinsic::ListCap
-        | StdIntrinsic::BytesIntoStr => {}
+        | StdIntrinsic::BytesIntoStr
+        | StdIntrinsic::IntSatAdd
+        | StdIntrinsic::IntSatSub
+        | StdIntrinsic::IntSatMul
+        | StdIntrinsic::IntCheckedAdd
+        | StdIntrinsic::IntCheckedSub
+        | StdIntrinsic::IntCheckedMul => {}
     }
     c
 }

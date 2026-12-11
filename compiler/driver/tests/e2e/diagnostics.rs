@@ -949,3 +949,102 @@ fn quote_in_escaped_braces_and_interp_no_action_diagnostics() {
         );
     }
 }
+
+#[test]
+fn format_spec_errors_and_fix_lines() {
+    let dir = temp_dir("fmt-spec-errors");
+
+    let with_fix = [
+        (
+            "zero_str.pk",
+            "fn main() {\n    name := \"hi\"\n    print(\"{name:04}\")\n}\n",
+            "zero padding needs a number",
+            "fix │ print(\"{name:4}\")",
+        ),
+        (
+            "prec_str.pk",
+            "fn main() {\n    s := \"hello\"\n    print(\"{s:.3}\")\n}\n",
+            "precision needs a float",
+            "fix │ print(\"{s[..3]}\")",
+        ),
+        (
+            "prec_int.pk",
+            "fn main() {\n    n := 7\n    print(\"{n:.3}\")\n}\n",
+            "precision needs a float",
+            "fix │ print(\"{n}\")",
+        ),
+        (
+            "dbg_spec.pk",
+            "fn main() {\n    x := 7\n    print(\"{x=:7}\")\n}\n",
+            "`{x=}` takes no spec",
+            "fix │ print(\"{x=}\")",
+        ),
+        (
+            "gt_align.pk",
+            "fn main() {\n    n := 7\n    print(\"{n:>7}\")\n}\n",
+            "`>`",
+            "fix │ print(\"{n:7}\")",
+        ),
+        (
+            "lt_align.pk",
+            "fn main() {\n    n := 7\n    print(\"{n:<7}\")\n}\n",
+            "`<`",
+            "fix │ print(\"{n:-7}\")",
+        ),
+        (
+            "hash_hex.pk",
+            "fn main() {\n    n := 7\n    print(\"{n:#x}\")\n}\n",
+            "`#`",
+            "fix │ print(\"0x{n:x}\")",
+        ),
+    ];
+    for (file, src, expected_msg, expected_fix) in with_fix {
+        let err = check_err_in(&dir, file, src);
+        assert!(
+            err.contains(expected_msg) && err.contains(expected_fix),
+            "{file} expected `{expected_msg}` and `{expected_fix}`, got:\n{err}"
+        );
+    }
+
+    let caret = check_err_in(
+        &dir,
+        "center.pk",
+        "fn main() {\n    n := 7\n    print(\"{n:^7}\")\n}\n",
+    );
+    assert!(
+        caret.contains("centring") && !caret.contains("fix │"),
+        "expected centring error with no fix line:\n{caret}"
+    );
+
+    for (file, src) in [
+        (
+            "minus_zero.pk",
+            "fn main() {\n    n := 7\n    print(\"{n:-07}\")\n}\n",
+        ),
+        (
+            "unknown_letter.pk",
+            "fn main() {\n    n := 7\n    print(\"{n:q}\")\n}\n",
+        ),
+    ] {
+        let err = check_err_in(&dir, file, src);
+        assert!(
+            err.contains("[-|0][width][.prec][x|X|b]"),
+            "{file} expected spec shape in message:\n{err}"
+        );
+    }
+
+    // `proto fmt` leaves format specs exactly as written.
+    let fmt_file = dir.join("fmt_keep.pk");
+    let fmt_src = "fn main() {\n    n := 42\n    name := \"ada\"\n    print(\"{n:7} {name:-16} 0x{n:08x} {n:X} {n:b}\")\n}\n";
+    fs::write(&fmt_file, fmt_src).unwrap();
+    let fmt_out = crate::common::proto_cmd()
+        .args(["fmt", "--check"])
+        .arg(&fmt_file)
+        .output()
+        .unwrap();
+    assert!(
+        fmt_out.status.success(),
+        "proto fmt --check failed:\n{}",
+        String::from_utf8_lossy(&fmt_out.stderr)
+    );
+}

@@ -391,7 +391,9 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
         | HirExprKind::EnumVariant { args: elems, .. } => elems.iter().any(expr_may_mutate),
         HirExprKind::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_may_mutate(e)),
         HirExprKind::StringInterp(parts) => parts.iter().any(|p| match p {
-            HirStringPart::Expr(e) | HirStringPart::DebugExpr { expr: e, .. } => expr_may_mutate(e),
+            HirStringPart::Expr { expr: e, .. } | HirStringPart::DebugExpr { expr: e, .. } => {
+                expr_may_mutate(e)
+            }
             HirStringPart::Literal(_) => false,
         }),
         HirExprKind::IntLit(_)

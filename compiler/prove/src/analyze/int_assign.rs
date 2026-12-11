@@ -397,6 +397,17 @@ fn apply_computed_int(
         }
     }
     if ok && let Some(def) = computed.expr_def {
+        let same_exprs: Vec<Sym> = core
+            .expr_defs
+            .iter()
+            .filter(|&(other, other_def)| other != dest_sym && *other_def == def)
+            .map(|(other, _)| other.clone())
+            .collect();
+        for other in same_exprs {
+            if ok {
+                ok &= core.add_eq_offset(dest_sym.clone(), other, 0, env);
+            }
+        }
         core.expr_defs.insert(dest_sym.clone(), def);
     }
     if ok {

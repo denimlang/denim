@@ -11,6 +11,7 @@ use proto_sema::hir::{HirFn, HirModule};
 use proto_sema::{ParamMode, StdPkg, Type, TypeOwner, Visibility};
 use proto_syntax::ast::{Item, SourceFile, TypeExpr};
 
+use crate::hover::{doc_comment_above, doc_comment_at_span};
 use crate::json_out::push_json_str;
 use crate::target::{LoadedTarget, load_target, load_target_with_stdin};
 
@@ -18,6 +19,7 @@ struct CompletionItem {
     label: String,
     kind: &'static str,
     detail: String,
+    doc: Option<String>,
     sort_text: String,
 }
 
@@ -217,6 +219,7 @@ fn try_complete_use_import(path: &Path, line_prefix: &str) -> Option<Vec<Complet
                 label: "std".to_string(),
                 kind: "module",
                 detail: "standard library".to_string(),
+                doc: None,
                 sort_text: "0_std".to_string(),
             });
         }
@@ -226,6 +229,7 @@ fn try_complete_use_import(path: &Path, line_prefix: &str) -> Option<Vec<Complet
                     label: dep.clone(),
                     kind: "module",
                     detail: format!("package {dep}"),
+                    doc: None,
                     sort_text: format!("1_{dep}"),
                 });
             }
@@ -247,6 +251,7 @@ fn collect_std_pkg_items(prefix: &str) -> Vec<CompletionItem> {
                 label: name.to_string(),
                 kind: "module",
                 detail: format!("std.{name}"),
+                doc: None,
                 sort_text: format!("0_{name}"),
             });
         }
@@ -289,6 +294,7 @@ fn compute_completions(
             oom_error,
             is_test_build: false,
             std_offsets: target.std_offsets.clone(),
+            std_sources: Vec::new(),
         },
     );
     let hir = &checked.module;
@@ -325,7 +331,7 @@ fn compute_completions(
     if let Some(func) = enclosing_fn {
         add_local_items(func, target_offset, &names, prefix, &mut items);
     }
-    add_import_alias_items(&imports, prefix, &mut items);
+    add_import_alias_items(target, &imports, prefix, &mut items);
     add_root_pkg_items(target, hir, &names, root_pkg_ref, prefix, &mut items);
     add_builtins_and_keywords(prefix, &mut items);
     items
@@ -433,23 +439,28 @@ fn complete_dot(
     if let Some(items) = complete_builtin_static(recv, prefix) {
         return items;
     }
-    if let Some(items) = complete_type_static(hir, names, root_pkg, imports, recv, prefix) {
+    if let Some(items) = complete_type_static(target, hir, names, root_pkg, imports, recv, prefix) {
         return items;
     }
     if let Some(ty) = resolve_expr_type(hir, root_pkg, imports, enclosing_fn, recv) {
-        return complete_value_members(hir, names, root_pkg, &ty, prefix);
+        return complete_value_members(target, hir, names, root_pkg, &ty, prefix);
     }
     Vec::new()
 }
 
 fn complete_std_pkg_members(pkg: StdPkg, prefix: &str) -> Vec<CompletionItem> {
-    let parsed = proto_syntax::parse(pkg.source());
-    let mut items = collect_pub_ast_members(&parsed.file, &format!("std.{}", pkg.name()), prefix);
+    let src = pkg.source();
+    let parsed = proto_syntax::parse(src);
+    let origin = format!("std.{}", pkg.name());
+    let mut items = collect_pub_ast_members(&parsed.file, &origin, prefix, &|off| {
+        doc_comment_above(src, off)
+    });
     if pkg == StdPkg::Mem && matches_prefix("heap", prefix) {
         items.push(CompletionItem {
             label: "heap".to_string(),
             kind: "const",
-            detail: "Alloc".to_string(),
+            detail: format!("Alloc · {origin}"),
+            doc: None,
             sort_text: "0_heap".to_string(),
         });
     }
@@ -461,12 +472,7 @@ fn complete_dep_pkg_members(
     dep_alias: &str,
     prefix: &str,
 ) -> Vec<CompletionItem> {
-    let dep_name = target
-        .packages
-        .iter()
-        .find(|p| p.is_root)
-        .and_then(|r| r.deps.get(dep_alias))
-        .map_or(dep_alias, String::as_str);
+    let dep_name = resolve_dep_pkg_name(target, dep_alias);
     let Some(pkg) = target
         .packages
         .iter()
@@ -476,20 +482,29 @@ fn complete_dep_pkg_members(
     };
     let mut items = Vec::new();
     for file in &pkg.files {
-        items.extend(collect_pub_ast_members(file, dep_alias, prefix));
+        items.extend(collect_pub_ast_members(file, dep_name, prefix, &|off| {
+            doc_comment_at_span(&target.source_map, off)
+        }));
     }
     items
 }
 
-fn collect_pub_ast_members(file: &SourceFile, origin: &str, prefix: &str) -> Vec<CompletionItem> {
+fn collect_pub_ast_members(
+    file: &SourceFile,
+    origin: &str,
+    prefix: &str,
+    doc_at: &dyn Fn(usize) -> Option<String>,
+) -> Vec<CompletionItem> {
     let mut items = Vec::new();
     for item in &file.items {
         match item {
             Item::Fn(d) if d.vis == Visibility::Pub && matches_prefix(&d.name.name, prefix) => {
+                let sig = format_ast_fn_sig(&d.name.name, &d.params, d.return_type.as_ref());
                 items.push(CompletionItem {
                     label: d.name.name.clone(),
                     kind: "fn",
-                    detail: format_ast_fn_sig(&d.name.name, &d.params, d.return_type.as_ref()),
+                    detail: format_detail_with_origin(sig, Some(origin)),
+                    doc: doc_at(d.span.start),
                     sort_text: format!("0_{}", d.name.name),
                 });
             }
@@ -497,7 +512,8 @@ fn collect_pub_ast_members(file: &SourceFile, origin: &str, prefix: &str) -> Vec
                 items.push(CompletionItem {
                     label: d.name.name.clone(),
                     kind: "struct",
-                    detail: format!("struct {} ({origin})", d.name.name),
+                    detail: format!("struct {} · {origin}", d.name.name),
+                    doc: doc_at(d.span.start),
                     sort_text: format!("1_{}", d.name.name),
                 });
             }
@@ -505,7 +521,8 @@ fn collect_pub_ast_members(file: &SourceFile, origin: &str, prefix: &str) -> Vec
                 items.push(CompletionItem {
                     label: d.name.name.clone(),
                     kind: "enum",
-                    detail: format!("enum {} ({origin})", d.name.name),
+                    detail: format!("enum {} · {origin}", d.name.name),
+                    doc: doc_at(d.span.start),
                     sort_text: format!("1_{}", d.name.name),
                 });
             }
@@ -513,7 +530,8 @@ fn collect_pub_ast_members(file: &SourceFile, origin: &str, prefix: &str) -> Vec
                 items.push(CompletionItem {
                     label: d.name.name.clone(),
                     kind: "type",
-                    detail: format!("type {} ({origin})", d.name.name),
+                    detail: format!("type {} · {origin}", d.name.name),
+                    doc: doc_at(d.span.start),
                     sort_text: format!("1_{}", d.name.name),
                 });
             }
@@ -521,7 +539,8 @@ fn collect_pub_ast_members(file: &SourceFile, origin: &str, prefix: &str) -> Vec
                 items.push(CompletionItem {
                     label: d.name.name.clone(),
                     kind: "const",
-                    detail: format!("const {} ({origin})", d.name.name),
+                    detail: format!("const {} · {origin}", d.name.name),
+                    doc: doc_at(d.span.start),
                     sort_text: format!("1_{}", d.name.name),
                 });
             }
@@ -553,6 +572,7 @@ fn complete_builtin_static(recv: &str, prefix: &str) -> Option<Vec<CompletionIte
                 label: (*label).to_string(),
                 kind,
                 detail: (*detail).to_string(),
+                doc: None,
                 sort_text: format!("0_{label}"),
             });
         }
@@ -561,6 +581,7 @@ fn complete_builtin_static(recv: &str, prefix: &str) -> Option<Vec<CompletionIte
 }
 
 fn complete_type_static(
+    target: &LoadedTarget,
     hir: &HirModule,
     names: &TypeNames,
     root_pkg: Option<&str>,
@@ -576,10 +597,19 @@ fn complete_type_static(
         if let Some(pkg) = StdPkg::from_name(mod_name) {
             return complete_std_type_static(pkg, type_name, prefix);
         }
-        let c_pref = proto_sema::sanitize_pkg_c_prefix(mod_name);
-        return complete_hir_type_static(hir, names, Some(&c_pref), true, type_name, prefix);
+        let dep_name = resolve_dep_pkg_name(target, mod_name);
+        let c_pref = proto_sema::sanitize_pkg_c_prefix(dep_name);
+        return complete_hir_type_static(
+            target,
+            hir,
+            names,
+            Some(&c_pref),
+            true,
+            type_name,
+            prefix,
+        );
     }
-    complete_hir_type_static(hir, names, root_pkg, false, recv, prefix)
+    complete_hir_type_static(target, hir, names, root_pkg, false, recv, prefix)
 }
 
 fn complete_std_type_static(
@@ -587,7 +617,9 @@ fn complete_std_type_static(
     type_name: &str,
     prefix: &str,
 ) -> Option<Vec<CompletionItem>> {
-    let parsed = proto_syntax::parse(pkg.source());
+    let src = pkg.source();
+    let parsed = proto_syntax::parse(src);
+    let origin = format!("std.{}", pkg.name());
     let mut found = false;
     let mut items = Vec::new();
     for item in &parsed.file.items {
@@ -599,7 +631,8 @@ fn complete_std_type_static(
                         items.push(CompletionItem {
                             label: v.name.name.clone(),
                             kind: "enum_member",
-                            detail: format!("{}.{}", d.name.name, v.name.name),
+                            detail: format!("{}.{} · {origin}", d.name.name, v.name.name),
+                            doc: doc_comment_above(src, v.span.start),
                             sort_text: format!("0_{}", v.name.name),
                         });
                     }
@@ -615,14 +648,13 @@ fn complete_std_type_static(
                         && matches_prefix(&m.name.name, prefix)
                     {
                         found = true;
+                        let sig =
+                            format_ast_fn_sig(&m.name.name, &m.params, m.return_type.as_ref());
                         items.push(CompletionItem {
                             label: m.name.name.clone(),
                             kind: "method",
-                            detail: format_ast_fn_sig(
-                                &m.name.name,
-                                &m.params,
-                                m.return_type.as_ref(),
-                            ),
+                            detail: format_detail_with_origin(sig, Some(&origin)),
+                            doc: doc_comment_above(src, m.span.start),
                             sort_text: format!("0_{}", m.name.name),
                         });
                     }
@@ -635,6 +667,7 @@ fn complete_std_type_static(
 }
 
 fn complete_hir_type_static(
+    target: &LoadedTarget,
     hir: &HirModule,
     names: &TypeNames,
     pkg_filter: Option<&str>,
@@ -647,12 +680,19 @@ fn complete_hir_type_static(
     if let TypeOwner::Enum(eid) = owner
         && let Some(e) = hir.enums.get(eid.0)
     {
+        let origin = external
+            .then(|| hir_pkg_display_name(target, e.pkg.as_deref()))
+            .flatten();
         for v in &e.variants {
             if matches_prefix(&v.name, prefix) {
                 items.push(CompletionItem {
                     label: v.name.clone(),
                     kind: "enum_member",
-                    detail: format!("{}.{}", e.name, v.name),
+                    detail: format_detail_with_origin(
+                        format!("{}.{}", e.name, v.name),
+                        origin.as_deref(),
+                    ),
+                    doc: doc_comment_at_span(&target.source_map, v.span.start),
                     sort_text: format!("0_{}", v.name),
                 });
             }
@@ -664,10 +704,14 @@ fn complete_hir_type_static(
             && (!external || f.vis == Visibility::Pub)
             && matches_prefix(&f.name, prefix)
         {
+            let origin = external
+                .then(|| hir_pkg_display_name(target, f.pkg.as_deref()))
+                .flatten();
             items.push(CompletionItem {
                 label: f.name.clone(),
                 kind: "method",
-                detail: format_hir_fn_sig(f, names),
+                detail: format_detail_with_origin(format_hir_fn_sig(f, names), origin.as_deref()),
+                doc: doc_comment_at_span(&target.source_map, f.span.start),
                 sort_text: format!("1_{}", f.name),
             });
         }
@@ -766,6 +810,7 @@ fn resolve_expr_type(
                 TypeOwner::BuiltinBytes => {
                     Some(Type::View(Box::new(Type::Int(proto_sema::IntKind::U8))))
                 }
+                TypeOwner::BuiltinInt(k) => Some(Type::Int(k)),
             };
         }
         if let Some(loc) = func.locals.iter().rev().find(|l| l.name == e) {
@@ -848,6 +893,7 @@ fn find_method_return_type(hir: &HirModule, ty: &Type, method_name: &str) -> Opt
 }
 
 fn complete_value_members(
+    target: &LoadedTarget,
     hir: &HirModule,
     names: &TypeNames,
     root_pkg: Option<&str>,
@@ -855,11 +901,12 @@ fn complete_value_members(
     prefix: &str,
 ) -> Vec<CompletionItem> {
     let mut items = Vec::new();
-    collect_value_members_inner(hir, names, root_pkg, ty, prefix, &mut items);
+    collect_value_members_inner(target, hir, names, root_pkg, ty, prefix, &mut items);
     items
 }
 
 fn collect_value_members_inner(
+    target: &LoadedTarget,
     hir: &HirModule,
     names: &TypeNames,
     root_pkg: Option<&str>,
@@ -871,17 +918,25 @@ fn collect_value_members_inner(
         Type::Struct(sid) => {
             if let Some(s) = hir.structs.get(sid.0) {
                 let external = s.pkg.as_deref() != root_pkg;
+                let origin = external
+                    .then(|| hir_pkg_display_name(target, s.pkg.as_deref()))
+                    .flatten();
                 for f in &s.fields {
                     if (!external || f.vis == Visibility::Pub) && matches_prefix(&f.name, prefix) {
                         items.push(CompletionItem {
                             label: f.name.clone(),
                             kind: "field",
-                            detail: f.ty.display(&names.structs, &names.enums, &names.distincts),
+                            detail: format_detail_with_origin(
+                                f.ty.display(&names.structs, &names.enums, &names.distincts),
+                                origin.as_deref(),
+                            ),
+                            doc: doc_comment_at_span(&target.source_map, f.span.start),
                             sort_text: format!("0_{}", f.name),
                         });
                     }
                 }
                 add_owner_instance_methods(
+                    target,
                     hir,
                     names,
                     TypeOwner::Struct(*sid),
@@ -896,7 +951,15 @@ fn collect_value_members_inner(
                 .enums
                 .get(eid.0)
                 .is_some_and(|e| e.pkg.as_deref() != root_pkg);
-            add_owner_instance_methods(hir, names, TypeOwner::Enum(*eid), external, prefix, items);
+            add_owner_instance_methods(
+                target,
+                hir,
+                names,
+                TypeOwner::Enum(*eid),
+                external,
+                prefix,
+                items,
+            );
         }
         Type::Distinct(did) => {
             let external = hir
@@ -904,6 +967,7 @@ fn collect_value_members_inner(
                 .get(did.0)
                 .is_some_and(|d| d.pkg.as_deref() != root_pkg);
             add_owner_instance_methods(
+                target,
                 hir,
                 names,
                 TypeOwner::Distinct(*did),
@@ -917,7 +981,7 @@ fn collect_value_members_inner(
         Type::View(elem) | Type::Array { elem, .. } => add_seq_members(false, elem, prefix, items),
         Type::Ref(inner) => {
             add_ref_members(prefix, items);
-            collect_value_members_inner(hir, names, root_pkg, inner, prefix, items);
+            collect_value_members_inner(target, hir, names, root_pkg, inner, prefix, items);
         }
         Type::Weak(_) => add_static_list(
             &[
@@ -953,6 +1017,7 @@ fn collect_value_members_inner(
 }
 
 fn add_owner_instance_methods(
+    target: &LoadedTarget,
     hir: &HirModule,
     names: &TypeNames,
     owner: TypeOwner,
@@ -966,10 +1031,14 @@ fn add_owner_instance_methods(
             && (!external || f.vis == Visibility::Pub)
             && matches_prefix(&f.name, prefix)
         {
+            let origin = external
+                .then(|| hir_pkg_display_name(target, f.pkg.as_deref()))
+                .flatten();
             items.push(CompletionItem {
                 label: f.name.clone(),
                 kind: "method",
-                detail: format_hir_fn_sig(f, names),
+                detail: format_detail_with_origin(format_hir_fn_sig(f, names), origin.as_deref()),
+                doc: doc_comment_at_span(&target.source_map, f.span.start),
                 sort_text: format!("1_{}", f.name),
             });
         }
@@ -1000,7 +1069,8 @@ fn add_string_members(prefix: &str, items: &mut Vec<CompletionItem>) {
         prefix,
         items,
     );
-    let parsed = proto_syntax::parse(StdPkg::Core.source());
+    let core_src = StdPkg::Core.source();
+    let parsed = proto_syntax::parse(core_src);
     for item in &parsed.file.items {
         if let Item::Impl(imp) = item
             && imp.target.name == "string"
@@ -1011,6 +1081,7 @@ fn add_string_members(prefix: &str, items: &mut Vec<CompletionItem>) {
                         label: m.name.name.clone(),
                         kind: "method",
                         detail: format_ast_fn_sig(&m.name.name, &m.params, m.return_type.as_ref()),
+                        doc: doc_comment_above(core_src, m.span.start),
                         sort_text: format!("1_{}", m.name.name),
                     });
                 }
@@ -1105,6 +1176,7 @@ fn add_static_list(
                 label: (*label).to_string(),
                 kind,
                 detail: (*detail).to_string(),
+                doc: None,
                 sort_text: format!("1_{label}"),
             });
         }
@@ -1124,6 +1196,7 @@ fn add_local_items(
                 label: p.name.clone(),
                 kind: "variable",
                 detail: p.ty.display(&names.structs, &names.enums, &names.distincts),
+                doc: None,
                 sort_text: format!("0_{}", p.name),
             });
         }
@@ -1139,6 +1212,7 @@ fn add_local_items(
                 detail: loc
                     .ty
                     .display(&names.structs, &names.enums, &names.distincts),
+                doc: None,
                 sort_text: format!("0_{}", loc.name),
             });
         }
@@ -1146,6 +1220,7 @@ fn add_local_items(
 }
 
 fn add_import_alias_items(
+    target: &LoadedTarget,
     imports: &HashMap<String, ImportedPkg>,
     prefix: &str,
     items: &mut Vec<CompletionItem>,
@@ -1154,12 +1229,13 @@ fn add_import_alias_items(
         if matches_prefix(alias, prefix) {
             let detail = match imp {
                 ImportedPkg::Std(p) => format!("std.{}", p.name()),
-                ImportedPkg::Dep(d) => format!("package {d}"),
+                ImportedPkg::Dep(d) => format!("package {}", resolve_dep_pkg_name(target, d)),
             };
             items.push(CompletionItem {
                 label: alias.clone(),
                 kind: "module",
                 detail,
+                doc: None,
                 sort_text: format!("1_{alias}"),
             });
         }
@@ -1180,6 +1256,7 @@ fn add_root_pkg_items(
                 label: f.name.clone(),
                 kind: "fn",
                 detail: format_hir_fn_sig(f, names),
+                doc: doc_comment_at_span(&target.source_map, f.span.start),
                 sort_text: format!("2_{}", f.name),
             });
         }
@@ -1190,6 +1267,7 @@ fn add_root_pkg_items(
                 label: s.name.clone(),
                 kind: "struct",
                 detail: format!("struct {}", s.name),
+                doc: doc_comment_at_span(&target.source_map, s.span.start),
                 sort_text: format!("2_{}", s.name),
             });
         }
@@ -1200,6 +1278,7 @@ fn add_root_pkg_items(
                 label: e.name.clone(),
                 kind: "enum",
                 detail: format!("enum {}", e.name),
+                doc: doc_comment_at_span(&target.source_map, e.span.start),
                 sort_text: format!("2_{}", e.name),
             });
         }
@@ -1210,6 +1289,7 @@ fn add_root_pkg_items(
                 label: c.name.clone(),
                 kind: "const",
                 detail: c.ty.display(&names.structs, &names.enums, &names.distincts),
+                doc: doc_comment_at_span(&target.source_map, c.span.start),
                 sort_text: format!("2_{}", c.name),
             });
         }
@@ -1220,6 +1300,7 @@ fn add_root_pkg_items(
                 label: g.name.clone(),
                 kind: "global",
                 detail: g.ty.display(&names.structs, &names.enums, &names.distincts),
+                doc: doc_comment_at_span(&target.source_map, g.span.start),
                 sort_text: format!("2_{}", g.name),
             });
         }
@@ -1237,6 +1318,7 @@ fn add_root_pkg_items(
                         label: d.name.name.clone(),
                         kind: "type",
                         detail: format!("type {}", d.name.name),
+                        doc: doc_comment_at_span(&target.source_map, d.span.start),
                         sort_text: format!("2_{}", d.name.name),
                     });
                 }
@@ -1248,6 +1330,7 @@ fn add_root_pkg_items(
 fn add_builtins_and_keywords(prefix: &str, items: &mut Vec<CompletionItem>) {
     const BUILTIN_FNS: &[(&str, &str, &str)] = &[
         ("print", "fn", "fn print(value: string)"),
+        ("eprint", "fn", "fn eprint(value: string)"),
         ("panic", "fn", "fn panic(msg: string) -> never"),
         ("assert", "fn", "assert(cond: bool)"),
         ("list", "fn", "fn list(items...) -> [..]T"),
@@ -1267,6 +1350,7 @@ fn add_builtins_and_keywords(prefix: &str, items: &mut Vec<CompletionItem>) {
                 label: (*label).to_string(),
                 kind,
                 detail: (*detail).to_string(),
+                doc: None,
                 sort_text: format!("3_{label}"),
             });
         }
@@ -1282,6 +1366,7 @@ fn add_builtins_and_keywords(prefix: &str, items: &mut Vec<CompletionItem>) {
                 label: (*ty).to_string(),
                 kind: "type",
                 detail: "builtin type".to_string(),
+                doc: None,
                 sort_text: format!("4_{ty}"),
             });
         }
@@ -1297,10 +1382,44 @@ fn add_builtins_and_keywords(prefix: &str, items: &mut Vec<CompletionItem>) {
                 label: (*kw).to_string(),
                 kind: "keyword",
                 detail: "keyword".to_string(),
+                doc: None,
                 sort_text: format!("5_{kw}"),
             });
         }
     }
+}
+
+fn format_detail_with_origin(base: String, origin: Option<&str>) -> String {
+    match origin {
+        Some(pkg) if !pkg.is_empty() => format!("{base} · {pkg}"),
+        _ => base,
+    }
+}
+
+fn resolve_dep_pkg_name<'a>(target: &'a LoadedTarget, alias: &'a str) -> &'a str {
+    target
+        .packages
+        .iter()
+        .find(|p| p.is_root)
+        .and_then(|r| r.deps.get(alias))
+        .map_or(alias, String::as_str)
+}
+
+fn hir_pkg_display_name(target: &LoadedTarget, hir_pkg: Option<&str>) -> Option<String> {
+    let raw = hir_pkg?;
+    if let Some(std_sub) = raw.strip_prefix("std_")
+        && StdPkg::from_name(std_sub).is_some()
+    {
+        return Some(format!("std.{std_sub}"));
+    }
+    for pkg in &target.packages {
+        if let Some(name) = pkg.name.as_deref()
+            && proto_sema::sanitize_pkg_c_prefix(name) == raw
+        {
+            return Some(name.to_string());
+        }
+    }
+    None
 }
 
 fn format_hir_fn_sig(f: &HirFn, names: &TypeNames) -> String {
@@ -1396,6 +1515,10 @@ fn render_items_json(items: &[CompletionItem]) -> String {
         push_json_str(&mut out, &item.label);
         let _ = write!(out, ",\"kind\":\"{}\",\"detail\":", item.kind);
         push_json_str(&mut out, &item.detail);
+        if let Some(doc) = &item.doc {
+            out.push_str(",\"doc\":");
+            push_json_str(&mut out, doc);
+        }
         out.push_str(",\"sortText\":");
         push_json_str(&mut out, &item.sort_text);
         out.push('}');

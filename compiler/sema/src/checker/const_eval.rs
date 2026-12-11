@@ -117,6 +117,8 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Ident(id) => {
                 let cid = *self.const_map.get(&id.name)?;
+                let def_span = self.const_infos[cid.0].span;
+                self.record_def(id.span, def_span);
                 let local_idx = pending_consts
                     .as_ref()
                     .and_then(|(const_ast, _)| const_ast.iter().position(|(_, c, _)| *c == cid));
@@ -143,7 +145,9 @@ impl<'a> Checker<'a> {
                 };
                 let exports = self.pkg_exports.get(&pkg_ident.name)?;
                 let &cid = exports.consts.get(&field.name)?;
-                self.mark_pkg_used(&pkg_ident.name);
+                self.mark_pkg_used_at(&pkg_ident.name, pkg_ident.span);
+                let def_span = self.const_infos[cid.0].span;
+                self.record_def(field.span, def_span);
                 let c_kind = self.const_infos[cid.0].ty.as_int();
                 let v = match &self.const_infos[cid.0].const_val {
                     Some(ConstValue::Int(v)) => *v,
@@ -266,8 +270,8 @@ impl<'a> Checker<'a> {
                 }
                 ExprKind::StringInterp(parts) => {
                     for p in parts.iter().rev() {
-                        if let StringPart::Expr(inner) | StringPart::DebugExpr { expr: inner, .. } =
-                            p
+                        if let StringPart::Expr { expr: inner, .. }
+                        | StringPart::DebugExpr { expr: inner, .. } = p
                         {
                             stack.push(inner);
                         }

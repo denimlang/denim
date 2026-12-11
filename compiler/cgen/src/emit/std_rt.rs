@@ -65,8 +65,22 @@ impl Emitter<'_> {
             StdIntrinsic::FsRead
             | StdIntrinsic::FsWrite
             | StdIntrinsic::FsList
+            | StdIntrinsic::FsOpen
+            | StdIntrinsic::FsCreate
+            | StdIntrinsic::FsOpenAppend
+            | StdIntrinsic::FsDir
+            | StdIntrinsic::FsDirNext
+            | StdIntrinsic::FsDirClose
             | StdIntrinsic::ProcRun => {
                 self.emit_fs_or_proc_intrinsic(f, kind, args, c_args, ret_ty)
+            }
+            StdIntrinsic::SimDiskNew => {
+                self.mark_cap_context_needed();
+                self.std_helpers.insert(StdRuntimeHelper::SimDiskNew);
+                CExpr::Call {
+                    callee: "proto_rt_sim_disk_new".to_string(),
+                    args: Vec::new(),
+                }
             }
             StdIntrinsic::SimDiskAdd => {
                 self.mark_cap_context_needed();
@@ -93,6 +107,12 @@ impl Emitter<'_> {
                     args: c_args,
                 }
             }
+            StdIntrinsic::IntSatAdd
+            | StdIntrinsic::IntSatSub
+            | StdIntrinsic::IntSatMul
+            | StdIntrinsic::IntCheckedAdd
+            | StdIntrinsic::IntCheckedSub
+            | StdIntrinsic::IntCheckedMul => self.emit_int_op_intrinsic(kind, c_args, ret_ty),
             StdIntrinsic::MemHeap
             | StdIntrinsic::AllocNone
             | StdIntrinsic::MemArenaNew
@@ -185,6 +205,31 @@ impl Emitter<'_> {
                 self.std_helpers.insert(StdRuntimeHelper::StrClone);
                 self.ensure_fs_list_wrapper(ret_ty)
             }
+            StdIntrinsic::FsOpen | StdIntrinsic::FsCreate | StdIntrinsic::FsOpenAppend => {
+                self.mark_std_io_needed();
+                self.std_helpers.insert(StdRuntimeHelper::FsOpen);
+                self.std_helpers.insert(StdRuntimeHelper::StrClone);
+                let mode = match kind {
+                    StdIntrinsic::FsOpen => 0,
+                    StdIntrinsic::FsCreate => 1,
+                    _ => 2,
+                };
+                self.ensure_fs_open_wrapper(ret_ty, mode)
+            }
+            StdIntrinsic::FsDir => {
+                self.std_helpers.insert(StdRuntimeHelper::FsDir);
+                self.std_helpers.insert(StdRuntimeHelper::StrClone);
+                self.ensure_fs_dir_open_wrapper(ret_ty)
+            }
+            StdIntrinsic::FsDirNext => {
+                self.std_helpers.insert(StdRuntimeHelper::FsDir);
+                self.ensure_fs_dir_next_wrapper(ret_ty)
+            }
+            StdIntrinsic::FsDirClose => {
+                self.std_helpers.insert(StdRuntimeHelper::FsDir);
+                self.std_helpers.insert(StdRuntimeHelper::StrClone);
+                self.ensure_fs_dir_close_wrapper(ret_ty)
+            }
             StdIntrinsic::ProcRun => {
                 self.needs_alloc_fn = true;
                 self.needs_free_fn = true;
@@ -205,6 +250,159 @@ impl Emitter<'_> {
             callee,
             args: c_args,
         }
+    }
+
+    fn emit_int_op_intrinsic(
+        &mut self,
+        kind: StdIntrinsic,
+        c_args: Vec<CExpr>,
+        ret_ty: &MirType,
+    ) -> CExpr {
+        let callee = match kind {
+            StdIntrinsic::IntSatAdd => self.ensure_int_sat_helper("add", "__builtin_add_overflow"),
+            StdIntrinsic::IntSatSub => self.ensure_int_sat_helper("sub", "__builtin_sub_overflow"),
+            StdIntrinsic::IntSatMul => self.ensure_int_sat_helper("mul", "__builtin_mul_overflow"),
+            StdIntrinsic::IntCheckedAdd => {
+                self.ensure_int_checked_helper("add", "__builtin_add_overflow", ret_ty)
+            }
+            StdIntrinsic::IntCheckedSub => {
+                self.ensure_int_checked_helper("sub", "__builtin_sub_overflow", ret_ty)
+            }
+            StdIntrinsic::IntCheckedMul => {
+                self.ensure_int_checked_helper("mul", "__builtin_mul_overflow", ret_ty)
+            }
+            _ => unreachable!("unexpected int op intrinsic: {kind:?}"),
+        };
+        CExpr::Call {
+            callee,
+            args: c_args,
+        }
+    }
+
+    fn ensure_int_sat_helper(&mut self, op_name: &str, builtin: &str) -> String {
+        let fn_name = format!("proto_rt_int_sat_{op_name}");
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let int_ty = self.lower_type(&MirType::Int(IntKind::Int));
+        let a_id = CExpr::Ident("a".to_string());
+        let b_id = CExpr::Ident("b".to_string());
+        let out_id = CExpr::Ident("out".to_string());
+        let zero = CExpr::IntLit(0, IntKind::Int);
+        let pos_cond = match op_name {
+            "add" => CExpr::Cmp {
+                op: CCmpOp::GtEq,
+                lhs: Box::new(b_id.clone()),
+                rhs: Box::new(zero),
+            },
+            "sub" => CExpr::Cmp {
+                op: CCmpOp::Lt,
+                lhs: Box::new(b_id.clone()),
+                rhs: Box::new(zero),
+            },
+            _ => CExpr::Cmp {
+                op: CCmpOp::Eq,
+                lhs: Box::new(CExpr::Cmp {
+                    op: CCmpOp::Lt,
+                    lhs: Box::new(a_id.clone()),
+                    rhs: Box::new(zero.clone()),
+                }),
+                rhs: Box::new(CExpr::Cmp {
+                    op: CCmpOp::Lt,
+                    lhs: Box::new(b_id.clone()),
+                    rhs: Box::new(zero),
+                }),
+            },
+        };
+        let body = vec![
+            CStmt::If {
+                cond: CExpr::Call {
+                    callee: builtin.to_string(),
+                    args: vec![a_id, b_id, CExpr::AddrOf(Box::new(out_id.clone()))],
+                },
+                then_body: vec![CStmt::Return(Some(CExpr::Ternary {
+                    cond: Box::new(pos_cond),
+                    then_expr: Box::new(CExpr::Ident("INTPTR_MAX".to_string())),
+                    else_expr: Box::new(CExpr::Ident("INTPTR_MIN".to_string())),
+                }))],
+                else_body: Vec::new(),
+            },
+            CStmt::Return(Some(out_id)),
+        ];
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: true,
+            name: fn_name.clone(),
+            params: vec![
+                ("a".to_string(), int_ty.clone()),
+                ("b".to_string(), int_ty.clone()),
+            ],
+            ret: int_ty.clone(),
+            locals: vec![("out".to_string(), int_ty)],
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    fn ensure_int_checked_helper(
+        &mut self,
+        op_name: &str,
+        builtin: &str,
+        ret_ty: &MirType,
+    ) -> String {
+        let fn_name = format!(
+            "proto_rt_int_checked_{op_name}_{}",
+            self.type_mangle(ret_ty)
+        );
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let int_ty = self.lower_type(&MirType::Int(IntKind::Int));
+        let opt_ty = self.lower_type(ret_ty);
+        let res_id = CExpr::Ident("res".to_string());
+        let out_id = CExpr::Ident("out".to_string());
+        let body = vec![
+            CStmt::If {
+                cond: CExpr::BoolNot(Box::new(CExpr::Call {
+                    callee: builtin.to_string(),
+                    args: vec![
+                        CExpr::Ident("a".to_string()),
+                        CExpr::Ident("b".to_string()),
+                        CExpr::AddrOf(Box::new(out_id.clone())),
+                    ],
+                })),
+                then_body: vec![
+                    CStmt::Assign {
+                        lhs: field_access(res_id.clone(), "tag"),
+                        rhs: CExpr::IntLit(1, IntKind::U8),
+                    },
+                    CStmt::Assign {
+                        lhs: field_access(
+                            field_access(field_access(res_id.clone(), "data"), "some"),
+                            "f_0",
+                        ),
+                        rhs: out_id,
+                    },
+                ],
+                else_body: Vec::new(),
+            },
+            CStmt::Return(Some(res_id)),
+        ];
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: true,
+            name: fn_name.clone(),
+            params: vec![
+                ("a".to_string(), int_ty.clone()),
+                ("b".to_string(), int_ty.clone()),
+            ],
+            ret: opt_ty.clone(),
+            locals: vec![("out".to_string(), int_ty), ("res".to_string(), opt_ty)],
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
     }
 
     fn emit_bytes_to_str_rvalue(&mut self, bytes_arg: &CExpr) -> CExpr {
@@ -332,6 +530,10 @@ impl Emitter<'_> {
                     CInit::Expr(CExpr::IntLit(fd, IntKind::Int)),
                 ),
                 ("f_owned".to_string(), CInit::Expr(CExpr::BoolLit(false))),
+                (
+                    "f_sim".to_string(),
+                    CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
+                ),
             ])),
         }
     }
@@ -351,6 +553,7 @@ impl Emitter<'_> {
             "proto_rt_stream_write_raw",
             vec![
                 CExpr::Ident("fd".to_string()),
+                CExpr::Ident("sim".to_string()),
                 field_access(data_id.clone(), "data"),
                 field_access(data_id, "len"),
                 CExpr::AddrOf(Box::new(CExpr::Ident("out_n".to_string()))),
@@ -362,6 +565,7 @@ impl Emitter<'_> {
             name: fn_name.clone(),
             params: vec![
                 ("fd".to_string(), CType::Int(IntKind::Int)),
+                ("sim".to_string(), CType::Int(IntKind::Int)),
                 ("data".to_string(), view_u8),
             ],
             ret: res_ty.clone(),
@@ -391,6 +595,7 @@ impl Emitter<'_> {
             "proto_rt_stream_read_raw",
             vec![
                 CExpr::Ident("fd".to_string()),
+                CExpr::Ident("sim".to_string()),
                 field_access_ptr(buf_id.clone(), "data"),
                 field_access_ptr(buf_id, "len"),
                 CExpr::AddrOf(Box::new(CExpr::Ident("out_n".to_string()))),
@@ -402,6 +607,7 @@ impl Emitter<'_> {
             name: fn_name.clone(),
             params: vec![
                 ("fd".to_string(), CType::Int(IntKind::Int)),
+                ("sim".to_string(), CType::Int(IntKind::Int)),
                 ("buf".to_string(), CType::Ptr(Box::new(view_u8))),
             ],
             ret: res_ty.clone(),
@@ -434,7 +640,8 @@ impl Emitter<'_> {
             "proto_rt_stream_close_raw",
             vec![
                 field_access(s_id.clone(), "f_fd"),
-                field_access(s_id, "f_owned"),
+                field_access(s_id.clone(), "f_owned"),
+                field_access(s_id, "f_sim"),
             ],
         );
         self.push_rt_helper(CFn {
@@ -748,6 +955,260 @@ impl Emitter<'_> {
         fn_name
     }
 
+    fn ensure_fs_open_wrapper(&mut self, ret_ty: &MirType, mode: i128) -> String {
+        let fn_name = format!("proto_rt_wrap_fs_open_{mode}_{}", self.type_mangle(ret_ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let res_ty = self.lower_type(ret_ty);
+        let str_ty = self.lower_type(&MirType::String);
+        let res_id = CExpr::Ident("res".to_string());
+        let rc_id = CExpr::Ident("rc".to_string());
+        let path_id = CExpr::Ident("path".to_string());
+        let ok_stream = field_access(
+            field_access(field_access(res_id.clone(), "data"), "ok"),
+            "f_0",
+        );
+        let body = vec![
+            CStmt::Assign {
+                lhs: rc_id.clone(),
+                rhs: CExpr::Call {
+                    callee: "proto_rt_fs_open_raw".to_string(),
+                    args: vec![
+                        path_id.clone(),
+                        CExpr::IntLit(mode, IntKind::I32),
+                        CExpr::AddrOf(Box::new(CExpr::Ident("fd".to_string()))),
+                        CExpr::AddrOf(Box::new(CExpr::Ident("sim".to_string()))),
+                    ],
+                },
+            },
+            CStmt::If {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Eq,
+                    lhs: Box::new(rc_id.clone()),
+                    rhs: Box::new(CExpr::IntLit(0, IntKind::I32)),
+                },
+                then_body: vec![
+                    CStmt::Assign {
+                        lhs: field_access(res_id.clone(), "tag"),
+                        rhs: CExpr::IntLit(0, IntKind::U8),
+                    },
+                    CStmt::Assign {
+                        lhs: field_access(ok_stream.clone(), "f_fd"),
+                        rhs: CExpr::Ident("fd".to_string()),
+                    },
+                    CStmt::Assign {
+                        lhs: field_access(ok_stream.clone(), "f_owned"),
+                        rhs: CExpr::BoolLit(true),
+                    },
+                    CStmt::Assign {
+                        lhs: field_access(ok_stream, "f_sim"),
+                        rhs: CExpr::Ident("sim".to_string()),
+                    },
+                ],
+                else_body: build_fs_err_stmts(&res_id, &rc_id, &path_id),
+            },
+            CStmt::Return(Some(res_id)),
+        ];
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: true,
+            name: fn_name.clone(),
+            params: vec![("path".to_string(), str_ty.clone())],
+            ret: res_ty.clone(),
+            locals: vec![
+                ("fd".to_string(), CType::Int(IntKind::Int)),
+                ("sim".to_string(), CType::Int(IntKind::Int)),
+                ("err_path".to_string(), str_ty),
+                ("rc".to_string(), CType::CInt),
+                ("res".to_string(), res_ty),
+            ],
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    fn ensure_fs_dir_open_wrapper(&mut self, ret_ty: &MirType) -> String {
+        let fn_name = format!("proto_rt_wrap_fs_dir_{}", self.type_mangle(ret_ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let res_ty = self.lower_type(ret_ty);
+        let str_ty = self.lower_type(&MirType::String);
+        let res_id = CExpr::Ident("res".to_string());
+        let rc_id = CExpr::Ident("rc".to_string());
+        let path_id = CExpr::Ident("path".to_string());
+        let ok_dir = field_access(
+            field_access(field_access(res_id.clone(), "data"), "ok"),
+            "f_0",
+        );
+        let body = vec![
+            CStmt::Assign {
+                lhs: rc_id.clone(),
+                rhs: CExpr::Call {
+                    callee: "proto_rt_fs_dir_open_raw".to_string(),
+                    args: vec![
+                        path_id.clone(),
+                        CExpr::AddrOf(Box::new(CExpr::Ident("h".to_string()))),
+                    ],
+                },
+            },
+            CStmt::If {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Eq,
+                    lhs: Box::new(rc_id.clone()),
+                    rhs: Box::new(CExpr::IntLit(0, IntKind::I32)),
+                },
+                then_body: vec![
+                    CStmt::Assign {
+                        lhs: field_access(res_id.clone(), "tag"),
+                        rhs: CExpr::IntLit(0, IntKind::U8),
+                    },
+                    CStmt::Assign {
+                        lhs: field_access(ok_dir, "f_handle"),
+                        rhs: CExpr::Ident("h".to_string()),
+                    },
+                ],
+                else_body: build_fs_err_stmts(&res_id, &rc_id, &path_id),
+            },
+            CStmt::Return(Some(res_id)),
+        ];
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: true,
+            name: fn_name.clone(),
+            params: vec![("path".to_string(), str_ty.clone())],
+            ret: res_ty.clone(),
+            locals: vec![
+                ("h".to_string(), CType::Int(IntKind::Int)),
+                ("err_path".to_string(), str_ty),
+                ("rc".to_string(), CType::CInt),
+                ("res".to_string(), res_ty),
+            ],
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    fn ensure_fs_dir_next_wrapper(&mut self, ret_ty: &MirType) -> String {
+        let fn_name = format!("proto_rt_wrap_fs_dnext_{}", self.type_mangle(ret_ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let opt_ty = self.lower_type(ret_ty);
+        let res_id = CExpr::Ident("res".to_string());
+        let ent_id = CExpr::Ident("ent".to_string());
+        let some_val = field_access(
+            field_access(field_access(res_id.clone(), "data"), "some"),
+            "f_0",
+        );
+        let body = vec![
+            CStmt::If {
+                cond: CExpr::Call {
+                    callee: "proto_rt_fs_dir_next_raw".to_string(),
+                    args: vec![
+                        CExpr::Ident("handle".to_string()),
+                        CExpr::AddrOf(Box::new(ent_id.clone())),
+                    ],
+                },
+                then_body: vec![
+                    CStmt::Assign {
+                        lhs: field_access(res_id.clone(), "tag"),
+                        rhs: CExpr::IntLit(1, IntKind::U8),
+                    },
+                    CStmt::Assign {
+                        lhs: field_access(some_val.clone(), "f_name"),
+                        rhs: field_access(ent_id.clone(), "name"),
+                    },
+                    CStmt::Assign {
+                        lhs: field_access(some_val, "f_is_dir"),
+                        rhs: field_access(ent_id, "is_dir"),
+                    },
+                ],
+                else_body: Vec::new(),
+            },
+            CStmt::Return(Some(res_id)),
+        ];
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: true,
+            name: fn_name.clone(),
+            params: vec![("handle".to_string(), CType::Int(IntKind::Int))],
+            ret: opt_ty.clone(),
+            locals: vec![
+                (
+                    "ent".to_string(),
+                    CType::Named("proto_rt_dir_entry".to_string()),
+                ),
+                ("res".to_string(), opt_ty),
+            ],
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    fn ensure_fs_dir_close_wrapper(&mut self, ret_ty: &MirType) -> String {
+        let fn_name = format!("proto_rt_wrap_fs_dclose_{}", self.type_mangle(ret_ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let res_ty = self.lower_type(ret_ty);
+        let str_ty = self.lower_type(&MirType::String);
+        let dir_sid = self
+            .mir
+            .structs
+            .iter()
+            .find(|s| s.pkg.as_deref() == Some("std_fs") && s.name == "Dir")
+            .map_or(proto_sema::StructId(0), |s| s.id);
+        let dir_ty = self.lower_type(&MirType::Struct(dir_sid));
+        let res_id = CExpr::Ident("res".to_string());
+        let rc_id = CExpr::Ident("rc".to_string());
+        let path_id = CExpr::Ident("err_path".to_string());
+        let body = vec![
+            CStmt::Assign {
+                lhs: rc_id.clone(),
+                rhs: CExpr::Call {
+                    callee: "proto_rt_fs_dir_close_raw".to_string(),
+                    args: vec![
+                        field_access(CExpr::Ident("d".to_string()), "f_handle"),
+                        CExpr::AddrOf(Box::new(path_id.clone())),
+                    ],
+                },
+            },
+            CStmt::If {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Eq,
+                    lhs: Box::new(rc_id.clone()),
+                    rhs: Box::new(CExpr::IntLit(0, IntKind::I32)),
+                },
+                then_body: vec![CStmt::Assign {
+                    lhs: field_access(res_id.clone(), "tag"),
+                    rhs: CExpr::IntLit(0, IntKind::U8),
+                }],
+                else_body: build_fs_err_stmts_owned(&res_id, &rc_id, &path_id),
+            },
+            CStmt::Return(Some(res_id)),
+        ];
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: true,
+            name: fn_name.clone(),
+            params: vec![("d".to_string(), dir_ty)],
+            ret: res_ty.clone(),
+            locals: vec![
+                ("err_path".to_string(), str_ty),
+                ("rc".to_string(), CType::CInt),
+                ("res".to_string(), res_ty),
+            ],
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
     fn ensure_proc_run_wrapper(&mut self, cmd_ty: &MirType, ret_ty: &MirType) -> String {
         let fn_name = format!("proto_rt_wrap_proc_run_{}", self.type_mangle(ret_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
@@ -956,6 +1417,7 @@ impl Emitter<'_> {
                 callee: "proto_rt_fmt_writer_stream".to_string(),
                 args: vec![
                     CExpr::IntLit(2, IntKind::Int),
+                    CExpr::IntLit(0, IntKind::Int),
                     field_access(buf_id, "data"),
                     CExpr::IntLit(1024, IntKind::U64),
                 ],
@@ -1210,20 +1672,25 @@ fn build_os_vars_wrapper_body(elem_ty: &CType) -> Vec<CStmt> {
 
 fn build_fs_err_stmts(res_id: &CExpr, rc_id: &CExpr, path_id: &CExpr) -> Vec<CStmt> {
     let err_path = CExpr::Ident("err_path".to_string());
+    let mut out = vec![CStmt::Expr(CExpr::Call {
+        callee: "proto_rt_str_try_clone_in".to_string(),
+        args: vec![
+            path_id.clone(),
+            CExpr::Ident("NULL".to_string()),
+            CExpr::AddrOf(Box::new(err_path.clone())),
+        ],
+    })];
+    out.extend(build_fs_err_stmts_owned(res_id, rc_id, &err_path));
+    out
+}
+
+fn build_fs_err_stmts_owned(res_id: &CExpr, rc_id: &CExpr, err_path: &CExpr) -> Vec<CStmt> {
     let err_val = field_access(
         field_access(field_access(res_id.clone(), "data"), "err"),
         "f_0",
     );
     let err_data = field_access(err_val.clone(), "data");
     vec![
-        CStmt::Expr(CExpr::Call {
-            callee: "proto_rt_str_try_clone_in".to_string(),
-            args: vec![
-                path_id.clone(),
-                CExpr::Ident("NULL".to_string()),
-                CExpr::AddrOf(Box::new(err_path.clone())),
-            ],
-        }),
         CStmt::Assign {
             lhs: field_access(res_id.clone(), "tag"),
             rhs: CExpr::IntLit(1, IntKind::U8),
@@ -1257,7 +1724,7 @@ fn build_fs_err_stmts(res_id: &CExpr, rc_id: &CExpr, path_id: &CExpr) -> Vec<CSt
                 }],
                 else_body: vec![CStmt::Assign {
                     lhs: field_access(field_access(err_data, "v_2"), "f_path"),
-                    rhs: err_path,
+                    rhs: err_path.clone(),
                 }],
             }],
         },

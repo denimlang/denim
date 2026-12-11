@@ -1,3 +1,5 @@
+use std.io
+
 pub enum Error {
     NotFound(path: string)
     PermissionDenied(path: string)
@@ -7,6 +9,24 @@ pub enum Error {
 pub struct DirEntry {
     pub name: string
     pub is_dir: bool
+}
+
+pub struct Dir {
+    handle: int
+}
+
+impl Dir {
+    fn start(own self) -> Dir {
+        return self
+    }
+
+    fn next(mut self) -> Option[DirEntry] {
+        return __rt_fs_dir_next(self.handle)
+    }
+
+    pub fn close(own self) -> Result[void, Error] {
+        return __rt_fs_dir_close(own self)
+    }
 }
 
 pub fn read(path: string) -> Result[string, Error] {
@@ -19,4 +39,20 @@ pub fn write(path: string, data: string) -> Result[void, Error] {
 
 pub fn list(path: string) -> Result[[..]DirEntry, Error] {
     return __rt_fs_list(path)
+}
+
+pub fn open(path: string) -> Result[io.Stream, Error] {
+    return __rt_fs_open(path)
+}
+
+pub fn create(path: string) -> Result[io.Stream, Error] {
+    return __rt_fs_create(path)
+}
+
+pub fn open_append(path: string) -> Result[io.Stream, Error] {
+    return __rt_fs_open_append(path)
+}
+
+pub fn dir(path: string) -> Result[Dir, Error] {
+    return __rt_fs_dir(path)
 }

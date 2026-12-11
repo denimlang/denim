@@ -1,0 +1,8 @@
+// reject: `main() -> Result[int, _]` checks exit code in 0..=255.
+// error-line: 7
+// error-contains: `main` breaks its promised return/exit rule: `result in 0..=255`
+enum E { Fail }
+fn main() -> Result[int, _] {
+    if false { return Err(E.Fail) }
+    return Ok(256)
+}

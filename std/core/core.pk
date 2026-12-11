@@ -24,6 +24,18 @@ impl Split {
         return Split{rest: self.rest[..], sep: self.sep[..], done: self.done}
     }
 
+    fn next_char(mut self) -> string {
+        assert(self.rest.len > 0)
+        b := []u8(self.rest[..])
+        mut step := 1
+        for step < b.len && (b[step] & 0xC0) == 0x80 {
+            step += 1
+        }
+        piece := self.rest[0..step]
+        self.rest = self.rest[step..self.rest.len]
+        return piece
+    }
+
     fn next(mut self) -> Option[string] {
         if self.done {
             return None
@@ -33,13 +45,7 @@ impl Split {
                 self.done = true
                 return None
             }
-            b := core_bytes(self.rest[..])
-            mut step := 1
-            for step < b.len && (b[step] & 0xC0) == 0x80 {
-                step += 1
-            }
-            piece := self.rest[0..step]
-            self.rest = self.rest[step..self.rest.len]
+            piece := self.next_char()
             if self.rest.len == 0 {
                 self.done = true
             }
@@ -47,7 +53,7 @@ impl Split {
         }
         switch self.rest[..].index_of(self.sep[..]) {
             case Some(i):
-                if i >= 0 && i + self.sep.len <= self.rest.len {
+                if self.sep.len <= self.rest.len && i <= self.rest.len - self.sep.len {
                     piece := self.rest[0..i]
                     self.rest = self.rest[i + self.sep.len..self.rest.len]
                     return Some(piece)
@@ -64,29 +70,83 @@ impl Split {
 
     pub fn list(self) -> [..]string {
         mut out := [..]string{}
-        mut cur := self.start()
-        for {
-            switch cur.next() {
-                case Some(item):
-                    out.push(item[..])
+        if self.done {
+            return out
+        }
+        s := self.rest[..]
+        if self.sep.len == 0 {
+            b := []u8(s)
+            mut pos := 0
+            for pos < b.len {
+                mut next := pos + 1
+                for next < b.len && (b[next] & 0xC0) == 0x80 {
+                    next += 1
+                }
+                out.push(s[pos..next])
+                pos = next
+            }
+            return out
+        }
+        sep := self.sep[..]
+        mut pos := 0
+        for pos < s.len {
+            switch s[pos..s.len].index_of(sep) {
+                case Some(i):
+                    rem := s.len - pos
+                    if sep.len <= rem && i <= rem - sep.len {
+                        out.push(s[pos..pos + i])
+                        step := i + sep.len
+                        next := pos + step
+                        pos = next
+                    } else {
+                        break
+                    }
                 case None:
                     break
             }
         }
+        out.push(s[pos..s.len])
         return out
     }
 
     pub fn try_list(self) -> Result[[..]string, AllocError] {
         mut out := [..]string{}
-        mut cur := self.start()
-        for {
-            switch cur.next() {
-                case Some(item):
-                    out.try_push(item[..])?
+        if self.done {
+            return Ok(out)
+        }
+        s := self.rest[..]
+        if self.sep.len == 0 {
+            b := []u8(s)
+            mut pos := 0
+            for pos < b.len {
+                mut next := pos + 1
+                for next < b.len && (b[next] & 0xC0) == 0x80 {
+                    next += 1
+                }
+                out.try_push(s[pos..next])?
+                pos = next
+            }
+            return Ok(out)
+        }
+        sep := self.sep[..]
+        mut pos := 0
+        for pos < s.len {
+            switch s[pos..s.len].index_of(sep) {
+                case Some(i):
+                    rem := s.len - pos
+                    if sep.len <= rem && i <= rem - sep.len {
+                        out.try_push(s[pos..pos + i])?
+                        step := i + sep.len
+                        next := pos + step
+                        pos = next
+                    } else {
+                        break
+                    }
                 case None:
                     break
             }
         }
+        out.try_push(s[pos..s.len])?
         return Ok(out)
     }
 }
@@ -100,12 +160,10 @@ impl Lines {
         return Lines{rest: self.rest[..]}
     }
 
-    fn next(mut self) -> Option[string] {
+    fn next_line(mut self) -> string {
+        assert(self.rest.len > 0)
         n := self.rest.len
-        if n == 0 {
-            return None
-        }
-        b := core_bytes(self.rest[..])
+        b := []u8(self.rest[..])
         mut i := 0
         for i < b.len && i < n && b[i] != 10 {
             i += 1
@@ -117,22 +175,37 @@ impl Lines {
             }
             line := self.rest[0..end]
             self.rest = self.rest[i + 1..n]
-            return Some(line)
+            return line
         }
         line := self.rest[..]
         self.rest = self.rest[n..n]
-        return Some(line)
+        return line
+    }
+
+    fn next(mut self) -> Option[string] {
+        if self.rest.len == 0 {
+            return None
+        }
+        return Some(self.next_line())
     }
 
     pub fn list(self) -> [..]string {
         mut out := [..]string{}
-        mut cur := self.start()
-        for {
-            switch cur.next() {
-                case Some(item):
-                    out.push(item[..])
-                case None:
-                    break
+        s := self.rest[..]
+        b := []u8(s)
+        mut pos := 0
+        for pos < b.len {
+            mut i := pos
+            for i < b.len && b[i] != 10 {
+                i += 1
+            }
+            if i < b.len {
+                end := if i > pos && b[i - 1] == 13 then i - 1 else i
+                out.push(s[pos..end])
+                pos = i + 1
+            } else {
+                out.push(s[pos..s.len])
+                break
             }
         }
         return out
@@ -140,13 +213,21 @@ impl Lines {
 
     pub fn try_list(self) -> Result[[..]string, AllocError] {
         mut out := [..]string{}
-        mut cur := self.start()
-        for {
-            switch cur.next() {
-                case Some(item):
-                    out.try_push(item[..])?
-                case None:
-                    break
+        s := self.rest[..]
+        b := []u8(s)
+        mut pos := 0
+        for pos < b.len {
+            mut i := pos
+            for i < b.len && b[i] != 10 {
+                i += 1
+            }
+            if i < b.len {
+                end := if i > pos && b[i - 1] == 13 then i - 1 else i
+                out.try_push(s[pos..end])?
+                pos = i + 1
+            } else {
+                out.try_push(s[pos..s.len])?
+                break
             }
         }
         return Ok(out)
@@ -176,16 +257,16 @@ impl string {
         return sb[sb.len - fb.len..sb.len] == fb
     }
 
-    pub fn index_of(self, sub: string) -> Option[int] {
+    pub fn index_of(self, sub: string) -> Option[int in 0..=self.len - sub.len] {
         if sub.len == 0 {
             return Some(0)
         }
         if sub.len > self.len {
             return None
         }
-        sb := core_bytes(self)
-        nb := core_bytes(sub)
-        limit := sb.len - nb.len
+        sb := []u8(self)
+        nb := []u8(sub)
+        limit := self.len - sub.len
         mut i := 0
         for i <= limit {
             if sb[i..i + nb.len] == nb {
@@ -205,8 +286,10 @@ impl string {
         }
         sb := core_bytes(self)
         nb := core_bytes(sub)
-        mut i := sb.len - nb.len
+        limit := sb.len - nb.len
+        mut i := limit
         for i >= 0 {
+            assert(i <= limit)
             if sb[i..i + nb.len] == nb {
                 return Some(i)
             }
@@ -257,7 +340,7 @@ impl string {
     pub fn split_once(self, sep: string) -> Option[SplitOnce] {
         switch self.index_of(sep) {
             case Some(i):
-                if i >= 0 && i + sep.len <= self.len {
+                if sep.len <= self.len && i <= self.len - sep.len {
                     return Some(SplitOnce{
                         before: self[0..i],
                         after: self[i + sep.len..self.len],
@@ -286,5 +369,257 @@ impl []u8 {
     pub fn utf8(self) -> Result[string, utf8.Error] {
         utf8.validate(self)?
         return Ok(__rt_bytes_to_str(self))
+    }
+}
+
+fn i64_abs_u64(x: i64) -> u64 {
+    if x >= i64(0) {
+        return u64(x)
+    }
+    return u64(-(x + i64(1))) + u64(1)
+}
+
+fn neg_u64_to_i64(mag: u64) -> Option[i64] {
+    if mag > u64(9223372036854775808) {
+        return None
+    }
+    if mag == u64(9223372036854775808) {
+        return Some(i64(-9223372036854775807) - i64(1))
+    }
+    return Some(-i64(mag))
+}
+
+impl int {
+    pub fn sat_add(self, rhs: int) -> int {
+        return __rt_int_sat_add(self, rhs)
+    }
+
+    pub fn sat_sub(self, rhs: int) -> int {
+        return __rt_int_sat_sub(self, rhs)
+    }
+
+    pub fn sat_mul(self, rhs: int) -> int {
+        return __rt_int_sat_mul(self, rhs)
+    }
+
+    pub fn checked_add(self, rhs: int) -> Option[int] {
+        return __rt_int_checked_add(self, rhs)
+    }
+
+    pub fn checked_sub(self, rhs: int) -> Option[int] {
+        return __rt_int_checked_sub(self, rhs)
+    }
+
+    pub fn checked_mul(self, rhs: int) -> Option[int] {
+        return __rt_int_checked_mul(self, rhs)
+    }
+}
+
+impl i64 {
+    pub fn checked_add(self, rhs: i64) -> Option[i64] {
+        max_v := i64(9223372036854775807)
+        if rhs >= i64(0) {
+            if self < i64(0) {
+                return Some(self + rhs)
+            }
+            if self > max_v - rhs {
+                return None
+            }
+            return Some(self + rhs)
+        }
+        if self >= i64(0) {
+            return Some(self + rhs)
+        }
+        mag := i64_abs_u64(self).checked_add(i64_abs_u64(rhs))?
+        return neg_u64_to_i64(mag)
+    }
+
+    pub fn sat_add(self, rhs: i64) -> i64 {
+        switch self.checked_add(rhs) {
+            case Some(v):
+                return v
+            case None:
+                if rhs >= i64(0) {
+                    return i64(9223372036854775807)
+                }
+                return i64(-9223372036854775807) - i64(1)
+        }
+    }
+
+    pub fn checked_sub(self, rhs: i64) -> Option[i64] {
+        if self >= i64(0) {
+            if rhs >= i64(0) {
+                return Some(self - rhs)
+            }
+            mag := u64(self).checked_add(i64_abs_u64(rhs))?
+            if mag > u64(9223372036854775807) {
+                return None
+            }
+            return Some(i64(mag))
+        }
+        if rhs <= i64(0) {
+            return Some(self - rhs)
+        }
+        mag := i64_abs_u64(self).checked_add(u64(rhs))?
+        return neg_u64_to_i64(mag)
+    }
+
+    pub fn sat_sub(self, rhs: i64) -> i64 {
+        switch self.checked_sub(rhs) {
+            case Some(v):
+                return v
+            case None:
+                if rhs < i64(0) {
+                    return i64(9223372036854775807)
+                }
+                return i64(-9223372036854775807) - i64(1)
+        }
+    }
+
+    pub fn checked_mul(self, rhs: i64) -> Option[i64] {
+        if self == i64(0) || rhs == i64(0) {
+            return Some(i64(0))
+        }
+        neg := (self < i64(0)) != (rhs < i64(0))
+        mag := i64_abs_u64(self).checked_mul(i64_abs_u64(rhs))?
+        if neg {
+            return neg_u64_to_i64(mag)
+        }
+        if mag > u64(9223372036854775807) {
+            return None
+        }
+        return Some(i64(mag))
+    }
+
+    pub fn sat_mul(self, rhs: i64) -> i64 {
+        switch self.checked_mul(rhs) {
+            case Some(v):
+                return v
+            case None:
+                if (self < i64(0)) == (rhs < i64(0)) {
+                    return i64(9223372036854775807)
+                }
+                return i64(-9223372036854775807) - i64(1)
+        }
+    }
+}
+
+impl u64 {
+    pub fn checked_add(self, rhs: u64) -> Option[u64] {
+        max_v := u64(18446744073709551615)
+        if rhs > max_v - self {
+            return None
+        }
+        return Some(self + rhs)
+    }
+
+    pub fn sat_add(self, rhs: u64) -> u64 {
+        return self.checked_add(rhs) or u64(18446744073709551615)
+    }
+
+    pub fn checked_sub(self, rhs: u64) -> Option[u64] {
+        if self < rhs {
+            return None
+        }
+        return Some(self - rhs)
+    }
+
+    pub fn sat_sub(self, rhs: u64) -> u64 {
+        return self.checked_sub(rhs) or u64(0)
+    }
+
+    pub fn checked_mul(self, rhs: u64) -> Option[u64] {
+        a_hi := w64(self) >> w64(32)
+        a_lo := w64(self) & w64(4294967295)
+        b_hi := w64(rhs) >> w64(32)
+        b_lo := w64(rhs) & w64(4294967295)
+        if a_hi != w64(0) && b_hi != w64(0) {
+            return None
+        }
+        cross := if a_hi != w64(0) then a_hi * b_lo else a_lo * b_hi
+        if cross > w64(4294967295) {
+            return None
+        }
+        lo := u64(a_lo * b_lo)
+        hi_shifted := u64(cross << w64(32))
+        return lo.checked_add(hi_shifted)
+    }
+
+    pub fn sat_mul(self, rhs: u64) -> u64 {
+        return self.checked_mul(rhs) or u64(18446744073709551615)
+    }
+}
+
+impl u32 {
+    pub fn checked_add(self, rhs: u32) -> Option[u32] {
+        max_v := u32(4294967295)
+        if rhs > max_v - self {
+            return None
+        }
+        return Some(self + rhs)
+    }
+
+    pub fn sat_add(self, rhs: u32) -> u32 {
+        return self.checked_add(rhs) or u32(4294967295)
+    }
+
+    pub fn checked_sub(self, rhs: u32) -> Option[u32] {
+        if self < rhs {
+            return None
+        }
+        return Some(self - rhs)
+    }
+
+    pub fn sat_sub(self, rhs: u32) -> u32 {
+        return self.checked_sub(rhs) or u32(0)
+    }
+
+    pub fn checked_mul(self, rhs: u32) -> Option[u32] {
+        prod := w64(self) * w64(rhs)
+        if prod > w64(4294967295) {
+            return None
+        }
+        return Some(u32(prod))
+    }
+
+    pub fn sat_mul(self, rhs: u32) -> u32 {
+        return self.checked_mul(rhs) or u32(4294967295)
+    }
+}
+
+impl u8 {
+    pub fn checked_add(self, rhs: u8) -> Option[u8] {
+        max_v := u8(255)
+        if rhs > max_v - self {
+            return None
+        }
+        return Some(self + rhs)
+    }
+
+    pub fn sat_add(self, rhs: u8) -> u8 {
+        return self.checked_add(rhs) or u8(255)
+    }
+
+    pub fn checked_sub(self, rhs: u8) -> Option[u8] {
+        if self < rhs {
+            return None
+        }
+        return Some(self - rhs)
+    }
+
+    pub fn sat_sub(self, rhs: u8) -> u8 {
+        return self.checked_sub(rhs) or u8(0)
+    }
+
+    pub fn checked_mul(self, rhs: u8) -> Option[u8] {
+        prod := w32(self) * w32(rhs)
+        if prod > w32(255) {
+            return None
+        }
+        return Some(u8(prod))
+    }
+
+    pub fn sat_mul(self, rhs: u8) -> u8 {
+        return self.checked_mul(rhs) or u8(255)
     }
 }

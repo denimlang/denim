@@ -177,7 +177,7 @@ pub(crate) fn normalize_display_path(path: &Path) -> String {
     }
 }
 
-fn lexical_normalize(path: &Path) -> PathBuf {
+pub(crate) fn lexical_normalize(path: &Path) -> PathBuf {
     let mut out: Vec<Component<'_>> = Vec::new();
     for comp in path.components() {
         match comp {

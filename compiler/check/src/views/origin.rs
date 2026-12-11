@@ -1248,7 +1248,13 @@ fn std_intrinsic_origin(
         StdIntrinsic::MemHeap
         | StdIntrinsic::AllocNone
         | StdIntrinsic::ListCap
-        | StdIntrinsic::OsExit => Origin::empty(),
+        | StdIntrinsic::OsExit
+        | StdIntrinsic::IntSatAdd
+        | StdIntrinsic::IntSatSub
+        | StdIntrinsic::IntSatMul
+        | StdIntrinsic::IntCheckedAdd
+        | StdIntrinsic::IntCheckedSub
+        | StdIntrinsic::IntCheckedMul => Origin::empty(),
         StdIntrinsic::OsArgs => Origin {
             sources: BTreeSet::new(),
             max_scope: 0,
@@ -1261,6 +1267,12 @@ fn std_intrinsic_origin(
         | StdIntrinsic::FsRead
         | StdIntrinsic::FsWrite
         | StdIntrinsic::FsList
+        | StdIntrinsic::FsOpen
+        | StdIntrinsic::FsCreate
+        | StdIntrinsic::FsOpenAppend
+        | StdIntrinsic::FsDir
+        | StdIntrinsic::FsDirNext
+        | StdIntrinsic::FsDirClose
         | StdIntrinsic::ProcRun => cur_alloc_origin(func, cur_arena, stmt_span),
         StdIntrinsic::SimDiskFs
         | StdIntrinsic::MemArenaAlloc
@@ -1294,6 +1306,7 @@ fn std_intrinsic_origin(
         | StdIntrinsic::StreamRead
         | StdIntrinsic::StreamClose
         | StdIntrinsic::OsVar
+        | StdIntrinsic::SimDiskNew
         | StdIntrinsic::SimDiskAdd
         | StdIntrinsic::MemArenaNew
         | StdIntrinsic::MemArenaReset

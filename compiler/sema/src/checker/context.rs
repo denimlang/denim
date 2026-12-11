@@ -40,6 +40,7 @@ pub(super) struct ParamSig {
     pub(super) rule: Option<HirRule>,
     pub(super) elem_rule: Option<HirRule>,
     pub(super) span: Span,
+    pub(super) name_span: Span,
 }
 
 impl ParamSig {
@@ -52,6 +53,7 @@ impl ParamSig {
             rule: None,
             elem_rule: None,
             span,
+            name_span: span,
         }
     }
 }
@@ -79,6 +81,7 @@ pub(super) struct OuterLocalInfo {
     pub(super) mutable: bool,
     pub(super) readonly_view: bool,
     pub(super) span: Span,
+    pub(super) name_span: Span,
     pub(super) origin: LocalOrigin,
     pub(super) rule: Option<HirRule>,
 }
@@ -110,6 +113,7 @@ pub(super) struct FnContext {
     pub(super) local_used: Vec<bool>,
     pub(super) local_written: Vec<bool>,
     pub(super) local_decl_spans: Vec<Span>,
+    pub(super) local_name_spans: Vec<Span>,
     pub(super) local_rules: Vec<Option<HirRule>>,
     pub(super) scopes: Vec<HashMap<String, LocalId>>,
     pub(super) loop_depth: usize,
@@ -147,6 +151,7 @@ impl FnContext {
             local_used: Vec::new(),
             local_written: Vec::new(),
             local_decl_spans: Vec::new(),
+            local_name_spans: Vec::new(),
             local_rules: Vec::new(),
             scopes: vec![HashMap::new()],
             loop_depth: 0,
@@ -177,6 +182,7 @@ impl FnContext {
                         mutable: loc.mutable,
                         readonly_view: self.readonly_view_locals.contains(&lid),
                         span: loc.span,
+                        name_span: self.local_name_spans[lid.0],
                         origin: self.local_origins[lid.0],
                         rule: if loc.mutable {
                             None
@@ -272,11 +278,25 @@ impl FnContext {
         self.local_used.push(is_discard);
         self.local_written.push(false);
         self.local_decl_spans.push(span);
+        self.local_name_spans.push(span);
         self.local_rules.push(None);
         if !is_discard && let Some(scope) = self.scopes.last_mut() {
             scope.insert(name, id);
         }
         id
+    }
+
+    pub(super) fn set_name_span(&mut self, id: LocalId, span: Span) {
+        if let Some(slot) = self.local_name_spans.get_mut(id.0) {
+            *slot = span;
+        }
+    }
+
+    pub(super) fn name_span(&self, id: LocalId) -> Span {
+        self.local_name_spans
+            .get(id.0)
+            .copied()
+            .unwrap_or_else(|| self.locals[id.0].span)
     }
 
     pub(super) fn capture_outer(&mut self, name: &str, use_span: Span) -> Option<LocalId> {
@@ -305,6 +325,7 @@ impl FnContext {
         self.local_used.push(true);
         self.local_written.push(false);
         self.local_decl_spans.push(info.span);
+        self.local_name_spans.push(info.name_span);
         self.local_rules.push(info.rule);
         let cap_idx = self.captures.len();
         self.captures.push(HirCapture {

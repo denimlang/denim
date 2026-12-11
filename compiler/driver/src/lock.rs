@@ -193,6 +193,7 @@ fn compute_full_lockfile(root_dir: &Path, short_mode: bool) -> Option<Lockfile> 
             oom_error,
             is_test_build: true,
             std_offsets: full_target.std_offsets.clone(),
+            std_sources: Vec::new(),
         },
     );
     Some(build_lockfile(&full_target, &checked.pkg_reports))

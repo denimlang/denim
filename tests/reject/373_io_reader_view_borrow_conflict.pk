@@ -1,0 +1,21 @@
+// reject: `read_line` returns a view into `Reader`'s buffer, so calling `read_line` again while the first view is still used is rejected.
+// error-line: 10
+// error-contains: borrowed
+
+use std.io
+
+fn main() -> Result[void, io.Error] {
+    mut r := io.reader(own io.stdin(), 64)
+    first := r.read_line()?
+    second := r.read_line()?
+    switch first {
+        case Some(a):
+            switch second {
+                case Some(b):
+                    assert(a.len == b.len)
+                case None:
+            }
+        case None:
+    }
+    return Ok()
+}

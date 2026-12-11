@@ -6,7 +6,7 @@ impl Builder {
     pub fn with_cap(cap: int) -> Builder {
         mut b := [..]u8{}
         if cap > 0 {
-            b.reserve(cap + 1)
+            b.reserve(cap.sat_add(1))
         }
         return Builder{buf: b}
     }
@@ -14,14 +14,15 @@ impl Builder {
     pub fn try_with_cap(cap: int) -> Result[Builder, AllocError] {
         mut b := [..]u8{}
         if cap > 0 {
-            b.try_reserve(cap + 1)?
+            need := cap.checked_add(1) or { return Err(AllocError.OutOfMemory) }
+            b.try_reserve(need)?
         }
         return Ok(Builder{buf: b})
     }
 
     pub fn reserve(mut self, cap: int) {
         if cap > 0 {
-            self.buf.reserve(cap + 1)
+            self.buf.reserve(cap.sat_add(1))
         } else if cap < 0 {
             self.buf.reserve(cap)
         }
@@ -29,7 +30,8 @@ impl Builder {
 
     pub fn try_reserve(mut self, cap: int) -> Result[void, AllocError] {
         if cap > 0 {
-            self.buf.try_reserve(cap + 1)?
+            need := cap.checked_add(1) or { return Err(AllocError.OutOfMemory) }
+            self.buf.try_reserve(need)?
         } else if cap < 0 {
             self.buf.try_reserve(cap)?
         }
@@ -40,16 +42,15 @@ impl Builder {
         if add <= 0 {
             return
         }
-        need := self.buf.len + add + 1
+        need := self.buf.len.sat_add(add).sat_add(1)
         cur_cap := __rt_list_cap(mut self.buf)
         if need > cur_cap {
-            mut next := if cur_cap == 0 then 32 else cur_cap
-            for next < need {
-                if next > 1073741823 {
-                    next = need
-                    break
-                }
-                next = next * 2
+            mut next := cur_cap.sat_mul(2)
+            if next < 32 {
+                next = 32
+            }
+            if next < need {
+                next = need
             }
             self.buf.reserve(next)
         }
@@ -59,16 +60,16 @@ impl Builder {
         if add <= 0 {
             return Ok()
         }
-        need := self.buf.len + add + 1
+        with_add := self.buf.len.checked_add(add) or { return Err(AllocError.OutOfMemory) }
+        need := with_add.checked_add(1) or { return Err(AllocError.OutOfMemory) }
         cur_cap := __rt_list_cap(mut self.buf)
         if need > cur_cap {
-            mut next := if cur_cap == 0 then 32 else cur_cap
-            for next < need {
-                if next > 1073741823 {
-                    next = need
-                    break
-                }
-                next = next * 2
+            mut next := cur_cap.sat_mul(2)
+            if next < 32 {
+                next = 32
+            }
+            if next < need {
+                next = need
             }
             self.buf.try_reserve(next)?
         }
@@ -146,20 +147,21 @@ pub fn replace(s: string, old: string, new_s: string) -> string {
         }
         return out.finish()
     }
-    mut rest := s[..]
-    for {
-        switch rest.index_of(old) {
+    mut pos := 0
+    for pos < s.len {
+        switch s[pos..s.len].index_of(old) {
             case Some(idx):
-                if idx >= 0 && idx + old.len <= rest.len {
-                    out.write(rest[0..idx])
+                rem := s.len - pos
+                if old.len <= rem && idx <= rem - old.len {
+                    out.write(s[pos..pos + idx])
                     out.write(new_s)
-                    rest = rest[idx + old.len..rest.len]
+                    pos += idx + old.len
                 } else {
-                    out.write(rest)
+                    out.write(s[pos..s.len])
                     break
                 }
             case None:
-                out.write(rest)
+                out.write(s[pos..s.len])
                 break
         }
     }
@@ -201,21 +203,20 @@ pub fn parse_int(s: string) -> Result[int, ParseError] {
     if i >= b.len {
         return Err(ParseError.Invalid(0))
     }
-    min_div_10 := i64(-922337203685477580)
-    limit_digit := if neg then i64(8) else i64(7)
-    mut acc := i64(0)
+    mut acc := 0
     for i < b.len {
         ch := b[i]
         if ch < 48 || ch > 57 {
             return Err(ParseError.Invalid(i))
         }
-        d := i64(ch - 48)
-        if acc < min_div_10 || (acc == min_div_10 && d > limit_digit) {
-            return Err(ParseError.Overflow)
+        d := int(ch - 48)
+        acc = acc.checked_mul(10) or { return Err(ParseError.Overflow) }
+        if neg {
+            acc = acc.checked_sub(d) or { return Err(ParseError.Overflow) }
+        } else {
+            acc = acc.checked_add(d) or { return Err(ParseError.Overflow) }
         }
-        acc = acc * 10 - d
         i += 1
     }
-    val := if neg then acc else -acc
-    return Ok(int(val))
+    return Ok(acc)
 }

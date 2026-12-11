@@ -14,8 +14,8 @@ pub use ir::{
 };
 pub use lower::{LowerOptions, lower, lower_with_options};
 pub use proto_sema::{
-    BinaryOp, CapKind, DistinctId, EnumId, FnId, GlobalId, IntKind, ParamMode, Span, StdIntrinsic,
-    TypeOwner, UnaryOp,
+    BinaryOp, CapKind, DistinctId, EnumId, FnId, FormatAlign, FormatRadix, FormatSpec, GlobalId,
+    IntKind, ParamMode, Span, StdIntrinsic, TypeOwner, UnaryOp,
 };
 
 #[cfg(test)]

@@ -63,12 +63,15 @@ fn main() {
         HirStmtKind::Expr(expr) => {
             assert_eq!(expr.ty, Type::Void);
             match &expr.kind {
-                HirExprKind::Print { parts } => {
+                HirExprKind::Print {
+                    parts,
+                    to_stderr: false,
+                } => {
                     assert_eq!(parts.len(), 2);
                     assert_eq!(parts[0], HirStringPart::Literal("sum is ".into()));
                     assert!(matches!(
                         &parts[1],
-                        HirStringPart::Expr(e) if e.ty == Type::Int(IntKind::Int)
+                        HirStringPart::Expr { expr: e, spec: None } if e.ty == Type::Int(IntKind::Int)
                     ));
                 }
                 other => panic!("expected Print, got {other:?}"),

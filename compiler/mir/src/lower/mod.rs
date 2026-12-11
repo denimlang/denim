@@ -34,6 +34,8 @@ pub struct LowerOptions {
     /// Emit linear back-edge termination checks on `for cond` / `for {}` loops.
     /// Enabled only under `[checks] unproved = "error"` so default builds never trap `for {}` loops.
     pub check_termination: bool,
+    /// Also emit termination checks on `std` loops (used when checking `std` itself under `unproved = "error"`).
+    pub check_std_termination: bool,
 }
 
 /// Lowers a type-checked `HirModule` into `MirModule` with default options.
@@ -86,6 +88,7 @@ pub fn lower_with_options(
                 &mut next_loan_id,
             );
             builder.check_termination = options.check_termination;
+            builder.check_std_termination = options.check_std_termination;
             let mut mf = builder.lower_fn(f);
             if test_fn_ids.contains(&f.id) {
                 mf.is_test = true;

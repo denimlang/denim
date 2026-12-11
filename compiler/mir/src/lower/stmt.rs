@@ -916,8 +916,8 @@ impl FnBuilder<'_, '_> {
         self.current_span = expr.span;
         self.current_line = self.line_index.line_of(expr.span.start);
         match &expr.kind {
-            HirExprKind::Print { parts } => {
-                self.lower_print_parts(parts, hir_fn);
+            HirExprKind::Print { parts, to_stderr } => {
+                self.lower_print_parts(parts, *to_stderr, hir_fn);
             }
             HirExprKind::BuilderWriteFmt {
                 receiver,

@@ -54,6 +54,9 @@ pub struct WorkspaceOptions {
     /// Optional `SourceMap` starting byte offsets for embedded `std.<pkg>` files so
     /// spans in `std` map to `std/<pkg>/<pkg>.pk` instead of colliding with offset 0.
     pub std_offsets: Vec<(StdPkg, usize)>,
+    /// Optional multi-file source overrides for `std.<pkg>` (used by `tidy` to check
+    /// every target's `_windows` / `_posix` / per-architecture files as one unit).
+    pub std_sources: Vec<(StdPkg, Vec<(usize, String)>)>,
 }
 
 /// Type-checks a multi-package workspace in dependency-first topological order.
@@ -73,7 +76,11 @@ pub fn check_workspace_with_options(
     for &(pkg, offset) in &options.std_offsets {
         checker.std_offsets.insert(pkg, offset);
     }
+    for (pkg, files) in &options.std_sources {
+        checker.std_sources.insert(*pkg, files.clone());
+    }
     let (module, pkg_reports) = checker.check_workspace_packages(packages, options);
+    checker.record_decl_self_defs();
     checker.errors.sort_by_key(|e| (e.span.start, e.span.end));
     checker.hints.sort_by_key(|e| (e.span.start, e.span.end));
     CheckResult {
@@ -81,6 +88,7 @@ pub fn check_workspace_with_options(
         errors: checker.errors,
         hints: checker.hints,
         pkg_reports,
+        definitions: checker.definitions,
     }
 }
 
@@ -373,7 +381,12 @@ impl<'a> Checker<'a> {
         if imports.contains_key(std_pkg.name()) {
             return;
         }
-        let exports = self.ensure_std_pkg_loaded(std_pkg, out_fns);
+        let mut exports = self.ensure_std_pkg_loaded(std_pkg, out_fns);
+        let alias_span = decl.path.last().map(|id| id.span);
+        exports.use_span = alias_span;
+        if let Some(sp) = alias_span {
+            self.record_def(sp, sp);
+        }
         imports.insert(std_pkg.name().to_string(), exports);
         records.push(UseRecord {
             file_idx,
@@ -407,7 +420,12 @@ impl<'a> Checker<'a> {
                 if imports.contains_key(dep_name) {
                     return;
                 }
-                if let Some(exports) = self.compiled_pkg_exports.get(canonical).cloned() {
+                if let Some(mut exports) = self.compiled_pkg_exports.get(canonical).cloned() {
+                    let alias_span = decl.path.last().map(|id| id.span);
+                    exports.use_span = alias_span;
+                    if let Some(sp) = alias_span {
+                        self.record_def(sp, sp);
+                    }
                     imports.insert(dep_name.clone(), exports);
                     records.push(UseRecord {
                         file_idx,
@@ -425,8 +443,13 @@ impl<'a> Checker<'a> {
                 }
                 if is_test_build
                     && pkg.is_root
-                    && let Some(exports) = self.compiled_pkg_exports.get(canonical).cloned()
+                    && let Some(mut exports) = self.compiled_pkg_exports.get(canonical).cloned()
                 {
+                    let alias_span = decl.path.last().map(|id| id.span);
+                    exports.use_span = alias_span;
+                    if let Some(sp) = alias_span {
+                        self.record_def(sp, sp);
+                    }
                     test_imports.insert(dep_name.clone(), exports);
                 }
                 records.push(UseRecord {

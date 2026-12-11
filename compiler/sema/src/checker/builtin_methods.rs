@@ -146,6 +146,41 @@ impl<'a> Checker<'a> {
         hir_error(span)
     }
 
+    pub(super) fn check_int_method_call(
+        &mut self,
+        hir_recv: HirExpr,
+        kind: IntKind,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if matches!(
+            method.name.as_str(),
+            "clone" | "try_clone" | "clone_in" | "try_clone_in"
+        ) {
+            return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
+        }
+        self.ensure_core_loaded();
+        let owner = TypeOwner::BuiltinInt(kind);
+        if self.method_map.contains_key(&(owner, method.name.clone())) {
+            let recv_span = hir_recv.span;
+            return self.check_owner_method_call(
+                owner,
+                kind.name(),
+                hir_recv,
+                recv_span,
+                method,
+                args,
+                span,
+                ctx,
+            );
+        }
+        self.mark_call_args_used(args, ctx);
+        self.report_missing_method(&hir_recv, hir_recv.span, method, args);
+        hir_error(span)
+    }
+
     pub(super) fn check_bytes_method_call(
         &mut self,
         hir_recv: HirExpr,
@@ -879,6 +914,7 @@ impl<'a> Checker<'a> {
                     rule: None,
                     elem_rule: None,
                     span: method.span,
+                    name_span: method.span,
                 }];
                 let hir_args = self.check_call_args("store", &params, args, span, ctx);
                 HirExpr {
@@ -911,6 +947,7 @@ impl<'a> Checker<'a> {
                     rule: None,
                     elem_rule: None,
                     span: method.span,
+                    name_span: method.span,
                 }];
                 let hir_args = self.check_call_args("add", &params, args, span, ctx);
                 HirExpr {
@@ -977,6 +1014,7 @@ impl<'a> Checker<'a> {
                     rule: None,
                     elem_rule: None,
                     span: method.span,
+                    name_span: method.span,
                 }];
                 let hir_args = self.check_call_args("set", &params, args, span, ctx);
                 HirExpr {
@@ -998,6 +1036,7 @@ impl<'a> Checker<'a> {
                     rule: None,
                     elem_rule: None,
                     span: method.span,
+                    name_span: method.span,
                 }];
                 let hir_args = self.check_call_args("replace", &params, args, span, ctx);
                 HirExpr {

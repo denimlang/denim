@@ -1713,6 +1713,7 @@ fn row_28_non_value_stmts_are_noops() {
         },
         MirStmt::Print {
             parts: Vec::new(),
+            to_stderr: false,
             span: Span::new(0, 0),
             line: 0,
         },

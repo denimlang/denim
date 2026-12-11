@@ -169,7 +169,15 @@ pub(crate) fn cmd_update(args: &[String]) -> ExitCode {
         );
         return ExitCode::from(1);
     }
-    let outcome = match run_check_pipeline(&target, false, lock::LockMode::Skip, false, true) {
+    let mut stages = crate::verbose::StageLog::disabled();
+    let outcome = match run_check_pipeline(
+        &target,
+        false,
+        lock::LockMode::Skip,
+        false,
+        true,
+        &mut stages,
+    ) {
         Ok(o) => o,
         Err(err) => {
             eprint!("{}", err.render_text());

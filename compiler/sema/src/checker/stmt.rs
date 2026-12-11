@@ -187,6 +187,7 @@ impl<'a> Checker<'a> {
             name.span,
             LocalOrigin::LocalDecl,
         );
+        self.record_def(name.span, name.span);
         ctx.locals[local.0].elem_rule = inferred_elem_rule;
         if mutable {
             ctx.set_decl_span(local, Span::new(stmt_span.start, name.span.end));

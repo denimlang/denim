@@ -1880,3 +1880,254 @@ fn main() -> Result[void, _] {
     assert_eq!(String::from_utf8_lossy(&run_ok.stdout).trim(), "1:x=42");
     assert_eq!(String::from_utf8_lossy(&san_ok.stdout).trim(), "1:x=42");
 }
+
+const STD_NON_ALLOC_PACKAGE_SRC: &str = r#"
+use std.mem
+use std.path
+use std.strings
+use std.utf8
+
+enum CheckFail {
+    Mismatch
+}
+
+fn check_strings_non_alloc() -> Result[void, CheckFail] {
+    with Alloc = mem.none {
+        s := "  alpha,beta,alpha  "
+        if s.is_empty() || !"".is_empty() {
+            return Err(CheckFail.Mismatch)
+        }
+        trimmed := s.trim()
+        if trimmed != "alpha,beta,alpha" || !trimmed.starts_with("alpha") || !trimmed.ends_with("alpha") {
+            return Err(CheckFail.Mismatch)
+        }
+        if !trimmed.contains("beta") || trimmed.trim_prefix("alpha,") != "beta,alpha" || trimmed.trim_suffix(",alpha") != "alpha,beta" {
+            return Err(CheckFail.Mismatch)
+        }
+
+        switch trimmed.index_of("beta") {
+        case Some(idx):
+            if idx != 6 || trimmed.len < 4 || idx > trimmed.len - 4 {
+                return Err(CheckFail.Mismatch)
+            }
+            if trimmed[idx..idx + 4] != "beta" {
+                return Err(CheckFail.Mismatch)
+            }
+        case None:
+            return Err(CheckFail.Mismatch)
+        }
+
+        switch trimmed.last_index_of("alpha") {
+        case Some(idx):
+            if idx != 11 {
+                return Err(CheckFail.Mismatch)
+            }
+        case None:
+            return Err(CheckFail.Mismatch)
+        }
+
+        switch trimmed.split_once(",") {
+        case Some(pair):
+            if pair.before != "alpha" || pair.after != "beta,alpha" {
+                return Err(CheckFail.Mismatch)
+            }
+        case None:
+            return Err(CheckFail.Mismatch)
+        }
+
+        mut split_count := 0
+        mut split_bytes := 0
+        for part in trimmed.split(",") {
+            split_count = split_count.sat_add(1)
+            split_bytes = split_bytes.sat_add(part.len)
+        }
+        if split_count != 3 || split_bytes != 14 {
+            return Err(CheckFail.Mismatch)
+        }
+
+        mut line_count := 0
+        for line in "one\ntwo\r\nthree\n".lines() {
+            if line_count == 0 && line != "one" {
+                return Err(CheckFail.Mismatch)
+            }
+            if line_count == 1 && line != "two" {
+                return Err(CheckFail.Mismatch)
+            }
+            if line_count == 2 && line != "three" {
+                return Err(CheckFail.Mismatch)
+            }
+            line_count = line_count.sat_add(1)
+        }
+        if line_count != 3 {
+            return Err(CheckFail.Mismatch)
+        }
+
+        switch strings.parse_int("-12345") {
+        case Ok(v):
+            if v != -12345 {
+                return Err(CheckFail.Mismatch)
+            }
+        case Err(_):
+            return Err(CheckFail.Mismatch)
+        }
+        switch strings.parse_int("not_a_number") {
+        case Ok(_):
+            return Err(CheckFail.Mismatch)
+        case Err(_):
+        }
+
+        mut empty_b := strings.Builder{}
+        if empty_b.len() != 0 || !empty_b.is_empty() || empty_b.str() != "" {
+            return Err(CheckFail.Mismatch)
+        }
+        empty_b.clear()
+        done := empty_b.finish()
+        if done != "" {
+            return Err(CheckFail.Mismatch)
+        }
+        return Ok()
+    }
+}
+
+fn check_path_non_alloc() -> Result[void, CheckFail] {
+    with Alloc = mem.none {
+        p := path.of("/usr/local/bin/archive.tar.gz")
+        if p.str() != "/usr/local/bin/archive.tar.gz" || p.name() != "archive.tar.gz" {
+            return Err(CheckFail.Mismatch)
+        }
+        if p.stem() != "archive.tar" || p.ext() != "gz" || p.parent().str() != "/usr/local/bin" {
+            return Err(CheckFail.Mismatch)
+        }
+
+        mut parts_count := 0
+        mut last_ok := false
+        for part in p.parts() {
+            if parts_count == 3 {
+                last_ok = part == "archive.tar.gz"
+            }
+            parts_count = parts_count.sat_add(1)
+        }
+        if parts_count != 4 || !last_ok {
+            return Err(CheckFail.Mismatch)
+        }
+
+        dot := path.of(".gitignore")
+        if dot.stem() != ".gitignore" || dot.ext() != "" {
+            return Err(CheckFail.Mismatch)
+        }
+        return Ok()
+    }
+}
+
+fn check_utf8_non_alloc() -> Result[void, CheckFail] {
+    with Alloc = mem.none {
+        good := []u8("hi café 😀")
+        switch utf8.validate(good) {
+        case Ok():
+        case Err(_):
+            return Err(CheckFail.Mismatch)
+        }
+
+        switch good.utf8() {
+        case Ok(s):
+            if s != "hi café 😀" {
+                return Err(CheckFail.Mismatch)
+            }
+        case Err(_):
+            return Err(CheckFail.Mismatch)
+        }
+        if good.raw_str() != "hi café 😀" {
+            return Err(CheckFail.Mismatch)
+        }
+
+        switch utf8.decode(good) {
+        case Ok(Some(d)):
+            if d.code != u32(104) || d.len != 1 {
+                return Err(CheckFail.Mismatch)
+            }
+        case Ok(None):
+            return Err(CheckFail.Mismatch)
+        case Err(_):
+            return Err(CheckFail.Mismatch)
+        }
+
+        mut count := 0
+        mut last_cp := u32(0)
+        for cp in utf8.runes(good) {
+            count = count.sat_add(1)
+            last_cp = cp
+        }
+        if count != 9 || last_cp != u32(0x1f600) {
+            return Err(CheckFail.Mismatch)
+        }
+
+        bad_arr := [u8(0x61), u8(0xff), u8(0x62)]
+        bad := bad_arr[..]
+        switch utf8.validate(bad) {
+        case Ok():
+            return Err(CheckFail.Mismatch)
+        case Err(e):
+            if e.offset() != 1 {
+                return Err(CheckFail.Mismatch)
+            }
+        }
+        return Ok()
+    }
+}
+
+test "non-allocating strings, path, and utf8 under Alloc = mem.none" {
+    check_strings_non_alloc()?
+    check_path_non_alloc()?
+    check_utf8_non_alloc()?
+}
+
+fn main() -> Result[u8, CheckFail] {
+    check_strings_non_alloc()?
+    check_path_non_alloc()?
+    check_utf8_non_alloc()?
+    print("non-alloc-ok")
+    return Ok(u8(0))
+}
+"#;
+
+#[test]
+fn std_non_allocating_strings_path_utf8_in_alloc_none_package() {
+    let dir = TempDir::new("std_non_alloc_pkg");
+    let pkg = dir.0.join("non_alloc_check");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"non_alloc_check\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(pkg.join("src/main.pk"), STD_NON_ALLOC_PACKAGE_SRC).expect("write src/main.pk");
+
+    let test_out = crate::common::proto_cmd()
+        .args(["test", pkg.to_str().unwrap()])
+        .output()
+        .expect("proto test");
+    assert!(
+        test_out.status.success(),
+        "proto test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&test_out.stdout),
+        String::from_utf8_lossy(&test_out.stderr)
+    );
+
+    let (_, run, san_run) =
+        crate::common::build_emit_and_run_san(&pkg.join("src/main.pk"), &dir.0, "std_non_alloc");
+    assert!(
+        run.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "non-alloc-ok");
+    assert!(
+        san_run.status.success(),
+        "san run failed:\n{}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&san_run.stdout).trim(),
+        "non-alloc-ok"
+    );
+}

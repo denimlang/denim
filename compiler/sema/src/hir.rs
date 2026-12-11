@@ -597,9 +597,10 @@ pub enum HirExprKind {
         expr: Box<HirExpr>,
         fallback: Box<HirOrFallback>,
     },
-    /// Built-in `print("...")` statement expression.
+    /// Built-in `print("...")` or `eprint("...")` statement expression.
     Print {
         parts: Vec<HirStringPart>,
+        to_stderr: bool,
     },
     /// Allocation-free formatted write into `io.Stream`.
     StreamWriteFmt {
@@ -629,7 +630,10 @@ pub enum HirExprKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HirStringPart {
     Literal(String),
-    Expr(HirExpr),
+    Expr {
+        expr: HirExpr,
+        spec: Option<proto_syntax::ast::FormatSpec>,
+    },
     /// Debug interpolation `{expr=}`: prints `<text> = <value>`.
     DebugExpr {
         text: String,
