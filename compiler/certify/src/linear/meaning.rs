@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use denim_mir::{
-    CheckFact, MirConstInit, MirFn, MirModule, MirStmt, MirType, Operand, Place, PlaceBase, Rvalue,
-    Terminator,
+    CheckFact, IndexContainer, MirConstInit, MirFn, MirModule, MirStmt, MirType, Operand, Place,
+    PlaceBase, Rvalue, Terminator,
 };
 use denim_sema::{BinaryOp, IntKind, UnaryOp};
 
@@ -169,6 +169,7 @@ pub fn step_stmt(
         }
         MirStmt::ListReserve { .. }
         | MirStmt::Swap { .. }
+        | MirStmt::Sort { .. }
         | MirStmt::AtomicStore { .. }
         | MirStmt::LockSet { .. }
         | MirStmt::LoanStart { .. }
@@ -424,6 +425,16 @@ fn step_assign(bank: &mut FactBank, place: &Place, rvalue: &Rvalue, mir: &MirMod
             mir,
         ),
         Rvalue::Len { place: src, .. } => step_len(bank, dst_path.as_ref(), &place.ty, src, mir),
+        Rvalue::LowerBound {
+            place: src,
+            container,
+            ..
+        } => step_lower_bound(bank, dst_path.as_ref(), &place.ty, src, *container, mir),
+        Rvalue::BinarySearch {
+            place: src,
+            container,
+            ..
+        } => step_binary_search(bank, dst_path.as_ref(), &place.ty, src, *container, mir),
         Rvalue::ReadTag(src) => step_read_tag(bank, dst_path.as_ref(), &place.ty, src, mir),
         Rvalue::ReadPayload {
             place: src,
@@ -478,7 +489,8 @@ fn step_assign(bank: &mut FactBank, place: &Place, rvalue: &Rvalue, mir: &MirMod
         | Rvalue::EnumLit { .. } => {
             step_tagged_rvalue(bank, dst_path.as_ref(), &place.ty, rvalue, mir);
         }
-        Rvalue::ListPop { place: src, .. } | Rvalue::Replace { place: src, .. }
+        Rvalue::ListPop { place: src, .. }
+        | Rvalue::Replace { place: src, .. }
         | Rvalue::ListTryPush { place: src, .. }
         | Rvalue::ListTryInsert { place: src, .. } => {
             if let Some(sp) = PlacePath::from_place(src) {
@@ -1136,6 +1148,72 @@ fn step_len(
         let p = bank.current_var(&BaseVar::place_val(dst.clone()));
         if let Some(eq) = Affine::var(p).eq_ineq(&len_aff) {
             bank.add_eq(eq);
+        }
+    }
+}
+
+fn seq_len_affine(bank: &FactBank, src: &Place, container: IndexContainer) -> Option<Affine> {
+    match container {
+        IndexContainer::FixedArray(n) => i128::try_from(n).ok().map(Affine::constant),
+        IndexContainer::View | IndexContainer::List | IndexContainer::String => {
+            PlacePath::from_place(src)
+                .map(|p| Affine::var(bank.current_var(&BaseVar::place_len(p))))
+        }
+    }
+}
+
+fn step_lower_bound(
+    bank: &mut FactBank,
+    dst: Option<&PlacePath>,
+    dst_ty: &MirType,
+    src: &Place,
+    container: IndexContainer,
+    mir: &MirModule,
+) {
+    let src_len = seq_len_affine(bank, src, container);
+    reset_dst(bank, dst, dst_ty, mir);
+    if let Some(dst) = dst {
+        let d = bank.current_var(&BaseVar::place_val(dst.clone()));
+        if let Some(ge) = Ineq::var_ge(d.clone(), 0) {
+            bank.add_ineq(ge);
+        }
+        if let Some(len_aff) = src_len
+            && let Some(le) = Affine::var(d).le(&len_aff)
+        {
+            bank.add_ineq(le);
+        }
+    }
+}
+
+fn step_binary_search(
+    bank: &mut FactBank,
+    dst: Option<&PlacePath>,
+    dst_ty: &MirType,
+    src: &Place,
+    container: IndexContainer,
+    mir: &MirModule,
+) {
+    let src_len = seq_len_affine(bank, src, container);
+    reset_dst(bank, dst, dst_ty, mir);
+    if let Some(dst) = dst {
+        let tag_v = bank.current_var(&BaseVar::place_tag(dst.clone()));
+        let Some(guard) = Ineq::var_ge(tag_v, 1) else {
+            return;
+        };
+        let pay_v = bank.current_var(&BaseVar::Payload {
+            path: dst.clone(),
+            tag: 1,
+            field_idx: 0,
+            subfields: Vec::new(),
+            leaf: VarLeaf::Value,
+        });
+        if let Some(ge) = Ineq::var_ge(pay_v.clone(), 0) {
+            bank.add_guarded(vec![guard.clone()], ge, false);
+        }
+        if let Some(len_aff) = src_len
+            && let Some(lt) = Affine::var(pay_v).lt(&len_aff)
+        {
+            bank.add_guarded(vec![guard], lt, false);
         }
     }
 }

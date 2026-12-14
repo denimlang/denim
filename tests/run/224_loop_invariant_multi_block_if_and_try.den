@@ -5,7 +5,7 @@ enum E { Stop }
 
 fn next_step(flag: bool) -> Result[int in 0..=1, E] {
     if flag {
-        return Err(E.Stop)
+        return Err(.Stop)
     }
     return 1
 }
@@ -18,7 +18,7 @@ fn scan(xs: []u8) -> Result[int >= 0, E] {
         assert(code >= first)
         assert(first >= 0)
         if code > 10000 || first > 10000 {
-            return Err(E.Stop)
+            return Err(.Stop)
         }
         step := next_step(xs[i] == 0)?
         if xs[i] > 10 {

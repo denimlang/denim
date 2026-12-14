@@ -16,7 +16,7 @@ impl Builder {
     pub fn try_with_cap(cap: int) -> Result[Builder, AllocError] {
         mut b := list()
         if cap > 0 {
-            need := math.checked_add(cap, 1) or { return Err(AllocError.OutOfMemory) }
+            need := math.checked_add(cap, 1) or { return Err(.OutOfMemory) }
             b.try_reserve(need)?
         }
         return Builder{buf: b}
@@ -32,7 +32,7 @@ impl Builder {
 
     pub fn try_reserve(mut self, cap: int) -> Result[void, AllocError] {
         if cap > 0 {
-            need := math.checked_add(cap, 1) or { return Err(AllocError.OutOfMemory) }
+            need := math.checked_add(cap, 1) or { return Err(.OutOfMemory) }
             self.buf.try_reserve(need)?
         } else if cap < 0 {
             self.buf.try_reserve(cap)?
@@ -62,8 +62,8 @@ impl Builder {
         if add <= 0 {
             return
         }
-        with_add := math.checked_add(self.buf.len, add) or { return Err(AllocError.OutOfMemory) }
-        need := math.checked_add(with_add, 1) or { return Err(AllocError.OutOfMemory) }
+        with_add := math.checked_add(self.buf.len, add) or { return Err(.OutOfMemory) }
+        need := math.checked_add(with_add, 1) or { return Err(.OutOfMemory) }
         cur_cap := __rt_list_cap(mut self.buf)
         if need > cur_cap {
             mut next := math.sat_mul(cur_cap, 2)
@@ -192,7 +192,7 @@ pub enum ParseError {
 pub fn parse_int(s: string) -> Result[int, ParseError] {
     b := []u8(s)
     if b.len == 0 {
-        return Err(ParseError.Empty)
+        return Err(.Empty)
     }
     mut neg := false
     mut i := 0
@@ -203,20 +203,20 @@ pub fn parse_int(s: string) -> Result[int, ParseError] {
         i = 1
     }
     if i >= b.len {
-        return Err(ParseError.Invalid(0))
+        return Err(.Invalid(0))
     }
     mut acc := 0
     for i < b.len {
         ch := b[i]
         if ch < 48 || ch > 57 {
-            return Err(ParseError.Invalid(i))
+            return Err(.Invalid(i))
         }
         d := int(ch - 48)
-        acc = math.checked_mul(acc, 10) or { return Err(ParseError.Overflow) }
+        acc = math.checked_mul(acc, 10) or { return Err(.Overflow) }
         if neg {
-            acc = math.checked_sub(acc, d) or { return Err(ParseError.Overflow) }
+            acc = math.checked_sub(acc, d) or { return Err(.Overflow) }
         } else {
-            acc = math.checked_add(acc, d) or { return Err(ParseError.Overflow) }
+            acc = math.checked_add(acc, d) or { return Err(.Overflow) }
         }
         i += 1
     }

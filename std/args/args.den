@@ -21,14 +21,14 @@ pub enum Error {
 impl Error {
     pub fn format(self, mut w: fmt.Writer) {
         switch self {
-            case Error.Missing(flag):
+            case .Missing(flag):
                 if flag.len == 0 {
                     w.write("missing value")
                 } else {
                     w.write("missing value for ")
                     w.write(flag)
                 }
-            case Error.Unexpected(text):
+            case .Unexpected(text):
                 w.write("unexpected value: ")
                 w.write(text)
         }
@@ -70,7 +70,7 @@ impl Args {
     pub fn next(mut self) -> Result[Option[Arg], Error] {
         if self.pending != None {
             self.pending = None
-            return Err(Error.Unexpected(self.pending_item))
+            return Err(.Unexpected(self.pending_item))
         }
         if !self.literal && self.i < self.items.len && self.items[self.i] == "--" {
             self.literal = true
@@ -85,20 +85,20 @@ impl Args {
         item := self.items[idx]
         if self.literal {
             self.last_flag = ""
-            return Arg.Word(item)
+            return .Word(item)
         }
         if item.len > 1 && item.starts_with("-") {
             if pair := item.split_once("=") {
                 self.last_flag = pair.before
                 self.pending = pair.after
                 self.pending_item = item
-                return Arg.Flag(pair.before)
+                return .Flag(pair.before)
             }
             self.last_flag = item
-            return Arg.Flag(item)
+            return .Flag(item)
         }
         self.last_flag = ""
-        return Arg.Word(item)
+        return .Word(item)
     }
 
     pub fn value(mut self) -> Result[string, Error] {
@@ -120,7 +120,7 @@ impl Args {
             self.i = idx + 1
             return self.items[idx]
         }
-        return Err(Error.Missing(self.last_flag))
+        return Err(.Missing(self.last_flag))
     }
 
     pub fn word(mut self) -> Option[string] {

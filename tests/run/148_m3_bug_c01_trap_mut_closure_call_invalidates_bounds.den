@@ -6,7 +6,7 @@ fn apply(cb: mut fn()) {
 
 fn main() {
     mut x := 0
-    apply(mut () => {
+    apply(() => {
         x = 99999
     })
     a := [10, 20, 30]

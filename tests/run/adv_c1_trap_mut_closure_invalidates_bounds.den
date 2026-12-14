@@ -5,7 +5,7 @@ fn test_fn(some_fn: mut fn()) {
 }
 fn main() {
     mut x := 0
-    test_fn(mut () => {
+    test_fn(() => {
         x = 9999
     })
     a := [100, 5, 21]

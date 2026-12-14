@@ -5,7 +5,7 @@ enum Piece {
 }
 
 fn make_piece(buf: []u8) -> Piece {
-    return Piece.Bytes(buf[1..3])
+    return .Bytes(buf[1..3])
 }
 
 fn main() {
@@ -14,10 +14,10 @@ fn main() {
     mut a := 0
     mut b := 0
     switch p {
-        case Piece.Bytes(d):
+        case .Bytes(d):
             a = int(d[0])
             b = int(d[1])
-        case Piece.Empty:
+        case .Empty:
     }
     print("{a}:{b}")
 }

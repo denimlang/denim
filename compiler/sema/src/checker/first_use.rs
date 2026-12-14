@@ -100,6 +100,33 @@ pub(super) fn is_undecided_or_literal_expr(expr: &Expr, ctx: &FnContext) -> bool
     }
 }
 
+pub(super) fn is_list_zero_candidate_expr(expr: &Expr, ctx: &FnContext) -> bool {
+    let e = strip_parens(expr);
+    let inner = match &e.kind {
+        ExprKind::Own(x) => strip_parens(x),
+        _ => e,
+    };
+    if let ExprKind::Ident(id) = &inner.kind
+        && let Some(lid) = ctx.lookup(&id.name)
+    {
+        return ctx
+            .redundant_decl_candidates
+            .get(&lid)
+            .is_some_and(|c| matches!(c.kind, RedundantDeclKind::ListZero));
+    }
+    false
+}
+
+pub(super) fn expr_mentions_ident(expr: &Expr, name: &str) -> bool {
+    let mut found = false;
+    crate::hir_walk::walk_ast_expr_idents(expr, &mut |id, _| {
+        if id == name {
+            found = true;
+        }
+    });
+    found
+}
+
 pub(super) fn unruled_base(ty: &Type) -> Type {
     match ty.peel_alias() {
         Type::Option(inner) => Type::Option(Box::new(unruled_base(inner))),
@@ -243,6 +270,7 @@ impl<'a> Checker<'a> {
                     return None;
                 };
                 if matches!(el.as_ref(), Type::Alias { .. })
+                    || unruled_base(hir_ty) != *hir_ty
                     || self.collection_type_elem_rule(hir_ty).is_some()
                 {
                     return None;
@@ -347,12 +375,12 @@ impl<'a> Checker<'a> {
             ctx.redundant_decl_candidates.values().collect();
         cands.sort_by_key(|c| c.init_span.start);
         for cand in cands {
-            let should_emit = match (cand.kind, cand.matched) {
-                (_, Some(true)) => true,
-                (RedundantDeclKind::IntLitConv(IntKind::Int), None) => true,
-                (RedundantDeclKind::FloatLitConv(FloatKind::F64), None) => true,
-                _ => false,
-            };
+            let should_emit = matches!(
+                (cand.kind, cand.matched),
+                (_, Some(true))
+                    | (RedundantDeclKind::IntLitConv(IntKind::Int), None)
+                    | (RedundantDeclKind::FloatLitConv(FloatKind::F64), None)
+            );
             if !should_emit {
                 continue;
             }
@@ -390,13 +418,12 @@ impl<'a> Checker<'a> {
                     }
                 }
             };
-            self.hints.push(
-                SemaError::hint(msg, cand.init_span).with_safe_fix(
+            self.hints
+                .push(SemaError::hint(msg, cand.init_span).with_safe_fix(
                     cand.init_span,
                     cand.replacement.clone(),
                     cand.label.clone(),
-                ),
-            );
+                ));
         }
     }
 

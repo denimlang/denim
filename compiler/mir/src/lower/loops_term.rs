@@ -726,7 +726,13 @@ impl FnBuilder<'_, '_> {
                     | HirMethod::ListTruncate
                     | HirMethod::ListReserve
                     | HirMethod::ListTryReserve
-                    | HirMethod::ListSwap => true,
+                    | HirMethod::ListSwap
+                    | HirMethod::Sort
+                    | HirMethod::SortBy
+                    | HirMethod::TrySort
+                    | HirMethod::TrySortBy
+                    | HirMethod::SortUnstable
+                    | HirMethod::SortUnstableBy => true,
                     _ => false,
                 };
                 if recv_mut {

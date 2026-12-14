@@ -8,18 +8,18 @@ enum Color {
 
 fn code(c: Color) -> int {
     return switch c {
-        case Color.Red: 1
-        case Color.Green: 2
-        case Color.Blue: 3
+        case .Red: 1
+        case .Green: 2
+        case .Blue: 3
         default: 9
     }
 }
 
 fn main() {
-    r := code(Color.Red)
-    g := code(Color.Green)
-    b := code(Color.Blue)
-    y := code(Color.Yellow)
-    eq := Color.Blue == Color.Blue
+    r := code(.Red)
+    g := code(.Green)
+    b := code(.Blue)
+    y := code(.Yellow)
+    eq := Color.Blue == .Blue
     print("r={r} g={g} b={b} other={y} eq={eq}")
 }

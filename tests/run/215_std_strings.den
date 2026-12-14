@@ -85,35 +85,35 @@ fn check_parse_int_alloc_free() {
         }
         mut empty_ok := false
         switch strings.parse_int("") {
-            case Err(strings.ParseError.Empty): empty_ok = true
+            case Err(.Empty): empty_ok = true
             default: panic("expected Empty")
         }
         assert(empty_ok)
         switch strings.parse_int("+") {
-            case Err(strings.ParseError.Invalid(off)): assert(off == 0)
+            case Err(.Invalid(off)): assert(off == 0)
             default: panic("expected Invalid for +")
         }
         switch strings.parse_int("-") {
-            case Err(strings.ParseError.Invalid(off)): assert(off == 0)
+            case Err(.Invalid(off)): assert(off == 0)
             default: panic("expected Invalid for -")
         }
         switch strings.parse_int("12x4") {
-            case Err(strings.ParseError.Invalid(off)): assert(off == 2)
+            case Err(.Invalid(off)): assert(off == 2)
             default: panic("expected Invalid at 2")
         }
         switch strings.parse_int(" 42") {
-            case Err(strings.ParseError.Invalid(off)): assert(off == 0)
+            case Err(.Invalid(off)): assert(off == 0)
             default: panic("expected Invalid at 0")
         }
         mut ov1 := false
         switch strings.parse_int("9223372036854775808") {
-            case Err(strings.ParseError.Overflow): ov1 = true
+            case Err(.Overflow): ov1 = true
             default: panic("expected Overflow max+1")
         }
         assert(ov1)
         mut ov2 := false
         switch strings.parse_int("-9223372036854775809") {
-            case Err(strings.ParseError.Overflow): ov2 = true
+            case Err(.Overflow): ov2 = true
             default: panic("expected Overflow min-1")
         }
         assert(ov2)

@@ -24,9 +24,9 @@ fn main() {
     oy := Some(y)
     print("{x == y} {ox == oy} {x != y == false}")
 
-    mut w1 := Wrap{e: E.Big(999999999), label: "ok"}
-    w1.e = E.Small(1)
-    w2 := Wrap{e: E.Small(1), label: "ok"}
-    w3 := Wrap{e: E.Small(1), label: "no"}
+    mut w1 := Wrap{e: .Big(999999999), label: "ok"}
+    w1.e = .Small(1)
+    w2 := Wrap{e: .Small(1), label: "ok"}
+    w3 := Wrap{e: .Small(1), label: "no"}
     print("{w1 == w2} {w1 == w3}")
 }

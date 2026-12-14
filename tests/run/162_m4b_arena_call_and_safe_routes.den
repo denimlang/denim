@@ -45,7 +45,7 @@ fn try_make(v: int) -> Result[[..]int, CopyErr] {
 
 fn try_copy(ok: bool) -> Result[int, CopyErr] {
     if !ok {
-        return Err(CopyErr.Bad)
+        return Err(.Bad)
     }
     return 42
 }
@@ -94,7 +94,7 @@ fn main() {
         }
         _ := alias_r
         kept_ref = inner_r.clone_in(mem.heap)
-        kept_enum = Payload.List(own make_val(5).clone_in(mem.heap))
+        kept_enum = .List(own make_val(5).clone_in(mem.heap))
         kept_opt = make_val(9).clone_in(mem.heap)
     }
 
@@ -103,8 +103,8 @@ fn main() {
     print("closure_count={count}")
     print("ref_cow_out={kept_ref.get().x}")
     switch kept_enum {
-        case Payload.List(xs): print("enum_out={xs[0]}")
-        case Payload.Empty: print("enum_out=empty")
+        case .List(xs): print("enum_out={xs[0]}")
+        case .Empty: print("enum_out=empty")
     }
     switch kept_opt {
         case Some(xs): print("opt_out={xs[0]}")

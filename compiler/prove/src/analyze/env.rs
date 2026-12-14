@@ -407,6 +407,12 @@ fn step_liveness_stmt(stmt: &MirStmt, live: &mut HashSet<MirLocalId>) {
             collect_place_locals(a, live);
             collect_place_locals(b, live);
         }
+        MirStmt::Sort { place, less, .. } => {
+            collect_place_locals(place, live);
+            if let Some(op) = less {
+                collect_operand_locals(op, live);
+            }
+        }
         MirStmt::ContextPush { value, .. } => collect_operand_locals(value, live),
         MirStmt::ContextPop { .. }
         | MirStmt::LoanStart { .. }

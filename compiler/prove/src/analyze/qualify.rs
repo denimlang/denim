@@ -860,6 +860,7 @@ fn record_stmt_mutations(stmt: &MirStmt, mutated: &mut HashSet<MirLocalId>) {
                 | Rvalue::ListTryPush { place: lp, .. }
                 | Rvalue::ListTryInsert { place: lp, .. }
                 | Rvalue::ListTryReserve { place: lp, .. }
+                | Rvalue::TrySort { place: lp, .. }
                 | Rvalue::RefMakeMut { place: lp, .. }
                 | Rvalue::RefTryMakeMut { place: lp, .. } => record_place_base(lp, mutated),
                 _ => {}
@@ -881,7 +882,8 @@ fn record_stmt_mutations(stmt: &MirStmt, mutated: &mut HashSet<MirLocalId>) {
         | MirStmt::ListInsert { place, .. }
         | MirStmt::ListClear { place, .. }
         | MirStmt::ListTruncate { place, .. }
-        | MirStmt::ListReserve { place, .. } => record_place_base(place, mutated),
+        | MirStmt::ListReserve { place, .. }
+        | MirStmt::Sort { place, .. } => record_place_base(place, mutated),
         _ => {}
     }
 }

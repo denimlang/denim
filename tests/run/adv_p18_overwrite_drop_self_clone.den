@@ -1,7 +1,7 @@
 // expect: 4
 fn main() {
     mut xs := list()
-    mut a := list()
+    mut a := [..]int{}
     a.push(4)
     xs.push(own a)
     xs = xs.clone()

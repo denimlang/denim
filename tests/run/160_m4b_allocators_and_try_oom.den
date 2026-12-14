@@ -35,7 +35,7 @@ fn main() {
         mut xs := [..]int{}
         r1 := xs.try_reserve(100)
         fixed_oom = switch r1 {
-            case Err(AllocError.OutOfMemory): true
+            case Err(.OutOfMemory): true
             case Ok(): false
         }
         r2 := ref.try_new([32]int{})
@@ -67,7 +67,7 @@ fn main() {
         used_nonzero = lim.used() > 0
         res := zs.try_reserve(1000)
         lim_oom = switch res {
-            case Err(AllocError.OutOfMemory): true
+            case Err(.OutOfMemory): true
             case Ok(): false
         }
     }

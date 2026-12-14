@@ -1,6 +1,6 @@
 // expect: sum=1020 hi=18 lo=52
 fn sum_four_bytes(buf: [4]u8) -> int {
-    mut acc := 0
+    mut acc := int(0)
     for i in 0..4 {
         acc += buf[i]
     }

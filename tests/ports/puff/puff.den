@@ -69,7 +69,7 @@ impl BitReader {
 
         for count < need {
             if pos >= self.input.len {
-                return Err(PuffError.OutOfInput)
+                return Err(.OutOfInput)
             }
             val = val | (w32(self.input[pos]) << count)
             pos += 1
@@ -242,7 +242,7 @@ fn decode(mut r: BitReader, h: Huffman) -> Result[u16, PuffError] {
     for len in 1..=MAX_BITS {
         if left == 0 {
             if pos >= r.input.len {
-                return Err(PuffError.OutOfInput)
+                return Err(.OutOfInput)
             }
             bitbuf = w32(r.input[pos])
             pos += 1
@@ -256,7 +256,7 @@ fn decode(mut r: BitReader, h: Huffman) -> Result[u16, PuffError] {
         if code >= first && code - first < cnt {
             sym_idx := index + (code - first)
             if sym_idx >= FIX_LITLEN {
-                return Err(PuffError.InvalidCode)
+                return Err(.InvalidCode)
             }
             r.hold = bitbuf
             r.count = left
@@ -268,7 +268,7 @@ fn decode(mut r: BitReader, h: Huffman) -> Result[u16, PuffError] {
         code = code * 2
     }
 
-    return Err(PuffError.InvalidCode)
+    return Err(.InvalidCode)
 }
 
 // ---- Block decoders -------------------------------------------------------
@@ -277,22 +277,22 @@ fn stored(mut r: BitReader, mut out: []u8, start: int in 0..=out.len) -> Result[
     r.align_byte()
     rem := r.input[r.pos..]
     if rem.len < 4 {
-        return Err(PuffError.OutOfInput)
+        return Err(.OutOfInput)
     }
     len := u16(rem[0]) | (u16(rem[1]) << 8)
     nlen := u16(rem[2]) | (u16(rem[3]) << 8)
     if len != ~nlen {
-        return Err(PuffError.BadStoredLength)
+        return Err(.BadStoredLength)
     }
 
     payload := rem[4..]
     n := int(len)
     if n > payload.len {
-        return Err(PuffError.OutOfInput)
+        return Err(.OutOfInput)
     }
     mut tail := out[start..]
     if n > tail.len {
-        return Err(PuffError.OutputFull)
+        return Err(.OutputFull)
     }
 
     src := payload[0..n]
@@ -315,13 +315,13 @@ fn codes(
     mut at := start
     for {
         if at < start || at > out.len {
-            return Err(PuffError.OutputFull)
+            return Err(.OutputFull)
         }
         sym := decode(mut r, lit)?
         switch sym {
             case 0..=255:
                 if at >= out.len {
-                    return Err(PuffError.OutputFull)
+                    return Err(.OutputFull)
                 }
                 out[at] = u8(sym)
                 at += 1
@@ -330,26 +330,26 @@ fn codes(
             default:
                 li := int(sym) - 257
                 if li < 0 || li >= 29 {
-                    return Err(PuffError.InvalidCode)
+                    return Err(.InvalidCode)
                 }
                 extra_len := r.bits(int(LEN_EXTRA[li]))?
                 copy_len := int(LEN_BASE[li]) + extra_len
 
                 di := int(decode(mut r, dist)?)
                 if di >= MAX_DIST {
-                    return Err(PuffError.InvalidCode)
+                    return Err(.InvalidCode)
                 }
                 extra_dist := r.bits(int(DIST_EXTRA[di]))?
                 d := int(DIST_BASE[di]) + extra_dist
                 if d <= 0 || d > at {
-                    return Err(PuffError.DistanceTooFar)
+                    return Err(.DistanceTooFar)
                 }
                 if copy_len > out.len - at {
-                    return Err(PuffError.OutputFull)
+                    return Err(.OutputFull)
                 }
                 for _ in 0..copy_len {
                     if at >= out.len || d > at {
-                        return Err(PuffError.OutputFull)
+                        return Err(.OutputFull)
                     }
                     out[at] = out[at - d]
                     at += 1
@@ -368,20 +368,20 @@ fn dynamic_tables(mut r: BitReader) -> Result[Tables, PuffError] {
     ndist := r.bits(5)? + 1
     ncode := r.bits(4)? + 4
     if nlen > MAX_LITLEN || ndist > MAX_DIST {
-        return Err(PuffError.BadDynamicCounts)
+        return Err(.BadDynamicCounts)
     }
 
     mut cl := [19]CodeLen{}
     for i in 0..ncode {
         ord := int(CL_ORDER[i])
         if ord >= 19 {
-            return Err(PuffError.BadCodeLengthTable)
+            return Err(.BadCodeLengthTable)
         }
         cl[ord] = CodeLen(u8(r.bits(3)?))
     }
-    clh := build_huffman(cl, 19, PuffError.BadCodeLengthTable)?
+    clh := build_huffman(cl, 19, .BadCodeLengthTable)?
     if clh.incomplete {
-        return Err(PuffError.BadCodeLengthTable)
+        return Err(.BadCodeLengthTable)
     }
 
     total := nlen + ndist
@@ -389,7 +389,7 @@ fn dynamic_tables(mut r: BitReader) -> Result[Tables, PuffError] {
     mut i := 0
     for i < total {
         if i < 0 {
-            return Err(PuffError.BadCodeLengthTable)
+            return Err(.BadCodeLengthTable)
         }
         sym := decode(mut r, clh)?
         if sym < 16 {
@@ -401,7 +401,7 @@ fn dynamic_tables(mut r: BitReader) -> Result[Tables, PuffError] {
             switch sym {
                 case 16:
                     if i == 0 {
-                        return Err(PuffError.RepeatNoPrev)
+                        return Err(.RepeatNoPrev)
                     }
                     rep_len = lengths[i - 1]
                     run = 3 + r.bits(2)?
@@ -411,7 +411,7 @@ fn dynamic_tables(mut r: BitReader) -> Result[Tables, PuffError] {
                     run = 11 + r.bits(7)?
             }
             if run > total - i {
-                return Err(PuffError.RepeatOverflow)
+                return Err(.RepeatOverflow)
             }
             end := i + run
             for cur in i..end {
@@ -422,17 +422,17 @@ fn dynamic_tables(mut r: BitReader) -> Result[Tables, PuffError] {
     }
 
     if lengths[256] == 0 {
-        return Err(PuffError.MissingEndOfBlock)
+        return Err(.MissingEndOfBlock)
     }
 
-    lit := build_huffman(lengths[0..nlen], nlen, PuffError.BadLitLenTable)?
+    lit := build_huffman(lengths[0..nlen], nlen, .BadLitLenTable)?
     if lit.incomplete && nlen != int(lit.count[0]) + int(lit.count[1]) {
-        return Err(PuffError.BadLitLenTable)
+        return Err(.BadLitLenTable)
     }
 
-    dist := build_huffman(lengths[nlen..total], ndist, PuffError.BadDistTable)?
+    dist := build_huffman(lengths[nlen..total], ndist, .BadDistTable)?
     if dist.incomplete && ndist != int(dist.count[0]) + int(dist.count[1]) {
-        return Err(PuffError.BadDistTable)
+        return Err(.BadDistTable)
     }
 
     return Tables{lit: lit, dist: dist}
@@ -446,7 +446,7 @@ pub fn puff(mut out: []u8, input: []u8) -> Result[int in 0..=out.len, PuffError]
     mut last := 0
     for last == 0 {
         if at < 0 || at > out.len {
-            return Err(PuffError.OutputFull)
+            return Err(.OutputFull)
         }
         last = r.bits(1)?
         kind := r.bits(2)?
@@ -459,11 +459,11 @@ pub fn puff(mut out: []u8, input: []u8) -> Result[int in 0..=out.len, PuffError]
                 t := dynamic_tables(mut r)?
                 at = codes(mut r, mut out, at, t.lit, t.dist)?
             default:
-                return Err(PuffError.InvalidBlockType)
+                return Err(.InvalidBlockType)
         }
     }
     if at < 0 || at > out.len {
-        return Err(PuffError.OutputFull)
+        return Err(.OutputFull)
     }
     return at
 }

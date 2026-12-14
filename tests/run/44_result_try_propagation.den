@@ -6,14 +6,14 @@ enum StepErr {
 
 fn step1(x: int) -> Result[int, StepErr] {
     if x < 0 {
-        return Err(StepErr.Stage1)
+        return Err(.Stage1)
     }
     return (x + 3)
 }
 
 fn step2(x: int) -> Result[int, StepErr] {
     if x > 100 {
-        return Err(StepErr.Stage2)
+        return Err(.Stage2)
     }
     return (x + 10)
 }
@@ -27,8 +27,8 @@ fn pipeline(x: int) -> Result[int, StepErr] {
 fn eval_res(r: Result[int, StepErr]) -> int {
     return switch r {
         case Ok(v): v
-        case Err(StepErr.Stage1): 1
-        case Err(StepErr.Stage2): 2
+        case Err(.Stage1): 1
+        case Err(.Stage2): 2
     }
 }
 

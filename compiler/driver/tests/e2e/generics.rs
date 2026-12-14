@@ -1697,3 +1697,346 @@ fn main() {
         "bound error should appear once:\n{stderr}"
     );
 }
+
+#[test]
+fn sort_stable_unstable_and_total_lt() {
+    let dir = temp_dir("m8_sort_stable_unstable_total_lt");
+    let src = r#"
+use std.mem
+use std.rand
+
+struct Entry {
+    key: int
+    ord: int
+    tag: string
+}
+
+fn desc_int(a: int, b: int) -> bool {
+    return a > b
+}
+
+fn sort_view_unstable(mut xs: []int) {
+    with Alloc = mem.none {
+        xs.sort_unstable()
+    }
+}
+
+fn main() {
+    // 1. Stable sort_by preserves original order across >16 items (half-buffer merge path)
+    // and moves owning strings cleanly without leaks.
+    mut items := [..]Entry{}
+    for i in 0..40 {
+        items.push(Entry{ key: (39 - i) % 7, ord: i, tag: "s-{i}" })
+    }
+    items.sort_by((a, b) => a.key < b.key)
+    for i in 1..items.len {
+        assert(items[i - 1].key <= items[i].key)
+        if items[i - 1].key == items[i].key {
+            assert(items[i - 1].ord < items[i].ord)
+        }
+    }
+
+    // 2. Default stable sort on ints and strings, including empty and 1-elem lists.
+    mut empty := [..]int{}
+    empty.sort()
+    mut single := list(42)
+    single.sort()
+    assert(single[0] == 42)
+
+    mut words := list("pear".clone(), "apple".clone(), "orange".clone(), "apricot".clone())
+    words.sort()
+    assert(words[0] == "apple")
+    assert(words[1] == "apricot")
+    assert(words[2] == "orange")
+    assert(words[3] == "pear")
+
+    // 3. Unstable sort in-place under mem.none (pdqsort + ninther + heapsort stress).
+    mut rng := rand.Pcg64.new(12345)
+    mut big := [..]int{}
+    for _ in 0..200 {
+        big.push(int(rng.range(0, 1000)))
+    }
+    with Alloc = mem.none {
+        big.sort_unstable()
+    }
+    for i in 1..big.len {
+        assert(big[i - 1] <= big[i])
+    }
+
+    // Named function comparator + mutable view sorting.
+    mut desc := list(3, 1, 4, 1, 5, 9, 2, 6)
+    desc.sort_unstable_by(desc_int)
+    assert(desc[0] == 9 && desc[desc.len - 1] == 1)
+    sort_view_unstable(mut desc)
+    assert(desc[0] == 1 && desc[desc.len - 1] == 9)
+
+    // 4. Float sorting with f64.total_lt and f32.total_lt (-0.0 before +0.0, NaN after +inf).
+    nan64 := 0.0 / 0.0
+    inf64 := 1.0 / 0.0
+    neg_zero64 := -0.0
+    mut fs := list(nan64, 1.0, 0.0, -inf64, neg_zero64, -1.0, inf64)
+    fs.sort_by((a, b) => a.total_lt(b))
+    assert(fs[0] == -inf64)
+    assert(fs[1] == -1.0)
+    assert(fs[2] == 0.0 && (1.0 / fs[2]) < 0.0)
+    assert(fs[3] == 0.0 && (1.0 / fs[3]) > 0.0)
+    assert(fs[4] == 1.0)
+    assert(fs[5] == inf64)
+    assert(fs[6] != fs[6])
+
+    nan32 := f32(0.0) / f32(0.0)
+    mut f32s := list(nan32, f32(0.0), f32(-0.0), f32(-2.0))
+    with Alloc = mem.none {
+        f32s.sort_unstable_by((a, b) => a.total_lt(b))
+    }
+    assert(f32s[0] == f32(-2.0))
+    assert((f32(1.0) / f32s[1]) < f32(0.0))
+    assert((f32(1.0) / f32s[2]) > f32(0.0))
+    assert(f32s[3] != f32s[3])
+
+    print("sort-ok")
+}
+"#;
+    let (_, out) = run_san(&dir, "sort_stable_unstable", src);
+    assert_eq!(out.trim(), "sort-ok");
+}
+
+#[test]
+fn sort_inconsistent_less_and_try_sort_oom() {
+    let dir = temp_dir("m8_sort_inconsistent_and_oom");
+    let pkg = dir.join("oom_pkg");
+    fs::create_dir_all(pkg.join("src")).unwrap();
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"oom_pkg\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .unwrap();
+    let src = r#"
+use std.mem
+
+fn run_inconsistent() -> Result[void, AllocError] {
+    mut a := [..]string{}
+    mut b := [..]string{}
+    mut c := [..]string{}
+    mut d := [..]string{}
+    for _ in 0..50 {
+        a.try_push("aa".try_clone()?)?
+        b.try_push("bb".try_clone()?)?
+        c.try_push("cc".try_clone()?)?
+        d.try_push("dd".try_clone()?)?
+    }
+    // Always-true and always-false comparators must stay in bounds and preserve every owner.
+    a.try_sort_by((_x, _y) => true)?
+    b.try_sort_by((_x, _y) => false)?
+    c.sort_unstable_by((_x, _y) => true)
+    d.sort_unstable_by((_x, _y) => false)
+    assert(a.len == 50 && b.len == 50 && c.len == 50 && d.len == 50)
+    for s in a { assert(s == "aa") }
+    for s in b { assert(s == "bb") }
+    for s in c { assert(s == "cc") }
+    for s in d { assert(s == "dd") }
+
+    // try_sort succeeds normally and returns Err(AllocError) when Limit is 0, keeping elements intact.
+    mut nums := [..]int{}
+    for i in 0..40 {
+        nums.try_push(40 - i)?
+    }
+    mut lim := mem.Limit.new(0)
+    mut failed := false
+    with Alloc = lim {
+        switch nums.try_sort() {
+        case Ok():
+        case Err(_):
+            failed = true
+        }
+    }
+    assert(failed)
+    assert(nums.len == 40)
+    nums.try_sort()?
+    assert(nums[0] == 1 && nums[39] == 40)
+    return
+}
+
+fn main() -> Result[u8, AllocError] {
+    run_inconsistent()?
+    print("oom-inconsistent-ok")
+    return 0
+}
+"#;
+    fs::write(pkg.join("src/main.den"), src).unwrap();
+
+    let out = denim_cmd()
+        .current_dir(&pkg)
+        .args(["run"])
+        .output()
+        .expect("denim run oom_pkg");
+    assert!(
+        out.status.success(),
+        "oom_pkg failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "oom-inconsistent-ok"
+    );
+    let (_, san_out) = run_san(&dir, "sort_inconsistent_san", src);
+    assert_eq!(san_out.trim(), "oom-inconsistent-ok");
+}
+
+#[test]
+fn binary_search_lower_bound_proved_and_rejects() {
+    let dir = temp_dir("m8_search_proved_and_rejects");
+
+    // 1. Prover & certifier verify bounds with unproved = "error" across lists, views, arrays, and sorts.
+    let pkg = dir.join("proved_pkg");
+    fs::create_dir_all(pkg.join("src")).unwrap();
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"proved_pkg\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/main.den"),
+        r#"
+const FIXED = [10, 20, 20, 30, 40]
+
+fn search_view(xs: []int, target: int) -> int {
+    if i := xs.binary_search(target) {
+        return xs[i]
+    }
+    k := xs.lower_bound(target)
+    if k < xs.len {
+        return xs[k]
+    }
+    _ := xs[..k]
+    return -1
+}
+
+fn sort_and_first(mut xs: [..]int) -> int {
+    if xs.len == 0 {
+        return -1
+    }
+    xs.sort()
+    xs.sort_unstable()
+    return xs[0]
+}
+
+fn main() {
+    mut xs := list(30, 10, 40, 20, 20)
+    first := sort_and_first(mut xs)
+    found := search_view(xs, 30)
+    next := search_view(xs, 25)
+    end := search_view(xs, 99)
+
+    mut arr_hit := -1
+    if idx := FIXED.binary_search(20) {
+        arr_hit = FIXED[idx]
+    }
+    lb_dup := FIXED.lower_bound(20)
+    lb_end := FIXED.lower_bound(50)
+    _ := FIXED[..lb_dup]
+
+    empty := [..]int{}
+    mut empty_found := false
+    if _ := empty.binary_search(1) {
+        empty_found = true
+    }
+    empty_lb := empty.lower_bound(1)
+
+    words := list("alpha", "beta", "gamma")
+    mut widx := -1
+    if wi := words.binary_search("beta") {
+        widx = wi
+    }
+
+    print("{first} {found} {next} {end} {arr_hit} {lb_dup} {lb_end} {empty_found} {empty_lb} {widx}")
+}
+"#,
+    )
+    .unwrap();
+
+    let run = denim_cmd()
+        .current_dir(&pkg)
+        .args(["run"])
+        .output()
+        .expect("denim run proved_pkg");
+    assert!(
+        run.status.success(),
+        "proved_pkg failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        "10 30 30 -1 20 1 5 false 0 1"
+    );
+
+    // 2. Reject tests.
+    assert_check_fails(
+        &dir,
+        "sort_float_not_ordered",
+        "fn main() {\n    mut xs := list(1.0, 2.0)\n    xs.sort()\n}\n",
+        "Ordered",
+        false,
+    );
+    assert_check_fails(
+        &dir,
+        "bsearch_float_not_ordered",
+        "fn main() {\n    xs := list(1.0, 2.0)\n    _ := xs.binary_search(1.0)\n}\n",
+        "Ordered",
+        false,
+    );
+    assert_check_fails(
+        &dir,
+        "sort_readonly_view",
+        "fn bad(xs: []int) {\n    xs.sort()\n}\nfn main() {\n    bad(list(1, 2))\n}\n",
+        "mut",
+        false,
+    );
+    assert_check_fails(
+        &dir,
+        "sort_under_mem_none",
+        "use std.mem\nfn main() {\n    mut xs := list(3, 1, 2)\n    with Alloc = mem.none {\n        xs.sort()\n    }\n}\n",
+        "mem.none",
+        false,
+    );
+    assert_check_fails(
+        &dir,
+        "sort_by_mut_fn",
+        "fn main() {\n    mut xs := list(3, 1, 2)\n    mut count := 0\n    xs.sort_by(mut (a, b) => {\n        count += 1\n        return a < b\n    })\n}\n",
+        "mut fn",
+        false,
+    );
+    assert_check_fails(
+        &dir,
+        "sort_by_borrows_receiver",
+        "fn main() {\n    mut xs := list(3, 1, 2)\n    xs.sort_by((a, b) => a < xs[0])\n}\n",
+        "borrow",
+        false,
+    );
+
+    let oom_bad = dir.join("oom_bad");
+    fs::create_dir_all(oom_bad.join("src")).unwrap();
+    fs::write(
+        oom_bad.join("package.toml"),
+        "[package]\nname = \"oom_bad\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .unwrap();
+    fs::write(
+        oom_bad.join("src/main.den"),
+        "fn main() {\n    mut xs := list(3, 1, 2)\n    xs.sort()\n}\n",
+    )
+    .unwrap();
+    let chk = denim_cmd()
+        .current_dir(&oom_bad)
+        .args(["check"])
+        .output()
+        .expect("denim check oom_bad");
+    assert!(!chk.status.success(), "sort under oom = error must fail");
+    let stderr = String::from_utf8_lossy(&chk.stderr);
+    assert!(
+        stderr.contains("try_sort"),
+        "expected try_sort fix under oom = error:\n{stderr}"
+    );
+}

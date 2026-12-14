@@ -14,22 +14,22 @@ enum Shape {
 
 fn classify(c: Color) -> int {
     return switch c {
-        case Color.Red, Color.Yellow: 1
-        case Color.Blue: 2
+        case .Red, .Yellow: 1
+        case .Blue: 2
         default: 0
     }
 }
 
 fn radius_or_side(s: Shape) -> int {
     return switch s {
-        case Shape.Circle(v), Shape.Square(v): v
-        case Shape.Point: 0
+        case .Circle(v), .Square(v): v
+        case .Point: 0
     }
 }
 
 fn nested_commas(o: Option[Color]) -> int {
     return switch o {
-        case Some(Color.Red), Some(Color.Blue): 1
+        case Some(.Red), Some(.Blue): 1
         default: 0
     }
 }
@@ -40,17 +40,17 @@ fn inline_val(r: Result[int, string]) -> int {
 }
 
 fn main() {
-    c1 := classify(Color.Red)
-    c2 := classify(Color.Yellow)
-    c3 := classify(Color.Blue)
-    c4 := classify(Color.Green)
+    c1 := classify(.Red)
+    c2 := classify(.Yellow)
+    c3 := classify(.Blue)
+    c4 := classify(.Green)
 
-    b1 := radius_or_side(Shape.Circle(5))
-    b2 := radius_or_side(Shape.Square(9))
-    b3 := radius_or_side(Shape.Point)
+    b1 := radius_or_side(.Circle(5))
+    b2 := radius_or_side(.Square(9))
+    b3 := radius_or_side(.Point)
 
-    n1 := nested_commas(Color.Red)
-    n2 := nested_commas(Color.Blue)
+    n1 := nested_commas(.Red)
+    n2 := nested_commas(.Blue)
     n3 := nested_commas(None)
 
     i1 := inline_val(42)
@@ -59,16 +59,16 @@ fn main() {
     mut s1 := 0
     mut s2 := 0
     switch Color.Red {
-        case Color.Red, Color.Yellow:
+        case .Red, .Yellow:
             s1 = 10
             s1 += 1
-        case Color.Blue:
+        case .Blue:
             s1 = 99
         default:
             s1 = 88
     }
     switch Color.Green {
-        case Color.Red:
+        case .Red:
             s2 = 1
         default:
             s2 = 20

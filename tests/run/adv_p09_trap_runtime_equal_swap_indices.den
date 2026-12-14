@@ -1,11 +1,11 @@
 // trap: adv_p09_trap_runtime_equal_swap_indices.den:19
 // trap-contains: must be distinct
 fn unknown(n: int) -> int {
-    mut h := 7
+    mut h := w32(7)
     for k in 0..n {
         h = h * 31 + w32(k)
     }
-    return (h % 4)
+    return int(h % 4)
 }
 fn swap(mut a: int, mut b: int) {
     t := a

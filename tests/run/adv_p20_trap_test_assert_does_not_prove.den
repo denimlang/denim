@@ -1,11 +1,11 @@
 // trap: adv_p20_trap_test_assert_does_not_prove.den:14
 // trap-contains: is out of bounds for length
 fn unknown(n: int) -> int {
-    mut h := 7
+    mut h := w32(7)
     for k in 0..n {
         h = h * 31 + w32(k)
     }
-    return (h % 4)
+    return int(h % 4)
 }
 fn main() {
     a := [1, 2, 3]

@@ -9,7 +9,7 @@ fn sign(x: int) -> int {
 }
 
 fn pick_kind(is_obj: bool) -> Kind {
-    kind := if is_obj then Kind.Object else Kind.Array
+    kind := if is_obj then Kind.Object else .Array
     return kind
 }
 
@@ -29,7 +29,7 @@ fn main() {
     s2 := sign(0)
     s3 := sign(9)
     k := pick_kind(true)
-    e := 10 + if k == Kind.Object then 7 else 3
+    e := 10 + if k == .Object then 7 else 3
     arr := [100, 200, 300, 400]
     el := safe_elem(arr, false)
     dv := must_pos(5)

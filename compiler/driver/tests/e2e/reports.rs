@@ -618,7 +618,7 @@ fn f5_rule5_plain_fits_in_type_facts_no_numeric_ranges() {
     // Before: `missing │ i >= 0, and i <= 255` and `(-2147483648..=2147483647)` printed raw ranges.
     fs::write(
         dir.join("r5.den"),
-        "fn narrow(x: int) -> u8 {\n    if 0 == 1 { return u8(0) }\n    return u8(x)\n}\nfn main() {\n    print(\"{narrow(1)}\")\n}\n",
+        "fn narrow(x: int) -> u8 {\n    if 0 == 1 { return 0 }\n    return u8(x)\n}\nfn main() {\n    print(\"{narrow(1)}\")\n}\n",
     )
     .expect("write r5.den");
     let out = crate::common::denim_cmd()

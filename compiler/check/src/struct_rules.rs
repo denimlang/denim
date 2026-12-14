@@ -159,6 +159,7 @@ fn stmt_span_and_line(stmt: &MirStmt) -> (Span, u32) {
         | MirStmt::ListTruncate { span, line, .. }
         | MirStmt::ListReserve { span, line, .. }
         | MirStmt::Swap { span, line, .. }
+        | MirStmt::Sort { span, line, .. }
         | MirStmt::AtomicStore { span, line, .. }
         | MirStmt::LockSet { span, line, .. }
         | MirStmt::LoanStart { span, line, .. }
@@ -437,7 +438,8 @@ fn step_stmt(
             | Rvalue::Replace { place: lp, .. }
             | Rvalue::ListTryPush { place: lp, .. }
             | Rvalue::ListTryInsert { place: lp, .. }
-            | Rvalue::ListTryReserve { place: lp, .. } = rvalue.as_ref()
+            | Rvalue::ListTryReserve { place: lp, .. }
+            | Rvalue::TrySort { place: lp, .. } = rvalue.as_ref()
             {
                 mark_ruled_enclosing_dirty(mir, lp, state);
             }
@@ -489,6 +491,14 @@ fn step_stmt(
         MirStmt::Swap { a, b, .. } => {
             mark_ruled_enclosing_dirty(mir, a, state);
             mark_ruled_enclosing_dirty(mir, b, state);
+        }
+        MirStmt::Sort { place, less, .. } => {
+            if let Some(op) = less
+                && let Some(sid) = operand_exposed_dirty(op, state)
+            {
+                report_dirty(mir, sid, &mut ctx);
+            }
+            mark_ruled_enclosing_dirty(mir, place, state);
         }
         MirStmt::LockSet { value, .. } | MirStmt::AtomicStore { value, .. } => {
             if let Some(sid) = operand_exposed_dirty(value, state) {

@@ -5,7 +5,7 @@ enum ParseErr {
 
 fn parse_head(buf: []int) -> Result[[]int, ParseErr] {
     if buf.len < 2 {
-        return Err(ParseErr.TooShort)
+        return Err(.TooShort)
     }
     return buf[1..3]
 }

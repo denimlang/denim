@@ -5,7 +5,7 @@ enum CheckErr {
 
 fn require_pos(x: int) -> Result[void, CheckErr] {
     if x <= 0 {
-        return Err(CheckErr.TooSmall(x))
+        return Err(.TooSmall(x))
     }
     return
 }
@@ -24,11 +24,11 @@ fn add_checked(a: int, b: int) -> Result[int, CheckErr] {
 fn main() {
     r1 := switch add_checked(4, 6) {
         case Ok(v): v
-        case Err(CheckErr.TooSmall(v)): v
+        case Err(.TooSmall(v)): v
     }
     r2 := switch add_checked(4, -5) {
         case Ok(v): v
-        case Err(CheckErr.TooSmall(v)): v
+        case Err(.TooSmall(v)): v
     }
     v1 := switch check_both(1, 2) {
         case Ok(): true

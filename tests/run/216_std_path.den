@@ -83,7 +83,7 @@ fn main() {
     check_views_alloc_free()
 
     // Owned local string with chained path.of(p).parent().parts().list().
-    owned := "C:\\src\\app\\main.den".clone()
+    owned := "C:\\src\\app\\main.den" .clone()
     wparts := path.of(owned).parent().parts().list()
     assert(wparts.len == 3)
     assert(wparts[0] == "C:")

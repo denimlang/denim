@@ -7,7 +7,7 @@ struct Runner {
 fn main() {
     mut x := 0
     mut n := 9998
-    mut r := Runner{cb: mut own (mut v: int) => {
+    mut r := Runner{cb: own (v: int) => {
         n += 1
         v = n
     }}

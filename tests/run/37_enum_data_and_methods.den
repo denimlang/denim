@@ -7,22 +7,22 @@ enum Shape {
 
 impl Shape {
     fn rect(w: int, h: int) -> Shape {
-        return Shape.Rect(w, h)
+        return .Rect(w, h)
     }
 
     fn area(self) -> int {
         return switch self {
-            case Shape.Point: 0
-            case Shape.Circle(r): r * r * 3
-            case Shape.Rect(w, h): w * h
+            case .Point: 0
+            case .Circle(r): r * r * 3
+            case .Rect(w, h): w * h
         }
     }
 
     fn double(mut self) {
         self = switch self {
-            case Shape.Point: Shape.Point
-            case Shape.Circle(r): Shape.Circle(r * 2)
-            case Shape.Rect(w, h): Shape.Rect(w * 2, h * 2)
+            case .Point: .Point
+            case .Circle(r): .Circle(r * 2)
+            case .Rect(w, h): .Rect(w * 2, h * 2)
         }
     }
 }

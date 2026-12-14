@@ -67,7 +67,9 @@ impl<'a> Checker<'a> {
                 method,
                 type_args,
                 args,
-            } => self.check_method_call(receiver, method, type_args, args, expr.span, expected, ctx),
+            } => {
+                self.check_method_call(receiver, method, type_args, args, expr.span, expected, ctx)
+            }
             ExprKind::Field { object, field } => {
                 self.check_field_expr(object, field, expr.span, expected, ctx)
             }
@@ -1159,7 +1161,11 @@ impl<'a> Checker<'a> {
         let mut heads = Vec::with_capacity(ie.branches.len());
         let mut pending = Vec::with_capacity(ie.branches.len() + 1);
         for (idx, br) in ie.branches.iter().enumerate() {
-            let mut arm_hint = if anchor_idx == Some(idx) { None } else { hint.clone() };
+            let mut arm_hint = if anchor_idx == Some(idx) {
+                None
+            } else {
+                hint.clone()
+            };
             if let Some(bind) = &br.bind {
                 let (cond, inner_ty) = self.check_opt_bind_expr(&br.cond, "if", bind, ctx);
                 ctx.push_scope();

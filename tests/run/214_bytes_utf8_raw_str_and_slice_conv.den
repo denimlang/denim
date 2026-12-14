@@ -39,7 +39,7 @@ fn expect_invalid_at(b: []u8, expected_offset: int) {
         case Err(e):
             assert(e.offset() == expected_offset)
             switch e {
-                case utf8.Error.Invalid(off):
+                case .Invalid(off):
                     assert(off == expected_offset)
             }
     }

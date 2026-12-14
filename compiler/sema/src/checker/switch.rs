@@ -72,8 +72,7 @@ impl<'a> Checker<'a> {
             && sw.cases.iter().any(|c| match &c.body {
                 SwitchCaseBody::Expr(e) => super::expr::expr_is_context_variant(e),
                 SwitchCaseBody::Stmts(_) => false,
-            })
-        {
+            }) {
             let (probed, idx) = self.probe_switch_sibling_hint(sw, ctx);
             inferred_res_ty = probed;
             idx

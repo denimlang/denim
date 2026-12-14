@@ -6,16 +6,16 @@ enum Cmd {
 }
 
 fn main() {
-    cmds := [Cmd.Add(4), Cmd.Skip(99), Cmd.Add(11), Cmd.Stop, Cmd.Add(100)]
+    cmds := [Cmd.Add(4), .Skip(99), .Add(11), .Stop, .Add(100)]
     mut sum := 0
     mut stopped := 0
     for c in cmds {
         switch c {
-            case Cmd.Add(n):
+            case .Add(n):
                 sum += n
-            case Cmd.Skip(_):
+            case .Skip(_):
                 continue
-            case Cmd.Stop:
+            case .Stop:
                 stopped = 2
                 break
         }

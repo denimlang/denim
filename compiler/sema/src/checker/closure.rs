@@ -149,7 +149,11 @@ impl<'a> Checker<'a> {
                     && exp_mode == Some(p.mode)
                     && p.span.start < p.name.span.start
                 {
-                    let kw = if p.mode == ParamMode::Mut { "mut" } else { "own" };
+                    let kw = if p.mode == ParamMode::Mut {
+                        "mut"
+                    } else {
+                        "own"
+                    };
                     let rm_span = Span::new(p.span.start, p.name.span.start);
                     self.hints.push(
                         SemaError::hint(
@@ -314,7 +318,10 @@ impl<'a> Checker<'a> {
                 ),
             );
         } else if self.checking_std_pkg.is_none() && closure.is_mut && exp_is_mut {
-            let rest = self.source.get(closure.span.start..closure.span.end).unwrap_or("");
+            let rest = self
+                .source
+                .get(closure.span.start..closure.span.end)
+                .unwrap_or("");
             if rest.starts_with("mut") {
                 let mut rm_len = 3;
                 while rest

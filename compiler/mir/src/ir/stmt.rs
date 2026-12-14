@@ -262,6 +262,28 @@ pub enum Rvalue {
         cap: Operand,
         err_enum: EnumId,
     },
+    /// `xs.try_sort()` or `xs.try_sort_by(less)` -> `Result[void, AllocError]`.
+    TrySort {
+        place: Place,
+        container: IndexContainer,
+        elem_ty: MirType,
+        less: Option<Operand>,
+        err_enum: EnumId,
+    },
+    /// `xs.binary_search(target)` -> `Option[int]` (value in `0..xs.len`).
+    BinarySearch {
+        place: Place,
+        container: IndexContainer,
+        elem_ty: MirType,
+        target: Operand,
+    },
+    /// `xs.lower_bound(target)` -> `int` (value in `0..=xs.len`).
+    LowerBound {
+        place: Place,
+        container: IndexContainer,
+        elem_ty: MirType,
+        target: Operand,
+    },
     /// Allocate an ARC control block (`ref val`).
     RefNew {
         inner_ty: MirType,
@@ -458,7 +480,10 @@ impl Rvalue {
             | Self::AtomicAdd { delta: op, .. }
             | Self::LockNew { value: op, .. }
             | Self::LockReplace { value: op, .. }
-            | Self::Replace { value: op, .. } => visit(op),
+            | Self::Replace { value: op, .. }
+            | Self::TrySort { less: Some(op), .. }
+            | Self::BinarySearch { target: op, .. }
+            | Self::LowerBound { target: op, .. } => visit(op),
             Self::Binary { lhs, rhs, .. } | Self::RefSame { lhs, rhs, .. } => {
                 visit(lhs);
                 visit(rhs);
@@ -509,7 +534,8 @@ impl Rvalue {
             | Self::ResultOk(None)
             | Self::ReadTag(_)
             | Self::ReadPayload { .. }
-            | Self::AddrOfPayload { .. } => {}
+            | Self::AddrOfPayload { .. }
+            | Self::TrySort { less: None, .. } => {}
         }
     }
 
@@ -923,6 +949,16 @@ pub enum MirStmt {
         span: Span,
         line: u32,
     },
+    /// `xs.sort()`, `xs.sort_by(less)`, `xs.sort_unstable()`, or `xs.sort_unstable_by(less)`.
+    Sort {
+        place: Place,
+        container: IndexContainer,
+        elem_ty: MirType,
+        stable: bool,
+        less: Option<Operand>,
+        span: Span,
+        line: u32,
+    },
     /// `a.store(val)`.
     AtomicStore {
         place: Place,
@@ -995,6 +1031,7 @@ impl MirStmt {
             | Self::ListTruncate { span, line, .. }
             | Self::ListReserve { span, line, .. }
             | Self::Swap { span, line, .. }
+            | Self::Sort { span, line, .. }
             | Self::AtomicStore { span, line, .. }
             | Self::LockSet { span, line, .. }
             | Self::LoanStart { span, line, .. }

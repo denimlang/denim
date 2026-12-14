@@ -735,7 +735,13 @@ impl Parser<'_> {
                 self.parse_closure_expr(false, false, allow_struct_lit)
             }
             TokenKind::Ident(s)
-                if (s == "ref" || s == "weak") && can_start_expr(self.peek_kind_at(1)) =>
+                if (s == "ref" || s == "weak")
+                    && can_start_expr(self.peek_kind_at(1))
+                    && !(matches!(self.peek_kind_at(1), TokenKind::Dot)
+                        && self
+                            .tokens
+                            .get(self.pos + 1)
+                            .is_some_and(|t| t.span.start == self.tokens[self.pos].span.end)) =>
             {
                 self.parse_ref_or_weak_expr(PREFIX_BP, allow_struct_lit)
             }

@@ -117,7 +117,7 @@ fn print_new_name_error(reason: &str, suggested: &str) {
     let color = help::stderr_color();
     if color {
         eprintln!(
-            "\nproto new: {}{reason}{}\n  {}fix{} {}│{} {}denim new {suggested}{}\n",
+            "\ndenim new: {}{reason}{}\n  {}fix{} {}│{} {}denim new {suggested}{}\n",
             ansi::BOLD,
             ansi::RESET,
             ansi::GREEN,
@@ -128,7 +128,7 @@ fn print_new_name_error(reason: &str, suggested: &str) {
             ansi::RESET
         );
     } else {
-        eprintln!("\nproto new: {reason}\n  fix │ denim new {suggested}\n");
+        eprintln!("\ndenim new: {reason}\n  fix │ denim new {suggested}\n");
     }
 }
 

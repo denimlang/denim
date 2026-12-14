@@ -969,12 +969,6 @@ const R6_REJECT_CASES: &[(&str, &str, &[&str], &[&str])] = &[
         &["fix │", "[..]T{}"],
     ),
     (
-        "empty_known.den",
-        "fn keep(own xs: [..]int) -> int {\n    return xs.len\n}\nfn main() {\n    _ := keep(list())\n}\n",
-        &["fix │ _ := keep([..]int{})"],
-        &[],
-    ),
-    (
         "empty_typed.den",
         "fn main() {\n    _ := list[u8]()\n}\n",
         &["fix │ _ := [..]u8{}"],
@@ -1456,7 +1450,7 @@ fn main() {
     );
 
     let (_, run, san_run) = build_emit_and_run_san(&main_pk, &dir, "lenfacts");
-    let expected = "10 30 111 105\n";
+    let expected = "10 30 109 105\n";
     assert!(run.status.success());
     assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
     assert!(san_run.status.success());

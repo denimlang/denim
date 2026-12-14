@@ -65,6 +65,9 @@ impl Emitter<'_> {
             | Rvalue::ListTryPush { .. }
             | Rvalue::ListTryInsert { .. }
             | Rvalue::ListTryReserve { .. }
+            | Rvalue::TrySort { .. }
+            | Rvalue::BinarySearch { .. }
+            | Rvalue::LowerBound { .. }
             | Rvalue::Slice { .. }
             | Rvalue::Len { .. } => self.emit_container_rvalue(f, rv, dest_ty, line),
             Rvalue::ValueClone { .. }
@@ -411,7 +414,10 @@ impl Emitter<'_> {
             | Rvalue::ListTryClone { .. }
             | Rvalue::ListTryPush { .. }
             | Rvalue::ListTryInsert { .. }
-            | Rvalue::ListTryReserve { .. } => self.emit_list_op_rvalue(f, rv, line),
+            | Rvalue::ListTryReserve { .. }
+            | Rvalue::TrySort { .. }
+            | Rvalue::BinarySearch { .. }
+            | Rvalue::LowerBound { .. } => self.emit_list_op_rvalue(f, rv, line),
             Rvalue::Slice { .. } => self.emit_slice_rvalue(f, rv, dest_ty),
             Rvalue::Len { place, container } => match container {
                 LenContainer::FixedArray(len) => {
@@ -545,7 +551,36 @@ impl Emitter<'_> {
             Rvalue::ListTryClone { .. }
             | Rvalue::ListTryPush { .. }
             | Rvalue::ListTryInsert { .. }
-            | Rvalue::ListTryReserve { .. } => self.emit_list_try_op_rvalue(f, rv, line),
+            | Rvalue::ListTryReserve { .. }
+            | Rvalue::TrySort { .. } => self.emit_list_try_op_rvalue(f, rv, line),
+            Rvalue::BinarySearch {
+                place,
+                container,
+                elem_ty,
+                target,
+            } => {
+                let helper = self.ensure_binary_search_helper(elem_ty, *container);
+                let p_expr = self.emit_place(f, place);
+                let t_expr = self.emit_operand(f, target);
+                CExpr::Call {
+                    callee: helper,
+                    args: vec![CExpr::AddrOf(Box::new(p_expr)), t_expr],
+                }
+            }
+            Rvalue::LowerBound {
+                place,
+                container,
+                elem_ty,
+                target,
+            } => {
+                let helper = self.ensure_lower_bound_helper(elem_ty, *container);
+                let p_expr = self.emit_place(f, place);
+                let t_expr = self.emit_operand(f, target);
+                CExpr::Call {
+                    callee: helper,
+                    args: vec![CExpr::AddrOf(Box::new(p_expr)), t_expr],
+                }
+            }
             _ => unreachable!("only list op rvalues dispatched here"),
         }
     }
@@ -611,6 +646,25 @@ impl Emitter<'_> {
                         CExpr::StringLit(self.cur_file.clone()),
                         CExpr::IntLit(i128::from(line), IntKind::I32),
                     ],
+                }
+            }
+            Rvalue::TrySort {
+                place,
+                container,
+                elem_ty,
+                less,
+                err_enum,
+            } => {
+                let helper =
+                    self.ensure_try_sort_helper(elem_ty, *container, less.is_some(), *err_enum);
+                let p_expr = self.emit_place(f, place);
+                let mut args = vec![CExpr::AddrOf(Box::new(p_expr))];
+                if let Some(op) = less {
+                    args.push(self.emit_operand(f, op));
+                }
+                CExpr::Call {
+                    callee: helper,
+                    args,
                 }
             }
             _ => unreachable!("only fallible list op rvalues dispatched here"),

@@ -11,15 +11,15 @@ pub enum Error {
 impl Error {
     pub fn format(self, mut w: fmt.Writer) {
         switch self {
-            case Error.Io:
+            case .Io:
                 w.write("i/o error")
-            case Error.Closed:
+            case .Closed:
                 w.write("stream closed")
-            case Error.Invalid:
+            case .Invalid:
                 w.write("invalid stream operation")
-            case Error.UnexpectedEof:
+            case .UnexpectedEof:
                 w.write("unexpected end of input")
-            case Error.LineTooLong:
+            case .LineTooLong:
                 w.write("line too long")
         }
     }
@@ -35,7 +35,7 @@ impl Stream {
     pub fn write(self, data: []u8) -> Result[int in 0..=data.len, Error] {
         n := __rt_stream_write(self.fd, self.sim, data)?
         if n < 0 || n > data.len {
-            return Err(Error.Io)
+            return Err(.Io)
         }
         return n
     }
@@ -46,10 +46,10 @@ impl Stream {
             rem := data[written..data.len]
             n := self.write(rem)?
             if n <= 0 {
-                return Err(Error.Closed)
+                return Err(.Closed)
             }
             if n > data.len - written {
-                return Err(Error.Io)
+                return Err(.Io)
             }
             written += n
         }
@@ -60,7 +60,7 @@ impl Stream {
         len := buf.len
         n := __rt_stream_read(self.fd, self.sim, mut buf)?
         if n < 0 || n > len || n > buf.len {
-            return Err(Error.Io)
+            return Err(.Io)
         }
         return n
     }
@@ -137,7 +137,7 @@ impl Reader {
             }
             cur := self.filled
             if n > buf_len - cur {
-                return Err(Error.Io)
+                return Err(.Io)
             }
             next_filled := cur + n
             self.filled = next_filled
@@ -176,7 +176,7 @@ impl Reader {
             self.pos = self.filled
             return self.buf[start..line_end]
         }
-        return Err(Error.LineTooLong)
+        return Err(.LineTooLong)
     }
 
     pub fn read_exact(mut self, mut buf: []u8) -> Result[void, Error] {
@@ -198,16 +198,16 @@ impl Reader {
         }
         for got < buf.len {
             if self.eof {
-                return Err(Error.UnexpectedEof)
+                return Err(.UnexpectedEof)
             }
             mut tail := buf[got..buf.len]
             n := self.stream.read(mut tail)?
             if n == 0 {
                 self.eof = true
-                return Err(Error.UnexpectedEof)
+                return Err(.UnexpectedEof)
             }
             if n > buf.len - got {
-                return Err(Error.Io)
+                return Err(.Io)
             }
             got += n
         }

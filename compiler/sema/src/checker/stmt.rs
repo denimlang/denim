@@ -238,7 +238,8 @@ impl<'a> Checker<'a> {
             LocalOrigin::LocalDecl,
         );
         if let Some((decided_ty, decide_span)) = predecided {
-            ctx.decided_from_use.insert(local, (decided_ty, decide_span));
+            ctx.decided_from_use
+                .insert(local, (decided_ty, decide_span));
         } else if let Some(kind) = pending_kind {
             ctx.pending_locals.insert(
                 local,
@@ -389,7 +390,8 @@ impl<'a> Checker<'a> {
                 if !super::first_use::is_undecided_or_literal_expr(&args[0].value, ctx) {
                     let inner = self.check_expr(&args[0].value, None, ctx);
                     if !inner.ty.is_error() && !inner.ty.is_never() {
-                        let opt_ty = Type::Option(Box::new(super::first_use::unruled_base(&inner.ty)));
+                        let opt_ty =
+                            Type::Option(Box::new(super::first_use::unruled_base(&inner.ty)));
                         self.note_local_use_expected(lid, &opt_ty, value.span, false, ctx);
                     }
                 }
@@ -408,13 +410,28 @@ impl<'a> Checker<'a> {
             return Some(hir_error(value.span));
         }
         if !super::first_use::is_undecided_or_literal_expr(value, ctx) {
+            if !is_pending && super::first_use::expr_mentions_ident(value, &ctx.locals[lid.0].name)
+            {
+                return None;
+            }
+            let err_len = self.errors.len();
+            let hint_len = self.hints.len();
+            let def_len = self.definitions.len();
             let rhs = self.check_expr(value, None, ctx);
             if !rhs.ty.is_error() && !rhs.ty.is_never() {
                 self.note_local_use_expected(lid, &rhs.ty, value.span, false, ctx);
             }
-            if is_pending {
+            if is_pending
+                && ctx
+                    .pending_locals
+                    .get(&lid)
+                    .is_some_and(|p| p.decided.is_some())
+            {
                 return Some(rhs);
             }
+            self.errors.truncate(err_len);
+            self.hints.truncate(hint_len);
+            self.definitions.truncate(def_len);
         }
         None
     }

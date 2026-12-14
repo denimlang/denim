@@ -735,7 +735,7 @@ fn r12_arena_err_and_try_fix_snapshots_q1_q1b() {
 use std.mem
 enum ParseError { Msg(s: string) }
 fn fail_here(pos: int) -> Result[int, ParseError] {
-    return Err(ParseError.Msg(\"bad byte at {pos}\"))
+    return Err(.Msg(\"bad byte at {pos}\"))
 }
 fn parse_request() -> Result[int, ParseError] {
     arena := mem.Arena.new(4096)
@@ -747,7 +747,7 @@ fn parse_request() -> Result[int, ParseError] {
 fn main() {
     switch parse_request() {
         case Ok(n): print(\"{n}\")
-        case Err(ParseError.Msg(s)): print(s)
+        case Err(.Msg(s)): print(s)
     }
 }
 ";
@@ -905,7 +905,7 @@ fn main() { _ := bad(1) }
 use std.mem
 enum ParseError { Msg(s: string) }
 fn fail_here(pos: int) -> Result[int, ParseError] {
-    return Err(ParseError.Msg(\"bad byte at {pos}\"))
+    return Err(.Msg(\"bad byte at {pos}\"))
 }
 fn parse_request() -> Result[int, ParseError] {
     arena := mem.Arena.new(4096)

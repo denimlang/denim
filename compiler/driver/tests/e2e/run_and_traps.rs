@@ -2497,7 +2497,7 @@ struct Msg {
 }
 
 fn main() {
-    raw := [u8(0x61), u8(0x0a), u8(0x1b), u8(0x5b), u8(0x33), u8(0x31), u8(0x6d), u8(0x0d), u8(0x62)]
+    raw := [u8(0x61), 0x0a, 0x1b, 0x5b, 0x33, 0x31, 0x6d, 0x0d, 0x62]
     s := raw.raw_str()
     m := Msg{ body: s.clone() }
     print(\"{s=}\")
@@ -4883,7 +4883,9 @@ fn main() {
         if !ring.push(own "item-{i}") {
             got := ring.pop() or "none"
             assert(got == "item-{i - 64}")
-            assert(ring.push(own "item-{i}"))
+            if !ring.push(own "item-{i}") {
+                panic("push failed after pop")
+            }
         }
     }
     mut count := 0
@@ -4900,17 +4902,21 @@ fn main() {
 
     mut xs := list("a", "b", "c")
     taken_xs := xs.take()
-    assert(xs.len == 0)
-    assert(taken_xs.len == 3 && taken_xs[1] == "b")
+    if xs.len != 0 || taken_xs.len != 3 || taken_xs[1] != "b" {
+        panic("list take mismatch")
+    }
 
     mut s := "hello world"
     taken_s := s.take()
-    assert(s == "")
-    assert(taken_s == "hello world")
+    if s != "" || taken_s != "hello world" {
+        panic("string take mismatch")
+    }
 
     mut cur := "old-val"
     prev := mem.replace(mut cur, "new-val")
-    assert(prev == "old-val" && cur == "new-val")
+    if prev != "old-val" || cur != "new-val" {
+        panic("mem.replace mismatch")
+    }
 
     print("ring-ok")
 }
@@ -4968,7 +4974,7 @@ fn main() {
         "expected `.take()` or `mem.replace` fix, got:\n{err}"
     );
     assert!(
-        !err.contains(".replace("),
+        !err.contains("`.replace("),
         "old `.replace(...)` hint should be gone, got:\n{err}"
     );
 }

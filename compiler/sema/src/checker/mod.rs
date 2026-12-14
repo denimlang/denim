@@ -164,6 +164,7 @@ struct Checker<'a> {
     source: &'a str,
     errors: Vec<SemaError>,
     hints: Vec<SemaError>,
+    suppress_lit_conv_hint: bool,
 
     // Collected declarations
     concept_map: HashMap<String, ConceptId>,
@@ -267,6 +268,7 @@ impl<'a> Checker<'a> {
             file_used_pkgs: Vec::new(),
             interp_part_spans: HashSet::new(),
             definitions: Vec::new(),
+            suppress_lit_conv_hint: false,
         }
     }
 

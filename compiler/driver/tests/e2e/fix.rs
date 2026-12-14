@@ -141,15 +141,12 @@ fn denim_fix_adds_missing_mut_to_mutating_closure() {
 
     let path = dir.join("fix_mut.den");
     let src = "\
-fn run(f: mut fn()) {
-    f()
-}
-
 fn main() {
     mut x := 0
-    run(() => {
+    mut f := () => {
         x = 7
-    })
+    }
+    f()
     print(\"{x}\")
 }
 ";
@@ -167,7 +164,7 @@ fn main() {
     );
     let fixed = fs::read_to_string(&path).expect("read fixed fix_mut.den");
     assert!(
-        fixed.contains("run(mut () => {"),
+        fixed.contains("mut f := mut () => {"),
         "expected denim fix to insert `mut ` before closure:\n{fixed}"
     );
 

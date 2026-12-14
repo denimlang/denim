@@ -15,7 +15,7 @@ fn make_adder(base: int) -> fn(int) -> int {
 
 fn make_counter(start: int) -> mut fn() -> int {
     mut n := start
-    return mut own () => {
+    return own () => {
         n += 1
         return n
     }

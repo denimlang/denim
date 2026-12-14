@@ -113,6 +113,9 @@ pub enum StdRuntimeHelper {
     FloatPrintFixed,
     FloatParseF64,
     FmtFloatBuf,
+    SortStable,
+    SortUnstable,
+    SeqSearch,
 }
 
 /// On-demand `static inline void` runtime check helpers emitted only when referenced.

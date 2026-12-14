@@ -301,6 +301,12 @@ fn visit_stmt_for_disqualified(stmt: &MirStmt, bad: &mut HashSet<MirLocalId>) {
             mark_place_root(a, bad);
             mark_place_root(b, bad);
         }
+        MirStmt::Sort { place, less, .. } => {
+            mark_place_root(place, bad);
+            if let Some(op) = less {
+                visit_operand_for_addr(op, bad);
+            }
+        }
         MirStmt::ListClear { place, .. } | MirStmt::Drop { place, .. } => {
             mark_place_root(place, bad);
         }
@@ -350,6 +356,9 @@ fn visit_rvalue_for_disqualified(rv: &Rvalue, bad: &mut HashSet<MirLocalId>) {
         | Rvalue::ListTryPush { place, .. }
         | Rvalue::ListTryInsert { place, .. }
         | Rvalue::ListTryReserve { place, .. }
+        | Rvalue::TrySort { place, .. }
+        | Rvalue::BinarySearch { place, .. }
+        | Rvalue::LowerBound { place, .. }
         | Rvalue::RefClone { place, .. }
         | Rvalue::ValueClone { place, .. }
         | Rvalue::ValueTryClone { place, .. }

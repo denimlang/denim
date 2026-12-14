@@ -9,7 +9,7 @@ fn find_bounded(xs: []int, target: int) -> Result[int, FindErr] {
             return i
         }
     }
-    return Err(FindErr.NotFound)
+    return Err(.NotFound)
 }
 
 fn fetch_or_neg(xs: []int, target: int) -> Result[int, FindErr] {

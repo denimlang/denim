@@ -41,9 +41,9 @@ impl<'a> Checker<'a> {
         {
             return pkg_res;
         }
-        if let Some(static_res) = self.try_check_static_method_call(
-            receiver, method, type_args, args, span, expected, ctx,
-        ) {
+        if let Some(static_res) = self
+            .try_check_static_method_call(receiver, method, type_args, args, span, expected, ctx)
+        {
             return static_res;
         }
 
@@ -1117,7 +1117,12 @@ impl<'a> Checker<'a> {
             self.mark_call_args_used(args, ctx);
             return hir_error(span);
         };
+        let prev_suppress = self.suppress_lit_conv_hint;
+        if explicit.is_empty() {
+            self.suppress_lit_conv_hint = true;
+        }
         let mut hir_args = self.check_call_args(&sig.name, &subst_params, args, span, ctx);
+        self.suppress_lit_conv_hint = prev_suppress;
         self.mark_closures_returning_type_param(&sig.params, &mut hir_args);
         let type_args: Vec<Type> = subst.into_iter().map(|(_, t)| t).collect();
         HirExpr {
@@ -1209,7 +1214,12 @@ impl<'a> Checker<'a> {
                     self.mark_call_args_used(args, ctx);
                     return hir_error(span);
                 };
+                let prev_suppress = self.suppress_lit_conv_hint;
+                if explicit.is_empty() {
+                    self.suppress_lit_conv_hint = true;
+                }
                 let mut hir_args = self.check_call_args(&sig.name, &subst_params, args, span, ctx);
+                self.suppress_lit_conv_hint = prev_suppress;
                 self.mark_closures_returning_type_param(&sig.params, &mut hir_args);
                 let type_args: Vec<Type> = subst.into_iter().map(|(_, t)| t).collect();
                 return HirExpr {

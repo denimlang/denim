@@ -9,7 +9,7 @@ fn f(ok: bool) -> Result[int, int] {
 }
 fn g() -> Result[int, int] {
     mut c := list()
-    mut d := list()
+    mut d := [..]int{}
     d.push(3)
     c.push(own d)
     v := f(false)?

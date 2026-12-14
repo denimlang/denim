@@ -14,7 +14,7 @@ enum StepErr {
 
 fn maybe_fail(fail: bool) -> Result[void, StepErr] {
     if fail {
-        return Err(StepErr.Fail)
+        return Err(.Fail)
     }
     return
 }

@@ -209,7 +209,7 @@ fn collect_stmt_liveness(
                             | denim_mir::FormatKind::StreamWrite { .. }
                             | denim_mir::FormatKind::FmtWriter { .. },
                         ..
-                    }
+                    } | Rvalue::TrySort { .. }
                 );
                 if (ghost_candidates.contains(&id) || f.locals[id.0].is_temp) && !is_side_effect_fmt
                 {
@@ -284,6 +284,12 @@ fn collect_side_effect_stmt_locals(stmt: &MirStmt, runtime_live: &mut HashSet<Mi
         MirStmt::Swap { a, b, .. } => {
             collect_place_locals(a, runtime_live);
             collect_place_locals(b, runtime_live);
+        }
+        MirStmt::Sort { place, less, .. } => {
+            collect_place_locals(place, runtime_live);
+            if let Some(op) = less {
+                collect_operand_locals(op, runtime_live);
+            }
         }
         MirStmt::Print { parts, .. } => {
             for p in parts {

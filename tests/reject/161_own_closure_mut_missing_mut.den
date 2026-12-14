@@ -1,13 +1,10 @@
 // error-line: 5
 // error-contains: closure changes captured variable `n` and must be marked `mut`
-fn make_counter(start: int) -> mut fn() -> int {
-    mut n := start
-    return own () => {
+fn main() {
+    mut n := 0
+    mut c := own () => {
         n += 1
         return n
     }
-}
-fn main() {
-    mut c := make_counter(0)
     _ := c()
 }

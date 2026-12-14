@@ -26,10 +26,10 @@ impl Parser {
 
     fn emit_token(mut self, js: []u8, mut tokens: []Token) -> Result[int, ParseErr] {
         if self.pos < 0 || self.pos >= js.len {
-            return Err(ParseErr.BadPos)
+            return Err(.BadPos)
         }
         idx := self.alloc_token(mut tokens) or {
-            return Err(ParseErr.NoMem)
+            return Err(.NoMem)
         }
         _ := js[self.pos]
         tokens[idx].start = self.pos

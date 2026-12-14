@@ -527,9 +527,9 @@ impl Emitter<'_> {
     ) -> CExpr {
         self.std_helpers.insert(StdRuntimeHelper::FloatOps);
         let fk = match kind {
-            StdIntrinsic::FloatIsNan
-            | StdIntrinsic::FloatIsFinite
-            | StdIntrinsic::FloatTotalLt => arg0_fk,
+            StdIntrinsic::FloatIsNan | StdIntrinsic::FloatIsFinite | StdIntrinsic::FloatTotalLt => {
+                arg0_fk
+            }
             StdIntrinsic::FloatToBits => match ret_ty.as_int() {
                 Some(IntKind::U32) => FloatKind::F32,
                 _ => FloatKind::F64,

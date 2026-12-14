@@ -560,6 +560,12 @@ impl FnBuilder<'_, '_> {
                         | HirMethod::ListReserve
                         | HirMethod::ListTryReserve
                         | HirMethod::ListSwap
+                        | HirMethod::Sort
+                        | HirMethod::SortBy
+                        | HirMethod::TrySort
+                        | HirMethod::TrySortBy
+                        | HirMethod::SortUnstable
+                        | HirMethod::SortUnstableBy
                         | HirMethod::RefMakeMut
                         | HirMethod::RefTryMakeMut
                         | HirMethod::User(_)

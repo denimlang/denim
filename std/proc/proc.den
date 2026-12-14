@@ -31,17 +31,17 @@ pub enum Error {
 impl Error {
     pub fn format(self, mut w: fmt.Writer) {
         switch self {
-            case Error.NotFound(bin):
+            case .NotFound(bin):
                 w.write(bin)
                 w.write(": program not found")
-            case Error.BadDir(dir):
+            case .BadDir(dir):
                 w.write("no such folder: ")
                 w.write(dir)
-            case Error.NotPermitted:
+            case .NotPermitted:
                 w.write("not permitted to run programs")
-            case Error.FailedToStart:
+            case .FailedToStart:
                 w.write("failed to start")
-            case Error.OutOfMemory:
+            case .OutOfMemory:
                 w.write("out of memory")
         }
     }
@@ -146,9 +146,9 @@ fn write_arg_windows(s: string, mut w: fmt.Writer) {
 
 fn write_arg_for(system: os.Kind, s: string, mut w: fmt.Writer) {
     switch system {
-        case os.Kind.Windows:
+        case .Windows:
             write_arg_windows(s, mut w)
-        case os.Kind.MacOs, os.Kind.Linux:
+        case .MacOs, .Linux:
             write_arg_posix(s, mut w)
     }
 }

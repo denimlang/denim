@@ -16,7 +16,7 @@ fn run_parse(argv: []string) -> Result[string, args.Error] {
     mut r2 := ""
     for arg := a.next()? {
         switch arg {
-            case args.Arg.Flag(name):
+            case .Flag(name):
                 switch name {
                     case "-h":
                         saw_h = true
@@ -29,9 +29,9 @@ fn run_parse(argv: []string) -> Result[string, args.Error] {
                             os2 = a.value()?
                         }
                     default:
-                        return Err(args.Error.Unexpected(name))
+                        return Err(.Unexpected(name))
                 }
-            case args.Arg.Word(text):
+            case .Word(text):
                 if saw_dash.len == 0 {
                     saw_dash = text
                 } else if w1.len == 0 {
@@ -52,7 +52,7 @@ fn check_errors(argv_missing: []string, argv_unexp: []string) -> string {
     mut m_msg := ""
     mut a1 := args.of(argv_missing)
     switch a1.next() {
-        case Ok(Some(args.Arg.Flag(_))):
+        case Ok(Some(.Flag(_))):
             switch a1.value() {
                 case Ok(_):
                 case Err(e):
@@ -64,7 +64,7 @@ fn check_errors(argv_missing: []string, argv_unexp: []string) -> string {
     mut u_msg := ""
     mut a2 := args.of(argv_unexp)
     switch a2.next() {
-        case Ok(Some(args.Arg.Flag(_))):
+        case Ok(Some(.Flag(_))):
             switch a2.next() {
                 case Ok(_):
                 case Err(e):

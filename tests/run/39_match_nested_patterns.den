@@ -13,18 +13,18 @@ enum Shape {
 fn score_result(r: Result[int, E]) -> int {
     return switch r {
         case Ok(v): v
-        case Err(E.Empty): -1
-        case Err(E.Bad(c)): -c
+        case Err(.Empty): -1
+        case Err(.Bad(c)): -c
     }
 }
 
 fn shape_area(o: Option[Shape]) -> int {
     switch o {
-        case Some(Shape.Rect(w, h)):
+        case Some(.Rect(w, h)):
             return w * h
-        case Some(Shape.Circle(r)):
+        case Some(.Circle(r)):
             return r * r * 3
-        case Some(Shape.Point):
+        case Some(.Point):
             return 1
         case None:
             return 0
@@ -36,21 +36,21 @@ fn nested_res_opt(r: Result[Option[int], E]) -> int {
     return switch r {
         case Ok(Some(v)): v
         case Ok(None): 0
-        case Err(E.Empty): -1
-        case Err(E.Bad(c)): -c
+        case Err(.Empty): -1
+        case Err(.Bad(c)): -c
     }
 }
 
 fn main() {
     r1 := score_result(10)
-    r2 := score_result(Err(E.Empty))
-    r3 := score_result(Err(E.Bad(7)))
-    s1 := shape_area(Shape.Rect(4, 6))
-    s2 := shape_area(Shape.Circle(3))
-    s3 := shape_area(Shape.Point)
+    r2 := score_result(Err(.Empty))
+    r3 := score_result(Err(.Bad(7)))
+    s1 := shape_area(.Rect(4, 6))
+    s2 := shape_area(.Circle(3))
+    s3 := shape_area(.Point)
     s4 := shape_area(None)
     n1 := nested_res_opt(42)
     n2 := nested_res_opt(None)
-    n3 := nested_res_opt(Err(E.Bad(5)))
+    n3 := nested_res_opt(Err(.Bad(5)))
     print("r={r1},{r2},{r3} s={s1},{s2},{s3},{s4} n={n1},{n2},{n3}")
 }

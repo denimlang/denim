@@ -20,7 +20,7 @@ fn mk_res(ok: bool) -> Result[int, Val] {
     if ok {
         return 7
     }
-    return Err(Val.Num(9))
+    return Err(.Num(9))
 }
 
 fn main() {
@@ -28,8 +28,8 @@ fn main() {
     s2 := Pair{a: 1, b: 2} != Pair{a: 1, b: 3}
     t1 := "abc" == "abc"
     t2 := "abc" != "xyz"
-    e1 := Val.Num(5) == Val.Num(5)
-    e2 := Val.Num(5) != Val.Empty
+    e1 := Val.Num(5) == .Num(5)
+    e2 := Val.Num(5) != .Empty
     o1 := mk_opt(3) == mk_opt(3)
     o2 := mk_opt(3) != mk_opt(-1)
     r1 := mk_res(true) == mk_res(true)

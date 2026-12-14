@@ -11,16 +11,16 @@ pub enum Error {
 impl Error {
     pub fn format(self, mut w: fmt.Writer) {
         switch self {
-            case Error.NotFound(path):
+            case .NotFound(path):
                 w.write("not found: ")
                 w.write(path)
-            case Error.PermissionDenied(path):
+            case .PermissionDenied(path):
                 w.write("permission denied: ")
                 w.write(path)
-            case Error.Io(path):
+            case .Io(path):
                 w.write("i/o error: ")
                 w.write(path)
-            case Error.Exists(path):
+            case .Exists(path):
                 w.write("already exists: ")
                 w.write(path)
         }

@@ -2048,6 +2048,14 @@ fn step_needed_stmt(
                 collect_pl_locals(b, needed);
             }
         }
+        MirStmt::Sort { place, less, .. } => {
+            if place_base_local(place).is_some_and(|id| needed.contains(&id)) {
+                collect_pl_locals(place, needed);
+                if let Some(op) = less {
+                    collect_op_locals(op, needed);
+                }
+            }
+        }
         MirStmt::ListClear { .. }
         | MirStmt::Print { .. }
         | MirStmt::Drop { .. }

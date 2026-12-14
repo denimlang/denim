@@ -39,6 +39,7 @@ pub fn find_mutated_value_params(func: &MirFn, env: &FnEnv<'_>) -> BTreeSet<MirL
                 | MirStmt::ConceptCall { dest, .. } => dest.as_ref(),
                 MirStmt::Check { .. }
                 | MirStmt::Print { .. }
+                | MirStmt::Sort { .. }
                 | MirStmt::AtomicStore { .. }
                 | MirStmt::LockSet { .. }
                 | MirStmt::LoanStart { .. }
@@ -267,6 +268,7 @@ pub(super) fn compute_mut_writes(
                 }
                 MirStmt::Check { .. }
                 | MirStmt::Print { .. }
+                | MirStmt::Sort { .. }
                 | MirStmt::AtomicStore { .. }
                 | MirStmt::LockSet { .. }
                 | MirStmt::LoanStart { .. }

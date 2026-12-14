@@ -576,7 +576,7 @@ fn make_struct_rule_hir_fn(s: &HirStruct, int_width: denim_sema::IntWidth) -> Hi
         name: format!("__check_rule_{}", s.name),
         type_params: Vec::new(),
         is_generic_template: false,
-        c_name: None,
+        c_name: s.c_name.as_ref().map(|c| format!("__check_rule_{c}")),
         instantiated_from: None,
         receiver: None,
         params: vec![HirParam {
@@ -656,7 +656,7 @@ fn build_struct_rule_check_fn(
         owner: None,
         is_generic_template: false,
         type_params: Vec::new(),
-        c_name: None,
+        c_name: s.c_name.as_ref().map(|c| format!("__check_rule_{c}")),
         instantiated_from: None,
         params: builder.params,
         param_modes: builder.param_modes,

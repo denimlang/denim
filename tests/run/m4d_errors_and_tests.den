@@ -26,8 +26,8 @@ test "wraps and matches" {
 fn describe(r: Result[int, AppErr]) -> string {
     return switch r {
         case Ok(v): "ok={v}"
-        case Err(AppErr.One(E1.Bad)): "one"
-        case Err(AppErr.Two(E2.Missing)): "two"
+        case Err(.One(.Bad)): "one"
+        case Err(.Two(.Missing)): "two"
     }
 }
 

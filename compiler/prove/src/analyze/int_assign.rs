@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use denim_mir::{
-    BinaryOp, LenContainer, MirLocalId, MirType, Operand, PayloadKind, Place, PlaceBase, Rvalue,
-    UnaryOp,
+    BinaryOp, IndexContainer, LenContainer, MirLocalId, MirType, Operand, PayloadKind, Place,
+    PlaceBase, Rvalue, UnaryOp,
 };
 use denim_sema::IntKind;
 
@@ -621,6 +621,29 @@ fn compute_int_rvalue(
             }
             LenContainer::View | LenContainer::List | LenContainer::String => {
                 compute_place_sym_rvalue(core, dest_sym, place, Sym::Len, env)
+            }
+        },
+        Rvalue::LowerBound {
+            place, container, ..
+        } => match container {
+            IndexContainer::FixedArray(n) => ComputedInt::from_iv(Interval {
+                lo: Some(0),
+                hi: Some(i128::try_from(*n).unwrap_or(0)),
+            }),
+            IndexContainer::View | IndexContainer::List | IndexContainer::String => {
+                let mut out = ComputedInt::from_iv(Interval::at_least(0));
+                if let Some(pk) = PlaceKey::from_place(place) {
+                    let len_sym = Sym::Len(pk);
+                    let len_iv = core.interval_of(&len_sym, env);
+                    out.iv = Some(Interval {
+                        lo: Some(0),
+                        hi: len_iv.hi,
+                    });
+                    if &len_sym != dest_sym {
+                        out.upper_diffs.push((len_sym, 0));
+                    }
+                }
+                out
             }
         },
         Rvalue::ReadTag(place) => compute_place_sym_rvalue(core, dest_sym, place, Sym::Tag, env),

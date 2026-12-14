@@ -134,7 +134,7 @@ impl FnBuilder<'_, '_> {
             self.lower_expr_into(expr, void_dest, hir_fn);
             return Operand::ConstBool(false);
         }
-        let is_string = self.lower_ty(&expr.ty) == MirType::String;
+        let is_string = self.is_string_read_place(expr, hir_fn);
         match &expr.kind {
             HirExprKind::IntLit(v) => {
                 let k = expr.ty.as_int().unwrap_or(IntKind::Int);
@@ -456,6 +456,25 @@ impl FnBuilder<'_, '_> {
         }
     }
 
+    fn is_string_read_place(&self, expr: &HirExpr, hir_fn: &HirFn) -> bool {
+        if self.lower_ty(&expr.ty) != MirType::String {
+            return false;
+        }
+        let Some(inst) = &hir_fn.instantiated_from else {
+            return true;
+        };
+        let Some(tmpl) = self.hir_mod.functions.get(inst.template_fn.0) else {
+            return true;
+        };
+        match &expr.kind {
+            HirExprKind::Local(lid) => tmpl
+                .locals
+                .get(lid.0)
+                .is_none_or(|l| !matches!(l.ty.peel_alias(), denim_sema::Type::TypeParam { .. })),
+            _ => true,
+        }
+    }
+
     fn lower_leaf_or_field_expr(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
         match &expr.kind {
             HirExprKind::Own(inner) => {
@@ -492,7 +511,7 @@ impl FnBuilder<'_, '_> {
             } => {
                 let src = self.lower_place(expr, hir_fn);
                 self.emit_dirty_struct_checks_for_place(&src, expr.span, hir_fn);
-                if src.ty == MirType::String {
+                if self.is_string_read_place(expr, hir_fn) {
                     self.emit_assign(dest.clone(), Rvalue::ReadString(src.clone()));
                 } else {
                     let op = self.operand_for_move(src.clone());

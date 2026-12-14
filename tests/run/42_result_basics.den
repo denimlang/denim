@@ -6,10 +6,10 @@ enum MathErr {
 
 fn safe_div(a: int, b: int) -> Result[int, MathErr] {
     if a < 0 {
-        return Err(MathErr.Negative(a))
+        return Err(.Negative(a))
     }
     if b == 0 {
-        return Err(MathErr.DivZero)
+        return Err(.DivZero)
     }
     return (a / b)
 }
@@ -17,8 +17,8 @@ fn safe_div(a: int, b: int) -> Result[int, MathErr] {
 fn unpack(r: Result[int, MathErr]) -> int {
     return switch r {
         case Ok(v): v
-        case Err(MathErr.DivZero): -1
-        case Err(MathErr.Negative(v)): v
+        case Err(.DivZero): -1
+        case Err(.Negative(v)): v
     }
 }
 

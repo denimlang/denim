@@ -69,7 +69,7 @@ fn make_res_void() -> Result[void, fs.Error] {
 }
 
 fn make_res_err() -> Result[int, fs.Error] {
-    return Err(fs.Error.NotFound("a.txt"))
+    return Err(.NotFound("a.txt"))
 }
 
 fn show_fn(f: fn(int) -> int) {

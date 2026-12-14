@@ -251,6 +251,12 @@ fn step_stmt_liveness_backward(
             collect_place_locals(a, &mut reads);
             collect_place_locals(b, &mut reads);
         }
+        MirStmt::Sort { place, less, .. } => {
+            collect_place_locals(place, &mut reads);
+            if let Some(op) = less {
+                collect_operand_locals(op, &mut reads);
+            }
+        }
         MirStmt::ListTruncate { place, new_len, .. } => {
             collect_place_locals(place, &mut reads);
             collect_operand_locals(new_len, &mut reads);

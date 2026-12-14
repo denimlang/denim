@@ -107,7 +107,7 @@ pub fn decode(b: []u8) -> Result[Option[Decoded], Error] {
         case Some(d):
             return d
         case None:
-            return Err(Error.Invalid(0))
+            return Err(.Invalid(0))
     }
 }
 
@@ -146,11 +146,11 @@ pub fn validate(b: []u8) -> Result[void, Error] {
         switch decode_at(b, i) {
             case Some(d):
                 if d.len > b.len - i {
-                    return Err(Error.Invalid(i))
+                    return Err(.Invalid(i))
                 }
                 i += d.len
             case None:
-                return Err(Error.Invalid(i))
+                return Err(.Invalid(i))
         }
     }
     return

@@ -8,7 +8,7 @@ fn main() {
     mut xs := [..]int{}
     xs.push(42)
     if xs.len > 0 {
-        apply(mut () => {
+        apply(() => {
             xs.clear()
         })
         // Must keep bounds check and trap even with prover ON.

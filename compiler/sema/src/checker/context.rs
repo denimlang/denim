@@ -153,7 +153,8 @@ pub(super) struct FnContext {
     /// Uses of `decided_from_use` locals: `(use_span, decided_ty, decide_span)`.
     pub(super) decided_local_uses: Vec<(Span, Type, Span)>,
     /// Locals initialized with explicit `[..]T{}` or `T(lit)` tracked for redundant-type hints.
-    pub(super) redundant_decl_candidates: HashMap<LocalId, super::first_use::RedundantDeclCandidate>,
+    pub(super) redundant_decl_candidates:
+        HashMap<LocalId, super::first_use::RedundantDeclCandidate>,
 }
 
 impl FnContext {

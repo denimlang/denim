@@ -1078,7 +1078,10 @@ fn main() {
     );
     let main_fn = m1.functions.iter().find(|f| f.name == "main").unwrap();
     let status_loc = main_fn.locals.iter().find(|l| l.name == "status").unwrap();
-    assert_eq!(status_loc.ty, crate::types::Type::Int(crate::types::IntKind::I32));
+    assert_eq!(
+        status_loc.ty,
+        crate::types::Type::Int(crate::types::IntKind::I32)
+    );
 
     // `mut pct := 50; pct += 80; if pct > 100 { pct = 100 }; apply(pct)` builds as unruled `int`.
     let m2 = check_ok(
@@ -1095,7 +1098,10 @@ fn main() {
     );
     let main2 = m2.functions.iter().find(|f| f.name == "main").unwrap();
     let pct_loc = main2.locals.iter().find(|l| l.name == "pct").unwrap();
-    assert_eq!(pct_loc.ty, crate::types::Type::Int(crate::types::IntKind::Int));
+    assert_eq!(
+        pct_loc.ty,
+        crate::types::Type::Int(crate::types::IntKind::Int)
+    );
 
     // `x := 300; take_u8(x)` is a compile error naming both lines.
     let err_range = check_single_error(
@@ -1157,11 +1163,17 @@ fn main() {
 }
 ",
     );
-    assert!(err_dist.contains("expected `UserId`, got `int`"), "{err_dist}");
+    assert!(
+        err_dist.contains("expected `UserId`, got `int`"),
+        "{err_dist}"
+    );
 
     // Undecided `list()` and `None` error with fixes.
     let err_list = check_single_error("fn main() {\n    xs := list()\n    _ := xs\n}\n");
-    assert!(err_list.contains("cannot tell the element type of `list()`"), "{err_list}");
+    assert!(
+        err_list.contains("cannot tell the element type of `list()`"),
+        "{err_list}"
+    );
 
     // Redundant `[..]int{}` and literal conversions emit safe-fix hints.
     let hint_list = check_single_hint(
@@ -1222,7 +1234,7 @@ fn main() {
     _ := ret_res_color()
 
     // Comparisons (including Option[Enum] and either side)
-    opt_tok: Option[Token] = Some(Token.Eof)
+    opt_tok := Some(Token.Eof)
     b1 := c == .Green
     b2 := .Red == c
     b3 := opt_tok == .Eof
@@ -1277,7 +1289,7 @@ fn parse() -> Result[int, _] {
 ",
     );
     assert!(
-        err_inferred.contains("cannot infer the error type for `.BadSyntax`")
+        err_inferred.contains("cannot tell which error enum `.BadSyntax` belongs to")
             && err_inferred.contains("fix │ return Err(ParseErr.BadSyntax)"),
         "got:\n{err_inferred}"
     );
@@ -1312,7 +1324,11 @@ fn main() {
 ",
     );
     assert!(quiet.errors.is_empty(), "errors: {:?}", quiet.errors);
-    assert!(quiet.hints.is_empty(), "unexpected hints: {:?}", quiet.hints);
+    assert!(
+        quiet.hints.is_empty(),
+        "unexpected hints: {:?}",
+        quiet.hints
+    );
 }
 
 #[test]
@@ -1336,7 +1352,11 @@ fn main() {
 ",
     );
     assert!(quiet.errors.is_empty(), "errors: {:?}", quiet.errors);
-    assert!(quiet.hints.is_empty(), "unexpected hints: {:?}", quiet.hints);
+    assert!(
+        quiet.hints.is_empty(),
+        "unexpected hints: {:?}",
+        quiet.hints
+    );
 
     // Redundant explicit `mut` on closure or parameter emits safe-fix hints.
     let hint_mut = check_single_hint(
@@ -1365,7 +1385,8 @@ fn main() {
 ",
     );
     assert!(
-        hint_param.contains("`mut` is not needed here; the expected function type already gives it")
+        hint_param
+            .contains("`mut` is not needed here; the expected function type already gives it")
             && hint_param.contains("fix │ apply(mut n, (v) => v += 1)"),
         "got:\n{hint_param}"
     );

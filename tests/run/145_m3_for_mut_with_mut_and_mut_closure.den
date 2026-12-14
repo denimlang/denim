@@ -22,7 +22,7 @@ fn main() {
 
     mut total := 0
     vals := [10, 20, 30]
-    run_each(vals, mut x => {
+    run_each(vals, x => {
         total += x
     })
 

@@ -703,15 +703,27 @@ impl<'a> Checker<'a> {
                 alloc_result(self),
             ),
             "sort" => {
-                self.check_concept_bound(crate::types::ConceptBound::Ordered, &elem_ty, method.span);
+                self.check_concept_bound(
+                    crate::types::ConceptBound::Ordered,
+                    &elem_ty,
+                    method.span,
+                );
                 (HirMethod::Sort, Vec::new(), Type::Void)
             }
             "try_sort" => {
-                self.check_concept_bound(crate::types::ConceptBound::Ordered, &elem_ty, method.span);
+                self.check_concept_bound(
+                    crate::types::ConceptBound::Ordered,
+                    &elem_ty,
+                    method.span,
+                );
                 (HirMethod::TrySort, Vec::new(), alloc_result(self))
             }
             "sort_unstable" => {
-                self.check_concept_bound(crate::types::ConceptBound::Ordered, &elem_ty, method.span);
+                self.check_concept_bound(
+                    crate::types::ConceptBound::Ordered,
+                    &elem_ty,
+                    method.span,
+                );
                 (HirMethod::SortUnstable, Vec::new(), Type::Void)
             }
             "sort_by" => (
@@ -756,9 +768,15 @@ impl<'a> Checker<'a> {
                 "append" | "try_append" if args.len() == 1 => Some((0, true)),
                 _ => None,
             };
+            let is_pending = ctx.pending_locals.contains_key(&lid);
             if let Some((idx, is_seq)) = elem_arg_idx
                 && !super::first_use::is_undecided_or_literal_expr(&args[idx].value, ctx)
+                && (is_pending
+                    || !super::first_use::is_list_zero_candidate_expr(&args[idx].value, ctx))
             {
+                let err_len = self.errors.len();
+                let hint_len = self.hints.len();
+                let def_len = self.definitions.len();
                 let probe = self.check_expr(&args[idx].value, None, ctx);
                 if !probe.ty.is_error() && !probe.ty.is_never() {
                     let elem = if is_seq {
@@ -775,6 +793,11 @@ impl<'a> Checker<'a> {
                     if let Some(el) = elem {
                         self.note_list_local_elem_use(lid, &el, args[idx].span, ctx);
                     }
+                }
+                if !is_pending {
+                    self.errors.truncate(err_len);
+                    self.hints.truncate(hint_len);
+                    self.definitions.truncate(def_len);
                 }
                 if elem_ty.is_error() {
                     return hir_error(span);
@@ -1362,7 +1385,12 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         self.check_concept_bound(crate::types::ConceptBound::Ordered, &elem_ty, method.span);
-        let params = vec![ParamSig::plain(ParamMode::Read, "target", elem_ty, method.span)];
+        let params = vec![ParamSig::plain(
+            ParamMode::Read,
+            "target",
+            elem_ty,
+            method.span,
+        )];
         let hir_args = self.check_call_args(&method.name, &params, args, span, ctx);
         let (hir_method, ty) = match method.name.as_str() {
             "binary_search" => (

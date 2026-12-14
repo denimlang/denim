@@ -1276,7 +1276,8 @@ pub(super) fn rvalue_origin(
             alloc().join(&operand_origin(mir, func, value, info))
         }
         Rvalue::LockNew { value, .. } => operand_origin(mir, func, value, info),
-        Rvalue::ListPop { place, .. } | Rvalue::Replace { place, .. }
+        Rvalue::ListPop { place, .. }
+        | Rvalue::Replace { place, .. }
         | Rvalue::RefClone { place, .. }
         | Rvalue::RefGet { place, .. }
         | Rvalue::RefMakeMut { place, .. }
@@ -1305,6 +1306,9 @@ pub(super) fn rvalue_origin(
         | Rvalue::ListTryPush { .. }
         | Rvalue::ListTryInsert { .. }
         | Rvalue::ListTryReserve { .. }
+        | Rvalue::TrySort { .. }
+        | Rvalue::BinarySearch { .. }
+        | Rvalue::LowerBound { .. }
         | Rvalue::RefSame { .. }
         | Rvalue::AtomicNew { .. }
         | Rvalue::AtomicLoad { .. }

@@ -381,13 +381,7 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    fn lower_take_method(
-        &mut self,
-        dest: Place,
-        receiver: &HirExpr,
-        span: Span,
-        hir_fn: &HirFn,
-    ) {
+    fn lower_take_method(&mut self, dest: Place, receiver: &HirExpr, span: Span, hir_fn: &HirFn) {
         let place = self.lower_place(receiver, hir_fn);
         if self.terminated {
             return;

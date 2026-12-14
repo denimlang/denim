@@ -393,12 +393,13 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        let target_eid = expected.and_then(|t| {
-            match self.peel_distinct(super::lift::peel_lift_target(t)) {
-                Type::Enum(eid) if !self.is_error_set_enum(*eid) => Some(*eid),
-                _ => None,
-            }
-        });
+        let target_eid =
+            expected.and_then(
+                |t| match self.peel_distinct(super::lift::peel_lift_target(t)) {
+                    Type::Enum(eid) if !self.is_error_set_enum(*eid) => Some(*eid),
+                    _ => None,
+                },
+            );
         let Some(eid) = target_eid else {
             if let Some(call_args) = args {
                 self.mark_call_args_used(call_args, ctx);

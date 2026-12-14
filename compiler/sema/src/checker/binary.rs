@@ -752,20 +752,14 @@ impl<'a> Checker<'a> {
             let rhs_is_enum_ctor = is_likely_enum_variant_expr(rhs);
             if lhs_is_enum_ctor && !rhs_is_enum_ctor {
                 let r = self.check_expr(rhs, None, ctx);
-                let l_hint = matches!(
-                    self.peel_distinct(peel_lift_target(&r.ty)),
-                    Type::Enum(_)
-                )
-                .then_some(&r.ty);
+                let l_hint = matches!(self.peel_distinct(peel_lift_target(&r.ty)), Type::Enum(_))
+                    .then_some(&r.ty);
                 let l = self.check_expr(lhs, l_hint, ctx);
                 (l, r)
             } else {
                 let l = self.check_expr(lhs, None, ctx);
-                let r_hint = matches!(
-                    self.peel_distinct(peel_lift_target(&l.ty)),
-                    Type::Enum(_)
-                )
-                .then_some(&l.ty);
+                let r_hint = matches!(self.peel_distinct(peel_lift_target(&l.ty)), Type::Enum(_))
+                    .then_some(&l.ty);
                 let r = self.check_expr(rhs, r_hint, ctx);
                 (l, r)
             }
@@ -1219,20 +1213,24 @@ impl<'a> Checker<'a> {
 fn is_likely_enum_variant_expr(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Group(inner) => is_likely_enum_variant_expr(inner),
-        ExprKind::Field { object, .. } => matches!(
-            &object.kind,
-            ExprKind::Ident(id) if id.name.chars().next().is_some_and(char::is_uppercase)
-        ) || matches!(
-            &object.kind,
-            ExprKind::Field { field, .. } if field.name.chars().next().is_some_and(char::is_uppercase)
-        ) || matches!(&object.kind, ExprKind::GenericTypeRef(_)),
-        ExprKind::MethodCall { receiver, .. } => matches!(
-            &receiver.kind,
-            ExprKind::Ident(id) if id.name.chars().next().is_some_and(char::is_uppercase)
-        ) || matches!(
-            &receiver.kind,
-            ExprKind::Field { field, .. } if field.name.chars().next().is_some_and(char::is_uppercase)
-        ) || matches!(&receiver.kind, ExprKind::GenericTypeRef(_)),
+        ExprKind::Field { object, .. } => {
+            matches!(
+                &object.kind,
+                ExprKind::Ident(id) if id.name.chars().next().is_some_and(char::is_uppercase)
+            ) || matches!(
+                &object.kind,
+                ExprKind::Field { field, .. } if field.name.chars().next().is_some_and(char::is_uppercase)
+            ) || matches!(&object.kind, ExprKind::GenericTypeRef(_))
+        }
+        ExprKind::MethodCall { receiver, .. } => {
+            matches!(
+                &receiver.kind,
+                ExprKind::Ident(id) if id.name.chars().next().is_some_and(char::is_uppercase)
+            ) || matches!(
+                &receiver.kind,
+                ExprKind::Field { field, .. } if field.name.chars().next().is_some_and(char::is_uppercase)
+            ) || matches!(&receiver.kind, ExprKind::GenericTypeRef(_))
+        }
         _ => false,
     }
 }

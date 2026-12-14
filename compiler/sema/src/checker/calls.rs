@@ -325,6 +325,7 @@ impl<'a> Checker<'a> {
         if is_untyped_int_expr(&arg.value) {
             let lit = self.check_expr(&arg.value, Some(&Type::Int(target)), ctx);
             if allow_same_type_hint
+                && !self.suppress_lit_conv_hint
                 && self.checking_std_pkg.is_none()
                 && self.errors.len() == err_before
                 && !lit.ty.is_error()
@@ -490,6 +491,7 @@ impl<'a> Checker<'a> {
         if is_untyped_float_expr(&arg.value) {
             let lit = self.check_expr(&arg.value, Some(&Type::Float(target)), ctx);
             if allow_same_type_hint
+                && !self.suppress_lit_conv_hint
                 && self.checking_std_pkg.is_none()
                 && self.errors.len() == err_before
                 && !lit.ty.is_error()
@@ -841,7 +843,12 @@ impl<'a> Checker<'a> {
             self.mark_call_args_used(args, ctx);
             return hir_error(span);
         };
+        let prev_suppress = self.suppress_lit_conv_hint;
+        if explicit_type_args.is_empty() {
+            self.suppress_lit_conv_hint = true;
+        }
         let mut hir_args = self.check_call_args(&sig.name, &subst_params, args, span, ctx);
+        self.suppress_lit_conv_hint = prev_suppress;
         self.mark_closures_returning_type_param(&sig.params, &mut hir_args);
         let type_args: Vec<Type> = subst.into_iter().map(|(_, t)| t).collect();
         HirExpr {
@@ -944,6 +951,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         let fallible = name == "try_list";
+        let has_explicit = explicit_elem.is_some();
         let expected_elem = if let Some(t) = explicit_elem {
             if t.is_error() {
                 self.mark_call_args_used(args, ctx);
@@ -967,6 +975,7 @@ impl<'a> Checker<'a> {
 
         if args.is_empty() {
             if !fallible
+                && !has_explicit
                 && let Some(el_ty) = expected_elem
             {
                 if !self.validate_list_elem_type(&el_ty, span) {

@@ -8,7 +8,7 @@ fn main() {
     mut x := 0
     a := [10, 20, 30]
     defer print("{a[x]}")
-    defer run(mut () => {
+    defer run(() => {
         x = 9999
     })
 }

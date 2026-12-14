@@ -61,11 +61,7 @@ impl<'a> Checker<'a> {
         let mut elem_ty: Option<Type> = expected_elem.cloned();
         let mut anchor_idx: Option<usize> = None;
 
-        if elem_ty.is_none()
-            && elems
-                .iter()
-                .any(super::expr::expr_is_context_variant)
-        {
+        if elem_ty.is_none() && elems.iter().any(super::expr::expr_is_context_variant) {
             for (idx, elem) in elems.iter().enumerate() {
                 if !super::expr::needs_expected_type_hint(elem) {
                     let saved_errs = self.errors.len();
@@ -308,7 +304,11 @@ impl<'a> Checker<'a> {
                                     format!("`{src}` is not needed here; write `list()`"),
                                     span,
                                 )
-                                .with_safe_fix(span, "list()", format!("replaced `{src}` with `list()`")),
+                                .with_safe_fix(
+                                    span,
+                                    "list()",
+                                    format!("replaced `{src}` with `list()`"),
+                                ),
                             );
                         }
                     }

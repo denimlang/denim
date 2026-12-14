@@ -10,7 +10,7 @@ fn big() -> u8 {
 fn take(n: int in 0..=15) -> int { return n }
 
 fn main() {
-    mut g := list()
+    mut g := [..][..]Nib{}
     g.push([..]Nib{})
     g[0].push(Nib(1))
     for mut row in g { for mut e in row { e = big() } }

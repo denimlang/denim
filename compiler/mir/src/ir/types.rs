@@ -272,8 +272,7 @@ impl MirModule {
                         super::MirStmt::ListPush { value, .. }
                         | super::MirStmt::ListInsert { value, .. }
                         | super::MirStmt::Sort {
-                            less: Some(value),
-                            ..
+                            less: Some(value), ..
                         }
                         | super::MirStmt::LockSet { value, .. } => {
                             push_op(value, &mut stack, &reachable);

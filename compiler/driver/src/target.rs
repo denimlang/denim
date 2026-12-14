@@ -292,7 +292,7 @@ fn format_no_package_toml(cmd: &str, color: bool) -> String {
     if color {
         use denim_syntax::ansi;
         format!(
-            "\nproto {cmd}: {}{NO_PACKAGE_HEADLINE}{}\n  {}fix{} {}│{} {}denim new <name>{}\n   {}or{} {}│{} {}denim {cmd} <file.den>{}\n\n",
+            "\ndenim {cmd}: {}{NO_PACKAGE_HEADLINE}{}\n  {}fix{} {}│{} {}denim new <name>{}\n   {}or{} {}│{} {}denim {cmd} <file.den>{}\n\n",
             ansi::BOLD,
             ansi::RESET,
             ansi::GREEN,
@@ -310,7 +310,7 @@ fn format_no_package_toml(cmd: &str, color: bool) -> String {
         )
     } else {
         format!(
-            "\nproto {cmd}: {NO_PACKAGE_HEADLINE}\n  fix │ denim new <name>\n   or │ denim {cmd} <file.den>\n\n"
+            "\ndenim {cmd}: {NO_PACKAGE_HEADLINE}\n  fix │ denim new <name>\n   or │ denim {cmd} <file.den>\n\n"
         )
     }
 }
@@ -1439,7 +1439,7 @@ mod tests {
         );
         assert_eq!(
             plain,
-            "\nproto build: `extra.den` belongs in `src/`\n  fix │ move it to src/extra.den\n\n"
+            "\ndenim build: `extra.den` belongs in `src/`\n  fix │ move it to src/extra.den\n\n"
         );
 
         let colored = format_fix_message(

@@ -19,41 +19,41 @@ fn main() {
     mut n_lines := 0
 
     with Alloc = mem.none {
-        r_empty = "".is_empty() && !s.is_empty()
-        r_starts = "hello".starts_with("he") && !"hello".starts_with("lo")
-        r_ends = "hello".ends_with("lo") && !"hello".ends_with("he")
-        r_contains = "hello".contains("ell") && !"hello".contains("xyz")
-        r_idx = "ababa".index_of("aba") or -1
-        r_last = "ababa".last_index_of("aba") or -1
-        r_trim = " \t\nhi\r\n ".trim()
-        r_tpre = "foobar".trim_prefix("foo")
-        r_tsuf = "foobar".trim_suffix("bar")
-        if p := "k=v".split_once("=") {
+        r_empty = "" .is_empty() && !s.is_empty()
+        r_starts = "hello" .starts_with("he") && !"hello" .starts_with("lo")
+        r_ends = "hello" .ends_with("lo") && !"hello" .ends_with("he")
+        r_contains = "hello" .contains("ell") && !"hello" .contains("xyz")
+        r_idx = "ababa" .index_of("aba") or -1
+        r_last = "ababa" .last_index_of("aba") or -1
+        r_trim = " \t\nhi\r\n " .trim()
+        r_tpre = "foobar" .trim_prefix("foo")
+        r_tsuf = "foobar" .trim_suffix("bar")
+        if p := "k=v" .split_once("=") {
             r_before = p.before[..]
             r_after = p.after[..]
         }
-        for part in "a,b,c".split(",") {
+        for part in "a,b,c" .split(",") {
             if part.len == 1 {
                 n_split += 1
             }
         }
-        for ch in "abc".split("") {
+        for ch in "abc" .split("") {
             if ch.len == 1 {
                 n_empty_sep += 1
             }
         }
-        for _ in "".split("") {
+        for _ in "" .split("") {
             n_empty_in += 1
         }
-        for line in "one\ntwo\r\nthree\n".lines() {
+        for line in "one\ntwo\r\nthree\n" .lines() {
             if !line.is_empty() {
                 n_lines += 1
             }
         }
     }
 
-    parts := "a,b,c".split(",").list()
-    lines_res := "x\ny".lines().try_list()
+    parts := "a,b,c" .split(",").list()
+    lines_res := "x\ny" .lines().try_list()
     mut ok_try := false
     switch lines_res {
         case Ok(ls):

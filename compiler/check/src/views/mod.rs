@@ -322,7 +322,14 @@ fn check_assign_escapes(
             let vo = operand_origin(ctx.mir, ctx.func, value, ctx.info);
             let dest_depth = write_dest_depth(ctx.func, lp, &ctx.info.loan_roots);
             if dest_depth < vo.max_scope {
-                report_scope_escape(ctx, EscapeSite::Assign { place: lp }, &vo, dest_depth, span, line);
+                report_scope_escape(
+                    ctx,
+                    EscapeSite::Assign { place: lp },
+                    &vo,
+                    dest_depth,
+                    span,
+                    line,
+                );
             }
         }
         Rvalue::LockNew {

@@ -17,6 +17,7 @@ pub(super) fn rvalue_has_side_effect(rv: &Rvalue) -> bool {
         | Rvalue::ListTryPush { .. }
         | Rvalue::ListTryInsert { .. }
         | Rvalue::ListTryReserve { .. }
+        | Rvalue::TrySort { .. }
         | Rvalue::RefMakeMut { .. }
         | Rvalue::RefTryMakeMut { .. }
         | Rvalue::AtomicAdd { .. }
@@ -109,6 +110,12 @@ pub(super) fn rvalue_indexes_zero_array(rv: &Rvalue) -> bool {
         Rvalue::ListTryReserve { place, cap, .. } => {
             place_indexes_zero_array(place) || operand_indexes_zero_array(cap)
         }
+        Rvalue::TrySort { place, less, .. } => {
+            place_indexes_zero_array(place) || less.as_ref().is_some_and(operand_indexes_zero_array)
+        }
+        Rvalue::BinarySearch { place, target, .. } | Rvalue::LowerBound { place, target, .. } => {
+            place_indexes_zero_array(place) || operand_indexes_zero_array(target)
+        }
         Rvalue::AtomicAdd { place, delta, .. } => {
             place_indexes_zero_array(place) || operand_indexes_zero_array(delta)
         }
@@ -179,6 +186,9 @@ pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<
                     }
                     MirStmt::ListPush { value, .. }
                     | MirStmt::ListInsert { value, .. }
+                    | MirStmt::Sort {
+                        less: Some(value), ..
+                    }
                     | MirStmt::AtomicStore { value, .. }
                     | MirStmt::LockSet { value, .. } => {
                         collect_operand_fn_refs(value, &reachable, &mut stack);
@@ -419,6 +429,12 @@ fn seed_stmt_liveness(
         MirStmt::Swap { a, b, .. } => {
             visit_place(a, live);
             visit_place(b, live);
+        }
+        MirStmt::Sort { place, less, .. } => {
+            visit_place(place, live);
+            if let Some(op) = less {
+                visit_operand(op, live);
+            }
         }
         MirStmt::ListClear { place, .. } | MirStmt::Drop { place, .. } => {
             visit_place(place, live);

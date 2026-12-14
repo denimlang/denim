@@ -13,6 +13,7 @@ mod liveness;
 mod opt;
 mod rc_sync;
 mod rvalue;
+mod sort_helpers;
 mod std_rt;
 mod stmt;
 mod types;

@@ -493,18 +493,18 @@ fn clean_posix(s: string) -> string {
 
 pub fn join_for(system: os.Kind, a: string, b: string) -> string {
     switch system {
-        case os.Kind.Windows:
+        case .Windows:
             return join_windows(a, b)
-        case os.Kind.MacOs, os.Kind.Linux:
+        case .MacOs, .Linux:
             return join_posix(a, b)
     }
 }
 
 pub fn clean_for(system: os.Kind, s: string) -> string {
     switch system {
-        case os.Kind.Windows:
+        case .Windows:
             return clean_windows(s)
-        case os.Kind.MacOs, os.Kind.Linux:
+        case .MacOs, .Linux:
             return clean_posix(s)
     }
 }

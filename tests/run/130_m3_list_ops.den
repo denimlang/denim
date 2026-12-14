@@ -44,10 +44,10 @@ fn main() {
     print("cloned={cloned.len},{cloned[0]},{cloned[1]} try_cloned={try_cloned.len}")
 
     mut grid := list()
-    mut row0 := list()
+    mut row0 := [..]int{}
     row0.push(10)
     row0.push(20)
-    mut row1 := list()
+    mut row1 := [..]int{}
     row1.push(30)
     grid.push(own row0)
     grid.push(own row1)
