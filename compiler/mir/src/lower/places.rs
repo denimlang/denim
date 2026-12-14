@@ -115,7 +115,11 @@ impl FnBuilder<'_, '_> {
             _ => {
                 let ty = self.lower_ty(&expr.ty);
                 let src_name = self.source_expr_for_span(expr.span);
-                let temp = self.alloc_temp_named(ty.clone(), src_name);
+                let temp = if matches!(expr.kind, HirExprKind::Const(_)) {
+                    self.alloc_temp_named_no_drop(ty.clone(), src_name)
+                } else {
+                    self.alloc_temp_named(ty.clone(), src_name)
+                };
                 let place = Place::local(temp, ty);
                 self.lower_expr_into(expr, place.clone(), hir_fn);
                 place

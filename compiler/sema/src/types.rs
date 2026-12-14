@@ -76,6 +76,16 @@ pub enum IntKind {
     W64,
 }
 
+/// Width mode for `int` in a package (`spec/types.md`, `spec/checks.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum IntWidth {
+    /// Default portable mode: `int` is 32 or 64 bits (`2^31 - 1 <= MaxInt <= 2^63 - 1`).
+    #[default]
+    Portable32Or64,
+    /// `targets = ["64-bit"]`: `int` is pinned at 64 bits (`MaxInt == 2^63 - 1`).
+    Pin64,
+}
+
 impl IntKind {
     /// All trapping (non-wrapping) integer types in fixed order.
     pub const TRAPPING: [Self; 9] = [
@@ -389,6 +399,66 @@ impl IntKind {
             Self::U16 | Self::W16 => "0..=65535",
             Self::U32 | Self::W32 => "0..=4294967295",
             Self::U64 | Self::W64 => "0..=18446744073709551615",
+        }
+    }
+
+    /// Bit width of this integer type under `width` (`int` is 64 in `Pin64`, 32 otherwise).
+    #[must_use]
+    pub const fn bit_width_for(self, width: IntWidth) -> u32 {
+        match (self, width) {
+            (Self::Int, IntWidth::Pin64) => 64,
+            _ => self.bit_width(),
+        }
+    }
+
+    /// Minimum guaranteed representable value under `width`.
+    #[must_use]
+    pub const fn min_value_for(self, width: IntWidth) -> i128 {
+        match (self, width) {
+            (Self::Int, IntWidth::Pin64) => i64::MIN as i128,
+            _ => self.min_value(),
+        }
+    }
+
+    /// Maximum guaranteed representable value under `width`.
+    #[must_use]
+    pub const fn max_value_for(self, width: IntWidth) -> i128 {
+        match (self, width) {
+            (Self::Int, IntWidth::Pin64) => i64::MAX as i128,
+            _ => self.max_value(),
+        }
+    }
+
+    /// Returns whether `val` lies within `[min_value_for(width), max_value_for(width)]`.
+    #[must_use]
+    pub const fn fits_i128_for(self, val: i128, width: IntWidth) -> bool {
+        val >= self.min_value_for(width) && val <= self.max_value_for(width)
+    }
+
+    /// Returns whether a non-negative literal fits under `width`.
+    #[must_use]
+    pub const fn fits_non_negative_for(self, value: u128, width: IntWidth) -> bool {
+        match (self, width) {
+            (Self::Int, IntWidth::Pin64) => value <= i64::MAX as u128,
+            _ => self.fits_non_negative(value),
+        }
+    }
+
+    /// Returns whether `-mag` (for `mag > 0`) fits under `width`.
+    #[must_use]
+    pub const fn fits_negative_for(self, mag: u128, width: IntWidth) -> bool {
+        match (self, width) {
+            (Self::Int, IntWidth::Pin64) => mag <= (i64::MIN.unsigned_abs() as u128),
+            _ => self.fits_negative(mag),
+        }
+    }
+
+    /// Human-readable range string for diagnostics under `width`.
+    #[must_use]
+    pub const fn range_desc_for(self, width: IntWidth) -> &'static str {
+        match (self, width) {
+            (Self::Int, IntWidth::Pin64) => "-9223372036854775808..=9223372036854775807",
+            _ => self.range_desc(),
         }
     }
 }

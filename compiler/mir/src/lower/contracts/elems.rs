@@ -1102,6 +1102,7 @@ fn build_elem_rule_check_fn(
         has_declared_return_rule: false,
         return_elem_rule: None,
         is_std: false,
+        int_width: proto_sema::IntWidth::Portable32Or64,
         is_test: false,
         locals,
         blocks: vec![BasicBlock {
@@ -1195,6 +1196,7 @@ fn build_coll_rule_check_fn(
         has_declared_return_rule: false,
         return_elem_rule: None,
         is_std: false,
+        int_width: proto_sema::IntWidth::Portable32Or64,
         is_test: false,
         locals,
         blocks,

@@ -97,12 +97,17 @@ pub fn operand_diff_bound(
 /// of `target` on every valid target (`int` width >= 32 bits).
 #[must_use]
 pub fn operand_is_target_valid(val: &OperandVal, target: IntKind, env: &FnEnv<'_>) -> bool {
-    if val.iv.lo.is_some_and(|l| l >= target.min_value())
-        && val.iv.hi.is_some_and(|h| h <= target.max_value())
+    if val.iv.lo.is_some_and(|l| l >= env.int_min(target))
+        && val.iv.hi.is_some_and(|h| h <= env.int_max(target))
     {
         return true;
     }
-    if val.int_kind.is_some_and(|k| k.can_widen_to(target)) {
+    if val.int_kind.is_some_and(|k| {
+        k.can_widen_to(target)
+            || (!target.is_wrapping()
+                && k.possible_min_value() >= env.int_min(target)
+                && k.possible_max_value() <= env.int_max(target))
+    }) {
         return true;
     }
     val.sym
@@ -290,10 +295,10 @@ fn check_fact_core(core: &CoreState, fact: &CheckFact, env: &FnEnv<'_>) -> bool 
         }
         CheckFact::ShiftInRange { kind, shift } => {
             let s = eval_operand(core, shift, env);
-            // `kind.bit_width()` is 32 for `IntKind::Int`, so `0 <= shift <= 31` holds
-            // on every target with `int` width >= 32 bits.
             s.iv.lo.is_some_and(|l| l >= 0)
-                && s.iv.hi.is_some_and(|h| h < i128::from(kind.bit_width()))
+                && s.iv
+                    .hi
+                    .is_some_and(|h| h < i128::from(env.int_bit_width(*kind)))
         }
         CheckFact::InBounds { index, len } => {
             let idx = eval_operand(core, index, env);
@@ -313,21 +318,25 @@ fn check_fact_core(core: &CoreState, fact: &CheckFact, env: &FnEnv<'_>) -> bool 
                 return true;
             }
             let v = eval_operand(core, value, env);
-            if v.iv.lo.is_some_and(|l| l >= to.min_value())
-                && v.iv.hi.is_some_and(|h| h <= to.max_value())
-            {
-                return true;
-            }
+            let to_min = env.int_min(*to);
+            let to_max = env.int_max(*to);
             if operand_is_target_valid(&v, *to, env) {
                 return true;
             }
-            if v.iv.lo.is_some_and(|l| l >= to.min_value())
-                && let Some(vs) = &v.sym
-                && has_target_valid_upper_bound(core, vs, 0, *to, env)
-            {
-                return true;
-            }
-            false
+            let lo_ok = v.iv.lo.is_some_and(|l| l >= to_min)
+                || v.int_kind.is_some_and(|k| k.possible_min_value() >= to_min)
+                || v.sym.as_ref().is_some_and(|s| {
+                    env.sym_int_kind(s)
+                        .is_some_and(|k| k.possible_min_value() >= to_min)
+                });
+            let hi_ok = v.iv.hi.is_some_and(|h| h <= to_max)
+                || v.int_kind.is_some_and(|k| k.possible_max_value() <= to_max)
+                || v.sym.as_ref().is_some_and(|s| {
+                    env.sym_int_kind(s)
+                        .is_some_and(|k| k.possible_max_value() <= to_max)
+                        || has_target_valid_upper_bound(core, s, 0, *to, env)
+                });
+            lo_ok && hi_ok
         }
         CheckFact::Panic { .. } | CheckFact::Assert { .. } => false,
         CheckFact::DisjointRanges {
@@ -367,12 +376,12 @@ pub fn check_fact_always_fails(state: &AbsState, fact: &CheckFact, env: &FnEnv<'
         CheckFact::NonZero { divisor, .. } => {
             eval_operand(core, divisor, env).iv.as_exact() == Some(0)
         }
-        CheckFact::InIntRange { value, to, .. } if !to.is_wrapping() && *to != IntKind::Int => {
+        CheckFact::InIntRange { value, to, .. } if !to.is_wrapping() && env.is_int_pinned(*to) => {
             let v = eval_operand(core, value, env);
-            lies_outside(v.iv, *to)
+            lies_outside(v.iv, *to, env)
         }
         CheckFact::ArithNoOverflow { op, kind, lhs, rhs }
-            if !kind.is_wrapping() && *kind != IntKind::Int =>
+            if !kind.is_wrapping() && env.is_int_pinned(*kind) =>
         {
             let a = eval_operand(core, lhs, env).iv;
             let b = eval_operand(core, rhs, env).iv;
@@ -382,14 +391,14 @@ pub fn check_fact_always_fails(state: &AbsState, fact: &CheckFact, env: &FnEnv<'
                 BinaryOp::Mul => a.mul(b),
                 _ => Interval::TOP,
             };
-            lies_outside(result, *kind)
+            lies_outside(result, *kind, env)
         }
         _ => false,
     }
 }
 
-fn lies_outside(iv: Interval, kind: IntKind) -> bool {
-    iv.hi.is_some_and(|h| h < kind.min_value()) || iv.lo.is_some_and(|l| l > kind.max_value())
+fn lies_outside(iv: Interval, kind: IntKind, env: &FnEnv<'_>) -> bool {
+    iv.hi.is_some_and(|h| h < env.int_min(kind)) || iv.lo.is_some_and(|l| l > env.int_max(kind))
 }
 
 fn check_slice_in_bounds(
@@ -488,14 +497,14 @@ fn can_negate_without_overflow(
     }
     // For signed `kind`, `MIN_W <= kind.min_value()`. If `x >= kind.min_value() + 1`,
     // then `x > MIN_W` on EVERY target width `W >= 32`, so `-x` fits in `[MIN_W + 1, MAX_W]`.
-    if x.iv.lo.is_some_and(|l| l > kind.min_value()) {
+    if x.iv.lo.is_some_and(|l| l > env.int_min(kind)) {
         return true;
     }
-    // For fixed-width signed types, knowing `x != MIN` explicitly is also sufficient.
-    if kind != IntKind::Int
+    // For fixed-width signed types (or 64-bit-pinned `int`), knowing `x != MIN` is sufficient.
+    if env.is_int_pinned(kind)
         && x.sym
             .as_ref()
-            .is_some_and(|s| core.knows_neq_const(s, kind.min_value(), env))
+            .is_some_and(|s| core.knows_neq_const(s, env.int_min(kind), env))
     {
         return true;
     }
@@ -557,7 +566,7 @@ fn check_add_const_no_overflow(
         if x.iv
             .hi
             .and_then(|h| h.checked_add(c))
-            .is_some_and(|u| u <= kind.max_value())
+            .is_some_and(|u| u <= env.int_max(kind))
         {
             return true;
         }
@@ -575,7 +584,7 @@ fn check_add_const_no_overflow(
     if x.iv
         .lo
         .and_then(|l| l.checked_add(c))
-        .is_some_and(|lo| lo >= kind.min_value())
+        .is_some_and(|lo| lo >= env.int_min(kind))
     {
         return true;
     }
@@ -618,8 +627,8 @@ fn check_arith_no_overflow(
     }
     let a = eval_operand(core, lhs, env);
     let b = eval_operand(core, rhs, env);
-    let guar_min = kind.min_value();
-    let guar_max = kind.max_value();
+    let guar_min = env.int_min(kind);
+    let guar_max = env.int_max(kind);
 
     // 1. Concrete interval check (guaranteed to fit on every target >= 32 bits).
     let concrete_iv = match op {
@@ -894,7 +903,7 @@ fn check_shl_no_overflow(
     let (Some(al), Some(ah), Some(bl), Some(bh)) = (a.iv.lo, a.iv.hi, b.iv.lo, b.iv.hi) else {
         return false;
     };
-    if bl < 0 || bh >= i128::from(kind.bit_width()) {
+    if bl < 0 || bh >= i128::from(env.int_bit_width(kind)) {
         return false;
     }
     let pow_lo = 1_i128 << (bl as u32);
@@ -909,8 +918,8 @@ fn check_shl_no_overflow(
     } else {
         ah.checked_mul(pow_lo)
     };
-    min_res.is_some_and(|lo| lo >= kind.min_value())
-        && max_res.is_some_and(|hi| hi <= kind.max_value())
+    min_res.is_some_and(|lo| lo >= env.int_min(kind))
+        && max_res.is_some_and(|hi| hi <= env.int_max(kind))
 }
 
 /// Captures raw numeric data (intervals, type bounds, difference bounds, core state) at an

@@ -64,6 +64,7 @@ impl FnBuilder<'_, '_> {
             has_declared_return_rule: false,
             return_elem_rule: None,
             is_std: false,
+            int_width: target_hir.int_width,
             is_test: false,
             locals: Vec::new(),
             blocks: Vec::new(),
@@ -107,6 +108,7 @@ impl FnBuilder<'_, '_> {
                 stmts: Vec::new(),
                 span: target_hir.span,
             },
+            int_width: target_hir.int_width,
             span: target_hir.span,
         };
         let mut wbuilder = FnBuilder::new(
@@ -169,6 +171,7 @@ impl FnBuilder<'_, '_> {
             has_declared_return_rule: false,
             return_elem_rule: None,
             is_std: false,
+            int_width: target_hir.int_width,
             is_test: false,
             locals: wbuilder.locals,
             blocks: wbuilder.blocks,

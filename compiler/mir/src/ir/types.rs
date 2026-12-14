@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use proto_sema::hir::ConstValue;
 use proto_sema::{
     CapKind, ConstId, DistinctId, EnumId, FloatKind, FnId, GlobalId, HirTypeParam, IntKind,
-    ParamMode, Span, StructId, TypeOwner, TypeParamId,
+    IntWidth, ParamMode, Span, StructId, TypeOwner, TypeParamId,
 };
 
 use super::stmt::{MirStmt, Place, Terminator};
@@ -46,6 +46,8 @@ pub struct MirModule {
     pub entry_fn: Option<FnId>,
     /// True when emitting a `proto test` harness binary.
     pub test_harness: bool,
+    /// True when the build contains any package with `targets = ["64-bit"]`.
+    pub pin_64_bit: bool,
 }
 
 /// A lowered `test "name" { ... }` entry point.
@@ -754,6 +756,8 @@ pub struct MirFn {
     pub return_elem_rule: Option<MirElemRule>,
     /// True if this function is part of a built-in `std.*` package.
     pub is_std: bool,
+    /// `int` width rule of the package that defines this function.
+    pub int_width: IntWidth,
     /// True if this function is a synthesized `test "name" { ... }` body.
     pub is_test: bool,
     pub locals: Vec<MirLocal>,

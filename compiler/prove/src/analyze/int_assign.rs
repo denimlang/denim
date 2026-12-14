@@ -738,7 +738,14 @@ fn compute_int_binary(
             }
         }
         BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::Shr | BinaryOp::Shl => {
-            compute_int_bitwise_shift(dest_k, op, &a, &b, is_const_int_op(rhs, env))
+            compute_int_bitwise_shift(
+                dest_k,
+                op,
+                &a,
+                &b,
+                is_const_int_op(rhs, env),
+                env.int_width(),
+            )
         }
         _ => ComputedInt::top(),
     }
@@ -1112,6 +1119,7 @@ fn compute_int_bitwise_shift(
     a: &crate::check::OperandVal,
     b: &crate::check::OperandVal,
     rhs_is_const: bool,
+    int_width: proto_sema::IntWidth,
 ) -> ComputedInt {
     match op {
         BinaryOp::BitAnd => compute_int_bitand(a, b),
@@ -1134,7 +1142,7 @@ fn compute_int_bitwise_shift(
             }
         }
         BinaryOp::Shr => compute_int_shr(a, b, rhs_is_const),
-        BinaryOp::Shl => compute_int_shl(dest_k, a, b, rhs_is_const),
+        BinaryOp::Shl => compute_int_shl(dest_k, a, b, rhs_is_const, int_width),
         _ => ComputedInt::top(),
     }
 }
@@ -1212,10 +1220,11 @@ fn compute_int_shl(
     a: &crate::check::OperandVal,
     b: &crate::check::OperandVal,
     rhs_is_const: bool,
+    int_width: proto_sema::IntWidth,
 ) -> ComputedInt {
     if let (Some(al), Some(ah), Some(bl), Some(bh)) = (a.iv.lo, a.iv.hi, b.iv.lo, b.iv.hi)
         && bl >= 0
-        && bh < i128::from(dest_k.bit_width())
+        && bh < i128::from(dest_k.bit_width_for(int_width))
     {
         let pow_hi = 1_i128 << (bh as u32);
         if rhs_is_const {

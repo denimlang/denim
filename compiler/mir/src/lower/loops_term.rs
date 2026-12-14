@@ -78,6 +78,7 @@ struct VarActivity {
 
 struct LoopActivity {
     mutated_roots: HashSet<MirLocalId>,
+    mutated_places: Vec<Place>,
     mutated_globals: bool,
     places: Vec<(Place, VarActivity)>,
 }
@@ -108,17 +109,22 @@ struct RawCandidate {
 }
 
 impl TermExpr {
-    fn reads_any_root(&self, roots: &HashSet<MirLocalId>, globals: bool) -> bool {
+    fn is_mutated(&self, act: &LoopActivity) -> bool {
         match self {
-            Self::Place(p) | Self::Len { place: p, .. } => match p.base {
-                PlaceBase::Local(id) | PlaceBase::Deref(id) => roots.contains(&id),
-                PlaceBase::Global(_) => globals,
-            },
-            Self::Const(..) => false,
-            Self::Add(a, b, _) | Self::Sub(a, b, _) => {
-                a.reads_any_root(roots, globals) || b.reads_any_root(roots, globals)
+            Self::Place(p) | Self::Len { place: p, .. } => {
+                let root_mut = match p.base {
+                    PlaceBase::Local(id) | PlaceBase::Deref(id) => act.mutated_roots.contains(&id),
+                    PlaceBase::Global(_) => act.mutated_globals,
+                };
+                root_mut
+                    || act
+                        .mutated_places
+                        .iter()
+                        .any(|mp| places_may_overlap(p, mp))
             }
-            Self::MulConst(a, _, _) => a.reads_any_root(roots, globals),
+            Self::Const(..) => false,
+            Self::Add(a, b, _) | Self::Sub(a, b, _) => a.is_mutated(act) || b.is_mutated(act),
+            Self::MulConst(a, _, _) => a.is_mutated(act),
         }
     }
 
@@ -611,6 +617,7 @@ impl FnBuilder<'_, '_> {
     ) -> LoopActivity {
         let mut act = LoopActivity {
             mutated_roots: HashSet::new(),
+            mutated_places: Vec::new(),
             mutated_globals: false,
             places: Vec::new(),
         };
@@ -739,6 +746,14 @@ impl FnBuilder<'_, '_> {
     }
 
     fn mark_expr_root_mutated(&self, expr: &HirExpr, hir_fn: &HirFn, act: &mut LoopActivity) {
+        if let Some(place) = self.try_resolve_pure_place(expr, hir_fn)
+            && !place.projections.is_empty()
+        {
+            if !act.mutated_places.contains(&place) {
+                act.mutated_places.push(place);
+            }
+            return;
+        }
         let mut cur = expr;
         loop {
             match &cur.kind {
@@ -819,7 +834,7 @@ impl FnBuilder<'_, '_> {
             return None;
         };
         let term = self.try_lower_term_expr(value, hir_fn)?;
-        if !term.reads_any_root(&act.mutated_roots, act.mutated_globals) {
+        if !term.is_mutated(act) {
             return None;
         }
         if !body_has_decreasing_assert_against(&body.stmts[idx + 1..], *local) {
@@ -887,8 +902,8 @@ impl FnBuilder<'_, '_> {
             return;
         }
         let ty = lt.ty();
-        let l_mut = lt.reads_any_root(&act.mutated_roots, act.mutated_globals);
-        let r_mut = rt.reads_any_root(&act.mutated_roots, act.mutated_globals);
+        let l_mut = lt.is_mutated(act);
+        let r_mut = rt.is_mutated(act);
         let lname = self
             .source_expr_for_span(lhs.span)
             .unwrap_or_else(|| "m".into());
@@ -1061,31 +1076,36 @@ impl FnBuilder<'_, '_> {
             let HirExprKind::Binary { op, lhs, rhs } = &expr.kind else {
                 return;
             };
-            let (cand_var, cand_bnd) = match op {
-                BinaryOp::Lt | BinaryOp::LtEq => (lhs.as_ref(), rhs.as_ref()),
-                BinaryOp::Gt | BinaryOp::GtEq => (rhs.as_ref(), lhs.as_ref()),
-                _ => return,
-            };
-            let matches_place = self
-                .try_resolve_pure_place(cand_var, hir_fn)
-                .is_some_and(|p| p == *place)
-                || matches!(
-                    &cand_var.kind,
-                    HirExprKind::Binary {
-                        op: BinaryOp::Add,
-                        lhs: al,
-                        rhs: ar,
-                    } if self
-                        .try_resolve_pure_place(al, hir_fn)
-                        .is_some_and(|p| p == *place)
-                        && expr_const_int(ar, self.hir_mod).is_some()
-                );
-            if matches_place
-                && let Some(bt) = self.try_lower_term_expr(cand_bnd, hir_fn)
-                && bt.ty() == place.ty
-                && !bt.reads_any_root(&act.mutated_roots, act.mutated_globals)
+            if !matches!(
+                op,
+                BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq
+            ) {
+                return;
+            }
+            for (cand_var, cand_bnd) in [(lhs.as_ref(), rhs.as_ref()), (rhs.as_ref(), lhs.as_ref())]
             {
-                found = Some(bt);
+                let matches_place = self
+                    .try_resolve_pure_place(cand_var, hir_fn)
+                    .is_some_and(|p| p == *place)
+                    || matches!(
+                        &cand_var.kind,
+                        HirExprKind::Binary {
+                            op: BinaryOp::Add,
+                            lhs: al,
+                            rhs: ar,
+                        } if self
+                            .try_resolve_pure_place(al, hir_fn)
+                            .is_some_and(|p| p == *place)
+                            && expr_const_int(ar, self.hir_mod).is_some()
+                    );
+                if matches_place
+                    && let Some(bt) = self.try_lower_term_expr(cand_bnd, hir_fn)
+                    && bt.ty() == place.ty
+                    && !bt.is_mutated(act)
+                {
+                    found = Some(bt);
+                    return;
+                }
             }
         });
         found
@@ -1251,6 +1271,21 @@ impl FnBuilder<'_, '_> {
 
 pub(super) fn is_tail_branch_stmt(stmt: &HirStmt) -> bool {
     matches!(stmt.kind, HirStmtKind::If { .. } | HirStmtKind::Switch(_))
+}
+
+fn places_may_overlap(a: &Place, b: &Place) -> bool {
+    let same_root = match (a.base, b.base) {
+        (PlaceBase::Local(x) | PlaceBase::Deref(x), PlaceBase::Local(y) | PlaceBase::Deref(y)) => {
+            x == y
+        }
+        (PlaceBase::Global(x), PlaceBase::Global(y)) => x == y,
+        _ => false,
+    };
+    if !same_root {
+        return false;
+    }
+    let n = a.projections.len().min(b.projections.len());
+    (0..n).all(|i| a.projections[i] == b.projections[i])
 }
 
 fn expr_const_int(expr: &HirExpr, hir_mod: &proto_sema::hir::HirModule) -> Option<i128> {

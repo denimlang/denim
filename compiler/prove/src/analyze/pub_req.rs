@@ -167,7 +167,7 @@ pub(super) fn check_pub_missing_req(
             if !ok {
                 return None;
             }
-            let w = kind.bit_width();
+            let w = kind.bit_width_for(func.int_width);
             Some(PubMissingReq {
                 missing_fact: format!("{s_str} >= 0 && {s_str} < {w}"),
                 require_code: Some(format!("assert({s_str} >= 0 && {s_str} < {w})")),
@@ -179,8 +179,8 @@ pub(super) fn check_pub_missing_req(
             if !ok {
                 return None;
             }
-            let lo = to.min_value();
-            let hi = to.max_value();
+            let lo = to.min_value_for(func.int_width);
+            let hi = to.max_value_for(func.int_width);
             Some(PubMissingReq {
                 missing_fact: format!("{v_str} >= {lo} && {v_str} <= {hi}"),
                 require_code: Some(format!("assert({v_str} >= {lo} && {v_str} <= {hi})")),

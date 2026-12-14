@@ -1040,6 +1040,7 @@ fn wrap_single_fn_mir(func: proto_mir::MirFn) -> proto_mir::MirModule {
         tests: Vec::new(),
         entry_fn: None,
         test_harness: false,
+        pin_64_bit: false,
     }
 }
 
@@ -1092,6 +1093,7 @@ fn build_raw_clone_in_mir(
         has_declared_return_rule: false,
         return_elem_rule: None,
         is_std: false,
+        int_width: proto_sema::IntWidth::Portable32Or64,
         is_test: false,
         locals: vec![
             mir_local(0, "x", src_ty, true, 0),
@@ -1444,6 +1446,7 @@ fn build_raw_option_view_copy_mir(use_clone_in: bool) -> proto_mir::MirModule {
         has_declared_return_rule: false,
         return_elem_rule: None,
         is_std: false,
+        int_width: proto_sema::IntWidth::Portable32Or64,
         is_test: false,
         locals: vec![
             mir_local(0, "ys", list_int.clone(), false, 1),

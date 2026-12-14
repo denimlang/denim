@@ -9,7 +9,8 @@ use proto_mir::{
     Projection, Rvalue, Terminator,
 };
 use proto_sema::{
-    BinaryOp, CapKind, ConstId, EnumId, FnId, IntKind, ParamMode, StdIntrinsic, StructId, UnaryOp,
+    BinaryOp, CapKind, ConstId, EnumId, FnId, IntKind, IntWidth, ParamMode, StdIntrinsic, StructId,
+    UnaryOp,
 };
 
 use super::codec::{CERT_FORMAT_VERSION, encode_linear_summary};
@@ -177,8 +178,17 @@ impl<'a> KeyBuilder<'a> {
         }
     }
 
+    fn hash_int_width(&mut self, width: IntWidth) {
+        let tag = match width {
+            IntWidth::Portable32Or64 => 0,
+            IntWidth::Pin64 => 1,
+        };
+        self.h.write_u8(tag);
+    }
+
     fn hash_fn_body(&mut self, func: &MirFn, is_entry: bool) {
         self.h.write_bool(is_entry);
+        self.hash_int_width(func.int_width);
         self.h.write_bool(func.vis_pub);
         self.h.write_bool(func.has_declared_return_rule);
         self.h.write_bool(func.is_closure);
@@ -248,6 +258,7 @@ impl<'a> KeyBuilder<'a> {
 
     fn hash_callee_contract(&mut self, callee: &MirFn) {
         self.h.write_u8(1);
+        self.hash_int_width(callee.int_width);
         self.h.write_bool(callee.vis_pub);
         self.h.write_bool(callee.has_declared_return_rule);
         self.h.write_bool(callee.blocks.is_empty());

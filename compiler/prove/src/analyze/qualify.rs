@@ -359,13 +359,11 @@ pub(crate) struct CheckQualifier {
 impl CheckQualifier {
     /// Builds qualification info for `func` using module-wide `fn_blocks_req`.
     pub(crate) fn build(func: &MirFn, fn_blocks_req: &[bool]) -> Self {
-        let nb = func.blocks.len();
         let test_entries = test_assert_entry_set(func);
-        let reachable = reachable_blocks(func);
-        let mut must_run = vec![false; nb];
-        for bb_idx in 0..nb {
-            if reachable[bb_idx] && !test_entries.contains(&bb_idx) {
-                must_run[bb_idx] = block_runs_on_every_path(func, bb_idx);
+        let mut must_run = compute_must_run_blocks(func);
+        for &te in &test_entries {
+            if te < must_run.len() {
+                must_run[te] = false;
             }
         }
         let first_barrier_stmt: Vec<Option<usize>> = func
@@ -573,43 +571,206 @@ fn reachable_blocks(func: &MirFn) -> Vec<bool> {
     visited
 }
 
-/// Returns `true` iff every path from `bb0` (without exiting or looping forever) visits `target`.
-fn block_runs_on_every_path(func: &MirFn, target: usize) -> bool {
-    if target == 0 {
-        return true;
-    }
+/// Computes `must_run[t]` = true iff every path from `bb0` (without exiting or
+/// looping forever) visits `t`, in `O(B + E)` time.
+fn compute_must_run_blocks(func: &MirFn) -> Vec<bool> {
     let nb = func.blocks.len();
-    // 0 = unvisited, 1 = on DFS stack, 2 = finished
-    let mut color = vec![0u8; nb];
-    !can_bypass_target(func, 0, target, &mut color)
-}
-
-fn can_bypass_target(func: &MirFn, bb: usize, target: usize, color: &mut [u8]) -> bool {
-    if bb == target {
-        return false;
+    let mut must_run = vec![false; nb];
+    if nb == 0 {
+        return must_run;
     }
-    if color[bb] == 1 {
-        // Reached a cycle without visiting `target`.
-        return true;
+    let path = find_witness_path_to_exit_or_cycle(func);
+    let mut path_pos = vec![usize::MAX; nb];
+    for (idx, &bb) in path.iter().enumerate() {
+        path_pos[bb] = idx;
     }
-    if color[bb] == 2 {
-        return false;
-    }
-    color[bb] = 1;
-    let succs = effective_succs(func, bb);
-    if succs.is_empty() {
-        // Reached `Return` or `Unreachable` without visiting `target`.
-        color[bb] = 2;
-        return true;
-    }
-    for succ in succs {
-        if succ < func.blocks.len() && can_bypass_target(func, succ, target, color) {
-            color[bb] = 2;
-            return true;
+    let (off_min, off_max) = compute_off_path_reach(func, &path_pos);
+    let escapes = path.len();
+    let mut furthest = 0usize;
+    for (i, &bb) in path.iter().enumerate() {
+        if furthest <= i {
+            must_run[bb] = true;
+        }
+        let succs = effective_succs(func, bb);
+        if succs.is_empty() {
+            furthest = escapes;
+            continue;
+        }
+        for s in succs {
+            if s >= nb {
+                continue;
+            }
+            if path_pos[s] != usize::MAX {
+                let j = path_pos[s];
+                if j <= i {
+                    furthest = escapes;
+                } else {
+                    furthest = furthest.max(j);
+                }
+            } else {
+                if off_min[s] <= i {
+                    furthest = escapes;
+                }
+                furthest = furthest.max(off_max[s]);
+            }
         }
     }
-    color[bb] = 2;
+    must_run
+}
+
+/// Finds a simple path from `bb0` to an exit block or a cycle (BFS prefers shortest).
+fn find_witness_path_to_exit_or_cycle(func: &MirFn) -> Vec<usize> {
+    let nb = func.blocks.len();
+    let mut parent = vec![usize::MAX; nb];
+    let mut visited = vec![false; nb];
+    let mut queue = VecDeque::new();
+    visited[0] = true;
+    queue.push_back(0usize);
+    let mut end = 0usize;
+    'bfs: while let Some(bb) = queue.pop_front() {
+        let succs = effective_succs(func, bb);
+        if succs.is_empty() {
+            end = bb;
+            break;
+        }
+        for s in succs {
+            if s >= nb {
+                continue;
+            }
+            if !visited[s] {
+                visited[s] = true;
+                parent[s] = bb;
+                queue.push_back(s);
+            } else if is_ancestor_in_tree(bb, s, &parent) {
+                end = bb;
+                break 'bfs;
+            }
+        }
+    }
+    let mut path = Vec::new();
+    let mut cur = end;
+    while cur != usize::MAX {
+        path.push(cur);
+        cur = parent[cur];
+    }
+    path.reverse();
+    path
+}
+
+fn is_ancestor_in_tree(mut node: usize, target: usize, parent: &[usize]) -> bool {
+    while node != usize::MAX {
+        if node == target {
+            return true;
+        }
+        node = parent[node];
+    }
     false
+}
+
+/// For each node outside `path`, computes `(min_path_idx, max_path_idx)` reachable
+/// from it using only off-path nodes; `max == escapes` (`path.len()`) if it can
+/// reach an exit or a cycle in the off-path subgraph.
+fn compute_off_path_reach(func: &MirFn, path_pos: &[usize]) -> (Vec<usize>, Vec<usize>) {
+    let nb = func.blocks.len();
+    let escapes = path_pos.iter().filter(|&&p| p != usize::MAX).count();
+    let sccs = off_path_sccs(func, path_pos);
+    let mut off_min = vec![usize::MAX; nb];
+    let mut off_max = vec![0usize; nb];
+    // Tarjan emits SCCs in reverse topological order (sinks first).
+    for comp in sccs {
+        let mut comp_min = usize::MAX;
+        let mut comp_max = 0usize;
+        let is_cycle = comp.len() > 1
+            || (comp.len() == 1 && effective_succs(func, comp[0]).contains(&comp[0]));
+        if is_cycle {
+            comp_max = escapes;
+        }
+        for &bb in &comp {
+            let succs = effective_succs(func, bb);
+            if succs.is_empty() {
+                comp_max = escapes;
+            }
+            for s in succs {
+                if s >= nb {
+                    continue;
+                }
+                if path_pos[s] != usize::MAX {
+                    comp_min = comp_min.min(path_pos[s]);
+                    comp_max = comp_max.max(path_pos[s]);
+                } else {
+                    comp_min = comp_min.min(off_min[s]);
+                    comp_max = comp_max.max(off_max[s]);
+                }
+            }
+        }
+        for bb in comp {
+            off_min[bb] = comp_min;
+            off_max[bb] = comp_max;
+        }
+    }
+    (off_min, off_max)
+}
+
+/// Iterative Tarjan SCC over nodes where `path_pos[bb] == usize::MAX`.
+fn off_path_sccs(func: &MirFn, path_pos: &[usize]) -> Vec<Vec<usize>> {
+    let nb = func.blocks.len();
+    let mut index = vec![usize::MAX; nb];
+    let mut low = vec![0usize; nb];
+    let mut on_stack = vec![false; nb];
+    let mut tarjan_stack: Vec<usize> = Vec::new();
+    let mut next_idx = 0usize;
+    let mut sccs = Vec::new();
+
+    for start in 0..nb {
+        if path_pos[start] != usize::MAX || index[start] != usize::MAX {
+            continue;
+        }
+        let mut call_stack: Vec<(usize, Vec<usize>, usize)> = Vec::new();
+        index[start] = next_idx;
+        low[start] = next_idx;
+        next_idx += 1;
+        on_stack[start] = true;
+        tarjan_stack.push(start);
+        call_stack.push((start, effective_succs(func, start), 0));
+
+        while let Some((v, succs, si)) = call_stack.last_mut() {
+            let v = *v;
+            if *si < succs.len() {
+                let w = succs[*si];
+                *si += 1;
+                if w >= nb || path_pos[w] != usize::MAX {
+                    continue;
+                }
+                if index[w] == usize::MAX {
+                    index[w] = next_idx;
+                    low[w] = next_idx;
+                    next_idx += 1;
+                    on_stack[w] = true;
+                    tarjan_stack.push(w);
+                    call_stack.push((w, effective_succs(func, w), 0));
+                } else if on_stack[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+            } else {
+                call_stack.pop();
+                if let Some(&(parent, _, _)) = call_stack.last() {
+                    low[parent] = low[parent].min(low[v]);
+                }
+                if low[v] == index[v] {
+                    let mut comp = Vec::new();
+                    while let Some(w) = tarjan_stack.pop() {
+                        on_stack[w] = false;
+                        comp.push(w);
+                        if w == v {
+                            break;
+                        }
+                    }
+                    sccs.push(comp);
+                }
+            }
+        }
+    }
+    sccs
 }
 
 fn compute_barrier_before_block(func: &MirFn, first_barrier_stmt: &[Option<usize>]) -> Vec<bool> {

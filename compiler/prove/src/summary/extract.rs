@@ -157,7 +157,7 @@ fn map_return_operand(
                 leaf: SymLeaf::Len,
             };
             match ret_op {
-                Operand::Copy(p) => {
+                Operand::Copy(p) | Operand::Move(p) => {
                     if let Some(pk) = PlaceKey::from_place(p) {
                         out.post_map.entry(Sym::Len(pk)).or_default().push(ret_sum);
                     }
@@ -182,7 +182,7 @@ fn map_return_operand(
             }
         }
         MirType::Struct(_) => {
-            if let Operand::Copy(p) = ret_op
+            if let Operand::Copy(p) | Operand::Move(p) = ret_op
                 && let Some(ret_pk) = PlaceKey::from_place(p)
             {
                 let mut leaves = Vec::new();
@@ -205,7 +205,7 @@ fn map_return_operand(
             }
         }
         MirType::Option(_) | MirType::Result { .. } | MirType::Enum(_) => {
-            if let Operand::Copy(p) = ret_op
+            if let Operand::Copy(p) | Operand::Move(p) = ret_op
                 && let Some(ret_pk) = PlaceKey::from_place(p)
             {
                 map_return_tagged(ctx, &ret_pk, core, variants, base_map, out);

@@ -221,9 +221,10 @@ impl ProofSummary {
     /// reported as runtime checks.
     pub fn sync_certified(&mut self, mir: &MirModule) {
         let mut idx = 0usize;
-        for func in &mir.functions {
-            for bb in &func.blocks {
-                for stmt in &bb.stmts {
+        let mut missing_by_fn: BTreeMap<usize, Vec<(usize, usize, usize)>> = BTreeMap::new();
+        for (fi, func) in mir.functions.iter().enumerate() {
+            for (bi, bb) in func.blocks.iter().enumerate() {
+                for (si, stmt) in bb.stmts.iter().enumerate() {
                     if let MirStmt::Check {
                         certified, fact, ..
                     } = stmt
@@ -239,11 +240,22 @@ impl ProofSummary {
                         }
                         if let Some(entry) = self.entries.get_mut(idx) {
                             entry.proved = *certified;
+                            if !entry.proved && !entry.report_hidden && entry.evidence.is_none() {
+                                missing_by_fn.entry(fi).or_default().push((bi, si, idx));
+                            }
                         }
                         idx += 1;
                     }
                 }
             }
+        }
+        for (fi, sites) in missing_by_fn {
+            analyze::fill_missing_evidence_for_fn(
+                mir,
+                &mir.functions[fi],
+                &sites,
+                &mut self.entries,
+            );
         }
         self.total_checks = self.entries.iter().filter(|e| !e.report_hidden).count();
         self.proved_checks = self

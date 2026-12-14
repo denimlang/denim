@@ -70,6 +70,7 @@ impl FnBuilder<'_, '_> {
             has_declared_return_rule: false,
             return_elem_rule: None,
             is_std: false,
+            int_width: proto_sema::IntWidth::Portable32Or64,
             is_test: false,
             locals: Vec::new(),
             blocks: Vec::new(),
@@ -146,6 +147,7 @@ impl FnBuilder<'_, '_> {
             has_loop: false,
             locals: closure.locals.clone(),
             body: closure.body.clone(),
+            int_width: hir_fn.int_width,
             span: closure.span,
         };
         let mut cbuilder = FnBuilder::new(

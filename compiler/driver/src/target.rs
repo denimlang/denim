@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use proto_pkg::{
     AllowCap, Manifest, ManifestError, find_quoted_str, format_dep_line, hash_package_content,
 };
-use proto_sema::{AllowedCaps, PackageInput, StdPkg};
+use proto_sema::{AllowedCaps, IntWidth, PackageInput, StdPkg};
 use proto_syntax::ast::SourceFile;
 use proto_syntax::{SourceMap, Span, SyntaxError};
 
@@ -456,6 +456,7 @@ fn load_single_file_from_source(path: &Path, file_label: String, source: String)
     let pkg = PackageInput {
         name: None,
         is_root: true,
+        int_width: IntWidth::Portable32Or64,
         allowed: AllowedCaps::all(),
         dep_alias: None,
         dep_path: None,
@@ -490,12 +491,14 @@ struct ParentDepDecl {
     dep_raw_path: String,
     dep_line: usize,
     dep_line_span: (usize, usize),
+    parent_pin_64: bool,
 }
 
 struct RawPackage {
     name: String,
     version: Option<String>,
     is_root: bool,
+    pin_64_bit: bool,
     allowed: AllowedCaps,
     dep_alias: Option<String>,
     dep_path: Option<String>,
@@ -533,13 +536,13 @@ struct WorkspaceLoader {
     stdin_override: Option<StdinOverride>,
     root_canon: Option<PathBuf>,
     visiting: Vec<(PathBuf, String)>,
-    visited: HashMap<PathBuf, String>,
+    visited: HashMap<PathBuf, (String, bool)>,
     claimed_names: HashMap<String, PathBuf>,
     all_files: Vec<(String, String)>,
     manifest_raws: Vec<String>,
     raw_pkgs: Vec<RawPackage>,
     expected_lock_pkgs: BTreeSet<ExpectedLockPkg>,
-    manifest_visited: BTreeSet<PathBuf>,
+    manifest_visited: HashMap<PathBuf, (String, bool)>,
     root_manifest: Option<Manifest>,
 }
 
@@ -556,14 +559,61 @@ impl WorkspaceLoader {
             manifest_raws: Vec::new(),
             raw_pkgs: Vec::new(),
             expected_lock_pkgs: BTreeSet::new(),
-            manifest_visited: BTreeSet::new(),
+            manifest_visited: HashMap::new(),
             root_manifest: None,
         }
+    }
+
+    fn check_dep_target_compat(
+        &self,
+        parent_decl: Option<&ParentDepDecl>,
+        child_name: &str,
+        child_pin_64: bool,
+    ) -> Result<(), LoadError> {
+        if let Some(decl) = parent_decl
+            && !decl.parent_pin_64
+            && child_pin_64
+        {
+            let span = Span::new(decl.dep_line_span.0, decl.dep_line_span.1);
+            let diag = SyntaxError::new(
+                format!("portable package cannot depend on 64-bit package `{child_name}`"),
+                span,
+            )
+            .with_fix("add `targets = [\"64-bit\"]` under `[package]` or remove the dependency");
+            return Err(LoadError::structured(
+                decl.manifest_path.clone(),
+                decl.manifest_src.clone(),
+                diag,
+                self.short_mode,
+            ));
+        }
+        Ok(())
     }
 
     fn rel_path_from_root(&self, canon: &Path) -> Option<String> {
         let root = self.root_canon.as_ref()?;
         Some(path_to_slash_string(&relative_between(root, canon)))
+    }
+
+    fn check_duplicate_pkg_name(
+        &self,
+        pkg_name: &str,
+        canon: &Path,
+        manifest_label: &str,
+    ) -> Result<(), LoadError> {
+        if let Some(prev) = self.claimed_names.get(pkg_name)
+            && prev != canon
+        {
+            return Err(LoadError::msg_in_file(
+                manifest_label,
+                format!(
+                    "duplicate package name `{pkg_name}` at `{}` and `{}`",
+                    normalize_display_path(prev),
+                    normalize_display_path(canon),
+                ),
+            ));
+        }
+        Ok(())
     }
 
     fn cycle_error(
@@ -605,11 +655,14 @@ impl WorkspaceLoader {
             self.root_canon = Some(canon.clone());
         }
 
-        if let Some(name) = self.visited.get(&canon) {
-            if let Some(rp) = self.raw_pkgs.iter_mut().find(|p| p.name == *name) {
+        if let Some((name, child_pin_64)) = self.visited.get(&canon) {
+            let name = name.clone();
+            let child_pin_64 = *child_pin_64;
+            self.check_dep_target_compat(parent_decl, &name, child_pin_64)?;
+            if let Some(rp) = self.raw_pkgs.iter_mut().find(|p| p.name == name) {
                 rp.allowed = rp.allowed.intersect(granted);
             }
-            return Ok(name.clone());
+            return Ok(name);
         }
         if let Some(pos) = self.visiting.iter().position(|(p, _)| p == &canon) {
             return Err(self.cycle_error(pos, dir, parent_decl));
@@ -618,18 +671,9 @@ impl WorkspaceLoader {
         let rm = self.read_pkg_manifest(dir, is_root, parent_decl)?;
         let (manifest, manifest_raw, manifest_label, pkg_name) =
             (rm.manifest, rm.raw, rm.label, rm.pkg_name);
-        if let Some(prev) = self.claimed_names.get(&pkg_name)
-            && prev != &canon
-        {
-            return Err(LoadError::msg_in_file(
-                &manifest_label,
-                format!(
-                    "duplicate package name `{pkg_name}` at `{}` and `{}`",
-                    normalize_display_path(prev),
-                    normalize_display_path(&canon),
-                ),
-            ));
-        }
+        let pin_64_bit = manifest.package.pin_64_bit;
+        self.check_dep_target_compat(parent_decl, &pkg_name, pin_64_bit)?;
+        self.check_duplicate_pkg_name(&pkg_name, &canon, &manifest_label)?;
 
         self.visiting.push((canon.clone(), pkg_name.clone()));
 
@@ -671,10 +715,12 @@ impl WorkspaceLoader {
             version: version.clone(),
             path: lock_rel_path.clone(),
         });
-        self.manifest_visited.insert(canon.clone());
+        self.manifest_visited
+            .insert(canon.clone(), (pkg_name.clone(), pin_64_bit));
 
         self.visiting.pop();
-        self.visited.insert(canon.clone(), pkg_name.clone());
+        self.visited
+            .insert(canon.clone(), (pkg_name.clone(), pin_64_bit));
         self.claimed_names.insert(pkg_name.clone(), canon);
         if is_root {
             self.root_manifest = Some(manifest);
@@ -683,6 +729,7 @@ impl WorkspaceLoader {
             name: pkg_name.clone(),
             version,
             is_root,
+            pin_64_bit,
             allowed: granted,
             dep_alias: parent_decl.map(|d| d.dep_alias.clone()),
             dep_path: parent_decl.map(|d| d.dep_raw_path.clone()),
@@ -734,6 +781,7 @@ impl WorkspaceLoader {
                 dep_raw_path: spec.raw_path.clone(),
                 dep_line: spec.line,
                 dep_line_span: spec.line_span,
+                parent_pin_64: m.package.pin_64_bit,
             };
             let dep_dir = dir.join(&spec.path);
             let canonical_dep =
@@ -750,6 +798,7 @@ impl WorkspaceLoader {
                     dep_raw_path: spec.raw_path.clone(),
                     dep_line: spec.line,
                     dep_line_span: spec.line_span,
+                    parent_pin_64: m.package.pin_64_bit,
                 };
                 let dep_dir = dir.join(&spec.path);
                 if include_test_deps {
@@ -783,10 +832,17 @@ impl WorkspaceLoader {
                 format!("cannot access directory `{dir_label}`: {e}"),
             )
         })?;
-        if !self.manifest_visited.insert(canon.clone()) {
+        if let Some((name, child_pin_64)) = self.manifest_visited.get(&canon) {
+            let name = name.clone();
+            let child_pin_64 = *child_pin_64;
+            self.check_dep_target_compat(Some(parent_decl), &name, child_pin_64)?;
             return Ok(());
         }
         let rm = self.read_pkg_manifest(dir, false, Some(parent_decl))?;
+        let child_pin_64 = rm.manifest.package.pin_64_bit;
+        self.check_dep_target_compat(Some(parent_decl), &rm.pkg_name, child_pin_64)?;
+        self.manifest_visited
+            .insert(canon.clone(), (rm.pkg_name.clone(), child_pin_64));
         let lock_rel_path = self.rel_path_from_root(&canon);
         self.expected_lock_pkgs.insert(ExpectedLockPkg {
             name: rm.pkg_name,
@@ -802,6 +858,7 @@ impl WorkspaceLoader {
                 dep_raw_path: spec.raw_path.clone(),
                 dep_line: spec.line,
                 dep_line_span: spec.line_span,
+                parent_pin_64: child_pin_64,
             };
             self.collect_manifest_only_dep(&dir.join(&spec.path), &child_decl)?;
         }
@@ -913,6 +970,11 @@ fn load_workspace_from_dir(
         packages.push(PackageInput {
             name: Some(rp.name),
             is_root: rp.is_root,
+            int_width: if rp.pin_64_bit {
+                IntWidth::Pin64
+            } else {
+                IntWidth::Portable32Or64
+            },
             allowed: rp.allowed,
             dep_alias: rp.dep_alias,
             dep_path: rp.dep_path,

@@ -309,7 +309,9 @@ impl<'a> Checker<'a> {
                 self.eval_hir_const_int(&h_rhs),
             )
             && let Ok(sh) = u32::try_from(shift)
-            && !a.checked_shl(sh).is_some_and(|v| result_k.fits_i128(v))
+            && !a
+                .checked_shl(sh)
+                .is_some_and(|v| result_k.fits_i128_for(v, self.active_int_width))
         {
             self.report_const_overflow(result_k, span);
             return hir_error(span);
@@ -402,7 +404,10 @@ impl<'a> Checker<'a> {
                 BinaryOp::Sub => a.checked_sub(b),
                 BinaryOp::Mul => a.checked_mul(b),
                 BinaryOp::Div => {
-                    if res_k.is_signed() && a == res_k.min_value() && b == -1 {
+                    if res_k.is_signed()
+                        && a == res_k.min_value_for(self.active_int_width)
+                        && b == -1
+                    {
                         None
                     } else {
                         a.checked_div(b)
@@ -417,7 +422,7 @@ impl<'a> Checker<'a> {
                 }
                 _ => None,
             };
-            if !folded.is_some_and(|v| res_k.fits_i128(v)) {
+            if !folded.is_some_and(|v| res_k.fits_i128_for(v, self.active_int_width)) {
                 self.report_const_overflow(res_k, span);
                 return hir_error(span);
             }
@@ -705,7 +710,7 @@ impl<'a> Checker<'a> {
         }
         if let Some(k) = target.as_int()
             && is_untyped_int_expr(expr)
-            && literal_fits_kind(expr, k)
+            && literal_fits_kind(expr, k, self.active_int_width)
         {
             return Some(Type::Int(k));
         }
@@ -785,7 +790,8 @@ impl<'a> Checker<'a> {
             {
                 self.check_expr(lhs, Some(&Type::Distinct(did)), ctx)
             } else {
-                let target_k = choose_literal_target(lhs, r.ty.as_int(), hint);
+                let target_k =
+                    choose_literal_target(lhs, r.ty.as_int(), hint, self.active_int_width);
                 self.check_expr(lhs, target_k.map(Type::Int).as_ref(), ctx)
             };
             (l, r)
@@ -796,7 +802,8 @@ impl<'a> Checker<'a> {
             {
                 self.check_expr(rhs, Some(&Type::Distinct(did)), ctx)
             } else {
-                let target_k = choose_literal_target(rhs, l.ty.as_int(), hint);
+                let target_k =
+                    choose_literal_target(rhs, l.ty.as_int(), hint, self.active_int_width);
                 self.check_expr(rhs, target_k.map(Type::Int).as_ref(), ctx)
             };
             (l, r)

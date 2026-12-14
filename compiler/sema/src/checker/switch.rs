@@ -1,6 +1,6 @@
 //! `switch` expression/statement checking, multi-pattern binding alignment, and exhaustiveness reporting.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use proto_syntax::Span;
 use proto_syntax::ast::{
@@ -25,6 +25,21 @@ struct SwitchCheckState {
     matrix_spans: Vec<Span>,
     first_default_span: Option<Span>,
     any_case_pat_error: bool,
+    /// Fast disjoint-range index for top-level integer cases when no rule/default/overlap
+    /// has been seen yet (`lo -> hi`). Keeps large integer switches `O(N log N)` in sema.
+    disjoint_int_ranges: Option<BTreeMap<i128, i128>>,
+}
+
+impl SwitchCheckState {
+    fn new(is_plain_int: bool) -> Self {
+        Self {
+            matrix: Vec::new(),
+            matrix_spans: Vec::new(),
+            first_default_span: None,
+            any_case_pat_error: false,
+            disjoint_int_ranges: is_plain_int.then(BTreeMap::new),
+        }
+    }
 }
 
 impl<'a> Checker<'a> {
@@ -55,12 +70,9 @@ impl<'a> Checker<'a> {
         };
         let mut hir_cases = Vec::with_capacity(sw.cases.len());
         let mut pending_arms: Vec<Option<(PendingArm, Span)>> = Vec::new();
-        let mut state = SwitchCheckState {
-            matrix: Vec::new(),
-            matrix_spans: Vec::new(),
-            first_default_span: None,
-            any_case_pat_error: false,
-        };
+        let is_plain_int =
+            scrut_rule.is_none() && matches!(self.peel_distinct(&scrut_ty), Type::Int(_));
+        let mut state = SwitchCheckState::new(is_plain_int);
 
         for case in &sw.cases {
             ctx.push_scope();
@@ -670,6 +682,26 @@ impl<'a> Checker<'a> {
         state: &mut SwitchCheckState,
     ) {
         let cpat = hir_to_check_pat(hir_pat);
+        if state.first_default_span.is_none()
+            && let CheckPat::IntRange(lo, hi) = cpat
+            && lo <= hi
+            && let Some(ranges) = state.disjoint_int_ranges.as_mut()
+        {
+            let prev_overlaps = ranges
+                .range(..=lo)
+                .next_back()
+                .is_some_and(|(_, &prev_hi)| prev_hi >= lo);
+            let next_overlaps = ranges.range(lo..=hi).next().is_some();
+            if !prev_overlaps && !next_overlaps {
+                ranges.insert(lo, hi);
+                state.matrix.push(vec![cpat]);
+                state.matrix_spans.push(pat_span);
+                return;
+            }
+            state.disjoint_int_ranges = None;
+        } else {
+            state.disjoint_int_ranges = None;
+        }
         if !self.pat_is_useful(
             &state.matrix,
             std::slice::from_ref(&cpat),

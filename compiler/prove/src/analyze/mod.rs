@@ -75,6 +75,50 @@ pub fn core_state_at_point(
     }
 }
 
+/// Fills missing `UnprovedEvidence` for unproved checks in `func` (e.g., when
+/// certification rejects a check or an instantiated generic check was kept).
+pub(crate) fn fill_missing_evidence_for_fn(
+    module: &MirModule,
+    func: &MirFn,
+    sites: &[(usize, usize, usize)],
+    entries: &mut [CheckReportEntry],
+) {
+    if func.blocks.is_empty() || sites.is_empty() {
+        return;
+    }
+    let summaries = BTreeMap::new();
+    let (in_states, _) = analyze_fn(module, func, &summaries);
+    let env = build_fn_env(module, func);
+    let mut by_block: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    for &(bi, si, entry_idx) in sites {
+        by_block.entry(bi).or_default().push((si, entry_idx));
+    }
+    for (bi, mut block_sites) in by_block {
+        let Some(mut state) = in_states.get(bi).cloned() else {
+            continue;
+        };
+        if state.is_bottom() {
+            continue;
+        }
+        block_sites.sort_by_key(|&(si, _)| si);
+        let mut cursor = 0usize;
+        let stmts = &func.blocks[bi].stmts;
+        for (si, stmt) in stmts.iter().enumerate() {
+            while cursor < block_sites.len() && block_sites[cursor].0 == si {
+                let entry_idx = block_sites[cursor].1;
+                if let MirStmt::Check { fact, .. } = stmt {
+                    entries[entry_idx].evidence = collect_unproved_evidence(&state, fact, &env);
+                }
+                cursor += 1;
+            }
+            if cursor >= block_sites.len() {
+                break;
+            }
+            transfer_stmt(&mut state, stmt, &env, &summaries);
+        }
+    }
+}
+
 /// Runs Layer 1 abstract interpretation on `func` using already-computed callee `summaries`,
 /// returning the post-fixpoint block entry states and the extracted `FnSummary` for `func`.
 pub fn analyze_fn(

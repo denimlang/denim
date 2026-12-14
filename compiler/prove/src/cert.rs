@@ -11,7 +11,7 @@ use proto_certify::linear::{
     goals::operand_affine,
     meaning::{build_entry_bank, collect_addr_taken_locals, step_stmt, step_terminator_edges},
     summary::{resolve_return_var, verify_write_effects},
-    verify::{is_certifiable_check, load_block_bank},
+    verify::{is_certifiable_check, load_block_bank_for_width},
 };
 use proto_mir::{
     CheckFact, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, Place, PlaceBase, Rvalue,
@@ -438,7 +438,7 @@ pub(crate) fn build_linear_fn_cert(
         let LinearBlockCert::Live(state_facts) = &blocks[bi] else {
             continue;
         };
-        let mut bank = load_block_bank(state_facts, &block_ne_vec[bi]);
+        let mut bank = load_block_bank_for_width(state_facts, &block_ne_vec[bi], func.int_width);
         for (si, stmt) in bb.stmts.iter().enumerate() {
             if is_certifiable_check(stmt)
                 && let MirStmt::Check { fact, .. } = stmt
@@ -506,7 +506,7 @@ fn stabilize_cfg_edges(
         let LinearBlockCert::Live(state_facts) = &blocks[bi] else {
             continue;
         };
-        let mut bank = load_block_bank(state_facts, &block_ne[bi]);
+        let mut bank = load_block_bank_for_width(state_facts, &block_ne[bi], func.int_width);
         for stmt in &func.blocks[bi].stmts {
             step_stmt(&mut bank, stmt, func, sums, addr_taken, mir);
         }
@@ -974,6 +974,13 @@ fn prove_check_cert(bank: &FactBank, fact: &CheckFact, mir: &MirModule) -> Optio
                 CheckFact::NonZero { divisor, .. } => {
                     if let Some(b) = operand_affine(bank, divisor, mir)
                         && let Some(np) = finder.prove_ne(&b, &Affine::constant(0))
+                    {
+                        return Some(CheckCert::ne(np));
+                    }
+                }
+                CheckFact::DivNoOverflow { kind, rhs, .. } if kind.is_signed() => {
+                    if let Some(b) = operand_affine(bank, rhs, mir)
+                        && let Some(np) = finder.prove_ne(&b, &Affine::constant(-1))
                     {
                         return Some(CheckCert::ne(np));
                     }
@@ -1805,10 +1812,12 @@ fn compute_needed_locals(
     );
 
     let n = func.blocks.len();
+    let mut order = crate::analyze::qualify::rpo_blocks(func);
+    order.reverse();
     let mut needed_in: Vec<HashSet<MirLocalId>> = vec![HashSet::new(); n];
     loop {
         let mut changed = false;
-        for bi in (0..n).rev() {
+        for &bi in &order {
             let bb = &func.blocks[bi];
             let mut needed = HashSet::new();
             match &bb.terminator {
@@ -1889,35 +1898,36 @@ fn compute_blocks_reaching_goal(
 ) -> Vec<bool> {
     let n = func.blocks.len();
     let mut reaches = vec![false; n];
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut queue = std::collections::VecDeque::new();
     for (bi, bb) in func.blocks.iter().enumerate() {
+        match &bb.terminator {
+            Terminator::Goto(t) => preds[t.0].push(bi),
+            Terminator::Branch {
+                then_bb, else_bb, ..
+            } => {
+                preds[then_bb.0].push(bi);
+                if else_bb.0 != then_bb.0 {
+                    preds[else_bb.0].push(bi);
+                }
+            }
+            Terminator::Return(_) | Terminator::Unreachable => {}
+        }
         let has_goal = matches!(in_states.get(bi), Some(AbsState::Bottom))
             || matches!(bb.terminator, Terminator::Unreachable)
             || (has_summary && matches!(bb.terminator, Terminator::Return(_)))
             || bb.stmts.iter().any(is_certifiable_check);
         if has_goal {
             reaches[bi] = true;
+            queue.push_back(bi);
         }
     }
-    loop {
-        let mut changed = false;
-        for (bi, bb) in func.blocks.iter().enumerate() {
-            if reaches[bi] {
-                continue;
+    while let Some(bi) = queue.pop_front() {
+        for &p in &preds[bi] {
+            if !reaches[p] {
+                reaches[p] = true;
+                queue.push_back(p);
             }
-            let succ_reaches = match &bb.terminator {
-                Terminator::Goto(t) => reaches[t.0],
-                Terminator::Branch {
-                    then_bb, else_bb, ..
-                } => reaches[then_bb.0] || reaches[else_bb.0],
-                Terminator::Return(_) | Terminator::Unreachable => false,
-            };
-            if succ_reaches {
-                reaches[bi] = true;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
         }
     }
     reaches

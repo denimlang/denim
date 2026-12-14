@@ -161,17 +161,14 @@ fn approx_struct_bytes(mir: &MirModule, sid: StructId, depth: usize) -> usize {
 /// Emitting reads of such locals directly against the `static const` C symbol
 /// eliminates stack zero-initialization and whole-table copies before indexing
 /// (e.g. `_t65 = proto_c_LEN_EXTRA; _t64 = _t65.data[i]` -> `proto_c_LEN_EXTRA.data[i]`).
-pub(super) fn compute_const_ref_aliases(
-    mir: &MirModule,
-    f: &MirFn,
-) -> HashMap<MirLocalId, ConstId> {
+pub(super) fn compute_const_ref_aliases(f: &MirFn) -> HashMap<MirLocalId, ConstId> {
     let mut candidate: HashMap<MirLocalId, ConstId> = HashMap::new();
     let mut bad = HashSet::new();
     for cap in &f.closure_captures {
         bad.insert(cap.local);
     }
     for loc in &f.locals {
-        if loc.is_param || mir.needs_drop(&loc.ty) {
+        if loc.is_param {
             bad.insert(loc.id);
         }
     }
@@ -235,8 +232,8 @@ fn mark_place_root(place: &Place, bad: &mut HashSet<MirLocalId>) {
 
 fn visit_operand_for_addr(op: &Operand, bad: &mut HashSet<MirLocalId>) {
     match op {
-        Operand::AddrOf(place) => mark_place_root(place, bad),
-        Operand::Copy(place) | Operand::Move(place) => {
+        Operand::AddrOf(place) | Operand::Move(place) => mark_place_root(place, bad),
+        Operand::Copy(place) => {
             for proj in &place.projections {
                 if let proto_mir::Projection::Index { index, .. } = proj {
                     visit_operand_for_addr(index, bad);
@@ -328,6 +325,7 @@ fn visit_rvalue_for_disqualified(rv: &Rvalue, bad: &mut HashSet<MirLocalId>) {
     match rv {
         // Read-only place uses that never take a non-const pointer:
         Rvalue::Len { place, .. }
+        | Rvalue::ReadString(place)
         | Rvalue::ReadTag(place)
         | Rvalue::ReadPayload {
             place,
@@ -345,7 +343,6 @@ fn visit_rvalue_for_disqualified(rv: &Rvalue, bad: &mut HashSet<MirLocalId>) {
         | Rvalue::Slice { place, .. }
         | Rvalue::AddrOfPayload { place, .. }
         | Rvalue::ListToView { place, .. }
-        | Rvalue::ReadString(place)
         | Rvalue::ListPop { place, .. }
         | Rvalue::ListClone { place, .. }
         | Rvalue::ListTryClone { place, .. }

@@ -33,6 +33,7 @@ fn empty_mir() -> MirModule {
         tests: Vec::new(),
         entry_fn: None,
         test_harness: false,
+        pin_64_bit: false,
     }
 }
 
@@ -67,6 +68,7 @@ fn empty_fn(locals: Vec<MirLocal>, param_count: usize) -> MirFn {
         has_declared_return_rule: false,
         return_elem_rule: None,
         is_std: false,
+        int_width: proto_sema::IntWidth::Portable32Or64,
         is_test: false,
         locals,
         blocks: vec![block(0, Vec::new(), Terminator::Return(None))],

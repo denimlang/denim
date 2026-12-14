@@ -699,21 +699,26 @@ impl<'a> Checker<'a> {
             }
         };
 
-        if !kind.fits_i128(val) {
+        if !kind.fits_i128_for(val, self.active_int_width) {
             let mut err = SemaError::new(
                 format!(
                     "`{val}` is out of range for `{}` ({})",
                     kind.name(),
-                    kind.range_desc()
+                    kind.range_desc_for(self.active_int_width)
                 ),
                 pat.span,
             );
-            if kind == IntKind::Int {
+            if kind == IntKind::Int
+                && self.active_int_width == crate::types::IntWidth::Portable32Or64
+            {
                 err = err.with_fix(
                     "`int` is only guaranteed to be 32 bits; use `i64` or a 32-bit value",
                 );
             } else {
-                err = err.with_fix(format!("use a value in `{}`", kind.range_desc()));
+                err = err.with_fix(format!(
+                    "use a value in `{}`",
+                    kind.range_desc_for(self.active_int_width)
+                ));
             }
             self.errors.push(err);
             return None;
@@ -752,11 +757,14 @@ impl<'a> Checker<'a> {
                         format!(
                             "`-{value}` is out of range for `{}` ({})",
                             kind.name(),
-                            kind.range_desc()
+                            kind.range_desc_for(self.active_int_width)
                         ),
                         span,
                     )
-                    .with_fix(format!("use a value in `{}`", kind.range_desc())),
+                    .with_fix(format!(
+                        "use a value in `{}`",
+                        kind.range_desc_for(self.active_int_width)
+                    )),
                 );
                 None
             }
@@ -768,11 +776,14 @@ impl<'a> Checker<'a> {
                     format!(
                         "`{value}` is out of range for `{}` ({})",
                         kind.name(),
-                        kind.range_desc()
+                        kind.range_desc_for(self.active_int_width)
                     ),
                     span,
                 )
-                .with_fix(format!("use a value in `{}`", kind.range_desc())),
+                .with_fix(format!(
+                    "use a value in `{}`",
+                    kind.range_desc_for(self.active_int_width)
+                )),
             );
             None
         }
@@ -857,7 +868,10 @@ impl<'a> Checker<'a> {
                     format!("negating `{}` overflows `{}`", ident.name, kind.name()),
                     pat_span,
                 )
-                .with_fix(format!("use a value in `{}`", kind.range_desc())),
+                .with_fix(format!(
+                    "use a value in `{}`",
+                    kind.range_desc_for(self.active_int_width)
+                )),
             );
             return None;
         };

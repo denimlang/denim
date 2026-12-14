@@ -10,6 +10,7 @@ use proto_sema::{FloatKind, IntKind};
 /// A complete C11 translation unit ready to be printed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CFile {
+    pub pin_64_bit: bool,
     pub needs_errno_h: bool,
     pub needs_stddef_h: bool,
     pub needs_string_h: bool,

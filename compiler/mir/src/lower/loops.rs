@@ -477,13 +477,27 @@ impl FnBuilder<'_, '_> {
             elem_ty.clone()
         };
         let bind_id = self.alloc_for_each_binding(binding, mutable, &bind_ty, hir_fn);
-        let (for_loan_id, extra_for_loans) = self.start_for_each_loans(
-            bind_id.unwrap_or(len_id),
-            &iter_place,
-            extra_view_targets,
-            mutable,
-            span,
-        );
+        let has_for_loan_scope = if matches!(iter.kind, proto_sema::hir::HirExprKind::Const(_)) {
+            false
+        } else {
+            let (for_loan_id, extra_for_loans) = self.start_for_each_loans(
+                bind_id.unwrap_or(len_id),
+                &iter_place,
+                extra_view_targets,
+                mutable,
+                span,
+            );
+            let mut cleanups = Vec::with_capacity(1 + extra_for_loans.len());
+            cleanups.push(super::ScopeCleanup::LoanEnd(for_loan_id));
+            for lid in extra_for_loans {
+                cleanups.push(super::ScopeCleanup::LoanEnd(lid));
+            }
+            self.defer_scopes.push(super::DeferScope {
+                cleanups,
+                depth: self.current_scope_depth(),
+            });
+            true
+        };
 
         let header_bb = self.new_block();
         let body_bb = self.new_block();
@@ -526,9 +540,9 @@ impl FnBuilder<'_, '_> {
             header_bb,
             exit_bb,
             idx_id,
-            for_loan_id,
-            extra_for_loans,
+            has_for_loan_scope,
             span,
+            hir_fn,
         );
     }
 
@@ -612,9 +626,9 @@ impl FnBuilder<'_, '_> {
         header_bb: BlockId,
         exit_bb: BlockId,
         idx_id: MirLocalId,
-        for_loan_id: u32,
-        extra_for_loans: Vec<u32>,
+        has_for_loan_scope: bool,
         span: Span,
+        hir_fn: &HirFn,
     ) {
         let int_ty = MirType::Int(IntKind::Int);
         self.switch_to(step_bb);
@@ -629,12 +643,9 @@ impl FnBuilder<'_, '_> {
         self.terminate(Terminator::Goto(header_bb));
 
         self.switch_to(exit_bb);
-        for lid in extra_for_loans.into_iter().rev() {
-            self.emit(MirStmt::LoanEnd(lid));
-            self.release_active_mut_loan(lid);
+        if has_for_loan_scope {
+            self.pop_and_run_scope(hir_fn);
         }
-        self.emit(MirStmt::LoanEnd(for_loan_id));
-        self.release_active_mut_loan(for_loan_id);
     }
 
     fn emit_idx_lt_branch(

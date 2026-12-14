@@ -36,6 +36,7 @@ fn empty_mir() -> MirModule {
         tests: Vec::new(),
         entry_fn: None,
         test_harness: false,
+        pin_64_bit: false,
     }
 }
 
@@ -97,6 +98,7 @@ fn mk_fn(
         has_declared_return_rule: false,
         return_elem_rule: None,
         is_std: false,
+        int_width: proto_sema::IntWidth::Portable32Or64,
         is_test: false,
         locals,
         blocks,
@@ -559,32 +561,32 @@ fn hand_check_1_loop_over_list() {
     // Inspect exact bank indices via the verifier's deterministic fact order:
     // Entry bank: [0: -MAX <= -(2^31-1), 1: MIN+MAX == -1, 2: -len(xs) <= 0, 3: len(xs)-MAX <= 0, 4: len(xs)==EntryParam]
     let entry_edge = EdgeCert::live(vec![
-        FactProof::single(Recipe::bank(2)),
         FactProof::single(Recipe::bank(3)),
+        FactProof::single(Recipe::bank(4)),
     ]);
 
     // bb0 bank: [0,1: axioms, 2: -len<=0, 3: len-MAX<=0, 4..5: i type bounds, 6: i==0, 7..8: _t0 type bounds, 9: _t0==len(xs)]
     let edge_0_1 = EdgeCert::live(vec![
-        FactProof::single(Recipe::bank(6)), // i == 0 => -i <= 0
+        FactProof::single(Recipe::bank(7)), // i == 0 => -i <= 0
         FactProof::single(Recipe::from_steps(vec![Step::Add(vec![
-            (FactRef::Bank(6), 1),  // i == 0
-            (FactRef::Bank(9), -1), // -_t0 + len == 0
-            (FactRef::Bank(2), 1),  // -len <= 0  =>  i - _t0 <= 0
+            (FactRef::Bank(7), 1),   // i == 0
+            (FactRef::Bank(10), -1), // -_t0 + len == 0
+            (FactRef::Bank(3), 1),   // -len <= 0  =>  i - _t0 <= 0
         ])])),
-        FactProof::single(Recipe::bank(9)),
-        FactProof::single(Recipe::bank(3)),
+        FactProof::single(Recipe::bank(10)),
+        FactProof::single(Recipe::bank(4)),
     ]);
 
     // bb1 bank: [0,1: axioms, 2: -i<=0, 3: i-_t0<=0, 4: _t0==len, 5: len-MAX<=0,
     //            6..7: _t2 in 0..=1, 8: (_t2>=1 => i-_t0<=-1), 9..11: other cmp guards, 12: _t2 == 1 (then) / 0 (else)]
     let edge_1_2 = EdgeCert::live(vec![
-        FactProof::single(Recipe::bank(2)),
+        FactProof::single(Recipe::bank(3)),
         FactProof::single(Recipe::from_steps(vec![Step::Use {
-            fact: 8,
-            guard_proofs: vec![FactRef::Bank(12)],
+            fact: 9,
+            guard_proofs: vec![FactRef::Bank(13)],
         }])),
-        FactProof::single(Recipe::bank(4)),
         FactProof::single(Recipe::bank(5)),
+        FactProof::single(Recipe::bank(6)),
     ]);
     let edge_1_4 = EdgeCert::live(Vec::new());
 
@@ -593,22 +595,22 @@ fn hand_check_1_loop_over_list() {
     let check_bounds = CheckCert::all(vec![
         // 0 <= _t4: -_t4 + i == 0 and -i <= 0
         Recipe::from_steps(vec![Step::Add(vec![
-            (FactRef::Bank(8), -1),
-            (FactRef::Bank(2), 1),
+            (FactRef::Bank(9), -1),
+            (FactRef::Bank(3), 1),
         ])]),
         // _t4 - _t5 <= -1: (_t4 - i) + (i - _t0) + (_t0 - len) - (_t5 - len) <= -1
         Recipe::from_steps(vec![Step::Add(vec![
-            (FactRef::Bank(8), 1),
-            (FactRef::Bank(3), 1),
+            (FactRef::Bank(9), 1),
             (FactRef::Bank(4), 1),
-            (FactRef::Bank(11), -1),
+            (FactRef::Bank(5), 1),
+            (FactRef::Bank(12), -1),
         ])]),
     ]);
     let edge_2_3 = EdgeCert::live(vec![
-        FactProof::single(Recipe::bank(2)),
         FactProof::single(Recipe::bank(3)),
         FactProof::single(Recipe::bank(4)),
         FactProof::single(Recipe::bank(5)),
+        FactProof::single(Recipe::bank(6)),
     ]);
 
     // bb3 bank before check: [0: -MAX<=-(2^31-1), 1: MIN+MAX==-1, 2: -i<=0, 3: i-_t0<=-1, 4: _t0==len, 5: len-MAX<=0]
@@ -617,29 +619,29 @@ fn hand_check_1_loop_over_list() {
         Recipe::from_steps(vec![Step::Add(vec![
             (FactRef::Bank(1), 1),
             (FactRef::Bank(0), 1),
-            (FactRef::Bank(2), 1),
+            (FactRef::Bank(3), 1),
         ])]),
         // i + 1 <= MAXINT (i.e. i - MAXINT <= -1): (i - _t0 <= -1) + (_t0 - len == 0) + (len - MAX <= 0)
         Recipe::from_steps(vec![Step::Add(vec![
-            (FactRef::Bank(3), 1),
             (FactRef::Bank(4), 1),
             (FactRef::Bank(5), 1),
+            (FactRef::Bank(6), 1),
         ])]),
     ]);
     // After check (+2 facts: 6, 7) and i = i + 1 (+2 bounds: 8, 9; 10: i@1 - i@0 == 1):
     let edge_3_1 = EdgeCert::live(vec![
         // -i@1 <= 0: -(i@1 - i@0 == 1) + (-i@0 <= 0) => -i@1 <= -1 <= 0
         FactProof::single(Recipe::from_steps(vec![Step::Add(vec![
-            (FactRef::Bank(10), -1),
-            (FactRef::Bank(2), 1),
+            (FactRef::Bank(11), -1),
+            (FactRef::Bank(3), 1),
         ])])),
         // i@1 - _t0 <= 0: (i@1 - i@0 == 1) + (i@0 - _t0 <= -1) => i@1 - _t0 <= 0
         FactProof::single(Recipe::from_steps(vec![Step::Add(vec![
-            (FactRef::Bank(10), 1),
-            (FactRef::Bank(3), 1),
+            (FactRef::Bank(11), 1),
+            (FactRef::Bank(4), 1),
         ])])),
-        FactProof::single(Recipe::bank(4)),
         FactProof::single(Recipe::bank(5)),
+        FactProof::single(Recipe::bank(6)),
     ]);
 
     let mut edges = BTreeMap::new();
@@ -824,8 +826,8 @@ fn hand_check_2_merged_bool_guarded_state() {
     // bb0: [0,1: axioms, 2..3: _t1 bounds, 4: (_t1>=1 => 0<=idx), 5..7: other cmp, 8: _t1==1/0]
     let edge_0_2 = EdgeCert::live(vec![FactProof::single(Recipe::from_steps(vec![
         Step::Use {
-            fact: 4,
-            guard_proofs: vec![FactRef::Bank(8)],
+            fact: 5,
+            guard_proofs: vec![FactRef::Bank(9)],
         },
     ]))]);
     let edge_0_3 = EdgeCert::live(Vec::new());
@@ -834,25 +836,25 @@ fn hand_check_2_merged_bool_guarded_state() {
     //       8: (_t2>=1 => idx-_t3<=-1), 9..11: other cmp, 12..13: _t0 bounds, 14: _t0==_t2]
     // When proving bb4's guarded facts, guard `_t0 >= 1` is pushed at bank index 15!
     let edge_2_4 = EdgeCert::live(vec![
-        FactProof::single(Recipe::bank(2)), // -idx <= 0 directly
+        FactProof::single(Recipe::bank(3)), // -idx <= 0 directly
         FactProof::single(Recipe::from_steps(vec![
             // Step 0: _t2 >= 1 from (_t0 - _t2 == 0) + (-_t0 <= -1)
-            Step::Add(vec![(FactRef::Bank(14), 1), (FactRef::Bank(15), 1)]),
+            Step::Add(vec![(FactRef::Bank(15), 1), (FactRef::Bank(16), 1)]),
             // Step 1: Use fact 8 (_t2 >= 1 => idx - _t3 <= -1)
             Step::Use {
-                fact: 8,
+                fact: 9,
                 guard_proofs: vec![FactRef::Step(0)],
             },
             // Step 2: idx - len(xs) <= -1 from (idx - _t3 <= -1) + (_t3 - len(xs) == 0)
-            Step::Add(vec![(FactRef::Step(1), 1), (FactRef::Bank(5), 1)]),
+            Step::Add(vec![(FactRef::Step(1), 1), (FactRef::Bank(6), 1)]),
         ])),
     ]);
 
     // bb3: [0,1: axioms, 2..3: _t0 bounds, 4: _t0 == 0]; guard `-_t0 <= -1` pushed at index 5!
     // Sum (_t0 == 0) + (-_t0 <= -1) => 0 <= -1 (vacuously proves both guarded facts!).
     let vacuous = Recipe::from_steps(vec![Step::Add(vec![
-        (FactRef::Bank(4), 1),
         (FactRef::Bank(5), 1),
+        (FactRef::Bank(6), 1),
     ])]);
     let edge_3_4 = EdgeCert::live(vec![
         FactProof::single(vacuous.clone()),
@@ -862,22 +864,22 @@ fn hand_check_2_merged_bool_guarded_state() {
     // bb4: [0,1: axioms, 2: guarded idx>=0, 3: guarded idx-len<=-1, 4: _t0==1/0]
     let edge_4_5 = EdgeCert::live(vec![
         FactProof::single(Recipe::from_steps(vec![Step::Use {
-            fact: 2,
-            guard_proofs: vec![FactRef::Bank(4)],
+            fact: 3,
+            guard_proofs: vec![FactRef::Bank(5)],
         }])),
         FactProof::single(Recipe::from_steps(vec![Step::Use {
-            fact: 3,
-            guard_proofs: vec![FactRef::Bank(4)],
+            fact: 4,
+            guard_proofs: vec![FactRef::Bank(5)],
         }])),
     ]);
     let edge_4_1 = EdgeCert::live(Vec::new());
 
     // bb5: [0,1: axioms, 2: -idx<=0, 3: idx-len<=-1, 4..5: _t3 bounds, 6: _t3==len]
     let check_bounds = CheckCert::all(vec![
-        Recipe::bank(2),
+        Recipe::bank(3),
         Recipe::from_steps(vec![Step::Add(vec![
-            (FactRef::Bank(3), 1),
-            (FactRef::Bank(6), -1),
+            (FactRef::Bank(4), 1),
+            (FactRef::Bank(7), -1),
         ])]),
     ]);
 
@@ -1067,25 +1069,25 @@ fn hand_check_3_binary_search_midpoint_with_round() {
     ];
 
     // Entry: [0,1: axioms, 2: -len<=0, 3: len-MAX<=0, 4: len==EntryParam]
-    let entry_edge = EdgeCert::live(vec![FactProof::single(Recipe::bank(2))]);
+    let entry_edge = EdgeCert::live(vec![FactProof::single(Recipe::bank(3))]);
     // bb0: [0,1: axioms, 2: -len<=0, 3..4: lo bounds, 5: lo==0, 6..7: hi bounds, 8: hi==len]
     let edge_0_1 = EdgeCert::live(vec![
-        FactProof::single(Recipe::bank(5)),
+        FactProof::single(Recipe::bank(6)),
         FactProof::single(Recipe::from_steps(vec![Step::Add(vec![
-            (FactRef::Bank(5), 1),  // lo == 0
-            (FactRef::Bank(8), -1), // -hi + len == 0
-            (FactRef::Bank(2), 1),  // -len <= 0  => lo - hi <= 0
+            (FactRef::Bank(6), 1),  // lo == 0
+            (FactRef::Bank(9), -1), // -hi + len == 0
+            (FactRef::Bank(3), 1),  // -len <= 0  => lo - hi <= 0
         ])])),
-        FactProof::single(Recipe::bank(8)),
+        FactProof::single(Recipe::bank(9)),
     ]);
     // bb1: [0,1: axioms, 2: -lo<=0, 3: lo-hi<=0, 4: hi-len<=0, 5..6: _t0 bounds, 7: (_t0>=1 => lo-hi<=-1), ..., 11: _t0==1]
     let edge_1_2 = EdgeCert::live(vec![
-        FactProof::single(Recipe::bank(2)),
+        FactProof::single(Recipe::bank(3)),
         FactProof::single(Recipe::from_steps(vec![Step::Use {
-            fact: 7,
-            guard_proofs: vec![FactRef::Bank(11)],
+            fact: 8,
+            guard_proofs: vec![FactRef::Bank(12)],
         }])),
-        FactProof::single(Recipe::bank(4)),
+        FactProof::single(Recipe::bank(5)),
     ]);
 
     // bb2 indices:
@@ -1106,38 +1108,38 @@ fn hand_check_3_binary_search_midpoint_with_round() {
         // 0 <= mid (-mid <= 0):
         Recipe::from_steps(vec![
             // Step 0: -_t2 <= -1 from (lo - hi <= -1) - (_t2 - hi + lo == 0)
-            Step::Add(vec![(FactRef::Bank(3), 1), (FactRef::Bank(7), -1)]),
+            Step::Add(vec![(FactRef::Bank(4), 1), (FactRef::Bank(8), -1)]),
             // Step 1: 0 <= 0 (for 1 <= 2, which is 0 <= 1)
             Step::Add(Vec::new()),
             // Step 2: Use fact 14 (-_t1 <= 0)
             Step::Use {
-                fact: 14,
+                fact: 15,
                 guard_proofs: vec![FactRef::Step(0), FactRef::Step(1)],
             },
             // Step 3: -mid <= 0 from -(mid - lo - _t1 == 0) + (-lo <= 0) + (-_t1 <= 0)
             Step::Add(vec![
-                (FactRef::Bank(19), -1),
-                (FactRef::Bank(2), 1),
+                (FactRef::Bank(20), -1),
+                (FactRef::Bank(3), 1),
                 (FactRef::Step(2), 1),
             ]),
         ]),
         // mid - _t5 <= -1: exact sum for binary-search midpoint + Round
         Recipe::from_steps(vec![
             // Step 0: -_t2 <= -1
-            Step::Add(vec![(FactRef::Bank(3), 1), (FactRef::Bank(7), -1)]),
+            Step::Add(vec![(FactRef::Bank(4), 1), (FactRef::Bank(8), -1)]),
             // Step 1: Use fact 10 (2*_t1 - _t2 <= 0)
             Step::Use {
-                fact: 10,
+                fact: 11,
                 guard_proofs: vec![FactRef::Step(0)],
             },
             // Step 2: 2*mid - 2*_t5 <= -1
             Step::Add(vec![
-                (FactRef::Bank(19), 2),  // 2*mid - 2*lo - 2*_t1 == 0
+                (FactRef::Bank(20), 2),  // 2*mid - 2*lo - 2*_t1 == 0
                 (FactRef::Step(1), 1),   // 2*_t1 - _t2 <= 0
-                (FactRef::Bank(7), 1),   // _t2 - hi + lo == 0
-                (FactRef::Bank(3), 1),   // lo - hi <= -1
-                (FactRef::Bank(4), 2),   // 2*hi - 2*len <= 0
-                (FactRef::Bank(22), -2), // -2*_t5 + 2*len == 0
+                (FactRef::Bank(8), 1),   // _t2 - hi + lo == 0
+                (FactRef::Bank(4), 1),   // lo - hi <= -1
+                (FactRef::Bank(5), 2),   // 2*hi - 2*len <= 0
+                (FactRef::Bank(23), -2), // -2*_t5 + 2*len == 0
             ]),
             // Step 3: Round -> mid - _t5 <= -1!
             Step::Round(FactRef::Step(2)),
@@ -1148,29 +1150,29 @@ fn hand_check_3_binary_search_midpoint_with_round() {
     let edge_2_1 = EdgeCert::live(vec![
         // -lo@1 <= 0: -(lo@1 - mid == 1) + (-mid <= 0) => -lo@1 <= -1 <= 0
         FactProof::single(Recipe::from_steps(vec![Step::Add(vec![
-            (FactRef::Bank(27), -1),
-            (FactRef::Bank(23), 1),
+            (FactRef::Bank(28), -1),
+            (FactRef::Bank(24), 1),
         ])])),
         // lo@1 - hi <= 0: first prove mid - hi <= -1 via Round, then add (lo@1 - mid == 1)!
         FactProof::single(Recipe::from_steps(vec![
-            Step::Add(vec![(FactRef::Bank(3), 1), (FactRef::Bank(7), -1)]),
+            Step::Add(vec![(FactRef::Bank(4), 1), (FactRef::Bank(8), -1)]),
             Step::Use {
-                fact: 10,
+                fact: 11,
                 guard_proofs: vec![FactRef::Step(0)],
             },
             // 2*mid - 2*hi <= -1
             Step::Add(vec![
-                (FactRef::Bank(19), 2),
+                (FactRef::Bank(20), 2),
                 (FactRef::Step(1), 1),
-                (FactRef::Bank(7), 1),
-                (FactRef::Bank(3), 1),
+                (FactRef::Bank(8), 1),
+                (FactRef::Bank(4), 1),
             ]),
             // Round -> mid - hi <= -1
             Step::Round(FactRef::Step(2)),
             // (lo@1 - mid == 1) + (mid - hi <= -1) => lo@1 - hi <= 0!
-            Step::Add(vec![(FactRef::Bank(27), 1), (FactRef::Step(3), 1)]),
+            Step::Add(vec![(FactRef::Bank(28), 1), (FactRef::Step(3), 1)]),
         ])),
-        FactProof::single(Recipe::bank(4)),
+        FactProof::single(Recipe::bank(5)),
     ]);
 
     let fc = LinearFnCert {
@@ -1563,20 +1565,20 @@ fn hand_check_4_option_summary_and_write_effect() {
     // bb0: [0,1: axioms, 2..3: c0 bounds, 4: (c0>=1 => -*self.f1<=0), 5..7: other cmp, 8: c0==1/0]
     let c_edge_0_1 = EdgeCert::live(vec![FactProof::single(Recipe::from_steps(vec![
         Step::Use {
-            fact: 4,
-            guard_proofs: vec![FactRef::Bank(8)],
+            fact: 5,
+            guard_proofs: vec![FactRef::Bank(9)],
         },
     ]))]);
     // bb1: [0,1: axioms, 2: -*self.f1<=0, 3..4: tlen bounds, 5: tlen==len(*toks), 6..7: c1 bounds,
     //       8: (c1>=1 => *self.f1 - tlen <= -1), 9..11: other, 12: c1==1/0]
     let c_edge_1_2 = EdgeCert::live(vec![
-        FactProof::single(Recipe::bank(2)),
+        FactProof::single(Recipe::bank(3)),
         FactProof::single(Recipe::from_steps(vec![
             Step::Use {
-                fact: 8,
-                guard_proofs: vec![FactRef::Bank(12)],
+                fact: 9,
+                guard_proofs: vec![FactRef::Bank(13)],
             },
-            Step::Add(vec![(FactRef::Step(0), 1), (FactRef::Bank(5), 1)]),
+            Step::Add(vec![(FactRef::Step(0), 1), (FactRef::Bank(6), 1)]),
         ])),
     ]);
     // bb2: [0,1: axioms, 2: -*self.f1@0<=0, 3: *self.f1@0 - len(*toks) <= -1,
@@ -1588,22 +1590,22 @@ fn hand_check_4_option_summary_and_write_effect() {
         post_proofs: vec![
             // -pay <= 0: -(pay - idx == 0) - (idx - f1 == 0) + (-f1 <= 0)
             FactProof::single(Recipe::from_steps(vec![Step::Add(vec![
-                (FactRef::Bank(13), -1),
-                (FactRef::Bank(6), -1),
-                (FactRef::Bank(2), 1),
+                (FactRef::Bank(14), -1),
+                (FactRef::Bank(7), -1),
+                (FactRef::Bank(3), 1),
             ])])),
             // pay - len(*toks) <= -1: (pay - idx == 0) + (idx - f1 == 0) + (f1 - len <= -1)
             FactProof::single(Recipe::from_steps(vec![Step::Add(vec![
-                (FactRef::Bank(13), 1),
-                (FactRef::Bank(6), 1),
-                (FactRef::Bank(3), 1),
+                (FactRef::Bank(14), 1),
+                (FactRef::Bank(7), 1),
+                (FactRef::Bank(4), 1),
             ])])),
         ],
     };
     // bb3: [0,1: axioms, 2..3: tag(ret) in 0..=1, 4: tag(ret)==0]; guard `-tag(ret) <= -1` pushed at 5!
     let vacuous_ret = Recipe::from_steps(vec![Step::Add(vec![
-        (FactRef::Bank(4), 1),
         (FactRef::Bank(5), 1),
+        (FactRef::Bank(6), 1),
     ])]);
     let c_ret_3 = ReturnCert {
         dead_proof: None,
@@ -1665,46 +1667,46 @@ fn hand_check_4_option_summary_and_write_effect() {
         // -pay1(_t8).0 <= 0
         FactProof::single(Recipe::from_steps(vec![
             Step::Use {
-                fact: 15,
-                guard_proofs: vec![FactRef::Bank(21)],
+                fact: 16,
+                guard_proofs: vec![FactRef::Bank(22)],
             }, // _t9 == 1
-            Step::Add(vec![(FactRef::Bank(12), 1), (FactRef::Step(0), -1)]), // tag(_t8) == 1 (neg: _t9 - tag == 0, -_t9 == -1 => -tag == -1)
+            Step::Add(vec![(FactRef::Bank(13), 1), (FactRef::Step(0), -1)]), // tag(_t8) == 1 (neg: _t9 - tag == 0, -_t9 == -1 => -tag == -1)
             Step::Use {
-                fact: 8,
+                fact: 9,
                 guard_proofs: vec![FactRef::Step(1)],
             },
         ])),
         // pay1(_t8).0 - len(*toks) <= -1
         FactProof::single(Recipe::from_steps(vec![
             Step::Use {
-                fact: 15,
-                guard_proofs: vec![FactRef::Bank(21)],
+                fact: 16,
+                guard_proofs: vec![FactRef::Bank(22)],
             },
-            Step::Add(vec![(FactRef::Bank(12), 1), (FactRef::Step(0), -1)]),
+            Step::Add(vec![(FactRef::Bank(13), 1), (FactRef::Step(0), -1)]),
             Step::Use {
-                fact: 9,
+                fact: 10,
                 guard_proofs: vec![FactRef::Step(1)],
             },
         ])),
         // *self.f0 in 0..=u32::MAX (survived the call!)
-        FactProof::single(Recipe::bank(2)),
         FactProof::single(Recipe::bank(3)),
+        FactProof::single(Recipe::bank(4)),
     ]);
 
     // bb1: [0,1: axioms, 2: -pay<=0, 3: pay-len<=-1, 4: -f0<=0, 5: f0<=u32::MAX,
     //       6,7: idx bounds, 8: idx == pay, 9,10: tlen bounds, 11: tlen == len]
     let caller_check_bounds = CheckCert::all(vec![
         Recipe::from_steps(vec![Step::Add(vec![
-            (FactRef::Bank(8), -1),
-            (FactRef::Bank(2), 1),
+            (FactRef::Bank(9), -1),
+            (FactRef::Bank(3), 1),
         ])]),
         Recipe::from_steps(vec![Step::Add(vec![
-            (FactRef::Bank(8), 1),
-            (FactRef::Bank(3), 1),
-            (FactRef::Bank(11), -1),
+            (FactRef::Bank(9), 1),
+            (FactRef::Bank(4), 1),
+            (FactRef::Bank(12), -1),
         ])]),
     ]);
-    let caller_check_f0 = CheckCert::all(vec![Recipe::bank(4), Recipe::bank(5)]);
+    let caller_check_f0 = CheckCert::all(vec![Recipe::bank(5), Recipe::bank(6)]);
 
     let caller_cert = LinearFnCert {
         blocks: vec![
@@ -1872,7 +1874,7 @@ fn scc_unverified_summary_never_leaks_to_callers() {
                 1,
                 ReturnCert {
                     dead_proof: None,
-                    post_proofs: vec![FactProof::single(Recipe::bank(4))],
+                    post_proofs: vec![FactProof::single(Recipe::bank(5))],
                 },
             ),
             // bb2: [0,1: axioms, 2,3: r bounds, 4: r == ret_const].
@@ -1882,7 +1884,7 @@ fn scc_unverified_summary_never_leaks_to_callers() {
                 ReturnCert {
                     dead_proof: None,
                     post_proofs: vec![FactProof::single(Recipe::from_steps(vec![Step::Add(
-                        vec![(FactRef::Bank(4), -1)],
+                        vec![(FactRef::Bank(5), -1)],
                     )]))],
                 },
             ),
@@ -1898,7 +1900,7 @@ fn scc_unverified_summary_never_leaks_to_callers() {
         entry_edge: EdgeCert::live(Vec::new()),
         edges: BTreeMap::new(),
         unreachable_proofs: BTreeMap::new(),
-        checks: BTreeMap::from([((0, 1), CheckCert::all(vec![Recipe::bank(4)]))]),
+        checks: BTreeMap::from([((0, 1), CheckCert::all(vec![Recipe::bank(5)]))]),
         returns: BTreeMap::new(),
         summary: None,
     };
@@ -2027,7 +2029,7 @@ fn empty_block_function_cannot_claim_live_summary() {
         entry_edge: EdgeCert::live(Vec::new()),
         edges: BTreeMap::new(),
         unreachable_proofs: BTreeMap::new(),
-        checks: BTreeMap::from([((0, 1), CheckCert::all(vec![Recipe::bank(4)]))]),
+        checks: BTreeMap::from([((0, 1), CheckCert::all(vec![Recipe::bank(5)]))]),
         returns: BTreeMap::new(),
         summary: None,
     };
@@ -2149,7 +2151,7 @@ fn empty_block_function_cannot_claim_dead_summary() {
         entry_edge: EdgeCert::live(Vec::new()),
         // Index 2 (not 0): the two `FactBank::new()` axioms occupy indices 0 and 1,
         // so `apply_call` pushes the `Dead` contradiction `0 <= -1` at bank index 2.
-        edges: BTreeMap::from([((0, 1), EdgeCert::dead(Recipe::bank(2)))]),
+        edges: BTreeMap::from([((0, 1), EdgeCert::dead(Recipe::bank(3)))]),
         unreachable_proofs: BTreeMap::new(),
         checks: BTreeMap::new(),
         returns: BTreeMap::new(),
@@ -2157,7 +2159,7 @@ fn empty_block_function_cannot_claim_dead_summary() {
     };
 
     // Sanity check: when fn 0 actually diverges (1-block `Goto(0)` loop), its `Dead` summary
-    // is accepted and the exact same `caller_cert` (`Recipe::bank(2)`) certifies bb1's check.
+    // is accepted and the exact same `caller_cert` (`Recipe::bank(3)`) certifies bb1's check.
     let mut diverging_mir = mir.clone();
     diverging_mir.functions[0] = mk_fn(
         0,
@@ -2227,7 +2229,7 @@ fn build_chain_module(n: usize) -> (MirModule, LinearModuleCert) {
             // bank: [0,1: axioms, 2,3: r bounds, 4: r == 0]
             ReturnCert {
                 dead_proof: None,
-                post_proofs: vec![FactProof::single(Recipe::bank(4))],
+                post_proofs: vec![FactProof::single(Recipe::bank(5))],
             }
         } else {
             // fn_i() -> int { prev = fn_{i-1}(); r = prev + 1; return r }  (summary: r >= 0)
@@ -2254,7 +2256,7 @@ fn build_chain_module(n: usize) -> (MirModule, LinearModuleCert) {
             ReturnCert {
                 dead_proof: None,
                 post_proofs: vec![FactProof::single(Recipe::from_steps(vec![Step::Add(
-                    vec![(FactRef::Bank(7), -1), (FactRef::Bank(4), 1)],
+                    vec![(FactRef::Bank(8), -1), (FactRef::Bank(5), 1)],
                 )]))],
             }
         };
@@ -2415,14 +2417,14 @@ fn build_scc_ring_module(n: usize) -> (MirModule, LinearModuleCert) {
                         1,
                         ReturnCert {
                             dead_proof: None,
-                            post_proofs: vec![FactProof::single(Recipe::bank(4))],
+                            post_proofs: vec![FactProof::single(Recipe::bank(5))],
                         },
                     ),
                     (
                         2,
                         ReturnCert {
                             dead_proof: None,
-                            post_proofs: vec![FactProof::single(Recipe::bank(4))],
+                            post_proofs: vec![FactProof::single(Recipe::bank(5))],
                         },
                     ),
                 ]),
@@ -2595,7 +2597,7 @@ fn scalar_mut_summary_promises_nothing_leaves_caller_with_no_fact() {
             (0, 2),
             CheckCert::choice(
                 1,
-                Recipe::from_steps(vec![Step::Add(vec![(FactRef::Bank(4), -1)])]),
+                Recipe::from_steps(vec![Step::Add(vec![(FactRef::Bank(5), -1)])]),
             ),
         )]),
         returns: BTreeMap::new(),
@@ -2687,7 +2689,7 @@ fn const_elem_rule_checked_by_certify() {
             (0, 1),
             CheckCert::choice(
                 1,
-                Recipe::from_steps(vec![Step::Add(vec![(FactRef::Bank(4), -1)])]),
+                Recipe::from_steps(vec![Step::Add(vec![(FactRef::Bank(5), -1)])]),
             ),
         )]),
         returns: BTreeMap::new(),
@@ -2766,4 +2768,97 @@ fn const_elem_rule_checked_by_certify() {
     assert_eq!(bad_zero_report.certified_checks, 0);
     assert_eq!(bad_zero_report.rejected_checks, 1);
     assert!(!bad_zero_report.rejections.is_empty());
+}
+
+#[test]
+fn pin_64_width_axioms_and_cross_width_call_guard() {
+    use proto_sema::IntWidth;
+
+    let mir = empty_mir();
+    let shift63 = CheckFact::ShiftInRange {
+        kind: IntKind::Int,
+        shift: Operand::ConstInt(63, IntKind::Int),
+    };
+    let pin_bank = FactBank::new_for_width(IntWidth::Pin64);
+    let port_bank = FactBank::new_for_width(IntWidth::Portable32Or64);
+    let trivial = Recipe::from_steps(vec![Step::Add(Vec::new())]);
+    let shift_cert = CheckCert::all(vec![trivial.clone(), trivial.clone()]);
+    assert!(verify_check_cert(&pin_bank, &shift63, &shift_cert, &mir));
+    assert!(!verify_check_cert(&port_bank, &shift63, &shift_cert, &mir));
+
+    // A portable function calling a 64-bit-pinned function is rejected by certify_linear_module.
+    let mut callee = mk_fn(
+        1,
+        "pinned_callee",
+        0,
+        Vec::new(),
+        MirType::Void,
+        vec![mk_block(0, Vec::new(), Terminator::Return(None))],
+    );
+    callee.int_width = IntWidth::Pin64;
+    let caller = mk_fn(
+        0,
+        "portable_caller",
+        0,
+        Vec::new(),
+        MirType::Void,
+        vec![mk_block(
+            0,
+            vec![
+                MirStmt::Call {
+                    dest: None,
+                    callee: FnId(1),
+                    args: Vec::new(),
+                    arg_spans: Vec::new(),
+                    span: Span::new(0, 1),
+                    line: 1,
+                },
+                MirStmt::Check {
+                    kind: CheckKind::Bounds,
+                    fact: Box::new(CheckFact::InBounds {
+                        index: Operand::ConstInt(0, IntKind::Int),
+                        len: Operand::ConstInt(1, IntKind::Int),
+                    }),
+                    proved: true,
+                    certified: false,
+                    check_id: 0,
+                    template_check_idx: None,
+                    span: Span::new(0, 1),
+                    line: 1,
+                },
+            ],
+            Terminator::Return(None),
+        )],
+    );
+    let mut bad_mir = empty_mir();
+    bad_mir.functions = vec![caller, callee];
+    let mut cert = LinearModuleCert::default();
+    cert.functions.insert(
+        0,
+        LinearFnCert {
+            blocks: vec![LinearBlockCert::Live(Vec::new())],
+            checks: [((0, 1), CheckCert::all(vec![trivial.clone(), trivial]))]
+                .into_iter()
+                .collect(),
+            ..LinearFnCert::default()
+        },
+    );
+    cert.functions.insert(
+        1,
+        LinearFnCert {
+            blocks: vec![LinearBlockCert::Live(Vec::new())],
+            ..LinearFnCert::default()
+        },
+    );
+    let report = certify_linear_module(&mut bad_mir, &cert);
+    assert_eq!(report.certified_checks, 0);
+    assert_eq!(report.rejected_checks, 1);
+    assert!(
+        report
+            .rejections
+            .iter()
+            .any(|r| r.reason.contains("cannot call 64-bit-pinned")),
+        "{:?}",
+        report.rejections
+    );
 }

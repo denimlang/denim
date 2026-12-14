@@ -68,6 +68,7 @@ pub enum OomMode {
 pub struct PackageMeta {
     pub name: String,
     pub version: String,
+    pub pin_64_bit: bool,
 }
 
 /// One entry in `[deps]` or `[test-deps]` (M4: path dependencies only).
@@ -223,7 +224,7 @@ fn parse_package_section(
         ));
     };
     for key in tbl.keys() {
-        if !matches!(key.as_str(), "name" | "version") {
+        if !matches!(key.as_str(), "name" | "version" | "targets") {
             let span =
                 find_key_in_section(source, Some("package"), key).map_or((0, 0), |h| h.key_span);
             return Err(ManifestError::new(
@@ -231,7 +232,7 @@ fn parse_package_section(
                 format!("unknown key `{key}` in `[package]`"),
                 span,
             )
-            .with_hint("valid keys in `[package]` are `name` and `version`"));
+            .with_hint("valid keys in `[package]` are `name`, `version`, and `targets`"));
         }
     }
     let name = match tbl.get("name") {
@@ -288,7 +289,60 @@ fn parse_package_section(
             .with_code_fix(val_span, "\"0.1.0\""));
         }
     };
-    Ok(PackageMeta { name, version })
+    let pin_64_bit = parse_package_targets(path, source, tbl)?;
+    Ok(PackageMeta {
+        name,
+        version,
+        pin_64_bit,
+    })
+}
+
+fn parse_package_targets(
+    path: &str,
+    source: &str,
+    tbl: &toml::Table,
+) -> Result<bool, ManifestError> {
+    let Some(val) = tbl.get("targets") else {
+        return Ok(false);
+    };
+    let hit = find_key_in_section(source, Some("package"), "targets");
+    let line_span = hit.map_or((0, 0), |h| h.line_span);
+    let val_span = hit.map_or((0, 0), |h| find_val_span(source, h.line_span));
+    let Some(items) = val.as_array() else {
+        return Err(ManifestError::new(
+            path,
+            "`[package].targets` must be an array of target names",
+            val_span,
+        )
+        .with_code_fix(val_span, "[\"64-bit\"]"));
+    };
+    if items.is_empty() {
+        return Err(
+            ManifestError::new(path, "`[package].targets` cannot be empty", val_span).with_hint(
+                "omit `targets` for portable 32/64-bit builds, or set `targets = [\"64-bit\"]`",
+            ),
+        );
+    }
+    for item in items {
+        let Some(s) = item.as_str() else {
+            return Err(ManifestError::new(
+                path,
+                "`[package].targets` entries must be strings",
+                val_span,
+            )
+            .with_code_fix(val_span, "[\"64-bit\"]"));
+        };
+        if s != "64-bit" {
+            let item_span = find_quoted_str(source, line_span, s).unwrap_or(val_span);
+            return Err(ManifestError::new(
+                path,
+                format!("unsupported target `{s}` in `[package].targets`"),
+                item_span,
+            )
+            .with_hint("only `targets = [\"64-bit\"]` is supported until M9"));
+        }
+    }
+    Ok(true)
 }
 
 fn is_valid_semver(s: &str) -> bool {
@@ -946,5 +1000,31 @@ oom = "error"
 
         let ty_err = check_pkg_name("int").unwrap_err();
         assert_eq!(ty_err.suggestion, "int_pkg");
+    }
+
+    #[test]
+    fn parses_and_validates_package_targets() {
+        let portable = "[package]\nname = \"a\"\nversion = \"0.1.0\"\n";
+        let m = parse_manifest("package.toml", portable).expect("portable");
+        assert!(!m.package.pin_64_bit);
+
+        let pinned = "[package]\nname = \"a\"\nversion = \"0.1.0\"\ntargets = [\"64-bit\"]\n";
+        let m = parse_manifest("package.toml", pinned).expect("pinned 64-bit");
+        assert!(m.package.pin_64_bit);
+
+        let empty = "[package]\nname = \"a\"\nversion = \"0.1.0\"\ntargets = []\n";
+        let err = parse_manifest("package.toml", empty).unwrap_err();
+        assert!(err.message.contains("cannot be empty"), "{err}");
+
+        let unsupported = "[package]\nname = \"a\"\nversion = \"0.1.0\"\ntargets = [\"32-bit\"]\n";
+        let err = parse_manifest("package.toml", unsupported).unwrap_err();
+        assert!(err.message.contains("unsupported target `32-bit`"), "{err}");
+
+        let triple = "[package]\nname = \"a\"\nversion = \"0.1.0\"\ntargets = [\"linux-x86_64\"]\n";
+        let err = parse_manifest("package.toml", triple).unwrap_err();
+        assert!(
+            err.message.contains("unsupported target `linux-x86_64`"),
+            "{err}"
+        );
     }
 }

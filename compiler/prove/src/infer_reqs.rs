@@ -198,13 +198,13 @@ pub(crate) fn need_valid_for_callee(mir: &MirModule, callee: &MirFn, need: &Para
             let Some(ik) = sum_sym_int_kind(mir, callee, sym) else {
                 return false;
             };
-            *min > ik.min_value() && *min <= ik.max_value()
+            *min > ik.min_value_for(callee.int_width) && *min <= ik.max_value_for(callee.int_width)
         }
         ParamNeed::UpperBound { sym, max } => {
             let Some(ik) = sum_sym_int_kind(mir, callee, sym) else {
                 return false;
             };
-            *max >= ik.min_value() && *max < ik.max_value()
+            *max >= ik.min_value_for(callee.int_width) && *max < ik.max_value_for(callee.int_width)
         }
         ParamNeed::NonZero { sym } => sum_sym_int_kind(mir, callee, sym).is_some(),
         ParamNeed::Diff { lhs, rhs, bound } => {
@@ -218,7 +218,7 @@ pub(crate) fn need_valid_for_callee(mir: &MirModule, callee: &MirFn, need: &Para
                 return false;
             };
             let abs_b = bound.unsigned_abs();
-            abs_b <= ck.max_value().unsigned_abs()
+            abs_b <= ck.max_value_for(callee.int_width).unsigned_abs()
         }
     }
 }
@@ -1087,6 +1087,7 @@ fn build_req_wrapper(
         has_declared_return_rule: false,
         return_elem_rule: target.return_elem_rule.clone(),
         is_std: false,
+        int_width: target.int_width,
         is_test: false,
         locals,
         blocks: Vec::new(),

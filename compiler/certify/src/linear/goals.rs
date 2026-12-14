@@ -142,7 +142,7 @@ pub fn check_goal(bank: &FactBank, fact: &CheckFact, mir: &MirModule) -> Option<
         }
         CheckFact::ShiftInRange { kind, shift } => {
             let s = operand_affine(bank, shift, mir)?;
-            let max_shift = i128::from(kind.bit_width()).checked_sub(1)?;
+            let max_shift = i128::from(kind.bit_width_for(bank.int_width())).checked_sub(1)?;
             Some(Goal::All(vec![
                 Affine::constant(0).le(&s)?,
                 s.le(&Affine::constant(max_shift))?,
@@ -246,6 +246,10 @@ pub fn verify_check_cert(
         return match fact {
             CheckFact::NonZero { divisor, .. } => operand_affine(bank, divisor, mir)
                 .is_some_and(|b| check_ne_proof(bank, &b, &Affine::constant(0), ne_proof)),
+            CheckFact::DivNoOverflow { kind, rhs, .. } if kind.is_signed() => {
+                operand_affine(bank, rhs, mir)
+                    .is_some_and(|b| check_ne_proof(bank, &b, &Affine::constant(-1), ne_proof))
+            }
             CheckFact::DisjointRanges { .. } => fact.as_point_pair().is_some_and(|(lhs, rhs)| {
                 operand_affine(bank, lhs, mir).is_some_and(|a| {
                     operand_affine(bank, rhs, mir)

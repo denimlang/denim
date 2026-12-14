@@ -272,6 +272,8 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     #endif
     #endif
 
+    _Static_assert(sizeof(intptr_t) == 4 || sizeof(intptr_t) == 8, "proto requires 32-bit or 64-bit int");
+
     static void proto_rt_fputs_escaped(FILE *f, const char *s, size_t n) {
         static const char hex[] = "0123456789abcdef";
         for (size_t i = 0; i < n; i++) {

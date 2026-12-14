@@ -28,6 +28,13 @@ pub fn print_c_file(file: &CFile) -> String {
     let mut out = String::new();
 
     print_includes(&mut out, file);
+    if file.pin_64_bit {
+        out.push_str("\n_Static_assert(sizeof(intptr_t) == 8, \"package requires 64-bit int\");\n");
+    } else {
+        out.push_str(
+            "\n_Static_assert(sizeof(intptr_t) == 4 || sizeof(intptr_t) == 8, \"proto requires 32-bit or 64-bit int\");\n",
+        );
+    }
     print_runtime_preamble(&mut out, file);
 
     if file.helpers.iter().any(|h| {

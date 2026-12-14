@@ -89,6 +89,7 @@ pub fn check(source: &str) -> CheckResult {
                 functions: Vec::new(),
                 tests: Vec::new(),
                 entry_fn: None,
+                pin_64_bit: false,
             },
             errors,
             hints: Vec::new(),
@@ -142,6 +143,7 @@ pub fn check_package_files(
         dep_line: None,
         deps: HashMap::new(),
         test_deps: HashMap::new(),
+        int_width: crate::types::IntWidth::Portable32Or64,
         files: files.to_vec(),
     };
     check_workspace(source, &[pkg])
@@ -201,6 +203,7 @@ struct Checker<'a> {
     compiled_pkg_exports: HashMap<String, PkgExports>,
     pkg_exports: HashMap<String, PkgExports>,
     checking_std_pkg: Option<StdPkg>,
+    active_int_width: crate::types::IntWidth,
     current_pkg: Option<String>,
     current_pkg_display: Option<String>,
     current_pkg_is_root: bool,
@@ -250,6 +253,7 @@ impl<'a> Checker<'a> {
             compiled_pkg_exports: HashMap::new(),
             pkg_exports: HashMap::new(),
             checking_std_pkg: None,
+            active_int_width: crate::types::IntWidth::Portable32Or64,
             current_pkg,
             current_pkg_display: None,
             current_pkg_is_root: true,

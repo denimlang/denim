@@ -7,7 +7,7 @@ use proto_syntax::ast::{AssignOp, BinaryOp, ParamMode, Receiver, UnaryOp, Visibi
 
 use crate::types::{
     CapKind, ConceptBound, ConceptId, ConstId, DistinctId, EnumId, FloatKind, FnId, GlobalId,
-    IntKind, LocalId, StdIntrinsic, StructId, Type, TypeOwner, TypeParamId,
+    IntKind, IntWidth, LocalId, StdIntrinsic, StructId, Type, TypeOwner, TypeParamId,
 };
 
 /// A resolved generic type parameter (`T` or `T: Bound`).
@@ -63,6 +63,8 @@ pub struct HirModule {
     pub functions: Vec<HirFn>,
     pub tests: Vec<HirTest>,
     pub entry_fn: Option<FnId>,
+    /// True if any package in this workspace pins `targets = ["64-bit"]`.
+    pub pin_64_bit: bool,
 }
 
 /// A resolved `type Name = distinct T [rule]` declaration.
@@ -305,6 +307,8 @@ pub struct HirFn {
     pub has_loop: bool,
     pub locals: Vec<HirLocal>,
     pub body: HirBlock,
+    /// Target `int` width mode of the package that defined this function.
+    pub int_width: IntWidth,
     pub span: Span,
 }
 

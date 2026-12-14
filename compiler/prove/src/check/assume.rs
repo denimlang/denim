@@ -31,9 +31,9 @@ pub fn assume_check_fact(state: &mut AbsState, fact: &CheckFact, env: &FnEnv<'_>
         }
         CheckFact::ShiftInRange { kind, shift } => assume_shift_in_range(core, *kind, shift, env),
         CheckFact::InIntRange { value, to, .. } => {
-            if *to != IntKind::Int && !to.is_wrapping() {
+            if env.is_int_pinned(*to) && !to.is_wrapping() {
                 let v = eval_operand(core, value, env);
-                let target_iv = Interval::range(to.min_value(), to.max_value());
+                let target_iv = Interval::range(env.int_min(*to), env.int_max(*to));
                 v.sym.as_ref().map_or_else(
                     || v.iv.intersect(target_iv).is_some(),
                     |vs| core.tighten_interval(vs, target_iv, env),
@@ -43,9 +43,9 @@ pub fn assume_check_fact(state: &mut AbsState, fact: &CheckFact, env: &FnEnv<'_>
             }
         }
         CheckFact::NegNoOverflow { kind, operand } => {
-            if *kind != IntKind::Int && kind.is_signed() {
+            if env.is_int_pinned(*kind) && kind.is_signed() {
                 let x = eval_operand(core, operand, env);
-                let valid = Interval::at_least(kind.min_value() + 1);
+                let valid = Interval::at_least(env.int_min(*kind) + 1);
                 x.sym.as_ref().map_or_else(
                     || x.iv.intersect(valid).is_some(),
                     |xs| core.tighten_interval(xs, valid, env),
@@ -165,19 +165,16 @@ fn assume_shift_in_range(
     env: &FnEnv<'_>,
 ) -> bool {
     let s = eval_operand(core, shift, env);
+    let pinned = env.is_int_pinned(kind);
+    let width = i128::from(env.int_bit_width(kind));
     if let Some(ss) = s.sym {
         let mut ok = core.tighten_interval(&ss, Interval::at_least(0), env);
-        if ok && kind != IntKind::Int {
-            ok &= core.tighten_interval(
-                &ss,
-                Interval::at_most(i128::from(kind.bit_width()) - 1),
-                env,
-            );
+        if ok && pinned {
+            ok &= core.tighten_interval(&ss, Interval::at_most(width - 1), env);
         }
         ok
     } else {
-        !(s.iv.hi.is_some_and(|h| h < 0)
-            || (kind != IntKind::Int && s.iv.lo.is_some_and(|l| l >= i128::from(kind.bit_width()))))
+        !(s.iv.hi.is_some_and(|h| h < 0) || (pinned && s.iv.lo.is_some_and(|l| l >= width)))
     }
 }
 

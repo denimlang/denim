@@ -567,7 +567,7 @@ pub(in crate::lower) fn build_struct_rule_check_fns(
     }
 }
 
-fn make_struct_rule_hir_fn(s: &HirStruct) -> HirFn {
+fn make_struct_rule_hir_fn(s: &HirStruct, int_width: proto_sema::IntWidth) -> HirFn {
     HirFn {
         id: FnId(0),
         vis: Visibility::Private,
@@ -599,6 +599,7 @@ fn make_struct_rule_hir_fn(s: &HirStruct) -> HirFn {
             stmts: Vec::new(),
             span: s.span,
         },
+        int_width,
         span: s.span,
     }
 }
@@ -618,7 +619,8 @@ fn build_struct_rule_check_fn(
     elem_rule_fns: &mut HashMap<super::elems::ElemRuleFnKey, FnId>,
     next_loan_id: &mut u32,
 ) -> (MirFn, Vec<MirStructRule>) {
-    let synthetic_hir = make_struct_rule_hir_fn(s);
+    let int_width = super::super::pkg_int_width(hir, s.pkg.as_deref());
+    let synthetic_hir = make_struct_rule_hir_fn(s, int_width);
     let mut builder = FnBuilder::new(
         &synthetic_hir,
         hir,
@@ -664,6 +666,7 @@ fn build_struct_rule_check_fn(
         has_declared_return_rule: false,
         return_elem_rule: None,
         is_std: false,
+        int_width,
         is_test: false,
         locals: builder.locals,
         blocks: builder.blocks,

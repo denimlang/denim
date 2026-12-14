@@ -2,10 +2,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use proto_mir::{
     AssertOrigin, CheckFact, MirConstInit, MirElemRule, MirFn, MirModule, MirRuleBound,
-    MirRuleCmpOp, MirStmt, MirType, TemplateCheckKey, Terminator, collect_template_check_keys,
-    int_bound_type_params, int_kind_specializations, specialize_fn_for_int_kinds,
+    MirRuleCmpOp, MirStmt, MirType, Operand, TemplateCheckKey, Terminator,
+    collect_template_check_keys, int_bound_type_params, int_kind_specializations,
+    specialize_fn_for_int_kinds,
 };
-use proto_sema::{FnId, IntKind, TypeParamId};
+use proto_sema::{FnId, IntKind, IntWidth, TypeParamId};
 
 use super::facts::{FactBank, StateFact, StateNe};
 use super::goals::{CheckCert, verify_check_cert};
@@ -103,7 +104,7 @@ struct FnVerdict {
 
 pub fn certify_linear_module(mir: &mut MirModule, cert: &LinearModuleCert) -> LinearCertReport {
     let mut report = LinearCertReport::default();
-    if let Err(reason) = verify_const_elem_rules(mir) {
+    if let Err(reason) = verify_const_elem_rules(mir).and_then(|()| verify_call_int_widths(mir)) {
         let mut fns = std::mem::take(&mut mir.functions);
         let empty = FnVerdict {
             ok_checks: BTreeSet::new(),
@@ -160,6 +161,71 @@ pub fn certify_linear_module(mir: &mut MirModule, cert: &LinearModuleCert) -> Li
     propagate_template_certs(&mut fns);
     mir.functions = fns;
     report
+}
+
+fn verify_call_int_widths(mir: &MirModule) -> Result<(), String> {
+    let check_ref = |caller: &MirFn, callee_id: FnId| -> Result<(), String> {
+        if let Some(callee) = mir.functions.get(callee_id.0)
+            && callee.int_width == IntWidth::Pin64
+        {
+            return Err(format!(
+                "portable function `{}` cannot call 64-bit-pinned function `{}`",
+                caller.name, callee.name
+            ));
+        }
+        Ok(())
+    };
+    let check_op = |caller: &MirFn, op: &Operand| -> Result<(), String> {
+        if let Operand::FnRef(fid) = op {
+            check_ref(caller, *fid)?;
+        }
+        Ok(())
+    };
+    for func in &mir.functions {
+        if func.int_width != IntWidth::Portable32Or64 {
+            continue;
+        }
+        for bb in &func.blocks {
+            for stmt in &bb.stmts {
+                match stmt {
+                    MirStmt::Call { callee, args, .. } => {
+                        check_ref(func, *callee)?;
+                        for arg in args {
+                            check_op(func, arg)?;
+                        }
+                    }
+                    MirStmt::CallIndirect { callee, args, .. } => {
+                        check_op(func, callee)?;
+                        for arg in args {
+                            check_op(func, arg)?;
+                        }
+                    }
+                    MirStmt::Assign { rvalue, .. } => {
+                        let mut bad: Option<FnId> = None;
+                        rvalue.visit_operands(|op| {
+                            if bad.is_none()
+                                && let Operand::FnRef(fid) = op
+                                && mir
+                                    .functions
+                                    .get(fid.0)
+                                    .is_some_and(|c| c.int_width == IntWidth::Pin64)
+                            {
+                                bad = Some(*fid);
+                            }
+                        });
+                        if let Some(fid) = bad {
+                            check_ref(func, fid)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Terminator::Return(Some(op)) = &bb.terminator {
+                check_op(func, op)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn verify_const_elem_rules(mir: &MirModule) -> Result<(), String> {
@@ -470,7 +536,7 @@ fn verify_fn(
             }
             LinearBlockCert::Live(state_facts) => {
                 let state_ne = fc.block_ne.get(&bi).map_or(&[][..], Vec::as_slice);
-                load_block_bank(state_facts, state_ne)
+                load_block_bank_for_width(state_facts, state_ne, func.int_width)
             }
         };
 
@@ -559,7 +625,16 @@ fn verify_block_terminator(
 
 #[must_use]
 pub fn load_block_bank(state_facts: &[StateFact], state_ne: &[StateNe]) -> FactBank {
-    let mut bank = FactBank::new();
+    load_block_bank_for_width(state_facts, state_ne, IntWidth::Portable32Or64)
+}
+
+#[must_use]
+pub fn load_block_bank_for_width(
+    state_facts: &[StateFact],
+    state_ne: &[StateNe],
+    int_width: IntWidth,
+) -> FactBank {
+    let mut bank = FactBank::new_for_width(int_width);
     for sf in state_facts {
         let fact = sf.resolve(|base| Var::new(base.clone(), 0));
         bank.add_fact(fact);

@@ -9,6 +9,11 @@ use super::{ExprDef, FnEnv, Interval, Sym};
 /// Dropping transitive edges is always sound (enlarges the over-approximation).
 pub(super) const MAX_DIFFS: usize = 2048;
 
+/// Maximum number of `x != c` facts kept per `CoreState` (excluding `0` and `-1`,
+/// which are always kept for division checks). Prevents quadratic blowup on large
+/// `switch` chains; dropping extra disequalities is always sound.
+const MAX_DISEQS_CONST: usize = 32;
+
 /// Provenance metadata recording which 1-based source line established each fact.
 /// Kept boxed so `CoreState` / `AbsState` stay compact; ignored by `PartialEq` and lattice ops.
 #[derive(Debug, Clone, Default)]
@@ -422,7 +427,8 @@ impl CoreState {
         if !iv.contains(c) {
             return true;
         }
-        if self.diseqs_const.insert((sym.clone(), c)) && self.prov.cur_line != 0 {
+        let store_diseq = c == 0 || c == -1 || self.diseqs_const.len() < MAX_DISEQS_CONST;
+        if store_diseq && self.diseqs_const.insert((sym.clone(), c)) && self.prov.cur_line != 0 {
             self.prov
                 .diseq_const_line
                 .insert((sym.clone(), c), self.prov.cur_line);
@@ -443,16 +449,15 @@ impl CoreState {
             })
             .collect();
         for u in equals {
-            if self.diseqs_const.insert((u.clone(), c)) {
-                if self.prov.cur_line != 0 {
-                    self.prov
-                        .diseq_const_line
-                        .insert((u.clone(), c), self.prov.cur_line);
-                }
-                let uiv = self.interval_of(&u, env);
-                if !self.tighten_after_const_diseq(&u, uiv, c, env) {
-                    return false;
-                }
+            let store_u = c == 0 || c == -1 || self.diseqs_const.len() < MAX_DISEQS_CONST;
+            if store_u && self.diseqs_const.insert((u.clone(), c)) && self.prov.cur_line != 0 {
+                self.prov
+                    .diseq_const_line
+                    .insert((u.clone(), c), self.prov.cur_line);
+            }
+            let uiv = self.interval_of(&u, env);
+            if !self.tighten_after_const_diseq(&u, uiv, c, env) {
+                return false;
             }
         }
         true

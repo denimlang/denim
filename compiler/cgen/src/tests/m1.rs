@@ -316,3 +316,53 @@ fn main() {
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout), "101 30 202 103\n");
 }
+
+#[test]
+fn const_struct_table_is_static_const_without_stack_copy() {
+    let src = "\
+struct Pair {
+    cp: u32
+    to: string
+}
+
+const TABLE: [2]Pair = [
+    Pair{cp: 192, to: \"A\"},
+    Pair{cp: 193, to: \"B\"},
+]
+
+fn lookup(cp: u32) -> string {
+    for p in TABLE {
+        if p.cp == cp {
+            return p.to
+        }
+    }
+    return \"\"
+}
+
+fn main() {
+    print(\"{lookup(192)} {lookup(193)}\")
+}
+";
+    let c = compile_to_c("const_table.pk", src);
+    assert!(
+        c.contains("static const ") && c.contains("proto_c_TABLE ="),
+        "expected static const proto_c_TABLE:\n{c}"
+    );
+    assert!(
+        c.contains("proto_c_TABLE.data["),
+        "expected direct read from proto_c_TABLE.data:\n{c}"
+    );
+    assert!(
+        !c.contains("= proto_c_TABLE;"),
+        "const table must not be copied onto the stack:\n{c}"
+    );
+    let Some(out) = build_and_run_c("const-table-static", &c) else {
+        return;
+    };
+    assert!(
+        out.status.success(),
+        "program failed:\nstderr: {}\nC:\n{c}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "A B\n");
+}

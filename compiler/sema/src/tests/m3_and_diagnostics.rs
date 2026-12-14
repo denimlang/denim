@@ -55,6 +55,7 @@ fn main() -> Result[void, io.Error] {
         dep_line: None,
         deps: std::collections::HashMap::new(),
         test_deps: std::collections::HashMap::new(),
+        int_width: crate::IntWidth::Portable32Or64,
         files: vec![parsed.file],
     };
     let res = crate::check_workspace_with_options(

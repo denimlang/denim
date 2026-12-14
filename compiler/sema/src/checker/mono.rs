@@ -389,6 +389,7 @@ impl<'a> Checker<'a> {
             has_loop: tmpl.has_loop,
             locals,
             body,
+            int_width: tmpl.int_width,
             span: tmpl.span,
         }
     }

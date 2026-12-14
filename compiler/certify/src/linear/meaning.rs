@@ -13,7 +13,7 @@ use super::vars::{BaseVar, PlacePath, Var, VarLeaf, deref_mir_type, payload_tag}
 
 #[must_use]
 pub fn build_entry_bank(func: &MirFn, mir: &MirModule) -> FactBank {
-    let mut bank = FactBank::new();
+    let mut bank = FactBank::new_for_width(func.int_width);
     for (p_idx, &local_id) in func.params.iter().enumerate() {
         let Some(local) = func.locals.get(local_id.0) else {
             continue;
@@ -974,7 +974,7 @@ fn step_shl(
     ) else {
         return;
     };
-    for upper in 0..k.bit_width() {
+    for upper in 0..k.bit_width_for(bank.int_width()) {
         let Some(factor) = 1i128.checked_shl(upper) else {
             break;
         };

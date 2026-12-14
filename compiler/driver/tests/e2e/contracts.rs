@@ -2998,3 +2998,639 @@ fn main() {
     assert!(san_run.status.success());
     assert_eq!(String::from_utf8_lossy(&san_run.stdout), "28\n");
 }
+
+#[test]
+fn dep_result_ruled_keeps_rule_through_try() {
+    let dir = temp_dir("dep_result_ruled_try");
+    let app = dir.join("app");
+    let dep = app.join("deps/cfg_loader");
+    fs::create_dir_all(app.join("src")).expect("mkdir app/src");
+    fs::create_dir_all(dep.join("src")).expect("mkdir dep/src");
+
+    fs::write(
+        app.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\ncfg_loader = { path = \"deps/cfg_loader\", allow = [\"fs\"] }\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write app package.toml");
+    fs::write(
+        dep.join("package.toml"),
+        "[package]\nname = \"cfg_loader\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write dep package.toml");
+    fs::write(
+        dep.join("src/lib.pk"),
+        "\
+use std.fs
+use std.strings
+
+pub type Quota = int in 1..=64
+
+pub fn load_quota(path: string) -> Result[Quota, fs.Error] {
+    raw := fs.read(path)?
+    trimmed := raw.trim()
+    parsed := strings.parse_int(trimmed) or 16
+    if parsed < 1 {
+        return 1
+    }
+    if parsed > 64 {
+        return 64
+    }
+    return parsed
+}
+",
+    )
+    .expect("write dep lib.pk");
+    fs::write(
+        app.join("src/main.pk"),
+        "\
+use cfg_loader
+use std.sim
+
+fn accept_quota(q: int in 1..=64) -> int {
+    return q
+}
+
+fn main() -> Result[void, _] {
+    mut disk := sim.Disk.new()
+    disk.add(\"server.conf\", \"12\\n\")
+    with Fs = disk.fs() {
+        q := cfg_loader.load_quota(\"server.conf\")?
+        v := accept_quota(q)
+        print(\"{v}\")
+    }
+}
+",
+    )
+    .expect("write app main.pk");
+
+    let check = proto_cmd()
+        .current_dir(&app)
+        .args(["check", "."])
+        .output()
+        .expect("proto check app");
+    assert!(
+        check.status.success(),
+        "expected dep Result[Quota, fs.Error] to keep rule through `?`:\n{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    let run = proto_cmd()
+        .current_dir(&app)
+        .args(["run", "."])
+        .output()
+        .expect("proto run app");
+    assert!(
+        run.status.success(),
+        "proto run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "12");
+}
+
+#[test]
+fn mut_self_cursor_loop_proves_termination() {
+    let dir = temp_dir("mut_self_cursor_loop");
+    let ok_pkg = dir.join("ok_pkg");
+    fs::create_dir_all(ok_pkg.join("src")).expect("mkdir ok_pkg/src");
+    fs::write(
+        ok_pkg.join("package.toml"),
+        "[package]\nname = \"lex_ok\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write ok package.toml");
+    fs::write(
+        ok_pkg.join("src/main.pk"),
+        "\
+struct Lexer {
+    src: []u8
+    pos: int in 0..=src.len
+    out: [..]u8
+}
+
+impl Lexer {
+    fn skip_spaces(mut self) {
+        for self.pos < self.src.len {
+            if self.src[self.pos] == ' ' {
+                self.pos += 1
+            } else {
+                break
+            }
+        }
+    }
+
+    fn copy_rest(mut self) {
+        for self.pos < self.src.len {
+            self.out.push(self.src[self.pos])
+            self.pos += 1
+        }
+    }
+
+    fn skip_to_end(mut self) {
+        for {
+            if self.pos >= self.src.len {
+                break
+            }
+            self.pos += 1
+        }
+    }
+}
+
+fn main() {
+    b := [u8(' '), u8(' '), u8('a'), u8('b')]
+    mut lx := Lexer{src: b[..], pos: 0, out: [..]u8{}}
+    lx.skip_spaces()
+    p1 := lx.pos
+    lx.copy_rest()
+    lx.pos = 1
+    lx.skip_to_end()
+    print(\"{p1} {lx.out.len} {lx.pos}\")
+}
+",
+    )
+    .expect("write ok main.pk");
+
+    let check = proto_cmd()
+        .current_dir(&ok_pkg)
+        .args(["check", "."])
+        .output()
+        .expect("proto check ok_pkg");
+    assert!(
+        check.status.success(),
+        "expected mut self cursor loops to prove termination:\n{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let (_, run, san_run) = build_emit_and_run_san(&ok_pkg.join("src/main.pk"), &dir, "lex_ok");
+    assert!(run.status.success());
+    assert!(san_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), "2 2 4");
+}
+
+#[test]
+fn mut_self_cursor_stalling_loop_is_rejected() {
+    let dir = temp_dir("mut_self_cursor_loop_stall");
+    let bad_pkg = dir.join("bad_pkg");
+    fs::create_dir_all(bad_pkg.join("src")).expect("mkdir bad_pkg/src");
+    fs::write(
+        bad_pkg.join("package.toml"),
+        "[package]\nname = \"lex_bad\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write bad package.toml");
+    fs::write(
+        bad_pkg.join("src/main.pk"),
+        "\
+struct Lexer {
+    src: []u8
+    pos: int in 0..=src.len
+}
+
+impl Lexer {
+    fn stall(mut self) {
+        for self.pos < self.src.len {
+            if self.src[self.pos] == ' ' {
+                self.pos += 1
+            }
+        }
+    }
+}
+
+fn main() {
+    b := [u8('a')]
+    mut lx := Lexer{src: b[..], pos: 0}
+    lx.stall()
+}
+",
+    )
+    .expect("write bad main.pk");
+    let bad_check = proto_cmd()
+        .current_dir(&bad_pkg)
+        .args(["check", "."])
+        .output()
+        .expect("proto check bad_pkg");
+    assert!(
+        !bad_check.status.success(),
+        "stalling loop must be rejected"
+    );
+    let bad_err = String::from_utf8_lossy(&bad_check.stderr);
+    assert!(
+        bad_err.contains("loop may not end"),
+        "expected loop termination error, got:\n{bad_err}"
+    );
+}
+
+#[test]
+fn div_guards_neq_branch_facts_and_unproved_report() {
+    let dir = temp_dir("div_guards_neq");
+    let pkg = dir.join("div_ok");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir div_ok/src");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"div_ok\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        pkg.join("src/main.pk"),
+        "\
+fn div_nested(a: int, b: int) -> int {
+    if b == 0 {
+        return 0
+    }
+    if b == -1 {
+        return 0
+    } else {
+        return a / b
+    }
+}
+
+fn div_or(a: int, b: int) -> int {
+    if b == 0 || b == -1 {
+        return 0
+    }
+    return a / b
+}
+
+fn div_and(a: int, b: int) -> int {
+    if b != 0 && b != -1 {
+        return a / b
+    }
+    return 0
+}
+
+fn div_i32(a: i32, b: i32) -> i32 {
+    if b == 0 {
+        return 0
+    }
+    if b == -1 {
+        return 0
+    }
+    return a / b
+}
+
+fn main() {
+    print(\"{div_nested(10, 2)} {div_or(10, -2)} {div_and(9, 3)} {div_i32(12, 4)}\")
+}
+",
+    )
+    .expect("write div_ok main.pk");
+
+    let check = proto_cmd()
+        .current_dir(&pkg)
+        .args(["check", "."])
+        .output()
+        .expect("proto check div_ok");
+    assert!(
+        check.status.success(),
+        "expected guarded divisions to prove under unproved=error:\n{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let (_, run, san_run) = build_emit_and_run_san(&pkg.join("src/main.pk"), &dir, "div_ok_bin");
+    assert!(run.status.success());
+    assert!(san_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), "5 -5 3 3");
+}
+
+#[test]
+fn unproved_report_always_includes_known_and_missing() {
+    let dir = temp_dir("unproved_report_known_missing");
+    let rep_pk = dir.join("unproved_div.pk");
+    fs::write(
+        &rep_pk,
+        "\
+use std.os
+use std.strings
+
+fn unguarded() -> int {
+    args := os.args()
+    mut s := \"\"
+    if args.len > 1 {
+        s = args[1]
+    }
+    a := strings.parse_int(s) or 0
+    b := strings.parse_int(s) or 0
+    return a / b
+}
+
+struct Ring64[T: Int] {
+    slots: [64]Option[T]
+    head: int in 0..64
+    len: int in 0..=64
+}
+
+impl Ring64[T] {
+    fn new() -> Ring64[T] {
+        return Ring64[T]{slots: [64]Option[T]{}, head: 0, len: 0}
+    }
+}
+
+fn main() {
+    r := Ring64[u16].new()
+    print(\"{unguarded()} {r.len}\")
+}
+",
+    )
+    .expect("write unproved_div.pk");
+
+    let rep = proto_cmd()
+        .args(["report", rep_pk.to_str().unwrap()])
+        .output()
+        .expect("proto report unproved_div");
+    assert!(rep.status.success());
+    let rep_out = String::from_utf8_lossy(&rep.stdout);
+    assert!(
+        !rep_out.contains("could not be proved"),
+        "report must not emit bare `could not be proved`:\n{rep_out}"
+    );
+    assert!(
+        rep_out.contains("missing  b != 0"),
+        "expected `missing  b != 0`:\n{rep_out}"
+    );
+    assert!(
+        rep_out.contains("missing  a != MinInt or b != -1"),
+        "expected `missing  a != MinInt or b != -1`:\n{rep_out}"
+    );
+    assert!(
+        rep_out.contains("missing  head in 0..64"),
+        "expected `missing  head in 0..64`:\n{rep_out}"
+    );
+}
+
+#[test]
+fn int_32_or_64_symbolic_max_int_proofs_and_static_assert() {
+    let dir = temp_dir("int_32_or_64_symbolic");
+    let ok_pkg = dir.join("ok_pkg");
+    fs::create_dir_all(ok_pkg.join("src")).expect("mkdir ok_pkg/src");
+    fs::write(
+        ok_pkg.join("package.toml"),
+        "[package]\nname = \"int_ok\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        ok_pkg.join("src/main.pk"),
+        "\
+pub fn widen_int(x: int) -> i64 {
+    return i64(x)
+}
+
+pub fn len_to_u64(xs: []u8) -> u64 {
+    return u64(xs.len)
+}
+
+pub fn shift_in_32(x: int, s: int in 0..32) -> int {
+    return x >> s
+}
+
+fn main() {
+    arr := [u8(1), u8(2), u8(3)]
+    print(\"{widen_int(-7)} {len_to_u64(arr[..])} {shift_in_32(16, 2)}\")
+}
+",
+    )
+    .expect("write ok main.pk");
+
+    let check = proto_cmd()
+        .current_dir(&ok_pkg)
+        .args(["check", "."])
+        .output()
+        .expect("proto check ok_pkg");
+    assert!(
+        check.status.success(),
+        "expected i64(x), u64(xs.len), and shift 0..32 to prove:\n{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    let (c_text, run, san_run) =
+        build_emit_and_run_san(&ok_pkg.join("src/main.pk"), &dir, "int_ok_bin");
+    assert!(run.status.success());
+    assert!(san_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), "-7 3 4");
+    assert!(
+        c_text.contains("_Static_assert(sizeof(intptr_t) == 4 || sizeof(intptr_t) == 8,"),
+        "expected 32/64-bit _Static_assert in emitted C"
+    );
+
+    // i32(x), int(u: u32), and shift in 0..=32 must still need proof in portable mode.
+    for (name, src, expect_err) in [
+        (
+            "narrow_i32.pk",
+            "pub fn f(x: int) -> i32 {\n    return i32(x)\n}\nfn main() { print(\"{f(1)}\") }\n",
+            "must require or check",
+        ),
+        (
+            "u32_to_int.pk",
+            "pub fn f(u: u32) -> int {\n    return int(u)\n}\nfn main() { print(\"{f(u32(1))}\") }\n",
+            "must require or check",
+        ),
+        (
+            "shift_32.pk",
+            "pub fn f(x: int, s: int in 0..=32) -> int {\n    return x >> s\n}\nfn main() { print(\"{f(8, 1)}\") }\n",
+            "must require or check",
+        ),
+    ] {
+        let p = dir.join(name);
+        fs::write(&p, src).expect("write reject case");
+        let out = proto_cmd()
+            .args(["check", p.to_str().unwrap()])
+            .output()
+            .expect("proto check reject");
+        assert!(!out.status.success(), "{name} should require proof");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains(expect_err),
+            "{name}: expected `{expect_err}` in:\n{err}"
+        );
+    }
+}
+
+#[test]
+fn targets_64_bit_pins_int_and_static_assert() {
+    let dir = temp_dir("targets_64_bit_pin");
+    let pkg = dir.join("pin64");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir pin64/src");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"pin64\"\nversion = \"0.1.0\"\ntargets = [\"64-bit\"]\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write pin64 package.toml");
+    fs::write(
+        pkg.join("src/main.pk"),
+        "\
+const BIG: int = 9223372036854775807
+const MIN64: int = -9223372036854775808
+
+pub fn from_u32(u: u32) -> int {
+    return int(u)
+}
+
+pub fn from_i64(x: i64) -> int {
+    return int(x)
+}
+
+pub fn shift_64(x: int, s: int in 0..64) -> int {
+    return x >> s
+}
+
+pub fn high_bit() -> int {
+    return 1 << 40
+}
+
+fn main() {
+    a := from_u32(u32(4000000000))
+    b := from_i64(i64(5000000000))
+    c := shift_64(BIG, 60)
+    d := high_bit()
+    e := if MIN64 < 0 then 1 else 0
+    print(\"{a} {b} {c} {d} {e}\")
+}
+",
+    )
+    .expect("write pin64 main.pk");
+
+    let check = proto_cmd()
+        .current_dir(&pkg)
+        .args(["check", "."])
+        .output()
+        .expect("proto check pin64");
+    assert!(
+        check.status.success(),
+        "expected 64-bit pinned package to check cleanly:\n{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    let (c_text, run, san_run) =
+        build_emit_and_run_san(&pkg.join("src/main.pk"), &dir, "pin64_bin");
+    assert!(run.status.success());
+    assert!(san_run.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&san_run.stdout).trim(),
+        "4000000000 5000000000 7 1099511627776 1"
+    );
+    assert!(
+        c_text.contains("_Static_assert(sizeof(intptr_t) == 8,"),
+        "expected 64-bit _Static_assert in emitted C"
+    );
+    assert!(
+        !c_text.contains("sizeof(intptr_t) == 4 ||"),
+        "pinned build must assert 8-byte intptr_t only"
+    );
+
+    // Conversions between `int` and `i64` stay explicit even when pinned to 64-bit.
+    let mix = dir.join("mix64");
+    fs::create_dir_all(mix.join("src")).expect("mkdir mix64/src");
+    fs::write(
+        mix.join("package.toml"),
+        "[package]\nname = \"mix64\"\nversion = \"0.1.0\"\ntargets = [\"64-bit\"]\n",
+    )
+    .expect("write mix64 package.toml");
+    fs::write(
+        mix.join("src/main.pk"),
+        "fn main() {\n    x: i64 = 1\n    y: int = x\n    print(\"{y}\")\n}\n",
+    )
+    .expect("write mix64 main.pk");
+    let mix_out = proto_cmd()
+        .current_dir(&mix)
+        .args(["check", "."])
+        .output()
+        .expect("proto check mix64");
+    assert!(
+        !mix_out.status.success(),
+        "implicit i64 -> int must still be rejected in 64-bit package"
+    );
+}
+
+#[test]
+fn targets_64_bit_manifest_and_cross_package_rules() {
+    let dir = temp_dir("targets_64_bit_deps");
+
+    // 1. Pinned root depending on portable dep works, while dep stays portable.
+    let port_dep = dir.join("port_dep");
+    fs::create_dir_all(port_dep.join("src")).expect("mkdir port_dep/src");
+    fs::write(
+        port_dep.join("package.toml"),
+        "[package]\nname = \"port_dep\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write port_dep toml");
+    fs::write(
+        port_dep.join("src/lib.pk"),
+        "pub fn add1(x: int in 0..100) -> int {\n    return x + 1\n}\n",
+    )
+    .expect("write port_dep lib.pk");
+
+    let pin_app = dir.join("pin_app");
+    fs::create_dir_all(pin_app.join("src")).expect("mkdir pin_app/src");
+    fs::write(
+        pin_app.join("package.toml"),
+        "[package]\nname = \"pin_app\"\nversion = \"0.1.0\"\ntargets = [\"64-bit\"]\n\n[deps]\nport_dep = { path = \"../port_dep\" }\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write pin_app toml");
+    fs::write(
+        pin_app.join("src/main.pk"),
+        "use port_dep\n\nfn main() {\n    big := int(u32(4000000000)) + port_dep.add1(5)\n    print(\"{big}\")\n}\n",
+    )
+    .expect("write pin_app main.pk");
+    let ok = proto_cmd()
+        .current_dir(&pin_app)
+        .args(["run", "."])
+        .output()
+        .expect("proto run pin_app");
+    assert!(
+        ok.status.success(),
+        "pinned root depending on portable dep should succeed:\n{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&ok.stdout).trim(), "4000000006");
+
+    // 2. Portable dep inside pinned root still enforces 32/64-bit `int` literals.
+    fs::write(
+        port_dep.join("src/lib.pk"),
+        "pub const TOO_BIG: int = 5000000000\npub fn add1(x: int in 0..100) -> int { return x + 1 }\n",
+    )
+    .expect("write port_dep huge const");
+    let dep_reject = proto_cmd()
+        .current_dir(&pin_app)
+        .args(["check", "."])
+        .output()
+        .expect("proto check pin_app with non-portable dep");
+    assert!(
+        !dep_reject.status.success(),
+        "portable dep must still reject 64-bit-only int literal"
+    );
+
+    // 3. Portable root depending on pinned dep is a manifest error.
+    let pin_dep = dir.join("pin_dep");
+    fs::create_dir_all(pin_dep.join("src")).expect("mkdir pin_dep/src");
+    fs::write(
+        pin_dep.join("package.toml"),
+        "[package]\nname = \"pin_dep\"\nversion = \"0.1.0\"\ntargets = [\"64-bit\"]\n",
+    )
+    .expect("write pin_dep toml");
+    fs::write(
+        pin_dep.join("src/lib.pk"),
+        "pub fn k() -> int { return 5000000000 }\n",
+    )
+    .expect("write pin_dep lib.pk");
+
+    let port_app = dir.join("port_app");
+    fs::create_dir_all(port_app.join("src")).expect("mkdir port_app/src");
+    fs::write(
+        port_app.join("package.toml"),
+        "[package]\nname = \"port_app\"\nversion = \"0.1.0\"\n\n[deps]\npin_dep = { path = \"../pin_dep\" }\n",
+    )
+    .expect("write port_app toml");
+    fs::write(
+        port_app.join("src/main.pk"),
+        "use pin_dep\nfn main() { print(\"{pin_dep.k()}\") }\n",
+    )
+    .expect("write port_app main.pk");
+    let bad_dep = proto_cmd()
+        .current_dir(&port_app)
+        .args(["check", "."])
+        .output()
+        .expect("proto check port_app");
+    assert!(
+        !bad_dep.status.success(),
+        "portable root depending on 64-bit dep must fail"
+    );
+    let stderr = String::from_utf8_lossy(&bad_dep.stderr);
+    assert!(
+        stderr.contains("portable package cannot depend on 64-bit package `pin_dep`"),
+        "unexpected stderr:\n{stderr}"
+    );
+}

@@ -335,8 +335,11 @@ pub(super) fn print_int_lit(out: &mut String, val: i128, k: IntKind) {
         IntKind::I32 | IntKind::Int if val == i128::from(i32::MIN) => {
             out.push_str("(-2147483647 - 1)");
         }
-        IntKind::I64 if val == i128::from(i64::MIN) => {
+        IntKind::I64 | IntKind::Int if val == i128::from(i64::MIN) => {
             out.push_str("(-9223372036854775807LL - 1)");
+        }
+        IntKind::Int if val < i128::from(i32::MIN) || val > i128::from(i32::MAX) => {
+            let _ = write!(out, "{val}LL");
         }
         IntKind::I64 => {
             let _ = write!(out, "{val}LL");

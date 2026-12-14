@@ -371,17 +371,19 @@ impl<'a> Checker<'a> {
         }
         if !target.is_wrapping()
             && let Some(v) = self.eval_hir_const_int(&hir_arg)
-            && !target.fits_i128(v)
+            && !target.fits_i128_for(v, self.active_int_width)
         {
             let mut err = SemaError::new(
                 format!(
                     "`{v}` does not fit in `{}` ({})",
                     target.name(),
-                    target.range_desc()
+                    target.range_desc_for(self.active_int_width)
                 ),
                 span,
             );
-            if target == IntKind::Int {
+            if target == IntKind::Int
+                && self.active_int_width == crate::types::IntWidth::Portable32Or64
+            {
                 err = err.with_fix("`int` is only guaranteed to be 32 bits; use `i64`");
             } else {
                 err = err.with_fix("use a wider integer type");
@@ -664,15 +666,23 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         if gc.type_args.len() == 1
-            && let TypeKind::Named(idx_ident) = &gc.type_args[0].kind
-            && (ctx.lookup(&idx_ident.name).is_some()
-                || ctx.outer_locals.contains_key(&idx_ident.name)
-                || self.const_map.contains_key(&idx_ident.name)
-                || self.global_map.contains_key(&idx_ident.name))
+            && let Some(idx) = super::access::type_expr_to_value_expr(&gc.type_args[0])
+            && match &gc.type_args[0].kind {
+                TypeKind::Named(id) => self.is_value_ident(&id.name, ctx),
+                TypeKind::Qualified(q) => {
+                    self.is_value_ident(&q.pkg.name, ctx)
+                        || self
+                            .pkg_exports
+                            .get(&q.pkg.name)
+                            .is_some_and(|e| e.consts.contains_key(&q.name.name))
+                }
+                TypeKind::Generic(g) => self.is_value_ident(&g.name.name, ctx),
+                _ => false,
+            }
         {
             return self.reparse_index_call(
                 &gc.callee,
-                idx_ident,
+                idx,
                 gc.type_args[0].span.end,
                 &gc.args,
                 span,
@@ -736,13 +746,13 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         if gc.type_args.len() == 1
-            && let TypeKind::Named(idx_ident) = &gc.type_args[0].kind
             && (self.const_map.contains_key(&gc.callee.name)
                 || self.global_map.contains_key(&gc.callee.name))
+            && let Some(idx) = super::access::type_expr_to_value_expr(&gc.type_args[0])
         {
             return self.reparse_index_call(
                 &gc.callee,
-                idx_ident,
+                idx,
                 gc.type_args[0].span.end,
                 &gc.args,
                 span,
@@ -768,7 +778,7 @@ impl<'a> Checker<'a> {
     fn reparse_index_call(
         &mut self,
         callee: &proto_syntax::ast::Ident,
-        idx_ident: &proto_syntax::ast::Ident,
+        index: Expr,
         idx_end: usize,
         args: &[CallArg],
         span: Span,
@@ -781,10 +791,7 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Ident(callee.clone()),
                     span: callee.span,
                 }),
-                index: Box::new(Expr {
-                    kind: ExprKind::Ident(idx_ident.clone()),
-                    span: idx_ident.span,
-                }),
+                index: Box::new(index),
             },
             span: Span::new(callee.span.start, idx_end),
         };
@@ -1432,12 +1439,12 @@ impl<'a> Checker<'a> {
             ));
             return hir_error(span);
         }
-        if !target.is_wrapping() && !target.fits_i128(raw_v) {
+        if !target.is_wrapping() && !target.fits_i128_for(raw_v, self.active_int_width) {
             self.errors.push(SemaError::new(
                 format!(
                     "`{raw_v}` does not fit in `{}` ({})",
                     target.name(),
-                    target.range_desc()
+                    target.range_desc_for(self.active_int_width)
                 ),
                 span,
             ));

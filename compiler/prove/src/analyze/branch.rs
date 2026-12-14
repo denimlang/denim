@@ -166,13 +166,15 @@ fn int_fits_facts(
     env: &FnEnv<'_>,
 ) -> Option<BoolFacts> {
     let value = eval_operand(core, operand, env);
-    if to == proto_sema::IntKind::Int {
+    if !env.is_int_pinned(to) {
         return Some(BoolFacts {
             if_true: Some(core.clone()),
             if_false: Some(core.clone()),
         });
     }
-    let target = Interval::range(to.min_value(), to.max_value());
+    let to_min = env.int_min(to);
+    let to_max = env.int_max(to);
+    let target = Interval::range(to_min, to_max);
     if value.iv.intersect(target).is_none() {
         return Some(BoolFacts {
             if_true: None,
@@ -188,8 +190,8 @@ fn int_fits_facts(
             if_false: Some(core.clone()),
         });
     }
-    let always_fits = value.iv.lo.is_some_and(|l| l >= to.min_value())
-        && value.iv.hi.is_some_and(|h| h <= to.max_value());
+    let always_fits =
+        value.iv.lo.is_some_and(|l| l >= to_min) && value.iv.hi.is_some_and(|h| h <= to_max);
     Some(BoolFacts {
         if_true: Some(if_true),
         if_false: if always_fits {

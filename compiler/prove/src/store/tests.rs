@@ -574,3 +574,36 @@ fn main() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn proof_store_key_distinguishes_int_width_modes() {
+    let src = "fn widen_u32(u: u32) -> int {\n    return int(u)\n}\n";
+    let mir_portable = lower_src(src);
+    let mut mir_pin64 = mir_portable.clone();
+    mir_pin64.pin_64_bit = true;
+    mir_pin64.functions[0].int_width = proto_sema::IntWidth::Pin64;
+
+    let empty = BTreeMap::new();
+    let k_port = super::key::compute_fn_key(
+        &mir_portable,
+        &mir_portable.functions[0],
+        &mir_portable.functions,
+        None,
+        &empty,
+        &[],
+        super::PROVER_VERSION,
+    );
+    let k_pin = super::key::compute_fn_key(
+        &mir_pin64,
+        &mir_pin64.functions[0],
+        &mir_pin64.functions,
+        None,
+        &empty,
+        &[],
+        super::PROVER_VERSION,
+    );
+    assert_ne!(
+        k_port, k_pin,
+        "proof-store key must include package int width mode"
+    );
+}

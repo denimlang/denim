@@ -94,7 +94,11 @@ pub(super) fn describe_fact(fact: &CheckFact, ctx: &ReportCtx<'_>) -> String {
         ),
         CheckFact::NonZero { divisor, .. } => format!("{} != 0", fmt_operand(divisor, ctx)),
         CheckFact::ShiftInRange { kind, shift } => {
-            format!("0 <= {} < {}", fmt_operand(shift, ctx), kind.bit_width())
+            format!(
+                "0 <= {} < {}",
+                fmt_operand(shift, ctx),
+                kind.bit_width_for(ctx.func.int_width)
+            )
         }
         CheckFact::InBounds { index, len } => {
             let i = fmt_operand(index, ctx);
@@ -164,14 +168,24 @@ pub(super) fn build_unproved_report(
     fact: &CheckFact,
     ctx: &ReportCtx<'_>,
 ) -> UnprovedReport {
-    let Some(ev) = evidence else {
-        return UnprovedReport {
-            reason: "could not be proved".to_string(),
-            full_reason: None,
-            known: Vec::new(),
-            missing: None,
-            fixes: Vec::new(),
-        };
+    let fallback;
+    let ev = match evidence {
+        Some(ev) => ev,
+        None => {
+            fallback = UnprovedEvidence {
+                core: CoreState::default(),
+                operands: vec![
+                    OperandFact {
+                        sym: None,
+                        interval: Interval::TOP,
+                        type_bounds: Interval::TOP,
+                    };
+                    fact.operands().len()
+                ],
+                diffs: Vec::new(),
+            };
+            &fallback
+        }
     };
     match fact {
         CheckFact::InBounds { index, len } => report_in_bounds(ev, index, len, ctx),
@@ -324,7 +338,7 @@ fn report_overflow_check(
             let (x_name, x_ok) = fmt_operand_report(operand, ctx);
             let xc = expr_for_cmp(&x_name);
             let known = collect_known_facts(&ev.core, &[(&ev.operands[0], &x_name, x_ok)], ctx);
-            let min_v = kind.min_value();
+            let min_v = kind.min_value_for(ctx.func.int_width);
             let fixes = if x_ok {
                 guard_hint(format!("{xc} > {min_v}"))
             } else {
@@ -349,11 +363,19 @@ fn report_overflow_check(
                 ],
                 ctx,
             );
+            let min_label =
+                if *kind == IntKind::Int && ctx.func.int_width != proto_sema::IntWidth::Pin64 {
+                    "MinInt".to_string()
+                } else {
+                    kind.min_value_for(ctx.func.int_width).to_string()
+                };
+            let ac = expr_for_cmp(&a_name);
+            let bc = expr_for_cmp(&b_name);
             UnprovedReport {
                 reason: format!("division could overflow {}", kind.name()),
                 full_reason: None,
                 known,
-                missing: Some(format!("{a_name} / {b_name} fits in {}", kind.name())),
+                missing: Some(format!("{ac} != {min_label} or {bc} != -1")),
                 fixes: Vec::new(),
             }
         }
@@ -809,7 +831,7 @@ fn report_shift_in_range(
     let (s_name, s_ok) = fmt_operand_report(shift, ctx);
     let sc = expr_for_cmp(&s_name);
     let s = &ev.operands[0];
-    let w = i128::from(kind.bit_width());
+    let w = i128::from(kind.bit_width_for(ctx.func.int_width));
     let ge0 = s.interval.lo.is_some_and(|l| l >= 0);
     let ltw = s.interval.hi.is_some_and(|h| h < w);
     let reason = match (ge0, ltw) {
@@ -853,8 +875,8 @@ fn report_in_int_range(
     let (v_name, v_ok) = fmt_operand_report(value, ctx);
     let vc = expr_for_cmp(&v_name);
     let v = &ev.operands[0];
-    let min_v = to.min_value();
-    let max_v = to.max_value();
+    let min_v = to.min_value_for(ctx.func.int_width);
+    let max_v = to.max_value_for(ctx.func.int_width);
     let ge_min = v.interval.lo.is_some_and(|l| l >= min_v);
     let le_max = v.interval.hi.is_some_and(|h| h <= max_v);
     let missing = match (ge_min, le_max) {

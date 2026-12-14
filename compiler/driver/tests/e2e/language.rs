@@ -2815,3 +2815,88 @@ fn std_args_package_tests() {
     );
     assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), "args-ok");
 }
+
+#[test]
+fn large_const_table_and_large_switch_check_quickly() {
+    use std::fmt::Write as _;
+    use std::time::Instant;
+
+    let dir = temp_dir("large-table-and-switch");
+
+    // 1. 1,500-entry constant table of structs holding strings.
+    let mut table_src = String::from(
+        "struct Pair {\n    cp: u32\n    to: string\n}\n\nconst TABLE: [1500]Pair = [\n",
+    );
+    for i in 0..1500u32 {
+        let _ = writeln!(table_src, "    Pair{{cp: {}, to: \"x{i}\"}},", 192 + i);
+    }
+    table_src.push_str(
+        "]\n\n\
+         fn lookup_for(cp: u32) -> string {\n\
+             for p in TABLE {\n\
+                 if p.cp == cp {\n\
+                     return p.to\n\
+                 }\n\
+             }\n\
+             return \"\"\n\
+         }\n\n\
+         fn lookup_idx(i: int in 0..1500) -> u32 {\n\
+             return TABLE[i].cp\n\
+         }\n\n\
+         fn main() {\n\
+             print(\"{lookup_for(192)} {lookup_idx(1499)}\")\n\
+         }\n",
+    );
+    let table_path = dir.join("big_table.pk");
+    fs::write(&table_path, &table_src).expect("write big_table.pk");
+
+    let t0 = Instant::now();
+    let table_out = crate::common::proto_cmd()
+        .args(["check"])
+        .arg(&table_path)
+        .output()
+        .expect("proto check big_table");
+    let table_elapsed = t0.elapsed();
+    assert!(
+        table_out.status.success(),
+        "big_table check failed:\n{}",
+        String::from_utf8_lossy(&table_out.stderr)
+    );
+    assert!(
+        table_elapsed.as_secs() < 15,
+        "1,500-entry const table took too long to check: {table_elapsed:?}"
+    );
+
+    // 2. 1,500-arm switch must check near-linearly (not O(N^3)).
+    let mut switch_src = String::from("fn lookup(cp: u32) -> string {\n    switch cp {\n");
+    for i in 0..1500u32 {
+        let _ = writeln!(switch_src, "        case {}: return \"x{i}\"", 192 + i);
+    }
+    switch_src.push_str(
+        "        default: return \"\"\n\
+         }\n\
+         }\n\n\
+         fn main() {\n\
+             print(\"{lookup(192)}\")\n\
+         }\n",
+    );
+    let switch_path = dir.join("big_switch.pk");
+    fs::write(&switch_path, &switch_src).expect("write big_switch.pk");
+
+    let t1 = Instant::now();
+    let switch_out = crate::common::proto_cmd()
+        .args(["check"])
+        .arg(&switch_path)
+        .output()
+        .expect("proto check big_switch");
+    let switch_elapsed = t1.elapsed();
+    assert!(
+        switch_out.status.success(),
+        "big_switch check failed:\n{}",
+        String::from_utf8_lossy(&switch_out.stderr)
+    );
+    assert!(
+        switch_elapsed.as_secs() < 15,
+        "1,500-arm switch took too long to check: {switch_elapsed:?}"
+    );
+}

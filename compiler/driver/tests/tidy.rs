@@ -655,6 +655,7 @@ fn check_std_unit(
         &[proto_sema::PackageInput {
             name: None,
             is_root: true,
+            int_width: proto_sema::IntWidth::Portable32Or64,
             allowed: proto_sema::AllowedCaps::all(),
             dep_alias: None,
             dep_path: None,

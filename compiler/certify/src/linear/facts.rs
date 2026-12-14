@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proto_mir::{MirModule, MirType};
-use proto_sema::IntKind;
+use proto_sema::{IntKind, IntWidth};
 
-use super::vars::{BaseVar, MIN_MAXINT, PlacePath, Var, VarLeaf};
+use super::vars::{BaseVar, MAX_MAXINT, MIN_MAXINT, PlacePath, Var, VarLeaf};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinExpr {
@@ -359,12 +359,18 @@ pub struct FactBank {
     pub facts: Vec<Fact>,
     pub ne_facts: Vec<NeFact>,
     pub version_overflow: bool,
+    int_width: IntWidth,
     current: BTreeMap<BaseVar, u32>,
     known_vars: BTreeSet<BaseVar>,
     next_version: u32,
 }
 
 impl FactBank {
+    #[must_use]
+    pub const fn int_width(&self) -> IntWidth {
+        self.int_width
+    }
+
     #[must_use]
     pub fn snapshot_versions(&self) -> VarSnapshot {
         VarSnapshot {
@@ -374,20 +380,35 @@ impl FactBank {
 
     #[must_use]
     pub fn new() -> Self {
+        Self::new_for_width(IntWidth::Portable32Or64)
+    }
+
+    #[must_use]
+    pub fn new_for_width(int_width: IntWidth) -> Self {
         let mut bank = Self {
             facts: Vec::new(),
             ne_facts: Vec::new(),
             version_overflow: false,
+            int_width,
             current: BTreeMap::new(),
             known_vars: BTreeSet::new(),
             next_version: 1,
         };
-        if let Some(max_ge) = Ineq::var_ge(Var::max_int(), MIN_MAXINT) {
-            bank.add_ineq(max_ge);
-        }
         let mut sum = LinExpr::single(Var::min_int());
         let _ = sum.add_term(Var::max_int(), 1);
-        bank.add_eq(Ineq::new(sum, -1));
+        match int_width {
+            IntWidth::Portable32Or64 => {
+                if let Some(max_ge) = Ineq::var_ge(Var::max_int(), MIN_MAXINT) {
+                    bank.add_ineq(max_ge);
+                }
+                bank.add_eq(Ineq::new(sum, -1));
+                bank.add_ineq(Ineq::var_le(Var::max_int(), MAX_MAXINT));
+            }
+            IntWidth::Pin64 => {
+                bank.add_eq(Ineq::var_le(Var::max_int(), MAX_MAXINT));
+                bank.add_eq(Ineq::new(sum, -1));
+            }
+        }
         bank
     }
 

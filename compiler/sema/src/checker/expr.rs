@@ -80,14 +80,8 @@ impl<'a> Checker<'a> {
             }
             ExprKind::TypeConv(tc) => self.check_type_conv_expr(&tc.ty, &tc.args, expr.span, ctx),
             ExprKind::GenericCall(gc) => self.check_generic_call_expr(gc, expr.span, expected, ctx),
-            ExprKind::GenericTypeRef(_) => {
-                self.errors.push(
-                    SemaError::new("type expression cannot be used as a value", expr.span)
-                        .with_fix(
-                            "construct a value with `{...}` or call a method with `.name(...)`",
-                        ),
-                );
-                hir_error(expr.span)
+            ExprKind::GenericTypeRef(ty_expr) => {
+                self.check_generic_type_ref_expr(ty_expr, expr.span, expected, ctx)
             }
             ExprKind::If(ie) => self.check_if_expr(ie, expected, ctx),
             ExprKind::Switch(sw) => {
@@ -122,6 +116,23 @@ impl<'a> Checker<'a> {
             ExprKind::Closure(closure) => self.check_closure_expr(closure, expected, ctx),
             ExprKind::PrefixBracket(pb) => self.check_prefix_bracket_expr(pb, expr.span, ctx),
         }
+    }
+
+    fn check_generic_type_ref_expr(
+        &mut self,
+        ty_expr: &proto_syntax::ast::TypeExpr,
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if let Some(index_expr) = self.try_reparse_generic_type_ref_as_index(ty_expr, ctx) {
+            return self.check_expr(&index_expr, expected, ctx);
+        }
+        self.errors.push(
+            SemaError::new("type expression cannot be used as a value", span)
+                .with_fix("construct a value with `{...}` or call a method with `.name(...)`"),
+        );
+        hir_error(span)
     }
 
     fn check_prefix_bracket_expr(
@@ -525,7 +536,9 @@ impl<'a> Checker<'a> {
         match self.underlying_int_kind(&hir_inner.ty) {
             Some(k) if k.is_signed() => {
                 if let Some(v) = self.eval_hir_const_int(&hir_inner)
-                    && !v.checked_neg().is_some_and(|n| k.fits_i128(n))
+                    && !v
+                        .checked_neg()
+                        .is_some_and(|n| k.fits_i128_for(n, self.active_int_width))
                 {
                     self.report_const_overflow(k, span);
                     return hir_error(span);
@@ -733,43 +746,27 @@ impl<'a> Checker<'a> {
                 );
                 return hir_error(span);
             }
-            if !target.fits_negative(mag) {
-                let mut err = SemaError::new(
-                    format!(
-                        "`-{mag}` does not fit in `{target_label}` ({})",
-                        target.range_desc()
-                    ),
+            if !target.fits_negative_for(mag, self.active_int_width) {
+                return self.int_lit_range_error(
+                    mag,
+                    true,
+                    target,
+                    &target_label,
+                    distinct_id.is_some(),
                     span,
                 );
-                if target == IntKind::Int && distinct_id.is_none() {
-                    err = err.with_fix(format!(
-                        "`int` is only guaranteed to be 32 bits; write `i64(-{mag})`"
-                    ));
-                } else {
-                    err = err.with_fix("use a wider signed integer type");
-                }
-                self.errors.push(err);
-                return hir_error(span);
             }
             -(i128::try_from(mag).unwrap_or(0))
         } else {
-            if !target.fits_non_negative(mag) {
-                let mut err = SemaError::new(
-                    format!(
-                        "`{mag}` does not fit in `{target_label}` ({})",
-                        target.range_desc()
-                    ),
+            if !target.fits_non_negative_for(mag, self.active_int_width) {
+                return self.int_lit_range_error(
+                    mag,
+                    false,
+                    target,
+                    &target_label,
+                    distinct_id.is_some(),
                     span,
                 );
-                if target == IntKind::Int && distinct_id.is_none() {
-                    err = err.with_fix(format!(
-                        "`int` is only guaranteed to be 32 bits; write `i64({mag})`"
-                    ));
-                } else {
-                    err = err.with_fix("use a wider integer type");
-                }
-                self.errors.push(err);
-                return hir_error(span);
             }
             i128::try_from(mag).unwrap_or(0)
         };
@@ -803,6 +800,39 @@ impl<'a> Checker<'a> {
             ty: res_ty,
             span,
         }
+    }
+
+    fn int_lit_range_error(
+        &mut self,
+        mag: u128,
+        negative: bool,
+        target: IntKind,
+        target_label: &str,
+        is_distinct: bool,
+        span: Span,
+    ) -> HirExpr {
+        let sign = if negative { "-" } else { "" };
+        let mut err = SemaError::new(
+            format!(
+                "`{sign}{mag}` does not fit in `{target_label}` ({})",
+                target.range_desc_for(self.active_int_width)
+            ),
+            span,
+        );
+        if target == IntKind::Int
+            && self.active_int_width == crate::types::IntWidth::Portable32Or64
+            && !is_distinct
+        {
+            err = err.with_fix(format!(
+                "`int` is only guaranteed to be 32 bits; write `i64({sign}{mag})`"
+            ));
+        } else if negative {
+            err = err.with_fix("use a wider signed integer type");
+        } else {
+            err = err.with_fix("use a wider integer type");
+        }
+        self.errors.push(err);
+        hir_error(span)
     }
 
     fn check_float_lit(
@@ -1264,20 +1294,20 @@ pub(super) fn is_untyped_int_expr(expr: &Expr) -> bool {
     }
 }
 
-pub(super) fn literal_fits_kind(expr: &Expr, kind: IntKind) -> bool {
+pub(super) fn literal_fits_kind(expr: &Expr, kind: IntKind, width: crate::types::IntWidth) -> bool {
     match &expr.kind {
-        ExprKind::IntLit(v) => kind.fits_non_negative(*v),
+        ExprKind::IntLit(v) => kind.fits_non_negative_for(*v, width),
         ExprKind::Unary {
             op: UnaryOp::Neg,
             expr: inner,
         } => {
             if let ExprKind::IntLit(mag) = inner.kind {
-                kind.fits_negative(mag)
+                kind.fits_negative_for(mag, width)
             } else {
                 false
             }
         }
-        ExprKind::Group(inner) => literal_fits_kind(inner, kind),
+        ExprKind::Group(inner) => literal_fits_kind(inner, kind, width),
         _ => false,
     }
 }
@@ -1286,15 +1316,16 @@ pub(super) fn choose_literal_target(
     lit_expr: &Expr,
     other_kind: Option<IntKind>,
     hint: Option<IntKind>,
+    width: crate::types::IntWidth,
 ) -> Option<IntKind> {
     if let Some(dst) = hint
         && other_kind.is_none_or(|ok| ok.can_widen_to(dst))
-        && literal_fits_kind(lit_expr, dst)
+        && literal_fits_kind(lit_expr, dst, width)
     {
         return Some(dst);
     }
     if let Some(ok) = other_kind
-        && literal_fits_kind(lit_expr, ok)
+        && literal_fits_kind(lit_expr, ok, width)
     {
         return Some(ok);
     }

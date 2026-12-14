@@ -463,9 +463,17 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     }
 
     pub(super) fn alloc_temp_no_drop(&mut self, ty: MirType) -> MirLocalId {
+        self.alloc_temp_named_no_drop(ty, None)
+    }
+
+    pub(super) fn alloc_temp_named_no_drop(
+        &mut self,
+        ty: MirType,
+        source_expr: Option<String>,
+    ) -> MirLocalId {
         let n = self.temp_counter;
         self.temp_counter += 1;
-        let id = self.alloc_local_with_source(format!("_t{n}"), ty, false, true, None);
+        let id = self.alloc_local_with_source(format!("_t{n}"), ty, false, true, source_expr);
         self.locals[id.0].decl_depth = self.current_scope_depth().saturating_add(1);
         id
     }
@@ -844,23 +852,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         };
         let local_map = self.hir_local_map;
         let self_local = self.self_local.map(|(id, by_ptr, _)| (id, by_ptr));
-        let mut all_tp_ids = Vec::new();
-        if let Some(owner) = hir_fn.owner {
-            match owner {
-                TypeOwner::Struct(sid) => {
-                    all_tp_ids.extend_from_slice(&self.hir_mod.structs[sid.0].type_params);
-                }
-                TypeOwner::Enum(eid) => {
-                    all_tp_ids.extend_from_slice(&self.hir_mod.enums[eid.0].type_params);
-                }
-                _ => {}
-            }
-        }
-        all_tp_ids.extend_from_slice(&hir_fn.type_params);
-        let type_params: Vec<proto_sema::HirTypeParam> = all_tp_ids
-            .iter()
-            .filter_map(|id| self.hir_mod.type_params.get(id.0).cloned())
-            .collect();
+        let type_params = collect_fn_type_params(self.hir_mod, hir_fn);
         let mf = MirFn {
             id: hir_fn.id,
             vis_pub: hir_fn.vis == proto_sema::Visibility::Pub,
@@ -885,6 +877,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             has_declared_return_rule: hir_fn.return_rule.is_some(),
             return_elem_rule,
             is_std,
+            int_width: hir_fn.int_width,
             is_test: false,
             locals: self.locals,
             blocks: self.blocks,
@@ -1048,4 +1041,24 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         self.loop_stack = saved_loops;
         self.defer_scopes = saved_scopes;
     }
+}
+
+fn collect_fn_type_params(hir_mod: &HirModule, hir_fn: &HirFn) -> Vec<proto_sema::HirTypeParam> {
+    let mut all_tp_ids = Vec::new();
+    if let Some(owner) = hir_fn.owner {
+        match owner {
+            TypeOwner::Struct(sid) => {
+                all_tp_ids.extend_from_slice(&hir_mod.structs[sid.0].type_params);
+            }
+            TypeOwner::Enum(eid) => {
+                all_tp_ids.extend_from_slice(&hir_mod.enums[eid.0].type_params);
+            }
+            _ => {}
+        }
+    }
+    all_tp_ids.extend_from_slice(&hir_fn.type_params);
+    all_tp_ids
+        .iter()
+        .filter_map(|id| hir_mod.type_params.get(id.0).cloned())
+        .collect()
 }

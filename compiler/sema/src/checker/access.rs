@@ -1,7 +1,7 @@
 //! Field access, enum unit variant paths, indexing, and slicing.
 
 use proto_syntax::Span;
-use proto_syntax::ast::{Expr, ExprKind, Ident};
+use proto_syntax::ast::{Expr, ExprKind, Ident, TypeExpr, TypeKind};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirField};
@@ -306,6 +306,12 @@ impl<'a> Checker<'a> {
                 return None;
             }
         } else if let ExprKind::GenericTypeRef(ty_expr) = &object.kind {
+            if self
+                .try_reparse_generic_type_ref_as_index(ty_expr, ctx)
+                .is_some()
+            {
+                return None;
+            }
             let resolved = self.resolve_type(ty_expr);
             if resolved.is_error() {
                 return Some(hir_error(span));
@@ -620,5 +626,88 @@ impl<'a> Checker<'a> {
             self.errors
                 .push(SemaError::new(msg, idx_span).with_fix(fix));
         }
+    }
+
+    pub(super) fn try_reparse_generic_type_ref_as_index(
+        &self,
+        ty_expr: &TypeExpr,
+        ctx: &FnContext,
+    ) -> Option<Expr> {
+        let is_value = match &ty_expr.kind {
+            TypeKind::Generic(g) if g.args.len() == 1 => self.is_value_ident(&g.name.name, ctx),
+            TypeKind::Qualified(q) if q.args.len() == 1 => {
+                self.is_value_ident(&q.pkg.name, ctx)
+                    || self
+                        .pkg_exports
+                        .get(&q.pkg.name)
+                        .is_some_and(|exports| exports.consts.contains_key(&q.name.name))
+            }
+            _ => false,
+        };
+        if !is_value {
+            return None;
+        }
+        type_expr_to_value_expr(ty_expr)
+    }
+
+    pub(super) fn is_value_ident(&self, name: &str, ctx: &FnContext) -> bool {
+        ctx.lookup(name).is_some()
+            || ctx.outer_locals.contains_key(name)
+            || self.const_map.contains_key(name)
+            || self.global_map.contains_key(name)
+    }
+}
+
+pub(super) fn type_expr_to_value_expr(ty: &TypeExpr) -> Option<Expr> {
+    match &ty.kind {
+        TypeKind::Named(id) => Some(Expr {
+            kind: ExprKind::Ident(id.clone()),
+            span: id.span,
+        }),
+        TypeKind::Qualified(q) if q.args.is_empty() => Some(Expr {
+            kind: ExprKind::Field {
+                object: Box::new(Expr {
+                    kind: ExprKind::Ident(q.pkg.clone()),
+                    span: q.pkg.span,
+                }),
+                field: q.name.clone(),
+            },
+            span: ty.span,
+        }),
+        TypeKind::Qualified(q) if q.args.len() == 1 => {
+            let idx = type_expr_to_value_expr(&q.args[0])?;
+            let obj = Expr {
+                kind: ExprKind::Field {
+                    object: Box::new(Expr {
+                        kind: ExprKind::Ident(q.pkg.clone()),
+                        span: q.pkg.span,
+                    }),
+                    field: q.name.clone(),
+                },
+                span: Span::new(q.pkg.span.start, q.name.span.end),
+            };
+            Some(Expr {
+                kind: ExprKind::Index {
+                    object: Box::new(obj),
+                    index: Box::new(idx),
+                },
+                span: ty.span,
+            })
+        }
+        TypeKind::Generic(g) if g.args.len() == 1 => {
+            let idx = type_expr_to_value_expr(&g.args[0])?;
+            let obj = Expr {
+                kind: ExprKind::Ident(g.name.clone()),
+                span: g.name.span,
+            };
+            Some(Expr {
+                kind: ExprKind::Index {
+                    object: Box::new(obj),
+                    index: Box::new(idx),
+                },
+                span: ty.span,
+            })
+        }
+        _ => None,
     }
 }

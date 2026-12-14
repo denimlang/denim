@@ -305,6 +305,7 @@ impl<'a> Checker<'a> {
             has_loop: false,
             locals: ctx.locals,
             body,
+            int_width: self.active_int_width,
             span: decl.span,
         }
     }

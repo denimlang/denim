@@ -85,6 +85,7 @@ impl<'a> Checker<'a> {
     ) -> PkgExports {
         let saved_source = self.source;
         let saved_checking_std_pkg = self.checking_std_pkg;
+        let saved_int_width = self.active_int_width;
         let saved_hints = std::mem::take(&mut self.hints);
         let saved_structs = std::mem::take(&mut self.struct_map);
         let saved_enums = std::mem::take(&mut self.enum_map);
@@ -99,6 +100,7 @@ impl<'a> Checker<'a> {
             self.source = pkg.source();
         }
         self.checking_std_pkg = Some(pkg);
+        self.active_int_width = crate::types::IntWidth::Portable32Or64;
         self.active_file_idx = 0;
 
         for file in files {
@@ -171,6 +173,7 @@ impl<'a> Checker<'a> {
         }
 
         self.checking_std_pkg = saved_checking_std_pkg;
+        self.active_int_width = saved_int_width;
         self.source = saved_source;
         self.hints = saved_hints;
         self.struct_map = saved_structs;

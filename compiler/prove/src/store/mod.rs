@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use proto_certify::linear::LinearFnCert;
 
 /// Prover version tag included in every proof-store key.
-pub const PROVER_VERSION: &str = "l1-v1";
+pub const PROVER_VERSION: &str = "l1-v2";
 /// Default maximum disk size of the per-user proof store (64 MiB).
 pub const DEFAULT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Environment variable overriding the proof store directory (`none` / `off` disables disk I/O).

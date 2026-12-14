@@ -26,7 +26,7 @@ pub use proto_syntax::{DiagnosticKind, Span};
 pub use std_lib::{StdPkg, StdValueIntrinsic};
 pub use types::{
     CapKind, ConceptBound, ConceptId, ConstId, DistinctId, EnumId, FloatKind, FnId, FnParamType,
-    GlobalId, IntKind, LocalId, StdIntrinsic, StructId, Type, TypeOwner, TypeParamId,
+    GlobalId, IntKind, IntWidth, LocalId, StdIntrinsic, StructId, Type, TypeOwner, TypeParamId,
 };
 
 #[cfg(test)]

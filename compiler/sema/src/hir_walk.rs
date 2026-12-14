@@ -248,14 +248,23 @@ enum AstNode<'a> {
 
 /// Visits every identifier referenced inside `expr` (including nested subexpressions).
 pub fn walk_ast_expr_idents(expr: &Expr, visit: &mut impl FnMut(&str, proto_syntax::Span)) {
-    walk_ast_expr(expr, &mut |node| {
-        if let AstNode::Expr(e) = node {
-            match &e.kind {
-                ExprKind::Ident(id) => visit(&id.name, id.span),
-                ExprKind::GenericCall(gc) => visit(&gc.callee.name, gc.callee.span),
-                _ => {}
+    use proto_syntax::ast::TypeKind;
+    walk_ast_expr(expr, &mut |node| match node {
+        AstNode::Expr(e) => match &e.kind {
+            ExprKind::Ident(id) => visit(&id.name, id.span),
+            ExprKind::GenericCall(gc) => visit(&gc.callee.name, gc.callee.span),
+            _ => {}
+        },
+        AstNode::Ty(ty) => match &ty.kind {
+            TypeKind::Named(id) => visit(&id.name, id.span),
+            TypeKind::Generic(g) => visit(&g.name.name, g.name.span),
+            TypeKind::Qualified(q) => {
+                visit(&q.pkg.name, q.pkg.span);
+                visit(&q.name.name, q.name.span);
             }
-        }
+            _ => {}
+        },
+        AstNode::Pat(_) => {}
     });
 }
 
@@ -285,11 +294,19 @@ pub fn collect_ast_block_idents(block: &Block, out: &mut HashSet<String>) {
                 out.insert(p.name.clone());
             }
         }
-        AstNode::Ty(ty) => {
-            if let TypeKind::Qualified(q) = &ty.kind {
+        AstNode::Ty(ty) => match &ty.kind {
+            TypeKind::Qualified(q) => {
                 out.insert(q.pkg.name.clone());
+                out.insert(q.name.name.clone());
             }
-        }
+            TypeKind::Generic(g) => {
+                out.insert(g.name.name.clone());
+            }
+            TypeKind::Named(id) => {
+                out.insert(id.name.clone());
+            }
+            _ => {}
+        },
     });
 }
 
@@ -422,6 +439,9 @@ fn record_ast_ref_node(node: AstNode<'_>, include_exprs: bool, out: &mut HashSet
             TypeKind::Qualified(q) => {
                 out.insert(q.pkg.name.clone());
                 out.insert(q.name.name.clone());
+            }
+            TypeKind::Generic(g) => {
+                out.insert(g.name.name.clone());
             }
             TypeKind::Array { len, .. } => {
                 walk_ast_expr_idents(len, &mut |name, _| {

@@ -1,0 +1,45 @@
+// expect: A B 192
+struct Pair {
+    cp: u32
+    to: string
+}
+
+const TABLE: [2]Pair = [
+    Pair{cp: 192, to: "A"},
+    Pair{cp: 193, to: "B"},
+]
+
+fn lookup_view(cp: u32) -> string {
+    for p in TABLE {
+        if p.cp == cp {
+            return p.to
+        }
+    }
+    return ""
+}
+
+fn lookup_clone(cp: u32) -> string {
+    for p in TABLE {
+        if p.cp == cp {
+            return p.to.clone()
+        }
+    }
+    return ""
+}
+
+fn lookup_local(cp: u32) -> u32 {
+    xs := [Pair{cp: 192, to: "A"}, Pair{cp: 193, to: "B"}]
+    for p in xs {
+        if p.cp == cp {
+            return p.cp
+        }
+    }
+    return 0
+}
+
+fn main() {
+    a := lookup_view(192)
+    b := lookup_clone(193)
+    c := lookup_local(192)
+    print("{a} {b} {c}")
+}

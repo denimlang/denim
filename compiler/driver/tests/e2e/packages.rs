@@ -1114,6 +1114,7 @@ fn main() {
         proto_sema::PackageInput {
             name: Some("helper".to_string()),
             is_root: false,
+            int_width: proto_sema::IntWidth::Portable32Or64,
             allowed: proto_sema::AllowedCaps::default(),
             dep_alias: Some("helper".to_string()),
             dep_path: Some("../helper".to_string()),
@@ -1126,6 +1127,7 @@ fn main() {
         proto_sema::PackageInput {
             name: Some("app".to_string()),
             is_root: true,
+            int_width: proto_sema::IntWidth::Portable32Or64,
             allowed: proto_sema::AllowedCaps::all(),
             dep_alias: None,
             dep_path: None,

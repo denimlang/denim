@@ -211,21 +211,7 @@ impl<'a> Emitter<'a> {
             self.ensure_enum_declared(EnumId(idx));
         }
 
-        // Emit top-level mutable synchronized globals (`Atomic[T]` / `Lock[T]`).
-        let mut mut_globals = Vec::with_capacity(self.mir.globals.len() + 1);
-        if self.mir.test_harness && !self.mir.tests.is_empty() {
-            mut_globals.push((
-                "proto_rt_test_err_offset".to_string(),
-                CType::Int(IntKind::U64),
-            ));
-        }
-        for g in &self.mir.globals {
-            let ty = self.lower_type(&g.ty);
-            if matches!(ty, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_)) {
-                self.needs_stddef_h = true;
-            }
-            mut_globals.push((self.global_c_names[g.id.0].clone(), ty));
-        }
+        let mut_globals = self.collect_mut_globals();
 
         // When an entry point (or test harness) exists, emit only reachable functions so unused
         // functions never trigger `-Wunused-function`.
@@ -275,7 +261,15 @@ impl<'a> Emitter<'a> {
             self.needs_stddef_h = true;
         }
 
+        let pin_64_bit = self.mir.pin_64_bit
+            || self
+                .mir
+                .functions
+                .iter()
+                .any(|f| f.int_width == proto_sema::IntWidth::Pin64);
+
         CFile {
+            pin_64_bit,
             needs_errno_h: self.needs_errno_h,
             needs_stddef_h: self.needs_stddef_h,
             needs_string_h: self.needs_string_h,
@@ -307,6 +301,24 @@ impl<'a> Emitter<'a> {
             prototypes,
             functions,
         }
+    }
+
+    fn collect_mut_globals(&mut self) -> Vec<(String, CType)> {
+        let mut mut_globals = Vec::with_capacity(self.mir.globals.len() + 1);
+        if self.mir.test_harness && !self.mir.tests.is_empty() {
+            mut_globals.push((
+                "proto_rt_test_err_offset".to_string(),
+                CType::Int(IntKind::U64),
+            ));
+        }
+        for g in &self.mir.globals {
+            let ty = self.lower_type(&g.ty);
+            if matches!(ty, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_)) {
+                self.needs_stddef_h = true;
+            }
+            mut_globals.push((self.global_c_names[g.id.0].clone(), ty));
+        }
+        mut_globals
     }
 
     fn collect_fn_prototypes(&mut self, reachable_fns: Option<&HashSet<FnId>>) -> Vec<CFnProto> {
@@ -780,7 +792,7 @@ impl<'a> Emitter<'a> {
 
         let referenced_blocks = collect_referenced_blocks(f);
         let live_locals = collect_live_locals(f);
-        let const_aliases = opt::compute_const_ref_aliases(self.mir, f);
+        let const_aliases = opt::compute_const_ref_aliases(f);
 
         let mut capture_map = HashMap::new();
         for (idx, cap) in f.closure_captures.iter().enumerate() {

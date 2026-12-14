@@ -228,7 +228,7 @@ fn record_variant_payload_field(
             record_variant_len_field(ctx, field_idx, op);
         }
         MirType::Enum(_) | MirType::Option(_) | MirType::Result { .. } => {
-            if let Operand::Copy(p) = op
+            if let Operand::Copy(p) | Operand::Move(p) = op
                 && let Some(src_pk) = PlaceKey::from_place(p)
             {
                 let psym = Sym::Payload {

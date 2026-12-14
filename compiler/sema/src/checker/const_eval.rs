@@ -91,7 +91,7 @@ impl<'a> Checker<'a> {
         let (v, _) = self.try_eval_const_int_typed(arg, Some(target_k), pending_consts)?;
         let conv = if target_k.is_wrapping() {
             target_k.wrap_value(v)
-        } else if target_k.fits_i128(v) {
+        } else if target_k.fits_i128_for(v, self.active_int_width) {
             v
         } else {
             return None;
@@ -197,7 +197,7 @@ impl<'a> Checker<'a> {
                     (Some(k), None, _) | (None, Some(k), _) => Some(k),
                     (None, None, ek) => ek,
                 };
-                let out = eval_const_binary_int(*op, k, a, b)?;
+                let out = eval_const_binary_int(*op, k, a, b, self.active_int_width)?;
                 Some((out, k))
             }
             _ => None,
@@ -562,7 +562,7 @@ impl<'a> Checker<'a> {
                 .with_fix(format!(
                     "use a finite value within `{}` ({})",
                     ik.name(),
-                    ik.range_desc()
+                    ik.range_desc_for(self.active_int_width)
                 )),
             );
             return false;
@@ -778,13 +778,14 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 let t = d.trunc();
-                let lo = to_i.min_value() as f64;
-                let hi = (to_i.max_value() as f64) + 1.0;
+                let lo = to_i.min_value_for(self.active_int_width) as f64;
+                let hi = (to_i.max_value_for(self.active_int_width) as f64) + 1.0;
                 if !(lo <= t && t < hi) {
                     return None;
                 }
                 let iv = t as i128;
-                to_i.fits_i128(iv).then_some(ConstValue::Int(iv))
+                to_i.fits_i128_for(iv, self.active_int_width)
+                    .then_some(ConstValue::Int(iv))
             }
             _ => None,
         }
@@ -806,7 +807,7 @@ impl<'a> Checker<'a> {
                 let v = self.eval_hir_const_int(inner)?;
                 if to.is_wrapping() {
                     Some(to.wrap_value(v))
-                } else if to.fits_i128(v) {
+                } else if to.fits_i128_for(v, self.active_int_width) {
                     Some(v)
                 } else {
                     None
@@ -839,7 +840,11 @@ impl<'a> Checker<'a> {
                     BinaryOp::Sub => a.checked_sub(b)?,
                     BinaryOp::Mul => a.checked_mul(b)?,
                     BinaryOp::Div => {
-                        if b == 0 || (k.is_signed() && a == k.min_value() && b == -1) {
+                        if b == 0
+                            || (k.is_signed()
+                                && a == k.min_value_for(self.active_int_width)
+                                && b == -1)
+                        {
                             return None;
                         }
                         a.checked_div(b)?
@@ -855,14 +860,14 @@ impl<'a> Checker<'a> {
                     BinaryOp::BitXor => a ^ b,
                     BinaryOp::Shl => {
                         let sh = u32::try_from(b).ok()?;
-                        if sh >= k.bit_width() {
+                        if sh >= k.bit_width_for(self.active_int_width) {
                             return None;
                         }
                         a.checked_shl(sh)?
                     }
                     BinaryOp::Shr => {
                         let sh = u32::try_from(b).ok()?;
-                        if sh >= k.bit_width() {
+                        if sh >= k.bit_width_for(self.active_int_width) {
                             return None;
                         }
                         a >> sh
@@ -880,13 +885,13 @@ impl<'a> Checker<'a> {
             format!(
                 "constant overflows `{}` ({})",
                 kind.name(),
-                kind.range_desc()
+                kind.range_desc_for(self.active_int_width)
             ),
             span,
         );
-        if kind == IntKind::Int {
+        if kind == IntKind::Int && self.active_int_width == crate::types::IntWidth::Portable32Or64 {
             err = err.with_fix("`int` is only guaranteed to be 32 bits; use `i64`");
-        } else if matches!(kind, IntKind::I64 | IntKind::U64) {
+        } else if matches!(kind, IntKind::I64 | IntKind::U64 | IntKind::Int) {
             err = err.with_fix("reduce the value or use `w64`");
         } else {
             err = err.with_fix("use a wider integer type");
@@ -899,7 +904,7 @@ impl<'a> Checker<'a> {
         let Some(shift) = self.eval_hir_const_int(rhs) else {
             return true;
         };
-        let width = lhs_kind.bit_width();
+        let width = lhs_kind.bit_width_for(self.active_int_width);
         if shift < 0 {
             self.errors.push(
                 SemaError::new(
@@ -911,7 +916,9 @@ impl<'a> Checker<'a> {
             return false;
         }
         if shift >= i128::from(width) {
-            let fix = if lhs_kind == IntKind::Int {
+            let fix = if lhs_kind == IntKind::Int
+                && self.active_int_width == crate::types::IntWidth::Portable32Or64
+            {
                 "`int` is only guaranteed to be 32 bits; use a shift count in `0..32`, or use `i64`"
                     .to_string()
             } else if width < 64 {
@@ -1000,7 +1007,13 @@ impl<'a> Checker<'a> {
     }
 }
 
-fn eval_const_binary_int(op: BinaryOp, k: Option<IntKind>, a: i128, b: i128) -> Option<i128> {
+fn eval_const_binary_int(
+    op: BinaryOp,
+    k: Option<IntKind>,
+    a: i128,
+    b: i128,
+    width: crate::types::IntWidth,
+) -> Option<i128> {
     if let Some(wk) = k
         && wk.is_wrapping()
     {
@@ -1016,7 +1029,7 @@ fn eval_const_binary_int(op: BinaryOp, k: Option<IntKind>, a: i128, b: i128) -> 
             }
             if let Some(ik) = k
                 && ik.is_signed()
-                && a == ik.min_value()
+                && a == ik.min_value_for(width)
                 && b == -1
             {
                 return None;
@@ -1035,7 +1048,7 @@ fn eval_const_binary_int(op: BinaryOp, k: Option<IntKind>, a: i128, b: i128) -> 
         BinaryOp::Shl => {
             let sh = u32::try_from(b).ok()?;
             if let Some(ik) = k
-                && sh >= ik.bit_width()
+                && sh >= ik.bit_width_for(width)
             {
                 return None;
             }
@@ -1044,7 +1057,7 @@ fn eval_const_binary_int(op: BinaryOp, k: Option<IntKind>, a: i128, b: i128) -> 
         BinaryOp::Shr => {
             let sh = u32::try_from(b).ok()?;
             if let Some(ik) = k
-                && sh >= ik.bit_width()
+                && sh >= ik.bit_width_for(width)
             {
                 return None;
             }

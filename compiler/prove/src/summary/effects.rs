@@ -404,7 +404,7 @@ pub fn collect_param_needs_for_check(
                         },
                     );
                 }
-                let max_s = i128::from(kind.bit_width()) - 1;
+                let max_s = i128::from(env.int_bit_width(*kind)) - 1;
                 if !s.iv.hi.is_some_and(|h| h <= max_s)
                     && let Some(max) = max_s.checked_sub(off)
                 {
@@ -415,8 +415,10 @@ pub fn collect_param_needs_for_check(
         CheckFact::InIntRange { value, to, .. } if !to.is_wrapping() => {
             let v = eval_operand(core, value, env);
             if let Some((vsym, off)) = resolve_affine_param(value, core, env, &to_pre) {
-                if !v.iv.lo.is_some_and(|l| l >= to.min_value())
-                    && let Some(min) = to.min_value().checked_sub(off)
+                let to_min = env.int_min(*to);
+                let to_max = env.int_max(*to);
+                if !v.iv.lo.is_some_and(|l| l >= to_min)
+                    && let Some(min) = to_min.checked_sub(off)
                 {
                     push_unique_need(
                         out,
@@ -426,8 +428,8 @@ pub fn collect_param_needs_for_check(
                         },
                     );
                 }
-                if !v.iv.hi.is_some_and(|h| h <= to.max_value())
-                    && let Some(max) = to.max_value().checked_sub(off)
+                if !v.iv.hi.is_some_and(|h| h <= to_max)
+                    && let Some(max) = to_max.checked_sub(off)
                 {
                     push_unique_need(out, ParamNeed::UpperBound { sym: vsym, max });
                 }

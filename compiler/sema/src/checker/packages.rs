@@ -42,6 +42,8 @@ pub struct PackageInput {
     pub deps: HashMap<String, String>,
     /// Test-only dependencies from `[test-deps]`: available only inside `test "name" { }` blocks.
     pub test_deps: HashMap<String, String>,
+    /// Target `int` width mode for this package (`Portable32Or64` or `Pin64`).
+    pub int_width: crate::types::IntWidth,
     /// Parsed AST files in this flat package folder.
     pub files: Vec<SourceFile>,
 }
@@ -166,6 +168,9 @@ impl<'a> Checker<'a> {
                 functions: all_functions,
                 tests: all_tests,
                 entry_fn,
+                pin_64_bit: packages
+                    .iter()
+                    .any(|p| p.int_width == crate::types::IntWidth::Pin64),
             },
             pkg_reports,
         )
@@ -350,6 +355,7 @@ impl<'a> Checker<'a> {
         self.current_pkg_is_root = pkg.is_root;
         self.current_pkg_deps = pkg.deps.clone();
         self.current_pkg_test_deps = pkg.test_deps.clone();
+        self.active_int_width = pkg.int_width;
         self.file_used_pkgs = vec![HashSet::new(); pkg.files.len()];
         self.active_file_idx = 0;
     }
@@ -673,6 +679,7 @@ impl<'a> Checker<'a> {
             has_loop: false,
             locals: ctx.locals,
             body,
+            int_width: self.active_int_width,
             span: t.span,
         };
         let hir_test = HirTest {

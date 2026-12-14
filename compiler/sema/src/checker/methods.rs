@@ -687,6 +687,12 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> Option<HirExpr> {
         if let ExprKind::GenericTypeRef(ty_expr) = &receiver.kind {
+            if self
+                .try_reparse_generic_type_ref_as_index(ty_expr, ctx)
+                .is_some()
+            {
+                return None;
+            }
             return Some(
                 self.check_generic_type_ref_call(ty_expr, method, type_args, args, span, ctx),
             );

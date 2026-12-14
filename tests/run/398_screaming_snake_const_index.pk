@@ -1,0 +1,44 @@
+// expect: 192:A 193:B 42
+struct Pair {
+    cp: u32
+    to: string
+}
+
+struct Cursor {
+    idx: int
+}
+
+struct KV[T] {
+    val: T
+}
+
+impl KV[T] {
+    fn make(own v: T) -> KV[T] {
+        return KV[T]{val: v}
+    }
+}
+
+const TABLE: [2]Pair = [
+    Pair{cp: 192, to: " A "},
+    Pair{cp: 193, to: " B "},
+]
+
+fn lookup_cp(i: int in 0..2) -> u32 {
+    return TABLE[i].cp
+}
+
+fn lookup_trimmed(c: Cursor) -> string {
+    if c.idx < 0 || c.idx >= TABLE.len {
+        return ""
+    }
+    return TABLE[c.idx].to.trim()
+}
+
+fn main() {
+    a := lookup_cp(0)
+    ta := lookup_trimmed(Cursor{idx: 0})
+    b := lookup_cp(1)
+    tb := lookup_trimmed(Cursor{idx: 1})
+    kv := KV[int].make(42)
+    print("{a}:{ta} {b}:{tb} {kv.val}")
+}

@@ -13,7 +13,7 @@ mod interval;
 use std::collections::{BTreeMap, HashSet};
 
 use proto_mir::{MirFn, MirLocalId, MirModule, MirType, Place, PlaceBase, Projection};
-use proto_sema::IntKind;
+use proto_sema::{IntKind, IntWidth};
 
 pub use abs::{AbsState, BoolFacts, VariantFacts, VariantState};
 pub use core::{CoreState, Provenance};
@@ -428,12 +428,46 @@ impl<'a> FnEnv<'a> {
         }
     }
 
+    /// Returns the `int` width rule for the function being analyzed.
+    #[must_use]
+    pub const fn int_width(&self) -> IntWidth {
+        self.func.int_width
+    }
+
+    /// Returns whether `kind` has exact compile-time min/max bounds in this function.
+    #[must_use]
+    pub fn is_int_pinned(&self, kind: IntKind) -> bool {
+        kind != IntKind::Int || self.func.int_width == IntWidth::Pin64
+    }
+
+    /// Minimum value guaranteed to fit in `kind` for this function's `int` width rule.
+    #[must_use]
+    pub const fn int_min(&self, kind: IntKind) -> i128 {
+        kind.min_value_for(self.func.int_width)
+    }
+
+    /// Maximum value guaranteed to fit in `kind` for this function's `int` width rule.
+    #[must_use]
+    pub const fn int_max(&self, kind: IntKind) -> i128 {
+        kind.max_value_for(self.func.int_width)
+    }
+
+    /// Guaranteed bit width of `kind` for this function's `int` width rule.
+    #[must_use]
+    pub const fn int_bit_width(&self, kind: IntKind) -> u32 {
+        kind.bit_width_for(self.func.int_width)
+    }
+
     /// Returns whether every runtime value of `sym` is guaranteed to lie inside
-    /// `[MIN_T, MAX_T]` of `target` on every target width `W >= 32`.
+    /// `[MIN_T, MAX_T]` of `target` under this function's `int` width rule.
     #[must_use]
     pub fn is_target_valid_for(&self, sym: &Sym, target: IntKind) -> bool {
-        self.sym_int_kind(sym)
-            .is_some_and(|k| k.can_widen_to(target))
+        self.sym_int_kind(sym).is_some_and(|k| {
+            k.can_widen_to(target)
+                || (!target.is_wrapping()
+                    && k.possible_min_value() >= self.int_min(target)
+                    && k.possible_max_value() <= self.int_max(target))
+        })
     }
 }
 

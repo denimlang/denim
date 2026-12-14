@@ -130,6 +130,7 @@ pub fn lower_single_fn_with_probe(
         tests: Vec::new(),
         entry_fn,
         test_harness: false,
+        pin_64_bit: hir.pin_64_bit,
     };
     SingleFnLower {
         module,
@@ -174,6 +175,7 @@ fn stub_mir_fn(f: &HirFn, distincts: &[HirDistinct], line_index: &LineIndex) -> 
         has_declared_return_rule: f.return_rule.is_some(),
         return_elem_rule: None,
         is_std: f.pkg.as_deref().is_some_and(|p| p.starts_with("std_")),
+        int_width: f.int_width,
         is_test: false,
         locals: Vec::new(),
         blocks: Vec::new(),
@@ -304,6 +306,18 @@ pub fn lower_with_options(
         tests,
         entry_fn,
         test_harness: false,
+        pin_64_bit: hir.pin_64_bit,
+    }
+}
+
+pub(super) fn pkg_int_width(hir: &HirModule, pkg: Option<&str>) -> proto_sema::IntWidth {
+    if let Some(f) = hir.functions.iter().find(|f| f.pkg.as_deref() == pkg) {
+        return f.int_width;
+    }
+    if pkg.is_none() && hir.pin_64_bit {
+        proto_sema::IntWidth::Pin64
+    } else {
+        proto_sema::IntWidth::Portable32Or64
     }
 }
 
@@ -468,6 +482,7 @@ fn lower_globals(
             has_declared_return_rule: false,
             return_elem_rule: None,
             is_std: false,
+            int_width: pkg_int_width(hir, g.pkg.as_deref()),
             is_test: false,
             locals: Vec::new(),
             blocks: Vec::new(),
@@ -550,6 +565,7 @@ fn lower_global_init_fn(
             }],
             span: g.span,
         },
+        int_width: pkg_int_width(hir, g.pkg.as_deref()),
         span: g.span,
     };
     let builder = FnBuilder::new(
