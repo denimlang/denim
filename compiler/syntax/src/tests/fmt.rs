@@ -1,4 +1,4 @@
-//! Formatter round-trip and comma/newline preservation tests for `proto-syntax`.
+//! Formatter round-trip and comma/newline preservation tests for `denim-syntax`.
 
 use crate::parse;
 
@@ -124,7 +124,7 @@ struct Runner {
 
 fn demo() {
     out := proc.run(proc.Cmd{
-            bin: \"proto\",
+            bin: \"denim\",
             args: list(\"check\")
         }) or e {
         return
@@ -158,7 +158,7 @@ struct Runner {
 
 fn demo() {
     out := proc.run(proc.Cmd{
-        bin: \"proto\",
+        bin: \"denim\",
         args: list(\"check\"),
     }) or e {
         return

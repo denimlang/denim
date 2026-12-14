@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use proto_mir::{
+use denim_mir::{
     AssertOrigin, CheckFact, MirFn, MirLocalId, MirStmt, Operand, Place, PlaceBase, Rvalue,
     Terminator,
 };

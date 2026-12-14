@@ -9,7 +9,7 @@ mod target;
 #[cfg(test)]
 mod tests;
 
-use proto_mir::{
+use denim_mir::{
     AssertOrigin, CheckFact, CheckKind, MirFn, MirModule, MirPrintPart, MirStmt, MirType,
     Terminator,
 };
@@ -17,15 +17,15 @@ use proto_mir::{
 pub use alloc_none_ghosts::check_alloc_none_ghosts;
 pub use ghosts::kept_ghost_locals_for_check;
 
-/// Options controlling MIR lowering (`proto-lower`).
+/// Options controlling MIR lowering (`denim-lower`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LowerOptions {
-    /// When `true` (`proto test`), keep `test assert(...)` checks; otherwise erase them.
+    /// When `true` (`denim test`), keep `test assert(...)` checks; otherwise erase them.
     pub is_test_build: bool,
 }
 
 /// Inserts `MirStmt::Drop` for `LiveEnd`, overwrites, and discarded call returns.
-/// Keeps `LoanStart` / `LoanEnd` markers intact so `proto-check` can verify drops.
+/// Keeps `LoanStart` / `LoanEnd` markers intact so `denim-check` can verify drops.
 pub fn insert_drops(mir: &mut MirModule) {
     let mut functions = std::mem::take(&mut mir.functions);
     let fn_ret_types: Vec<MirType> = functions.iter().map(|f| f.return_type.clone()).collect();
@@ -83,7 +83,7 @@ fn lower_fn(f: &mut MirFn, opts: LowerOptions, safety_net: bool) {
     // 2. Erase ghost locals only when no remaining uncertified runtime assert depends on them.
     ghosts::erase_proved_ghosts(f);
 
-    // 2b. Delete ONLY checks certified by `proto-certify` (`proved` alone deletes nothing).
+    // 2b. Delete ONLY checks certified by `denim-certify` (`proved` alone deletes nothing).
     if !safety_net {
         delete_checks::delete_certified_checks(f);
     }

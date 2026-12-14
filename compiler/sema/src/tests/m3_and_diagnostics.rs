@@ -17,10 +17,10 @@ fn sema_hints_render_as_hint_and_never_warning() {
     assert!(!hint.is_error());
     assert!(hint.to_string().starts_with("hint: "));
 
-    let rendered = render_error("test.pk", src, &hint);
+    let rendered = render_error("test.den", src, &hint);
     assert!(
         rendered
-            .starts_with("test.pk:1:1: hint: `count_lines` always returns a value in `0..=t.len`"),
+            .starts_with("test.den:1:1: hint: `count_lines` always returns a value in `0..=t.len`"),
         "expected `hint:` prefix:\n{rendered}"
     );
     assert!(
@@ -41,9 +41,9 @@ fn main() -> Result[void, io.Error] {
     return
 }
 ";
-    let mut sm = proto_syntax::SourceMap::single("echo.pk", user_src);
+    let mut sm = denim_syntax::SourceMap::single("echo.den", user_src);
     let io_offset = sm.push_file(crate::StdPkg::Io.file_name(), crate::StdPkg::Io.source());
-    let parsed = proto_syntax::parse_with_offset(user_src, 0);
+    let parsed = denim_syntax::parse_with_offset(user_src, 0);
     assert!(parsed.errors.is_empty());
     let pkg = crate::PackageInput {
         name: None,
@@ -98,21 +98,21 @@ fn main() -> Result[void, io.Error] {
         .source()
         .lines()
         .position(|line| line.contains(range_check))
-        .expect("range check line in std/io/io.pk")
+        .expect("range check line in std/io/io.den")
         + 1;
-    let expected_loc = format!("std/io/io.pk:{expected_line}:9:");
-    let diag = proto_syntax::SyntaxError::new("std diagnostic", if_stmt.span);
+    let expected_loc = format!("std/io/io.den:{expected_line}:9:");
+    let diag = denim_syntax::SyntaxError::new("std diagnostic", if_stmt.span);
     let rendered = sm.render_errors(std::slice::from_ref(&diag), false);
     assert!(
         rendered.contains(&expected_loc)
             && rendered.contains(range_check)
-            && !rendered.contains("echo.pk"),
+            && !rendered.contains("echo.den"),
         "expected std file name and source line:\n{rendered}"
     );
     let rendered_override =
-        sm.render_errors_with_override(std::slice::from_ref(&diag), Some("echo.pk"), false);
+        sm.render_errors_with_override(std::slice::from_ref(&diag), Some("echo.den"), false);
     assert!(
-        rendered_override.contains(&expected_loc) && !rendered_override.contains("echo.pk"),
+        rendered_override.contains(&expected_loc) && !rendered_override.contains("echo.den"),
         "first-entry override must not relabel std files:\n{rendered_override}"
     );
 }
@@ -207,7 +207,7 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-test.pk:9:10: `mode` has no value
+test.den:9:10: `mode` has no value
     9 │ s := S{}
       │      ─── `mode` is a `Mode`, and a `Mode` has no empty value
 
@@ -254,7 +254,7 @@ fn main() {
 ",
     );
     assert!(
-        arr.contains("test.pk:9:11: `[2]S{}` has no empty value"),
+        arr.contains("test.den:9:11: `[2]S{}` has no empty value"),
         "{arr}"
     );
     assert!(
@@ -514,7 +514,7 @@ fn test_fn(x: int, y: int) -> Result[string, _] {
     );
     assert_eq!(
         res_err,
-        "test.pk:2:5: `if x == y then Err(\"SAME!\") else Ok(\"DIFF!\")` is computed but not returned\n\
+        "test.den:2:5: `if x == y then Err(\"SAME!\") else Ok(\"DIFF!\")` is computed but not returned\n\
          \x20   2 │ if x == y then Err(\"SAME!\") else Ok(\"DIFF!\")\n\
          \x20 fix │ return if x == y then Err(\"SAME!\") else Ok(\"DIFF!\")\n"
     );
@@ -528,7 +528,7 @@ fn choose(x: int, y: int) -> int {
     );
     assert_eq!(
         int_err,
-        "test.pk:2:5: `if x == y then 1 else 2` is computed but not returned\n\
+        "test.den:2:5: `if x == y then 1 else 2` is computed but not returned\n\
          \x20   2 │ if x == y then 1 else 2\n\
          \x20 fix │ return if x == y then 1 else 2\n"
     );
@@ -544,7 +544,7 @@ fn main() {
     );
     assert_eq!(
         void_err,
-        "test.pk:4:5: `if ... then` is a value expression, not a statement\n\
+        "test.den:4:5: `if ... then` is a value expression, not a statement\n\
          \x20   4 │ if true then a() else b()\n\
          \x20 fix │ if true { a() } else { b() }\n"
     );
@@ -563,7 +563,7 @@ fn f(c: bool) -> int {
     );
     assert_eq!(
         void_in_int_fn,
-        "test.pk:4:5: `if ... then` is a value expression, not a statement\n\
+        "test.den:4:5: `if ... then` is a value expression, not a statement\n\
          \x20   4 │ if c then g() else h()\n\
          \x20 fix │ if c { g() } else { h() }\n"
     );
@@ -579,7 +579,7 @@ fn f(x: int) -> int {
     );
     assert_eq!(
         earlier_if_err,
-        "test.pk:2:5: this value is computed and never used\n\
+        "test.den:2:5: this value is computed and never used\n\
          \x20   2 │ if x > 0 then 1 else 2\n"
     );
 }
@@ -597,7 +597,7 @@ fn main() {
     );
     assert_eq!(
         err,
-        "test.pk:3:10: unknown function `nope`\n\
+        "test.den:3:10: unknown function `nope`\n\
          \x20   3 │ d := nope(x)\n\
          \x20     │      ────\n\
          \n\
@@ -633,7 +633,7 @@ fn main() {
     assert_eq!(
         hint,
         "\
-test.pk:7:5: hint: the result of `test()` is never used
+test.den:7:5: hint: the result of `test()` is never used
     7 │ test()
 "
     );
@@ -653,7 +653,7 @@ fn main() {
     assert_eq!(
         trap_hint,
         "\
-test.pk:6:5: hint: the result of `checked(0)` is never used
+test.den:6:5: hint: the result of `checked(0)` is never used
     6 │ checked(0)
 "
     );
@@ -712,7 +712,7 @@ fn f(x: int) -> int {
     assert_eq!(
         hint,
         "\
-test.pk:2:12: hint: `x` already has type `int`
+test.den:2:12: hint: `x` already has type `int`
     2 │ return int(x)
       │        ──────
   fix │ return x
@@ -729,7 +729,7 @@ fn f(x: int) -> int {
     assert_eq!(
         bin_hint,
         "\
-test.pk:2:12: hint: `x + 1` already has type `int`
+test.den:2:12: hint: `x + 1` already has type `int`
     2 │ return int(x + 1) * 2
       │        ──────────
   fix │ return (x + 1) * 2
@@ -746,7 +746,7 @@ fn f(s: string) -> string {
     assert_eq!(
         str_hint,
         "\
-test.pk:2:12: hint: `s` already has type `string`
+test.den:2:12: hint: `s` already has type `string`
     2 │ return string(s)
       │        ─────────
   fix │ return s

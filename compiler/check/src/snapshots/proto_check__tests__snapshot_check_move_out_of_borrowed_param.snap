@@ -1,9 +1,0 @@
----
-source: compiler/check/src/tests.rs
-expression: rendered
----
-test.pk:6:12: cannot move out of borrowed parameter `xs`
-    6 │ return consume(own xs)
-      │        ─────────────── parameter is borrowed (not `own`) on line 5
-
-  hint: mark the parameter `own xs` or call `xs.clone()`

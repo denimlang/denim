@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 pub struct CrateInfo {
     /// Short crate directory name (e.g. `mir`, `codemap`).
     pub name: String,
-    /// Package name from `Cargo.toml`, if found (e.g. `proto-mir`).
+    /// Package name from `Cargo.toml`, if found (e.g. `denim-mir`).
     pub package_name: Option<String>,
     /// Absolute path to the crate directory.
     pub dir: PathBuf,

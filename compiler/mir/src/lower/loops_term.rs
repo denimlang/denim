@@ -5,16 +5,16 @@
 //! back-edge checks (`m_saved >= 0 && m_next < m_saved`, or the lexicographic pair disjunction),
 //! evaluated on every back-edge including early `continue` and every falling-through arm of a
 //! trailing `if`/`switch` before joining. Synthetic locals are marked `is_ghost = true,
-//! is_temp = true, decl_line = 0` so `proto-lower/src/ghosts.rs` erases them completely once
-//! `proto-certify` verifies the checks.
+//! is_temp = true, decl_line = 0` so `denim-lower/src/ghosts.rs` erases them completely once
+//! `denim-certify` verifies the checks.
 
 use std::collections::HashSet;
 
-use proto_sema::hir::{
+use denim_sema::hir::{
     HirBlock, HirExpr, HirExprKind, HirField, HirFn, HirIfBranch, HirMethod, HirStmt, HirStmtKind,
 };
-use proto_sema::hir_walk::{HirNode, walk_block_nodes, walk_expr_nodes};
-use proto_sema::{AssignOp, BinaryOp, IntKind, LocalId, ParamMode, Span};
+use denim_sema::hir_walk::{HirNode, walk_block_nodes, walk_expr_nodes};
+use denim_sema::{AssignOp, BinaryOp, IntKind, LocalId, ParamMode, Span};
 
 use crate::ir::{
     AssertOrigin, CheckFact, CheckKind, LenContainer, MirLocalId, MirPrintPart, MirType, Operand,
@@ -679,7 +679,7 @@ impl FnBuilder<'_, '_> {
             } => self.mark_expr_root_mutated(value, hir_fn, act),
             HirStmtKind::For {
                 kind:
-                    proto_sema::hir::HirForKind::ForEach {
+                    denim_sema::hir::HirForKind::ForEach {
                         mutable: true,
                         iter,
                         ..
@@ -1290,15 +1290,15 @@ fn places_may_overlap(a: &Place, b: &Place) -> bool {
     (0..n).all(|i| a.projections[i] == b.projections[i])
 }
 
-fn expr_const_int(expr: &HirExpr, hir_mod: &proto_sema::hir::HirModule) -> Option<i128> {
+fn expr_const_int(expr: &HirExpr, hir_mod: &denim_sema::hir::HirModule) -> Option<i128> {
     match &expr.kind {
         HirExprKind::IntLit(v) => Some(*v),
         HirExprKind::Const(cid) => match hir_mod.consts.get(cid.0)?.const_val {
-            Some(proto_sema::hir::ConstValue::Int(v)) => Some(v),
+            Some(denim_sema::hir::ConstValue::Int(v)) => Some(v),
             _ => None,
         },
         HirExprKind::Unary {
-            op: proto_sema::UnaryOp::Neg,
+            op: denim_sema::UnaryOp::Neg,
             expr: inner,
         } => expr_const_int(inner, hir_mod)?.checked_neg(),
         HirExprKind::DistinctCast(inner) => expr_const_int(inner, hir_mod),

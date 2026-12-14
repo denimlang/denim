@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use proto_syntax::Span;
-use proto_syntax::ast::{CallArg, ParamMode, SourceFile, Visibility};
+use denim_syntax::Span;
+use denim_syntax::ast::{CallArg, ParamMode, SourceFile, Visibility};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirFn};
@@ -66,7 +66,7 @@ impl<'a> Checker<'a> {
         let (files, source_in_map) = if let Some(overrides) = self.std_sources.get(&pkg).cloned() {
             let mut parsed_files = Vec::with_capacity(overrides.len());
             for (base_offset, src) in &overrides {
-                let parsed = proto_syntax::parse_with_offset(src, *base_offset);
+                let parsed = denim_syntax::parse_with_offset(src, *base_offset);
                 for err in parsed.errors {
                     self.errors.push(SemaError::new(err.message, err.span));
                 }
@@ -80,7 +80,7 @@ impl<'a> Checker<'a> {
             let mut parsed_files = Vec::with_capacity(sources.len());
             for (idx, &(_name, src)) in sources.iter().enumerate() {
                 let base_offset = offsets.and_then(|v| v.get(idx).copied()).unwrap_or(0);
-                let parsed = proto_syntax::parse_with_offset(src, base_offset);
+                let parsed = denim_syntax::parse_with_offset(src, base_offset);
                 debug_assert!(
                     parsed.errors.is_empty(),
                     "built-in std.{} failed to parse: {:?}",
@@ -144,7 +144,7 @@ impl<'a> Checker<'a> {
     fn load_std_pkg_imports(&mut self, files: &[SourceFile], out_fns: &mut Vec<HirFn>) {
         for file in files {
             for item in &file.items {
-                if let proto_syntax::ast::Item::Use(decl) = item
+                if let denim_syntax::ast::Item::Use(decl) = item
                     && decl.path.len() == 2
                     && decl.path[0].name == "std"
                 {

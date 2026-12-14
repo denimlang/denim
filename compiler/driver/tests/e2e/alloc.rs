@@ -27,13 +27,13 @@ fn main() {
 }
 ";
     let tmp = TempDir::new("proved_ghost");
-    let pk = tmp.0.join("proved_ghost.pk");
+    let pk = tmp.0.join("proved_ghost.den");
     fs::write(&pk, source).expect("write pk");
 
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .args(["run", pk.to_str().unwrap()])
         .output()
-        .expect("run proto");
+        .expect("run denim");
     assert!(
         out.status.success(),
         "expected proved allocating ghost in `with Alloc.none` to pass:\nstdout: {}\nstderr: {}",
@@ -63,11 +63,11 @@ fn main() {
 }
 ";
     let tmp = TempDir::new("stderr_dbg");
-    let pk = tmp.0.join("stderr_dbg.pk");
+    let pk = tmp.0.join("stderr_dbg.den");
     let bin = tmp.0.join("stderr_dbg");
     fs::write(&pk, source).expect("write pk");
 
-    let build = crate::common::proto_cmd()
+    let build = crate::common::denim_cmd()
         .args(["build", pk.to_str().unwrap(), "-o", bin.to_str().unwrap()])
         .output()
         .expect("build");
@@ -103,10 +103,10 @@ fn main() {
 }
 ";
     let tmp = TempDir::new("arena_fix");
-    let pk = tmp.0.join("arena_fix.pk");
+    let pk = tmp.0.join("arena_fix.den");
     fs::write(&pk, source).expect("write pk");
 
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .args(["check", pk.to_str().unwrap()])
         .output()
         .expect("check");
@@ -133,7 +133,7 @@ fn m5a_arena_escape_in_two_package_m4_tour_names_local_alloc_line() {
     )
     .expect("write helper manifest");
     fs::write(
-        helper_dir.join("src/lib.pk"),
+        helper_dir.join("src/lib.den"),
         "\
 use std.fs
 
@@ -142,7 +142,7 @@ pub fn load(path: string) -> Result[string, fs.Error] {
 }
 ",
     )
-    .expect("write helper/lib.pk");
+    .expect("write helper/lib.den");
 
     fs::write(
         app_dir.join("package.toml"),
@@ -162,7 +162,7 @@ helper = { path = \"../helper\", allow = [\"fs\"] }
     // L23:     last = msg
     // L27: print(last)
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "\
 use std.sim
 use std.mem
@@ -195,17 +195,17 @@ fn main() -> Result[void, _] {
 }
 ",
     )
-    .expect("write app/main.pk");
+    .expect("write app/main.den");
 
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .args(["check", "."])
         .current_dir(&app_dir)
         .output()
-        .expect("proto check .");
+        .expect("denim check .");
     assert!(!out.status.success(), "expected arena escape error");
     let stderr = String::from_utf8_lossy(&out.stderr);
     let expected = "\n\
-src/main.pk:23:24: value cannot leave the arena block
+src/main.den:23:24: value cannot leave the arena block
    23 │ last = own msg
       │        ─────── allocated in the arena on line 21; arena block starts on line 20
   fix │ last = msg.clone_in(mem.heap)
@@ -219,7 +219,7 @@ app: 1 error
 #[test]
 fn r8_leak_counter_catches_leaked_list_only_under_check_leaks() {
     let dir = TempDir::new("r8_leak_e2e");
-    let src = dir.0.join("leak_probe.pk");
+    let src = dir.0.join("leak_probe.den");
     fs::write(
         &src,
         "\
@@ -229,9 +229,9 @@ fn main() {
 }
 ",
     )
-    .expect("write leak_probe.pk");
+    .expect("write leak_probe.den");
 
-    // 1. Unmodified program passes both normal `proto build` and sanitizer + `-DPROTO_CHECK_LEAKS`.
+    // 1. Unmodified program passes both normal `denim build` and sanitizer + `-DDENIM_CHECK_LEAKS`.
     let (c_src, run_ok, san_ok) = crate::common::build_emit_and_run_san(&src, &dir.0, "ok");
     assert!(run_ok.status.success(), "normal run failed");
     assert_eq!(String::from_utf8_lossy(&run_ok.stdout), "3\n");
@@ -239,16 +239,16 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&san_ok.stdout), "3\n");
 
     // 2. Remove the list drop call from emitted C so the allocation genuinely leaks.
-    let drop_call = "proto_rt_drop_list_int((&v_xs_0));";
+    let drop_call = "denim_rt_drop_list_int((&v_xs_0));";
     assert!(
         c_src.contains(drop_call),
         "expected `{drop_call}` in emitted C:\n{c_src}"
     );
-    let leaked_c = c_src.replacen(drop_call, "(void)proto_rt_drop_list_int; (void)v_xs_0;", 1);
+    let leaked_c = c_src.replacen(drop_call, "(void)denim_rt_drop_list_int; (void)v_xs_0;", 1);
     let leaked_c_path = dir.0.join("leaked.c");
     fs::write(&leaked_c_path, &leaked_c).expect("write leaked.c");
 
-    // 2a. With `-DPROTO_CHECK_LEAKS` (without ASan LSan abort so our runtime counter reports).
+    // 2a. With `-DDENIM_CHECK_LEAKS` (without ASan LSan abort so our runtime counter reports).
     let check_leaks_bin = dir.0.join("leaked_checked");
     let cc_checked = Command::new("clang")
         .args([
@@ -257,16 +257,16 @@ fn main() {
             "-Wextra",
             "-Werror",
             "-pedantic",
-            "-DPROTO_CHECK_LEAKS",
+            "-DDENIM_CHECK_LEAKS",
         ])
         .arg(&leaked_c_path)
         .arg("-o")
         .arg(&check_leaks_bin)
         .output()
-        .expect("clang -DPROTO_CHECK_LEAKS");
+        .expect("clang -DDENIM_CHECK_LEAKS");
     assert!(
         cc_checked.status.success(),
-        "clang -DPROTO_CHECK_LEAKS failed:\n{}",
+        "clang -DDENIM_CHECK_LEAKS failed:\n{}",
         String::from_utf8_lossy(&cc_checked.stderr)
     );
     let run_checked = Command::new(&check_leaks_bin)
@@ -285,7 +285,7 @@ fn main() {
         "expected `leak: 1 allocations still live`, got:\n{checked_err}"
     );
 
-    // 2b. Without `-DPROTO_CHECK_LEAKS` (`proto build` flags), leak counter is never compiled in.
+    // 2b. Without `-DDENIM_CHECK_LEAKS` (`denim build` flags), leak counter is never compiled in.
     let release_bin = dir.0.join("leaked_release");
     let cc_release = Command::new("clang")
         .args(["-std=c11", "-O2", "-g"])
@@ -304,7 +304,7 @@ fn main() {
         .expect("run leaked_release");
     assert!(
         run_release.status.success(),
-        "expected release binary without -DPROTO_CHECK_LEAKS to exit 0; stderr={}",
+        "expected release binary without -DDENIM_CHECK_LEAKS to exit 0; stderr={}",
         String::from_utf8_lossy(&run_release.stderr)
     );
     assert!(
@@ -317,17 +317,17 @@ fn check_probe_b_case(dir: &std::path::Path, main_src: &str, expect_ok: bool) ->
     let target = if dir.join("package.toml").is_file() {
         let src_dir = dir.join("src");
         fs::create_dir_all(&src_dir).expect("mkdir src");
-        fs::write(src_dir.join("main.pk"), main_src).expect("write src/main.pk");
+        fs::write(src_dir.join("main.den"), main_src).expect("write src/main.den");
         "."
     } else {
-        fs::write(dir.join("main.pk"), main_src).expect("write main.pk");
-        "main.pk"
+        fs::write(dir.join("main.den"), main_src).expect("write main.den");
+        "main.den"
     };
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .args(["check", target])
         .current_dir(dir)
         .output()
-        .expect("proto check probe_b");
+        .expect("denim check probe_b");
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert_eq!(
         out.status.success(),
@@ -418,7 +418,7 @@ fn main() -> int {
         true,
     );
     let (_, run_ok, san_ok) =
-        crate::common::build_emit_and_run_san(&b_dir.join("src/main.pk"), &dir.0, "try_mm_ok");
+        crate::common::build_emit_and_run_san(&b_dir.join("src/main.den"), &dir.0, "try_mm_ok");
     // r2.xs[0] == 1, r.xs[0] == 2 -> exit code 3.
     assert_eq!(run_ok.status.code(), Some(3));
     assert_eq!(san_ok.status.code(), Some(3));
@@ -429,57 +429,57 @@ fn r10_ref_readonly_and_make_mut_weak_clone_in_rejects() {
     let dir = TempDir::new("r10_rejects");
     let cases: &[(&str, &str, &[&str])] = &[
         (
-            "assign_field.pk",
+            "assign_field.den",
             "struct S { x: int }\nfn main() {\n    mut r := ref S{ x: 1 }\n    r.x = 2\n}\n",
             &["read-only", "r.make_mut()"],
         ),
         (
-            "with_mut_field.pk",
+            "with_mut_field.den",
             "struct S { xs: [..]int }\nfn main() {\n    mut r := ref S{ xs: list(1) }\n    with mut xs := r.xs { xs.push(2) }\n}\n",
             &["read-only", "r.make_mut()"],
         ),
         (
-            "mut_method_on_ref.pk",
+            "mut_method_on_ref.den",
             "struct S { x: int }\nimpl S { fn bump(mut self) { self.x += 1 } }\nfn main() {\n    mut r := ref S{ x: 1 }\n    r.bump()\n}\n",
             &["read-only", "r.make_mut()"],
         ),
         (
-            "mut_arg_field.pk",
+            "mut_arg_field.den",
             "struct S { xs: [..]int }\nfn add(mut xs: [..]int) { xs.push(1) }\nfn main() {\n    mut r := ref S{ xs: list(1) }\n    add(mut r.xs)\n}\n",
             &["read-only", "r.make_mut()"],
         ),
         (
-            "mut_view_binding.pk",
+            "mut_view_binding.den",
             "struct S { xs: [..]int }\nfn main() {\n    mut r := ref S{ xs: list(1) }\n    mut v := r.xs[..]\n    v[0] = 2\n}\n",
             &["cannot bind read-only view to `mut v`", "r.make_mut()"],
         ),
         (
-            "make_mut_missing_with_mut.pk",
+            "make_mut_missing_with_mut.den",
             "struct S { x: int }\nfn main() {\n    mut r := ref S{ x: 1 }\n    with s := r.make_mut() { _ := s.x }\n}\n",
             &["target of `with mut`", "with mut s := r.make_mut()"],
         ),
         (
-            "make_mut_immutable_ref.pk",
+            "make_mut_immutable_ref.den",
             "struct S { x: int }\nfn main() {\n    r := ref S{ x: 1 }\n    with mut s := r.make_mut() { s.x = 2 }\n}\n",
             &["`r` is fixed and cannot be changed", "mut r"],
         ),
         (
-            "try_make_mut_without_try.pk",
+            "try_make_mut_without_try.den",
             "struct S { x: int }\nfn f() -> Result[void, _] {\n    mut r := ref S{ x: 1 }\n    with mut s := r.try_make_mut() { _ := s }\n    return Ok()\n}\nfn main() { _ := f() }\n",
             &["try_make_mut()?"],
         ),
         (
-            "try_make_mut_alloc_none.pk",
+            "try_make_mut_alloc_none.den",
             "use std.mem\nstruct S { x: int }\nfn f() -> Result[void, _] {\n    mut r := ref S{ x: 1 }\n    with Alloc = mem.none {\n        with mut s := r.try_make_mut()? { s.x = 2 }\n    }\n    return Ok()\n}\nfn main() { _ := f() }\n",
             &["`.try_make_mut()` allocation is not allowed inside `with Alloc = mem.none`"],
         ),
         (
-            "try_clone_in_weak_list.pk",
+            "try_clone_in_weak_list.den",
             "use std.mem\nstruct Node { v: int }\nstruct Holder { w: weak Node }\nfn f() -> Result[int, _] {\n    r := ref Node{ v: 7 }\n    xs := list(Holder{ w: weak r })\n    c := xs.try_clone_in(mem.heap)?\n    return Ok(c.len)\n}\nfn main() { _ := f() }\n",
             &["holds `weak`"],
         ),
         (
-            "clone_in_ref_holding_weak.pk",
+            "clone_in_ref_holding_weak.den",
             "use std.mem\nstruct Node { v: int, back: Option[weak Node] }\nfn main() {\n    r := ref Node{ v: 7, back: None }\n    _ := r.clone_in(mem.heap)\n}\n",
             &["holds `weak`"],
         ),
@@ -488,11 +488,11 @@ fn r10_ref_readonly_and_make_mut_weak_clone_in_rejects() {
     for (name, code, must_have) in cases {
         let p = dir.0.join(name);
         fs::write(&p, code).expect("write r10 reject case");
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .args(["check"])
             .arg(&p)
             .output()
-            .expect("proto check");
+            .expect("denim check");
         assert!(!out.status.success(), "{name} must fail");
         let stderr = String::from_utf8_lossy(&out.stderr);
         for w in *must_have {
@@ -536,7 +536,7 @@ fn main() {
     assert_eq!(out, "21 22 2");
 
     // Trap on normal fallthrough when rule stays broken.
-    let trap_fallthrough = dir.0.join("trap_fall.pk");
+    let trap_fallthrough = dir.0.join("trap_fall.den");
     fs::write(
         &trap_fallthrough,
         "\
@@ -551,7 +551,7 @@ fn main() {
 }
 ",
     )
-    .expect("write trap_fall.pk");
+    .expect("write trap_fall.den");
     let (_, _, san_fall) =
         crate::common::build_emit_and_run_san(&trap_fallthrough, &dir.0, "trap_fall");
     assert!(!san_fall.status.success(), "broken fallthrough must trap");
@@ -562,7 +562,7 @@ fn main() {
     );
 
     // Trap on `return` inside `with mut s := r.make_mut()` when nested ruled struct is broken.
-    let trap_ret = dir.0.join("trap_ret.pk");
+    let trap_ret = dir.0.join("trap_ret.den");
     fs::write(
         &trap_ret,
         "\
@@ -585,7 +585,7 @@ fn main() {
 }
 ",
     )
-    .expect("write trap_ret.pk");
+    .expect("write trap_ret.den");
     let (_, _, san_ret) = crate::common::build_emit_and_run_san(&trap_ret, &dir.0, "trap_ret");
     assert!(!san_ret.status.success(), "broken early return must trap");
     let err_ret = String::from_utf8_lossy(&san_ret.stderr);
@@ -600,27 +600,27 @@ fn r10_ref_readonly_extra_forms_and_borrow_rejects() {
     let dir = TempDir::new("r10_extra_rejects");
     let cases: &[(&str, &str, &[&str])] = &[
         (
-            "index_assign.pk",
+            "index_assign.den",
             "struct S { xs: [..]int }\nfn main() {\n    mut r := ref S{ xs: list(1, 2) }\n    r.xs[0] = 9\n}\n",
             &["read-only", "r.make_mut()"],
         ),
         (
-            "compound_assign.pk",
+            "compound_assign.den",
             "struct S { x: int }\nfn main() {\n    mut r := ref S{ x: 1 }\n    r.x += 1\n}\n",
             &["read-only", "r.make_mut()"],
         ),
         (
-            "for_mut_ref.pk",
+            "for_mut_ref.den",
             "struct S { xs: [..]int }\nfn main() {\n    mut r := ref S{ xs: list(1, 2) }\n    for mut x in r.xs { x += 1 }\n}\n",
             &["read-only", "r.make_mut()"],
         ),
         (
-            "enum_weak_clone_in.pk",
+            "enum_weak_clone_in.den",
             "use std.mem\nstruct Node { v: int }\nenum E { W(w: weak Node), Empty }\nfn main() {\n    r := ref Node{ v: 7 }\n    xs := list(E.W(weak r))\n    _ := xs.clone_in(mem.heap)\n}\n",
             &["holds `weak`"],
         ),
         (
-            "read_r_inside_make_mut.pk",
+            "read_r_inside_make_mut.den",
             "struct S { x: int }\nfn main() {\n    mut r := ref S{ x: 1 }\n    with mut s := r.make_mut() {\n        s.x = 2\n        print(\"{r.x}\")\n    }\n}\n",
             &["cannot read `r` while it is mutably borrowed by `s`"],
         ),
@@ -629,11 +629,11 @@ fn r10_ref_readonly_extra_forms_and_borrow_rejects() {
     for (name, code, must_have) in cases {
         let p = dir.0.join(name);
         fs::write(&p, code).expect("write r10 extra reject case");
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .args(["check"])
             .arg(&p)
             .output()
-            .expect("proto check");
+            .expect("denim check");
         assert!(!out.status.success(), "{name} must fail");
         let stderr = String::from_utf8_lossy(&out.stderr);
         for w in *must_have {
@@ -665,7 +665,7 @@ fn main() {
     );
 
     // `continue` exit inside `with mut s := r.make_mut()` traps on broken struct rule.
-    let trap_cont = dir.0.join("trap_continue.pk");
+    let trap_cont = dir.0.join("trap_continue.den");
     fs::write(
         &trap_cont,
         "\
@@ -685,7 +685,7 @@ fn main() {
 }
 ",
     )
-    .expect("write trap_continue.pk");
+    .expect("write trap_continue.den");
     let (_, _, san_cont) = crate::common::build_emit_and_run_san(&trap_cont, &dir.0, "trap_cont");
     assert!(!san_cont.status.success(), "broken `continue` must trap");
     let err_cont = String::from_utf8_lossy(&san_cont.stderr);
@@ -695,7 +695,7 @@ fn main() {
     );
 
     // `or { break }` exit inside `with mut s := r.make_mut()` traps on broken struct rule.
-    let trap_or_break = dir.0.join("trap_or_break.pk");
+    let trap_or_break = dir.0.join("trap_or_break.den");
     fs::write(
         &trap_or_break,
         "\
@@ -714,7 +714,7 @@ fn main() {
 }
 ",
     )
-    .expect("write trap_or_break.pk");
+    .expect("write trap_or_break.den");
     let (_, _, san_or) =
         crate::common::build_emit_and_run_san(&trap_or_break, &dir.0, "trap_or_break");
     assert!(
@@ -755,43 +755,43 @@ fn main() {
         "n := fail_here(12)?",
         "n := fail_here(12) or e { return Err(e) }",
     );
-    fs::write(dir.0.join("q1.pk"), q1_src).expect("write q1.pk");
-    fs::write(dir.0.join("q1b.pk"), &q1b_src).expect("write q1b.pk");
+    fs::write(dir.0.join("q1.den"), q1_src).expect("write q1.den");
+    fs::write(dir.0.join("q1b.den"), &q1b_src).expect("write q1b.den");
 
-    let out_q1 = crate::common::proto_cmd()
+    let out_q1 = crate::common::denim_cmd()
         .current_dir(&dir.0)
-        .args(["check", "q1.pk"])
+        .args(["check", "q1.den"])
         .output()
-        .expect("proto check q1.pk");
+        .expect("denim check q1.den");
     assert!(!out_q1.status.success(), "q1 must fail");
     let err_q1 = String::from_utf8_lossy(&out_q1.stderr);
     insta::assert_snapshot!(err_q1, @r#"
 
-    q1.pk:9:14: value cannot leave the arena block
+    q1.den:9:14: value cannot leave the arena block
         9 │ n := fail_here(12)?
           │      ───────────── allocated in the arena on line 9; arena block starts on line 8
       fix │ n := fail_here(12) or e { return Err(e.clone_in(mem.heap)) }
 
-    q1.pk: 1 error
+    q1.den: 1 error
 
     "#);
 
-    let out_q1b = crate::common::proto_cmd()
+    let out_q1b = crate::common::denim_cmd()
         .current_dir(&dir.0)
-        .args(["check", "q1b.pk"])
+        .args(["check", "q1b.den"])
         .output()
-        .expect("proto check q1b.pk");
+        .expect("denim check q1b.den");
     assert!(!out_q1b.status.success(), "q1b must fail");
     let err_q1b = String::from_utf8_lossy(&out_q1b.stderr);
     insta::assert_snapshot!(err_q1b, @r#"
 
-    q1b.pk:9:35: value cannot leave the arena block
+    q1b.den:9:35: value cannot leave the arena block
         9 │ n := fail_here(12) or e { return Err(e) }
           │      ───────────── allocated in the arena
           │                           ───────────── arena block starts on line 8
       fix │ n := fail_here(12) or e { return Err(e.clone_in(mem.heap)) }
 
-    q1b.pk: 1 error
+    q1b.den: 1 error
 
     "#);
 
@@ -809,12 +809,12 @@ fn bad() -> Result[[..]int, E] {
 }
 fn main() { _ := bad() }
 ";
-    fs::write(dir.0.join("ok_ret.pk"), ok_src).expect("write ok_ret.pk");
-    let out_ok_ret = crate::common::proto_cmd()
+    fs::write(dir.0.join("ok_ret.den"), ok_src).expect("write ok_ret.den");
+    let out_ok_ret = crate::common::denim_cmd()
         .current_dir(&dir.0)
-        .args(["check", "ok_ret.pk"])
+        .args(["check", "ok_ret.den"])
         .output()
-        .expect("proto check ok_ret.pk");
+        .expect("denim check ok_ret.den");
     assert!(!out_ok_ret.status.success(), "ok_ret must fail");
     let err_ok_ret = String::from_utf8_lossy(&out_ok_ret.stderr);
     assert!(
@@ -838,7 +838,7 @@ fn r12_direct_return_err_fix_and_no_false_unused_e() {
     let dir = TempDir::new("r12_direct_err");
 
     // Direct `return Err(e)` inside arena gets `return Err(e.clone_in(mem.heap))`, not `Err(e).clone_in(...)`.
-    let direct_pk = dir.0.join("direct.pk");
+    let direct_pk = dir.0.join("direct.den");
     fs::write(
         &direct_pk,
         "\
@@ -854,12 +854,12 @@ fn parse_request(pos: int) -> Result[int, ParseError] {
 fn main() { _ := parse_request(1) }
 ",
     )
-    .expect("write direct.pk");
-    let out_direct = crate::common::proto_cmd()
+    .expect("write direct.den");
+    let out_direct = crate::common::denim_cmd()
         .current_dir(&dir.0)
-        .args(["check", "direct.pk"])
+        .args(["check", "direct.den"])
         .output()
-        .expect("proto check direct.pk");
+        .expect("denim check direct.den");
     assert!(!out_direct.status.success());
     let err_direct = String::from_utf8_lossy(&out_direct.stderr);
     assert!(
@@ -869,7 +869,7 @@ fn main() { _ := parse_request(1) }
     );
 
     // `return Err(own msg)` strips `own ` inside `clone_in`.
-    let own_pk = dir.0.join("own_err.pk");
+    let own_pk = dir.0.join("own_err.den");
     fs::write(
         &own_pk,
         "\
@@ -884,12 +884,12 @@ fn bad(pos: int) -> Result[int, string] {
 fn main() { _ := bad(1) }
 ",
     )
-    .expect("write own_err.pk");
-    let out_own = crate::common::proto_cmd()
+    .expect("write own_err.den");
+    let out_own = crate::common::denim_cmd()
         .current_dir(&dir.0)
-        .args(["check", "own_err.pk"])
+        .args(["check", "own_err.den"])
         .output()
-        .expect("proto check own_err.pk");
+        .expect("denim check own_err.den");
     assert!(!out_own.status.success());
     let err_own = String::from_utf8_lossy(&out_own.stderr);
     assert!(
@@ -898,7 +898,7 @@ fn main() { _ := bad(1) }
     );
 
     // Broken `Err(e).clone_in(mem.heap)` must NOT emit a spurious `unused local variable e` hint.
-    let broken_pk = dir.0.join("broken.pk");
+    let broken_pk = dir.0.join("broken.den");
     fs::write(
         &broken_pk,
         "\
@@ -917,12 +917,12 @@ fn parse_request() -> Result[int, ParseError] {
 fn main() { _ := parse_request() }
 ",
     )
-    .expect("write broken.pk");
-    let out_broken = crate::common::proto_cmd()
+    .expect("write broken.den");
+    let out_broken = crate::common::denim_cmd()
         .current_dir(&dir.0)
-        .args(["check", "broken.pk"])
+        .args(["check", "broken.den"])
         .output()
-        .expect("proto check broken.pk");
+        .expect("denim check broken.den");
     assert!(!out_broken.status.success());
     let err_broken = String::from_utf8_lossy(&out_broken.stderr);
     assert!(
@@ -939,7 +939,7 @@ fn r11_part1_probes_and_depth_rules_under_san() {
     // 1. Reject probes: p4, p4b, p4c, p2a, statement-temp view, and arena-after-outer reset UAF guard.
     let reject_cases: &[(&str, &str, &[&str])] = &[
         (
-            "p4.pk",
+            "p4.den",
             "fn main() {\n    mut f := () => 0\n    defer { print(\"{f()}\") }\n    xs := list(99)\n    f = () => xs[0]\n}\n",
             &[
                 "borrowing closure cannot escape into outer variable `f`",
@@ -948,7 +948,7 @@ fn r11_part1_probes_and_depth_rules_under_san() {
             ],
         ),
         (
-            "p4b.pk",
+            "p4b.den",
             "struct S { x: int }\nfn main() {\n    mut f := () => 0\n    defer { print(\"{f()}\") }\n    r := ref S{ x: 7 }\n    f = () => r.x\n}\n",
             &[
                 "borrowing closure cannot escape into outer variable `f`",
@@ -956,7 +956,7 @@ fn r11_part1_probes_and_depth_rules_under_san() {
             ],
         ),
         (
-            "p4c.pk",
+            "p4c.den",
             "fn main() {\n    mut f := () => 0\n    defer { print(\"{f()}\") }\n    xs := list(5, 6, 7)\n    v := xs[0..3]\n    f = () => v[2]\n}\n",
             &[
                 "borrowing closure cannot escape into outer variable `f`",
@@ -964,17 +964,17 @@ fn r11_part1_probes_and_depth_rules_under_san() {
             ],
         ),
         (
-            "p2a.pk",
+            "p2a.den",
             "use std.mem\nfn main() {\n    mut outer := \"ok\"\n    mut set := mut () => { outer = \"{99}\" }\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { set() }\n    print(outer)\n}\n",
             &["value cannot leave the arena block", "clone_in(mem.heap)"],
         ),
         (
-            "temp_view.pk",
+            "temp_view.den",
             "fn main() {\n    v := list(1, 2)[..]\n    print(\"{v[0]}\")\n}\n",
             &["cannot hold a view of a temporary value"],
         ),
         (
-            "arena_reset_uaf_guard.pk",
+            "arena_reset_uaf_guard.den",
             "use std.mem\nfn main() {\n    mut arena := mem.Arena.new(256)\n    mut saved := \"\"\n    with Alloc = arena {\n        saved = \"hi {1}\"\n    }\n    arena.reset()\n    print(saved)\n}\n",
             &[
                 "value cannot leave the arena block",
@@ -986,11 +986,11 @@ fn r11_part1_probes_and_depth_rules_under_san() {
     for (name, src, must_have) in reject_cases {
         let p = dir.0.join(name);
         fs::write(&p, src).expect("write r11 reject case");
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .args(["check"])
             .arg(&p)
             .output()
-            .expect("proto check");
+            .expect("denim check");
         assert!(!out.status.success(), "{name} must be rejected");
         let stderr = String::from_utf8_lossy(&out.stderr);
         for needle in *must_have {
@@ -1001,7 +1001,7 @@ fn r11_part1_probes_and_depth_rules_under_san() {
         }
     }
 
-    // 2. Accept probe p4d under ASan/UBSan + `-DPROTO_CHECK_LEAKS`.
+    // 2. Accept probe p4d under ASan/UBSan + `-DDENIM_CHECK_LEAKS`.
     let p4d_src = "\
 fn main() {
     mut n := 0
@@ -1038,7 +1038,7 @@ fn r11_part1_defer_order_option_and_with_mut_depth_under_san() {
 
     let reject_cases: &[(&str, &str, &[&str])] = &[
         (
-            "defer_before_ys_view.pk",
+            "defer_before_ys_view.den",
             "fn main() {\n    mut xs := list(1)\n    mut v := xs[..]\n    defer { print(\"{v[0]}\") }\n    mut ys := list(2)\n    v = ys[..]\n}\n",
             &[
                 "`v` cannot hold a borrow of inner local `ys`",
@@ -1046,7 +1046,7 @@ fn r11_part1_defer_order_option_and_with_mut_depth_under_san() {
             ],
         ),
         (
-            "defer_before_ys_option_view.pk",
+            "defer_before_ys_option_view.den",
             "fn main() {\n    mut xs := list(1)\n    mut opt := Some(xs[..])\n    defer {\n        switch opt {\n            case Some(v): print(\"{v[0]}\")\n            case None:\n        }\n    }\n    mut ys := list(2)\n    opt = Some(ys[..])\n}\n",
             &[
                 "`opt` cannot hold a borrow of inner local `ys`",
@@ -1054,7 +1054,7 @@ fn r11_part1_defer_order_option_and_with_mut_depth_under_san() {
             ],
         ),
         (
-            "with_mut_alias_arena_write.pk",
+            "with_mut_alias_arena_write.den",
             "use std.mem\nstruct Box { s: string }\nfn main() {\n    mut b := Box{ s: \"ok\" }\n    arena := mem.Arena.new(1024)\n    with mut p := b {\n        with Alloc = arena {\n            p.s = \"hi {1}\"\n        }\n    }\n    print(b.s)\n}\n",
             &[
                 "value cannot leave the arena block",
@@ -1062,7 +1062,7 @@ fn r11_part1_defer_order_option_and_with_mut_depth_under_san() {
             ],
         ),
         (
-            "inner_block_view_escape.pk",
+            "inner_block_view_escape.den",
             "fn main() {\n    mut xs := list(1)\n    mut v := xs[..]\n    if true {\n        mut ys := list(5, 6)\n        v = ys[..]\n    }\n    print(\"{v[0]}\")\n}\n",
             &[
                 "`v` cannot hold a borrow of inner local `ys`",
@@ -1074,11 +1074,11 @@ fn r11_part1_defer_order_option_and_with_mut_depth_under_san() {
     for (name, src, must_have) in reject_cases {
         let p = dir.0.join(name);
         fs::write(&p, src).expect("write r11 extra reject case");
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .args(["check"])
             .arg(&p)
             .output()
-            .expect("proto check");
+            .expect("denim check");
         assert!(!out.status.success(), "{name} must be rejected");
         let stderr = String::from_utf8_lossy(&out.stderr);
         for needle in *must_have {
@@ -1148,19 +1148,19 @@ fn r11_part1_clone_ref_weak_and_clone_in_arena_under_san() {
     //    control blocks, so arena-backed `ref`/`weak` values must still be rejected on escape.
     let reject_cases: &[(&str, &str)] = &[
         (
-            "clone_box_ref.pk",
+            "clone_box_ref.den",
             "use std.mem\nstruct Node { x: int }\nstruct Box { r: ref Node }\nfn main() {\n    mut saved := Box{ r: ref Node{ x: 1 } }\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        b := Box{ r: ref Node{ x: 42 } }\n        with Alloc = mem.heap {\n            saved = b.clone()\n        }\n    }\n    print(\"{saved.r.x}\")\n}\n",
         ),
         (
-            "clone_box_weak.pk",
+            "clone_box_weak.den",
             "use std.mem\nstruct Node { x: int }\nstruct Box { w: weak Node }\nfn main() {\n    r0 := ref Node{ x: 1 }\n    mut saved := Box{ w: weak r0 }\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        r := ref Node{ x: 42 }\n        b := Box{ w: weak r }\n        with Alloc = mem.heap {\n            saved = b.clone()\n        }\n    }\n    _ := saved.w.upgrade()\n}\n",
         ),
         (
-            "clone_list_ref.pk",
+            "clone_list_ref.den",
             "use std.mem\nstruct Node { x: int }\nfn main() {\n    mut saved := [..]ref Node{}\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        xs := list(ref Node{ x: 42 })\n        with Alloc = mem.heap {\n            saved = xs.clone()\n        }\n    }\n    print(\"{saved[0].x}\")\n}\n",
         ),
         (
-            "clone_view_ref.pk",
+            "clone_view_ref.den",
             "use std.mem\nstruct Node { x: int }\nfn main() {\n    mut saved := [..]ref Node{}\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        xs := list(ref Node{ x: 42 })\n        v := xs[..]\n        with Alloc = mem.heap {\n            saved = v.clone()\n        }\n    }\n    print(\"{saved[0].x}\")\n}\n",
         ),
     ];
@@ -1168,11 +1168,11 @@ fn r11_part1_clone_ref_weak_and_clone_in_arena_under_san() {
     for (name, src) in reject_cases {
         let p = dir.0.join(name);
         fs::write(&p, src).expect("write clone ref/weak reject case");
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .args(["check"])
             .arg(&p)
             .output()
-            .expect("proto check");
+            .expect("denim check");
         assert!(!out.status.success(), "{name} must be rejected");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -1191,7 +1191,7 @@ fn r11_part1_clone_in_mem_heap_only_under_san() {
     //    `with Alloc(...)` vs `.clone_in(mem.heap)` outside.
     let clone_in_rejects: &[(&str, &str, &[&str])] = &[
         (
-            "clone_in_arena_reset_uaf.pk",
+            "clone_in_arena_reset_uaf.den",
             "use std.mem\nstruct Bag { xs: [..]int }\nfn main() {\n    mut arena := mem.Arena.new(4096)\n    r := ref Bag{ xs: list(1, 2, 3) }\n    saved := r.clone_in(arena)\n    arena.reset()\n    print(\"{saved.xs[0]}\")\n}\n",
             &[
                 "`clone_in` only takes `mem.heap`",
@@ -1199,7 +1199,7 @@ fn r11_part1_clone_in_mem_heap_only_under_san() {
             ],
         ),
         (
-            "try_clone_in_arena_outside.pk",
+            "try_clone_in_arena_outside.den",
             "use std.mem\nfn f() -> Result[string, _] {\n    arena := mem.Arena.new(1024)\n    s := \"hello\"\n    saved := s.try_clone_in(arena)?\n    return Ok(saved)\n}\nfn main() { _ := f() }\n",
             &[
                 "`try_clone_in` only takes `mem.heap`",
@@ -1207,7 +1207,7 @@ fn r11_part1_clone_in_mem_heap_only_under_san() {
             ],
         ),
         (
-            "clone_in_arena_inside_with.pk",
+            "clone_in_arena_inside_with.den",
             "use std.mem\nfn main() {\n    s := \"hello\"\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        mut xs := [..]string{}\n        xs.push(own s.clone_in(arena))\n        print(\"{xs[0]}\")\n    }\n}\n",
             &[
                 "`clone_in` only takes `mem.heap`",
@@ -1215,7 +1215,7 @@ fn r11_part1_clone_in_mem_heap_only_under_san() {
             ],
         ),
         (
-            "try_clone_in_arena_inside_with.pk",
+            "try_clone_in_arena_inside_with.den",
             "use std.mem\nfn f() -> Result[int, _] {\n    s := \"hello\"\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        c := s.try_clone_in(arena)?\n        return Ok(c.len)\n    }\n}\nfn main() { _ := f() }\n",
             &[
                 "`try_clone_in` only takes `mem.heap`",
@@ -1223,7 +1223,7 @@ fn r11_part1_clone_in_mem_heap_only_under_san() {
             ],
         ),
         (
-            "clone_in_alloc_param.pk",
+            "clone_in_alloc_param.den",
             "fn dup(s: string, a: Alloc) -> string {\n    return s.clone_in(a)\n}\nfn main() { _ := dup }\n",
             &[
                 "`clone_in` only takes `mem.heap`",
@@ -1235,11 +1235,11 @@ fn r11_part1_clone_in_mem_heap_only_under_san() {
     for (name, src, must_have) in clone_in_rejects {
         let p = dir.0.join(name);
         fs::write(&p, src).expect("write clone_in reject case");
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .args(["check"])
             .arg(&p)
             .output()
-            .expect("proto check");
+            .expect("denim check");
         assert!(!out.status.success(), "{name} must be rejected");
         let stderr = String::from_utf8_lossy(&out.stderr);
         for needle in *must_have {
@@ -1250,7 +1250,7 @@ fn r11_part1_clone_in_mem_heap_only_under_san() {
         }
     }
 
-    // 3. Positive controls under ASan/UBSan + `-DPROTO_CHECK_LEAKS`:
+    // 3. Positive controls under ASan/UBSan + `-DDENIM_CHECK_LEAKS`:
     //    `s.clone()` inside `with Alloc(arena)` and `r.clone_in(mem.heap)` surviving `arena.reset()`.
     let clone_in_heap_src = "\
 use std.mem
@@ -1319,7 +1319,7 @@ fn option_view_clone_and_clone_in_keep_borrow_under_san() {
     let dir = TempDir::new("option_view_clone_borrow");
 
     // 1. Both escape probes are refused with a clear borrow message and real-code copy-out fix.
-    let probe_clone = dir.0.join("probe_clone.pk");
+    let probe_clone = dir.0.join("probe_clone.den");
     std::fs::write(
         &probe_clone,
         "\
@@ -1337,11 +1337,11 @@ fn main() {
 }
 ",
     )
-    .expect("write probe_clone.pk");
-    let out_clone = crate::common::proto_cmd()
+    .expect("write probe_clone.den");
+    let out_clone = crate::common::denim_cmd()
         .args(["check", probe_clone.to_str().unwrap()])
         .output()
-        .expect("run proto check");
+        .expect("run denim check");
     assert!(!out_clone.status.success(), "probe_clone must be rejected");
     let err_clone = String::from_utf8_lossy(&out_clone.stderr);
     assert!(
@@ -1351,7 +1351,7 @@ fn main() {
         "unexpected probe_clone diagnostic:\n{err_clone}"
     );
 
-    let probe_clone_in = dir.0.join("probe_clone_in.pk");
+    let probe_clone_in = dir.0.join("probe_clone_in.den");
     std::fs::write(
         &probe_clone_in,
         "\
@@ -1370,11 +1370,11 @@ fn main() {
 }
 ",
     )
-    .expect("write probe_clone_in.pk");
-    let out_clone_in = crate::common::proto_cmd()
+    .expect("write probe_clone_in.den");
+    let out_clone_in = crate::common::denim_cmd()
         .args(["check", probe_clone_in.to_str().unwrap()])
         .output()
-        .expect("run proto check");
+        .expect("run denim check");
     assert!(
         !out_clone_in.status.success(),
         "probe_clone_in must be rejected"
@@ -1439,7 +1439,7 @@ fn own_param_view_return_rejected_and_return_own_runs_under_san() {
     let dir = TempDir::new("own_param_view");
     let reject_cases: &[(&str, &str, &[&str])] = &[
         (
-            "probe.pk",
+            "probe.den",
             "fn bad(own xs: [..]int) -> []int {\n    return xs[..]\n}\nfn main() {\n    v := bad(list(1, 2, 3))\n    _ := v\n}\n",
             &[
                 "cannot return a view borrowing `own` parameter `xs` (the parameter is dropped when the function returns)",
@@ -1447,7 +1447,7 @@ fn own_param_view_return_rejected_and_return_own_runs_under_san() {
             ],
         ),
         (
-            "option.pk",
+            "option.den",
             "fn bad(own xs: [..]int) -> Option[[]int] {\n    return Some(xs[..])\n}\n",
             &[
                 "the parameter is dropped when the function returns",
@@ -1455,7 +1455,7 @@ fn own_param_view_return_rejected_and_return_own_runs_under_san() {
             ],
         ),
         (
-            "field.pk",
+            "field.den",
             "struct W { xs: [..]int }\nfn bad(own w: W) -> []int {\n    return w.xs[..]\n}\n",
             &[
                 "the parameter is dropped when the function returns",
@@ -1463,7 +1463,7 @@ fn own_param_view_return_rejected_and_return_own_runs_under_san() {
             ],
         ),
         (
-            "own_self.pk",
+            "own_self.den",
             "struct B { xs: [..]int }\nimpl B {\n    fn bad(own self) -> []int {\n        return self.xs[..]\n    }\n}\n",
             &[
                 "the parameter is dropped when the function returns",
@@ -1471,7 +1471,7 @@ fn own_param_view_return_rejected_and_return_own_runs_under_san() {
             ],
         ),
         (
-            "closure_own_param.pk",
+            "closure_own_param.den",
             "fn main() {\n    f := (own xs: [..]int) => xs[..]\n    _ := f(list(1, 2))\n}\n",
             &[
                 "the parameter is dropped when the function returns",
@@ -1479,7 +1479,7 @@ fn own_param_view_return_rejected_and_return_own_runs_under_san() {
             ],
         ),
         (
-            "mut_store.pk",
+            "mut_store.den",
             "struct S { v: []int }\nfn bad(own xs: [..]int, mut out: S) {\n    out = S{ v: xs[..] }\n}\n",
             &[
                 "cannot store a view of `own` parameter `xs` into `mut` parameter `out`",
@@ -1490,10 +1490,10 @@ fn own_param_view_return_rejected_and_return_own_runs_under_san() {
     for (name, src, needles) in reject_cases {
         let p = dir.0.join(name);
         fs::write(&p, src).expect("write own param reject case");
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .args(["check", p.to_str().unwrap()])
             .output()
-            .expect("run proto check");
+            .expect("run denim check");
         assert!(!out.status.success(), "{name} must be rejected");
         let stderr = String::from_utf8_lossy(&out.stderr);
         for needle in *needles {
@@ -1527,7 +1527,7 @@ fn r11_part2_reject_probes_and_messages() {
     let dir = TempDir::new("r11_part2_reject");
     let reject_cases: &[(&str, &str, &[&str])] = &[
         (
-            "p2b.pk",
+            "p2b.den",
             "use std.mem\nfn main() {\n    mut outer := \"ok\"\n    mut set2 := mut (own s: string) => { outer = s }\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { set2(\"{99}\") }\n    print(outer)\n}\n",
             &[
                 "value cannot leave the arena block",
@@ -1536,7 +1536,7 @@ fn r11_part2_reject_probes_and_messages() {
             ],
         ),
         (
-            "p6.pk",
+            "p6.den",
             "use std.mem\nstruct Shared { name: Lock[string] }\nfn remember(s: ref Shared, n: int) { s.name.set(\"{n}\") }\nfn main() {\n    sh := ref Shared{ name: Lock.new(\"start\") }\n    if true {\n        arena := mem.Arena.new(4096)\n        with Alloc = arena { remember(sh.clone(), 42) }\n    }\n    print(sh.name.replace(\"x\"))\n}\n",
             &[
                 "value cannot leave the arena block",
@@ -1545,7 +1545,7 @@ fn r11_part2_reject_probes_and_messages() {
             ],
         ),
         (
-            "c3.pk",
+            "c3.den",
             "use std.mem\nfn each_row(n: int, mut cb: mut fn(int)) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        for i in 0..n { cb(i) }\n    }\n}\nfn main() {\n    mut saved := list(\"start\")\n    mut add := mut (i: int) => { saved.push(\"{i}\") }\n    each_row(2, mut add)\n    print(saved[1])\n}\n",
             &[
                 "value cannot leave the arena block in `each_row` (stored into `saved`)",
@@ -1554,7 +1554,7 @@ fn r11_part2_reject_probes_and_messages() {
             ],
         ),
         (
-            "stored_mut_fn.pk",
+            "stored_mut_fn.den",
             "use std.mem\nstruct Runner { cb: mut fn() }\nfn run_in_arena(mut r: Runner) {\n    arena := mem.Arena.new(1024)\n    with Alloc = arena { r.cb() }\n}\nfn main() {\n    mut n := 0\n    mut r := Runner{ cb: mut own () => { n += 1 } }\n    run_in_arena(mut r)\n}\n",
             &[
                 "value cannot leave the arena block",
@@ -1562,7 +1562,7 @@ fn r11_part2_reject_probes_and_messages() {
             ],
         ),
         (
-            "captured_closure_mut_arg_callee_arena.pk",
+            "captured_closure_mut_arg_callee_arena.den",
             "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        cb()\n    }\n}\nfn main() {\n    mut saved := list(\"start\")\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut () => { inner(mut saved) })\n    print(saved[1])\n}\n",
             &[
                 "value cannot leave the arena block in `run` (stored into `saved`)",
@@ -1574,10 +1574,10 @@ fn r11_part2_reject_probes_and_messages() {
     for (name, src, needles) in reject_cases {
         let p = dir.0.join(name);
         fs::write(&p, src).expect("write r11 part2 reject");
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .args(["check", p.to_str().unwrap()])
             .output()
-            .expect("run proto check");
+            .expect("run denim check");
         assert!(!out.status.success(), "{name} must be rejected");
         let stderr = String::from_utf8_lossy(&out.stderr);
         for needle in *needles {
@@ -1681,14 +1681,14 @@ fn main() {
 #[test]
 fn string_slicing_and_may_own_run_under_san_and_reject_if_join_and_fixed_array() {
     let dir = TempDir::new("string_slicing_may_own");
-    let ok_src = include_str!("../../../../tests/run/206_string_slicing_and_may_own.pk");
+    let ok_src = include_str!("../../../../tests/run/206_string_slicing_and_may_own.den");
     assert_eq!(
         crate::common::compile_and_run_sanitized(&dir.0, ok_src, false),
         "bc:bc:cd:ell:bc:ell:0:0"
     );
 
     let if_join_src =
-        include_str!("../../../../tests/reject/300_string_slice_if_join_owned_and_view.pk");
+        include_str!("../../../../tests/reject/300_string_slice_if_join_owned_and_view.den");
     let err1 = check_probe_b_case(&dir.0, if_join_src, false);
     assert!(
         err1.contains("cannot hold a borrow") || err1.contains("outlive"),
@@ -1696,7 +1696,7 @@ fn string_slicing_and_may_own_run_under_san_and_reject_if_join_and_fixed_array()
     );
 
     let fixed_arr_src =
-        include_str!("../../../../tests/reject/301_fixed_array_param_view_escape.pk");
+        include_str!("../../../../tests/reject/301_fixed_array_param_view_escape.den");
     let err2 = check_probe_b_case(&dir.0, fixed_arr_src, false);
     assert!(
         err2.contains("borrows `arr`, which is freed when `bad` returns"),
@@ -1709,32 +1709,32 @@ fn containers_hold_views_all_six_kinds_run_under_san() {
     let cases = [
         (
             "list",
-            include_str!("../../../../tests/run/207_container_list_holds_views.pk"),
+            include_str!("../../../../tests/run/207_container_list_holds_views.den"),
             "10:30:70:ab:cd",
         ),
         (
             "array",
-            include_str!("../../../../tests/run/208_container_array_holds_views.pk"),
+            include_str!("../../../../tests/run/208_container_array_holds_views.den"),
             "1:4:2:3",
         ),
         (
             "option",
-            include_str!("../../../../tests/run/209_container_option_holds_views.pk"),
+            include_str!("../../../../tests/run/209_container_option_holds_views.den"),
             "20:99",
         ),
         (
             "result",
-            include_str!("../../../../tests/run/210_container_result_holds_views.pk"),
+            include_str!("../../../../tests/run/210_container_result_holds_views.den"),
             "20:30",
         ),
         (
             "enum",
-            include_str!("../../../../tests/run/211_container_enum_holds_views.pk"),
+            include_str!("../../../../tests/run/211_container_enum_holds_views.den"),
             "5:6",
         ),
         (
             "view_struct",
-            include_str!("../../../../tests/run/212_container_view_struct_local_and_return.pk"),
+            include_str!("../../../../tests/run/212_container_view_struct_local_and_return.den"),
             "7:8:2",
         ),
     ];
@@ -1761,10 +1761,10 @@ fn oq26_oom_error_follows_calls_and_builder_streams_under_san() {
     )
     .expect("write dep toml");
     fs::write(
-        dep_dir.join("src/dep.pk"),
+        dep_dir.join("src/dep.den"),
         "pub fn make_items() -> [..]int {\n    mut xs := [..]int{}\n    xs.push(1)\n    return xs\n}\n",
     )
-    .expect("write dep.pk");
+    .expect("write dep.den");
     fs::write(
         app_dir.join("package.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\ndep = { path = \"../dep\" }\n[checks]\noom = \"error\"\n",
@@ -1876,7 +1876,7 @@ fn main() -> Result[void, _] {
 ";
     check_probe_b_case(app_dir, ok_src, true);
     let (_, run_ok, san_ok) =
-        crate::common::build_emit_and_run_san(&app_dir.join("src/main.pk"), work_dir, "oq26_ok");
+        crate::common::build_emit_and_run_san(&app_dir.join("src/main.den"), work_dir, "oq26_ok");
     assert_eq!(String::from_utf8_lossy(&run_ok.stdout).trim(), "1:x=42");
     assert_eq!(String::from_utf8_lossy(&san_ok.stdout).trim(), "1:x=42");
 }
@@ -2101,21 +2101,21 @@ fn std_non_allocating_strings_path_utf8_in_alloc_none_package() {
         "[package]\nname = \"non_alloc_check\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
     )
     .expect("write package.toml");
-    fs::write(pkg.join("src/main.pk"), STD_NON_ALLOC_PACKAGE_SRC).expect("write src/main.pk");
+    fs::write(pkg.join("src/main.den"), STD_NON_ALLOC_PACKAGE_SRC).expect("write src/main.den");
 
-    let test_out = crate::common::proto_cmd()
+    let test_out = crate::common::denim_cmd()
         .args(["test", pkg.to_str().unwrap()])
         .output()
-        .expect("proto test");
+        .expect("denim test");
     assert!(
         test_out.status.success(),
-        "proto test failed:\nstdout: {}\nstderr: {}",
+        "denim test failed:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&test_out.stdout),
         String::from_utf8_lossy(&test_out.stderr)
     );
 
     let (_, run, san_run) =
-        crate::common::build_emit_and_run_san(&pkg.join("src/main.pk"), &dir.0, "std_non_alloc");
+        crate::common::build_emit_and_run_san(&pkg.join("src/main.den"), &dir.0, "std_non_alloc");
     assert!(
         run.status.success(),
         "run failed:\n{}",

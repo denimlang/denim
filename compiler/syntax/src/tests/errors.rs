@@ -77,7 +77,7 @@ fn unclosed_delimiters_give_one_error_and_recover_for_next_fn() {
 
     for src in cases {
         let res = parse(src);
-        let rendered = render_errors("test.pk", src, &res.errors);
+        let rendered = render_errors("test.den", src, &res.errors);
         assert_eq!(
             res.errors.len(),
             1,
@@ -130,10 +130,10 @@ fn diagnostic_kinds_render_only_error_and_hint_never_warning() {
     assert!(!hint.is_error());
     assert!(hint.to_string().starts_with("hint: "));
 
-    let rendered_hint = render_error("test.pk", src, &hint);
+    let rendered_hint = render_error("test.den", src, &hint);
     assert!(
         rendered_hint
-            .starts_with("test.pk:1:1: hint: `count_lines` always returns a value in `0..=t.len`"),
+            .starts_with("test.den:1:1: hint: `count_lines` always returns a value in `0..=t.len`"),
         "expected `hint:` prefix:\n{rendered_hint}"
     );
     assert!(
@@ -148,9 +148,9 @@ fn diagnostic_kinds_render_only_error_and_hint_never_warning() {
         .with_fix("if pos + n >= buf.len { return Err(ParseError.Short) }");
     assert!(err.is_error());
     assert!(!err.is_hint());
-    let rendered_err = render_error("test.pk", src, &err);
+    let rendered_err = render_error("test.den", src, &err);
     assert!(
-        rendered_err.starts_with("test.pk:1:1: `read` may read past the end of `buf`"),
+        rendered_err.starts_with("test.den:1:1: `read` may read past the end of `buf`"),
         "location must come first with no `error:` prefix:\n{rendered_err}"
     );
     assert!(!rendered_err.contains("error:"));
@@ -188,7 +188,7 @@ fn colored_diagnostics_follow_palette_and_highlight_only_new_fix_part() {
     .with_missing("value outlives arena")
     .with_hint("clone into heap to keep it");
 
-    let out = render_error_colored("app.pk", src, &err, true);
+    let out = render_error_colored("app.den", src, &err, true);
     assert!(
         !out.contains("\x1b[31m") && !out.contains("\x1b[91m"),
         "must never emit red:\n{out}"
@@ -198,7 +198,7 @@ fn colored_diagnostics_follow_palette_and_highlight_only_new_fix_part() {
         "must only use basic ANSI colour codes:\n{out}"
     );
     assert!(
-        out.contains("app.pk:2:11: ") && !out.contains(&format!("{}app.pk:2:11", ansi::YELLOW)),
+        out.contains("app.den:2:11: ") && !out.contains(&format!("{}app.den:2:11", ansi::YELLOW)),
         "location must get no colour:\n{out}"
     );
     assert!(out.contains(&format!(
@@ -248,7 +248,7 @@ fn colored_or_fix_label_matches_fix_and_highlights_only_new_part() {
         .with_fix_note("best: top.clone_in(mem.heap),")
         .with_or_note("best: top.clone(),");
 
-    let out = render_error_colored("app.pk", src, &err, true);
+    let out = render_error_colored("app.den", src, &err, true);
     assert!(
         !out.contains("\x1b[31m") && !out.contains("\x1b[91m"),
         "must never emit red:\n{out}"
@@ -284,8 +284,8 @@ fn source_map_renders_cross_file_secondary_as_labelled_excerpt() {
     use crate::{SourceMap, ansi};
 
     let sm = SourceMap::from_files(vec![
-        ("src/a.pk".to_string(), "fn dup() {}\n".to_string()),
-        ("src/sub/b.pk".to_string(), "fn dup() {}\n".to_string()),
+        ("src/a.den".to_string(), "fn dup() {}\n".to_string()),
+        ("src/sub/b.den".to_string(), "fn dup() {}\n".to_string()),
     ]);
     let first_start = sm.entries()[0].start + 3;
     let second_start = sm.entries()[1].start + 3;
@@ -303,10 +303,10 @@ fn source_map_renders_cross_file_secondary_as_labelled_excerpt() {
     assert_eq!(
         rendered,
         "\
-src/sub/b.pk:1:4: `dup` is already defined as a function
+src/sub/b.den:1:4: `dup` is already defined as a function
     1 │ fn dup() {}
       │    ───
-src/a.pk:1:4  first defined here
+src/a.den:1:4  first defined here
     1 │ fn dup() {}
       │    ───
 
@@ -317,15 +317,15 @@ src/a.pk:1:4  first defined here
     let short = sm.render_one(&err, true);
     assert!(
         short.contains(
-            "src/sub/b.pk:1:4: `dup` is already defined as a function (first defined at src/a.pk:1:4)"
+            "src/sub/b.den:1:4: `dup` is already defined as a function (first defined at src/a.den:1:4)"
         ),
         "unexpected short rendering:\n{short}"
     );
 
     let colored = sm.render_errors_colored(&[err], false, true);
     assert!(
-        colored.contains("\nsrc/a.pk:1:4  first defined here\n")
-            && !colored.contains(&format!("{}src/a.pk:1:4", ansi::YELLOW))
+        colored.contains("\nsrc/a.den:1:4  first defined here\n")
+            && !colored.contains(&format!("{}src/a.den:1:4", ansi::YELLOW))
             && colored.contains(&format!("{}───{}", ansi::YELLOW, ansi::RESET)),
         "expected uncoloured cross-file location and yellow underline:\n{colored}"
     );
@@ -407,22 +407,22 @@ fn cnt10_full_and_short_diff_layout_with_secondary_and_code_fix() {
         "top.clone_in(mem.heap)",
     );
 
-    let full = render_error("app.pk", &src, &err);
+    let full = render_error("app.den", &src, &err);
     assert_eq!(
         full,
         "\
-app.pk:12:11: `top` cannot leave the arena block
+app.den:12:11: `top` cannot leave the arena block
    12 │ best: top,
       │       ─── allocated in the arena on line 6
   fix │ best: top.clone_in(mem.heap),
 "
     );
 
-    let short = render_error_short("app.pk", &src, &err);
+    let short = render_error_short("app.den", &src, &err);
     assert_eq!(
         short,
         "\
-app.pk:12:11: `top` cannot leave the arena block (allocated in the arena on line 6)
+app.den:12:11: `top` cannot leave the arena block (allocated in the arena on line 6)
   - best: top,
   + best: top.clone_in(mem.heap),
 "
@@ -446,9 +446,9 @@ fn cross_line_fix_shows_target_line_number_and_widens_gutter() {
     .with_code_fix(Span::new(line11_n, line11_n), "mut ");
 
     assert_eq!(
-        render_error("app.pk", &src, &err),
+        render_error("app.den", &src, &err),
         "\
-app.pk:12:5: `n` is fixed and cannot be changed
+app.den:12:5: `n` is fixed and cannot be changed
     12 │ n = 4
        │ ─ declared without `mut` on line 11
 fix 11 │ mut n := 3
@@ -473,9 +473,9 @@ fix 11 │ mut n := 3
     .with_code_fix(Span::new(line100_n, line100_n), "mut ");
 
     assert_eq!(
-        render_error("app.pk", &long_src, &long_err),
+        render_error("app.den", &long_src, &long_err),
         "\
-app.pk:101:5: `n` is fixed and cannot be changed
+app.den:101:5: `n` is fixed and cannot be changed
     101 │ n = 4
         │ ─ declared without `mut` on line 100
 fix 100 │ mut n := 3

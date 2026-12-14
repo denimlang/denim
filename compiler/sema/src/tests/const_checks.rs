@@ -1,4 +1,4 @@
-//! Constant-evaluation and compile-time bounds, overflow, shift, and division-by-zero tests for `proto-sema`.
+//! Constant-evaluation and compile-time bounds, overflow, shift, and division-by-zero tests for `denim-sema`.
 
 use super::{check_ok, check_single_error};
 
@@ -9,7 +9,7 @@ fn rejects_constant_overflow_and_int_above_32_bits() {
     assert_eq!(
         rendered,
         "\
-test.pk:2:10: `2147483648` does not fit in `int` (-2147483648..=2147483647)
+test.den:2:10: `2147483648` does not fit in `int` (-2147483648..=2147483647)
     2 │ x := 2147483648
       │      ──────────
 
@@ -22,7 +22,7 @@ test.pk:2:10: `2147483648` does not fit in `int` (-2147483648..=2147483647)
     assert_eq!(
         sum_overflow,
         "\
-test.pk:1:13: constant overflows `int` (-2147483648..=2147483647)
+test.den:1:13: constant overflows `int` (-2147483648..=2147483647)
     1 │ const BIG = 2000000000 + 2000000000
       │             ───────────────────────
 
@@ -67,7 +67,7 @@ fn rejects_constant_shift_counts_out_of_range() {
     assert_eq!(
         rendered,
         "\
-test.pk:2:17: shift count `32` is too large for `int` (32 bits)
+test.den:2:17: shift count `32` is too large for `int` (32 bits)
     2 │ return x << 32
       │             ──
 
@@ -110,7 +110,7 @@ fn rejects_division_or_remainder_by_constant_zero() {
     assert_eq!(
         rendered,
         "\
-test.pk:2:16: division by zero
+test.den:2:16: division by zero
     2 │ return x / 0
       │            ─
 
@@ -143,7 +143,7 @@ fn rejects_constant_index_and_slice_out_of_fixed_array_bounds() {
     assert_eq!(
         rendered,
         "\
-test.pk:3:14: index `3` is past the end of this array (length 3)
+test.den:3:14: index `3` is past the end of this array (length 3)
     3 │ return a[3]
       │          ─
 
@@ -195,7 +195,7 @@ fn rejects_unused_expression_statements() {
     assert_eq!(
         rendered,
         "\
-test.pk:2:5: this value is computed and never used
+test.den:2:5: this value is computed and never used
     2 │ 1 + 2
 
   hint: bind it with `_ := 1 + 2` or remove it

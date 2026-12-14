@@ -1,10 +1,10 @@
-//! Lockfile (`package.lock`) rules for `proto` commands.
+//! Lockfile (`package.lock`) rules for `denim` commands.
 //!
 //! - `build`, `check` (non-stdin), `run`, and `test` verify an existing `package.lock`
-//!   matches `package.toml` (refusing stale or invalid lockfiles with `fix | proto update`),
+//!   matches `package.toml` (refusing stale or invalid lockfiles with `fix | denim update`),
 //!   create `package.lock` when missing, and never silently rewrite an existing one.
 //! - `check --stdin`, `report`, `fmt`, and `fix` never read or write `package.lock`.
-//! - Only `proto update` rewrites an existing `package.lock`, printing dependency
+//! - Only `denim update` rewrites an existing `package.lock`, printing dependency
 //!   capability expansions.
 //! - Single-file targets (no `package.toml`) never read or create `package.lock`.
 
@@ -12,17 +12,17 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use proto_pkg::{LockedPackage, Lockfile};
-use proto_sema::PackageReport;
+use denim_pkg::{LockedPackage, Lockfile};
+use denim_sema::PackageReport;
 
 use crate::target::{ExpectedLockPkg, LoadedTarget, load_target_for_tests, normalize_display_path};
 
 /// How a command interacts with `package.lock`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LockMode {
-    /// Never read or write `package.lock` (e.g. `proto check --stdin`, `proto report`).
+    /// Never read or write `package.lock` (e.g. `denim check --stdin`, `denim report`).
     Skip,
-    /// Verify existing `package.lock` matches `package.toml` (fail with `fix │ proto update` if
+    /// Verify existing `package.lock` matches `package.toml` (fail with `fix │ denim update` if
     /// stale), create it when missing, and never rewrite an existing one (`build`/`check`/`run`/`test`).
     VerifyOrCreate,
 }
@@ -67,13 +67,13 @@ pub(crate) fn verify_existing_lockfile(target: &LoadedTarget) -> Result<(), Lock
         file: label.clone(),
         line: None,
         message: format!("cannot read: {e}"),
-        fix: Some("proto update".to_string()),
+        fix: Some("denim update".to_string()),
     })?;
-    let lock = proto_pkg::parse_lockfile(&raw).map_err(|e| LockError {
+    let lock = denim_pkg::parse_lockfile(&raw).map_err(|e| LockError {
         file: label.clone(),
         line: e.line,
         message: e.message,
-        fix: Some("proto update".to_string()),
+        fix: Some("denim update".to_string()),
     })?;
 
     let mut actual: Vec<ExpectedLockPkg> = lock
@@ -99,7 +99,7 @@ pub(crate) fn verify_existing_lockfile(target: &LoadedTarget) -> Result<(), Lock
             file: label,
             line: None,
             message: format!("does not match `package.toml` ({reason})"),
-            fix: Some("proto update".to_string()),
+            fix: Some("denim update".to_string()),
         });
     }
     Ok(())
@@ -140,10 +140,10 @@ pub(crate) fn create_lockfile_if_missing(
         build_lockfile(target, pkg_reports)
     };
     let lock_path = root_dir.join("package.lock");
-    let _ = fs::write(&lock_path, proto_pkg::format_lockfile(&lock));
+    let _ = fs::write(&lock_path, denim_pkg::format_lockfile(&lock));
 }
 
-/// Rewrites `package.lock` for `proto update`, reporting dependency capability expansions.
+/// Rewrites `package.lock` for `denim update`, reporting dependency capability expansions.
 /// Returns `Ok(changed)` indicating whether the file contents changed.
 pub(crate) fn rewrite_lockfile(
     target: &LoadedTarget,
@@ -153,16 +153,16 @@ pub(crate) fn rewrite_lockfile(
         return Err("target has no `package.toml`\n".to_string());
     };
     let lock_path = root_dir.join("package.lock");
-    let prev = proto_pkg::read_lockfile(&lock_path);
+    let prev = denim_pkg::read_lockfile(&lock_path);
     let lock = build_lockfile(target, pkg_reports);
 
     if let Some(ref old) = prev {
-        for notice in proto_pkg::diff_dependency_caps(old, &lock) {
+        for notice in denim_pkg::diff_dependency_caps(old, &lock) {
             eprintln!("note: {notice}");
         }
     }
 
-    let text = proto_pkg::format_lockfile(&lock);
+    let text = denim_pkg::format_lockfile(&lock);
     let unchanged = fs::read_to_string(&lock_path)
         .ok()
         .is_some_and(|existing| existing == text);
@@ -185,11 +185,11 @@ fn compute_full_lockfile(root_dir: &Path, short_mode: bool) -> Option<Lockfile> 
     let oom_error = full_target
         .manifest
         .as_ref()
-        .is_some_and(|m| m.checks.oom == proto_pkg::OomMode::Error);
-    let checked = proto_sema::check_workspace_with_options(
+        .is_some_and(|m| m.checks.oom == denim_pkg::OomMode::Error);
+    let checked = denim_sema::check_workspace_with_options(
         full_target.source_map.combined(),
         &full_target.packages,
-        proto_sema::WorkspaceOptions {
+        denim_sema::WorkspaceOptions {
             oom_error,
             is_test_build: true,
             std_offsets: full_target.std_offsets.clone(),
@@ -223,7 +223,7 @@ fn build_lockfile(target: &LoadedTarget, pkg_reports: &HashMap<String, PackageRe
         });
     }
     Lockfile {
-        toolchain: format!("proto {}", env!("CARGO_PKG_VERSION")),
+        toolchain: format!("denim {}", env!("CARGO_PKG_VERSION")),
         packages,
     }
 }

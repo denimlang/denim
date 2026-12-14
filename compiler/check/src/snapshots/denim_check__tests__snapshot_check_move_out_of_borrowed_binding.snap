@@ -1,0 +1,9 @@
+---
+source: compiler/check/src/tests.rs
+expression: rendered
+---
+test.den:9:14: cannot move out of borrowed binding `b`
+    9 │ _ := consume(own b)
+      │      ────────────── borrowed on line 8
+
+  hint: call `b.clone()` instead

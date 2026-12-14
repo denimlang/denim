@@ -1,7 +1,7 @@
 //! Method call dispatch on user types, static associated calls, and `Out.print`.
 
-use proto_syntax::Span;
-use proto_syntax::ast::{CallArg, Expr, ExprKind, Ident, TypeExpr};
+use denim_syntax::Span;
+use denim_syntax::ast::{CallArg, Expr, ExprKind, Ident, TypeExpr};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirField, HirMethod};
@@ -377,7 +377,7 @@ impl<'a> Checker<'a> {
             || self.struct_defs[sid.0].name != "Builder"
             || args.len() != 1
             || args[0].mutable
-            || args[0].mode != proto_syntax::ast::ParamMode::Read
+            || args[0].mode != denim_syntax::ast::ParamMode::Read
         {
             return None;
         }
@@ -423,7 +423,7 @@ impl<'a> Checker<'a> {
             || method.name != "write"
             || args.len() != 1
             || args[0].mutable
-            || args[0].mode != proto_syntax::ast::ParamMode::Read
+            || args[0].mode != denim_syntax::ast::ParamMode::Read
         {
             return None;
         }
@@ -908,7 +908,7 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         let sig = self.fn_sigs[fid.0].clone();
         self.record_def(method.span, sig.span);
-        if sig.pkg != self.active_pkg_prefix() && sig.vis != proto_syntax::ast::Visibility::Pub {
+        if sig.pkg != self.active_pkg_prefix() && sig.vis != denim_syntax::ast::Visibility::Pub {
             self.errors.push(
                 SemaError::new(
                     format!("function `{type_name}.{}` is private", method.name),
@@ -1072,7 +1072,7 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         let sig = self.fn_sigs[fid.0].clone();
         self.record_def(method.span, sig.span);
-        if sig.pkg != self.active_pkg_prefix() && sig.vis != proto_syntax::ast::Visibility::Pub {
+        if sig.pkg != self.active_pkg_prefix() && sig.vis != denim_syntax::ast::Visibility::Pub {
             self.errors.push(
                 SemaError::new(
                     format!("function `{type_name}.{}` is private", method.name),
@@ -1152,7 +1152,7 @@ impl<'a> Checker<'a> {
             if sig.is_generic_template || !owner_bindings.is_empty() {
                 self.record_def(method.span, sig.span);
                 if sig.pkg != self.active_pkg_prefix()
-                    && sig.vis != proto_syntax::ast::Visibility::Pub
+                    && sig.vis != denim_syntax::ast::Visibility::Pub
                 {
                     self.errors.push(
                         SemaError::new(
@@ -1246,7 +1246,7 @@ impl<'a> Checker<'a> {
         if let Some(&fid) = self.method_map.get(&(owner, method.name.clone())) {
             let sig = self.fn_sigs[fid.0].clone();
             self.record_def(method.span, sig.span);
-            if sig.pkg != self.active_pkg_prefix() && sig.vis != proto_syntax::ast::Visibility::Pub
+            if sig.pkg != self.active_pkg_prefix() && sig.vis != denim_syntax::ast::Visibility::Pub
             {
                 self.errors.push(
                     SemaError::new(

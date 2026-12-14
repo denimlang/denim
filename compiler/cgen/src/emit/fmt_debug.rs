@@ -1,9 +1,9 @@
 //! C11 emission for `{expr}` string formatting and `{expr=}` debug layout.
 
-use proto_mir::{
+use denim_mir::{
     EnumId, FormatAlign, FormatKind, FormatRadix, FormatSpec, MirFn, MirPrintPart, MirType, Place,
 };
-use proto_sema::{FloatKind, IntKind, StructId};
+use denim_sema::{FloatKind, IntKind, StructId};
 
 use crate::c_ast::{CCmpOp, CExpr, CFn, CFnProto, CInit, CStmt, CType, StdRuntimeHelper};
 
@@ -14,14 +14,14 @@ use super::fmt_debug_seq::{
 use super::{Emitter, field_access, field_access_ptr};
 
 impl Emitter<'_> {
-    /// Marks runtime headers needed when `proto_rt_fmt_writer` is emitted.
+    /// Marks runtime headers needed when `denim_rt_fmt_writer` is emitted.
     pub(super) fn mark_fmt_writer_needed(&mut self) {
         self.needs_fmt_writer = true;
         self.needs_string_h = true;
         self.needs_stddef_h = true;
     }
 
-    /// Emits `MirStmt::Print` using `proto_rt_fmt_writer` backed by a fixed stack buffer
+    /// Emits `MirStmt::Print` using `denim_rt_fmt_writer` backed by a fixed stack buffer
     /// written directly to fd 1 (`print`) or fd 2 (`eprint`) via `write(2)` (never allocates).
     pub(super) fn emit_fmt_print(
         &mut self,
@@ -34,9 +34,9 @@ impl Emitter<'_> {
         self.needs_unistd_h = true;
         self.needs_errno_h = true;
         let (helper, writer_ctor) = if to_stderr {
-            (StdRuntimeHelper::FmtStderr, "proto_rt_fmt_writer_stderr")
+            (StdRuntimeHelper::FmtStderr, "denim_rt_fmt_writer_stderr")
         } else {
-            (StdRuntimeHelper::FmtStdout, "proto_rt_fmt_writer_stdout")
+            (StdRuntimeHelper::FmtStdout, "denim_rt_fmt_writer_stdout")
         };
         self.std_helpers.insert(helper);
         let w_name = self.alloc_fmt_writer_local();
@@ -53,7 +53,7 @@ impl Emitter<'_> {
         let w_ptr = CExpr::AddrOf(Box::new(w_id));
         self.emit_fmt_parts_to_writer(f, parts, &w_ptr, out);
         out.push(CStmt::Expr(CExpr::Call {
-            callee: "proto_rt_fmt_write_bytes".to_string(),
+            callee: "denim_rt_fmt_write_bytes".to_string(),
             args: vec![
                 w_ptr.clone(),
                 CExpr::StringLit("\n".to_string()),
@@ -61,12 +61,12 @@ impl Emitter<'_> {
             ],
         }));
         out.push(CStmt::Expr(CExpr::Call {
-            callee: "proto_rt_fmt_flush".to_string(),
+            callee: "denim_rt_fmt_flush".to_string(),
             args: vec![w_ptr],
         }));
     }
 
-    /// Emits `panic(...)` using `proto_rt_fmt_writer` into a fixed stack buffer (never allocates).
+    /// Emits `panic(...)` using `denim_rt_fmt_writer` into a fixed stack buffer (never allocates).
     pub(super) fn emit_fmt_panic(
         &mut self,
         f: &MirFn,
@@ -82,7 +82,7 @@ impl Emitter<'_> {
         out.push(CStmt::Assign {
             lhs: CExpr::Ident(w_var.clone()),
             rhs: CExpr::Call {
-                callee: "proto_rt_fmt_writer_fixed".to_string(),
+                callee: "denim_rt_fmt_writer_fixed".to_string(),
                 args: vec![
                     field_access(CExpr::Ident(buf_var.clone()), "data"),
                     CExpr::IntLit(1024, IntKind::U64),
@@ -132,7 +132,7 @@ impl Emitter<'_> {
                 let w_val = self.emit_operand(f, writer);
                 let w_ptr = CExpr::Cast {
                     expr: Box::new(field_access_ptr(w_val, "f_ptr")),
-                    ty: CType::Ptr(Box::new(CType::Named("proto_rt_fmt_writer".to_string()))),
+                    ty: CType::Ptr(Box::new(CType::Named("denim_rt_fmt_writer".to_string()))),
                 };
                 self.emit_fmt_parts_to_writer(f, parts, &w_ptr, out);
             }
@@ -158,10 +158,10 @@ impl Emitter<'_> {
         out.push(CStmt::Assign {
             lhs: w_id.clone(),
             rhs: CExpr::Call {
-                callee: "proto_rt_fmt_writer_alloc".to_string(),
+                callee: "denim_rt_fmt_writer_alloc".to_string(),
                 args: vec![
                     CExpr::Call {
-                        callee: "proto_rt_cur_alloc".to_string(),
+                        callee: "denim_rt_cur_alloc".to_string(),
                         args: Vec::new(),
                     },
                     CExpr::StringLit(self.cur_file.clone()),
@@ -175,7 +175,7 @@ impl Emitter<'_> {
         out.push(CStmt::Assign {
             lhs,
             rhs: CExpr::Call {
-                callee: "proto_rt_fmt_finish_str".to_string(),
+                callee: "denim_rt_fmt_finish_str".to_string(),
                 args: vec![w_ptr],
             },
         });
@@ -185,7 +185,7 @@ impl Emitter<'_> {
         &mut self,
         f: &MirFn,
         dest: Option<&Place>,
-        stream: &proto_mir::Operand,
+        stream: &denim_mir::Operand,
         ret_ty: &MirType,
         parts: &[MirPrintPart],
         out: &mut Vec<CStmt>,
@@ -201,7 +201,7 @@ impl Emitter<'_> {
         out.push(CStmt::Assign {
             lhs: w_id.clone(),
             rhs: CExpr::Call {
-                callee: "proto_rt_fmt_writer_stream".to_string(),
+                callee: "denim_rt_fmt_writer_stream".to_string(),
                 args: vec![
                     field_access(s_expr.clone(), "f_fd"),
                     field_access(s_expr, "f_sim"),
@@ -213,7 +213,7 @@ impl Emitter<'_> {
         let w_ptr = CExpr::AddrOf(Box::new(w_id.clone()));
         self.emit_fmt_parts_to_writer(f, parts, &w_ptr, out);
         out.push(CStmt::Expr(CExpr::Call {
-            callee: "proto_rt_fmt_flush".to_string(),
+            callee: "denim_rt_fmt_flush".to_string(),
             args: vec![w_ptr],
         }));
         let Some(place) = dest else { return };
@@ -286,7 +286,7 @@ impl Emitter<'_> {
         &mut self,
         f: &MirFn,
         dest: Option<&Place>,
-        builder: &proto_mir::Operand,
+        builder: &denim_mir::Operand,
         fallible: bool,
         ret_ty: &MirType,
         parts: &[MirPrintPart],
@@ -308,7 +308,7 @@ impl Emitter<'_> {
         out.push(CStmt::Assign {
             lhs: w_id.clone(),
             rhs: CExpr::Call {
-                callee: "proto_rt_fmt_writer_builder".to_string(),
+                callee: "denim_rt_fmt_writer_builder".to_string(),
                 args: vec![
                     CExpr::Cast {
                         ty: CType::VoidPtr,
@@ -407,19 +407,19 @@ impl Emitter<'_> {
     }
 
     fn alloc_fmt_writer_local(&mut self) -> String {
-        let name = format!("proto_fmt_w_{}", self.cur_extra_locals.len());
+        let name = format!("denim_fmt_w_{}", self.cur_extra_locals.len());
         self.cur_extra_locals.push((
             name.clone(),
-            CType::Named("proto_rt_fmt_writer".to_string()),
+            CType::Named("denim_rt_fmt_writer".to_string()),
         ));
         name
     }
 
     fn alloc_io_buf_local(&mut self) -> String {
-        let name = "proto_io_buf".to_string();
+        let name = "denim_io_buf".to_string();
         if !self.cur_extra_locals.iter().any(|(n, _)| n == &name) {
             self.cur_extra_locals
-                .push((name.clone(), CType::Named("proto_rt_io_buf".to_string())));
+                .push((name.clone(), CType::Named("denim_rt_io_buf".to_string())));
         }
         name
     }
@@ -436,7 +436,7 @@ impl Emitter<'_> {
                 MirPrintPart::Literal(lit) => {
                     if !lit.is_empty() {
                         out.push(CStmt::Expr(CExpr::Call {
-                            callee: "proto_rt_fmt_write_bytes".to_string(),
+                            callee: "denim_rt_fmt_write_bytes".to_string(),
                             args: vec![
                                 w_ptr.clone(),
                                 CExpr::StringLit(lit.clone()),
@@ -483,7 +483,7 @@ impl Emitter<'_> {
         w_ptr: &CExpr,
         val_c: CExpr,
         ty: &MirType,
-        fid: proto_sema::FnId,
+        fid: denim_sema::FnId,
         spec: Option<FormatSpec>,
         out: &mut Vec<CStmt>,
     ) {
@@ -505,7 +505,7 @@ impl Emitter<'_> {
 
         let val_c_ty = self.lower_type(ty);
         let arg_idx = self.cur_extra_locals.len();
-        let arg_tmp = format!("proto_fmt_v_{arg_idx}");
+        let arg_tmp = format!("denim_fmt_v_{arg_idx}");
         self.cur_extra_locals.push((arg_tmp.clone(), val_c_ty));
         out.push(CStmt::Assign {
             lhs: CExpr::Ident(arg_tmp.clone()),
@@ -517,7 +517,7 @@ impl Emitter<'_> {
             CExpr::Ident(arg_tmp)
         };
 
-        let fw_name = format!("proto_fmt_w_{arg_idx}");
+        let fw_name = format!("denim_fmt_w_{arg_idx}");
         self.cur_extra_locals.push((fw_name.clone(), writer_c_ty));
         let fw_id = CExpr::Ident(fw_name);
 
@@ -553,16 +553,16 @@ impl Emitter<'_> {
         out: &mut Vec<CStmt>,
     ) {
         self.std_helpers.insert(StdRuntimeHelper::FmtPadded);
-        let mw_name = format!("proto_fmt_mw_{arg_idx}");
+        let mw_name = format!("denim_fmt_mw_{arg_idx}");
         self.cur_extra_locals.push((
             mw_name.clone(),
-            CType::Named("proto_rt_fmt_writer".to_string()),
+            CType::Named("denim_rt_fmt_writer".to_string()),
         ));
         let mw_id = CExpr::Ident(mw_name);
         out.push(CStmt::Assign {
             lhs: mw_id.clone(),
             rhs: CExpr::CompoundLit {
-                ty: CType::Named("proto_rt_fmt_writer".to_string()),
+                ty: CType::Named("denim_rt_fmt_writer".to_string()),
                 init: Box::new(crate::c_ast::CInit::Zero),
             },
         });
@@ -595,7 +595,7 @@ impl Emitter<'_> {
             rhs: Box::new(chars_expr.clone()),
         };
         let pad_call = CStmt::Expr(CExpr::Call {
-            callee: "proto_rt_fmt_pad_spaces".to_string(),
+            callee: "denim_rt_fmt_pad_spaces".to_string(),
             args: vec![
                 w_ptr.clone(),
                 CExpr::CastToSize(Box::new(CExpr::WrapArith {
@@ -612,8 +612,8 @@ impl Emitter<'_> {
                 })),
             ],
         });
-        let lbl_pad = format!("proto_fmt_pad_{arg_idx}");
-        let lbl_done = format!("proto_fmt_done_{arg_idx}");
+        let lbl_pad = format!("denim_fmt_pad_{arg_idx}");
+        let lbl_done = format!("denim_fmt_done_{arg_idx}");
         let emit_pad = |out: &mut Vec<CStmt>| {
             out.push(CStmt::IfGoto {
                 cond: pad_cond,
@@ -664,7 +664,7 @@ impl Emitter<'_> {
             MirType::Bool => {
                 self.std_helpers.insert(StdRuntimeHelper::FmtBool);
                 out.push(CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_fmt_bool".to_string(),
+                    callee: "denim_rt_fmt_bool".to_string(),
                     args: vec![w_ptr.clone(), val_c],
                 }));
             }
@@ -672,7 +672,7 @@ impl Emitter<'_> {
                 self.ensure_str_type();
                 self.std_helpers.insert(StdRuntimeHelper::FmtStr);
                 out.push(CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_fmt_str".to_string(),
+                    callee: "denim_rt_fmt_str".to_string(),
                     args: vec![w_ptr.clone(), val_c],
                 }));
             }
@@ -721,13 +721,13 @@ impl Emitter<'_> {
                 let (helper, callee, cast_to) = if k.is_signed() {
                     (
                         StdRuntimeHelper::FmtI64Spec,
-                        "proto_rt_fmt_i64_spec",
+                        "denim_rt_fmt_i64_spec",
                         IntKind::I64,
                     )
                 } else {
                     (
                         StdRuntimeHelper::FmtU64Spec,
-                        "proto_rt_fmt_u64_spec",
+                        "denim_rt_fmt_u64_spec",
                         IntKind::U64,
                     )
                 };
@@ -763,7 +763,7 @@ impl Emitter<'_> {
                 self.std_helpers.insert(StdRuntimeHelper::FmtPadded);
                 self.std_helpers.insert(StdRuntimeHelper::FmtStrPadded);
                 out.push(CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_fmt_str_padded".to_string(),
+                    callee: "denim_rt_fmt_str_padded".to_string(),
                     args: vec![w_ptr.clone(), val_c, width_c, left_c],
                 }));
             }
@@ -772,7 +772,7 @@ impl Emitter<'_> {
                 self.std_helpers.insert(StdRuntimeHelper::FmtPadded);
                 self.std_helpers.insert(StdRuntimeHelper::FmtBoolPadded);
                 out.push(CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_fmt_bool_padded".to_string(),
+                    callee: "denim_rt_fmt_bool_padded".to_string(),
                     args: vec![w_ptr.clone(), val_c, width_c, left_c],
                 }));
             }
@@ -788,7 +788,7 @@ impl Emitter<'_> {
 
     fn ensure_fmt_padded_helper(&mut self, ty: &MirType) -> String {
         let mangle = self.type_mangle(ty);
-        let padded_name = format!("proto_rt_fmt_padded_{mangle}");
+        let padded_name = format!("denim_rt_fmt_padded_{mangle}");
         if !self.declared_rt_helpers.insert(padded_name.clone()) {
             return padded_name;
         }
@@ -796,8 +796,8 @@ impl Emitter<'_> {
         self.std_helpers.insert(StdRuntimeHelper::FmtPadded);
         let dbg_fn = self.ensure_dbg_helper(ty);
         let c_ty = self.lower_type(ty);
-        let w_ty = CType::Ptr(Box::new(CType::Named("proto_rt_fmt_writer".to_string())));
-        let emit_name = format!("proto_rt_fmt_emit_{mangle}");
+        let w_ty = CType::Ptr(Box::new(CType::Named("denim_rt_fmt_writer".to_string())));
+        let emit_name = format!("denim_rt_fmt_emit_{mangle}");
         let emit_params = vec![
             ("w".to_string(), w_ty.clone()),
             ("ctx".to_string(), CType::ConstPtr(Box::new(CType::Void))),
@@ -854,7 +854,7 @@ impl Emitter<'_> {
             locals: Vec::new(),
             unused_params: Vec::new(),
             body: vec![CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_fmt_padded".to_string(),
+                callee: "denim_rt_fmt_padded".to_string(),
                 args: vec![
                     CExpr::Ident("w".to_string()),
                     CExpr::Ident("width".to_string()),
@@ -867,15 +867,15 @@ impl Emitter<'_> {
         padded_name
     }
 
-    /// Generates an on-demand `static void proto_rt_dbg_<mangled>(w, v, indent, one_line)` helper.
+    /// Generates an on-demand `static void denim_rt_dbg_<mangled>(w, v, indent, one_line)` helper.
     pub(super) fn ensure_dbg_helper(&mut self, ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_dbg_{}", self.type_mangle(ty));
+        let fn_name = format!("denim_rt_dbg_{}", self.type_mangle(ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
         self.mark_fmt_writer_needed();
         let c_ty = self.lower_type(ty);
-        let w_ty = CType::Ptr(Box::new(CType::Named("proto_rt_fmt_writer".to_string())));
+        let w_ty = CType::Ptr(Box::new(CType::Named("denim_rt_fmt_writer".to_string())));
         let params = vec![
             ("w".to_string(), w_ty),
             ("v".to_string(), c_ty),
@@ -935,7 +935,7 @@ impl Emitter<'_> {
                 },
             };
             out.push(CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_fmt_f64_fixed".to_string(),
+                callee: "denim_rt_fmt_f64_fixed".to_string(),
                 args: vec![
                     w_ptr.clone(),
                     f64_val,
@@ -947,8 +947,8 @@ impl Emitter<'_> {
             }));
         } else {
             let (helper, callee) = match fk {
-                FloatKind::F64 => (StdRuntimeHelper::FloatPrintF64, "proto_rt_fmt_f64"),
-                FloatKind::F32 => (StdRuntimeHelper::FloatPrintF32, "proto_rt_fmt_f32"),
+                FloatKind::F64 => (StdRuntimeHelper::FloatPrintF64, "denim_rt_fmt_f64"),
+                FloatKind::F32 => (StdRuntimeHelper::FloatPrintF32, "denim_rt_fmt_f32"),
             };
             self.std_helpers.insert(helper);
             out.push(CStmt::Expr(CExpr::Call {
@@ -995,7 +995,7 @@ impl Emitter<'_> {
                 self.std_helpers.insert(StdRuntimeHelper::FmtBool);
                 unused_params.extend(["indent".into(), "one_line".into()]);
                 body.push(CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_fmt_bool".to_string(),
+                    callee: "denim_rt_fmt_bool".to_string(),
                     args: vec![w, v],
                 }));
             }
@@ -1003,7 +1003,7 @@ impl Emitter<'_> {
                 self.mark_fmt_quoted();
                 unused_params.extend(["indent".into(), "one_line".into()]);
                 body.push(CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_fmt_quoted".to_string(),
+                    callee: "denim_rt_fmt_quoted".to_string(),
                     args: vec![w, v],
                 }));
             }

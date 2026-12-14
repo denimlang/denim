@@ -1,22 +1,22 @@
-//! Compiler-backed hover for `proto check --json --hover <line>:<col>`.
+//! Compiler-backed hover for `denim check --json --hover <line>:<col>`.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use proto_prove::{PlaceBaseKey, PlaceKey};
-use proto_sema::hir::{
+use denim_prove::{PlaceBaseKey, PlaceKey};
+use denim_sema::hir::{
     HirClosure, HirEnum, HirEnumVariant, HirExpr, HirExprKind, HirField, HirFn, HirLocal,
     HirModule, HirParam, HirStruct,
 };
-use proto_sema::hir_walk::{walk_block_exprs, walk_expr};
-use proto_sema::{FnId, LocalId, ParamMode, StdPkg, Type, TypeOwner, Visibility};
-use proto_syntax::ast::{
+use denim_sema::hir_walk::{walk_block_exprs, walk_expr};
+use denim_sema::{FnId, LocalId, ParamMode, StdPkg, Type, TypeOwner, Visibility};
+use denim_syntax::ast::{
     ConstDecl, EnumDecl, EnumVariant, FnDecl, GlobalDecl, Item, Param, SourceFile, StructDecl,
     StructField, TypeDecl, TypeExpr, TypeKind, UseDecl,
 };
-use proto_syntax::render::byte_pos_to_line_col;
-use proto_syntax::{SourceMap, Span, TokenKind};
+use denim_syntax::render::byte_pos_to_line_col;
+use denim_syntax::{SourceMap, Span, TokenKind};
 
 use crate::definition::{
     exact_cursor_offset, find_entry_start, find_std_value_intrinsic_at_cursor, lookup_def_entry,
@@ -244,7 +244,7 @@ fn resolve_hover(
         None => std::fs::read_to_string(path).ok()?,
     };
     let local_off = exact_cursor_offset(&raw_src, line_1, col_1)?;
-    let lexed = proto_syntax::lex(&raw_src);
+    let lexed = denim_syntax::lex(&raw_src);
     let tok = lexed
         .tokens
         .iter()
@@ -269,12 +269,12 @@ fn resolve_hover(
     let oom_error = target
         .manifest
         .as_ref()
-        .is_some_and(|m| m.checks.oom == proto_pkg::OomMode::Error);
+        .is_some_and(|m| m.checks.oom == denim_pkg::OomMode::Error);
     let (checked, check_dur) = measure(|| {
-        proto_sema::check_workspace_with_options(
+        denim_sema::check_workspace_with_options(
             target.source_map.combined(),
             &target.packages,
-            proto_sema::WorkspaceOptions {
+            denim_sema::WorkspaceOptions {
                 oom_error,
                 is_test_build: false,
                 std_offsets: target.std_offsets.clone(),
@@ -321,13 +321,13 @@ fn resolve_hover(
 #[allow(clippy::too_many_arguments)]
 fn resolve_hover_item(
     target: &LoadedTarget,
-    checked: &proto_sema::CheckResult,
+    checked: &denim_sema::CheckResult,
     entry_start_bound: usize,
     entry_end_bound: usize,
     file_src: &str,
     entry_start: usize,
     cursor_offset: usize,
-    tok: &proto_syntax::Token,
+    tok: &denim_syntax::Token,
 ) -> Option<HoverInfo> {
     let file_pkg = root_pkg_prefix(target);
     let file_aliases = collect_hovered_file_aliases(target, entry_start_bound, entry_end_bound);
@@ -441,7 +441,7 @@ fn root_pkg_prefix(target: &LoadedTarget) -> Option<String> {
         .iter()
         .find(|p| p.is_root)
         .and_then(|p| p.name.as_deref())
-        .map(proto_sema::sanitize_pkg_c_prefix)
+        .map(denim_sema::sanitize_pkg_c_prefix)
 }
 
 fn build_type_names(
@@ -497,7 +497,7 @@ fn collect_hovered_file_aliases(
 }
 
 fn insert_use_alias(
-    pkg: &proto_sema::PackageInput,
+    pkg: &denim_sema::PackageInput,
     u: &UseDecl,
     out: &mut HashMap<String, String>,
 ) {
@@ -512,7 +512,7 @@ fn insert_use_alias(
             .get(alias)
             .or_else(|| pkg.test_deps.get(alias))
             .map_or(alias.as_str(), String::as_str);
-        out.insert(proto_sema::sanitize_pkg_c_prefix(canonical), alias.clone());
+        out.insert(denim_sema::sanitize_pkg_c_prefix(canonical), alias.clone());
     }
 }
 
@@ -525,7 +525,7 @@ fn collect_decl_uses(
         target.packages.iter().find(|p| {
             p.name
                 .as_deref()
-                .is_some_and(|n| proto_sema::sanitize_pkg_c_prefix(n) == raw)
+                .is_some_and(|n| denim_sema::sanitize_pkg_c_prefix(n) == raw)
         })
     });
     let mut out = HashMap::new();
@@ -542,7 +542,7 @@ fn collect_decl_uses(
             let canonical = pkg_input
                 .and_then(|p| p.deps.get(alias).or_else(|| p.test_deps.get(alias)))
                 .map_or(alias.as_str(), String::as_str);
-            out.insert(alias.clone(), proto_sema::sanitize_pkg_c_prefix(canonical));
+            out.insert(alias.clone(), denim_sema::sanitize_pkg_c_prefix(canonical));
         }
     }
     out
@@ -568,7 +568,7 @@ fn alias_for_pkg(
     }
     for pkg in &target.packages {
         if let Some(name) = pkg.name.as_deref()
-            && proto_sema::sanitize_pkg_c_prefix(name) == raw
+            && denim_sema::sanitize_pkg_c_prefix(name) == raw
         {
             return Some(name.to_string());
         }
@@ -592,7 +592,7 @@ fn external_pkg_name(
     }
     for pkg in &target.packages {
         if let Some(name) = pkg.name.as_deref()
-            && proto_sema::sanitize_pkg_c_prefix(name) == raw
+            && denim_sema::sanitize_pkg_c_prefix(name) == raw
         {
             return Some(name.to_string());
         }
@@ -667,7 +667,7 @@ fn hover_self(
         TypeOwner::Enum(eid) => Type::Enum(eid),
         TypeOwner::Distinct(did) => Type::Distinct(did),
         TypeOwner::BuiltinString => Type::String,
-        TypeOwner::BuiltinBytes => Type::View(Box::new(Type::Int(proto_sema::IntKind::U8))),
+        TypeOwner::BuiltinBytes => Type::View(Box::new(Type::Int(denim_sema::IntKind::U8))),
         TypeOwner::BuiltinInt(k) => Type::Int(k),
     };
     let mode = param_mode_prefix(recv.mode, recv.mutable);
@@ -804,7 +804,7 @@ fn hover_for_def(
 
 fn hover_const(
     tctx: &HoverTypeCtx<'_>,
-    c: &proto_sema::hir::HirConst,
+    c: &denim_sema::hir::HirConst,
     ast_file: &SourceFile,
     ast_c: &ConstDecl,
     range: HoverRange,
@@ -831,7 +831,7 @@ fn hover_const(
 
 fn hover_global(
     tctx: &HoverTypeCtx<'_>,
-    g: &proto_sema::hir::HirGlobal,
+    g: &denim_sema::hir::HirGlobal,
     ast_g: &GlobalDecl,
     range: HoverRange,
 ) -> HoverInfo {
@@ -854,7 +854,7 @@ fn hover_global(
 
 fn find_instantiated_fn_at_cursor<'a>(
     hir: &'a HirModule,
-    tmpl_id: proto_sema::FnId,
+    tmpl_id: denim_sema::FnId,
     cursor_offset: usize,
 ) -> Option<&'a HirFn> {
     let mut best: Option<(usize, &'a HirFn)> = None;
@@ -886,21 +886,21 @@ fn find_instantiated_fn_at_cursor<'a>(
 
 fn find_inst_call_in_block<'a>(
     hir: &'a HirModule,
-    block: &proto_sema::hir::HirBlock,
-    tmpl_id: proto_sema::FnId,
+    block: &denim_sema::hir::HirBlock,
+    tmpl_id: denim_sema::FnId,
     cursor: usize,
     best: &mut Option<(usize, &'a HirFn)>,
 ) {
-    proto_sema::hir_walk::walk_block_exprs(block, &mut |e| {
+    denim_sema::hir_walk::walk_block_exprs(block, &mut |e| {
         if !(e.span.start <= cursor && cursor < e.span.end) {
             return;
         }
         let callee_id = match &e.kind {
-            proto_sema::hir::HirExprKind::Call { callee, .. } => Some(*callee),
-            proto_sema::hir::HirExprKind::MethodCall {
+            denim_sema::hir::HirExprKind::Call { callee, .. } => Some(*callee),
+            denim_sema::hir::HirExprKind::MethodCall {
                 method:
-                    proto_sema::hir::HirMethod::User(id)
-                    | proto_sema::hir::HirMethod::ConceptDispatched(id),
+                    denim_sema::hir::HirMethod::User(id)
+                    | denim_sema::hir::HirMethod::ConceptDispatched(id),
                 ..
             } => Some(*id),
             _ => None,
@@ -1043,7 +1043,7 @@ fn hover_field(
     tctx: &HoverTypeCtx<'_>,
     s: &HirStruct,
     idx: usize,
-    field: &proto_sema::hir::HirFieldDef,
+    field: &denim_sema::hir::HirFieldDef,
     ast_files: &[&SourceFile],
     range: HoverRange,
 ) -> HoverInfo {
@@ -1338,7 +1338,7 @@ fn compute_hover_facts(
 ) -> Vec<String> {
     let (fn_id, probe_span) = fact_target_fn_and_span(fact_target);
     let file_label = target.target_file_label.as_deref().unwrap_or("<hover>");
-    let lowered = proto_mir::lower_single_fn_with_probe(
+    let lowered = denim_mir::lower_single_fn_with_probe(
         file_label,
         target.source_map.combined(),
         hir,
@@ -1353,7 +1353,7 @@ fn compute_hover_facts(
     };
     let mir_fn = &lowered.module.functions[fn_id.0];
     let Some(core) =
-        proto_prove::core_state_at_point(&lowered.module, mir_fn, hp.block, hp.stmt_idx)
+        denim_prove::core_state_at_point(&lowered.module, mir_fn, hp.block, hp.stmt_idx)
     else {
         return Vec::new();
     };
@@ -1376,10 +1376,10 @@ fn fact_target_fn_and_span(fact_target: &HoverFactsTarget) -> (FnId, Span) {
 }
 
 fn place_key_for_fact_target<'a>(
-    lowered: &proto_mir::SingleFnLower,
+    lowered: &denim_mir::SingleFnLower,
     fact_target: &'a HoverFactsTarget,
 ) -> Option<(PlaceKey, &'a str)> {
-    let make_base = |id: proto_mir::MirLocalId, by_ptr: bool| {
+    let make_base = |id: denim_mir::MirLocalId, by_ptr: bool| {
         if by_ptr {
             PlaceBaseKey::Deref(id.0)
         } else {
@@ -1490,7 +1490,7 @@ fn parse_std_ast_for_span(target: &LoadedTarget, span: Span) -> Option<(StdPkg, 
         *idx += 1;
         let end = offset + src.len();
         if offset <= span.start && span.start < end {
-            let parsed = proto_syntax::parse_with_offset(src, offset);
+            let parsed = denim_syntax::parse_with_offset(src, offset);
             return Some((pkg, parsed.file));
         }
     }
@@ -1648,7 +1648,7 @@ fn find_type_decl<'a>(
         return None;
     }
     for pkg in &target.packages {
-        let prefix = pkg.name.as_deref().map(proto_sema::sanitize_pkg_c_prefix);
+        let prefix = pkg.name.as_deref().map(denim_sema::sanitize_pkg_c_prefix);
         for file in &pkg.files {
             for item in &file.items {
                 if let Item::Type(d) = item

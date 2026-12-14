@@ -1,6 +1,6 @@
 //! Requirements enforced at function boundaries: function values, struct boundaries, loop pre-scan, `with mut` aliasing.
 
-use crate::common::{CLANG_SAN_FLAGS, proto_cmd, temp_dir};
+use crate::common::{CLANG_SAN_FLAGS, denim_cmd, temp_dir};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,7 +8,7 @@ use std::process::Command;
 fn compile_with_sanitizers(target: &Path, dir: &Path, name: &str) -> (PathBuf, String) {
     let c_path = dir.join(format!("{name}.c"));
     let plain_bin = dir.join(format!("{name}.plain"));
-    let build = proto_cmd()
+    let build = denim_cmd()
         .args([
             "build",
             target.to_str().unwrap(),
@@ -18,10 +18,10 @@ fn compile_with_sanitizers(target: &Path, dir: &Path, name: &str) -> (PathBuf, S
             plain_bin.to_str().unwrap(),
         ])
         .output()
-        .expect("proto build --emit-c");
+        .expect("denim build --emit-c");
     assert!(
         build.status.success(),
-        "proto build failed:\nstdout: {}\nstderr: {}",
+        "denim build failed:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
     );
@@ -47,7 +47,7 @@ fn compile_with_sanitizers(target: &Path, dir: &Path, name: &str) -> (PathBuf, S
 }
 
 fn assert_san_traps(dir: &Path, name: &str, code: &str, expected_trap: &str) -> String {
-    let src = dir.join(format!("{name}.pk"));
+    let src = dir.join(format!("{name}.den"));
     fs::write(&src, code).expect("write test src");
     let (san_bin, build_out) = compile_with_sanitizers(&src, dir, name);
     let out = Command::new(&san_bin).output().expect("run san binary");
@@ -83,7 +83,7 @@ fn f1_function_value_closure_and_struct_field_enforce_requirements() {
     ];
 
     for (tag, body) in cases {
-        let src = dir.join(format!("{tag}.pk"));
+        let src = dir.join(format!("{tag}.den"));
         fs::write(
             &src,
             format!(
@@ -119,7 +119,7 @@ fn main() {{
     }
 
     // 2. Valid call via function value succeeds; direct call stays proved with zero runtime checks.
-    let ok_src = dir.join("ok_direct.pk");
+    let ok_src = dir.join("ok_direct.den");
     fs::write(
         &ok_src,
         "\
@@ -133,7 +133,7 @@ fn main() {
 }
 ",
     )
-    .expect("write ok_direct.pk");
+    .expect("write ok_direct.den");
     let (ok_bin, build_line) = compile_with_sanitizers(&ok_src, &dir, "ok_direct");
     assert!(
         build_line.contains("0 run at runtime"),
@@ -144,7 +144,7 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&ok_run.stdout), "6\n");
 
     // 3. Parameter value rule and element rule are also enforced through a function value.
-    let elem_src = dir.join("elem_val.pk");
+    let elem_src = dir.join("elem_val.den");
     fs::write(
         &elem_src,
         "\
@@ -165,7 +165,7 @@ fn main() {
 }
 ",
     )
-    .expect("write elem_val.pk");
+    .expect("write elem_val.den");
     let (elem_bin, _) = compile_with_sanitizers(&elem_src, &dir, "elem_val");
     let elem_run = Command::new(&elem_bin).output().expect("run elem_val");
     assert!(
@@ -194,7 +194,7 @@ fn f2_cross_package_pub_fn_value_and_recursion_enforce_requirements() {
     )
     .expect("write helper manifest");
     fs::write(
-        helper_dir.join("src/lib.pk"),
+        helper_dir.join("src/lib.den"),
         "\
 pub fn get(xs: []int, i: int) -> int {
     assert(i >= 0 && i < xs.len)
@@ -206,7 +206,7 @@ pub fn make_getter() -> fn([]int, int) -> int {
 }
 ",
     )
-    .expect("write helper/lib.pk");
+    .expect("write helper/lib.den");
     fs::write(
         app_dir.join("package.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\nhelper = { path = \"../helper\" }\n",
@@ -224,10 +224,10 @@ pub fn make_getter() -> fn([]int, int) -> int {
         ),
     ] {
         fs::write(
-            app_dir.join("src/main.pk"),
+            app_dir.join("src/main.den"),
             format!("use helper\n\nfn main() {{\n    {main_body}\n}}\n"),
         )
-        .expect("write app/main.pk");
+        .expect("write app/main.den");
         let (san_bin, _) = compile_with_sanitizers(&app_dir, &dir, tag);
         let run = Command::new(&san_bin).output().expect("run pkg test");
         assert!(!run.status.success(), "{tag} must trap");
@@ -239,7 +239,7 @@ pub fn make_getter() -> fn([]int, int) -> int {
     }
 
     // 2. Direct recursion and mutual recursion enforce call-site requirements on every step.
-    let rec_src = dir.join("rec.pk");
+    let rec_src = dir.join("rec.den");
     fs::write(
         &rec_src,
         "\
@@ -259,7 +259,7 @@ fn main() {
 }
 ",
     )
-    .expect("write rec.pk");
+    .expect("write rec.den");
     let (rec_bin, _) = compile_with_sanitizers(&rec_src, &dir, "rec");
     let rec_run = Command::new(&rec_bin).output().expect("run rec");
     assert!(!rec_run.status.success(), "bad recursive call must trap");
@@ -347,13 +347,13 @@ fn main() {
     );
 
     // 4. Storing a broken local struct: constant rejected statically; runtime traps naming rule.
-    let store_static = dir.join("win_store_static.pk");
+    let store_static = dir.join("win_store_static.den");
     fs::write(
         &store_static,
         "pub struct Win { pub n: int in 0..=3 }\nfn main() { mut w := Win{ n: 0 }\n w.n = 1000\n w2 := w\n print(\"{w2.n}\") }\n",
     )
-    .expect("write win_store_static.pk");
-    let chk = crate::common::proto_cmd()
+    .expect("write win_store_static.den");
+    let chk = crate::common::denim_cmd()
         .args(["check", store_static.to_str().unwrap()])
         .output()
         .expect("check win_store_static");
@@ -384,7 +384,7 @@ fn f6_range_shift_bag_push_and_list_ref_immediate_writes() {
 
     // 1. Range.shift, field helper fix_pair(mut self.lo, mut self.hi), and Bag.push_one succeed;
     //    leaving Bag broken on a private `mut self` method exit traps naming the invariant.
-    let ok_src = dir.join("range_bag.pk");
+    let ok_src = dir.join("range_bag.den");
     fs::write(
         &ok_src,
         "\
@@ -438,7 +438,7 @@ fn main() {
 }
 ",
     )
-    .expect("write range_bag.pk");
+    .expect("write range_bag.den");
     let (san_ok, _) = compile_with_sanitizers(&ok_src, &dir, "range_bag");
     let good = Command::new(&san_ok).output().expect("run range_bag ok");
     assert!(
@@ -531,7 +531,7 @@ fn f8_with_mut_container_writes_compile_and_trap_through_alias() {
     let dir = temp_dir("f8-with-mut");
 
     // 1. Valid writes through `with mut` on array and `[..]` list compile cleanly and print `3`.
-    let ok_src = dir.join("with_mut_ok.pk");
+    let ok_src = dir.join("with_mut_ok.den");
     fs::write(
         &ok_src,
         "\
@@ -551,7 +551,7 @@ fn main() {
 }
 ",
     )
-    .expect("write with_mut_ok.pk");
+    .expect("write with_mut_ok.den");
     let (san_ok, _) = compile_with_sanitizers(&ok_src, &dir, "with_mut_ok");
     let out = Command::new(&san_ok).output().expect("run with_mut_ok");
     assert!(
@@ -614,7 +614,7 @@ fn private_fn_infers_requirements_proves_chain_and_recursion() {
         "[package]\nname = \"direct\"\nversion = \"0.1.0\"\n[checks]\nunproved = \"error\"\n",
     )
     .expect("write package.toml");
-    let direct_src = pkg_direct.join("src/main.pk");
+    let direct_src = pkg_direct.join("src/main.den");
     fs::write(
         &direct_src,
         "\
@@ -628,11 +628,11 @@ fn main() {
 }
 ",
     )
-    .expect("write direct/main.pk");
-    let out = proto_cmd()
+    .expect("write direct/main.den");
+    let out = denim_cmd()
         .args(["check", pkg_direct.to_str().unwrap()])
         .output()
-        .expect("proto check direct");
+        .expect("denim check direct");
     assert!(
         out.status.success(),
         "direct inferred req should prove:\n{}",
@@ -647,7 +647,7 @@ fn main() {
         "[package]\nname = \"chain\"\nversion = \"0.1.0\"\n[checks]\nunproved = \"error\"\n",
     )
     .expect("write package.toml");
-    let chain_src = pkg_chain.join("src/main.pk");
+    let chain_src = pkg_chain.join("src/main.den");
     fs::write(
         &chain_src,
         "\
@@ -667,11 +667,11 @@ fn main() {
 }
 ",
     )
-    .expect("write chain/main.pk");
-    let out = proto_cmd()
+    .expect("write chain/main.den");
+    let out = denim_cmd()
         .args(["check", pkg_chain.to_str().unwrap()])
         .output()
-        .expect("proto check chain");
+        .expect("denim check chain");
     assert!(
         out.status.success(),
         "two-deep chain should prove:\n{}",
@@ -684,7 +684,7 @@ fn private_fn_recursion_and_pub_branch_fix() {
     let dir = temp_dir("priv_infer_rec_pub");
 
     // 3. Unguarded recursive `walk(b, i + 1)` compiles and keeps its check at the call.
-    let rec_src = dir.join("rec.pk");
+    let rec_src = dir.join("rec.den");
     fs::write(
         &rec_src,
         "\
@@ -700,11 +700,11 @@ fn main() {
 }
 ",
     )
-    .expect("write rec.pk");
-    let out = proto_cmd()
+    .expect("write rec.den");
+    let out = denim_cmd()
         .args(["report", rec_src.to_str().unwrap()])
         .output()
-        .expect("proto check rec");
+        .expect("denim check rec");
     assert!(
         out.status.success(),
         "unguarded recursive walk should compile:\n{}",
@@ -721,7 +721,7 @@ fn main() {
     );
 
     // 4. `pub fn get(b, off, flag)` gets the in-branch fix, not a top assert.
-    let pub_src = dir.join("pub_branch.pk");
+    let pub_src = dir.join("pub_branch.den");
     fs::write(
         &pub_src,
         "\
@@ -735,11 +735,11 @@ fn main() {
 }
 ",
     )
-    .expect("write pub_branch.pk");
-    let out = proto_cmd()
+    .expect("write pub_branch.den");
+    let out = denim_cmd()
         .args(["check", pub_src.to_str().unwrap()])
         .output()
-        .expect("proto check pub_branch");
+        .expect("denim check pub_branch");
     assert!(
         !out.status.success(),
         "pub fn get with unchecked param should still report missing check"
@@ -760,7 +760,7 @@ fn private_fn_inferred_req_traps_at_caller_and_closure_under_asan() {
     let dir = temp_dir("priv_infer_asan");
 
     // 1. Out-of-bounds call traps at the caller's line (line 7), naming `at`.
-    let oob_src = dir.join("oob_caller_line.pk");
+    let oob_src = dir.join("oob_caller_line.den");
     fs::write(
         &oob_src,
         "\
@@ -775,7 +775,7 @@ fn main() {
 }
 ",
     )
-    .expect("write oob_caller_line.pk");
+    .expect("write oob_caller_line.den");
     let (oob_bin, _) = compile_with_sanitizers(&oob_src, &dir, "oob_caller_line");
     let oob_out = Command::new(&oob_bin)
         .output()
@@ -783,7 +783,7 @@ fn main() {
     assert_eq!(oob_out.status.code(), Some(70));
     let oob_err = String::from_utf8_lossy(&oob_out.stderr);
     assert!(
-        oob_err.contains("oob_caller_line.pk:7")
+        oob_err.contains("oob_caller_line.den:7")
             && oob_err.contains("needed by at")
             && oob_err.contains("inferred from `b[off]` on line 3")
             && !oob_err.contains("AddressSanitizer"),
@@ -839,7 +839,7 @@ fn private_fn_inferred_req_order_and_message() {
 
     // 1. Order: `10 / a` appears before `b[off]`, so calling with runtime `a = 0` and bad `off`
     //    must trap on `a != 0` inferred from `10 / a`, not on the index check.
-    let order_src = dir.join("order.pk");
+    let order_src = dir.join("order.den");
     fs::write(
         &order_src,
         "\
@@ -857,13 +857,13 @@ fn main() {
 }
 ",
     )
-    .expect("write order.pk");
+    .expect("write order.den");
     let (order_bin, _) = compile_with_sanitizers(&order_src, &dir, "order");
     let order_out = Command::new(&order_bin).output().expect("run order");
     assert_eq!(order_out.status.code(), Some(70));
     let order_err = String::from_utf8_lossy(&order_out.stderr);
     assert!(
-        order_err.contains("order.pk:10")
+        order_err.contains("order.den:10")
             && order_err.contains("a != 0")
             && order_err.contains("inferred from `10 / a` on line 3")
             && !order_err.contains("b[off]")
@@ -874,7 +874,7 @@ fn main() {
 
     // 2. Compile error points at the originating check (`inferred from \`b[off]\` on line 2`),
     //    never saying `requirement declared`.
-    let static_src = dir.join("static_oob.pk");
+    let static_src = dir.join("static_oob.den");
     fs::write(
         &static_src,
         "\
@@ -888,11 +888,11 @@ fn main() {
 }
 ",
     )
-    .expect("write static_oob.pk");
-    let chk = proto_cmd()
+    .expect("write static_oob.den");
+    let chk = denim_cmd()
         .args(["check", static_src.to_str().unwrap()])
         .output()
-        .expect("proto check static_oob");
+        .expect("denim check static_oob");
     assert!(
         !chk.status.success(),
         "constant out-of-bounds call should be rejected"
@@ -911,7 +911,7 @@ fn private_fn_inferred_req_stops_after_non_terminating_call() {
 
     // 1. Recursive `down` before `b[off]` stops `g` from inferring any requirement:
     //    constant bad `off` with `n = -1` must not be rejected at compile time.
-    let down_neg_src = dir.join("down_neg.pk");
+    let down_neg_src = dir.join("down_neg.den");
     fs::write(
         &down_neg_src,
         "\
@@ -930,20 +930,20 @@ fn main() {
 }
 ",
     )
-    .expect("write down_neg.pk");
-    let chk = proto_cmd()
+    .expect("write down_neg.den");
+    let chk = denim_cmd()
         .args(["check", down_neg_src.to_str().unwrap()])
         .output()
-        .expect("proto check down_neg");
+        .expect("denim check down_neg");
     assert!(
         chk.status.success(),
         "constant bad off after recursive call must not be rejected at compile time:\n{}",
         String::from_utf8_lossy(&chk.stderr)
     );
-    let rep = proto_cmd()
+    let rep = denim_cmd()
         .args(["report", down_neg_src.to_str().unwrap()])
         .output()
-        .expect("proto report down_neg");
+        .expect("denim report down_neg");
     let rep_text = format!(
         "{}{}",
         String::from_utf8_lossy(&rep.stdout),
@@ -955,7 +955,7 @@ fn main() {
     );
 
     // 2. Calling `g(data, 0, 99)` compiles and traps inside `g` at `b[off]`, not at caller line.
-    let down_zero_src = dir.join("down_zero.pk");
+    let down_zero_src = dir.join("down_zero.den");
     fs::write(
         &down_zero_src,
         "\
@@ -974,13 +974,13 @@ fn main() {
 }
 ",
     )
-    .expect("write down_zero.pk");
+    .expect("write down_zero.den");
     let (dz_bin, _) = compile_with_sanitizers(&down_zero_src, &dir, "down_zero");
     let dz_out = Command::new(&dz_bin).output().expect("run down_zero");
     assert_eq!(dz_out.status.code(), Some(70));
     let dz_err = String::from_utf8_lossy(&dz_out.stderr);
     assert!(
-        dz_err.contains("down_zero.pk:7")
+        dz_err.contains("down_zero.den:7")
             && dz_err.contains("is out of bounds for length")
             && !dz_err.contains("requirement failed")
             && !dz_err.contains("AddressSanitizer"),
@@ -991,7 +991,7 @@ fn main() {
 #[test]
 fn private_fn_inferred_req_stops_after_transitive_loop_call() {
     let dir = temp_dir("priv_infer_loop_call");
-    let loop_call_src = dir.join("loop_call.pk");
+    let loop_call_src = dir.join("loop_call.den");
     fs::write(
         &loop_call_src,
         "\
@@ -1014,13 +1014,13 @@ fn main() {
 }
 ",
     )
-    .expect("write loop_call.pk");
+    .expect("write loop_call.den");
     let (lc_bin, _) = compile_with_sanitizers(&loop_call_src, &dir, "loop_call");
     let lc_out = Command::new(&lc_bin).output().expect("run loop_call");
     assert_eq!(lc_out.status.code(), Some(70));
     let lc_err = String::from_utf8_lossy(&lc_out.stderr);
     assert!(
-        lc_err.contains("loop_call.pk:11")
+        lc_err.contains("loop_call.den:11")
             && lc_err.contains("is out of bounds for length")
             && !lc_err.contains("requirement failed")
             && !lc_err.contains("AddressSanitizer"),
@@ -1098,7 +1098,7 @@ fn main() {
     ];
 
     for (name, code, want, forbid) in cases {
-        let src = dir.join(format!("{name}.pk"));
+        let src = dir.join(format!("{name}.den"));
         fs::write(&src, code).expect("write probe src");
         let (bin, _) = compile_with_sanitizers(&src, &dir, name);
         let out = Command::new(&bin).output().expect("run probe");
@@ -1118,7 +1118,7 @@ fn main() {
 fn private_fn_inferred_req_ordering_cached_proof_store() {
     let dir = temp_dir("priv_infer_order_cached");
     let store_dir = dir.join("proof_store");
-    let src_path = dir.join("probe2_cached.pk");
+    let src_path = dir.join("probe2_cached.den");
     fs::write(
         &src_path,
         "\
@@ -1139,13 +1139,13 @@ fn main() {
 }
 ",
     )
-    .expect("write probe2_cached.pk");
+    .expect("write probe2_cached.den");
 
-    let proto = env!("CARGO_BIN_EXE_proto");
+    let denim = env!("CARGO_BIN_EXE_denim");
     for tag in ["cold", "warm"] {
         let c_path = dir.join(format!("{tag}.c"));
-        let build = Command::new(proto)
-            .env("PROTO_PROOF_STORE_DIR", &store_dir)
+        let build = Command::new(denim)
+            .env("DENIM_PROOF_STORE_DIR", &store_dir)
             .args([
                 "build",
                 "--emit-c",
@@ -1155,7 +1155,7 @@ fn main() {
                 dir.join(format!("{tag}.plain")).to_str().unwrap(),
             ])
             .output()
-            .expect("proto build with proof store");
+            .expect("denim build with proof store");
         assert!(
             build.status.success(),
             "{tag} build failed:\n{}",
@@ -1200,12 +1200,12 @@ fn main() {
         );
     }
 
-    // Also exercise the cached `need_evidence = true` path via `proto report`.
-    let rep = Command::new(proto)
-        .env("PROTO_PROOF_STORE_DIR", &store_dir)
+    // Also exercise the cached `need_evidence = true` path via `denim report`.
+    let rep = Command::new(denim)
+        .env("DENIM_PROOF_STORE_DIR", &store_dir)
         .args(["report", src_path.to_str().unwrap()])
         .output()
-        .expect("warm proto report");
+        .expect("warm denim report");
     assert!(rep.status.success());
     let rep_text = format!(
         "{}{}",

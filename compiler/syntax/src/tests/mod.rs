@@ -1,4 +1,4 @@
-//! Shared lexer/parser test helpers and diagnostic rendering snapshots for `proto-syntax`.
+//! Shared lexer/parser test helpers and diagnostic rendering snapshots for `denim-syntax`.
 
 mod errors;
 mod expr;
@@ -24,14 +24,14 @@ pub(super) fn parse_ok(src: &str) -> SourceFile {
     assert!(
         res.errors.is_empty(),
         "unexpected parse errors for:\n{src}\n{}",
-        render_errors("test.pk", src, &res.errors)
+        render_errors("test.den", src, &res.errors)
     );
     res.file
 }
 
 pub(super) fn parse_single_error_rendered(src: &str) -> String {
     let res = parse(src);
-    let rendered = render_errors("test.pk", src, &res.errors);
+    let rendered = render_errors("test.den", src, &res.errors);
     assert_eq!(
         res.errors.len(),
         1,
@@ -66,7 +66,7 @@ pub(super) fn parse_stmts(body_src: &str) -> Vec<Stmt> {
 
 // ===========================================================================
 // Snapshot tests of full rendered error messages
-// (kept directly in `tests/mod.rs` so `module_path!()` stays `proto_syntax::tests`)
+// (kept directly in `tests/mod.rs` so `module_path!()` stays `denim_syntax::tests`)
 // ===========================================================================
 
 #[test]
@@ -90,28 +90,28 @@ fn main() {
         );
     }
 
-    let rendered = render_errors("test.pk", src, &res.errors);
+    let rendered = render_errors("test.den", src, &res.errors);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:5: `let` is not a keyword
+    test.den:2:5: `let` is not a keyword
         2 │ let x = 1
           │ ───
       fix │ x := 1
 
 
-    test.pk:3:13: leading zero in number
+    test.den:3:13: leading zero in number
         3 │ mode := 0755
           │         ────
 
       hint: C reads a leading zero as octal; write `0o755` for octal, or `755`
 
 
-    test.pk:4:11: use `:=` to declare a new variable
+    test.den:4:11: use `:=` to declare a new variable
         4 │ mut y = 2
           │       ─
       fix │ mut y := 2
 
 
-    test.pk:5:11: semicolons are not used; statements end at the end of the line
+    test.den:5:11: semicolons are not used; statements end at the end of the line
         5 │ z := 3;
           │       ─
       fix │ z := 3
@@ -127,7 +127,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:13: leading zero in number
+    test.den:2:13: leading zero in number
         2 │ mode := 0755
           │         ────
 
@@ -144,7 +144,7 @@ fn check(flags: u32) -> bool {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:12: parentheses required when combining `&` and `!=`
+    test.den:2:12: parentheses required when combining `&` and `!=`
         2 │ return flags & MASK != 0
           │        ─────────────────
 
@@ -161,7 +161,7 @@ fn size(n: int) -> int {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:12: parentheses required when combining `<<` and `+`
+    test.den:2:12: parentheses required when combining `<<` and `+`
         2 │ return 1 << n + 1
           │        ──────────
 
@@ -178,7 +178,7 @@ fn mix(a: u32, b: u32, c: u32) -> u32 {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:12: parentheses required when combining `|` and `&`
+    test.den:2:12: parentheses required when combining `|` and `&`
         2 │ return a | b & c
           │        ─────────
 
@@ -198,7 +198,7 @@ fn make() -> Point {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:4:9: struct literal fields must be separated by `,`
+    test.den:4:9: struct literal fields must be separated by `,`
         4 │ y: 2
           │ ─ expected `,` before this field
     fix 3 │ x: 1,
@@ -214,7 +214,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:3:1: unclosed `(`
+    test.den:3:1: unclosed `(`
         3 │ }
           │ expected `)` here, found `}`; opening `(` on line 2
 
@@ -231,7 +231,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:3:1: unclosed `[`
+    test.den:3:1: unclosed `[`
         3 │ }
           │ expected `]` here, found `}`; array literal opened on line 2
 
@@ -249,7 +249,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:5:1: unclosed `{`
+    test.den:5:1: unclosed `{`
         5 │ 
           │ ─ file ended before `}` was found; block opened on line 1
 
@@ -271,7 +271,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:5:5: `else` goes on the same line as `}`
+    test.den:5:5: `else` goes on the same line as `}`
         5 │ else {
           │ ────
 
@@ -290,7 +290,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:8: struct literal cannot be used directly in an `if` or `for` condition
+    test.den:2:8: struct literal cannot be used directly in an `if` or `for` condition
         2 │ if Point{x: 1} == p {
           │    ───────────
 
@@ -309,7 +309,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:9: struct literal cannot be used directly in an `if` or `for` condition
+    test.den:2:9: struct literal cannot be used directly in an `if` or `for` condition
         2 │ for Counter{} != c {
           │     ─────────
 
@@ -327,7 +327,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:5: `let` is not a keyword
+    test.den:2:5: `let` is not a keyword
         2 │ let x = 1
           │ ───
       fix │ x := 1
@@ -343,7 +343,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:5: `var` is not a keyword
+    test.den:2:5: `var` is not a keyword
         2 │ var x = 1
           │ ───
       fix │ x := 1
@@ -359,7 +359,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:5: `auto` is not a keyword
+    test.den:2:5: `auto` is not a keyword
         2 │ auto x = 1
           │ ────
       fix │ x := 1
@@ -377,7 +377,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:5: `while` is not a keyword
+    test.den:2:5: `while` is not a keyword
         2 │ while x < 10 {
           │ ─────
       fix │ for x < 10 {
@@ -393,7 +393,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:5: there is no `++` operator
+    test.den:2:5: there is no `++` operator
         2 │ i++
 
       hint: write `i += 1`
@@ -409,7 +409,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:10: there is no ternary `? :` operator
+    test.den:2:10: there is no ternary `? :` operator
         2 │ x := a ? b : c
           │      ─────────
 
@@ -426,7 +426,7 @@ fn f() int {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:1:8: missing `->` before return type
+    test.den:1:8: missing `->` before return type
         1 │ fn f() int {
           │        ───
 
@@ -443,7 +443,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:11: use `:=` to declare a new variable
+    test.den:2:11: use `:=` to declare a new variable
         2 │ mut x = 1
           │       ─
       fix │ mut x := 1
@@ -459,7 +459,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:5: `defer` is a keyword and cannot be used as a variable name
+    test.den:2:5: `defer` is a keyword and cannot be used as a variable name
         2 │ defer := 1
           │ ─────
 
@@ -478,7 +478,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:5: `match` was replaced by `switch`
+    test.den:2:5: `match` was replaced by `switch`
         2 │ match x {
           │ ─────
 
@@ -498,7 +498,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:3:5: `_` is only allowed inside a pattern; use `default:` for the catch-all
+    test.den:3:5: `_` is only allowed inside a pattern; use `default:` for the catch-all
         3 │ case _:
           │ ──────
 
@@ -515,7 +515,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:10: `if` with `{ ... }` cannot be used as a value
+    test.den:2:10: `if` with `{ ... }` cannot be used as a value
         2 │ x := if a > 0 { 1 } else { 2 }
           │      ─────────────────────────
 
@@ -532,7 +532,7 @@ fn main() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:11: semicolons are not used; statements end at the end of the line
+    test.den:2:11: semicolons are not used; statements end at the end of the line
         2 │ x := 1;
           │       ─
       fix │ x := 1
@@ -552,7 +552,7 @@ fn h() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:3:1: unclosed `(`
+    test.den:3:1: unclosed `(`
         3 │ }
           │ expected `)` here, found `}`; call opened on line 2
 
@@ -572,7 +572,7 @@ fn h() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:4:1: unclosed `{`
+    test.den:4:1: unclosed `{`
         4 │ fn h() {
           │ ── expected `}` here, found `fn`; block opened on line 1
 
@@ -593,7 +593,7 @@ fn snapshot_error_nesting_too_deep() {
     src.push_str("}\n");
     let rendered = parse_single_error_rendered(&src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:257:9: nesting is too deep (maximum 256)
+    test.den:257:9: nesting is too deep (maximum 256)
       257 │ if true {
           │         ─
 
@@ -610,7 +610,7 @@ fn f() -> Result[(), _] {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:1:18: the empty type is written `void`, not `()`
+    test.den:1:18: the empty type is written `void`, not `()`
         1 │ fn f() -> Result[(), _] {
           │                  ──
       fix │ fn f() -> Result[void, _] {
@@ -626,7 +626,7 @@ fn f() -> Result[void, string] {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:15: `Ok()` takes no value
+    test.den:2:15: `Ok()` takes no value
         2 │ return Ok(())
           │           ──
       fix │ return Ok()
@@ -642,7 +642,7 @@ fn g(r: Result[void, string]) {
 ";
     let pat_rendered = parse_single_error_rendered(pat_src);
     insta::assert_snapshot!(pat_rendered, @"
-    test.pk:3:17: `Ok()` takes no value
+    test.den:3:17: `Ok()` takes no value
         3 │ case Ok(()): return
           │         ──
       fix │ case Ok(): return
@@ -658,7 +658,7 @@ fn f() -> () {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:1:8: functions that return nothing omit `-> ()`
+    test.den:1:8: functions that return nothing omit `-> ()`
         1 │ fn f() -> () {
           │        ─────
       fix │ fn f() {
@@ -671,7 +671,7 @@ fn run(f: fn(int) -> ()) {
 ";
     let fn_ty_rendered = parse_single_error_rendered(fn_ty_src);
     insta::assert_snapshot!(fn_ty_rendered, @"
-    test.pk:1:19: functions that return nothing omit `-> ()`
+    test.den:1:19: functions that return nothing omit `-> ()`
         1 │ fn run(f: fn(int) -> ()) {
           │                   ─────
       fix │ fn run(f: fn(int)) {
@@ -687,7 +687,7 @@ fn main() {
 ";
     let rendered_val = parse_single_error_rendered(src_with_val);
     insta::assert_snapshot!(rendered_val, @"
-    test.pk:2:12: there is no `()` type; `void` cannot be stored in a variable
+    test.den:2:12: there is no `()` type; `void` cannot be stored in a variable
         2 │ let x: () = work()
           │        ──
       fix │ work()
@@ -700,7 +700,7 @@ fn main() {
 ";
     let rendered_bare = parse_single_error_rendered(src_bare);
     insta::assert_snapshot!(rendered_bare, @"
-    test.pk:2:12: there is no `()` type; `void` cannot be stored in a variable
+    test.den:2:12: there is no `()` type; `void` cannot be stored in a variable
         2 │ let x: ()
           │        ──
 
@@ -717,7 +717,7 @@ fn f() {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:12: there is no `()` value; use bare `return`
+    test.den:2:12: there is no `()` value; use bare `return`
         2 │ return ()
           │        ──
       fix │ return
@@ -733,7 +733,7 @@ fn f() -> (int, int) {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @"
-    test.pk:1:11: there are no tuples; use a struct
+    test.den:1:11: there are no tuples; use a struct
         1 │ fn f() -> (int, int) {
           │           ──────────
 
@@ -750,7 +750,7 @@ fn f() -> Option[()] {
 ";
     let rendered = parse_single_error_rendered(src);
     insta::assert_snapshot!(rendered, @r#"
-    test.pk:1:11: `Option[()]` can only say "present or not"; use `bool`
+    test.den:1:11: `Option[()]` can only say "present or not"; use `bool`
         1 │ fn f() -> Option[()] {
           │           ──────────
       fix │ fn f() -> bool {
@@ -761,7 +761,7 @@ fn f() -> Option[()] {
 fn snapshot_error_r2_typed_unit_non_call_and_call() {
     let non_call = parse_single_error_rendered("fn main() {\n    x: () = 1\n}\n");
     insta::assert_snapshot!(non_call, @"
-    test.pk:2:5: local variables do not take a type; the type comes from the value
+    test.den:2:5: local variables do not take a type; the type comes from the value
         2 │ x: () = 1
           │ this declaration form does not exist
 
@@ -770,7 +770,7 @@ fn snapshot_error_r2_typed_unit_non_call_and_call() {
 
     let let_non_call = parse_single_error_rendered("fn main() {\n    let x: () = 1\n}\n");
     insta::assert_snapshot!(let_non_call, @"
-    test.pk:2:5: `let` is not a keyword
+    test.den:2:5: `let` is not a keyword
         2 │ let x: () = 1
           │ ───
       fix │ x := 1
@@ -778,7 +778,7 @@ fn snapshot_error_r2_typed_unit_non_call_and_call() {
 
     let call = parse_single_error_rendered("fn main() {\n    x: () = f()\n}\n");
     insta::assert_snapshot!(call, @"
-    test.pk:2:8: there is no `()` type; `void` cannot be stored in a variable
+    test.den:2:8: there is no `()` type; `void` cannot be stored in a variable
         2 │ x: () = f()
           │    ──
       fix │ f()
@@ -789,7 +789,7 @@ fn snapshot_error_r2_typed_unit_non_call_and_call() {
 fn snapshot_error_r2_unit_value_in_binding() {
     let rendered = parse_single_error_rendered("fn main() {\n    x := ()\n}\n");
     insta::assert_snapshot!(rendered, @"
-    test.pk:2:10: `()` is not a value here
+    test.den:2:10: `()` is not a value here
         2 │ x := ()
           │      ──
     ");
@@ -799,7 +799,7 @@ fn snapshot_error_r2_unit_value_in_binding() {
 fn snapshot_error_r3_option_unit_with_none_or_some() {
     let none_rendered = parse_single_error_rendered("fn f() -> Option[()] { return None }\n");
     insta::assert_snapshot!(none_rendered, @r#"
-    test.pk:1:11: `Option[()]` can only say "present or not"; use `bool`
+    test.den:1:11: `Option[()]` can only say "present or not"; use `bool`
         1 │ fn f() -> Option[()] { return None }
           │           ──────────
 
@@ -809,7 +809,7 @@ fn snapshot_error_r3_option_unit_with_none_or_some() {
     let some_rendered =
         parse_single_error_rendered("fn g() -> Option[()] {\n    return Some(())\n}\n");
     insta::assert_snapshot!(some_rendered, @r#"
-    test.pk:1:11: `Option[()]` can only say "present or not"; use `bool`
+    test.den:1:11: `Option[()]` can only say "present or not"; use `bool`
         1 │ fn g() -> Option[()] {
           │           ──────────
 

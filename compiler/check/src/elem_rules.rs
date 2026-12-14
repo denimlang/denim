@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use proto_mir::{
+use denim_mir::{
     BlockId, LoanKind, MirConstInit, MirElemBoundSpec, MirElemRule, MirElemRuleSpec, MirFn,
     MirLocalId, MirModule, MirRuleBound, MirRuleCmpOp, MirStmt, MirType, Operand, ParamMode, Place,
     PlaceBase, Projection, Rvalue, Span, Terminator,
@@ -2373,7 +2373,7 @@ impl<'a> ElemRuleChecker<'a> {
         &self,
         loc: StmtLoc,
         fn_index: usize,
-        captures: &[proto_mir::MirCaptureInit],
+        captures: &[denim_mir::MirCaptureInit],
         facts: &FactMap,
         errors: &mut Vec<CheckError>,
     ) {

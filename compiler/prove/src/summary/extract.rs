@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use proto_mir::{MirConstInit, MirFn, MirLocalId, MirType, Operand, PlaceBase, Terminator};
+use denim_mir::{MirConstInit, MirFn, MirLocalId, MirType, Operand, PlaceBase, Terminator};
 
 use crate::analyze::transfer_stmt;
 use crate::check::eval_operand;

@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use proto_syntax::Span;
-use proto_syntax::ast::{ExprKind, FnDecl, Ident, Pattern, TypeExpr, TypeKind, Visibility};
+use denim_syntax::Span;
+use denim_syntax::ast::{ExprKind, FnDecl, Ident, Pattern, TypeExpr, TypeKind, Visibility};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{

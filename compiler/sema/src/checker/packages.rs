@@ -5,8 +5,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use proto_syntax::Span;
-use proto_syntax::ast::{Item, SourceFile, TestDecl, UseDecl, Visibility};
+use denim_syntax::Span;
+use denim_syntax::ast::{Item, SourceFile, TestDecl, UseDecl, Visibility};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{
@@ -48,13 +48,13 @@ pub struct PackageInput {
     pub files: Vec<SourceFile>,
 }
 
-/// Options controlling workspace-level semantic checks (`[checks]` and `proto test`).
+/// Options controlling workspace-level semantic checks (`[checks]` and `denim test`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WorkspaceOptions {
     pub oom_error: bool,
     pub is_test_build: bool,
     /// Optional `SourceMap` starting byte offsets for embedded `std.<pkg>` files so
-    /// spans in `std` map to `std/<pkg>/<pkg>.pk` instead of colliding with offset 0.
+    /// spans in `std` map to `std/<pkg>/<pkg>.den` instead of colliding with offset 0.
     pub std_offsets: Vec<(StdPkg, usize)>,
     /// Optional multi-file source overrides for `std.<pkg>` (used by `tidy` to check
     /// every target's `_windows` / `_posix` / per-architecture files as one unit).
@@ -249,7 +249,7 @@ impl<'a> Checker<'a> {
             records: use_records,
         } = self.collect_package_uses(pkg, is_test_build, all_functions);
 
-        // Pass 1: Collect top-level declarations across all `.pk` files in this flat folder.
+        // Pass 1: Collect top-level declarations across all `.den` files in this flat folder.
         let decls = self.collect_top_level_items(&pkg.files);
 
         // Pass 2a: Pre-evaluate integer constants for array sizes.
@@ -314,7 +314,7 @@ impl<'a> Checker<'a> {
         }
         all_functions.extend(checked_slots.into_iter().flatten());
 
-        // Pass 3b: Compile `test "name" { }` blocks only in `proto test` (root package).
+        // Pass 3b: Compile `test "name" { }` blocks only in `denim test` (root package).
         if is_test_build && pkg.is_root {
             self.check_pkg_test_blocks(
                 &pkg.files,
@@ -649,9 +649,9 @@ impl<'a> Checker<'a> {
             err_span: t.span,
             is_test_block: true,
         };
-        let dummy_decl = proto_syntax::ast::FnDecl {
+        let dummy_decl = denim_syntax::ast::FnDecl {
             vis: Visibility::Private,
-            name: proto_syntax::ast::Ident {
+            name: denim_syntax::ast::Ident {
                 name: fn_name.clone(),
                 span: t.name_span,
             },

@@ -1,13 +1,13 @@
-//! Compiler-backed go-to-definition for `proto check --json --definition <line>:<col>`.
+//! Compiler-backed go-to-definition for `denim check --json --definition <line>:<col>`.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use proto_sema::hir::{HirExpr, HirExprKind, HirModule};
-use proto_sema::hir_walk::{walk_block_exprs, walk_expr};
-use proto_sema::{StdPkg, StdValueIntrinsic};
-use proto_syntax::Span;
-use proto_syntax::render::byte_pos_to_line_col;
+use denim_sema::hir::{HirExpr, HirExprKind, HirModule};
+use denim_sema::hir_walk::{walk_block_exprs, walk_expr};
+use denim_sema::{StdPkg, StdValueIntrinsic};
+use denim_syntax::Span;
+use denim_syntax::render::byte_pos_to_line_col;
 
 use crate::json_out::push_json_str;
 use crate::target::{LoadedTarget, load_target, load_target_with_stdin};
@@ -54,11 +54,11 @@ fn resolve_definition(
     let oom_error = target
         .manifest
         .as_ref()
-        .is_some_and(|m| m.checks.oom == proto_pkg::OomMode::Error);
-    let checked = proto_sema::check_workspace_with_options(
+        .is_some_and(|m| m.checks.oom == denim_pkg::OomMode::Error);
+    let checked = denim_sema::check_workspace_with_options(
         target.source_map.combined(),
         &target.packages,
-        proto_sema::WorkspaceOptions {
+        denim_sema::WorkspaceOptions {
             oom_error,
             is_test_build: false,
             std_offsets: target.std_offsets.clone(),
@@ -231,15 +231,15 @@ fn to_absolute_path(path: &Path) -> Option<PathBuf> {
 }
 
 fn resolve_std_source_file(pkg: StdPkg) -> Option<String> {
-    let rel = format!("{}/{}.pk", pkg.name(), pkg.name());
+    let rel = format!("{}/{}.den", pkg.name(), pkg.name());
     if let Ok(exe) = std::env::current_exe()
         && let Some(exe_dir) = exe.parent()
     {
         let mut bases = vec![exe_dir.join("std")];
         if let Some(p1) = exe_dir.parent() {
             bases.push(p1.join("std"));
-            bases.push(p1.join("share/proto/std"));
-            bases.push(p1.join("lib/proto/std"));
+            bases.push(p1.join("share/denim/std"));
+            bases.push(p1.join("lib/denim/std"));
             if let Some(p2) = p1.parent() {
                 bases.push(p2.join("std"));
                 if let Some(p3) = p2.parent() {
@@ -254,7 +254,7 @@ fn resolve_std_source_file(pkg: StdPkg) -> Option<String> {
             }
         }
     }
-    if let Some(std_dir) = option_env!("PROTO_STD_DIR") {
+    if let Some(std_dir) = option_env!("DENIM_STD_DIR") {
         let candidate = Path::new(std_dir).join(&rel);
         if candidate.is_file() {
             return Some(candidate.to_string_lossy().into_owned());
@@ -264,10 +264,10 @@ fn resolve_std_source_file(pkg: StdPkg) -> Option<String> {
 }
 
 fn materialize_std_fallback(pkg: StdPkg, rel: &str) -> Option<String> {
-    let base = std::env::var_os("PROTO_CACHE_DIR")
+    let base = std::env::var_os("DENIM_CACHE_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("proto-cache"));
-    let commit = option_env!("PROTO_GIT_COMMIT").unwrap_or("unknown");
+        .unwrap_or_else(|| std::env::temp_dir().join("denim-cache"));
+    let commit = option_env!("DENIM_GIT_COMMIT").unwrap_or("unknown");
     let dest = base.join("std").join(commit).join(rel);
     if !dest.is_file() {
         if let Some(parent) = dest.parent() {

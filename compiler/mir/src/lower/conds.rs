@@ -8,8 +8,8 @@
 
 use std::collections::HashMap;
 
-use proto_sema::hir::{HirExpr, HirExprKind, HirFn};
-use proto_sema::{BinaryOp, Span, UnaryOp};
+use denim_sema::hir::{HirExpr, HirExprKind, HirFn};
+use denim_sema::{BinaryOp, Span, UnaryOp};
 
 use crate::ir::{
     AssertOrigin, BlockId, CheckFact, CheckKind, MirLocalId, MirPrintPart, Terminator,

@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use proto_certify::linear::{Ineq, Var};
+use denim_certify::linear::{Ineq, Var};
 
 use super::{AvailableFact, RawCombination};
 

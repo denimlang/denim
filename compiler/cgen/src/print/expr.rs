@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use proto_sema::{FloatKind, IntKind};
+use denim_sema::{FloatKind, IntKind};
 
 use crate::c_ast::{CBitOp, CCmpOp, CDivOp, CExpr, CFloatOp, CInit, CShiftOp, CType, CWrapOp};
 
@@ -237,7 +237,7 @@ fn print_int_op_expr(out: &mut String, expr: &CExpr) {
         }
         CExpr::DivRem { op, kind, lhs, rhs } => {
             if *op == CDivOp::Rem && kind.is_signed() {
-                let _ = write!(out, "proto_rt_rem_{}(", kind.name());
+                let _ = write!(out, "denim_rt_rem_{}(", kind.name());
                 print_expr(out, lhs);
                 out.push_str(", ");
                 print_expr(out, rhs);

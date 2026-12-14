@@ -1,0 +1,13 @@
+// trap: adv_c1_trap_mut_closure_invalidates_bounds.den:12
+// trap-contains: is out of bounds for length
+fn test_fn(some_fn: mut fn()) {
+    some_fn()
+}
+fn main() {
+    mut x := 0
+    test_fn(mut () => {
+        x = 9999
+    })
+    a := [100, 5, 21]
+    print("value: {a[x]}")
+}

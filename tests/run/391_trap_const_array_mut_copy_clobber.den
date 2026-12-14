@@ -1,0 +1,22 @@
+// trap: 391_trap_const_array_mut_copy_clobber.den:21
+// trap-contains: rule failed
+use std.os
+
+const U: [4]u8 = [1, 2, 3, 4]
+
+fn big() -> u8 {
+    if os.args().len > 0 { return 200 }
+    return 0
+}
+
+fn take(need: int in 0..=16) -> int {
+    return need
+}
+
+fn main() {
+    mut v := U
+    mut a := [u8(1), 2, 3, 4]
+    a[0] = big()
+    v = a
+    print("{take(int(v[0]))}")
+}

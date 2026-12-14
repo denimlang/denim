@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use proto_mir::{
+use denim_mir::{
     AssertOrigin, BasicBlock, BlockId, CheckFact, CheckKind, IndexContainer, LenContainer,
     LoanKind, MirConst, MirConstInit, MirEnum, MirEnumVariant, MirField, MirFn, MirLocal,
     MirLocalId, MirModule, MirStmt, MirStruct, MirType, Operand, PayloadKind, Place, Projection,
     Rvalue, Span, Terminator,
 };
-use proto_sema::{BinaryOp, ConstId, EnumId, FnId, IntKind, ParamMode, StructId, UnaryOp};
+use denim_sema::{BinaryOp, ConstId, EnumId, FnId, IntKind, ParamMode, StructId, UnaryOp};
 
 use super::facts::{Affine, FactBank, Ineq};
 use super::goals::{CheckCert, verify_check_cert};
@@ -21,7 +21,7 @@ use super::vars::{BaseVar, PlacePath, Var, VarLeaf};
 
 fn empty_mir() -> MirModule {
     MirModule {
-        file_name: "test.pk".to_string(),
+        file_name: "test.den".to_string(),
         source: String::new(),
         source_files: Vec::new(),
         structs: Vec::new(),
@@ -68,7 +68,7 @@ fn empty_fn(locals: Vec<MirLocal>, param_count: usize) -> MirFn {
         has_declared_return_rule: false,
         return_elem_rule: None,
         is_std: false,
-        int_width: proto_sema::IntWidth::Portable32Or64,
+        int_width: denim_sema::IntWidth::Portable32Or64,
         is_test: false,
         locals,
         blocks: vec![block(0, Vec::new(), Terminator::Return(None))],
@@ -2151,8 +2151,8 @@ fn row_27b_slice_elem_write_keeps_len() {
     bank.add_eq(Ineq::var_le(deref_len.clone(), 32));
 
     for base in [
-        proto_mir::PlaceBase::Local(MirLocalId(0)),
-        proto_mir::PlaceBase::Deref(MirLocalId(1)),
+        denim_mir::PlaceBase::Local(MirLocalId(0)),
+        denim_mir::PlaceBase::Deref(MirLocalId(1)),
     ] {
         let elem_place = Place {
             base,

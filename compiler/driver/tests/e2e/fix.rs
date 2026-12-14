@@ -1,24 +1,24 @@
-//! `proto fix`: which fixes are applied, and which never are.
+//! `denim fix`: which fixes are applied, and which never are.
 
 use crate::common::{self, clang_available, temp_dir};
 use std::fs;
 
 #[test]
-fn m4a_proto_fix_deletes_unused_import_line() {
+fn m4a_denim_fix_deletes_unused_import_line() {
     let dir = temp_dir("m4a-fix-use");
 
-    let path = dir.join("unused_use.pk");
+    let path = dir.join("unused_use.den");
     fs::write(&path, "use std.fs\nfn main() {\n    print(\"ok\")\n}\n")
-        .expect("write unused_use.pk");
+        .expect("write unused_use.den");
 
-    let fix_out = crate::common::proto_cmd()
+    let fix_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["fix", "unused_use.pk"])
+        .args(["fix", "unused_use.den"])
         .output()
-        .expect("proto fix");
+        .expect("denim fix");
     assert!(
         fix_out.status.success(),
-        "proto fix failed: {}",
+        "denim fix failed: {}",
         String::from_utf8_lossy(&fix_out.stderr)
     );
     let fixed = fs::read_to_string(&path).expect("read fixed file");
@@ -26,16 +26,16 @@ fn m4a_proto_fix_deletes_unused_import_line() {
 }
 
 #[test]
-fn proto_fix_applies_only_safe_single_fixes_and_preserves_run_output() {
+fn denim_fix_applies_only_safe_single_fixes_and_preserves_run_output() {
     if !clang_available() {
-        eprintln!("skipping `proto fix` e2e test: clang not found");
+        eprintln!("skipping `denim fix` e2e test: clang not found");
         return;
     }
 
     let dir = temp_dir("driver-fix");
 
     // 1. Safe fixes: missing commas between values + unused local turned into `_`.
-    let path = dir.join("fix_me.pk");
+    let path = dir.join("fix_me.den");
     let broken = "\
 struct Pair {
     a: int
@@ -63,51 +63,51 @@ fn main() {
     print(\"{total}\")
 }
 ";
-    fs::write(&path, broken).expect("write fix_me.pk");
+    fs::write(&path, broken).expect("write fix_me.den");
 
-    let fix_out = crate::common::proto_cmd()
+    let fix_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["fix", "fix_me.pk"])
+        .args(["fix", "fix_me.den"])
         .output()
-        .expect("invoke proto fix");
+        .expect("invoke denim fix");
     assert!(
         fix_out.status.success(),
-        "proto fix failed: {}",
+        "denim fix failed: {}",
         String::from_utf8_lossy(&fix_out.stderr)
     );
     let stdout = String::from_utf8_lossy(&fix_out.stdout);
-    assert!(stdout.contains("fix_me.pk:13: added \",\""), "{stdout}");
-    assert!(stdout.contains("fix_me.pk:17: added \",\""), "{stdout}");
-    assert!(stdout.contains("fix_me.pk:21: added \",\""), "{stdout}");
+    assert!(stdout.contains("fix_me.den:13: added \",\""), "{stdout}");
+    assert!(stdout.contains("fix_me.den:17: added \",\""), "{stdout}");
+    assert!(stdout.contains("fix_me.den:21: added \",\""), "{stdout}");
     assert!(
-        stdout.contains("fix_me.pk:11: renamed `unused` to `_`"),
+        stdout.contains("fix_me.den:11: renamed `unused` to `_`"),
         "{stdout}"
     );
 
     // Running the fixed program produces the exact expected output.
-    let run_out = crate::common::proto_cmd()
+    let run_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["run", "fix_me.pk"])
+        .args(["run", "fix_me.den"])
         .output()
-        .expect("invoke proto run on fixed file");
+        .expect("invoke denim run on fixed file");
     assert!(
         run_out.status.success(),
-        "proto run after fix failed:\n{}",
+        "denim run after fix failed:\n{}",
         String::from_utf8_lossy(&run_out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run_out.stdout), "30\n");
 
-    // Running `proto fix` again makes no further changes.
-    let second = crate::common::proto_cmd()
+    // Running `denim fix` again makes no further changes.
+    let second = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["fix", "fix_me.pk"])
+        .args(["fix", "fix_me.den"])
         .output()
-        .expect("invoke proto fix second time");
+        .expect("invoke denim fix second time");
     assert!(second.status.success());
     assert_eq!(String::from_utf8_lossy(&second.stdout), "");
 
     // 2. Multi-option error (missing enum field) MUST NOT be auto-fixed.
-    let multi_path = dir.join("multi_opt.pk");
+    let multi_path = dir.join("multi_opt.den");
     let multi_src = "\
 enum Mode {
     Fast
@@ -121,25 +121,25 @@ fn main() {
     _ := s
 }
 ";
-    fs::write(&multi_path, multi_src).expect("write multi_opt.pk");
-    let multi_out = crate::common::proto_cmd()
+    fs::write(&multi_path, multi_src).expect("write multi_opt.den");
+    let multi_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["fix", "multi_opt.pk"])
+        .args(["fix", "multi_opt.den"])
         .output()
-        .expect("invoke proto fix on multi-option error");
+        .expect("invoke denim fix on multi-option error");
     assert!(multi_out.status.success());
     assert_eq!(String::from_utf8_lossy(&multi_out.stdout), "");
     assert_eq!(
-        fs::read_to_string(&multi_path).expect("read multi_opt.pk"),
+        fs::read_to_string(&multi_path).expect("read multi_opt.den"),
         multi_src
     );
 }
 
 #[test]
-fn proto_fix_adds_missing_mut_to_mutating_closure() {
+fn denim_fix_adds_missing_mut_to_mutating_closure() {
     let dir = temp_dir("driver-fix-mut-closure");
 
-    let path = dir.join("fix_mut.pk");
+    let path = dir.join("fix_mut.den");
     let src = "\
 fn run(f: mut fn()) {
     f()
@@ -153,40 +153,40 @@ fn main() {
     print(\"{x}\")
 }
 ";
-    fs::write(&path, src).expect("write fix_mut.pk");
+    fs::write(&path, src).expect("write fix_mut.den");
 
-    let fix_out = crate::common::proto_cmd()
+    let fix_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["fix", "fix_mut.pk"])
+        .args(["fix", "fix_mut.den"])
         .output()
-        .expect("invoke proto fix fix_mut.pk");
+        .expect("invoke denim fix fix_mut.den");
     assert!(
         fix_out.status.success(),
-        "proto fix failed: {}",
+        "denim fix failed: {}",
         String::from_utf8_lossy(&fix_out.stderr)
     );
-    let fixed = fs::read_to_string(&path).expect("read fixed fix_mut.pk");
+    let fixed = fs::read_to_string(&path).expect("read fixed fix_mut.den");
     assert!(
         fixed.contains("run(mut () => {"),
-        "expected proto fix to insert `mut ` before closure:\n{fixed}"
+        "expected denim fix to insert `mut ` before closure:\n{fixed}"
     );
 
-    let check_out = crate::common::proto_cmd()
+    let check_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "fix_mut.pk"])
+        .args(["check", "fix_mut.den"])
         .output()
-        .expect("invoke proto check fix_mut.pk");
+        .expect("invoke denim check fix_mut.den");
     assert!(
         check_out.status.success(),
-        "fixed file failed proto check: {}",
+        "fixed file failed denim check: {}",
         String::from_utf8_lossy(&check_out.stderr)
     );
 }
 
 #[test]
-fn r12_proto_fix_applies_unused_local_hint_fixes() {
+fn r12_denim_fix_applies_unused_local_hint_fixes() {
     let dir = common::temp_dir("r12-fix-unused");
-    let path = dir.join("unused_fix.pk");
+    let path = dir.join("unused_fix.den");
     fs::write(
         &path,
         "\
@@ -196,41 +196,41 @@ fn main() {
 }
 ",
     )
-    .expect("write unused_fix.pk");
+    .expect("write unused_fix.den");
 
-    let fix_out = common::proto_cmd()
+    let fix_out = common::denim_cmd()
         .current_dir(&dir)
-        .args(["fix", "unused_fix.pk"])
+        .args(["fix", "unused_fix.den"])
         .output()
-        .expect("proto fix unused_fix.pk");
+        .expect("denim fix unused_fix.den");
     assert!(
         fix_out.status.success(),
-        "proto fix failed: {}",
+        "denim fix failed: {}",
         String::from_utf8_lossy(&fix_out.stderr)
     );
-    let fixed = fs::read_to_string(&path).expect("read fixed unused_fix.pk");
+    let fixed = fs::read_to_string(&path).expect("read fixed unused_fix.den");
     assert!(
         fixed.contains("_ := 42"),
-        "expected proto fix to rewrite `x := 42` to `_ := 42`:\n{fixed}"
+        "expected denim fix to rewrite `x := 42` to `_ := 42`:\n{fixed}"
     );
 
-    let check_out = common::proto_cmd()
+    let check_out = common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "unused_fix.pk"])
+        .args(["check", "unused_fix.den"])
         .output()
-        .expect("proto check unused_fix.pk");
+        .expect("denim check unused_fix.den");
     assert!(check_out.status.success());
     assert!(
         String::from_utf8_lossy(&check_out.stderr).is_empty(),
-        "expected no remaining hints after proto fix, got:\n{}",
+        "expected no remaining hints after denim fix, got:\n{}",
         String::from_utf8_lossy(&check_out.stderr)
     );
 }
 
 #[test]
-fn cursor_index_proto_fix_adds_list() {
+fn cursor_index_denim_fix_adds_list() {
     let dir = common::temp_dir("cursor_index_fix");
-    let path = dir.join("cursor_fix.pk");
+    let path = dir.join("cursor_fix.den");
     fs::write(
         &path,
         "\
@@ -240,41 +240,41 @@ fn main() {
 }
 ",
     )
-    .expect("write cursor_fix.pk");
+    .expect("write cursor_fix.den");
 
-    let fix_out = common::proto_cmd()
+    let fix_out = common::denim_cmd()
         .current_dir(&dir)
-        .args(["fix", "cursor_fix.pk"])
+        .args(["fix", "cursor_fix.den"])
         .output()
-        .expect("proto fix cursor_fix.pk");
+        .expect("denim fix cursor_fix.den");
     assert!(
         fix_out.status.success(),
-        "proto fix failed: {}",
+        "denim fix failed: {}",
         String::from_utf8_lossy(&fix_out.stderr)
     );
-    let fixed = fs::read_to_string(&path).expect("read fixed cursor_fix.pk");
+    let fixed = fs::read_to_string(&path).expect("read fixed cursor_fix.den");
     assert!(
         fixed.contains("parts.list()[0]"),
-        "expected proto fix to rewrite `parts[0]` to `parts.list()[0]`:\n{fixed}"
+        "expected denim fix to rewrite `parts[0]` to `parts.list()[0]`:\n{fixed}"
     );
 
-    let run_out = common::proto_cmd()
+    let run_out = common::denim_cmd()
         .current_dir(&dir)
-        .args(["run", "cursor_fix.pk"])
+        .args(["run", "cursor_fix.den"])
         .output()
-        .expect("proto run fixed cursor_fix.pk");
+        .expect("denim run fixed cursor_fix.den");
     assert!(
         run_out.status.success(),
-        "proto run failed:\n{}",
+        "denim run failed:\n{}",
         String::from_utf8_lossy(&run_out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "alpha");
 }
 
 #[test]
-fn m5e_24_proto_fix_adds_and_removes_mut_dedups_repeated_writes_and_runs_under_san() {
+fn m5e_24_denim_fix_adds_and_removes_mut_dedups_repeated_writes_and_runs_under_san() {
     let dir = common::temp_dir("m5e-24-fix-mut");
-    let path = dir.join("mut_fix.pk");
+    let path = dir.join("mut_fix.den");
     fs::write(
         &path,
         "\
@@ -297,19 +297,19 @@ fn main() {
 }
 ",
     )
-    .expect("write mut_fix.pk");
+    .expect("write mut_fix.den");
 
-    let fix_out = common::proto_cmd()
+    let fix_out = common::denim_cmd()
         .current_dir(&dir)
-        .args(["fix", "mut_fix.pk"])
+        .args(["fix", "mut_fix.den"])
         .output()
-        .expect("proto fix mut_fix.pk");
+        .expect("denim fix mut_fix.den");
     assert!(
         fix_out.status.success(),
-        "proto fix failed:\n{}",
+        "denim fix failed:\n{}",
         String::from_utf8_lossy(&fix_out.stderr)
     );
-    let fixed = fs::read_to_string(&path).expect("read fixed mut_fix.pk");
+    let fixed = fs::read_to_string(&path).expect("read fixed mut_fix.den");
     assert!(
         fixed.contains("    mut n := 1\n")
             && !fixed.contains("mut mut")
@@ -319,33 +319,33 @@ fn main() {
         "unexpected fixed source:\n{fixed}"
     );
 
-    // Idempotent: a second `proto fix` produces no edits.
-    let second = common::proto_cmd()
+    // Idempotent: a second `denim fix` produces no edits.
+    let second = common::denim_cmd()
         .current_dir(&dir)
-        .args(["fix", "mut_fix.pk"])
+        .args(["fix", "mut_fix.den"])
         .output()
-        .expect("second proto fix");
+        .expect("second denim fix");
     assert!(second.status.success());
     assert_eq!(String::from_utf8_lossy(&second.stdout), "");
 
     if clang_available() {
         let c_path = dir.join("mut_fix.c");
         let bin_path = dir.join("mut_fix");
-        let build = common::proto_cmd()
+        let build = common::denim_cmd()
             .current_dir(&dir)
             .args([
                 "build",
-                "mut_fix.pk",
+                "mut_fix.den",
                 "--emit-c",
                 c_path.to_str().unwrap(),
                 "-o",
                 bin_path.to_str().unwrap(),
             ])
             .output()
-            .expect("proto build mut_fix.pk");
+            .expect("denim build mut_fix.den");
         assert!(
             build.status.success(),
-            "proto build failed:\n{}",
+            "denim build failed:\n{}",
             String::from_utf8_lossy(&build.stderr)
         );
         let san_bin = dir.join("mut_fix_san");
@@ -379,19 +379,19 @@ fn main() {
 }
 
 #[test]
-fn m5e_24_proto_fix_never_applies_requirements_own_moves_or_param_mut() {
+fn m5e_24_denim_fix_never_applies_requirements_own_moves_or_param_mut() {
     let dir = common::temp_dir("m5e-24-fix-unsafe");
     let cases = [
         (
-            "pub_req.pk",
+            "pub_req.den",
             "pub fn head(xs: []int) -> int { return xs[0] }\nfn main() { print(\"{head([1])}\") }\n",
         ),
         (
-            "own_move.pk",
+            "own_move.den",
             "fn consume(own xs: [..]int) { print(\"{xs.len}\") }\nfn main() {\n    xs := list(1)\n    consume(xs)\n}\n",
         ),
         (
-            "param_mut.pk",
+            "param_mut.den",
             "fn inc(x: int) -> int {\n    x = x + 1\n    return x\n}\nfn main() { print(\"{inc(1)}\") }\n",
         ),
     ];
@@ -399,27 +399,27 @@ fn m5e_24_proto_fix_never_applies_requirements_own_moves_or_param_mut() {
     for (name, src) in cases {
         let path = dir.join(name);
         fs::write(&path, src).expect("write case");
-        let out = common::proto_cmd()
+        let out = common::denim_cmd()
             .current_dir(&dir)
             .args(["fix", name])
             .output()
-            .expect("proto fix");
+            .expect("denim fix");
         assert!(out.status.success());
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),
             "",
-            "`proto fix` must not report edits for `{name}`"
+            "`denim fix` must not report edits for `{name}`"
         );
         assert_eq!(
             fs::read_to_string(&path).expect("read case"),
             src,
-            "`proto fix` must never modify `{name}`"
+            "`denim fix` must never modify `{name}`"
         );
     }
 }
 
 #[test]
-fn proto_fix_removes_semicolons_in_file_and_package_and_sorts_lines() {
+fn denim_fix_removes_semicolons_in_file_and_package_and_sorts_lines() {
     let dir = common::temp_dir("m7-fix-semis-order");
     let pkg = dir.join("app");
     let src_dir = pkg.join("src");
@@ -429,7 +429,7 @@ fn proto_fix_removes_semicolons_in_file_and_package_and_sorts_lines() {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
     )
     .expect("toml");
-    let main_pk = src_dir.join("main.pk");
+    let main_pk = src_dir.join("main.den");
     fs::write(
         &main_pk,
         "\
@@ -441,20 +441,20 @@ fn main() {
 }
 ",
     )
-    .expect("write main.pk");
+    .expect("write main.den");
 
-    let out = common::proto_cmd()
+    let out = common::denim_cmd()
         .current_dir(&pkg)
         .args(["fix"])
         .output()
-        .expect("proto fix pkg");
+        .expect("denim fix pkg");
     assert!(
         out.status.success(),
-        "proto fix failed:\n{}",
+        "denim fix failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let fixed = fs::read_to_string(&main_pk).expect("read main.pk");
+    let fixed = fs::read_to_string(&main_pk).expect("read main.den");
     assert!(!fixed.contains(';'), "semicolons not removed:\n{fixed}");
     assert!(fixed.contains("_ := 1"), "unused var not fixed:\n{fixed}");
     // Fixes must be listed in ascending line order (2, 3, 4).
@@ -469,9 +469,9 @@ fn main() {
 }
 
 #[test]
-fn with_cap_old_syntax_gives_one_error_and_proto_fix_applies() {
+fn with_cap_old_syntax_gives_one_error_and_denim_fix_applies() {
     let dir = common::temp_dir("with_cap_fix");
-    let path = dir.join("old_with.pk");
+    let path = dir.join("old_with.den");
     fs::write(
         &path,
         "\
@@ -493,14 +493,14 @@ fn main() -> Result[void, fs.Error] {
 }
 ",
     )
-    .expect("write old_with.pk");
+    .expect("write old_with.den");
 
     // Each old form emits exactly one error with a fix line (total 2 errors).
-    let chk = common::proto_cmd()
+    let chk = common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "old_with.pk"])
+        .args(["check", "old_with.den"])
         .output()
-        .expect("proto check old_with.pk");
+        .expect("denim check old_with.den");
     assert!(!chk.status.success());
     let chk_err = String::from_utf8_lossy(&chk.stderr);
     assert!(
@@ -518,38 +518,38 @@ fn main() -> Result[void, fs.Error] {
         "expected exactly 1 error per old form (2 total), got:\n{chk_err}"
     );
 
-    let fix_out = common::proto_cmd()
+    let fix_out = common::denim_cmd()
         .current_dir(&dir)
-        .args(["fix", "old_with.pk"])
+        .args(["fix", "old_with.den"])
         .output()
-        .expect("proto fix old_with.pk");
+        .expect("denim fix old_with.den");
     assert!(
         fix_out.status.success(),
-        "proto fix failed:\n{}",
+        "denim fix failed:\n{}",
         String::from_utf8_lossy(&fix_out.stderr)
     );
-    let fixed = fs::read_to_string(&path).expect("read fixed old_with.pk");
+    let fixed = fs::read_to_string(&path).expect("read fixed old_with.den");
     assert!(
         fixed.contains("with Fs = disk.fs() {") && fixed.contains("with Alloc = mem.none {"),
         "unexpected fixed source:\n{fixed}"
     );
 
     if common::clang_available() {
-        let run_out = common::proto_cmd()
+        let run_out = common::denim_cmd()
             .current_dir(&dir)
-            .args(["run", "old_with.pk"])
+            .args(["run", "old_with.den"])
             .output()
-            .expect("proto run fixed old_with.pk");
+            .expect("denim run fixed old_with.den");
         assert!(
             run_out.status.success(),
-            "proto run failed:\n{}",
+            "denim run failed:\n{}",
             String::from_utf8_lossy(&run_out.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&run_out.stdout), "hi\n");
     }
 
     // `Fs(x)` outside `with` says `Fs` is a capability kind, never "define `fn Fs`".
-    let bad = dir.join("cap_call.pk");
+    let bad = dir.join("cap_call.den");
     fs::write(
         &bad,
         "\
@@ -561,12 +561,12 @@ fn main() {
 }
 ",
     )
-    .expect("write cap_call.pk");
-    let bad_chk = common::proto_cmd()
+    .expect("write cap_call.den");
+    let bad_chk = common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "cap_call.pk"])
+        .args(["check", "cap_call.den"])
         .output()
-        .expect("proto check cap_call.pk");
+        .expect("denim check cap_call.den");
     assert!(!bad_chk.status.success());
     let bad_err = String::from_utf8_lossy(&bad_chk.stderr);
     assert!(
@@ -576,9 +576,9 @@ fn main() {
 }
 
 #[test]
-fn string_read_proto_fix_adds_own_moves() {
+fn string_read_denim_fix_adds_own_moves() {
     let dir = common::temp_dir("string-read-fix-own");
-    let path = dir.join("str_own.pk");
+    let path = dir.join("str_own.den");
     fs::write(
         &path,
         "\
@@ -600,32 +600,32 @@ fn main() {
 }
 ",
     )
-    .expect("write str_own.pk");
+    .expect("write str_own.den");
 
-    let fix_out = common::proto_cmd()
+    let fix_out = common::denim_cmd()
         .current_dir(&dir)
-        .args(["fix", "str_own.pk"])
+        .args(["fix", "str_own.den"])
         .output()
-        .expect("proto fix str_own.pk");
+        .expect("denim fix str_own.den");
     assert!(
         fix_out.status.success(),
-        "proto fix failed:\n{}",
+        "denim fix failed:\n{}",
         String::from_utf8_lossy(&fix_out.stderr)
     );
-    let fixed = fs::read_to_string(&path).expect("read fixed str_own.pk");
+    let fixed = fs::read_to_string(&path).expect("read fixed str_own.den");
     assert!(
         fixed.contains("Item{name: own s}") && fixed.contains("xs.push(own a)"),
-        "expected proto fix to add `own` to string moves:\n{fixed}"
+        "expected denim fix to add `own` to string moves:\n{fixed}"
     );
 
-    let run_out = common::proto_cmd()
+    let run_out = common::denim_cmd()
         .current_dir(&dir)
-        .args(["run", "str_own.pk"])
+        .args(["run", "str_own.den"])
         .output()
-        .expect("proto run str_own.pk");
+        .expect("denim run str_own.den");
     assert!(
         run_out.status.success(),
-        "proto run failed:\n{}",
+        "denim run failed:\n{}",
         String::from_utf8_lossy(&run_out.stderr)
     );
     assert_eq!(

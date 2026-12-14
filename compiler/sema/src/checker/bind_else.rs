@@ -1,8 +1,8 @@
 //! Binding `else`: `x := T(v) else { ... }` or `x := T(v) else value` binds when the rules
 //! of `T` (or of a struct literal) hold and takes the `else` part otherwise.
 
-use proto_syntax::Span;
-use proto_syntax::ast::{Expr, OrFallback};
+use denim_syntax::Span;
+use denim_syntax::ast::{Expr, OrFallback};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirOrFallback};

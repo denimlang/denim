@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use proto_sema::{FloatKind, IntKind};
+use denim_sema::{FloatKind, IntKind};
 
 /// A complete C11 translation unit ready to be printed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,7 +294,7 @@ pub enum CStmt {
         file: String,
         line: u32,
     },
-    /// Guarded `#ifdef PROTO_CHECK_LEAKS` leak check emitted at normal exit of `main`.
+    /// Guarded `#ifdef DENIM_CHECK_LEAKS` leak check emitted at normal exit of `main`.
     LeakCheckExit,
 }
 
@@ -559,7 +559,7 @@ pub enum CExpr {
     CastToCInt(Box<CExpr>),
     /// Casts a non-negative `intptr_t` length to `size_t` for `memcmp` / allocation sizes.
     CastToSize(Box<CExpr>),
-    /// Computes slice view `(proto_rt_view_T){ .data = ptr ? ptr + start : &empty, .len = hi - start }`
+    /// Computes slice view `(denim_rt_view_T){ .data = ptr ? ptr + start : &empty, .len = hi - start }`
     /// (preceded by `CStmt::Check(SliceBounds)` in MIR).
     SliceConstruct {
         view_ty: CType,

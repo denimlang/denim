@@ -1,0 +1,11 @@
+// trap: 64_trap_rem_zero.den:5
+// trap-contains: remainder by zero
+fn modulo(a: int, b: int) -> int {
+    print("")
+    return a % b
+}
+
+fn main() {
+    res := modulo(42, 0)
+    print("{res}")
+}

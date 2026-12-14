@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use proto_mir::{
+use denim_mir::{
     BlockId, CheckFact, CheckKind, IndexContainer, LoanKind, MirFn, MirLocalId, MirModule, MirStmt,
     MirType, Operand, ParamMode, Place, PlaceBase, Projection, Rvalue, Span,
 };
@@ -803,7 +803,7 @@ fn rvalue_borrowed_places(
             collect_place_existing_borrows(mir, place, borrows, &mut out);
         }
         Rvalue::StdIntrinsic {
-            kind: proto_mir::StdIntrinsic::BytesToStr,
+            kind: denim_mir::StdIntrinsic::BytesToStr,
             args,
             ..
         } => {

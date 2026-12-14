@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use proto_syntax::Span;
-use proto_syntax::ast::FnDecl;
+use denim_syntax::Span;
+use denim_syntax::ast::FnDecl;
 
 use crate::diagnostic::SemaError;
 use crate::hir::{
@@ -266,7 +266,7 @@ impl<'a> Checker<'a> {
                     ty: p.ty.clone(),
                     rule: p.rule.clone(),
                     elem_rule,
-                    enters_type_param: p.mode == proto_syntax::ast::ParamMode::Own
+                    enters_type_param: p.mode == denim_syntax::ast::ParamMode::Own
                         && p.ty.contains_type_param(),
                     span: p.span,
                 });

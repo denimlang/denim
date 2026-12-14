@@ -1,10 +1,10 @@
 //! Lowering of MIR `Rvalue` expressions into C11 `CExpr` trees.
 
-use proto_mir::{
+use denim_mir::{
     BinaryOp, IndexContainer, LenContainer, MirFn, MirType, Operand, PayloadKind, Place, Rvalue,
     UnaryOp,
 };
-use proto_sema::IntKind;
+use denim_sema::IntKind;
 
 use crate::c_ast::{
     CBitOp, CCmpOp, CDivOp, CExpr, CFloatOp, CInit, CShiftOp, CType, CWrapOp, RuntimeHelper,
@@ -127,7 +127,7 @@ impl Emitter<'_> {
     ) -> CExpr {
         self.helpers.insert(RuntimeHelper::ConvertFits { from, to });
         CExpr::Call {
-            callee: format!("proto_rt_int_fits_{}_{}", from.name(), to.name()),
+            callee: format!("denim_rt_int_fits_{}_{}", from.name(), to.name()),
             args: vec![self.emit_operand(f, operand)],
         }
     }
@@ -219,7 +219,7 @@ impl Emitter<'_> {
         let rhs_c = self.emit_operand(f, rhs);
         let is_const_c = match &lhs_c {
             CExpr::IntLit(..) | CExpr::BoolLit(_) => true,
-            CExpr::Ident(name) => name.starts_with("proto_c_"),
+            CExpr::Ident(name) => name.starts_with("denim_c_"),
             _ => false,
         };
         if lhs_c == rhs_c && is_const_c && matches!(operand_ty, MirType::Int(_) | MirType::Bool) {
@@ -397,7 +397,7 @@ impl Emitter<'_> {
                         (
                             "alloc".to_string(),
                             CInit::Expr(CExpr::Call {
-                                callee: "proto_rt_cur_alloc".to_string(),
+                                callee: "denim_rt_cur_alloc".to_string(),
                                 args: Vec::new(),
                             }),
                         ),
@@ -693,7 +693,7 @@ impl Emitter<'_> {
                 let heap_alloc = CExpr::Cast {
                     ty: CType::VoidPtr,
                     expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(
-                        "proto_rt_heap_hdr".to_string(),
+                        "denim_rt_heap_hdr".to_string(),
                     )))),
                 };
                 CExpr::Call {
@@ -717,7 +717,7 @@ impl Emitter<'_> {
                 let heap_alloc = CExpr::Cast {
                     ty: CType::VoidPtr,
                     expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(
-                        "proto_rt_heap_hdr".to_string(),
+                        "denim_rt_heap_hdr".to_string(),
                     )))),
                 };
                 CExpr::Call {
@@ -1112,7 +1112,7 @@ impl Emitter<'_> {
     fn emit_enum_lit_rvalue(
         &mut self,
         f: &MirFn,
-        enum_id: proto_mir::EnumId,
+        enum_id: denim_mir::EnumId,
         variant_idx: usize,
         args: &[Operand],
         dest_ty: &MirType,

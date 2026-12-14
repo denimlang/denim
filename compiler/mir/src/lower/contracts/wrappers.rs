@@ -1,7 +1,7 @@
 //! Function-value requirement wrappers (opaque boundaries check requirements at runtime).
 
-use proto_sema::hir::{HirBlock, HirFn, HirStmtKind};
-use proto_sema::{FnId, ParamMode, Visibility};
+use denim_sema::hir::{HirBlock, HirFn, HirStmtKind};
+use denim_sema::{FnId, ParamMode, Visibility};
 
 use crate::ir::{MirFn, MirStmt, MirType, Operand, Place, Terminator};
 

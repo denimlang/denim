@@ -1,7 +1,0 @@
----
-source: compiler/check/src/tests.rs
-expression: rendered
----
-test.pk:3:5: cannot return a view borrowing local `a`
-    3 │ return a[0..2]
-      │ local buffer declared on line 2

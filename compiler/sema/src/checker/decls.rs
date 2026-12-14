@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use proto_syntax::Span;
-use proto_syntax::ast::{
+use denim_syntax::Span;
+use denim_syntax::ast::{
     ConceptDecl, ConstDecl, EnumDecl, Expr, ExprKind, FnDecl, GlobalDecl, ImplBlock, Item,
     SourceFile, StructDecl, TypeDecl,
 };
@@ -664,7 +664,7 @@ impl<'a> Checker<'a> {
 
     fn report_impl_on_alias(
         &mut self,
-        target: &proto_syntax::ast::Ident,
+        target: &denim_syntax::ast::Ident,
         td: &super::context::TypeDefInfo,
     ) {
         let local_target = match td.base_ty.peel_alias() {

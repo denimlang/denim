@@ -1,8 +1,8 @@
 //! Types from first use for locals set from bare literals, `None`, or `list()`,
 //! plus redundant-type hints for `[..]T{}` and literal conversions (`spec/statements.md`).
 
-use proto_syntax::Span;
-use proto_syntax::ast::{Expr, ExprKind, TypeKind};
+use denim_syntax::Span;
+use denim_syntax::ast::{Expr, ExprKind, TypeKind};
 
 use crate::diagnostic::SemaError;
 use crate::types::{FloatKind, IntKind, LocalId, Type};

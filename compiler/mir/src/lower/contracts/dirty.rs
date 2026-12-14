@@ -5,9 +5,9 @@
 
 use std::collections::HashMap;
 
-use proto_sema::hir::{HirBlock, HirExpr, HirExprKind, HirField, HirFn, HirMethod, HirStmtKind};
-use proto_sema::hir_walk::{HirNode, walk_block_nodes, walk_expr_nodes};
-use proto_sema::{Span, StructId, Type};
+use denim_sema::hir::{HirBlock, HirExpr, HirExprKind, HirField, HirFn, HirMethod, HirStmtKind};
+use denim_sema::hir_walk::{HirNode, walk_block_nodes, walk_expr_nodes};
+use denim_sema::{Span, StructId, Type};
 
 use crate::ir::{MirLocalId, MirType, Operand, Place, PlaceBase, Projection};
 
@@ -679,7 +679,7 @@ impl FnBuilder<'_, '_> {
         // its fields directly without crossing a function boundary. A whole-struct
         // `mut` call argument or `mut self` method receiver is checked at callee exit,
         // so it returns whole and only enclosing ancestor structs (above) can be dirty.
-        // C-interop: extern/C callees skip proto's exit checks, so when
+        // C-interop: extern/C callees skip denim's exit checks, so when
         // C calls are implemented (M8), whole-struct `mut` arguments to extern/C callees
         // must pass `mark_target_self = true` (stay dirty) and be re-checked on return.
         if mark_target_self

@@ -1,0 +1,28 @@
+// trap: 171_m5b_f7_trap_loop_if_cond_mut_arg.den:22
+// trap-contains: rule failed: n in 0..=3
+use std.os
+pub struct Win {
+    pub n: int in 0..=3
+}
+fn peek(w: Win, xs: [4]int) -> int {
+    return xs[w.n]
+}
+fn big() -> int {
+    return os.args().len * 1000
+}
+fn setn(mut a: int) -> int {
+    a = big()
+    return 0
+}
+fn main() {
+    mut w := Win{n: 1}
+    xs := [1, 2, 3, 4]
+    mut s := 0
+    for _ in 0..2 {
+        s += peek(w, xs)
+        if setn(mut w.n) > 5 {
+            s += 1
+        }
+    }
+    print("{s}")
+}

@@ -7,11 +7,11 @@ pub(super) mod forall;
 pub(super) mod structs;
 mod wrappers;
 
-use proto_sema::hir::{
+use denim_sema::hir::{
     HirCallArg, HirExpr, HirExprKind, HirField, HirFn, HirReturnRule, HirRule, HirRuleKind,
     HirStmt, HirStmtKind,
 };
-use proto_sema::{BinaryOp, FnId, IntKind, Span, Type, TypeOwner};
+use denim_sema::{BinaryOp, FnId, IntKind, Span, Type, TypeOwner};
 
 use crate::ir::{
     AssertOrigin, CheckFact, CheckKind, LenContainer, MirLocalId, MirPrintPart, MirType, Operand,
@@ -25,7 +25,7 @@ pub(super) type RuleMsgValue = (String, Operand, MirType);
 
 impl FnBuilder<'_, '_> {
     /// Evaluates a `HirRule` against `val_op` (of type `val_ty`) into a `bool` operand.
-    /// Uses short-circuit `Branch` for `Range` so both `proto-prove` and `proto-cgen` handle it cleanly.
+    /// Uses short-circuit `Branch` for `Range` so both `denim-prove` and `denim-cgen` handle it cleanly.
     pub(super) fn eval_rule_cond(
         &mut self,
         val_op: Operand,
@@ -171,7 +171,7 @@ impl FnBuilder<'_, '_> {
                         hir_fn,
                     );
                 }
-                if let proto_sema::Type::Struct(sid) = d.repr_ty.peel_alias() {
+                if let denim_sema::Type::Struct(sid) = d.repr_ty.peel_alias() {
                     self.emit_struct_entry_assumes(*sid, &self_place, hir_fn);
                 }
             }
@@ -210,11 +210,11 @@ impl FnBuilder<'_, '_> {
                 );
             }
             match p.ty.peel_alias() {
-                proto_sema::Type::Struct(sid) => {
+                denim_sema::Type::Struct(sid) => {
                     self.emit_struct_entry_assumes(*sid, &place, hir_fn);
                 }
-                proto_sema::Type::Distinct(did) => {
-                    if let proto_sema::Type::Struct(sid) =
+                denim_sema::Type::Distinct(did) => {
+                    if let denim_sema::Type::Struct(sid) =
                         self.hir_mod.distincts[did.0].repr_ty.peel_alias()
                     {
                         self.emit_struct_entry_assumes(*sid, &place, hir_fn);
@@ -462,7 +462,7 @@ impl FnBuilder<'_, '_> {
 
     pub(super) fn expr_walks_list(&self, expr: &HirExpr) -> bool {
         let mut walks = false;
-        proto_sema::hir_walk::walk_expr(expr, &mut |e| match &e.kind {
+        denim_sema::hir_walk::walk_expr(expr, &mut |e| match &e.kind {
             HirExprKind::Call { callee, .. }
                 if self
                     .hir_mod
@@ -473,7 +473,7 @@ impl FnBuilder<'_, '_> {
                 walks = true;
             }
             HirExprKind::MethodCall {
-                method: proto_sema::hir::HirMethod::User(fid),
+                method: denim_sema::hir::HirMethod::User(fid),
                 ..
             } if self
                 .hir_mod
@@ -782,7 +782,7 @@ impl FnBuilder<'_, '_> {
                     HirReturnRule::ResultOk(rule),
                     HirExprKind::ResultOk(Some(inner)),
                     MirType::Result { ok, .. },
-                ) if inner.ty != proto_sema::Type::Void => {
+                ) if inner.ty != denim_sema::Type::Void => {
                     return self
                         .lower_checked_tagged_ctor(inner, &ok, rule, false, ret_span, hir_fn);
                 }
@@ -1013,7 +1013,7 @@ impl FnBuilder<'_, '_> {
 }
 
 struct CalleeArgBinding {
-    local_map: std::collections::HashMap<proto_sema::LocalId, (MirLocalId, bool)>,
+    local_map: std::collections::HashMap<denim_sema::LocalId, (MirLocalId, bool)>,
     self_local: Option<(MirLocalId, bool, MirType)>,
 }
 

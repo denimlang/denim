@@ -7,7 +7,7 @@ use std::fs;
 fn l1_subset_convert_proved_under_san() {
     let dir = temp_dir("l1-proved");
 
-    let proved_src = dir.join("proved.pk");
+    let proved_src = dir.join("proved.den");
     fs::write(
         &proved_src,
         "\
@@ -35,15 +35,15 @@ fn main() {
 }
 ",
     )
-    .expect("write proved.pk");
+    .expect("write proved.den");
 
-    let report = crate::common::proto_cmd()
+    let report = crate::common::denim_cmd()
         .args(["report", proved_src.to_str().unwrap()])
         .output()
-        .expect("proto report");
+        .expect("denim report");
     assert!(
         report.status.success(),
-        "proto report failed:\n{}",
+        "denim report failed:\n{}",
         String::from_utf8_lossy(&report.stderr)
     );
     let report_out = format!(
@@ -72,7 +72,7 @@ fn l1_subset_convert_traps_and_const_oob() {
     let dir = temp_dir("l1-trap");
 
     // 1. Runtime out-of-range traps cleanly under ASan/UBSan with the subset rule message.
-    let trap_src = dir.join("trap.pk");
+    let trap_src = dir.join("trap.den");
     fs::write(
         &trap_src,
         "\
@@ -90,7 +90,7 @@ fn main() {
 }
 ",
     )
-    .expect("write trap.pk");
+    .expect("write trap.den");
 
     let (_, run_trap, san_trap) = build_emit_and_run_san(&trap_src, &dir, "trap");
     assert!(!run_trap.status.success(), "expected runtime trap");
@@ -105,7 +105,7 @@ fn main() {
     );
 
     // 2. Compile-time out-of-range constant is a compile error.
-    let bad_const = dir.join("bad_const.pk");
+    let bad_const = dir.join("bad_const.den");
     fs::write(
         &bad_const,
         "\
@@ -116,11 +116,11 @@ fn main() {
 }
 ",
     )
-    .expect("write bad_const.pk");
-    let bad_build = crate::common::proto_cmd()
+    .expect("write bad_const.den");
+    let bad_build = crate::common::denim_cmd()
         .args(["build", bad_const.to_str().unwrap()])
         .output()
-        .expect("proto build bad_const");
+        .expect("denim build bad_const");
     assert!(!bad_build.status.success());
     let bad_err = String::from_utf8_lossy(&bad_build.stderr);
     assert!(
@@ -133,7 +133,7 @@ fn main() {
 fn l2_string_passes_as_readonly_u8_view_under_san() {
     let dir = temp_dir("l2");
 
-    let ok_src = dir.join("str_view.pk");
+    let ok_src = dir.join("str_view.den");
     fs::write(
         &ok_src,
         "\
@@ -163,7 +163,7 @@ fn main() {
 }
 ",
     )
-    .expect("write str_view.pk");
+    .expect("write str_view.den");
 
     let (_, run, san_run) = build_emit_and_run_san(&ok_src, &dir, "str_view");
     assert!(run.status.success());
@@ -177,7 +177,7 @@ fn main() {
     );
 
     // Passing a string to `mut []u8` is rejected.
-    let bad_src = dir.join("str_mut_view.pk");
+    let bad_src = dir.join("str_mut_view.den");
     fs::write(
         &bad_src,
         "\
@@ -190,11 +190,11 @@ fn main() {
 }
 ",
     )
-    .expect("write str_mut_view.pk");
-    let bad = crate::common::proto_cmd()
+    .expect("write str_mut_view.den");
+    let bad = crate::common::denim_cmd()
         .args(["build", bad_src.to_str().unwrap()])
         .output()
-        .expect("proto build bad");
+        .expect("denim build bad");
     assert!(!bad.status.success());
     let err = String::from_utf8_lossy(&bad.stderr);
     assert!(
@@ -206,7 +206,7 @@ fn main() {
 #[test]
 fn l3_view_compares_with_array_under_san() {
     let dir = temp_dir("l3");
-    let src = dir.join("view_eq_arr.pk");
+    let src = dir.join("view_eq_arr.den");
     fs::write(
         &src,
         "\
@@ -231,7 +231,7 @@ fn main() {
 }
 ",
     )
-    .expect("write view_eq_arr.pk");
+    .expect("write view_eq_arr.den");
 
     let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "view_eq_arr");
     assert!(run.status.success());
@@ -249,7 +249,7 @@ fn main() {
 #[test]
 fn l4_alias_and_distinct_under_san() {
     let dir = temp_dir("l4_ok");
-    let src = dir.join("alias_distinct.pk");
+    let src = dir.join("alias_distinct.den");
     fs::write(
         &src,
         "\
@@ -300,7 +300,7 @@ fn main() {
 }
 ",
     )
-    .expect("write alias_distinct.pk");
+    .expect("write alias_distinct.den");
 
     let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "alias_distinct");
     assert!(run.status.success());
@@ -315,11 +315,11 @@ fn main() {
     );
 
     // `prev_port`'s `p - 1` rule check is proved away when `p > 1`.
-    let report = crate::common::proto_cmd()
+    let report = crate::common::denim_cmd()
         .args(["report", "--short"])
         .arg(&src)
         .output()
-        .expect("proto report --short");
+        .expect("denim report --short");
     assert!(report.status.success());
     let rep_out = String::from_utf8_lossy(&report.stdout);
     assert!(
@@ -333,7 +333,7 @@ fn l4_ruled_distinct_traps_under_san() {
     let dir = temp_dir("l4_trap");
 
     // Ruled distinct operator result traps (`a - Port(2)` with `a == 2` at runtime).
-    let trap_src = dir.join("port_trap.pk");
+    let trap_src = dir.join("port_trap.den");
     fs::write(
         &trap_src,
         "\
@@ -348,7 +348,7 @@ fn main() {
 }
 ",
     )
-    .expect("write port_trap.pk");
+    .expect("write port_trap.den");
     let (_, run, san_run) = build_emit_and_run_san(&trap_src, &dir, "port_trap");
     assert!(!run.status.success(), "a - Port(2) must trap");
     assert!(!san_run.status.success(), "a - Port(2) must trap under san");
@@ -364,7 +364,7 @@ fn l4_reject_mixing_impl_on_alias_and_alias_error_name() {
     let dir = temp_dir("l4_bad");
 
     // 1. Reject mixing `UserId` and `u64`.
-    let mix_src = dir.join("mix.pk");
+    let mix_src = dir.join("mix.den");
     fs::write(
         &mix_src,
         "\
@@ -377,12 +377,12 @@ fn main() {
 }
 ",
     )
-    .expect("write mix.pk");
-    let mix_out = crate::common::proto_cmd()
+    .expect("write mix.den");
+    let mix_out = crate::common::denim_cmd()
         .args(["check"])
         .arg(&mix_src)
         .output()
-        .expect("proto check mix");
+        .expect("denim check mix");
     assert!(!mix_out.status.success());
     let mix_err = String::from_utf8_lossy(&mix_out.stderr);
     assert!(
@@ -391,7 +391,7 @@ fn main() {
     );
 
     // 3. Reject `impl` on an alias with `fix │ impl Point {`.
-    let impl_src = dir.join("impl_alias.pk");
+    let impl_src = dir.join("impl_alias.den");
     fs::write(
         &impl_src,
         "\
@@ -409,12 +409,12 @@ fn main() {
 }
 ",
     )
-    .expect("write impl_alias.pk");
-    let impl_out = crate::common::proto_cmd()
+    .expect("write impl_alias.den");
+    let impl_out = crate::common::denim_cmd()
         .args(["check"])
         .arg(&impl_src)
         .output()
-        .expect("proto check impl_alias");
+        .expect("denim check impl_alias");
     assert!(!impl_out.status.success());
     let impl_err = String::from_utf8_lossy(&impl_out.stderr);
     assert!(
@@ -424,7 +424,7 @@ fn main() {
     );
 
     // 4. Errors print the alias name the source used (`Bytes`, not `[..]u8`).
-    let alias_err_src = dir.join("alias_err.pk");
+    let alias_err_src = dir.join("alias_err.den");
     fs::write(
         &alias_err_src,
         "\
@@ -437,12 +437,12 @@ fn main() {
 }
 ",
     )
-    .expect("write alias_err.pk");
-    let alias_out = crate::common::proto_cmd()
+    .expect("write alias_err.den");
+    let alias_out = crate::common::denim_cmd()
         .args(["check"])
         .arg(&alias_err_src)
         .output()
-        .expect("proto check alias_err");
+        .expect("denim check alias_err");
     assert!(!alias_out.status.success());
     let alias_err = String::from_utf8_lossy(&alias_out.stderr);
     assert!(
@@ -456,7 +456,7 @@ fn l5_bracket_alias_conv_and_ruled_alias_trap_under_san() {
     let dir = temp_dir("l5_conv");
 
     // 1. `[..]int(own r)`, `Ints(own r)` into `own` param, `[4]u8(a)`, and `r[..]` into a view.
-    let src = dir.join("l5_ok.pk");
+    let src = dir.join("l5_ok.den");
     fs::write(
         &src,
         "\
@@ -503,14 +503,14 @@ fn main() {
 }
 ",
     )
-    .expect("write l5_ok.pk");
+    .expect("write l5_ok.den");
     let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "l5_ok");
     assert!(run.status.success(), "l5_ok failed");
     assert!(san_run.status.success(), "l5_ok failed under san");
     assert_eq!(String::from_utf8_lossy(&san_run.stdout), "30 7 7 30\n");
 
     // 2. Ruled alias return trap names `Percent in 0..=100`, not `result`.
-    let trap_src = dir.join("l5_alias_trap.pk");
+    let trap_src = dir.join("l5_alias_trap.den");
     fs::write(
         &trap_src,
         "\
@@ -528,7 +528,7 @@ fn main() {
 }
 ",
     )
-    .expect("write l5_alias_trap.pk");
+    .expect("write l5_alias_trap.den");
     let (_, trun, tsan) = build_emit_and_run_san(&trap_src, &dir, "l5_alias_trap");
     assert!(!trun.status.success(), "ruled alias return must trap");
     assert!(
@@ -547,7 +547,7 @@ fn l5_reject_inner_conv_and_use_after_move() {
     let dir = temp_dir("l5_bad_move");
 
     // 1. `[..]u64(ids)` for `ids: [..]UserId` stays rejected (outer type only).
-    let inner_src = dir.join("inner_conv.pk");
+    let inner_src = dir.join("inner_conv.den");
     fs::write(
         &inner_src,
         "\
@@ -560,12 +560,12 @@ fn main() {
 }
 ",
     )
-    .expect("write inner_conv.pk");
-    let inner_out = crate::common::proto_cmd()
+    .expect("write inner_conv.den");
+    let inner_out = crate::common::denim_cmd()
         .args(["check"])
         .arg(&inner_src)
         .output()
-        .expect("proto check inner_conv");
+        .expect("denim check inner_conv");
     assert!(!inner_out.status.success());
     let inner_err = String::from_utf8_lossy(&inner_out.stderr);
     assert!(
@@ -574,7 +574,7 @@ fn main() {
     );
 
     // 2. Use of `r` after `[..]int(own r)` move is rejected.
-    let uam_src = dir.join("use_after_move.pk");
+    let uam_src = dir.join("use_after_move.den");
     fs::write(
         &uam_src,
         "\
@@ -590,12 +590,12 @@ fn main() {
 }
 ",
     )
-    .expect("write use_after_move.pk");
-    let uam_out = crate::common::proto_cmd()
+    .expect("write use_after_move.den");
+    let uam_out = crate::common::denim_cmd()
         .args(["check"])
         .arg(&uam_src)
         .output()
-        .expect("proto check use_after_move");
+        .expect("denim check use_after_move");
     assert!(!uam_out.status.success());
     let uam_err = String::from_utf8_lossy(&uam_out.stderr);
     assert!(
@@ -609,7 +609,7 @@ fn l5_reject_hints_ruled_alias_and_cycle() {
     let dir = temp_dir("l5_bad_msgs");
 
     // 1. Hints: `r[..]` for read-only view target, `[..]int(own r)` for owned target.
-    let hints_src = dir.join("hints.pk");
+    let hints_src = dir.join("hints.den");
     fs::write(
         &hints_src,
         "\
@@ -627,12 +627,12 @@ fn main() {
 }
 ",
     )
-    .expect("write hints.pk");
-    let hints_out = crate::common::proto_cmd()
+    .expect("write hints.den");
+    let hints_out = crate::common::denim_cmd()
         .args(["check"])
         .arg(&hints_src)
         .output()
-        .expect("proto check hints");
+        .expect("denim check hints");
     assert!(!hints_out.status.success());
     let hints_err = String::from_utf8_lossy(&hints_out.stderr);
     assert!(
@@ -641,7 +641,7 @@ fn main() {
     );
 
     // 2. Literal outside ruled alias matches distinct wording, not `call violates requirement`.
-    let lit_src = dir.join("ruled_alias_lit.pk");
+    let lit_src = dir.join("ruled_alias_lit.den");
     fs::write(
         &lit_src,
         "\
@@ -654,12 +654,12 @@ fn main() {
 }
 ",
     )
-    .expect("write ruled_alias_lit.pk");
-    let lit_out = crate::common::proto_cmd()
+    .expect("write ruled_alias_lit.den");
+    let lit_out = crate::common::denim_cmd()
         .args(["check"])
         .arg(&lit_src)
         .output()
-        .expect("proto check ruled_alias_lit");
+        .expect("denim check ruled_alias_lit");
     assert!(!lit_out.status.success());
     let lit_err = String::from_utf8_lossy(&lit_out.stderr);
     assert!(
@@ -669,7 +669,7 @@ fn main() {
     );
 
     // 3. Alias cycle hint drops `use a struct with ref`.
-    let cyc_src = dir.join("alias_cycle.pk");
+    let cyc_src = dir.join("alias_cycle.den");
     fs::write(
         &cyc_src,
         "\
@@ -679,12 +679,12 @@ fn main() {
 }
 ",
     )
-    .expect("write alias_cycle.pk");
-    let cyc_out = crate::common::proto_cmd()
+    .expect("write alias_cycle.den");
+    let cyc_out = crate::common::denim_cmd()
         .args(["check"])
         .arg(&cyc_src)
         .output()
-        .expect("proto check alias_cycle");
+        .expect("denim check alias_cycle");
     assert!(!cyc_out.status.success());
     let cyc_err = String::from_utf8_lossy(&cyc_out.stderr);
     assert!(
@@ -701,7 +701,7 @@ fn r4_view_conv_slice_hint_and_non_fn_call_message() {
     let dir = temp_dir("r4_msgs");
 
     // 1. `[]int(r)` for `r: Row` suggests `r[..]` instead of "expects a value with underlying type `[]int`".
-    let view_conv_src = dir.join("view_conv.pk");
+    let view_conv_src = dir.join("view_conv.den");
     fs::write(
         &view_conv_src,
         "\
@@ -712,12 +712,12 @@ fn main() {
 }
 ",
     )
-    .expect("write view_conv.pk");
-    let out = crate::common::proto_cmd()
+    .expect("write view_conv.den");
+    let out = crate::common::denim_cmd()
         .args(["check"])
         .arg(&view_conv_src)
         .output()
-        .expect("proto check view_conv");
+        .expect("denim check view_conv");
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -727,7 +727,7 @@ fn main() {
     );
 
     // 2. Calling a non-function says "only functions, closures, and conversions can be called".
-    let non_fn_src = dir.join("non_fn.pk");
+    let non_fn_src = dir.join("non_fn.den");
     fs::write(
         &non_fn_src,
         "\
@@ -737,12 +737,12 @@ fn main() {
 }
 ",
     )
-    .expect("write non_fn.pk");
-    let out = crate::common::proto_cmd()
+    .expect("write non_fn.den");
+    let out = crate::common::denim_cmd()
         .args(["check"])
         .arg(&non_fn_src)
         .output()
-        .expect("proto check non_fn");
+        .expect("denim check non_fn");
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -755,7 +755,7 @@ fn main() {
 #[test]
 fn l6_list_try_list_view_clone_and_proved_index_under_san() {
     let dir = temp_dir("l6_run");
-    let src = dir.join("l6_run.pk");
+    let src = dir.join("l6_run.den");
     fs::write(
         &src,
         "\
@@ -798,7 +798,7 @@ fn main() {
 }
 ",
     )
-    .expect("write l6_run.pk");
+    .expect("write l6_run.den");
 
     let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "l6_run");
     let expected = "6 2 30 2 2 217 30\n";
@@ -807,13 +807,13 @@ fn main() {
     assert!(san_run.status.success(), "san binary failed");
     assert_eq!(String::from_utf8_lossy(&san_run.stdout), expected);
 
-    // Layer 1 proves `xs[2]` after `xs := list(10, 20, 30)` (`proto report --short`).
-    let rep_out = crate::common::proto_cmd()
+    // Layer 1 proves `xs[2]` after `xs := list(10, 20, 30)` (`denim report --short`).
+    let rep_out = crate::common::denim_cmd()
         .args(["report", "--short"])
         .arg(&src)
         .output()
-        .expect("proto report l6_run");
-    assert!(rep_out.status.success(), "proto report failed");
+        .expect("denim report l6_run");
+    assert!(rep_out.status.success(), "denim report failed");
     let rep_txt = format!(
         "{}{}",
         String::from_utf8_lossy(&rep_out.stdout),
@@ -828,7 +828,7 @@ fn main() {
 #[test]
 fn l6_try_list_oom_frees_moved_args_under_san() {
     let dir = temp_dir("l6_try_oom");
-    let src = dir.join("try_oom.pk");
+    let src = dir.join("try_oom.den");
     // Allocate two owned lists `a` and `b` from a tight `mem.Limit` so `a` (24 B) + `b` (16 B)
     // succeed (40 B used), while `try_list(own a, own b)` needs 2 * sizeof(List) = 64 B and fails.
     // On OOM, `try_list` must free both moved arguments in reverse order so `lim.used() == 0`
@@ -854,7 +854,7 @@ fn main() {
 }
 ",
     )
-    .expect("write try_oom.pk");
+    .expect("write try_oom.den");
 
     let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "try_oom");
     let expected = "true 0\n";
@@ -870,42 +870,42 @@ fn l6_reject_fixes_shadowing_and_alloc_none() {
 
     let cases: [(&str, &str, &str); 8] = [
         (
-            "empty_list.pk",
+            "empty_list.den",
             "fn main() {\n    _ := list()\n}\n",
             "hint: write the element type: `[..]int{}`",
         ),
         (
-            "jagged.pk",
+            "jagged.den",
             "fn main() {\n    _ := [[4], [5, 6]]\n}\n",
             "fix │ _ := list(list(4), list(5, 6))",
         ),
         (
-            "bracket_for_list.pk",
+            "bracket_for_list.den",
             "fn keep(own xs: [..]int) -> int {\n    return xs.len\n}\nfn main() {\n    _ := keep([1, 2])\n}\n",
             "fix │ _ := keep(list(1, 2))",
         ),
         (
-            "empty_bracket_for_list.pk",
+            "empty_bracket_for_list.den",
             "fn keep(own xs: [..]int) -> int {\n    return xs.len\n}\nfn main() {\n    _ := keep([])\n}\n",
             "fix │ _ := keep([..]int{})",
         ),
         (
-            "need_own.pk",
+            "need_own.den",
             "fn main() {\n    a := list(1, 2)\n    _ := list(a)\n}\n",
             "fix │ _ := list(own a)",
         ),
         (
-            "shadow_err.pk",
+            "shadow_err.den",
             "fn main() {\n    list := 42\n    _ := list(1)\n}\n",
             "`list` here is the local from line 2, which hides the built-in",
         ),
         (
-            "alloc_none_list.pk",
+            "alloc_none_list.den",
             "use std.mem\nfn f() -> int {\n    with Alloc = mem.none {\n        xs := list(1, 2)\n        return xs.len\n    }\n}\nfn main() {}\n",
             "`list(...)` allocation",
         ),
         (
-            "alloc_none_view_clone.pk",
+            "alloc_none_view_clone.den",
             "use std.mem\nfn f(v: []int) -> int {\n    with Alloc = mem.none {\n        c := v.clone()\n        return c.len\n    }\n}\nfn main() {}\n",
             "`.clone()` allocation",
         ),
@@ -914,11 +914,11 @@ fn l6_reject_fixes_shadowing_and_alloc_none() {
     for (name, code, want) in cases {
         let p = dir.join(name);
         fs::write(&p, code).expect("write reject case");
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .args(["check"])
             .arg(&p)
             .output()
-            .expect("proto check");
+            .expect("denim check");
         assert!(!out.status.success(), "{name} should fail");
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains(want), "{name}: expected `{want}` in:\n{err}");
@@ -927,7 +927,7 @@ fn l6_reject_fixes_shadowing_and_alloc_none() {
 
 const R6_REJECT_CASES: &[(&str, &str, &[&str], &[&str])] = &[
     (
-        "hide_list.pk",
+        "hide_list.den",
         "fn main() {\n    list := 5\n    _ := list(1, 2)\n}\n",
         &[
             "`list` here is the local from line 2, which hides the built-in",
@@ -936,7 +936,7 @@ const R6_REJECT_CASES: &[(&str, &str, &[&str], &[&str])] = &[
         &["only functions, closures, and conversions"],
     ),
     (
-        "hide_print.pk",
+        "hide_print.den",
         "fn main() {\n    print := 5\n    print(\"hi\")\n}\n",
         &[
             "`print` here is the local from line 2, which hides the built-in",
@@ -945,7 +945,7 @@ const R6_REJECT_CASES: &[(&str, &str, &[&str], &[&str])] = &[
         &[],
     ),
     (
-        "hide_pkg_call.pk",
+        "hide_pkg_call.den",
         "use std.os\nfn main() {\n    os := 5\n    _ := os.args()\n}\n",
         &[
             "`os` here is the local from line 3, which hides package `os`",
@@ -954,7 +954,7 @@ const R6_REJECT_CASES: &[(&str, &str, &[&str], &[&str])] = &[
         &["unused import"],
     ),
     (
-        "hide_pkg_field.pk",
+        "hide_pkg_field.den",
         "use std.mem\nfn main() {\n    mem := 5\n    _ := mem.heap\n}\n",
         &[
             "`mem` here is the local from line 3, which hides package `mem`",
@@ -963,25 +963,25 @@ const R6_REJECT_CASES: &[(&str, &str, &[&str], &[&str])] = &[
         &["unused import"],
     ),
     (
-        "empty_unknown.pk",
+        "empty_unknown.den",
         "fn main() {\n    _ := list()\n}\n",
         &["hint: write the element type: `[..]int{}`"],
         &["fix │", "[..]T{}"],
     ),
     (
-        "empty_known.pk",
+        "empty_known.den",
         "fn keep(own xs: [..]int) -> int {\n    return xs.len\n}\nfn main() {\n    _ := keep(list())\n}\n",
         &["fix │ _ := keep([..]int{})"],
         &[],
     ),
     (
-        "empty_typed.pk",
+        "empty_typed.den",
         "fn main() {\n    _ := list[u8]()\n}\n",
         &["fix │ _ := [..]u8{}"],
         &[],
     ),
     (
-        "jagged_singular.pk",
+        "jagged_singular.den",
         "fn main() {\n    _ := [[4], [5, 6]]\n}\n",
         &[
             "expected 1 element, got 2",
@@ -990,25 +990,25 @@ const R6_REJECT_CASES: &[(&str, &str, &[&str], &[&str])] = &[
         &["expected 1 elements"],
     ),
     (
-        "two_move.pk",
+        "two_move.den",
         "fn two(own x: [..]int, own y: [..]int) -> int {\n    return x.len + y.len\n}\nfn main() {\n    a := list(1, 2)\n    _ := two(own a, own a)\n}\n",
         &["`a` is moved twice in this call"],
         &["previous pass of the loop"],
     ),
     (
-        "list_two_move.pk",
+        "list_two_move.den",
         "fn main() {\n    a := list(1, 2)\n    _ := list(own a, own a)\n}\n",
         &["`a` is moved twice in this call"],
         &["previous pass of the loop"],
     ),
     (
-        "bare_list.pk",
+        "bare_list.den",
         "fn main() {\n    f := list\n    _ := f\n}\n",
         &["`list` is built in and can only be called: `list(...)`"],
         &["declare it with"],
     ),
     (
-        "bare_try_list.pk",
+        "bare_try_list.den",
         "fn main() {\n    f := try_list\n    _ := f\n}\n",
         &["`try_list` is built in and can only be called: `try_list(...)`"],
         &["declare it with"],
@@ -1021,11 +1021,11 @@ fn r6_messages_hiding_empty_list_double_move_and_bare_builtin() {
     for (name, code, must_have, must_not) in R6_REJECT_CASES {
         let p = dir.join(name);
         fs::write(&p, code).expect("write r6 case");
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .args(["check"])
             .arg(&p)
             .output()
-            .expect("proto check");
+            .expect("denim check");
         assert!(!out.status.success(), "{name} should fail");
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!err.contains("note  "), "{name} emitted `note`:\n{err}");
@@ -1041,7 +1041,7 @@ fn r6_messages_hiding_empty_list_double_move_and_bare_builtin() {
 #[test]
 fn g5_interpolated_integer_literals_compile_cleanly_under_sanitizers() {
     let dir = temp_dir("g5-interp-lits");
-    let src = dir.join("lits.pk");
+    let src = dir.join("lits.den");
     fs::write(
         &src,
         r#"
@@ -1056,7 +1056,7 @@ fn main() {
 }
 "#,
     )
-    .expect("write lits.pk");
+    .expect("write lits.den");
 
     let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "lits");
     let expected = "1048576 9\n-42 -2147483648\n3000000000 3000000000 3000000000 5000000000\n";
@@ -1068,7 +1068,7 @@ fn main() {
 
 const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
     (
-        "enum_err.pk",
+        "enum_err.den",
         "enum Err { Bad }\nfn f() -> Result[int, Err] {\n    return Err(Err.Bad)\n}\nfn main() {}\n",
         &[
             "expected `Result[int, Err]`, got `Err`",
@@ -1077,7 +1077,7 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
-        "enum_ok.pk",
+        "enum_ok.den",
         "enum Ok { Yes }\nfn f() -> Result[Ok, int] {\n    return Ok(Ok.Yes)\n}\nfn main() {}\n",
         &[
             "expected `Result[Ok, int]`, got `Ok`",
@@ -1086,7 +1086,7 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
-        "struct_some.pk",
+        "struct_some.den",
         "struct Some { v: int }\nfn f() -> Option[Some] {\n    return Some(Some{ v: 1 })\n}\nfn main() {}\n",
         &[
             "expected `Option[Some]`, got `Some`",
@@ -1095,7 +1095,7 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
-        "enum_none.pk",
+        "enum_none.den",
         "enum None { Empty }\nfn f() -> Option[None] {\n    return None\n}\nfn main() {}\n",
         &[
             "`None` is an enum type, not a value",
@@ -1104,7 +1104,7 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
-        "struct_none.pk",
+        "struct_none.den",
         "struct None { v: int }\nfn f() -> Option[int] {\n    return None\n}\nfn main() {}\n",
         &[
             "`None` is a type, not a value",
@@ -1113,7 +1113,7 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
-        "struct_list.pk",
+        "struct_list.den",
         "struct list { v: int }\nfn main() {\n    _ := list(1, 2)\n}\n",
         &[
             "`list` here is the struct from line 1, which hides `list(...)`",
@@ -1121,7 +1121,7 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
-        "struct_list_generic.pk",
+        "struct_list_generic.den",
         "struct list { v: int }\nfn main() {\n    _ := list[int](1, 2)\n}\n",
         &[
             "`list` here is the struct from line 1, which hides `list(...)`",
@@ -1129,7 +1129,7 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
-        "enum_print.pk",
+        "enum_print.den",
         "enum print { Msg }\nfn main() {\n    print(\"hi\")\n}\n",
         &[
             "`print` here is the enum from line 1, which hides `print(...)`",
@@ -1137,7 +1137,7 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
-        "type_try_list.pk",
+        "type_try_list.den",
         "type try_list = distinct int\nfn main() {\n    _ := try_list(1, 2)\n}\n",
         &[
             "`try_list` here is the type from line 1, which hides `try_list(...)`",
@@ -1145,7 +1145,7 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
-        "type_alias_err.pk",
+        "type_alias_err.den",
         "type Err = int\nfn f() -> Result[int, int] { return Err(1) }\nfn main() {}\n",
         &[
             "expected `Result[int, int]`, got `Err`",
@@ -1154,7 +1154,7 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
-        "type_distinct_err_lit.pk",
+        "type_distinct_err_lit.den",
         "type Err = distinct int\nfn f() -> Result[int, Err] { return Err(1) }\nfn main() {}\n",
         &[
             "expected `Result[int, Err]`, got `Err`",
@@ -1163,7 +1163,7 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
-        "type_distinct_err_var.pk",
+        "type_distinct_err_var.den",
         "type Err = distinct int\nfn f(x: int) -> Result[int, Err] { return Err(x) }\nfn main() {}\n",
         &[
             "expected `Result[int, Err]`, got `Err`",
@@ -1172,7 +1172,7 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
-        "type_ruled_err.pk",
+        "type_ruled_err.den",
         "type Err = int in 0..=10\nfn f() -> Result[int, int] { return Err(1) }\nfn main() {}\n",
         &[
             "expected `Result[int, int]`, got `Err`",
@@ -1181,7 +1181,7 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
-        "type_alias_some.pk",
+        "type_alias_some.den",
         "type Some = int\nfn f() -> Option[int] { return Some(1) }\nfn main() {}\n",
         &[
             "expected `Option[int]`, got `Some`",
@@ -1190,7 +1190,7 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
-        "type_alias_ok.pk",
+        "type_alias_ok.den",
         "type Ok = int\nfn f() -> Result[int, int] { return Ok(1) }\nfn main() {}\n",
         &[
             "expected `Result[int, int]`, got `Ok`",
@@ -1206,11 +1206,11 @@ fn r8_hidden_builtin_types_diagnostics() {
     for (name, code, must_have) in R8_HIDDEN_BUILTIN_CASES {
         let p = dir.join(name);
         fs::write(&p, code).expect("write hidden builtin type case");
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .args(["check"])
             .arg(&p)
             .output()
-            .expect("proto check");
+            .expect("denim check");
         assert!(!out.status.success(), "{name} should fail");
         let err = String::from_utf8_lossy(&out.stderr);
         for w in *must_have {
@@ -1222,7 +1222,7 @@ fn r8_hidden_builtin_types_diagnostics() {
 #[test]
 fn string_methods_and_cursors_under_san_and_unproved_error() {
     let dir = temp_dir("string_methods_cursors");
-    let src = include_str!("../../../../tests/run/213_string_methods_and_cursors.pk");
+    let src = include_str!("../../../../tests/run/213_string_methods_and_cursors.den");
     assert_eq!(
         crate::common::compile_and_run_sanitized(&dir, src, false),
         "ok:true:true:true:true:2:6:hi:bar:foo:k=v:3:3:0:3:a:b:c"
@@ -1236,7 +1236,7 @@ fn string_methods_and_cursors_under_san_and_unproved_error() {
     )
     .expect("write package.toml");
     fs::write(
-        pkg_dir.join("src/main.pk"),
+        pkg_dir.join("src/main.den"),
         "\
 fn main() {
     mut count := 0
@@ -1254,27 +1254,27 @@ fn main() {
 }
 ",
     )
-    .expect("write main.pk");
+    .expect("write main.den");
 
-    let check_out = crate::common::proto_cmd()
+    let check_out = crate::common::denim_cmd()
         .current_dir(&pkg_dir)
         .args(["check", "."])
         .output()
-        .expect("proto check under unproved = error");
+        .expect("denim check under unproved = error");
     assert!(
         check_out.status.success(),
         "expected unproved = \"error\" to accept `for` over `split`, got:\n{}",
         String::from_utf8_lossy(&check_out.stderr)
     );
 
-    let run_out = crate::common::proto_cmd()
+    let run_out = crate::common::denim_cmd()
         .current_dir(&pkg_dir)
         .args(["run", "."])
         .output()
-        .expect("proto run under unproved = error");
+        .expect("denim run under unproved = error");
     assert!(
         run_out.status.success(),
-        "proto run failed:\n{}",
+        "denim run failed:\n{}",
         String::from_utf8_lossy(&run_out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "5");
@@ -1286,15 +1286,15 @@ fn bytes_strings_and_path_under_san() {
     for (name, src) in [
         (
             "bytes_utf8",
-            include_str!("../../../../tests/run/214_bytes_utf8_raw_str_and_slice_conv.pk"),
+            include_str!("../../../../tests/run/214_bytes_utf8_raw_str_and_slice_conv.den"),
         ),
         (
             "std_strings",
-            include_str!("../../../../tests/run/215_std_strings.pk"),
+            include_str!("../../../../tests/run/215_std_strings.den"),
         ),
         (
             "std_path",
-            include_str!("../../../../tests/run/216_std_path.pk"),
+            include_str!("../../../../tests/run/216_std_path.den"),
         ),
     ] {
         let sub = dir.join(name);
@@ -1327,7 +1327,7 @@ fn raw_string_crlf_file_matches_lf_len_under_san() {
 #[test]
 fn string_slice_byte_bounds_only_under_san() {
     let dir = temp_dir("string_slice_byte_bounds");
-    let valid_src = dir.join("valid.pk");
+    let valid_src = dir.join("valid.den");
     fs::write(
         &valid_src,
         "\
@@ -1355,7 +1355,7 @@ fn main() {
 }
 ",
     )
-    .expect("write valid.pk");
+    .expect("write valid.den");
 
     let (_, run, san_run) = build_emit_and_run_san(&valid_src, &dir, "valid");
     let expected = "6|h|é|llo|h|é|169|5|false|false|-h-é-\n";
@@ -1373,17 +1373,17 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&san_run.stdout), expected);
 
     // Prover removes all slice bounds checks when indices are within `0..=s.len`.
-    let whole_src = dir.join("whole_only.pk");
+    let whole_src = dir.join("whole_only.den");
     fs::write(
         &whole_src,
         "fn whole(s: string) -> string {\n    return s[..]\n}\nfn mid() -> string {\n    s := \"héllo\"\n    return s[2..3]\n}\nfn main() {\n    _ := whole(\"ok\")\n    _ := mid()\n}\n",
     )
-    .expect("write whole_only.pk");
-    let check_out = crate::common::proto_cmd()
+    .expect("write whole_only.den");
+    let check_out = crate::common::denim_cmd()
         .args(["check"])
         .arg(&whole_src)
         .output()
-        .expect("proto check whole_only");
+        .expect("denim check whole_only");
     assert!(check_out.status.success());
     let check_txt = String::from_utf8_lossy(&check_out.stdout);
     assert!(
@@ -1392,12 +1392,12 @@ fn main() {
     );
 
     // Out-of-bounds byte slice still traps with exit 70.
-    let oob_src = dir.join("oob.pk");
+    let oob_src = dir.join("oob.den");
     fs::write(
         &oob_src,
         "use std.os\nfn main() {\n    s := \"héllo\"\n    n := os.args().len + 7\n    print(s[0..n])\n}\n",
     )
-    .expect("write oob.pk");
+    .expect("write oob.den");
     let (_, oob_run, oob_san) = build_emit_and_run_san(&oob_src, &dir, "oob");
     assert_eq!(oob_run.status.code(), Some(70));
     assert_eq!(oob_san.status.code(), Some(70));
@@ -1419,7 +1419,7 @@ fn prover_length_facts_u8_view_and_list_field_unproved_error() {
     .expect("write package.toml");
     let src_dir = dir.join("src");
     fs::create_dir_all(&src_dir).expect("mkdir src");
-    let main_pk = src_dir.join("main.pk");
+    let main_pk = src_dir.join("main.den");
     fs::write(
         &main_pk,
         "\
@@ -1435,19 +1435,19 @@ fn byte_at(s: string, i: int) -> u8 {
 
 fn main() {
     h := Holder{ items: list(10, 20, 30) }
-    b := []u8(\"proto\")
+    b := []u8(\"denim\")
     c := byte_at(\"hi\", 1)
     print(\"{h.items[0]} {h.items[2]} {b[4]} {c}\")
 }
 ",
     )
-    .expect("write main.pk");
+    .expect("write main.den");
 
-    let check_out = crate::common::proto_cmd()
+    let check_out = crate::common::denim_cmd()
         .args(["check"])
         .arg(&dir)
         .output()
-        .expect("proto check lenfacts");
+        .expect("denim check lenfacts");
     assert!(
         check_out.status.success(),
         "expected unproved = \"error\" to pass, got:\nstdout: {}\nstderr: {}",
@@ -1555,8 +1555,8 @@ fn main() {
 #[test]
 fn format_spec_runtime_print_built_string_utf8_and_alloc_none() {
     let dir = temp_dir("fmt-spec-e2e");
-    let src = dir.join("fmt_spec.pk");
-    fs::write(&src, FORMAT_SPEC_E2E_SRC).expect("write fmt_spec.pk");
+    let src = dir.join("fmt_spec.den");
+    fs::write(&src, FORMAT_SPEC_E2E_SRC).expect("write fmt_spec.den");
 
     let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "fmt_spec");
     let mut expected = Vec::new();
@@ -1752,19 +1752,19 @@ fn std_rand_pcg64_pinned_sequence_range_and_contracts() {
         "[package]\nname = \"rand_app\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
     )
     .expect("write package.toml");
-    fs::write(pkg.join("src/main.pk"), STD_RAND_E2E_SRC).expect("write src/main.pk");
+    fs::write(pkg.join("src/main.den"), STD_RAND_E2E_SRC).expect("write src/main.den");
 
-    let chk = crate::common::proto_cmd()
+    let chk = crate::common::denim_cmd()
         .args(["check", pkg.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
     assert!(
         chk.status.success(),
-        "proto check failed:\n{}",
+        "denim check failed:\n{}",
         String::from_utf8_lossy(&chk.stderr)
     );
 
-    let (_, run, san_run) = build_emit_and_run_san(&pkg.join("src/main.pk"), &dir, "std_rand");
+    let (_, run, san_run) = build_emit_and_run_san(&pkg.join("src/main.den"), &dir, "std_rand");
     assert!(
         run.status.success(),
         "run failed: {}",
@@ -1780,11 +1780,11 @@ fn std_rand_pcg64_pinned_sequence_range_and_contracts() {
 
     // Unseeded Pcg64{} must be rejected at compile time.
     fs::write(
-        pkg.join("src/main.pk"),
+        pkg.join("src/main.den"),
         "use std.rand\nfn main() {\n    mut r := rand.Pcg64{}\n    _ := r.next_u64()\n}\n",
     )
     .expect("write unseeded");
-    let unseeded = crate::common::proto_cmd()
+    let unseeded = crate::common::denim_cmd()
         .args(["check", pkg.to_str().unwrap()])
         .output()
         .expect("check unseeded");
@@ -1795,11 +1795,11 @@ fn std_rand_pcg64_pinned_sequence_range_and_contracts() {
 
     // Empty or inverted range must be rejected under unproved = "error".
     fs::write(
-        pkg.join("src/main.pk"),
+        pkg.join("src/main.den"),
         "use std.rand\nfn main() {\n    mut r := rand.Pcg64.new(u64(1))\n    _ := r.range(5, 5)\n}\n",
     )
     .expect("write bad range");
-    let bad_range = crate::common::proto_cmd()
+    let bad_range = crate::common::denim_cmd()
         .args(["check", pkg.to_str().unwrap()])
         .output()
         .expect("check bad range");
@@ -2029,20 +2029,20 @@ fn integer_sat_and_checked_helpers_at_limits() {
         "[package]\nname = \"int_helpers_app\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
     )
     .expect("write package.toml");
-    fs::write(pkg.join("src/main.pk"), INT_HELPERS_E2E_SRC).expect("write src/main.pk");
+    fs::write(pkg.join("src/main.den"), INT_HELPERS_E2E_SRC).expect("write src/main.den");
 
-    let chk = crate::common::proto_cmd()
+    let chk = crate::common::denim_cmd()
         .args(["check", pkg.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
     assert!(
         chk.status.success(),
-        "proto check failed:\n{}",
+        "denim check failed:\n{}",
         String::from_utf8_lossy(&chk.stderr)
     );
 
     let want = format!("int-helpers-ok:{}", isize::MAX);
-    let (_, run, san_run) = build_emit_and_run_san(&pkg.join("src/main.pk"), &dir, "int_helpers");
+    let (_, run, san_run) = build_emit_and_run_san(&pkg.join("src/main.den"), &dir, "int_helpers");
     assert!(
         run.status.success(),
         "run failed: {}",
@@ -2060,7 +2060,7 @@ fn integer_sat_and_checked_helpers_at_limits() {
 #[test]
 fn option_result_lifting_and_void_result_e2e_under_san() {
     let dir = temp_dir("lift_e2e");
-    let src = dir.join("lift.pk");
+    let src = dir.join("lift.den");
     fs::write(
         &src,
         "\
@@ -2121,7 +2121,7 @@ fn main() {
 }
 ",
     )
-    .expect("write lift.pk");
+    .expect("write lift.den");
     let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "lift_e2e");
     let want = "7 0 5 12 11 3 4 8 6 1";
     assert!(
@@ -2141,7 +2141,7 @@ fn main() {
 #[test]
 fn option_equality_with_value_and_none_e2e_under_san() {
     let dir = temp_dir("opt_eq_e2e");
-    let src = dir.join("opt_eq.pk");
+    let src = dir.join("opt_eq.den");
     fs::write(
         &src,
         "\
@@ -2179,7 +2179,7 @@ fn main() {
 }
 ",
     )
-    .expect("write opt_eq.pk");
+    .expect("write opt_eq.den");
     let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "opt_eq");
     let want = "true false true true true false true true hello";
     assert!(
@@ -2199,7 +2199,7 @@ fn main() {
 #[test]
 fn if_bind_and_for_bind_option_e2e_under_san() {
     let dir = temp_dir("if_for_bind_e2e");
-    let src = dir.join("if_for_bind.pk");
+    let src = dir.join("if_for_bind.den");
     fs::write(
         &src,
         "\
@@ -2258,7 +2258,7 @@ fn main() {
 }
 ",
     )
-    .expect("write if_for_bind.pk");
+    .expect("write if_for_bind.den");
     let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "if_for_bind");
     let want = "10 3 2 10";
     assert!(
@@ -2278,7 +2278,7 @@ fn main() {
 #[test]
 fn lifted_option_switch_patterns_e2e_under_san() {
     let dir = temp_dir("lifted_opt_pat");
-    let src = dir.join("lifted_opt_pat.pk");
+    let src = dir.join("lifted_opt_pat.den");
     fs::write(
         &src,
         "\
@@ -2296,7 +2296,7 @@ fn main() {
 }
 ",
     )
-    .expect("write lifted_opt_pat.pk");
+    .expect("write lifted_opt_pat.den");
     let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "lifted_opt_pat");
     let want = "1 2 3 0";
     assert!(
@@ -2316,7 +2316,7 @@ fn main() {
 #[test]
 fn print_and_eprint_any_printable_value_e2e_under_san() {
     let dir = temp_dir("print_any");
-    let src = dir.join("print_any.pk");
+    let src = dir.join("print_any.den");
     fs::write(
         &src,
         "\
@@ -2337,7 +2337,7 @@ fn main() {
 }
 ",
     )
-    .expect("write print_any.pk");
+    .expect("write print_any.den");
     let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "print_any");
     let want_out = "42\ntrue\n1.5\nMode.Fast";
     assert!(run.status.success());
@@ -2351,7 +2351,7 @@ fn main() {
 #[test]
 fn if_bind_then_else_e2e_under_san() {
     let dir = temp_dir("if_bind_then");
-    let src = dir.join("if_bind_then.pk");
+    let src = dir.join("if_bind_then.den");
     fs::write(
         &src,
         "\
@@ -2367,7 +2367,7 @@ fn main() {
 }
 ",
     )
-    .expect("write if_bind_then.pk");
+    .expect("write if_bind_then.den");
     let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "if_bind_then");
     let want = "3 40 -1";
     assert!(run.status.success());
@@ -2379,7 +2379,7 @@ fn main() {
 #[test]
 fn list_insert_and_try_insert_under_san() {
     let dir = temp_dir("list_insert_ok");
-    let ok_src = dir.join("insert_ok.pk");
+    let ok_src = dir.join("insert_ok.den");
     fs::write(
         &ok_src,
         "\
@@ -2417,7 +2417,7 @@ fn main() {
 }
 ",
     )
-    .expect("write insert_ok.pk");
+    .expect("write insert_ok.den");
     let (_, run, san_run) = build_emit_and_run_san(&ok_src, &dir, "insert_ok");
     let want = "5,10,20,30,40|z0,a1,b2,c3|true|4,12";
     assert!(
@@ -2438,7 +2438,7 @@ fn main() {
 fn list_insert_traps_and_rejects() {
     let dir = temp_dir("list_insert_err");
 
-    let bad_rule_src = dir.join("insert_bad_rule.pk");
+    let bad_rule_src = dir.join("insert_bad_rule.den");
     fs::write(
         &bad_rule_src,
         "\
@@ -2451,7 +2451,7 @@ fn main() {
 }
 ",
     )
-    .expect("write insert_bad_rule.pk");
+    .expect("write insert_bad_rule.den");
     let (_, bad_rule_run, bad_rule_san) =
         build_emit_and_run_san(&bad_rule_src, &dir, "insert_bad_rule");
     assert_eq!(bad_rule_run.status.code(), Some(70));
@@ -2462,7 +2462,7 @@ fn main() {
         String::from_utf8_lossy(&bad_rule_san.stderr)
     );
 
-    let oob_src = dir.join("insert_oob.pk");
+    let oob_src = dir.join("insert_oob.den");
     fs::write(
         &oob_src,
         "\
@@ -2474,30 +2474,30 @@ fn main() {
 }
 ",
     )
-    .expect("write insert_oob.pk");
+    .expect("write insert_oob.den");
     let (_, oob_run, oob_san) = build_emit_and_run_san(&oob_src, &dir, "insert_oob");
     assert_eq!(oob_run.status.code(), Some(70));
     assert_eq!(oob_san.status.code(), Some(70));
 
-    let imm_src = dir.join("insert_imm.pk");
+    let imm_src = dir.join("insert_imm.den");
     fs::write(
         &imm_src,
         "fn main() {\n    xs := list(1)\n    xs.insert(0, 2)\n}\n",
     )
     .expect("write imm");
-    let imm_out = crate::common::proto_cmd()
+    let imm_out = crate::common::denim_cmd()
         .args(["check", imm_src.to_str().unwrap()])
         .output()
         .expect("check imm");
     assert!(!imm_out.status.success());
 
-    let none_src = dir.join("insert_none.pk");
+    let none_src = dir.join("insert_none.den");
     fs::write(
         &none_src,
         "use std.mem\nfn main() {\n    mut xs := list(1)\n    with Alloc = mem.none {\n        xs.insert(0, 2)\n    }\n}\n",
     )
     .expect("write none");
-    let none_out = crate::common::proto_cmd()
+    let none_out = crate::common::denim_cmd()
         .args(["check", none_src.to_str().unwrap()])
         .output()
         .expect("check none");
@@ -2516,11 +2516,11 @@ fn main() {
     )
     .expect("write package.toml");
     fs::write(
-        oom_pkg.join("src/main.pk"),
+        oom_pkg.join("src/main.den"),
         "fn main() {\n    mut xs := [..]int{}\n    xs.insert(0, 1)\n}\n",
     )
-    .expect("write main.pk");
-    let oom_out = crate::common::proto_cmd()
+    .expect("write main.den");
+    let oom_out = crate::common::denim_cmd()
         .current_dir(&oom_pkg)
         .args(["check"])
         .output()
@@ -2788,20 +2788,20 @@ fn std_args_package_tests() {
         "[package]\nname = \"args_test\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
     )
     .expect("write package.toml");
-    fs::write(pkg.join("src/main.pk"), STD_ARGS_PKG_SRC).expect("write src/main.pk");
+    fs::write(pkg.join("src/main.den"), STD_ARGS_PKG_SRC).expect("write src/main.den");
 
-    let test_out = crate::common::proto_cmd()
+    let test_out = crate::common::denim_cmd()
         .args(["test", pkg.to_str().unwrap()])
         .output()
-        .expect("proto test");
+        .expect("denim test");
     assert!(
         test_out.status.success(),
-        "proto test failed:\nstdout: {}\nstderr: {}",
+        "denim test failed:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&test_out.stdout),
         String::from_utf8_lossy(&test_out.stderr)
     );
 
-    let (_, run, san_run) = build_emit_and_run_san(&pkg.join("src/main.pk"), &dir, "std_args");
+    let (_, run, san_run) = build_emit_and_run_san(&pkg.join("src/main.den"), &dir, "std_args");
     assert!(
         run.status.success(),
         "run failed:\n{}",
@@ -2847,15 +2847,15 @@ fn large_const_table_and_large_switch_check_quickly() {
              print(\"{lookup_for(192)} {lookup_idx(1499)}\")\n\
          }\n",
     );
-    let table_path = dir.join("big_table.pk");
-    fs::write(&table_path, &table_src).expect("write big_table.pk");
+    let table_path = dir.join("big_table.den");
+    fs::write(&table_path, &table_src).expect("write big_table.den");
 
     let t0 = Instant::now();
-    let table_out = crate::common::proto_cmd()
+    let table_out = crate::common::denim_cmd()
         .args(["check"])
         .arg(&table_path)
         .output()
-        .expect("proto check big_table");
+        .expect("denim check big_table");
     let table_elapsed = t0.elapsed();
     assert!(
         table_out.status.success(),
@@ -2880,15 +2880,15 @@ fn large_const_table_and_large_switch_check_quickly() {
              print(\"{lookup(192)}\")\n\
          }\n",
     );
-    let switch_path = dir.join("big_switch.pk");
-    fs::write(&switch_path, &switch_src).expect("write big_switch.pk");
+    let switch_path = dir.join("big_switch.den");
+    fs::write(&switch_path, &switch_src).expect("write big_switch.den");
 
     let t1 = Instant::now();
-    let switch_out = crate::common::proto_cmd()
+    let switch_out = crate::common::denim_cmd()
         .args(["check"])
         .arg(&switch_path)
         .output()
-        .expect("proto check big_switch");
+        .expect("denim check big_switch");
     let switch_elapsed = t1.elapsed();
     assert!(
         switch_out.status.success(),

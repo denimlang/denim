@@ -1,7 +1,7 @@
 //! Lowering of constant initializers (`MirConstInit`) into C11 `CInit` trees.
 
-use proto_mir::{EnumId, MirConstInit, MirType};
-use proto_sema::IntKind;
+use denim_mir::{EnumId, MirConstInit, MirType};
+use denim_sema::IntKind;
 
 use crate::c_ast::{CExpr, CInit, CType};
 
@@ -30,7 +30,7 @@ impl Emitter<'_> {
                 CInit::Expr(CExpr::Cast {
                     ty: CType::VoidPtr,
                     expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(
-                        "proto_rt_static_str_hdr".to_string(),
+                        "denim_rt_static_str_hdr".to_string(),
                     )))),
                 }),
             ),

@@ -1,6 +1,0 @@
-// expect: hello, proto-lang
-// expect: second line
-fn main() {
-    print("hello, proto-lang")
-    print("second line")
-}

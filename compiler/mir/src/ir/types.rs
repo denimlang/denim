@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
-use proto_sema::hir::ConstValue;
-use proto_sema::{
+use denim_sema::hir::ConstValue;
+use denim_sema::{
     CapKind, ConstId, DistinctId, EnumId, FloatKind, FnId, GlobalId, HirTypeParam, IntKind,
     IntWidth, ParamMode, Span, StructId, TypeOwner, TypeParamId,
 };
@@ -44,7 +44,7 @@ pub struct MirModule {
     pub functions: Vec<MirFn>,
     pub tests: Vec<MirTest>,
     pub entry_fn: Option<FnId>,
-    /// True when emitting a `proto test` harness binary.
+    /// True when emitting a `denim test` harness binary.
     pub test_harness: bool,
     /// True when the build contains any package with `targets = ["64-bit"]`.
     pub pin_64_bit: bool,
@@ -109,14 +109,14 @@ impl MirModule {
     }
 
     /// Returns `true` if `ty` owns nothing and copies freely,
-    /// reading the `is_copy` flags decided by `proto-sema`.
+    /// reading the `is_copy` flags decided by `denim-sema`.
     #[must_use]
     pub fn is_copy_type(&self, ty: &MirType) -> bool {
         ty.is_copy(&self.structs, &self.enums)
     }
 
     /// Returns `true` if `ty` owns resources that need cleanup on drop,
-    /// reading the `needs_drop` flags decided by `proto-sema`.
+    /// reading the `needs_drop` flags decided by `denim-sema`.
     #[must_use]
     pub fn needs_drop(&self, ty: &MirType) -> bool {
         ty.needs_drop(&self.structs, &self.enums)
@@ -326,9 +326,9 @@ pub struct MirEnum {
     pub variants: Vec<MirEnumVariant>,
     /// True iff this enum was synthesized for an inferred error set `Result[T, _]`.
     pub is_error_set: bool,
-    /// Decided by `proto-sema`: true iff this enum owns nothing.
+    /// Decided by `denim-sema`: true iff this enum owns nothing.
     pub is_copy: bool,
-    /// Decided by `proto-sema`: true iff this enum owns resources needing drop.
+    /// Decided by `denim-sema`: true iff this enum owns resources needing drop.
     pub needs_drop: bool,
 }
 
@@ -350,9 +350,9 @@ pub struct MirStruct {
     pub fields: Vec<MirField>,
     /// True for runtime-owned resource handles like `io.Stream` that close on drop.
     pub is_resource: bool,
-    /// Decided by `proto-sema`: true iff this struct owns nothing.
+    /// Decided by `denim-sema`: true iff this struct owns nothing.
     pub is_copy: bool,
-    /// Decided by `proto-sema`: true iff this struct owns resources needing drop.
+    /// Decided by `denim-sema`: true iff this struct owns resources needing drop.
     pub needs_drop: bool,
     /// Synthetic `__check_rule_S` function checking all rules of this struct, if any.
     pub rule_check_fn: Option<FnId>,
@@ -667,7 +667,7 @@ impl MirType {
     }
 
     /// Returns `true` if this type owns nothing and copies freely,
-    /// reading the `is_copy` flags decided by `proto-sema` on struct/enum declarations.
+    /// reading the `is_copy` flags decided by `denim-sema` on struct/enum declarations.
     #[must_use]
     pub fn is_copy(&self, structs: &[MirStruct], enums: &[MirEnum]) -> bool {
         match self {
@@ -694,7 +694,7 @@ impl MirType {
     }
 
     /// Returns `true` if this type owns resources needing cleanup on drop,
-    /// reading the `needs_drop` flags decided by `proto-sema` on struct/enum declarations.
+    /// reading the `needs_drop` flags decided by `denim-sema` on struct/enum declarations.
     #[must_use]
     pub fn needs_drop(&self, structs: &[MirStruct], enums: &[MirEnum]) -> bool {
         match self {
@@ -784,11 +784,11 @@ pub struct MirFn {
     /// If `Some(spec)`, this is a synthetic `__check_coll_rule_*` function checking every
     /// element of a collection against `spec`.
     pub rule_check_coll: Option<MirElemRuleSpec>,
-    /// `(entry_bb, after_bb)` regions for `test assert(...)` statements so `proto-lower`
+    /// `(entry_bb, after_bb)` regions for `test assert(...)` statements so `denim-lower`
     /// can bypass the entire condition evaluation and its checks in non-test builds.
     pub test_assert_regions: Vec<(BlockId, BlockId)>,
     /// `(entry_bb, after_bb)` regions for prover-only `EntryAssume` instantiations so
-    /// `proto-lower` bypasses them unconditionally before C codegen.
+    /// `denim-lower` bypasses them unconditionally before C codegen.
     pub entry_assume_regions: Vec<(BlockId, BlockId)>,
     pub span: Span,
     /// 1-based source line where this function or closure begins.
@@ -851,7 +851,7 @@ pub struct MirLocal {
     pub is_temp: bool,
     pub is_mut: bool,
     pub mode: ParamMode,
-    /// True if `proto-check` classifies this local as ghost.
+    /// True if `denim-check` classifies this local as ghost.
     pub is_ghost: bool,
     /// True if this local was bound by `with [mut] name := ...`.
     pub is_with_loan: bool,

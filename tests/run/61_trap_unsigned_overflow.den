@@ -1,0 +1,10 @@
+// trap: 61_trap_unsigned_overflow.den:4
+// trap-contains: overflows
+fn add_u8(a: u8, b: u8) -> u8 {
+    return a + b
+}
+
+fn main() {
+    res := add_u8(250, 10)
+    print("{res}")
+}

@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use proto_syntax::Span;
-use proto_syntax::ast::{CallArg, ConceptDecl, Expr, ExprKind, ParamMode, TypeParam};
+use denim_syntax::Span;
+use denim_syntax::ast::{CallArg, ConceptDecl, Expr, ExprKind, ParamMode, TypeParam};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{
@@ -176,8 +176,8 @@ impl<'a> Checker<'a> {
 
     pub(super) fn resolve_concept_bound(
         &mut self,
-        pkg: Option<&proto_syntax::ast::Ident>,
-        name: &proto_syntax::ast::Ident,
+        pkg: Option<&denim_syntax::ast::Ident>,
+        name: &denim_syntax::ast::Ident,
     ) -> Option<ConceptBound> {
         if let Some(pkg_id) = pkg {
             let pkg_name = pkg_id.name.as_str();

@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use proto_syntax::ast::{
+use denim_syntax::ast::{
     BinaryOp, EnumDecl, FnDecl, StructDecl, TypeDecl, TypeExpr, TypeKind, TypeRule, TypeRuleKind,
     Visibility,
 };

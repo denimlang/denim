@@ -1,8 +1,8 @@
-//! Semantic diagnostics rendered with `proto-syntax`'s diagnostic formatter.
+//! Semantic diagnostics rendered with `denim-syntax`'s diagnostic formatter.
 
 use std::fmt;
 
-use proto_syntax::{DiagnosticKind, Fix, FixTarget, NoteTag, Span, SyntaxError, TaggedNote};
+use denim_syntax::{DiagnosticKind, Fix, FixTarget, NoteTag, Span, SyntaxError, TaggedNote};
 
 /// A name-resolution or type-checking diagnostic with source span, tagged notes, hint, and code fix.
 ///
@@ -154,7 +154,7 @@ impl SemaError {
         self
     }
 
-    /// Converts to `proto_syntax::SyntaxError` for unified rendering.
+    /// Converts to `denim_syntax::SyntaxError` for unified rendering.
     #[must_use]
     pub fn to_syntax_error(&self) -> SyntaxError {
         SyntaxError {
@@ -215,7 +215,7 @@ pub fn render_error(file_name: &str, source: &str, error: &SemaError) -> String 
 #[must_use]
 pub fn render_errors(file_name: &str, source: &str, errors: &[SemaError]) -> String {
     let syntax_errors: Vec<SyntaxError> = errors.iter().map(SemaError::to_syntax_error).collect();
-    proto_syntax::render_errors(file_name, source, &syntax_errors)
+    denim_syntax::render_errors(file_name, source, &syntax_errors)
 }
 
 /// Renders a single semantic error in `--short` diff form.
@@ -228,5 +228,5 @@ pub fn render_error_short(file_name: &str, source: &str, error: &SemaError) -> S
 #[must_use]
 pub fn render_errors_short(file_name: &str, source: &str, errors: &[SemaError]) -> String {
     let syntax_errors: Vec<SyntaxError> = errors.iter().map(SemaError::to_syntax_error).collect();
-    proto_syntax::render_errors_short(file_name, source, &syntax_errors)
+    denim_syntax::render_errors_short(file_name, source, &syntax_errors)
 }

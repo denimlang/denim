@@ -2,7 +2,7 @@
 //!
 //! Full form:
 //! ```text
-//! app.pk:12:19: `top` cannot leave the arena block
+//! app.den:12:19: `top` cannot leave the arena block
 //!    12 │ best: top,
 //!       │       ─── allocated in the arena on line 6
 //!   fix │ best: top.clone_in(mem.heap),
@@ -10,7 +10,7 @@
 //!
 //! Report form:
 //! ```text
-//! test.pk:13:10  in main: could overflow int
+//! test.den:13:10  in main: could overflow int
 //!    13 │ i := os.args().len * 1000
 //!       │      ────────────────────
 //!
@@ -20,7 +20,7 @@
 //!
 //! Short (`--short`) diff form:
 //! ```text
-//! app.pk:12:19: `top` cannot leave the arena block (allocated on line 6)
+//! app.den:12:19: `top` cannot leave the arena block (allocated on line 6)
 //!   - best: top,
 //!   + best: top.clone_in(mem.heap),
 //! ```

@@ -1,0 +1,17 @@
+// trap: 389_trap_inferred_req_may_not_finish.den:10
+// trap-contains: is out of bounds for length
+fn down(n: int) -> int {
+    if n == 0 { return 0 }
+    return down(n - 1)
+}
+
+fn g(b: []u8, n: int, off: int) -> u8 {
+    _ := down(n)
+    return b[off]
+}
+
+fn main() {
+    data := [u8(10), 20]
+    v := g(data, 0, 5)
+    print("{v}")
+}

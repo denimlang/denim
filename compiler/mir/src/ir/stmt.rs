@@ -1,6 +1,6 @@
 //! MIR places, operands, rvalues, checks, statements, and terminators.
 
-use proto_sema::{
+use denim_sema::{
     BinaryOp, CapKind, ConstId, EnumId, FloatKind, FnId, GlobalId, IntKind, ParamMode, Span,
     StdIntrinsic, StructId, UnaryOp,
 };
@@ -623,7 +623,7 @@ pub enum CheckKind {
     Panic,
     /// `assert(cond)` or `defer assert(cond)` (always-checked proof obligation; prover may assume `cond`).
     Assert,
-    /// `test assert(cond)` (compiled only under `proto test`; prover NEVER assumes `cond`).
+    /// `test assert(cond)` (compiled only under `denim test`; prover NEVER assumes `cond`).
     TestAssert,
     /// Two simultaneous indexed accesses to the same container with a writer require `i != j`.
     BorrowDistinct,
@@ -806,7 +806,7 @@ pub enum MirPrintPart {
         /// `Some(expr_text)` for debug form `{expr=}`; `None` for plain `{expr}`.
         debug_label: Option<String>,
         /// Optional `{expr:spec}` formatting specification.
-        spec: Option<proto_sema::FormatSpec>,
+        spec: Option<denim_sema::FormatSpec>,
         /// Resolved user `fn format(self, mut w: fmt.Writer)`, if any (`None` for built-in path).
         format_fn: Option<FnId>,
     },
@@ -865,7 +865,7 @@ pub enum MirStmt {
         span: Span,
         line: u32,
     },
-    /// Concept method or generic call inside a generic template (checked conservatively by `proto-check`).
+    /// Concept method or generic call inside a generic template (checked conservatively by `denim-check`).
     ConceptCall {
         dest: Option<Place>,
         args: Vec<Operand>,
@@ -952,9 +952,9 @@ pub enum MirStmt {
     /// Marks the end of a scoped loan.
     LoanEnd(u32),
     /// Marks the exact LIFO end-of-lifetime point for a local (interleaved with `defer`).
-    /// `proto-lower` converts this into `MirStmt::Drop` for owning types.
+    /// `denim-lower` converts this into `MirStmt::Drop` for owning types.
     LiveEnd { local: MirLocalId },
-    /// Destructor inserted by `proto-lower` (runs idempotent null-safe cleanup + zeroes slot).
+    /// Destructor inserted by `denim-lower` (runs idempotent null-safe cleanup + zeroes slot).
     Drop { place: Place, ty: MirType },
     /// Saves the current context slot for `kind` into `slot_id` and installs `value`.
     ContextPush {

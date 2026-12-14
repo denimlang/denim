@@ -49,7 +49,7 @@ fn main() {
     print(\"p={p.area()} c={c.area()} r={r.area()} col={color_code(Color.Blue)} flags={same},{diff},{eq_shape},{neq_shape}\")
 }
 ";
-    let c = compile_to_c("enums.pk", src);
+    let c = compile_to_c("enums.den", src);
     let Some(out) = build_and_run_c("m2-enums", &c) else {
         return;
     };
@@ -128,7 +128,7 @@ fn main() {
     print(\"a={a} b={b} r1={r1} r2={r2} r3={r3}\")
 }
 ";
-    let c = compile_to_c("try_opt_res.pk", src);
+    let c = compile_to_c("try_opt_res.den", src);
     let Some(out) = build_and_run_c("m2-try", &c) else {
         return;
     };
@@ -211,7 +211,7 @@ fn main() {
     print(\"d={d1},{d2} e={e1},{e2} sum={sum} errs={errs} conv={conv}\")
 }
 ";
-    let c = compile_to_c("or_forms.pk", src);
+    let c = compile_to_c("or_forms.den", src);
     let Some(out) = build_and_run_c("m2-or", &c) else {
         return;
     };
@@ -273,7 +273,7 @@ fn main() {
     print(\"w={w} has={has} ticks={ticks}\")
 }
 ";
-    let c = compile_to_c("try_print_wildcard.pk", src);
+    let c = compile_to_c("try_print_wildcard.den", src);
     let Some(out) = build_and_run_c("m2-try-print-wildcard", &c) else {
         return;
     };
@@ -334,7 +334,7 @@ fn main() {
     print(\"r={r1},{r2},{r3} s={s1},{s2},{s3},{s4}\")
 }
 ";
-    let c = compile_to_c("nested_patterns.pk", src);
+    let c = compile_to_c("nested_patterns.den", src);
     let Some(out) = build_and_run_c("m2-nested-patterns", &c) else {
         return;
     };
@@ -476,36 +476,36 @@ fn main() {
 
 #[test]
 fn option_niches_sizeof_and_semantics_all_types() {
-    let mut c = super::compile_m3_to_c("option_niches.pk", OPTION_NICHES_PROGRAM, false);
+    let mut c = super::compile_m3_to_c("option_niches.den", OPTION_NICHES_PROGRAM, false);
     assert!(
-        !c.contains("proto_rt_opt_e0_Shape"),
+        !c.contains("denim_rt_opt_e0_Shape"),
         "Option[Shape] must not emit a wrapper typedef:\n{c}"
     );
     assert!(
-        !c.contains("proto_rt_opt_ref_"),
+        !c.contains("denim_rt_opt_ref_"),
         "Option[ref T] must not emit a wrapper typedef:\n{c}"
     );
     assert!(
-        !c.contains("proto_rt_opt_weak_"),
+        !c.contains("denim_rt_opt_weak_"),
         "Option[weak T] must not emit a wrapper typedef:\n{c}"
     );
     assert!(
-        !c.contains("proto_rt_opt_view_"),
+        !c.contains("denim_rt_opt_view_"),
         "Option[[]T] must not emit a wrapper typedef:\n{c}"
     );
     assert!(
-        !c.contains("proto_rt_opt_fn_"),
+        !c.contains("denim_rt_opt_fn_"),
         "Option[fn ...] must not emit a wrapper typedef:\n{c}"
     );
 
     // Compile-time layout proofs checked by clang.
     c.push_str(
-        "\n_Static_assert(sizeof(proto_ty_WrapOptShape) == sizeof(proto_ty_WrapShape), \"sizeof(Option[Shape]) == sizeof(Shape)\");\n\
-         _Static_assert(sizeof(proto_ty_WrapOptRef) == sizeof(void *), \"sizeof(Option[ref T]) == sizeof(void *)\");\n\
-         _Static_assert(sizeof(proto_ty_WrapOptWeak) == sizeof(void *), \"sizeof(Option[weak T]) == sizeof(void *)\");\n\
-         _Static_assert(sizeof(proto_ty_WrapOptView) == sizeof(proto_ty_WrapView), \"sizeof(Option[[]T]) == sizeof([]T)\");\n\
-         _Static_assert(sizeof(proto_ty_WrapOptFn) == sizeof(proto_ty_WrapFn), \"sizeof(Option[fn]) == sizeof(fn)\");\n\
-         _Static_assert(sizeof(((proto_ty_Shape *)0)->tag) == sizeof(uint8_t), \"enum tag fits in uint8_t\");\n",
+        "\n_Static_assert(sizeof(denim_ty_WrapOptShape) == sizeof(denim_ty_WrapShape), \"sizeof(Option[Shape]) == sizeof(Shape)\");\n\
+         _Static_assert(sizeof(denim_ty_WrapOptRef) == sizeof(void *), \"sizeof(Option[ref T]) == sizeof(void *)\");\n\
+         _Static_assert(sizeof(denim_ty_WrapOptWeak) == sizeof(void *), \"sizeof(Option[weak T]) == sizeof(void *)\");\n\
+         _Static_assert(sizeof(denim_ty_WrapOptView) == sizeof(denim_ty_WrapView), \"sizeof(Option[[]T]) == sizeof([]T)\");\n\
+         _Static_assert(sizeof(denim_ty_WrapOptFn) == sizeof(denim_ty_WrapFn), \"sizeof(Option[fn]) == sizeof(fn)\");\n\
+         _Static_assert(sizeof(((denim_ty_Shape *)0)->tag) == sizeof(uint8_t), \"enum tag fits in uint8_t\");\n",
     );
 
     let Some(out) = super::build_and_run_c_mode("option-niches", &c, true) else {
@@ -528,12 +528,12 @@ fn measure_shape_area_o2_instructions() {
         return;
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/run/39_match_nested_patterns.pk");
-    let src = std::fs::read_to_string(&path).expect("read 39_match_nested_patterns.pk");
-    let (c, _) = super::compile_to_c_proved("39_match_nested_patterns.pk", &src);
+        .join("../../tests/run/39_match_nested_patterns.den");
+    let src = std::fs::read_to_string(&path).expect("read 39_match_nested_patterns.den");
+    let (c, _) = super::compile_to_c_proved("39_match_nested_patterns.den", &src);
     let exposed = c.replace(
-        "static intptr_t proto_fn_shape_area(",
-        "intptr_t proto_fn_shape_area(",
+        "static intptr_t denim_fn_shape_area(",
+        "intptr_t denim_fn_shape_area(",
     );
     let dir = super::CgenTestDir::new("shape-bench");
     let c_path = dir.join("shape.c");
@@ -552,8 +552,8 @@ fn measure_shape_area_o2_instructions() {
     let mut insns = Vec::new();
     for line in asm.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("_proto_fn_shape_area:")
-            || trimmed.starts_with("proto_fn_shape_area:")
+        if trimmed.starts_with("_denim_fn_shape_area:")
+            || trimmed.starts_with("denim_fn_shape_area:")
         {
             in_fn = true;
             continue;

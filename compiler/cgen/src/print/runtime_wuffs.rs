@@ -21,11 +21,11 @@ pub(super) fn print_wuffs_runtime(out: &mut String, need_fixed: bool, need_parse
 const WUFFS_HPD_TABLES: &str = r#"
 /* Vendored from github.com/google/wuffs (Copyright 2020 The Wuffs Authors).
  * Dual-licensed under Apache-2.0 OR MIT. */
-#define PROTO_RT_HPD_DP_RANGE 2047
-#define PROTO_RT_HPD_DIGITS_PREC 800
-#define PROTO_RT_HPD_SHIFT_MAX 60
+#define DENIM_RT_HPD_DP_RANGE 2047
+#define DENIM_RT_HPD_DIGITS_PREC 800
+#define DENIM_RT_HPD_SHIFT_MAX 60
 
-static const uint16_t proto_rt_hpd_left_shift[65] = {
+static const uint16_t denim_rt_hpd_left_shift[65] = {
     0x0000, 0x0800, 0x0801, 0x0803, 0x1006, 0x1009, 0x100D, 0x1812, 0x1817,
     0x181D, 0x2024, 0x202B, 0x2033, 0x203C, 0x2846, 0x2850, 0x285B, 0x3067,
     0x3073, 0x3080, 0x388E, 0x389C, 0x38AB, 0x38BB, 0x40CC, 0x40DD, 0x40EF,
@@ -35,7 +35,7 @@ static const uint16_t proto_rt_hpd_left_shift[65] = {
     0x8C02, 0x8C28, 0x8C4F, 0x9477, 0x949F, 0x94C8, 0x9CF2, 0x051C, 0x051C,
     0x051C, 0x051C,
 };
-static const uint8_t proto_rt_hpd_powers_of_5[0x051C] = {
+static const uint8_t denim_rt_hpd_powers_of_5[0x051C] = {
     5, 2, 5, 1, 2, 5, 6, 2, 5, 3, 1, 2, 5, 1, 5, 6, 2, 5, 7, 8, 1, 2, 5, 3, 9,
     0, 6, 2, 5, 1, 9, 5, 3, 1, 2, 5, 9, 7, 6, 5, 6, 2, 5, 4, 8, 8, 2, 8, 1, 2,
     5, 2, 4, 4, 1, 4, 0, 6, 2, 5, 1, 2, 2, 0, 7, 0, 3, 1, 2, 5, 6, 1, 0, 3, 5,
@@ -98,23 +98,23 @@ typedef struct {
     int32_t decimal_point;
     bool negative;
     bool truncated;
-    uint8_t digits[PROTO_RT_HPD_DIGITS_PREC];
-} proto_rt_hpd;
+    uint8_t digits[DENIM_RT_HPD_DIGITS_PREC];
+} denim_rt_hpd;
 
-static inline void proto_rt_hpd_trim(proto_rt_hpd *h) {
+static inline void denim_rt_hpd_trim(denim_rt_hpd *h) {
     while (h->num_digits > 0U && h->digits[h->num_digits - 1U] == 0U) {
         h->num_digits--;
     }
 }
 
-static uint32_t proto_rt_hpd_lshift_new_digits(const proto_rt_hpd *h, uint32_t shift) {
+static uint32_t denim_rt_hpd_lshift_new_digits(const denim_rt_hpd *h, uint32_t shift) {
     shift &= 63U;
-    uint32_t xa = proto_rt_hpd_left_shift[shift];
-    uint32_t xb = proto_rt_hpd_left_shift[shift + 1U];
+    uint32_t xa = denim_rt_hpd_left_shift[shift];
+    uint32_t xb = denim_rt_hpd_left_shift[shift + 1U];
     uint32_t num_new = xa >> 11;
     uint32_t p5a = xa & 0x7FFU;
     uint32_t p5b = xb & 0x7FFU;
-    const uint8_t *p5 = &proto_rt_hpd_powers_of_5[p5a];
+    const uint8_t *p5 = &denim_rt_hpd_powers_of_5[p5a];
     uint32_t n = p5b - p5a;
     for (uint32_t i = 0; i < n; i++) {
         if (i >= h->num_digits) { return num_new - 1U; }
@@ -124,9 +124,9 @@ static uint32_t proto_rt_hpd_lshift_new_digits(const proto_rt_hpd *h, uint32_t s
     return num_new;
 }
 
-static void proto_rt_hpd_small_lshift(proto_rt_hpd *h, uint32_t shift) {
+static void denim_rt_hpd_small_lshift(denim_rt_hpd *h, uint32_t shift) {
     if (h->num_digits == 0U) { return; }
-    uint32_t num_new = proto_rt_hpd_lshift_new_digits(h, shift);
+    uint32_t num_new = denim_rt_hpd_lshift_new_digits(h, shift);
     uint32_t rx = h->num_digits - 1U;
     uint32_t wx = h->num_digits - 1U + num_new;
     uint64_t n = 0;
@@ -134,7 +134,7 @@ static void proto_rt_hpd_small_lshift(proto_rt_hpd *h, uint32_t shift) {
         n += ((uint64_t)h->digits[rx]) << shift;
         uint64_t quo = n / 10ULL;
         uint64_t rem = n - 10ULL * quo;
-        if (wx < PROTO_RT_HPD_DIGITS_PREC) {
+        if (wx < DENIM_RT_HPD_DIGITS_PREC) {
             h->digits[wx] = (uint8_t)rem;
         } else if (rem > 0ULL) {
             h->truncated = true;
@@ -146,7 +146,7 @@ static void proto_rt_hpd_small_lshift(proto_rt_hpd *h, uint32_t shift) {
     while (n > 0ULL) {
         uint64_t quo = n / 10ULL;
         uint64_t rem = n - 10ULL * quo;
-        if (wx < PROTO_RT_HPD_DIGITS_PREC) {
+        if (wx < DENIM_RT_HPD_DIGITS_PREC) {
             h->digits[wx] = (uint8_t)rem;
         } else if (rem > 0ULL) {
             h->truncated = true;
@@ -155,14 +155,14 @@ static void proto_rt_hpd_small_lshift(proto_rt_hpd *h, uint32_t shift) {
         wx--;
     }
     h->num_digits += num_new;
-    if (h->num_digits > PROTO_RT_HPD_DIGITS_PREC) {
-        h->num_digits = PROTO_RT_HPD_DIGITS_PREC;
+    if (h->num_digits > DENIM_RT_HPD_DIGITS_PREC) {
+        h->num_digits = DENIM_RT_HPD_DIGITS_PREC;
     }
     h->decimal_point += (int32_t)num_new;
-    proto_rt_hpd_trim(h);
+    denim_rt_hpd_trim(h);
 }
 
-static void proto_rt_hpd_small_rshift(proto_rt_hpd *h, uint32_t shift) {
+static void denim_rt_hpd_small_rshift(denim_rt_hpd *h, uint32_t shift) {
     uint32_t rx = 0;
     uint32_t wx = 0;
     uint64_t n = 0;
@@ -180,7 +180,7 @@ static void proto_rt_hpd_small_rshift(proto_rt_hpd *h, uint32_t shift) {
         }
     }
     h->decimal_point -= (int32_t)(rx - 1U);
-    if (h->decimal_point < -PROTO_RT_HPD_DP_RANGE) {
+    if (h->decimal_point < -DENIM_RT_HPD_DP_RANGE) {
         h->num_digits = 0U;
         h->decimal_point = 0;
         h->truncated = false;
@@ -195,19 +195,19 @@ static void proto_rt_hpd_small_rshift(proto_rt_hpd *h, uint32_t shift) {
     while (n > 0ULL) {
         uint8_t d = (uint8_t)(n >> shift);
         n = 10ULL * (n & mask);
-        if (wx < PROTO_RT_HPD_DIGITS_PREC) {
+        if (wx < DENIM_RT_HPD_DIGITS_PREC) {
             h->digits[wx++] = d;
         } else if (d > 0U) {
             h->truncated = true;
         }
     }
     h->num_digits = wx;
-    proto_rt_hpd_trim(h);
+    denim_rt_hpd_trim(h);
 }
 "#;
 
 const WUFFS_FIXED_FMT_CODE: &str = r#"
-static void proto_rt_hpd_assign(proto_rt_hpd *h, uint64_t x, bool negative) {
+static void denim_rt_hpd_assign(denim_rt_hpd *h, uint64_t x, bool negative) {
     uint32_t n = 0;
     if (x > 0ULL) {
         uint8_t tmp[40] = {0};
@@ -226,29 +226,29 @@ static void proto_rt_hpd_assign(proto_rt_hpd *h, uint64_t x, bool negative) {
     h->decimal_point = (int32_t)n;
     h->negative = negative;
     h->truncated = false;
-    proto_rt_hpd_trim(h);
+    denim_rt_hpd_trim(h);
 }
 
-static void proto_rt_hpd_lshift_signed(proto_rt_hpd *h, int32_t shift) {
+static void denim_rt_hpd_lshift_signed(denim_rt_hpd *h, int32_t shift) {
     if (shift > 0) {
-        while (shift > PROTO_RT_HPD_SHIFT_MAX) {
-            proto_rt_hpd_small_lshift(h, PROTO_RT_HPD_SHIFT_MAX);
-            shift -= PROTO_RT_HPD_SHIFT_MAX;
+        while (shift > DENIM_RT_HPD_SHIFT_MAX) {
+            denim_rt_hpd_small_lshift(h, DENIM_RT_HPD_SHIFT_MAX);
+            shift -= DENIM_RT_HPD_SHIFT_MAX;
         }
-        proto_rt_hpd_small_lshift(h, (uint32_t)shift);
+        denim_rt_hpd_small_lshift(h, (uint32_t)shift);
     } else if (shift < 0) {
-        while (shift < -PROTO_RT_HPD_SHIFT_MAX) {
-            proto_rt_hpd_small_rshift(h, PROTO_RT_HPD_SHIFT_MAX);
-            shift += PROTO_RT_HPD_SHIFT_MAX;
+        while (shift < -DENIM_RT_HPD_SHIFT_MAX) {
+            denim_rt_hpd_small_rshift(h, DENIM_RT_HPD_SHIFT_MAX);
+            shift += DENIM_RT_HPD_SHIFT_MAX;
         }
-        proto_rt_hpd_small_rshift(h, (uint32_t)(-shift));
+        denim_rt_hpd_small_rshift(h, (uint32_t)(-shift));
     }
 }
 
 /* Exact fixed-places formatting (prec in 0..=20) with ties rounded away from zero.
  * Buffer must hold at least 352 bytes (covers {1e308:.20} with no heap allocation). */
-static size_t proto_rt_f64_fixed_str(double x, uint32_t prec, char *buf, bool *is_special) {
-    uint64_t bits = proto_rt_f64_to_bits(x);
+static size_t denim_rt_f64_fixed_str(double x, uint32_t prec, char *buf, bool *is_special) {
+    uint64_t bits = denim_rt_f64_to_bits(x);
     bool neg = ((bits >> 63) & 1ULL) != 0ULL;
     uint32_t ieee_exp = (uint32_t)((bits >> 52) & 0x7FFU);
     uint64_t ieee_mant = bits & 0x000FFFFFFFFFFFFFULL;
@@ -280,9 +280,9 @@ static size_t proto_rt_f64_fixed_str(double x, uint32_t prec, char *buf, bool *i
         e2 = (int32_t)ieee_exp - 1023 - 52;
         m2 = (1ULL << 52) | ieee_mant;
     }
-    proto_rt_hpd h;
-    proto_rt_hpd_assign(&h, m2, neg);
-    proto_rt_hpd_lshift_signed(&h, e2);
+    denim_rt_hpd h;
+    denim_rt_hpd_assign(&h, m2, neg);
+    denim_rt_hpd_lshift_signed(&h, e2);
 
     /* Round exact value at `prec` decimal places, ties away from zero. */
     int32_t keep = h.decimal_point + (int32_t)prec;
@@ -309,7 +309,7 @@ static size_t proto_rt_f64_fixed_str(double x, uint32_t prec, char *buf, bool *i
             }
         } else {
             h.num_digits = (uint32_t)keep;
-            proto_rt_hpd_trim(&h);
+            denim_rt_hpd_trim(&h);
         }
     }
 
@@ -334,7 +334,7 @@ static size_t proto_rt_f64_fixed_str(double x, uint32_t prec, char *buf, bool *i
 "#;
 
 const WUFFS_POWERS_OF_10_TABLE: &str = r#"
-static const uint64_t proto_rt_wuffs_powers_of_10[596][2] = {
+static const uint64_t denim_rt_wuffs_powers_of_10[596][2] = {
     {0xA5D3B6D479F8E056ULL, 0x8FD0C16206306BABULL},  // 1e-307
     {0x8F48A4899877186CULL, 0xB3C4F1BA87BC8696ULL},  // 1e-306
     {0x331ACDABFE94DE87ULL, 0xE0B62E2929ABA83CULL},  // 1e-305
@@ -935,20 +935,20 @@ static const uint64_t proto_rt_wuffs_powers_of_10[596][2] = {
 "#;
 
 const WUFFS_PARSE_F64_CODE: &str = r#"
-static inline uint32_t proto_rt_clz64(uint64_t x) {
+static inline uint32_t denim_rt_clz64(uint64_t x) {
     return (uint32_t)__builtin_clzll(x);
 }
 
-static int64_t proto_rt_parse_f64_eisel_lemire(uint64_t man, int32_t exp10) {
-    const uint64_t *po10 = &proto_rt_wuffs_powers_of_10[exp10 + 307][0];
-    uint32_t clz = proto_rt_clz64(man);
+static int64_t denim_rt_parse_f64_eisel_lemire(uint64_t man, int32_t exp10) {
+    const uint64_t *po10 = &denim_rt_wuffs_powers_of_10[exp10 + 307][0];
+    uint32_t clz = denim_rt_clz64(man);
     man <<= clz;
     uint64_t ret_exp2 = ((uint64_t)(((217706 * exp10) >> 16) + 1087)) - (uint64_t)clz;
     uint64_t x_hi = 0;
-    uint64_t x_lo = proto_rt_umul128(man, po10[1], &x_hi);
+    uint64_t x_lo = denim_rt_umul128(man, po10[1], &x_hi);
     if (((x_hi & 0x1FFULL) == 0x1FFULL) && ((x_lo + man) < man)) {
         uint64_t y_hi = 0;
-        uint64_t y_lo = proto_rt_umul128(man, po10[0], &y_hi);
+        uint64_t y_lo = denim_rt_umul128(man, po10[0], &y_hi);
         uint64_t merged_hi = x_hi;
         uint64_t merged_lo = x_lo + y_hi;
         if (merged_lo < x_lo) { merged_hi++; }
@@ -975,7 +975,7 @@ static int64_t proto_rt_parse_f64_eisel_lemire(uint64_t man, int32_t exp10) {
     return (int64_t)(ret_man | (ret_exp2 << 52));
 }
 
-static uint64_t proto_rt_hpd_rounded_integer(const proto_rt_hpd *h) {
+static uint64_t denim_rt_hpd_rounded_integer(const denim_rt_hpd *h) {
     if (h->num_digits == 0U || h->decimal_point < 0) { return 0ULL; }
     if (h->decimal_point > 18) { return UINT64_MAX; }
     uint32_t dp = (uint32_t)h->decimal_point;
@@ -995,26 +995,26 @@ static uint64_t proto_rt_hpd_rounded_integer(const proto_rt_hpd *h) {
 }
 
 /* Returns: 0 = Ok (*out_val set), 1 = Empty, 2 = Invalid (*err_off set), 3 = Overflow. */
-static int proto_rt_parse_f64_raw(const char *s, size_t len, double *out_val, intptr_t *err_off) {
+static int denim_rt_parse_f64_raw(const char *s, size_t len, double *out_val, intptr_t *err_off) {
     if (len == 0U) { return 1; }
     if (len == 3U && memcmp(s, "inf", 3) == 0) {
-        *out_val = proto_rt_f64_from_bits(0x7FF0000000000000ULL);
+        *out_val = denim_rt_f64_from_bits(0x7FF0000000000000ULL);
         return 0;
     }
     if (len == 4U && memcmp(s, "+inf", 4) == 0) {
-        *out_val = proto_rt_f64_from_bits(0x7FF0000000000000ULL);
+        *out_val = denim_rt_f64_from_bits(0x7FF0000000000000ULL);
         return 0;
     }
     if (len == 4U && memcmp(s, "-inf", 4) == 0) {
-        *out_val = proto_rt_f64_from_bits(0xFFF0000000000000ULL);
+        *out_val = denim_rt_f64_from_bits(0xFFF0000000000000ULL);
         return 0;
     }
     if (len == 3U && memcmp(s, "nan", 3) == 0) {
-        *out_val = proto_rt_f64_from_bits(0x7FF8000000000000ULL);
+        *out_val = denim_rt_f64_from_bits(0x7FF8000000000000ULL);
         return 0;
     }
 
-    proto_rt_hpd h;
+    denim_rt_hpd h;
     h.num_digits = 0U;
     h.decimal_point = 0;
     h.negative = false;
@@ -1037,7 +1037,7 @@ static int proto_rt_parse_f64_raw(const char *s, size_t len, double *out_val, in
     while (i < len && s[i] == '0') { i++; }
     while (i < len && s[i] >= '0' && s[i] <= '9') {
         uint8_t d = (uint8_t)(s[i] - '0');
-        if (nd < PROTO_RT_HPD_DIGITS_PREC) {
+        if (nd < DENIM_RT_HPD_DIGITS_PREC) {
             h.digits[nd++] = d;
             dp = (int32_t)nd;
         } else {
@@ -1057,7 +1057,7 @@ static int proto_rt_parse_f64_raw(const char *s, size_t len, double *out_val, in
             uint8_t d = (uint8_t)(s[i] - '0');
             if (nd == 0U && d == 0U) {
                 if (dp > -(1 << 24)) { dp--; }
-            } else if (nd < PROTO_RT_HPD_DIGITS_PREC) {
+            } else if (nd < DENIM_RT_HPD_DIGITS_PREC) {
                 h.digits[nd++] = d;
             } else if (d != 0U) {
                 h.truncated = true;
@@ -1097,18 +1097,18 @@ static int proto_rt_parse_f64_raw(const char *s, size_t len, double *out_val, in
 
     h.num_digits = nd;
     if (nd == 0U) {
-        *out_val = proto_rt_f64_from_bits(h.negative ? 0x8000000000000000ULL : 0ULL);
+        *out_val = denim_rt_f64_from_bits(h.negative ? 0x8000000000000000ULL : 0ULL);
         return 0;
     }
     if (dp < -326) {
-        *out_val = proto_rt_f64_from_bits(h.negative ? 0x8000000000000000ULL : 0ULL);
+        *out_val = denim_rt_f64_from_bits(h.negative ? 0x8000000000000000ULL : 0ULL);
         return 0;
     }
     if (dp > 310) {
         return 3;
     }
     h.decimal_point = dp;
-    proto_rt_hpd_trim(&h);
+    denim_rt_hpd_trim(&h);
 
     /* Fast path: Eisel-Lemire */
     uint32_t i_max = h.num_digits < 19U ? h.num_digits : 19U;
@@ -1119,16 +1119,16 @@ static int proto_rt_parse_f64_raw(const char *s, size_t len, double *out_val, in
             man = 10ULL * man + h.digits[k];
         }
         if (man != 0ULL) {
-            int64_t r0 = proto_rt_parse_f64_eisel_lemire(man, exp10);
+            int64_t r0 = denim_rt_parse_f64_eisel_lemire(man, exp10);
             if (r0 >= 0) {
                 bool ok = true;
                 if (h.num_digits > 19U || h.truncated) {
-                    int64_t r1 = proto_rt_parse_f64_eisel_lemire(man + 1ULL, exp10);
+                    int64_t r1 = denim_rt_parse_f64_eisel_lemire(man + 1ULL, exp10);
                     if (r1 != r0) { ok = false; }
                 }
                 if (ok) {
                     uint64_t bits = ((uint64_t)r0) | (h.negative ? 0x8000000000000000ULL : 0ULL);
-                    *out_val = proto_rt_f64_from_bits(bits);
+                    *out_val = denim_rt_f64_from_bits(bits);
                     return 0;
                 }
             }
@@ -1144,19 +1144,19 @@ static int proto_rt_parse_f64_raw(const char *s, size_t len, double *out_val, in
     int32_t exp2 = 0;
     while (h.decimal_point > 1) {
         uint32_t n = (uint32_t)h.decimal_point;
-        uint32_t shift = (n < 19U) ? (uint32_t)powers[n] : PROTO_RT_HPD_SHIFT_MAX;
-        proto_rt_hpd_small_rshift(&h, shift);
-        if (h.decimal_point < -PROTO_RT_HPD_DP_RANGE) {
-            *out_val = proto_rt_f64_from_bits(h.negative ? 0x8000000000000000ULL : 0ULL);
+        uint32_t shift = (n < 19U) ? (uint32_t)powers[n] : DENIM_RT_HPD_SHIFT_MAX;
+        denim_rt_hpd_small_rshift(&h, shift);
+        if (h.decimal_point < -DENIM_RT_HPD_DP_RANGE) {
+            *out_val = denim_rt_f64_from_bits(h.negative ? 0x8000000000000000ULL : 0ULL);
             return 0;
         }
         exp2 += (int32_t)shift;
     }
     while (h.decimal_point < 0) {
         uint32_t n = (uint32_t)(-h.decimal_point);
-        uint32_t shift = (n < 19U) ? ((uint32_t)powers[n] + 1U) : PROTO_RT_HPD_SHIFT_MAX;
-        proto_rt_hpd_small_lshift(&h, shift);
-        if (h.decimal_point > PROTO_RT_HPD_DP_RANGE) {
+        uint32_t shift = (n < 19U) ? ((uint32_t)powers[n] + 1U) : DENIM_RT_HPD_SHIFT_MAX;
+        denim_rt_hpd_small_lshift(&h, shift);
+        if (h.decimal_point > DENIM_RT_HPD_DP_RANGE) {
             return 3;
         }
         exp2 -= (int32_t)shift;
@@ -1180,13 +1180,13 @@ static int proto_rt_parse_f64_raw(const char *s, size_t len, double *out_val, in
     uint32_t final_lshift = (uint32_t)(52 + add_lshift);
     while ((f64_bias + 1) > exp2) {
         uint32_t n = (uint32_t)((f64_bias + 1) - exp2);
-        if (n > PROTO_RT_HPD_SHIFT_MAX) { n = PROTO_RT_HPD_SHIFT_MAX; }
-        proto_rt_hpd_small_rshift(&h, n);
+        if (n > DENIM_RT_HPD_SHIFT_MAX) { n = DENIM_RT_HPD_SHIFT_MAX; }
+        denim_rt_hpd_small_rshift(&h, n);
         exp2 += (int32_t)n;
     }
     if ((exp2 - f64_bias) >= 0x7FF) { return 3; }
-    proto_rt_hpd_small_lshift(&h, final_lshift);
-    uint64_t man2 = proto_rt_hpd_rounded_integer(&h);
+    denim_rt_hpd_small_lshift(&h, final_lshift);
+    uint64_t man2 = denim_rt_hpd_rounded_integer(&h);
     if ((man2 >> 53) != 0ULL) {
         man2 >>= 1;
         exp2++;
@@ -1199,7 +1199,7 @@ static int proto_rt_parse_f64_raw(const char *s, size_t len, double *out_val, in
     uint64_t bits = (man2 & 0x000FFFFFFFFFFFFFULL)
                   | (exp2_bits << 52)
                   | (h.negative ? 0x8000000000000000ULL : 0ULL);
-    *out_val = proto_rt_f64_from_bits(bits);
+    *out_val = denim_rt_f64_from_bits(bits);
     return 0;
 }
 "#;

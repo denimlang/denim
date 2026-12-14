@@ -1,7 +1,7 @@
 //! Binary expression type-checking, integer pair widening, and equality checks.
 
-use proto_syntax::Span;
-use proto_syntax::ast::{BinaryOp, Expr, ExprKind};
+use denim_syntax::Span;
+use denim_syntax::ast::{BinaryOp, Expr, ExprKind};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, contains_fn_or_sync_type};

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use proto_mir::{
+use denim_mir::{
     CheckFact, IndexContainer, LoanKind, MirFn, MirLocalId, MirModule, MirPrintPart, MirStmt,
     MirType, Operand, ParamMode, Place, PlaceBase, Projection, Rvalue, Span,
 };
@@ -610,7 +610,7 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
 fn check_closure_captures(
     ctx: &mut VerifyCtx<'_>,
     is_own: bool,
-    captures: &[proto_mir::MirCaptureInit],
+    captures: &[denim_mir::MirCaptureInit],
     pos: Pos,
     line: u32,
 ) {

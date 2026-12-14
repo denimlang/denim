@@ -3,6 +3,10 @@
 pub mod ir;
 pub mod lower;
 
+pub use denim_sema::{
+    BinaryOp, CapKind, DistinctId, EnumId, FloatKind, FnId, FormatAlign, FormatRadix, FormatSpec,
+    GlobalId, IntKind, ParamMode, Span, StdIntrinsic, StructId, TypeOwner, UnaryOp,
+};
 pub use ir::{
     AssertOrigin, BasicBlock, BlockId, CallGraphEdges, CallScc, CheckFact, CheckKind, FormatKind,
     IndexContainer, LenContainer, LoanKind, MirCaptureInit, MirClosureCapture, MirConst,
@@ -17,10 +21,6 @@ pub use ir::{
 pub use lower::{
     HoverProbeResult, LowerOptions, SingleFnLower, lower, lower_single_fn_with_probe,
     lower_with_options,
-};
-pub use proto_sema::{
-    BinaryOp, CapKind, DistinctId, EnumId, FloatKind, FnId, FormatAlign, FormatRadix, FormatSpec,
-    GlobalId, IntKind, ParamMode, Span, StdIntrinsic, StructId, TypeOwner, UnaryOp,
 };
 
 #[cfg(test)]

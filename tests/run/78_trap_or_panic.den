@@ -1,0 +1,15 @@
+// trap: 78_trap_or_panic.den:12
+// trap-contains: failed with -7
+fn parse_pos(x: int) -> Result[int, int] {
+    if x < 0 {
+        return Err(x)
+    }
+    return x
+}
+
+fn main() {
+    v := parse_pos(-7) or e {
+        panic("failed with {e}")
+    }
+    print("{v}")
+}

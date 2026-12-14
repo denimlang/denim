@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use proto_mir::{
+use denim_mir::{
     CapKind, FnId, FormatKind, IndexContainer, LoanKind, MirFn, MirLocalId, MirModule, MirStmt,
     MirType, Operand, ParamMode, Place, PlaceBase, Projection, Rvalue, Span, StdIntrinsic,
 };
@@ -1645,7 +1645,7 @@ fn closure_min_sink(
     func: &MirFn,
     fn_id: FnId,
     is_own: bool,
-    captures: &[proto_mir::MirCaptureInit],
+    captures: &[denim_mir::MirCaptureInit],
     fn_ty: &MirType,
     loan_roots: &HashMap<MirLocalId, MirLocalId>,
 ) -> Option<u32> {

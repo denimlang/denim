@@ -1,7 +1,7 @@
 //! Direct calls, indirect calls, user method calls, call argument lowering, and print formatting.
 
-use proto_sema::hir::{HirCallArg, HirExpr, HirExprKind, HirField, HirFn, HirStringPart};
-use proto_sema::{FnId, ParamMode, Span};
+use denim_sema::hir::{HirCallArg, HirExpr, HirExprKind, HirField, HirFn, HirStringPart};
+use denim_sema::{FnId, ParamMode, Span};
 
 use crate::ir::{LoanKind, MirPrintPart, MirStmt, MirType, Operand, Place, PlaceBase};
 
@@ -117,7 +117,7 @@ impl FnBuilder<'_, '_> {
         &mut self,
         dest: Option<Place>,
         receiver: &HirExpr,
-        concept: proto_sema::ConceptId,
+        concept: denim_sema::ConceptId,
         method_idx: usize,
         args: &[HirCallArg],
         span: Span,
@@ -649,7 +649,7 @@ impl FnBuilder<'_, '_> {
 
     pub(super) fn lower_std_intrinsic(
         &mut self,
-        kind: proto_sema::StdIntrinsic,
+        kind: denim_sema::StdIntrinsic,
         args: &[HirCallArg],
         dest: Place,
         hir_fn: &HirFn,

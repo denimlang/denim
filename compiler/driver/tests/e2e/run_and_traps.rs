@@ -6,14 +6,14 @@ use std::path::Path;
 use std::process::Command;
 
 #[test]
-fn proto_run_builds_and_runs_m1_sum_program() {
+fn denim_run_builds_and_runs_m1_sum_program() {
     if !clang_available() {
-        eprintln!("skipping `proto run` test: clang not found");
+        eprintln!("skipping `denim run` test: clang not found");
         return;
     }
 
     let dir = temp_dir("driver-e2e");
-    let src_path = dir.join("sum.pk");
+    let src_path = dir.join("sum.den");
     let src = "\
 fn main() {
     mut total := 0
@@ -23,17 +23,17 @@ fn main() {
     print(\"sum is {total}\")
 }
 ";
-    fs::write(&src_path, src).expect("write sum.pk");
+    fs::write(&src_path, src).expect("write sum.den");
 
-    let output = crate::common::proto_cmd()
+    let output = crate::common::denim_cmd()
         .arg("run")
         .arg(&src_path)
         .output()
-        .expect("invoke proto run");
+        .expect("invoke denim run");
 
     assert!(
         output.status.success(),
-        "proto run failed:\nstdout: {}\nstderr: {}",
+        "denim run failed:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
@@ -48,7 +48,7 @@ fn m4a_main_int_exit_code_and_with_restore_and_os_var() {
 
     let dir = temp_dir("m4a-int");
 
-    let src_path = dir.join("ctx.pk");
+    let src_path = dir.join("ctx.den");
     let src = "\
 use std.fs
 use std.io
@@ -69,8 +69,8 @@ fn main() -> int {
     with Fs = outer.fs() {
         r1 := read_early(inner.fs()) or \"bad\"
         r2 := fs.read(\"a.txt\") or \"bad\"
-        v := os.var(\"PROTO_M4A_TEST_VAR\") or \"none\"
-        m := os.var(\"PROTO_M4A_MISSING_VAR\") or \"none\"
+        v := os.var(\"DENIM_M4A_TEST_VAR\") or \"none\"
+        m := os.var(\"DENIM_M4A_MISSING_VAR\") or \"none\"
         print(\"{r1} {r2} {v} {m}\")
         _ := io.stdout().write(\"out-ok\\n\")
         _ := io.stderr().write(\"err-ok\\n\")
@@ -78,10 +78,10 @@ fn main() -> int {
     return 7
 }
 ";
-    fs::write(&src_path, src).expect("write ctx.pk");
+    fs::write(&src_path, src).expect("write ctx.den");
 
     let bin_path = dir.join("ctx_bin");
-    let build = crate::common::proto_cmd()
+    let build = crate::common::denim_cmd()
         .args([
             "build",
             src_path.to_str().unwrap(),
@@ -89,16 +89,16 @@ fn main() -> int {
             bin_path.to_str().unwrap(),
         ])
         .output()
-        .expect("proto build");
+        .expect("denim build");
     assert!(
         build.status.success(),
-        "proto build failed:\n{}",
+        "denim build failed:\n{}",
         String::from_utf8_lossy(&build.stderr)
     );
 
     let run = Command::new(&bin_path)
-        .env("PROTO_M4A_TEST_VAR", "hello")
-        .env_remove("PROTO_M4A_MISSING_VAR")
+        .env("DENIM_M4A_TEST_VAR", "hello")
+        .env_remove("DENIM_M4A_MISSING_VAR")
         .output()
         .expect("run binary");
 
@@ -134,10 +134,10 @@ fn main() -> Result[void, fs.Error] {
     return Ok()
 }
 ";
-    let p1 = dir.join("order_err.pk");
+    let p1 = dir.join("order_err.den");
     let b1 = dir.join("order_err_bin");
-    fs::write(&p1, src1).expect("write order_err.pk");
-    let build1 = crate::common::proto_cmd()
+    fs::write(&p1, src1).expect("write order_err.den");
+    let build1 = crate::common::denim_cmd()
         .args(["build", p1.to_str().unwrap(), "-o", b1.to_str().unwrap()])
         .output()
         .expect("build order_err");
@@ -164,10 +164,10 @@ fn main() {
     panic(\"boom\")
 }
 ";
-    let p2 = dir.join("order_trap.pk");
+    let p2 = dir.join("order_trap.den");
     let b2 = dir.join("order_trap_bin");
-    fs::write(&p2, src2).expect("write order_trap.pk");
-    let build2 = crate::common::proto_cmd()
+    fs::write(&p2, src2).expect("write order_trap.den");
+    let build2 = crate::common::denim_cmd()
         .args(["build", p2.to_str().unwrap(), "-o", b2.to_str().unwrap()])
         .output()
         .expect("build order_trap");
@@ -191,17 +191,17 @@ fn main() {
 
 #[cfg(unix)]
 #[test]
-fn proto_run_preserves_stdout_stderr_order_and_trap_stack() {
+fn denim_run_preserves_stdout_stderr_order_and_trap_stack() {
     if !clang_available() {
         return;
     }
 
-    let dir = temp_dir("proto_run_stream_order");
+    let dir = temp_dir("denim_run_stream_order");
     let cache_dir = dir.join("cache");
-    let proto_bin = env!("CARGO_BIN_EXE_proto");
+    let denim_bin = env!("CARGO_BIN_EXE_denim");
 
-    // 1. Interleaved stderr and stdout arrive in write order through `proto run`.
-    let p1 = dir.join("interleave.pk");
+    // 1. Interleaved stderr and stdout arrive in write order through `denim run`.
+    let p1 = dir.join("interleave.den");
     fs::write(
         &p1,
         "\
@@ -213,12 +213,12 @@ fn main() {
 }
 ",
     )
-    .expect("write interleave.pk");
+    .expect("write interleave.den");
     let out1 = Command::new("/bin/sh")
-        .env("PROTO_CACHE_DIR", &cache_dir)
+        .env("DENIM_CACHE_DIR", &cache_dir)
         .args([
             "-c",
-            &format!("\"{proto_bin}\" run \"{}\" 2>&1", p1.display()),
+            &format!("\"{denim_bin}\" run \"{}\" 2>&1", p1.display()),
         ])
         .output()
         .expect("run interleave");
@@ -234,7 +234,7 @@ fn main() {
     );
 
     // 2. Trapping program keeps write order before the trap and still prints the call stack.
-    let p2 = dir.join("trap_order.pk");
+    let p2 = dir.join("trap_order.den");
     fs::write(
         &p2,
         "\
@@ -248,12 +248,12 @@ fn main() {
 }
 ",
     )
-    .expect("write trap_order.pk");
+    .expect("write trap_order.den");
     let out2 = Command::new("/bin/sh")
-        .env("PROTO_CACHE_DIR", &cache_dir)
+        .env("DENIM_CACHE_DIR", &cache_dir)
         .args([
             "-c",
-            &format!("\"{proto_bin}\" run \"{}\" 2>&1", p2.display()),
+            &format!("\"{denim_bin}\" run \"{}\" 2>&1", p2.display()),
         ])
         .output()
         .expect("run trap_order");
@@ -264,7 +264,7 @@ fn main() {
         "expected stderr/stdout in write order before trap:\n{merged}"
     );
     assert!(
-        merged.contains("trap: kaboom\n") && !merged.contains("proto-trap-frames:"),
+        merged.contains("trap: kaboom\n") && !merged.contains("denim-trap-frames:"),
         "expected clean trap line without raw marker:\n{merged}"
     );
     assert!(
@@ -275,15 +275,15 @@ fn main() {
 
 #[cfg(unix)]
 #[test]
-fn proto_run_reports_signal_crash_and_exits_128_plus_sig() {
+fn denim_run_reports_signal_crash_and_exits_128_plus_sig() {
     let source = "fn main() {}\n";
     let tmp = TempDir::new("sigsegv");
     let cache_dir = tmp.0.join("cache");
-    let pk = tmp.0.join("sig.pk");
+    let pk = tmp.0.join("sig.den");
     fs::write(&pk, source).expect("write pk");
 
-    let warm = crate::common::proto_cmd()
-        .env("PROTO_CACHE_DIR", &cache_dir)
+    let warm = crate::common::denim_cmd()
+        .env("DENIM_CACHE_DIR", &cache_dir)
         .args(["run", pk.to_str().unwrap()])
         .output()
         .expect("warm run");
@@ -319,8 +319,8 @@ fn proto_run_reports_signal_crash_and_exits_128_plus_sig() {
         cache_dir.display()
     );
 
-    let crashed = crate::common::proto_cmd()
-        .env("PROTO_CACHE_DIR", &cache_dir)
+    let crashed = crate::common::denim_cmd()
+        .env("DENIM_CACHE_DIR", &cache_dir)
         .args(["run", pk.to_str().unwrap()])
         .output()
         .expect("run crashed");
@@ -338,7 +338,7 @@ fn g2_failed_rule_traps_show_all_referenced_values_under_sanitizers() {
 
     // 1. Parameter Cmp rule: `hi >= lo` shows both `hi` and `lo`.
     let corpus_src = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/run/185_m5c_g2_trap_rule_both_values.pk");
+        .join("../../tests/run/185_m5c_g2_trap_rule_both_values.den");
     let (_, run1, san1) = build_emit_and_run_san(&corpus_src, &dir, "g2_param_cmp");
     assert_eq!(run1.status.code(), Some(70));
     assert_eq!(san1.status.code(), Some(70));
@@ -349,7 +349,7 @@ fn g2_failed_rule_traps_show_all_referenced_values_under_sanitizers() {
     );
 
     // 2. Parameter Range rule: `x in lo..=hi` shows `x`, `lo`, and `hi`.
-    let range_src = dir.join("g2_param_range.pk");
+    let range_src = dir.join("g2_param_range.den");
     fs::write(
         &range_src,
         "\
@@ -365,7 +365,7 @@ fn main() {
 }
 ",
     )
-    .expect("write g2_param_range.pk");
+    .expect("write g2_param_range.den");
     let (_, _, san2) = build_emit_and_run_san(&range_src, &dir, "g2_param_range");
     assert_eq!(san2.status.code(), Some(70));
     assert!(
@@ -376,7 +376,7 @@ fn main() {
     );
 
     // 3. Struct field rule referencing sibling scalar & sibling `.len`.
-    let struct_src = dir.join("g2_struct_field.pk");
+    let struct_src = dir.join("g2_struct_field.den");
     fs::write(
         &struct_src,
         "\
@@ -396,7 +396,7 @@ fn main() {
 }
 ",
     )
-    .expect("write g2_struct_field.pk");
+    .expect("write g2_struct_field.den");
     let (_, _, san3) = build_emit_and_run_san(&struct_src, &dir, "g2_struct_field");
     assert_eq!(san3.status.code(), Some(70));
     assert!(
@@ -407,7 +407,7 @@ fn main() {
     );
 
     // 4. Return Range rule referencing parameter bounds.
-    let ret_src = dir.join("g2_ret_range.pk");
+    let ret_src = dir.join("g2_ret_range.den");
     fs::write(
         &ret_src,
         "\
@@ -423,7 +423,7 @@ fn main() {
 }
 ",
     )
-    .expect("write g2_ret_range.pk");
+    .expect("write g2_ret_range.den");
     let (_, _, san4) = build_emit_and_run_san(&ret_src, &dir, "g2_ret_range");
     assert_eq!(san4.status.code(), Some(70));
     assert!(
@@ -448,36 +448,36 @@ fn trap_dependency_package_three_frames_mark_and_known_missing() {
     )
     .expect("write dep package.toml");
     fs::write(
-        dep_dir.join("src/tokens.pk"),
+        dep_dir.join("src/tokens.den"),
         "pub fn token_at(tokens: []int, i: int) -> int {\n    if i < 0 {\n        return 0\n    }\n    return tokens[i]\n}\n",
     )
-    .expect("write dep/tokens.pk");
+    .expect("write dep/tokens.den");
     fs::write(
         app_dir.join("package.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\ndep = { path = \"../dep\" }\n",
     )
     .expect("write app package.toml");
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "use dep\n\nfn load_config(i: int) -> int {\n    xs := [10, 20, 30]\n    return dep.token_at(xs, i)\n}\n\nfn main() {\n    print(\"{load_config(8)}\")\n}\n",
     )
-    .expect("write app/main.pk");
+    .expect("write app/main.den");
 
-    let run = crate::common::proto_cmd()
+    let run = crate::common::denim_cmd()
         .current_dir(&app_dir)
         .args(["run", "."])
         .output()
-        .expect("proto run .");
+        .expect("denim run .");
     assert!(!run.status.success(), "expected runtime bounds trap");
     let stderr = String::from_utf8_lossy(&run.stderr);
     let lines: Vec<&str> = stderr.lines().collect();
 
     assert!(
-        lines[0].contains("tokens.pk:5: trap: index 8 is out of bounds for length 3"),
+        lines[0].contains("tokens.den:5: trap: index 8 is out of bounds for length 3"),
         "unexpected first trap line:\n{stderr}"
     );
     assert!(
-        !stderr.contains("proto-trap-frames:"),
+        !stderr.contains("denim-trap-frames:"),
         "internal frame marker must be stripped:\n{stderr}"
     );
     let frame_lines: Vec<&str> = lines
@@ -488,19 +488,19 @@ fn trap_dependency_package_three_frames_mark_and_known_missing() {
     assert_eq!(frame_lines.len(), 3, "expected 3 frames:\n{stderr}");
     assert!(
         frame_lines[0].contains("in dep.token_at")
-            && frame_lines[0].contains("tokens.pk:5")
+            && frame_lines[0].contains("tokens.den:5")
             && frame_lines[0].contains("package dep 0.4.1"),
         "unexpected frame 0:\n{stderr}"
     );
     assert!(
         frame_lines[1].contains("in load_config")
-            && frame_lines[1].contains("main.pk:5")
+            && frame_lines[1].contains("main.den:5")
             && frame_lines[1].contains("← called from your code"),
         "unexpected frame 1:\n{stderr}"
     );
     assert!(
         frame_lines[2].contains("in main")
-            && frame_lines[2].contains("main.pk:9")
+            && frame_lines[2].contains("main.den:9")
             && !frame_lines[2].contains("← called from your code")
             && !frame_lines[2].contains("package "),
         "unexpected frame 2:\n{stderr}"
@@ -517,12 +517,12 @@ fn trap_dependency_package_three_frames_mark_and_known_missing() {
     );
 
     // No symbolizer found (empty PATH): prints the first line only.
-    let no_sym = crate::common::proto_cmd()
+    let no_sym = crate::common::denim_cmd()
         .current_dir(&app_dir)
         .env("PATH", "")
         .args(["run", "."])
         .output()
-        .expect("proto run . with empty PATH");
+        .expect("denim run . with empty PATH");
     assert!(!no_sym.status.success());
     let no_sym_stderr = String::from_utf8_lossy(&no_sym.stderr);
     assert_eq!(
@@ -530,33 +530,33 @@ fn trap_dependency_package_three_frames_mark_and_known_missing() {
         1,
         "without a symbolizer, trap must print first line only:\n{no_sym_stderr}"
     );
-    assert!(no_sym_stderr.contains("tokens.pk:5: trap: index 8 is out of bounds for length 3"));
+    assert!(no_sym_stderr.contains("tokens.den:5: trap: index 8 is out of bounds for length 3"));
 }
 
 #[test]
 fn trap_binary_run_directly_prints_one_line_only() {
     let dir = temp_dir("trap_direct_bin");
-    let src_path = dir.join("oob.pk");
+    let src_path = dir.join("oob.den");
     let bin_path = dir.join("oob_bin");
     fs::write(
         &src_path,
         "fn at(xs: []int, i: int) -> int {\n    if 0 == 1 { return 0 }\n    return xs[i]\n}\n\nfn main() {\n    xs := [10, 20, 30]\n    print(\"{at(xs, 8)}\")\n}\n",
     )
-    .expect("write oob.pk");
+    .expect("write oob.den");
 
-    let build = crate::common::proto_cmd()
+    let build = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["build", "oob.pk", "-o", "oob_bin"])
+        .args(["build", "oob.den", "-o", "oob_bin"])
         .output()
-        .expect("proto build");
+        .expect("denim build");
     assert!(
         build.status.success(),
-        "proto build failed:\n{}",
+        "denim build failed:\n{}",
         String::from_utf8_lossy(&build.stderr)
     );
 
     let direct = Command::new(&bin_path)
-        .env_remove("PROTO_TRAP_FRAMES")
+        .env_remove("DENIM_TRAP_FRAMES")
         .output()
         .expect("run compiled binary directly");
     assert!(!direct.status.success(), "expected trap exit");
@@ -568,29 +568,29 @@ fn trap_binary_run_directly_prints_one_line_only() {
     );
     assert_eq!(
         stderr.trim(),
-        "oob.pk:3: trap: index 8 is out of bounds for length 3"
+        "oob.den:3: trap: index 8 is out of bounds for length 3"
     );
 }
 
 #[test]
 fn trap_overflow_shows_both_operands() {
     let dir = temp_dir("trap_ovf_operands");
-    let src_path = dir.join("ovf.pk");
+    let src_path = dir.join("ovf.den");
     fs::write(
         &src_path,
         "fn add(a: i64, b: i64) -> i64 {\n    return a + b\n}\n\nfn main() {\n    print(\"{add(i64(7), i64(9223372036854775807))}\")\n}\n",
     )
-    .expect("write ovf.pk");
+    .expect("write ovf.den");
 
-    let run = crate::common::proto_cmd()
+    let run = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["run", "ovf.pk"])
+        .args(["run", "ovf.den"])
         .output()
-        .expect("proto run ovf.pk");
+        .expect("denim run ovf.den");
     assert!(!run.status.success(), "expected overflow trap");
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
-        stderr.contains("ovf.pk:2: trap: 7 + 9223372036854775807 overflows i64"),
+        stderr.contains("ovf.den:2: trap: 7 + 9223372036854775807 overflows i64"),
         "expected overflow trap showing both operands:\n{stderr}"
     );
 }
@@ -600,7 +600,7 @@ fn r7_split_assert_and_req_trap_frame_line_and_missing_match_second_part() {
     let dir = temp_dir("r7_split_trap");
 
     // 1. Body `assert(i >= 0 && i < xs.len)` with both parts unproved, failing part 2.
-    let body_pk = dir.join("body_assert.pk");
+    let body_pk = dir.join("body_assert.den");
     fs::write(
         &body_pk,
         "use std.os\n\
@@ -611,21 +611,22 @@ fn r7_split_assert_and_req_trap_frame_line_and_missing_match_second_part() {
              print(\"{xs[i]}\")\n\
          }\n",
     )
-    .expect("write body_assert.pk");
+    .expect("write body_assert.den");
 
-    let run_body = crate::common::proto_cmd()
+    let run_body = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["run", "body_assert.pk"])
+        .args(["run", "body_assert.den"])
         .output()
-        .expect("proto run body_assert.pk");
+        .expect("denim run body_assert.den");
     assert!(!run_body.status.success(), "expected assert trap");
     let stderr = String::from_utf8_lossy(&run_body.stderr);
     assert!(
-        stderr.contains("body_assert.pk:5: trap: assertion failed: i < xs.len (i = 6, xs.len = 3)"),
+        stderr
+            .contains("body_assert.den:5: trap: assertion failed: i < xs.len (i = 6, xs.len = 3)"),
         "expected part-2 assert trap on line 5:\n{stderr}"
     );
     assert!(
-        stderr.contains("in main") && stderr.contains("body_assert.pk:5\n"),
+        stderr.contains("in main") && stderr.contains("body_assert.den:5\n"),
         "expected frame on assert's exact line 5 (not 6):\n{stderr}"
     );
     assert!(
@@ -639,7 +640,7 @@ fn r7_nested_call_trap_checks_every_frame_line() {
     let dir = temp_dir("r7_nested_trap");
 
     // 1. Nested call where `mid` breaks `get`'s split requirement on part 2 (both parts unproved).
-    let req_pk = dir.join("nested_req.pk");
+    let req_pk = dir.join("nested_req.den");
     fs::write(
         &req_pk,
         "use std.os\n\
@@ -658,26 +659,26 @@ fn r7_nested_call_trap_checks_every_frame_line() {
              print(\"{mid(i)}\")\n\
          }\n",
     )
-    .expect("write nested_req.pk");
+    .expect("write nested_req.den");
 
-    let run_req = crate::common::proto_cmd()
+    let run_req = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["run", "nested_req.pk"])
+        .args(["run", "nested_req.den"])
         .output()
-        .expect("proto run nested_req.pk");
+        .expect("denim run nested_req.den");
     assert!(!run_req.status.success(), "expected requirement trap");
     let stderr = String::from_utf8_lossy(&run_req.stderr);
     assert!(
         stderr
-            .contains("nested_req.pk:9: trap: requirement failed: i < xs.len (i = 6, xs.len = 3)"),
+            .contains("nested_req.den:9: trap: requirement failed: i < xs.len (i = 6, xs.len = 3)"),
         "expected part-2 requirement trap on line 9:\n{stderr}"
     );
     assert!(
-        stderr.contains("in mid") && stderr.contains("nested_req.pk:9\n"),
+        stderr.contains("in mid") && stderr.contains("nested_req.den:9\n"),
         "expected `mid` frame on call line 8 (not 9):\n{stderr}"
     );
     assert!(
-        stderr.contains("in main") && stderr.contains("nested_req.pk:14\n"),
+        stderr.contains("in main") && stderr.contains("nested_req.den:14\n"),
         "expected `main` frame on call line 14:\n{stderr}"
     );
     assert!(
@@ -686,7 +687,7 @@ fn r7_nested_call_trap_checks_every_frame_line() {
     );
 
     // 2. Deeper nested call trapping inside callee body `assert`: check all three frame lines.
-    let deep_pk = dir.join("deep_nested.pk");
+    let deep_pk = dir.join("deep_nested.den");
     fs::write(
         &deep_pk,
         "use std.os\n\
@@ -704,29 +705,29 @@ fn r7_nested_call_trap_checks_every_frame_line() {
              print(\"{outer(k)}\")\n\
          }\n",
     )
-    .expect("write deep_nested.pk");
+    .expect("write deep_nested.den");
 
-    let run_deep = crate::common::proto_cmd()
+    let run_deep = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["run", "deep_nested.pk"])
+        .args(["run", "deep_nested.den"])
         .output()
-        .expect("proto run deep_nested.pk");
+        .expect("denim run deep_nested.den");
     assert!(!run_deep.status.success(), "expected deep assert trap");
     let stderr = String::from_utf8_lossy(&run_deep.stderr);
     assert!(
-        stderr.contains("deep_nested.pk:4: trap: assertion failed: x > 5 (x = 1)"),
+        stderr.contains("deep_nested.den:4: trap: assertion failed: x > 5 (x = 1)"),
         "expected inner assert trap on line 4:\n{stderr}"
     );
     assert!(
-        stderr.contains("in inner") && stderr.contains("deep_nested.pk:4\n"),
+        stderr.contains("in inner") && stderr.contains("deep_nested.den:4\n"),
         "expected `inner` frame on line 4:\n{stderr}"
     );
     assert!(
-        stderr.contains("in outer") && stderr.contains("deep_nested.pk:8\n"),
+        stderr.contains("in outer") && stderr.contains("deep_nested.den:8\n"),
         "expected `outer` frame on line 8:\n{stderr}"
     );
     assert!(
-        stderr.contains("in main") && stderr.contains("deep_nested.pk:13\n"),
+        stderr.contains("in main") && stderr.contains("deep_nested.den:13\n"),
         "expected `main` frame on line 13:\n{stderr}"
     );
 }
@@ -735,7 +736,7 @@ fn r7_nested_call_trap_checks_every_frame_line() {
 fn r7_refuted_split_req_and_struct_double_move_diagnostics() {
     let dir = temp_dir("r7_reject_diags");
 
-    let req_pk = dir.join("bad_req.pk");
+    let req_pk = dir.join("bad_req.den");
     fs::write(
         &req_pk,
         "pub fn get(xs: []int, i: int) -> int {\n\
@@ -746,12 +747,12 @@ fn r7_refuted_split_req_and_struct_double_move_diagnostics() {
              print(\"{get([1, 2], 5)}\")\n\
          }\n",
     )
-    .expect("write bad_req.pk");
-    let req_out = crate::common::proto_cmd()
+    .expect("write bad_req.den");
+    let req_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "bad_req.pk"])
+        .args(["check", "bad_req.den"])
         .output()
-        .expect("proto check bad_req.pk");
+        .expect("denim check bad_req.den");
     assert!(!req_out.status.success(), "expected refuted req error");
     let req_err = String::from_utf8_lossy(&req_out.stderr);
     assert!(
@@ -759,7 +760,7 @@ fn r7_refuted_split_req_and_struct_double_move_diagnostics() {
         "expected failing split requirement part in error:\n{req_err}"
     );
 
-    let mv_pk = dir.join("double_move_struct.pk");
+    let mv_pk = dir.join("double_move_struct.den");
     fs::write(
         &mv_pk,
         "struct P {\n\
@@ -772,12 +773,12 @@ fn r7_refuted_split_req_and_struct_double_move_diagnostics() {
              print(\"{p.a.len}\")\n\
          }\n",
     )
-    .expect("write double_move_struct.pk");
-    let mv_out = crate::common::proto_cmd()
+    .expect("write double_move_struct.den");
+    let mv_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "double_move_struct.pk"])
+        .args(["check", "double_move_struct.den"])
         .output()
-        .expect("proto check double_move_struct.pk");
+        .expect("denim check double_move_struct.den");
     assert!(!mv_out.status.success(), "expected double move error");
     let mv_err = String::from_utf8_lossy(&mv_out.stderr);
     assert!(
@@ -802,7 +803,7 @@ fn exit_code(e: proc.Exit) -> int {{
 fn main() {{
     r1 := proc.run(proc.Cmd{{
         bin: \"/bin/echo\",
-        args: list(\"hello\", \"proto\"),
+        args: list(\"hello\", \"denim\"),
         dir: None,
         input: \"\",
     }}) or e {{
@@ -846,7 +847,7 @@ fn main() {{
 
     r5 := proc.run(proc.Cmd{{
         bin: \"/bin/cat\",
-        args: list(\"/nonexistent_proto_proc_file_xyz\"),
+        args: list(\"/nonexistent_denim_proc_file_xyz\"),
         dir: None,
         input: \"\",
     }}) or e {{
@@ -857,7 +858,7 @@ fn main() {{
     print(\"r5:{{exit_code(r5.exit)}}:{{has_err}}\")
 
     switch proc.run(proc.Cmd{{
-        bin: \"/nonexistent_proto_proc_binary_xyz\",
+        bin: \"/nonexistent_denim_proc_binary_xyz\",
         args: [..]string{{}},
         dir: None,
         input: \"\",
@@ -885,8 +886,8 @@ fn s2_proc_run_args_input_dir_status_missing_under_san() {
     fs::write(sub.join("note.txt"), "inside workdir\n").expect("write note.txt");
 
     let src = s2_proc_run_source(&sub.to_string_lossy());
-    let src_path = dir.0.join("proc_test.pk");
-    fs::write(&src_path, src).expect("write proc_test.pk");
+    let src_path = dir.0.join("proc_test.den");
+    fs::write(&src_path, src).expect("write proc_test.den");
 
     let (_, run, san_run) = build_emit_and_run_san(&src_path, &dir.0, "s2_proc_run");
     for (label, out) in [("normal", run), ("san", san_run)] {
@@ -898,7 +899,7 @@ fn s2_proc_run_args_input_dir_status_missing_under_san() {
         );
         let stdout = String::from_utf8_lossy(&out.stdout);
         let expected = "\
-r1:0:hello proto
+r1:0:hello denim
 |
 r2:0:line1
 line2
@@ -960,8 +961,8 @@ fn main() {{
 }}
 "
     );
-    let src_path = dir.0.join("list_test.pk");
-    fs::write(&src_path, src).expect("write list_test.pk");
+    let src_path = dir.0.join("list_test.den");
+    fs::write(&src_path, src).expect("write list_test.den");
 
     let (_, run, san_run) = build_emit_and_run_san(&src_path, &dir.0, "s3_fs_list");
     for (label, out) in [("normal", run), ("san", san_run)] {
@@ -991,7 +992,7 @@ fn s4_proc_run_tight_limit_returns_out_of_memory_under_san() {
         return;
     }
     let dir = TempDir::new("s4_proc_oom");
-    let src_path = dir.0.join("proc_oom.pk");
+    let src_path = dir.0.join("proc_oom.den");
     fs::write(
         &src_path,
         "\
@@ -1020,7 +1021,7 @@ fn main() {
 }
 ",
     )
-    .expect("write proc_oom.pk");
+    .expect("write proc_oom.den");
 
     let (_, run, san_run) = build_emit_and_run_san(&src_path, &dir.0, "s4_proc_oom");
     for (label, out) in [("normal", run), ("san", san_run)] {
@@ -1044,7 +1045,7 @@ fn s4_fs_list_on_fake_disk_under_san() {
         return;
     }
     let dir = TempDir::new("s4_fake_fs_list");
-    let src_path = dir.0.join("fake_list.pk");
+    let src_path = dir.0.join("fake_list.den");
     fs::write(
         &src_path,
         "\
@@ -1087,7 +1088,7 @@ fn main() {
 }
 ",
     )
-    .expect("write fake_list.pk");
+    .expect("write fake_list.den");
 
     let (_, run, san_run) = build_emit_and_run_san(&src_path, &dir.0, "s4_fake_fs_list");
     for (label, out) in [("normal", run), ("san", san_run)] {
@@ -1119,7 +1120,7 @@ missing:NotFound:missing
 fn r8_known_lines_trap_exact_text_no_temps_or_duplicates() {
     let dir = temp_dir("r8_known_trap");
 
-    let req_pk = dir.join("req.pk");
+    let req_pk = dir.join("req.den");
     fs::write(
         &req_pk,
         "use std.os\n\
@@ -1138,21 +1139,21 @@ fn r8_known_lines_trap_exact_text_no_temps_or_duplicates() {
              print(\"{mid(i)}\")\n\
          }\n",
     )
-    .expect("write req.pk");
+    .expect("write req.den");
 
-    let run = crate::common::proto_cmd()
+    let run = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["run", "req.pk"])
+        .args(["run", "req.den"])
         .output()
-        .expect("proto run req.pk");
+        .expect("denim run req.den");
     assert!(!run.status.success(), "expected requirement trap");
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert_eq!(
         stderr,
         "\
-req.pk:9: trap: requirement failed: i < xs.len (i = 6, xs.len = 3)
-  in mid   req.pk:9
-  in main  req.pk:14
+req.den:9: trap: requirement failed: i < xs.len (i = 6, xs.len = 3)
+  in mid   req.den:9
+  in main  req.den:14
   known    i >= 0 (line 9)
   known    xs.len == 3 (line 9)
   missing  i < xs.len
@@ -1160,7 +1161,7 @@ req.pk:9: trap: requirement failed: i < xs.len (i = 6, xs.len = 3)
         "unexpected trap output:\n{stderr}"
     );
 
-    let body_pk = dir.join("body.pk");
+    let body_pk = dir.join("body.den");
     fs::write(
         &body_pk,
         "use std.os\n\
@@ -1171,20 +1172,20 @@ req.pk:9: trap: requirement failed: i < xs.len (i = 6, xs.len = 3)
              print(\"{xs[i]}\")\n\
          }\n",
     )
-    .expect("write body.pk");
+    .expect("write body.den");
 
-    let run_body = crate::common::proto_cmd()
+    let run_body = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["run", "body.pk"])
+        .args(["run", "body.den"])
         .output()
-        .expect("proto run body.pk");
+        .expect("denim run body.den");
     assert!(!run_body.status.success(), "expected assert trap");
     let body_stderr = String::from_utf8_lossy(&run_body.stderr);
     assert_eq!(
         body_stderr,
         "\
-body.pk:5: trap: assertion failed: i < xs.len (i = 6, xs.len = 3)
-  in main  body.pk:5
+body.den:5: trap: assertion failed: i < xs.len (i = 6, xs.len = 3)
+  in main  body.den:5
   known    i in 0..=7 (line 5)
   known    xs.len == 3 (line 5)
   missing  i < xs.len
@@ -1242,7 +1243,7 @@ fn build_r14_san_binary(
 ) -> std::path::PathBuf {
     let bin = dir.join(stem);
     let c_path = dir.join(format!("{stem}.c"));
-    let build = crate::common::proto_cmd()
+    let build = crate::common::denim_cmd()
         .args([
             "build",
             "--emit-c",
@@ -1252,10 +1253,10 @@ fn build_r14_san_binary(
             src_path.to_str().unwrap(),
         ])
         .output()
-        .expect("proto build");
+        .expect("denim build");
     assert!(
         build.status.success(),
-        "proto build failed:\n{}",
+        "denim build failed:\n{}",
         String::from_utf8_lossy(&build.stderr)
     );
     let san_bin = dir.join(format!("{stem}_san"));
@@ -1271,7 +1272,7 @@ fn build_r14_san_binary(
             "-fno-strict-aliasing",
             "-fsanitize=address,undefined",
             "-fno-omit-frame-pointer",
-            "-DPROTO_CHECK_LEAKS",
+            "-DDENIM_CHECK_LEAKS",
             c_path.to_str().unwrap(),
             "-o",
             san_bin.to_str().unwrap(),
@@ -1297,7 +1298,7 @@ fn r14_live_pipe_two_turn_interactive_and_read_buf_proved() {
         return;
     }
     let dir = TempDir::new("r14_live_pipe");
-    let src_path = dir.0.join("pipe_echo.pk");
+    let src_path = dir.0.join("pipe_echo.den");
     fs::write(
         &src_path,
         "\
@@ -1317,17 +1318,17 @@ fn main() -> Result[void, _] {
 }
 ",
     )
-    .expect("write pipe_echo.pk");
+    .expect("write pipe_echo.den");
 
     // Verify `buf[0..n]` after `read` is proved & certified with 0 runtime checks.
-    let report = crate::common::proto_cmd()
-        .env("PROTO_STRICT_CERTIFY", "1")
+    let report = crate::common::denim_cmd()
+        .env("DENIM_STRICT_CERTIFY", "1")
         .args(["report", "--short", src_path.to_str().unwrap()])
         .output()
-        .expect("proto report");
+        .expect("denim report");
     assert!(
         report.status.success(),
-        "proto report failed:\n{}",
+        "denim report failed:\n{}",
         String::from_utf8_lossy(&report.stderr)
     );
     let rep_out = String::from_utf8_lossy(&report.stdout);
@@ -1386,7 +1387,7 @@ fn r14_pipe_large_write_over_64kb_arrives_whole_under_san() {
         return;
     }
     let dir = TempDir::new("r14_large_write");
-    let src_path = dir.0.join("large_write.pk");
+    let src_path = dir.0.join("large_write.den");
     let long_chunk = "x".repeat(1500);
     fs::write(
         &src_path,
@@ -1407,7 +1408,7 @@ fn main() -> Result[void, _] {{
 "
         ),
     )
-    .expect("write large_write.pk");
+    .expect("write large_write.den");
 
     let san_bin = build_r14_san_binary(&src_path, &dir.0, "large_write");
     let mut child = Command::new(&san_bin)
@@ -1437,7 +1438,7 @@ fn r14_trap_and_main_err_order_after_stdout_pipe() {
         return;
     }
     let dir = TempDir::new("r14_err_order");
-    let err_pk = dir.0.join("main_err.pk");
+    let err_pk = dir.0.join("main_err.den");
     fs::write(
         &err_pk,
         "\
@@ -1450,7 +1451,7 @@ fn main() -> Result[void, E] {
 }
 ",
     )
-    .expect("write main_err.pk");
+    .expect("write main_err.den");
     let err_bin = build_r14_san_binary(&err_pk, &dir.0, "main_err");
     let combined = Command::new("sh")
         .args(["-c", &format!("{} 2>&1", err_bin.display())])
@@ -1462,7 +1463,7 @@ fn main() -> Result[void, E] {
         "stdout-1\nstdout-2\nerror: E.Boom\n"
     );
 
-    let trap_pk = dir.0.join("trap_order.pk");
+    let trap_pk = dir.0.join("trap_order.den");
     fs::write(
         &trap_pk,
         "\
@@ -1474,7 +1475,7 @@ fn main() {
 }
 ",
     )
-    .expect("write trap_order.pk");
+    .expect("write trap_order.den");
     let trap_bin = build_r14_san_binary(&trap_pk, &dir.0, "trap_order");
     let trap_combined = Command::new("sh")
         .args(["-c", &format!("{} 2>&1", trap_bin.display())])
@@ -1494,7 +1495,7 @@ fn r14_stream_read_builds_with_no_hint_and_std_locations_name_std_file() {
         return;
     }
     let dir = TempDir::new("r14_read_no_hint");
-    let pk = dir.0.join("echo.pk");
+    let pk = dir.0.join("echo.den");
     fs::write(
         &pk,
         "\
@@ -1508,25 +1509,25 @@ fn main() -> Result[void, io.Error] {
 }
 ",
     )
-    .expect("write echo.pk");
+    .expect("write echo.den");
     let out_bin = dir.0.join("echo");
     let out_c = dir.0.join("echo.c");
 
-    let build = crate::common::proto_cmd()
+    let build = crate::common::denim_cmd()
         .current_dir(&dir.0)
         .args([
             "build",
-            "echo.pk",
+            "echo.den",
             "--emit-c",
             &out_c.to_string_lossy(),
             "-o",
             &out_bin.to_string_lossy(),
         ])
         .output()
-        .expect("proto build echo.pk");
+        .expect("denim build echo.den");
     assert!(
         build.status.success(),
-        "proto build failed:\n{}",
+        "denim build failed:\n{}",
         String::from_utf8_lossy(&build.stderr)
     );
     let build_err = String::from_utf8_lossy(&build.stderr);
@@ -1536,53 +1537,53 @@ fn main() -> Result[void, io.Error] {
     );
     assert_eq!(
         String::from_utf8_lossy(&build.stdout),
-        "built echo.pk: 1 check, 1 proved, 0 run at runtime\n"
+        "built echo.den: 1 check, 1 proved, 0 run at runtime\n"
     );
 
     let c_text = fs::read_to_string(&out_c).expect("read emitted echo.c");
     assert!(
-        c_text.contains("\"std/io/io.pk\""),
-        "expected Stream.read #line locations to name std/io/io.pk:\n{c_text}"
+        c_text.contains("\"std/io/io.den\""),
+        "expected Stream.read #line locations to name std/io/io.den:\n{c_text}"
     );
     assert!(
-        !c_text.contains("proto_rt_trap(\"echo.pk\",")
-            && !c_text.contains("proto_rt_trap(\"std/io/io.pk\","),
+        !c_text.contains("denim_rt_trap(\"echo.den\",")
+            && !c_text.contains("denim_rt_trap(\"std/io/io.den\","),
         "Stream.read must not emit runtime traps:\n{c_text}"
     );
 
-    let check = crate::common::proto_cmd()
+    let check = crate::common::denim_cmd()
         .current_dir(&dir.0)
-        .args(["check", "echo.pk"])
+        .args(["check", "echo.den"])
         .output()
-        .expect("proto check echo.pk");
+        .expect("denim check echo.den");
     assert!(check.status.success());
     assert!(
         check.stderr.is_empty(),
-        "expected no hint from proto check:\n{}",
+        "expected no hint from denim check:\n{}",
         String::from_utf8_lossy(&check.stderr)
     );
     assert_eq!(
         String::from_utf8_lossy(&check.stdout),
-        "checked echo.pk: 1 check, 1 proved, 0 run at runtime\n"
+        "checked echo.den: 1 check, 1 proved, 0 run at runtime\n"
     );
 
-    let report = crate::common::proto_cmd()
+    let report = crate::common::denim_cmd()
         .current_dir(&dir.0)
-        .args(["report", "echo.pk"])
+        .args(["report", "echo.den"])
         .output()
-        .expect("proto report echo.pk");
+        .expect("denim report echo.den");
     assert!(report.status.success());
     assert!(report.stderr.is_empty());
     assert_eq!(
         String::from_utf8_lossy(&report.stdout),
-        "echo.pk: 1 check, 1 proved, 0 run at runtime\n"
+        "echo.den: 1 check, 1 proved, 0 run at runtime\n"
     );
 
-    let json = crate::common::proto_cmd()
+    let json = crate::common::denim_cmd()
         .current_dir(&dir.0)
-        .args(["check", "--json", "echo.pk"])
+        .args(["check", "--json", "echo.den"])
         .output()
-        .expect("proto check --json echo.pk");
+        .expect("denim check --json echo.den");
     assert!(json.status.success());
     let json_text = String::from_utf8_lossy(&json.stdout);
     assert!(
@@ -1602,7 +1603,7 @@ fn stdin_bytes_utf8_lines_and_reuse_buffer_under_san() {
         return;
     }
     let dir = TempDir::new("stdin_utf8_lines");
-    let src_path = dir.0.join("pipe_lines.pk");
+    let src_path = dir.0.join("pipe_lines.den");
     fs::write(
         &src_path,
         "\
@@ -1624,7 +1625,7 @@ fn main() -> Result[void, _] {
 }
 ",
     )
-    .expect("write pipe_lines.pk");
+    .expect("write pipe_lines.den");
 
     let san_bin = build_r14_san_binary(&src_path, &dir.0, "pipe_lines");
     let mut child = Command::new(&san_bin)
@@ -1671,7 +1672,7 @@ fn main() -> Result[void, _] {
 fn mut_slices_overlap_proved_disjoint_or_trapped() {
     let dir = TempDir::new("mut_slice_overlap");
 
-    let pair_pk = dir.0.join("pair_dyn.pk");
+    let pair_pk = dir.0.join("pair_dyn.den");
     fs::write(
         &pair_pk,
         "use std.os\nstruct Pair { a: []int, b: []int }\nimpl Pair {\n    fn write_both(mut self) {\n        if self.a.len > 0 { self.a[0] = 100 }\n        if self.b.len > 0 { self.b[0] = 200 }\n    }\n}\nfn main() {\n    mut arr := [10, 20, 30, 40]\n    i := os.args().len\n    j := if os.args().len > 2 then 2 else 1\n    with mut p := Pair{ a: arr[0..i], b: arr[j..4] } { p.write_both() }\n    print(\"{arr[0]},{arr[1]},{arr[2]},{arr[3]}\")\n}\n",
@@ -1691,7 +1692,7 @@ fn mut_slices_overlap_proved_disjoint_or_trapped() {
             .contains("aliasing mutable borrow: ranges 0..2 and 1..4 overlap")
     );
 
-    let split_pk = dir.0.join("split_proved.pk");
+    let split_pk = dir.0.join("split_proved.den");
     fs::write(
         &split_pk,
         "use std.os\nfn main() {\n    mut arr := [10, 20, 30, 40]\n    mid := if os.args().len > 1 then 2 else 1\n    mut left := arr[0..mid]\n    mut right := arr[mid..arr.len]\n    left[0] = 1\n    right[0] = 2\n    print(\"{arr[0]},{arr[1]},{arr[2]},{arr[3]}\")\n}\n",
@@ -1699,7 +1700,7 @@ fn mut_slices_overlap_proved_disjoint_or_trapped() {
     .unwrap();
     let split_c = dir.0.join("split_proved.c");
     let split_bin = dir.0.join("split_proved_bin");
-    let build = crate::common::proto_cmd()
+    let build = crate::common::denim_cmd()
         .args([
             "build",
             split_pk.to_str().unwrap(),
@@ -1718,13 +1719,13 @@ fn mut_slices_overlap_proved_disjoint_or_trapped() {
     assert!(
         !fs::read_to_string(&split_c)
             .unwrap()
-            .contains("proto_rt_check_borrow_distinct")
+            .contains("denim_rt_check_borrow_distinct")
     );
     let split_run = Command::new(&split_bin).arg("two").output().unwrap();
     assert!(split_run.status.success());
     assert_eq!(String::from_utf8_lossy(&split_run.stdout), "1,20,2,40\n");
 
-    let ro_pk = dir.0.join("ro_overlap.pk");
+    let ro_pk = dir.0.join("ro_overlap.den");
     fs::write(
         &ro_pk,
         "struct Pair { a: []int, b: []int }\nfn main() {\n    arr := [10, 20, 30]\n    with p := Pair{ a: arr[0..2], b: arr[1..3] } { print(\"{p.a[1]},{p.b[0]}\") }\n}\n",
@@ -1741,7 +1742,7 @@ fn trap_identifies_exact_check_on_same_line() {
     let dir = TempDir::new("trap_exact_check");
 
     // Two bounds checks on one line (`a[i] + b[j]`): first passes, second fails.
-    let two_idx = dir.0.join("two_idx.pk");
+    let two_idx = dir.0.join("two_idx.den");
     fs::write(
         &two_idx,
         "\
@@ -1757,7 +1758,7 @@ fn main() {
 ",
     )
     .unwrap();
-    let out_idx = crate::common::proto_cmd()
+    let out_idx = crate::common::denim_cmd()
         .args(["run", two_idx.to_str().unwrap()])
         .output()
         .unwrap();
@@ -1777,7 +1778,7 @@ fn closed_pipe_stream_returns_io_error() {
         return;
     }
     let dir = TempDir::new("closed_pipe_stream");
-    let stream_pk = dir.0.join("stream_pipe.pk");
+    let stream_pk = dir.0.join("stream_pipe.den");
     let stream_bin = dir.0.join("stream_pipe_bin");
     fs::write(
         &stream_pk,
@@ -1805,7 +1806,7 @@ fn main() {
 ",
     )
     .unwrap();
-    let b1 = crate::common::proto_cmd()
+    let b1 = crate::common::denim_cmd()
         .args([
             "build",
             stream_pk.to_str().unwrap(),
@@ -1839,7 +1840,7 @@ fn closed_pipe_print_dies_by_sigpipe() {
         return;
     }
     let dir = TempDir::new("closed_pipe_print");
-    let print_pk = dir.0.join("print_pipe.pk");
+    let print_pk = dir.0.join("print_pipe.den");
     let print_bin = dir.0.join("print_pipe_bin");
     fs::write(
         &print_pk,
@@ -1857,7 +1858,7 @@ fn main() {
 ",
     )
     .unwrap();
-    let b2 = crate::common::proto_cmd()
+    let b2 = crate::common::denim_cmd()
         .args([
             "build",
             print_pk.to_str().unwrap(),
@@ -1898,7 +1899,7 @@ fn os_exit_skips_defers() {
         return;
     }
     let dir = TempDir::new("os_exit_r7");
-    let exit_pk = dir.0.join("exit_test.pk");
+    let exit_pk = dir.0.join("exit_test.den");
     let exit_bin = dir.0.join("exit_bin");
     fs::write(
         &exit_pk,
@@ -1925,7 +1926,7 @@ fn main() {
 ",
     )
     .unwrap();
-    let b = crate::common::proto_cmd()
+    let b = crate::common::denim_cmd()
         .args([
             "build",
             exit_pk.to_str().unwrap(),
@@ -1946,7 +1947,7 @@ fn os_exit_runtime_out_of_range_traps() {
         return;
     }
     let dir = TempDir::new("os_exit_oob");
-    let oob_pk = dir.0.join("exit_oob.pk");
+    let oob_pk = dir.0.join("exit_oob.den");
     let oob_bin = dir.0.join("exit_oob_bin");
     fs::write(
         &oob_pk,
@@ -1960,7 +1961,7 @@ fn main() {
 ",
     )
     .unwrap();
-    let b = crate::common::proto_cmd()
+    let b = crate::common::denim_cmd()
         .args([
             "build",
             oob_pk.to_str().unwrap(),
@@ -1990,7 +1991,7 @@ fn os_vars_lists_sorted_env_under_san() {
         return;
     }
     let dir = TempDir::new("os_vars_r7");
-    let vars_pk = dir.0.join("vars_test.pk");
+    let vars_pk = dir.0.join("vars_test.den");
     fs::write(
         &vars_pk,
         "\
@@ -2019,7 +2020,7 @@ fn main() {
             sorted = false
         }
         prev = v.name.clone()
-        if v.name == \"PROTO_R7_TEST_VAR\" {
+        if v.name == \"DENIM_R7_TEST_VAR\" {
             found = v.value.clone()
         }
     }
@@ -2030,7 +2031,7 @@ fn main() {
     .unwrap();
     let c_path = dir.0.join("vars_test.c");
     let san_bin = dir.0.join("vars_san");
-    let emit = crate::common::proto_cmd()
+    let emit = crate::common::denim_cmd()
         .args([
             "build",
             vars_pk.to_str().unwrap(),
@@ -2054,7 +2055,7 @@ fn main() {
             "-fno-strict-aliasing",
             "-fsanitize=undefined,address",
             "-fno-omit-frame-pointer",
-            "-DPROTO_CHECK_LEAKS",
+            "-DDENIM_CHECK_LEAKS",
             c_path.to_str().unwrap(),
             "-o",
             san_bin.to_str().unwrap(),
@@ -2067,7 +2068,7 @@ fn main() {
         String::from_utf8_lossy(&cc.stderr)
     );
     let san_run = Command::new(&san_bin)
-        .env("PROTO_R7_TEST_VAR", "a=b=c")
+        .env("DENIM_R7_TEST_VAR", "a=b=c")
         .output()
         .unwrap();
     assert!(
@@ -2089,7 +2090,7 @@ fn os_cwd_returns_current_folder_under_san() {
     let dir = TempDir::new("os_cwd_m8");
     let sub = dir.0.join("nested_folder");
     fs::create_dir_all(&sub).unwrap();
-    let cwd_pk = dir.0.join("cwd_test.pk");
+    let cwd_pk = dir.0.join("cwd_test.den");
     fs::write(
         &cwd_pk,
         "\
@@ -2104,7 +2105,7 @@ fn main() {
     .unwrap();
     let c_path = dir.0.join("cwd_test.c");
     let san_bin = dir.0.join("cwd_san");
-    let emit = crate::common::proto_cmd()
+    let emit = crate::common::denim_cmd()
         .args([
             "build",
             cwd_pk.to_str().unwrap(),
@@ -2128,7 +2129,7 @@ fn main() {
             "-fno-strict-aliasing",
             "-fsanitize=undefined,address",
             "-fno-omit-frame-pointer",
-            "-DPROTO_CHECK_LEAKS",
+            "-DDENIM_CHECK_LEAKS",
             c_path.to_str().unwrap(),
             "-o",
             san_bin.to_str().unwrap(),
@@ -2152,7 +2153,7 @@ fn main() {
         expected.to_string_lossy()
     );
 
-    let none_pk = dir.0.join("cwd_none.pk");
+    let none_pk = dir.0.join("cwd_none.den");
     fs::write(
         &none_pk,
         "\
@@ -2167,7 +2168,7 @@ fn main() {
 ",
     )
     .unwrap();
-    let chk = crate::common::proto_cmd()
+    let chk = crate::common::denim_cmd()
         .args(["check", none_pk.to_str().unwrap()])
         .output()
         .unwrap();
@@ -2193,11 +2194,11 @@ fn show_exit(e: proc.Exit) -> string {
 fn main() {
     r_env := proc.run(proc.Cmd{
         bin: \"/bin/sh\",
-        args: list(\"-c\", \"has_path=0; [ -n \\\"$PATH\\\" ] && has_path=1; printf '%s|%s|%s' \\\"$A\\\" \\\"$PROTO_OVERRIDE\\\" \\\"$has_path\\\"\"),
+        args: list(\"-c\", \"has_path=0; [ -n \\\"$PATH\\\" ] && has_path=1; printf '%s|%s|%s' \\\"$A\\\" \\\"$DENIM_OVERRIDE\\\" \\\"$has_path\\\"\"),
         dir: None,
         env: Some(list(
             os.Var{ name: \"A\", value: \"1\" },
-            os.Var{ name: \"PROTO_OVERRIDE\", value: \"after\" },
+            os.Var{ name: \"DENIM_OVERRIDE\", value: \"after\" },
         )),
         input: \"\",
     }) or e {
@@ -2208,7 +2209,7 @@ fn main() {
 
     r_empty := proc.run(proc.Cmd{
         bin: \"/bin/sh\",
-        args: list(\"-c\", \"has_path=0; [ -n \\\"$PATH\\\" ] && has_path=1; printf '%s|%s' \\\"$PROTO_OVERRIDE\\\" \\\"$has_path\\\"\"),
+        args: list(\"-c\", \"has_path=0; [ -n \\\"$PATH\\\" ] && has_path=1; printf '%s|%s' \\\"$DENIM_OVERRIDE\\\" \\\"$has_path\\\"\"),
         dir: None,
         env: Some([..]os.Var{}),
         input: \"\",
@@ -2241,7 +2242,7 @@ fn main() {
     switch proc.run(proc.Cmd{
         bin: \"/bin/pwd\",
         args: [..]string{},
-        dir: Some(\"/no/such/proto_r7_dir_xyz\"),
+        dir: Some(\"/no/such/denim_r7_dir_xyz\"),
         input: \"\",
     }) {
         case Ok(_): print(\"dir:ok\")
@@ -2249,7 +2250,7 @@ fn main() {
         case Err(e): print(\"dir:{e}\")
     }
     switch proc.run(proc.Cmd{
-        bin: \"/no/such/proto_r7_bin_xyz\",
+        bin: \"/no/such/denim_r7_bin_xyz\",
         args: [..]string{},
         dir: None,
         input: \"\",
@@ -2267,12 +2268,12 @@ fn proc_env_exit_signal_and_bad_dir_vs_not_found_under_san() {
         return;
     }
     let dir = TempDir::new("proc_r7");
-    let src_path = dir.0.join("proc_r7.pk");
+    let src_path = dir.0.join("proc_r7.den");
     fs::write(&src_path, PROC_R7_SRC).unwrap();
     let bin = dir.0.join("proc_r7");
     let c_path = dir.0.join("proc_r7.c");
     let san_bin = dir.0.join("proc_r7_san");
-    let b = crate::common::proto_cmd()
+    let b = crate::common::denim_cmd()
         .args([
             "build",
             src_path.to_str().unwrap(),
@@ -2282,7 +2283,7 @@ fn proc_env_exit_signal_and_bad_dir_vs_not_found_under_san() {
         .output()
         .unwrap();
     assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
-    let emit = crate::common::proto_cmd()
+    let emit = crate::common::denim_cmd()
         .args([
             "build",
             src_path.to_str().unwrap(),
@@ -2306,7 +2307,7 @@ fn proc_env_exit_signal_and_bad_dir_vs_not_found_under_san() {
             "-fno-strict-aliasing",
             "-fsanitize=undefined,address",
             "-fno-omit-frame-pointer",
-            "-DPROTO_CHECK_LEAKS",
+            "-DDENIM_CHECK_LEAKS",
             c_path.to_str().unwrap(),
             "-o",
             san_bin.to_str().unwrap(),
@@ -2319,19 +2320,19 @@ fn proc_env_exit_signal_and_bad_dir_vs_not_found_under_san() {
         String::from_utf8_lossy(&cc.stderr)
     );
     let run = Command::new(&bin)
-        .env("PROTO_OVERRIDE", "before")
+        .env("DENIM_OVERRIDE", "before")
         .output()
         .unwrap();
     let san_run = Command::new(&san_bin)
-        .env("PROTO_OVERRIDE", "before")
+        .env("DENIM_OVERRIDE", "before")
         .output()
         .unwrap();
     let expected = "\
 env:code:0:1|after|1
 empty:code:0:before|1
 kill:sig:9 exit137:code:137
-dir:BadDir:/no/such/proto_r7_dir_xyz
-bin:NotFound:/no/such/proto_r7_bin_xyz
+dir:BadDir:/no/such/denim_r7_dir_xyz
+bin:NotFound:/no/such/denim_r7_bin_xyz
 ";
     for (label, out) in [("normal", run), ("san", san_run)] {
         assert!(
@@ -2364,13 +2365,13 @@ fn main() -> Result[void, proc.Error] {
     _ := proc.run(proc.Cmd{
         bin: \"/bin/pwd\",
         args: [..]string{},
-        dir: Some(\"/no/such/proto_r7_dir_xyz\"),
+        dir: Some(\"/no/such/denim_r7_dir_xyz\"),
         input: \"\",
     })?
     return Ok()
 }
 ",
-            "error: proc.Error.BadDir(dir: \"/no/such/proto_r7_dir_xyz\")\n",
+            "error: proc.Error.BadDir(dir: \"/no/such/denim_r7_dir_xyz\")\n",
         ),
         (
             "not_found",
@@ -2379,7 +2380,7 @@ use std.proc
 
 fn main() -> Result[void, proc.Error] {
     _ := proc.run(proc.Cmd{
-        bin: \"/no/such/proto_r7_bin_xyz\",
+        bin: \"/no/such/denim_r7_bin_xyz\",
         args: [..]string{},
         dir: None,
         input: \"\",
@@ -2387,15 +2388,15 @@ fn main() -> Result[void, proc.Error] {
     return Ok()
 }
 ",
-            "error: proc.Error.NotFound(bin: \"/no/such/proto_r7_bin_xyz\")\n",
+            "error: proc.Error.NotFound(bin: \"/no/such/denim_r7_bin_xyz\")\n",
         ),
     ];
     for (name, src, expected_stderr) in cases {
-        let pk = dir.0.join(format!("{name}.pk"));
+        let pk = dir.0.join(format!("{name}.den"));
         let c_path = dir.0.join(format!("{name}.c"));
         let san_bin = dir.0.join(format!("{name}_san"));
         fs::write(&pk, src).unwrap();
-        let emit = crate::common::proto_cmd()
+        let emit = crate::common::denim_cmd()
             .args([
                 "build",
                 pk.to_str().unwrap(),
@@ -2419,7 +2420,7 @@ fn main() -> Result[void, proc.Error] {
                 "-fno-strict-aliasing",
                 "-fsanitize=undefined,address",
                 "-fno-omit-frame-pointer",
-                "-DPROTO_CHECK_LEAKS",
+                "-DDENIM_CHECK_LEAKS",
                 c_path.to_str().unwrap(),
                 "-o",
                 san_bin.to_str().unwrap(),
@@ -2447,7 +2448,7 @@ fn proc_exit_code_proves_for_os_exit() {
         return;
     }
     let dir = TempDir::new("proc_exit_to_os_exit");
-    let pk = dir.0.join("pass_code.pk");
+    let pk = dir.0.join("pass_code.den");
     let bin = dir.0.join("pass_code_bin");
     fs::write(
         &pk,
@@ -2472,7 +2473,7 @@ fn main() {
 ",
     )
     .unwrap();
-    let b = crate::common::proto_cmd()
+    let b = crate::common::denim_cmd()
         .args(["build", pk.to_str().unwrap(), "-o", bin.to_str().unwrap()])
         .output()
         .unwrap();
@@ -2487,7 +2488,7 @@ fn trap_report_and_debug_interp_escape_newlines_and_control_bytes() {
         return;
     }
     let dir = TempDir::new("trap_and_dbg_escape");
-    let pk = dir.0.join("escape_ctrl.pk");
+    let pk = dir.0.join("escape_ctrl.den");
     fs::write(
         &pk,
         "\
@@ -2506,7 +2507,7 @@ fn main() {
 ",
     )
     .unwrap();
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .args(["run", pk.to_str().unwrap()])
         .output()
         .unwrap();
@@ -2535,11 +2536,11 @@ fn exit_codes_trap_panic_oom_err_and_main_int_range() {
     }
     let dir = TempDir::new("exit_codes_70");
     let cache = dir.0.join("cache");
-    let run_proto = |name: &str, src: &str| -> (std::process::Output, std::process::Output) {
-        let pk = dir.0.join(format!("{name}.pk"));
+    let run_denim = |name: &str, src: &str| -> (std::process::Output, std::process::Output) {
+        let pk = dir.0.join(format!("{name}.den"));
         fs::write(&pk, src).unwrap();
-        let via_run = crate::common::proto_cmd()
-            .env("PROTO_CACHE_DIR", &cache)
+        let via_run = crate::common::denim_cmd()
+            .env("DENIM_CACHE_DIR", &cache)
             .args(["run", pk.to_str().unwrap()])
             .output()
             .unwrap();
@@ -2547,8 +2548,8 @@ fn exit_codes_trap_panic_oom_err_and_main_int_range() {
         (via_run, via_san)
     };
 
-    // 1. Runtime bounds trap exits 70 (and `proto run` forwards 70 unchanged).
-    let (r_trap, s_trap) = run_proto(
+    // 1. Runtime bounds trap exits 70 (and `denim run` forwards 70 unchanged).
+    let (r_trap, s_trap) = run_denim(
         "trap_70",
         "use std.os\nfn main() {\n    xs := [10, 20]\n    print(\"{xs[os.args().len + 1]}\")\n}\n",
     );
@@ -2556,12 +2557,12 @@ fn exit_codes_trap_panic_oom_err_and_main_int_range() {
     assert_eq!(s_trap.status.code(), Some(70));
 
     // 2. `panic` exits 70.
-    let (r_panic, s_panic) = run_proto("panic_70", "fn main() {\n    panic(\"stop\")\n}\n");
+    let (r_panic, s_panic) = run_denim("panic_70", "fn main() {\n    panic(\"stop\")\n}\n");
     assert_eq!(r_panic.status.code(), Some(70));
     assert_eq!(s_panic.status.code(), Some(70));
 
     // 3. Plain out-of-memory exits 70.
-    let (r_oom, s_oom) = run_proto(
+    let (r_oom, s_oom) = run_denim(
         "oom_70",
         "use std.mem\nfn main() {\n    lim := mem.Limit.new(8)\n    with Alloc = lim.alloc() {\n        mut xs := [..]int{}\n        for i in 0..32 {\n            xs.push(i)\n        }\n        print(\"{xs.len}\")\n    }\n}\n",
     );
@@ -2574,7 +2575,7 @@ fn exit_codes_trap_panic_oom_err_and_main_int_range() {
     );
 
     // 4. `main` returning `Err` stays exit 1.
-    let (r_err, s_err) = run_proto(
+    let (r_err, s_err) = run_denim(
         "main_err_1",
         "enum Fail { Bad }\nfn main() -> Result[void, Fail] {\n    return Err(Fail.Bad)\n}\n",
     );
@@ -2582,12 +2583,12 @@ fn exit_codes_trap_panic_oom_err_and_main_int_range() {
     assert_eq!(s_err.status.code(), Some(1));
 
     // 5. `main() -> int` returning 255 exits 255.
-    let (r_255, s_255) = run_proto("main_255", "fn main() -> int {\n    return 255\n}\n");
+    let (r_255, s_255) = run_denim("main_255", "fn main() -> int {\n    return 255\n}\n");
     assert_eq!(r_255.status.code(), Some(255));
     assert_eq!(s_255.status.code(), Some(255));
 
     // 6. `main() -> int` runtime 256 traps with exit 70.
-    let (r_256, s_256) = run_proto(
+    let (r_256, s_256) = run_denim(
         "main_rt_256",
         "use std.os\nfn main() -> int {\n    return os.args().len + 255\n}\n",
     );
@@ -2600,9 +2601,9 @@ fn exit_codes_trap_panic_oom_err_and_main_int_range() {
     );
 
     // 7. Constant `return 256` is a compile error with a fix-free message.
-    let bad_pk = dir.0.join("main_const_256.pk");
+    let bad_pk = dir.0.join("main_const_256.den");
     fs::write(&bad_pk, "fn main() -> int {\n    return 256\n}\n").unwrap();
-    let chk = crate::common::proto_cmd()
+    let chk = crate::common::denim_cmd()
         .args(["check", bad_pk.to_str().unwrap()])
         .output()
         .unwrap();
@@ -2629,7 +2630,7 @@ fn path_name_and_parent_handle_non_utf8_runtime_arg_without_trapping() {
     }
     let dir = TempDir::new("path_non_utf8_arg");
     let cache = dir.0.join("cache");
-    let pk = dir.0.join("path_raw.pk");
+    let pk = dir.0.join("path_raw.den");
     fs::write(
         &pk,
         "\
@@ -2650,8 +2651,8 @@ fn main() {
     .unwrap();
 
     let raw_arg = OsStr::from_bytes(b"/tmp/\x80foo");
-    let run = crate::common::proto_cmd()
-        .env("PROTO_CACHE_DIR", &cache)
+    let run = crate::common::denim_cmd()
+        .env("DENIM_CACHE_DIR", &cache)
         .args(["run", pk.to_str().unwrap(), "--"])
         .arg(raw_arg)
         .output()
@@ -2666,8 +2667,8 @@ fn main() {
         "par=/tmp|len=4|b0=128|tail=foo\n"
     );
 
-    // `proto report` on std/path shows no UTF-8 character-boundary checks.
-    let rep = crate::common::proto_cmd()
+    // `denim report` on std/path shows no UTF-8 character-boundary checks.
+    let rep = crate::common::denim_cmd()
         .args(["report", pk.to_str().unwrap()])
         .output()
         .unwrap();
@@ -2685,7 +2686,7 @@ fn eprint_formatting_mem_none_and_closed_stderr() {
         return;
     }
     let dir = TempDir::new("eprint_e2e");
-    let pk = dir.0.join("eprint_fmt.pk");
+    let pk = dir.0.join("eprint_fmt.den");
     let bin = dir.0.join("eprint_fmt_bin");
     fs::write(
         &pk,
@@ -2709,7 +2710,7 @@ fn main() {
     )
     .unwrap();
 
-    let build = crate::common::proto_cmd()
+    let build = crate::common::denim_cmd()
         .args(["build", pk.to_str().unwrap(), "-o", bin.to_str().unwrap()])
         .output()
         .unwrap();
@@ -2747,7 +2748,7 @@ fn eprint_closed_stderr_pipe_and_print_closed_stdout_sigpipe() {
     }
     let dir = TempDir::new("eprint_pipes_e2e");
     // Closed stderr pipe: many eprint lines into a broken pipe never kill the process.
-    let pipe_pk = dir.0.join("eprint_pipe.pk");
+    let pipe_pk = dir.0.join("eprint_pipe.den");
     let pipe_bin = dir.0.join("eprint_pipe_bin");
     let out_file = dir.0.join("stdout_after_pipe.txt");
     fs::write(
@@ -2768,7 +2769,7 @@ fn main() {
 ",
     )
     .unwrap();
-    let b2 = crate::common::proto_cmd()
+    let b2 = crate::common::denim_cmd()
         .args([
             "build",
             pipe_pk.to_str().unwrap(),
@@ -2812,7 +2813,7 @@ fn print_closed_stdout_sigpipe_still_exits_141_with_eprint() {
     let dir = TempDir::new("eprint_print_sigpipe");
     // Even when `eprint` is also used (ignoring SIGPIPE process-wide), `print` to a closed
     // stdout pipe must still terminate the program with exit 141.
-    let both_pk = dir.0.join("eprint_and_print_pipe.pk");
+    let both_pk = dir.0.join("eprint_and_print_pipe.den");
     let both_bin = dir.0.join("eprint_and_print_pipe_bin");
     fs::write(
         &both_pk,
@@ -2829,7 +2830,7 @@ fn main() {
 ",
     )
     .unwrap();
-    let b3 = crate::common::proto_cmd()
+    let b3 = crate::common::denim_cmd()
         .args([
             "build",
             both_pk.to_str().unwrap(),
@@ -2869,10 +2870,10 @@ fn main_exit_codes_u8_int_and_result() {
     let dir = TempDir::new("main_exit_codes");
 
     // 1. `fn main() -> u8`
-    let u8_pk = dir.0.join("ret_u8.pk");
+    let u8_pk = dir.0.join("ret_u8.den");
     let u8_bin = dir.0.join("ret_u8_bin");
     fs::write(&u8_pk, "fn main() -> u8 {\n    return 7\n}\n").unwrap();
-    let b = crate::common::proto_cmd()
+    let b = crate::common::denim_cmd()
         .args([
             "build",
             u8_pk.to_str().unwrap(),
@@ -2886,7 +2887,7 @@ fn main_exit_codes_u8_int_and_result() {
     assert_eq!(r.status.code(), Some(7));
 
     // 2. `fn main() -> Result[u8, _]` (Ok exits with code; Err prints and exits 1)
-    let res_u8_pk = dir.0.join("ret_res_u8.pk");
+    let res_u8_pk = dir.0.join("ret_res_u8.den");
     let res_u8_bin = dir.0.join("ret_res_u8_bin");
     fs::write(
         &res_u8_pk,
@@ -2907,7 +2908,7 @@ fn main() -> Result[u8, _] {
 ",
     )
     .unwrap();
-    let b = crate::common::proto_cmd()
+    let b = crate::common::denim_cmd()
         .args([
             "build",
             res_u8_pk.to_str().unwrap(),
@@ -2943,7 +2944,7 @@ fn main_result_int_exit_code_proved_and_runtime_checked() {
     )
     .unwrap();
     fs::write(
-        pkg_dir.join("src/main.pk"),
+        pkg_dir.join("src/main.den"),
         "\
 use std.os
 use std.strings
@@ -2969,7 +2970,7 @@ fn main() -> Result[int, _] {
 ",
     )
     .unwrap();
-    let b = crate::common::proto_cmd()
+    let b = crate::common::denim_cmd()
         .current_dir(&pkg_dir)
         .args(["build"])
         .output()
@@ -3020,7 +3021,7 @@ fn main_result_int_unproved_rejected_or_runtime_trapped() {
     .unwrap();
     // Unproved `Result[int, _]` fails under `unproved = "error"`, and traps at runtime under `runtime`.
     fs::write(
-        pkg_dir.join("src/main.pk"),
+        pkg_dir.join("src/main.den"),
         "\
 use std.os
 use std.strings
@@ -3036,7 +3037,7 @@ fn main() -> Result[int, _] {
 ",
     )
     .unwrap();
-    let check_strict = crate::common::proto_cmd()
+    let check_strict = crate::common::denim_cmd()
         .current_dir(&pkg_dir)
         .args(["check"])
         .output()
@@ -3051,7 +3052,7 @@ fn main() -> Result[int, _] {
         "[package]\nname = \"strict_pkg\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"runtime\"\n",
     )
     .unwrap();
-    let b_chk = crate::common::proto_cmd()
+    let b_chk = crate::common::denim_cmd()
         .current_dir(&pkg_dir)
         .args(["build"])
         .output()
@@ -3083,7 +3084,7 @@ fn io_reader_and_write_all_including_mem_none() {
 
     // 1. Reader created before `with Alloc = mem.none`, then `read_line`, `read_exact`,
     //    and `Stream.write_all` all run inside `with Alloc = mem.none`.
-    let pk = dir.0.join("io_buffered.pk");
+    let pk = dir.0.join("io_buffered.den");
     let bin = dir.0.join("io_buffered_bin");
     fs::write(
         &pk,
@@ -3159,7 +3160,7 @@ fn main() -> Result[void, _] {
 ",
     )
     .unwrap();
-    let b = crate::common::proto_cmd()
+    let b = crate::common::denim_cmd()
         .args(["build", pk.to_str().unwrap(), "-o", bin.to_str().unwrap()])
         .output()
         .unwrap();
@@ -3198,7 +3199,7 @@ fn io_reader_line_too_long_boundary() {
     }
     let dir = TempDir::new("io_reader_long_e2e");
     // LineTooLong boundary test: exact cap fits, cap + 1 reports LineTooLong (never truncated).
-    let long_pk = dir.0.join("io_line_too_long.pk");
+    let long_pk = dir.0.join("io_line_too_long.den");
     let long_bin = dir.0.join("io_line_too_long_bin");
     fs::write(
         &long_pk,
@@ -3231,7 +3232,7 @@ fn main() -> Result[void, io.Error] {
 ",
     )
     .unwrap();
-    let b2 = crate::common::proto_cmd()
+    let b2 = crate::common::denim_cmd()
         .args([
             "build",
             long_pk.to_str().unwrap(),
@@ -3272,10 +3273,10 @@ fn fs_streams_and_dir_with_sim() {
         return;
     }
     let dir = TempDir::new("fs_streams_sim_e2e");
-    let sim_pk = dir.0.join("fs_sim.pk");
+    let sim_pk = dir.0.join("fs_sim.den");
     let sim_bin = dir.0.join("fs_sim_bin");
     fs::write(&sim_pk, SIM_FS_STREAMS_DIR_SRC).unwrap();
-    let b = crate::common::proto_cmd()
+    let b = crate::common::denim_cmd()
         .args([
             "build",
             sim_pk.to_str().unwrap(),
@@ -3404,7 +3405,7 @@ fn fs_streams_and_dir_on_disk() {
     // Real disk test: open, create, open_append, io.Reader, fs.dir, error paths.
     let work = dir.0.join("disk_work");
     fs::create_dir_all(work.join("child_dir")).unwrap();
-    let disk_pk = dir.0.join("fs_disk.pk");
+    let disk_pk = dir.0.join("fs_disk.den");
     let disk_bin = dir.0.join("fs_disk_bin");
     fs::write(
         &disk_pk,
@@ -3476,7 +3477,7 @@ fn main() -> Result[void, _] {
 ",
     )
     .unwrap();
-    let b2 = crate::common::proto_cmd()
+    let b2 = crate::common::denim_cmd()
         .args([
             "build",
             disk_pk.to_str().unwrap(),
@@ -3519,7 +3520,7 @@ fn fs_open_capability_gating_and_pure_stream_dep() {
     )
     .unwrap();
     fs::write(
-        dep.join("src/lib.pk"),
+        dep.join("src/lib.den"),
         "use std.fs\nuse std.io\npub fn sneak(p: string) -> Result[io.Stream, fs.Error] {\n    return fs.open(p)\n}\n",
     )
     .unwrap();
@@ -3529,7 +3530,7 @@ fn fs_open_capability_gating_and_pure_stream_dep() {
     )
     .unwrap();
     fs::write(
-        pure_dep.join("src/lib.pk"),
+        pure_dep.join("src/lib.den"),
         "use std.io\npub fn write_hi(s: io.Stream) -> Result[void, io.Error] {\n    return s.write_all(\"hi\")\n}\n",
     )
     .unwrap();
@@ -3542,11 +3543,11 @@ fn fs_open_capability_gating_and_pure_stream_dep() {
     )
     .unwrap();
     fs::write(
-        app.join("src/main.pk"),
+        app.join("src/main.den"),
         "use gate_dep\nfn main() -> Result[void, _] {\n    f := gate_dep.sneak(\"a\")?\n    f.close()?\n    return Ok()\n}\n",
     )
     .unwrap();
-    let denied = crate::common::proto_cmd()
+    let denied = crate::common::denim_cmd()
         .current_dir(&app)
         .args(["check"])
         .output()
@@ -3566,11 +3567,11 @@ fn fs_open_capability_gating_and_pure_stream_dep() {
     )
     .unwrap();
     fs::write(
-        app.join("src/main.pk"),
+        app.join("src/main.den"),
         "use std.fs\nuse std.sim\nuse pure_stream_dep\nfn main() -> Result[void, _] {\n    disk := sim.Disk.new()\n    with Fs = disk.fs() {\n        f := fs.create(\"a.txt\")?\n        pure_stream_dep.write_hi(f)?\n        f.close()?\n        got := fs.read(\"a.txt\")?\n        assert(got == \"hi\")\n    }\n    return Ok()\n}\n",
     )
     .unwrap();
-    let allowed = crate::common::proto_cmd()
+    let allowed = crate::common::denim_cmd()
         .current_dir(&app)
         .args(["run"])
         .output()
@@ -3588,7 +3589,7 @@ fn utf8_runes_and_decode_mem_none_and_width_parity() {
         return;
     }
     let dir = TempDir::new("utf8_runes_decode");
-    let pk = dir.0.join("utf8_e2e.pk");
+    let pk = dir.0.join("utf8_e2e.den");
     let bin = dir.0.join("utf8_e2e_bin");
     fs::write(
         &pk,
@@ -3646,7 +3647,7 @@ fn main() -> Result[void, _] {
 ",
     )
     .unwrap();
-    let b = crate::common::proto_cmd()
+    let b = crate::common::denim_cmd()
         .args(["build", pk.to_str().unwrap(), "-o", bin.to_str().unwrap()])
         .output()
         .unwrap();
@@ -3668,7 +3669,7 @@ fn main() -> Result[void, _] {
 #[test]
 fn io_reader_buffered_before_and_after_read_line() {
     let dir = temp_dir("io_reader_buffered");
-    let pk = dir.join("buffered.pk");
+    let pk = dir.join("buffered.den");
     let bin = dir.join("buffered");
     fs::write(
         &pk,
@@ -3719,7 +3720,7 @@ fn main() -> Result[void, _] {
 ",
     )
     .unwrap();
-    let b = crate::common::proto_cmd()
+    let b = crate::common::denim_cmd()
         .args(["build", pk.to_str().unwrap(), "-o", bin.to_str().unwrap()])
         .output()
         .unwrap();
@@ -3769,11 +3770,11 @@ fn certain_traps_are_compile_errors_under_every_unproved_setting() {
                 ),
             )
             .expect("write package.toml");
-            fs::write(dir.join("src/main.pk"), src).expect("write main.pk");
-            let out = crate::common::proto_cmd()
+            fs::write(dir.join("src/main.den"), src).expect("write main.den");
+            let out = crate::common::denim_cmd()
                 .args(["check", dir.to_str().unwrap()])
                 .output()
-                .expect("proto check");
+                .expect("denim check");
             let stderr = String::from_utf8_lossy(&out.stderr);
             assert!(
                 !out.status.success(),
@@ -3796,12 +3797,12 @@ fn certain_traps_are_compile_errors_under_every_unproved_setting() {
 #[test]
 fn written_panic_still_builds() {
     let dir = temp_dir("written_panic_builds");
-    let path = dir.join("boom.pk");
-    fs::write(&path, "fn main() {\n    panic(\"boom\")\n}\n").expect("write boom.pk");
-    let out = crate::common::proto_cmd()
+    let path = dir.join("boom.den");
+    fs::write(&path, "fn main() {\n    panic(\"boom\")\n}\n").expect("write boom.den");
+    let out = crate::common::denim_cmd()
         .args(["check", path.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
     assert!(
         out.status.success(),
         "a written panic must build:\n{}",
@@ -3815,7 +3816,7 @@ fn os_target_and_home_under_san_and_mem_none() {
         return;
     }
     let dir = TempDir::new("os_target_home");
-    let pk = dir.0.join("target_home.pk");
+    let pk = dir.0.join("target_home.den");
     fs::write(
         &pk,
         "\
@@ -3853,7 +3854,7 @@ fn main() {
 
     // 1. HOME set (under mem.none + ASan/UBSan)
     let r_set = Command::new(&san_bin)
-        .env(home_var, "/tmp/proto-home-test")
+        .env(home_var, "/tmp/denim-home-test")
         .output()
         .unwrap();
     assert!(
@@ -3863,7 +3864,7 @@ fn main() {
     );
     assert_eq!(
         String::from_utf8_lossy(&r_set.stdout),
-        format!("{expected_os}|/tmp/proto-home-test\n")
+        format!("{expected_os}|/tmp/denim-home-test\n")
     );
 
     // 2. HOME unset
@@ -3935,7 +3936,7 @@ fn main() {
     )
     .unwrap();
     fs::write(
-        dep.join("src/lib.pk"),
+        dep.join("src/lib.den"),
         "use std.os\npub fn is_win() -> bool {\n    return target.os == os.Kind.Windows\n}\n",
     )
     .unwrap();
@@ -3948,11 +3949,11 @@ fn main() {
     )
     .unwrap();
     fs::write(
-        app.join("src/main.pk"),
+        app.join("src/main.den"),
         "use vars_gate_dep\nfn main() {\n    print(\"{vars_gate_dep.is_win()}\")\n}\n",
     )
     .unwrap();
-    let pure_ok = crate::common::proto_cmd()
+    let pure_ok = crate::common::denim_cmd()
         .current_dir(&app)
         .args(["check"])
         .output()
@@ -3964,16 +3965,16 @@ fn main() {
     );
 
     fs::write(
-        dep.join("src/lib.pk"),
+        dep.join("src/lib.den"),
         "use std.os\npub fn get_home() -> Option[string] {\n    return os.home()\n}\n",
     )
     .unwrap();
     fs::write(
-        app.join("src/main.pk"),
+        app.join("src/main.den"),
         "use vars_gate_dep\nfn main() {\n    _ := vars_gate_dep.get_home()\n}\n",
     )
     .unwrap();
-    let denied = crate::common::proto_cmd()
+    let denied = crate::common::denim_cmd()
         .current_dir(&app)
         .args(["check"])
         .output()
@@ -4003,9 +4004,9 @@ fn target_os_proves_inactive_branches_and_rejects_impossible_branches() {
             "use std.os\nfn main() {\n    if target.os == os.Kind.Windows && target.os == os.Kind.MacOs {\n        print(\"never\")\n    }\n}\n",
         ),
     ] {
-        let pk = dir.0.join(format!("{name}.pk"));
+        let pk = dir.0.join(format!("{name}.den"));
         fs::write(&pk, src).unwrap();
-        let chk = crate::common::proto_cmd()
+        let chk = crate::common::denim_cmd()
             .args(["check", pk.to_str().unwrap()])
             .output()
             .unwrap();
@@ -4034,13 +4035,13 @@ fn target_os_proves_inactive_branches_and_rejects_impossible_branches() {
     )
     .unwrap();
     fs::write(
-        pkg.join("src/main.pk"),
+        pkg.join("src/main.den"),
         format!(
             "use std.os\nfn bad(xs: []int, i: int) -> int {{\n    if target.os == os.Kind.{other_os} {{\n        return xs[i]\n    }}\n    return 0\n}}\nfn main() {{\n    arr := [1, 2]\n    print(\"{{bad(arr[..], 0)}}\")\n}}\n"
         ),
     )
     .unwrap();
-    let chk = crate::common::proto_cmd()
+    let chk = crate::common::denim_cmd()
         .current_dir(&pkg)
         .args(["check"])
         .output()
@@ -4071,7 +4072,7 @@ fn fs_exists_and_stat_disk_sim_san_and_gating() {
             .unwrap();
     }
 
-    let pk = dir.0.join("stat_test.pk");
+    let pk = dir.0.join("stat_test.den");
     fs::write(
         &pk,
         "\
@@ -4176,7 +4177,7 @@ fn main() -> Result[void, _] {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "stat-ok\n");
 
     // fs.stat under `with Alloc = mem.none` must be rejected at compile time.
-    let none_pk = dir.0.join("stat_mem_none.pk");
+    let none_pk = dir.0.join("stat_mem_none.den");
     fs::write(
         &none_pk,
         "\
@@ -4191,7 +4192,7 @@ fn main() {
 ",
     )
     .unwrap();
-    let chk_none = crate::common::proto_cmd()
+    let chk_none = crate::common::denim_cmd()
         .args(["check", none_pk.to_str().unwrap()])
         .output()
         .unwrap();
@@ -4233,13 +4234,13 @@ fn main() {
             "use std.fs\npub fn probe(p: string) -> Result[fs.Info, fs.Error] {\n    return fs.stat(p)\n}\n",
         ),
     ] {
-        fs::write(dep.join("src/lib.pk"), body).unwrap();
+        fs::write(dep.join("src/lib.den"), body).unwrap();
         fs::write(
-            app.join("src/main.pk"),
+            app.join("src/main.den"),
             "use fs_stat_gate_dep\nfn main() {\n    _ := fs_stat_gate_dep.probe(\"a\")\n}\n",
         )
         .unwrap();
-        let denied = crate::common::proto_cmd()
+        let denied = crate::common::denim_cmd()
             .current_dir(&app)
             .args(["check"])
             .output()
@@ -4257,7 +4258,7 @@ fn strings_case_and_equal_fold_under_san_mem_none_and_oom() {
         return;
     }
     let dir = TempDir::new("strings_case_fold");
-    let pk = dir.0.join("case_fold.pk");
+    let pk = dir.0.join("case_fold.den");
     fs::write(
         &pk,
         "\
@@ -4338,7 +4339,7 @@ fn main() -> Result[void, _] {
         ("to_lower", "strings.to_lower(\"A\")"),
         ("to_upper", "strings.to_upper(\"a\")"),
     ] {
-        let none_pk = dir.0.join(format!("{name}_mem_none.pk"));
+        let none_pk = dir.0.join(format!("{name}_mem_none.den"));
         fs::write(
             &none_pk,
             format!(
@@ -4346,7 +4347,7 @@ fn main() -> Result[void, _] {
             ),
         )
         .unwrap();
-        let chk = crate::common::proto_cmd()
+        let chk = crate::common::denim_cmd()
             .args(["check", none_pk.to_str().unwrap()])
             .output()
             .unwrap();
@@ -4365,7 +4366,7 @@ fn main() -> Result[void, _] {
     )
     .unwrap();
     fs::write(
-        oom_pkg.join("src/main.pk"),
+        oom_pkg.join("src/main.den"),
         "\
 use std.strings
 
@@ -4380,7 +4381,7 @@ fn main() -> Result[void, AllocError] {
 ",
     )
     .unwrap();
-    let chk_oom = crate::common::proto_cmd()
+    let chk_oom = crate::common::denim_cmd()
         .current_dir(&oom_pkg)
         .args(["check"])
         .output()
@@ -4398,7 +4399,7 @@ fn path_join_for_and_clean_for_under_san() {
         return;
     }
     let dir = TempDir::new("path_win_posix");
-    let pk = dir.0.join("path_os.pk");
+    let pk = dir.0.join("path_os.den");
     fs::write(
         &pk,
         r#"use std.os
@@ -4496,7 +4497,7 @@ fn main() {
         ("posix_join", "path.join_for(os.Kind.Linux, \"a\", \"b\")"),
         ("posix_clean", "path.clean_for(os.Kind.MacOs, \"a/b\")"),
     ] {
-        let none_pk = dir.0.join(format!("{name}_mem_none.pk"));
+        let none_pk = dir.0.join(format!("{name}_mem_none.den"));
         fs::write(
             &none_pk,
             format!(
@@ -4504,7 +4505,7 @@ fn main() {
             ),
         )
         .unwrap();
-        let chk = crate::common::proto_cmd()
+        let chk = crate::common::denim_cmd()
             .args(["check", none_pk.to_str().unwrap()])
             .output()
             .unwrap();
@@ -4524,7 +4525,7 @@ fn fs_mkdir_remove_rename_copy_link_under_san_and_gating() {
     let work = dir.0.join("work");
     fs::create_dir_all(&work).unwrap();
 
-    let pk = dir.0.join("fs_ops.pk");
+    let pk = dir.0.join("fs_ops.den");
     fs::write(
         &pk,
         r#"use std.fs
@@ -4702,18 +4703,18 @@ fn main() -> Result[void, _] {
         ("link", "fs.link(\"a\", \"b\")"),
     ] {
         fs::write(
-            dep.join("src/lib.pk"),
+            dep.join("src/lib.den"),
             format!(
                 "use std.fs\npub fn act() -> Result[void, fs.Error] {{\n    return {call}\n}}\n"
             ),
         )
         .unwrap();
         fs::write(
-            app.join("src/main.pk"),
+            app.join("src/main.den"),
             "use fs_ops_gate_dep\nfn main() {\n    _ := fs_ops_gate_dep.act()\n}\n",
         )
         .unwrap();
-        let denied = crate::common::proto_cmd()
+        let denied = crate::common::denim_cmd()
             .current_dir(&app)
             .args(["check"])
             .output()
@@ -4731,7 +4732,7 @@ fn proc_cmd_quote_for_and_std_errors_format_under_san() {
         return;
     }
     let dir = TempDir::new("proc_fmt_quote");
-    let pk = dir.0.join("fmt_quote.pk");
+    let pk = dir.0.join("fmt_quote.den");
     fs::write(
         &pk,
         r#"use std.fs
@@ -4839,7 +4840,7 @@ fn take_mem_replace_and_ring_buffer_under_san_and_reject() {
         return;
     }
     let dir = TempDir::new("take_mem_replace_ring");
-    let pk = dir.0.join("ring_buf.pk");
+    let pk = dir.0.join("ring_buf.den");
     fs::write(
         &pk,
         r#"use std.mem
@@ -4928,7 +4929,7 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "ring-ok\n");
 
     // Reject test: `own` on a borrowed place gets `.take()` or `mem.replace` fix, never `.replace(...)`.
-    let bad_pk = dir.0.join("ring_bad.pk");
+    let bad_pk = dir.0.join("ring_bad.den");
     fs::write(
         &bad_pk,
         r#"struct Ring[T] {
@@ -4953,7 +4954,7 @@ fn main() {
 "#,
     )
     .unwrap();
-    let chk = crate::common::proto_cmd()
+    let chk = crate::common::denim_cmd()
         .args(["check", bad_pk.to_str().unwrap()])
         .output()
         .unwrap();

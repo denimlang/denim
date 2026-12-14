@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use proto_mir::{
+use denim_mir::{
     BinaryOp, LenContainer, MirLocalId, MirType, Operand, PayloadKind, Place, PlaceBase, Rvalue,
     UnaryOp,
 };
-use proto_sema::IntKind;
+use denim_sema::IntKind;
 
 use crate::check::{eval_operand, match_midpoint_add, match_sub_bounded_add};
 use crate::domain::{
@@ -888,7 +888,7 @@ fn is_const_int_op(op: &Operand, env: &FnEnv<'_>) -> bool {
         Operand::ConstInt(..) => true,
         Operand::ConstRef(cid) => matches!(
             env.module.consts.get(cid.0).map(|c| &c.init),
-            Some(proto_mir::MirConstInit::Int(..))
+            Some(denim_mir::MirConstInit::Int(..))
         ),
         _ => false,
     }
@@ -1119,7 +1119,7 @@ fn compute_int_bitwise_shift(
     a: &crate::check::OperandVal,
     b: &crate::check::OperandVal,
     rhs_is_const: bool,
-    int_width: proto_sema::IntWidth,
+    int_width: denim_sema::IntWidth,
 ) -> ComputedInt {
     match op {
         BinaryOp::BitAnd => compute_int_bitand(a, b),
@@ -1220,7 +1220,7 @@ fn compute_int_shl(
     a: &crate::check::OperandVal,
     b: &crate::check::OperandVal,
     rhs_is_const: bool,
-    int_width: proto_sema::IntWidth,
+    int_width: denim_sema::IntWidth,
 ) -> ComputedInt {
     if let (Some(al), Some(ah), Some(bl), Some(bh)) = (a.iv.lo, a.iv.hi, b.iv.lo, b.iv.hi)
         && bl >= 0

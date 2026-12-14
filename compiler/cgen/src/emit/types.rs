@@ -1,7 +1,7 @@
 //! Type lowering, mangling, and typedef registration for C11 codegen.
 
-use proto_mir::{EnumId, MirFnParamType, MirType, ParamMode};
-use proto_sema::{FnId, IntKind, StructId};
+use denim_mir::{EnumId, MirFnParamType, MirType, ParamMode};
+use denim_sema::{FnId, IntKind, StructId};
 
 use crate::c_ast::{CExpr, CInit, CType, CTypedef, CTypedefKind};
 
@@ -18,7 +18,7 @@ pub(super) enum OptionLayout {
     NullView,
     /// `Option[fn ...]`: bare closure struct (`None` has `.fn == NULL`).
     NullFn,
-    /// `Option[E]` for enum `E`: bare `proto_ty_E` (`None` is `.tag == 0`; variants are `1..=N`).
+    /// `Option[E]` for enum `E`: bare `denim_ty_E` (`None` is `.tag == 0`; variants are `1..=N`).
     EnumNiche(EnumId),
     /// General `Option[T]`: tagged union `{ uint8_t tag; union { ... } data; }`.
     Tagged,
@@ -41,8 +41,8 @@ impl Emitter<'_> {
         let s = &self.mir.structs[sid.0];
         let base = s.c_name.as_deref().unwrap_or(&s.name);
         match &s.pkg {
-            Some(pkg) => format!("proto_ty_{pkg}_{base}"),
-            None => format!("proto_ty_{base}"),
+            Some(pkg) => format!("denim_ty_{pkg}_{base}"),
+            None => format!("denim_ty_{base}"),
         }
     }
 
@@ -50,8 +50,8 @@ impl Emitter<'_> {
         let e = &self.mir.enums[eid.0];
         let base = e.c_name.as_deref().unwrap_or(&e.name);
         match &e.pkg {
-            Some(pkg) => format!("proto_ty_{pkg}_{base}"),
-            None => format!("proto_ty_{base}"),
+            Some(pkg) => format!("denim_ty_{pkg}_{base}"),
+            None => format!("denim_ty_{base}"),
         }
     }
 
@@ -121,7 +121,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_empty_view_sentinel(&mut self, elem_ty: &MirType) -> String {
-        let name = format!("proto_rt_empty_{}", self.type_mangle(elem_ty));
+        let name = format!("denim_rt_empty_{}", self.type_mangle(elem_ty));
         if self.declared_empty_sentinels.insert(name.clone()) {
             let elem_c = self.lower_type(elem_ty);
             if matches!(elem_c, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_)) {
@@ -228,9 +228,9 @@ impl Emitter<'_> {
 
     pub(super) fn ensure_str_type(&mut self) {
         self.needs_stddef_h = true;
-        if self.declared_types.insert("proto_rt_str".to_string()) {
+        if self.declared_types.insert("denim_rt_str".to_string()) {
             self.typedefs.push(CTypedef {
-                name: "proto_rt_str".to_string(),
+                name: "denim_rt_str".to_string(),
                 kind: CTypedefKind::Struct(vec![
                     ("data".to_string(), CType::ConstCharPtr),
                     ("len".to_string(), CType::Int(IntKind::Int)),
@@ -241,7 +241,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_rc_block(&mut self, inner: &MirType) -> String {
-        let rc_name = format!("proto_rt_rc_{}", self.type_mangle(inner));
+        let rc_name = format!("denim_rt_rc_{}", self.type_mangle(inner));
         if self.declared_rc_types.insert(rc_name.clone()) {
             self.ensure_forward_decl(&rc_name);
             let inner_c = self.lower_type(inner);
@@ -259,7 +259,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_closure_env_type(&mut self, fid: FnId) -> String {
-        let env_name = format!("proto_rt_env_{}", fid.0);
+        let env_name = format!("denim_rt_env_{}", fid.0);
         if self.declared_types.insert(env_name.clone()) {
             let f = &self.mir.functions[fid.0];
             let is_own = f.is_own_closure;
@@ -341,7 +341,7 @@ impl Emitter<'_> {
             MirType::Float(fk) => CType::Float(*fk),
             MirType::String => {
                 self.ensure_str_type();
-                CType::Named("proto_rt_str".to_string())
+                CType::Named("denim_rt_str".to_string())
             }
             MirType::Struct(sid) => {
                 self.ensure_struct_declared(*sid);
@@ -386,14 +386,14 @@ impl Emitter<'_> {
             MirType::Ptr(inner) => CType::Ptr(Box::new(self.lower_type(inner))),
             MirType::Cap(kind) => {
                 self.mark_cap_context_needed();
-                CType::Named(format!("proto_rt_cap_{}", kind.name()))
+                CType::Named(format!("denim_rt_cap_{}", kind.name()))
             }
             MirType::TypeParam { .. } => CType::Void,
         }
     }
 
     fn ensure_named_typedef(&mut self, ty: &MirType, kind: CTypedefKind) -> CType {
-        let name = format!("proto_rt_{}", self.type_mangle(ty));
+        let name = format!("denim_rt_{}", self.type_mangle(ty));
         if self.declared_types.insert(name.clone()) {
             self.typedefs.push(CTypedef {
                 name: name.clone(),

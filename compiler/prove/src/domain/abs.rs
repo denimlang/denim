@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use proto_mir::MirLocalId;
+use denim_mir::MirLocalId;
 
 use super::core::ordered_pair;
 use super::{CoreState, FnEnv, PayloadVariant, PlaceKey, Sym};

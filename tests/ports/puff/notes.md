@@ -1,9 +1,9 @@
 # puff Port Notes
 
 Original C: [`puff.c`](./puff.c) and [`puff.h`](./puff.h) (zlib license, Copyright (C) 2002-2013 Mark Adler, version 2.3).
-Proto ports: [`puff.pk`](./puff.pk) (honest baseline, no proof-only bitmasks) and [`puff_masked.pk`](./puff_masked.pk) (kept as a record of what the proof-only bitmasks and `test assert` buy today).
+Denim ports: [`puff.den`](./puff.den) (honest baseline, no proof-only bitmasks) and [`puff_masked.den`](./puff_masked.den) (kept as a record of what the proof-only bitmasks and `test assert` buy today).
 
-## C Idioms -> Proto Features
+## C Idioms -> Denim Features
 
 - **`setjmp`/`longjmp` + 13 integer return codes (`2, 1, 0, -1..-11`) -> `Result[int in 0..=out.len, PuffError]` + `?`:** every error path propagates cleanly with `?` and zero `setjmp` state, while `Ok` promises the written length is in `0..=out.len`.
 - **`struct state` raw pointers (`in`, `inlen`, `incnt`, `bitbuf`, `bitcnt`) -> first-class read-only view struct `BitReader`:** borrows `input: []u8`, uses `hold: w32` for wrapping bit-buffer shifts, and carries `pos: int >= 0`, `count: int in 0..=7`, and `assert(pos <= input.len)`. Both `self.count = count - need` in `BitReader.bits` and `r.count = left` in `decode` prove `0..=7` directly with no masks.
@@ -14,7 +14,7 @@ Proto ports: [`puff.pk`](./puff.pk) (honest baseline, no proof-only bitmasks) an
 
 ## What the Language Made Awkward
 
-All 19 remaining runtime checks in `puff.pk` (7 of which had been hidden by proof-only bitmasks in `puff_masked.pk`) point to concrete prover or language gaps:
+All 19 remaining runtime checks in `puff.den` (7 of which had been hidden by proof-only bitmasks in `puff_masked.den`) point to concrete prover or language gaps:
 
 - **Bit-masking upper bounds on `w32` (`BitReader.bits` line 84):** `mask := (w32(1) << need) - 1` with `need in 0..=16` bounds `val & mask` to `0..=65535`, but the prover does not infer `(1 << need) - 1` bit-width ranges across `w32 -> u32 -> int`. Previously hidden by `& 0xFFFF`, removing the mask leaves both `int(u32(val & mask))` (fits in `int`) and `return Ok(...)` (`result in 0..=65535`) at runtime.
 - **Element rules on `const` lookup tables (`codes` lines 338, 345):** `LEN_EXTRA: [29]ExtraBits`, `DIST_EXTRA: [30]ExtraBits`, and `CL_ORDER: [19]ClIndex` carry subset element types, but reading from a `const` array does not yet assume its element rule. Previously hidden by `& 15` on `LEN_EXTRA[li]` and `DIST_EXTRA[di]`, removing the masks leaves `need in 0..=16` at runtime (and `dynamic_tables` line 380 still carries an explicit `if ord >= 19` guard after reading `CL_ORDER[i]`).

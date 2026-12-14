@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Benchmark the proto ports (tests/ports/) against their original C.
+"""Benchmark the denim ports (tests/ports/) against their original C.
 
 For each port this builds four programs from the same inputs:
 
     C      the original C (jsmn.h, puff.c), compiled with clang
-    proto  the proto port, through `proto build --emit-c`, compiled with clang
+    denim  the denim port, through `denim build --emit-c`, compiled with clang
 
-each at every optimisation level asked for (default -O0 and -O2). `proto build`
+each at every optimisation level asked for (default -O0 and -O2). `denim build`
 itself compiles with `-O2 -g`, so its binaries match the -O2 rows.
 
 Inputs are generated deterministically: about 1 MiB of JSON for jsmn, and about
 1 MiB of text compressed as raw deflate for puff. Every program reads a 4-byte
 repetition count and then the input from stdin, runs the work that many times,
-and prints a checksum; C and proto must print the same line.
+and prints a checksum; C and denim must print the same line.
 
 Time per iteration is (time at R reps - time at 1 rep) / (R - 1), the median of
 several runs, so process start and reading the input are not counted.
@@ -20,7 +20,7 @@ several runs, so process start and reading the input are not counted.
 Usage:
     python3 scripts/bench_ports.py                      # all ports, -O0 and -O2
     python3 scripts/bench_ports.py --port puff --opt -O2 -O3 --runs 7
-    python3 scripts/bench_ports.py --proto ~/proto/lang/target/debug/proto
+    python3 scripts/bench_ports.py --denim ~/proto/lang/target/debug/denim
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ def make_json(size: int, seed: int = 1) -> bytes:
     """A JSON document of about `size` bytes: an array of mixed records."""
     rng = random.Random(seed)
     words = ["alpha", "beta", "gamma", "delta", "ünïcødé", "tab\there", "quote\"d",
-             "back\\slash", "line\nbreak", "ok", "proto", "jsmn"]
+             "back\\slash", "line\nbreak", "ok", "denim", "jsmn"]
 
     def record(i: int) -> dict:
         return {
@@ -258,16 +258,16 @@ def die(msg: str) -> None:
     sys.exit(1)
 
 
-def find_proto(arg: str | None) -> str:
+def find_denim(arg: str | None) -> str:
     if arg:
         return str(Path(arg).expanduser())
     for build in ("release", "debug"):
-        p = LANG / "target" / build / "proto"
+        p = LANG / "target" / build / "denim"
         if p.exists():
             return str(p)
-    found = shutil.which("proto")
+    found = shutil.which("denim")
     if not found:
-        die("no proto compiler found; run `cargo build --release` in ~/proto/lang or pass --proto")
+        die("no denim compiler found; run `cargo build --release` in ~/proto/lang or pass --denim")
     return found
 
 
@@ -280,26 +280,26 @@ def build_c(src: str, include: Path, out: Path, opt: str) -> None:
         die(f"clang failed on {c}:\n{r.stderr}")
 
 
-def emit_proto_c(proto: str, port_file: Path, main_src: str, work: Path, name: str) -> tuple[Path, str]:
+def emit_denim_c(denim: str, port_file: Path, main_src: str, work: Path, name: str) -> tuple[Path, str]:
     pkg = work / f"{name}_pkg"
     shutil.rmtree(pkg, ignore_errors=True)
     src_dir = pkg / "src"
     src_dir.mkdir(parents=True)
     (pkg / "package.toml").write_text(f'[package]\nname = "{name}_bench"\nversion = "0.1.0"\n')
     shutil.copy(port_file, src_dir / port_file.name)
-    (src_dir / "main.pk").write_text(main_src)
-    c = work / f"{name}_proto.c"
-    r = run([proto, "build", str(pkg), "--emit-c", str(c), "-o", str(work / f"{name}_proto_build")])
+    (src_dir / "main.den").write_text(main_src)
+    c = work / f"{name}_denim.c"
+    r = run([denim, "build", str(pkg), "--emit-c", str(c), "-o", str(work / f"{name}_denim_build")])
     if r.returncode:
-        die(f"proto build failed for {name}:\n{r.stdout}{r.stderr}")
+        die(f"denim build failed for {name}:\n{r.stdout}{r.stderr}")
     summary = next((ln for ln in (r.stdout + r.stderr).splitlines() if ln.startswith("built")), "")
     return c, summary.strip()
 
 
-def build_proto(c: Path, out: Path, opt: str) -> None:
+def build_denim(c: Path, out: Path, opt: str) -> None:
     r = run(["clang", *CFLAGS, opt, str(c), "-o", str(out)])
     if r.returncode:
-        die(f"clang failed on proto output {c}:\n{r.stderr}")
+        die(f"clang failed on denim output {c}:\n{r.stderr}")
 
 
 # ---------------------------------------------------------------- timing
@@ -341,34 +341,34 @@ def calibrate(binary: Path, data: bytes, target: float) -> int:
 # ---------------------------------------------------------------- main
 
 
-def bench_port(name: str, args, proto: str, work: Path) -> None:
+def bench_port(name: str, args, denim: str, work: Path) -> None:
     if name == "jsmn":
         src = PORTS / "jsmn"
         data = make_json(args.size)
-        c_src, pk_src, port_file = C_JSMN, PK_JSMN, src / "jsmn.pk"
+        c_src, pk_src, port_file = C_JSMN, PK_JSMN, src / "jsmn.den"
         what = f"{len(data):,} bytes of JSON"
     else:
         src = PORTS / "puff"
         data, out_len = make_deflate(args.size)
         c_src = C_PUFF.replace("OUT_LEN", str(out_len))
         pk_src = PK_PUFF.replace("OUT_LEN", str(out_len))
-        port_file = src / f"{name}.pk"
+        port_file = src / f"{name}.den"
         what = f"{len(data):,} deflate bytes -> {out_len:,} bytes"
 
-    proto_c, summary = emit_proto_c(proto, port_file, pk_src, work, name)
+    denim_c, summary = emit_denim_c(denim, port_file, pk_src, work, name)
     bins = {}
     for opt in args.opt:
         tag = opt.lstrip("-")
         bins[("C", opt)] = work / f"{name}_c_{tag}"
         build_c(c_src, src, bins[("C", opt)], opt)
-        bins[("proto", opt)] = work / f"{name}_proto_{tag}"
-        build_proto(proto_c, bins[("proto", opt)], opt)
+        bins[("denim", opt)] = work / f"{name}_denim_{tag}"
+        build_denim(denim_c, bins[("denim", opt)], opt)
 
     fastest = bins[("C", args.opt[-1])]
     reps = args.reps or calibrate(fastest, data, args.target)
 
     print(f"\n{name}: {what}, {reps} reps, median of {args.runs} runs")
-    print(f"  proto: {summary or '(no build summary)'}")
+    print(f"  denim: {summary or '(no build summary)'}")
     print(f"  {'program':<14}{'per iteration':>15}{'MB/s':>10}{'vs C':>9}")
     results, outputs = {}, {}
     for (lang, opt), binary in bins.items():
@@ -376,7 +376,7 @@ def bench_port(name: str, args, proto: str, work: Path) -> None:
         results[(lang, opt)], outputs[(lang, opt)] = t, out
     for opt in args.opt:
         base = results[("C", opt)]
-        for lang in ("C", "proto"):
+        for lang in ("C", "denim"):
             t = results[(lang, opt)]
             mbs = len(data) / t / 1e6 if t else float("inf")
             ratio = f"{t / base:.2f}x" if base else "-"
@@ -384,7 +384,7 @@ def bench_port(name: str, args, proto: str, work: Path) -> None:
     if len(set(outputs.values())) != 1:
         for k, v in outputs.items():
             print(f"  output {k[0]} {k[1]}: {v}")
-        die(f"{name}: C and proto outputs differ")
+        die(f"{name}: C and denim outputs differ")
     print(f"  outputs match: {next(iter(outputs.values()))}")
 
 
@@ -393,7 +393,7 @@ def main() -> None:
     ap.add_argument("--port", choices=["jsmn", "puff", "puff_masked"], action="append",
                     help="port to run (repeatable; default: all)")
     ap.add_argument("--opt", nargs="+", default=["-O0", "-O2"], help="clang -O levels (default: -O0 -O2)")
-    ap.add_argument("--proto", help="proto compiler (default: target/release, then target/debug, then PATH)")
+    ap.add_argument("--denim", help="denim compiler (default: target/release, then target/debug, then PATH)")
     ap.add_argument("--size", type=int, default=1 << 20, help="input size in bytes (default: 1 MiB)")
     ap.add_argument("--reps", type=int, help="repetitions per run (default: calibrated)")
     ap.add_argument("--target", type=float, default=0.5,
@@ -404,13 +404,13 @@ def main() -> None:
     if not shutil.which("clang"):
         die("clang not found")
 
-    proto = find_proto(args.proto)
+    denim = find_denim(args.denim)
     work = Path(args.work)
     work.mkdir(parents=True, exist_ok=True)
-    print(f"proto compiler: {proto}")
-    print(f"clang flags: {' '.join(CFLAGS)} <opt>   (proto build uses -O2 -g)")
+    print(f"denim compiler: {denim}")
+    print(f"clang flags: {' '.join(CFLAGS)} <opt>   (denim build uses -O2 -g)")
     for name in args.port or ["jsmn", "puff", "puff_masked"]:
-        bench_port(name, args, proto, work)
+        bench_port(name, args, denim, work)
 
 
 if __name__ == "__main__":

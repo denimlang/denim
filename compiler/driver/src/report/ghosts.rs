@@ -1,7 +1,7 @@
 //! Formats user ghost declarations kept alive by an unproved runtime check.
 
-use proto_mir::{MirFn, MirLocalId, MirModule, MirStmt, PlaceBase};
-use proto_prove::CheckReportEntry;
+use denim_mir::{MirFn, MirLocalId, MirModule, MirStmt, PlaceBase};
+use denim_prove::CheckReportEntry;
 
 /// Returns the trimmed source declaration lines of any allocating/owning user ghost locals
 /// declarations kept alive by `entry` when it remains unproved at runtime.
@@ -11,7 +11,7 @@ pub(crate) fn kept_ghost_lines(
     entry: &CheckReportEntry,
 ) -> Vec<String> {
     let func = &mir.functions[entry.fn_id.0];
-    let kept = proto_lower::kept_ghost_locals_for_check(func, &entry.fact);
+    let kept = denim_lower::kept_ghost_locals_for_check(func, &entry.fact);
     let mut lines = Vec::new();
     for id in kept {
         if !ghost_has_runtime_cost(mir, func, id) {

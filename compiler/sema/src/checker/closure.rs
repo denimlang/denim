@@ -1,7 +1,7 @@
 //! Closure type checking, capture resolution, and `mut fn` binding checks.
 
-use proto_syntax::Span;
-use proto_syntax::ast::{ClosureBody, ClosureExpr, ParamMode};
+use denim_syntax::Span;
+use denim_syntax::ast::{ClosureBody, ClosureExpr, ParamMode};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirBlock, HirClosure, HirExpr, HirExprKind, HirParam, HirStmt, HirStmtKind};

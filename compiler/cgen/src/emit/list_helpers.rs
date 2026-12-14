@@ -1,7 +1,7 @@
 //! On-demand runtime helpers for dynamic list (`[..]T`) operations.
 
-use proto_mir::{EnumId, MirType};
-use proto_sema::IntKind;
+use denim_mir::{EnumId, MirType};
+use denim_sema::IntKind;
 
 use crate::c_ast::{CCmpOp, CDivOp, CExpr, CFn, CInit, CStmt, CType, CWrapOp};
 
@@ -9,7 +9,7 @@ use super::{Emitter, alloc_err_expr, field_access_ptr, zero_expr_for_type};
 
 impl Emitter<'_> {
     pub(super) fn ensure_list_grow_helper(&mut self, elem_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_list_grow_{}", self.type_mangle(elem_ty));
+        let fn_name = format!("denim_rt_list_grow_{}", self.type_mangle(elem_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -52,7 +52,7 @@ impl Emitter<'_> {
                 name: "nd".to_string(),
                 ty: CType::VoidPtr,
                 init: CInit::Expr(CExpr::Call {
-                    callee: "proto_rt_a_realloc".to_string(),
+                    callee: "denim_rt_a_realloc".to_string(),
                     args: vec![
                         alloc_f,
                         data_f.clone(),
@@ -106,7 +106,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_list_push_helper(&mut self, elem_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_list_push_{}", self.type_mangle(elem_ty));
+        let fn_name = format!("denim_rt_list_push_{}", self.type_mangle(elem_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -122,7 +122,7 @@ impl Emitter<'_> {
         let cap_f = field_access_ptr(xs_id.clone(), "cap");
         let data_f = field_access_ptr(xs_id.clone(), "data");
         let oom_body = vec![CStmt::Expr(CExpr::Call {
-            callee: "proto_rt_trap".to_string(),
+            callee: "denim_rt_trap".to_string(),
             args: vec![
                 CExpr::Ident("file".to_string()),
                 CExpr::Ident("line".to_string()),
@@ -184,7 +184,7 @@ impl Emitter<'_> {
         err_enum: EnumId,
     ) -> String {
         let fn_name = format!(
-            "proto_rt_list_try_push_{}_e{}",
+            "denim_rt_list_try_push_{}_e{}",
             self.type_mangle(elem_ty),
             err_enum.0
         );
@@ -270,7 +270,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_list_insert_helper(&mut self, elem_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_list_insert_{}", self.type_mangle(elem_ty));
+        let fn_name = format!("denim_rt_list_insert_{}", self.type_mangle(elem_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -286,7 +286,7 @@ impl Emitter<'_> {
         let cap_f = field_access_ptr(xs_id.clone(), "cap");
         let data_f = field_access_ptr(xs_id.clone(), "data");
         let oom_body = vec![CStmt::Expr(CExpr::Call {
-            callee: "proto_rt_trap".to_string(),
+            callee: "denim_rt_trap".to_string(),
             args: vec![
                 CExpr::Ident("file".to_string()),
                 CExpr::Ident("line".to_string()),
@@ -330,7 +330,7 @@ impl Emitter<'_> {
         err_enum: EnumId,
     ) -> String {
         let fn_name = format!(
-            "proto_rt_list_try_insert_{}_e{}",
+            "denim_rt_list_try_insert_{}_e{}",
             self.type_mangle(elem_ty),
             err_enum.0
         );
@@ -397,7 +397,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_list_pop_helper(&mut self, elem_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_list_pop_{}", self.type_mangle(elem_ty));
+        let fn_name = format!("denim_rt_list_pop_{}", self.type_mangle(elem_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -468,7 +468,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_list_clear_helper(&mut self, elem_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_list_clear_{}", self.type_mangle(elem_ty));
+        let fn_name = format!("denim_rt_list_clear_{}", self.type_mangle(elem_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -526,7 +526,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_list_truncate_helper(&mut self, elem_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_list_truncate_{}", self.type_mangle(elem_ty));
+        let fn_name = format!("denim_rt_list_truncate_{}", self.type_mangle(elem_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -547,7 +547,7 @@ impl Emitter<'_> {
                 rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
             },
             then_body: vec![CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_trap".to_string(),
+                callee: "denim_rt_trap".to_string(),
                 args: vec![
                     CExpr::Ident("file".to_string()),
                     CExpr::Ident("line".to_string()),
@@ -619,7 +619,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_list_reserve_helper(&mut self, elem_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_list_reserve_{}", self.type_mangle(elem_ty));
+        let fn_name = format!("denim_rt_list_reserve_{}", self.type_mangle(elem_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -638,7 +638,7 @@ impl Emitter<'_> {
                     rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
                 },
                 then_body: vec![CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_trap".to_string(),
+                    callee: "denim_rt_trap".to_string(),
                     args: vec![
                         CExpr::Ident("file".to_string()),
                         CExpr::Ident("line".to_string()),
@@ -654,7 +654,7 @@ impl Emitter<'_> {
                     args: vec![CExpr::Ident("xs".to_string()), cap_id],
                 })),
                 then_body: vec![CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_trap".to_string(),
+                    callee: "denim_rt_trap".to_string(),
                     args: vec![
                         CExpr::Ident("file".to_string()),
                         CExpr::Ident("line".to_string()),
@@ -689,7 +689,7 @@ impl Emitter<'_> {
         err_enum: EnumId,
     ) -> String {
         let fn_name = format!(
-            "proto_rt_list_try_reserve_{}_e{}",
+            "denim_rt_list_try_reserve_{}_e{}",
             self.type_mangle(elem_ty),
             err_enum.0
         );
@@ -716,7 +716,7 @@ impl Emitter<'_> {
                     rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
                 },
                 then_body: vec![CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_trap".to_string(),
+                    callee: "denim_rt_trap".to_string(),
                     args: vec![
                         CExpr::Ident("file".to_string()),
                         CExpr::Ident("line".to_string()),
@@ -760,10 +760,10 @@ impl Emitter<'_> {
         fn_name
     }
 
-    /// Emits `List<E> proto_rt_list_lit_<E>(E *items, intptr_t count, const char *file, int32_t line)`:
+    /// Emits `List<E> denim_rt_list_lit_<E>(E *items, intptr_t count, const char *file, int32_t line)`:
     /// single allocation of exact capacity `count`; traps on OOM.
     pub(super) fn ensure_list_lit_helper(&mut self, elem_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_list_lit_{}", self.type_mangle(elem_ty));
+        let fn_name = format!("denim_rt_list_lit_{}", self.type_mangle(elem_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -786,7 +786,7 @@ impl Emitter<'_> {
                 name: "al".to_string(),
                 ty: CType::VoidPtr,
                 init: CInit::Expr(CExpr::Call {
-                    callee: "proto_rt_cur_alloc".to_string(),
+                    callee: "denim_rt_cur_alloc".to_string(),
                     args: Vec::new(),
                 }),
             },
@@ -808,7 +808,7 @@ impl Emitter<'_> {
                 init: CInit::Expr(CExpr::Cast {
                     ty: elem_ptr_ty.clone(),
                     expr: Box::new(CExpr::Call {
-                        callee: "proto_rt_a_alloc".to_string(),
+                        callee: "denim_rt_a_alloc".to_string(),
                         args: vec![
                             al_id.clone(),
                             CExpr::SizeMul(
@@ -857,7 +857,7 @@ impl Emitter<'_> {
         fn_name
     }
 
-    /// Emits `Result<List<E>, AllocError> proto_rt_try_list_lit_<E>_e<N>(E *items, intptr_t count)`:
+    /// Emits `Result<List<E>, AllocError> denim_rt_try_list_lit_<E>_e<N>(E *items, intptr_t count)`:
     /// single allocation of exact capacity `count`; on OOM frees moved `items` in reverse order.
     pub(super) fn ensure_try_list_lit_helper(
         &mut self,
@@ -865,7 +865,7 @@ impl Emitter<'_> {
         err_enum: EnumId,
     ) -> String {
         let fn_name = format!(
-            "proto_rt_try_list_lit_{}_e{}",
+            "denim_rt_try_list_lit_{}_e{}",
             self.type_mangle(elem_ty),
             err_enum.0
         );
@@ -973,7 +973,7 @@ fn build_try_list_lit_body(
             name: "al".to_string(),
             ty: CType::VoidPtr,
             init: CInit::Expr(CExpr::Call {
-                callee: "proto_rt_cur_alloc".to_string(),
+                callee: "denim_rt_cur_alloc".to_string(),
                 args: Vec::new(),
             }),
         },
@@ -996,7 +996,7 @@ fn build_try_list_lit_body(
                 rhs: CExpr::Cast {
                     ty: elem_ptr_ty,
                     expr: Box::new(CExpr::Call {
-                        callee: "proto_rt_a_alloc".to_string(),
+                        callee: "denim_rt_a_alloc".to_string(),
                         args: vec![
                             al_id.clone(),
                             CExpr::SizeMul(
@@ -1199,7 +1199,7 @@ fn push_list_shift_and_store(body: &mut Vec<CStmt>, data_f: &CExpr, len_f: &CExp
 
 fn oom_trap_stmt() -> CStmt {
     CStmt::Expr(CExpr::Call {
-        callee: "proto_rt_trap".to_string(),
+        callee: "denim_rt_trap".to_string(),
         args: vec![
             CExpr::Ident("file".to_string()),
             CExpr::Ident("line".to_string()),

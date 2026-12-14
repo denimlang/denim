@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use proto_mir::{MirConstInit, MirLocalId, MirType, Operand, Place, PlaceBase};
-use proto_sema::{FnId, IntKind};
+use denim_mir::{MirConstInit, MirLocalId, MirType, Operand, Place, PlaceBase};
+use denim_sema::{FnId, IntKind};
 
 use crate::analyze::{
     invalidate_all_derefs_and_addr_taken, invalidate_place_key, invalidate_write,
@@ -506,9 +506,9 @@ fn is_pure_indexed_place(place: &Place) -> bool {
     let mut saw_index = false;
     for proj in &place.projections {
         match proj {
-            proto_mir::Projection::Index { .. } => saw_index = true,
-            proto_mir::Projection::RefDeref { .. } => return false,
-            proto_mir::Projection::Field { .. } => {}
+            denim_mir::Projection::Index { .. } => saw_index = true,
+            denim_mir::Projection::RefDeref { .. } => return false,
+            denim_mir::Projection::Field { .. } => {}
         }
     }
     saw_index
@@ -519,7 +519,7 @@ fn place_key_may_alias_place(pk: &PlaceKey, place: &Place, env: &FnEnv<'_>) -> b
         return true;
     }
     let elem_ty = place.projections.iter().find_map(|proj| match proj {
-        proto_mir::Projection::Index { elem_ty, .. } => Some(elem_ty),
+        denim_mir::Projection::Index { elem_ty, .. } => Some(elem_ty),
         _ => None,
     });
     match (env.place_type(pk), elem_ty) {

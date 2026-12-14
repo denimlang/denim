@@ -1,7 +1,7 @@
 //! On-demand closure environment drop, closure maker, and function-reference thunk helpers.
 
-use proto_mir::MirType;
-use proto_sema::{FnId, IntKind};
+use denim_mir::MirType;
+use denim_sema::{FnId, IntKind};
 
 use crate::c_ast::{CCmpOp, CExpr, CFn, CInit, CStmt, CType};
 
@@ -9,7 +9,7 @@ use super::{Emitter, field_access_ptr};
 
 impl Emitter<'_> {
     pub(super) fn ensure_closure_env_drop(&mut self, fid: FnId) -> String {
-        let fn_name = format!("proto_rt_drop_env_{}", fid.0);
+        let fn_name = format!("denim_rt_drop_env_{}", fid.0);
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -49,7 +49,7 @@ impl Emitter<'_> {
                 }
             }
             body.push(CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_a_free".to_string(),
+                callee: "denim_rt_a_free".to_string(),
                 args: vec![
                     field_access_ptr(CExpr::Ident("e".to_string()), "alloc"),
                     CExpr::Ident("e".to_string()),
@@ -58,7 +58,7 @@ impl Emitter<'_> {
             }));
         } else {
             body.push(CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_free".to_string(),
+                callee: "denim_rt_free".to_string(),
                 args: vec![CExpr::Ident("raw_env".to_string())],
             }));
         }
@@ -76,7 +76,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_closure_maker(&mut self, fid: FnId, fn_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_mk_closure_{}", fid.0);
+        let fn_name = format!("denim_rt_mk_closure_{}", fid.0);
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -147,7 +147,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_fn_thunk(&mut self, fid: FnId) -> String {
-        let fn_name = format!("proto_rt_thunk_{}", fid.0);
+        let fn_name = format!("denim_rt_thunk_{}", fid.0);
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -159,7 +159,7 @@ impl Emitter<'_> {
             .map(|&pid| self.mir.functions[fid.0].locals[pid.0].ty.clone())
             .collect();
         let ret_c = self.lower_type(&ret_mir);
-        let mut params = vec![("proto_env".to_string(), CType::VoidPtr)];
+        let mut params = vec![("denim_env".to_string(), CType::VoidPtr)];
         let mut call_args = Vec::with_capacity(param_mir_tys.len());
         for (i, pty) in param_mir_tys.iter().enumerate() {
             let pname = format!("a_{i}");
@@ -190,7 +190,7 @@ impl Emitter<'_> {
             params,
             ret: ret_c,
             locals: Vec::new(),
-            unused_params: vec!["proto_env".to_string()],
+            unused_params: vec!["denim_env".to_string()],
             body,
         });
         fn_name
@@ -209,7 +209,7 @@ fn build_closure_env_alloc_stmts(
             name: "al".to_string(),
             ty: CType::VoidPtr,
             init: CInit::Expr(CExpr::Call {
-                callee: "proto_rt_cur_alloc".to_string(),
+                callee: "denim_rt_cur_alloc".to_string(),
                 args: Vec::new(),
             }),
         });
@@ -219,7 +219,7 @@ fn build_closure_env_alloc_stmts(
             init: CInit::Expr(CExpr::Cast {
                 ty: env_ptr_ty.clone(),
                 expr: Box::new(CExpr::Call {
-                    callee: "proto_rt_a_alloc".to_string(),
+                    callee: "denim_rt_a_alloc".to_string(),
                     args: vec![
                         CExpr::Ident("al".to_string()),
                         CExpr::SizeOf(env_ty.clone()),
@@ -234,7 +234,7 @@ fn build_closure_env_alloc_stmts(
             init: CInit::Expr(CExpr::Cast {
                 ty: env_ptr_ty.clone(),
                 expr: Box::new(CExpr::Call {
-                    callee: "proto_rt_alloc".to_string(),
+                    callee: "denim_rt_alloc".to_string(),
                     args: vec![CExpr::SizeOf(env_ty.clone())],
                 }),
             }),
@@ -247,7 +247,7 @@ fn build_closure_env_alloc_stmts(
             rhs: Box::new(CExpr::Ident("NULL".to_string())),
         },
         then_body: vec![CStmt::Expr(CExpr::Call {
-            callee: "proto_rt_trap".to_string(),
+            callee: "denim_rt_trap".to_string(),
             args: vec![
                 CExpr::Ident("file".to_string()),
                 CExpr::Ident("line".to_string()),

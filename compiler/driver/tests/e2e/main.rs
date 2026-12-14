@@ -1,4 +1,4 @@
-//! End-to-end tests that drive the `proto` binary, one module per topic.
+//! End-to-end tests that drive the `denim` binary, one module per topic.
 //!
 //! Put a new test in the topic module it belongs to; add a module here only for a new topic.
 

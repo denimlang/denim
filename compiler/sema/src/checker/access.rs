@@ -1,7 +1,7 @@
 //! Field access, enum unit variant paths, indexing, and slicing.
 
-use proto_syntax::Span;
-use proto_syntax::ast::{Expr, ExprKind, Ident, TypeExpr, TypeKind};
+use denim_syntax::Span;
+use denim_syntax::ast::{Expr, ExprKind, Ident, TypeExpr, TypeKind};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirField};
@@ -388,7 +388,7 @@ impl<'a> Checker<'a> {
     pub(super) fn check_context_variant_expr(
         &mut self,
         variant: &Ident,
-        args: Option<&[proto_syntax::ast::CallArg]>,
+        args: Option<&[denim_syntax::ast::CallArg]>,
         span: Span,
         expected: Option<&Type>,
         ctx: &mut FnContext,
@@ -581,7 +581,7 @@ impl<'a> Checker<'a> {
             .find(|(_, f)| f.name == field.name)
         {
             if sdef.pkg != self.active_pkg_prefix()
-                && fdef.vis != proto_syntax::ast::Visibility::Pub
+                && fdef.vis != denim_syntax::ast::Visibility::Pub
             {
                 let sname = self.struct_names[sid.0].clone();
                 let fname = fdef.name.clone();

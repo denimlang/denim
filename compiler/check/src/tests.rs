@@ -1,19 +1,19 @@
-//! Ownership, move, view/loan, aliasing, ghost, and diagnostic snapshot tests for `proto-check`.
+//! Ownership, move, view/loan, aliasing, ghost, and diagnostic snapshot tests for `denim-check`.
 
-use proto_mir::{CheckKind, MirStmt};
+use denim_mir::{CheckKind, MirStmt};
 
 use crate::{CheckFix, check_module, render_errors};
 
-fn check_src(src: &str) -> (proto_mir::MirModule, Vec<crate::CheckError>, String) {
-    let sema = proto_sema::check(src);
+fn check_src(src: &str) -> (denim_mir::MirModule, Vec<crate::CheckError>, String) {
+    let sema = denim_sema::check(src);
     assert!(
         sema.errors.is_empty(),
         "unexpected sema errors:\n{}",
-        proto_sema::render_errors("test.pk", src, &sema.errors)
+        denim_sema::render_errors("test.den", src, &sema.errors)
     );
-    let mut mir = proto_mir::lower("test.pk", src, &sema.module);
+    let mut mir = denim_mir::lower("test.den", src, &sema.module);
     let errs = check_module(src, &mut mir);
-    let rendered = render_errors("test.pk", src, &errs);
+    let rendered = render_errors("test.den", src, &errs);
     (mir, errs, rendered)
 }
 
@@ -269,8 +269,8 @@ fn swap_unproved(mut xs: []int, i: int, j: int) {
     let (mut mir, errs, rendered) = check_src(src);
     assert!(errs.is_empty(), "unexpected errors:\n{rendered}");
 
-    let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
-    let report = proto_certify::certify_module(&mut mir, &cert);
+    let (_, cert) = denim_prove::prove_module_with_cert(&mut mir);
+    let report = denim_certify::certify_module(&mut mir, &cert);
     assert_eq!(
         report.rejected_checks, 0,
         "certify rejected checks: {:?}",
@@ -380,8 +380,8 @@ fn with_test_assert(xs: []int, i: int) -> int {
 ";
     let (mut mir, errs, rendered) = check_src(src);
     assert!(errs.is_empty(), "unexpected errors:\n{rendered}");
-    let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
-    let report = proto_certify::certify_module(&mut mir, &cert);
+    let (_, cert) = denim_prove::prove_module_with_cert(&mut mir);
+    let report = denim_certify::certify_module(&mut mir, &cert);
     assert_eq!(
         report.rejected_checks, 0,
         "certify rejected checks: {:?}",
@@ -769,7 +769,7 @@ fn main() {
     take(b)
 }
 ";
-    let sema_err = proto_sema::check(missing_own_src);
+    let sema_err = denim_sema::check(missing_own_src);
     assert!(
         sema_err.errors.iter().any(|e| e
             .message
@@ -783,7 +783,7 @@ fn main() {
     );
 
     // 2. Valid move + use-after-move: verify HIR, MIR (`MirStruct.is_copy`, `mir.is_copy_type`,
-    //    `Operand::Move` emitted by lowering), and `proto-check` (rejects use after move).
+    //    `Operand::Move` emitted by lowering), and `denim-check` (rejects use after move).
     let use_after_move_src = "\
 struct Bag {
     items: [2]Option[[..]int]
@@ -799,20 +799,20 @@ fn main() {
     take(own b)
 }
 ";
-    let sema = proto_sema::check(use_after_move_src);
+    let sema = denim_sema::check(use_after_move_src);
     assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
     assert!(!sema.module.structs[0].is_copy);
-    assert!(!proto_sema::is_copy_type(
-        &proto_sema::Type::Struct(sema.module.structs[0].id),
+    assert!(!denim_sema::is_copy_type(
+        &denim_sema::Type::Struct(sema.module.structs[0].id),
         &sema.module.structs,
         &sema.module.enums,
         &sema.module.distincts,
     ));
 
-    let mut mir = proto_mir::lower("bag.pk", use_after_move_src, &sema.module);
+    let mut mir = denim_mir::lower("bag.den", use_after_move_src, &sema.module);
     assert!(!mir.structs[0].is_copy, "MirStruct.is_copy must be false");
     assert!(
-        !mir.is_copy_type(&proto_mir::MirType::Struct(mir.structs[0].id)),
+        !mir.is_copy_type(&denim_mir::MirType::Struct(mir.structs[0].id)),
         "MirModule::is_copy_type must be false for Bag"
     );
 
@@ -825,8 +825,8 @@ fn main() {
         bb.stmts.iter().any(|stmt| {
             matches!(
                 stmt,
-                proto_mir::MirStmt::Call { args, .. }
-                    if args.iter().any(|a| matches!(a, proto_mir::Operand::Move(_)))
+                denim_mir::MirStmt::Call { args, .. }
+                    if args.iter().any(|a| matches!(a, denim_mir::Operand::Move(_)))
             )
         })
     });
@@ -836,7 +836,7 @@ fn main() {
     assert!(
         errs.iter()
             .any(|e| e.message.contains("use of moved value `b`")),
-        "proto-check must reject use-after-move for Bag, got: {errs:?}"
+        "denim-check must reject use-after-move for Bag, got: {errs:?}"
     );
 }
 
@@ -990,42 +990,42 @@ fn main() {
 fn mir_local(
     id: usize,
     name: &str,
-    ty: proto_mir::MirType,
+    ty: denim_mir::MirType,
     is_param: bool,
     decl_depth: u32,
-) -> proto_mir::MirLocal {
-    proto_mir::MirLocal {
-        id: proto_mir::MirLocalId(id),
+) -> denim_mir::MirLocal {
+    denim_mir::MirLocal {
+        id: denim_mir::MirLocalId(id),
         name: name.to_string(),
         ty,
         is_param,
         is_temp: false,
         is_mut: false,
-        mode: proto_mir::ParamMode::Read,
+        mode: denim_mir::ParamMode::Read,
         is_ghost: false,
         is_with_loan: false,
         is_borrowed: false,
         decl_depth,
         source_expr: None,
         elem_rule: None,
-        decl_span: proto_mir::Span::new(0, 0),
+        decl_span: denim_mir::Span::new(0, 0),
         decl_line: 1,
     }
 }
 
-fn wrap_single_fn_mir(func: proto_mir::MirFn) -> proto_mir::MirModule {
-    proto_mir::MirModule {
-        file_name: "raw.pk".to_string(),
+fn wrap_single_fn_mir(func: denim_mir::MirFn) -> denim_mir::MirModule {
+    denim_mir::MirModule {
+        file_name: "raw.den".to_string(),
         source: String::new(),
         source_files: Vec::new(),
         structs: Vec::new(),
-        enums: vec![proto_mir::MirEnum {
-            id: proto_mir::EnumId(0),
+        enums: vec![denim_mir::MirEnum {
+            id: denim_mir::EnumId(0),
             pkg: None,
             name: "AllocError".to_string(),
             is_generic_template: false,
             c_name: None,
-            variants: vec![proto_mir::MirEnumVariant {
+            variants: vec![denim_mir::MirEnumVariant {
                 name: "OutOfMemory".to_string(),
                 fields: Vec::new(),
             }],
@@ -1045,11 +1045,11 @@ fn wrap_single_fn_mir(func: proto_mir::MirFn) -> proto_mir::MirModule {
 }
 
 fn build_raw_clone_in_mir(
-    src_ty: proto_mir::MirType,
-    structs: Vec<proto_mir::MirStruct>,
+    src_ty: denim_mir::MirType,
+    structs: Vec<denim_mir::MirStruct>,
     is_try: bool,
-) -> proto_mir::MirModule {
-    use proto_mir::{
+) -> denim_mir::MirModule {
+    use denim_mir::{
         BasicBlock, BlockId, EnumId, FnId, MirFn, MirLocalId, MirStmt, MirType, Operand, ParamMode,
         Place, Rvalue, Span, Terminator,
     };
@@ -1093,7 +1093,7 @@ fn build_raw_clone_in_mir(
         has_declared_return_rule: false,
         return_elem_rule: None,
         is_std: false,
-        int_width: proto_sema::IntWidth::Portable32Or64,
+        int_width: denim_sema::IntWidth::Portable32Or64,
         is_test: false,
         locals: vec![
             mir_local(0, "x", src_ty, true, 0),
@@ -1132,8 +1132,8 @@ fn build_raw_clone_in_mir(
 
 #[test]
 fn rejects_raw_mir_clone_in_weak_without_sema() {
-    use proto_mir::{MirField, MirStruct, MirType};
-    use proto_sema::{IntKind, StructId};
+    use denim_mir::{MirField, MirStruct, MirType};
+    use denim_sema::{IntKind, StructId};
 
     let src = "fn copy_raw() {}\n\n\n";
     let int_ty = MirType::Int(IntKind::Int);
@@ -1141,12 +1141,12 @@ fn rejects_raw_mir_clone_in_weak_without_sema() {
         inner: Box::new(int_ty.clone()),
     };
 
-    // 1. Direct `weak` in raw MIR `CloneIn` is rejected by `proto-check` alone.
+    // 1. Direct `weak` in raw MIR `CloneIn` is rejected by `denim-check` alone.
     let mut mir_direct = build_raw_clone_in_mir(weak_int.clone(), Vec::new(), false);
     let errs_direct = check_module(src, &mut mir_direct);
     assert!(
         errs_direct.iter().any(|e| e.message.contains("weak")),
-        "expected `weak` heap-copy error from `proto-check`, got: {errs_direct:?}"
+        "expected `weak` heap-copy error from `denim-check`, got: {errs_direct:?}"
     );
 
     let mk_struct = |name: &str, fields: Vec<MirField>| MirStruct {
@@ -1181,7 +1181,7 @@ fn rejects_raw_mir_clone_in_weak_without_sema() {
     let errs_nested = check_module(src, &mut mir_nested);
     assert!(
         errs_nested.iter().any(|e| e.message.contains("weak")),
-        "expected nested `weak` heap-copy error from `proto-check`, got: {errs_nested:?}"
+        "expected nested `weak` heap-copy error from `denim-check`, got: {errs_nested:?}"
     );
 
     // 3. Recursive `ref Node` holding `Lock[Option[weak Node]]` in raw MIR `CloneIn` is rejected.
@@ -1213,10 +1213,10 @@ fn rejects_raw_mir_clone_in_weak_without_sema() {
     let errs_rec = check_module(src, &mut mir_rec);
     assert!(
         errs_rec.iter().any(|e| e.message.contains("weak")),
-        "expected recursive `ref`/`weak` heap-copy error from `proto-check`, got: {errs_rec:?}"
+        "expected recursive `ref`/`weak` heap-copy error from `denim-check`, got: {errs_rec:?}"
     );
 
-    // 4. Positive controls: `ref Clean` (no `weak`) and `string` pass `proto-check`.
+    // 4. Positive controls: `ref Clean` (no `weak`) and `string` pass `denim-check`.
     let clean = mk_struct(
         "Clean",
         vec![mk_field(
@@ -1401,12 +1401,12 @@ fn local_ok() {
     );
 }
 
-fn build_raw_option_view_copy_mir(use_clone_in: bool) -> proto_mir::MirModule {
-    use proto_mir::{
+fn build_raw_option_view_copy_mir(use_clone_in: bool) -> denim_mir::MirModule {
+    use denim_mir::{
         BasicBlock, BlockId, FnId, MirFn, MirLocalId, MirStmt, MirType, Operand, Place, Rvalue,
         Span, Terminator,
     };
-    use proto_sema::IntKind;
+    use denim_sema::IntKind;
 
     let int_ty = MirType::Int(IntKind::Int);
     let list_int = MirType::List {
@@ -1446,7 +1446,7 @@ fn build_raw_option_view_copy_mir(use_clone_in: bool) -> proto_mir::MirModule {
         has_declared_return_rule: false,
         return_elem_rule: None,
         is_std: false,
-        int_width: proto_sema::IntWidth::Portable32Or64,
+        int_width: denim_sema::IntWidth::Portable32Or64,
         is_test: false,
         locals: vec![
             mir_local(0, "ys", list_int.clone(), false, 1),
@@ -1570,7 +1570,7 @@ fn own_param_depth_and_view_escapes() {
             .functions
             .iter()
             .flat_map(|f| f.locals.iter())
-            .find(|l| l.is_param && l.mode == proto_mir::ParamMode::Own)
+            .find(|l| l.is_param && l.mode == denim_mir::ParamMode::Own)
             .unwrap_or_else(|| panic!("{name}: missing own param"));
         assert_eq!(own_param.decl_depth, 1, "{name}: own param depth must be 1");
     }
@@ -1704,14 +1704,14 @@ fn r11_part2_summaries_closures_locks_and_adversarial_cases() {
     }
 }
 
-fn check_src_with_str_view(src: &str) -> (proto_mir::MirModule, Vec<crate::CheckError>, String) {
-    let sema = proto_sema::check(src);
+fn check_src_with_str_view(src: &str) -> (denim_mir::MirModule, Vec<crate::CheckError>, String) {
+    let sema = denim_sema::check(src);
     assert!(
         sema.errors.is_empty(),
         "unexpected sema errors:\n{}",
-        proto_sema::render_errors("test.pk", src, &sema.errors)
+        denim_sema::render_errors("test.den", src, &sema.errors)
     );
-    let mut mir = proto_mir::lower("test.pk", src, &sema.module);
+    let mut mir = denim_mir::lower("test.den", src, &sema.module);
     let helper_id = mir
         .functions
         .iter()
@@ -1720,7 +1720,7 @@ fn check_src_with_str_view(src: &str) -> (proto_mir::MirModule, Vec<crate::Check
     for func in &mut mir.functions {
         for bb in &mut func.blocks {
             for stmt in &mut bb.stmts {
-                if let proto_mir::MirStmt::Call {
+                if let denim_mir::MirStmt::Call {
                     dest: Some(d),
                     callee,
                     args,
@@ -1730,20 +1730,20 @@ fn check_src_with_str_view(src: &str) -> (proto_mir::MirModule, Vec<crate::Check
                 } = stmt
                     && callee.0 == helper_id
                     && let Some(
-                        proto_mir::Operand::Copy(p)
-                        | proto_mir::Operand::Move(p)
-                        | proto_mir::Operand::AddrOf(p),
+                        denim_mir::Operand::Copy(p)
+                        | denim_mir::Operand::Move(p)
+                        | denim_mir::Operand::AddrOf(p),
                     ) = args.first()
                 {
-                    *stmt = proto_mir::MirStmt::Assign {
+                    *stmt = denim_mir::MirStmt::Assign {
                         place: d.clone(),
-                        rvalue: Box::new(proto_mir::Rvalue::Slice {
+                        rvalue: Box::new(denim_mir::Rvalue::Slice {
                             place: p.clone(),
-                            start: proto_mir::Operand::ConstInt(0, proto_sema::IntKind::Int),
-                            end: proto_mir::Operand::ConstInt(1, proto_sema::IntKind::Int),
+                            start: denim_mir::Operand::ConstInt(0, denim_sema::IntKind::Int),
+                            end: denim_mir::Operand::ConstInt(1, denim_sema::IntKind::Int),
                             inclusive: false,
-                            container: proto_mir::IndexContainer::List,
-                            elem_ty: proto_mir::MirType::Int(proto_sema::IntKind::U8),
+                            container: denim_mir::IndexContainer::List,
+                            elem_ty: denim_mir::MirType::Int(denim_sema::IntKind::U8),
                         }),
                         span: *span,
                         line: *line,
@@ -1753,7 +1753,7 @@ fn check_src_with_str_view(src: &str) -> (proto_mir::MirModule, Vec<crate::Check
         }
     }
     let errs = check_module(src, &mut mir);
-    let rendered = render_errors("test.pk", src, &errs);
+    let rendered = render_errors("test.den", src, &errs);
     (mir, errs, rendered)
 }
 
@@ -1870,13 +1870,13 @@ fn nested() -> io.Stream {
 
 fn main() {}
 ";
-    let sema = proto_sema::check(src);
+    let sema = denim_sema::check(src);
     assert!(
         sema.errors.is_empty(),
         "unexpected sema errors:\n{}",
-        proto_sema::render_errors("test.pk", src, &sema.errors)
+        denim_sema::render_errors("test.den", src, &sema.errors)
     );
-    let mut mir = proto_mir::lower("test.pk", src, &sema.module);
+    let mut mir = denim_mir::lower("test.den", src, &sema.module);
     let holder = mir
         .structs
         .iter_mut()
@@ -1884,7 +1884,7 @@ fn main() {}
         .expect("DropHolder struct");
     holder.is_resource = true;
     let errs = check_module(src, &mut mir);
-    let rendered = render_errors("test.pk", src, &errs);
+    let rendered = render_errors("test.den", src, &errs);
     assert_eq!(
         errs.len(),
         2,
@@ -1903,18 +1903,18 @@ fn main() {}
 #[test]
 fn mut_lend_of_rule_field_inserts_check_only_for_mut_rule_fields() {
     let count_struct_inv_checks = |src: &str| -> usize {
-        let sema = proto_sema::check(src);
+        let sema = denim_sema::check(src);
         assert!(
             sema.errors.is_empty(),
             "unexpected sema errors:\n{}",
-            proto_sema::render_errors("test.pk", src, &sema.errors)
+            denim_sema::render_errors("test.den", src, &sema.errors)
         );
-        let mut mir = proto_mir::lower("test.pk", src, &sema.module);
+        let mut mir = denim_mir::lower("test.den", src, &sema.module);
         let errs = check_module(src, &mut mir);
         assert!(
             errs.is_empty(),
             "unexpected check errors:\n{}",
-            render_errors("test.pk", src, &errs)
+            render_errors("test.den", src, &errs)
         );
         let main_fn = &mir.functions[mir.entry_fn.expect("main").0];
         let inline_checks = main_fn
@@ -1924,11 +1924,11 @@ fn mut_lend_of_rule_field_inserts_check_only_for_mut_rule_fields() {
             .filter(|s| {
                 matches!(
                     s,
-                    proto_mir::MirStmt::Check { fact, .. }
+                    denim_mir::MirStmt::Check { fact, .. }
                         if matches!(
                             fact.as_ref(),
-                            proto_mir::CheckFact::Assert {
-                                origin: proto_mir::AssertOrigin::StructInvariant { .. },
+                            denim_mir::CheckFact::Assert {
+                                origin: denim_mir::AssertOrigin::StructInvariant { .. },
                                 ..
                             }
                         )
@@ -1942,7 +1942,7 @@ fn mut_lend_of_rule_field_inserts_check_only_for_mut_rule_fields() {
             .filter(|s| {
                 matches!(
                     s,
-                    proto_mir::MirStmt::Call { callee, .. }
+                    denim_mir::MirStmt::Call { callee, .. }
                         if mir
                             .functions
                             .get(callee.0)
@@ -2005,14 +2005,14 @@ fn bump(mut r: Range) -> int {
     return read_range(r)
 }
 ";
-    let sema = proto_sema::check(src);
+    let sema = denim_sema::check(src);
     assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
-    let mut ok_mir = proto_mir::lower("struct_tamper.pk", src, &sema.module);
+    let mut ok_mir = denim_mir::lower("struct_tamper.den", src, &sema.module);
     let ok_errs = check_module(src, &mut ok_mir);
     assert!(ok_errs.is_empty(), "valid MIR should pass: {ok_errs:?}");
 
-    let mut tampered = proto_mir::lower("struct_tamper.pk", src, &sema.module);
-    let rule_fns: std::collections::HashSet<proto_mir::FnId> = tampered
+    let mut tampered = denim_mir::lower("struct_tamper.den", src, &sema.module);
+    let rule_fns: std::collections::HashSet<denim_mir::FnId> = tampered
         .functions
         .iter()
         .filter(|f| f.rule_check_struct.is_some())
@@ -2039,7 +2039,7 @@ fn bump(mut r: Range) -> int {
 
 #[test]
 fn elem_rule_tampered_mir_rejected() {
-    let strip_asserts = |mir: &mut proto_mir::MirModule| {
+    let strip_asserts = |mir: &mut denim_mir::MirModule| {
         for f in &mut mir.functions {
             for bb in &mut f.blocks {
                 bb.stmts.retain(|s| {
@@ -2079,26 +2079,26 @@ fn elem_rule_tampered_mir_rejected() {
     ];
 
     for (name, src) in cases {
-        let sema = proto_sema::check(src);
+        let sema = denim_sema::check(src);
         assert!(
             sema.errors.is_empty(),
             "{name}: unexpected sema errors:\n{}",
-            proto_sema::render_errors("test.pk", src, &sema.errors)
+            denim_sema::render_errors("test.den", src, &sema.errors)
         );
-        let mut ok_mir = proto_mir::lower("test.pk", src, &sema.module);
+        let mut ok_mir = denim_mir::lower("test.den", src, &sema.module);
         let ok_errs = check_module(src, &mut ok_mir);
         assert!(
             ok_errs.is_empty(),
-            "{name}: lowered MIR should pass proto-check, got:\n{}",
-            render_errors("test.pk", src, &ok_errs)
+            "{name}: lowered MIR should pass denim-check, got:\n{}",
+            render_errors("test.den", src, &ok_errs)
         );
 
-        let mut tampered = proto_mir::lower("test.pk", src, &sema.module);
+        let mut tampered = denim_mir::lower("test.den", src, &sema.module);
         strip_asserts(&mut tampered);
         let bad_errs = check_module(src, &mut tampered);
         assert!(
             !bad_errs.is_empty(),
-            "{name}: proto-check must reject tampered MIR with stripped element rule check"
+            "{name}: denim-check must reject tampered MIR with stripped element rule check"
         );
     }
 }
@@ -2111,14 +2111,14 @@ fn f(mut xs: [..]Small, v: u8) {
     if xs.len > 0 { xs[0] = v }
 }
 ";
-    let sema = proto_sema::check(src);
+    let sema = denim_sema::check(src);
     assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
-    let mut ok_mir = proto_mir::lower("elem_tamper.pk", src, &sema.module);
+    let mut ok_mir = denim_mir::lower("elem_tamper.den", src, &sema.module);
     let ok_errs = check_module(src, &mut ok_mir);
     assert!(ok_errs.is_empty(), "valid MIR should pass: {ok_errs:?}");
 
-    let mut tampered = proto_mir::lower("elem_tamper.pk", src, &sema.module);
-    let rule_fns: std::collections::HashSet<proto_mir::FnId> = tampered
+    let mut tampered = denim_mir::lower("elem_tamper.den", src, &sema.module);
+    let rule_fns: std::collections::HashSet<denim_mir::FnId> = tampered
         .functions
         .iter()
         .filter(|f| f.rule_check_elem.is_some())
@@ -2151,14 +2151,14 @@ fn f(mut xs: [..]Small, own raw: [..]u8) {
     xs = raw
 }
 ";
-    let sema = proto_sema::check(src);
+    let sema = denim_sema::check(src);
     assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
-    let mut ok_mir = proto_mir::lower("coll_tamper.pk", src, &sema.module);
+    let mut ok_mir = denim_mir::lower("coll_tamper.den", src, &sema.module);
     let ok_errs = check_module(src, &mut ok_mir);
     assert!(ok_errs.is_empty(), "valid MIR should pass: {ok_errs:?}");
 
-    let mut tampered = proto_mir::lower("coll_tamper.pk", src, &sema.module);
-    let coll_fns: std::collections::HashSet<proto_mir::FnId> = tampered
+    let mut tampered = denim_mir::lower("coll_tamper.den", src, &sema.module);
+    let coll_fns: std::collections::HashSet<denim_mir::FnId> = tampered
         .functions
         .iter()
         .filter(|f| f.rule_check_coll.is_some())
@@ -2191,19 +2191,19 @@ fn f(mut xs: [..]Small, own raw: [..]u8) {
     xs = raw
 }
 ";
-    let sema = proto_sema::check(src);
+    let sema = denim_sema::check(src);
     assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
-    let mut ok_mir = proto_mir::lower("coll_only_first.pk", src, &sema.module);
+    let mut ok_mir = denim_mir::lower("coll_only_first.den", src, &sema.module);
     let ok_errs = check_module(src, &mut ok_mir);
     assert!(ok_errs.is_empty(), "valid MIR should pass: {ok_errs:?}");
 
-    let mut tampered = proto_mir::lower("coll_only_first.pk", src, &sema.module);
+    let mut tampered = denim_mir::lower("coll_only_first.den", src, &sema.module);
     let coll_fn = tampered
         .functions
         .iter_mut()
         .find(|f| f.rule_check_coll.is_some())
         .expect("expected __check_coll_rule function");
-    coll_fn.blocks[2].terminator = proto_mir::Terminator::Goto(proto_mir::BlockId(3));
+    coll_fn.blocks[2].terminator = denim_mir::Terminator::Goto(denim_mir::BlockId(3));
 
     let bad_errs = check_module(src, &mut tampered);
     assert!(
@@ -2222,9 +2222,9 @@ fn f(mut xs: [..]Small, own raw: [..]u8) {
     xs = raw
 }
 ";
-    let sema = proto_sema::check(src);
+    let sema = denim_sema::check(src);
     assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
-    let mut tampered = proto_mir::lower("coll_start_one.pk", src, &sema.module);
+    let mut tampered = denim_mir::lower("coll_start_one.den", src, &sema.module);
     let coll_fn = tampered
         .functions
         .iter_mut()
@@ -2233,7 +2233,7 @@ fn f(mut xs: [..]Small, own raw: [..]u8) {
     match &mut coll_fn.blocks[0].stmts[1] {
         MirStmt::Assign { rvalue, .. } => {
             **rvalue =
-                proto_mir::Rvalue::Use(proto_mir::Operand::ConstInt(1, proto_mir::IntKind::Int));
+                denim_mir::Rvalue::Use(denim_mir::Operand::ConstInt(1, denim_mir::IntKind::Int));
         }
         other => panic!("expected idx init assign, got {other:?}"),
     }
@@ -2255,9 +2255,9 @@ fn f(mut xs: [..]Small, own raw: [..]u8) {
     xs = raw
 }
 ";
-    let sema = proto_sema::check(src);
+    let sema = denim_sema::check(src);
     assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
-    let mut tampered = proto_mir::lower("coll_stop_early.pk", src, &sema.module);
+    let mut tampered = denim_mir::lower("coll_stop_early.den", src, &sema.module);
     let coll_fn = tampered
         .functions
         .iter_mut()
@@ -2267,19 +2267,19 @@ fn f(mut xs: [..]Small, own raw: [..]u8) {
         MirStmt::Assign { place, .. } => place.clone(),
         other => panic!("expected len assign, got {other:?}"),
     };
-    let int_ty = proto_mir::MirType::Int(proto_mir::IntKind::Int);
+    let int_ty = denim_mir::MirType::Int(denim_mir::IntKind::Int);
     coll_fn.blocks[0].stmts.insert(
         1,
         MirStmt::Assign {
             place: len_place.clone(),
-            rvalue: Box::new(proto_mir::Rvalue::Binary {
-                op: proto_mir::BinaryOp::Sub,
-                lhs: proto_mir::Operand::Copy(len_place),
-                rhs: proto_mir::Operand::ConstInt(1, proto_mir::IntKind::Int),
+            rvalue: Box::new(denim_mir::Rvalue::Binary {
+                op: denim_mir::BinaryOp::Sub,
+                lhs: denim_mir::Operand::Copy(len_place),
+                rhs: denim_mir::Operand::ConstInt(1, denim_mir::IntKind::Int),
                 operand_ty: int_ty.clone(),
                 result_ty: int_ty,
             }),
-            span: proto_mir::Span::new(0, 0),
+            span: denim_mir::Span::new(0, 0),
             line: 0,
         },
     );
@@ -2301,9 +2301,9 @@ fn f(mut xs: [..]Small, v: u8) {
     if xs.len > 0 { xs[0] = v }
 }
 ";
-    let sema = proto_sema::check(src);
+    let sema = denim_sema::check(src);
     assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
-    let mut tampered = proto_mir::lower("elem_other_val.pk", src, &sema.module);
+    let mut tampered = denim_mir::lower("elem_other_val.den", src, &sema.module);
     let elem_fn = tampered
         .functions
         .iter_mut()
@@ -2311,10 +2311,10 @@ fn f(mut xs: [..]Small, v: u8) {
         .expect("expected __check_elem_rule function");
     for stmt in &mut elem_fn.blocks[0].stmts {
         if let MirStmt::Assign { rvalue, .. } = stmt
-            && let proto_mir::Rvalue::Binary { lhs, .. } = rvalue.as_mut()
-            && matches!(lhs, proto_mir::Operand::Copy(p) if p.base == proto_mir::PlaceBase::Local(proto_mir::MirLocalId(0)))
+            && let denim_mir::Rvalue::Binary { lhs, .. } = rvalue.as_mut()
+            && matches!(lhs, denim_mir::Operand::Copy(p) if p.base == denim_mir::PlaceBase::Local(denim_mir::MirLocalId(0)))
         {
-            *lhs = proto_mir::Operand::ConstInt(0, proto_mir::IntKind::U8);
+            *lhs = denim_mir::Operand::ConstInt(0, denim_mir::IntKind::U8);
         }
     }
 
@@ -2338,13 +2338,13 @@ fn make(a: int, b: int) -> Range {
     return Range{ lo: a, hi: b }
 }
 ";
-    let sema = proto_sema::check(src);
+    let sema = denim_sema::check(src);
     assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
-    let mut ok_mir = proto_mir::lower("struct_drop_rule.pk", src, &sema.module);
+    let mut ok_mir = denim_mir::lower("struct_drop_rule.den", src, &sema.module);
     let ok_errs = check_module(src, &mut ok_mir);
     assert!(ok_errs.is_empty(), "valid MIR should pass: {ok_errs:?}");
 
-    let mut tampered = proto_mir::lower("struct_drop_rule.pk", src, &sema.module);
+    let mut tampered = denim_mir::lower("struct_drop_rule.den", src, &sema.module);
     let struct_fn = tampered
         .functions
         .iter_mut()
@@ -2365,8 +2365,8 @@ fn make(a: int, b: int) -> Range {
 
 #[test]
 fn drop_verification_rules_in_check() {
-    use proto_mir::{MirStmt, MirType, Place, PlaceBase};
-    let find_local = |mir: &proto_mir::MirModule, name: &str| {
+    use denim_mir::{MirStmt, MirType, Place, PlaceBase};
+    let find_local = |mir: &denim_mir::MirModule, name: &str| {
         let loc = mir.functions[0]
             .locals
             .iter()
@@ -2374,20 +2374,20 @@ fn drop_verification_rules_in_check() {
             .unwrap();
         (loc.id, loc.ty.clone())
     };
-    let drop_stmt = |id: proto_mir::MirLocalId, ty: MirType| MirStmt::Drop {
+    let drop_stmt = |id: denim_mir::MirLocalId, ty: MirType| MirStmt::Drop {
         place: Place::local(id, ty.clone()),
         ty,
     };
 
     // 1. Dropping a borrowed parameter (non-owner) is rejected.
     let src_param = "fn f(xs: [..]int) -> int { return xs.len }\n";
-    let mut mir = proto_mir::lower(
-        "drop_param.pk",
+    let mut mir = denim_mir::lower(
+        "drop_param.den",
         src_param,
-        &proto_sema::check(src_param).module,
+        &denim_sema::check(src_param).module,
     );
     let (id, ty) = (
-        proto_mir::MirLocalId(0),
+        denim_mir::MirLocalId(0),
         mir.functions[0].locals[0].ty.clone(),
     );
     mir.functions[0].blocks[0]
@@ -2401,16 +2401,16 @@ fn drop_verification_rules_in_check() {
 
     // 2. Dropping a view is rejected.
     let src_view = "fn f(v: []int) -> int { return v.len }\n";
-    let mut mir = proto_mir::lower(
-        "drop_view.pk",
+    let mut mir = denim_mir::lower(
+        "drop_view.den",
         src_view,
-        &proto_sema::check(src_view).module,
+        &denim_sema::check(src_view).module,
     );
     let v_ty = mir.functions[0].locals[0].ty.clone();
     assert!(matches!(v_ty, MirType::View { .. }));
     mir.functions[0].blocks[0]
         .stmts
-        .insert(0, drop_stmt(proto_mir::MirLocalId(0), v_ty));
+        .insert(0, drop_stmt(denim_mir::MirLocalId(0), v_ty));
     let errs = check_module(src_view, &mut mir);
     assert!(
         errs.iter().any(|e| e.message.contains("cannot drop")),
@@ -2419,10 +2419,10 @@ fn drop_verification_rules_in_check() {
 
     // 3. Dropping while an active loan covers the place is rejected.
     let src_loan = "fn f() -> int {\n    mut xs := [..]int{}\n    xs.push(1)\n    v := xs[..]\n    return v.len\n}\n";
-    let mut mir = proto_mir::lower(
-        "drop_loan.pk",
+    let mut mir = denim_mir::lower(
+        "drop_loan.den",
         src_loan,
-        &proto_sema::check(src_loan).module,
+        &denim_sema::check(src_loan).module,
     );
     let (xs_id, xs_ty) = find_local(&mir, "xs");
     let (v_id, _) = find_local(&mir, "v");
@@ -2446,12 +2446,12 @@ fn drop_verification_rules_in_check() {
 }
 
 fn check_drop_move_and_repeat() {
-    use proto_mir::{MirStmt, Place, PlaceBase};
-    let drop_stmt = |id: proto_mir::MirLocalId, ty: proto_mir::MirType| MirStmt::Drop {
+    use denim_mir::{MirStmt, Place, PlaceBase};
+    let drop_stmt = |id: denim_mir::MirLocalId, ty: denim_mir::MirType| MirStmt::Drop {
         place: Place::local(id, ty.clone()),
         ty,
     };
-    let find_xs = |mir: &proto_mir::MirModule| {
+    let find_xs = |mir: &denim_mir::MirModule| {
         let loc = mir.functions[0]
             .locals
             .iter()
@@ -2461,7 +2461,7 @@ fn check_drop_move_and_repeat() {
     };
     let src_uam =
         "fn f() -> int {\n    mut xs := [..]int{}\n    xs.push(1)\n    return xs.len\n}\n";
-    let mut mir = proto_mir::lower("drop_uam.pk", src_uam, &proto_sema::check(src_uam).module);
+    let mut mir = denim_mir::lower("drop_uam.den", src_uam, &denim_sema::check(src_uam).module);
     let (xs_id, xs_ty) = find_xs(&mir);
     let pos = mir.functions[0].blocks[0]
         .stmts
@@ -2477,10 +2477,10 @@ fn check_drop_move_and_repeat() {
     assert!(errs.iter().any(|e| e.message.contains("moved")), "{errs:?}");
 
     let src_double = "fn f() {\n    mut xs := [..]int{}\n    xs.push(1)\n    _ := xs.len\n}\n";
-    let mut mir = proto_mir::lower(
-        "drop_twice.pk",
+    let mut mir = denim_mir::lower(
+        "drop_twice.den",
         src_double,
-        &proto_sema::check(src_double).module,
+        &denim_sema::check(src_double).module,
     );
     let (xs_id, xs_ty) = find_xs(&mir);
     mir.functions[0].blocks[0]
@@ -2508,14 +2508,14 @@ fn f(c: bool, v: u8) -> int {
     return sum(if c then U else a)
 }
 ";
-    let sema = proto_sema::check(src);
+    let sema = denim_sema::check(src);
     assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
-    let mut ok_mir = proto_mir::lower("if_join.pk", src, &sema.module);
+    let mut ok_mir = denim_mir::lower("if_join.den", src, &sema.module);
     let ok_errs = check_module(src, &mut ok_mir);
     assert!(ok_errs.is_empty(), "valid MIR should pass: {ok_errs:?}");
 
-    let mut tampered = proto_mir::lower("if_join.pk", src, &sema.module);
-    let coll_rule_fns: std::collections::HashSet<proto_mir::FnId> = tampered
+    let mut tampered = denim_mir::lower("if_join.den", src, &sema.module);
+    let coll_rule_fns: std::collections::HashSet<denim_mir::FnId> = tampered
         .functions
         .iter()
         .filter(|f| f.rule_check_coll.is_some())
@@ -2535,7 +2535,7 @@ fn f(c: bool, v: u8) -> int {
         .expect("expected f");
     for block in &mut f_fn.blocks {
         block.stmts.retain(
-            |s| !matches!(s, proto_mir::MirStmt::Call { callee, .. } if coll_rule_fns.contains(callee)),
+            |s| !matches!(s, denim_mir::MirStmt::Call { callee, .. } if coll_rule_fns.contains(callee)),
         );
     }
     for local in &mut f_fn.locals {
@@ -2561,14 +2561,14 @@ fn sum(x: [4]Nib) -> int { return int(x[0]) }
 fn make(a: [4]u8) -> [4]Nib { return a }
 fn f() -> int { return sum(BAD) }
 ";
-    let sema = proto_sema::check(src);
+    let sema = denim_sema::check(src);
     assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
-    let mut ok_mir = proto_mir::lower("const_ret.pk", src, &sema.module);
+    let mut ok_mir = denim_mir::lower("const_ret.den", src, &sema.module);
     let ok_errs = check_module(src, &mut ok_mir);
     assert!(ok_errs.is_empty(), "valid MIR should pass: {ok_errs:?}");
 
-    let mut tampered_const = proto_mir::lower("const_ret.pk", src, &sema.module);
-    let coll_rule_fns: std::collections::HashSet<proto_mir::FnId> = tampered_const
+    let mut tampered_const = denim_mir::lower("const_ret.den", src, &sema.module);
+    let coll_rule_fns: std::collections::HashSet<denim_mir::FnId> = tampered_const
         .functions
         .iter()
         .filter(|f| f.rule_check_coll.is_some())
@@ -2588,7 +2588,7 @@ fn f() -> int { return sum(BAD) }
         .expect("expected f");
     for block in &mut f_fn.blocks {
         block.stmts.retain(
-            |s| !matches!(s, proto_mir::MirStmt::Call { callee, .. } if coll_rule_fns.contains(callee)),
+            |s| !matches!(s, denim_mir::MirStmt::Call { callee, .. } if coll_rule_fns.contains(callee)),
         );
     }
     let bad_const = check_module(src, &mut tampered_const);
@@ -2599,7 +2599,7 @@ fn f() -> int { return sum(BAD) }
         "expected wrong const elem_rule mark to be rejected, got: {bad_const:?}"
     );
 
-    let mut tampered_ret = proto_mir::lower("const_ret.pk", src, &sema.module);
+    let mut tampered_ret = denim_mir::lower("const_ret.den", src, &sema.module);
     let make_fn = tampered_ret
         .functions
         .iter_mut()
@@ -2607,7 +2607,7 @@ fn f() -> int { return sum(BAD) }
         .expect("expected make");
     for block in &mut make_fn.blocks {
         block.stmts.retain(
-            |s| !matches!(s, proto_mir::MirStmt::Call { callee, .. } if coll_rule_fns.contains(callee)),
+            |s| !matches!(s, denim_mir::MirStmt::Call { callee, .. } if coll_rule_fns.contains(callee)),
         );
     }
     let bad_ret = check_module(src, &mut tampered_ret);

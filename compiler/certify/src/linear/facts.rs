@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use proto_mir::{MirModule, MirType};
-use proto_sema::{IntKind, IntWidth};
+use denim_mir::{MirModule, MirType};
+use denim_sema::{IntKind, IntWidth};
 
 use super::vars::{BaseVar, MAX_MAXINT, MIN_MAXINT, PlacePath, Var, VarLeaf};
 

@@ -1,4 +1,4 @@
-//! Narrow comma formatter for proto-lang.
+//! Narrow comma formatter for Denim.
 //!
 //! Enforces only the multiline trailing-comma rule while preserving all other layout,
 //! comments, and blank lines verbatim:

@@ -8,8 +8,8 @@ mod rule_check_fns;
 mod struct_rules;
 mod views;
 
-use proto_mir::{FnId, MirLocalId, MirModule, Span};
-use proto_syntax::{Fix, FixTarget, SyntaxError};
+use denim_mir::{FnId, MirLocalId, MirModule, Span};
+use denim_syntax::{Fix, FixTarget, SyntaxError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyViewSite {
@@ -165,19 +165,19 @@ pub fn check_module(source: &str, mir: &mut MirModule) -> Vec<CheckError> {
 
 #[must_use]
 pub fn render_error(file_name: &str, source: &str, err: &CheckError) -> String {
-    proto_syntax::render_error(file_name, source, &err.to_syntax_error())
+    denim_syntax::render_error(file_name, source, &err.to_syntax_error())
 }
 
 #[must_use]
 pub fn render_errors(file_name: &str, source: &str, errors: &[CheckError]) -> String {
     let syntax_errs: Vec<SyntaxError> = errors.iter().map(CheckError::to_syntax_error).collect();
-    proto_syntax::render_errors(file_name, source, &syntax_errs)
+    denim_syntax::render_errors(file_name, source, &syntax_errs)
 }
 
 #[must_use]
 pub fn render_errors_short(file_name: &str, source: &str, errors: &[CheckError]) -> String {
     let syntax_errs: Vec<SyntaxError> = errors.iter().map(CheckError::to_syntax_error).collect();
-    proto_syntax::render_errors_short(file_name, source, &syntax_errs)
+    denim_syntax::render_errors_short(file_name, source, &syntax_errs)
 }
 
 pub(crate) fn effective_span(source: &str, span: Span, line_no: u32) -> Span {

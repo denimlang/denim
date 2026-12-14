@@ -1,10 +1,10 @@
 //! Trap call-stack symbolization and `known`/`missing` rendering (`spec/checks.md`).
 //!
-//! Under `proto run` and `proto test`, the compiled binary receives `PROTO_TRAP_FRAMES=1`.
-//! On a trap, `proto_rt_trap` prints one marked `proto-trap-frames:` line with the image load
+//! Under `denim run` and `denim test`, the compiled binary receives `DENIM_TRAP_FRAMES=1`.
+//! On a trap, `denim_rt_trap` prints one marked `denim-trap-frames:` line with the image load
 //! address and `backtrace()` return addresses. This module symbolizes each `addr - 1` (with
-//! inlined frames via `atos` on macOS, else `llvm-symbolizer` or `addr2line`), maps `proto_fn_*`
-//! back to Proto function and package names, marks `← called from your code`, and appends
+//! inlined frames via `atos` on macOS, else `llvm-symbolizer` or `addr2line`), maps `denim_fn_*`
+//! back to Denim function and package names, marks `← called from your code`, and appends
 //! `known`/`missing` lines from `report`. If no symbolizer is available, it prints the first
 //! trap line only.
 
@@ -12,21 +12,21 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
-use proto_mir::{CheckKind, MirFn, MirModule, TypeOwner};
-use proto_prove::CheckReportEntry;
+use denim_mir::{CheckKind, MirFn, MirModule, TypeOwner};
+use denim_prove::CheckReportEntry;
 
 use crate::ProvedModule;
 use crate::report;
 use crate::target::LoadedTarget;
 
-/// Env var enabling raw frame address output to stderr in `proto_rt_trap` (used by `proto test`).
-pub(crate) const TRAP_FRAMES_ENV: &str = "PROTO_TRAP_FRAMES";
+/// Env var enabling raw frame address output to stderr in `denim_rt_trap` (used by `denim test`).
+pub(crate) const TRAP_FRAMES_ENV: &str = "DENIM_TRAP_FRAMES";
 
-/// Env var giving a side-channel file path for trap metadata in `proto_rt_trap` (used by `proto run`).
-pub(crate) const TRAP_FILE_ENV: &str = "PROTO_TRAP_FILE";
+/// Env var giving a side-channel file path for trap metadata in `denim_rt_trap` (used by `denim run`).
+pub(crate) const TRAP_FILE_ENV: &str = "DENIM_TRAP_FILE";
 
-const TRAP_FRAMES_PREFIX: &str = "proto-trap-frames: ";
-const TRAP_CHECK_PREFIX: &str = "proto-trap-check: ";
+const TRAP_FRAMES_PREFIX: &str = "denim-trap-frames: ";
+const TRAP_CHECK_PREFIX: &str = "denim-trap-check: ";
 
 struct RawFrame {
     c_symbol: String,
@@ -35,24 +35,24 @@ struct RawFrame {
 }
 
 struct FnMeta {
-    proto_name: String,
+    denim_name: String,
     file: String,
     pkg: Option<String>,
     pkg_version: Option<String>,
 }
 
 struct DisplayFrame {
-    proto_name: String,
+    denim_name: String,
     file: String,
     line: u32,
     pkg: Option<String>,
     pkg_version: Option<String>,
 }
 
-/// Processes child `stderr` from `proto test`.
+/// Processes child `stderr` from `denim test`.
 ///
-/// Strips any `proto-trap-frames:` marker line. If a trap occurred and a symbolizer is
-/// available, appends the formatted Proto call stack and prover `known`/`missing` lines.
+/// Strips any `denim-trap-frames:` marker line. If a trap occurred and a symbolizer is
+/// available, appends the formatted Denim call stack and prover `known`/`missing` lines.
 pub(crate) fn format_trap_stderr(
     bin_path: &Path,
     target: &LoadedTarget,
@@ -62,8 +62,8 @@ pub(crate) fn format_trap_stderr(
     format_trap_output(bin_path, target, proved, raw_stderr, true)
 }
 
-/// Formats only the symbolized call stack and `known`/`missing` lines from a `PROTO_TRAP_FILE`
-/// side-channel payload written by `proto_rt_trap` (the trap line itself already went to stderr).
+/// Formats only the symbolized call stack and `known`/`missing` lines from a `DENIM_TRAP_FILE`
+/// side-channel payload written by `denim_rt_trap` (the trap line itself already went to stderr).
 pub(crate) fn format_trap_suffix(
     bin_path: &Path,
     target: &LoadedTarget,
@@ -113,7 +113,7 @@ fn format_trap_output(
     };
 
     let fn_index = build_fn_index(target, proved.map(|p| &p.mir));
-    let mut frames = resolve_proto_frames(&raw_frames, &fn_index);
+    let mut frames = resolve_denim_frames(&raw_frames, &fn_index);
     if frames.is_empty() {
         return out;
     }
@@ -339,7 +339,7 @@ fn build_fn_index(target: &LoadedTarget, mir: Option<&MirModule>) -> HashMap<Str
         .iter()
         .map(|m| (m.name.as_str(), m.version.as_deref()))
         .collect();
-    let test_names: HashMap<proto_sema::FnId, &str> = mir
+    let test_names: HashMap<denim_sema::FnId, &str> = mir
         .tests
         .iter()
         .map(|t| (t.fn_id, t.name.as_str()))
@@ -349,7 +349,7 @@ fn build_fn_index(target: &LoadedTarget, mir: Option<&MirModule>) -> HashMap<Str
         let c_name = c_fn_name(mir, f);
         let file = mir.resolve_loc(f.span, 1, f.span).0.to_string();
         let dep_pkg = f.pkg.as_deref().filter(|p| root_pkg != Some(*p));
-        let proto_name = if let Some(tname) = test_names.get(&f.id) {
+        let denim_name = if let Some(tname) = test_names.get(&f.id) {
             format!("test \"{tname}\"")
         } else {
             let base = f.display_name_with_distincts(&mir.structs, &mir.enums, &mir.distincts);
@@ -364,7 +364,7 @@ fn build_fn_index(target: &LoadedTarget, mir: Option<&MirModule>) -> HashMap<Str
         map.insert(
             c_name,
             FnMeta {
-                proto_name,
+                denim_name,
                 file,
                 pkg: dep_pkg.map(ToString::to_string),
                 pkg_version,
@@ -383,7 +383,7 @@ fn c_fn_name(mir: &MirModule, f: &MirFn) -> String {
         Some(TypeOwner::Struct(sid)) => {
             let tname = &mir.structs[sid.0].name;
             format!(
-                "proto_fn_{pkg_pfx}{}{tname}_{}{}",
+                "denim_fn_{pkg_pfx}{}{tname}_{}{}",
                 tname.len(),
                 f.name.len(),
                 f.name
@@ -392,7 +392,7 @@ fn c_fn_name(mir: &MirModule, f: &MirFn) -> String {
         Some(TypeOwner::Enum(eid)) => {
             let tname = &mir.enums[eid.0].name;
             format!(
-                "proto_fn_{pkg_pfx}{}{tname}_{}{}",
+                "denim_fn_{pkg_pfx}{}{tname}_{}{}",
                 tname.len(),
                 f.name.len(),
                 f.name
@@ -401,40 +401,40 @@ fn c_fn_name(mir: &MirModule, f: &MirFn) -> String {
         Some(TypeOwner::Distinct(did)) => {
             let tname = &mir.distincts[did.0].name;
             format!(
-                "proto_fn_{pkg_pfx}{}{tname}_{}{}",
+                "denim_fn_{pkg_pfx}{}{tname}_{}{}",
                 tname.len(),
                 f.name.len(),
                 f.name
             )
         }
         Some(TypeOwner::BuiltinString) => {
-            format!("proto_fn_{pkg_pfx}6string_{}{}", f.name.len(), f.name)
+            format!("denim_fn_{pkg_pfx}6string_{}{}", f.name.len(), f.name)
         }
         Some(TypeOwner::BuiltinBytes) => {
-            format!("proto_fn_{pkg_pfx}5bytes_{}{}", f.name.len(), f.name)
+            format!("denim_fn_{pkg_pfx}5bytes_{}{}", f.name.len(), f.name)
         }
         Some(TypeOwner::BuiltinInt(k)) => {
             let tname = k.name();
             format!(
-                "proto_fn_{pkg_pfx}{}{tname}_{}{}",
+                "denim_fn_{pkg_pfx}{}{tname}_{}{}",
                 tname.len(),
                 f.name.len(),
                 f.name
             )
         }
-        None => format!("proto_fn_{pkg_pfx}{}", f.name),
+        None => format!("denim_fn_{pkg_pfx}{}", f.name),
     }
 }
 
-fn resolve_proto_frames(raw: &[RawFrame], fn_index: &HashMap<String, FnMeta>) -> Vec<DisplayFrame> {
+fn resolve_denim_frames(raw: &[RawFrame], fn_index: &HashMap<String, FnMeta>) -> Vec<DisplayFrame> {
     let mut out: Vec<DisplayFrame> = Vec::new();
     for rf in raw {
-        if !rf.c_symbol.starts_with("proto_fn_") {
+        if !rf.c_symbol.starts_with("denim_fn_") {
             continue;
         }
-        let (proto_name, file, pkg, pkg_version) = if let Some(meta) = fn_index.get(&rf.c_symbol) {
+        let (denim_name, file, pkg, pkg_version) = if let Some(meta) = fn_index.get(&rf.c_symbol) {
             (
-                meta.proto_name.clone(),
+                meta.denim_name.clone(),
                 meta.file.clone(),
                 meta.pkg.clone(),
                 meta.pkg_version.clone(),
@@ -442,7 +442,7 @@ fn resolve_proto_frames(raw: &[RawFrame], fn_index: &HashMap<String, FnMeta>) ->
         } else {
             let name = rf
                 .c_symbol
-                .strip_prefix("proto_fn_")
+                .strip_prefix("denim_fn_")
                 .unwrap_or(&rf.c_symbol)
                 .to_string();
             let file = rf.file.clone().unwrap_or_default();
@@ -450,12 +450,12 @@ fn resolve_proto_frames(raw: &[RawFrame], fn_index: &HashMap<String, FnMeta>) ->
         };
         let line = rf.line.unwrap_or(0);
         if out.last().is_some_and(|prev| {
-            prev.proto_name == proto_name && prev.file == file && prev.line == line
+            prev.denim_name == denim_name && prev.file == file && prev.line == line
         }) {
             continue;
         }
         out.push(DisplayFrame {
-            proto_name,
+            denim_name,
             file,
             line,
             pkg,
@@ -478,7 +478,7 @@ fn append_formatted_frames(out: &mut String, frames: &[DisplayFrame]) {
         .iter()
         .map(|f| format!("{}:{}", f.file, f.line))
         .collect();
-    let max_fn_w = frames.iter().map(|f| f.proto_name.len()).max().unwrap_or(0);
+    let max_fn_w = frames.iter().map(|f| f.denim_name.len()).max().unwrap_or(0);
     let max_loc_w = locs.iter().map(String::len).max().unwrap_or(0);
 
     let mut marked_caller = false;
@@ -497,13 +497,13 @@ fn append_formatted_frames(out: &mut String, frames: &[DisplayFrame]) {
         if suffix.is_empty() {
             out.push_str(&format!(
                 "  in {:<fn_w$}  {loc}\n",
-                frame.proto_name,
+                frame.denim_name,
                 fn_w = max_fn_w
             ));
         } else {
             out.push_str(&format!(
                 "  in {:<fn_w$}  {loc:<loc_w$}  {suffix}\n",
-                frame.proto_name,
+                frame.denim_name,
                 fn_w = max_fn_w,
                 loc_w = max_loc_w
             ));
@@ -574,10 +574,10 @@ fn find_trapping_entry<'a>(
 }
 
 fn assert_entry_matches_trap_msg(entry: &CheckReportEntry, trap_msg: &str) -> bool {
-    let proto_mir::CheckFact::Assert { message, .. } = &entry.fact else {
+    let denim_mir::CheckFact::Assert { message, .. } = &entry.fact else {
         return false;
     };
-    let Some(proto_mir::MirPrintPart::Literal(lit)) = message.first() else {
+    let Some(denim_mir::MirPrintPart::Literal(lit)) = message.first() else {
         return false;
     };
     if message.len() == 1 {

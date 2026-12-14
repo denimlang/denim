@@ -1,8 +1,8 @@
 //! Composite `try_clone` bodies (`Result`, `enum`, fixed arrays) and public allocator-aware
 //! `clone` / `clone_in` / `try_clone` / `try_clone_in` entry wrappers.
 
-use proto_mir::{EnumId, MirType};
-use proto_sema::IntKind;
+use denim_mir::{EnumId, MirType};
+use denim_sema::IntKind;
 
 use crate::c_ast::{CCmpOp, CExpr, CFn, CInit, CStmt, CType, CWrapOp};
 
@@ -277,7 +277,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_clone_helper(&mut self, ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_clone_{}", self.type_mangle(ty));
+        let fn_name = format!("denim_rt_clone_{}", self.type_mangle(ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -308,7 +308,7 @@ impl Emitter<'_> {
                     ],
                 })),
                 then_body: vec![CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_trap".to_string(),
+                    callee: "denim_rt_trap".to_string(),
                     args: vec![
                         CExpr::Ident("file".to_string()),
                         CExpr::Ident("line".to_string()),
@@ -349,7 +349,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_clone_in_helper(&mut self, ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_clone_in_{}", self.type_mangle(ty));
+        let fn_name = format!("denim_rt_clone_in_{}", self.type_mangle(ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -380,7 +380,7 @@ impl Emitter<'_> {
                     ],
                 })),
                 then_body: vec![CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_trap".to_string(),
+                    callee: "denim_rt_trap".to_string(),
                     args: vec![
                         CExpr::Ident("file".to_string()),
                         CExpr::Ident("line".to_string()),
@@ -416,7 +416,7 @@ impl Emitter<'_> {
         err_enum: EnumId,
     ) -> String {
         let fn_name = format!(
-            "proto_rt_try_clone_{}_e{}",
+            "denim_rt_try_clone_{}_e{}",
             self.type_mangle(ty),
             err_enum.0
         );
@@ -459,7 +459,7 @@ impl Emitter<'_> {
 
     pub(super) fn ensure_try_clone_in_helper(&mut self, ty: &MirType, err_enum: EnumId) -> String {
         let fn_name = format!(
-            "proto_rt_try_clone_in_{}_e{}",
+            "denim_rt_try_clone_in_{}_e{}",
             self.type_mangle(ty),
             err_enum.0
         );

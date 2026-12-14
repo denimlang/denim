@@ -1,8 +1,8 @@
 //! Container/sequence debug layout (`Option`, `Result`, arrays/views/lists, 80-col packing)
 //! and shared C11 AST writer helpers for `fmt_debug.rs`.
 
-use proto_mir::MirType;
-use proto_sema::IntKind;
+use denim_mir::MirType;
+use denim_sema::IntKind;
 
 use crate::c_ast::{CCmpOp, CExpr, CInit, CStmt, CType, CWrapOp, StdRuntimeHelper};
 
@@ -276,9 +276,9 @@ impl Emitter<'_> {
                     .iter()
                     .map(|p| {
                         let m = match p.mode {
-                            proto_sema::ParamMode::Read => "",
-                            proto_sema::ParamMode::Mut => "mut ",
-                            proto_sema::ParamMode::Own => "own ",
+                            denim_sema::ParamMode::Read => "",
+                            denim_sema::ParamMode::Mut => "mut ",
+                            denim_sema::ParamMode::Own => "own ",
                         };
                         format!("{m}{}", self.format_mir_type_name(&p.ty))
                     })
@@ -310,7 +310,7 @@ pub(super) fn qualify_type_name(pkg: Option<&str>, name: &str) -> String {
 
 pub(super) fn call_fmt_cstr(w_ptr: &CExpr, s: &str) -> CStmt {
     CStmt::Expr(CExpr::Call {
-        callee: "proto_rt_fmt_cstr".to_string(),
+        callee: "denim_rt_fmt_cstr".to_string(),
         args: vec![w_ptr.clone(), CExpr::StringLit(s.to_string())],
     })
 }
@@ -318,7 +318,7 @@ pub(super) fn call_fmt_cstr(w_ptr: &CExpr, s: &str) -> CStmt {
 pub(super) fn call_fmt_int(w_ptr: &CExpr, val_c: CExpr, kind: IntKind) -> CStmt {
     if kind.is_signed() {
         CStmt::Expr(CExpr::Call {
-            callee: "proto_rt_fmt_i64".to_string(),
+            callee: "denim_rt_fmt_i64".to_string(),
             args: vec![
                 w_ptr.clone(),
                 CExpr::IntCast {
@@ -329,7 +329,7 @@ pub(super) fn call_fmt_int(w_ptr: &CExpr, val_c: CExpr, kind: IntKind) -> CStmt 
         })
     } else {
         CStmt::Expr(CExpr::Call {
-            callee: "proto_rt_fmt_u64".to_string(),
+            callee: "denim_rt_fmt_u64".to_string(),
             args: vec![
                 w_ptr.clone(),
                 CExpr::IntCast {
@@ -343,7 +343,7 @@ pub(super) fn call_fmt_int(w_ptr: &CExpr, val_c: CExpr, kind: IntKind) -> CStmt 
 
 pub(super) fn call_nl_indent(w_ptr: &CExpr, indent: CExpr) -> CStmt {
     CStmt::Expr(CExpr::Call {
-        callee: "proto_rt_fmt_nl_indent".to_string(),
+        callee: "denim_rt_fmt_nl_indent".to_string(),
         args: vec![w_ptr.clone(), indent],
     })
 }
@@ -366,9 +366,9 @@ pub(super) fn build_80col_guard(self_fn: &str) -> CStmt {
         then_body: vec![
             CStmt::VarDecl {
                 name: "m".to_string(),
-                ty: CType::Named("proto_rt_fmt_writer".to_string()),
+                ty: CType::Named("denim_rt_fmt_writer".to_string()),
                 init: CInit::Expr(CExpr::Call {
-                    callee: "proto_rt_fmt_writer_measure".to_string(),
+                    callee: "denim_rt_fmt_writer_measure".to_string(),
                     args: vec![field_access_ptr(CExpr::Ident("w".to_string()), "col")],
                 }),
             },
@@ -542,9 +542,9 @@ fn build_dbg_packed_seq_loop_body(
             else_body: vec![
                 CStmt::VarDecl {
                     name: "im".to_string(),
-                    ty: CType::Named("proto_rt_fmt_writer".to_string()),
+                    ty: CType::Named("denim_rt_fmt_writer".to_string()),
                     init: CInit::Expr(CExpr::Call {
-                        callee: "proto_rt_fmt_writer_measure".to_string(),
+                        callee: "denim_rt_fmt_writer_measure".to_string(),
                         args: vec![CExpr::IntLit(0, IntKind::I32)],
                     }),
                 },

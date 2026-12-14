@@ -34,6 +34,105 @@ dependencies = [
 ]
 
 [[package]]
+name = "denim-certify"
+version = "0.2.4"
+dependencies = [
+ "denim-mir",
+ "denim-sema",
+]
+
+[[package]]
+name = "denim-cgen"
+version = "0.2.4"
+dependencies = [
+ "denim-certify",
+ "denim-check",
+ "denim-lower",
+ "denim-mir",
+ "denim-prove",
+ "denim-sema",
+ "insta",
+]
+
+[[package]]
+name = "denim-check"
+version = "0.2.4"
+dependencies = [
+ "denim-certify",
+ "denim-mir",
+ "denim-prove",
+ "denim-sema",
+ "denim-syntax",
+ "insta",
+]
+
+[[package]]
+name = "denim-driver"
+version = "0.2.4"
+dependencies = [
+ "denim-certify",
+ "denim-cgen",
+ "denim-check",
+ "denim-lower",
+ "denim-mir",
+ "denim-pkg",
+ "denim-prove",
+ "denim-sema",
+ "denim-syntax",
+ "insta",
+]
+
+[[package]]
+name = "denim-lower"
+version = "0.2.4"
+dependencies = [
+ "denim-certify",
+ "denim-check",
+ "denim-mir",
+ "denim-prove",
+ "denim-sema",
+ "denim-syntax",
+]
+
+[[package]]
+name = "denim-mir"
+version = "0.2.4"
+dependencies = [
+ "denim-sema",
+]
+
+[[package]]
+name = "denim-pkg"
+version = "0.2.4"
+dependencies = [
+ "denim-syntax",
+ "toml",
+]
+
+[[package]]
+name = "denim-prove"
+version = "0.2.4"
+dependencies = [
+ "denim-certify",
+ "denim-mir",
+ "denim-sema",
+]
+
+[[package]]
+name = "denim-sema"
+version = "0.2.4"
+dependencies = [
+ "denim-syntax",
+]
+
+[[package]]
+name = "denim-syntax"
+version = "0.2.4"
+dependencies = [
+ "insta",
+]
+
+[[package]]
 name = "encode_unicode"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -131,105 +230,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "proto-certify"
-version = "0.2.4"
-dependencies = [
- "proto-mir",
- "proto-sema",
-]
-
-[[package]]
-name = "proto-cgen"
-version = "0.2.4"
-dependencies = [
- "insta",
- "proto-certify",
- "proto-check",
- "proto-lower",
- "proto-mir",
- "proto-prove",
- "proto-sema",
-]
-
-[[package]]
-name = "proto-check"
-version = "0.2.4"
-dependencies = [
- "insta",
- "proto-certify",
- "proto-mir",
- "proto-prove",
- "proto-sema",
- "proto-syntax",
-]
-
-[[package]]
-name = "proto-driver"
-version = "0.2.4"
-dependencies = [
- "insta",
- "proto-certify",
- "proto-cgen",
- "proto-check",
- "proto-lower",
- "proto-mir",
- "proto-pkg",
- "proto-prove",
- "proto-sema",
- "proto-syntax",
-]
-
-[[package]]
-name = "proto-lower"
-version = "0.2.4"
-dependencies = [
- "proto-certify",
- "proto-check",
- "proto-mir",
- "proto-prove",
- "proto-sema",
- "proto-syntax",
-]
-
-[[package]]
-name = "proto-mir"
-version = "0.2.4"
-dependencies = [
- "proto-sema",
-]
-
-[[package]]
-name = "proto-pkg"
-version = "0.2.4"
-dependencies = [
- "proto-syntax",
- "toml",
-]
-
-[[package]]
-name = "proto-prove"
-version = "0.2.4"
-dependencies = [
- "proto-certify",
- "proto-mir",
- "proto-sema",
-]
-
-[[package]]
-name = "proto-sema"
-version = "0.2.4"
-dependencies = [
- "proto-syntax",
-]
-
-[[package]]
-name = "proto-syntax"
-version = "0.2.4"
-dependencies = [
- "insta",
 ]
 
 [[package]]

@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use proto_syntax::Span;
+use denim_syntax::Span;
 
 use crate::diagnostic::SemaError;
 use crate::hir::{

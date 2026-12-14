@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use proto_syntax::Span;
-use proto_syntax::ast::{ConstDecl, ParamMode, Receiver, Visibility};
+use denim_syntax::Span;
+use denim_syntax::ast::{ConstDecl, ParamMode, Receiver, Visibility};
 
 use crate::hir::{ConstValue, HirCapture, HirLocal, HirReturnRule, HirRule};
 use crate::types::{ConstId, DistinctId, LocalId, StructId, Type, TypeOwner, TypeParamId};

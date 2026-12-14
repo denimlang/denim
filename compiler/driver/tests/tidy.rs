@@ -8,13 +8,13 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use proto_sema::StdPkg;
+use denim_sema::StdPkg;
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
-        .expect("proto-lang workspace root")
+        .expect("Denim workspace root")
         .to_path_buf()
 }
 
@@ -31,7 +31,10 @@ fn collect_source_files(dir: &Path, out: &mut Vec<PathBuf>) {
         }
         if path.is_dir() {
             collect_source_files(&path, out);
-        } else if matches!(path.extension().and_then(|s| s.to_str()), Some("rs" | "pk")) {
+        } else if matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("rs" | "den")
+        ) {
             out.push(path);
         }
     }
@@ -54,20 +57,20 @@ fn tidy_cargo_fmt_check() {
 }
 
 #[test]
-fn tidy_proto_fmt_check() {
+fn tidy_denim_fmt_check() {
     let root = workspace_root();
     let mut args = vec!["fmt", "--check", "std", "tests/run", "tests/ports"];
     if root.join("../editor/lsp").is_dir() {
         args.push("../editor/lsp");
     }
-    let out = common::proto_cmd()
+    let out = common::denim_cmd()
         .current_dir(&root)
         .args(&args)
         .output()
-        .expect("run `proto fmt --check`");
+        .expect("run `denim fmt --check`");
     assert!(
         out.status.success(),
-        "tidy failed: `proto fmt --check` reported unformatted files:\n{}{}",
+        "tidy failed: `denim fmt --check` reported unformatted files:\n{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
@@ -413,8 +416,8 @@ fn tidy_trusted_core_report() {
             .and_then(|rest| rest.split("\n[").next())
             .unwrap_or("");
         assert!(
-            !deps_section.contains("proto-prove"),
-            "trusted-core / assumption-source crate `compiler/{crate_name}` must not depend on `proto-prove` in [dependencies]"
+            !deps_section.contains("denim-prove"),
+            "trusted-core / assumption-source crate `compiler/{crate_name}` must not depend on `denim-prove` in [dependencies]"
         );
     }
 
@@ -528,7 +531,7 @@ fn collect_pkg_pk_files(dir: &Path) -> Vec<PathBuf> {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("pk") {
+        if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("den") {
             out.push(path);
         }
     }
@@ -557,7 +560,7 @@ fn discover_std_target_sets(std_root: &Path) -> Result<Vec<(Vec<StdTarget>, StdF
         let dir = std_root.join(pkg.name());
         let files = collect_pkg_pk_files(&dir);
         if files.is_empty() {
-            return Err(format!("no .pk files found in {}", dir.display()));
+            return Err(format!("no .den files found in {}", dir.display()));
         }
         for file in &files {
             if !StdTarget::ALL.iter().any(|&t| file_matches_target(file, t)) {
@@ -628,7 +631,7 @@ fn check_std_unit(
     pkg_files: &[(StdPkg, Vec<PathBuf>)],
 ) -> Result<BTreeMap<String, StdPkgStats>, String> {
     let root_src = build_std_unit_root_source();
-    let mut source_map = proto_syntax::SourceMap::single("<std-unit>", &root_src);
+    let mut source_map = denim_syntax::SourceMap::single("<std-unit>", &root_src);
     let mut std_sources: Vec<(StdPkg, Vec<(usize, String)>)> = Vec::new();
 
     for (pkg, paths) in pkg_files {
@@ -647,16 +650,16 @@ fn check_std_unit(
         std_sources.push((*pkg, parts));
     }
 
-    let root_parsed = proto_syntax::parse(&root_src);
+    let root_parsed = denim_syntax::parse(&root_src);
     assert!(root_parsed.errors.is_empty(), "{:?}", root_parsed.errors);
     let combined = source_map.combined();
-    let checked = proto_sema::check_workspace_with_options(
+    let checked = denim_sema::check_workspace_with_options(
         combined,
-        &[proto_sema::PackageInput {
+        &[denim_sema::PackageInput {
             name: None,
             is_root: true,
-            int_width: proto_sema::IntWidth::Portable32Or64,
-            allowed: proto_sema::AllowedCaps::all(),
+            int_width: denim_sema::IntWidth::Portable32Or64,
+            allowed: denim_sema::AllowedCaps::all(),
             dep_alias: None,
             dep_path: None,
             manifest_path: None,
@@ -665,7 +668,7 @@ fn check_std_unit(
             test_deps: std::collections::HashMap::new(),
             files: vec![root_parsed.file],
         }],
-        proto_sema::WorkspaceOptions {
+        denim_sema::WorkspaceOptions {
             oom_error: false,
             is_test_build: false,
             std_offsets: Vec::new(),
@@ -676,7 +679,7 @@ fn check_std_unit(
         let diags: Vec<_> = checked
             .errors
             .iter()
-            .map(proto_sema::SemaError::to_syntax_error)
+            .map(denim_sema::SemaError::to_syntax_error)
             .collect();
         return Err(format!(
             "sema errors in std:\n{}",
@@ -684,11 +687,11 @@ fn check_std_unit(
         ));
     }
 
-    let mut mir = proto_mir::lower_with_options(
+    let mut mir = denim_mir::lower_with_options(
         "<std-unit>",
         combined,
         &checked.module,
-        proto_mir::LowerOptions {
+        denim_mir::LowerOptions {
             check_termination: true,
             check_std_termination: true,
         },
@@ -697,7 +700,7 @@ fn check_std_unit(
     mir.source_files = source_map
         .entries()
         .iter()
-        .map(|e| proto_mir::MirSourceFile {
+        .map(|e| denim_mir::MirSourceFile {
             name: e.name.clone(),
             start: e.start,
             end: e.end,
@@ -709,17 +712,17 @@ fn check_std_unit(
         })
         .collect();
 
-    proto_lower::insert_drops(&mut mir);
-    let check_errs = proto_check::check_module(combined, &mut mir);
+    denim_lower::insert_drops(&mut mir);
+    let check_errs = denim_check::check_module(combined, &mut mir);
     if !check_errs.is_empty() {
-        return Err(format!("proto-check errors in std: {check_errs:?}"));
+        return Err(format!("denim-check errors in std: {check_errs:?}"));
     }
 
-    let (mut summary, cert) = proto_prove::prove_module_with_cert(&mut mir);
-    let cert_report = proto_certify::certify_module(&mut mir, &cert);
+    let (mut summary, cert) = denim_prove::prove_module_with_cert(&mut mir);
+    let cert_report = denim_certify::certify_module(&mut mir, &cert);
     if cert_report.rejected_checks != 0 {
         return Err(format!(
-            "proto-certify rejected {} std check(s): {:?}",
+            "denim-certify rejected {} std check(s): {:?}",
             cert_report.rejected_checks, cert_report.rejections
         ));
     }
@@ -728,9 +731,9 @@ fn check_std_unit(
 }
 
 fn collect_std_unproved_by_pkg(
-    mir: &proto_mir::MirModule,
-    summary: &proto_prove::ProofSummary,
-    source_map: &proto_syntax::SourceMap,
+    mir: &denim_mir::MirModule,
+    summary: &denim_prove::ProofSummary,
+    source_map: &denim_syntax::SourceMap,
 ) -> BTreeMap<String, StdPkgStats> {
     let mut by_pkg: BTreeMap<String, StdPkgStats> = BTreeMap::new();
     for pkg in StdPkg::ALL {
@@ -741,7 +744,7 @@ fn collect_std_unproved_by_pkg(
         let Some(func) = mir.functions.get(entry.fn_id.0) else {
             continue;
         };
-        if !func.is_std || entry.kind == proto_mir::CheckKind::TestAssert {
+        if !func.is_std || entry.kind == denim_mir::CheckKind::TestAssert {
             continue;
         }
         let pkg_key = func
@@ -833,20 +836,20 @@ fn tidy_std_target_files_unit() {
     // Add target-specific files: Windows-only (with an unproved check), POSIX-only (clean),
     // and Linux arm64-only (with an unproved check).
     fs::write(
-        tmp_std.join("rand/rand_windows.pk"),
+        tmp_std.join("rand/rand_windows.den"),
         "fn win_only_bad(x: int) -> int {\n    return x + 1\n}\n",
     )
-    .expect("write rand_windows.pk");
+    .expect("write rand_windows.den");
     fs::write(
-        tmp_std.join("rand/rand_posix.pk"),
+        tmp_std.join("rand/rand_posix.den"),
         "fn posix_only_ok() -> int {\n    return 1\n}\n",
     )
-    .expect("write rand_posix.pk");
+    .expect("write rand_posix.den");
     fs::write(
-        tmp_std.join("rand/rand_linux_arm64.pk"),
+        tmp_std.join("rand/rand_linux_arm64.den"),
         "fn linux_arm64_bad(x: int) -> int {\n    return x + 2\n}\n",
     )
-    .expect("write rand_linux_arm64.pk");
+    .expect("write rand_linux_arm64.den");
 
     let target_sets = discover_std_target_sets(&tmp_std).expect("discover target sets");
     assert!(
@@ -866,13 +869,13 @@ fn tidy_std_target_files_unit() {
             assert!(
                 rand_unproved
                     .iter()
-                    .any(|s| s.contains("std/rand/rand_windows.pk:2:")),
-                "expected unproved check in rand_windows.pk, got: {rand_unproved:?}"
+                    .any(|s| s.contains("std/rand/rand_windows.den:2:")),
+                "expected unproved check in rand_windows.den, got: {rand_unproved:?}"
             );
             assert!(
                 !rand_unproved
                     .iter()
-                    .any(|s| s.contains("rand_linux_arm64.pk")),
+                    .any(|s| s.contains("rand_linux_arm64.den")),
                 "windows set must not include linux_arm64 file"
             );
         } else if targets
@@ -885,15 +888,15 @@ fn tidy_std_target_files_unit() {
             assert!(
                 rand_unproved
                     .iter()
-                    .any(|s| s.contains("std/rand/rand_linux_arm64.pk:2:")),
-                "expected unproved check in rand_linux_arm64.pk, got: {rand_unproved:?}"
+                    .any(|s| s.contains("std/rand/rand_linux_arm64.den:2:")),
+                "expected unproved check in rand_linux_arm64.den, got: {rand_unproved:?}"
             );
         } else {
             saw_other_posix = true;
             assert!(
                 !rand_unproved
                     .iter()
-                    .any(|s| s.contains("rand_windows.pk") || s.contains("rand_linux_arm64.pk")),
+                    .any(|s| s.contains("rand_windows.den") || s.contains("rand_linux_arm64.den")),
                 "other posix targets must not include windows or linux_arm64 files: {rand_unproved:?}"
             );
         }

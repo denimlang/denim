@@ -1,7 +1,7 @@
 //! Pattern type checking and compile-time integer/string pattern constant resolution.
 
-use proto_syntax::Span;
-use proto_syntax::ast::{Ident, Pattern, PatternKind};
+use denim_syntax::Span;
+use denim_syntax::ast::{Ident, Pattern, PatternKind};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{ConstValue, HirPattern};

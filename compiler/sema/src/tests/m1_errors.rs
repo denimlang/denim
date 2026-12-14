@@ -10,7 +10,7 @@ fn rejects_non_bool_conditions_and_wrong_not_operators() {
     assert_eq!(
         rendered,
         "\
-test.pk:2:8: `if` condition must be `bool`, got `int`
+test.den:2:8: `if` condition must be `bool`, got `int`
     2 │ if x {
       │    ─
 
@@ -52,7 +52,7 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-test.pk:7:12: `Point` has no method `double`, but a function `double(...)` exists
+test.den:7:12: `Point` has no method `double`, but a function `double(...)` exists
     7 │ _ := p.double()
       │        ──────
 
@@ -73,7 +73,7 @@ fn main() {
     assert_eq!(
         rendered,
         "\
-test.pk:2:10: cannot create capability `Fs` directly
+test.den:2:10: cannot create capability `Fs` directly
     2 │ f := Fs{}
       │      ────
 
@@ -216,7 +216,7 @@ fn main() {
     let res = check(src);
     assert_eq!(res.errors.len(), 2);
     assert!(res.errors[0].span.start < res.errors[1].span.start);
-    let rendered = render_errors("test.pk", src, &res.errors);
+    let rendered = render_errors("test.den", src, &res.errors);
     let first_idx = rendered.find("unknown_first").expect("first");
     let second_idx = rendered.find("unknown_second").expect("second");
     assert!(first_idx < second_idx);
@@ -235,7 +235,7 @@ fn main() {
     assert_eq!(
         void_err,
         "\
-test.pk:3:11: `+` has no right side on this line
+test.den:3:11: `+` has no right side on this line
     3 │ y = y +
       │       ─ continues onto line 4, which gives no value
 "
@@ -252,7 +252,7 @@ fn main() {
     assert_eq!(
         never_err,
         "\
-test.pk:3:11: `+` has no right side on this line
+test.den:3:11: `+` has no right side on this line
     3 │ y = y +
       │       ─ continues onto line 4, which gives no value
 "
@@ -282,7 +282,7 @@ fn brackets_on_wrong_side_of_value_name_suggest_postfix_form() {
         check_single_error("fn test() -> []int {\n    data := [..]int{}\n    return [..]data\n}\n");
     assert!(
         list_err
-            .contains("test.pk:3:12: `[..]data` is a list type; a view of `data` is `data[..]`")
+            .contains("test.den:3:12: `[..]data` is a list type; a view of `data` is `data[..]`")
             && list_err.contains("  fix │ return data[..]"),
         "unexpected `[..]data` error:\n{list_err}"
     );
@@ -290,7 +290,7 @@ fn brackets_on_wrong_side_of_value_name_suggest_postfix_form() {
     let view_err =
         check_single_error("fn test() -> []int {\n    data := [..]int{}\n    return []data\n}\n");
     assert!(
-        view_err.contains("test.pk:3:12: `[]data` is a view type; a view of `data` is `data[..]`")
+        view_err.contains("test.den:3:12: `[]data` is a view type; a view of `data` is `data[..]`")
             && view_err.contains("  fix │ return data[..]"),
         "unexpected `[]data` error:\n{view_err}"
     );
@@ -299,7 +299,7 @@ fn brackets_on_wrong_side_of_value_name_suggest_postfix_form() {
         check_single_error("fn test() -> int {\n    data := [1, 2, 3]\n    return [0]data\n}\n");
     assert!(
         arr_err.contains(
-            "test.pk:3:12: `[0]data` is an array type; an element of `data` is `data[0]`"
+            "test.den:3:12: `[0]data` is an array type; an element of `data` is `data[0]`"
         ) && arr_err.contains("  fix │ return data[0]"),
         "unexpected `[0]data` error:\n{arr_err}"
     );

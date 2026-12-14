@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use proto_certify::linear::{BaseVar, Ineq, LinExpr, Var};
+use denim_certify::linear::{BaseVar, Ineq, LinExpr, Var};
 
 use super::{AvailableFact, RawCombination};
 

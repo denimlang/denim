@@ -1,7 +1,7 @@
 //! Place lowering, view-borrow extraction, operand snapshots, and mutation analysis.
 
-use proto_sema::hir::{HirExpr, HirExprKind, HirField, HirFn, HirMethod, HirStringPart};
-use proto_sema::{AssignOp, BinaryOp, ParamMode, StructId, Type};
+use denim_sema::hir::{HirExpr, HirExprKind, HirField, HirFn, HirMethod, HirStringPart};
+use denim_sema::{AssignOp, BinaryOp, ParamMode, StructId, Type};
 
 use crate::ir::{
     CheckFact, CheckKind, IndexContainer, MirType, Operand, Place, PlaceBase, Projection, Rvalue,

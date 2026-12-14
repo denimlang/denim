@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use proto_mir::{
+use denim_mir::{
     BasicBlock, BlockId, MirFn, MirLocal, MirLocalId, MirModule, MirStmt, MirType, Operand,
     ParamMode, Place, PlaceBase, Projection, Rvalue, Span, Terminator,
 };

@@ -1,7 +1,7 @@
 //! On-demand structural equality and string data runtime helpers.
 
-use proto_mir::MirType;
-use proto_sema::{IntKind, StructId};
+use denim_mir::MirType;
+use denim_sema::{IntKind, StructId};
 
 use crate::c_ast::{CCmpOp, CExpr, CFn, CInit, CStmt, CType, CWrapOp};
 
@@ -119,7 +119,7 @@ impl Emitter<'_> {
 
     fn ensure_tagged_eq_helper(&mut self, ty: &MirType) -> String {
         let mangle = self.type_mangle(ty);
-        let fn_name = format!("proto_rt_eq_{mangle}");
+        let fn_name = format!("denim_rt_eq_{mangle}");
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -222,13 +222,13 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_str_view_helper(&mut self) -> String {
-        let fn_name = "proto_rt_str_view".to_string();
+        let fn_name = "denim_rt_str_view".to_string();
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
         self.ensure_str_type();
         self.needs_stddef_h = true;
-        let str_ty = CType::Named("proto_rt_str".to_string());
+        let str_ty = CType::Named("denim_rt_str".to_string());
         let s_expr = CExpr::Ident("s".to_string());
         let ret_expr = CExpr::CompoundLit {
             ty: str_ty.clone(),
@@ -258,13 +258,13 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_str_data_helper(&mut self) -> String {
-        let fn_name = "proto_rt_str_data".to_string();
+        let fn_name = "denim_rt_str_data".to_string();
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
         self.ensure_str_type();
         self.needs_stddef_h = true;
-        let str_ty = CType::Named("proto_rt_str".to_string());
+        let str_ty = CType::Named("denim_rt_str".to_string());
         let s_expr = CExpr::Ident("s".to_string());
         let data_expr = field_access(s_expr, "data");
         let body = vec![CStmt::Return(Some(CExpr::Ternary {
@@ -290,13 +290,13 @@ impl Emitter<'_> {
     }
 
     fn ensure_str_eq_helper(&mut self) -> String {
-        let fn_name = "proto_rt_str_eq".to_string();
+        let fn_name = "denim_rt_str_eq".to_string();
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
         self.ensure_str_type();
         self.needs_string_h = true;
-        let str_ty = CType::Named("proto_rt_str".to_string());
+        let str_ty = CType::Named("denim_rt_str".to_string());
         let a = CExpr::Ident("a".to_string());
         let b = CExpr::Ident("b".to_string());
         let a_len = field_access(a.clone(), "len");
@@ -354,13 +354,13 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_str_cmp_helper(&mut self) -> String {
-        let fn_name = "proto_rt_str_cmp".to_string();
+        let fn_name = "denim_rt_str_cmp".to_string();
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
         self.ensure_str_type();
         self.needs_string_h = true;
-        let str_ty = CType::Named("proto_rt_str".to_string());
+        let str_ty = CType::Named("denim_rt_str".to_string());
         let a = CExpr::Ident("a".to_string());
         let b = CExpr::Ident("b".to_string());
         let a_len = field_access(a.clone(), "len");
@@ -565,7 +565,7 @@ impl Emitter<'_> {
         opt_ty: &MirType,
         view_ty: &MirType,
     ) -> String {
-        let fn_name = format!("proto_rt_eq_{}", self.type_mangle(opt_ty));
+        let fn_name = format!("denim_rt_eq_{}", self.type_mangle(opt_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -629,10 +629,10 @@ impl Emitter<'_> {
 
     fn ensure_opt_enum_eq_helper(
         &mut self,
-        enum_id: proto_mir::EnumId,
+        enum_id: denim_mir::EnumId,
         opt_ty: &MirType,
     ) -> String {
-        let fn_name = format!("proto_rt_eq_{}", self.type_mangle(opt_ty));
+        let fn_name = format!("denim_rt_eq_{}", self.type_mangle(opt_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -692,7 +692,7 @@ impl Emitter<'_> {
     }
 
     fn ensure_ref_eq_helper(&mut self, inner: &MirType, mir_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_eq_{}", self.type_mangle(mir_ty));
+        let fn_name = format!("denim_rt_eq_{}", self.type_mangle(mir_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -772,7 +772,7 @@ impl Emitter<'_> {
     }
 
     fn ensure_struct_eq_helper(&mut self, sid: StructId, mir_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_eq_{}", self.type_mangle(mir_ty));
+        let fn_name = format!("denim_rt_eq_{}", self.type_mangle(mir_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -898,7 +898,7 @@ impl Emitter<'_> {
     }
 
     fn ensure_array_eq_helper(&mut self, len: usize, elem: &MirType, mir_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_eq_{}", self.type_mangle(mir_ty));
+        let fn_name = format!("denim_rt_eq_{}", self.type_mangle(mir_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -951,7 +951,7 @@ impl Emitter<'_> {
     }
 
     fn ensure_view_or_list_eq_helper(&mut self, elem: &MirType, mir_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_eq_{}", self.type_mangle(mir_ty));
+        let fn_name = format!("denim_rt_eq_{}", self.type_mangle(mir_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }

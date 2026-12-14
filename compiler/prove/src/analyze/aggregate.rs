@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use proto_mir::{IndexContainer, MirConstInit, MirType, Operand, PayloadKind, Place, Rvalue};
-use proto_sema::StructId;
+use denim_mir::{IndexContainer, MirConstInit, MirType, Operand, PayloadKind, Place, Rvalue};
+use denim_sema::StructId;
 
 use crate::check::eval_operand;
 use crate::domain::{

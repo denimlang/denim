@@ -1,15 +1,15 @@
-//! Plain-English wording for unproved runtime checks (moved out of `proto-prove`).
+//! Plain-English wording for unproved runtime checks (moved out of `denim-prove`).
 
 use std::collections::{BTreeMap, HashSet};
 
-use proto_mir::{
+use denim_mir::{
     CheckFact, LenContainer, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, Place,
     PlaceBase, Projection, Rvalue,
 };
-use proto_prove::{
+use denim_prove::{
     CoreState, Interval, OperandFact, PlaceBaseKey, PlaceKey, Sym, UnprovedEvidence,
 };
-use proto_sema::IntKind;
+use denim_sema::IntKind;
 
 use super::KnownFact;
 
@@ -129,7 +129,7 @@ pub(super) fn describe_fact(fact: &CheckFact, ctx: &ReportCtx<'_>) -> String {
             origin,
             ..
         } => {
-            if matches!(origin, proto_mir::AssertOrigin::LoopTermination { .. }) {
+            if matches!(origin, denim_mir::AssertOrigin::LoopTermination { .. }) {
                 "loop termination".to_string()
             } else if *is_test {
                 format!("test assert({})", fmt_operand(cond, ctx))
@@ -364,7 +364,7 @@ fn report_overflow_check(
                 ctx,
             );
             let min_label =
-                if *kind == IntKind::Int && ctx.func.int_width != proto_sema::IntWidth::Pin64 {
+                if *kind == IntKind::Int && ctx.func.int_width != denim_sema::IntWidth::Pin64 {
                     "MinInt".to_string()
                 } else {
                     kind.min_value_for(ctx.func.int_width).to_string()
@@ -406,12 +406,12 @@ fn report_assert_check(
     ev: &UnprovedEvidence,
     cond: &Operand,
     is_test: bool,
-    message: &[proto_mir::MirPrintPart],
-    origin: &proto_mir::AssertOrigin,
+    message: &[denim_mir::MirPrintPart],
+    origin: &denim_mir::AssertOrigin,
     ctx: &ReportCtx<'_>,
 ) -> UnprovedReport {
-    if matches!(origin, proto_mir::AssertOrigin::LoopTermination { .. })
-        && let Some(proto_mir::MirPrintPart::Literal(lit)) = message.first()
+    if matches!(origin, denim_mir::AssertOrigin::LoopTermination { .. })
+        && let Some(denim_mir::MirPrintPart::Literal(lit)) = message.first()
     {
         return UnprovedReport {
             reason: lit.clone(),
@@ -424,15 +424,15 @@ fn report_assert_check(
 
     let (cmp_missing, mut ref_ops) = collect_assert_cond_info(cond, ctx);
     for part in message {
-        if let proto_mir::MirPrintPart::Value { operand, .. } = part {
+        if let denim_mir::MirPrintPart::Value { operand, .. } = part {
             push_unique_operand(&mut ref_ops, operand);
         }
     }
 
     if !matches!(
         origin,
-        proto_mir::AssertOrigin::Body | proto_mir::AssertOrigin::LoopInvariant { .. }
-    ) && let Some(proto_mir::MirPrintPart::Literal(lit)) = message.first()
+        denim_mir::AssertOrigin::Body | denim_mir::AssertOrigin::LoopInvariant { .. }
+    ) && let Some(denim_mir::MirPrintPart::Literal(lit)) = message.first()
     {
         for (prefix, noun) in [
             ("rule failed: ", "rule"),
@@ -443,7 +443,7 @@ fn report_assert_check(
                 let rule_text = rest.split(" (").next().unwrap_or(rest).trim();
                 let missing = cmp_missing.unwrap_or_else(|| rule_text.to_string());
                 let known = collect_known_for_operands(&ev.core, &ref_ops, Some(&missing), ctx);
-                let full_reason = if let proto_mir::AssertOrigin::CallerReq {
+                let full_reason = if let denim_mir::AssertOrigin::CallerReq {
                     callee, inferred, ..
                 } = origin
                     && *inferred
@@ -546,7 +546,7 @@ fn collect_assert_cond_info<'a>(
     };
 
     let mut total_assigns = 0usize;
-    let mut cmp_defs: Vec<(proto_sema::BinaryOp, &'a Operand, &'a Operand)> = Vec::new();
+    let mut cmp_defs: Vec<(denim_sema::BinaryOp, &'a Operand, &'a Operand)> = Vec::new();
     for bb in &ctx.func.blocks {
         for stmt in &bb.stmts {
             if let MirStmt::Assign { place, rvalue, .. } = stmt
@@ -557,12 +557,12 @@ fn collect_assert_cond_info<'a>(
                 if let Rvalue::Binary { op, lhs, rhs, .. } = rvalue.as_ref()
                     && matches!(
                         op,
-                        proto_sema::BinaryOp::Lt
-                            | proto_sema::BinaryOp::LtEq
-                            | proto_sema::BinaryOp::Gt
-                            | proto_sema::BinaryOp::GtEq
-                            | proto_sema::BinaryOp::Eq
-                            | proto_sema::BinaryOp::NotEq
+                        denim_sema::BinaryOp::Lt
+                            | denim_sema::BinaryOp::LtEq
+                            | denim_sema::BinaryOp::Gt
+                            | denim_sema::BinaryOp::GtEq
+                            | denim_sema::BinaryOp::Eq
+                            | denim_sema::BinaryOp::NotEq
                     )
                 {
                     let lhs = resolve_single_use_temp(lhs, ctx);
@@ -1362,7 +1362,7 @@ fn finalize_known_facts(raw: Vec<RawKnownFact>) -> Vec<KnownFact> {
 }
 
 /// Collects known prover facts about a single hovered symbol (`local`, `param`, or `local.field`),
-/// rendered by the same `collect_sym_known_facts` logic that prints `proto report`'s `known` lines.
+/// rendered by the same `collect_sym_known_facts` logic that prints `denim report`'s `known` lines.
 pub(crate) fn collect_hover_known_facts(
     module: &MirModule,
     func: &MirFn,

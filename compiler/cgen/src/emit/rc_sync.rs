@@ -1,7 +1,7 @@
 //! On-demand runtime helpers for `ref`, `weak`, `Atomic`, and `Lock` operations.
 
-use proto_mir::{EnumId, MirType};
-use proto_sema::IntKind;
+use denim_mir::{EnumId, MirType};
+use denim_sema::IntKind;
 
 use crate::c_ast::{CCmpOp, CExpr, CFn, CInit, CStmt, CType, CWrapOp, RuntimeHelper};
 
@@ -9,7 +9,7 @@ use super::{Emitter, alloc_err_expr, field_access_ptr};
 
 impl Emitter<'_> {
     pub(super) fn ensure_ref_new_helper(&mut self, inner_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_ref_new_{}", self.type_mangle(inner_ty));
+        let fn_name = format!("denim_rt_ref_new_{}", self.type_mangle(inner_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -26,7 +26,7 @@ impl Emitter<'_> {
             &rc_ty,
             &rc_ptr_ty,
             CExpr::Call {
-                callee: "proto_rt_cur_alloc".to_string(),
+                callee: "denim_rt_cur_alloc".to_string(),
                 args: Vec::new(),
             },
             CExpr::Ident("val".to_string()),
@@ -55,7 +55,7 @@ impl Emitter<'_> {
         err_enum: EnumId,
     ) -> String {
         let fn_name = format!(
-            "proto_rt_ref_try_new_{}_e{}",
+            "denim_rt_ref_try_new_{}_e{}",
             self.type_mangle(inner_ty),
             err_enum.0
         );
@@ -95,7 +95,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_ref_clone_helper(&mut self, inner_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_ref_clone_{}", self.type_mangle(inner_ty));
+        let fn_name = format!("denim_rt_ref_clone_{}", self.type_mangle(inner_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -138,7 +138,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_ref_make_mut_helper(&mut self, inner_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_ref_make_mut_{}", self.type_mangle(inner_ty));
+        let fn_name = format!("denim_rt_ref_make_mut_{}", self.type_mangle(inner_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -238,7 +238,7 @@ impl Emitter<'_> {
         err_enum: EnumId,
     ) -> String {
         let fn_name = format!(
-            "proto_rt_ref_try_make_mut_{}_e{}",
+            "denim_rt_ref_try_make_mut_{}_e{}",
             self.type_mangle(inner_ty),
             err_enum.0
         );
@@ -276,7 +276,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_weak_inc_helper(&mut self, inner_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_weak_inc_{}", self.type_mangle(inner_ty));
+        let fn_name = format!("denim_rt_weak_inc_{}", self.type_mangle(inner_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -319,7 +319,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_weak_upgrade_helper(&mut self, inner_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_weak_upgrade_{}", self.type_mangle(inner_ty));
+        let fn_name = format!("denim_rt_weak_upgrade_{}", self.type_mangle(inner_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -378,7 +378,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_atomic_add_helper(&mut self, kind: IntKind) -> String {
-        let fn_name = format!("proto_rt_atomic_add_{}", kind.name());
+        let fn_name = format!("denim_rt_atomic_add_{}", kind.name());
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -407,7 +407,7 @@ impl Emitter<'_> {
             body.push(CStmt::Assign {
                 lhs: val_f,
                 rhs: CExpr::Call {
-                    callee: format!("proto_rt_check_add_{}", kind.name()),
+                    callee: format!("denim_rt_check_add_{}", kind.name()),
                     args: vec![
                         CExpr::Ident("old".to_string()),
                         delta_id,
@@ -444,7 +444,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_lock_set_helper(&mut self, inner_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_lock_set_{}", self.type_mangle(inner_ty));
+        let fn_name = format!("denim_rt_lock_set_{}", self.type_mangle(inner_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -484,7 +484,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_lock_replace_helper(&mut self, inner_ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_lock_replace_{}", self.type_mangle(inner_ty));
+        let fn_name = format!("denim_rt_lock_replace_{}", self.type_mangle(inner_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -524,7 +524,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_replace_helper(&mut self, ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_replace_{}", self.type_mangle(ty));
+        let fn_name = format!("denim_rt_replace_{}", self.type_mangle(ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -579,7 +579,7 @@ fn build_ref_try_new_body(
             name: "al".to_string(),
             ty: CType::VoidPtr,
             init: CInit::Expr(CExpr::Call {
-                callee: "proto_rt_cur_alloc".to_string(),
+                callee: "denim_rt_cur_alloc".to_string(),
                 args: Vec::new(),
             }),
         },
@@ -589,7 +589,7 @@ fn build_ref_try_new_body(
             init: CInit::Expr(CExpr::Cast {
                 ty: rc_ptr_ty.clone(),
                 expr: Box::new(CExpr::Call {
-                    callee: "proto_rt_a_alloc".to_string(),
+                    callee: "denim_rt_a_alloc".to_string(),
                     args: vec![CExpr::Ident("al".to_string()), CExpr::SizeOf(rc_ty.clone())],
                 }),
             }),
@@ -662,7 +662,7 @@ fn build_ref_try_make_mut_clone_branch(
             init: CInit::Expr(CExpr::Cast {
                 ty: rc_ptr_ty.clone(),
                 expr: Box::new(CExpr::Call {
-                    callee: "proto_rt_a_alloc".to_string(),
+                    callee: "denim_rt_a_alloc".to_string(),
                     args: vec![al_id.clone(), CExpr::SizeOf(rc_ty.clone())],
                 }),
             }),
@@ -689,7 +689,7 @@ fn build_ref_try_make_mut_clone_branch(
             })),
             then_body: vec![
                 CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_a_free".to_string(),
+                    callee: "denim_rt_a_free".to_string(),
                     args: vec![al_id.clone(), new_id.clone(), CExpr::SizeOf(rc_ty.clone())],
                 }),
                 CStmt::Return(Some(alloc_err_expr(res_c_ty.clone()))),
@@ -816,7 +816,7 @@ fn build_rc_alloc_stmts(
             init: CInit::Expr(CExpr::Cast {
                 ty: rc_ptr_ty.clone(),
                 expr: Box::new(CExpr::Call {
-                    callee: "proto_rt_a_alloc".to_string(),
+                    callee: "denim_rt_a_alloc".to_string(),
                     args: vec![CExpr::Ident("al".to_string()), CExpr::SizeOf(rc_ty.clone())],
                 }),
             }),
@@ -828,7 +828,7 @@ fn build_rc_alloc_stmts(
                 rhs: Box::new(CExpr::Ident("NULL".to_string())),
             },
             then_body: vec![CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_trap".to_string(),
+                callee: "denim_rt_trap".to_string(),
                 args: vec![
                     CExpr::Ident("file".to_string()),
                     CExpr::Ident("line".to_string()),

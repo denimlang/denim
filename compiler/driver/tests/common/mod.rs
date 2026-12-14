@@ -1,4 +1,4 @@
-//! Shared helpers for `proto-driver` end-to-end tests: temp dirs, clang detection,
+//! Shared helpers for `denim-driver` end-to-end tests: temp dirs, clang detection,
 //! and the sanitizer build/run helpers.
 //!
 //! Each test binary that does `mod common;` compiles its own copy, so unused helpers are allowed.
@@ -32,7 +32,7 @@ pub fn target_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
-        .expect("proto-lang workspace root")
+        .expect("Denim workspace root")
         .join("target")
 }
 
@@ -154,17 +154,17 @@ pub fn clang_runs() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-/// Path of the built `proto` binary.
-pub fn proto_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_proto"))
+/// Path of the built `denim` binary.
+pub fn denim_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_denim"))
 }
 
-/// Command for the built `proto` binary with the per-user proof store disabled (`PROTO_PROOF_STORE_DIR=off`)
-/// and strict certificate verification enabled (`PROTO_STRICT_CERTIFY=1`).
-pub fn proto_cmd() -> Command {
-    let mut cmd = Command::new(proto_bin());
-    cmd.env("PROTO_PROOF_STORE_DIR", "off");
-    cmd.env("PROTO_STRICT_CERTIFY", "1");
+/// Command for the built `denim` binary with the per-user proof store disabled (`DENIM_PROOF_STORE_DIR=off`)
+/// and strict certificate verification enabled (`DENIM_STRICT_CERTIFY=1`).
+pub fn denim_cmd() -> Command {
+    let mut cmd = Command::new(denim_bin());
+    cmd.env("DENIM_PROOF_STORE_DIR", "off");
+    cmd.env("DENIM_STRICT_CERTIFY", "1");
     cmd
 }
 
@@ -180,16 +180,16 @@ pub const CLANG_SAN_FLAGS: &[&str] = &[
     "-fno-math-errno",
     "-fsanitize=undefined,address",
     "-fno-omit-frame-pointer",
-    "-DPROTO_CHECK_LEAKS",
+    "-DDENIM_CHECK_LEAKS",
 ];
 
-/// Builds `src` with `proto build --emit-c`, compiles the emitted C with sanitizers, and runs
+/// Builds `src` with `denim build --emit-c`, compiles the emitted C with sanitizers, and runs
 /// both binaries. Returns `(emitted C text, plain run output, sanitized run output)`.
 pub fn build_emit_and_run_san(src: &Path, dir: &Path, stem: &str) -> (String, Output, Output) {
     let c_out = dir.join(format!("{stem}.c"));
     let bin = dir.join(stem);
     let san_bin = dir.join(format!("{stem}_san"));
-    let build = proto_cmd()
+    let build = denim_cmd()
         .args([
             "build",
             src.to_str().unwrap(),
@@ -199,10 +199,10 @@ pub fn build_emit_and_run_san(src: &Path, dir: &Path, stem: &str) -> (String, Ou
             bin.to_str().unwrap(),
         ])
         .output()
-        .expect("proto build");
+        .expect("denim build");
     assert!(
         build.status.success(),
-        "proto build failed:\n{}",
+        "denim build failed:\n{}",
         String::from_utf8_lossy(&build.stderr)
     );
     let c_text = fs::read_to_string(&c_out).expect("read emitted C");
@@ -225,22 +225,22 @@ pub fn build_emit_and_run_san(src: &Path, dir: &Path, stem: &str) -> (String, Ou
 
 /// Compiles `src` to C with the prover on, builds it under sanitizers, runs it and returns stdout.
 pub fn compile_and_run_sanitized(dir: &std::path::Path, src: &str, is_test: bool) -> String {
-    let checked = proto_sema::check_workspace_with_options(
+    let checked = denim_sema::check_workspace_with_options(
         src,
-        &[proto_sema::PackageInput {
+        &[denim_sema::PackageInput {
             name: None,
             is_root: true,
-            int_width: proto_sema::IntWidth::Portable32Or64,
-            allowed: proto_sema::AllowedCaps::all(),
+            int_width: denim_sema::IntWidth::Portable32Or64,
+            allowed: denim_sema::AllowedCaps::all(),
             dep_alias: None,
             dep_path: None,
             manifest_path: None,
             dep_line: None,
             deps: std::collections::HashMap::new(),
             test_deps: std::collections::HashMap::new(),
-            files: vec![proto_syntax::parse(src).file],
+            files: vec![denim_syntax::parse(src).file],
         }],
-        proto_sema::WorkspaceOptions {
+        denim_sema::WorkspaceOptions {
             oom_error: false,
             is_test_build: is_test,
             std_offsets: Vec::new(),
@@ -252,21 +252,21 @@ pub fn compile_and_run_sanitized(dir: &std::path::Path, src: &str, is_test: bool
         "sema errors: {:?}",
         checked.errors
     );
-    let mut mir = proto_mir::lower("m4d_errors_and_tests.pk", src, &checked.module);
-    proto_lower::insert_drops(&mut mir);
-    let check_errs = proto_check::check_module(src, &mut mir);
+    let mut mir = denim_mir::lower("m4d_errors_and_tests.den", src, &checked.module);
+    denim_lower::insert_drops(&mut mir);
+    let check_errs = denim_check::check_module(src, &mut mir);
     assert!(check_errs.is_empty(), "check errors: {check_errs:?}");
-    let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
-    let report = proto_certify::certify_module(&mut mir, &cert);
+    let (_, cert) = denim_prove::prove_module_with_cert(&mut mir);
+    let report = denim_certify::certify_module(&mut mir, &cert);
     assert_eq!(report.rejected_checks, 0, "{:?}", report.rejections);
-    proto_lower::lower_module(
+    denim_lower::lower_module(
         &mut mir,
-        proto_lower::LowerOptions {
+        denim_lower::LowerOptions {
             is_test_build: is_test,
         },
     );
     mir.test_harness = is_test;
-    let c_code = proto_cgen::emit_c(&mir);
+    let c_code = denim_cgen::emit_c(&mir);
 
     let tag = if is_test { "test" } else { "main" };
     let c_path = dir.join(format!("m4d_{tag}.c"));
@@ -284,7 +284,7 @@ pub fn compile_and_run_sanitized(dir: &std::path::Path, src: &str, is_test: bool
             "-fno-math-errno",
             "-fsanitize=undefined,address",
             "-fno-omit-frame-pointer",
-            "-DPROTO_CHECK_LEAKS",
+            "-DDENIM_CHECK_LEAKS",
         ])
         .arg(&c_path)
         .arg("-o")

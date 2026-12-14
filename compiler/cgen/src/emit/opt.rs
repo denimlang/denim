@@ -1,15 +1,15 @@
-//! Local C11 codegen optimizations that preserve exact Proto MIR semantics.
+//! Local C11 codegen optimizations that preserve exact Denim MIR semantics.
 //!
-//! All passes here live strictly inside `proto-cgen` so MIR and the trusted
+//! All passes here live strictly inside `denim-cgen` so MIR and the trusted
 //! core (`check/`, `prove/`, `certify/`) stay unchanged.
 
 use std::collections::{HashMap, HashSet};
 
-use proto_mir::{
+use denim_mir::{
     CheckFact, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, Place, PlaceBase, Rvalue,
     Terminator,
 };
-use proto_sema::{ConstId, IntKind, StructId};
+use denim_sema::{ConstId, IntKind, StructId};
 
 /// Minimum estimated struct size (in bytes) to pass a read-only Copy struct
 /// parameter as `const T *` instead of copying it by value.
@@ -34,7 +34,7 @@ const CONST_PTR_PARAM_MIN_BYTES: usize = 17;
 ///    passes `p` to any helper expecting a non-`const` pointer.
 /// 3. **No aliasing at the call site:**
 ///    - **Projected read-only arguments** (e.g., `use_both(ws[0], mut ws)` or
-///      `use_both(o.inner, mut o)` in either argument order): `proto-check`
+///      `use_both(o.inner, mut o)` in either argument order): `denim-check`
 ///      permits these calls, and they stay safe because MIR lowering
 ///      (`FnBuilder::lower_expr_operand` in `mir/src/lower/expr.rs`) only
 ///      passes bare `Local`, `SelfRef`, and `Global` expressions directly as
@@ -44,7 +44,7 @@ const CONST_PTR_PARAM_MIN_BYTES: usize = 17;
 ///      than the mutated container or struct.
 ///    - **Unprojected read-only locals/parameters** (`Local` / `SelfRef`):
 ///      these stay `Operand::Copy(Local/Deref)` in `MirStmt::Call`, where
-///      `proto-check` (`check_call_aliasing_and_uses` in
+///      `denim-check` (`check_call_aliasing_and_uses` in
 ///      `check/src/ownership/borrows.rs`) enforces the one-writer
 ///      loan rule and rejects passing the same or an overlapping place as
 ///      `mut`, or passing it alongside a `mut` closure that captures it (the
@@ -92,8 +92,8 @@ pub(super) fn approx_type_bytes(mir: &MirModule, ty: &MirType, depth: usize) -> 
             IntKind::I32 | IntKind::U32 | IntKind::W32 => 4,
             IntKind::I64 | IntKind::U64 | IntKind::W64 | IntKind::Int => 8,
         },
-        MirType::Float(proto_sema::FloatKind::F32) => 4,
-        MirType::Float(proto_sema::FloatKind::F64) => 8,
+        MirType::Float(denim_sema::FloatKind::F32) => 4,
+        MirType::Float(denim_sema::FloatKind::F64) => 8,
         MirType::Ptr(_)
         | MirType::Ref { .. }
         | MirType::Weak { .. }
@@ -160,7 +160,7 @@ fn approx_struct_bytes(mir: &MirModule, sid: StructId, depth: usize) -> usize {
 ///
 /// Emitting reads of such locals directly against the `static const` C symbol
 /// eliminates stack zero-initialization and whole-table copies before indexing
-/// (e.g. `_t65 = proto_c_LEN_EXTRA; _t64 = _t65.data[i]` -> `proto_c_LEN_EXTRA.data[i]`).
+/// (e.g. `_t65 = denim_c_LEN_EXTRA; _t64 = _t65.data[i]` -> `denim_c_LEN_EXTRA.data[i]`).
 pub(super) fn compute_const_ref_aliases(f: &MirFn) -> HashMap<MirLocalId, ConstId> {
     let mut candidate: HashMap<MirLocalId, ConstId> = HashMap::new();
     let mut bad = HashSet::new();
@@ -224,7 +224,7 @@ fn mark_place_root(place: &Place, bad: &mut HashSet<MirLocalId>) {
         bad.insert(id);
     }
     for proj in &place.projections {
-        if let proto_mir::Projection::Index { index, .. } = proj {
+        if let denim_mir::Projection::Index { index, .. } = proj {
             visit_operand_for_addr(index, bad);
         }
     }
@@ -235,7 +235,7 @@ fn visit_operand_for_addr(op: &Operand, bad: &mut HashSet<MirLocalId>) {
         Operand::AddrOf(place) | Operand::Move(place) => mark_place_root(place, bad),
         Operand::Copy(place) => {
             for proj in &place.projections {
-                if let proto_mir::Projection::Index { index, .. } = proj {
+                if let denim_mir::Projection::Index { index, .. } = proj {
                     visit_operand_for_addr(index, bad);
                 }
             }
@@ -308,7 +308,7 @@ fn visit_stmt_for_disqualified(stmt: &MirStmt, bad: &mut HashSet<MirLocalId>) {
         MirStmt::ContextPush { value, .. } => visit_operand_for_addr(value, bad),
         MirStmt::Print { parts, .. } => {
             for p in parts {
-                if let proto_mir::MirPrintPart::Value { operand, .. } = p {
+                if let denim_mir::MirPrintPart::Value { operand, .. } = p {
                     visit_operand_for_addr(operand, bad);
                 }
             }
@@ -333,7 +333,7 @@ fn visit_rvalue_for_disqualified(rv: &Rvalue, bad: &mut HashSet<MirLocalId>) {
             ..
         } => {
             for proj in &place.projections {
-                if let proto_mir::Projection::Index { index, .. } = proj {
+                if let denim_mir::Projection::Index { index, .. } = proj {
                     visit_operand_for_addr(index, bad);
                 }
             }

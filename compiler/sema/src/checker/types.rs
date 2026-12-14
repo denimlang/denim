@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
-use proto_syntax::Span;
-use proto_syntax::ast::{Expr, FnType, GenericType, Ident, QualifiedType, TypeExpr, TypeKind};
+use denim_syntax::Span;
+use denim_syntax::ast::{Expr, FnType, GenericType, Ident, QualifiedType, TypeExpr, TypeKind};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirDistinct, HirEnum, HirStruct, is_view_type};
@@ -761,7 +761,7 @@ impl<'a> Checker<'a> {
     }
 }
 
-pub(super) use proto_syntax::is_builtin_type_name;
+pub(super) use denim_syntax::is_builtin_type_name;
 
 pub(super) fn contains_capability(
     ty: &Type,

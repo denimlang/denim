@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use proto_mir::{
+use denim_mir::{
     AssertOrigin, BinaryOp, CheckFact, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand,
     Place, PlaceBase, Projection, Rvalue,
 };

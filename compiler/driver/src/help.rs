@@ -1,12 +1,12 @@
-//! The `proto` command help pages, `proto version`, unknown-command fixes, and terminal colour.
+//! The `denim` command help pages, `denim version`, unknown-command fixes, and terminal colour.
 
 use std::fmt::Write as _;
 use std::io::IsTerminal as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use proto_syntax::ansi;
+use denim_syntax::ansi;
 
-/// All built top-level commands recognised by `proto`.
+/// All built top-level commands recognised by `denim`.
 pub(crate) const KNOWN_COMMANDS: &[&str] = &[
     "new", "run", "build", "test", "check", "report", "fix", "fmt", "update", "help", "version",
 ];
@@ -26,7 +26,7 @@ pub(crate) fn stderr_color() -> bool {
     std::io::stderr().is_terminal() && !no_color_env()
 }
 
-/// Prints the top-level `proto` overview (`proto`, `proto help`, `-h`, `--help`).
+/// Prints the top-level `denim` overview (`denim`, `denim help`, `-h`, `--help`).
 /// Every line fits within 80 columns.
 pub(crate) fn print_overview() {
     let color = stdout_color();
@@ -35,7 +35,7 @@ pub(crate) fn print_overview() {
 
 pub(crate) fn format_overview(color: bool) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "proto builds, runs and proves programs.");
+    let _ = writeln!(out, "denim builds, runs and proves programs.");
     out.push('\n');
     write_heading(&mut out, "Write and run", color);
     write_cmd_row(&mut out, "new", "create a new package", color);
@@ -61,17 +61,17 @@ pub(crate) fn format_overview(color: bool) -> String {
     out.push('\n');
     write_footer_row(
         &mut out,
-        "proto update",
+        "denim update",
         "update package.lock from package.toml",
         color,
     );
     write_footer_row(
         &mut out,
-        "proto help <command>",
+        "denim help <command>",
         "flags and examples for one command",
         color,
     );
-    write_footer_row(&mut out, "proto version", "which compiler this is", color);
+    write_footer_row(&mut out, "denim version", "which compiler this is", color);
     write_footer_row(
         &mut out,
         "-v, --verbose",
@@ -111,7 +111,7 @@ fn write_footer_row(out: &mut String, cmd: &str, desc: &str, color: bool) {
     }
 }
 
-/// Prints the help page for one command (`proto help <cmd>` and `proto <cmd> --help`).
+/// Prints the help page for one command (`denim help <cmd>` and `denim <cmd> --help`).
 /// Returns `false` if `cmd` is not a known command.
 pub(crate) fn print_command_help(cmd: &str) -> bool {
     let Some(page) = command_help_page(cmd) else {
@@ -132,24 +132,24 @@ struct HelpPage {
 fn command_help_page(cmd: &str) -> Option<HelpPage> {
     Some(match cmd {
         "new" => HelpPage {
-            summary: "Create a new package with package.toml and src/main.pk.",
-            usage: &["proto new <dir>"],
+            summary: "Create a new package with package.toml and src/main.den.",
+            usage: &["denim new <dir>"],
             flags: &[],
-            example: "proto new hello",
+            example: "denim new hello",
         },
         "run" => HelpPage {
             summary: "Build and run a package or source file.",
-            usage: &["proto run [flags] [path] [-- <args...>]"],
+            usage: &["denim run [flags] [path] [-- <args...>]"],
             flags: &[
                 ("--short", "print compact one-line diagnostics"),
                 ("-v, --verbose", "print each compiler stage to stderr"),
                 ("--profile", "print time per compiler stage to stderr"),
             ],
-            example: "proto run -- --flag value",
+            example: "denim run -- --flag value",
         },
         "build" => HelpPage {
             summary: "Compile a package or source file into out/.",
-            usage: &["proto build [flags] [path]"],
+            usage: &["denim build [flags] [path]"],
             flags: &[
                 ("-o <path>", "write the binary to <path> instead of out/"),
                 ("--emit-c <path>", "also write the emitted C file to <path>"),
@@ -157,21 +157,21 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
                 ("-v, --verbose", "print each compiler stage to stderr"),
                 ("--profile", "print time per compiler stage to stderr"),
             ],
-            example: "proto build",
+            example: "denim build",
         },
         "test" => HelpPage {
             summary: "Compile and run test blocks.",
-            usage: &["proto test [flags] [path] [filter]"],
+            usage: &["denim test [flags] [path] [filter]"],
             flags: &[
                 ("--short", "print compact one-line diagnostics"),
                 ("-v, --verbose", "print each compiler stage to stderr"),
                 ("--profile", "print time per compiler stage to stderr"),
             ],
-            example: "proto test parser",
+            example: "denim test parser",
         },
         "check" => HelpPage {
             summary: "Type-check and prove a package or source file.",
-            usage: &["proto check [flags] [path]"],
+            usage: &["denim check [flags] [path]"],
             flags: &[
                 ("--short", "print compact one-line diagnostics"),
                 ("--json", "emit structured JSON diagnostics and checks"),
@@ -179,50 +179,50 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
                 ("-v, --verbose", "print each compiler stage to stderr"),
                 ("--profile", "print time per compiler stage to stderr"),
             ],
-            example: "proto check",
+            example: "denim check",
         },
         "report" => HelpPage {
             summary: "Show the checks that still run at runtime.",
-            usage: &["proto report [flags] [path[:line:col]]"],
+            usage: &["denim report [flags] [path[:line:col]]"],
             flags: &[
                 ("--short", "print one summary line per check"),
                 ("-v, --verbose", "print each compiler stage to stderr"),
                 ("--profile", "print time per compiler stage to stderr"),
             ],
-            example: "proto report --short",
+            example: "denim report --short",
         },
         "fix" => HelpPage {
             summary: "Apply fixes that have one safe answer.",
-            usage: &["proto fix [path ...]"],
+            usage: &["denim fix [path ...]"],
             flags: &[],
-            example: "proto fix",
+            example: "denim fix",
         },
         "fmt" => HelpPage {
             summary: "Format source files in place.",
-            usage: &["proto fmt [flags] [path ...]"],
+            usage: &["denim fmt [flags] [path ...]"],
             flags: &[
                 ("--check", "exit 1 and list files that would change"),
                 ("--stdin", "read from stdin and write formatted code"),
             ],
-            example: "proto fmt",
+            example: "denim fmt",
         },
         "update" => HelpPage {
             summary: "Update package.lock from package.toml.",
-            usage: &["proto update [flags] [path]"],
+            usage: &["denim update [flags] [path]"],
             flags: &[("--short", "print compact one-line diagnostics")],
-            example: "proto update",
+            example: "denim update",
         },
         "version" => HelpPage {
             summary: "Print the compiler version and build commit.",
-            usage: &["proto version"],
+            usage: &["denim version"],
             flags: &[],
-            example: "proto version",
+            example: "denim version",
         },
         "help" => HelpPage {
             summary: "Show the overview or help for one command.",
-            usage: &["proto help [command]"],
+            usage: &["denim help [command]"],
             flags: &[],
-            example: "proto help build",
+            example: "denim help build",
         },
         _ => return None,
     })
@@ -264,7 +264,7 @@ pub(crate) fn print_version() {
         "{}",
         format_version(
             env!("CARGO_PKG_VERSION"),
-            env!("PROTO_GIT_COMMIT"),
+            env!("DENIM_GIT_COMMIT"),
             built.as_deref()
         )
     );
@@ -272,8 +272,8 @@ pub(crate) fn print_version() {
 
 pub(crate) fn format_version(version: &str, commit: &str, built: Option<&str>) -> String {
     match built {
-        Some(ts) => format!("proto {version} ({commit}, built {ts})"),
-        None => format!("proto {version} ({commit})"),
+        Some(ts) => format!("denim {version} ({commit}, built {ts})"),
+        None => format!("denim {version} ({commit})"),
     }
 }
 
@@ -318,15 +318,15 @@ pub(crate) fn format_unknown_command(unknown: &str, rest: &[String], color: bool
     if color {
         let _ = writeln!(
             out,
-            "proto: {}unknown command `{unknown}`{}",
+            "denim: {}unknown command `{unknown}`{}",
             ansi::BOLD,
             ansi::RESET
         );
     } else {
-        let _ = writeln!(out, "proto: unknown command `{unknown}`");
+        let _ = writeln!(out, "denim: unknown command `{unknown}`");
     }
     if let Some(nearest) = nearest_command(unknown) {
-        let mut cmd_line = format!("proto {nearest}");
+        let mut cmd_line = format!("denim {nearest}");
         for arg in rest {
             cmd_line.push(' ');
             cmd_line.push_str(arg);
@@ -350,12 +350,12 @@ pub(crate) fn format_unknown_command(unknown: &str, rest: &[String], color: bool
         if color {
             let _ = writeln!(
                 out,
-                "  {}hint:{} run `proto help` to list commands",
+                "  {}hint:{} run `denim help` to list commands",
                 ansi::BLUE,
                 ansi::RESET
             );
         } else {
-            let _ = writeln!(out, "  hint: run `proto help` to list commands");
+            let _ = writeln!(out, "  hint: run `denim help` to list commands");
         }
     }
     out.push('\n');
@@ -391,7 +391,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 /// Formats a closing error summary line (`spec/messages.md`):
-/// `test.pk: 2 errors, not built` (when `not_built` is true) or `test.pk: 2 errors`.
+/// `test.den: 2 errors, not built` (when `not_built` is true) or `test.den: 2 errors`.
 pub(crate) fn format_closing_line(target: &str, error_count: usize, not_built: bool) -> String {
     let noun = if error_count == 1 { "error" } else { "errors" };
     if not_built {
@@ -464,24 +464,24 @@ mod tests {
         assert_eq!(nearest_command("tset"), Some("test"));
         assert_eq!(nearest_command("xyzzy"), None);
 
-        let msg = format_unknown_command("buld", &["test.pk".to_string()], false);
-        assert!(msg.contains("proto: unknown command `buld`"));
-        assert!(msg.contains("  fix │ proto build test.pk"));
+        let msg = format_unknown_command("buld", &["test.den".to_string()], false);
+        assert!(msg.contains("denim: unknown command `buld`"));
+        assert!(msg.contains("  fix │ denim build test.den"));
     }
 
     #[test]
     fn version_formatting_includes_dirty_and_build_time() {
         assert_eq!(
             format_version("0.0.0", "56fe34a+dirty", Some("2026-12-10 11:49 UTC")),
-            "proto 0.0.0 (56fe34a+dirty, built 2026-12-10 11:49 UTC)"
+            "denim 0.0.0 (56fe34a+dirty, built 2026-12-10 11:49 UTC)"
         );
         assert_eq!(
             format_version("0.0.0", "56fe34a", Some("2026-12-10 11:49 UTC")),
-            "proto 0.0.0 (56fe34a, built 2026-12-10 11:49 UTC)"
+            "denim 0.0.0 (56fe34a, built 2026-12-10 11:49 UTC)"
         );
         assert_eq!(
             format_version("0.0.0", "56fe34a", None),
-            "proto 0.0.0 (56fe34a)"
+            "denim 0.0.0 (56fe34a)"
         );
         assert_eq!(format_utc_timestamp(0), "1970-01-01 00:00 UTC");
         // 2024-02-29 23:59 UTC (leap day)

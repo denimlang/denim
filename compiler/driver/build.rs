@@ -1,4 +1,4 @@
-//! Build script for `proto-driver`: records the git commit hash and dirty state for `proto version`.
+//! Build script for `denim-driver`: records the git commit hash and dirty state for `denim version`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,10 +24,10 @@ fn main() {
         commit
     };
 
-    println!("cargo:rustc-env=PROTO_GIT_COMMIT={stamp}");
+    println!("cargo:rustc-env=DENIM_GIT_COMMIT={stamp}");
     let std_dir = root.join("std");
     let std_abs = fs::canonicalize(&std_dir).unwrap_or(std_dir);
-    println!("cargo:rustc-env=PROTO_STD_DIR={}", std_abs.display());
+    println!("cargo:rustc-env=DENIM_STD_DIR={}", std_abs.display());
 }
 
 fn watch_if_exists(path: &Path) {
@@ -62,7 +62,10 @@ fn is_watched_source(path: &Path) -> bool {
     if path.file_name().and_then(|n| n.to_str()) == Some("Cargo.toml") {
         return true;
     }
-    matches!(path.extension().and_then(|e| e.to_str()), Some("rs" | "pk"))
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("rs" | "den")
+    )
 }
 
 fn git_short_commit(root: &Path) -> String {

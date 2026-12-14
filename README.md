@@ -1,6 +1,6 @@
-# proto-lang
+# Denim
 
-*Working name: proto-lang. Assumes basic programming experience.*
+*Assumes basic programming experience.*
 
 ## The problem it solves
 
@@ -112,7 +112,7 @@ Read [principles.md](https://github.com/Lauel09/proto-notes/blob/main/principles
 
 ```sh
 cargo build --release
-./target/release/proto run hello.pk
+./target/release/denim run hello.den
 ```
 
 Status: early. Milestones M1–M3 are done (syntax, types, enums, the memory model, the first prover); see [plan.md](https://github.com/Lauel09/proto-notes/blob/main/plan.md).

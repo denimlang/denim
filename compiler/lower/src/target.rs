@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use proto_mir::{
+use denim_mir::{
     AssertOrigin, BinaryOp, BlockId, CheckFact, EnumId, MirEnum, MirFn, MirLocalId, MirModule,
     MirStmt, MirType, Operand, Place, PlaceBase, Rvalue, StdIntrinsic, Terminator, UnaryOp,
 };

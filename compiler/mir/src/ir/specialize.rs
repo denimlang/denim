@@ -1,6 +1,6 @@
 //! Specialization of `[T: Int]` generic MIR templates across trapping integer types.
 
-use proto_sema::{ConceptBound, IntKind, Span, TypeParamId};
+use denim_sema::{ConceptBound, IntKind, Span, TypeParamId};
 
 use super::{
     CheckFact, CheckKind, MirFn, MirPrintPart, MirStmt, MirType, Operand, Place, Projection,

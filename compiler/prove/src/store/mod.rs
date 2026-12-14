@@ -1,6 +1,6 @@
 //! Per-user, size-capped proof store caching verified linear certificates.
 //!
-//! Cached certificates skip prover search only: `proto-certify` still independently re-checks
+//! Cached certificates skip prover search only: `denim-certify` still independently re-checks
 //! every cached certificate before any `MirStmt::Check` is marked `certified = true`.
 
 pub mod codec;
@@ -14,16 +14,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use proto_certify::linear::LinearFnCert;
+use denim_certify::linear::LinearFnCert;
 
 /// Prover version tag included in every proof-store key.
 pub const PROVER_VERSION: &str = "l1-v2";
 /// Default maximum disk size of the per-user proof store (64 MiB).
 pub const DEFAULT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Environment variable overriding the proof store directory (`none` / `off` disables disk I/O).
-pub const PROOF_STORE_DIR_ENV: &str = "PROTO_PROOF_STORE_DIR";
+pub const PROOF_STORE_DIR_ENV: &str = "DENIM_PROOF_STORE_DIR";
 /// Environment variable overriding the proof store byte cap.
-pub const PROOF_STORE_MAX_BYTES_ENV: &str = "PROTO_PROOF_STORE_MAX_BYTES";
+pub const PROOF_STORE_MAX_BYTES_ENV: &str = "DENIM_PROOF_STORE_MAX_BYTES";
 
 static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -46,8 +46,8 @@ pub struct ProofStore {
 }
 
 impl ProofStore {
-    /// Opens the default per-user proof store, respecting `PROTO_PROOF_STORE_DIR` and
-    /// `PROTO_PROOF_STORE_MAX_BYTES`. Never fails a user build: falls back to disabled on I/O errors.
+    /// Opens the default per-user proof store, respecting `DENIM_PROOF_STORE_DIR` and
+    /// `DENIM_PROOF_STORE_MAX_BYTES`. Never fails a user build: falls back to disabled on I/O errors.
     #[must_use]
     pub fn open_default() -> Self {
         let max_bytes = env::var(PROOF_STORE_MAX_BYTES_ENV)
@@ -226,22 +226,22 @@ fn resolve_store_dir() -> Option<PathBuf> {
     {
         return Some(primary);
     }
-    let fallback = env::temp_dir().join("proto-cache").join("proofs");
+    let fallback = env::temp_dir().join("denim-cache").join("proofs");
     fs::create_dir_all(&fallback).ok().map(|()| fallback)
 }
 
 fn default_platform_store_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         let home = env::var_os("HOME")?;
-        return Some(PathBuf::from(home).join("Library/Caches/proto/proofs"));
+        return Some(PathBuf::from(home).join("Library/Caches/denim/proofs"));
     }
     if let Ok(xdg) = env::var("XDG_CACHE_HOME")
         && !xdg.is_empty()
     {
-        return Some(PathBuf::from(xdg).join("proto/proofs"));
+        return Some(PathBuf::from(xdg).join("denim/proofs"));
     }
     let home = env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(".cache/proto/proofs"))
+    Some(PathBuf::from(home).join(".cache/denim/proofs"))
 }
 
 fn default_prover_version() -> String {

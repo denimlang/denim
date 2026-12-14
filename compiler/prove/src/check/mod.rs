@@ -4,8 +4,8 @@ mod assume;
 
 pub use assume::assume_check_fact;
 
-use proto_mir::{BinaryOp, CheckFact, MirConstInit, Operand};
-use proto_sema::IntKind;
+use denim_mir::{BinaryOp, CheckFact, MirConstInit, Operand};
+use denim_sema::IntKind;
 
 use crate::domain::{AbsState, CoreState, ExprDef, FnEnv, Interval, PlaceKey, Sym};
 use crate::{OperandFact, UnprovedEvidence};
@@ -243,7 +243,7 @@ pub fn check_fact(state: &AbsState, fact: &CheckFact, env: &FnEnv<'_>) -> bool {
                     .is_some_and(|c| matches!(c.init, MirConstInit::Bool(true)));
             }
             Operand::Copy(p) | Operand::Move(p) if p.projections.is_empty() => {
-                if let proto_mir::PlaceBase::Local(lid) = p.base
+                if let denim_mir::PlaceBase::Local(lid) = p.base
                     && let Some(bf) = bools.get(&lid)
                 {
                     return match &bf.if_false {
@@ -596,12 +596,12 @@ fn check_add_const_no_overflow(
     false
 }
 
-fn is_const_int_operand(op: &Operand, module: &proto_mir::MirModule) -> bool {
+fn is_const_int_operand(op: &Operand, module: &denim_mir::MirModule) -> bool {
     match op {
         Operand::ConstInt(..) => true,
         Operand::ConstRef(cid) => matches!(
             module.consts.get(cid.0).map(|c| &c.init),
-            Some(proto_mir::MirConstInit::Int(..))
+            Some(denim_mir::MirConstInit::Int(..))
         ),
         _ => false,
     }

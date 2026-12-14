@@ -4,7 +4,7 @@ use super::{M1_SUM_PROGRAM, build_and_run_c, compile_to_c};
 
 #[test]
 fn end_to_end_m1_sum_program_outputs_sum_is_45() {
-    let c = compile_to_c("sum.pk", M1_SUM_PROGRAM);
+    let c = compile_to_c("sum.den", M1_SUM_PROGRAM);
     let Some(out) = build_and_run_c("sum", &c) else {
         return;
     };
@@ -94,7 +94,7 @@ fn main() {
     print(\"hold={r.get()} mid={mid} n={n} w={w} inc={inc_sum} hash={h} ok={ok} 100%\")
 }
 ";
-    let c = compile_to_c("features.pk", src);
+    let c = compile_to_c("features.den", src);
     let Some(out) = build_and_run_c("features", &c) else {
         return;
     };
@@ -139,7 +139,7 @@ fn main() {
     print(\"a={a} b={b} c={c} d={d} e={e}\")
 }
 ";
-    let c = compile_to_c("shl_ok.pk", src);
+    let c = compile_to_c("shl_ok.den", src);
     let Some(out) = build_and_run_c("shl-ok", &c) else {
         return;
     };
@@ -176,7 +176,7 @@ fn main() {
     print(\"a={a} b={b} c={c}\")
 }
 ";
-    let c = compile_to_c("no_collision.pk", src);
+    let c = compile_to_c("no_collision.den", src);
     let Some(out) = build_and_run_c("no-collision", &c) else {
         return;
     };
@@ -222,9 +222,9 @@ fn main() {
     print(\"res={res}\")
 }
 ";
-    let c = compile_to_c("unused_fn.pk", src);
+    let c = compile_to_c("unused_fn.den", src);
     assert!(
-        !c.contains("proto_fn_never_called"),
+        !c.contains("denim_fn_never_called"),
         "unused function should not be emitted:\n{c}"
     );
     assert!(
@@ -232,7 +232,7 @@ fn main() {
         "unused method should not be emitted:\n{c}"
     );
     assert!(
-        !c.contains("proto_c_UNUSED_CONST"),
+        !c.contains("denim_c_UNUSED_CONST"),
         "unused const should not be emitted:\n{c}"
     );
     let Some(out) = build_and_run_c("unused-fn", &c) else {
@@ -287,23 +287,23 @@ fn main() {
     print(\"{r1} {r2} {r3} {r4}\")
 }
 ";
-    let c = compile_to_c("method_names.pk", src);
+    let c = compile_to_c("method_names.den", src);
     assert!(
-        c.contains("proto_fn_1A_1b("),
+        c.contains("denim_fn_1A_1b("),
         "expected length-prefixed A.b:\n{c}"
     );
-    assert!(c.contains("proto_fn_A_b("), "expected plain fn A_b:\n{c}");
+    assert!(c.contains("denim_fn_A_b("), "expected plain fn A_b:\n{c}");
     assert!(
-        c.contains("proto_fn_3A_B_1c("),
+        c.contains("denim_fn_3A_B_1c("),
         "expected length-prefixed A_B.c:\n{c}"
     );
     assert!(
-        c.contains("proto_fn_1A_3B_c("),
+        c.contains("denim_fn_1A_3B_c("),
         "expected length-prefixed A.B_c:\n{c}"
     );
     assert!(
-        !c.contains("proto_m_"),
-        "legacy proto_m_ prefix must be removed:\n{c}"
+        !c.contains("denim_m_"),
+        "legacy denim_m_ prefix must be removed:\n{c}"
     );
 
     let Some(out) = build_and_run_c("method-names-coexist", &c) else {
@@ -343,17 +343,17 @@ fn main() {
     print(\"{lookup(192)} {lookup(193)}\")
 }
 ";
-    let c = compile_to_c("const_table.pk", src);
+    let c = compile_to_c("const_table.den", src);
     assert!(
-        c.contains("static const ") && c.contains("proto_c_TABLE ="),
-        "expected static const proto_c_TABLE:\n{c}"
+        c.contains("static const ") && c.contains("denim_c_TABLE ="),
+        "expected static const denim_c_TABLE:\n{c}"
     );
     assert!(
-        c.contains("proto_c_TABLE.data["),
-        "expected direct read from proto_c_TABLE.data:\n{c}"
+        c.contains("denim_c_TABLE.data["),
+        "expected direct read from denim_c_TABLE.data:\n{c}"
     );
     assert!(
-        !c.contains("= proto_c_TABLE;"),
+        !c.contains("= denim_c_TABLE;"),
         "const table must not be copied onto the stack:\n{c}"
     );
     let Some(out) = build_and_run_c("const-table-static", &c) else {

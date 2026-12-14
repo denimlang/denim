@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use proto_mir::{
+use denim_mir::{
     BlockId, CheckFact, CheckKind, MirFn, MirLocalId, MirPrintPart, MirStmt, Operand, Place,
     PlaceBase, Rvalue, Terminator,
 };
@@ -205,9 +205,9 @@ fn collect_stmt_liveness(
                 let is_side_effect_fmt = matches!(
                     rvalue.as_ref(),
                     Rvalue::Format {
-                        kind: proto_mir::FormatKind::BuilderWrite { .. }
-                            | proto_mir::FormatKind::StreamWrite { .. }
-                            | proto_mir::FormatKind::FmtWriter { .. },
+                        kind: denim_mir::FormatKind::BuilderWrite { .. }
+                            | denim_mir::FormatKind::StreamWrite { .. }
+                            | denim_mir::FormatKind::FmtWriter { .. },
                         ..
                     }
                 );

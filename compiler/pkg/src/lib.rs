@@ -2,7 +2,7 @@
 //!
 //! A package folder contains:
 //! - `package.toml` at the package root (required) and optional `package.lock`.
-//! - `src/` holding all `.pk` source files for the package (no `.pk` files at the root and
+//! - `src/` holding all `.den` source files for the package (no `.den` files at the root and
 //!   no nested subdirectories inside `src/`).
 //! - `out/` for generated artifacts (`out/<pkg>` binaries, `out/.cache/` run cache, and
 //!   `out/.gitignore` created on build).

@@ -1,5 +1,5 @@
-use proto_mir::{CheckFact, MirModule, MirType, Operand};
-use proto_sema::{BinaryOp, IntKind};
+use denim_mir::{CheckFact, MirModule, MirType, Operand};
+use denim_sema::{BinaryOp, IntKind};
 
 use super::facts::{Affine, FactBank, Ineq, int_kind_bounds_ineqs};
 use super::recipe::{NeProof, Recipe, check_dead, check_ne_proof, check_recipe};
@@ -54,8 +54,8 @@ pub fn operand_affine(bank: &FactBank, op: &Operand, mir: &MirModule) -> Option<
         Operand::ConstInt(v, _) => Some(Affine::constant(*v)),
         Operand::ConstBool(b) => Some(Affine::constant(i128::from(*b))),
         Operand::ConstRef(cid) => match &mir.consts.get(cid.0)?.init {
-            proto_mir::MirConstInit::Int(v, _) => Some(Affine::constant(*v)),
-            proto_mir::MirConstInit::Bool(b) => Some(Affine::constant(i128::from(*b))),
+            denim_mir::MirConstInit::Int(v, _) => Some(Affine::constant(*v)),
+            denim_mir::MirConstInit::Bool(b) => Some(Affine::constant(i128::from(*b))),
             _ => None,
         },
         Operand::Copy(place) | Operand::Move(place) => {
@@ -75,7 +75,7 @@ pub fn operand_const_int(op: &Operand, mir: &MirModule) -> Option<i128> {
     match op {
         Operand::ConstInt(v, _) => Some(*v),
         Operand::ConstRef(cid) => match &mir.consts.get(cid.0)?.init {
-            proto_mir::MirConstInit::Int(v, _) => Some(*v),
+            denim_mir::MirConstInit::Int(v, _) => Some(*v),
             _ => None,
         },
         _ => None,

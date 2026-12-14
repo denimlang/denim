@@ -4,11 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use proto_mir::{
+use denim_mir::{
     AssertOrigin, BasicBlock, BlockId, CheckFact, CheckKind, MirField, MirFn, MirLocal, MirLocalId,
     MirModule, MirStmt, MirStruct, MirType, Operand, PayloadKind, Place, Rvalue, Span, Terminator,
 };
-use proto_sema::{BinaryOp, FnId, IntKind, ParamMode, StructId};
+use denim_sema::{BinaryOp, FnId, IntKind, ParamMode, StructId};
 
 use super::facts::{FactBank, Ineq, LinExpr, StateFact, StateIneq};
 use super::goals::{CheckCert, verify_check_cert};
@@ -24,7 +24,7 @@ use super::verify::{
 
 fn empty_mir() -> MirModule {
     MirModule {
-        file_name: "test.pk".to_string(),
+        file_name: "test.den".to_string(),
         source: String::new(),
         source_files: Vec::new(),
         structs: Vec::new(),
@@ -98,7 +98,7 @@ fn mk_fn(
         has_declared_return_rule: false,
         return_elem_rule: None,
         is_std: false,
-        int_width: proto_sema::IntWidth::Portable32Or64,
+        int_width: denim_sema::IntWidth::Portable32Or64,
         is_test: false,
         locals,
         blocks,
@@ -455,7 +455,7 @@ fn hand_check_1_loop_over_list() {
                         int_place(2),
                         Rvalue::Len {
                             place: Place::local(MirLocalId(0), xs_ty.clone()),
-                            container: proto_mir::LenContainer::View,
+                            container: denim_mir::LenContainer::View,
                         },
                     ),
                 ],
@@ -490,7 +490,7 @@ fn hand_check_1_loop_over_list() {
                         int_place(5),
                         Rvalue::Len {
                             place: Place::local(MirLocalId(0), xs_ty),
-                            container: proto_mir::LenContainer::View,
+                            container: denim_mir::LenContainer::View,
                         },
                     ),
                     check_stmt(
@@ -744,7 +744,7 @@ fn hand_check_2_merged_bool_guarded_state() {
                         int_place(5),
                         Rvalue::Len {
                             place: Place::local(MirLocalId(0), xs_ty.clone()),
-                            container: proto_mir::LenContainer::View,
+                            container: denim_mir::LenContainer::View,
                         },
                     ),
                     assign(
@@ -786,7 +786,7 @@ fn hand_check_2_merged_bool_guarded_state() {
                         int_place(5),
                         Rvalue::Len {
                             place: Place::local(MirLocalId(0), xs_ty),
-                            container: proto_mir::LenContainer::View,
+                            container: denim_mir::LenContainer::View,
                         },
                     ),
                     check_stmt(
@@ -962,7 +962,7 @@ fn hand_check_3_binary_search_midpoint_with_round() {
                         int_place(2),
                         Rvalue::Len {
                             place: Place::local(MirLocalId(0), xs_ty.clone()),
-                            container: proto_mir::LenContainer::View,
+                            container: denim_mir::LenContainer::View,
                         },
                     ),
                 ],
@@ -1024,7 +1024,7 @@ fn hand_check_3_binary_search_midpoint_with_round() {
                         int_place(7),
                         Rvalue::Len {
                             place: Place::local(MirLocalId(0), xs_ty),
-                            container: proto_mir::LenContainer::View,
+                            container: denim_mir::LenContainer::View,
                         },
                     ),
                     check_stmt(
@@ -1260,8 +1260,8 @@ fn hand_check_4_option_summary_and_write_effect() {
     let opt_int = MirType::Option(Box::new(MirType::Int(IntKind::Int)));
 
     let self_f1 = Place {
-        base: proto_mir::PlaceBase::Deref(MirLocalId(0)),
-        projections: vec![proto_mir::Projection::Field {
+        base: denim_mir::PlaceBase::Deref(MirLocalId(0)),
+        projections: vec![denim_mir::Projection::Field {
             struct_id: StructId(0),
             field_idx: 1,
             field_ty: MirType::Int(IntKind::Int),
@@ -1269,8 +1269,8 @@ fn hand_check_4_option_summary_and_write_effect() {
         ty: MirType::Int(IntKind::Int),
     };
     let self_f0 = Place {
-        base: proto_mir::PlaceBase::Deref(MirLocalId(0)),
-        projections: vec![proto_mir::Projection::Field {
+        base: denim_mir::PlaceBase::Deref(MirLocalId(0)),
+        projections: vec![denim_mir::Projection::Field {
             struct_id: StructId(0),
             field_idx: 0,
             field_ty: MirType::Int(IntKind::Int),
@@ -1320,7 +1320,7 @@ fn hand_check_4_option_summary_and_write_effect() {
                         int_place(4),
                         Rvalue::Len {
                             place: deref_toks.clone(),
-                            container: proto_mir::LenContainer::View,
+                            container: denim_mir::LenContainer::View,
                         },
                     ),
                     assign(
@@ -1464,7 +1464,7 @@ fn hand_check_4_option_summary_and_write_effect() {
                         int_place(6),
                         Rvalue::Len {
                             place: deref_toks,
-                            container: proto_mir::LenContainer::View,
+                            container: denim_mir::LenContainer::View,
                         },
                     ),
                     check_stmt(
@@ -2645,8 +2645,8 @@ fn scalar_mut_summary_promises_nothing_leaves_caller_with_no_fact() {
 
 #[test]
 fn const_elem_rule_checked_by_certify() {
-    use proto_mir::{MirConst, MirConstInit, MirElemRule, MirRuleBound, MirRuleCmpOp};
-    use proto_sema::ConstId;
+    use denim_mir::{MirConst, MirConstInit, MirElemRule, MirRuleBound, MirRuleCmpOp};
+    use denim_sema::ConstId;
 
     let int_ty = MirType::Int(IntKind::U8);
     let arr_ty = MirType::Array {
@@ -2772,7 +2772,7 @@ fn const_elem_rule_checked_by_certify() {
 
 #[test]
 fn pin_64_width_axioms_and_cross_width_call_guard() {
-    use proto_sema::IntWidth;
+    use denim_sema::IntWidth;
 
     let mir = empty_mir();
     let shift63 = CheckFact::ShiftInRange {

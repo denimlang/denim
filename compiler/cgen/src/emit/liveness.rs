@@ -2,11 +2,11 @@
 
 use std::collections::HashSet;
 
-use proto_mir::{
+use denim_mir::{
     CheckFact, IndexContainer, LenContainer, MirFn, MirLocalId, MirModule, MirPrintPart, MirStmt,
     Operand, Place, PlaceBase, Projection, Rvalue, Terminator,
 };
-use proto_sema::FnId;
+use denim_sema::FnId;
 
 pub(super) fn rvalue_has_side_effect(rv: &Rvalue) -> bool {
     match rv {
@@ -23,9 +23,9 @@ pub(super) fn rvalue_has_side_effect(rv: &Rvalue) -> bool {
         | Rvalue::LockReplace { .. }
         | Rvalue::Format {
             kind:
-                proto_mir::FormatKind::StreamWrite { .. }
-                | proto_mir::FormatKind::BuilderWrite { .. }
-                | proto_mir::FormatKind::FmtWriter { .. },
+                denim_mir::FormatKind::StreamWrite { .. }
+                | denim_mir::FormatKind::BuilderWrite { .. }
+                | denim_mir::FormatKind::FmtWriter { .. },
             ..
         } => true,
         Rvalue::StdIntrinsic { kind, .. } => !kind.is_pure_int_op(),
@@ -502,7 +502,7 @@ fn visit_check_fact(fact: &CheckFact, set: &mut HashSet<MirLocalId>) {
     if matches!(
         fact,
         CheckFact::Assert {
-            origin: proto_mir::AssertOrigin::EntryAssume,
+            origin: denim_mir::AssertOrigin::EntryAssume,
             ..
         }
     ) {

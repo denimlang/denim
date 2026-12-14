@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
-use proto_syntax::ast::BinaryOp;
-use proto_syntax::span::Span;
+use denim_syntax::ast::BinaryOp;
+use denim_syntax::span::Span;
 
 use crate::diagnostic::SemaError;
 use crate::hir::{

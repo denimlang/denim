@@ -1,5 +1,5 @@
 [package]
-name = "proto-check"
+name = "denim-check"
 description = "The checker kernel: ownership, loans, isolation, capabilities"
 version.workspace = true
 edition.workspace = true
@@ -7,14 +7,14 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-proto-mir.workspace = true
-proto-syntax.workspace = true
+denim-mir.workspace = true
+denim-syntax.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-proto-sema.workspace = true
-proto-prove.workspace = true
-proto-certify.workspace = true
+denim-sema.workspace = true
+denim-prove.workspace = true
+denim-certify.workspace = true
 
 [lints]
 workspace = true

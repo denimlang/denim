@@ -33,10 +33,10 @@ impl Span {
     }
 }
 
-/// Message kinds rendered by proto-lang's unified diagnostic frame.
+/// Message kinds rendered by Denim's unified diagnostic frame.
 ///
 /// Warnings do not exist: compiler diagnostics are either [`Error`](Self::Error) (stops the
-/// build) or [`Hint`](Self::Hint) (an optional invitation). `proto report` reuses the exact
+/// build) or [`Hint`](Self::Hint) (an optional invitation). `denim report` reuses the exact
 /// same frame with [`Check`](Self::Check).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DiagnosticKind {
@@ -69,7 +69,7 @@ pub enum FixTarget {
     File { path: String, line: usize },
 }
 
-/// A single-line code fix rendered under `fix │`, optionally auto-applied by `proto fix`.
+/// A single-line code fix rendered under `fix │`, optionally auto-applied by `denim fix`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fix {
     pub target: FixTarget,
@@ -305,7 +305,7 @@ impl SyntaxError {
         self
     }
 
-    /// Attaches a machine-applicable safe fix (`proto fix`) when this is the sole behaviour-preserving fix.
+    /// Attaches a machine-applicable safe fix (`denim fix`) when this is the sole behaviour-preserving fix.
     #[must_use]
     pub fn with_safe_fix(
         mut self,

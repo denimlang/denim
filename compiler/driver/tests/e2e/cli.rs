@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[test]
-fn proto_check_build_and_report_commands() {
+fn denim_check_build_and_report_commands() {
     if !clang_available() {
-        eprintln!("skipping `proto build` test: clang not found");
+        eprintln!("skipping `denim build` test: clang not found");
         return;
     }
 
     let dir = temp_dir("driver-cli");
-    let src_path = dir.join("sample.pk");
+    let src_path = dir.join("sample.den");
     let bin_path = dir.join("sample_bin");
     let src = "\
 fn get_unchecked(a: []int, idx: int) -> int {
@@ -35,42 +35,42 @@ fn main() {
     print(\"{get_unchecked(arr, 1)} {sum_safe(arr)}\")
 }
 ";
-    fs::write(&src_path, src).expect("write sample.pk");
+    fs::write(&src_path, src).expect("write sample.den");
 
-    // 1. `proto check` prints one quiet line with check counts.
-    let check_out = crate::common::proto_cmd()
+    // 1. `denim check` prints one quiet line with check counts.
+    let check_out = crate::common::denim_cmd()
         .arg("check")
         .arg(&src_path)
         .output()
-        .expect("invoke proto check");
+        .expect("invoke denim check");
     assert!(
         check_out.status.success(),
-        "proto check failed: {}",
+        "denim check failed: {}",
         String::from_utf8_lossy(&check_out.stderr)
     );
     let check_stdout = String::from_utf8_lossy(&check_out.stdout);
     assert_eq!(
         check_stdout,
-        "checked sample.pk: 3 checks, 2 proved, 1 runs at runtime\n"
+        "checked sample.den: 3 checks, 2 proved, 1 runs at runtime\n"
     );
 
-    // 2. `proto build` produces a working executable and ends with the quiet summary line.
-    let build_out = crate::common::proto_cmd()
+    // 2. `denim build` produces a working executable and ends with the quiet summary line.
+    let build_out = crate::common::denim_cmd()
         .arg("build")
         .arg(&src_path)
         .arg("-o")
         .arg(&bin_path)
         .output()
-        .expect("invoke proto build");
+        .expect("invoke denim build");
     assert!(
         build_out.status.success(),
-        "proto build failed: {}",
+        "denim build failed: {}",
         String::from_utf8_lossy(&build_out.stderr)
     );
     let build_stdout = String::from_utf8_lossy(&build_out.stdout);
     assert_eq!(
         build_stdout,
-        "built sample.pk: 3 checks, 2 proved, 1 runs at runtime\n"
+        "built sample.den: 3 checks, 2 proved, 1 runs at runtime\n"
     );
     assert_eq!(build_stdout.lines().count(), 1);
 
@@ -78,38 +78,38 @@ fn main() {
     assert!(exec_out.status.success());
     assert_eq!(String::from_utf8_lossy(&exec_out.stdout), "20 2\n");
 
-    // 3. `proto report` lists unproved checks in the diagnostic frame layout.
-    let report_out = crate::common::proto_cmd()
+    // 3. `denim report` lists unproved checks in the diagnostic frame layout.
+    let report_out = crate::common::denim_cmd()
         .arg("report")
         .arg(&src_path)
         .output()
-        .expect("invoke proto report");
+        .expect("invoke denim report");
     assert!(
         report_out.status.success(),
-        "proto report failed: {}",
+        "denim report failed: {}",
         String::from_utf8_lossy(&report_out.stderr)
     );
     let report_stdout = String::from_utf8_lossy(&report_out.stdout);
     assert!(
-        report_stdout
-            .contains("sample.pk:3:12  in get_unchecked: index could be negative, or past the end")
-            && report_stdout.contains("      missing  idx >= 0, and idx < a.len")
-            && report_stdout.contains("sample.pk: 3 checks, 2 proved, 1 runs at runtime"),
-        "unexpected proto report output:\n{report_stdout}"
+        report_stdout.contains(
+            "sample.den:3:12  in get_unchecked: index could be negative, or past the end"
+        ) && report_stdout.contains("      missing  idx >= 0, and idx < a.len")
+            && report_stdout.contains("sample.den: 3 checks, 2 proved, 1 runs at runtime"),
+        "unexpected denim report output:\n{report_stdout}"
     );
     // The loop-guarded `a[i]` on line 8 must be proved, so it must NOT appear in unproved report.
     assert!(
-        !report_stdout.contains("sample.pk:8"),
+        !report_stdout.contains("sample.den:8"),
         "proved check on line 8 should not appear in report:\n{report_stdout}"
     );
 }
 
 #[test]
 fn m5a_help_lists_only_built_commands_and_unknown_rejects_unbuilt() {
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .arg("--help")
         .output()
-        .expect("proto --help");
+        .expect("denim --help");
     assert!(out.status.success(), "expected --help to succeed");
     let help = String::from_utf8_lossy(&out.stdout);
     for cmd in [
@@ -125,7 +125,7 @@ fn m5a_help_lists_only_built_commands_and_unknown_rejects_unbuilt() {
         "expected task-grouped overview in --help:\n{help}"
     );
     assert!(
-        help.contains("proto update") && help.contains("proto version"),
+        help.contains("denim update") && help.contains("denim version"),
         "expected update/version in --help:\n{help}"
     );
     for unbuilt in ["  add ", "--sim", "--emit-c"] {
@@ -136,7 +136,7 @@ fn m5a_help_lists_only_built_commands_and_unknown_rejects_unbuilt() {
     }
 
     for removed in ["add", "remove"] {
-        let bad = crate::common::proto_cmd()
+        let bad = crate::common::denim_cmd()
             .arg(removed)
             .output()
             .expect("run removed command");
@@ -152,16 +152,16 @@ fn m5a_help_lists_only_built_commands_and_unknown_rejects_unbuilt() {
 #[test]
 fn m5a_build_emit_c_writes_c_file_and_builds_runnable_binary() {
     let dir = temp_dir("emit-c");
-    let src = dir.join("hello.pk");
+    let src = dir.join("hello.den");
     let c_out = dir.join("hello.c");
     let bin_out = dir.join("hello");
     fs::write(
         &src,
         "fn add(a: int, b: int) -> int {\n    return a + b\n}\nfn main() {\n    print(\"{add(20, 22)}\")\n}\n",
     )
-    .expect("write hello.pk");
+    .expect("write hello.den");
 
-    let build = crate::common::proto_cmd()
+    let build = crate::common::denim_cmd()
         .args([
             "build",
             src.to_str().unwrap(),
@@ -171,7 +171,7 @@ fn m5a_build_emit_c_writes_c_file_and_builds_runnable_binary() {
             bin_out.to_str().unwrap(),
         ])
         .output()
-        .expect("proto build --emit-c");
+        .expect("denim build --emit-c");
     assert!(
         build.status.success(),
         "build failed:\n{}",
@@ -184,7 +184,7 @@ fn m5a_build_emit_c_writes_c_file_and_builds_runnable_binary() {
     );
     let c_text = fs::read_to_string(&c_out).expect("read emitted C");
     assert!(
-        c_text.contains("proto_fn_add") && c_text.contains("int main("),
+        c_text.contains("denim_fn_add") && c_text.contains("int main("),
         "unexpected emitted C contents:\n{c_text}"
     );
 
@@ -192,10 +192,10 @@ fn m5a_build_emit_c_writes_c_file_and_builds_runnable_binary() {
     assert!(run.status.success(), "built binary failed");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
 
-    let missing_arg = crate::common::proto_cmd()
+    let missing_arg = crate::common::denim_cmd()
         .args(["build", src.to_str().unwrap(), "--emit-c"])
         .output()
-        .expect("proto build --emit-c missing arg");
+        .expect("denim build --emit-c missing arg");
     assert_eq!(missing_arg.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&missing_arg.stderr)
@@ -204,9 +204,9 @@ fn m5a_build_emit_c_writes_c_file_and_builds_runnable_binary() {
 }
 
 #[test]
-fn b1_proto_build_carries_debug_info_and_has_one_build_mode() {
+fn b1_denim_build_carries_debug_info_and_has_one_build_mode() {
     let dir = temp_dir("b1-debug-info");
-    let src = dir.join("app.pk");
+    let src = dir.join("app.den");
     let bin = dir.join("app");
     fs::write(
         &src,
@@ -228,15 +228,15 @@ test "compute sum" {
 }
 "#,
     )
-    .expect("write app.pk");
+    .expect("write app.den");
 
-    let build = crate::common::proto_cmd()
+    let build = crate::common::denim_cmd()
         .args(["build", src.to_str().unwrap(), "-o", bin.to_str().unwrap()])
         .output()
-        .expect("proto build");
+        .expect("denim build");
     assert!(
         build.status.success(),
-        "proto build failed:\n{}",
+        "denim build failed:\n{}",
         String::from_utf8_lossy(&build.stderr)
     );
 
@@ -257,7 +257,7 @@ test "compute sum" {
         let text = String::from_utf8_lossy(&dump.stdout);
         assert!(
             text.contains("DW_TAG_compile_unit")
-                && text.contains("proto_fn_main")
+                && text.contains("denim_fn_main")
                 && text.contains("DW_AT_APPLE_optimized\t(true)"),
             "unexpected dwarfdump output:\n{text}"
         );
@@ -271,26 +271,26 @@ test "compute sum" {
         );
     }
 
-    let test_out = crate::common::proto_cmd()
+    let test_out = crate::common::denim_cmd()
         .args(["test", src.to_str().unwrap()])
         .output()
-        .expect("proto test");
-    assert!(test_out.status.success(), "proto test failed");
+        .expect("denim test");
+    assert!(test_out.status.success(), "denim test failed");
 
     for flag in ["--release", "--debug"] {
-        let rejected = crate::common::proto_cmd()
+        let rejected = crate::common::denim_cmd()
             .args(["build", flag, src.to_str().unwrap()])
             .output()
-            .expect("proto build unknown flag");
+            .expect("denim build unknown flag");
         assert!(!rejected.status.success(), "expected `{flag}` rejected");
     }
 }
 
 #[test]
-fn f3_proto_run_accepts_program_args_after_double_dash_and_rejects_without() {
+fn f3_denim_run_accepts_program_args_after_double_dash_and_rejects_without() {
     let dir = temp_dir("f3");
 
-    let echo_src = dir.join("echo_args.pk");
+    let echo_src = dir.join("echo_args.den");
     fs::write(
         &echo_src,
         "\
@@ -305,13 +305,13 @@ fn main() {
 }
 ",
     )
-    .expect("write echo_args.pk");
+    .expect("write echo_args.den");
 
     // Without `--`, extra arguments are rejected with exit code 2.
-    let bad = crate::common::proto_cmd()
+    let bad = crate::common::denim_cmd()
         .args(["run", echo_src.to_str().unwrap(), "a", "b"])
         .output()
-        .expect("proto run without --");
+        .expect("denim run without --");
     assert_eq!(bad.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&bad.stderr).contains("unexpected argument `a`"),
@@ -320,28 +320,28 @@ fn main() {
     );
 
     // With `--`, arguments are forwarded to the compiled program.
-    let ok = crate::common::proto_cmd()
+    let ok = crate::common::denim_cmd()
         .args(["run", echo_src.to_str().unwrap(), "--", "a", "b"])
         .output()
-        .expect("proto run with --");
+        .expect("denim run with --");
     assert!(
         ok.status.success(),
-        "proto run -- failed:\n{}",
+        "denim run -- failed:\n{}",
         String::from_utf8_lossy(&ok.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&ok.stdout), "3\na\nb\n");
 
-    // Works directly on the M5b exit test too: `proto run m5b_contracts.pk -- a b` traps on Range.
+    // Works directly on the M5b exit test too: `denim run m5b_contracts.den -- a b` traps on Range.
     let exit_pk = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
         .parent()
         .unwrap()
-        .join("tests/run/m5b_contracts.pk");
-    let trap = crate::common::proto_cmd()
+        .join("tests/run/m5b_contracts.den");
+    let trap = crate::common::denim_cmd()
         .args(["run", exit_pk.to_str().unwrap(), "--", "a", "b"])
         .output()
-        .expect("proto run m5b_contracts.pk -- a b");
+        .expect("denim run m5b_contracts.den -- a b");
     assert!(!trap.status.success());
     let trap_err = String::from_utf8_lossy(&trap.stderr);
     assert!(
@@ -354,7 +354,7 @@ fn main() {
 fn g3_run_extra_args_hint_and_subcommand_help_flags() {
     let dir = temp_dir("g3-cli");
 
-    let app_src = dir.join("echo.pk");
+    let app_src = dir.join("echo.den");
     fs::write(
         &app_src,
         "\
@@ -368,79 +368,79 @@ fn main() {
 }
 ",
     )
-    .expect("write echo.pk");
+    .expect("write echo.den");
 
-    // 1. `proto run file.pk a b` suggests putting program args after `--`.
-    let bad = crate::common::proto_cmd()
+    // 1. `denim run file.den a b` suggests putting program args after `--`.
+    let bad = crate::common::denim_cmd()
         .args(["run", app_src.to_str().unwrap(), "a", "b"])
         .output()
-        .expect("proto run extra args");
+        .expect("denim run extra args");
     assert_eq!(bad.status.code(), Some(2));
     let bad_err = String::from_utf8_lossy(&bad.stderr);
     assert!(
-        bad_err.contains("proto run: unexpected argument `a`")
+        bad_err.contains("denim run: unexpected argument `a`")
             && bad_err.contains("hint: put program arguments after `--`"),
         "expected `--` hint on extra args, got:\n{bad_err}"
     );
 
-    // 2. `proto run file.pk -- --help` still forwards `--help` to the program.
-    let fwd = crate::common::proto_cmd()
+    // 2. `denim run file.den -- --help` still forwards `--help` to the program.
+    let fwd = crate::common::denim_cmd()
         .args(["run", app_src.to_str().unwrap(), "--", "--help"])
         .output()
-        .expect("proto run forwarding --help");
+        .expect("denim run forwarding --help");
     assert!(
         fwd.status.success(),
-        "proto run -- --help failed:\n{}",
+        "denim run -- --help failed:\n{}",
         String::from_utf8_lossy(&fwd.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&fwd.stdout), "--help\n");
 
-    // 3. Every subcommand supports `--help`, `-h`, and `proto help <cmd>` with identical output.
+    // 3. Every subcommand supports `--help`, `-h`, and `denim help <cmd>` with identical output.
     for cmd in [
         "new", "build", "run", "test", "check", "report", "fmt", "fix", "update", "version",
     ] {
-        let via_help = crate::common::proto_cmd()
+        let via_help = crate::common::denim_cmd()
             .args(["help", cmd])
             .output()
-            .expect("proto help <cmd>");
+            .expect("denim help <cmd>");
         assert!(via_help.status.success());
         let help_stdout = String::from_utf8_lossy(&via_help.stdout).into_owned();
         assert!(
-            help_stdout.contains(&format!("proto {cmd}")),
-            "expected usage for `proto help {cmd}`, got:\n{help_stdout}"
+            help_stdout.contains(&format!("denim {cmd}")),
+            "expected usage for `denim help {cmd}`, got:\n{help_stdout}"
         );
         for flag in ["--help", "-h"] {
             if cmd == "version" {
                 continue;
             }
-            let out = crate::common::proto_cmd()
+            let out = crate::common::denim_cmd()
                 .args([cmd, flag])
                 .output()
-                .expect("proto subcommand help");
+                .expect("denim subcommand help");
             let stdout = String::from_utf8_lossy(&out.stdout);
             let stderr = String::from_utf8_lossy(&out.stderr);
             assert!(
                 out.status.success(),
-                "`proto {cmd} {flag}` failed (code {:?}):\nstdout: {stdout}\nstderr: {stderr}",
+                "`denim {cmd} {flag}` failed (code {:?}):\nstdout: {stdout}\nstderr: {stderr}",
                 out.status.code()
             );
             assert_eq!(
                 stdout, help_stdout,
-                "`proto {cmd} {flag}` must match `proto help {cmd}`"
+                "`denim {cmd} {flag}` must match `denim help {cmd}`"
             );
             assert!(
                 !stderr.contains("unknown flag"),
-                "`proto {cmd} {flag}` unexpectedly complained about unknown flag:\n{stderr}"
+                "`denim {cmd} {flag}` unexpectedly complained about unknown flag:\n{stderr}"
             );
         }
     }
 }
 
 #[test]
-fn proto_fmt_exp15_commas_preserves_layout_and_is_idempotent() {
+fn denim_fmt_exp15_commas_preserves_layout_and_is_idempotent() {
     let dir = temp_dir("driver-fmt");
 
-    let path = dir.join("fmt_demo.pk");
+    let path = dir.join("fmt_demo.den");
     let before = "\
 // Keep header comment
 
@@ -523,36 +523,36 @@ fn main() {
     print(\"{res}\")
 }
 ";
-    fs::write(&path, before).expect("write fmt_demo.pk");
+    fs::write(&path, before).expect("write fmt_demo.den");
 
-    let first = crate::common::proto_cmd()
+    let first = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["fmt", "fmt_demo.pk"])
+        .args(["fmt", "fmt_demo.den"])
         .output()
-        .expect("invoke proto fmt");
+        .expect("invoke denim fmt");
     assert!(
         first.status.success(),
-        "proto fmt failed: {}",
+        "denim fmt failed: {}",
         String::from_utf8_lossy(&first.stderr)
     );
     let after_first = fs::read_to_string(&path).expect("read formatted file");
     assert_eq!(after_first, expected);
 
-    // Idempotency: running `proto fmt` a second time makes zero changes.
-    let second = crate::common::proto_cmd()
+    // Idempotency: running `denim fmt` a second time makes zero changes.
+    let second = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["fmt", "fmt_demo.pk"])
+        .args(["fmt", "fmt_demo.den"])
         .output()
-        .expect("invoke proto fmt twice");
+        .expect("invoke denim fmt twice");
     assert!(second.status.success());
     let after_second = fs::read_to_string(&path).expect("read second formatted file");
     assert_eq!(after_second, after_first);
 }
 
 #[test]
-fn proto_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
+fn denim_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
     if !clang_available() {
-        eprintln!("skipping `proto run` cache test: clang not found");
+        eprintln!("skipping `denim run` cache test: clang not found");
         return;
     }
 
@@ -562,10 +562,10 @@ fn proto_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
     fs::create_dir_all(&cache_dir).expect("create cache dir");
     fs::create_dir_all(&empty_bin_dir).expect("create empty PATH dir");
 
-    let src_path = dir.join("app.pk");
+    let src_path = dir.join("app.den");
     let write_ver = |tag: &str| {
         let src = format!("fn main() {{\n    print(\"{tag}\")\n}}\n");
-        fs::write(&src_path, src).expect("write app.pk");
+        fs::write(&src_path, src).expect("write app.den");
     };
     let count_cached_binaries = || -> (usize, usize) {
         let mut bins = 0usize;
@@ -588,8 +588,8 @@ fn proto_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
 
     // Run 1: builds binary and caches it.
     write_ver("v0");
-    let run1 = crate::common::proto_cmd()
-        .env("PROTO_CACHE_DIR", &cache_dir)
+    let run1 = crate::common::denim_cmd()
+        .env("DENIM_CACHE_DIR", &cache_dir)
         .args(["run"])
         .arg(&src_path)
         .output()
@@ -603,8 +603,8 @@ fn proto_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
     assert_eq!(count_cached_binaries(), (1, 1));
 
     // Run 2 (unchanged): block `clang` via empty PATH to prove the cached binary runs directly.
-    let run2 = crate::common::proto_cmd()
-        .env("PROTO_CACHE_DIR", &cache_dir)
+    let run2 = crate::common::denim_cmd()
+        .env("DENIM_CACHE_DIR", &cache_dir)
         .env("PATH", &empty_bin_dir)
         .args(["run"])
         .arg(&src_path)
@@ -621,8 +621,8 @@ fn proto_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
     // Edit the file three times: each edit rebuilds and replaces the old binary in place.
     for tag in ["v1", "v2", "v3"] {
         write_ver(tag);
-        let out = crate::common::proto_cmd()
-            .env("PROTO_CACHE_DIR", &cache_dir)
+        let out = crate::common::denim_cmd()
+            .env("DENIM_CACHE_DIR", &cache_dir)
             .args(["run"])
             .arg(&src_path)
             .output()
@@ -645,7 +645,7 @@ fn proto_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
 fn cli_short_flag_renders_diff_form_for_check_build_and_run() {
     let dir = temp_dir("driver-short-flag");
 
-    let src_path = dir.join("bad.pk");
+    let src_path = dir.join("bad.den");
     let src = "\
 fn inc(mut x: int) {
     x += 1
@@ -655,38 +655,39 @@ fn main() {
     inc(n)
 }
 ";
-    fs::write(&src_path, src).expect("write bad.pk");
+    fs::write(&src_path, src).expect("write bad.den");
 
     for subcmd in ["check", "build", "run"] {
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .current_dir(&dir)
-            .args([subcmd, "--short", "bad.pk"])
+            .args([subcmd, "--short", "bad.den"])
             .output()
-            .expect("invoke proto with --short");
+            .expect("invoke denim with --short");
         assert!(
             !out.status.success(),
-            "`proto {subcmd} --short` should fail on bad.pk"
+            "`denim {subcmd} --short` should fail on bad.den"
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(
             stderr,
             "\
-bad.pk:6:9: `inc` changes its argument `x`, so mark it `mut` here (parameter declared `mut` on line 1)
+bad.den:6:9: `inc` changes its argument `x`, so mark it `mut` here (parameter declared `mut` on line 1)
   - inc(n)
   + inc(mut n)
 ",
-            "unexpected `proto {subcmd} --short` output"
+            "unexpected `denim {subcmd} --short` output"
         );
     }
 
     // Verify `Env` is removed (rejected cleanly as unknown type / `main` takes no params).
-    let env_only_path = dir.join("env_only.pk");
-    fs::write(&env_only_path, "fn main(env: Env) {\n    _ := env\n}\n").expect("write env_only.pk");
-    let env_out = crate::common::proto_cmd()
+    let env_only_path = dir.join("env_only.den");
+    fs::write(&env_only_path, "fn main(env: Env) {\n    _ := env\n}\n")
+        .expect("write env_only.den");
+    let env_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "env_only.pk"])
+        .args(["check", "env_only.den"])
         .output()
-        .expect("invoke proto check env_only.pk");
+        .expect("invoke denim check env_only.den");
     assert!(!env_out.status.success());
     let env_stderr = String::from_utf8_lossy(&env_out.stderr);
     assert!(
@@ -696,31 +697,31 @@ bad.pk:6:9: `inc` changes its argument `x`, so mark it `mut` here (parameter dec
     );
 }
 
-fn run_proto_with_stdin(dir: &Path, args: &[&str], stdin_text: &str) -> std::process::Output {
+fn run_denim_with_stdin(dir: &Path, args: &[&str], stdin_text: &str) -> std::process::Output {
     use std::io::Write as _;
     use std::process::Stdio;
 
-    let mut child = crate::common::proto_cmd()
+    let mut child = crate::common::denim_cmd()
         .current_dir(dir)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn proto");
+        .expect("spawn denim");
     child
         .stdin
         .take()
         .expect("stdin pipe")
         .write_all(stdin_text.as_bytes())
         .expect("write stdin");
-    child.wait_with_output().expect("wait proto")
+    child.wait_with_output().expect("wait denim")
 }
 
 #[test]
 fn s1_check_json_error_with_fix_and_utf8_byte_cols_snapshot() {
     let dir = temp_dir("s1_json_err_fix");
-    let src_path = dir.join("err_fix.pk");
+    let src_path = dir.join("err_fix.den");
     // Line 2 has a 2-byte UTF-8 char (`é`) before an expression on line 4 to verify UTF-8 byte columns.
     fs::write(
         &src_path,
@@ -733,13 +734,13 @@ fn main() {
 }
 ",
     )
-    .expect("write err_fix.pk");
+    .expect("write err_fix.den");
 
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "--json", "err_fix.pk"])
+        .args(["check", "--json", "err_fix.den"])
         .output()
-        .expect("proto check --json");
+        .expect("denim check --json");
     assert_eq!(out.status.code(), Some(1), "expected error exit code 1");
     assert!(
         out.stderr.is_empty(),
@@ -750,11 +751,11 @@ fn main() {
     insta::assert_snapshot!(json, @r#"
     {
       "version": 1,
-      "file": "err_fix.pk",
+      "file": "err_fix.den",
       "diagnostics": [
         {
           "severity": "error",
-          "file": "err_fix.pk",
+          "file": "err_fix.den",
           "line": 5,
           "col": 5,
           "end_line": 5,
@@ -762,10 +763,10 @@ fn main() {
           "message": "`x` is fixed and cannot be changed",
           "context": null,
           "labels": [
-            {"file": "err_fix.pk", "line": 4, "col": 5, "end_line": 4, "end_col": 6, "text": "declared without `mut` here"}
+            {"file": "err_fix.den", "line": 4, "col": 5, "end_line": 4, "end_col": 6, "text": "declared without `mut` here"}
           ],
           "fixes": [
-            {"file": "err_fix.pk", "line": 4, "text": "    mut x := 1"}
+            {"file": "err_fix.den", "line": 4, "text": "    mut x := 1"}
           ],
           "known": [],
           "missing": null,
@@ -774,15 +775,15 @@ fn main() {
       ],
       "checks": [],
       "outline": [
-        {"file": "err_fix.pk", "name": "main", "kind": "fn", "line": 1, "col": 1, "end_line": 6, "signature": "fn main()"}
+        {"file": "err_fix.den", "name": "main", "kind": "fn", "line": 1, "col": 1, "end_line": 6, "signature": "fn main()"}
       ]
     }
     "#);
 
     // Also verify 1-based UTF-8 byte columns on a line with a multi-byte character before the span.
-    let utf8_out = run_proto_with_stdin(
+    let utf8_out = run_denim_with_stdin(
         &dir,
-        &["check", "--json", "--stdin", "utf8.pk"],
+        &["check", "--json", "--stdin", "utf8.den"],
         "fn main() {\n    _ := \"é\" + 1\n}\n",
     );
     assert_eq!(utf8_out.status.code(), Some(1));
@@ -827,11 +828,11 @@ test \"smoke\" {
 
 const S1_RICH_EXPECTED_JSON: &str = r#"{
   "version": 1,
-  "file": "rich.pk",
+  "file": "rich.den",
   "diagnostics": [
     {
       "severity": "hint",
-      "file": "rich.pk",
+      "file": "rich.den",
       "line": 2,
       "col": 6,
       "end_line": 2,
@@ -846,7 +847,7 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
     },
     {
       "severity": "hint",
-      "file": "rich.pk",
+      "file": "rich.den",
       "line": 3,
       "col": 6,
       "end_line": 3,
@@ -861,7 +862,7 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
     },
     {
       "severity": "hint",
-      "file": "rich.pk",
+      "file": "rich.den",
       "line": 4,
       "col": 8,
       "end_line": 4,
@@ -876,7 +877,7 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
     },
     {
       "severity": "hint",
-      "file": "rich.pk",
+      "file": "rich.den",
       "line": 10,
       "col": 5,
       "end_line": 10,
@@ -892,7 +893,7 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
   ],
   "checks": [
     {
-      "file": "rich.pk",
+      "file": "rich.den",
       "line": 10,
       "col": 5,
       "kind": "assert",
@@ -901,7 +902,7 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
       "missing": null
     },
     {
-      "file": "rich.pk",
+      "file": "rich.den",
       "line": 14,
       "col": 12,
       "kind": "bounds",
@@ -910,7 +911,7 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
       "missing": null
     },
     {
-      "file": "rich.pk",
+      "file": "rich.den",
       "line": 18,
       "col": 10,
       "kind": "assert",
@@ -919,7 +920,7 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
       "missing": null
     },
     {
-      "file": "rich.pk",
+      "file": "rich.den",
       "line": 18,
       "col": 10,
       "kind": "assert",
@@ -928,7 +929,7 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
       "missing": null
     },
     {
-      "file": "rich.pk",
+      "file": "rich.den",
       "line": 19,
       "col": 5,
       "kind": "overflow",
@@ -937,7 +938,7 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
       "missing": null
     },
     {
-      "file": "rich.pk",
+      "file": "rich.den",
       "line": 20,
       "col": 14,
       "kind": "bounds",
@@ -947,29 +948,29 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
     }
   ],
   "outline": [
-    {"file": "rich.pk", "name": "LIMIT", "kind": "const", "line": 1, "col": 1, "end_line": 1, "signature": "const LIMIT = 10"},
-    {"file": "rich.pk", "name": "Small", "kind": "type", "line": 2, "col": 1, "end_line": 2, "signature": "type Small = int in 0..=10"},
-    {"file": "rich.pk", "name": "Mode", "kind": "enum", "line": 3, "col": 1, "end_line": 3, "signature": "enum Mode"},
-    {"file": "rich.pk", "name": "Counter", "kind": "struct", "line": 4, "col": 1, "end_line": 4, "signature": "struct Counter"},
-    {"file": "rich.pk", "name": "Counter.inc", "kind": "method", "line": 6, "col": 5, "end_line": 6, "signature": "pub fn inc(mut self)"},
-    {"file": "rich.pk", "name": "check_later", "kind": "fn", "line": 8, "col": 1, "end_line": 12, "signature": "pub fn check_later(x: int) -> int"},
-    {"file": "rich.pk", "name": "get_unchecked", "kind": "fn", "line": 13, "col": 1, "end_line": 15, "signature": "fn get_unchecked(a: []int, idx: int) -> int"},
-    {"file": "rich.pk", "name": "main", "kind": "fn", "line": 16, "col": 1, "end_line": 23, "signature": "fn main()"},
-    {"file": "rich.pk", "name": "smoke", "kind": "test", "line": 24, "col": 1, "end_line": 26, "signature": "test \"smoke\""}
+    {"file": "rich.den", "name": "LIMIT", "kind": "const", "line": 1, "col": 1, "end_line": 1, "signature": "const LIMIT = 10"},
+    {"file": "rich.den", "name": "Small", "kind": "type", "line": 2, "col": 1, "end_line": 2, "signature": "type Small = int in 0..=10"},
+    {"file": "rich.den", "name": "Mode", "kind": "enum", "line": 3, "col": 1, "end_line": 3, "signature": "enum Mode"},
+    {"file": "rich.den", "name": "Counter", "kind": "struct", "line": 4, "col": 1, "end_line": 4, "signature": "struct Counter"},
+    {"file": "rich.den", "name": "Counter.inc", "kind": "method", "line": 6, "col": 5, "end_line": 6, "signature": "pub fn inc(mut self)"},
+    {"file": "rich.den", "name": "check_later", "kind": "fn", "line": 8, "col": 1, "end_line": 12, "signature": "pub fn check_later(x: int) -> int"},
+    {"file": "rich.den", "name": "get_unchecked", "kind": "fn", "line": 13, "col": 1, "end_line": 15, "signature": "fn get_unchecked(a: []int, idx: int) -> int"},
+    {"file": "rich.den", "name": "main", "kind": "fn", "line": 16, "col": 1, "end_line": 23, "signature": "fn main()"},
+    {"file": "rich.den", "name": "smoke", "kind": "test", "line": 24, "col": 1, "end_line": 26, "signature": "test \"smoke\""}
   ]
 }"#;
 
 #[test]
 fn s1_check_json_hint_unproved_check_and_outline_snapshot() {
     let dir = temp_dir("s1_json_rich");
-    let src_path = dir.join("rich.pk");
-    fs::write(&src_path, S1_RICH_SRC).expect("write rich.pk");
+    let src_path = dir.join("rich.den");
+    fs::write(&src_path, S1_RICH_SRC).expect("write rich.den");
 
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "--json", "rich.pk"])
+        .args(["check", "--json", "rich.den"])
         .output()
-        .expect("proto check --json rich.pk");
+        .expect("denim check --json rich.den");
     assert!(
         out.status.success(),
         "expected exit 0 with hint only, got {:?}:\n{}",
@@ -990,10 +991,10 @@ fn s1_check_stdin_unsaved_standalone_and_package_and_fmt_stdin() {
     let dir = temp_dir("s1_stdin_and_fmt");
 
     // 1. Standalone `--stdin` reads unsaved text instead of the stale broken file on disk.
-    let stale = dir.join("draft.pk");
-    fs::write(&stale, "fn main( {\n").expect("write broken draft.pk");
+    let stale = dir.join("draft.den");
+    fs::write(&stale, "fn main( {\n").expect("write broken draft.den");
     let unsaved = "fn add(a: int, b: int) -> int {\n    return a + b\n}\n\nfn main() {\n    print(\"{add(1, 2)}\")\n}\n";
-    let out = run_proto_with_stdin(&dir, &["check", "--json", "--stdin", "draft.pk"], unsaved);
+    let out = run_denim_with_stdin(&dir, &["check", "--json", "--stdin", "draft.den"], unsaved);
     assert!(
         out.status.success(),
         "expected --stdin check to succeed:\nstdout: {}\nstderr: {}",
@@ -1004,11 +1005,11 @@ fn s1_check_stdin_unsaved_standalone_and_package_and_fmt_stdin() {
     insta::assert_snapshot!(json, @r#"
     {
       "version": 1,
-      "file": "draft.pk",
+      "file": "draft.den",
       "diagnostics": [],
       "checks": [
         {
-          "file": "draft.pk",
+          "file": "draft.den",
           "line": 2,
           "col": 12,
           "kind": "overflow",
@@ -1018,8 +1019,8 @@ fn s1_check_stdin_unsaved_standalone_and_package_and_fmt_stdin() {
         }
       ],
       "outline": [
-        {"file": "draft.pk", "name": "add", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn add(a: int, b: int) -> int"},
-        {"file": "draft.pk", "name": "main", "kind": "fn", "line": 5, "col": 1, "end_line": 7, "signature": "fn main()"}
+        {"file": "draft.den", "name": "add", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn add(a: int, b: int) -> int"},
+        {"file": "draft.den", "name": "main", "kind": "fn", "line": 5, "col": 1, "end_line": 7, "signature": "fn main()"}
       ]
     }
     "#);
@@ -1033,28 +1034,28 @@ fn s1_check_stdin_unsaved_standalone_and_package_and_fmt_stdin() {
     )
     .expect("write package.toml");
     fs::write(
-        pkg_dir.join("src/helper.pk"),
+        pkg_dir.join("src/helper.den"),
         "fn secret() -> int {\n    return 42\n}\n",
     )
-    .expect("write src/helper.pk");
-    fs::write(pkg_dir.join("src/main.pk"), "fn main() { bad_symbol }\n")
-        .expect("write broken src/main.pk");
+    .expect("write src/helper.den");
+    fs::write(pkg_dir.join("src/main.den"), "fn main() { bad_symbol }\n")
+        .expect("write broken src/main.den");
 
     let pkg_stdin = "fn main() {\n    print(\"{secret()}\")\n}\n";
-    let pkg_out = run_proto_with_stdin(
+    let pkg_out = run_denim_with_stdin(
         &dir,
-        &["check", "--json", "--stdin", "mypkg/src/main.pk"],
+        &["check", "--json", "--stdin", "mypkg/src/main.den"],
         pkg_stdin,
     );
     assert!(
         pkg_out.status.success(),
-        "expected package --stdin check to resolve src/helper.pk:\nstdout: {}\nstderr: {}",
+        "expected package --stdin check to resolve src/helper.den:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&pkg_out.stdout),
         String::from_utf8_lossy(&pkg_out.stderr)
     );
     let pkg_json = String::from_utf8_lossy(&pkg_out.stdout);
     assert!(
-        pkg_json.contains("\"file\": \"mypkg/src/main.pk\""),
+        pkg_json.contains("\"file\": \"mypkg/src/main.den\""),
         "{pkg_json}"
     );
     assert!(pkg_json.contains("\"diagnostics\": []"), "{pkg_json}");
@@ -1063,28 +1064,28 @@ fn s1_check_stdin_unsaved_standalone_and_package_and_fmt_stdin() {
         "--stdin should not write package.lock"
     );
 
-    // 3. `proto fmt --stdin` prints formatted source to stdout and rejects syntax errors.
+    // 3. `denim fmt --stdin` prints formatted source to stdout and rejects syntax errors.
     let messy = "\tfn  main(){\n        x:=1+2\n        print(  \"{x}\"  )\n}\n";
     let expected_fmt = "fn main() {\n    x := 1 + 2\n    print(\"{x}\")\n}\n";
-    let fmt_ok = run_proto_with_stdin(&dir, &["fmt", "--stdin"], messy);
+    let fmt_ok = run_denim_with_stdin(&dir, &["fmt", "--stdin"], messy);
     assert!(
         fmt_ok.status.success(),
-        "proto fmt --stdin failed:\n{}",
+        "denim fmt --stdin failed:\n{}",
         String::from_utf8_lossy(&fmt_ok.stderr)
     );
     let formatted = String::from_utf8_lossy(&fmt_ok.stdout);
     assert_eq!(formatted, expected_fmt);
 
-    // 4. `proto check --stdin` works with no dummy path argument.
-    let chk_stdin_only = run_proto_with_stdin(&dir, &["check", "--stdin"], expected_fmt);
+    // 4. `denim check --stdin` works with no dummy path argument.
+    let chk_stdin_only = run_denim_with_stdin(&dir, &["check", "--stdin"], expected_fmt);
     assert!(
         chk_stdin_only.status.success(),
-        "proto check --stdin (no path) failed:\nstdout: {}\nstderr: {}",
+        "denim check --stdin (no path) failed:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&chk_stdin_only.stdout),
         String::from_utf8_lossy(&chk_stdin_only.stderr)
     );
 
-    let fmt_err = run_proto_with_stdin(&dir, &["fmt", "--stdin"], "fn main( {\n");
+    let fmt_err = run_denim_with_stdin(&dir, &["fmt", "--stdin"], "fn main( {\n");
     assert_eq!(fmt_err.status.code(), Some(1));
     assert!(fmt_err.stdout.is_empty());
     assert!(String::from_utf8_lossy(&fmt_err.stderr).contains("<stdin>:1:"));
@@ -1104,7 +1105,7 @@ fn s4_check_json_dep_proc_refused_shows_dep_file_and_manifest_fix_snapshot() {
     )
     .expect("write runner package.toml");
     fs::write(
-        runner_dir.join("src/runner.pk"),
+        runner_dir.join("src/runner.den"),
         "\
 use std.proc
 
@@ -1118,7 +1119,7 @@ pub fn ping() -> Result[proc.Output, proc.Error] {
 }
 ",
     )
-    .expect("write runner/src/runner.pk");
+    .expect("write runner/src/runner.den");
     fs::write(
         app_dir.join("package.toml"),
         "\
@@ -1132,7 +1133,7 @@ runner = { path = \"../runner\" }
     )
     .expect("write package.toml");
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "\
 use runner
 
@@ -1141,24 +1142,24 @@ fn main() {
 }
 ",
     )
-    .expect("write app/src/main.pk");
+    .expect("write app/src/main.den");
 
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "--json", "app/src/main.pk"])
+        .args(["check", "--json", "app/src/main.den"])
         .output()
-        .expect("proto check --json app/src/main.pk");
+        .expect("denim check --json app/src/main.den");
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stderr.is_empty());
     let json = String::from_utf8_lossy(&out.stdout);
     insta::assert_snapshot!(json, @r#"
     {
       "version": 1,
-      "file": "app/src/main.pk",
+      "file": "app/src/main.den",
       "diagnostics": [
         {
           "severity": "error",
-          "file": "runner/src/runner.pk",
+          "file": "runner/src/runner.den",
           "line": 4,
           "col": 12,
           "end_line": 9,
@@ -1176,7 +1177,7 @@ fn main() {
       ],
       "checks": [],
       "outline": [
-        {"file": "app/src/main.pk", "name": "main", "kind": "fn", "line": 3, "col": 1, "end_line": 5, "signature": "fn main()"}
+        {"file": "app/src/main.den", "name": "main", "kind": "fn", "line": 3, "col": 1, "end_line": 5, "signature": "fn main()"}
       ]
     }
     "#);
@@ -1193,22 +1194,22 @@ fn s4_check_json_sibling_broken_via_stdin_and_folder_target_snapshots() {
     )
     .expect("write package.toml");
     fs::write(
-        pkg_dir.join("src/helper.pk"),
+        pkg_dir.join("src/helper.den"),
         "fn helper() -> int {\n    return 1\n}\n",
     )
-    .expect("write src/helper.pk");
+    .expect("write src/helper.den");
     fs::write(
-        pkg_dir.join("src/main.pk"),
+        pkg_dir.join("src/main.den"),
         "fn main() {\n    print(\"{helper()}\")\n}\n",
     )
-    .expect("write src/main.pk");
+    .expect("write src/main.den");
 
     // 1. Folder target: top-level `file` is the folder path; outline covers every file.
-    let folder_out = crate::common::proto_cmd()
+    let folder_out = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["check", "--json", "app"])
         .output()
-        .expect("proto check --json app");
+        .expect("denim check --json app");
     assert!(folder_out.status.success());
     let folder_json = String::from_utf8_lossy(&folder_out.stdout);
     insta::assert_snapshot!(folder_json, @r#"
@@ -1218,17 +1219,17 @@ fn s4_check_json_sibling_broken_via_stdin_and_folder_target_snapshots() {
       "diagnostics": [],
       "checks": [],
       "outline": [
-        {"file": "app/src/helper.pk", "name": "helper", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn helper() -> int"},
-        {"file": "app/src/main.pk", "name": "main", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn main()"}
+        {"file": "app/src/helper.den", "name": "helper", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn helper() -> int"},
+        {"file": "app/src/main.den", "name": "main", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn main()"}
       ]
     }
     "#);
 
-    // 2. Sibling file broken when checking app/src/helper.pk via --stdin: diagnostic points at app/src/main.pk.
+    // 2. Sibling file broken when checking app/src/helper.den via --stdin: diagnostic points at app/src/main.den.
     let broken_helper = "fn helper(x: int) -> int {\n    return x\n}\n";
-    let stdin_out = run_proto_with_stdin(
+    let stdin_out = run_denim_with_stdin(
         &dir,
-        &["check", "--json", "--stdin", "app/src/helper.pk"],
+        &["check", "--json", "--stdin", "app/src/helper.den"],
         broken_helper,
     );
     assert_eq!(stdin_out.status.code(), Some(1));
@@ -1236,11 +1237,11 @@ fn s4_check_json_sibling_broken_via_stdin_and_folder_target_snapshots() {
     insta::assert_snapshot!(stdin_json, @r#"
     {
       "version": 1,
-      "file": "app/src/helper.pk",
+      "file": "app/src/helper.den",
       "diagnostics": [
         {
           "severity": "error",
-          "file": "app/src/main.pk",
+          "file": "app/src/main.den",
           "line": 2,
           "col": 13,
           "end_line": 2,
@@ -1256,8 +1257,8 @@ fn s4_check_json_sibling_broken_via_stdin_and_folder_target_snapshots() {
       ],
       "checks": [],
       "outline": [
-        {"file": "app/src/helper.pk", "name": "helper", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn helper(x: int) -> int"},
-        {"file": "app/src/main.pk", "name": "main", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn main()"}
+        {"file": "app/src/helper.den", "name": "helper", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn helper(x: int) -> int"},
+        {"file": "app/src/main.den", "name": "main", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn main()"}
       ]
     }
     "#);
@@ -1266,23 +1267,23 @@ fn s4_check_json_sibling_broken_via_stdin_and_folder_target_snapshots() {
 #[test]
 fn s4_check_json_unused_use_delete_fix_snapshot() {
     let dir = temp_dir("s4_unused_use_json");
-    let unused_path = dir.join("unused.pk");
-    fs::write(&unused_path, "use std.fs\n\nfn main() {}\n").expect("write unused.pk");
-    let unused_out = crate::common::proto_cmd()
+    let unused_path = dir.join("unused.den");
+    fs::write(&unused_path, "use std.fs\n\nfn main() {}\n").expect("write unused.den");
+    let unused_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "--json", "unused.pk"])
+        .args(["check", "--json", "unused.den"])
         .output()
-        .expect("proto check --json unused.pk");
+        .expect("denim check --json unused.den");
     assert_eq!(unused_out.status.code(), Some(0));
     let unused_json = String::from_utf8_lossy(&unused_out.stdout);
     insta::assert_snapshot!(unused_json, @r#"
     {
       "version": 1,
-      "file": "unused.pk",
+      "file": "unused.den",
       "diagnostics": [
         {
           "severity": "hint",
-          "file": "unused.pk",
+          "file": "unused.den",
           "line": 1,
           "col": 1,
           "end_line": 1,
@@ -1291,7 +1292,7 @@ fn s4_check_json_unused_use_delete_fix_snapshot() {
           "context": null,
           "labels": [],
           "fixes": [
-            {"file": "unused.pk", "line": 1, "text": null}
+            {"file": "unused.den", "line": 1, "text": null}
           ],
           "known": [],
           "missing": null,
@@ -1300,7 +1301,7 @@ fn s4_check_json_unused_use_delete_fix_snapshot() {
       ],
       "checks": [],
       "outline": [
-        {"file": "unused.pk", "name": "main", "kind": "fn", "line": 3, "col": 1, "end_line": 3, "signature": "fn main()"}
+        {"file": "unused.den", "name": "main", "kind": "fn", "line": 3, "col": 1, "end_line": 3, "signature": "fn main()"}
       ]
     }
     "#);
@@ -1317,7 +1318,7 @@ fn s4_check_json_unproved_error_context_known_missing_snapshot() {
     )
     .expect("write package.toml");
     fs::write(
-        strict_dir.join("src/main.pk"),
+        strict_dir.join("src/main.den"),
         "\
 fn get(a: []int, idx: int) -> int {
     print(\"\")
@@ -1330,23 +1331,23 @@ fn main() {
 }
 ",
     )
-    .expect("write src/main.pk");
+    .expect("write src/main.den");
 
-    let strict_out = crate::common::proto_cmd()
+    let strict_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "--json", "strict/src/main.pk"])
+        .args(["check", "--json", "strict/src/main.den"])
         .output()
-        .expect("proto check --json strict/src/main.pk");
+        .expect("denim check --json strict/src/main.den");
     assert_eq!(strict_out.status.code(), Some(1));
     let strict_json = String::from_utf8_lossy(&strict_out.stdout);
     insta::assert_snapshot!(strict_json, @r#"
     {
       "version": 1,
-      "file": "strict/src/main.pk",
+      "file": "strict/src/main.den",
       "diagnostics": [
         {
           "severity": "error",
-          "file": "strict/src/main.pk",
+          "file": "strict/src/main.den",
           "line": 3,
           "col": 12,
           "end_line": 3,
@@ -1362,7 +1363,7 @@ fn main() {
       ],
       "checks": [
         {
-          "file": "strict/src/main.pk",
+          "file": "strict/src/main.den",
           "line": 3,
           "col": 12,
           "kind": "bounds",
@@ -1372,8 +1373,8 @@ fn main() {
         }
       ],
       "outline": [
-        {"file": "strict/src/main.pk", "name": "get", "kind": "fn", "line": 1, "col": 1, "end_line": 4, "signature": "fn get(a: []int, idx: int) -> int"},
-        {"file": "strict/src/main.pk", "name": "main", "kind": "fn", "line": 6, "col": 1, "end_line": 9, "signature": "fn main()"}
+        {"file": "strict/src/main.den", "name": "get", "kind": "fn", "line": 1, "col": 1, "end_line": 4, "signature": "fn get(a: []int, idx: int) -> int"},
+        {"file": "strict/src/main.den", "name": "main", "kind": "fn", "line": 6, "col": 1, "end_line": 9, "signature": "fn main()"}
       ]
     }
     "#);
@@ -1382,7 +1383,7 @@ fn main() {
 #[test]
 fn s4_hint_plus_move_error_printed_in_both_text_and_json() {
     let dir = temp_dir("s4_hint_and_move");
-    let src_path = dir.join("both.pk");
+    let src_path = dir.join("both.den");
     fs::write(
         &src_path,
         "\
@@ -1404,14 +1405,14 @@ fn main() {
 }
 ",
     )
-    .expect("write both.pk");
+    .expect("write both.den");
 
     // Text mode prints BOTH the sema hint and the later move error.
-    let text_out = crate::common::proto_cmd()
+    let text_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "both.pk"])
+        .args(["check", "both.den"])
         .output()
-        .expect("proto check both.pk");
+        .expect("denim check both.den");
     assert_eq!(text_out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&text_out.stderr);
     assert!(
@@ -1424,22 +1425,22 @@ fn main() {
     );
 
     // JSON mode uses the exact same rule and includes both diagnostics.
-    let json_out = crate::common::proto_cmd()
+    let json_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "--json", "both.pk"])
+        .args(["check", "--json", "both.den"])
         .output()
-        .expect("proto check --json both.pk");
+        .expect("denim check --json both.den");
     assert_eq!(json_out.status.code(), Some(1));
     assert!(json_out.stderr.is_empty());
     let json = String::from_utf8_lossy(&json_out.stdout);
     insta::assert_snapshot!(json, @r#"
     {
       "version": 1,
-      "file": "both.pk",
+      "file": "both.den",
       "diagnostics": [
         {
           "severity": "hint",
-          "file": "both.pk",
+          "file": "both.den",
           "line": 3,
           "col": 5,
           "end_line": 3,
@@ -1454,7 +1455,7 @@ fn main() {
         },
         {
           "severity": "error",
-          "file": "both.pk",
+          "file": "both.den",
           "line": 15,
           "col": 10,
           "end_line": 15,
@@ -1462,8 +1463,8 @@ fn main() {
           "message": "use of moved value `xs`",
           "context": null,
           "labels": [
-            {"file": "both.pk", "line": 15, "col": 10, "end_line": 15, "end_col": 16, "text": "`xs` was already moved"},
-            {"file": "both.pk", "line": 14, "col": 5, "end_line": 14, "end_col": 20, "text": "moved on line 14"}
+            {"file": "both.den", "line": 15, "col": 10, "end_line": 15, "end_col": 16, "text": "`xs` was already moved"},
+            {"file": "both.den", "line": 14, "col": 5, "end_line": 14, "end_col": 20, "text": "moved on line 14"}
           ],
           "fixes": [],
           "known": [],
@@ -1473,9 +1474,9 @@ fn main() {
       ],
       "checks": [],
       "outline": [
-        {"file": "both.pk", "name": "check_later", "kind": "fn", "line": 1, "col": 1, "end_line": 5, "signature": "pub fn check_later(x: int) -> int"},
-        {"file": "both.pk", "name": "consume", "kind": "fn", "line": 7, "col": 1, "end_line": 9, "signature": "fn consume(own xs: [..]int)"},
-        {"file": "both.pk", "name": "main", "kind": "fn", "line": 11, "col": 1, "end_line": 16, "signature": "fn main()"}
+        {"file": "both.den", "name": "check_later", "kind": "fn", "line": 1, "col": 1, "end_line": 5, "signature": "pub fn check_later(x: int) -> int"},
+        {"file": "both.den", "name": "consume", "kind": "fn", "line": 7, "col": 1, "end_line": 9, "signature": "fn consume(own xs: [..]int)"},
+        {"file": "both.den", "name": "main", "kind": "fn", "line": 11, "col": 1, "end_line": 16, "signature": "fn main()"}
       ]
     }
     "#);
@@ -1485,7 +1486,7 @@ fn main() {
 fn s4_check_json_proof_store_warm_preserves_known_and_missing() {
     let dir = temp_dir("s4_json_proof_store");
     let store_dir = dir.join("proof_store");
-    let src_path = dir.join("unproved.pk");
+    let src_path = dir.join("unproved.den");
     fs::write(
         &src_path,
         "\
@@ -1502,14 +1503,14 @@ fn main() {
 }
 ",
     )
-    .expect("write unproved.pk");
+    .expect("write unproved.den");
 
-    let run1 = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run1 = Command::new(env!("CARGO_BIN_EXE_denim"))
         .current_dir(&dir)
-        .env("PROTO_PROOF_STORE_DIR", &store_dir)
-        .args(["check", "--json", "unproved.pk"])
+        .env("DENIM_PROOF_STORE_DIR", &store_dir)
+        .args(["check", "--json", "unproved.den"])
         .output()
-        .expect("proto check --json run 1");
+        .expect("denim check --json run 1");
     assert!(
         run1.status.success(),
         "run 1 failed:\n{}",
@@ -1530,12 +1531,12 @@ fn main() {
         "expected proof store to be populated after run 1"
     );
 
-    let run2 = Command::new(env!("CARGO_BIN_EXE_proto"))
+    let run2 = Command::new(env!("CARGO_BIN_EXE_denim"))
         .current_dir(&dir)
-        .env("PROTO_PROOF_STORE_DIR", &store_dir)
-        .args(["check", "--json", "unproved.pk"])
+        .env("DENIM_PROOF_STORE_DIR", &store_dir)
+        .args(["check", "--json", "unproved.den"])
         .output()
-        .expect("proto check --json run 2");
+        .expect("denim check --json run 2");
     assert!(
         run2.status.success(),
         "run 2 failed:\n{}",
@@ -1549,28 +1550,28 @@ fn main() {
 }
 
 #[test]
-fn r8_proto_cmd_disables_default_proof_store() {
+fn r8_denim_cmd_disables_default_proof_store() {
     let dir = temp_dir("r8_no_store");
     let fake_home = dir.join("fake_home");
     let fake_xdg = dir.join("fake_xdg");
     fs::create_dir_all(&fake_home).expect("mkdir fake_home");
     fs::create_dir_all(&fake_xdg).expect("mkdir fake_xdg");
-    let src = dir.join("p.pk");
+    let src = dir.join("p.den");
     fs::write(
         &src,
         "fn main() {\n    xs := [1, 2, 3]\n    print(\"{xs[1]}\")\n}\n",
     )
-    .expect("write p.pk");
+    .expect("write p.den");
 
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .env("HOME", &fake_home)
         .env("XDG_CACHE_HOME", &fake_xdg)
         .args(["check", src.to_str().unwrap()])
         .output()
-        .expect("proto check via proto_cmd");
+        .expect("denim check via denim_cmd");
     assert!(
         out.status.success(),
-        "proto check failed:\n{}",
+        "denim check failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
@@ -1582,14 +1583,14 @@ fn r8_proto_cmd_disables_default_proof_store() {
                 .expect("read fake_xdg")
                 .next()
                 .is_none(),
-        "proto_cmd() must set PROTO_PROOF_STORE_DIR=off and write nothing to user cache dirs"
+        "denim_cmd() must set DENIM_PROOF_STORE_DIR=off and write nothing to user cache dirs"
     );
 }
 
 #[test]
-fn proto_help_version_unknown_command_and_closing_line_no_color_piped() {
-    // 1. Bare `proto`, `proto help`, `--help`, and `-h` print the same 80-col grouped overview.
-    let bare = crate::common::proto_cmd().output().expect("proto");
+fn denim_help_version_unknown_command_and_closing_line_no_color_piped() {
+    // 1. Bare `denim`, `denim help`, `--help`, and `-h` print the same 80-col grouped overview.
+    let bare = crate::common::denim_cmd().output().expect("denim");
     assert!(bare.status.success());
     let overview = String::from_utf8_lossy(&bare.stdout).into_owned();
     assert!(!overview.contains('\x1b'), "piped help must emit no ANSI");
@@ -1597,7 +1598,7 @@ fn proto_help_version_unknown_command_and_closing_line_no_color_piped() {
         assert!(line.chars().count() <= 80, "line > 80 cols: {line}");
     }
     for args in [&["help"][..], &["--help"], &["-h"]] {
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .args(args)
             .output()
             .expect("help");
@@ -1605,16 +1606,16 @@ fn proto_help_version_unknown_command_and_closing_line_no_color_piped() {
         assert_eq!(String::from_utf8_lossy(&out.stdout), overview);
     }
 
-    // 2. `proto version` prints version, commit hash (+dirty if dirty), and runtime mtime.
-    let ver = crate::common::proto_cmd()
+    // 2. `denim version` prints version, commit hash (+dirty if dirty), and runtime mtime.
+    let ver = crate::common::denim_cmd()
         .arg("version")
         .output()
-        .expect("proto version");
+        .expect("denim version");
     assert!(ver.status.success());
     let ver_out = String::from_utf8_lossy(&ver.stdout);
     let ver_line = ver_out.trim_end();
     assert!(
-        ver_line.starts_with("proto ") && ver_line.contains(", built ") && ver_line.ends_with(')'),
+        ver_line.starts_with("denim ") && ver_line.contains(", built ") && ver_line.ends_with(')'),
         "unexpected version output: {ver_out}"
     );
     let built_ts = ver_line
@@ -1637,28 +1638,28 @@ fn proto_help_version_unknown_command_and_closing_line_no_color_piped() {
     assert_eq!(&built_ts[13..14], ":");
 
     // 3. Unknown command suggests nearest command as `fix │`.
-    let typo = crate::common::proto_cmd()
-        .args(["buld", "test.pk"])
+    let typo = crate::common::denim_cmd()
+        .args(["buld", "test.den"])
         .output()
-        .expect("proto buld");
+        .expect("denim buld");
     assert_eq!(typo.status.code(), Some(2));
     let typo_err = String::from_utf8_lossy(&typo.stderr);
     assert!(
-        typo_err.contains("proto: unknown command `buld`")
-            && typo_err.contains("  fix │ proto build test.pk"),
+        typo_err.contains("denim: unknown command `buld`")
+            && typo_err.contains("  fix │ denim build test.den"),
         "unexpected typo output:\n{typo_err}"
     );
 
     // 4. Multi-error build output has leading/trailing blank line, 2 blank lines between messages,
     //    closing `not built` line, and zero ANSI escapes when piped or under NO_COLOR.
     let dir = temp_dir("closing-line");
-    let bad_pk = dir.join("bad.pk");
-    fs::write(&bad_pk, "fn main() {\n    let x = 1\n    y := 2;\n}\n").expect("write bad.pk");
-    let built = crate::common::proto_cmd()
+    let bad_pk = dir.join("bad.den");
+    fs::write(&bad_pk, "fn main() {\n    let x = 1\n    y := 2;\n}\n").expect("write bad.den");
+    let built = crate::common::denim_cmd()
         .env("NO_COLOR", "1")
         .args(["build", bad_pk.to_str().unwrap()])
         .output()
-        .expect("proto build bad.pk");
+        .expect("denim build bad.den");
     assert_eq!(built.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&built.stderr);
     assert!(!stderr.contains('\x1b'), "must emit no ANSI:\n{stderr}");
@@ -1675,20 +1676,20 @@ fn proto_help_version_unknown_command_and_closing_line_no_color_piped() {
         "two blank lines between errors:\n{stderr}"
     );
     assert!(
-        stderr.contains("\nbad.pk: 2 errors, not built\n\n"),
+        stderr.contains("\nbad.den: 2 errors, not built\n\n"),
         "expected closing line:\n{stderr}"
     );
 }
 
 #[test]
-fn proto_new_output_for_named_dir_and_dot() {
+fn denim_new_output_for_named_dir_and_dot() {
     let dir = temp_dir("new-output");
 
-    let out1 = crate::common::proto_cmd()
+    let out1 = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["new", "my_app"])
         .output()
-        .expect("proto new my_app");
+        .expect("denim new my_app");
     assert!(
         out1.status.success(),
         "{}",
@@ -1696,16 +1697,16 @@ fn proto_new_output_for_named_dir_and_dot() {
     );
     assert_eq!(
         String::from_utf8_lossy(&out1.stdout),
-        "created  my_app/package.toml\ncreated  my_app/src/main.pk\n\n  cd my_app\n  proto run\n"
+        "created  my_app/package.toml\ncreated  my_app/src/main.den\n\n  cd my_app\n  denim run\n"
     );
 
     let dot_dir = dir.join("dot_app");
     fs::create_dir_all(&dot_dir).expect("mkdir dot_app");
-    let out2 = crate::common::proto_cmd()
+    let out2 = crate::common::denim_cmd()
         .current_dir(&dot_dir)
         .args(["new", "."])
         .output()
-        .expect("proto new .");
+        .expect("denim new .");
     assert!(
         out2.status.success(),
         "{}",
@@ -1713,7 +1714,7 @@ fn proto_new_output_for_named_dir_and_dot() {
     );
     assert_eq!(
         String::from_utf8_lossy(&out2.stdout),
-        "created  package.toml\ncreated  src/main.pk\n\n  proto run\n"
+        "created  package.toml\ncreated  src/main.den\n\n  denim run\n"
     );
     let toml = fs::read_to_string(dot_dir.join("package.toml")).expect("read package.toml");
     assert!(toml.contains("name = \"dot_app\""), "got:\n{toml}");
@@ -1724,9 +1725,9 @@ fn check_json_complete_std_module_type_and_value_members() {
     let dir = temp_dir("check_complete");
 
     // 1. `use std.` lists real stdlib packages (excluding internal `core`).
-    let use_out = run_proto_with_stdin(
+    let use_out = run_denim_with_stdin(
         &dir,
-        &["check", "--json", "--complete", "1:9", "--stdin", "a.pk"],
+        &["check", "--json", "--complete", "1:9", "--stdin", "a.den"],
         "use std.\n\nfn main() {}\n",
     );
     assert!(use_out.status.success());
@@ -1741,9 +1742,9 @@ fn check_json_complete_std_module_type_and_value_members() {
 
     // 2. Value dot completion infers receiver type (`io.Stream`) and lists methods.
     let val_src = "use std.io\nfn main() {\n    s := io.stdout()\n    s.\n}\n";
-    let val_out = run_proto_with_stdin(
+    let val_out = run_denim_with_stdin(
         &dir,
-        &["check", "--json", "--complete", "4:7", "--stdin", "a.pk"],
+        &["check", "--json", "--complete", "4:7", "--stdin", "a.den"],
         val_src,
     );
     assert!(val_out.status.success());
@@ -1808,7 +1809,7 @@ fn setup_complete_pkg_workspace(name: &str) -> (crate::common::TestDir, PathBuf,
         "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
-    fs::write(dep_dir.join("src/lib.pk"), COMPLETE_HELPER_SRC).unwrap();
+    fs::write(dep_dir.join("src/lib.den"), COMPLETE_HELPER_SRC).unwrap();
 
     let root_dir = dir.join("lsp");
     fs::create_dir_all(root_dir.join("src")).unwrap();
@@ -1817,7 +1818,7 @@ fn setup_complete_pkg_workspace(name: &str) -> (crate::common::TestDir, PathBuf,
         "[package]\nname = \"lsp\"\nversion = \"0.1.0\"\n\n[deps]\nhelper = { path = \"../helper\" }\n",
     )
     .unwrap();
-    let main_pk = root_dir.join("src/main.pk");
+    let main_pk = root_dir.join("src/main.den");
     fs::write(
         &main_pk,
         COMPLETE_LSP_SRC.replace("PLACEHOLDER", "_ := MAX_DOCS"),
@@ -1837,7 +1838,7 @@ fn check_json_complete_details_use_package_names_never_paths() {
 
     let run_comp = |line_text: &str, col: usize| -> String {
         let src = COMPLETE_LSP_SRC.replace("PLACEHOLDER", line_text);
-        let out = run_proto_with_stdin(
+        let out = run_denim_with_stdin(
             &root_dir,
             &[
                 "check",
@@ -1923,9 +1924,9 @@ fn check_json_complete_all_receivers_and_option_result_snippets() {
     let dir = temp_dir("complete_all_receivers");
     let query = |src: &str, line: usize, col: usize| -> String {
         let pos = format!("{line}:{col}");
-        let out = run_proto_with_stdin(
+        let out = run_denim_with_stdin(
             &dir,
-            &["check", "--json", "--complete", &pos, "--stdin", "a.pk"],
+            &["check", "--json", "--complete", &pos, "--stdin", "a.den"],
             src,
         );
         assert!(
@@ -2016,9 +2017,9 @@ fn check_json_complete_list_lit_and_no_primitive_clone() {
     let dir = temp_dir("complete_list_lit_and_primitives");
     let query = |src: &str, line: usize, col: usize| -> String {
         let pos = format!("{line}:{col}");
-        let out = run_proto_with_stdin(
+        let out = run_denim_with_stdin(
             &dir,
-            &["check", "--json", "--complete", &pos, "--stdin", "a.pk"],
+            &["check", "--json", "--complete", &pos, "--stdin", "a.den"],
             src,
         );
         assert!(
@@ -2035,14 +2036,14 @@ fn check_json_complete_list_lit_and_no_primitive_clone() {
         from_lit, from_call,
         "list literal `[..]int{{1}}` must complete identically to `list(1, 2)`"
     );
-    let check_lit = run_proto_with_stdin(
+    let check_lit = run_denim_with_stdin(
         &dir,
-        &["check", "--stdin", "bad_list_lit.pk"],
+        &["check", "--stdin", "bad_list_lit.den"],
         "fn main() {\n    xs := [..]int{1}\n    _ := xs\n}\n",
     );
     assert!(
         !check_lit.status.success(),
-        "proto check must still reject `[..]int{{1}}`"
+        "denim check must still reject `[..]int{{1}}`"
     );
 
     let base = "fn main() {\n    n := 5\n    f := 2.5\n    b := true\n    PLACEHOLDER\n}\n";
@@ -2069,9 +2070,9 @@ fn check_json_complete_option_result_snippets() {
     let dir = temp_dir("complete_opt_res_snippets");
     let query = |src: &str, line: usize, col: usize| -> String {
         let pos = format!("{line}:{col}");
-        let out = run_proto_with_stdin(
+        let out = run_denim_with_stdin(
             &dir,
-            &["check", "--json", "--complete", &pos, "--stdin", "a.pk"],
+            &["check", "--json", "--complete", &pos, "--stdin", "a.den"],
             src,
         );
         assert!(
@@ -2283,7 +2284,7 @@ fn setup_def_workspace(name: &str) -> (crate::common::TestDir, PathBuf, PathBuf,
         "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
-    let dep_lib = dep_dir.join("src/lib.pk");
+    let dep_lib = dep_dir.join("src/lib.den");
     fs::write(&dep_lib, DEF_HELPER_SRC).unwrap();
     let dep_lib_abs = fs::canonicalize(&dep_lib).unwrap();
 
@@ -2294,14 +2295,14 @@ fn setup_def_workspace(name: &str) -> (crate::common::TestDir, PathBuf, PathBuf,
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\nhelper = { path = \"../helper\" }\n",
     )
     .unwrap();
-    let main_pk = app_dir.join("src/main.pk");
+    let main_pk = app_dir.join("src/main.den");
     fs::write(&main_pk, DEF_MAIN_SRC).unwrap();
     let main_abs = fs::canonicalize(&main_pk).unwrap();
     (dir, app_dir, main_abs, dep_lib_abs)
 }
 
 fn query_def(app_dir: &Path, src: &str, line: usize, col: usize) -> String {
-    let out = run_proto_with_stdin(
+    let out = run_denim_with_stdin(
         app_dir,
         &[
             "check",
@@ -2309,7 +2310,7 @@ fn query_def(app_dir: &Path, src: &str, line: usize, col: usize) -> String {
             "--definition",
             &format!("{line}:{col}"),
             "--stdin",
-            "src/main.pk",
+            "src/main.den",
         ],
         src,
     );
@@ -2370,15 +2371,15 @@ fn check_json_definition_resolves_all_kinds_stdin_std_and_errors() {
 
     // 2. Std members resolve to the real absolute std source file on disk.
     for ((ql, qc), suffix, ident) in [
-        (find_pos(DEF_MAIN_SRC, 33, "read"), "std/fs/fs.pk", "read"),
+        (find_pos(DEF_MAIN_SRC, 33, "read"), "std/fs/fs.den", "read"),
         (
             find_pos(DEF_MAIN_SRC, 34, "Exit"),
-            "std/proc/proc.pk",
+            "std/proc/proc.den",
             "Exit",
         ),
         (
             find_pos(DEF_MAIN_SRC, 34, "Code"),
-            "std/proc/proc.pk",
+            "std/proc/proc.den",
             "Code",
         ),
     ] {
@@ -2511,7 +2512,7 @@ fn main() {
 ";
 
 fn query_hover(cwd: &Path, path_arg: &str, src: &str, line: usize, col: usize) -> String {
-    let out = run_proto_with_stdin(
+    let out = run_denim_with_stdin(
         cwd,
         &[
             "check",
@@ -2549,7 +2550,7 @@ fn setup_hover_workspace(name: &str) -> (crate::common::TestDir, PathBuf) {
         "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
-    fs::write(dep_dir.join("src/lib.pk"), HOVER_HELPER_SRC).unwrap();
+    fs::write(dep_dir.join("src/lib.den"), HOVER_HELPER_SRC).unwrap();
 
     let app_dir = dir.join("app");
     fs::create_dir_all(app_dir.join("src")).unwrap();
@@ -2558,14 +2559,14 @@ fn setup_hover_workspace(name: &str) -> (crate::common::TestDir, PathBuf) {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\nhelper = { path = \"../helper\" }\n",
     )
     .unwrap();
-    fs::write(app_dir.join("src/main.pk"), HOVER_MAIN_SRC).unwrap();
+    fs::write(app_dir.join("src/main.den"), HOVER_MAIN_SRC).unwrap();
     (dir, app_dir)
 }
 
 fn assert_hover_types_and_exprs(app_dir: &Path) {
     let hover = |line: usize, needle: &str| {
         let (l, c) = find_pos(HOVER_MAIN_SRC, line, needle);
-        query_hover(app_dir, "src/main.pk", HOVER_MAIN_SRC, l, c)
+        query_hover(app_dir, "src/main.den", HOVER_MAIN_SRC, l, c)
     };
     assert_hover_contains(
         &hover(39, "LocalBuf"),
@@ -2637,7 +2638,7 @@ fn assert_hover_types_and_exprs(app_dir: &Path) {
         (35, 1),
     ] {
         assert_eq!(
-            query_hover(app_dir, "src/main.pk", HOVER_MAIN_SRC, ql, qc).trim(),
+            query_hover(app_dir, "src/main.den", HOVER_MAIN_SRC, ql, qc).trim(),
             "{\"version\": 1, \"hover\": null}"
         );
     }
@@ -2648,7 +2649,7 @@ fn check_json_hover_covers_all_kinds_packages_docs_and_nulls() {
     let (_dir, app_dir) = setup_hover_workspace("check_hover");
     let hover = |line: usize, needle: &str| {
         let (l, c) = find_pos(HOVER_MAIN_SRC, line, needle);
-        query_hover(&app_dir, "src/main.pk", HOVER_MAIN_SRC, l, c)
+        query_hover(&app_dir, "src/main.den", HOVER_MAIN_SRC, l, c)
     };
 
     assert_hover_contains(
@@ -2727,7 +2728,7 @@ fn main() {
 ";
     let hover = |line: usize, needle: &str| {
         let (l, c) = find_pos(src, line, needle);
-        query_hover(dir.path(), "main.pk", src, l, c)
+        query_hover(dir.path(), "main.den", src, l, c)
     };
     assert_hover_contains(
         &hover(5, "write_all"),
@@ -2790,7 +2791,7 @@ fn main() {}
 ";
     let hover = |line: usize, needle: &str| {
         let (l, c) = find_pos(src, line, needle);
-        query_hover(dir.path(), "facts.pk", src, l, c)
+        query_hover(dir.path(), "facts.den", src, l, c)
     };
 
     // 1. Loop index combines `i >= 0` and `i < items.len` into `i in 0..items.len`.
@@ -2839,7 +2840,7 @@ fn main() {}
     );
     // 6. `--profile` prints a `hover` row to stderr while keeping stdout valid JSON.
     let (pl, pc) = find_pos(src, 9, "i]");
-    let prof = run_proto_with_stdin(
+    let prof = run_denim_with_stdin(
         dir.path(),
         &[
             "check",
@@ -2848,7 +2849,7 @@ fn main() {}
             "--hover",
             &format!("{pl}:{pc}"),
             "--stdin",
-            "facts.pk",
+            "facts.den",
         ],
         src,
     );
@@ -2881,7 +2882,7 @@ fn check_json_definition_and_hover_keep_symlinked_caller_paths() {
         "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
-    fs::write(dep_dir.join("src/lib.pk"), DEF_HELPER_SRC).unwrap();
+    fs::write(dep_dir.join("src/lib.den"), DEF_HELPER_SRC).unwrap();
 
     let app_dir = real.join("app");
     fs::create_dir_all(app_dir.join("src")).unwrap();
@@ -2893,18 +2894,18 @@ fn check_json_definition_and_hover_keep_symlinked_caller_paths() {
     let other_src = "fn sibling_val() -> int {\n    return 7\n}\n";
     let main_src =
         "use helper\n\nfn main() {\n    x := sibling_val() + helper.VERSION\n    _ := x\n}\n";
-    fs::write(app_dir.join("src/other.pk"), other_src).unwrap();
-    fs::write(app_dir.join("src/main.pk"), main_src).unwrap();
+    fs::write(app_dir.join("src/other.den"), other_src).unwrap();
+    fs::write(app_dir.join("src/main.den"), main_src).unwrap();
     symlink(&real, &link).unwrap();
 
-    let caller_main = link.join("app/src/main.pk");
-    let caller_other = link.join("app/src/other.pk");
-    let caller_dep = link.join("helper/src/lib.pk");
+    let caller_main = link.join("app/src/main.den");
+    let caller_other = link.join("app/src/other.den");
+    let caller_dep = link.join("helper/src/lib.den");
     let caller_main_s = caller_main.to_str().unwrap();
 
     let def_at = |line: usize, needle: &str| {
         let (l, c) = find_pos(main_src, line, needle);
-        let out = run_proto_with_stdin(
+        let out = run_denim_with_stdin(
             dir.path(),
             &[
                 "check",
@@ -2955,7 +2956,7 @@ fn non_utf8_args_after_dash_dash_reach_program_without_driver_panic() {
     use std::os::unix::ffi::OsStrExt;
 
     let dir = temp_dir("non_utf8_args");
-    let pk = dir.join("envp.pk");
+    let pk = dir.join("envp.den");
     fs::write(
         &pk,
         "\
@@ -2969,23 +2970,23 @@ fn main() {
     )
     .unwrap();
     let bad_arg = OsStr::from_bytes(&[0xff, 0xfe]);
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .arg("run")
         .arg(&pk)
         .arg("--")
         .arg(bad_arg)
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .output()
         .unwrap();
     assert!(
         out.status.success(),
-        "proto run with non-UTF-8 arg failed:\n{}",
+        "denim run with non-UTF-8 arg failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout), "2:2:255:254\n");
 
     // Non-UTF-8 unknown command / flag must return clean error, never panic.
-    let bad_cmd = crate::common::proto_cmd().arg(bad_arg).output().unwrap();
+    let bad_cmd = crate::common::denim_cmd().arg(bad_arg).output().unwrap();
     assert!(!bad_cmd.status.success());
     let bad_stderr = String::from_utf8_lossy(&bad_cmd.stderr);
     assert!(
@@ -3005,12 +3006,12 @@ fn round4_command_edges_stdin_outline_and_reproducible_binary() {
     )
     .unwrap();
     fs::write(
-        pkg.join("src/helper.pk"),
+        pkg.join("src/helper.den"),
         "pub fn greet(\n    x: int,\n    y: int,\n) -> int {\n    return x + y\n}\nfn unused_fn() -> int { return 1 }\n",
     )
     .unwrap();
     fs::write(
-        pkg.join("src/main.pk"),
+        pkg.join("src/main.den"),
         "fn main() {\n    print(\"{greet(2, 3)}\")\n}\ntest \"ok\" { assert(greet(1, 2) == 3) }\n",
     )
     .unwrap();
@@ -3020,7 +3021,7 @@ fn round4_command_edges_stdin_outline_and_reproducible_binary() {
     fs::create_dir_all(dir.join("r2")).unwrap();
     let bin1 = dir.join("r1/app");
     let bin2 = dir.join("r2/app");
-    let b1 = crate::common::proto_cmd()
+    let b1 = crate::common::denim_cmd()
         .current_dir(&pkg)
         .args(["build", "--emit-c", "c1.c", "-o", bin1.to_str().unwrap()])
         .output()
@@ -3030,7 +3031,7 @@ fn round4_command_edges_stdin_outline_and_reproducible_binary() {
         "first build --emit-c failed:\n{}",
         String::from_utf8_lossy(&b1.stderr)
     );
-    let b2 = crate::common::proto_cmd()
+    let b2 = crate::common::denim_cmd()
         .current_dir(&pkg)
         .args(["build", "-o", bin2.to_str().unwrap()])
         .output()
@@ -3047,24 +3048,24 @@ fn round4_command_edges_stdin_outline_and_reproducible_binary() {
     );
 
     // 2. Explicit subdir (`app/src` and `.` in `src/`) ascends to package root.
-    let run_sub = crate::common::proto_cmd()
+    let run_sub = crate::common::denim_cmd()
         .current_dir(&dir)
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .args(["run", "app/src"])
         .output()
         .unwrap();
     assert!(
         run_sub.status.success(),
-        "proto run app/src failed:\n{}",
+        "denim run app/src failed:\n{}",
         String::from_utf8_lossy(&run_sub.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run_sub.stdout), "5\n");
 
-    // 3. `proto run` shows hints on both cold and cached runs, and `proto run src/helper.pk` names package.
-    let run_helper = crate::common::proto_cmd()
+    // 3. `denim run` shows hints on both cold and cached runs, and `denim run src/helper.den` names package.
+    let run_helper = crate::common::denim_cmd()
         .current_dir(&pkg)
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
-        .args(["run", "src/helper.pk"])
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
+        .args(["run", "src/helper.den"])
         .output()
         .unwrap();
     assert!(run_helper.status.success());
@@ -3074,9 +3075,9 @@ fn round4_command_edges_stdin_outline_and_reproducible_binary() {
             && helper_err.contains("unused function `unused_fn`"),
         "expected package note and cached hint:\n{helper_err}"
     );
-    let run_cached = crate::common::proto_cmd()
+    let run_cached = crate::common::denim_cmd()
         .current_dir(&pkg)
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .args(["run", "."])
         .output()
         .unwrap();
@@ -3099,18 +3100,18 @@ fn round4_test_filter_empty_new_report_line_and_stdin_outline() {
     )
     .unwrap();
     fs::write(
-        pkg.join("src/helper.pk"),
+        pkg.join("src/helper.den"),
         "pub fn greet(x: int, y: int) -> int {\n    return x + y\n}\n",
     )
     .unwrap();
     fs::write(
-        pkg.join("src/main.pk"),
+        pkg.join("src/main.den"),
         "fn main() { print(\"{greet(2, 3)}\") }\ntest \"ok\" { assert(greet(1, 2) == 3) }\n",
     )
     .unwrap();
 
-    // 4. `proto test nosuchfilter` exits 1.
-    let bad_test = crate::common::proto_cmd()
+    // 4. `denim test nosuchfilter` exits 1.
+    let bad_test = crate::common::denim_cmd()
         .current_dir(&pkg)
         .args(["test", "nosuchfilter"])
         .output()
@@ -3118,29 +3119,29 @@ fn round4_test_filter_empty_new_report_line_and_stdin_outline() {
     assert_eq!(bad_test.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&bad_test.stdout).contains("0 tests matched `nosuchfilter`"));
 
-    // 5. `proto new ""` is refused.
-    let empty_new = crate::common::proto_cmd()
+    // 5. `denim new ""` is refused.
+    let empty_new = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["new", ""])
         .output()
         .unwrap();
     assert!(!empty_new.status.success());
 
-    // 6. `proto report file:line` works without column.
-    let rep = crate::common::proto_cmd()
+    // 6. `denim report file:line` works without column.
+    let rep = crate::common::denim_cmd()
         .current_dir(&pkg)
-        .args(["report", "src/helper.pk:2"])
+        .args(["report", "src/helper.den:2"])
         .output()
         .unwrap();
     assert!(
         rep.status.success(),
-        "proto report file:line failed:\n{}",
+        "denim report file:line failed:\n{}",
         String::from_utf8_lossy(&rep.stderr)
     );
     assert!(String::from_utf8_lossy(&rep.stdout).contains("overflow"));
 
-    // 7. `proto check --stdin` works without dummy path and outline has whole multi-line signature.
-    let stdin_chk = run_proto_with_stdin(
+    // 7. `denim check --stdin` works without dummy path and outline has whole multi-line signature.
+    let stdin_chk = run_denim_with_stdin(
         &dir,
         &["check", "--json", "--stdin"],
         "pub fn multi(\n    a: int,\n    b: int,\n) -> int {\n    return a + b\n}\nfn main() { print(\"{multi(1, 2)}\") }\n",
@@ -3161,7 +3162,7 @@ fn round4_test_filter_empty_new_report_line_and_stdin_outline() {
 fn check_json_package_level_errors_emit_json_on_stdout() {
     let dir = temp_dir("check_json_pkg_errors");
 
-    // 1. Misplaced file outside `src/` (repro: `walker/pathprobe.pk`), via both folder and `--stdin` on `src/main.pk`.
+    // 1. Misplaced file outside `src/` (repro: `walker/pathprobe.den`), via both folder and `--stdin` on `src/main.den`.
     let walker = dir.join("walker");
     fs::create_dir_all(walker.join("src")).unwrap();
     fs::write(
@@ -3169,10 +3170,10 @@ fn check_json_package_level_errors_emit_json_on_stdout() {
         "[package]\nname = \"walker\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
-    fs::write(walker.join("src/main.pk"), "fn main() {}\n").unwrap();
-    fs::write(walker.join("pathprobe.pk"), "fn main() {}\n").unwrap();
+    fs::write(walker.join("src/main.den"), "fn main() {}\n").unwrap();
+    fs::write(walker.join("pathprobe.den"), "fn main() {}\n").unwrap();
 
-    let misplaced_dir = crate::common::proto_cmd()
+    let misplaced_dir = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["check", "--json", "walker"])
         .output()
@@ -3186,16 +3187,16 @@ fn check_json_package_level_errors_emit_json_on_stdout() {
     let m_json = String::from_utf8_lossy(&misplaced_dir.stdout);
     assert!(
         m_json.contains("\"version\": 1")
-            && m_json.contains("\"file\": \"walker/pathprobe.pk\"")
+            && m_json.contains("\"file\": \"walker/pathprobe.den\"")
             && m_json.contains("\"line\": 1")
             && m_json.contains("belongs in `src/`")
-            && m_json.contains("\"text\": \"move it to walker/src/pathprobe.pk\""),
+            && m_json.contains("\"text\": \"move it to walker/src/pathprobe.den\""),
         "unexpected misplaced-file JSON:\n{m_json}"
     );
 
-    let misplaced_stdin = run_proto_with_stdin(
+    let misplaced_stdin = run_denim_with_stdin(
         &dir,
-        &["check", "--json", "--stdin", "walker/src/main.pk"],
+        &["check", "--json", "--stdin", "walker/src/main.den"],
         "fn main() {}\n",
     );
     assert_eq!(misplaced_stdin.status.code(), Some(1));
@@ -3206,9 +3207,9 @@ fn check_json_package_level_errors_emit_json_on_stdout() {
     );
     let ms_json = String::from_utf8_lossy(&misplaced_stdin.stdout);
     assert!(
-        ms_json.contains("\"file\": \"walker/pathprobe.pk\"")
+        ms_json.contains("\"file\": \"walker/pathprobe.den\"")
             && ms_json.contains("belongs in `src/`")
-            && ms_json.contains("\"text\": \"move it to walker/src/pathprobe.pk\""),
+            && ms_json.contains("\"text\": \"move it to walker/src/pathprobe.den\""),
         "unexpected misplaced-file --stdin JSON:\n{ms_json}"
     );
 
@@ -3220,9 +3221,9 @@ fn check_json_package_level_errors_emit_json_on_stdout() {
         "[package]\nname = \"bad_toml\"\nversion = \"0.1.0\"\n[checks]\nunproved = \"warn\"\n",
     )
     .unwrap();
-    fs::write(bad_toml.join("src/main.pk"), "fn main() {}\n").unwrap();
+    fs::write(bad_toml.join("src/main.den"), "fn main() {}\n").unwrap();
 
-    let toml_out = crate::common::proto_cmd()
+    let toml_out = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["check", "--json", "bad_toml"])
         .output()
@@ -3255,9 +3256,9 @@ fn check_json_missing_dep_no_package_and_stale_lock_emit_json_on_stdout() {
         "[package]\nname = \"missing_dep\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../nope\" }\n",
     )
     .unwrap();
-    fs::write(missing_dep.join("src/main.pk"), "fn main() {}\n").unwrap();
+    fs::write(missing_dep.join("src/main.den"), "fn main() {}\n").unwrap();
 
-    let dep_out = crate::common::proto_cmd()
+    let dep_out = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["check", "--json", "missing_dep"])
         .output()
@@ -3284,7 +3285,7 @@ fn check_json_missing_dep_no_package_and_stale_lock_emit_json_on_stdout() {
         "[package]\nname = \"missing_dep\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../empty_dep\" }\n",
     )
     .unwrap();
-    let dep_notoml = crate::common::proto_cmd()
+    let dep_notoml = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["check", "--json", "missing_dep"])
         .output()
@@ -3307,7 +3308,7 @@ fn check_json_no_package_and_stale_lock_emit_json_on_stdout() {
     // 4. No package found (no path in empty cwd, and explicit empty folder).
     let no_pkg_dir = dir.join("empty_dir");
     fs::create_dir_all(&no_pkg_dir).unwrap();
-    let nopkg_cwd = crate::common::proto_cmd()
+    let nopkg_cwd = crate::common::denim_cmd()
         .current_dir(&no_pkg_dir)
         .args(["check", "--json"])
         .output()
@@ -3323,11 +3324,11 @@ fn check_json_no_package_and_stale_lock_emit_json_on_stdout() {
         np_json.contains("\"file\": \"package.toml\"")
             && np_json.contains("\"line\": 1")
             && np_json.contains("no `package.toml` found")
-            && np_json.contains("\"text\": \"proto new <name>\""),
+            && np_json.contains("\"text\": \"denim new <name>\""),
         "unexpected no-package JSON:\n{np_json}"
     );
 
-    let nopkg_arg = crate::common::proto_cmd()
+    let nopkg_arg = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["check", "--json", "empty_dir"])
         .output()
@@ -3342,7 +3343,7 @@ fn check_json_no_package_and_stale_lock_emit_json_on_stdout() {
         "unexpected explicit empty-dir JSON:\n{npa_json}"
     );
 
-    // 5. Stale `package.lock` also emits JSON on stdout with `proto update` in `fixes`.
+    // 5. Stale `package.lock` also emits JSON on stdout with `denim update` in `fixes`.
     let lock_pkg = dir.join("stale_lock");
     fs::create_dir_all(lock_pkg.join("src")).unwrap();
     fs::write(
@@ -3350,13 +3351,13 @@ fn check_json_no_package_and_stale_lock_emit_json_on_stdout() {
         "[package]\nname = \"stale_lock\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
-    fs::write(lock_pkg.join("src/main.pk"), "fn main() {}\n").unwrap();
+    fs::write(lock_pkg.join("src/main.den"), "fn main() {}\n").unwrap();
     fs::write(
         lock_pkg.join("package.lock"),
         "[[package]]\nname = \"other\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
-    let lock_out = crate::common::proto_cmd()
+    let lock_out = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["check", "--json", "stale_lock"])
         .output()
@@ -3370,7 +3371,7 @@ fn check_json_no_package_and_stale_lock_emit_json_on_stdout() {
             && lk_json.contains(
                 "\"message\": \"does not match `package.toml` (missing package `stale_lock`)\""
             )
-            && lk_json.contains("\"text\": \"proto update\""),
+            && lk_json.contains("\"text\": \"denim update\""),
         "unexpected stale-lock JSON:\n{lk_json}"
     );
 }
@@ -3385,11 +3386,11 @@ fn check_json_and_text_unparsable_lockfile_share_full_message_and_fix() {
         "[package]\nname = \"bad_lock\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
-    fs::write(pkg.join("src/main.pk"), "fn main() {}\n").unwrap();
+    fs::write(pkg.join("src/main.den"), "fn main() {}\n").unwrap();
     fs::write(
         pkg.join("package.lock"),
         "\
-toolchain = \"proto 0.0.0\"
+toolchain = \"denim 0.0.0\"
 
 [[package]]
 name = \"bad_lock\"
@@ -3402,7 +3403,7 @@ bad = [oops]
     )
     .unwrap();
 
-    let json_out = crate::common::proto_cmd()
+    let json_out = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["check", "--json", "bad_lock"])
         .output()
@@ -3419,11 +3420,11 @@ bad = [oops]
             && json_text.contains("\"line\": 9")
             && json_text.contains("\"end_line\": 9")
             && json_text.contains("\"message\": \"not a valid lockfile\"")
-            && json_text.contains("\"text\": \"proto update\""),
+            && json_text.contains("\"text\": \"denim update\""),
         "unexpected unparsable-lock JSON:\n{json_text}"
     );
 
-    let text_out = crate::common::proto_cmd()
+    let text_out = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["check", "bad_lock"])
         .output()
@@ -3432,33 +3433,33 @@ bad = [oops]
     assert!(text_out.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&text_out.stderr);
     assert_eq!(
-        stderr, "bad_lock/package.lock:9: not a valid lockfile\n  fix │ proto update\n",
+        stderr, "bad_lock/package.lock:9: not a valid lockfile\n  fix │ denim update\n",
         "plain-text lockfile error must show file:line, message, and fix line"
     );
 }
 
 fn emit_single_file_c_for_fmt(file_name: &str, source: &str) -> String {
-    let checked = proto_sema::check(source);
+    let checked = denim_sema::check(source);
     assert!(
         checked.errors.is_empty(),
         "{file_name}: sema failed after fmt: {:?}",
         checked.errors
     );
-    let mut mir = proto_mir::lower(file_name, source, &checked.module);
-    proto_lower::insert_drops(&mut mir);
-    let check_errs = proto_check::check_module(source, &mut mir);
+    let mut mir = denim_mir::lower(file_name, source, &checked.module);
+    denim_lower::insert_drops(&mut mir);
+    let check_errs = denim_check::check_module(source, &mut mir);
     assert!(
         check_errs.is_empty(),
         "{file_name}: check failed after fmt: {check_errs:?}"
     );
-    let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
-    let cert_report = proto_certify::certify_module(&mut mir, &cert);
+    let (_, cert) = denim_prove::prove_module_with_cert(&mut mir);
+    let cert_report = denim_certify::certify_module(&mut mir, &cert);
     assert_eq!(
         cert_report.rejected_checks, 0,
         "{file_name}: certify failed"
     );
-    proto_lower::lower_module(&mut mir, proto_lower::LowerOptions::default());
-    proto_cgen::emit_c(&mir)
+    denim_lower::lower_module(&mut mir, denim_lower::LowerOptions::default());
+    denim_cgen::emit_c(&mir)
 }
 
 fn copy_pkg_dir_for_fmt(src: &Path, dst: &Path) {
@@ -3485,7 +3486,7 @@ fn verify_pkg_fmt_idempotent_and_same_c(pkg_dir: &Path, label: &str) {
     copy_pkg_dir_for_fmt(pkg_dir, &copy);
 
     let try_emit_c = |out_c: &Path, out_bin: &Path| -> Result<String, String> {
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .current_dir(&copy)
             .args([
                 "build",
@@ -3511,19 +3512,19 @@ fn verify_pkg_fmt_idempotent_and_same_c(pkg_dir: &Path, label: &str) {
             let p = entry.unwrap().path();
             if p.is_dir() {
                 stack.push(p);
-            } else if p.extension().and_then(|s| s.to_str()) == Some("pk") {
+            } else if p.extension().and_then(|s| s.to_str()) == Some("den") {
                 pk_files.push(p);
             }
         }
     }
     pk_files.sort();
-    assert!(!pk_files.is_empty(), "{label}: no .pk files found");
+    assert!(!pk_files.is_empty(), "{label}: no .den files found");
 
     for pk in &pk_files {
         let src = fs::read_to_string(pk).unwrap();
-        let fmt1 = proto_syntax::format_source(&src)
+        let fmt1 = denim_syntax::format_source(&src)
             .unwrap_or_else(|e| panic!("{label}: {}: fmt1 failed: {e:?}", pk.display()));
-        let fmt2 = proto_syntax::format_source(&fmt1)
+        let fmt2 = denim_syntax::format_source(&fmt1)
             .unwrap_or_else(|e| panic!("{label}: {}: fmt2 failed: {e:?}", pk.display()));
         assert_eq!(fmt2, fmt1, "{label}: {}: fmt not idempotent", pk.display());
         fs::write(pk, &fmt1).unwrap();
@@ -3552,12 +3553,12 @@ fn fmt_corpus_ports_and_lsp_idempotent_with_identical_c() {
     let mut single_files: Vec<PathBuf> = fs::read_dir(manifest_dir.join("../../tests/run"))
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("pk"))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("den"))
         .collect();
     for port_dir in ["../../tests/ports/jsmn", "../../tests/ports/puff"] {
         for entry in fs::read_dir(manifest_dir.join(port_dir)).unwrap() {
             let p = entry.unwrap().path();
-            if p.extension().and_then(|s| s.to_str()) == Some("pk") {
+            if p.extension().and_then(|s| s.to_str()) == Some("den") {
                 single_files.push(p);
             }
         }
@@ -3568,9 +3569,9 @@ fn fmt_corpus_ports_and_lsp_idempotent_with_identical_c() {
     for path in &single_files {
         let fname = path.file_name().unwrap().to_str().unwrap();
         let src = fs::read_to_string(path).unwrap();
-        let fmt1 = proto_syntax::format_source(&src)
+        let fmt1 = denim_syntax::format_source(&src)
             .unwrap_or_else(|e| panic!("{fname}: fmt1 failed: {e:?}"));
-        let fmt2 = proto_syntax::format_source(&fmt1)
+        let fmt2 = denim_syntax::format_source(&fmt1)
             .unwrap_or_else(|e| panic!("{fname}: fmt2 failed: {e:?}"));
         assert_eq!(fmt2, fmt1, "{fname}: fmt not idempotent");
         if fmt1 != src {
@@ -3587,19 +3588,19 @@ fn fmt_corpus_ports_and_lsp_idempotent_with_identical_c() {
 }
 
 #[test]
-fn proto_fmt_check_lists_unformatted_files_and_exits_one() {
+fn denim_fmt_check_lists_unformatted_files_and_exits_one() {
     let dir = temp_dir("fmt-check-flag");
     let sub = dir.join("sub");
     fs::create_dir_all(&sub).unwrap();
-    let clean = dir.join("clean.pk");
-    let messy = sub.join("messy.pk");
+    let clean = dir.join("clean.den");
+    let messy = sub.join("messy.den");
     let clean_src = "fn main() {\n    print(\"ok\")\n}\n";
     let messy_src = "fn main(){\nprint(\"hi\")\n}\n";
     fs::write(&clean, clean_src).unwrap();
     fs::write(&messy, messy_src).unwrap();
 
     // --check lists only unformatted files, exits 1, and does not edit disk.
-    let chk = crate::common::proto_cmd()
+    let chk = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["fmt", "--check", "."])
         .output()
@@ -3607,26 +3608,26 @@ fn proto_fmt_check_lists_unformatted_files_and_exits_one() {
     assert_eq!(chk.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&chk.stdout);
     assert!(
-        stdout.contains("sub/messy.pk") && !stdout.contains("clean.pk"),
-        "expected only sub/messy.pk listed, got:\n{stdout}"
+        stdout.contains("sub/messy.den") && !stdout.contains("clean.den"),
+        "expected only sub/messy.den listed, got:\n{stdout}"
     );
     assert_eq!(fs::read_to_string(&messy).unwrap(), messy_src);
 
     // Combining --check and --stdin is a CLI usage error (exit 2).
-    let bad = crate::common::proto_cmd()
+    let bad = crate::common::denim_cmd()
         .args(["fmt", "--check", "--stdin"])
         .output()
         .unwrap();
     assert_eq!(bad.status.code(), Some(2));
 
     // Formatting in place makes --check exit 0 with empty output.
-    let fmt = crate::common::proto_cmd()
+    let fmt = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["fmt", "."])
         .output()
         .unwrap();
     assert!(fmt.status.success());
-    let chk_ok = crate::common::proto_cmd()
+    let chk_ok = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["fmt", "--check", "."])
         .output()
@@ -3645,7 +3646,7 @@ fn make_verbose_sample_pkg(name: &str) -> (crate::common::TestDir, PathBuf) {
     )
     .unwrap();
     fs::write(
-        pkg.join("src/util.pk"),
+        pkg.join("src/util.den"),
         concat!(
             "pub struct Pair {\n",
             "    pub a: int,\n",
@@ -3658,7 +3659,7 @@ fn make_verbose_sample_pkg(name: &str) -> (crate::common::TestDir, PathBuf) {
     )
     .unwrap();
     fs::write(
-        pkg.join("src/main.pk"),
+        pkg.join("src/main.den"),
         concat!(
             "fn main() {\n",
             "    p := Pair { a: 10, b: 2 }\n",
@@ -3706,28 +3707,28 @@ fn assert_verbose_common(stderr: &str, cmd: &str) {
 #[test]
 fn verbose_flag_on_check_report_and_build_preserves_stdout_and_help() {
     // Help overview and all five command pages document -v, --verbose.
-    let overview = crate::common::proto_cmd().arg("help").output().unwrap();
+    let overview = crate::common::denim_cmd().arg("help").output().unwrap();
     assert!(String::from_utf8_lossy(&overview.stdout).contains("-v, --verbose"));
     for cmd in ["build", "check", "report", "run", "test"] {
-        let page = crate::common::proto_cmd()
+        let page = crate::common::denim_cmd()
             .args(["help", cmd])
             .output()
             .unwrap();
         assert!(
             String::from_utf8_lossy(&page.stdout).contains("-v, --verbose"),
-            "missing -v, --verbose on `proto help {cmd}`"
+            "missing -v, --verbose on `denim help {cmd}`"
         );
     }
 
     let (_dir, pkg) = make_verbose_sample_pkg("verbose-crb");
 
-    // 1. proto check / check -v: single closing line on stdout, stages + blank line on stderr.
-    let chk = crate::common::proto_cmd()
+    // 1. denim check / check -v: single closing line on stdout, stages + blank line on stderr.
+    let chk = crate::common::denim_cmd()
         .current_dir(&pkg)
         .arg("check")
         .output()
         .unwrap();
-    let chk_v = crate::common::proto_cmd()
+    let chk_v = crate::common::denim_cmd()
         .current_dir(&pkg)
         .args(["check", "-v"])
         .output()
@@ -3746,13 +3747,13 @@ fn verbose_flag_on_check_report_and_build_preserves_stdout_and_help() {
         "expected blank line before closing:\n{chk_err}"
     );
 
-    // 2. proto report / report --verbose
-    let rep = crate::common::proto_cmd()
+    // 2. denim report / report --verbose
+    let rep = crate::common::denim_cmd()
         .current_dir(&pkg)
         .arg("report")
         .output()
         .unwrap();
-    let rep_v = crate::common::proto_cmd()
+    let rep_v = crate::common::denim_cmd()
         .current_dir(&pkg)
         .args(["report", "--verbose"])
         .output()
@@ -3772,13 +3773,13 @@ fn verbose_flag_on_check_report_and_build_preserves_stdout_and_help() {
         "report -v must not add extra closing line:\n{rep_err}"
     );
 
-    // 3. proto build / build -v: keeps C and objects under out/build/, no extra closing line.
-    let bld = crate::common::proto_cmd()
+    // 3. denim build / build -v: keeps C and objects under out/build/, no extra closing line.
+    let bld = crate::common::denim_cmd()
         .current_dir(&pkg)
         .arg("build")
         .output()
         .unwrap();
-    let bld_v = crate::common::proto_cmd()
+    let bld_v = crate::common::denim_cmd()
         .current_dir(&pkg)
         .args(["build", "-v"])
         .output()
@@ -3809,16 +3810,16 @@ fn verbose_flag_on_run_and_test_preserves_stdout_and_shows_cache_reuse() {
     let cache_plain = pkg.parent().unwrap().join("cache-plain");
     let cache_verb = pkg.parent().unwrap().join("cache-verb");
 
-    // 4. proto run / run -v (cold build keeps C in cache, cached reuse prints `reused`).
-    let run_plain = crate::common::proto_cmd()
+    // 4. denim run / run -v (cold build keeps C in cache, cached reuse prints `reused`).
+    let run_plain = crate::common::denim_cmd()
         .current_dir(&pkg)
-        .env("PROTO_CACHE_DIR", &cache_plain)
+        .env("DENIM_CACHE_DIR", &cache_plain)
         .arg("run")
         .output()
         .unwrap();
-    let run_cold = crate::common::proto_cmd()
+    let run_cold = crate::common::denim_cmd()
         .current_dir(&pkg)
-        .env("PROTO_CACHE_DIR", &cache_verb)
+        .env("DENIM_CACHE_DIR", &cache_verb)
         .args(["run", "-v"])
         .output()
         .unwrap();
@@ -3837,9 +3838,9 @@ fn verbose_flag_on_run_and_test_preserves_stdout_and_shows_cache_reuse() {
         "run -v must not add extra closing line:\n{cold_err}"
     );
 
-    let run_cached = crate::common::proto_cmd()
+    let run_cached = crate::common::denim_cmd()
         .current_dir(&pkg)
-        .env("PROTO_CACHE_DIR", &cache_verb)
+        .env("DENIM_CACHE_DIR", &cache_verb)
         .args(["run", "--verbose"])
         .output()
         .unwrap();
@@ -3863,13 +3864,13 @@ fn verbose_flag_on_run_and_test_preserves_stdout_and_shows_cache_reuse() {
     assert!(cached_err.contains("  ran       ") && cached_err.contains(", exit 0\n"));
     assert!(!cached_err.contains("hello: exit 0"));
 
-    // 5. proto test / test -v
-    let tst = crate::common::proto_cmd()
+    // 5. denim test / test -v
+    let tst = crate::common::denim_cmd()
         .current_dir(&pkg)
         .arg("test")
         .output()
         .unwrap();
-    let tst_v = crate::common::proto_cmd()
+    let tst_v = crate::common::denim_cmd()
         .current_dir(&pkg)
         .args(["test", "-v"])
         .output()
@@ -3897,14 +3898,14 @@ fn verbose_flag_on_run_and_test_preserves_stdout_and_shows_cache_reuse() {
 #[test]
 fn verbose_compiled_commands_reproduce_identical_binary_from_package_dir() {
     let (_dir, pkg) = make_verbose_sample_pkg("verbose-repro");
-    let built = crate::common::proto_cmd()
+    let built = crate::common::denim_cmd()
         .current_dir(&pkg)
         .args(["build", "-v"])
         .output()
         .unwrap();
     assert!(
         built.status.success(),
-        "proto build -v failed:\n{}",
+        "denim build -v failed:\n{}",
         String::from_utf8_lossy(&built.stderr)
     );
     let bin_path = pkg.join(if cfg!(windows) {
@@ -3963,12 +3964,12 @@ fn verbose_flag_on_failing_package_lists_completed_stages_before_diagnostics() {
     )
     .unwrap();
     fs::write(
-        pkg.join("src/main.pk"),
+        pkg.join("src/main.den"),
         "fn bad() -> int {\n    return \"not an int\"\n}\nfn main() {\n    print(\"{bad()}\")\n}\n",
     )
     .unwrap();
 
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .current_dir(&pkg)
         .args(["build", "-v"])
         .output()
@@ -3983,7 +3984,7 @@ fn verbose_flag_on_failing_package_lists_completed_stages_before_diagnostics() {
 
     let read_pos = stderr.find("  read      1 file in 1 package, ");
     let checked_pos = stderr.find("  checked   ");
-    let diag_pos = stderr.find("src/main.pk:2:");
+    let diag_pos = stderr.find("src/main.den:2:");
     let closing_pos = stderr.find("broken: 1 error, not built");
     assert!(
         read_pos.is_some() && checked_pos.is_some() && diag_pos.is_some() && closing_pos.is_some(),
@@ -4026,16 +4027,16 @@ fn assert_profile_rows(stderr: &str, cmd: &str, expected: &[&str], forbidden: &[
 
 #[test]
 fn profile_flag_on_check_report_and_build_preserves_stdout_and_combines_with_verbose() {
-    let overview = crate::common::proto_cmd().arg("help").output().unwrap();
+    let overview = crate::common::denim_cmd().arg("help").output().unwrap();
     assert!(String::from_utf8_lossy(&overview.stdout).contains("--profile"));
     for cmd in ["build", "check", "report", "run", "test"] {
-        let page = crate::common::proto_cmd()
+        let page = crate::common::denim_cmd()
             .args(["help", cmd])
             .output()
             .unwrap();
         assert!(
             String::from_utf8_lossy(&page.stdout).contains("--profile"),
-            "missing --profile on `proto help {cmd}`"
+            "missing --profile on `denim help {cmd}`"
         );
     }
 
@@ -4043,18 +4044,18 @@ fn profile_flag_on_check_report_and_build_preserves_stdout_and_combines_with_ver
     let cold_proof_dir = pkg.parent().unwrap().join("proof-cold");
 
     // 1. check --profile (cold proof cache)
-    let chk = crate::common::proto_cmd()
+    let chk = crate::common::denim_cmd()
         .current_dir(&pkg)
         .env(
-            "PROTO_PROOF_STORE_DIR",
+            "DENIM_PROOF_STORE_DIR",
             pkg.parent().unwrap().join("proof-plain"),
         )
         .arg("check")
         .output()
         .unwrap();
-    let chk_p = crate::common::proto_cmd()
+    let chk_p = crate::common::denim_cmd()
         .current_dir(&pkg)
-        .env("PROTO_PROOF_STORE_DIR", &cold_proof_dir)
+        .env("DENIM_PROOF_STORE_DIR", &cold_proof_dir)
         .args(["check", "--profile"])
         .output()
         .unwrap();
@@ -4073,12 +4074,12 @@ fn profile_flag_on_check_report_and_build_preserves_stdout_and_combines_with_ver
     );
 
     // 2. report --profile
-    let rep = crate::common::proto_cmd()
+    let rep = crate::common::denim_cmd()
         .current_dir(&pkg)
         .arg("report")
         .output()
         .unwrap();
-    let rep_p = crate::common::proto_cmd()
+    let rep_p = crate::common::denim_cmd()
         .current_dir(&pkg)
         .args(["report", "--profile"])
         .output()
@@ -4093,12 +4094,12 @@ fn profile_flag_on_check_report_and_build_preserves_stdout_and_combines_with_ver
     );
 
     // 3. build --profile and build -v --profile
-    let bld = crate::common::proto_cmd()
+    let bld = crate::common::denim_cmd()
         .current_dir(&pkg)
         .arg("build")
         .output()
         .unwrap();
-    let bld_vp = crate::common::proto_cmd()
+    let bld_vp = crate::common::denim_cmd()
         .current_dir(&pkg)
         .args(["build", "-v", "--profile"])
         .output()
@@ -4126,15 +4127,15 @@ fn profile_flag_on_run_test_cache_hit_and_compile_failure() {
     let cache_dir = pkg.parent().unwrap().join("cache-prof");
 
     // 4. run --profile (cold + cache hit)
-    let run_plain = crate::common::proto_cmd()
+    let run_plain = crate::common::denim_cmd()
         .current_dir(&pkg)
-        .env("PROTO_CACHE_DIR", pkg.parent().unwrap().join("cache-plain"))
+        .env("DENIM_CACHE_DIR", pkg.parent().unwrap().join("cache-plain"))
         .arg("run")
         .output()
         .unwrap();
-    let run_cold = crate::common::proto_cmd()
+    let run_cold = crate::common::denim_cmd()
         .current_dir(&pkg)
-        .env("PROTO_CACHE_DIR", &cache_dir)
+        .env("DENIM_CACHE_DIR", &cache_dir)
         .args(["run", "--profile"])
         .output()
         .unwrap();
@@ -4153,9 +4154,9 @@ fn profile_flag_on_run_test_cache_hit_and_compile_failure() {
         "expected program name (not cache path) in --profile:\n{cold_err}"
     );
 
-    let run_cached = crate::common::proto_cmd()
+    let run_cached = crate::common::denim_cmd()
         .current_dir(&pkg)
-        .env("PROTO_CACHE_DIR", &cache_dir)
+        .env("DENIM_CACHE_DIR", &cache_dir)
         .args(["run", "--profile"])
         .output()
         .unwrap();
@@ -4171,12 +4172,12 @@ fn profile_flag_on_run_test_cache_hit_and_compile_failure() {
     );
 
     // 5. test --profile
-    let tst = crate::common::proto_cmd()
+    let tst = crate::common::denim_cmd()
         .current_dir(&pkg)
         .arg("test")
         .output()
         .unwrap();
-    let tst_p = crate::common::proto_cmd()
+    let tst_p = crate::common::denim_cmd()
         .current_dir(&pkg)
         .args(["test", "--profile"])
         .output()
@@ -4204,11 +4205,11 @@ fn profile_flag_on_run_test_cache_hit_and_compile_failure() {
     )
     .unwrap();
     fs::write(
-        fail_pkg.join("src/main.pk"),
+        fail_pkg.join("src/main.den"),
         "fn bad() -> int {\n    return \"no\"\n}\nfn main() {\n    print(\"{bad()}\")\n}\n",
     )
     .unwrap();
-    let failed = crate::common::proto_cmd()
+    let failed = crate::common::denim_cmd()
         .current_dir(&fail_pkg)
         .args(["build", "--profile"])
         .output()
@@ -4221,7 +4222,7 @@ fn profile_flag_on_run_test_cache_hit_and_compile_failure() {
         &["parse", "check"],
         &["lend", "prove", "clang"],
     );
-    assert!(fail_err.find(" compiling\n") < fail_err.find("src/main.pk:2:"));
+    assert!(fail_err.find(" compiling\n") < fail_err.find("src/main.den:2:"));
 }
 
 fn verbose_stage_set(stderr: &str) -> std::collections::BTreeSet<&'static str> {
@@ -4279,9 +4280,9 @@ fn profile_proof_cache_program_name_and_stage_parity() {
     let run_cache_dir = pkg.parent().unwrap().join("run-cache");
 
     // 1. Cold proof cache: functions proved are listed, no `cached N of M` suffix.
-    let cold = crate::common::proto_cmd()
+    let cold = crate::common::denim_cmd()
         .current_dir(&pkg)
-        .env("PROTO_PROOF_STORE_DIR", &proof_dir)
+        .env("DENIM_PROOF_STORE_DIR", &proof_dir)
         .args(["check", "--profile"])
         .output()
         .unwrap();
@@ -4297,9 +4298,9 @@ fn profile_proof_cache_program_name_and_stage_parity() {
     );
 
     // 2. Warm proof cache: `cached N of M` shown on prove row, no slowest-functions line.
-    let warm = crate::common::proto_cmd()
+    let warm = crate::common::denim_cmd()
         .current_dir(&pkg)
-        .env("PROTO_PROOF_STORE_DIR", &proof_dir)
+        .env("DENIM_PROOF_STORE_DIR", &proof_dir)
         .args(["check", "--profile"])
         .output()
         .unwrap();
@@ -4319,10 +4320,10 @@ fn profile_proof_cache_program_name_and_stage_parity() {
     );
 
     // 3. Program line uses package/file name; -v `ran` line keeps full cache path.
-    let run_pkg = crate::common::proto_cmd()
+    let run_pkg = crate::common::denim_cmd()
         .current_dir(&pkg)
-        .env("PROTO_CACHE_DIR", &run_cache_dir)
-        .env("PROTO_PROOF_STORE_DIR", &proof_dir)
+        .env("DENIM_CACHE_DIR", &run_cache_dir)
+        .env("DENIM_PROOF_STORE_DIR", &proof_dir)
         .args(["run", "-v", "--profile"])
         .output()
         .unwrap();
@@ -4342,11 +4343,11 @@ fn profile_proof_cache_program_name_and_stage_parity() {
         "--profile program line should show package name, not cache path:\n{run_pkg_err}"
     );
 
-    let single = pkg.parent().unwrap().join("solo.pk");
+    let single = pkg.parent().unwrap().join("solo.den");
     fs::write(&single, "fn main() {\n    print(\"hi\")\n}\n").unwrap();
-    let run_file = crate::common::proto_cmd()
-        .env("PROTO_CACHE_DIR", &run_cache_dir)
-        .env("PROTO_PROOF_STORE_DIR", &proof_dir)
+    let run_file = crate::common::denim_cmd()
+        .env("DENIM_CACHE_DIR", &run_cache_dir)
+        .env("DENIM_PROOF_STORE_DIR", &proof_dir)
         .args(["run", "--profile", single.to_str().unwrap()])
         .output()
         .unwrap();
@@ -4354,21 +4355,21 @@ fn profile_proof_cache_program_name_and_stage_parity() {
     let run_file_err = String::from_utf8_lossy(&run_file.stderr);
     let file_last = run_file_err.lines().last().unwrap_or("");
     assert!(
-        file_last.ends_with(" running solo.pk") && !file_last.contains("run-cache"),
+        file_last.ends_with(" running solo.den") && !file_last.contains("run-cache"),
         "--profile program line should show file name:\n{run_file_err}"
     );
 
     // 4. -v and --profile list the same stages on check and build.
     for cmd in ["check", "build"] {
-        let v_out = crate::common::proto_cmd()
+        let v_out = crate::common::denim_cmd()
             .current_dir(&pkg)
-            .env("PROTO_PROOF_STORE_DIR", &proof_dir)
+            .env("DENIM_PROOF_STORE_DIR", &proof_dir)
             .args([cmd, "-v"])
             .output()
             .unwrap();
-        let p_out = crate::common::proto_cmd()
+        let p_out = crate::common::denim_cmd()
             .current_dir(&pkg)
-            .env("PROTO_PROOF_STORE_DIR", &proof_dir)
+            .env("DENIM_PROOF_STORE_DIR", &proof_dir)
             .args([cmd, "--profile"])
             .output()
             .unwrap();
@@ -4388,13 +4389,13 @@ fn profile_proof_cache_program_name_and_stage_parity() {
 fn std_value_intrinsics_shared_across_sema_complete_hover_and_definition() {
     let dir = temp_dir("std_value_intrinsics");
     let src = "use std.mem\n\nfn main() {\n    with Alloc = mem.heap {\n    }\n    with Alloc = mem.none {\n    }\n}\n";
-    fs::write(dir.join("main.pk"), src).unwrap();
+    fs::write(dir.join("main.den"), src).unwrap();
 
     // 1. Completion on `mem.` offers both `heap` and `none` with docs, and `mem.n` filters to `none`.
     let comp = |src: &str, pos: &str| {
-        let out = run_proto_with_stdin(
+        let out = run_denim_with_stdin(
             dir.path(),
-            &["check", "--json", "--complete", pos, "--stdin", "main.pk"],
+            &["check", "--json", "--complete", pos, "--stdin", "main.den"],
             src,
         );
         assert!(out.status.success());
@@ -4431,7 +4432,7 @@ fn std_value_intrinsics_shared_across_sema_complete_hover_and_definition() {
         ),
     ] {
         let (ql, qc) = find_pos(src, line, ident);
-        let hovered = query_hover(dir.path(), "main.pk", src, ql, qc);
+        let hovered = query_hover(dir.path(), "main.den", src, ql, qc);
         assert_hover_contains(
             &hovered,
             ident,
@@ -4445,13 +4446,13 @@ fn std_value_intrinsics_shared_across_sema_complete_hover_and_definition() {
         );
     }
     let (ml, mc) = find_pos(src, 4, "mem");
-    let mem_hover = query_hover(dir.path(), "main.pk", src, ml, mc);
+    let mem_hover = query_hover(dir.path(), "main.den", src, ml, mc);
     assert_hover_contains(&mem_hover, "hover mem", &["\"code\": \"use std.mem\""], &[]);
 
-    // 3. Go-to-definition on `heap` and `none` points to `std/mem/mem.pk`.
+    // 3. Go-to-definition on `heap` and `none` points to `std/mem/mem.den`.
     for (line, ident) in [(4, "heap"), (6, "none")] {
         let (ql, qc) = find_pos(src, line, ident);
-        let out = run_proto_with_stdin(
+        let out = run_denim_with_stdin(
             dir.path(),
             &[
                 "check",
@@ -4459,7 +4460,7 @@ fn std_value_intrinsics_shared_across_sema_complete_hover_and_definition() {
                 "--definition",
                 &format!("{ql}:{qc}"),
                 "--stdin",
-                "main.pk",
+                "main.den",
             ],
             src,
         );
@@ -4468,7 +4469,7 @@ fn std_value_intrinsics_shared_across_sema_complete_hover_and_definition() {
         let (file, l, col, _, _) = parse_def_json(&json)
             .unwrap_or_else(|| panic!("expected definition for `mem.{ident}`:\n{json}"));
         assert!(
-            file.ends_with("std/mem/mem.pk") && l == 1 && col == 1,
+            file.ends_with("std/mem/mem.den") && l == 1 && col == 1,
             "unexpected definition for `mem.{ident}`: {json}"
         );
     }
@@ -4480,7 +4481,7 @@ fn alloc_none_retired_completion_and_fix() {
 
     // 1. Completion after `Alloc.` no longer offers the retired `none` member.
     let comp_src = "fn main() {\n    with Alloc = Alloc.\n}\n";
-    let comp_out = run_proto_with_stdin(
+    let comp_out = run_denim_with_stdin(
         dir.path(),
         &[
             "check",
@@ -4488,7 +4489,7 @@ fn alloc_none_retired_completion_and_fix() {
             "--complete",
             "2:24",
             "--stdin",
-            "main.pk",
+            "main.den",
         ],
         comp_src,
     );
@@ -4501,7 +4502,8 @@ fn alloc_none_retired_completion_and_fix() {
 
     // 2. Writing `with Alloc = Alloc.none {` gives the `with Alloc = mem.none {` fix line.
     let retired_src = "use std.mem\nfn main() {\n    with Alloc = Alloc.none {\n    }\n}\n";
-    let check_out = run_proto_with_stdin(dir.path(), &["check", "--stdin", "main.pk"], retired_src);
+    let check_out =
+        run_denim_with_stdin(dir.path(), &["check", "--stdin", "main.den"], retired_src);
     assert!(!check_out.status.success());
     let stderr = String::from_utf8_lossy(&check_out.stderr);
     assert!(

@@ -1,0 +1,15 @@
+// trap: 378_trap_swap_out_of_bounds.den:13
+// trap-contains: out of bounds
+fn unknown(n: int) -> int {
+    mut h := 7
+    for k in 0..n {
+        h = h * 31 + w32(k)
+    }
+    return (h % 8)
+}
+
+fn main() {
+    mut xs := list(1, 2, 3)
+    xs.swap(0, unknown(5))
+    print("{xs[0]}")
+}

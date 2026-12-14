@@ -1,0 +1,109 @@
+// expect: own=hello-1
+// expect: proc=hello denim
+// expect: doc=3:src-2
+// expect: branch_t=yes-1:keep-2
+// expect: branch_f=fallback:keep-2
+// expect: chain=deep-1:other-2
+// expect: call=owned-1:sib-2
+// expect: view_ok=10:moved-1
+// expect: defer_ok=defer-2
+// expect: after_defer=main-1
+use std.proc
+
+struct Output {
+    stdout: string
+    stderr: string
+}
+
+struct Parsed {
+    nodes: [..]int
+    src: string
+}
+
+struct Doc {
+    nodes: [..]int
+}
+
+struct Deep {
+    inner: Output
+    other: string
+}
+
+struct Pair {
+    nums: [..]int
+    label: string
+}
+
+fn take_stdout(own o: Output) -> string {
+    return o.stdout
+}
+
+fn run_echo() -> Result[string, proc.Error] {
+    cmd := proc.Cmd{
+        bin: "/bin/echo",
+        args: list("hello", "denim"),
+        dir: None,
+        input: "",
+    }
+    return proc.run(cmd)?.stdout
+}
+
+fn branch_move(cond: bool) -> string {
+    o := Output{
+        stdout: "yes-{1}",
+        stderr: "keep-{2}",
+    }
+    mut got := "fallback"
+    if cond {
+        got = o.stdout
+    }
+    return "{got}:{o.stderr}"
+}
+
+fn consume_str(own s: string) -> string {
+    return s
+}
+
+fn with_sibling_defer() -> string {
+    o := Output{
+        stdout: "main-{1}",
+        stderr: "defer-{2}",
+    }
+    defer print("defer_ok={o.stderr}")
+    return o.stdout
+}
+
+fn main() -> Result[void, proc.Error] {
+    o1 := Output{stdout: "hello-{1}", stderr: "err-{2}"}
+    print("own={take_stdout(own o1)}")
+
+    out := run_echo()?
+    print("proc={out[0..11]}")
+
+    p := Parsed{nodes: list(1, 2, 3), src: "src-{2}"}
+    d := Doc{nodes: p.nodes}
+    print("doc={d.nodes.len}:{p.src}")
+
+    print("branch_t={branch_move(true)}")
+    print("branch_f={branch_move(false)}")
+
+    deep := Deep{
+        inner: Output{stdout: "deep-{1}", stderr: "drop-{9}"},
+        other: "other-{2}",
+    }
+    s_deep := deep.inner.stdout
+    print("chain={s_deep}:{deep.other}")
+
+    o2 := Output{stdout: "owned-{1}", stderr: "sib-{2}"}
+    got := consume_str(own o2.stdout)
+    print("call={got}:{o2.stderr}")
+
+    pair := Pair{nums: list(10, 20), label: "moved-{1}"}
+    v := pair.nums[0..1]
+    lbl := pair.label
+    print("view_ok={v[0]}:{lbl}")
+
+    ret := with_sibling_defer()
+    print("after_defer={ret}")
+    return
+}

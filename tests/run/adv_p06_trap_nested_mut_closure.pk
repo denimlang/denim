@@ -1,9 +1,0 @@
-// trap: adv_p06_trap_nested_mut_closure.pk:8
-// trap-contains: is out of bounds for length
-fn run(f: mut fn()) { f() }
-fn main() {
-    mut x := 0
-    run(mut () => { run(mut () => { x = 50 }) })
-    a := [1, 2, 3]
-    print("{a[x]}")
-}

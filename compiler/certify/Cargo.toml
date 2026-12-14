@@ -1,13 +1,13 @@
 [package]
-name = "proto-certify"
+name = "denim-certify"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-proto-mir = { workspace = true }
-proto-sema = { workspace = true }
+denim-mir = { workspace = true }
+denim-sema = { workspace = true }
 
 [lints]
 workspace = true

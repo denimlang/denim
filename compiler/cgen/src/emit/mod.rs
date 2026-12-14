@@ -19,10 +19,10 @@ mod types;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use proto_mir::{
+use denim_mir::{
     BlockId, EnumId, MirFn, MirLocalId, MirModule, MirType, Operand, Terminator, TypeOwner,
 };
-use proto_sema::{ConstId, FnId, IntKind, StructId};
+use denim_sema::{ConstId, FnId, IntKind, StructId};
 
 use crate::c_ast::{
     CExpr, CFile, CFn, CFnProto, CGlobal, CInit, CStmt, CType, CTypedef, RuntimeHelper,
@@ -118,11 +118,11 @@ impl<'a> Emitter<'a> {
                 let fn_base = f.c_name.as_deref().unwrap_or(f.name.as_str());
                 match owner_name {
                     Some(tname) => format!(
-                        "proto_fn_{pkg_pfx}{}{tname}_{}{fn_base}",
+                        "denim_fn_{pkg_pfx}{}{tname}_{}{fn_base}",
                         tname.len(),
                         fn_base.len(),
                     ),
-                    None => format!("proto_fn_{pkg_pfx}{fn_base}"),
+                    None => format!("denim_fn_{pkg_pfx}{fn_base}"),
                 }
             })
             .collect()
@@ -134,16 +134,16 @@ impl<'a> Emitter<'a> {
             .consts
             .iter()
             .map(|c| match &c.pkg {
-                Some(p) => format!("proto_c_{p}_{}", c.name),
-                None => format!("proto_c_{}", c.name),
+                Some(p) => format!("denim_c_{p}_{}", c.name),
+                None => format!("denim_c_{}", c.name),
             })
             .collect();
         let global_c_names = mir
             .globals
             .iter()
             .map(|g| match &g.pkg {
-                Some(p) => format!("proto_g_{p}_{}", g.name),
-                None => format!("proto_g_{}", g.name),
+                Some(p) => format!("denim_g_{p}_{}", g.name),
+                None => format!("denim_g_{}", g.name),
             })
             .collect();
         let const_ptr_params = opt::compute_const_ptr_params(mir);
@@ -240,7 +240,7 @@ impl<'a> Emitter<'a> {
             functions.push(self.emit_fn(f));
         }
 
-        // Emit C entry-point `int main(...)` for either `proto test` or normal `fn main`.
+        // Emit C entry-point `int main(...)` for either `denim test` or normal `fn main`.
         if self.mir.test_harness {
             functions.push(self.emit_c_test_main_wrapper());
         } else if let Some(entry_id) = self.mir.entry_fn {
@@ -266,7 +266,7 @@ impl<'a> Emitter<'a> {
                 .mir
                 .functions
                 .iter()
-                .any(|f| f.int_width == proto_sema::IntWidth::Pin64);
+                .any(|f| f.int_width == denim_sema::IntWidth::Pin64);
 
         CFile {
             pin_64_bit,
@@ -307,7 +307,7 @@ impl<'a> Emitter<'a> {
         let mut mut_globals = Vec::with_capacity(self.mir.globals.len() + 1);
         if self.mir.test_harness && !self.mir.tests.is_empty() {
             mut_globals.push((
-                "proto_rt_test_err_offset".to_string(),
+                "denim_rt_test_err_offset".to_string(),
                 CType::Int(IntKind::U64),
             ));
         }
@@ -334,7 +334,7 @@ impl<'a> Emitter<'a> {
             }
             let mut params = Vec::with_capacity(f.params.len() + usize::from(f.is_closure));
             if f.is_closure {
-                params.push(("proto_env".to_string(), CType::VoidPtr));
+                params.push(("denim_env".to_string(), CType::VoidPtr));
             }
             for (idx, &pid) in f.params.iter().enumerate() {
                 let loc = &f.locals[pid.0];
@@ -347,8 +347,8 @@ impl<'a> Emitter<'a> {
                 params.push((local_c_name(loc), param_ty));
             }
             if f.is_rule_check_fn() {
-                params.push(("proto_call_file".to_string(), CType::ConstCharPtr));
-                params.push(("proto_call_line".to_string(), CType::Int(IntKind::I32)));
+                params.push(("denim_call_file".to_string(), CType::ConstCharPtr));
+                params.push(("denim_call_line".to_string(), CType::Int(IntKind::I32)));
             }
             let ret = self.lower_type(&f.return_type);
             prototypes.push(CFnProto {
@@ -410,7 +410,7 @@ impl<'a> Emitter<'a> {
         let mut body = Vec::new();
         self.emit_main_prologue(&mut body);
         body.push(CStmt::VarDecl {
-            name: "proto_test_idx".to_string(),
+            name: "denim_test_idx".to_string(),
             ty: CType::CInt,
             init: CInit::Expr(CExpr::Ternary {
                 cond: Box::new(CExpr::Cmp {
@@ -429,7 +429,7 @@ impl<'a> Emitter<'a> {
             }),
         });
         body.push(CStmt::VarDecl {
-            name: "proto_exit".to_string(),
+            name: "denim_exit".to_string(),
             ty: CType::CInt,
             init: CInit::Expr(CExpr::IntLit(0, IntKind::I32)),
         });
@@ -451,7 +451,7 @@ impl<'a> Emitter<'a> {
             body.push(CStmt::If {
                 cond: CExpr::Cmp {
                     op: crate::c_ast::CCmpOp::Eq,
-                    lhs: Box::new(CExpr::Ident("proto_test_idx".to_string())),
+                    lhs: Box::new(CExpr::Ident("denim_test_idx".to_string())),
                     rhs: Box::new(CExpr::IntLit(
                         i128::try_from(idx).unwrap_or(0),
                         IntKind::I32,
@@ -467,12 +467,12 @@ impl<'a> Emitter<'a> {
             body.insert(
                 0,
                 CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_ignore_sigpipe".to_string(),
+                    callee: "denim_rt_ignore_sigpipe".to_string(),
                     args: Vec::new(),
                 }),
             );
         }
-        body.push(CStmt::Return(Some(CExpr::Ident("proto_exit".to_string()))));
+        body.push(CStmt::Return(Some(CExpr::Ident("denim_exit".to_string()))));
         main_c_fn(body, true)
     }
 
@@ -486,13 +486,13 @@ impl<'a> Emitter<'a> {
     fn emit_main_prologue(&mut self, body: &mut Vec<CStmt>) {
         if self.needs_cap_context {
             body.push(CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_ctx_init".to_string(),
+                callee: "denim_rt_ctx_init".to_string(),
                 args: Vec::new(),
             }));
         }
         if self.needs_argv {
             body.push(CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_argv_init".to_string(),
+                callee: "denim_rt_argv_init".to_string(),
                 args: vec![
                     CExpr::Ident("argc".to_string()),
                     CExpr::Ident("argv".to_string()),
@@ -530,13 +530,13 @@ impl<'a> Emitter<'a> {
         }
         if self.needs_cap_context {
             body.push(CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_ctx_cleanup".to_string(),
+                callee: "denim_rt_ctx_cleanup".to_string(),
                 args: Vec::new(),
             }));
         }
         if self.needs_argv {
             body.push(CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_argv_cleanup".to_string(),
+                callee: "denim_rt_argv_cleanup".to_string(),
                 args: Vec::new(),
             }));
         }
@@ -553,7 +553,7 @@ impl<'a> Emitter<'a> {
         let mut arm = Vec::new();
         let res_c_ty = self.lower_type(ret_ty);
         arm.push(CStmt::VarDecl {
-            name: "proto_res".to_string(),
+            name: "denim_res".to_string(),
             ty: res_c_ty,
             init: CInit::Expr(call),
         });
@@ -568,22 +568,22 @@ impl<'a> Emitter<'a> {
             }),
             CStmt::FprintfStderr {
                 fmt_parts: vec![
-                    crate::c_ast::CFmtPart::Literal("proto-test-err-offset:%".to_string()),
+                    crate::c_ast::CFmtPart::Literal("denim-test-err-offset:%".to_string()),
                     crate::c_ast::CFmtPart::Macro("PRIu64"),
                     crate::c_ast::CFmtPart::Literal("\n".to_string()),
                 ],
-                args: vec![CExpr::Ident("proto_rt_test_err_offset".to_string())],
+                args: vec![CExpr::Ident("denim_rt_test_err_offset".to_string())],
             },
         ];
-        self.emit_main_err_print(&err_ty, "proto_res", &mut err_body);
+        self.emit_main_err_print(&err_ty, "denim_res", &mut err_body);
         err_body.push(CStmt::Assign {
-            lhs: CExpr::Ident("proto_exit".to_string()),
+            lhs: CExpr::Ident("denim_exit".to_string()),
             rhs: CExpr::IntLit(1, IntKind::I32),
         });
         arm.push(CStmt::If {
             cond: CExpr::Cmp {
                 op: crate::c_ast::CCmpOp::NotEq,
-                lhs: Box::new(field_access(CExpr::Ident("proto_res".to_string()), "tag")),
+                lhs: Box::new(field_access(CExpr::Ident("denim_res".to_string()), "tag")),
                 rhs: Box::new(CExpr::IntLit(0, IntKind::U8)),
             },
             then_body: err_body,
@@ -594,7 +594,7 @@ impl<'a> Emitter<'a> {
             arm.push(CStmt::Expr(CExpr::Call {
                 callee: drop_fn,
                 args: vec![CExpr::AddrOf(Box::new(CExpr::Ident(
-                    "proto_res".to_string(),
+                    "denim_res".to_string(),
                 )))],
             }));
         }
@@ -633,22 +633,22 @@ impl<'a> Emitter<'a> {
             }
             MirType::Result { ok, err } => {
                 self.emit_main_result_call(&entry_ret, ok, err, call, &mut body);
-                exit_var = Some("proto_exit".to_string());
+                exit_var = Some("denim_exit".to_string());
             }
             _ => {
                 if has_post_work {
                     body.push(CStmt::VarDecl {
-                        name: "proto_exit".to_string(),
+                        name: "denim_exit".to_string(),
                         ty: CType::CInt,
                         init: CInit::Expr(CExpr::CastToCInt(Box::new(call))),
                     });
-                    exit_var = Some("proto_exit".to_string());
+                    exit_var = Some("denim_exit".to_string());
                 } else {
                     if self.needs_sigpipe_ignore() {
                         body.insert(
                             0,
                             CStmt::Expr(CExpr::Call {
-                                callee: "proto_rt_ignore_sigpipe".to_string(),
+                                callee: "denim_rt_ignore_sigpipe".to_string(),
                                 args: Vec::new(),
                             }),
                         );
@@ -669,18 +669,18 @@ impl<'a> Emitter<'a> {
         }
         if self.needs_cap_context {
             body.push(CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_ctx_cleanup".to_string(),
+                callee: "denim_rt_ctx_cleanup".to_string(),
                 args: Vec::new(),
             }));
         }
         if self.needs_argv {
             body.push(CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_argv_cleanup".to_string(),
+                callee: "denim_rt_argv_cleanup".to_string(),
                 args: Vec::new(),
             }));
         }
 
-        // 4. Emit `#ifdef PROTO_CHECK_LEAKS` exit check when runtime heap allocs exist.
+        // 4. Emit `#ifdef DENIM_CHECK_LEAKS` exit check when runtime heap allocs exist.
         if self.needs_alloc_fn
             || self.needs_realloc_fn
             || self.needs_free_fn
@@ -693,7 +693,7 @@ impl<'a> Emitter<'a> {
             body.insert(
                 0,
                 CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_ignore_sigpipe".to_string(),
+                    callee: "denim_rt_ignore_sigpipe".to_string(),
                     args: Vec::new(),
                 }),
             );
@@ -717,31 +717,31 @@ impl<'a> Emitter<'a> {
     ) {
         let res_c_ty = self.lower_type(entry_ret);
         body.push(CStmt::VarDecl {
-            name: "proto_res".to_string(),
+            name: "denim_res".to_string(),
             ty: res_c_ty,
             init: CInit::Expr(call),
         });
         body.push(CStmt::VarDecl {
-            name: "proto_exit".to_string(),
+            name: "denim_exit".to_string(),
             ty: CType::CInt,
             init: CInit::Expr(CExpr::IntLit(0, IntKind::I32)),
         });
         let mut err_body = Vec::new();
-        self.emit_main_err_print(err, "proto_res", &mut err_body);
+        self.emit_main_err_print(err, "denim_res", &mut err_body);
         err_body.push(CStmt::Assign {
-            lhs: CExpr::Ident("proto_exit".to_string()),
+            lhs: CExpr::Ident("denim_exit".to_string()),
             rhs: CExpr::IntLit(1, IntKind::I32),
         });
         let ok_body = if *ok != MirType::Void {
             let ok_val = field_access(
                 field_access(
-                    field_access(CExpr::Ident("proto_res".to_string()), "data"),
+                    field_access(CExpr::Ident("denim_res".to_string()), "data"),
                     "ok",
                 ),
                 "f_0",
             );
             vec![CStmt::Assign {
-                lhs: CExpr::Ident("proto_exit".to_string()),
+                lhs: CExpr::Ident("denim_exit".to_string()),
                 rhs: CExpr::CastToCInt(Box::new(ok_val)),
             }]
         } else {
@@ -750,7 +750,7 @@ impl<'a> Emitter<'a> {
         body.push(CStmt::If {
             cond: CExpr::Cmp {
                 op: crate::c_ast::CCmpOp::NotEq,
-                lhs: Box::new(field_access(CExpr::Ident("proto_res".to_string()), "tag")),
+                lhs: Box::new(field_access(CExpr::Ident("denim_res".to_string()), "tag")),
                 rhs: Box::new(CExpr::IntLit(0, IntKind::U8)),
             },
             then_body: err_body,
@@ -761,7 +761,7 @@ impl<'a> Emitter<'a> {
             body.push(CStmt::Expr(CExpr::Call {
                 callee: drop_fn,
                 args: vec![CExpr::AddrOf(Box::new(CExpr::Ident(
-                    "proto_res".to_string(),
+                    "denim_res".to_string(),
                 )))],
             }));
         }
@@ -770,7 +770,7 @@ impl<'a> Emitter<'a> {
     fn emit_fn(&mut self, f: &MirFn) -> CFn {
         let mut params = Vec::with_capacity(f.params.len() + usize::from(f.is_closure));
         if f.is_closure {
-            params.push(("proto_env".to_string(), CType::VoidPtr));
+            params.push(("denim_env".to_string(), CType::VoidPtr));
         }
         let mut const_ptr_set = HashSet::new();
         for (idx, &pid) in f.params.iter().enumerate() {
@@ -785,8 +785,8 @@ impl<'a> Emitter<'a> {
             params.push((local_c_name(loc), param_ty));
         }
         if f.is_rule_check_fn() {
-            params.push(("proto_call_file".to_string(), CType::ConstCharPtr));
-            params.push(("proto_call_line".to_string(), CType::Int(IntKind::I32)));
+            params.push(("denim_call_file".to_string(), CType::ConstCharPtr));
+            params.push(("denim_call_line".to_string(), CType::Int(IntKind::I32)));
         }
         let ret = self.lower_type(&f.return_type);
 
@@ -806,11 +806,11 @@ impl<'a> Emitter<'a> {
         let mut locals = Vec::new();
         let mut unused_params = Vec::new();
         if f.is_closure && !uses_env {
-            unused_params.push("proto_env".to_string());
+            unused_params.push("denim_env".to_string());
         }
         if f.is_rule_check_fn() {
-            unused_params.push("proto_call_file".to_string());
-            unused_params.push("proto_call_line".to_string());
+            unused_params.push("denim_call_file".to_string());
+            unused_params.push("denim_call_line".to_string());
         }
         for loc in &f.locals {
             if capture_map.contains_key(&loc.id) {
@@ -846,11 +846,11 @@ impl<'a> Emitter<'a> {
             let env_ty_name = self.ensure_closure_env_type(f.id);
             let env_ptr_ty = CType::Ptr(Box::new(CType::Named(env_ty_name)));
             body.push(CStmt::VarDecl {
-                name: "proto_e".to_string(),
+                name: "denim_e".to_string(),
                 ty: env_ptr_ty.clone(),
                 init: CInit::Expr(CExpr::Cast {
                     ty: env_ptr_ty,
-                    expr: Box::new(CExpr::Ident("proto_env".to_string())),
+                    expr: Box::new(CExpr::Ident("denim_env".to_string())),
                 }),
             });
         }
@@ -1099,7 +1099,7 @@ pub(super) fn alloc_err_expr(res_c_ty: CType) -> CExpr {
     }
 }
 
-pub(super) fn local_c_name(loc: &proto_mir::MirLocal) -> String {
+pub(super) fn local_c_name(loc: &denim_mir::MirLocal) -> String {
     if loc.is_temp {
         loc.name.clone()
     } else if loc.is_param {

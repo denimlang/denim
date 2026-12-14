@@ -1,6 +1,6 @@
 //! Prover soundness tests for aliasing invalidation, wrapping arithmetic, slices, and nested loops.
 
-use proto_mir::{CheckKind, MirStmt};
+use denim_mir::{CheckKind, MirStmt};
 
 use super::{checks_in_fn, prove_src};
 
@@ -46,7 +46,7 @@ fn aliased_mut_params(mut x: int, mut y: int, a: []int) -> int {
     return 0
 }
 ";
-    let (_, summary) = prove_src("mutation.pk", src);
+    let (_, summary) = prove_src("mutation.den", src);
 
     // `invalidated_by_call`: `bump(mut i)` invalidates `i` -> `a[i]` MUST NOT be proved!
     let ic = checks_in_fn(&summary, "invalidated_by_call");
@@ -96,7 +96,7 @@ fn option_match_dead_panic() -> int {
     }
 }
 ";
-    let (_, summary) = prove_src("panic.pk", src);
+    let (_, summary) = prove_src("panic.den", src);
 
     let dp = checks_in_fn(&summary, "dead_panic");
     assert_eq!(dp.len(), 1);
@@ -131,7 +131,7 @@ fn main() {
     }
 }
 ";
-    let (mir, summary) = prove_src("reach.pk", src);
+    let (mir, summary) = prove_src("reach.den", src);
 
     // Module-wide includes `unused_helper`'s unproved check.
     assert!(summary.runtime_checks >= 1);
@@ -178,7 +178,7 @@ fn read_at(c: Cursor, buf: []u8) -> u8 {
     return u8(0)
 }
 ";
-    let (_, summary) = prove_src("const_struct.pk", src);
+    let (_, summary) = prove_src("const_struct.den", src);
     assert_eq!(
         summary.runtime_checks, 0,
         "expected all const & struct field checks proved: {:#?}",
@@ -259,7 +259,7 @@ fn shl_unsafe(a: i32, b: u8, s: int) -> i32 {
 
 #[test]
 fn soundness_wrapping_loops_negation_shifts_and_unsigned_sub() {
-    let (_, summary) = prove_src("edge_soundness_arith.pk", WRAP_NEG_SHIFT_SRC);
+    let (_, summary) = prove_src("edge_soundness_arith.den", WRAP_NEG_SHIFT_SRC);
 
     let wl = checks_in_fn(&summary, "wrapping_loop_must_not_prove_unreachable_panic");
     assert!(
@@ -373,7 +373,7 @@ fn for_mut_array_alias_write_invalidates_deref() -> int {
     return out
 }
 ";
-    let (_, summary) = prove_src("edge_soundness_loops.pk", src);
+    let (_, summary) = prove_src("edge_soundness_loops.den", src);
 
     let is = checks_in_fn(&summary, "inclusive_slice_safe_and_unsafe");
     assert_eq!(is.len(), 3);
@@ -448,7 +448,7 @@ fn embedded_nul_string_len_sound(b: int) -> int {
     return 10 / b
 }
 ";
-    let (_, summary) = prove_src("phase3.pk", src);
+    let (_, summary) = prove_src("phase3.den", src);
 
     assert!(
         checks_in_fn(&summary, "nested_matrix_bounds")
@@ -517,19 +517,19 @@ fn clean_loop(b: []u8) -> int {
     return count
 }
 "#;
-    let checked = proto_sema::check(src);
+    let checked = denim_sema::check(src);
     assert!(checked.errors.is_empty(), "sema: {:?}", checked.errors);
-    let mut mir = proto_mir::lower_with_options(
-        "clean_repro.pk",
+    let mut mir = denim_mir::lower_with_options(
+        "clean_repro.den",
         src,
         &checked.module,
-        proto_mir::LowerOptions {
+        denim_mir::LowerOptions {
             check_termination: true,
             check_std_termination: false,
         },
     );
     let (_, cert) = crate::prove_module_with_cert(&mut mir);
-    let report = proto_certify::certify_module(&mut mir, &cert);
+    let report = denim_certify::certify_module(&mut mir, &cert);
     assert_eq!(
         report.rejected_checks, 0,
         "prover must not produce uncertified checks: {:?}",
@@ -591,19 +591,19 @@ fn sp_list(sp: Sp) -> [..]string {
     return out
 }
 "#;
-    let checked = proto_sema::check(src);
+    let checked = denim_sema::check(src);
     assert!(checked.errors.is_empty(), "sema: {:?}", checked.errors);
-    let mut mir = proto_mir::lower_with_options(
-        "split_repro.pk",
+    let mut mir = denim_mir::lower_with_options(
+        "split_repro.den",
         src,
         &checked.module,
-        proto_mir::LowerOptions {
+        denim_mir::LowerOptions {
             check_termination: true,
             check_std_termination: false,
         },
     );
     let (_, cert) = crate::prove_module_with_cert(&mut mir);
-    let report = proto_certify::certify_module(&mut mir, &cert);
+    let report = denim_certify::certify_module(&mut mir, &cert);
     assert_eq!(
         report.rejected_checks, 0,
         "prover must not produce uncertified checks: {:?}",

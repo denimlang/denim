@@ -1,9 +1,9 @@
 //! Control-flow and error-handling expressions (`if`, `?`, `or`, `panic`).
 
-use proto_sema::hir::{
+use denim_sema::hir::{
     HirBlock, HirExpr, HirExprKind, HirFn, HirIfExpr, HirOrFallback, HirStringPart, HirTryKind,
 };
-use proto_sema::{BinaryOp, EnumId, IntKind, LocalId, ParamMode, Span};
+use denim_sema::{BinaryOp, EnumId, IntKind, LocalId, ParamMode, Span};
 
 use crate::ir::{
     BlockId, CheckFact, CheckKind, MirLocalId, MirStmt, MirType, Operand, PayloadKind, Place,

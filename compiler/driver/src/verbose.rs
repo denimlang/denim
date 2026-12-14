@@ -5,8 +5,8 @@ use std::io::Write as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use proto_prove::ProofCounts;
-use proto_syntax::ansi;
+use denim_prove::ProofCounts;
+use denim_syntax::ansi;
 
 use crate::help;
 use crate::profile::{self, ProfileStage};

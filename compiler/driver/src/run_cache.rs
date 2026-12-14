@@ -1,4 +1,4 @@
-//! Per-file binary cache for `proto run`.
+//! Per-file binary cache for `denim run`.
 //!
 //! Keeps at most one compiled binary per absolute source path: `<cache>/<path_hash>`
 //! alongside `<cache>/<path_hash>.hash` storing the hash of the source and compiler version.
@@ -109,7 +109,7 @@ impl RunCacheEntry {
 }
 
 fn resolve_cache_dir() -> std::io::Result<PathBuf> {
-    if let Ok(override_dir) = env::var("PROTO_CACHE_DIR")
+    if let Ok(override_dir) = env::var("DENIM_CACHE_DIR")
         && !override_dir.is_empty()
     {
         let dir = PathBuf::from(override_dir);
@@ -123,7 +123,7 @@ fn resolve_cache_dir() -> std::io::Result<PathBuf> {
         return Ok(primary);
     }
 
-    let fallback = env::temp_dir().join("proto-cache").join("run");
+    let fallback = env::temp_dir().join("denim-cache").join("run");
     fs::create_dir_all(&fallback)?;
     Ok(fallback)
 }
@@ -133,18 +133,18 @@ fn default_platform_cache_dir() -> Option<PathBuf> {
         let home = env::var_os("HOME")?;
 
         // TODO: Why does the args first arg is a cache name?
-        return Some(PathBuf::from(home).join("Library/Caches/proto/run"));
+        return Some(PathBuf::from(home).join("Library/Caches/denim/run"));
     }
     if let Ok(xdg) = env::var("XDG_CACHE_HOME")
         && !xdg.is_empty()
     {
-        return Some(PathBuf::from(xdg).join("proto/run"));
+        return Some(PathBuf::from(xdg).join("denim/run"));
     }
     let home = env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(".cache/proto/run"))
+    Some(PathBuf::from(home).join(".cache/denim/run"))
 }
 
-/// Identifies the running `proto` binary so dev rebuilds invalidate cached binaries even when
+/// Identifies the running `denim` binary so dev rebuilds invalidate cached binaries even when
 /// `CARGO_PKG_VERSION` has not changed.
 fn compiler_exe_stamp() -> String {
     let Ok(exe) = env::current_exe() else {

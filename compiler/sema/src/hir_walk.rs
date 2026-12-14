@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use proto_syntax::ast::{
+use denim_syntax::ast::{
     Block, ClosureBody, Expr, ExprKind, ForKind, OrFallback, Pattern, PatternKind, Stmt, StmtKind,
     StringPart, SwitchCaseBody, SwitchCaseHeader, TypeExpr, TypeKind,
 };
@@ -247,8 +247,8 @@ enum AstNode<'a> {
 }
 
 /// Visits every identifier referenced inside `expr` (including nested subexpressions).
-pub fn walk_ast_expr_idents(expr: &Expr, visit: &mut impl FnMut(&str, proto_syntax::Span)) {
-    use proto_syntax::ast::TypeKind;
+pub fn walk_ast_expr_idents(expr: &Expr, visit: &mut impl FnMut(&str, denim_syntax::Span)) {
+    use denim_syntax::ast::TypeKind;
     walk_ast_expr(expr, &mut |node| match node {
         AstNode::Expr(e) => match &e.kind {
             ExprKind::Ident(id) => visit(&id.name, id.span),
@@ -313,11 +313,11 @@ pub fn collect_ast_block_idents(block: &Block, out: &mut HashSet<String>) {
 /// Collects identifiers referenced in AST type annotations, array lengths, `switch` patterns,
 /// and (when `include_test_bodies` is true) `test` block bodies across `files`.
 pub fn collect_ast_item_ref_idents(
-    files: &[proto_syntax::ast::SourceFile],
+    files: &[denim_syntax::ast::SourceFile],
     include_test_bodies: bool,
     out: &mut HashSet<String>,
 ) {
-    use proto_syntax::ast::Item;
+    use denim_syntax::ast::Item;
     let mut visit_tp = |node: AstNode<'_>| record_ast_ref_node(node, false, out);
     for file in files {
         for item in &file.items {
@@ -397,7 +397,7 @@ pub fn collect_ast_item_ref_idents(
 }
 
 fn record_ast_ref_node(node: AstNode<'_>, include_exprs: bool, out: &mut HashSet<String>) {
-    use proto_syntax::ast::{PatternKind, TypeKind};
+    use denim_syntax::ast::{PatternKind, TypeKind};
     match node {
         AstNode::Expr(expr) if include_exprs => match &expr.kind {
             ExprKind::Ident(id) => {
@@ -550,11 +550,11 @@ fn walk_ast_type(ty: &TypeExpr, visit: &mut impl FnMut(AstNode<'_>)) {
         TypeKind::Ruled { base, rule } => {
             walk_ast_type(base, visit);
             match &rule.kind {
-                proto_syntax::ast::TypeRuleKind::Range { lo, hi, .. } => {
+                denim_syntax::ast::TypeRuleKind::Range { lo, hi, .. } => {
                     walk_ast_expr(lo, visit);
                     walk_ast_expr(hi, visit);
                 }
-                proto_syntax::ast::TypeRuleKind::Cmp { rhs, .. } => walk_ast_expr(rhs, visit),
+                denim_syntax::ast::TypeRuleKind::Cmp { rhs, .. } => walk_ast_expr(rhs, visit),
             }
         }
         TypeKind::Named(_) | TypeKind::Qualified(_) => {}
@@ -612,7 +612,7 @@ fn walk_ast_expr(expr: &Expr, visit: &mut impl FnMut(AstNode<'_>)) {
             }
         }
         ExprKind::PrefixBracket(pb) => {
-            if let proto_syntax::ast::PrefixBracketKind::Array(len) = &pb.kind {
+            if let denim_syntax::ast::PrefixBracketKind::Array(len) = &pb.kind {
                 walk_ast_expr(len, visit);
             }
         }
@@ -668,7 +668,7 @@ fn walk_ast_expr(expr: &Expr, visit: &mut impl FnMut(AstNode<'_>)) {
     }
 }
 
-fn walk_ast_switch(sw: &proto_syntax::ast::SwitchExpr, visit: &mut impl FnMut(AstNode<'_>)) {
+fn walk_ast_switch(sw: &denim_syntax::ast::SwitchExpr, visit: &mut impl FnMut(AstNode<'_>)) {
     walk_ast_expr(&sw.scrutinee, visit);
     for c in &sw.cases {
         if let SwitchCaseHeader::Patterns(pats) = &c.header {

@@ -1,5 +1,5 @@
 [package]
-name = "proto-prove"
+name = "denim-prove"
 description = "Layer 1 contract and safety prover (intervals and simple relations)"
 version.workspace = true
 edition.workspace = true
@@ -7,9 +7,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-proto-certify.workspace = true
-proto-mir.workspace = true
-proto-sema.workspace = true
+denim-certify.workspace = true
+denim-mir.workspace = true
+denim-sema.workspace = true
 
 [lints]
 workspace = true

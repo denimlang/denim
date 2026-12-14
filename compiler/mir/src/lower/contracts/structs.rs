@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use proto_sema::hir::{
+use denim_sema::hir::{
     HirBlock, HirConst, HirExpr, HirExprKind, HirField, HirFn, HirModule, HirParam, HirRule,
     HirRuleKind, HirStruct, HirStructInvariant,
 };
-use proto_sema::{FnId, IntKind, LocalId, ParamMode, Span, StructId, Type, Visibility};
+use denim_sema::{FnId, IntKind, LocalId, ParamMode, Span, StructId, Type, Visibility};
 
 use crate::ir::{
     AssertOrigin, CheckKind, MirElemBoundSpec, MirElemRuleSpec, MirEnum, MirFn, MirLocalId,
@@ -567,7 +567,7 @@ pub(in crate::lower) fn build_struct_rule_check_fns(
     }
 }
 
-fn make_struct_rule_hir_fn(s: &HirStruct, int_width: proto_sema::IntWidth) -> HirFn {
+fn make_struct_rule_hir_fn(s: &HirStruct, int_width: denim_sema::IntWidth) -> HirFn {
     HirFn {
         id: FnId(0),
         vis: Visibility::Private,

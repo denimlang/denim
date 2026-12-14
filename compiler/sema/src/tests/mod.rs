@@ -1,4 +1,4 @@
-//! Shared test helpers for `proto-sema`.
+//! Shared test helpers for `denim-sema`.
 
 mod const_checks;
 mod m1_accept;
@@ -16,14 +16,14 @@ fn check_ok(src: &str) -> HirModule {
     assert!(
         res.errors.is_empty(),
         "expected no errors for:\n{src}\ngot:\n{}",
-        render_errors("test.pk", src, &res.errors)
+        render_errors("test.den", src, &res.errors)
     );
     res.module
 }
 
 fn check_single_error(src: &str) -> String {
     let res = check(src);
-    let rendered = render_errors("test.pk", src, &res.errors);
+    let rendered = render_errors("test.den", src, &res.errors);
     assert_eq!(
         res.errors.len(),
         1,
@@ -31,7 +31,7 @@ fn check_single_error(src: &str) -> String {
         res.errors.len()
     );
     assert!(
-        rendered.contains("test.pk:"),
+        rendered.contains("test.den:"),
         "expected file:line:col in:\n{rendered}"
     );
     rendered.trim_end().to_string() + "\n"
@@ -42,9 +42,9 @@ fn check_single_hint(src: &str) -> String {
     assert!(
         res.errors.is_empty(),
         "expected 0 errors for:\n{src}\ngot:\n{}",
-        render_errors("test.pk", src, &res.errors)
+        render_errors("test.den", src, &res.errors)
     );
-    let rendered = render_errors("test.pk", src, &res.hints);
+    let rendered = render_errors("test.den", src, &res.hints);
     assert_eq!(
         res.hints.len(),
         1,
@@ -52,7 +52,7 @@ fn check_single_hint(src: &str) -> String {
         res.hints.len()
     );
     assert!(
-        rendered.contains("test.pk:") && rendered.contains("hint:"),
+        rendered.contains("test.den:") && rendered.contains("hint:"),
         "expected hint location in:\n{rendered}"
     );
     rendered.trim_end().to_string() + "\n"

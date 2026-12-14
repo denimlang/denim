@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use proto_syntax::ast::{FnDecl, Visibility};
+use denim_syntax::ast::{FnDecl, Visibility};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirConst, HirExpr, HirExprKind, HirFn, HirGlobal, HirMethod, HirPattern};
@@ -211,7 +211,7 @@ fn package_has_entry_point(
     pkg.files.iter().any(|f| {
         f.items
             .iter()
-            .any(|it| matches!(it, proto_syntax::ast::Item::Test(_)))
+            .any(|it| matches!(it, denim_syntax::ast::Item::Test(_)))
     })
 }
 

@@ -1,6 +1,6 @@
 //! Unit tests for HIR-to-MIR CFG lowering and explicit runtime `Check` statement emission.
 
-use proto_sema::check;
+use denim_sema::check;
 
 use crate::{CheckFact, CheckKind, MirStmt, Terminator, lower};
 
@@ -17,9 +17,9 @@ fn main() {
 ";
     let sema = check(src);
     assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
-    let mir = lower("sum.pk", src, &sema.module);
+    let mir = lower("sum.den", src, &sema.module);
 
-    assert_eq!(mir.file_name, "sum.pk");
+    assert_eq!(mir.file_name, "sum.den");
     assert_eq!(mir.functions.len(), 1);
     assert_eq!(mir.entry_fn, Some(mir.functions[0].id));
 
@@ -67,7 +67,7 @@ fn all_checks(xs: []int, i: int, d: int, sh: int, big: i64) -> u8 {
 ";
     let sema = check(src);
     assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
-    let mir = lower("checks.pk", src, &sema.module);
+    let mir = lower("checks.den", src, &sema.module);
     let f = &mir.functions[0];
 
     let checks: Vec<(CheckKind, String)> = f.blocks[0]
@@ -118,7 +118,7 @@ fn boom(x: int) -> int {
 ";
     let sema = check(src);
     assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
-    let mir = lower("panic.pk", src, &sema.module);
+    let mir = lower("panic.den", src, &sema.module);
     let f = &mir.functions[0];
     let has_panic_check = f.blocks.iter().any(|bb| {
         bb.stmts.iter().any(|s| {
@@ -184,7 +184,7 @@ fn has_const_bool_assign(f: &crate::MirFn, val: bool) -> bool {
 fn conditions_lower_as_jumps_and_value_and_keeps_merged_bool() {
     let sema = check(COND_JUMPS_SRC);
     assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
-    let mir = lower("conds.pk", COND_JUMPS_SRC, &sema.module);
+    let mir = lower("conds.den", COND_JUMPS_SRC, &sema.module);
 
     for fname in ["jump_if", "jump_for"] {
         let f = mir.functions.iter().find(|f| f.name == fname).unwrap();
@@ -299,7 +299,7 @@ fn dirty_bag_read() -> int {
 fn assumption_sources_narrow_forall_shape_and_dirty_elem_guard() {
     let sema = check(ASSUMPTION_SOURCES_MIR_SRC);
     assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
-    let mir = lower("assumes.pk", ASSUMPTION_SOURCES_MIR_SRC, &sema.module);
+    let mir = lower("assumes.den", ASSUMPTION_SOURCES_MIR_SRC, &sema.module);
 
     let regions = |name: &str| {
         mir.functions

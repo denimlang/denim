@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use proto_syntax::Span;
-use proto_syntax::ast::{Expr, ExprKind, FieldInit, TypeExpr};
+use denim_syntax::Span;
+use denim_syntax::ast::{Expr, ExprKind, FieldInit, TypeExpr};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirStruct};
@@ -531,7 +531,7 @@ impl<'a> Checker<'a> {
             if let Some(priv_field) = sdef
                 .fields
                 .iter()
-                .find(|f| f.vis != proto_syntax::ast::Visibility::Pub)
+                .find(|f| f.vis != denim_syntax::ast::Visibility::Pub)
             {
                 self.errors.push(
                     SemaError::new(

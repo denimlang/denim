@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use proto_mir::{AssertOrigin, BlockId, CheckFact, MirFn, MirStmt, Operand, PlaceBase};
+use denim_mir::{AssertOrigin, BlockId, CheckFact, MirFn, MirStmt, Operand, PlaceBase};
 
 use crate::domain::{AbsState, CoreState, FnEnv, Interval, Sym};
 use crate::summary::FnSummary;

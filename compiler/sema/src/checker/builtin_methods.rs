@@ -1,7 +1,7 @@
 //! Built-in container and concurrency method checking: `[..]T`, `ref`, `weak`, `Atomic`, `Lock`.
 
-use proto_syntax::Span;
-use proto_syntax::ast::{CallArg, Ident, ParamMode};
+use denim_syntax::Span;
+use denim_syntax::ast::{CallArg, Ident, ParamMode};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirCallArg, HirExpr, HirExprKind, HirMethod, is_copy_type};

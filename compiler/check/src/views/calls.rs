@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use proto_mir::{
+use denim_mir::{
     FnId, MirFn, MirLocalId, MirStmt, MirType, Operand, ParamMode, Place, PlaceBase, Span,
 };
 
@@ -1155,7 +1155,7 @@ fn find_own_closure_captured_local(func: &MirFn, temp_id: MirLocalId) -> Option<
             if let MirStmt::Assign { place, rvalue, .. } = stmt
                 && place.projections.is_empty()
                 && place.base == PlaceBase::Local(temp_id)
-                && let proto_mir::Rvalue::MakeClosure {
+                && let denim_mir::Rvalue::MakeClosure {
                     is_own: true,
                     captures,
                     ..

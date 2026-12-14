@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use proto_mir::{
+use denim_mir::{
     CheckFact, CheckKind, IndexContainer, MirFn, MirLocalId, MirModule, MirStmt, Operand, Place,
     PlaceBase, Projection, Rvalue, Span,
 };
@@ -230,8 +230,8 @@ fn rvalue_slice_origins(
         }
         Rvalue::ArrayToView { place, len, .. } => {
             let range = i128::try_from(*len).ok().map(|n| SliceRange {
-                start: Operand::ConstInt(0, proto_mir::IntKind::Int),
-                end: Operand::ConstInt(n, proto_mir::IntKind::Int),
+                start: Operand::ConstInt(0, denim_mir::IntKind::Int),
+                end: Operand::ConstInt(n, denim_mir::IntKind::Int),
                 inclusive: false,
             });
             push_unique_origin(

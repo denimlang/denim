@@ -2,11 +2,11 @@
 
 use std::collections::HashSet;
 
-use proto_mir::{
+use denim_mir::{
     BinaryOp, CheckFact, IndexContainer, MirFn, MirLocalId, MirPrintPart, MirStmt, MirType,
     Operand, Place, PlaceBase, Projection, Rvalue, UnaryOp,
 };
-use proto_sema::IntKind;
+use denim_sema::IntKind;
 
 use crate::c_ast::{CCheck, CExpr, CFmtPart, CInit, CStmt, CType, CWrapOp, RuntimeHelper};
 
@@ -54,9 +54,9 @@ impl Emitter<'_> {
                 },
             ) if op == op2 && lhs == lhs2 && rhs == rhs2 && *result_ty == MirType::Int(*kind) => {
                 let (prefix, helper) = match op {
-                    BinaryOp::Add => ("proto_rt_check_add", RuntimeHelper::CheckAdd(*kind)),
-                    BinaryOp::Sub => ("proto_rt_check_sub", RuntimeHelper::CheckSub(*kind)),
-                    BinaryOp::Mul => ("proto_rt_check_mul", RuntimeHelper::CheckMul(*kind)),
+                    BinaryOp::Add => ("denim_rt_check_add", RuntimeHelper::CheckAdd(*kind)),
+                    BinaryOp::Sub => ("denim_rt_check_sub", RuntimeHelper::CheckSub(*kind)),
+                    BinaryOp::Mul => ("denim_rt_check_mul", RuntimeHelper::CheckMul(*kind)),
                     _ => return false,
                 };
                 self.helpers.insert(helper);
@@ -81,7 +81,7 @@ impl Emitter<'_> {
             ) if operand == op2 && *ty == MirType::Int(*kind) => {
                 self.helpers.insert(RuntimeHelper::CheckNeg(*kind));
                 CExpr::Call {
-                    callee: format!("proto_rt_check_neg_{}", kind.name()),
+                    callee: format!("denim_rt_check_neg_{}", kind.name()),
                     args: vec![
                         self.emit_operand(f, operand),
                         CExpr::StringLit(self.cur_file.clone()),
@@ -104,12 +104,12 @@ impl Emitter<'_> {
     fn record_test_err_offset(
         &self,
         rvalue: &Rvalue,
-        span: proto_sema::Span,
+        span: denim_sema::Span,
         out: &mut Vec<CStmt>,
     ) {
         if self.cur_is_test_fn && matches!(rvalue, Rvalue::ResultErr(_)) {
             out.push(CStmt::Assign {
-                lhs: CExpr::Ident("proto_rt_test_err_offset".to_string()),
+                lhs: CExpr::Ident("denim_rt_test_err_offset".to_string()),
                 rhs: CExpr::IntLit(i128::try_from(span.start).unwrap_or(0), IntKind::U64),
             });
         }
@@ -203,7 +203,7 @@ impl Emitter<'_> {
             | MirStmt::LoanEnd(_)
             | MirStmt::LiveEnd { .. }
             | MirStmt::ConceptCall { .. } => {
-                // Stripped by `proto-lower` (no-op if emitted directly without `proto-lower`).
+                // Stripped by `denim-lower` (no-op if emitted directly without `denim-lower`).
             }
             MirStmt::ContextPush {
                 kind,
@@ -223,18 +223,18 @@ impl Emitter<'_> {
     fn emit_context_push(
         &mut self,
         f: &MirFn,
-        kind: proto_mir::CapKind,
+        kind: denim_mir::CapKind,
         value: &Operand,
         slot_id: u32,
         out: &mut Vec<CStmt>,
     ) {
         self.mark_cap_context_needed();
-        let save_name = format!("proto_ctx_save_{slot_id}");
+        let save_name = format!("denim_ctx_save_{slot_id}");
         let cap_ty = self.lower_type(&MirType::Cap(kind));
         if !self.cur_extra_locals.iter().any(|(n, _)| n == &save_name) {
             self.cur_extra_locals.push((save_name.clone(), cap_ty));
         }
-        let slot_expr = field_access(CExpr::Ident("proto_rt_ctx".to_string()), kind.field_name());
+        let slot_expr = field_access(CExpr::Ident("denim_rt_ctx".to_string()), kind.field_name());
         let val_expr = self.emit_operand(f, value);
         out.push(CStmt::Assign {
             lhs: CExpr::Ident(save_name),
@@ -246,10 +246,10 @@ impl Emitter<'_> {
         });
     }
 
-    fn emit_context_pop(&mut self, kind: proto_mir::CapKind, slot_id: u32, out: &mut Vec<CStmt>) {
+    fn emit_context_pop(&mut self, kind: denim_mir::CapKind, slot_id: u32, out: &mut Vec<CStmt>) {
         self.mark_cap_context_needed();
-        let save_name = format!("proto_ctx_save_{slot_id}");
-        let slot_expr = field_access(CExpr::Ident("proto_rt_ctx".to_string()), kind.field_name());
+        let save_name = format!("denim_ctx_save_{slot_id}");
+        let slot_expr = field_access(CExpr::Ident("denim_rt_ctx".to_string()), kind.field_name());
         out.push(CStmt::Assign {
             lhs: slot_expr,
             rhs: CExpr::Ident(save_name),
@@ -334,8 +334,8 @@ impl Emitter<'_> {
         &mut self,
         f: &MirFn,
         lhs: CExpr,
-        fn_id: proto_sema::FnId,
-        captures: &[proto_mir::MirCaptureInit],
+        fn_id: denim_sema::FnId,
+        captures: &[denim_mir::MirCaptureInit],
         fn_ty: &MirType,
         out: &mut Vec<CStmt>,
     ) {
@@ -343,7 +343,7 @@ impl Emitter<'_> {
         let c_fn_ty = self.lower_type(fn_ty);
         let env_name = self.ensure_closure_env_type(fn_id);
         let env_ty = CType::Named(env_name);
-        let cenv_name = format!("proto_cenv_{}", self.cur_extra_locals.len());
+        let cenv_name = format!("denim_cenv_{}", self.cur_extra_locals.len());
         self.cur_extra_locals
             .push((cenv_name.clone(), env_ty.clone()));
 
@@ -398,7 +398,7 @@ impl Emitter<'_> {
         out: &mut Vec<CStmt>,
     ) {
         if let CheckFact::Assert {
-            origin: proto_mir::AssertOrigin::EntryAssume,
+            origin: denim_mir::AssertOrigin::EntryAssume,
             ..
         } = fact
         {
@@ -491,7 +491,7 @@ impl Emitter<'_> {
         &mut self,
         f: &MirFn,
         dest: Option<&Place>,
-        callee: proto_sema::FnId,
+        callee: denim_sema::FnId,
         args: &[Operand],
         cur_line: u32,
         live_locals: &HashSet<MirLocalId>,
@@ -891,7 +891,7 @@ impl Emitter<'_> {
     pub(super) fn emit_local_base(&self, f: &MirFn, id: MirLocalId) -> CExpr {
         if let Some(&cap_idx) = self.cur_captures.get(&id) {
             return CExpr::Field {
-                base: Box::new(CExpr::Ident("proto_e".to_string())),
+                base: Box::new(CExpr::Ident("denim_e".to_string())),
                 name: format!("cap_{cap_idx}"),
                 via_ptr: true,
             };
@@ -902,7 +902,7 @@ impl Emitter<'_> {
     fn emit_const_ptr_call_arg(
         &mut self,
         f: &MirFn,
-        callee: proto_sema::FnId,
+        callee: denim_sema::FnId,
         arg_idx: usize,
         op: &Operand,
         out: &mut Vec<CStmt>,
@@ -941,7 +941,7 @@ impl Emitter<'_> {
         let callee_fn = &self.mir.functions[callee.0];
         let param_ty = callee_fn.locals[callee_fn.params[arg_idx].0].ty.clone();
         let c_ty = self.lower_type(&param_ty);
-        let tmp_name = format!("_proto_carg_{}", self.cur_extra_locals.len());
+        let tmp_name = format!("_denim_carg_{}", self.cur_extra_locals.len());
         self.cur_extra_locals.push((tmp_name.clone(), c_ty));
         let val_expr = self.emit_operand(f, op);
         out.push(CStmt::Assign {
@@ -1031,7 +1031,7 @@ impl Emitter<'_> {
             Operand::ConstString(s) => {
                 let init = self.str_lit_init(s);
                 CExpr::CompoundLit {
-                    ty: CType::Named("proto_rt_str".to_string()),
+                    ty: CType::Named("denim_rt_str".to_string()),
                     init: Box::new(init),
                 }
             }

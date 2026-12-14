@@ -8,34 +8,34 @@ pub(super) fn print_cap_typedefs(out: &mut String, file: &CFile) {
         return;
     }
     out.push_str(
-        "\ntypedef struct proto_rt_fs_vtable proto_rt_fs_vtable;\n\
-         typedef struct { void *ctx; const proto_rt_fs_vtable *vt; } proto_rt_cap_Fs;\n\
-         typedef struct proto_rt_net_vtable proto_rt_net_vtable;\n\
-         typedef struct { void *ctx; const proto_rt_net_vtable *vt; } proto_rt_cap_Net;\n\
-         typedef struct proto_rt_proc_vtable proto_rt_proc_vtable;\n\
-         typedef struct { void *ctx; const proto_rt_proc_vtable *vt; } proto_rt_cap_Proc;\n\
-         typedef struct proto_rt_vars_vtable proto_rt_vars_vtable;\n\
-         typedef struct { void *ctx; const proto_rt_vars_vtable *vt; } proto_rt_cap_Vars;\n\
-         typedef struct proto_rt_clock_vtable proto_rt_clock_vtable;\n\
-         typedef struct { void *ctx; const proto_rt_clock_vtable *vt; } proto_rt_cap_Clock;\n\
-         typedef struct proto_rt_random_vtable proto_rt_random_vtable;\n\
-         typedef struct { void *ctx; const proto_rt_random_vtable *vt; } proto_rt_cap_Random;\n\
-         typedef struct { void *ctx; const proto_rt_alloc_vtable *vt; } proto_rt_cap_Alloc;\n\
+        "\ntypedef struct denim_rt_fs_vtable denim_rt_fs_vtable;\n\
+         typedef struct { void *ctx; const denim_rt_fs_vtable *vt; } denim_rt_cap_Fs;\n\
+         typedef struct denim_rt_net_vtable denim_rt_net_vtable;\n\
+         typedef struct { void *ctx; const denim_rt_net_vtable *vt; } denim_rt_cap_Net;\n\
+         typedef struct denim_rt_proc_vtable denim_rt_proc_vtable;\n\
+         typedef struct { void *ctx; const denim_rt_proc_vtable *vt; } denim_rt_cap_Proc;\n\
+         typedef struct denim_rt_vars_vtable denim_rt_vars_vtable;\n\
+         typedef struct { void *ctx; const denim_rt_vars_vtable *vt; } denim_rt_cap_Vars;\n\
+         typedef struct denim_rt_clock_vtable denim_rt_clock_vtable;\n\
+         typedef struct { void *ctx; const denim_rt_clock_vtable *vt; } denim_rt_cap_Clock;\n\
+         typedef struct denim_rt_random_vtable denim_rt_random_vtable;\n\
+         typedef struct { void *ctx; const denim_rt_random_vtable *vt; } denim_rt_cap_Random;\n\
+         typedef struct { void *ctx; const denim_rt_alloc_vtable *vt; } denim_rt_cap_Alloc;\n\
          typedef struct {\n\
-         \x20\x20\x20\x20proto_rt_cap_Fs fs;\n\
-         \x20\x20\x20\x20proto_rt_cap_Net net;\n\
-         \x20\x20\x20\x20proto_rt_cap_Proc proc;\n\
-         \x20\x20\x20\x20proto_rt_cap_Vars vars;\n\
-         \x20\x20\x20\x20proto_rt_cap_Clock clock;\n\
-         \x20\x20\x20\x20proto_rt_cap_Random random;\n\
-         \x20\x20\x20\x20proto_rt_cap_Alloc alloc;\n\
-         } proto_rt_context;\n\
-         static proto_rt_context proto_rt_ctx;\n",
+         \x20\x20\x20\x20denim_rt_cap_Fs fs;\n\
+         \x20\x20\x20\x20denim_rt_cap_Net net;\n\
+         \x20\x20\x20\x20denim_rt_cap_Proc proc;\n\
+         \x20\x20\x20\x20denim_rt_cap_Vars vars;\n\
+         \x20\x20\x20\x20denim_rt_cap_Clock clock;\n\
+         \x20\x20\x20\x20denim_rt_cap_Random random;\n\
+         \x20\x20\x20\x20denim_rt_cap_Alloc alloc;\n\
+         } denim_rt_context;\n\
+         static denim_rt_context denim_rt_ctx;\n",
     );
 }
 
 /// Emits vtables, OS capability defaults, context init/cleanup, and `std` C11 shims
-/// right after `proto_rt_str` and user typedefs are declared.
+/// right after `denim_rt_str` and user typedefs are declared.
 pub(super) fn print_std_runtime(out: &mut String, file: &CFile) {
     if file.needs_cap_context {
         print_cap_vtables_and_init(out, file);
@@ -92,44 +92,44 @@ fn print_cap_vtables_and_init(out: &mut String, file: &CFile) {
 fn print_cap_vtable_defs(out: &mut String) {
     out.push_str(
         "\ntypedef struct {\n\
-         \x20\x20\x20\x20proto_rt_str name;\n\
+         \x20\x20\x20\x20denim_rt_str name;\n\
          \x20\x20\x20\x20bool is_dir;\n\
-         } proto_rt_dir_entry;\n\
+         } denim_rt_dir_entry;\n\
          typedef struct {\n\
-         \x20\x20\x20\x20proto_rt_str name;\n\
-         \x20\x20\x20\x20proto_rt_str value;\n\
-         } proto_rt_env_var;\n\
-         struct proto_rt_fs_vtable {\n\
+         \x20\x20\x20\x20denim_rt_str name;\n\
+         \x20\x20\x20\x20denim_rt_str value;\n\
+         } denim_rt_env_var;\n\
+         struct denim_rt_fs_vtable {\n\
          \x20\x20\x20\x20void (*drop)(void *ctx);\n\
-         \x20\x20\x20\x20bool (*exists)(void *ctx, proto_rt_str path);\n\
-         \x20\x20\x20\x20int (*stat)(void *ctx, proto_rt_str path, uint8_t *out_kind, int64_t *out_size);\n\
-         \x20\x20\x20\x20int (*read)(void *ctx, proto_rt_str path, proto_rt_str *out_data);\n\
-         \x20\x20\x20\x20int (*write)(void *ctx, proto_rt_str path, proto_rt_str data);\n\
-         \x20\x20\x20\x20int (*list)(void *ctx, proto_rt_str path, proto_rt_dir_entry **out_items, intptr_t *out_len, void **out_alloc);\n\
-         \x20\x20\x20\x20int (*open_file)(void *ctx, proto_rt_str path, int mode, intptr_t *out_fd, intptr_t *out_sim);\n\
-         \x20\x20\x20\x20int (*open_dir)(void *ctx, proto_rt_str path, intptr_t *out_handle);\n\
-         \x20\x20\x20\x20int (*mkdir)(void *ctx, proto_rt_str path);\n\
-         \x20\x20\x20\x20int (*mkdir_all)(void *ctx, proto_rt_str path);\n\
-         \x20\x20\x20\x20int (*remove)(void *ctx, proto_rt_str path);\n\
-         \x20\x20\x20\x20int (*remove_all)(void *ctx, proto_rt_str path);\n\
-         \x20\x20\x20\x20int (*rename)(void *ctx, proto_rt_str from, proto_rt_str to, int *out_which);\n\
-         \x20\x20\x20\x20int (*copy)(void *ctx, proto_rt_str from, proto_rt_str to, int *out_which);\n\
-         \x20\x20\x20\x20int (*copy_all)(void *ctx, proto_rt_str from, proto_rt_str to, int *out_which);\n\
-         \x20\x20\x20\x20int (*link)(void *ctx, proto_rt_str target, proto_rt_str at);\n\
+         \x20\x20\x20\x20bool (*exists)(void *ctx, denim_rt_str path);\n\
+         \x20\x20\x20\x20int (*stat)(void *ctx, denim_rt_str path, uint8_t *out_kind, int64_t *out_size);\n\
+         \x20\x20\x20\x20int (*read)(void *ctx, denim_rt_str path, denim_rt_str *out_data);\n\
+         \x20\x20\x20\x20int (*write)(void *ctx, denim_rt_str path, denim_rt_str data);\n\
+         \x20\x20\x20\x20int (*list)(void *ctx, denim_rt_str path, denim_rt_dir_entry **out_items, intptr_t *out_len, void **out_alloc);\n\
+         \x20\x20\x20\x20int (*open_file)(void *ctx, denim_rt_str path, int mode, intptr_t *out_fd, intptr_t *out_sim);\n\
+         \x20\x20\x20\x20int (*open_dir)(void *ctx, denim_rt_str path, intptr_t *out_handle);\n\
+         \x20\x20\x20\x20int (*mkdir)(void *ctx, denim_rt_str path);\n\
+         \x20\x20\x20\x20int (*mkdir_all)(void *ctx, denim_rt_str path);\n\
+         \x20\x20\x20\x20int (*remove)(void *ctx, denim_rt_str path);\n\
+         \x20\x20\x20\x20int (*remove_all)(void *ctx, denim_rt_str path);\n\
+         \x20\x20\x20\x20int (*rename)(void *ctx, denim_rt_str from, denim_rt_str to, int *out_which);\n\
+         \x20\x20\x20\x20int (*copy)(void *ctx, denim_rt_str from, denim_rt_str to, int *out_which);\n\
+         \x20\x20\x20\x20int (*copy_all)(void *ctx, denim_rt_str from, denim_rt_str to, int *out_which);\n\
+         \x20\x20\x20\x20int (*link)(void *ctx, denim_rt_str target, denim_rt_str at);\n\
          };\n\
-         struct proto_rt_vars_vtable {\n\
+         struct denim_rt_vars_vtable {\n\
          \x20\x20\x20\x20void (*drop)(void *ctx);\n\
-         \x20\x20\x20\x20bool (*get)(void *ctx, proto_rt_str name, proto_rt_str *out_val);\n\
-         \x20\x20\x20\x20int (*list)(void *ctx, proto_rt_env_var **out_items, intptr_t *out_len, void **out_alloc);\n\
+         \x20\x20\x20\x20bool (*get)(void *ctx, denim_rt_str name, denim_rt_str *out_val);\n\
+         \x20\x20\x20\x20int (*list)(void *ctx, denim_rt_env_var **out_items, intptr_t *out_len, void **out_alloc);\n\
          };\n\
-         struct proto_rt_net_vtable { void (*drop)(void *ctx); };\n\
-         struct proto_rt_proc_vtable {\n\
+         struct denim_rt_net_vtable { void (*drop)(void *ctx); };\n\
+         struct denim_rt_proc_vtable {\n\
          \x20\x20\x20\x20void (*drop)(void *ctx);\n\
-         \x20\x20\x20\x20int (*run)(void *ctx, proto_rt_str bin, const proto_rt_str *args, intptr_t args_len, bool has_dir, proto_rt_str dir, bool has_env, const proto_rt_env_var *env, intptr_t env_len, proto_rt_str input, uint8_t *out_exit_tag, intptr_t *out_exit_val, proto_rt_str *out_stdout, proto_rt_str *out_stderr);\n\
+         \x20\x20\x20\x20int (*run)(void *ctx, denim_rt_str bin, const denim_rt_str *args, intptr_t args_len, bool has_dir, denim_rt_str dir, bool has_env, const denim_rt_env_var *env, intptr_t env_len, denim_rt_str input, uint8_t *out_exit_tag, intptr_t *out_exit_val, denim_rt_str *out_stdout, denim_rt_str *out_stderr);\n\
          };\n\
-         struct proto_rt_clock_vtable { void (*drop)(void *ctx); };\n\
-         struct proto_rt_random_vtable { void (*drop)(void *ctx); };\n\
-         static char *proto_rt_to_cstr(proto_rt_str s) {\n\
+         struct denim_rt_clock_vtable { void (*drop)(void *ctx); };\n\
+         struct denim_rt_random_vtable { void (*drop)(void *ctx); };\n\
+         static char *denim_rt_to_cstr(denim_rt_str s) {\n\
          \x20\x20\x20\x20size_t n = s.len > 0 ? (size_t)s.len : 0;\n\
          \x20\x20\x20\x20char *buf = (char *)malloc(n + 1);\n\
          \x20\x20\x20\x20if (buf == NULL) { return NULL; }\n\
@@ -142,52 +142,52 @@ fn print_cap_vtable_defs(out: &mut String) {
 
 fn print_os_fs_and_vars_impls(out: &mut String) {
     out.push_str(
-        "static int proto_rt_errno_to_fs_err(int err) {\n\
+        "static int denim_rt_errno_to_fs_err(int err) {\n\
          \x20\x20\x20\x20if (err == ENOENT) { return 1; }\n\
          \x20\x20\x20\x20if (err == EACCES) { return 2; }\n\
          \x20\x20\x20\x20if (err == EEXIST) { return 4; }\n\
          \x20\x20\x20\x20return 3;\n\
          }\n\
-         static int proto_rt_os_fs_read(void *ctx, proto_rt_str path, proto_rt_str *out_data) {\n\
+         static int denim_rt_os_fs_read(void *ctx, denim_rt_str path, denim_rt_str *out_data) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
-         \x20\x20\x20\x20char *cpath = proto_rt_to_cstr(path);\n\
+         \x20\x20\x20\x20char *cpath = denim_rt_to_cstr(path);\n\
          \x20\x20\x20\x20if (cpath == NULL) { return 3; }\n\
          \x20\x20\x20\x20FILE *f = fopen(cpath, \"rb\");\n\
          \x20\x20\x20\x20free(cpath);\n\
-         \x20\x20\x20\x20if (f == NULL) { return proto_rt_errno_to_fs_err(errno); }\n\
+         \x20\x20\x20\x20if (f == NULL) { return denim_rt_errno_to_fs_err(errno); }\n\
          \x20\x20\x20\x20if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 3; }\n\
          \x20\x20\x20\x20long sz = ftell(f);\n\
          \x20\x20\x20\x20if (sz < 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return 3; }\n\
          \x20\x20\x20\x20size_t n = (size_t)sz;\n\
-         \x20\x20\x20\x20void *al = proto_rt_cur_alloc();\n\
-         \x20\x20\x20\x20char *buf = (char *)proto_rt_a_alloc(al, n + 1);\n\
+         \x20\x20\x20\x20void *al = denim_rt_cur_alloc();\n\
+         \x20\x20\x20\x20char *buf = (char *)denim_rt_a_alloc(al, n + 1);\n\
          \x20\x20\x20\x20if (buf == NULL) { fclose(f); return 3; }\n\
          \x20\x20\x20\x20size_t got = n > 0 ? fread(buf, 1, n, f) : 0;\n\
          \x20\x20\x20\x20int had_err = ferror(f);\n\
          \x20\x20\x20\x20fclose(f);\n\
-         \x20\x20\x20\x20if (had_err) { proto_rt_a_free(al, buf, n + 1); return 3; }\n\
+         \x20\x20\x20\x20if (had_err) { denim_rt_a_free(al, buf, n + 1); return 3; }\n\
          \x20\x20\x20\x20buf[got] = '\\0';\n\
          \x20\x20\x20\x20out_data->data = buf;\n\
          \x20\x20\x20\x20out_data->len = (intptr_t)got;\n\
          \x20\x20\x20\x20out_data->alloc = al;\n\
          \x20\x20\x20\x20return 0;\n\
          }\n\
-         static int proto_rt_os_fs_write(void *ctx, proto_rt_str path, proto_rt_str data) {\n\
+         static int denim_rt_os_fs_write(void *ctx, denim_rt_str path, denim_rt_str data) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
-         \x20\x20\x20\x20char *cpath = proto_rt_to_cstr(path);\n\
+         \x20\x20\x20\x20char *cpath = denim_rt_to_cstr(path);\n\
          \x20\x20\x20\x20if (cpath == NULL) { return 3; }\n\
          \x20\x20\x20\x20FILE *f = fopen(cpath, \"wb\");\n\
          \x20\x20\x20\x20free(cpath);\n\
-         \x20\x20\x20\x20if (f == NULL) { return proto_rt_errno_to_fs_err(errno); }\n\
+         \x20\x20\x20\x20if (f == NULL) { return denim_rt_errno_to_fs_err(errno); }\n\
          \x20\x20\x20\x20size_t n = data.len > 0 ? (size_t)data.len : 0;\n\
          \x20\x20\x20\x20size_t wrote = (n > 0 && data.data != NULL) ? fwrite(data.data, 1, n, f) : 0;\n\
          \x20\x20\x20\x20int close_rc = fclose(f);\n\
          \x20\x20\x20\x20if (wrote != n || close_rc != 0) { return 3; }\n\
          \x20\x20\x20\x20return 0;\n\
          }\n\
-         static bool proto_rt_os_vars_get(void *ctx, proto_rt_str name, proto_rt_str *out_val) {\n\
+         static bool denim_rt_os_vars_get(void *ctx, denim_rt_str name, denim_rt_str *out_val) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
-         \x20\x20\x20\x20char *cname = proto_rt_to_cstr(name);\n\
+         \x20\x20\x20\x20char *cname = denim_rt_to_cstr(name);\n\
          \x20\x20\x20\x20if (cname == NULL) { return false; }\n\
          \x20\x20\x20\x20const char *val = getenv(cname);\n\
          \x20\x20\x20\x20free(cname);\n\
@@ -202,9 +202,9 @@ fn print_os_fs_and_vars_impls(out: &mut String) {
 
 fn print_os_fs_exists_impl(out: &mut String) {
     out.push_str(
-        "static bool proto_rt_os_fs_exists(void *ctx, proto_rt_str path) {\n\
+        "static bool denim_rt_os_fs_exists(void *ctx, denim_rt_str path) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
-         \x20\x20\x20\x20char *cpath = proto_rt_to_cstr(path);\n\
+         \x20\x20\x20\x20char *cpath = denim_rt_to_cstr(path);\n\
          \x20\x20\x20\x20if (cpath == NULL) { return false; }\n\
          \x20\x20\x20\x20struct stat st;\n\
          \x20\x20\x20\x20int rc = lstat(cpath, &st);\n\
@@ -216,15 +216,15 @@ fn print_os_fs_exists_impl(out: &mut String) {
 
 fn print_os_fs_stat_impl(out: &mut String) {
     out.push_str(
-        "static int proto_rt_os_fs_stat(void *ctx, proto_rt_str path, uint8_t *out_kind, int64_t *out_size) {\n\
+        "static int denim_rt_os_fs_stat(void *ctx, denim_rt_str path, uint8_t *out_kind, int64_t *out_size) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
-         \x20\x20\x20\x20char *cpath = proto_rt_to_cstr(path);\n\
+         \x20\x20\x20\x20char *cpath = denim_rt_to_cstr(path);\n\
          \x20\x20\x20\x20if (cpath == NULL) { return 3; }\n\
          \x20\x20\x20\x20struct stat st;\n\
          \x20\x20\x20\x20int rc = lstat(cpath, &st);\n\
          \x20\x20\x20\x20int err = errno;\n\
          \x20\x20\x20\x20free(cpath);\n\
-         \x20\x20\x20\x20if (rc != 0) { return proto_rt_errno_to_fs_err(err); }\n\
+         \x20\x20\x20\x20if (rc != 0) { return denim_rt_errno_to_fs_err(err); }\n\
          \x20\x20\x20\x20if (S_ISLNK(st.st_mode)) { *out_kind = 3; }\n\
          \x20\x20\x20\x20else if (S_ISDIR(st.st_mode)) { *out_kind = 2; }\n\
          \x20\x20\x20\x20else { *out_kind = 1; }\n\
@@ -237,24 +237,24 @@ fn print_os_fs_stat_impl(out: &mut String) {
 fn print_os_vars_list_impl(out: &mut String) {
     out.push_str(
         "extern char **environ;\n\
-         static int proto_rt_env_var_cmp(const void *a, const void *b) {\n\
-         \x20\x20\x20\x20const proto_rt_env_var *ea = (const proto_rt_env_var *)a;\n\
-         \x20\x20\x20\x20const proto_rt_env_var *eb = (const proto_rt_env_var *)b;\n\
+         static int denim_rt_env_var_cmp(const void *a, const void *b) {\n\
+         \x20\x20\x20\x20const denim_rt_env_var *ea = (const denim_rt_env_var *)a;\n\
+         \x20\x20\x20\x20const denim_rt_env_var *eb = (const denim_rt_env_var *)b;\n\
          \x20\x20\x20\x20const char *sa = ea->name.data != NULL ? ea->name.data : \"\";\n\
          \x20\x20\x20\x20const char *sb = eb->name.data != NULL ? eb->name.data : \"\";\n\
          \x20\x20\x20\x20return strcmp(sa, sb);\n\
          }\n\
-         static void proto_rt_env_vars_free(proto_rt_env_var *items, size_t count, void *al) {\n\
+         static void denim_rt_env_vars_free(denim_rt_env_var *items, size_t count, void *al) {\n\
          \x20\x20\x20\x20for (size_t i = 0; i < count; i++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_a_free(al, (void *)(uintptr_t)items[i].name.data, (size_t)items[i].name.len + 1);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_a_free(al, (void *)(uintptr_t)items[i].value.data, (size_t)items[i].value.len + 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_a_free(al, (void *)(uintptr_t)items[i].name.data, (size_t)items[i].name.len + 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_a_free(al, (void *)(uintptr_t)items[i].value.data, (size_t)items[i].value.len + 1);\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20free(items);\n\
          }\n\
-         static int proto_rt_os_vars_list(void *ctx, proto_rt_env_var **out_items, intptr_t *out_len, void **out_alloc) {\n\
+         static int denim_rt_os_vars_list(void *ctx, denim_rt_env_var **out_items, intptr_t *out_len, void **out_alloc) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
-         \x20\x20\x20\x20void *al = proto_rt_cur_alloc();\n\
-         \x20\x20\x20\x20proto_rt_env_var *items = NULL;\n\
+         \x20\x20\x20\x20void *al = denim_rt_cur_alloc();\n\
+         \x20\x20\x20\x20denim_rt_env_var *items = NULL;\n\
          \x20\x20\x20\x20size_t count = 0;\n\
          \x20\x20\x20\x20size_t cap = 0;\n\
          \x20\x20\x20\x20char **ep = environ;\n\
@@ -267,29 +267,29 @@ fn print_os_vars_list_impl(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t vlen = strlen(vptr);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (count == cap) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t ncap = cap == 0 ? 16 : cap * 2;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_env_var *ni = (proto_rt_env_var *)realloc(items, ncap * sizeof(proto_rt_env_var));\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (ni == NULL) { proto_rt_env_vars_free(items, count, al); return 1; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_env_var *ni = (denim_rt_env_var *)realloc(items, ncap * sizeof(denim_rt_env_var));\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (ni == NULL) { denim_rt_env_vars_free(items, count, al); return 1; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20items = ni;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20cap = ncap;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char *nbuf = (char *)proto_rt_a_alloc(al, nlen + 1);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (nbuf == NULL) { proto_rt_env_vars_free(items, count, al); return 1; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char *nbuf = (char *)denim_rt_a_alloc(al, nlen + 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (nbuf == NULL) { denim_rt_env_vars_free(items, count, al); return 1; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (nlen > 0) { memcpy(nbuf, entry, nlen); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20nbuf[nlen] = '\\0';\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char *vbuf = (char *)proto_rt_a_alloc(al, vlen + 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char *vbuf = (char *)denim_rt_a_alloc(al, vlen + 1);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (vbuf == NULL) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_a_free(al, nbuf, nlen + 1);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_env_vars_free(items, count, al);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_a_free(al, nbuf, nlen + 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_env_vars_free(items, count, al);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return 1;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (vlen > 0) { memcpy(vbuf, vptr, vlen); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20vbuf[vlen] = '\\0';\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20items[count].name = (proto_rt_str){ nbuf, (intptr_t)nlen, al };\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20items[count].value = (proto_rt_str){ vbuf, (intptr_t)vlen, al };\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20items[count].name = (denim_rt_str){ nbuf, (intptr_t)nlen, al };\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20items[count].value = (denim_rt_str){ vbuf, (intptr_t)vlen, al };\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20count += 1;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20}\n\
-         \x20\x20\x20\x20if (count > 1) { qsort(items, count, sizeof(proto_rt_env_var), proto_rt_env_var_cmp); }\n\
+         \x20\x20\x20\x20if (count > 1) { qsort(items, count, sizeof(denim_rt_env_var), denim_rt_env_var_cmp); }\n\
          \x20\x20\x20\x20*out_items = items;\n\
          \x20\x20\x20\x20*out_len = (intptr_t)count;\n\
          \x20\x20\x20\x20*out_alloc = al;\n\
@@ -300,9 +300,9 @@ fn print_os_vars_list_impl(out: &mut String) {
 
 fn print_dir_entry_cmp_helper(out: &mut String) {
     out.push_str(
-        "static int proto_rt_dir_entry_cmp(const void *a, const void *b) {\n\
-         \x20\x20\x20\x20const proto_rt_dir_entry *ea = (const proto_rt_dir_entry *)a;\n\
-         \x20\x20\x20\x20const proto_rt_dir_entry *eb = (const proto_rt_dir_entry *)b;\n\
+        "static int denim_rt_dir_entry_cmp(const void *a, const void *b) {\n\
+         \x20\x20\x20\x20const denim_rt_dir_entry *ea = (const denim_rt_dir_entry *)a;\n\
+         \x20\x20\x20\x20const denim_rt_dir_entry *eb = (const denim_rt_dir_entry *)b;\n\
          \x20\x20\x20\x20const char *sa = ea->name.data != NULL ? ea->name.data : \"\";\n\
          \x20\x20\x20\x20const char *sb = eb->name.data != NULL ? eb->name.data : \"\";\n\
          \x20\x20\x20\x20return strcmp(sa, sb);\n\
@@ -312,21 +312,21 @@ fn print_dir_entry_cmp_helper(out: &mut String) {
 
 fn print_os_fs_list_impl(out: &mut String) {
     out.push_str(
-        "static void proto_rt_dir_entries_free(proto_rt_dir_entry *items, size_t count, void *al) {\n\
+        "static void denim_rt_dir_entries_free(denim_rt_dir_entry *items, size_t count, void *al) {\n\
          \x20\x20\x20\x20for (size_t i = 0; i < count; i++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_a_free(al, (void *)(uintptr_t)items[i].name.data, (size_t)items[i].name.len + 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_a_free(al, (void *)(uintptr_t)items[i].name.data, (size_t)items[i].name.len + 1);\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20free(items);\n\
          }\n\
-         static int proto_rt_os_fs_list(void *ctx, proto_rt_str path, proto_rt_dir_entry **out_items, intptr_t *out_len, void **out_alloc) {\n\
+         static int denim_rt_os_fs_list(void *ctx, denim_rt_str path, denim_rt_dir_entry **out_items, intptr_t *out_len, void **out_alloc) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
-         \x20\x20\x20\x20char *cpath = proto_rt_to_cstr(path);\n\
+         \x20\x20\x20\x20char *cpath = denim_rt_to_cstr(path);\n\
          \x20\x20\x20\x20if (cpath == NULL) { return 3; }\n\
          \x20\x20\x20\x20DIR *dir = opendir(cpath);\n\
-         \x20\x20\x20\x20if (dir == NULL) { int err = errno; free(cpath); return proto_rt_errno_to_fs_err(err); }\n\
+         \x20\x20\x20\x20if (dir == NULL) { int err = errno; free(cpath); return denim_rt_errno_to_fs_err(err); }\n\
          \x20\x20\x20\x20size_t plen = strlen(cpath);\n\
-         \x20\x20\x20\x20void *al = proto_rt_cur_alloc();\n\
-         \x20\x20\x20\x20proto_rt_dir_entry *items = NULL;\n\
+         \x20\x20\x20\x20void *al = denim_rt_cur_alloc();\n\
+         \x20\x20\x20\x20denim_rt_dir_entry *items = NULL;\n\
          \x20\x20\x20\x20size_t count = 0;\n\
          \x20\x20\x20\x20size_t cap = 0;\n\
          \x20\x20\x20\x20for (;;) {\n\
@@ -335,9 +335,9 @@ fn print_os_fs_list_impl(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20if (ent == NULL) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (errno != 0) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20int err = errno;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_dir_entries_free(items, count, al);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_dir_entries_free(items, count, al);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20closedir(dir); free(cpath);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return proto_rt_errno_to_fs_err(err);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return denim_rt_errno_to_fs_err(err);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20break;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
@@ -345,7 +345,7 @@ fn print_os_fs_list_impl(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20size_t nlen = strlen(ent->d_name);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20char *full = (char *)malloc(plen + 1 + nlen + 1);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (full == NULL) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_dir_entries_free(items, count, al);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_dir_entries_free(items, count, al);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20closedir(dir); free(cpath); return 3;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (plen > 0) { memcpy(full, cpath, plen); }\n\
@@ -356,28 +356,28 @@ fn print_os_fs_list_impl(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20free(full);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (count == cap) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t ncap = cap == 0 ? 8 : cap * 2;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_dir_entry *ni = (proto_rt_dir_entry *)realloc(items, ncap * sizeof(proto_rt_dir_entry));\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_dir_entry *ni = (denim_rt_dir_entry *)realloc(items, ncap * sizeof(denim_rt_dir_entry));\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (ni == NULL) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_dir_entries_free(items, count, al);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_dir_entries_free(items, count, al);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20closedir(dir); free(cpath); return 3;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20items = ni;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20cap = ncap;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20char *nbuf = (char *)proto_rt_a_alloc(al, nlen + 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20char *nbuf = (char *)denim_rt_a_alloc(al, nlen + 1);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (nbuf == NULL) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_dir_entries_free(items, count, al);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_dir_entries_free(items, count, al);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20closedir(dir); free(cpath); return 3;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (nlen > 0) { memcpy(nbuf, ent->d_name, nlen); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20nbuf[nlen] = '\\0';\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20items[count].name = (proto_rt_str){ nbuf, (intptr_t)nlen, al };\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20items[count].name = (denim_rt_str){ nbuf, (intptr_t)nlen, al };\n\
          \x20\x20\x20\x20\x20\x20\x20\x20items[count].is_dir = is_dir;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20count += 1;\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20closedir(dir);\n\
          \x20\x20\x20\x20free(cpath);\n\
-         \x20\x20\x20\x20if (count > 1) { qsort(items, count, sizeof(proto_rt_dir_entry), proto_rt_dir_entry_cmp); }\n\
+         \x20\x20\x20\x20if (count > 1) { qsort(items, count, sizeof(denim_rt_dir_entry), denim_rt_dir_entry_cmp); }\n\
          \x20\x20\x20\x20*out_items = items;\n\
          \x20\x20\x20\x20*out_len = (intptr_t)count;\n\
          \x20\x20\x20\x20*out_alloc = al;\n\
@@ -388,8 +388,8 @@ fn print_os_fs_list_impl(out: &mut String) {
 
 fn print_os_proc_run_helpers(out: &mut String) {
     out.push_str(
-        "typedef struct { char *data; size_t len; size_t cap; } proto_rt_pbuf;\n\
-         static bool proto_rt_pbuf_append(proto_rt_pbuf *b, const char *src, size_t n) {\n\
+        "typedef struct { char *data; size_t len; size_t cap; } denim_rt_pbuf;\n\
+         static bool denim_rt_pbuf_append(denim_rt_pbuf *b, const char *src, size_t n) {\n\
          \x20\x20\x20\x20if (n == 0) { return true; }\n\
          \x20\x20\x20\x20if (b->len + n > b->cap) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20size_t ncap = b->cap == 0 ? 256 : b->cap * 2;\n\
@@ -403,19 +403,19 @@ fn print_os_proc_run_helpers(out: &mut String) {
          \x20\x20\x20\x20b->len += n;\n\
          \x20\x20\x20\x20return true;\n\
          }\n\
-         static bool proto_rt_pbuf_to_str(const proto_rt_pbuf *b, void *al, proto_rt_str *out_s) {\n\
-         \x20\x20\x20\x20char *buf = (char *)proto_rt_a_alloc(al, b->len + 1);\n\
+         static bool denim_rt_pbuf_to_str(const denim_rt_pbuf *b, void *al, denim_rt_str *out_s) {\n\
+         \x20\x20\x20\x20char *buf = (char *)denim_rt_a_alloc(al, b->len + 1);\n\
          \x20\x20\x20\x20if (buf == NULL) { return false; }\n\
          \x20\x20\x20\x20if (b->len > 0 && b->data != NULL) { memcpy(buf, b->data, b->len); }\n\
          \x20\x20\x20\x20buf[b->len] = '\\0';\n\
-         \x20\x20\x20\x20*out_s = (proto_rt_str){ buf, (intptr_t)b->len, al };\n\
+         \x20\x20\x20\x20*out_s = (denim_rt_str){ buf, (intptr_t)b->len, al };\n\
          \x20\x20\x20\x20return true;\n\
          }\n\
-         static void proto_rt_proc_set_nonblock(int fd) {\n\
+         static void denim_rt_proc_set_nonblock(int fd) {\n\
          \x20\x20\x20\x20int fl = fcntl(fd, F_GETFL, 0);\n\
          \x20\x20\x20\x20if (fl >= 0) { (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK); }\n\
          }\n\
-         static int proto_rt_proc_pump(int in_fd, proto_rt_str input, int out_fd, int err_fd, proto_rt_pbuf *ob, proto_rt_pbuf *eb) {\n\
+         static int denim_rt_proc_pump(int in_fd, denim_rt_str input, int out_fd, int err_fd, denim_rt_pbuf *ob, denim_rt_pbuf *eb) {\n\
          \x20\x20\x20\x20size_t in_len = input.len > 0 ? (size_t)input.len : 0;\n\
          \x20\x20\x20\x20size_t in_off = 0;\n\
          \x20\x20\x20\x20if (in_len == 0 && in_fd >= 0) { close(in_fd); in_fd = -1; }\n\
@@ -445,12 +445,12 @@ fn print_os_proc_run_helpers(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (idx_out >= 0 && pfds[idx_out].revents != 0) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20ssize_t r = read(out_fd, tmp, sizeof(tmp));\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (r > 0) { if (!proto_rt_pbuf_append(ob, tmp, (size_t)r)) { rc = 5; break; } }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (r > 0) { if (!denim_rt_pbuf_append(ob, tmp, (size_t)r)) { rc = 5; break; } }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20else if (r == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) { close(out_fd); out_fd = -1; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (idx_err >= 0 && pfds[idx_err].revents != 0) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20ssize_t r = read(err_fd, tmp, sizeof(tmp));\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (r > 0) { if (!proto_rt_pbuf_append(eb, tmp, (size_t)r)) { rc = 5; break; } }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (r > 0) { if (!denim_rt_pbuf_append(eb, tmp, (size_t)r)) { rc = 5; break; } }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20else if (r == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) { close(err_fd); err_fd = -1; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20}\n\
@@ -466,19 +466,19 @@ fn print_os_proc_run_helpers(out: &mut String) {
 fn print_os_proc_run_support(out: &mut String) {
     out.push_str(
         "extern char **environ;\n\
-         typedef struct { int phase; int err; } proto_rt_exec_err;\n\
-         static int proto_rt_errno_to_proc_err(int phase, int err) {\n\
+         typedef struct { int phase; int err; } denim_rt_exec_err;\n\
+         static int denim_rt_errno_to_proc_err(int phase, int err) {\n\
          \x20\x20\x20\x20if (phase == 1) { return 2; }\n\
          \x20\x20\x20\x20if (err == ENOENT || err == ENOTDIR) { return 1; }\n\
          \x20\x20\x20\x20if (err == EACCES || err == EPERM) { return 3; }\n\
          \x20\x20\x20\x20return 4;\n\
          }\n\
-         static void proto_rt_free_argv(char **argv, size_t n) {\n\
+         static void denim_rt_free_argv(char **argv, size_t n) {\n\
          \x20\x20\x20\x20if (argv == NULL) { return; }\n\
          \x20\x20\x20\x20for (size_t i = 0; i < n; i++) { free(argv[i]); }\n\
          \x20\x20\x20\x20free(argv);\n\
          }\n\
-         static char *proto_rt_format_env_kv(proto_rt_str name, proto_rt_str value) {\n\
+         static char *denim_rt_format_env_kv(denim_rt_str name, denim_rt_str value) {\n\
          \x20\x20\x20\x20size_t nlen = name.len > 0 ? (size_t)name.len : 0;\n\
          \x20\x20\x20\x20size_t vlen = value.len > 0 ? (size_t)value.len : 0;\n\
          \x20\x20\x20\x20char *kv = (char *)malloc(nlen + 1 + vlen + 1);\n\
@@ -489,7 +489,7 @@ fn print_os_proc_run_support(out: &mut String) {
          \x20\x20\x20\x20kv[nlen + 1 + vlen] = '\\0';\n\
          \x20\x20\x20\x20return kv;\n\
          }\n\
-         static bool proto_rt_env_key_eq(const char *entry, proto_rt_str name) {\n\
+         static bool denim_rt_env_key_eq(const char *entry, denim_rt_str name) {\n\
          \x20\x20\x20\x20size_t nlen = name.len > 0 ? (size_t)name.len : 0;\n\
          \x20\x20\x20\x20if (entry == NULL) { return false; }\n\
          \x20\x20\x20\x20for (size_t i = 0; i < nlen; i++) {\n\
@@ -497,7 +497,7 @@ fn print_os_proc_run_support(out: &mut String) {
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20return entry[nlen] == '=';\n\
          }\n\
-         static char **proto_rt_build_envp(const proto_rt_env_var *env, size_t n_env, size_t *out_len) {\n\
+         static char **denim_rt_build_envp(const denim_rt_env_var *env, size_t n_env, size_t *out_len) {\n\
          \x20\x20\x20\x20size_t base_n = 0;\n\
          \x20\x20\x20\x20if (environ != NULL) { while (environ[base_n] != NULL) { base_n++; } }\n\
          \x20\x20\x20\x20char **envp = (char **)calloc(base_n + n_env + 1, sizeof(char *));\n\
@@ -506,16 +506,16 @@ fn print_os_proc_run_support(out: &mut String) {
          \x20\x20\x20\x20for (size_t i = 0; i < base_n; i++) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20size_t len = strlen(environ[i]);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20char *dup = (char *)malloc(len + 1);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (dup == NULL) { proto_rt_free_argv(envp, count); return NULL; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (dup == NULL) { denim_rt_free_argv(envp, count); return NULL; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20memcpy(dup, environ[i], len + 1);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20envp[count++] = dup;\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20for (size_t i = 0; i < n_env; i++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20char *kv = proto_rt_format_env_kv(env[i].name, env[i].value);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (kv == NULL) { proto_rt_free_argv(envp, count); return NULL; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20char *kv = denim_rt_format_env_kv(env[i].name, env[i].value);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (kv == NULL) { denim_rt_free_argv(envp, count); return NULL; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20size_t hit = count;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20for (size_t j = 0; j < count; j++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (proto_rt_env_key_eq(envp[j], env[i].name)) { hit = j; break; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (denim_rt_env_key_eq(envp[j], env[i].name)) { hit = j; break; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (hit < count) { free(envp[hit]); envp[hit] = kv; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20else { envp[count++] = kv; }\n\
@@ -529,29 +529,29 @@ fn print_os_proc_run_support(out: &mut String) {
 fn print_os_proc_run_impl(out: &mut String) {
     print_os_proc_run_support(out);
     out.push_str(
-        "static int proto_rt_os_proc_run(void *ctx, proto_rt_str bin, const proto_rt_str *args, intptr_t args_len, bool has_dir, proto_rt_str dir, bool has_env, const proto_rt_env_var *env, intptr_t env_len, proto_rt_str input, uint8_t *out_exit_tag, intptr_t *out_exit_val, proto_rt_str *out_stdout, proto_rt_str *out_stderr) {\n\
+        "static int denim_rt_os_proc_run(void *ctx, denim_rt_str bin, const denim_rt_str *args, intptr_t args_len, bool has_dir, denim_rt_str dir, bool has_env, const denim_rt_env_var *env, intptr_t env_len, denim_rt_str input, uint8_t *out_exit_tag, intptr_t *out_exit_val, denim_rt_str *out_stdout, denim_rt_str *out_stderr) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
          \x20\x20\x20\x20size_t n_args = args_len > 0 ? (size_t)args_len : 0;\n\
          \x20\x20\x20\x20size_t argc = 1 + n_args;\n\
          \x20\x20\x20\x20char **argv = (char **)calloc(argc + 1, sizeof(char *));\n\
          \x20\x20\x20\x20if (argv == NULL) { return 5; }\n\
-         \x20\x20\x20\x20argv[0] = proto_rt_to_cstr(bin);\n\
-         \x20\x20\x20\x20if (argv[0] == NULL) { proto_rt_free_argv(argv, argc); return 5; }\n\
+         \x20\x20\x20\x20argv[0] = denim_rt_to_cstr(bin);\n\
+         \x20\x20\x20\x20if (argv[0] == NULL) { denim_rt_free_argv(argv, argc); return 5; }\n\
          \x20\x20\x20\x20for (size_t i = 0; i < n_args; i++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20argv[1 + i] = proto_rt_to_cstr(args[i]);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (argv[1 + i] == NULL) { proto_rt_free_argv(argv, argc); return 5; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20argv[1 + i] = denim_rt_to_cstr(args[i]);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (argv[1 + i] == NULL) { denim_rt_free_argv(argv, argc); return 5; }\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20char *cdir = NULL;\n\
          \x20\x20\x20\x20if (has_dir) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20cdir = proto_rt_to_cstr(dir);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (cdir == NULL) { proto_rt_free_argv(argv, argc); return 5; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20cdir = denim_rt_to_cstr(dir);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (cdir == NULL) { denim_rt_free_argv(argv, argc); return 5; }\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20size_t n_env = (has_env && env_len > 0) ? (size_t)env_len : 0;\n\
          \x20\x20\x20\x20char **envp = NULL;\n\
          \x20\x20\x20\x20size_t envp_len = 0;\n\
          \x20\x20\x20\x20if (has_env && n_env > 0) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20envp = proto_rt_build_envp(env, n_env, &envp_len);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (envp == NULL) { free(cdir); proto_rt_free_argv(argv, argc); return 5; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20envp = denim_rt_build_envp(env, n_env, &envp_len);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (envp == NULL) { free(cdir); denim_rt_free_argv(argv, argc); return 5; }\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20int in_p[2] = {-1, -1}, out_p[2] = {-1, -1}, err_p[2] = {-1, -1}, exec_p[2] = {-1, -1};\n\
          \x20\x20\x20\x20if (pipe(in_p) != 0 || pipe(out_p) != 0 || pipe(err_p) != 0 || pipe(exec_p) != 0) {\n\
@@ -559,7 +559,7 @@ fn print_os_proc_run_impl(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20if (out_p[0] >= 0) { close(out_p[0]); close(out_p[1]); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (err_p[0] >= 0) { close(err_p[0]); close(err_p[1]); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (exec_p[0] >= 0) { close(exec_p[0]); close(exec_p[1]); }\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_free_argv(envp, envp_len); free(cdir); proto_rt_free_argv(argv, argc); return 4;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_free_argv(envp, envp_len); free(cdir); denim_rt_free_argv(argv, argc); return 4;\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20(void)fcntl(exec_p[0], F_SETFD, FD_CLOEXEC);\n\
          \x20\x20\x20\x20(void)fcntl(exec_p[1], F_SETFD, FD_CLOEXEC);\n\
@@ -567,7 +567,7 @@ fn print_os_proc_run_impl(out: &mut String) {
          \x20\x20\x20\x20if (pid < 0) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20close(in_p[0]); close(in_p[1]); close(out_p[0]); close(out_p[1]);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20close(err_p[0]); close(err_p[1]); close(exec_p[0]); close(exec_p[1]);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_free_argv(envp, envp_len); free(cdir); proto_rt_free_argv(argv, argc); return 4;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_free_argv(envp, envp_len); free(cdir); denim_rt_free_argv(argv, argc); return 4;\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20if (pid == 0) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20(void)signal(SIGPIPE, SIG_DFL);\n\
@@ -575,18 +575,18 @@ fn print_os_proc_run_impl(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20(void)dup2(in_p[0], STDIN_FILENO); (void)dup2(out_p[1], STDOUT_FILENO); (void)dup2(err_p[1], STDERR_FILENO);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20close(in_p[0]); close(out_p[1]); close(err_p[1]);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (cdir != NULL && chdir(cdir) != 0) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_exec_err ce = { 1, errno }; ssize_t wr = write(exec_p[1], &ce, sizeof(ce)); (void)wr; close(exec_p[1]); _exit(127);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_exec_err ce = { 1, errno }; ssize_t wr = write(exec_p[1], &ce, sizeof(ce)); (void)wr; close(exec_p[1]); _exit(127);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (envp != NULL) { environ = envp; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20execvp(argv[0], argv);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_exec_err ce = { 2, errno }; ssize_t wr = write(exec_p[1], &ce, sizeof(ce)); (void)wr; close(exec_p[1]); _exit(127);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_exec_err ce = { 2, errno }; ssize_t wr = write(exec_p[1], &ce, sizeof(ce)); (void)wr; close(exec_p[1]); _exit(127);\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20close(in_p[0]); close(out_p[1]); close(err_p[1]); close(exec_p[1]);\n\
-         \x20\x20\x20\x20proto_rt_free_argv(envp, envp_len); free(cdir); proto_rt_free_argv(argv, argc);\n\
-         \x20\x20\x20\x20proto_rt_proc_set_nonblock(in_p[1]); proto_rt_proc_set_nonblock(out_p[0]); proto_rt_proc_set_nonblock(err_p[0]);\n\
-         \x20\x20\x20\x20proto_rt_pbuf ob = { NULL, 0, 0 }, eb = { NULL, 0, 0 };\n\
-         \x20\x20\x20\x20int pump_rc = proto_rt_proc_pump(in_p[1], input, out_p[0], err_p[0], &ob, &eb);\n\
-         \x20\x20\x20\x20proto_rt_exec_err child_err = { 0, 0 }; ssize_t got_err = 0;\n\
+         \x20\x20\x20\x20denim_rt_free_argv(envp, envp_len); free(cdir); denim_rt_free_argv(argv, argc);\n\
+         \x20\x20\x20\x20denim_rt_proc_set_nonblock(in_p[1]); denim_rt_proc_set_nonblock(out_p[0]); denim_rt_proc_set_nonblock(err_p[0]);\n\
+         \x20\x20\x20\x20denim_rt_pbuf ob = { NULL, 0, 0 }, eb = { NULL, 0, 0 };\n\
+         \x20\x20\x20\x20int pump_rc = denim_rt_proc_pump(in_p[1], input, out_p[0], err_p[0], &ob, &eb);\n\
+         \x20\x20\x20\x20denim_rt_exec_err child_err = { 0, 0 }; ssize_t got_err = 0;\n\
          \x20\x20\x20\x20while (got_err < (ssize_t)sizeof(child_err)) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20ssize_t r = read(exec_p[0], ((char *)&child_err) + got_err, sizeof(child_err) - (size_t)got_err);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (r > 0) { got_err += r; } else if (r < 0 && errno == EINTR) { continue; } else { break; }\n\
@@ -595,14 +595,14 @@ fn print_os_proc_run_impl(out: &mut String) {
          \x20\x20\x20\x20int wstatus = 0;\n\
          \x20\x20\x20\x20while (waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {}\n\
          \x20\x20\x20\x20if (got_err == (ssize_t)sizeof(child_err)) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20free(ob.data); free(eb.data); return proto_rt_errno_to_proc_err(child_err.phase, child_err.err);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20free(ob.data); free(eb.data); return denim_rt_errno_to_proc_err(child_err.phase, child_err.err);\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20if (pump_rc != 0) { free(ob.data); free(eb.data); return pump_rc; }\n\
-         \x20\x20\x20\x20void *al = proto_rt_cur_alloc();\n\
-         \x20\x20\x20\x20proto_rt_str so = { NULL, 0, NULL }, se = { NULL, 0, NULL };\n\
-         \x20\x20\x20\x20if (!proto_rt_pbuf_to_str(&ob, al, &so)) { free(ob.data); free(eb.data); return 5; }\n\
-         \x20\x20\x20\x20if (!proto_rt_pbuf_to_str(&eb, al, &se)) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_a_free(al, (void *)(uintptr_t)so.data, (size_t)so.len + 1);\n\
+         \x20\x20\x20\x20void *al = denim_rt_cur_alloc();\n\
+         \x20\x20\x20\x20denim_rt_str so = { NULL, 0, NULL }, se = { NULL, 0, NULL };\n\
+         \x20\x20\x20\x20if (!denim_rt_pbuf_to_str(&ob, al, &so)) { free(ob.data); free(eb.data); return 5; }\n\
+         \x20\x20\x20\x20if (!denim_rt_pbuf_to_str(&eb, al, &se)) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_a_free(al, (void *)(uintptr_t)so.data, (size_t)so.len + 1);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20free(ob.data); free(eb.data); return 5;\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20free(ob.data); free(eb.data);\n\
@@ -618,15 +618,15 @@ fn print_os_proc_run_impl(out: &mut String) {
 
 fn print_os_fs_open_impl(out: &mut String) {
     out.push_str(
-        "static int proto_rt_os_fs_open(void *ctx, proto_rt_str path, int mode, intptr_t *out_fd, intptr_t *out_sim) {\n\
+        "static int denim_rt_os_fs_open(void *ctx, denim_rt_str path, int mode, intptr_t *out_fd, intptr_t *out_sim) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
-         \x20\x20\x20\x20char *cpath = proto_rt_to_cstr(path);\n\
+         \x20\x20\x20\x20char *cpath = denim_rt_to_cstr(path);\n\
          \x20\x20\x20\x20if (cpath == NULL) { return 3; }\n\
          \x20\x20\x20\x20int flags = mode == 0 ? O_RDONLY : (mode == 1 ? (O_WRONLY | O_CREAT | O_TRUNC) : (O_WRONLY | O_CREAT | O_APPEND));\n\
          \x20\x20\x20\x20int fd = open(cpath, flags, 0666);\n\
          \x20\x20\x20\x20int err = errno;\n\
          \x20\x20\x20\x20free(cpath);\n\
-         \x20\x20\x20\x20if (fd < 0) { return proto_rt_errno_to_fs_err(err); }\n\
+         \x20\x20\x20\x20if (fd < 0) { return denim_rt_errno_to_fs_err(err); }\n\
          \x20\x20\x20\x20*out_fd = (intptr_t)fd;\n\
          \x20\x20\x20\x20*out_sim = 0;\n\
          \x20\x20\x20\x20return 0;\n\
@@ -641,17 +641,17 @@ fn print_os_fs_dir_impl(out: &mut String) {
          \x20\x20\x20\x20DIR *dp;\n\
          \x20\x20\x20\x20char *path;\n\
          \x20\x20\x20\x20size_t path_len;\n\
-         \x20\x20\x20\x20proto_rt_dir_entry *sim_items;\n\
+         \x20\x20\x20\x20denim_rt_dir_entry *sim_items;\n\
          \x20\x20\x20\x20size_t sim_len;\n\
          \x20\x20\x20\x20size_t sim_idx;\n\
-         } proto_rt_fs_dir;\n\
-         static int proto_rt_os_fs_dir_open(void *ctx, proto_rt_str path, intptr_t *out_handle) {\n\
+         } denim_rt_fs_dir;\n\
+         static int denim_rt_os_fs_dir_open(void *ctx, denim_rt_str path, intptr_t *out_handle) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
-         \x20\x20\x20\x20char *cpath = proto_rt_to_cstr(path);\n\
+         \x20\x20\x20\x20char *cpath = denim_rt_to_cstr(path);\n\
          \x20\x20\x20\x20if (cpath == NULL) { return 3; }\n\
          \x20\x20\x20\x20DIR *dp = opendir(cpath);\n\
-         \x20\x20\x20\x20if (dp == NULL) { int err = errno; free(cpath); return proto_rt_errno_to_fs_err(err); }\n\
-         \x20\x20\x20\x20proto_rt_fs_dir *d = (proto_rt_fs_dir *)calloc(1, sizeof(proto_rt_fs_dir));\n\
+         \x20\x20\x20\x20if (dp == NULL) { int err = errno; free(cpath); return denim_rt_errno_to_fs_err(err); }\n\
+         \x20\x20\x20\x20denim_rt_fs_dir *d = (denim_rt_fs_dir *)calloc(1, sizeof(denim_rt_fs_dir));\n\
          \x20\x20\x20\x20if (d == NULL) { closedir(dp); free(cpath); return 3; }\n\
          \x20\x20\x20\x20d->dp = dp;\n\
          \x20\x20\x20\x20d->path = cpath;\n\
@@ -695,24 +695,24 @@ fn print_os_fs_mut_impls(out: &mut String, file: &CFile) {
 
 fn print_os_fs_mkdir_impl(out: &mut String) {
     out.push_str(
-        "static int proto_rt_os_fs_mkdir(void *ctx, proto_rt_str path) {\n\
+        "static int denim_rt_os_fs_mkdir(void *ctx, denim_rt_str path) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
-         \x20\x20\x20\x20char *cpath = proto_rt_to_cstr(path);\n\
+         \x20\x20\x20\x20char *cpath = denim_rt_to_cstr(path);\n\
          \x20\x20\x20\x20if (cpath == NULL) { return 3; }\n\
          \x20\x20\x20\x20int rc = mkdir(cpath, 0777);\n\
          \x20\x20\x20\x20int err = errno;\n\
          \x20\x20\x20\x20free(cpath);\n\
-         \x20\x20\x20\x20return rc == 0 ? 0 : proto_rt_errno_to_fs_err(err);\n\
+         \x20\x20\x20\x20return rc == 0 ? 0 : denim_rt_errno_to_fs_err(err);\n\
          }\n",
     );
 }
 
 fn print_os_fs_mkdir_all_impl(out: &mut String) {
     out.push_str(
-        "static int proto_rt_os_fs_mkdir_all(void *ctx, proto_rt_str path) {\n\
+        "static int denim_rt_os_fs_mkdir_all(void *ctx, denim_rt_str path) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
          \x20\x20\x20\x20if (path.len <= 0) { return 3; }\n\
-         \x20\x20\x20\x20char *cpath = proto_rt_to_cstr(path);\n\
+         \x20\x20\x20\x20char *cpath = denim_rt_to_cstr(path);\n\
          \x20\x20\x20\x20if (cpath == NULL) { return 3; }\n\
          \x20\x20\x20\x20size_t n = strlen(cpath);\n\
          \x20\x20\x20\x20for (size_t i = 1; i < n; i++) {\n\
@@ -720,7 +720,7 @@ fn print_os_fs_mkdir_all_impl(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20cpath[i] = '\\0';\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (mkdir(cpath, 0777) != 0) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20int err = errno;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (err != EEXIST) { free(cpath); return proto_rt_errno_to_fs_err(err); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (err != EEXIST) { free(cpath); return denim_rt_errno_to_fs_err(err); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20struct stat st;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (stat(cpath, &st) != 0 || !S_ISDIR(st.st_mode)) { free(cpath); return 3; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
@@ -728,7 +728,7 @@ fn print_os_fs_mkdir_all_impl(out: &mut String) {
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20if (cpath[n - 1] != '/' && mkdir(cpath, 0777) != 0) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20int err = errno;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (err != EEXIST) { free(cpath); return proto_rt_errno_to_fs_err(err); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (err != EEXIST) { free(cpath); return denim_rt_errno_to_fs_err(err); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20struct stat st;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (stat(cpath, &st) != 0 || !S_ISDIR(st.st_mode)) { free(cpath); return 3; }\n\
          \x20\x20\x20\x20}\n\
@@ -740,9 +740,9 @@ fn print_os_fs_mkdir_all_impl(out: &mut String) {
 
 fn print_os_fs_remove_impl(out: &mut String) {
     out.push_str(
-        "static int proto_rt_os_fs_remove(void *ctx, proto_rt_str path) {\n\
+        "static int denim_rt_os_fs_remove(void *ctx, denim_rt_str path) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
-         \x20\x20\x20\x20char *cpath = proto_rt_to_cstr(path);\n\
+         \x20\x20\x20\x20char *cpath = denim_rt_to_cstr(path);\n\
          \x20\x20\x20\x20if (cpath == NULL) { return 3; }\n\
          \x20\x20\x20\x20if (unlink(cpath) == 0) { free(cpath); return 0; }\n\
          \x20\x20\x20\x20int err = errno;\n\
@@ -752,27 +752,27 @@ fn print_os_fs_remove_impl(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20int rc = rmdir(cpath);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20int rerr = errno;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20free(cpath);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return rc == 0 ? 0 : proto_rt_errno_to_fs_err(rerr);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return rc == 0 ? 0 : denim_rt_errno_to_fs_err(rerr);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20free(cpath);\n\
-         \x20\x20\x20\x20return proto_rt_errno_to_fs_err(err);\n\
+         \x20\x20\x20\x20return denim_rt_errno_to_fs_err(err);\n\
          }\n",
     );
 }
 
 fn print_os_fs_remove_all_impl(out: &mut String) {
     out.push_str(
-        "static int proto_rt_os_remove_all_c(const char *cpath) {\n\
+        "static int denim_rt_os_remove_all_c(const char *cpath) {\n\
          \x20\x20\x20\x20struct stat st;\n\
          \x20\x20\x20\x20if (lstat(cpath, &st) != 0) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20return errno == ENOENT ? 0 : proto_rt_errno_to_fs_err(errno);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return errno == ENOENT ? 0 : denim_rt_errno_to_fs_err(errno);\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20if (!S_ISDIR(st.st_mode)) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20return unlink(cpath) == 0 ? 0 : proto_rt_errno_to_fs_err(errno);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return unlink(cpath) == 0 ? 0 : denim_rt_errno_to_fs_err(errno);\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20DIR *d = opendir(cpath);\n\
-         \x20\x20\x20\x20if (d == NULL) { return proto_rt_errno_to_fs_err(errno); }\n\
+         \x20\x20\x20\x20if (d == NULL) { return denim_rt_errno_to_fs_err(errno); }\n\
          \x20\x20\x20\x20size_t plen = strlen(cpath);\n\
          \x20\x20\x20\x20int rc = 0;\n\
          \x20\x20\x20\x20for (;;) {\n\
@@ -785,19 +785,19 @@ fn print_os_fs_remove_all_impl(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20memcpy(full, cpath, plen);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20full[plen] = '/';\n\
          \x20\x20\x20\x20\x20\x20\x20\x20memcpy(full + plen + 1, ent->d_name, nlen + 1);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20rc = proto_rt_os_remove_all_c(full);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20rc = denim_rt_os_remove_all_c(full);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20free(full);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (rc != 0) { break; }\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20closedir(d);\n\
          \x20\x20\x20\x20if (rc != 0) { return rc; }\n\
-         \x20\x20\x20\x20return rmdir(cpath) == 0 ? 0 : proto_rt_errno_to_fs_err(errno);\n\
+         \x20\x20\x20\x20return rmdir(cpath) == 0 ? 0 : denim_rt_errno_to_fs_err(errno);\n\
          }\n\
-         static int proto_rt_os_fs_remove_all(void *ctx, proto_rt_str path) {\n\
+         static int denim_rt_os_fs_remove_all(void *ctx, denim_rt_str path) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
-         \x20\x20\x20\x20char *cpath = proto_rt_to_cstr(path);\n\
+         \x20\x20\x20\x20char *cpath = denim_rt_to_cstr(path);\n\
          \x20\x20\x20\x20if (cpath == NULL) { return 3; }\n\
-         \x20\x20\x20\x20int rc = proto_rt_os_remove_all_c(cpath);\n\
+         \x20\x20\x20\x20int rc = denim_rt_os_remove_all_c(cpath);\n\
          \x20\x20\x20\x20free(cpath);\n\
          \x20\x20\x20\x20return rc;\n\
          }\n",
@@ -806,34 +806,34 @@ fn print_os_fs_remove_all_impl(out: &mut String) {
 
 fn print_os_fs_rename_impl(out: &mut String) {
     out.push_str(
-        "static int proto_rt_os_fs_rename(void *ctx, proto_rt_str from, proto_rt_str to, int *out_which) {\n\
+        "static int denim_rt_os_fs_rename(void *ctx, denim_rt_str from, denim_rt_str to, int *out_which) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
          \x20\x20\x20\x20*out_which = 0;\n\
-         \x20\x20\x20\x20char *cfrom = proto_rt_to_cstr(from);\n\
-         \x20\x20\x20\x20char *cto = proto_rt_to_cstr(to);\n\
+         \x20\x20\x20\x20char *cfrom = denim_rt_to_cstr(from);\n\
+         \x20\x20\x20\x20char *cto = denim_rt_to_cstr(to);\n\
          \x20\x20\x20\x20if (cfrom == NULL || cto == NULL) { free(cfrom); free(cto); return 3; }\n\
          \x20\x20\x20\x20if (rename(cfrom, cto) == 0) { free(cfrom); free(cto); return 0; }\n\
          \x20\x20\x20\x20int err = errno;\n\
          \x20\x20\x20\x20struct stat st;\n\
          \x20\x20\x20\x20if (lstat(cfrom, &st) == 0) { *out_which = 1; }\n\
          \x20\x20\x20\x20free(cfrom); free(cto);\n\
-         \x20\x20\x20\x20return proto_rt_errno_to_fs_err(err);\n\
+         \x20\x20\x20\x20return denim_rt_errno_to_fs_err(err);\n\
          }\n",
     );
 }
 
 fn print_os_fs_copy_file_helper(out: &mut String) {
     out.push_str(
-        "static int proto_rt_os_copy_file_c(const char *cfrom, const char *cto, int *out_which) {\n\
+        "static int denim_rt_os_copy_file_c(const char *cfrom, const char *cto, int *out_which) {\n\
          \x20\x20\x20\x20*out_which = 0;\n\
          \x20\x20\x20\x20struct stat st;\n\
-         \x20\x20\x20\x20if (stat(cfrom, &st) != 0) { return proto_rt_errno_to_fs_err(errno); }\n\
+         \x20\x20\x20\x20if (stat(cfrom, &st) != 0) { return denim_rt_errno_to_fs_err(errno); }\n\
          \x20\x20\x20\x20if (S_ISDIR(st.st_mode)) { return 3; }\n\
          \x20\x20\x20\x20FILE *in = fopen(cfrom, \"rb\");\n\
-         \x20\x20\x20\x20if (in == NULL) { return proto_rt_errno_to_fs_err(errno); }\n\
+         \x20\x20\x20\x20if (in == NULL) { return denim_rt_errno_to_fs_err(errno); }\n\
          \x20\x20\x20\x20*out_which = 1;\n\
          \x20\x20\x20\x20FILE *out = fopen(cto, \"wb\");\n\
-         \x20\x20\x20\x20if (out == NULL) { int err = errno; fclose(in); return err == EISDIR ? 4 : proto_rt_errno_to_fs_err(err); }\n\
+         \x20\x20\x20\x20if (out == NULL) { int err = errno; fclose(in); return err == EISDIR ? 4 : denim_rt_errno_to_fs_err(err); }\n\
          \x20\x20\x20\x20uint8_t buf[8192];\n\
          \x20\x20\x20\x20int rc = 0;\n\
          \x20\x20\x20\x20for (;;) {\n\
@@ -856,13 +856,13 @@ fn print_os_fs_copy_file_helper(out: &mut String) {
 
 fn print_os_fs_copy_impl(out: &mut String) {
     out.push_str(
-        "static int proto_rt_os_fs_copy(void *ctx, proto_rt_str from, proto_rt_str to, int *out_which) {\n\
+        "static int denim_rt_os_fs_copy(void *ctx, denim_rt_str from, denim_rt_str to, int *out_which) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
          \x20\x20\x20\x20*out_which = 0;\n\
-         \x20\x20\x20\x20char *cfrom = proto_rt_to_cstr(from);\n\
-         \x20\x20\x20\x20char *cto = proto_rt_to_cstr(to);\n\
+         \x20\x20\x20\x20char *cfrom = denim_rt_to_cstr(from);\n\
+         \x20\x20\x20\x20char *cto = denim_rt_to_cstr(to);\n\
          \x20\x20\x20\x20if (cfrom == NULL || cto == NULL) { free(cfrom); free(cto); return 3; }\n\
-         \x20\x20\x20\x20int rc = proto_rt_os_copy_file_c(cfrom, cto, out_which);\n\
+         \x20\x20\x20\x20int rc = denim_rt_os_copy_file_c(cfrom, cto, out_which);\n\
          \x20\x20\x20\x20free(cfrom); free(cto);\n\
          \x20\x20\x20\x20return rc;\n\
          }\n",
@@ -871,31 +871,31 @@ fn print_os_fs_copy_impl(out: &mut String) {
 
 fn print_os_fs_copy_all_impl(out: &mut String) {
     out.push_str(
-        "static int proto_rt_os_copy_all_c(const char *cfrom, const char *cto, int *out_which) {\n\
+        "static int denim_rt_os_copy_all_c(const char *cfrom, const char *cto, int *out_which) {\n\
          \x20\x20\x20\x20*out_which = 0;\n\
          \x20\x20\x20\x20struct stat st;\n\
-         \x20\x20\x20\x20if (lstat(cfrom, &st) != 0) { return proto_rt_errno_to_fs_err(errno); }\n\
+         \x20\x20\x20\x20if (lstat(cfrom, &st) != 0) { return denim_rt_errno_to_fs_err(errno); }\n\
          \x20\x20\x20\x20if (S_ISLNK(st.st_mode)) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20size_t cap = st.st_size > 0 ? (size_t)st.st_size + 1 : 256;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20char *tbuf = (char *)malloc(cap);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (tbuf == NULL) { return 3; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20ssize_t n = readlink(cfrom, tbuf, cap - 1);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (n < 0) { int err = errno; free(tbuf); return proto_rt_errno_to_fs_err(err); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (n < 0) { int err = errno; free(tbuf); return denim_rt_errno_to_fs_err(err); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20tbuf[n] = '\\0';\n\
          \x20\x20\x20\x20\x20\x20\x20\x20*out_which = 1;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20int rc = symlink(tbuf, cto);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20int err = errno;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20free(tbuf);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20return rc == 0 ? 0 : proto_rt_errno_to_fs_err(err);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return rc == 0 ? 0 : denim_rt_errno_to_fs_err(err);\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20if (!S_ISDIR(st.st_mode)) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20return proto_rt_os_copy_file_c(cfrom, cto, out_which);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return denim_rt_os_copy_file_c(cfrom, cto, out_which);\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20*out_which = 1;\n\
-         \x20\x20\x20\x20if (mkdir(cto, 0777) != 0 && errno != EEXIST) { return proto_rt_errno_to_fs_err(errno); }\n\
+         \x20\x20\x20\x20if (mkdir(cto, 0777) != 0 && errno != EEXIST) { return denim_rt_errno_to_fs_err(errno); }\n\
          \x20\x20\x20\x20*out_which = 0;\n\
          \x20\x20\x20\x20DIR *d = opendir(cfrom);\n\
-         \x20\x20\x20\x20if (d == NULL) { return proto_rt_errno_to_fs_err(errno); }\n\
+         \x20\x20\x20\x20if (d == NULL) { return denim_rt_errno_to_fs_err(errno); }\n\
          \x20\x20\x20\x20size_t flen = strlen(cfrom);\n\
          \x20\x20\x20\x20size_t tlen = strlen(cto);\n\
          \x20\x20\x20\x20int rc = 0;\n\
@@ -909,20 +909,20 @@ fn print_os_fs_copy_all_impl(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20if (sf == NULL || st2 == NULL) { free(sf); free(st2); rc = 3; break; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20memcpy(sf, cfrom, flen); sf[flen] = '/'; memcpy(sf + flen + 1, ent->d_name, nlen + 1);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20memcpy(st2, cto, tlen); st2[tlen] = '/'; memcpy(st2 + tlen + 1, ent->d_name, nlen + 1);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20rc = proto_rt_os_copy_all_c(sf, st2, out_which);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20rc = denim_rt_os_copy_all_c(sf, st2, out_which);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20free(sf); free(st2);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (rc != 0) { break; }\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20closedir(d);\n\
          \x20\x20\x20\x20return rc;\n\
          }\n\
-         static int proto_rt_os_fs_copy_all(void *ctx, proto_rt_str from, proto_rt_str to, int *out_which) {\n\
+         static int denim_rt_os_fs_copy_all(void *ctx, denim_rt_str from, denim_rt_str to, int *out_which) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
          \x20\x20\x20\x20*out_which = 0;\n\
-         \x20\x20\x20\x20char *cfrom = proto_rt_to_cstr(from);\n\
-         \x20\x20\x20\x20char *cto = proto_rt_to_cstr(to);\n\
+         \x20\x20\x20\x20char *cfrom = denim_rt_to_cstr(from);\n\
+         \x20\x20\x20\x20char *cto = denim_rt_to_cstr(to);\n\
          \x20\x20\x20\x20if (cfrom == NULL || cto == NULL) { free(cfrom); free(cto); return 3; }\n\
-         \x20\x20\x20\x20int rc = proto_rt_os_copy_all_c(cfrom, cto, out_which);\n\
+         \x20\x20\x20\x20int rc = denim_rt_os_copy_all_c(cfrom, cto, out_which);\n\
          \x20\x20\x20\x20free(cfrom); free(cto);\n\
          \x20\x20\x20\x20return rc;\n\
          }\n",
@@ -931,10 +931,10 @@ fn print_os_fs_copy_all_impl(out: &mut String) {
 
 fn print_os_fs_link_impl(out: &mut String) {
     out.push_str(
-        "static int proto_rt_os_fs_link(void *ctx, proto_rt_str target, proto_rt_str at) {\n\
+        "static int denim_rt_os_fs_link(void *ctx, denim_rt_str target, denim_rt_str at) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
-         \x20\x20\x20\x20char *ctarget = proto_rt_to_cstr(target);\n\
-         \x20\x20\x20\x20char *cat = proto_rt_to_cstr(at);\n\
+         \x20\x20\x20\x20char *ctarget = denim_rt_to_cstr(target);\n\
+         \x20\x20\x20\x20char *cat = denim_rt_to_cstr(at);\n\
          \x20\x20\x20\x20if (ctarget == NULL || cat == NULL) { free(ctarget); free(cat); return 3; }\n\
          #ifdef _WIN32\n\
          \x20\x20\x20\x20DWORD attr = GetFileAttributesA(ctarget);\n\
@@ -979,7 +979,7 @@ fn print_os_fs_link_impl(out: &mut String) {
          \x20\x20\x20\x20int rc = symlink(ctarget, cat);\n\
          \x20\x20\x20\x20int err = errno;\n\
          \x20\x20\x20\x20free(ctarget); free(cat);\n\
-         \x20\x20\x20\x20return rc == 0 ? 0 : proto_rt_errno_to_fs_err(err);\n\
+         \x20\x20\x20\x20return rc == 0 ? 0 : denim_rt_errno_to_fs_err(err);\n\
          #endif\n\
          }\n",
     );
@@ -993,38 +993,38 @@ fn print_cap_ctx_init(out: &mut String, file: &CFile) {
             "NULL"
         }
     };
-    let fs_exists_fn = slot(StdRuntimeHelper::FsExists, "proto_rt_os_fs_exists");
-    let fs_stat_fn = slot(StdRuntimeHelper::FsStat, "proto_rt_os_fs_stat");
-    let fs_list_fn = slot(StdRuntimeHelper::FsList, "proto_rt_os_fs_list");
-    let fs_open_fn = slot(StdRuntimeHelper::FsOpen, "proto_rt_os_fs_open");
-    let fs_dir_fn = slot(StdRuntimeHelper::FsDir, "proto_rt_os_fs_dir_open");
-    let fs_mkdir_fn = slot(StdRuntimeHelper::FsMkdir, "proto_rt_os_fs_mkdir");
-    let fs_mkdir_all_fn = slot(StdRuntimeHelper::FsMkdirAll, "proto_rt_os_fs_mkdir_all");
-    let fs_remove_fn = slot(StdRuntimeHelper::FsRemove, "proto_rt_os_fs_remove");
-    let fs_remove_all_fn = slot(StdRuntimeHelper::FsRemoveAll, "proto_rt_os_fs_remove_all");
-    let fs_rename_fn = slot(StdRuntimeHelper::FsRename, "proto_rt_os_fs_rename");
-    let fs_copy_fn = slot(StdRuntimeHelper::FsCopy, "proto_rt_os_fs_copy");
-    let fs_copy_all_fn = slot(StdRuntimeHelper::FsCopyAll, "proto_rt_os_fs_copy_all");
-    let fs_link_fn = slot(StdRuntimeHelper::FsLink, "proto_rt_os_fs_link");
-    let vars_list_fn = slot(StdRuntimeHelper::OsVars, "proto_rt_os_vars_list");
-    let proc_run_fn = slot(StdRuntimeHelper::ProcRun, "proto_rt_os_proc_run");
+    let fs_exists_fn = slot(StdRuntimeHelper::FsExists, "denim_rt_os_fs_exists");
+    let fs_stat_fn = slot(StdRuntimeHelper::FsStat, "denim_rt_os_fs_stat");
+    let fs_list_fn = slot(StdRuntimeHelper::FsList, "denim_rt_os_fs_list");
+    let fs_open_fn = slot(StdRuntimeHelper::FsOpen, "denim_rt_os_fs_open");
+    let fs_dir_fn = slot(StdRuntimeHelper::FsDir, "denim_rt_os_fs_dir_open");
+    let fs_mkdir_fn = slot(StdRuntimeHelper::FsMkdir, "denim_rt_os_fs_mkdir");
+    let fs_mkdir_all_fn = slot(StdRuntimeHelper::FsMkdirAll, "denim_rt_os_fs_mkdir_all");
+    let fs_remove_fn = slot(StdRuntimeHelper::FsRemove, "denim_rt_os_fs_remove");
+    let fs_remove_all_fn = slot(StdRuntimeHelper::FsRemoveAll, "denim_rt_os_fs_remove_all");
+    let fs_rename_fn = slot(StdRuntimeHelper::FsRename, "denim_rt_os_fs_rename");
+    let fs_copy_fn = slot(StdRuntimeHelper::FsCopy, "denim_rt_os_fs_copy");
+    let fs_copy_all_fn = slot(StdRuntimeHelper::FsCopyAll, "denim_rt_os_fs_copy_all");
+    let fs_link_fn = slot(StdRuntimeHelper::FsLink, "denim_rt_os_fs_link");
+    let vars_list_fn = slot(StdRuntimeHelper::OsVars, "denim_rt_os_vars_list");
+    let proc_run_fn = slot(StdRuntimeHelper::ProcRun, "denim_rt_os_proc_run");
     out.push_str(&format!(
-        "static const proto_rt_fs_vtable proto_rt_os_fs_vt = {{ NULL, {fs_exists_fn}, {fs_stat_fn}, proto_rt_os_fs_read, proto_rt_os_fs_write, {fs_list_fn}, {fs_open_fn}, {fs_dir_fn}, {fs_mkdir_fn}, {fs_mkdir_all_fn}, {fs_remove_fn}, {fs_remove_all_fn}, {fs_rename_fn}, {fs_copy_fn}, {fs_copy_all_fn}, {fs_link_fn} }};\n\
-         static const proto_rt_vars_vtable proto_rt_os_vars_vt = {{ NULL, proto_rt_os_vars_get, {vars_list_fn} }};\n\
-         static const proto_rt_net_vtable proto_rt_os_net_vt = {{ NULL }};\n\
-         static const proto_rt_proc_vtable proto_rt_os_proc_vt = {{ NULL, {proc_run_fn} }};\n\
-         static const proto_rt_clock_vtable proto_rt_os_clock_vt = {{ NULL }};\n\
-         static const proto_rt_random_vtable proto_rt_os_random_vt = {{ NULL }};\n\
-         static inline void proto_rt_ctx_init(void) {{\n\
-         \x20\x20\x20\x20proto_rt_ctx.fs = (proto_rt_cap_Fs){{ NULL, &proto_rt_os_fs_vt }};\n\
-         \x20\x20\x20\x20proto_rt_ctx.net = (proto_rt_cap_Net){{ NULL, &proto_rt_os_net_vt }};\n\
-         \x20\x20\x20\x20proto_rt_ctx.proc = (proto_rt_cap_Proc){{ NULL, &proto_rt_os_proc_vt }};\n\
-         \x20\x20\x20\x20proto_rt_ctx.vars = (proto_rt_cap_Vars){{ NULL, &proto_rt_os_vars_vt }};\n\
-         \x20\x20\x20\x20proto_rt_ctx.clock = (proto_rt_cap_Clock){{ NULL, &proto_rt_os_clock_vt }};\n\
-         \x20\x20\x20\x20proto_rt_ctx.random = (proto_rt_cap_Random){{ NULL, &proto_rt_os_random_vt }};\n\
-         \x20\x20\x20\x20proto_rt_ctx.alloc = (proto_rt_cap_Alloc){{ &proto_rt_heap_hdr, &proto_rt_heap_vt }};\n\
+        "static const denim_rt_fs_vtable denim_rt_os_fs_vt = {{ NULL, {fs_exists_fn}, {fs_stat_fn}, denim_rt_os_fs_read, denim_rt_os_fs_write, {fs_list_fn}, {fs_open_fn}, {fs_dir_fn}, {fs_mkdir_fn}, {fs_mkdir_all_fn}, {fs_remove_fn}, {fs_remove_all_fn}, {fs_rename_fn}, {fs_copy_fn}, {fs_copy_all_fn}, {fs_link_fn} }};\n\
+         static const denim_rt_vars_vtable denim_rt_os_vars_vt = {{ NULL, denim_rt_os_vars_get, {vars_list_fn} }};\n\
+         static const denim_rt_net_vtable denim_rt_os_net_vt = {{ NULL }};\n\
+         static const denim_rt_proc_vtable denim_rt_os_proc_vt = {{ NULL, {proc_run_fn} }};\n\
+         static const denim_rt_clock_vtable denim_rt_os_clock_vt = {{ NULL }};\n\
+         static const denim_rt_random_vtable denim_rt_os_random_vt = {{ NULL }};\n\
+         static inline void denim_rt_ctx_init(void) {{\n\
+         \x20\x20\x20\x20denim_rt_ctx.fs = (denim_rt_cap_Fs){{ NULL, &denim_rt_os_fs_vt }};\n\
+         \x20\x20\x20\x20denim_rt_ctx.net = (denim_rt_cap_Net){{ NULL, &denim_rt_os_net_vt }};\n\
+         \x20\x20\x20\x20denim_rt_ctx.proc = (denim_rt_cap_Proc){{ NULL, &denim_rt_os_proc_vt }};\n\
+         \x20\x20\x20\x20denim_rt_ctx.vars = (denim_rt_cap_Vars){{ NULL, &denim_rt_os_vars_vt }};\n\
+         \x20\x20\x20\x20denim_rt_ctx.clock = (denim_rt_cap_Clock){{ NULL, &denim_rt_os_clock_vt }};\n\
+         \x20\x20\x20\x20denim_rt_ctx.random = (denim_rt_cap_Random){{ NULL, &denim_rt_os_random_vt }};\n\
+         \x20\x20\x20\x20denim_rt_ctx.alloc = (denim_rt_cap_Alloc){{ &denim_rt_heap_hdr, &denim_rt_heap_vt }};\n\
          }}\n\
-         static inline void proto_rt_ctx_cleanup(void) {{\n\
+         static inline void denim_rt_ctx_cleanup(void) {{\n\
          }}\n",
     ));
 }
@@ -1036,12 +1036,12 @@ fn print_std_io_helpers(out: &mut String, file: &CFile) {
         || file.needs_fmt_stream;
     if needs_write_all {
         out.push_str(
-            "\nstatic inline void proto_rt_ignore_sigpipe(void) {\n\
+            "\nstatic inline void denim_rt_ignore_sigpipe(void) {\n\
              #ifdef SIGPIPE\n\
              \x20\x20\x20\x20(void)signal(SIGPIPE, SIG_IGN);\n\
              #endif\n\
              }\n\
-             static inline int proto_rt_write_all(int fd, const void *buf, size_t n, intptr_t *out_n) {\n\
+             static inline int denim_rt_write_all(int fd, const void *buf, size_t n, intptr_t *out_n) {\n\
              \x20\x20\x20\x20const uint8_t *p = (const uint8_t *)buf;\n\
              \x20\x20\x20\x20size_t total = 0;\n\
              \x20\x20\x20\x20while (total < n) {\n\
@@ -1065,28 +1065,28 @@ fn print_std_io_helpers(out: &mut String, file: &CFile) {
         && file.std_helpers.contains(&StdRuntimeHelper::FsOpen);
     if file.std_helpers.contains(&StdRuntimeHelper::StreamWrite) {
         let sim_dispatch = if has_sim_stream {
-            "\x20\x20\x20\x20if (sim != 0) { return proto_rt_sim_stream_write(sim, data, len, out_n); }\n"
+            "\x20\x20\x20\x20if (sim != 0) { return denim_rt_sim_stream_write(sim, data, len, out_n); }\n"
         } else {
             "\x20\x20\x20\x20(void)sim;\n"
         };
         out.push_str(&format!(
-            "static inline int proto_rt_stream_write_raw(intptr_t fd, intptr_t sim, const uint8_t *data, intptr_t len, intptr_t *out_n) {{\n\
+            "static inline int denim_rt_stream_write_raw(intptr_t fd, intptr_t sim, const uint8_t *data, intptr_t len, intptr_t *out_n) {{\n\
              {sim_dispatch}\
              \x20\x20\x20\x20if (fd < 0) {{ return 2; }}\n\
              \x20\x20\x20\x20if (fd == 0) {{ return 3; }}\n\
              \x20\x20\x20\x20size_t n = (len > 0 && data != NULL) ? (size_t)len : 0;\n\
-             \x20\x20\x20\x20return proto_rt_write_all((int)fd, data, n, out_n);\n\
+             \x20\x20\x20\x20return denim_rt_write_all((int)fd, data, n, out_n);\n\
              }}\n"
         ));
     }
     if file.std_helpers.contains(&StdRuntimeHelper::StreamRead) {
         let sim_dispatch = if has_sim_stream {
-            "\x20\x20\x20\x20if (sim != 0) { return proto_rt_sim_stream_read(sim, buf, len, out_n); }\n"
+            "\x20\x20\x20\x20if (sim != 0) { return denim_rt_sim_stream_read(sim, buf, len, out_n); }\n"
         } else {
             "\x20\x20\x20\x20(void)sim;\n"
         };
         out.push_str(&format!(
-            "static inline int proto_rt_stream_read_raw(intptr_t fd, intptr_t sim, uint8_t *buf, intptr_t len, intptr_t *out_n) {{\n\
+            "static inline int denim_rt_stream_read_raw(intptr_t fd, intptr_t sim, uint8_t *buf, intptr_t len, intptr_t *out_n) {{\n\
              {sim_dispatch}\
              \x20\x20\x20\x20if (fd < 0) {{ return 2; }}\n\
              \x20\x20\x20\x20if (fd == 1 || fd == 2) {{ return 3; }}\n\
@@ -1105,12 +1105,12 @@ fn print_std_io_helpers(out: &mut String, file: &CFile) {
         || file.std_helpers.contains(&StdRuntimeHelper::StreamDrop)
     {
         let sim_dispatch = if has_sim_stream {
-            "\x20\x20\x20\x20if (sim != 0) { return proto_rt_sim_stream_close(sim); }\n"
+            "\x20\x20\x20\x20if (sim != 0) { return denim_rt_sim_stream_close(sim); }\n"
         } else {
             "\x20\x20\x20\x20(void)sim;\n"
         };
         out.push_str(&format!(
-            "static inline int proto_rt_stream_close_raw(intptr_t fd, bool owned, intptr_t sim) {{\n\
+            "static inline int denim_rt_stream_close_raw(intptr_t fd, bool owned, intptr_t sim) {{\n\
              {sim_dispatch}\
              \x20\x20\x20\x20if (fd < 0) {{ return 2; }}\n\
              \x20\x20\x20\x20if (owned) {{ return close((int)fd) == 0 ? 0 : 1; }}\n\
@@ -1120,8 +1120,8 @@ fn print_std_io_helpers(out: &mut String, file: &CFile) {
     }
     if file.std_helpers.contains(&StdRuntimeHelper::StreamDrop) {
         out.push_str(
-            "static inline void proto_rt_stream_drop_raw(intptr_t fd, bool owned, intptr_t sim) {\n\
-             \x20\x20\x20\x20(void)proto_rt_stream_close_raw(fd, owned, sim);\n\
+            "static inline void denim_rt_stream_drop_raw(intptr_t fd, bool owned, intptr_t sim) {\n\
+             \x20\x20\x20\x20(void)denim_rt_stream_close_raw(fd, owned, sim);\n\
              }\n",
         );
     }
@@ -1130,52 +1130,52 @@ fn print_std_io_helpers(out: &mut String, file: &CFile) {
 fn print_std_os_helpers(out: &mut String, file: &CFile) {
     if file.needs_argv {
         out.push_str(
-            "\nstatic proto_rt_str *proto_rt_argv_buf = NULL;\n\
-             static intptr_t proto_rt_argv_len = 0;\n\
-             static inline void proto_rt_argv_init(int argc, char **argv) {\n\
-             \x20\x20\x20\x20if (argc <= 0 || argv == NULL) { proto_rt_argv_buf = NULL; proto_rt_argv_len = 0; return; }\n\
-             \x20\x20\x20\x20proto_rt_argv_buf = (proto_rt_str *)malloc((size_t)argc * sizeof(proto_rt_str));\n\
-             \x20\x20\x20\x20if (proto_rt_argv_buf == NULL) { proto_rt_argv_len = 0; return; }\n\
-             \x20\x20\x20\x20proto_rt_argv_len = (intptr_t)argc;\n\
+            "\nstatic denim_rt_str *denim_rt_argv_buf = NULL;\n\
+             static intptr_t denim_rt_argv_len = 0;\n\
+             static inline void denim_rt_argv_init(int argc, char **argv) {\n\
+             \x20\x20\x20\x20if (argc <= 0 || argv == NULL) { denim_rt_argv_buf = NULL; denim_rt_argv_len = 0; return; }\n\
+             \x20\x20\x20\x20denim_rt_argv_buf = (denim_rt_str *)malloc((size_t)argc * sizeof(denim_rt_str));\n\
+             \x20\x20\x20\x20if (denim_rt_argv_buf == NULL) { denim_rt_argv_len = 0; return; }\n\
+             \x20\x20\x20\x20denim_rt_argv_len = (intptr_t)argc;\n\
              \x20\x20\x20\x20for (int i = 0; i < argc; i++) {\n\
              \x20\x20\x20\x20\x20\x20\x20\x20const char *s = argv[i] != NULL ? argv[i] : \"\";\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_argv_buf[i] = (proto_rt_str){ s, (intptr_t)strlen(s), NULL };\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_argv_buf[i] = (denim_rt_str){ s, (intptr_t)strlen(s), NULL };\n\
              \x20\x20\x20\x20}\n\
-             \x20\x20\x20\x20/* `proto run` starts the program from its cache; this is the name it would have after `proto build`. */\n\
-             \x20\x20\x20\x20const char *run_argv0 = getenv(\"PROTO_RUN_ARGV0\");\n\
-             \x20\x20\x20\x20if (run_argv0 != NULL) { proto_rt_argv_buf[0] = (proto_rt_str){ run_argv0, (intptr_t)strlen(run_argv0), NULL }; }\n\
+             \x20\x20\x20\x20/* `denim run` starts the program from its cache; this is the name it would have after `denim build`. */\n\
+             \x20\x20\x20\x20const char *run_argv0 = getenv(\"DENIM_RUN_ARGV0\");\n\
+             \x20\x20\x20\x20if (run_argv0 != NULL) { denim_rt_argv_buf[0] = (denim_rt_str){ run_argv0, (intptr_t)strlen(run_argv0), NULL }; }\n\
              }\n\
-             static inline void proto_rt_argv_cleanup(void) {\n\
-             \x20\x20\x20\x20free(proto_rt_argv_buf);\n\
-             \x20\x20\x20\x20proto_rt_argv_buf = NULL;\n\
-             \x20\x20\x20\x20proto_rt_argv_len = 0;\n\
+             static inline void denim_rt_argv_cleanup(void) {\n\
+             \x20\x20\x20\x20free(denim_rt_argv_buf);\n\
+             \x20\x20\x20\x20denim_rt_argv_buf = NULL;\n\
+             \x20\x20\x20\x20denim_rt_argv_len = 0;\n\
              }\n",
         );
     }
     if file.std_helpers.contains(&StdRuntimeHelper::OsCwd) {
         out.push_str(
-            "\nstatic inline proto_rt_str proto_rt_os_cwd(void) {\n\
+            "\nstatic inline denim_rt_str denim_rt_os_cwd(void) {\n\
              \x20\x20\x20\x20size_t cap = 256;\n\
              \x20\x20\x20\x20char *tmp = (char *)malloc(cap);\n\
-             \x20\x20\x20\x20if (tmp == NULL) { proto_rt_trap(\"std/os/os.pk\", 1, 0, \"out of memory\"); }\n\
+             \x20\x20\x20\x20if (tmp == NULL) { denim_rt_trap(\"std/os/os.den\", 1, 0, \"out of memory\"); }\n\
              \x20\x20\x20\x20for (;;) {\n\
              \x20\x20\x20\x20\x20\x20\x20\x20if (getcwd(tmp, cap) != NULL) {\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t len = strlen(tmp);\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20void *al = proto_rt_cur_alloc();\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char *buf = (char *)proto_rt_a_alloc(al, len + 1);\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (buf == NULL) { free(tmp); proto_rt_trap(\"std/os/os.pk\", 1, 0, \"out of memory\"); }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20void *al = denim_rt_cur_alloc();\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char *buf = (char *)denim_rt_a_alloc(al, len + 1);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (buf == NULL) { free(tmp); denim_rt_trap(\"std/os/os.den\", 1, 0, \"out of memory\"); }\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (len > 0) { memcpy(buf, tmp, len); }\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20buf[len] = '\\0';\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20free(tmp);\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return (proto_rt_str){ buf, (intptr_t)len, al };\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return (denim_rt_str){ buf, (intptr_t)len, al };\n\
              \x20\x20\x20\x20\x20\x20\x20\x20}\n\
              \x20\x20\x20\x20\x20\x20\x20\x20if (errno != ERANGE || cap > ((size_t)1 << 20)) {\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20free(tmp);\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return (proto_rt_str){ \"\", 0, NULL };\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return (denim_rt_str){ \"\", 0, NULL };\n\
              \x20\x20\x20\x20\x20\x20\x20\x20}\n\
              \x20\x20\x20\x20\x20\x20\x20\x20cap *= 2;\n\
              \x20\x20\x20\x20\x20\x20\x20\x20char *next = (char *)realloc(tmp, cap);\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20if (next == NULL) { free(tmp); proto_rt_trap(\"std/os/os.pk\", 1, 0, \"out of memory\"); }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (next == NULL) { free(tmp); denim_rt_trap(\"std/os/os.den\", 1, 0, \"out of memory\"); }\n\
              \x20\x20\x20\x20\x20\x20\x20\x20tmp = next;\n\
              \x20\x20\x20\x20}\n\
              }\n",
@@ -1183,22 +1183,22 @@ fn print_std_os_helpers(out: &mut String, file: &CFile) {
     }
     if file.std_helpers.contains(&StdRuntimeHelper::OsVar) {
         out.push_str(
-            "\nstatic inline bool proto_rt_os_var_raw(proto_rt_str name, proto_rt_str *out_val) {\n\
-             \x20\x20\x20\x20return proto_rt_ctx.vars.vt->get(proto_rt_ctx.vars.ctx, name, out_val);\n\
+            "\nstatic inline bool denim_rt_os_var_raw(denim_rt_str name, denim_rt_str *out_val) {\n\
+             \x20\x20\x20\x20return denim_rt_ctx.vars.vt->get(denim_rt_ctx.vars.ctx, name, out_val);\n\
              }\n",
         );
     }
     if file.std_helpers.contains(&StdRuntimeHelper::OsVars) {
         out.push_str(
-            "\nstatic inline int proto_rt_os_vars_raw(proto_rt_env_var **out_items, intptr_t *out_len, void **out_alloc) {\n\
-             \x20\x20\x20\x20if (proto_rt_ctx.vars.vt->list == NULL) { return 1; }\n\
-             \x20\x20\x20\x20return proto_rt_ctx.vars.vt->list(proto_rt_ctx.vars.ctx, out_items, out_len, out_alloc);\n\
+            "\nstatic inline int denim_rt_os_vars_raw(denim_rt_env_var **out_items, intptr_t *out_len, void **out_alloc) {\n\
+             \x20\x20\x20\x20if (denim_rt_ctx.vars.vt->list == NULL) { return 1; }\n\
+             \x20\x20\x20\x20return denim_rt_ctx.vars.vt->list(denim_rt_ctx.vars.ctx, out_items, out_len, out_alloc);\n\
              }\n",
         );
     }
     if file.std_helpers.contains(&StdRuntimeHelper::OsExit) {
         out.push_str(
-            "\nstatic _Noreturn void proto_rt_os_exit(intptr_t code) {\n\
+            "\nstatic _Noreturn void denim_rt_os_exit(intptr_t code) {\n\
              \x20\x20\x20\x20exit((int)code);\n\
              }\n",
         );
@@ -1208,47 +1208,47 @@ fn print_std_os_helpers(out: &mut String, file: &CFile) {
 fn print_std_fs_helpers(out: &mut String, file: &CFile) {
     if file.std_helpers.contains(&StdRuntimeHelper::FsExists) {
         out.push_str(
-            "\nstatic inline bool proto_rt_fs_exists_raw(proto_rt_str path) {\n\
-             \x20\x20\x20\x20if (proto_rt_ctx.fs.vt->exists == NULL) { return false; }\n\
-             \x20\x20\x20\x20return proto_rt_ctx.fs.vt->exists(proto_rt_ctx.fs.ctx, path);\n\
+            "\nstatic inline bool denim_rt_fs_exists_raw(denim_rt_str path) {\n\
+             \x20\x20\x20\x20if (denim_rt_ctx.fs.vt->exists == NULL) { return false; }\n\
+             \x20\x20\x20\x20return denim_rt_ctx.fs.vt->exists(denim_rt_ctx.fs.ctx, path);\n\
              }\n",
         );
     }
     if file.std_helpers.contains(&StdRuntimeHelper::FsStat) {
         out.push_str(
-            "\nstatic inline int proto_rt_fs_stat_raw(proto_rt_str path, uint8_t *out_kind, int64_t *out_size) {\n\
-             \x20\x20\x20\x20if (proto_rt_ctx.fs.vt->stat == NULL) { return 3; }\n\
-             \x20\x20\x20\x20return proto_rt_ctx.fs.vt->stat(proto_rt_ctx.fs.ctx, path, out_kind, out_size);\n\
+            "\nstatic inline int denim_rt_fs_stat_raw(denim_rt_str path, uint8_t *out_kind, int64_t *out_size) {\n\
+             \x20\x20\x20\x20if (denim_rt_ctx.fs.vt->stat == NULL) { return 3; }\n\
+             \x20\x20\x20\x20return denim_rt_ctx.fs.vt->stat(denim_rt_ctx.fs.ctx, path, out_kind, out_size);\n\
              }\n",
         );
     }
     if file.std_helpers.contains(&StdRuntimeHelper::FsRead) {
         out.push_str(
-            "\nstatic inline int proto_rt_fs_read_raw(proto_rt_str path, proto_rt_str *out_data) {\n\
-             \x20\x20\x20\x20return proto_rt_ctx.fs.vt->read(proto_rt_ctx.fs.ctx, path, out_data);\n\
+            "\nstatic inline int denim_rt_fs_read_raw(denim_rt_str path, denim_rt_str *out_data) {\n\
+             \x20\x20\x20\x20return denim_rt_ctx.fs.vt->read(denim_rt_ctx.fs.ctx, path, out_data);\n\
              }\n",
         );
     }
     if file.std_helpers.contains(&StdRuntimeHelper::FsWrite) {
         out.push_str(
-            "\nstatic inline int proto_rt_fs_write_raw(proto_rt_str path, proto_rt_str data) {\n\
-             \x20\x20\x20\x20return proto_rt_ctx.fs.vt->write(proto_rt_ctx.fs.ctx, path, data);\n\
+            "\nstatic inline int denim_rt_fs_write_raw(denim_rt_str path, denim_rt_str data) {\n\
+             \x20\x20\x20\x20return denim_rt_ctx.fs.vt->write(denim_rt_ctx.fs.ctx, path, data);\n\
              }\n",
         );
     }
     if file.std_helpers.contains(&StdRuntimeHelper::FsList) {
         out.push_str(
-            "\nstatic inline int proto_rt_fs_list_raw(proto_rt_str path, proto_rt_dir_entry **out_items, intptr_t *out_len, void **out_alloc) {\n\
-             \x20\x20\x20\x20if (proto_rt_ctx.fs.vt->list == NULL) { return 3; }\n\
-             \x20\x20\x20\x20return proto_rt_ctx.fs.vt->list(proto_rt_ctx.fs.ctx, path, out_items, out_len, out_alloc);\n\
+            "\nstatic inline int denim_rt_fs_list_raw(denim_rt_str path, denim_rt_dir_entry **out_items, intptr_t *out_len, void **out_alloc) {\n\
+             \x20\x20\x20\x20if (denim_rt_ctx.fs.vt->list == NULL) { return 3; }\n\
+             \x20\x20\x20\x20return denim_rt_ctx.fs.vt->list(denim_rt_ctx.fs.ctx, path, out_items, out_len, out_alloc);\n\
              }\n",
         );
     }
     if file.std_helpers.contains(&StdRuntimeHelper::FsOpen) {
         out.push_str(
-            "\nstatic inline int proto_rt_fs_open_raw(proto_rt_str path, int mode, intptr_t *out_fd, intptr_t *out_sim) {\n\
-             \x20\x20\x20\x20if (proto_rt_ctx.fs.vt->open_file == NULL) { return 3; }\n\
-             \x20\x20\x20\x20return proto_rt_ctx.fs.vt->open_file(proto_rt_ctx.fs.ctx, path, mode, out_fd, out_sim);\n\
+            "\nstatic inline int denim_rt_fs_open_raw(denim_rt_str path, int mode, intptr_t *out_fd, intptr_t *out_sim) {\n\
+             \x20\x20\x20\x20if (denim_rt_ctx.fs.vt->open_file == NULL) { return 3; }\n\
+             \x20\x20\x20\x20return denim_rt_ctx.fs.vt->open_file(denim_rt_ctx.fs.ctx, path, mode, out_fd, out_sim);\n\
              }\n",
         );
     }
@@ -1261,28 +1261,28 @@ fn print_std_fs_helpers(out: &mut String, file: &CFile) {
 fn print_std_fs_mut_helpers(out: &mut String, file: &CFile) {
     let has = |h| file.std_helpers.contains(&h);
     for (helper, fn_name, slot) in [
-        (StdRuntimeHelper::FsMkdir, "proto_rt_fs_mkdir_raw", "mkdir"),
+        (StdRuntimeHelper::FsMkdir, "denim_rt_fs_mkdir_raw", "mkdir"),
         (
             StdRuntimeHelper::FsMkdirAll,
-            "proto_rt_fs_mkdir_all_raw",
+            "denim_rt_fs_mkdir_all_raw",
             "mkdir_all",
         ),
         (
             StdRuntimeHelper::FsRemove,
-            "proto_rt_fs_remove_raw",
+            "denim_rt_fs_remove_raw",
             "remove",
         ),
         (
             StdRuntimeHelper::FsRemoveAll,
-            "proto_rt_fs_remove_all_raw",
+            "denim_rt_fs_remove_all_raw",
             "remove_all",
         ),
     ] {
         if has(helper) {
             out.push_str(&format!(
-                "\nstatic inline int {fn_name}(proto_rt_str path) {{\n\
-                 \x20\x20\x20\x20if (proto_rt_ctx.fs.vt->{slot} == NULL) {{ return 3; }}\n\
-                 \x20\x20\x20\x20return proto_rt_ctx.fs.vt->{slot}(proto_rt_ctx.fs.ctx, path);\n\
+                "\nstatic inline int {fn_name}(denim_rt_str path) {{\n\
+                 \x20\x20\x20\x20if (denim_rt_ctx.fs.vt->{slot} == NULL) {{ return 3; }}\n\
+                 \x20\x20\x20\x20return denim_rt_ctx.fs.vt->{slot}(denim_rt_ctx.fs.ctx, path);\n\
                  }}\n"
             ));
         }
@@ -1290,30 +1290,30 @@ fn print_std_fs_mut_helpers(out: &mut String, file: &CFile) {
     for (helper, fn_name, slot) in [
         (
             StdRuntimeHelper::FsRename,
-            "proto_rt_fs_rename_raw",
+            "denim_rt_fs_rename_raw",
             "rename",
         ),
-        (StdRuntimeHelper::FsCopy, "proto_rt_fs_copy_raw", "copy"),
+        (StdRuntimeHelper::FsCopy, "denim_rt_fs_copy_raw", "copy"),
         (
             StdRuntimeHelper::FsCopyAll,
-            "proto_rt_fs_copy_all_raw",
+            "denim_rt_fs_copy_all_raw",
             "copy_all",
         ),
     ] {
         if has(helper) {
             out.push_str(&format!(
-                "\nstatic inline int {fn_name}(proto_rt_str from, proto_rt_str to, int *out_which) {{\n\
-                 \x20\x20\x20\x20if (proto_rt_ctx.fs.vt->{slot} == NULL) {{ *out_which = 0; return 3; }}\n\
-                 \x20\x20\x20\x20return proto_rt_ctx.fs.vt->{slot}(proto_rt_ctx.fs.ctx, from, to, out_which);\n\
+                "\nstatic inline int {fn_name}(denim_rt_str from, denim_rt_str to, int *out_which) {{\n\
+                 \x20\x20\x20\x20if (denim_rt_ctx.fs.vt->{slot} == NULL) {{ *out_which = 0; return 3; }}\n\
+                 \x20\x20\x20\x20return denim_rt_ctx.fs.vt->{slot}(denim_rt_ctx.fs.ctx, from, to, out_which);\n\
                  }}\n"
             ));
         }
     }
     if has(StdRuntimeHelper::FsLink) {
         out.push_str(
-            "\nstatic inline int proto_rt_fs_link_raw(proto_rt_str target, proto_rt_str at) {\n\
-             \x20\x20\x20\x20if (proto_rt_ctx.fs.vt->link == NULL) { return 3; }\n\
-             \x20\x20\x20\x20return proto_rt_ctx.fs.vt->link(proto_rt_ctx.fs.ctx, target, at);\n\
+            "\nstatic inline int denim_rt_fs_link_raw(denim_rt_str target, denim_rt_str at) {\n\
+             \x20\x20\x20\x20if (denim_rt_ctx.fs.vt->link == NULL) { return 3; }\n\
+             \x20\x20\x20\x20return denim_rt_ctx.fs.vt->link(denim_rt_ctx.fs.ctx, target, at);\n\
              }\n",
         );
     }
@@ -1321,23 +1321,23 @@ fn print_std_fs_mut_helpers(out: &mut String, file: &CFile) {
 
 fn print_std_fs_dir_helpers(out: &mut String) {
     out.push_str(
-        "\nstatic inline int proto_rt_fs_dir_open_raw(proto_rt_str path, intptr_t *out_handle) {\n\
-         \x20\x20\x20\x20if (proto_rt_ctx.fs.vt->open_dir == NULL) { return 3; }\n\
-         \x20\x20\x20\x20return proto_rt_ctx.fs.vt->open_dir(proto_rt_ctx.fs.ctx, path, out_handle);\n\
+        "\nstatic inline int denim_rt_fs_dir_open_raw(denim_rt_str path, intptr_t *out_handle) {\n\
+         \x20\x20\x20\x20if (denim_rt_ctx.fs.vt->open_dir == NULL) { return 3; }\n\
+         \x20\x20\x20\x20return denim_rt_ctx.fs.vt->open_dir(denim_rt_ctx.fs.ctx, path, out_handle);\n\
          }\n\
-         static inline bool proto_rt_fs_dir_next_raw(intptr_t handle, proto_rt_dir_entry *out_ent) {\n\
-         \x20\x20\x20\x20proto_rt_fs_dir *d = (proto_rt_fs_dir *)handle;\n\
+         static inline bool denim_rt_fs_dir_next_raw(intptr_t handle, denim_rt_dir_entry *out_ent) {\n\
+         \x20\x20\x20\x20denim_rt_fs_dir *d = (denim_rt_fs_dir *)handle;\n\
          \x20\x20\x20\x20if (d == NULL) { return false; }\n\
-         \x20\x20\x20\x20void *al = proto_rt_cur_alloc();\n\
+         \x20\x20\x20\x20void *al = denim_rt_cur_alloc();\n\
          \x20\x20\x20\x20if (d->is_sim) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (d->sim_idx >= d->sim_len) { return false; }\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_dir_entry src = d->sim_items[d->sim_idx++];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_dir_entry src = d->sim_items[d->sim_idx++];\n\
          \x20\x20\x20\x20\x20\x20\x20\x20size_t nlen = src.name.len > 0 ? (size_t)src.name.len : 0;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20char *nbuf = (char *)proto_rt_a_alloc(al, nlen + 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20char *nbuf = (char *)denim_rt_a_alloc(al, nlen + 1);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (nbuf == NULL) { return false; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (nlen > 0 && src.name.data != NULL) { memcpy(nbuf, src.name.data, nlen); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20nbuf[nlen] = '\\0';\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20out_ent->name = (proto_rt_str){ nbuf, (intptr_t)nlen, al };\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20out_ent->name = (denim_rt_str){ nbuf, (intptr_t)nlen, al };\n\
          \x20\x20\x20\x20\x20\x20\x20\x20out_ent->is_dir = src.is_dir;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20return true;\n\
          \x20\x20\x20\x20}\n\
@@ -1355,17 +1355,17 @@ fn print_std_fs_dir_helpers(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20struct stat st;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20bool is_dir = (stat(full, &st) == 0 && S_ISDIR(st.st_mode));\n\
          \x20\x20\x20\x20\x20\x20\x20\x20free(full);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20char *nbuf = (char *)proto_rt_a_alloc(al, nlen + 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20char *nbuf = (char *)denim_rt_a_alloc(al, nlen + 1);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (nbuf == NULL) { return false; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (nlen > 0) { memcpy(nbuf, ent->d_name, nlen); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20nbuf[nlen] = '\\0';\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20out_ent->name = (proto_rt_str){ nbuf, (intptr_t)nlen, al };\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20out_ent->name = (denim_rt_str){ nbuf, (intptr_t)nlen, al };\n\
          \x20\x20\x20\x20\x20\x20\x20\x20out_ent->is_dir = is_dir;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20return true;\n\
          \x20\x20\x20\x20}\n\
          }\n\
-         static inline int proto_rt_fs_dir_close_raw(intptr_t handle, proto_rt_str *out_path) {\n\
-         \x20\x20\x20\x20proto_rt_fs_dir *d = (proto_rt_fs_dir *)handle;\n\
+         static inline int denim_rt_fs_dir_close_raw(intptr_t handle, denim_rt_str *out_path) {\n\
+         \x20\x20\x20\x20denim_rt_fs_dir *d = (denim_rt_fs_dir *)handle;\n\
          \x20\x20\x20\x20if (d == NULL) { return 0; }\n\
          \x20\x20\x20\x20int rc = 0;\n\
          \x20\x20\x20\x20if (d->is_sim) {\n\
@@ -1374,22 +1374,22 @@ fn print_std_fs_dir_helpers(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20\x20\x20\x20\x20free(d->sim_items);\n\
          \x20\x20\x20\x20} else if (d->dp != NULL) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (closedir(d->dp) != 0) { rc = proto_rt_errno_to_fs_err(errno); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (closedir(d->dp) != 0) { rc = denim_rt_errno_to_fs_err(errno); }\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20if (rc != 0 && out_path != NULL && d->path != NULL) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20void *al = proto_rt_cur_alloc();\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20char *pbuf = (char *)proto_rt_a_alloc(al, d->path_len + 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20void *al = denim_rt_cur_alloc();\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20char *pbuf = (char *)denim_rt_a_alloc(al, d->path_len + 1);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (pbuf != NULL) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20memcpy(pbuf, d->path, d->path_len + 1);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20*out_path = (proto_rt_str){ pbuf, (intptr_t)d->path_len, al };\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20*out_path = (denim_rt_str){ pbuf, (intptr_t)d->path_len, al };\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20free(d->path);\n\
          \x20\x20\x20\x20free(d);\n\
          \x20\x20\x20\x20return rc;\n\
          }\n\
-         static inline void proto_rt_fs_dir_drop_raw(intptr_t handle) {\n\
-         \x20\x20\x20\x20(void)proto_rt_fs_dir_close_raw(handle, NULL);\n\
+         static inline void denim_rt_fs_dir_drop_raw(intptr_t handle) {\n\
+         \x20\x20\x20\x20(void)denim_rt_fs_dir_close_raw(handle, NULL);\n\
          }\n",
     );
 }
@@ -1397,9 +1397,9 @@ fn print_std_fs_dir_helpers(out: &mut String) {
 fn print_std_proc_helpers(out: &mut String, file: &CFile) {
     if file.std_helpers.contains(&StdRuntimeHelper::ProcRun) {
         out.push_str(
-            "\nstatic inline int proto_rt_proc_run_raw(proto_rt_str bin, const proto_rt_str *args, intptr_t args_len, bool has_dir, proto_rt_str dir, bool has_env, const proto_rt_env_var *env, intptr_t env_len, proto_rt_str input, uint8_t *out_exit_tag, intptr_t *out_exit_val, proto_rt_str *out_stdout, proto_rt_str *out_stderr) {\n\
-             \x20\x20\x20\x20if (proto_rt_ctx.proc.vt->run == NULL) { return 4; }\n\
-             \x20\x20\x20\x20return proto_rt_ctx.proc.vt->run(proto_rt_ctx.proc.ctx, bin, args, args_len, has_dir, dir, has_env, env, env_len, input, out_exit_tag, out_exit_val, out_stdout, out_stderr);\n\
+            "\nstatic inline int denim_rt_proc_run_raw(denim_rt_str bin, const denim_rt_str *args, intptr_t args_len, bool has_dir, denim_rt_str dir, bool has_env, const denim_rt_env_var *env, intptr_t env_len, denim_rt_str input, uint8_t *out_exit_tag, intptr_t *out_exit_val, denim_rt_str *out_stdout, denim_rt_str *out_stderr) {\n\
+             \x20\x20\x20\x20if (denim_rt_ctx.proc.vt->run == NULL) { return 4; }\n\
+             \x20\x20\x20\x20return denim_rt_ctx.proc.vt->run(denim_rt_ctx.proc.ctx, bin, args, args_len, has_dir, dir, has_env, env, env_len, input, out_exit_tag, out_exit_val, out_stdout, out_stderr);\n\
              }\n",
         );
     }
@@ -1408,11 +1408,11 @@ fn print_std_proc_helpers(out: &mut String, file: &CFile) {
 fn print_std_sim_disk_helpers(out: &mut String, file: &CFile) {
     out.push_str(
         "\ntypedef struct {\n\
-         \x20\x20\x20\x20proto_rt_str *paths;\n\
-         \x20\x20\x20\x20proto_rt_str *vals;\n\
+         \x20\x20\x20\x20denim_rt_str *paths;\n\
+         \x20\x20\x20\x20denim_rt_str *vals;\n\
          \x20\x20\x20\x20size_t len;\n\
          \x20\x20\x20\x20size_t cap;\n\
-         } proto_rt_sim_fs_state;\n",
+         } denim_rt_sim_fs_state;\n",
     );
     let need_write = file.std_helpers.contains(&StdRuntimeHelper::SimDiskAdd)
         || file.std_helpers.contains(&StdRuntimeHelper::SimDiskFs);
@@ -1421,17 +1421,17 @@ fn print_std_sim_disk_helpers(out: &mut String, file: &CFile) {
     }
     if file.std_helpers.contains(&StdRuntimeHelper::SimDiskNew) {
         out.push_str(
-            "static inline intptr_t proto_rt_sim_disk_new(void) {\n\
-             \x20\x20\x20\x20return (intptr_t)calloc(1, sizeof(proto_rt_sim_fs_state));\n\
+            "static inline intptr_t denim_rt_sim_disk_new(void) {\n\
+             \x20\x20\x20\x20return (intptr_t)calloc(1, sizeof(denim_rt_sim_fs_state));\n\
              }\n",
         );
     }
     if file.std_helpers.contains(&StdRuntimeHelper::SimDiskAdd) {
         out.push_str(
-            "static inline intptr_t proto_rt_sim_disk_add(intptr_t handle, proto_rt_str path, proto_rt_str content) {\n\
-             \x20\x20\x20\x20proto_rt_sim_fs_state *st = (proto_rt_sim_fs_state *)handle;\n\
-             \x20\x20\x20\x20if (st == NULL) { st = (proto_rt_sim_fs_state *)calloc(1, sizeof(proto_rt_sim_fs_state)); }\n\
-             \x20\x20\x20\x20if (st != NULL) { (void)proto_rt_sim_fs_write(st, path, content); }\n\
+            "static inline intptr_t denim_rt_sim_disk_add(intptr_t handle, denim_rt_str path, denim_rt_str content) {\n\
+             \x20\x20\x20\x20denim_rt_sim_fs_state *st = (denim_rt_sim_fs_state *)handle;\n\
+             \x20\x20\x20\x20if (st == NULL) { st = (denim_rt_sim_fs_state *)calloc(1, sizeof(denim_rt_sim_fs_state)); }\n\
+             \x20\x20\x20\x20if (st != NULL) { (void)denim_rt_sim_fs_write(st, path, content); }\n\
              \x20\x20\x20\x20return (intptr_t)st;\n\
              }\n",
         );
@@ -1441,8 +1441,8 @@ fn print_std_sim_disk_helpers(out: &mut String, file: &CFile) {
     }
     if file.std_helpers.contains(&StdRuntimeHelper::SimDiskDrop) {
         out.push_str(
-            "static inline void proto_rt_sim_disk_drop(intptr_t handle) {\n\
-             \x20\x20\x20\x20proto_rt_sim_fs_state *st = (proto_rt_sim_fs_state *)handle;\n\
+            "static inline void denim_rt_sim_disk_drop(intptr_t handle) {\n\
+             \x20\x20\x20\x20denim_rt_sim_fs_state *st = (denim_rt_sim_fs_state *)handle;\n\
              \x20\x20\x20\x20if (st == NULL) { return; }\n\
              \x20\x20\x20\x20for (size_t i = 0; i < st->len; i++) {\n\
              \x20\x20\x20\x20\x20\x20\x20\x20free((void *)(uintptr_t)st->paths[i].data);\n\
@@ -1458,11 +1458,11 @@ fn print_std_sim_disk_helpers(out: &mut String, file: &CFile) {
 
 fn print_sim_disk_stat_helpers(out: &mut String, has_fs_exists: bool) {
     out.push_str(
-        "static int proto_rt_sim_fs_stat(void *ctx, proto_rt_str path, uint8_t *out_kind, int64_t *out_size) {\n\
-         \x20\x20\x20\x20proto_rt_sim_fs_state *st = (proto_rt_sim_fs_state *)ctx;\n\
+        "static int denim_rt_sim_fs_stat(void *ctx, denim_rt_str path, uint8_t *out_kind, int64_t *out_size) {\n\
+         \x20\x20\x20\x20denim_rt_sim_fs_state *st = (denim_rt_sim_fs_state *)ctx;\n\
          \x20\x20\x20\x20if (st == NULL || st->len == 0) { return 1; }\n\
          \x20\x20\x20\x20for (size_t i = 0; i < st->len; i++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (proto_rt_sim_str_eq(st->paths[i], path)) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (denim_rt_sim_str_eq(st->paths[i], path)) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20*out_kind = 1;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20*out_size = st->vals[i].len > 0 ? (int64_t)st->vals[i].len : 0;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return 0;\n\
@@ -1495,10 +1495,10 @@ fn print_sim_disk_stat_helpers(out: &mut String, has_fs_exists: bool) {
     );
     if has_fs_exists {
         out.push_str(
-            "static bool proto_rt_sim_fs_exists(void *ctx, proto_rt_str path) {\n\
+            "static bool denim_rt_sim_fs_exists(void *ctx, denim_rt_str path) {\n\
              \x20\x20\x20\x20uint8_t kind = 0;\n\
              \x20\x20\x20\x20int64_t sz = 0;\n\
-             \x20\x20\x20\x20return proto_rt_sim_fs_stat(ctx, path, &kind, &sz) == 0;\n\
+             \x20\x20\x20\x20return denim_rt_sim_fs_stat(ctx, path, &kind, &sz) == 0;\n\
              }\n",
         );
     }
@@ -1527,59 +1527,59 @@ fn print_sim_disk_fs_vtable(out: &mut String, file: &CFile) {
         print_sim_dir_open_helper(out);
     }
     let sim_exists_fn = if has_fs_exists {
-        "proto_rt_sim_fs_exists"
+        "denim_rt_sim_fs_exists"
     } else {
         "NULL"
     };
     let sim_stat_fn = if has_fs_exists || has_fs_stat {
-        "proto_rt_sim_fs_stat"
+        "denim_rt_sim_fs_stat"
     } else {
         "NULL"
     };
     let sim_list_fn = if has_fs_list {
-        "proto_rt_sim_fs_list"
+        "denim_rt_sim_fs_list"
     } else {
         "NULL"
     };
     let sim_open_fn = if has_fs_open {
-        "proto_rt_sim_fs_open"
+        "denim_rt_sim_fs_open"
     } else {
         "NULL"
     };
     let sim_dir_fn = if has_fs_dir {
-        "proto_rt_sim_fs_dir_open"
+        "denim_rt_sim_fs_dir_open"
     } else {
         "NULL"
     };
     out.push_str(&format!(
-        "static int proto_rt_sim_fs_read(void *ctx, proto_rt_str path, proto_rt_str *out_data) {{\n\
-         \x20\x20\x20\x20proto_rt_sim_fs_state *st = (proto_rt_sim_fs_state *)ctx;\n\
+        "static int denim_rt_sim_fs_read(void *ctx, denim_rt_str path, denim_rt_str *out_data) {{\n\
+         \x20\x20\x20\x20denim_rt_sim_fs_state *st = (denim_rt_sim_fs_state *)ctx;\n\
          \x20\x20\x20\x20if (st == NULL) {{ return 1; }}\n\
          \x20\x20\x20\x20for (size_t i = 0; i < st->len; i++) {{\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (proto_rt_sim_str_eq(st->paths[i], path)) {{\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_str v = st->vals[i];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (denim_rt_sim_str_eq(st->paths[i], path)) {{\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_str v = st->vals[i];\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t n = v.len > 0 ? (size_t)v.len : 0;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20void *al = proto_rt_cur_alloc();\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char *buf = (char *)proto_rt_a_alloc(al, n + 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20void *al = denim_rt_cur_alloc();\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char *buf = (char *)denim_rt_a_alloc(al, n + 1);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (buf == NULL) {{ return 3; }}\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (n > 0 && v.data != NULL) {{ memcpy(buf, v.data, n); }}\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20buf[n] = '\\0';\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20*out_data = (proto_rt_str){{ buf, v.len, al }};\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20*out_data = (denim_rt_str){{ buf, v.len, al }};\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return 0;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}}\n\
          \x20\x20\x20\x20}}\n\
          \x20\x20\x20\x20return 1;\n\
          }}\n\
-         static const proto_rt_fs_vtable proto_rt_sim_fs_vt = {{ NULL, {sim_exists_fn}, {sim_stat_fn}, proto_rt_sim_fs_read, proto_rt_sim_fs_write, {sim_list_fn}, {sim_open_fn}, {sim_dir_fn}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL }};\n\
-         static inline proto_rt_cap_Fs proto_rt_sim_disk_fs(intptr_t handle) {{\n\
-         \x20\x20\x20\x20return (proto_rt_cap_Fs){{ (void *)handle, &proto_rt_sim_fs_vt }};\n\
+         static const denim_rt_fs_vtable denim_rt_sim_fs_vt = {{ NULL, {sim_exists_fn}, {sim_stat_fn}, denim_rt_sim_fs_read, denim_rt_sim_fs_write, {sim_list_fn}, {sim_open_fn}, {sim_dir_fn}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL }};\n\
+         static inline denim_rt_cap_Fs denim_rt_sim_disk_fs(intptr_t handle) {{\n\
+         \x20\x20\x20\x20return (denim_rt_cap_Fs){{ (void *)handle, &denim_rt_sim_fs_vt }};\n\
          }}\n",
     ));
 }
 
 fn print_sim_disk_collect_dir_helper(out: &mut String) {
     out.push_str(
-        "static int proto_rt_sim_fs_collect_dir(proto_rt_sim_fs_state *st, proto_rt_str path, void *al, proto_rt_dir_entry **out_items, size_t *out_count) {\n\
+        "static int denim_rt_sim_fs_collect_dir(denim_rt_sim_fs_state *st, denim_rt_str path, void *al, denim_rt_dir_entry **out_items, size_t *out_count) {\n\
          \x20\x20\x20\x20if (st == NULL || st->len == 0) { return 1; }\n\
          \x20\x20\x20\x20const char *q = path.data != NULL ? path.data : \"\";\n\
          \x20\x20\x20\x20size_t qlen = path.len > 0 ? (size_t)path.len : 0;\n\
@@ -1587,7 +1587,7 @@ fn print_sim_disk_collect_dir_helper(out: &mut String) {
          \x20\x20\x20\x20bool is_root = (qlen == 0 || (qlen == 1 && q[0] == '.'));\n\
          \x20\x20\x20\x20bool is_slash = (qlen == 1 && q[0] == '/');\n\
          \x20\x20\x20\x20if (!is_root && !is_slash && qlen >= 2 && q[0] == '.' && q[1] == '/') { q += 2; qlen -= 2; }\n\
-         \x20\x20\x20\x20proto_rt_dir_entry *items = NULL;\n\
+         \x20\x20\x20\x20denim_rt_dir_entry *items = NULL;\n\
          \x20\x20\x20\x20size_t count = 0, cap = 0;\n\
          \x20\x20\x20\x20for (size_t i = 0; i < st->len; i++) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20const char *p = st->paths[i].data != NULL ? st->paths[i].data : \"\";\n\
@@ -1618,32 +1618,32 @@ fn print_sim_disk_collect_dir_helper(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20if (dup) { continue; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (count == cap) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t ncap = cap == 0 ? 8 : cap * 2;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_dir_entry *ni = (proto_rt_dir_entry *)realloc(items, ncap * sizeof(proto_rt_dir_entry));\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_dir_entry *ni = (denim_rt_dir_entry *)realloc(items, ncap * sizeof(denim_rt_dir_entry));\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (ni == NULL) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20for (size_t j = 0; j < count; j++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (al != NULL) { proto_rt_a_free(al, (void *)(uintptr_t)items[j].name.data, (size_t)items[j].name.len + 1); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (al != NULL) { denim_rt_a_free(al, (void *)(uintptr_t)items[j].name.data, (size_t)items[j].name.len + 1); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20else { free((void *)(uintptr_t)items[j].name.data); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20free(items); return 3;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20items = ni; cap = ncap;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20char *nbuf = al != NULL ? (char *)proto_rt_a_alloc(al, nlen + 1) : (char *)malloc(nlen + 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20char *nbuf = al != NULL ? (char *)denim_rt_a_alloc(al, nlen + 1) : (char *)malloc(nlen + 1);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (nbuf == NULL) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20for (size_t j = 0; j < count; j++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (al != NULL) { proto_rt_a_free(al, (void *)(uintptr_t)items[j].name.data, (size_t)items[j].name.len + 1); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (al != NULL) { denim_rt_a_free(al, (void *)(uintptr_t)items[j].name.data, (size_t)items[j].name.len + 1); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20else { free((void *)(uintptr_t)items[j].name.data); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20free(items); return 3;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20\x20\x20\x20\x20memcpy(nbuf, rem, nlen);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20nbuf[nlen] = '\\0';\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20items[count].name = (proto_rt_str){ nbuf, (intptr_t)nlen, al };\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20items[count].name = (denim_rt_str){ nbuf, (intptr_t)nlen, al };\n\
          \x20\x20\x20\x20\x20\x20\x20\x20items[count].is_dir = is_dir;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20count += 1;\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20if (count == 0) { free(items); return 1; }\n\
-         \x20\x20\x20\x20if (count > 1) { qsort(items, count, sizeof(proto_rt_dir_entry), proto_rt_dir_entry_cmp); }\n\
+         \x20\x20\x20\x20if (count > 1) { qsort(items, count, sizeof(denim_rt_dir_entry), denim_rt_dir_entry_cmp); }\n\
          \x20\x20\x20\x20*out_items = items;\n\
          \x20\x20\x20\x20*out_count = count;\n\
          \x20\x20\x20\x20return 0;\n\
@@ -1653,11 +1653,11 @@ fn print_sim_disk_collect_dir_helper(out: &mut String) {
 
 fn print_sim_disk_list_helper(out: &mut String) {
     out.push_str(
-        "static int proto_rt_sim_fs_list(void *ctx, proto_rt_str path, proto_rt_dir_entry **out_items, intptr_t *out_len, void **out_alloc) {\n\
-         \x20\x20\x20\x20void *al = proto_rt_cur_alloc();\n\
-         \x20\x20\x20\x20proto_rt_dir_entry *items = NULL;\n\
+        "static int denim_rt_sim_fs_list(void *ctx, denim_rt_str path, denim_rt_dir_entry **out_items, intptr_t *out_len, void **out_alloc) {\n\
+         \x20\x20\x20\x20void *al = denim_rt_cur_alloc();\n\
+         \x20\x20\x20\x20denim_rt_dir_entry *items = NULL;\n\
          \x20\x20\x20\x20size_t count = 0;\n\
-         \x20\x20\x20\x20int rc = proto_rt_sim_fs_collect_dir((proto_rt_sim_fs_state *)ctx, path, al, &items, &count);\n\
+         \x20\x20\x20\x20int rc = denim_rt_sim_fs_collect_dir((denim_rt_sim_fs_state *)ctx, path, al, &items, &count);\n\
          \x20\x20\x20\x20if (rc != 0) { return rc; }\n\
          \x20\x20\x20\x20*out_items = items;\n\
          \x20\x20\x20\x20*out_len = (intptr_t)count;\n\
@@ -1669,18 +1669,18 @@ fn print_sim_disk_list_helper(out: &mut String) {
 
 fn print_sim_dir_open_helper(out: &mut String) {
     out.push_str(
-        "static int proto_rt_sim_fs_dir_open(void *ctx, proto_rt_str path, intptr_t *out_handle) {\n\
-         \x20\x20\x20\x20proto_rt_dir_entry *items = NULL;\n\
+        "static int denim_rt_sim_fs_dir_open(void *ctx, denim_rt_str path, intptr_t *out_handle) {\n\
+         \x20\x20\x20\x20denim_rt_dir_entry *items = NULL;\n\
          \x20\x20\x20\x20size_t count = 0;\n\
-         \x20\x20\x20\x20int rc = proto_rt_sim_fs_collect_dir((proto_rt_sim_fs_state *)ctx, path, NULL, &items, &count);\n\
+         \x20\x20\x20\x20int rc = denim_rt_sim_fs_collect_dir((denim_rt_sim_fs_state *)ctx, path, NULL, &items, &count);\n\
          \x20\x20\x20\x20if (rc != 0) { return rc; }\n\
-         \x20\x20\x20\x20proto_rt_fs_dir *d = (proto_rt_fs_dir *)calloc(1, sizeof(proto_rt_fs_dir));\n\
+         \x20\x20\x20\x20denim_rt_fs_dir *d = (denim_rt_fs_dir *)calloc(1, sizeof(denim_rt_fs_dir));\n\
          \x20\x20\x20\x20if (d == NULL) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20for (size_t i = 0; i < count; i++) { free((void *)(uintptr_t)items[i].name.data); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20free(items); return 3;\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20d->is_sim = true;\n\
-         \x20\x20\x20\x20d->path = proto_rt_sim_dup(path);\n\
+         \x20\x20\x20\x20d->path = denim_rt_sim_dup(path);\n\
          \x20\x20\x20\x20d->path_len = path.len > 0 ? (size_t)path.len : 0;\n\
          \x20\x20\x20\x20d->sim_items = items;\n\
          \x20\x20\x20\x20d->sim_len = count;\n\
@@ -1693,41 +1693,41 @@ fn print_sim_dir_open_helper(out: &mut String) {
 fn print_sim_stream_open_helper(out: &mut String) {
     out.push_str(
         "typedef struct {\n\
-         \x20\x20\x20\x20proto_rt_sim_fs_state *st;\n\
-         \x20\x20\x20\x20proto_rt_str path;\n\
+         \x20\x20\x20\x20denim_rt_sim_fs_state *st;\n\
+         \x20\x20\x20\x20denim_rt_str path;\n\
          \x20\x20\x20\x20size_t pos;\n\
          \x20\x20\x20\x20int mode;\n\
-         } proto_rt_sim_stream;\n\
-         static int proto_rt_sim_find_idx(proto_rt_sim_fs_state *st, proto_rt_str path) {\n\
+         } denim_rt_sim_stream;\n\
+         static int denim_rt_sim_find_idx(denim_rt_sim_fs_state *st, denim_rt_str path) {\n\
          \x20\x20\x20\x20if (st == NULL) { return -1; }\n\
          \x20\x20\x20\x20for (size_t i = 0; i < st->len; i++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (proto_rt_sim_str_eq(st->paths[i], path)) { return (int)i; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (denim_rt_sim_str_eq(st->paths[i], path)) { return (int)i; }\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20return -1;\n\
          }\n\
-         static int proto_rt_sim_fs_open(void *ctx, proto_rt_str path, int mode, intptr_t *out_fd, intptr_t *out_sim) {\n\
-         \x20\x20\x20\x20proto_rt_sim_fs_state *st = (proto_rt_sim_fs_state *)ctx;\n\
+         static int denim_rt_sim_fs_open(void *ctx, denim_rt_str path, int mode, intptr_t *out_fd, intptr_t *out_sim) {\n\
+         \x20\x20\x20\x20denim_rt_sim_fs_state *st = (denim_rt_sim_fs_state *)ctx;\n\
          \x20\x20\x20\x20if (st == NULL) { return mode == 0 ? 1 : 3; }\n\
-         \x20\x20\x20\x20int idx = proto_rt_sim_find_idx(st, path);\n\
+         \x20\x20\x20\x20int idx = denim_rt_sim_find_idx(st, path);\n\
          \x20\x20\x20\x20if (mode == 0) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (idx < 0) { return 1; }\n\
          \x20\x20\x20\x20} else if (mode == 1) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_str empty = { \"\", 0, NULL };\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20int rc = proto_rt_sim_fs_write(st, path, empty);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_str empty = { \"\", 0, NULL };\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20int rc = denim_rt_sim_fs_write(st, path, empty);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (rc != 0) { return rc; }\n\
          \x20\x20\x20\x20} else if (idx < 0) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_str empty = { \"\", 0, NULL };\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20int rc = proto_rt_sim_fs_write(st, path, empty);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_str empty = { \"\", 0, NULL };\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20int rc = denim_rt_sim_fs_write(st, path, empty);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (rc != 0) { return rc; }\n\
          \x20\x20\x20\x20}\n\
-         \x20\x20\x20\x20idx = proto_rt_sim_find_idx(st, path);\n\
+         \x20\x20\x20\x20idx = denim_rt_sim_find_idx(st, path);\n\
          \x20\x20\x20\x20if (idx < 0) { return 3; }\n\
-         \x20\x20\x20\x20proto_rt_sim_stream *sf = (proto_rt_sim_stream *)calloc(1, sizeof(proto_rt_sim_stream));\n\
+         \x20\x20\x20\x20denim_rt_sim_stream *sf = (denim_rt_sim_stream *)calloc(1, sizeof(denim_rt_sim_stream));\n\
          \x20\x20\x20\x20if (sf == NULL) { return 3; }\n\
-         \x20\x20\x20\x20char *pdup = proto_rt_sim_dup(path);\n\
+         \x20\x20\x20\x20char *pdup = denim_rt_sim_dup(path);\n\
          \x20\x20\x20\x20if (pdup == NULL) { free(sf); return 3; }\n\
          \x20\x20\x20\x20sf->st = st;\n\
-         \x20\x20\x20\x20sf->path = (proto_rt_str){ pdup, path.len, NULL };\n\
+         \x20\x20\x20\x20sf->path = (denim_rt_str){ pdup, path.len, NULL };\n\
          \x20\x20\x20\x20sf->mode = mode;\n\
          \x20\x20\x20\x20sf->pos = mode == 2 ? (size_t)st->vals[idx].len : 0;\n\
          \x20\x20\x20\x20*out_fd = -1;\n\
@@ -1740,14 +1740,14 @@ fn print_sim_stream_open_helper(out: &mut String) {
 fn print_sim_stream_io_helpers(out: &mut String, file: &CFile) {
     if file.std_helpers.contains(&StdRuntimeHelper::StreamRead) {
         out.push_str(
-            "static inline int proto_rt_sim_stream_read(intptr_t sim, uint8_t *buf, intptr_t len, intptr_t *out_n) {\n\
-             \x20\x20\x20\x20proto_rt_sim_stream *sf = (proto_rt_sim_stream *)sim;\n\
+            "static inline int denim_rt_sim_stream_read(intptr_t sim, uint8_t *buf, intptr_t len, intptr_t *out_n) {\n\
+             \x20\x20\x20\x20denim_rt_sim_stream *sf = (denim_rt_sim_stream *)sim;\n\
              \x20\x20\x20\x20if (sf == NULL) { return 2; }\n\
              \x20\x20\x20\x20if (sf->mode != 0) { return 3; }\n\
              \x20\x20\x20\x20if (len <= 0 || buf == NULL) { *out_n = 0; return 0; }\n\
-             \x20\x20\x20\x20int idx = proto_rt_sim_find_idx(sf->st, sf->path);\n\
+             \x20\x20\x20\x20int idx = denim_rt_sim_find_idx(sf->st, sf->path);\n\
              \x20\x20\x20\x20if (idx < 0) { return 1; }\n\
-             \x20\x20\x20\x20proto_rt_str v = sf->st->vals[idx];\n\
+             \x20\x20\x20\x20denim_rt_str v = sf->st->vals[idx];\n\
              \x20\x20\x20\x20size_t vlen = v.len > 0 ? (size_t)v.len : 0;\n\
              \x20\x20\x20\x20if (sf->pos >= vlen) { *out_n = 0; return 0; }\n\
              \x20\x20\x20\x20size_t rem = vlen - sf->pos;\n\
@@ -1761,11 +1761,11 @@ fn print_sim_stream_io_helpers(out: &mut String, file: &CFile) {
     }
     if file.std_helpers.contains(&StdRuntimeHelper::StreamWrite) || file.needs_fmt_stream {
         out.push_str(
-            "static inline int proto_rt_sim_stream_write(intptr_t sim, const uint8_t *data, intptr_t len, intptr_t *out_n) {\n\
-             \x20\x20\x20\x20proto_rt_sim_stream *sf = (proto_rt_sim_stream *)sim;\n\
+            "static inline int denim_rt_sim_stream_write(intptr_t sim, const uint8_t *data, intptr_t len, intptr_t *out_n) {\n\
+             \x20\x20\x20\x20denim_rt_sim_stream *sf = (denim_rt_sim_stream *)sim;\n\
              \x20\x20\x20\x20if (sf == NULL) { return 2; }\n\
              \x20\x20\x20\x20if (sf->mode == 0) { return 3; }\n\
-             \x20\x20\x20\x20int idx = proto_rt_sim_find_idx(sf->st, sf->path);\n\
+             \x20\x20\x20\x20int idx = denim_rt_sim_find_idx(sf->st, sf->path);\n\
              \x20\x20\x20\x20if (idx < 0) { return 1; }\n\
              \x20\x20\x20\x20size_t n = (len > 0 && data != NULL) ? (size_t)len : 0;\n\
              \x20\x20\x20\x20size_t cur_len = sf->st->vals[idx].len > 0 ? (size_t)sf->st->vals[idx].len : 0;\n\
@@ -1777,7 +1777,7 @@ fn print_sim_stream_io_helpers(out: &mut String, file: &CFile) {
              \x20\x20\x20\x20if (n > 0) { memcpy(nb + sf->pos, data, n); }\n\
              \x20\x20\x20\x20nb[new_len] = '\\0';\n\
              \x20\x20\x20\x20free((void *)(uintptr_t)sf->st->vals[idx].data);\n\
-             \x20\x20\x20\x20sf->st->vals[idx] = (proto_rt_str){ nb, (intptr_t)new_len, NULL };\n\
+             \x20\x20\x20\x20sf->st->vals[idx] = (denim_rt_str){ nb, (intptr_t)new_len, NULL };\n\
              \x20\x20\x20\x20sf->pos += n;\n\
              \x20\x20\x20\x20if (out_n != NULL) { *out_n = (intptr_t)n; }\n\
              \x20\x20\x20\x20return 0;\n\
@@ -1788,8 +1788,8 @@ fn print_sim_stream_io_helpers(out: &mut String, file: &CFile) {
         || file.std_helpers.contains(&StdRuntimeHelper::StreamDrop)
     {
         out.push_str(
-            "static inline int proto_rt_sim_stream_close(intptr_t sim) {\n\
-             \x20\x20\x20\x20proto_rt_sim_stream *sf = (proto_rt_sim_stream *)sim;\n\
+            "static inline int denim_rt_sim_stream_close(intptr_t sim) {\n\
+             \x20\x20\x20\x20denim_rt_sim_stream *sf = (denim_rt_sim_stream *)sim;\n\
              \x20\x20\x20\x20if (sf == NULL) { return 2; }\n\
              \x20\x20\x20\x20free((void *)(uintptr_t)sf->path.data);\n\
              \x20\x20\x20\x20free(sf);\n\
@@ -1801,7 +1801,7 @@ fn print_sim_stream_io_helpers(out: &mut String, file: &CFile) {
 
 fn print_sim_disk_rw_helpers(out: &mut String) {
     out.push_str(
-        "static char *proto_rt_sim_dup(proto_rt_str s) {\n\
+        "static char *denim_rt_sim_dup(denim_rt_str s) {\n\
          \x20\x20\x20\x20size_t n = s.len > 0 ? (size_t)s.len : 0;\n\
          \x20\x20\x20\x20char *p = (char *)malloc(n + 1);\n\
          \x20\x20\x20\x20if (p == NULL) { return NULL; }\n\
@@ -1809,37 +1809,37 @@ fn print_sim_disk_rw_helpers(out: &mut String) {
          \x20\x20\x20\x20p[n] = '\\0';\n\
          \x20\x20\x20\x20return p;\n\
          }\n\
-         static bool proto_rt_sim_str_eq(proto_rt_str a, proto_rt_str b) {\n\
+         static bool denim_rt_sim_str_eq(denim_rt_str a, denim_rt_str b) {\n\
          \x20\x20\x20\x20if (a.len != b.len) { return false; }\n\
          \x20\x20\x20\x20if (a.len <= 0) { return true; }\n\
          \x20\x20\x20\x20return memcmp(a.data, b.data, (size_t)a.len) == 0;\n\
          }\n\
-         static int proto_rt_sim_fs_write(void *ctx, proto_rt_str path, proto_rt_str data) {\n\
-         \x20\x20\x20\x20proto_rt_sim_fs_state *st = (proto_rt_sim_fs_state *)ctx;\n\
+         static int denim_rt_sim_fs_write(void *ctx, denim_rt_str path, denim_rt_str data) {\n\
+         \x20\x20\x20\x20denim_rt_sim_fs_state *st = (denim_rt_sim_fs_state *)ctx;\n\
          \x20\x20\x20\x20if (st == NULL) { return 3; }\n\
          \x20\x20\x20\x20for (size_t i = 0; i < st->len; i++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (proto_rt_sim_str_eq(st->paths[i], path)) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char *nv = proto_rt_sim_dup(data);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (denim_rt_sim_str_eq(st->paths[i], path)) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char *nv = denim_rt_sim_dup(data);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (nv == NULL) { return 3; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20free((void *)(uintptr_t)st->vals[i].data);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20st->vals[i] = (proto_rt_str){ nv, data.len, NULL };\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20st->vals[i] = (denim_rt_str){ nv, data.len, NULL };\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return 0;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20if (st->len == st->cap) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20size_t ncap = st->cap == 0 ? 4 : st->cap * 2;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_str *np = (proto_rt_str *)realloc(st->paths, ncap * sizeof(proto_rt_str));\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_str *np = (denim_rt_str *)realloc(st->paths, ncap * sizeof(denim_rt_str));\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (np != NULL) { st->paths = np; }\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_str *nv = (proto_rt_str *)realloc(st->vals, ncap * sizeof(proto_rt_str));\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_str *nv = (denim_rt_str *)realloc(st->vals, ncap * sizeof(denim_rt_str));\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (nv != NULL) { st->vals = nv; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (np == NULL || nv == NULL) { return 3; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20st->cap = ncap;\n\
          \x20\x20\x20\x20}\n\
-         \x20\x20\x20\x20char *kp = proto_rt_sim_dup(path);\n\
-         \x20\x20\x20\x20char *vp = proto_rt_sim_dup(data);\n\
+         \x20\x20\x20\x20char *kp = denim_rt_sim_dup(path);\n\
+         \x20\x20\x20\x20char *vp = denim_rt_sim_dup(data);\n\
          \x20\x20\x20\x20if (kp == NULL || vp == NULL) { free(kp); free(vp); return 3; }\n\
-         \x20\x20\x20\x20st->paths[st->len] = (proto_rt_str){ kp, path.len, NULL };\n\
-         \x20\x20\x20\x20st->vals[st->len] = (proto_rt_str){ vp, data.len, NULL };\n\
+         \x20\x20\x20\x20st->paths[st->len] = (denim_rt_str){ kp, path.len, NULL };\n\
+         \x20\x20\x20\x20st->vals[st->len] = (denim_rt_str){ vp, data.len, NULL };\n\
          \x20\x20\x20\x20st->len += 1;\n\
          \x20\x20\x20\x20return 0;\n\
          }\n",

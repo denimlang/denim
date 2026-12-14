@@ -5,8 +5,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use proto_mir::{CapKind, FnId, MirFn, MirLocalId, MirModule, MirStmt, Place, PlaceBase};
-use proto_syntax::SyntaxError;
+use denim_mir::{CapKind, FnId, MirFn, MirLocalId, MirModule, MirStmt, Place, PlaceBase};
+use denim_syntax::SyntaxError;
 
 use crate::LowerOptions;
 use crate::ghosts::{compute_ghost_runtime_live, compute_reachable_blocks};

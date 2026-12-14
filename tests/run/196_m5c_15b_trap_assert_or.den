@@ -1,0 +1,9 @@
+// trap: 196_m5c_15b_trap_assert_or.den:7
+// trap-contains: assertion failed: x == 0 || x == 1 (x = 5)
+use std.os
+
+fn main() {
+    x := os.args().len + 4
+    assert(x == 0 || x == 1)
+    print("{x}")
+}

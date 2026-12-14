@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use proto_mir::{
+use denim_mir::{
     CallGraphEdges, CapKind, FnId, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand,
     ParamMode, Place, PlaceBase, Rvalue, Span, Terminator, compute_call_sccs,
 };

@@ -1,13 +1,13 @@
-//! Source-level `fix │ ...` and `hint:` rendering for structured `proto-check` errors.
+//! Source-level `fix │ ...` and `hint:` rendering for structured `denim-check` errors.
 //!
-//! Kept outside the trusted core (`proto-check`) so the checker reports only what failed
+//! Kept outside the trusted core (`denim-check`) so the checker reports only what failed
 //! and where, while fix text, hints, and source-text rewriting stay in the driver's report layer.
 
 use std::collections::HashMap;
 
-use proto_check::{CheckError, CheckFix, CopyViewSite};
-use proto_mir::{FnId, MirLocalId, MirModule, MirType};
-use proto_syntax::{Fix, FixTarget, Span, SyntaxError};
+use denim_check::{CheckError, CheckFix, CopyViewSite};
+use denim_mir::{FnId, MirLocalId, MirModule, MirType};
+use denim_syntax::{Fix, FixTarget, Span, SyntaxError};
 
 /// Converts `CheckError`s to `SyntaxError`s, expanding any structured `CheckFix`
 /// into a source-level code fix or hint and merging repeated coerced local-list

@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use proto_syntax::Span;
-use proto_syntax::ast::{
+use denim_syntax::Span;
+use denim_syntax::ast::{
     Ident, ParamMode, Pattern, PatternKind, SwitchCaseBody, SwitchCaseHeader, SwitchExpr,
 };
 
@@ -264,7 +264,7 @@ impl<'a> Checker<'a> {
         sw_span: Span,
         bind_name: &str,
         scrut_text: &str,
-        some_blk: &proto_syntax::ast::Block,
+        some_blk: &denim_syntax::ast::Block,
     ) -> String {
         let before = self.source.get(..sw_span.start).unwrap_or("");
         let line_start = before.rfind('\n').map_or(0, |p| p + 1);

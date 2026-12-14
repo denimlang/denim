@@ -1,0 +1,13 @@
+// trap: 72_trap_slice_start_gt_end.den:5
+// trap-contains: out of range for length
+fn take_slice(xs: []int, lo: int, hi: int) -> int {
+    print("")
+    sub := xs[lo..hi]
+    return sub.len
+}
+
+fn main() {
+    arr := [10, 20, 30]
+    res := take_slice(arr, 2, 1)
+    print("{res}")
+}

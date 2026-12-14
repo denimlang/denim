@@ -1,0 +1,6 @@
+// expect: hello, Denim
+// expect: second line
+fn main() {
+    print("hello, Denim")
+    print("second line")
+}

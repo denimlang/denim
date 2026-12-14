@@ -1,7 +1,7 @@
 //! Closure lowering (`(...) => ...` and `own (...) => ...`).
 
-use proto_sema::hir::{HirClosure, HirFn};
-use proto_sema::{FnId, ParamMode, Span};
+use denim_sema::hir::{HirClosure, HirFn};
+use denim_sema::{FnId, ParamMode, Span};
 
 use crate::ir::{
     LoanKind, MirCaptureInit, MirClosureCapture, MirFn, MirFnParamType, MirLocalId, MirStmt,
@@ -70,7 +70,7 @@ impl FnBuilder<'_, '_> {
             has_declared_return_rule: false,
             return_elem_rule: None,
             is_std: false,
-            int_width: proto_sema::IntWidth::Portable32Or64,
+            int_width: denim_sema::IntWidth::Portable32Or64,
             is_test: false,
             locals: Vec::new(),
             blocks: Vec::new(),
@@ -204,7 +204,7 @@ impl FnBuilder<'_, '_> {
             if by_ptr && cap.mutable {
                 cbuilder.mut_exit_roots.insert(mir_cap_id);
             }
-            if let proto_sema::Type::Struct(sid) = cap.ty {
+            if let denim_sema::Type::Struct(sid) = cap.ty {
                 let cap_place = if by_ptr {
                     Place::deref(mir_cap_id, cap_ty.clone())
                 } else {

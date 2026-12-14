@@ -13,7 +13,7 @@ mod fourier_motzkin;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use proto_certify::linear::{
+use denim_certify::linear::{
     Affine, BaseVar, Fact, FactBank, FactProof, FactRef, Ineq, LinExpr, NeProof, Recipe, Step, Var,
 };
 
@@ -130,7 +130,7 @@ impl<'a> RecipeFinder<'a> {
         let combo = self.find_combination(goal, true, true)?;
         let recipe = self.materialize_recipe(&combo);
         debug_assert!(
-            proto_certify::linear::check_recipe(self.bank, &recipe, goal),
+            denim_certify::linear::check_recipe(self.bank, &recipe, goal),
             "RecipeFinder produced invalid recipe!\n  goal: {goal:?}\n  combo: {combo:?}\n  recipe: {recipe:?}\n  facts: {:#?}",
             self.bank.facts
         );
@@ -154,7 +154,7 @@ impl<'a> RecipeFinder<'a> {
         }
         let recipe = self.materialize_recipe(&combo);
         let relaxed_goal = Ineq::new(goal.lhs.clone(), bound);
-        debug_assert!(proto_certify::linear::check_recipe(
+        debug_assert!(denim_certify::linear::check_recipe(
             self.bank,
             &recipe,
             &relaxed_goal
@@ -1049,7 +1049,7 @@ fn single_ineq_meets(derived: &Ineq, goal: &Ineq) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use proto_certify::linear::{
+    use denim_certify::linear::{
         BaseVar, FactBank, Ineq, LinExpr, PlacePath, Step, Var, check_dead, check_recipe,
     };
 

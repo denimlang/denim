@@ -1,7 +1,7 @@
 //! Function-summary prover tests: return ranges, mut params, recursion, and closures.
 
-use proto_mir::{CheckKind, lower};
-use proto_sema::check;
+use denim_mir::{CheckKind, lower};
+use denim_sema::check;
 
 use super::{checks_in_fn, prove_src};
 use crate::{FnSummary, ParamWriteEffect, prove_module_with_summaries};
@@ -51,7 +51,7 @@ fn use_helpers(xs: []int, x: int) -> u8 {
     return out
 }
 ";
-    let (_, summary) = prove_src("chk13_ret.pk", src);
+    let (_, summary) = prove_src("chk13_ret.den", src);
     assert_eq!(
         summary.runtime_checks, 0,
         "expected all checks proved via return interval & param-len relation: {:#?}",
@@ -113,7 +113,7 @@ fn use_switch(mut p: Parser, mut tokens: []Token) -> int {
     }
 }
 ";
-    let (_, summary) = prove_src("chk13_alloc_token.pk", src);
+    let (_, summary) = prove_src("chk13_alloc_token.den", src);
     assert_eq!(
         summary.runtime_checks, 0,
         "expected alloc_token / parse_one / ? / or / switch checks all proved: {:#?}",
@@ -141,7 +141,7 @@ fn caller(xs: []int, flag: bool) -> int {
     return xs[idx]
 }
 ";
-    let (_, summary) = prove_src("chk13_partial_oob.pk", src);
+    let (_, summary) = prove_src("chk13_partial_oob.den", src);
     let c = checks_in_fn(&summary, "caller");
     assert!(
         c.iter().any(|e| e.kind == CheckKind::Bounds && !e.proved),
@@ -217,7 +217,7 @@ fn unsafe_aliased_mut_args(xs: []int) -> int {
     return 0
 }
 ";
-    let (mir, summary) = prove_src("chk13_mut.pk", src);
+    let (mir, summary) = prove_src("chk13_mut.den", src);
     assert!(
         checks_in_fn(&summary, "safe_cursor")
             .iter()
@@ -297,7 +297,7 @@ fn use_bool_and_enum(xs: []int, i: int, lo: int, hi: int) -> int {
     }
 }
 ";
-    let (_, summary) = prove_src("chk13_bool_enum.pk", src);
+    let (_, summary) = prove_src("chk13_bool_enum.den", src);
     assert_eq!(
         summary.runtime_checks, 0,
         "expected bool predicate & enum payload checks all proved: {:#?}",
@@ -363,7 +363,7 @@ fn check_mutual_rec(n: int) -> int {
     return 0
 }
 ";
-    let (_, summary) = prove_src("chk13_rec.pk", src);
+    let (_, summary) = prove_src("chk13_rec.den", src);
 
     // `rec_nonneg` proves `r >= 0` inductively; with `r < 3`, `arr[r]` IS proved!
     assert!(
@@ -406,7 +406,7 @@ fn main() {
 ";
     let checked = check(src);
     assert!(checked.errors.is_empty());
-    let mut mir = lower("chk13_needs.pk", src, &checked.module);
+    let mut mir = lower("chk13_needs.den", src, &checked.module);
     let (summary, fn_summaries) = prove_module_with_summaries(&mut mir);
 
     // `at_unchecked` infers `i >= 0` and `i < xs.len`, so its body check is proved via
@@ -460,7 +460,7 @@ fn caller(xs: []int) -> int {
     return 0
 }
 ";
-    let (_, summary) = prove_src("chk13_overlap_dest.pk", src);
+    let (_, summary) = prove_src("chk13_overlap_dest.den", src);
     // `x` becomes `1` (NOT contradictory `100 && 1` = Bottom!), so `xs[0]` on unknown `xs` MUST stay unproved!
     let c = checks_in_fn(&summary, "caller");
     assert_eq!(c.len(), 1);
@@ -515,13 +515,13 @@ fn own_mut_keeps_caller_vars() -> int {
     return a[x]
 }
 ";
-    let (_, summary) = prove_src("exp14_narrow_havoc.pk", src);
+    let (_, summary) = prove_src("exp14_narrow_havoc.den", src);
 
     // Gap 5 (closure captures, M5d): `() => x + y` takes `AddrOf` of `mut` locals `x` and `y`,
     // which linear certify forgets until it tracks read-only closure captures in M5d.
     let plain_bounds: Vec<bool> = checks_in_fn(&summary, "plain_keeps_all")
         .into_iter()
-        .filter(|c| c.kind == proto_mir::CheckKind::Bounds)
+        .filter(|c| c.kind == denim_mir::CheckKind::Bounds)
         .map(|c| c.proved)
         .collect();
     assert_eq!(
@@ -532,7 +532,7 @@ fn own_mut_keeps_caller_vars() -> int {
 
     let mut_bounds: Vec<bool> = checks_in_fn(&summary, "mut_forgets_only_captured")
         .into_iter()
-        .filter(|c| c.kind == proto_mir::CheckKind::Bounds)
+        .filter(|c| c.kind == denim_mir::CheckKind::Bounds)
         .map(|c| c.proved)
         .collect();
     assert_eq!(
@@ -543,7 +543,7 @@ fn own_mut_keeps_caller_vars() -> int {
 
     let own_bounds: Vec<bool> = checks_in_fn(&summary, "own_mut_keeps_caller_vars")
         .into_iter()
-        .filter(|c| c.kind == proto_mir::CheckKind::Bounds)
+        .filter(|c| c.kind == denim_mir::CheckKind::Bounds)
         .map(|c| c.proved)
         .collect();
     assert_eq!(
@@ -581,9 +581,9 @@ fn caller(x: int, fail: bool, xs: [4]int) -> Result[int, E] {
     }
 }
 ";
-    // `prove_src` runs `prove_module_with_cert` + `proto_certify::certify_module`
+    // `prove_src` runs `prove_module_with_cert` + `denim_certify::certify_module`
     // and asserts 0 certificate rejections.
-    let (_, summary) = prove_src("cnt03_runtime_summary.pk", src);
+    let (_, summary) = prove_src("cnt03_runtime_summary.den", src);
 
     let ok_checks = checks_in_fn(&summary, "read_u16_bounded");
     assert!(
@@ -659,7 +659,7 @@ fn caller(mut r: BitReader) -> Result[int, E] {
     return Ok(sum + x)
 }
 ";
-    let (_, summary) = prove_src("const_args_narrow.pk", src);
+    let (_, summary) = prove_src("const_args_narrow.den", src);
     let caller_checks = checks_in_fn(&summary, "caller");
     assert!(
         caller_checks.iter().all(|c| c.proved),
@@ -670,9 +670,9 @@ fn caller(mut r: BitReader) -> Result[int, E] {
 #[test]
 fn puff_caller_slice_bounds_certified() {
     let puff_src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/ports/puff/puff.pk"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/ports/puff/puff.den"),
     )
-    .expect("read puff.pk");
+    .expect("read puff.den");
     let src = format!(
         "{puff_src}\n\
 fn run_case(input: []u8, cap: int in 1..=256) {{\n\
@@ -690,11 +690,11 @@ fn run_case(input: []u8, cap: int in 1..=256) {{\n\
     }}\n\
 }}\n"
     );
-    let checked = proto_sema::check(&src);
+    let checked = denim_sema::check(&src);
     assert!(checked.errors.is_empty());
-    let mut mir = proto_mir::lower("puff_caller.pk", &src, &checked.module);
+    let mut mir = denim_mir::lower("puff_caller.den", &src, &checked.module);
     let (mut summary, cert) = crate::prove_module_with_cert(&mut mir);
-    let report = proto_certify::certify_module(&mut mir, &cert);
+    let report = denim_certify::certify_module(&mut mir, &cert);
     summary.sync_certified(&mir);
     assert!(
         report.rejections.is_empty(),

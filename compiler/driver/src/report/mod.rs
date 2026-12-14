@@ -1,6 +1,6 @@
-//! Unproved check report formatting (`proto report`, `--short`, and `unproved = "error"`).
+//! Unproved check report formatting (`denim report`, `--short`, and `unproved = "error"`).
 //!
-//! `proto-prove` returns raw numeric evidence (`CheckReportEntry` + `UnprovedEvidence`);
+//! `denim-prove` returns raw numeric evidence (`CheckReportEntry` + `UnprovedEvidence`);
 //! all human-readable sentences, known/missing lines, and fix suggestions live here.
 
 mod arena_fix;
@@ -12,9 +12,9 @@ use self::ghosts::{format_kept_ghosts, kept_ghost_lines};
 
 use std::collections::BTreeMap;
 
-use proto_mir::{MirLocalId, MirModule};
-use proto_prove::{CheckReportEntry, ProofCounts, ProofSummary};
-use proto_syntax::SyntaxError;
+use denim_mir::{MirLocalId, MirModule};
+use denim_prove::{CheckReportEntry, ProofCounts, ProofSummary};
+use denim_syntax::SyntaxError;
 
 pub(crate) use self::render_check::collect_hover_known_facts;
 use self::render_check::{ReportCtx, build_unproved_report, collect_temp_len_names, describe_fact};
@@ -123,7 +123,7 @@ pub(crate) fn filter_missing_fact(
 ) -> Option<String> {
     let missing = missing?;
     let src_line = source_line_at(source, entry.span.start);
-    let restates_assert = matches!(entry.fact, proto_mir::CheckFact::Assert { .. })
+    let restates_assert = matches!(entry.fact, denim_mir::CheckFact::Assert { .. })
         && src_line.contains("assert(")
         && src_line.contains(missing);
     if restates_assert {
@@ -171,14 +171,14 @@ pub(crate) fn collect_unproved_error_diags(
     let mut entries: Vec<&CheckReportEntry> = summary
         .reachable_entries(mir)
         .into_iter()
-        .filter(|e| !e.proved && e.kind != proto_mir::CheckKind::TestAssert)
+        .filter(|e| !e.proved && e.kind != denim_mir::CheckKind::TestAssert)
         .collect();
     entries.sort_by_key(|e| (e.span.start, e.span.end));
     let mut diags: Vec<SyntaxError> = Vec::new();
     let mut loop_term_idx: BTreeMap<(usize, usize, usize), usize> = BTreeMap::new();
     for entry in entries {
-        if let proto_mir::CheckFact::Assert {
-            origin: proto_mir::AssertOrigin::LoopTermination { arm_span },
+        if let denim_mir::CheckFact::Assert {
+            origin: denim_mir::AssertOrigin::LoopTermination { arm_span },
             ..
         } = &entry.fact
         {
@@ -194,7 +194,7 @@ pub(crate) fn collect_unproved_error_diags(
                 continue;
             }
             let mut diag = entry_to_check_diagnostic(source, mir, entry);
-            diag.kind = proto_syntax::DiagnosticKind::Error;
+            diag.kind = denim_syntax::DiagnosticKind::Error;
             diag.message = format!("{} (`[checks] unproved = \"error\"`)", diag.message);
             if let Some(sp) = *arm_span {
                 diag.secondary
@@ -205,7 +205,7 @@ pub(crate) fn collect_unproved_error_diags(
             continue;
         }
         let mut diag = entry_to_check_diagnostic(source, mir, entry);
-        diag.kind = proto_syntax::DiagnosticKind::Error;
+        diag.kind = denim_syntax::DiagnosticKind::Error;
         diag.message = format!("{} (`[checks] unproved = \"error\"`)", diag.message);
         diags.push(diag);
     }
@@ -249,10 +249,10 @@ pub(crate) fn collect_contract_error_diags(
 
 fn build_always_fails_diag(mir: &MirModule, entry: &CheckReportEntry) -> SyntaxError {
     let message = match entry.kind {
-        proto_mir::CheckKind::Bounds => "index is out of bounds every time it runs",
-        proto_mir::CheckKind::DivZero => "divisor is zero every time it runs",
-        proto_mir::CheckKind::Overflow => "arithmetic overflows every time it runs",
-        proto_mir::CheckKind::ConvRange => "conversion is out of range every time it runs",
+        denim_mir::CheckKind::Bounds => "index is out of bounds every time it runs",
+        denim_mir::CheckKind::DivZero => "divisor is zero every time it runs",
+        denim_mir::CheckKind::Overflow => "arithmetic overflows every time it runs",
+        denim_mir::CheckKind::ConvRange => "conversion is out of range every time it runs",
         _ => "assertion or rule fails every time it runs",
     };
     let fmt = format_entry(mir, entry);
@@ -264,14 +264,14 @@ fn build_always_fails_diag(mir: &MirModule, entry: &CheckReportEntry) -> SyntaxE
 }
 
 fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> SyntaxError {
-    let proto_mir::CheckFact::Assert {
+    let denim_mir::CheckFact::Assert {
         origin, message, ..
     } = &entry.fact
     else {
         return SyntaxError::new("contract rule is always violated", entry.span);
     };
     match origin {
-        proto_mir::AssertOrigin::CalleePromise { promise_span } => {
+        denim_mir::AssertOrigin::CalleePromise { promise_span } => {
             let headline = match extract_contract_rule_text(message) {
                 Some(rule_text) => format!(
                     "`{}` breaks its promised return/exit rule: `{rule_text}`",
@@ -285,7 +285,7 @@ fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> Syn
             }
             d
         }
-        proto_mir::AssertOrigin::CallerReq {
+        denim_mir::AssertOrigin::CallerReq {
             callee,
             req_span,
             inferred,
@@ -310,7 +310,7 @@ fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> Syn
             };
             SyntaxError::new(headline, entry.span).with_secondary(*req_span, sec_label)
         }
-        proto_mir::AssertOrigin::StructInvariant {
+        denim_mir::AssertOrigin::StructInvariant {
             struct_id,
             rule_span,
         } => {
@@ -321,7 +321,7 @@ fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> Syn
             SyntaxError::new(format!("value violates rule on `{sname}`"), entry.span)
                 .with_secondary(*rule_span, "rule declared here")
         }
-        proto_mir::AssertOrigin::EnumFieldRule { enum_id, rule_span } => {
+        denim_mir::AssertOrigin::EnumFieldRule { enum_id, rule_span } => {
             let ename = mir
                 .enums
                 .get(enum_id.0)
@@ -329,7 +329,7 @@ fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> Syn
             SyntaxError::new(format!("value violates rule on `{ename}`"), entry.span)
                 .with_secondary(*rule_span, "rule declared here")
         }
-        proto_mir::AssertOrigin::ElemRule { rule_span } => {
+        denim_mir::AssertOrigin::ElemRule { rule_span } => {
             SyntaxError::new("element violates type rule", entry.span)
                 .with_secondary(*rule_span, "rule declared here")
         }
@@ -337,8 +337,8 @@ fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> Syn
     }
 }
 
-fn extract_contract_rule_text(message: &[proto_mir::MirPrintPart]) -> Option<&str> {
-    let proto_mir::MirPrintPart::Literal(lit) = message.first()? else {
+fn extract_contract_rule_text(message: &[denim_mir::MirPrintPart]) -> Option<&str> {
+    let denim_mir::MirPrintPart::Literal(lit) = message.first()? else {
         return None;
     };
     for prefix in ["requirement failed: ", "rule failed: ", "promise failed: "] {
@@ -377,7 +377,7 @@ pub(crate) fn format_counts(counts: ProofCounts) -> String {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn format_short_report(
     display_name: &str,
-    source_map: &proto_syntax::SourceMap,
+    source_map: &denim_syntax::SourceMap,
     multi_file: bool,
     mir: &MirModule,
     counts: ProofCounts,
@@ -463,7 +463,7 @@ pub(crate) fn format_short_report(
         };
         let _ = writeln!(
             out,
-            "\ndetails: proto report {detail_target}:{first_line}:{first_col}"
+            "\ndetails: denim report {detail_target}:{first_line}:{first_col}"
         );
     }
     if !hints.is_empty() {
@@ -474,7 +474,7 @@ pub(crate) fn format_short_report(
 
 fn write_short_hints(
     out: &mut String,
-    source_map: &proto_syntax::SourceMap,
+    source_map: &denim_syntax::SourceMap,
     multi_file: bool,
     hints: &[SyntaxError],
 ) {

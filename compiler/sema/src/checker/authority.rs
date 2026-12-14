@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use proto_syntax::Span;
-use proto_syntax::ast::Visibility;
+use denim_syntax::Span;
+use denim_syntax::ast::Visibility;
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExprKind, HirFn, HirMethod};

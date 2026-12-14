@@ -6,12 +6,12 @@
 
 use std::collections::BTreeMap;
 
-use proto_mir::{
+use denim_mir::{
     AssertOrigin, BasicBlock, BinaryOp, BlockId, CheckFact, CheckKind, LenContainer, MirFn,
     MirLocal, MirLocalId, MirModule, MirPrintPart, MirStmt, MirType, Operand, ParamMode, Place,
     PlaceBase, Projection, Rvalue, Terminator,
 };
-use proto_sema::{FnId, IntKind, Span};
+use denim_sema::{FnId, IntKind, Span};
 
 use crate::domain::SymLeaf;
 use crate::summary::{InferredNeed, ParamNeed, SumSym};
@@ -893,7 +893,7 @@ fn build_caller_req_message_and_origin(
     callee_id: FnId,
     callee_name: &str,
     callee_span: Span,
-    callee_rule_struct: Option<proto_sema::StructId>,
+    callee_rule_struct: Option<denim_sema::StructId>,
     callee_rule_elem_ty: Option<&MirType>,
     args: &[Operand],
     text: &str,
@@ -967,7 +967,7 @@ fn insert_caller_reqs_in_fn(
     callee_id: FnId,
     callee_name: &str,
     callee_span: Span,
-    callee_rule_struct: Option<proto_sema::StructId>,
+    callee_rule_struct: Option<denim_sema::StructId>,
     callee_rule_elem_ty: Option<&MirType>,
     needs: &[InferredNeed],
 ) {

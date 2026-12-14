@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use proto_sema::hir::{ConstValue, HirConst, HirDistinct, HirExpr, HirExprKind, HirRule};
-use proto_sema::{BinaryOp, FloatKind, IntKind, Type, UnaryOp};
+use denim_sema::hir::{ConstValue, HirConst, HirDistinct, HirExpr, HirExprKind, HirRule};
+use denim_sema::{BinaryOp, FloatKind, IntKind, Type, UnaryOp};
 
 use crate::ir::{MirConst, MirConstInit, MirType};
 

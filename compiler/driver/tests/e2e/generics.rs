@@ -1,11 +1,11 @@
 //! End-to-end tests for M8 generics, concepts, inference, distinct, and format.
 
-use crate::common::{build_emit_and_run_san, proto_cmd, temp_dir};
+use crate::common::{build_emit_and_run_san, denim_cmd, temp_dir};
 use std::fs;
 use std::path::Path;
 
 fn run_san(dir: &Path, name: &str, src: &str) -> (String, String) {
-    let path = dir.join(format!("{name}.pk"));
+    let path = dir.join(format!("{name}.den"));
     fs::write(&path, src).expect("write run src");
     let (c_src, san_out, _) = build_emit_and_run_san(&path, dir, name);
     assert!(
@@ -18,12 +18,12 @@ fn run_san(dir: &Path, name: &str, src: &str) -> (String, String) {
 }
 
 fn assert_check_fails(dir: &Path, name: &str, src: &str, needle: &str, require_fix: bool) {
-    let path = dir.join(format!("{name}.pk"));
+    let path = dir.join(format!("{name}.den"));
     fs::write(&path, src).expect("write reject src");
-    let out = proto_cmd()
+    let out = denim_cmd()
         .args(["check", path.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success(),
@@ -337,7 +337,7 @@ fn pair[T](own x: T) -> [2]T {
     );
 
     // 5. Endless instantiation stops at fixed depth with one error at the starting call.
-    let endless_path = dir.join("endless_inst.pk");
+    let endless_path = dir.join("endless_inst.den");
     fs::write(
         &endless_path,
         r#"
@@ -351,10 +351,10 @@ fn main() {
 "#,
     )
     .expect("write endless");
-    let endless_out = proto_cmd()
+    let endless_out = denim_cmd()
         .args(["check", endless_path.to_str().unwrap()])
         .output()
-        .expect("proto check endless");
+        .expect("denim check endless");
     assert!(!endless_out.status.success());
     let endless_err = String::from_utf8_lossy(&endless_out.stderr);
     assert!(
@@ -363,13 +363,13 @@ fn main() {
     );
 
     // 6. `--complete` and `--hover` show substituted signatures on `Stack[int]`.
-    let ide_path = dir.join("stack_ide.pk");
+    let ide_path = dir.join("stack_ide.den");
     fs::write(
         &ide_path,
         "struct Stack[T] {\n    items: [..]T,\n}\n\nimpl Stack[T] {\n    fn push(mut self, own x: T) {\n        self.items.push(own x)\n    }\n}\n\nfn main() {\n    mut s := Stack[int]{ items: [..]int{} }\n    s.push(5)\n}\n",
     )
     .expect("write ide");
-    let hover_out = proto_cmd()
+    let hover_out = denim_cmd()
         .args([
             "check",
             "--json",
@@ -378,7 +378,7 @@ fn main() {
             ide_path.to_str().unwrap(),
         ])
         .output()
-        .expect("proto hover");
+        .expect("denim hover");
     let hover_stdout = String::from_utf8_lossy(&hover_out.stdout);
     assert!(
         hover_stdout.contains("push(mut self, own x: int)"),
@@ -386,9 +386,9 @@ fn main() {
     );
 
     let comp_src = "struct Stack[T] {\n    items: [..]T,\n}\n\nimpl Stack[T] {\n    fn push(mut self, own x: T) {\n        self.items.push(own x)\n    }\n}\n\nfn main() {\n    mut s := Stack[int]{ items: [..]int{} }\n    s.\n}\n";
-    let comp_path = dir.join("stack_comp.pk");
+    let comp_path = dir.join("stack_comp.den");
     fs::write(&comp_path, comp_src).expect("write comp");
-    let comp_out = proto_cmd()
+    let comp_out = denim_cmd()
         .args([
             "check",
             "--json",
@@ -397,7 +397,7 @@ fn main() {
             comp_path.to_str().unwrap(),
         ])
         .output()
-        .expect("proto complete");
+        .expect("denim complete");
     let comp_stdout = String::from_utf8_lossy(&comp_out.stdout);
     assert!(
         comp_stdout.contains("push(mut self, own x: int)"),
@@ -468,11 +468,11 @@ fn main() {
     assert_eq!(out.trim(), "15 true true true true 51 51 51");
 
     // 2. Verify `safe_inc[T: Int]` is proved & certified across all trapping integer types (0 unproved).
-    let ok_path = dir.join("concepts_ok.pk");
-    let rep_ok = proto_cmd()
+    let ok_path = dir.join("concepts_ok.den");
+    let rep_ok = denim_cmd()
         .args(["report", ok_path.to_str().unwrap()])
         .output()
-        .expect("proto report concepts_ok");
+        .expect("denim report concepts_ok");
     let rep_ok_str = format!(
         "{}{}",
         String::from_utf8_lossy(&rep_ok.stdout),
@@ -483,8 +483,8 @@ fn main() {
         "expected `safe_inc` checks to be completely proved & certified, got:\n{rep_ok_str}"
     );
 
-    // 3. `[T: Int]` check failing for `i8` names `when T is i8` in `proto report`.
-    let int_fail_path = dir.join("int_fail_i8.pk");
+    // 3. `[T: Int]` check failing for `i8` names `when T is i8` in `denim report`.
+    let int_fail_path = dir.join("int_fail_i8.den");
     fs::write(
         &int_fail_path,
         r#"
@@ -503,10 +503,10 @@ fn main() {
 "#,
     )
     .expect("write int_fail_i8");
-    let rep_fail = proto_cmd()
+    let rep_fail = denim_cmd()
         .args(["report", int_fail_path.to_str().unwrap()])
         .output()
-        .expect("proto report int_fail_i8");
+        .expect("denim report int_fail_i8");
     let rep_fail_str = format!(
         "{}{}",
         String::from_utf8_lossy(&rep_fail.stdout),
@@ -514,7 +514,7 @@ fn main() {
     );
     assert!(
         rep_fail_str.contains("when T is i8"),
-        "expected `when T is i8` in proto report, got:\n{rep_fail_str}"
+        "expected `when T is i8` in denim report, got:\n{rep_fail_str}"
     );
 
     // 4. Reject cases: missing method, wrong receiver mode, concept as value type, f64 not Key/Ordered, w64 not Int.
@@ -698,7 +698,7 @@ fn bad[T](mut x: T, f: fn(mut T)) {
         false,
     );
 
-    // 4. Concept method entry requirement runs at entry, listed in `proto report` at call site,
+    // 4. Concept method entry requirement runs at entry, listed in `denim report` at call site,
     //    and rejected under `[checks] unproved = "error"` at the call site.
     let req_dir = dir.join("concept_req_pkg");
     fs::create_dir_all(req_dir.join("src")).expect("mkdir req_pkg");
@@ -707,7 +707,7 @@ fn bad[T](mut x: T, f: fn(mut T)) {
         "[package]\nname = \"req_pkg\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
     )
     .expect("write package.toml");
-    let req_main = req_dir.join("src/main.pk");
+    let req_main = req_dir.join("src/main.den");
     fs::write(
         &req_main,
         r#"
@@ -735,11 +735,11 @@ fn main() {
 }
 "#,
     )
-    .expect("write req main.pk");
-    let rep_out = proto_cmd()
+    .expect("write req main.den");
+    let rep_out = denim_cmd()
         .args(["report", req_dir.to_str().unwrap()])
         .output()
-        .expect("proto report concept req");
+        .expect("denim report concept req");
     let rep_text = format!(
         "{}{}",
         String::from_utf8_lossy(&rep_out.stdout),
@@ -747,19 +747,19 @@ fn main() {
     );
     assert!(
         rep_text.contains("req_pkg:22") && rep_text.contains("drive(mut p, 1)"),
-        "expected concept entry requirement reported at call line 22 in proto report:\n{rep_text}"
+        "expected concept entry requirement reported at call line 22 in denim report:\n{rep_text}"
     );
-    let chk_out = proto_cmd()
+    let chk_out = denim_cmd()
         .args(["check", req_dir.to_str().unwrap()])
         .output()
-        .expect("proto check unproved=error");
+        .expect("denim check unproved=error");
     assert!(
         !chk_out.status.success(),
         "expected unproved=error to reject concept entry requirement"
     );
     let chk_err = String::from_utf8_lossy(&chk_out.stderr);
     assert!(
-        chk_err.contains("main.pk:22") && chk_err.contains("drive(mut p, 1)"),
+        chk_err.contains("main.den:22") && chk_err.contains("drive(mut p, 1)"),
         "expected unproved=error at call site line 22, got:\n{chk_err}"
     );
 
@@ -788,12 +788,12 @@ fn main() {
     drive(mut p, -3)
 }
 "#;
-    let trap_path = dir.join("concept_req_trap.pk");
+    let trap_path = dir.join("concept_req_trap.den");
     fs::write(&trap_path, trap_src).expect("write trap src");
-    let trap_run = proto_cmd()
+    let trap_run = denim_cmd()
         .args(["run", trap_path.to_str().unwrap()])
         .output()
-        .expect("proto run trap");
+        .expect("denim run trap");
     assert!(
         !trap_run.status.success(),
         "expected concept entry requirement to trap on -3"
@@ -842,7 +842,7 @@ fn main() {
     )
     .expect("write oom package.toml");
     fs::write(
-        oom_dir.join("src/main.pk"),
+        oom_dir.join("src/main.den"),
         r#"
 fn dup[T](x: T) -> T {
     return x.clone()
@@ -855,11 +855,11 @@ fn main() {
 }
 "#,
     )
-    .expect("write oom main.pk");
-    let oom_out = proto_cmd()
+    .expect("write oom main.den");
+    let oom_out = denim_cmd()
         .args(["check", oom_dir.to_str().unwrap()])
         .output()
-        .expect("proto check oom");
+        .expect("denim check oom");
     assert!(!oom_out.status.success());
     let oom_err = String::from_utf8_lossy(&oom_out.stderr);
     assert!(
@@ -878,7 +878,7 @@ fn main() {
     )
     .expect("write dep package.toml");
     fs::write(
-        cap_dep.join("src/lib.pk"),
+        cap_dep.join("src/lib.den"),
         r#"
 use std.fs
 
@@ -904,7 +904,7 @@ pub fn go() -> bool {
 }
 "#,
     )
-    .expect("write dep lib.pk");
+    .expect("write dep lib.den");
     fs::write(
         cap_root.join("package.toml"),
         format!(
@@ -914,14 +914,14 @@ pub fn go() -> bool {
     )
     .expect("write root package.toml");
     fs::write(
-        cap_root.join("src/main.pk"),
+        cap_root.join("src/main.den"),
         "use cap_dep\n\nfn main() {\n    _ := cap_dep.go()\n}\n",
     )
-    .expect("write root main.pk");
-    let cap_out = proto_cmd()
+    .expect("write root main.den");
+    let cap_out = denim_cmd()
         .args(["check", cap_root.to_str().unwrap()])
         .output()
-        .expect("proto check cap");
+        .expect("denim check cap");
     assert!(
         !cap_out.status.success(),
         "expected capability error for unallowed fs in dep via generic"
@@ -1189,7 +1189,7 @@ fn bad() -> string {
     );
 
     // 6. Rules checked on binary operator and compound-assign results (trap at runtime).
-    let rule_trap_bin = dir.join("distinct_rule_bin.pk");
+    let rule_trap_bin = dir.join("distinct_rule_bin.den");
     fs::write(
         &rule_trap_bin,
         r#"
@@ -1203,7 +1203,7 @@ fn main() {
 "#,
     )
     .expect("write rule bin");
-    let bin_out = proto_cmd()
+    let bin_out = denim_cmd()
         .args(["run", rule_trap_bin.to_str().unwrap()])
         .output()
         .expect("run rule bin");
@@ -1212,7 +1212,7 @@ fn main() {
         "expected Pos(3) - Pos(5) to trap on rule `> 0`"
     );
 
-    let rule_trap_compound = dir.join("distinct_rule_compound.pk");
+    let rule_trap_compound = dir.join("distinct_rule_compound.den");
     fs::write(
         &rule_trap_compound,
         r#"
@@ -1227,7 +1227,7 @@ fn main() {
 "#,
     )
     .expect("write rule compound");
-    let comp_out = proto_cmd()
+    let comp_out = denim_cmd()
         .args(["run", rule_trap_compound.to_str().unwrap()])
         .output()
         .expect("run rule compound");
@@ -1373,7 +1373,7 @@ fn main() {
     )
     .expect("write oom toml");
     fs::write(
-        oom_dir.join("src/main.pk"),
+        oom_dir.join("src/main.den"),
         r#"
 use std.fmt
 
@@ -1397,10 +1397,10 @@ fn main() {
 "#,
     )
     .expect("write oom main");
-    let oom_out = proto_cmd()
+    let oom_out = denim_cmd()
         .args(["check", oom_dir.to_str().unwrap()])
         .output()
-        .expect("proto check fmt oom");
+        .expect("denim check fmt oom");
     assert!(!oom_out.status.success());
     let oom_err = String::from_utf8_lossy(&oom_out.stderr);
     assert!(
@@ -1577,12 +1577,12 @@ fn main() {
 }
 
 fn check_stderr(dir: &Path, name: &str, src: &str) -> String {
-    let path = dir.join(format!("{name}.pk"));
+    let path = dir.join(format!("{name}.den"));
     fs::write(&path, src).expect("write src");
-    let out = proto_cmd()
+    let out = denim_cmd()
         .args(["check", path.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
     assert!(!out.status.success(), "expected `{name}` to fail check");
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
@@ -1628,13 +1628,13 @@ fn main() {{
         ),
     );
     assert!(
-        err.contains("wrap_borrowing_closure.pk:9:")
+        err.contains("wrap_borrowing_closure.den:9:")
             && err.contains("Some(outer[0..1].clone())")
             && err.contains("1 error"),
         "expected one error at the call with the clone fix:\n{err}"
     );
     assert!(
-        !err.contains("wrap_borrowing_closure.pk:3:"),
+        !err.contains("wrap_borrowing_closure.den:3:"),
         "error reported inside the generic body:\n{err}"
     );
 
@@ -1657,7 +1657,7 @@ fn main() {
 "#,
     );
     assert!(
-        err.contains("named_fn_returning_view.pk:11:")
+        err.contains("named_fn_returning_view.den:11:")
             && err.contains("cannot borrow")
             && err.contains("1 error"),
         "expected one error at the call for a borrowing function:\n{err}"
@@ -1667,7 +1667,7 @@ fn main() {
 #[test]
 fn failed_concept_bound_is_reported_once() {
     let dir = temp_dir("m8_bound_reported_once");
-    let path = dir.join("biggest.pk");
+    let path = dir.join("biggest.den");
     fs::write(
         &path,
         r#"
@@ -1684,11 +1684,11 @@ fn main() {
 }
 "#,
     )
-    .expect("write biggest.pk");
-    let out = proto_cmd()
+    .expect("write biggest.den");
+    let out = denim_cmd()
         .args(["check", path.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "expected the bound to fail");
     assert_eq!(

@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
 
-use proto_mir::{
+use denim_mir::{
     CheckFact, MirConstInit, MirFn, MirModule, MirStmt, MirType, Operand, Place, PlaceBase, Rvalue,
     Terminator,
 };
-use proto_sema::{BinaryOp, IntKind, UnaryOp};
+use denim_sema::{BinaryOp, IntKind, UnaryOp};
 
 use super::facts::{Affine, FactBank, Ineq, NeFact, int_kind_bounds_ineqs};
 use super::goals::{operand_affine, operand_const_int};
@@ -141,7 +141,7 @@ pub fn step_stmt(
             if matches!(
                 rvalue.as_ref(),
                 Rvalue::StdIntrinsic {
-                    kind: proto_sema::StdIntrinsic::OsExit,
+                    kind: denim_sema::StdIntrinsic::OsExit,
                     ..
                 }
             ) {

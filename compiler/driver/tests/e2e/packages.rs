@@ -6,11 +6,11 @@ use std::process::Command;
 
 fn assert_check_rejects(app_dir: &std::path::Path, main_src: &str, expected: &str) {
     fs::create_dir_all(app_dir.join("src")).expect("mkdir src");
-    fs::write(app_dir.join("src/main.pk"), main_src).expect("write src/main.pk");
-    let out = crate::common::proto_cmd()
+    fs::write(app_dir.join("src/main.den"), main_src).expect("write src/main.den");
+    let out = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
     assert!(!out.status.success(), "expected failure for:\n{main_src}");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -33,7 +33,7 @@ fn compile_and_run_c_under_sanitizers(dir: &std::path::Path, c_src: &str) -> Str
             "-fno-strict-aliasing",
             "-fsanitize=undefined,address",
             "-fno-omit-frame-pointer",
-            "-DPROTO_CHECK_LEAKS",
+            "-DDENIM_CHECK_LEAKS",
             c_path.to_str().unwrap(),
             "-o",
             bin_path.to_str().unwrap(),
@@ -70,7 +70,7 @@ fn m4c_flat_folder_shares_private_items_across_files() {
 
     // Non-pub struct, const, global, fn, and impl split across `src/` subfolders.
     fs::write(
-        pkg_dir.join("src/sub/types.pk"),
+        pkg_dir.join("src/sub/types.den"),
         "\
 const BASE: int = 10
 
@@ -90,10 +90,10 @@ fn make_pair(x: int) -> Pair {
 }
 ",
     )
-    .expect("write src/sub/types.pk");
+    .expect("write src/sub/types.den");
 
     fs::write(
-        pkg_dir.join("src/main.pk"),
+        pkg_dir.join("src/main.den"),
         "\
 fn main() {
     p := make_pair(32)
@@ -101,17 +101,17 @@ fn main() {
 }
 ",
     )
-    .expect("write src/main.pk");
+    .expect("write src/main.den");
 
-    let run = crate::common::proto_cmd()
+    let run = crate::common::denim_cmd()
         .args(["run", pkg_dir.to_str().unwrap()])
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .output()
-        .expect("proto run folder");
+        .expect("denim run folder");
 
     assert!(
         run.status.success(),
-        "proto run failed:\n{}",
+        "denim run failed:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
@@ -131,29 +131,29 @@ fn m4c_flat_folder_ignores_subdirectories() {
     .expect("write package.toml");
 
     fs::write(
-        pkg_dir.join("testdata/hidden.pk"),
+        pkg_dir.join("testdata/hidden.den"),
         "fn hidden_fn() -> int { return 99 }\n",
     )
-    .expect("write testdata/hidden.pk");
+    .expect("write testdata/hidden.den");
     fs::write(
-        pkg_dir.join("examples/demo.pk"),
+        pkg_dir.join("examples/demo.den"),
         "fn demo_fn() -> int { return 1 }\n",
     )
-    .expect("write examples/demo.pk");
+    .expect("write examples/demo.den");
     fs::write(
-        pkg_dir.join("src/main.pk"),
+        pkg_dir.join("src/main.den"),
         "fn main() {\n    print(\"{hidden_fn()}\")\n}\n",
     )
-    .expect("write src/main.pk");
+    .expect("write src/main.den");
 
-    let check = crate::common::proto_cmd()
+    let check = crate::common::denim_cmd()
         .args(["check", pkg_dir.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
 
     assert!(
         !check.status.success(),
-        "testdata/*.pk must not be included"
+        "testdata/*.den must not be included"
     );
     let stderr = String::from_utf8_lossy(&check.stderr);
     assert!(
@@ -174,7 +174,7 @@ fn m4c_multi_file_error_reports_exact_file_and_line() {
     .expect("write package.toml");
 
     fs::write(
-        pkg_dir.join("src/a.pk"),
+        pkg_dir.join("src/a.den"),
         "\
 // line 1
 // line 2
@@ -184,10 +184,10 @@ fn ok_fn() -> int {
 }
 ",
     )
-    .expect("write src/a.pk");
+    .expect("write src/a.den");
 
     fs::write(
-        pkg_dir.join("src/b.pk"),
+        pkg_dir.join("src/b.den"),
         "\
 fn main() {
     x: int = \"bad\"
@@ -195,18 +195,18 @@ fn main() {
 }
 ",
     )
-    .expect("write src/b.pk");
+    .expect("write src/b.den");
 
-    let check = crate::common::proto_cmd()
+    let check = crate::common::denim_cmd()
         .args(["check", pkg_dir.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
 
     assert!(!check.status.success());
     let stderr = String::from_utf8_lossy(&check.stderr);
     assert!(
-        stderr.contains("src/b.pk:2:"),
-        "expected error localized to src/b.pk:2, got:\n{stderr}"
+        stderr.contains("src/b.den:2:"),
+        "expected error localized to src/b.den:2, got:\n{stderr}"
     );
 }
 
@@ -234,52 +234,52 @@ fn main() {
     print(\"{COUNTER.load()}\")
 }
 ";
-    let sm = proto_syntax::SourceMap::from_files(vec![
-        ("a.pk".to_string(), src_a.to_string()),
-        ("b.pk".to_string(), src_b.to_string()),
+    let sm = denim_syntax::SourceMap::from_files(vec![
+        ("a.den".to_string(), src_a.to_string()),
+        ("b.den".to_string(), src_b.to_string()),
     ]);
     let mut asts = Vec::new();
     for entry in sm.entries() {
-        let p = proto_syntax::parse_with_offset(sm.slice_entry(entry), entry.start);
+        let p = denim_syntax::parse_with_offset(sm.slice_entry(entry), entry.start);
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         asts.push(p.file);
     }
-    let checked = proto_sema::check_package_files(Some("my-pkg"), sm.combined(), &asts);
+    let checked = denim_sema::check_package_files(Some("my-pkg"), sm.combined(), &asts);
     assert!(checked.errors.is_empty(), "{:?}", checked.errors);
 
-    let mut mir = proto_mir::lower("my-pkg", sm.combined(), &checked.module);
-    proto_lower::insert_drops(&mut mir);
-    let check_errs = proto_check::check_module(sm.combined(), &mut mir);
+    let mut mir = denim_mir::lower("my-pkg", sm.combined(), &checked.module);
+    denim_lower::insert_drops(&mut mir);
+    let check_errs = denim_check::check_module(sm.combined(), &mut mir);
     assert!(check_errs.is_empty(), "{check_errs:?}");
-    let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
-    let report = proto_certify::certify_module(&mut mir, &cert);
+    let (_, cert) = denim_prove::prove_module_with_cert(&mut mir);
+    let report = denim_certify::certify_module(&mut mir, &cert);
     assert_eq!(report.rejected_checks, 0, "{:?}", report.rejections);
-    proto_lower::lower_module(
+    denim_lower::lower_module(
         &mut mir,
-        proto_lower::LowerOptions {
+        denim_lower::LowerOptions {
             is_test_build: false,
         },
     );
-    let c = proto_cgen::emit_c(&mir);
+    let c = denim_cgen::emit_c(&mir);
 
     assert!(
-        c.contains("proto_ty_my_pkg_Box"),
+        c.contains("denim_ty_my_pkg_Box"),
         "missing prefixed struct:\n{c}"
     );
     assert!(
-        c.contains("proto_fn_my_pkg_make"),
+        c.contains("denim_fn_my_pkg_make"),
         "missing prefixed fn:\n{c}"
     );
     assert!(
-        c.contains("proto_fn_my_pkg_3Box_3get"),
+        c.contains("denim_fn_my_pkg_3Box_3get"),
         "missing prefixed method:\n{c}"
     );
     assert!(
-        c.contains("proto_c_my_pkg_MAX"),
+        c.contains("denim_c_my_pkg_MAX"),
         "missing prefixed const:\n{c}"
     );
     assert!(
-        c.contains("proto_g_my_pkg_COUNTER"),
+        c.contains("denim_g_my_pkg_COUNTER"),
         "missing prefixed global:\n{c}"
     );
 }
@@ -290,18 +290,18 @@ fn m4c_single_file_without_manifest_still_works() {
         return;
     }
     let dir = temp_dir("single");
-    let file = dir.join("solo.pk");
-    fs::write(&file, "fn main() {\n    print(\"solo ok\")\n}\n").expect("write solo.pk");
+    let file = dir.join("solo.den");
+    fs::write(&file, "fn main() {\n    print(\"solo ok\")\n}\n").expect("write solo.den");
 
-    let run = crate::common::proto_cmd()
+    let run = crate::common::denim_cmd()
         .args(["run", file.to_str().unwrap()])
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .output()
-        .expect("proto run single");
+        .expect("denim run single");
 
     assert!(
         run.status.success(),
-        "proto run failed:\n{}",
+        "denim run failed:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "solo ok");
@@ -323,10 +323,10 @@ fn m4c_manifest_parsed_for_folder_and_file_in_folder() {
     )
     .expect("write helper manifest");
     fs::write(
-        helper_dir.join("src/lib.pk"),
+        helper_dir.join("src/lib.den"),
         "pub fn ping() -> int { return 1 }\n",
     )
-    .expect("write helper/src/lib.pk");
+    .expect("write helper/src/lib.den");
     fs::write(
         app_dir.join("package.toml"),
         "\
@@ -344,18 +344,18 @@ oom = \"stop\"
     )
     .expect("write package.toml");
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "fn main() {\n    print(\"ok\")\n}\n",
     )
-    .expect("write src/main.pk");
+    .expect("write src/main.den");
 
-    let check_dir = crate::common::proto_cmd()
+    let check_dir = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto check dir");
+        .expect("denim check dir");
     assert!(
         check_dir.status.success(),
-        "proto check dir failed:\n{}",
+        "denim check dir failed:\n{}",
         String::from_utf8_lossy(&check_dir.stderr)
     );
     assert!(
@@ -364,13 +364,13 @@ oom = \"stop\"
         String::from_utf8_lossy(&check_dir.stdout)
     );
 
-    let check_file = crate::common::proto_cmd()
-        .args(["check", app_dir.join("src/main.pk").to_str().unwrap()])
+    let check_file = crate::common::denim_cmd()
+        .args(["check", app_dir.join("src/main.den").to_str().unwrap()])
         .output()
-        .expect("proto check src/main.pk");
+        .expect("denim check src/main.den");
     assert!(
         check_file.status.success(),
-        "proto check src/main.pk failed:\n{}",
+        "denim check src/main.den failed:\n{}",
         String::from_utf8_lossy(&check_file.stderr)
     );
     assert!(String::from_utf8_lossy(&check_file.stdout).contains("checked demo_app:"));
@@ -381,7 +381,7 @@ fn m4c_manifest_rejects_unknown_keys_and_missing_dep_path() {
     let dir = temp_dir("manifest-bad");
     let app_dir = dir.join("app");
     fs::create_dir_all(app_dir.join("src")).expect("create app/src");
-    fs::write(app_dir.join("src/main.pk"), "fn main() {}\n").expect("write src/main.pk");
+    fs::write(app_dir.join("src/main.den"), "fn main() {}\n").expect("write src/main.den");
 
     // 1. Unknown key
     fs::write(
@@ -389,10 +389,10 @@ fn m4c_manifest_rejects_unknown_keys_and_missing_dep_path() {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nfoo = 123\n",
     )
     .expect("write bad key");
-    let out1 = crate::common::proto_cmd()
+    let out1 = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
     assert!(!out1.status.success());
     let err1 = String::from_utf8_lossy(&out1.stderr);
     assert!(err1.contains("unknown key `foo`"), "got:\n{err1}");
@@ -403,10 +403,10 @@ fn m4c_manifest_rejects_unknown_keys_and_missing_dep_path() {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nmissing = { path = \"../does_not_exist\" }\n",
     )
     .expect("write missing dep");
-    let out2 = crate::common::proto_cmd()
+    let out2 = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
     assert!(!out2.status.success());
     let err2 = String::from_utf8_lossy(&out2.stderr);
     assert!(err2.contains("does not exist"), "got:\n{err2}");
@@ -421,33 +421,33 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
     fs::create_dir_all(app_dir.join("src")).expect("mkdir app/src");
     fs::create_dir_all(mid_dir.join("src")).expect("mkdir mid/src");
     fs::create_dir_all(helper_dir.join("src")).expect("mkdir helper/src");
-    fs::write(app_dir.join("src/main.pk"), "fn main() {}\n").expect("write app main");
+    fs::write(app_dir.join("src/main.den"), "fn main() {}\n").expect("write app main");
     fs::write(
-        mid_dir.join("src/lib.pk"),
+        mid_dir.join("src/lib.den"),
         "pub fn f() -> int { return 1 }\n",
     )
     .expect("write mid");
     fs::write(
-        helper_dir.join("src/lib.pk"),
+        helper_dir.join("src/lib.den"),
         "pub fn g() -> int { return 1 }\n",
     )
     .expect("write helper");
 
-    // 1. Unknown key in dep entry: location first, no `proto check:` prefix, code `fix │`.
+    // 1. Unknown key in dep entry: location first, no `denim check:` prefix, code `fix │`.
     fs::write(
         app_dir.join("package.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../helper\", extra = 1 }\n",
     )
     .expect("write unknown key manifest");
-    let out1 = crate::common::proto_cmd()
+    let out1 = crate::common::denim_cmd()
         .args(["check", "."])
         .current_dir(&app_dir)
         .output()
-        .expect("proto check unknown key");
+        .expect("denim check unknown key");
     assert!(!out1.status.success());
     let e1 = String::from_utf8_lossy(&out1.stderr);
     assert!(e1.starts_with("\npackage.toml:5:"), "got:\n{e1}");
-    assert!(!e1.contains("proto check:"), "got:\n{e1}");
+    assert!(!e1.contains("denim check:"), "got:\n{e1}");
     assert!(
         e1.contains("5 │ helper = { path = \"../helper\", extra = 1 }"),
         "got:\n{e1}"
@@ -463,11 +463,11 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[checks]\nunproved = \"warn\"\n",
     )
     .expect("write bad value manifest");
-    let out2 = crate::common::proto_cmd()
+    let out2 = crate::common::denim_cmd()
         .args(["check", "."])
         .current_dir(&app_dir)
         .output()
-        .expect("proto check bad val");
+        .expect("denim check bad val");
     assert!(!out2.status.success());
     let e2 = String::from_utf8_lossy(&out2.stderr);
     assert!(e2.starts_with("\npackage.toml:5:"), "got:\n{e2}");
@@ -480,15 +480,15 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../missing\" }\n",
     )
     .expect("write missing path manifest");
-    let out3 = crate::common::proto_cmd()
+    let out3 = crate::common::denim_cmd()
         .args(["check", "."])
         .current_dir(&app_dir)
         .output()
-        .expect("proto check missing path");
+        .expect("denim check missing path");
     assert!(!out3.status.success());
     let e3 = String::from_utf8_lossy(&out3.stderr);
     assert!(e3.starts_with("\npackage.toml:5:"), "got:\n{e3}");
-    assert!(!e3.contains("proto check:"), "got:\n{e3}");
+    assert!(!e3.contains("denim check:"), "got:\n{e3}");
     assert!(
         e3.contains("5 │ helper = { path = \"../missing\" }"),
         "got:\n{e3}"
@@ -514,11 +514,11 @@ fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\nmid = { path = \"../mid\" }\n",
     )
     .expect("write app manifest");
-    let out4 = crate::common::proto_cmd()
+    let out4 = crate::common::denim_cmd()
         .args(["run", "."])
         .current_dir(&app_dir)
         .output()
-        .expect("proto run cannot grant");
+        .expect("denim run cannot grant");
     assert!(!out4.status.success());
     let e4 = String::from_utf8_lossy(&out4.stderr);
     assert!(
@@ -549,7 +549,7 @@ fn m4c_use_dep_qualified_calls_types_consts_and_struct_literals() {
     )
     .expect("write helper manifest");
     fs::write(
-        helper_dir.join("src/lib.pk"),
+        helper_dir.join("src/lib.den"),
         "\
 pub const OFFSET: int = 10
 
@@ -578,7 +578,7 @@ pub fn wrap(p: Point) -> Status {
 }
 ",
     )
-    .expect("write helper/lib.pk");
+    .expect("write helper/lib.den");
 
     fs::write(
         app_dir.join("package.toml"),
@@ -593,7 +593,7 @@ helper = { path = \"../helper\" }
     )
     .expect("write app manifest");
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "\
 use helper
 
@@ -612,17 +612,17 @@ fn main() {
 }
 ",
     )
-    .expect("write app/src/main.pk");
+    .expect("write app/src/main.den");
 
-    let run = crate::common::proto_cmd()
+    let run = crate::common::denim_cmd()
         .args(["run", app_dir.to_str().unwrap()])
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .output()
-        .expect("proto run app");
+        .expect("denim run app");
 
     assert!(
         run.status.success(),
-        "proto run failed:\n{}",
+        "denim run failed:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "15 30");
@@ -642,7 +642,7 @@ fn m4c_rejects_unqualified_private_unlisted_unused_and_cyclic_deps() {
     )
     .expect("write helper manifest");
     fs::write(
-        helper_dir.join("src/lib.pk"),
+        helper_dir.join("src/lib.den"),
         "\
 fn secret_fn() -> int { return 1 }
 pub fn public_fn() -> int { return secret_fn() }
@@ -657,54 +657,54 @@ pub fn public_fn() -> int { return secret_fn() }
 
     // 1. Private function rejected
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "use helper\nfn main() { _ := helper.secret_fn() }\n",
     )
     .expect("write private test");
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("is private"));
 
     // 2. Unqualified call rejected (always qualified)
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "use helper\nfn main() { _ := public_fn() }\n",
     )
     .expect("write unqualified test");
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
     assert!(!out.status.success());
 
-    // 3. Per-file use scoping: a.pk imports helper, b.pk does not
+    // 3. Per-file use scoping: a.den imports helper, b.den does not
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "use helper\nfn main() { print(\"{helper.public_fn()}\") }\n",
     )
-    .expect("write main.pk");
+    .expect("write main.den");
     fs::write(
-        app_dir.join("src/other.pk"),
+        app_dir.join("src/other.den"),
         "fn other() -> int { return helper.public_fn() }\n",
     )
-    .expect("write other.pk");
-    let out = crate::common::proto_cmd()
+    .expect("write other.den");
+    let out = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("add `use helper`"));
-    let _ = fs::remove_file(app_dir.join("src/other.pk"));
+    let _ = fs::remove_file(app_dir.join("src/other.den"));
 
     // 4. Unused `use helper` emits a non-blocking hint.
-    fs::write(app_dir.join("src/main.pk"), "use helper\nfn main() {}\n").expect("write unused");
-    let out = crate::common::proto_cmd()
+    fs::write(app_dir.join("src/main.den"), "use helper\nfn main() {}\n").expect("write unused");
+    let out = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
     assert!(
         out.status.success(),
         "unused import must be a hint, not an error:\n{}",
@@ -718,10 +718,10 @@ pub fn public_fn() -> int { return secret_fn() }
         "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n[deps]\napp = { path = \"../app\" }\n",
     )
     .expect("write cyclic helper");
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("dependency cycle"));
 }
@@ -743,7 +743,7 @@ fn m4c_field_visibility_rule_readonly_external_lit_and_impl() {
     )
     .expect("write helper manifest");
     fs::write(
-        helper_dir.join("src/lib.pk"),
+        helper_dir.join("src/lib.den"),
         "\
 pub struct Box {
     pub val: int
@@ -781,7 +781,7 @@ impl Bounded {
 
     // 1. Valid: read pub field, mutate non-rule pub field, read rule-named pub field, update via method
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "\
 use helper
 fn main() {
@@ -794,11 +794,11 @@ fn main() {
 ",
     )
     .expect("write valid main");
-    let run = crate::common::proto_cmd()
+    let run = crate::common::denim_cmd()
         .args(["run", app_dir.to_str().unwrap()])
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .output()
-        .expect("proto run");
+        .expect("denim run");
     assert!(
         run.status.success(),
         "valid field vis failed:\n{}",
@@ -851,7 +851,7 @@ fn m4c_authority_allow_enforcement_and_fix_line() {
     )
     .expect("write helper manifest");
     fs::write(
-        helper_dir.join("src/lib.pk"),
+        helper_dir.join("src/lib.den"),
         "use std.fs\npub fn load(path: string) -> Result[string, fs.Error] { return fs.read(path) }\n",
     )
     .expect("write helper");
@@ -861,7 +861,7 @@ fn m4c_authority_allow_enforcement_and_fix_line() {
     )
     .expect("write app manifest without allow");
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "\
 use std.sim
 use helper
@@ -878,10 +878,10 @@ fn main() {
     )
     .expect("write app main");
 
-    let denied = crate::common::proto_cmd()
+    let denied = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto check denied");
+        .expect("denim check denied");
     assert!(!denied.status.success());
     let err = String::from_utf8_lossy(&denied.stderr);
     assert!(
@@ -894,11 +894,11 @@ fn main() {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../helper\", allow = [\"fs\"] }\n",
     )
     .expect("write app manifest with allow");
-    let run = crate::common::proto_cmd()
+    let run = crate::common::denim_cmd()
         .args(["run", app_dir.to_str().unwrap()])
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .output()
-        .expect("proto run allowed");
+        .expect("denim run allowed");
     assert!(
         run.status.success(),
         "expected allowed run to succeed:\n{}",
@@ -924,7 +924,7 @@ fn m4c_authority_closure_delegation_needs_no_allow() {
     )
     .expect("write helper manifest");
     fs::write(
-        helper_dir.join("src/lib.pk"),
+        helper_dir.join("src/lib.den"),
         "pub fn run_cb(f: fn() -> string) -> string { return f() }\n",
     )
     .expect("write pure helper");
@@ -934,7 +934,7 @@ fn m4c_authority_closure_delegation_needs_no_allow() {
     )
     .expect("write pure app manifest");
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "\
 use std.fs
 use std.sim
@@ -951,11 +951,11 @@ fn main() {
 ",
     )
     .expect("write delegation main");
-    let run_del = crate::common::proto_cmd()
+    let run_del = crate::common::denim_cmd()
         .args(["run", app_dir.to_str().unwrap()])
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .output()
-        .expect("proto run delegation");
+        .expect("denim run delegation");
     assert!(
         run_del.status.success(),
         "closure delegation should succeed:\n{}",
@@ -980,7 +980,7 @@ fn m4c_authority_transitive_grant_rejected_unless_parent_holds_kind() {
     )
     .expect("write leaf manifest");
     fs::write(
-        leaf_dir.join("src/lib.pk"),
+        leaf_dir.join("src/lib.den"),
         "use std.os\npub fn env_x() -> Option[string] { return os.var(\"X\") }\n",
     )
     .expect("write leaf");
@@ -990,7 +990,7 @@ fn m4c_authority_transitive_grant_rejected_unless_parent_holds_kind() {
     )
     .expect("write mid manifest");
     fs::write(
-        mid_dir.join("src/lib.pk"),
+        mid_dir.join("src/lib.den"),
         "use leaf\npub fn get_x() -> Option[string] { return leaf.env_x() }\n",
     )
     .expect("write mid lib");
@@ -1000,16 +1000,16 @@ fn m4c_authority_transitive_grant_rejected_unless_parent_holds_kind() {
     )
     .expect("write app manifest");
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "use mid\nfn main() { _ := mid.get_x() }\n",
     )
     .expect("write app main");
 
     // Rejected: mid does not hold `vars` so it cannot pass `vars` to leaf
-    let denied = crate::common::proto_cmd()
+    let denied = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto check denied");
+        .expect("denim check denied");
     assert!(!denied.status.success());
     let err = String::from_utf8_lossy(&denied.stderr);
     assert!(
@@ -1023,10 +1023,10 @@ fn m4c_authority_transitive_grant_rejected_unless_parent_holds_kind() {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nmid = { path = \"../mid\", allow = [\"vars\"] }\n",
     )
     .expect("write allowed app manifest");
-    let ok = crate::common::proto_cmd()
+    let ok = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto check ok");
+        .expect("denim check ok");
     assert!(
         ok.status.success(),
         "expected transitive grant to succeed:\n{}",
@@ -1068,19 +1068,19 @@ fn main() {
         "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
     )
     .expect("helper toml");
-    fs::write(helper_dir.join("src/lib.pk"), helper_src).expect("helper lib");
+    fs::write(helper_dir.join("src/lib.den"), helper_src).expect("helper lib");
     fs::write(
         app_dir.join("package.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../helper\" }\n",
     )
     .expect("app toml");
-    fs::write(app_dir.join("src/main.pk"), main_src).expect("app main");
+    fs::write(app_dir.join("src/main.den"), main_src).expect("app main");
 
-    let run = crate::common::proto_cmd()
+    let run = crate::common::denim_cmd()
         .args(["run", app_dir.to_str().unwrap()])
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .output()
-        .expect("proto run exit test");
+        .expect("denim run exit test");
     assert!(
         run.status.success(),
         "{}",
@@ -1088,7 +1088,7 @@ fn main() {
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "7");
 
-    let lock = proto_pkg::parse_lockfile(
+    let lock = denim_pkg::parse_lockfile(
         &fs::read_to_string(app_dir.join("package.lock")).expect("read package.lock"),
     )
     .expect("parse package.lock");
@@ -1100,20 +1100,20 @@ fn main() {
     assert!(helper_lock.caps.is_empty());
     assert_eq!(helper_lock.pub_fn_allocs.get("make"), Some(&false));
 
-    let sm = proto_syntax::SourceMap::from_files(vec![
-        ("helper/lib.pk".to_string(), helper_src.to_string()),
-        ("app/main.pk".to_string(), main_src.to_string()),
+    let sm = denim_syntax::SourceMap::from_files(vec![
+        ("helper/lib.den".to_string(), helper_src.to_string()),
+        ("app/main.den".to_string(), main_src.to_string()),
     ]);
     let ast_helper =
-        proto_syntax::parse_with_offset(sm.slice_entry(&sm.entries()[0]), sm.entries()[0].start);
+        denim_syntax::parse_with_offset(sm.slice_entry(&sm.entries()[0]), sm.entries()[0].start);
     let ast_app =
-        proto_syntax::parse_with_offset(sm.slice_entry(&sm.entries()[1]), sm.entries()[1].start);
+        denim_syntax::parse_with_offset(sm.slice_entry(&sm.entries()[1]), sm.entries()[1].start);
     let pkgs = vec![
-        proto_sema::PackageInput {
+        denim_sema::PackageInput {
             name: Some("helper".to_string()),
             is_root: false,
-            int_width: proto_sema::IntWidth::Portable32Or64,
-            allowed: proto_sema::AllowedCaps::default(),
+            int_width: denim_sema::IntWidth::Portable32Or64,
+            allowed: denim_sema::AllowedCaps::default(),
             dep_alias: Some("helper".to_string()),
             dep_path: Some("../helper".to_string()),
             manifest_path: None,
@@ -1122,11 +1122,11 @@ fn main() {
             test_deps: std::collections::HashMap::new(),
             files: vec![ast_helper.file],
         },
-        proto_sema::PackageInput {
+        denim_sema::PackageInput {
             name: Some("app".to_string()),
             is_root: true,
-            int_width: proto_sema::IntWidth::Portable32Or64,
-            allowed: proto_sema::AllowedCaps::all(),
+            int_width: denim_sema::IntWidth::Portable32Or64,
+            allowed: denim_sema::AllowedCaps::all(),
             dep_alias: None,
             dep_path: None,
             manifest_path: None,
@@ -1138,21 +1138,21 @@ fn main() {
             files: vec![ast_app.file],
         },
     ];
-    let checked = proto_sema::check_workspace(sm.combined(), &pkgs);
+    let checked = denim_sema::check_workspace(sm.combined(), &pkgs);
     assert!(checked.errors.is_empty(), "{:?}", checked.errors);
-    let mut mir = proto_mir::lower("app", sm.combined(), &checked.module);
-    proto_lower::insert_drops(&mut mir);
-    assert!(proto_check::check_module(sm.combined(), &mut mir).is_empty());
-    let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
-    let report = proto_certify::certify_module(&mut mir, &cert);
+    let mut mir = denim_mir::lower("app", sm.combined(), &checked.module);
+    denim_lower::insert_drops(&mut mir);
+    assert!(denim_check::check_module(sm.combined(), &mut mir).is_empty());
+    let (_, cert) = denim_prove::prove_module_with_cert(&mut mir);
+    let report = denim_certify::certify_module(&mut mir, &cert);
     assert_eq!(report.rejected_checks, 0, "{:?}", report.rejections);
-    proto_lower::lower_module(
+    denim_lower::lower_module(
         &mut mir,
-        proto_lower::LowerOptions {
+        denim_lower::LowerOptions {
             is_test_build: false,
         },
     );
-    let c_src = proto_cgen::emit_c(&mir);
+    let c_src = denim_cgen::emit_c(&mir);
     let out = compile_and_run_c_under_sanitizers(&dir, &c_src);
     assert_eq!(out.trim(), "7");
 }
@@ -1198,8 +1198,10 @@ fn s2_s3_dep_proc_and_fs_list_require_manifest_allow() {
         "[package]\nname = \"lister\"\nversion = \"0.1.0\"\n",
     )
     .expect("write lister manifest");
-    fs::write(runner_dir.join("src/runner.pk"), S2_RUNNER_SRC).expect("write runner/src/runner.pk");
-    fs::write(lister_dir.join("src/lister.pk"), S3_LISTER_SRC).expect("write lister/src/lister.pk");
+    fs::write(runner_dir.join("src/runner.den"), S2_RUNNER_SRC)
+        .expect("write runner/src/runner.den");
+    fs::write(lister_dir.join("src/lister.den"), S3_LISTER_SRC)
+        .expect("write lister/src/lister.den");
 
     // 1. Without `allow = ["proc"]` or `allow = ["fs"]`, both dependencies are refused.
     fs::write(
@@ -1216,7 +1218,7 @@ lister = { path = \"../lister\" }
     )
     .expect("write package.toml without allow");
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "\
 use runner
 use lister
@@ -1227,12 +1229,12 @@ fn main() {
 }
 ",
     )
-    .expect("write main.pk");
+    .expect("write main.den");
 
-    let denied = crate::common::proto_cmd()
+    let denied = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto check denied");
+        .expect("denim check denied");
     assert!(
         !denied.status.success(),
         "expected dep without allow to fail"
@@ -1266,10 +1268,10 @@ lister = { path = \"../lister\", allow = [\"fs\"] }
     )
     .expect("write package.toml with allow");
 
-    let allowed = crate::common::proto_cmd()
+    let allowed = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto check allowed");
+        .expect("denim check allowed");
     assert!(
         allowed.status.success(),
         "expected check to pass with allow:\n{}",
@@ -1298,11 +1300,11 @@ fn assert_pkg_misplaced_rejected(
         fs::create_dir_all(parent).expect("mkdir parent");
     }
     fs::write(&target, content).expect("write misplaced file");
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .current_dir(pkg_dir)
         .args(["build"])
         .output()
-        .expect("proto build misplaced");
+        .expect("denim build misplaced");
     let _ = fs::remove_file(&target);
     assert!(
         !out.status.success(),
@@ -1318,10 +1320,10 @@ fn assert_pkg_misplaced_rejected(
 fn assert_all_misplaced_cases(pkg: &std::path::Path) {
     let cases = [
         (
-            "extra.pk",
+            "extra.den",
             "fn x() {}\n",
-            "`extra.pk` belongs in `src/`",
-            "src/extra.pk",
+            "`extra.den` belongs in `src/`",
+            "src/extra.den",
         ),
         (
             "stray.facts",
@@ -1340,10 +1342,10 @@ fn assert_all_misplaced_cases(pkg: &std::path::Path) {
             "facts/bad.facts",
         ),
         (
-            "facts/bad.pk",
+            "facts/bad.den",
             "",
-            "`facts/bad.pk` belongs in `src/`",
-            "src/bad.pk",
+            "`facts/bad.den` belongs in `src/`",
+            "src/bad.den",
         ),
         (
             "facts/bad.c",
@@ -1351,7 +1353,12 @@ fn assert_all_misplaced_cases(pkg: &std::path::Path) {
             "`facts/bad.c` belongs in `c/`",
             "c/bad.c",
         ),
-        ("c/bad.pk", "", "`c/bad.pk` belongs in `src/`", "src/bad.pk"),
+        (
+            "c/bad.den",
+            "",
+            "`c/bad.den` belongs in `src/`",
+            "src/bad.den",
+        ),
         (
             "c/bad.facts",
             "",
@@ -1364,7 +1371,7 @@ fn assert_all_misplaced_cases(pkg: &std::path::Path) {
             pkg,
             rel,
             body,
-            &format!("proto build: {headline_tail}"),
+            &format!("denim build: {headline_tail}"),
             &format!("  fix │ move it to {dest}"),
         );
     }
@@ -1373,7 +1380,7 @@ fn assert_all_misplaced_cases(pkg: &std::path::Path) {
             pkg,
             &format!("{folder}/package.toml"),
             "",
-            &format!("proto build: `{folder}/package.toml` cannot live inside `{folder}/`"),
+            &format!("denim build: `{folder}/package.toml` cannot live inside `{folder}/`"),
             "  fix │ move it to its own package folder",
         );
     }
@@ -1395,29 +1402,29 @@ fn pkg_fixed_folders_subfolders_skips_and_misplaced_files() {
     .expect("write package.toml");
     fs::write(pkg.join("README.md"), "# app\n").expect("write README");
     fs::write(
-        pkg.join("src/main.pk"),
+        pkg.join("src/main.den"),
         "fn main() { print(\"{val()}\") }\n",
     )
     .expect("main");
-    fs::write(pkg.join("src/a/val.pk"), "fn val() -> int { return 7 }\n").expect("val");
-    fs::write(pkg.join("src/.hidden/ignored.pk"), "fn main( {\n").expect("dotdir");
+    fs::write(pkg.join("src/a/val.den"), "fn val() -> int { return 7 }\n").expect("val");
+    fs::write(pkg.join("src/.hidden/ignored.den"), "fn main( {\n").expect("dotdir");
     fs::write(pkg.join("facts/sys.facts"), "// facts placeholder\n").expect("facts");
     fs::write(pkg.join("c/posix/sys.c"), "int x = 1;\n").expect("c file");
     fs::write(pkg.join("c/posix/sys.h"), "extern int x;\n").expect("h file");
-    fs::write(pkg.join("testdata/broken.pk"), "fn main( {\n").expect("testdata");
+    fs::write(pkg.join("testdata/broken.den"), "fn main( {\n").expect("testdata");
 
     #[cfg(unix)]
     {
         let linked = dir.join("linked_outside");
         fs::create_dir_all(&linked).expect("mkdir linked");
-        fs::write(linked.join("bad.pk"), "fn main( {\n").expect("write linked bad.pk");
+        fs::write(linked.join("bad.den"), "fn main( {\n").expect("write linked bad.den");
         std::os::unix::fs::symlink(&linked, pkg.join("src/symdir")).expect("symlink");
     }
 
-    let ok = crate::common::proto_cmd()
+    let ok = crate::common::denim_cmd()
         .args(["check", pkg.to_str().unwrap()])
         .output()
-        .expect("proto check valid layout");
+        .expect("denim check valid layout");
     assert!(
         ok.status.success(),
         "{}",
@@ -1428,11 +1435,11 @@ fn pkg_fixed_folders_subfolders_skips_and_misplaced_files() {
 
     // Nested folder inside facts/ is rejected with a `fix │` line.
     fs::create_dir_all(pkg.join("facts/nested")).expect("mkdir facts/nested");
-    let nested_out = crate::common::proto_cmd()
+    let nested_out = crate::common::denim_cmd()
         .current_dir(&pkg)
         .args(["build"])
         .output()
-        .expect("proto build nested facts");
+        .expect("denim build nested facts");
     let _ = fs::remove_dir_all(pkg.join("facts/nested"));
     assert!(!nested_out.status.success());
     let nested_err = String::from_utf8_lossy(&nested_out.stderr);
@@ -1445,11 +1452,11 @@ fn pkg_fixed_folders_subfolders_skips_and_misplaced_files() {
     // Directory without package.toml is rejected.
     let no_toml = dir.join("no_manifest");
     fs::create_dir_all(&no_toml).expect("mkdir no_manifest");
-    fs::write(no_toml.join("a.pk"), "fn main() {}\n").expect("write a.pk");
-    let missing = crate::common::proto_cmd()
+    fs::write(no_toml.join("a.den"), "fn main() {}\n").expect("write a.den");
+    let missing = crate::common::denim_cmd()
         .args(["check", no_toml.to_str().unwrap()])
         .output()
-        .expect("proto check dir without package.toml");
+        .expect("denim check dir without package.toml");
     assert!(!missing.status.success());
     assert!(
         String::from_utf8_lossy(&missing.stderr).contains("no `package.toml`"),
@@ -1473,17 +1480,17 @@ fn pkg_file_ownership_nearest_manifest_and_standalone_files() {
     )
     .expect("outer toml");
     fs::write(
-        outer.join("src/helper.pk"),
+        outer.join("src/helper.den"),
         "fn outer_val() -> int { return 1 }\n",
     )
     .expect("h");
     fs::write(
-        outer.join("src/deep/entry.pk"),
+        outer.join("src/deep/entry.den"),
         "fn main() { print(\"{outer_val()}\") }\n",
     )
     .expect("entry");
     fs::write(
-        outer.join("testdata/case.pk"),
+        outer.join("testdata/case.den"),
         "fn main() { print(\"standalone\") }\n",
     )
     .expect("case");
@@ -1493,14 +1500,14 @@ fn pkg_file_ownership_nearest_manifest_and_standalone_files() {
     )
     .expect("inner toml");
     fs::write(
-        inner.join("src/main.pk"),
+        inner.join("src/main.den"),
         "fn main() { print(\"inner\") }\n",
     )
     .expect("inner main");
 
     // 1. File under outer/src/deep/ belongs to `outer`.
-    let out1 = crate::common::proto_cmd()
-        .args(["check", outer.join("src/deep/entry.pk").to_str().unwrap()])
+    let out1 = crate::common::denim_cmd()
+        .args(["check", outer.join("src/deep/entry.den").to_str().unwrap()])
         .output()
         .expect("check deep file");
     assert!(
@@ -1511,8 +1518,8 @@ fn pkg_file_ownership_nearest_manifest_and_standalone_files() {
     assert!(String::from_utf8_lossy(&out1.stdout).contains("checked outer:"));
 
     // 2. File under outer/testdata/ compiles alone, not as `outer`.
-    let out2 = crate::common::proto_cmd()
-        .args(["check", outer.join("testdata/case.pk").to_str().unwrap()])
+    let out2 = crate::common::denim_cmd()
+        .args(["check", outer.join("testdata/case.den").to_str().unwrap()])
         .output()
         .expect("check testdata file");
     assert!(
@@ -1520,11 +1527,11 @@ fn pkg_file_ownership_nearest_manifest_and_standalone_files() {
         "{}",
         String::from_utf8_lossy(&out2.stderr)
     );
-    assert!(String::from_utf8_lossy(&out2.stdout).contains("checked case.pk:"));
+    assert!(String::from_utf8_lossy(&out2.stdout).contains("checked case.den:"));
 
     // 3. File under outer/subpkg/src/ belongs to `inner`, not `outer`.
-    let out3 = crate::common::proto_cmd()
-        .args(["check", inner.join("src/main.pk").to_str().unwrap()])
+    let out3 = crate::common::denim_cmd()
+        .args(["check", inner.join("src/main.den").to_str().unwrap()])
         .output()
         .expect("check inner file");
     assert!(
@@ -1549,31 +1556,31 @@ fn build_output_out_dir_gitignore_and_explicit_o() {
     )
     .expect("toml");
     fs::write(
-        pkg.join("src/main.pk"),
+        pkg.join("src/main.den"),
         "fn main() { print(\"from-out\") }\ntest \"t\" { assert(1 == 1) }\n",
     )
     .expect("main");
 
-    // `proto run` never creates `out/`; `proto test` writes its build artifacts under `out/build/`.
-    let run = crate::common::proto_cmd()
+    // `denim run` never creates `out/`; `denim test` writes its build artifacts under `out/build/`.
+    let run = crate::common::denim_cmd()
         .args(["run", pkg.to_str().unwrap()])
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .output()
-        .expect("proto run");
+        .expect("denim run");
     assert!(run.status.success());
     assert!(!pkg.join("out").exists(), "run must not create out/");
-    let tst = crate::common::proto_cmd()
+    let tst = crate::common::denim_cmd()
         .args(["test", pkg.to_str().unwrap()])
         .output()
-        .expect("proto test");
+        .expect("denim test");
     assert!(tst.status.success());
     assert!(pkg.join("out/build/myapp-tests.c").is_file());
 
-    // `proto build` writes `out/myapp` and `out/.gitignore` containing `*`.
-    let b1 = crate::common::proto_cmd()
+    // `denim build` writes `out/myapp` and `out/.gitignore` containing `*`.
+    let b1 = crate::common::denim_cmd()
         .args(["build", pkg.to_str().unwrap()])
         .output()
-        .expect("proto build pkg");
+        .expect("denim build pkg");
     assert!(
         b1.status.success(),
         "{}",
@@ -1591,10 +1598,10 @@ fn build_output_out_dir_gitignore_and_explicit_o() {
 
     // Deleting `out/.gitignore` and rebuilding restores it.
     fs::remove_file(pkg.join("out/.gitignore")).expect("rm gitignore");
-    let b2 = crate::common::proto_cmd()
+    let b2 = crate::common::denim_cmd()
         .args(["build", pkg.to_str().unwrap()])
         .output()
-        .expect("proto build restore gitignore");
+        .expect("denim build restore gitignore");
     assert!(b2.status.success());
     assert_eq!(
         fs::read_to_string(pkg.join("out/.gitignore")).expect("restored gitignore"),
@@ -1605,11 +1612,11 @@ fn build_output_out_dir_gitignore_and_explicit_o() {
     // `-o` writes directly and creates no `out/`.
     let single_dir = dir.join("single");
     fs::create_dir_all(&single_dir).expect("mkdir single");
-    let solo = single_dir.join("solo.pk");
-    fs::write(&solo, "fn main() { print(\"solo\") }\n").expect("write solo.pk");
+    let solo = single_dir.join("solo.den");
+    fs::write(&solo, "fn main() { print(\"solo\") }\n").expect("write solo.den");
 
     let custom_bin = dir.join("custom_solo");
-    let b_o = crate::common::proto_cmd()
+    let b_o = crate::common::denim_cmd()
         .args([
             "build",
             solo.to_str().unwrap(),
@@ -1617,7 +1624,7 @@ fn build_output_out_dir_gitignore_and_explicit_o() {
             custom_bin.to_str().unwrap(),
         ])
         .output()
-        .expect("proto build -o");
+        .expect("denim build -o");
     assert!(
         b_o.status.success(),
         "{}",
@@ -1626,10 +1633,10 @@ fn build_output_out_dir_gitignore_and_explicit_o() {
     assert!(custom_bin.is_file());
     assert!(!single_dir.join("out").exists(), "-o must not create out/");
 
-    let b_s = crate::common::proto_cmd()
+    let b_s = crate::common::denim_cmd()
         .args(["build", solo.to_str().unwrap()])
         .output()
-        .expect("proto build single");
+        .expect("denim build single");
     assert!(
         b_s.status.success(),
         "{}",
@@ -1655,23 +1662,23 @@ fn write_simple_pkg(dir: &std::path::Path, name: &str, version: &str, src_rel: &
     fs::write(src_path, code).expect("write pkg source");
 }
 
-fn run_proto_ok(args: &[&str], cache_dir: Option<&std::path::Path>) {
-    let mut cmd = crate::common::proto_cmd();
+fn run_denim_ok(args: &[&str], cache_dir: Option<&std::path::Path>) {
+    let mut cmd = crate::common::denim_cmd();
     cmd.args(args);
     if let Some(cache) = cache_dir {
-        cmd.env("PROTO_CACHE_DIR", cache);
+        cmd.env("DENIM_CACHE_DIR", cache);
     }
-    let out = cmd.output().expect("run proto");
+    let out = cmd.output().expect("run denim");
     assert!(
         out.status.success(),
-        "proto {:?} failed:\n{}",
+        "denim {:?} failed:\n{}",
         args,
         String::from_utf8_lossy(&out.stderr)
     );
 }
 
 #[test]
-fn lockfile_locked_by_default_relative_paths_and_proto_update() {
+fn lockfile_locked_by_default_relative_paths_and_denim_update() {
     if !clang_available() {
         return;
     }
@@ -1685,14 +1692,14 @@ fn lockfile_locked_by_default_relative_paths_and_proto_update() {
         &dep_dir,
         "helper",
         "0.1.0",
-        "src/lib.pk",
+        "src/lib.den",
         "pub fn n() -> int { return 1 }\n",
     );
     write_simple_pkg(
         &extra_dir,
         "extra",
         "0.2.0",
-        "src/lib.pk",
+        "src/lib.den",
         "pub fn m() -> int { return 2 }\n",
     );
     fs::create_dir_all(app_dir.join("src")).expect("app");
@@ -1708,15 +1715,15 @@ fn lockfile_locked_by_default_relative_paths_and_proto_update() {
     )
     .expect("app toml");
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "use helper\nfn main() { print(\"{helper.n()}\") }\ntest \"ok\" { assert(helper.n() == 1) }\n",
     )
     .expect("app src");
 
-    // First `proto test` creates `package.lock` with a relative `/`-separated path.
-    run_proto_ok(&["test", app_str], None);
+    // First `denim test` creates `package.lock` with a relative `/`-separated path.
+    run_denim_ok(&["test", app_str], None);
     let lock_path = app_dir.join("package.lock");
-    let lock1 = proto_pkg::parse_lockfile(&fs::read_to_string(&lock_path).expect("read lock"))
+    let lock1 = denim_pkg::parse_lockfile(&fs::read_to_string(&lock_path).expect("read lock"))
         .expect("parse lock");
     let h = lock1
         .packages
@@ -1725,32 +1732,32 @@ fn lockfile_locked_by_default_relative_paths_and_proto_update() {
         .expect("helper");
     assert_eq!(h.path.as_deref(), Some("../libs/helper"));
 
-    // Warm up `proto run` cache while lockfile matches.
-    run_proto_ok(&["run", app_str], Some(&cache));
+    // Warm up `denim run` cache while lockfile matches.
+    run_denim_ok(&["run", app_str], Some(&cache));
 
-    // Add a dependency in `package.toml`: check/build/run/test must all fail with `proto update`.
+    // Add a dependency in `package.toml`: check/build/run/test must all fail with `denim update`.
     fs::write(
         app_dir.join("package.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../libs/helper\" }\nextra = { path = \"../libs/extra\" }\n",
     )
     .expect("update app toml");
     for cmd in ["check", "build", "run", "test"] {
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .args([cmd, app_str])
-            .env("PROTO_CACHE_DIR", &cache)
+            .env("DENIM_CACHE_DIR", &cache)
             .output()
             .expect("stale lockfile command");
         assert!(
             !out.status.success(),
-            "`proto {cmd}` must reject stale lockfile"
+            "`denim {cmd}` must reject stale lockfile"
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("fix │ proto update"), "{stderr}");
+        assert!(stderr.contains("fix │ denim update"), "{stderr}");
     }
 
-    // `proto update` reconciles `package.lock`, and builds succeed again.
-    run_proto_ok(&["update", app_str], None);
-    let lock2 = proto_pkg::parse_lockfile(&fs::read_to_string(&lock_path).expect("read lock 2"))
+    // `denim update` reconciles `package.lock`, and builds succeed again.
+    run_denim_ok(&["update", app_str], None);
+    let lock2 = denim_pkg::parse_lockfile(&fs::read_to_string(&lock_path).expect("read lock 2"))
         .expect("parse lock 2");
     assert!(
         lock2
@@ -1758,22 +1765,22 @@ fn lockfile_locked_by_default_relative_paths_and_proto_update() {
             .iter()
             .any(|p| p.name == "extra" && p.path.as_deref() == Some("../libs/extra"))
     );
-    run_proto_ok(&["check", app_str], None);
+    run_denim_ok(&["check", app_str], None);
 }
 
 #[test]
-fn proto_new_scaffolds_package_and_validates_names() {
+fn denim_new_scaffolds_package_and_validates_names() {
     if !clang_available() {
         return;
     }
-    let dir = temp_dir("proto-new");
+    let dir = temp_dir("denim-new");
 
-    // 1. Valid `proto new` writes only `package.toml` and `src/main.pk`, and runs cleanly.
+    // 1. Valid `denim new` writes only `package.toml` and `src/main.den`, and runs cleanly.
     let app = dir.join("my_app");
-    let created = crate::common::proto_cmd()
+    let created = crate::common::denim_cmd()
         .args(["new", app.to_str().unwrap()])
         .output()
-        .expect("proto new my_app");
+        .expect("denim new my_app");
     assert!(
         created.status.success(),
         "{}",
@@ -1791,13 +1798,13 @@ fn proto_new_scaffolds_package_and_validates_names() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     src_entries.sort();
-    assert_eq!(src_entries, vec!["main.pk"]);
+    assert_eq!(src_entries, vec!["main.den"]);
 
-    let run = crate::common::proto_cmd()
+    let run = crate::common::denim_cmd()
         .args(["run", app.to_str().unwrap()])
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .output()
-        .expect("proto run my_app");
+        .expect("denim run my_app");
     assert!(
         run.status.success(),
         "{}",
@@ -1806,19 +1813,19 @@ fn proto_new_scaffolds_package_and_validates_names() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "hello, world");
 
     // 2. Existing non-empty directory is refused; existing empty directory is allowed.
-    let non_empty = crate::common::proto_cmd()
+    let non_empty = crate::common::denim_cmd()
         .args(["new", app.to_str().unwrap()])
         .output()
-        .expect("proto new non-empty");
+        .expect("denim new non-empty");
     assert!(!non_empty.status.success());
     assert!(String::from_utf8_lossy(&non_empty.stderr).contains("not empty"));
 
     let empty_dir = dir.join("empty_pkg");
     fs::create_dir_all(&empty_dir).expect("mkdir empty_pkg");
-    let empty_ok = crate::common::proto_cmd()
+    let empty_ok = crate::common::denim_cmd()
         .args(["new", empty_dir.to_str().unwrap()])
         .output()
-        .expect("proto new empty_pkg");
+        .expect("denim new empty_pkg");
     assert!(
         empty_ok.status.success(),
         "{}",
@@ -1833,20 +1840,20 @@ fn proto_new_scaffolds_package_and_validates_names() {
         ("int", "int_pkg"),
     ] {
         let bad_dir = dir.join(bad);
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .args(["new", bad_dir.to_str().unwrap()])
             .output()
-            .expect("proto new bad");
+            .expect("denim new bad");
         assert!(!out.status.success(), "`{bad}` must be refused");
         assert!(!bad_dir.exists(), "`{bad}` must not create directory");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("fix │ proto new ") && stderr.contains(want_fix),
+            stderr.contains("fix │ denim new ") && stderr.contains(want_fix),
             "expected fix `{want_fix}` for `{bad}`, got:\n{stderr}"
         );
         if bad == "std" {
             assert!(
-                stderr.contains("proto new: `std` is reserved\n")
+                stderr.contains("denim new: `std` is reserved\n")
                     && !stderr.contains("(`std` is reserved)"),
                 "expected `std` reserved once, got:\n{stderr}"
             );
@@ -1854,20 +1861,20 @@ fn proto_new_scaffolds_package_and_validates_names() {
     }
 }
 
-fn run_proto_in_dir(
+fn run_denim_in_dir(
     cwd: &std::path::Path,
     args: &[&str],
     cache: Option<&std::path::Path>,
 ) -> String {
-    let mut cmd = crate::common::proto_cmd();
+    let mut cmd = crate::common::denim_cmd();
     cmd.current_dir(cwd).args(args);
     if let Some(c) = cache {
-        cmd.env("PROTO_CACHE_DIR", c);
+        cmd.env("DENIM_CACHE_DIR", c);
     }
-    let out = cmd.output().expect("run proto");
+    let out = cmd.output().expect("run denim");
     assert!(
         out.status.success(),
-        "proto {:?} in {} failed:\n{}",
+        "denim {:?} in {} failed:\n{}",
         args,
         cwd.display(),
         String::from_utf8_lossy(&out.stderr)
@@ -1890,59 +1897,59 @@ fn pathless_commands_use_nearest_package_from_root_and_subfolder() {
     )
     .expect("write package.toml");
     fs::write(
-        sub.join("helper.pk"),
+        sub.join("helper.den"),
         "fn pick(\n    a: []int,\n    i: int,\n) -> int {\n    return a[i]\n}\n",
     )
-    .expect("write helper.pk");
+    .expect("write helper.den");
     fs::write(
-        pkg.join("src/main.pk"),
+        pkg.join("src/main.den"),
         "use std.os\nuse std.fs\nfn main() {\n    a := [1, 2, 3]\n    print(\"{pick(a, 1)}:{os.args().len}\")\n}\ntest \"pick ok\" {\n    a := [10, 20]\n    assert(pick(a, 1) == 20)\n}\n",
     )
-    .expect("write main.pk");
+    .expect("write main.den");
 
     let cache = dir.join("cache");
-    run_proto_in_dir(&sub, &["fmt"], None);
+    run_denim_in_dir(&sub, &["fmt"], None);
     assert_eq!(
-        fs::read_to_string(sub.join("helper.pk")).expect("read helper"),
+        fs::read_to_string(sub.join("helper.den")).expect("read helper"),
         "fn pick(\n    a: []int\n    i: int\n) -> int {\n    return a[i]\n}\n"
     );
 
-    run_proto_in_dir(&sub, &["fix"], None);
+    run_denim_in_dir(&sub, &["fix"], None);
     assert!(
-        !fs::read_to_string(pkg.join("src/main.pk"))
+        !fs::read_to_string(pkg.join("src/main.den"))
             .expect("read main")
             .contains("use std.fs"),
-        "proto fix should remove unused import across package"
+        "denim fix should remove unused import across package"
     );
 
     // Run check, report, build, run, test, update with no path from BOTH root and `src/sub/`.
     for cwd in [&pkg, &sub] {
-        assert!(run_proto_in_dir(cwd, &["check"], None).contains("checked my_app:"));
-        assert!(run_proto_in_dir(cwd, &["report", "--short"], None).contains("my_app:"));
-        run_proto_in_dir(cwd, &["build"], None);
+        assert!(run_denim_in_dir(cwd, &["check"], None).contains("checked my_app:"));
+        assert!(run_denim_in_dir(cwd, &["report", "--short"], None).contains("my_app:"));
+        run_denim_in_dir(cwd, &["build"], None);
         assert!(pkg.join("out/my_app").is_file());
         assert_eq!(
-            run_proto_in_dir(cwd, &["run", "--", "hi"], Some(&cache)).trim(),
+            run_denim_in_dir(cwd, &["run", "--", "hi"], Some(&cache)).trim(),
             "2:2"
         );
-        run_proto_in_dir(cwd, &["test"], None);
-        run_proto_in_dir(cwd, &["update"], None);
+        run_denim_in_dir(cwd, &["test"], None);
+        run_denim_in_dir(cwd, &["update"], None);
     }
 
-    // Outside any package, pathless `proto check` reports missing `package.toml`.
+    // Outside any package, pathless `denim check` reports missing `package.toml`.
     let orphan = dir.join("orphan");
     fs::create_dir_all(&orphan).expect("mkdir orphan");
-    let bad = crate::common::proto_cmd()
+    let bad = crate::common::denim_cmd()
         .current_dir(&orphan)
         .arg("check")
         .output()
-        .expect("proto check orphan");
+        .expect("denim check orphan");
     assert!(!bad.status.success());
     let bad_err = String::from_utf8_lossy(&bad.stderr);
     assert!(
         bad_err.contains("no `package.toml`")
-            && bad_err.contains("fix │ proto new <name>")
-            && bad_err.contains("or │ proto check <file.pk>"),
+            && bad_err.contains("fix │ denim new <name>")
+            && bad_err.contains("or │ denim check <file.den>"),
         "unexpected missing-package diagnostic:\n{bad_err}"
     );
 }
@@ -1957,23 +1964,23 @@ fn duplicate_private_fn_across_files_names_both_places() {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
     )
     .expect("write package.toml");
-    fs::write(pkg.join("src/a.pk"), "fn dup() {}\nfn main() { dup() }\n").expect("write a.pk");
-    fs::write(pkg.join("src/sub/b.pk"), "fn dup() {}\n").expect("write b.pk");
+    fs::write(pkg.join("src/a.den"), "fn dup() {}\nfn main() { dup() }\n").expect("write a.den");
+    fs::write(pkg.join("src/sub/b.den"), "fn dup() {}\n").expect("write b.den");
 
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .current_dir(&pkg)
         .args(["check"])
         .output()
-        .expect("proto check dup");
+        .expect("denim check dup");
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains(
             "\
-src/sub/b.pk:1:4: `dup` is already defined as a function
+src/sub/b.den:1:4: `dup` is already defined as a function
     1 │ fn dup() {}
       │    ───
-src/a.pk:1:4  first defined here
+src/a.den:1:4  first defined here
     1 │ fn dup() {}
       │    ───"
         ),
@@ -1997,7 +2004,7 @@ fn combined_allow_fix_and_os_exit_counts_as_proc() {
     )
     .unwrap();
     fs::write(
-        caplib_dir.join("src/main.pk"),
+        caplib_dir.join("src/main.den"),
         "\
 use std.fs
 use std.os
@@ -2018,7 +2025,7 @@ pub fn touch() {
     )
     .unwrap();
     fs::write(
-        exitlib_dir.join("src/main.pk"),
+        exitlib_dir.join("src/main.den"),
         "use std.os\npub fn stop() -> never {\n    os.exit(1)\n}\n",
     )
     .unwrap();
@@ -2037,12 +2044,12 @@ exitlib = { path = \"../exitlib\" }
     )
     .unwrap();
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "use caplib\nuse exitlib\nfn main() {\n    caplib.touch()\n    exitlib.stop()\n}\n",
     )
     .unwrap();
 
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .unwrap();
@@ -2076,15 +2083,15 @@ fn unknown_capability_hint_lists_user() {
         "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
-    fs::write(lib_dir.join("src/main.pk"), "pub fn ping() {}\n").unwrap();
-    fs::write(app_dir.join("src/main.pk"), "fn main() {}\n").unwrap();
+    fs::write(lib_dir.join("src/main.den"), "pub fn ping() {}\n").unwrap();
+    fs::write(app_dir.join("src/main.den"), "fn main() {}\n").unwrap();
 
     fs::write(
         app_dir.join("package.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nlib = { path = \"../lib\", allow = [\"bogus\"] }\n",
     )
     .unwrap();
-    let bad_cap = crate::common::proto_cmd()
+    let bad_cap = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .unwrap();
@@ -2100,7 +2107,7 @@ fn unknown_capability_hint_lists_user() {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nlib = { path = \"../lib\", allow = [\"user\"] }\n",
     )
     .unwrap();
-    let user_cap = crate::common::proto_cmd()
+    let user_cap = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
         .unwrap();

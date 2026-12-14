@@ -15,12 +15,12 @@ fn main() {
     print(\"{res}\")
 }
 ";
-    let c_i32 = compile_to_c("overflow_i32.pk", src_i32);
+    let c_i32 = compile_to_c("overflow_i32.den", src_i32);
     if let Some(out) = build_and_run_c("trap-overflow-i32", &c_i32) {
         assert!(!out.status.success(), "expected runtime i32 overflow trap");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("overflow_i32.pk:2: trap: 2147483647 + 1 overflows i32"),
+            stderr.contains("overflow_i32.den:2: trap: 2147483647 + 1 overflows i32"),
             "unexpected stderr: {stderr}"
         );
     }
@@ -39,12 +39,12 @@ fn main() {
     print(\"{v}\")
 }
 ";
-    let c_int = compile_to_c("overflow_int.pk", src_int);
+    let c_int = compile_to_c("overflow_int.den", src_int);
     if let Some(out) = build_and_run_c("trap-overflow-int", &c_int) {
         assert!(!out.status.success(), "expected runtime int overflow trap");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("overflow_int.pk:2: trap:") && stderr.contains("overflows int"),
+            stderr.contains("overflow_int.den:2: trap:") && stderr.contains("overflows int"),
             "unexpected stderr: {stderr}"
         );
     }
@@ -61,7 +61,7 @@ fn main() {
     print(\"{res}\")
 }
 ";
-        let c_64 = compile_to_c("int_64bit.pk", src_64);
+        let c_64 = compile_to_c("int_64bit.den", src_64);
         if let Some(out) = build_and_run_c("int-64bit", &c_64) {
             assert!(
                 out.status.success(),
@@ -86,14 +86,14 @@ fn main() {
     print(\"{res}\")
 }
 ";
-    let c = compile_to_c("bounds.pk", src);
+    let c = compile_to_c("bounds.den", src);
     let Some(out) = build_and_run_c("trap-bounds", &c) else {
         return;
     };
     assert!(!out.status.success(), "expected runtime bounds trap");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("bounds.pk:2: trap: index 3 is out of bounds for length 3"),
+        stderr.contains("bounds.den:2: trap: index 3 is out of bounds for length 3"),
         "unexpected stderr: {stderr}"
     );
 }
@@ -110,14 +110,14 @@ fn main() {
     print(\"{res}\")
 }
 ";
-    let c = compile_to_c("divzero.pk", src);
+    let c = compile_to_c("divzero.den", src);
     let Some(out) = build_and_run_c("trap-divzero", &c) else {
         return;
     };
     assert!(!out.status.success(), "expected runtime div-by-zero trap");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("divzero.pk:2: trap: division by zero"),
+        stderr.contains("divzero.den:2: trap: division by zero"),
         "unexpected stderr: {stderr}"
     );
 }
@@ -134,7 +134,7 @@ fn main() {
     print(\"{res}\")
 }
 ";
-    let c = compile_to_c("shl_u8.pk", src);
+    let c = compile_to_c("shl_u8.den", src);
     let Some(out) = build_and_run_c("trap-shl-u8", &c) else {
         return;
     };
@@ -144,7 +144,7 @@ fn main() {
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("shl_u8.pk:2: trap: 200 << 1 overflows u8"),
+        stderr.contains("shl_u8.den:2: trap: 200 << 1 overflows u8"),
         "unexpected stderr: {stderr}"
     );
 }
@@ -161,7 +161,7 @@ fn main() {
     print(\"{res}\")
 }
 ";
-    let c_i32 = compile_to_c("shl_i32.pk", src_i32);
+    let c_i32 = compile_to_c("shl_i32.den", src_i32);
     if let Some(out) = build_and_run_c("trap-shl-i32", &c_i32) {
         assert!(
             !out.status.success(),
@@ -169,7 +169,7 @@ fn main() {
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("shl_i32.pk:2: trap: 1 << 31 overflows i32"),
+            stderr.contains("shl_i32.den:2: trap: 1 << 31 overflows i32"),
             "unexpected stderr: {stderr}"
         );
     }
@@ -188,7 +188,7 @@ fn main() {
     print(\"{last}\")
 }
 ";
-    let c_int = compile_to_c("shl_int.pk", src_int);
+    let c_int = compile_to_c("shl_int.den", src_int);
     if let Some(out) = build_and_run_c("trap-shl-int", &c_int) {
         assert!(
             !out.status.success(),
@@ -196,7 +196,7 @@ fn main() {
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("shl_int.pk:2: trap: 1 << ") && stderr.contains("overflows int"),
+            stderr.contains("shl_int.den:2: trap: 1 << ") && stderr.contains("overflows int"),
             "unexpected stderr: {stderr}"
         );
     }
@@ -217,14 +217,14 @@ fn main() {
     print(\"{v}\")
 }
 ";
-    let c = compile_to_c("panic_test.pk", src);
+    let c = compile_to_c("panic_test.den", src);
     let Some(out) = build_and_run_c("m2-panic", &c) else {
         return;
     };
     assert!(!out.status.success(), "expected runtime panic trap");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("panic_test.pk:3: trap: bad value: -5"),
+        stderr.contains("panic_test.den:3: trap: bad value: -5"),
         "unexpected stderr: {stderr}"
     );
 }
@@ -259,7 +259,7 @@ fn main() {
     print(\"a={a} b={b}\")
 }
 ";
-    let c_ok = compile_to_c("or_panic_ok.pk", ok_src);
+    let c_ok = compile_to_c("or_panic_ok.den", ok_src);
     if let Some(out) = build_and_run_c("m2-or-panic-ok", &c_ok) {
         assert!(
             out.status.success(),
@@ -284,12 +284,12 @@ fn main() {
     print(\"{v}\")
 }
 ";
-    let c_trap = compile_to_c("or_panic_trap.pk", trap_src);
+    let c_trap = compile_to_c("or_panic_trap.den", trap_src);
     if let Some(out) = build_and_run_c("m2-or-panic-trap", &c_trap) {
         assert!(!out.status.success(), "expected runtime panic trap");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("or_panic_trap.pk:10: trap: bad: -7"),
+            stderr.contains("or_panic_trap.den:10: trap: bad: -7"),
             "unexpected stderr: {stderr}"
         );
     }
@@ -310,7 +310,7 @@ fn main() {
     print(\"r={r}\")
 }
 ";
-    let c = compile_to_c("int_conv.pk", src);
+    let c = compile_to_c("int_conv.den", src);
     if let Some(out) = build_and_run_c("int-conv-ok", &c) {
         assert!(
             out.status.success(),
@@ -337,13 +337,13 @@ fn main() {
     print(\"{v}\")
 }
 ";
-        let c_trap = compile_to_c("int_to_i32_trap.pk", trap_src);
+        let c_trap = compile_to_c("int_to_i32_trap.den", trap_src);
         if let Some(out) = build_and_run_c("int-to-i32-trap", &c_trap) {
             assert!(!out.status.success(), "expected int->i32 conversion trap");
             let stderr = String::from_utf8_lossy(&out.stderr);
             assert!(
                 stderr.contains(
-                    "int_to_i32_trap.pk:2: trap: integer conversion 2147483657 is out of range for i32"
+                    "int_to_i32_trap.den:2: trap: integer conversion 2147483657 is out of range for i32"
                 ),
                 "unexpected stderr: {stderr}"
             );
@@ -388,8 +388,8 @@ fn main() {
     print(\"idx={idx} miss={miss} tot={tot}\")
 }
 ";
-    let unproved_c = compile_to_c("proved_clean.pk", src);
-    let (proved_c, summary) = compile_to_c_proved("proved_clean.pk", src);
+    let unproved_c = compile_to_c("proved_clean.den", src);
+    let (proved_c, summary) = compile_to_c_proved("proved_clean.den", src);
 
     assert!(summary.total_checks >= 6);
     assert_eq!(
@@ -398,15 +398,15 @@ fn main() {
         summary.entries
     );
     // Unproved C has trap and check helpers; proved C has NONE of them!
-    assert!(unproved_c.contains("proto_rt_check_bounds"));
-    assert!(unproved_c.contains("proto_rt_trap"));
+    assert!(unproved_c.contains("denim_rt_check_bounds"));
+    assert!(unproved_c.contains("denim_rt_trap"));
     assert!(
-        !proved_c.contains("proto_rt_check_"),
+        !proved_c.contains("denim_rt_check_"),
         "proved C should contain no runtime check helpers:\n{proved_c}"
     );
     assert!(
-        !proved_c.contains("proto_rt_trap"),
-        "proved C with 0 runtime checks should omit proto_rt_trap:\n{proved_c}"
+        !proved_c.contains("denim_rt_trap"),
+        "proved C with 0 runtime checks should omit denim_rt_trap:\n{proved_c}"
     );
     assert!(
         !proved_c.contains("#include <stdlib.h>"),
@@ -431,7 +431,7 @@ fn assert_prover_differential_trap_cases() {
     // Adversarial trap cases: prover ON must trap identically to prover OFF!
     let trap_cases: &[(&str, &str, &str)] = &[
         (
-            "wrap_panic.pk",
+            "wrap_panic.den",
             "\
 fn main() {
     mut x := w8(250)
@@ -447,7 +447,7 @@ fn main() {
             "trap: wrapped",
         ),
         (
-            "alias_div0.pk",
+            "alias_div0.den",
             "\
 fn main() {
     mut arr := [1, 2, 3]
@@ -464,7 +464,7 @@ fn main() {
             "trap: division by zero",
         ),
         (
-            "inc_slice_oob.pk",
+            "inc_slice_oob.den",
             "\
 fn bad(a: []int, n: int) -> int {
     if n >= 0 && n <= a.len {
@@ -522,8 +522,8 @@ fn main() {
     print(\"{v}\")
 }
 ";
-    let c_off = compile_to_c("diff_int64.pk", trap_64);
-    let (c_on, _) = compile_to_c_proved("diff_int64.pk", trap_64);
+    let c_off = compile_to_c("diff_int64.den", trap_64);
+    let (c_on, _) = compile_to_c_proved("diff_int64.den", trap_64);
     if let (Some(out_off), Some(out_on)) = (
         build_and_run_c("diff-int64-off", &c_off),
         build_and_run_c("diff-int64-on", &c_on),
@@ -565,8 +565,8 @@ fn main() {
     print(\"s={s} d={d}\")
 }
 ";
-    let c_off = compile_to_c("diff_ok.pk", ok_src);
-    let (c_on, summary) = compile_to_c_proved("diff_ok.pk", ok_src);
+    let c_off = compile_to_c("diff_ok.den", ok_src);
+    let (c_on, summary) = compile_to_c_proved("diff_ok.den", ok_src);
     assert!(summary.proved_checks >= 3);
     assert!(
         !c_on.contains("impossible:"),
@@ -607,17 +607,17 @@ fn main() {
     print(\"{r}\")
 }
 ";
-    let c = compile_to_c("fallback_ok.pk", ok_src);
+    let c = compile_to_c("fallback_ok.den", ok_src);
     // Verify no arithmetic is computed twice after checked calls in `ops`.
-    assert!(c.contains("proto_rt_check_add_int("));
-    assert!(c.contains("proto_rt_check_mul_int("));
-    assert!(c.contains("proto_rt_check_neg_int("));
+    assert!(c.contains("denim_rt_check_add_int("));
+    assert!(c.contains("denim_rt_check_mul_int("));
+    assert!(c.contains("denim_rt_check_neg_int("));
     assert!(
         !c.contains("((uintptr_t)p_a *"),
         "checked mul should not recompute product:\n{c}"
     );
-    // Compile forcing the portable C11 fallback path (`-DPROTO_NO_OVERFLOW_BUILTINS`).
-    let forced = format!("#define PROTO_NO_OVERFLOW_BUILTINS 1\n{c}");
+    // Compile forcing the portable C11 fallback path (`-DDENIM_NO_OVERFLOW_BUILTINS`).
+    let forced = format!("#define DENIM_NO_OVERFLOW_BUILTINS 1\n{c}");
     let out = build_and_run_c("fallback-ok", &forced).expect("clang");
     assert!(
         out.status.success(),
@@ -637,14 +637,14 @@ fn main() {
 }
 ";
     let trap_c = format!(
-        "#define PROTO_NO_OVERFLOW_BUILTINS 1\n{}",
-        compile_to_c("fallback_trap.pk", trap_src)
+        "#define DENIM_NO_OVERFLOW_BUILTINS 1\n{}",
+        compile_to_c("fallback_trap.den", trap_src)
     );
     let trap_out = build_and_run_c("fallback-trap", &trap_c).expect("clang");
     assert!(!trap_out.status.success(), "expected overflow trap");
     let stderr = String::from_utf8_lossy(&trap_out.stderr);
     assert!(
-        stderr.contains("fallback_trap.pk:2: trap: 100000 * 100000 overflows i32"),
+        stderr.contains("fallback_trap.den:2: trap: 100000 * 100000 overflows i32"),
         "unexpected trap stderr:\n{stderr}"
     );
 }

@@ -1,0 +1,11 @@
+// expect: n=42 ok=true name=denim sum=7
+// expect: {literal} 100% "quoted" \slash
+fn main() {
+    n := 42
+    ok := true
+    name := "denim"
+    a := 3
+    b := 4
+    print("n={n} ok={ok} name={name} sum={a + b}")
+    print("\{literal\} 100% \"quoted\" \\slash")
+}

@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use proto_mir::{
+use denim_mir::{
     AssertOrigin, CheckFact, MirConstInit, MirElemRule, MirFn, MirModule, MirRuleBound,
     MirRuleCmpOp, MirStmt, MirType, Operand, TemplateCheckKey, Terminator,
     collect_template_check_keys, int_bound_type_params, int_kind_specializations,
     specialize_fn_for_int_kinds,
 };
-use proto_sema::{FnId, IntKind, IntWidth, TypeParamId};
+use denim_sema::{FnId, IntKind, IntWidth, TypeParamId};
 
 use super::facts::{FactBank, StateFact, StateNe};
 use super::goals::{CheckCert, verify_check_cert};

@@ -1,7 +1,7 @@
 //! On-demand move and drop runtime helpers for owned/managed values.
 
-use proto_mir::{EnumId, MirType};
-use proto_sema::{IntKind, StructId};
+use denim_mir::{EnumId, MirType};
+use denim_sema::{IntKind, StructId};
 
 use crate::c_ast::{CCmpOp, CExpr, CFn, CInit, CStmt, CType, CWrapOp};
 
@@ -10,7 +10,7 @@ use super::{Emitter, field_access, field_access_ptr, zero_expr_for_type};
 
 impl Emitter<'_> {
     pub(super) fn ensure_move_helper(&mut self, ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_move_{}", self.type_mangle(ty));
+        let fn_name = format!("denim_rt_move_{}", self.type_mangle(ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -47,7 +47,7 @@ impl Emitter<'_> {
 
     /// `xs.swap(i, j)`: trades two values bit for bit; `a == b` is fine.
     pub(super) fn ensure_swap_helper(&mut self, ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_swap_{}", self.type_mangle(ty));
+        let fn_name = format!("denim_rt_swap_{}", self.type_mangle(ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -87,7 +87,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn ensure_drop_helper(&mut self, ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_drop_{}", self.type_mangle(ty));
+        let fn_name = format!("denim_rt_drop_{}", self.type_mangle(ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -105,7 +105,7 @@ impl Emitter<'_> {
                 self.std_helpers
                     .insert(crate::c_ast::StdRuntimeHelper::StrDrop);
                 body.push(CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_str_drop".to_string(),
+                    callee: "denim_rt_str_drop".to_string(),
                     args: vec![p_id],
                 }));
             }
@@ -202,7 +202,7 @@ impl Emitter<'_> {
             });
         }
         then_body.push(CStmt::Expr(CExpr::Call {
-            callee: "proto_rt_a_free".to_string(),
+            callee: "denim_rt_a_free".to_string(),
             args: vec![
                 alloc_expr.clone(),
                 data_expr.clone(),
@@ -286,7 +286,7 @@ impl Emitter<'_> {
                 rhs: Box::new(CExpr::IntLit(0, IntKind::I64)),
             },
             then_body: vec![CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_a_free".to_string(),
+                callee: "denim_rt_a_free".to_string(),
                 args: vec![
                     field_access_ptr(rc_id.clone(), "alloc"),
                     rc_id.clone(),
@@ -367,7 +367,7 @@ impl Emitter<'_> {
                     rhs: Box::new(CExpr::IntLit(0, IntKind::I64)),
                 },
                 then_body: vec![CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_a_free".to_string(),
+                    callee: "denim_rt_a_free".to_string(),
                     args: vec![
                         field_access_ptr(rc_id.clone(), "alloc"),
                         rc_id.clone(),
@@ -561,7 +561,7 @@ impl Emitter<'_> {
                 let owned_f = field_access_ptr(p_id.clone(), "f_owned");
                 let sim_f = field_access_ptr(p_id, "f_sim");
                 body.push(CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_stream_drop_raw".to_string(),
+                    callee: "denim_rt_stream_drop_raw".to_string(),
                     args: vec![fd_f.clone(), owned_f.clone(), sim_f.clone()],
                 }));
                 body.push(CStmt::Assign {
@@ -583,7 +583,7 @@ impl Emitter<'_> {
                     .insert(crate::c_ast::StdRuntimeHelper::FsDir);
                 let h_f = field_access_ptr(p_id, "f_handle");
                 body.push(CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_fs_dir_drop_raw".to_string(),
+                    callee: "denim_rt_fs_dir_drop_raw".to_string(),
                     args: vec![h_f.clone()],
                 }));
                 body.push(CStmt::Assign {
@@ -597,7 +597,7 @@ impl Emitter<'_> {
                     .insert(crate::c_ast::StdRuntimeHelper::SimDiskDrop);
                 let h_f = field_access_ptr(p_id, "f_handle");
                 body.push(CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_sim_disk_drop".to_string(),
+                    callee: "denim_rt_sim_disk_drop".to_string(),
                     args: vec![h_f.clone()],
                 }));
                 body.push(CStmt::Assign {
@@ -610,15 +610,15 @@ impl Emitter<'_> {
                 let (helper, callee) = match name {
                     "Arena" => (
                         crate::c_ast::StdRuntimeHelper::MemArena,
-                        "proto_rt_mem_arena_drop",
+                        "denim_rt_mem_arena_drop",
                     ),
                     "FixedBuf" => (
                         crate::c_ast::StdRuntimeHelper::MemFixed,
-                        "proto_rt_mem_fixed_drop",
+                        "denim_rt_mem_fixed_drop",
                     ),
                     _ => (
                         crate::c_ast::StdRuntimeHelper::MemLimit,
-                        "proto_rt_mem_limit_drop",
+                        "denim_rt_mem_limit_drop",
                     ),
                 };
                 self.std_helpers.insert(helper);

@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use proto_sema::{FloatKind, IntKind};
+use denim_sema::{FloatKind, IntKind};
 
 use crate::c_ast::{CFn, CFnProto, CGlobal, CType, CTypedef, CTypedefKind};
 

@@ -1,8 +1,0 @@
-// trap: 86_bug12_trap_inclusive_slice_reversed.pk:6
-fn id(x: int) -> int { return x }
-
-fn main() {
-    a := [1, 2, 3]
-    s := a[id(2)..=id(1)]
-    _ := s
-}

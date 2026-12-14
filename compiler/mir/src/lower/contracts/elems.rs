@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use proto_sema::hir::{
+use denim_sema::hir::{
     HirConst, HirDistinct, HirExpr, HirExprKind, HirField, HirFieldDef, HirFn, HirMethod,
     HirReturnRule, HirRule, HirRuleKind,
 };
-use proto_sema::{BinaryOp, FnId, IntKind, ParamMode, Span, Type};
+use denim_sema::{BinaryOp, FnId, IntKind, ParamMode, Span, Type};
 
 use crate::ir::{
     AssertOrigin, BasicBlock, BlockId, CheckFact, CheckKind, IndexContainer, LenContainer,
@@ -205,7 +205,7 @@ impl FnBuilder<'_, '_> {
         rule: &MirElemRule,
         base: PlaceBase,
         prefix: &[Projection],
-        struct_id: proto_sema::StructId,
+        struct_id: denim_sema::StructId,
     ) -> MirElemRule {
         let map_bound = |bound: &MirRuleBound| -> MirRuleBound {
             let MirRuleBound::SelfField(other_idx) = bound else {
@@ -433,7 +433,7 @@ impl FnBuilder<'_, '_> {
         &self,
         expr: &HirExpr,
         wanted: &MirElemRule,
-        local_map: &HashMap<proto_sema::LocalId, (MirLocalId, bool)>,
+        local_map: &HashMap<denim_sema::LocalId, (MirLocalId, bool)>,
     ) -> bool {
         self.expr_guaranteed_mir_elem_rule(expr, local_map).as_ref() == Some(wanted)
     }
@@ -441,7 +441,7 @@ impl FnBuilder<'_, '_> {
     fn expr_guaranteed_mir_elem_rule(
         &self,
         expr: &HirExpr,
-        local_map: &HashMap<proto_sema::LocalId, (MirLocalId, bool)>,
+        local_map: &HashMap<denim_sema::LocalId, (MirLocalId, bool)>,
     ) -> Option<MirElemRule> {
         match &expr.kind {
             HirExprKind::Local(lid) => {
@@ -1102,7 +1102,7 @@ fn build_elem_rule_check_fn(
         has_declared_return_rule: false,
         return_elem_rule: None,
         is_std: false,
-        int_width: proto_sema::IntWidth::Portable32Or64,
+        int_width: denim_sema::IntWidth::Portable32Or64,
         is_test: false,
         locals,
         blocks: vec![BasicBlock {
@@ -1196,7 +1196,7 @@ fn build_coll_rule_check_fn(
         has_declared_return_rule: false,
         return_elem_rule: None,
         is_std: false,
-        int_width: proto_sema::IntWidth::Portable32Or64,
+        int_width: denim_sema::IntWidth::Portable32Or64,
         is_test: false,
         locals,
         blocks,

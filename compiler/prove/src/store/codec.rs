@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use proto_certify::linear::{
+use denim_certify::linear::{
     BaseVar, CheckCert, EdgeCert, FactProof, FactRef, LinearBlockCert, LinearFnCert, LinearSummary,
     NeProof, PlacePath, Recipe, ReturnCert, StateAtom, StateFact, StateIneq, StateNe, Step,
     SummaryFact, SummaryIneq, SummaryVar, VarLeaf, WriteEffect,

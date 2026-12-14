@@ -3,11 +3,11 @@
 use crate::common::temp_dir;
 use std::fs;
 
-fn run_proto_check(app_dir: &std::path::Path) -> std::process::Output {
-    crate::common::proto_cmd()
+fn run_denim_check(app_dir: &std::path::Path) -> std::process::Output {
+    crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto check")
+        .expect("denim check")
 }
 
 #[test]
@@ -24,7 +24,7 @@ fn m4c_lockfile_records_caps_allocs_hash_and_reports_cap_changes_on_rebuild() {
     )
     .expect("helper manifest");
     fs::write(
-        helper_dir.join("src/lib.pk"),
+        helper_dir.join("src/lib.den"),
         "use std.fs\npub fn pure_add(a: int, b: int) -> int { return a + b }\npub fn load(path: string) -> Result[string, fs.Error] { return fs.read(path) }\n",
     )
     .expect("helper lib v1");
@@ -34,12 +34,12 @@ fn m4c_lockfile_records_caps_allocs_hash_and_reports_cap_changes_on_rebuild() {
     )
     .expect("app manifest");
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "use helper\nfn main() { _ := helper.pure_add(1, 2)\n _ := helper.load(\"a.txt\") }\n",
     )
     .expect("app main");
 
-    let first = run_proto_check(&app_dir);
+    let first = run_denim_check(&app_dir);
     assert!(
         first.status.success(),
         "{}",
@@ -49,8 +49,8 @@ fn m4c_lockfile_records_caps_allocs_hash_and_reports_cap_changes_on_rebuild() {
 
     let lock_path = app_dir.join("package.lock");
     let lock_raw_1 = fs::read_to_string(&lock_path).expect("lock 1");
-    let lock = proto_pkg::parse_lockfile(&lock_raw_1).expect("valid TOML lockfile");
-    assert!(lock.toolchain.starts_with("proto "));
+    let lock = denim_pkg::parse_lockfile(&lock_raw_1).expect("valid TOML lockfile");
+    assert!(lock.toolchain.starts_with("denim "));
     let h1 = lock
         .packages
         .iter()
@@ -65,13 +65,13 @@ fn m4c_lockfile_records_caps_allocs_hash_and_reports_cap_changes_on_rebuild() {
 
     // Helper now also writes files (still within allow = ["fs"]).
     fs::write(
-        helper_dir.join("src/lib.pk"),
+        helper_dir.join("src/lib.den"),
         "use std.fs\npub fn pure_add(a: int, b: int) -> int { return a + b }\npub fn load(path: string) -> Result[string, fs.Error] { _ := fs.write(\"audit.log\", path)\n return fs.read(path) }\n",
     )
     .expect("helper lib v2");
 
-    // `proto check` succeeds (still within allow) and NEVER rewrites an existing `package.lock`.
-    let second = run_proto_check(&app_dir);
+    // `denim check` succeeds (still within allow) and NEVER rewrites an existing `package.lock`.
+    let second = run_denim_check(&app_dir);
     assert!(
         second.status.success(),
         "{}",
@@ -80,14 +80,14 @@ fn m4c_lockfile_records_caps_allocs_hash_and_reports_cap_changes_on_rebuild() {
     assert_eq!(
         fs::read_to_string(&lock_path).expect("lock unchanged"),
         lock_raw_1,
-        "proto check must never rewrite an existing package.lock"
+        "denim check must never rewrite an existing package.lock"
     );
 
-    // `proto update` rewrites `package.lock` and reports the capability expansion.
-    let updated = crate::common::proto_cmd()
+    // `denim update` rewrites `package.lock` and reports the capability expansion.
+    let updated = crate::common::denim_cmd()
         .args(["update", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto update");
+        .expect("denim update");
     assert!(
         updated.status.success(),
         "{}",
@@ -99,7 +99,7 @@ fn m4c_lockfile_records_caps_allocs_hash_and_reports_cap_changes_on_rebuild() {
         "expected capability change notice, got:\n{stderr2}"
     );
 
-    let lock2 = proto_pkg::parse_lockfile(&fs::read_to_string(&lock_path).expect("lock 2"))
+    let lock2 = denim_pkg::parse_lockfile(&fs::read_to_string(&lock_path).expect("lock 2"))
         .expect("valid updated lockfile");
     let h2 = lock2
         .packages
@@ -123,7 +123,7 @@ fn m4c_checks_unproved_error_rejects_unproved_and_passes_when_proved() {
 
     // 1. Unproved index + division must fail build and list both checks.
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "\
 fn get_and_div(a: []int, i: int, d: int) -> int {
     return a[i] / d
@@ -135,7 +135,7 @@ fn main() {
 ",
     )
     .expect("unproved main");
-    let bad = run_proto_check(&app_dir);
+    let bad = run_denim_check(&app_dir);
     assert!(!bad.status.success());
     let err = String::from_utf8_lossy(&bad.stderr);
     assert!(
@@ -149,7 +149,7 @@ fn main() {
 
     // 2. Proved version succeeds cleanly under unproved = "error".
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "\
 fn get_and_div(a: []int, i: int, d: int) -> int {
     if i >= 0 && i < a.len && d > 0 {
@@ -164,7 +164,7 @@ fn main() {
 ",
     )
     .expect("proved main");
-    let ok = run_proto_check(&app_dir);
+    let ok = run_denim_check(&app_dir);
     assert!(
         ok.status.success(),
         "proved program should pass under unproved=error:\n{}",
@@ -185,7 +185,7 @@ fn m4c_checks_oom_error_rejects_stopping_allocs_and_allows_try_forms() {
 
     // 1. Plain push, ref, clone, interp, and capturing own closure are all rejected with fixes.
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "\
 fn main() {
     mut xs := [..]int{}
@@ -200,7 +200,7 @@ fn main() {
 ",
     )
     .expect("oom bad");
-    let bad = run_proto_check(&app_dir);
+    let bad = run_denim_check(&app_dir);
     assert!(!bad.status.success());
     let err = String::from_utf8_lossy(&bad.stderr);
     assert!(
@@ -226,7 +226,7 @@ fn main() {
 
     // 2. Fallible `try_` twins + allocation-free `print` / `stream.write` pass cleanly!
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "\
 use std.io
 
@@ -246,7 +246,7 @@ fn main() {
 ",
     )
     .expect("oom ok");
-    let ok = run_proto_check(&app_dir);
+    let ok = run_denim_check(&app_dir);
     assert!(
         ok.status.success(),
         "try_ forms should pass under oom=error:\n{}",
@@ -261,7 +261,7 @@ fn write_strict_unproved_pkg(app_dir: &std::path::Path, main_src: &str) {
         "[package]\nname = \"term_test\"\nversion = \"0.1.0\"\n[checks]\nunproved = \"error\"\n",
     )
     .expect("manifest");
-    fs::write(app_dir.join("src/main.pk"), main_src).expect("src/main.pk");
+    fs::write(app_dir.join("src/main.den"), main_src).expect("src/main.den");
 }
 
 const TERM_PROVED_SRC: &str = "\
@@ -359,7 +359,7 @@ fn m5d_20_termination_proved_counter_saved_measure_and_pair_under_san() {
 
     let c_path = dir.join("term_ok.c");
     let bin = dir.join("term_ok_bin");
-    let build = crate::common::proto_cmd()
+    let build = crate::common::denim_cmd()
         .args([
             "build",
             app_dir.to_str().unwrap(),
@@ -369,7 +369,7 @@ fn m5d_20_termination_proved_counter_saved_measure_and_pair_under_san() {
             bin.to_str().unwrap(),
         ])
         .output()
-        .expect("proto build --emit-c");
+        .expect("denim build --emit-c");
     assert!(
         build.status.success(),
         "proved termination loops must pass under unproved=error:\n{}",
@@ -381,11 +381,11 @@ fn m5d_20_termination_proved_counter_saved_measure_and_pair_under_san() {
         "erased termination ghost locals must not remain in C:\n{c_code}"
     );
     assert!(
-        !c_code.contains("proto_size"),
+        !c_code.contains("denim_size"),
         "erased explicit saved measure ghost local must not remain in C:\n{c_code}"
     );
     assert!(
-        !c_code.contains("proto_rt_check_assert"),
+        !c_code.contains("denim_rt_check_assert"),
         "certified termination checks must be deleted from C:\n{c_code}"
     );
 
@@ -603,7 +603,7 @@ fn m5d_20_termination_rejects_bad_continue_unbounded_cond_bump_and_missing() {
         let dir = temp_dir(&format!("m5d-20-rej-{label}"));
         let app_dir = dir.join("app");
         write_strict_unproved_pkg(&app_dir, src);
-        let out = run_proto_check(&app_dir);
+        let out = run_denim_check(&app_dir);
         assert!(
             !out.status.success(),
             "case `{label}` must be rejected under unproved=error, but succeeded"
@@ -694,7 +694,7 @@ fn binary_search_terminates_and_rejects_bad_hi_update_under_unproved_error() {
 
     let c_path = dir.join("bsearch.c");
     let bin = dir.join("bsearch_bin");
-    let build = crate::common::proto_cmd()
+    let build = crate::common::denim_cmd()
         .args([
             "build",
             app_dir.to_str().unwrap(),
@@ -704,7 +704,7 @@ fn binary_search_terminates_and_rejects_bad_hi_update_under_unproved_error() {
             bin.to_str().unwrap(),
         ])
         .output()
-        .expect("proto build --emit-c");
+        .expect("denim build --emit-c");
     assert!(
         build.status.success(),
         "binary search over 0..100 and list must pass under unproved=error:\n{}",
@@ -716,7 +716,7 @@ fn binary_search_terminates_and_rejects_bad_hi_update_under_unproved_error() {
         "erased termination ghost locals must not remain in C:\n{c_code}"
     );
     assert!(
-        !c_code.contains("proto_rt_check_assert"),
+        !c_code.contains("denim_rt_check_assert"),
         "certified termination checks must be deleted from C:\n{c_code}"
     );
 
@@ -741,19 +741,19 @@ fn binary_search_terminates_and_rejects_bad_hi_update_under_unproved_error() {
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42 3 -1");
 
-    // Corpus `tests/run/26_early_return_loops.pk` must also pass under unproved = "error".
+    // Corpus `tests/run/26_early_return_loops.den` must also pass under unproved = "error".
     let corpus_src = fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/run/26_early_return_loops.pk"),
+            .join("../../tests/run/26_early_return_loops.den"),
     )
-    .expect("read 26_early_return_loops.pk");
+    .expect("read 26_early_return_loops.den");
     let dir26 = temp_dir("m5e-bsearch-26");
     let app26 = dir26.join("app");
     write_strict_unproved_pkg(&app26, &corpus_src);
-    let out26 = run_proto_check(&app26);
+    let out26 = run_denim_check(&app26);
     assert!(
         out26.status.success(),
-        "tests/run/26_early_return_loops.pk must pass under unproved=error:\n{}",
+        "tests/run/26_early_return_loops.den must pass under unproved=error:\n{}",
         String::from_utf8_lossy(&out26.stderr)
     );
 
@@ -761,7 +761,7 @@ fn binary_search_terminates_and_rejects_bad_hi_update_under_unproved_error() {
     let dir_bad = temp_dir("m5e-bsearch-bad");
     let app_bad = dir_bad.join("app");
     write_strict_unproved_pkg(&app_bad, BINARY_SEARCH_BAD_SRC);
-    let out_bad = run_proto_check(&app_bad);
+    let out_bad = run_denim_check(&app_bad);
     assert!(
         !out_bad.status.success(),
         "binary search with `hi = mid + 1` must be rejected under unproved=error"
@@ -778,7 +778,7 @@ fn binary_search_terminates_and_rejects_bad_hi_update_under_unproved_error() {
 #[test]
 fn m5d_20_infinite_for_loop_compiles_and_runs_in_default_mode() {
     let dir = temp_dir("m5d-20-default-infinite");
-    let src_path = dir.join("event_loop.pk");
+    let src_path = dir.join("event_loop.den");
     let bin = dir.join("event_loop_bin");
     fs::write(
         &src_path,
@@ -802,10 +802,10 @@ fn main() {
 }
 ",
     )
-    .expect("event_loop.pk");
+    .expect("event_loop.den");
 
     let c_path = dir.join("event_loop.c");
-    let build = crate::common::proto_cmd()
+    let build = crate::common::denim_cmd()
         .args([
             "build",
             src_path.to_str().unwrap(),

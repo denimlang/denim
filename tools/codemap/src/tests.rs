@@ -159,7 +159,7 @@ fn workspace_modes_and_check_end_to_end() {
     fs::create_dir_all(krate.join("target")).unwrap();
     fs::write(
         krate.join("Cargo.toml"),
-        "[package]\nname = \"proto-demo\"\nversion = \"0.0.0\"\n",
+        "[package]\nname = \"denim-demo\"\nversion = \"0.0.0\"\n",
     )
     .unwrap();
     fs::write(

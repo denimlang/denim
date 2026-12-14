@@ -1,9 +1,9 @@
 //! Statement lowering (`:=`, assignments, `if`, `with`, `defer`, `assert`, `return`, jumps).
 
-use proto_sema::hir::{
+use denim_sema::hir::{
     HirBlock, HirExpr, HirExprKind, HirFn, HirIfBranch, HirMethod, HirStmt, HirStmtKind,
 };
-use proto_sema::{AssignOp, LocalId, ParamMode, Span, Type};
+use denim_sema::{AssignOp, LocalId, ParamMode, Span, Type};
 
 use crate::ir::{
     AssertOrigin, BlockId, CheckKind, LoanKind, MirLocalId, MirStmt, MirType, Operand, PayloadKind,
@@ -218,8 +218,8 @@ impl FnBuilder<'_, '_> {
         place: &Place,
         op: AssignOp,
         value: &HirExpr,
-        elem_rule: Option<&proto_sema::hir::HirRule>,
-        pre_field_rule: Option<&(proto_sema::StructId, Place, usize)>,
+        elem_rule: Option<&denim_sema::hir::HirRule>,
+        pre_field_rule: Option<&(denim_sema::StructId, Place, usize)>,
         span: Span,
         hir_fn: &HirFn,
     ) {
@@ -418,7 +418,7 @@ impl FnBuilder<'_, '_> {
             | HirExprKind::SelfRef
             | HirExprKind::RefDeref(_)
             | HirExprKind::Field {
-                field: proto_sema::hir::HirField::StructField(_),
+                field: denim_sema::hir::HirField::StructField(_),
                 ..
             }
             | HirExprKind::Index { .. } => (self.lower_place(opt_expr, hir_fn), None),
@@ -433,7 +433,7 @@ impl FnBuilder<'_, '_> {
         if self.terminated {
             return None;
         }
-        let i32_ty = MirType::Int(proto_sema::IntKind::I32);
+        let i32_ty = MirType::Int(denim_sema::IntKind::I32);
         let tag_id = self.alloc_temp(i32_ty.clone());
         let tag_place = Place::local(tag_id, i32_ty.clone());
         self.emit_assign(tag_place.clone(), Rvalue::ReadTag(src_place.clone()));
@@ -442,9 +442,9 @@ impl FnBuilder<'_, '_> {
         self.emit_assign(
             is_some_place.clone(),
             Rvalue::Binary {
-                op: proto_sema::BinaryOp::Eq,
+                op: denim_sema::BinaryOp::Eq,
                 lhs: Operand::Copy(tag_place),
-                rhs: Operand::ConstInt(1, proto_sema::IntKind::I32),
+                rhs: Operand::ConstInt(1, denim_sema::IntKind::I32),
                 operand_ty: i32_ty,
                 result_ty: MirType::Bool,
             },
@@ -870,9 +870,9 @@ impl FnBuilder<'_, '_> {
 
     fn lower_with_context_stmt(
         &mut self,
-        kind: proto_sema::CapKind,
+        kind: denim_sema::CapKind,
         value: &HirExpr,
-        body: &proto_sema::hir::HirBlock,
+        body: &denim_sema::hir::HirBlock,
         hir_fn: &HirFn,
     ) {
         self.defer_scopes.push(DeferScope {
@@ -885,25 +885,25 @@ impl FnBuilder<'_, '_> {
             self.emit_with_context_loans(&target_place, value, hir_fn);
             let prev_holder = self.alloc_holders.last().copied().flatten();
             let prev_alloc_none = self.in_alloc_none_stack.last().copied().unwrap_or(false);
-            let is_alloc_none = kind == proto_sema::CapKind::Alloc
+            let is_alloc_none = kind == denim_sema::CapKind::Alloc
                 && matches!(
                     value.kind,
                     HirExprKind::StdIntrinsic {
-                        kind: proto_sema::StdIntrinsic::AllocNone,
+                        kind: denim_sema::StdIntrinsic::AllocNone,
                         ..
                     }
                 );
-            let next_alloc_none = if kind == proto_sema::CapKind::Alloc {
+            let next_alloc_none = if kind == denim_sema::CapKind::Alloc {
                 prev_alloc_none || is_alloc_none
             } else {
                 prev_alloc_none
             };
-            let next_holder = if kind == proto_sema::CapKind::Alloc {
+            let next_holder = if kind == denim_sema::CapKind::Alloc {
                 let is_global = matches!(
                     value.kind,
                     HirExprKind::StdIntrinsic {
-                        kind: proto_sema::StdIntrinsic::MemHeap
-                            | proto_sema::StdIntrinsic::AllocNone,
+                        kind: denim_sema::StdIntrinsic::MemHeap
+                            | denim_sema::StdIntrinsic::AllocNone,
                         ..
                     }
                 );
@@ -916,7 +916,7 @@ impl FnBuilder<'_, '_> {
                         false,
                         true,
                         false,
-                        proto_sema::ParamMode::Read,
+                        denim_sema::ParamMode::Read,
                         true,
                         None,
                         value.span,
@@ -932,7 +932,7 @@ impl FnBuilder<'_, '_> {
                 holder: next_holder,
                 is_alloc_none: next_alloc_none,
             });
-            if kind == proto_sema::CapKind::Alloc {
+            if kind == denim_sema::CapKind::Alloc {
                 self.alloc_holders.push(next_holder);
                 self.in_alloc_none_stack.push(next_alloc_none);
             }
@@ -950,7 +950,7 @@ impl FnBuilder<'_, '_> {
                 }
                 self.lower_stmt(stmt, hir_fn);
             }
-            if kind == proto_sema::CapKind::Alloc {
+            if kind == denim_sema::CapKind::Alloc {
                 self.alloc_holders.pop();
                 self.in_alloc_none_stack.pop();
             }

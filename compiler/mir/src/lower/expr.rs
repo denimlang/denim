@@ -1,10 +1,10 @@
 //! Expression lowering into operands, moves, and destination places.
 
-use proto_sema::hir::{
+use denim_sema::hir::{
     ConstValue, HirConst, HirExpr, HirExprKind, HirField, HirFn, HirMethod, HirRule, HirRuleKind,
     HirSwitch,
 };
-use proto_sema::{BinaryOp, EnumId, IntKind, Span, StructId, Type, UnaryOp};
+use denim_sema::{BinaryOp, EnumId, IntKind, Span, StructId, Type, UnaryOp};
 
 use crate::ir::{
     AssertOrigin, CheckFact, CheckKind, IndexContainer, LenContainer, MirLocalId, MirStmt, MirType,
@@ -72,14 +72,14 @@ impl FnBuilder<'_, '_> {
                         return false;
                     }
                     let loc = &self.locals[mir_id.0];
-                    return !(loc.is_param && loc.mode != proto_sema::ParamMode::Own)
+                    return !(loc.is_param && loc.mode != denim_sema::ParamMode::Own)
                         && !loc.is_borrowed
                         && !loc.is_with_loan;
                 }
                 HirExprKind::SelfRef => {
                     return hir_fn
                         .receiver
-                        .is_some_and(|r| r.mode == proto_sema::ParamMode::Own);
+                        .is_some_and(|r| r.mode == denim_sema::ParamMode::Own);
                 }
                 HirExprKind::Field {
                     object,
@@ -963,7 +963,7 @@ impl FnBuilder<'_, '_> {
         inner: &HirExpr,
         from: &Type,
         to: &Type,
-        span: proto_sema::Span,
+        span: denim_sema::Span,
         dest: Place,
         hir_fn: &HirFn,
     ) {
@@ -976,7 +976,7 @@ impl FnBuilder<'_, '_> {
                 self.emit_assign(
                     dest,
                     Rvalue::StdIntrinsic {
-                        kind: proto_sema::StdIntrinsic::IntToFloat,
+                        kind: denim_sema::StdIntrinsic::IntToFloat,
                         args: vec![operand],
                         ret_ty: MirType::Float(*fk),
                     },
@@ -986,7 +986,7 @@ impl FnBuilder<'_, '_> {
                 self.emit_assign(
                     dest,
                     Rvalue::StdIntrinsic {
-                        kind: proto_sema::StdIntrinsic::FloatToFloat,
+                        kind: denim_sema::StdIntrinsic::FloatToFloat,
                         args: vec![operand],
                         ret_ty: MirType::Float(*fk),
                     },
@@ -998,7 +998,7 @@ impl FnBuilder<'_, '_> {
                 self.emit_assign(
                     ok_place.clone(),
                     Rvalue::StdIntrinsic {
-                        kind: proto_sema::StdIntrinsic::FloatInIntRange,
+                        kind: denim_sema::StdIntrinsic::FloatInIntRange,
                         args: vec![
                             operand.clone(),
                             Operand::ConstInt(i128::from(ik.to_tag()), IntKind::U8),
@@ -1023,7 +1023,7 @@ impl FnBuilder<'_, '_> {
                 self.emit_assign(
                     dest,
                     Rvalue::StdIntrinsic {
-                        kind: proto_sema::StdIntrinsic::FloatToInt,
+                        kind: denim_sema::StdIntrinsic::FloatToInt,
                         args: vec![operand],
                         ret_ty: MirType::Int(*ik),
                     },
@@ -1138,9 +1138,9 @@ impl FnBuilder<'_, '_> {
                 let err_enum = match &dest.ty {
                     MirType::Result { err, .. } => match err.as_ref() {
                         MirType::Enum(eid) => *eid,
-                        _ => proto_sema::EnumId(0),
+                        _ => denim_sema::EnumId(0),
                     },
-                    _ => proto_sema::EnumId(0),
+                    _ => denim_sema::EnumId(0),
                 };
                 let value = self.lower_expr_move_explicit(inner, hir_fn);
                 if !self.terminated {
@@ -1239,7 +1239,7 @@ impl FnBuilder<'_, '_> {
             HirExprKind::OptionNone => self.emit_assign(dest, Rvalue::OptionNone),
             HirExprKind::ResultOk(opt_inner) => {
                 let val = match opt_inner.as_deref() {
-                    Some(e) if e.ty == proto_sema::Type::Void => {
+                    Some(e) if e.ty == denim_sema::Type::Void => {
                         let tmp = self.alloc_temp_no_drop(MirType::Void);
                         self.lower_expr_into(e, Place::local(tmp, MirType::Void), hir_fn);
                         None
@@ -1396,7 +1396,7 @@ impl FnBuilder<'_, '_> {
             Rvalue::TryListLit {
                 elem_ty,
                 elems: lowered,
-                err_enum: err_enum.unwrap_or(proto_sema::EnumId(0)),
+                err_enum: err_enum.unwrap_or(denim_sema::EnumId(0)),
             }
         } else {
             Rvalue::ListLit {
@@ -1506,7 +1506,7 @@ impl FnBuilder<'_, '_> {
         dest: Place,
         hir_fn: &HirFn,
     ) {
-        let field_rules: Vec<(String, Option<proto_sema::hir::HirRule>, proto_sema::Type)> =
+        let field_rules: Vec<(String, Option<denim_sema::hir::HirRule>, denim_sema::Type)> =
             self.hir_mod.enums[enum_id.0].variants[variant_idx]
                 .fields
                 .iter()

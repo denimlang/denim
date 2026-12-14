@@ -1,9 +1,9 @@
 //! Unit tests for LIFO drop insertion, overwrite-drop temporaries, and ghost / `test assert` erasure.
 
-use proto_check::check_module;
-use proto_mir::{AssertOrigin, CheckFact, CheckKind, MirModule, MirStmt, PlaceBase, lower};
-use proto_prove::prove_module_with_cert;
-use proto_sema::{check, render_errors};
+use denim_check::check_module;
+use denim_mir::{AssertOrigin, CheckFact, CheckKind, MirModule, MirStmt, PlaceBase, lower};
+use denim_prove::prove_module_with_cert;
+use denim_sema::{check, render_errors};
 
 use crate::{LowerOptions, insert_drops, lower_module, lower_module_safety_net};
 
@@ -12,9 +12,9 @@ fn compile_and_lower(src: &str, run_prove: bool, opts: LowerOptions) -> MirModul
     assert!(
         checked.errors.is_empty(),
         "unexpected sema errors:\n{}",
-        render_errors("test.pk", src, &checked.errors)
+        render_errors("test.den", src, &checked.errors)
     );
-    let mut mir = lower("test.pk", src, &checked.module);
+    let mut mir = lower("test.den", src, &checked.module);
     insert_drops(&mut mir);
     let check_errs = check_module(src, &mut mir);
     assert!(
@@ -23,7 +23,7 @@ fn compile_and_lower(src: &str, run_prove: bool, opts: LowerOptions) -> MirModul
     );
     if run_prove {
         let (_, cert) = prove_module_with_cert(&mut mir);
-        let report = proto_certify::certify_module(&mut mir, &cert);
+        let report = denim_certify::certify_module(&mut mir, &cert);
         assert_eq!(
             report.rejected_checks, 0,
             "certify rejected checks: {:?}",
@@ -38,7 +38,7 @@ fn has_assign_to_local(mir: &MirModule, name: &str) -> bool {
     has_assign_to_local_in(&mir.functions[0], name)
 }
 
-fn has_assign_to_local_in(f: &proto_mir::MirFn, name: &str) -> bool {
+fn has_assign_to_local_in(f: &denim_mir::MirFn, name: &str) -> bool {
     let local_id = f
         .locals
         .iter()
@@ -123,7 +123,7 @@ fn main() {
                 MirStmt::Drop { place: p2, .. },
                 MirStmt::Assign { place: p3, .. },
             ] = win
-                && matches!(**rvalue, proto_mir::Rvalue::ListClone { .. })
+                && matches!(**rvalue, denim_mir::Rvalue::ListClone { .. })
                 && p1.base != p2.base
                 && p2.base == p3.base
             {
@@ -307,7 +307,7 @@ fn main() {
     assert!(
         checked.errors.is_empty(),
         "unexpected sema errors:\n{}",
-        render_errors("nested.pk", src, &checked.errors)
+        render_errors("nested.den", src, &checked.errors)
     );
     let hir_s = checked
         .module
@@ -323,21 +323,21 @@ fn main() {
         .expect("HirStruct Outer");
     assert!(!hir_s.is_copy && hir_s.needs_drop);
     assert!(!hir_outer.is_copy && hir_outer.needs_drop);
-    assert!(!proto_sema::is_copy_type(
-        &proto_sema::Type::Struct(hir_outer.id),
+    assert!(!denim_sema::is_copy_type(
+        &denim_sema::Type::Struct(hir_outer.id),
         &checked.module.structs,
         &checked.module.enums,
         &checked.module.distincts,
     ));
-    assert!(proto_sema::type_needs_drop(
-        &proto_sema::Type::Struct(hir_outer.id),
+    assert!(denim_sema::type_needs_drop(
+        &denim_sema::Type::Struct(hir_outer.id),
         &checked.module.structs,
         &checked.module.enums,
         &checked.module.distincts,
     ));
 
     // 2. MIR: flags come straight from sema; `LiveEnd` is emitted for `o`.
-    let mut mir = lower("nested.pk", src, &checked.module);
+    let mut mir = lower("nested.den", src, &checked.module);
     let mir_s = mir
         .structs
         .iter()
@@ -350,7 +350,7 @@ fn main() {
         .expect("MirStruct Outer");
     assert!(!mir_s.is_copy && mir_s.needs_drop);
     assert!(!mir_outer.is_copy && mir_outer.needs_drop);
-    let outer_mir_ty = proto_mir::MirType::Struct(mir_outer.id);
+    let outer_mir_ty = denim_mir::MirType::Struct(mir_outer.id);
     assert!(!mir.is_copy_type(&outer_mir_ty));
     assert!(mir.needs_drop(&outer_mir_ty));
 
@@ -403,9 +403,9 @@ fn at(xs: [4]int, i: int) -> int {
     assert!(
         checked.errors.is_empty(),
         "unexpected sema errors:\n{}",
-        render_errors("test.pk", src, &checked.errors)
+        render_errors("test.den", src, &checked.errors)
     );
-    let mut mir = lower("test.pk", src, &checked.module);
+    let mut mir = lower("test.den", src, &checked.module);
     insert_drops(&mut mir);
     let check_errs = check_module(src, &mut mir);
     assert!(check_errs.is_empty(), "check errors: {check_errs:?}");
@@ -461,8 +461,8 @@ fn at(xs: [4]int, i: int) -> int {
         "lowering must never delete a check that is only proved, not certified"
     );
 
-    // After `proto-certify` certifies the check, lowering deletes it.
-    let report = proto_certify::certify_module(&mut mir, &cert);
+    // After `denim-certify` certifies the check, lowering deletes it.
+    let report = denim_certify::certify_module(&mut mir, &cert);
     assert_eq!(report.rejected_checks, 0);
     assert!(report.certified_checks >= 1);
     lower_module(
@@ -514,15 +514,15 @@ fn safety_net_keeps_certified_checks_ghosts_and_entry_assumes_as_runtime_asserts
     assert!(
         checked.errors.is_empty(),
         "unexpected sema errors:\n{}",
-        render_errors("test.pk", src, &checked.errors)
+        render_errors("test.den", src, &checked.errors)
     );
-    let mut mir = lower("test.pk", src, &checked.module);
+    let mut mir = lower("test.den", src, &checked.module);
     insert_drops(&mut mir);
     let check_errs = check_module(src, &mut mir);
     assert!(check_errs.is_empty(), "check errors: {check_errs:?}");
 
     let (_, cert) = prove_module_with_cert(&mut mir);
-    let report = proto_certify::certify_module(&mut mir, &cert);
+    let report = denim_certify::certify_module(&mut mir, &cert);
     assert_eq!(
         report.rejected_checks, 0,
         "rejections: {:?}",

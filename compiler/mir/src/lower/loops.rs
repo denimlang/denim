@@ -1,7 +1,7 @@
 //! Loop lowering (`for`, `for cond`, `for i in a..b`, `for [mut] x in xs`).
 
-use proto_sema::hir::{HirBlock, HirExpr, HirFn, HirForKind};
-use proto_sema::{BinaryOp, IntKind, LocalId, ParamMode, Span};
+use denim_sema::hir::{HirBlock, HirExpr, HirFn, HirForKind};
+use denim_sema::{BinaryOp, IntKind, LocalId, ParamMode, Span};
 
 use crate::ir::{
     BlockId, CheckFact, CheckKind, IndexContainer, LenContainer, LoanKind, MirLocalId, MirStmt,
@@ -313,7 +313,7 @@ impl FnBuilder<'_, '_> {
     fn lower_cursor_start_arg(
         &mut self,
         iter: &HirExpr,
-        start_fn: proto_sema::FnId,
+        start_fn: denim_sema::FnId,
         hir_fn: &HirFn,
     ) -> (MirType, Operand) {
         let start_takes_own =
@@ -333,9 +333,9 @@ impl FnBuilder<'_, '_> {
         &mut self,
         binding: LocalId,
         iter: &HirExpr,
-        start_fn: proto_sema::FnId,
-        next_fn: proto_sema::FnId,
-        elem_ty: &proto_sema::Type,
+        start_fn: denim_sema::FnId,
+        next_fn: denim_sema::FnId,
+        elem_ty: &denim_sema::Type,
         body: &HirBlock,
         span: Span,
         hir_fn: &HirFn,
@@ -477,7 +477,7 @@ impl FnBuilder<'_, '_> {
             elem_ty.clone()
         };
         let bind_id = self.alloc_for_each_binding(binding, mutable, &bind_ty, hir_fn);
-        let has_for_loan_scope = if matches!(iter.kind, proto_sema::hir::HirExprKind::Const(_)) {
+        let has_for_loan_scope = if matches!(iter.kind, denim_sema::hir::HirExprKind::Const(_)) {
             false
         } else {
             let (for_loan_id, extra_for_loans) = self.start_for_each_loans(
@@ -558,7 +558,7 @@ impl FnBuilder<'_, '_> {
         container: IndexContainer,
         mutable: bool,
         iter_is_dirty: bool,
-        iter_erule: Option<proto_sema::hir::HirRule>,
+        iter_erule: Option<denim_sema::hir::HirRule>,
         exit_bb: BlockId,
         step_bb: BlockId,
         span: Span,

@@ -1,8 +1,0 @@
-// trap: 103_trap_defer_not_run.pk:6
-// trap-contains: boom
-fn main() {
-    defer print("should-not-run")
-    if true {
-        panic("boom")
-    }
-}

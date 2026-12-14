@@ -1,0 +1,10 @@
+// trap: adv_p05_trap_stored_mut_closure.den:9
+// trap-contains: is out of bounds for length
+fn main() {
+    mut x := 0
+    a := [1, 2, 3]
+    y := a[x]
+    mut f := mut () => { x = 9999 }
+    f()
+    print("{y} {a[x]}")
+}

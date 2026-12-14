@@ -1,9 +1,9 @@
 # jsmn Port Notes
 
 Original C: [`jsmn.h`](./jsmn.h) (MIT License, Copyright (c) 2010 Serge Zaitsev, with `JSMN_PARENT_LINKS` enabled and runtime `strict: bool`).
-Proto port: [`jsmn.pk`](./jsmn.pk).
+Denim port: [`jsmn.den`](./jsmn.den).
 
-## C Idioms -> Proto Features
+## C Idioms -> Denim Features
 
 - **Negative error codes (`JSMN_ERROR_NOMEM`, `INVAL`, `PART`) -> `Result[int in 0..=tokens.len, ParseError]` + `?`:** callers match `ParseError` exhaustively and learn `0 <= n <= tokens.len` on `Ok`, with no negative-return ambiguity.
 - **Overloaded `tokens == NULL` count-only mode -> separate `parse` and `count` methods:** avoids a dummy buffer or `count_only` flag and lets `parse` promise `0..=tokens.len` while `count` promises `>= 0`.
@@ -19,7 +19,7 @@ Proto port: [`jsmn.pk`](./jsmn.pk).
 
 ## What the Language Made Awkward
 
-5 checks remain at runtime in `jsmn.pk` (189 of 194 proved):
+5 checks remain at runtime in `jsmn.den` (189 of 194 proved):
 
 - **Slice-element field writes drop RHS range facts (`Parser.parse` lines 119, 146, 181; `close_container` line 275):** writing `tokens[toksuper].size = sz + 1` (with `0 <= sz < tokens.len` guarded immediately above) and `tokens[idx].end = end_pos` (with `end_pos: int >= 0`) still emits runtime `size >= 0` and `end >= -1` checks, accounting for 4 of the 5 remaining runtime checks.
 - **Compound `||` guard upper bound lost at call site (`Parser.parse` line 132):** after `if toknext < 1 || toknext > tokens.len || toksuper < -1 || toksuper >= toknext { return Err(...) }` on line 129, the prover retains `toknext >= 1` but loses `toknext <= tokens.len` at `close_container(mut tokens, toknext, ...)` (`toknext in 1..=tokens.len`), accounting for the 5th runtime check.

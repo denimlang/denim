@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use proto_mir::{
+use denim_mir::{
     CallGraphEdges, CheckKind, FnId, MirFn, MirLocalId, MirModule, MirPrintPart, MirStmt, MirType,
     Operand, ParamMode, PlaceBase, Rvalue, Terminator, build_call_graph,
 };
@@ -257,10 +257,10 @@ fn check_ghost_stmt_purity(
 fn check_ghost_call_purity(
     source: &str,
     func: &MirFn,
-    dest: Option<&proto_mir::Place>,
+    dest: Option<&denim_mir::Place>,
     callee: FnId,
     args: &[Operand],
-    stmt_span: proto_mir::Span,
+    stmt_span: denim_mir::Span,
     cur_line: u32,
     ghost_locals: &HashSet<MirLocalId>,
     impure_fns: &HashSet<FnId>,
@@ -409,7 +409,7 @@ fn classify_stmt_uses(
 }
 
 fn classify_call_uses(
-    dest: Option<&proto_mir::Place>,
+    dest: Option<&denim_mir::Place>,
     callee: Option<&Operand>,
     args: &[Operand],
     real_seeds: &mut HashSet<MirLocalId>,
@@ -477,12 +477,12 @@ fn rvalue_is_impure(rv: &Rvalue) -> bool {
         Rvalue::StdIntrinsic { kind, .. } => {
             !matches!(
                 kind,
-                proto_mir::StdIntrinsic::BytesToStr | proto_mir::StdIntrinsic::ListCap
+                denim_mir::StdIntrinsic::BytesToStr | denim_mir::StdIntrinsic::ListCap
             ) && !kind.is_pure_int_op()
         }
         Rvalue::Format {
             kind:
-                proto_mir::FormatKind::StreamWrite { .. } | proto_mir::FormatKind::BuilderWrite { .. },
+                denim_mir::FormatKind::StreamWrite { .. } | denim_mir::FormatKind::BuilderWrite { .. },
             ..
         } => true,
         _ => false,

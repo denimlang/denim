@@ -1,4 +1,4 @@
-use proto_mir::{MirType, PayloadKind, Place, PlaceBase, Projection};
+use denim_mir::{MirType, PayloadKind, Place, PlaceBase, Projection};
 
 pub const MIN_MAXINT: i128 = i32::MAX as i128;
 pub const MAX_MAXINT: i128 = i64::MAX as i128;

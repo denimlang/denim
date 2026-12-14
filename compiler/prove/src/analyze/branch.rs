@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use proto_mir::{
+use denim_mir::{
     BinaryOp, BlockId, MirConstInit, MirLocalId, MirType, Operand, PlaceBase, Rvalue, Terminator,
     UnaryOp,
 };
@@ -162,7 +162,7 @@ const fn negate_cmp(op: BinaryOp) -> BinaryOp {
 fn int_fits_facts(
     core: &CoreState,
     operand: &Operand,
-    to: proto_sema::IntKind,
+    to: denim_sema::IntKind,
     env: &FnEnv<'_>,
 ) -> Option<BoolFacts> {
     let value = eval_operand(core, operand, env);

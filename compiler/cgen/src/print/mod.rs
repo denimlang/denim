@@ -12,7 +12,7 @@ mod stmt;
 
 use std::fmt::Write as _;
 
-use proto_sema::IntKind;
+use denim_sema::IntKind;
 
 use crate::c_ast::{CFile, RuntimeHelper, StdRuntimeHelper};
 
@@ -32,7 +32,7 @@ pub fn print_c_file(file: &CFile) -> String {
         out.push_str("\n_Static_assert(sizeof(intptr_t) == 8, \"package requires 64-bit int\");\n");
     } else {
         out.push_str(
-            "\n_Static_assert(sizeof(intptr_t) == 4 || sizeof(intptr_t) == 8, \"proto requires 32-bit or 64-bit int\");\n",
+            "\n_Static_assert(sizeof(intptr_t) == 4 || sizeof(intptr_t) == 8, \"denim requires 32-bit or 64-bit int\");\n",
         );
     }
     print_runtime_preamble(&mut out, file);
@@ -47,9 +47,9 @@ pub fn print_c_file(file: &CFile) -> String {
         )
     }) {
         out.push_str(
-            "\n#if !defined(PROTO_NO_OVERFLOW_BUILTINS) && defined(__has_builtin)\n\
+            "\n#if !defined(DENIM_NO_OVERFLOW_BUILTINS) && defined(__has_builtin)\n\
              #if __has_builtin(__builtin_add_overflow) && __has_builtin(__builtin_sub_overflow) && __has_builtin(__builtin_mul_overflow)\n\
-             #define PROTO_HAS_OVERFLOW_BUILTINS 1\n\
+             #define DENIM_HAS_OVERFLOW_BUILTINS 1\n\
              #endif\n\
              #endif\n",
         );
@@ -157,7 +157,7 @@ fn print_includes(out: &mut String, file: &CFile) {
     if file.needs_stdio_h || needs_fmt_int || file.needs_trap {
         out.push_str("#include <stdio.h>\n");
     } else if needs_alloc {
-        out.push_str("#ifdef PROTO_CHECK_LEAKS\n#include <stdio.h>\n#endif\n");
+        out.push_str("#ifdef DENIM_CHECK_LEAKS\n#include <stdio.h>\n#endif\n");
     }
     if file.needs_stdlib_h || file.needs_trap || needs_alloc {
         out.push_str("#include <stdlib.h>\n");
@@ -214,7 +214,7 @@ fn print_posix_and_trap_includes(out: &mut String, file: &CFile) {
 
 fn print_trap_runtime(out: &mut String) {
     out.push_str(
-        "\nstatic void proto_rt_fputs_escaped(FILE *f, const char *s, size_t n) {\n\
+        "\nstatic void denim_rt_fputs_escaped(FILE *f, const char *s, size_t n) {\n\
          \x20\x20\x20\x20static const char hex[] = \"0123456789abcdef\";\n\
          \x20\x20\x20\x20for (size_t i = 0; i < n; i++) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20unsigned char c = (unsigned char)s[i];\n\
@@ -231,10 +231,10 @@ fn print_trap_runtime(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20}\n\
          }\n\
-         static _Noreturn void proto_rt_trap(const char *file, int32_t line, int32_t check_id, const char *fmt, ...) {\n\
+         static _Noreturn void denim_rt_trap(const char *file, int32_t line, int32_t check_id, const char *fmt, ...) {\n\
          \x20\x20\x20\x20va_list ap, ap2;\n\
          \x20\x20\x20\x20(void)fflush(stdout);\n\
-         \x20\x20\x20\x20const char *tf_path = getenv(\"PROTO_TRAP_FILE\");\n\
+         \x20\x20\x20\x20const char *tf_path = getenv(\"DENIM_TRAP_FILE\");\n\
          \x20\x20\x20\x20FILE *tf = (tf_path != NULL && tf_path[0] != '\\0') ? fopen(tf_path, \"w\") : NULL;\n\
          \x20\x20\x20\x20fprintf(stderr, \"%s:%d: trap: \", file, (int)line);\n\
          \x20\x20\x20\x20if (tf != NULL) { fprintf(tf, \"%s:%d: trap: \", file, (int)line); }\n\
@@ -244,27 +244,27 @@ fn print_trap_runtime(out: &mut String) {
          \x20\x20\x20\x20int need = vsnprintf(sbuf, sizeof(sbuf), fmt, ap);\n\
          \x20\x20\x20\x20va_end(ap);\n\
          \x20\x20\x20\x20if (need >= 0 && (size_t)need < sizeof(sbuf)) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fputs_escaped(stderr, sbuf, (size_t)need);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (tf != NULL) { proto_rt_fputs_escaped(tf, sbuf, (size_t)need); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_fputs_escaped(stderr, sbuf, (size_t)need);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (tf != NULL) { denim_rt_fputs_escaped(tf, sbuf, (size_t)need); }\n\
          \x20\x20\x20\x20} else if (need > 0) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20char *hbuf = (char *)malloc((size_t)need + 1);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (hbuf != NULL) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20(void)vsnprintf(hbuf, (size_t)need + 1, fmt, ap2);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fputs_escaped(stderr, hbuf, (size_t)need);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (tf != NULL) { proto_rt_fputs_escaped(tf, hbuf, (size_t)need); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_fputs_escaped(stderr, hbuf, (size_t)need);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (tf != NULL) { denim_rt_fputs_escaped(tf, hbuf, (size_t)need); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20free(hbuf);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20} else {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_fputs_escaped(stderr, sbuf, sizeof(sbuf) - 1);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (tf != NULL) { proto_rt_fputs_escaped(tf, sbuf, sizeof(sbuf) - 1); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_fputs_escaped(stderr, sbuf, sizeof(sbuf) - 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (tf != NULL) { denim_rt_fputs_escaped(tf, sbuf, sizeof(sbuf) - 1); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20va_end(ap2);\n\
          \x20\x20\x20\x20fputc('\\n', stderr);\n\
          \x20\x20\x20\x20if (tf != NULL) { fputc('\\n', tf); }\n\
-         \x20\x20\x20\x20FILE *meta = (tf != NULL) ? tf : (getenv(\"PROTO_TRAP_FRAMES\") != NULL ? stderr : NULL);\n\
+         \x20\x20\x20\x20FILE *meta = (tf != NULL) ? tf : (getenv(\"DENIM_TRAP_FRAMES\") != NULL ? stderr : NULL);\n\
          \x20\x20\x20\x20if (meta != NULL) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (check_id > 0) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20fprintf(meta, \"proto-trap-check: %d\\n\", (int)check_id);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20fprintf(meta, \"denim-trap-check: %d\\n\", (int)check_id);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          #if defined(__has_include)\n\
          #if __has_include(<execinfo.h>)\n\
@@ -274,13 +274,13 @@ fn print_trap_runtime(out: &mut String) {
          #if defined(__APPLE__)\n\
          \x20\x20\x20\x20\x20\x20\x20\x20base = (uintptr_t)_dyld_get_image_header(0);\n\
          #elif __has_include(<dlfcn.h>)\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20static const int proto_rt_anchor = 0;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20static const int denim_rt_anchor = 0;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20Dl_info info;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (dladdr(&proto_rt_anchor, &info) != 0) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (dladdr(&denim_rt_anchor, &info) != 0) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20base = (uintptr_t)info.dli_fbase;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          #endif\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20fprintf(meta, \"proto-trap-frames: 0x%\" PRIxPTR, base);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20fprintf(meta, \"denim-trap-frames: 0x%\" PRIxPTR, base);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20for (int i = 0; i < n; i++) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20fprintf(meta, \" 0x%\" PRIxPTR, (uintptr_t)frames[i]);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
@@ -303,27 +303,27 @@ fn print_runtime_preamble(out: &mut String, file: &CFile) {
     let needs_alloc = runtime_mem::needs_alloc_runtime(file);
     if needs_alloc {
         out.push_str(
-            "\n#ifdef PROTO_CHECK_LEAKS\n\
-             static int64_t proto_rt_live_allocs = 0;\n\
+            "\n#ifdef DENIM_CHECK_LEAKS\n\
+             static int64_t denim_rt_live_allocs = 0;\n\
              #endif\n\
-             \nstatic inline void *proto_rt_alloc(size_t n) {\n\
+             \nstatic inline void *denim_rt_alloc(size_t n) {\n\
              \x20\x20\x20\x20void *p = malloc(n == 0 ? 1 : n);\n\
-             #ifdef PROTO_CHECK_LEAKS\n\
-             \x20\x20\x20\x20if (p != NULL) { proto_rt_live_allocs += 1; }\n\
+             #ifdef DENIM_CHECK_LEAKS\n\
+             \x20\x20\x20\x20if (p != NULL) { denim_rt_live_allocs += 1; }\n\
              #endif\n\
              \x20\x20\x20\x20return p;\n\
              }\n\
-             \nstatic inline void *proto_rt_realloc(void *p, size_t n) {\n\
+             \nstatic inline void *denim_rt_realloc(void *p, size_t n) {\n\
              \x20\x20\x20\x20void *q = realloc(p, n == 0 ? 1 : n);\n\
-             #ifdef PROTO_CHECK_LEAKS\n\
-             \x20\x20\x20\x20if (p == NULL && q != NULL) { proto_rt_live_allocs += 1; }\n\
+             #ifdef DENIM_CHECK_LEAKS\n\
+             \x20\x20\x20\x20if (p == NULL && q != NULL) { denim_rt_live_allocs += 1; }\n\
              #endif\n\
              \x20\x20\x20\x20return q;\n\
              }\n\
-             \nstatic inline void proto_rt_free(void *p) {\n\
+             \nstatic inline void denim_rt_free(void *p) {\n\
              \x20\x20\x20\x20if (p != NULL) {\n\
-             #ifdef PROTO_CHECK_LEAKS\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_live_allocs -= 1;\n\
+             #ifdef DENIM_CHECK_LEAKS\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_live_allocs -= 1;\n\
              #endif\n\
              \x20\x20\x20\x20\x20\x20\x20\x20free(p);\n\
              \x20\x20\x20\x20}\n\
@@ -403,14 +403,14 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             let ty = c_int_type(k);
             let suf = c_type_suffix(k);
             let (prefix, msg) = if is_rem {
-                ("proto_rt_check_rem_zero", "remainder by zero")
+                ("denim_rt_check_rem_zero", "remainder by zero")
             } else {
-                ("proto_rt_check_div_zero", "division by zero")
+                ("denim_rt_check_div_zero", "division by zero")
             };
             let _ = write!(
                 out,
                 "static inline void {prefix}_{suf}({ty} b, const char *file, int32_t line, int32_t check_id) {{\n\
-                 \x20\x20\x20\x20if (b == 0) {{ proto_rt_trap(file, line, check_id, \"{msg}\"); }}\n\
+                 \x20\x20\x20\x20if (b == 0) {{ denim_rt_trap(file, line, check_id, \"{msg}\"); }}\n\
                  }}\n"
             );
         }
@@ -421,8 +421,8 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             let tname = k.name();
             let _ = write!(
                 out,
-                "static inline void proto_rt_check_div_overflow_{suf}({ty} a, {ty} b, const char *file, int32_t line, int32_t check_id) {{\n\
-                 \x20\x20\x20\x20if (a == {min_s} && b == ({ty})-1) {{ proto_rt_trap(file, line, check_id, \"%\" PRId64 \" / %\" PRId64 \" overflows {tname}\", (int64_t)a, (int64_t)b); }}\n\
+                "static inline void denim_rt_check_div_overflow_{suf}({ty} a, {ty} b, const char *file, int32_t line, int32_t check_id) {{\n\
+                 \x20\x20\x20\x20if (a == {min_s} && b == ({ty})-1) {{ denim_rt_trap(file, line, check_id, \"%\" PRId64 \" / %\" PRId64 \" overflows {tname}\", (int64_t)a, (int64_t)b); }}\n\
                  }}\n"
             );
         }
@@ -432,43 +432,43 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
         RuntimeHelper::ConvertFits { from, to } => print_convert_fits_helper(out, from, to),
         RuntimeHelper::CheckBounds => {
             out.push_str(
-                "static inline void proto_rt_check_bounds(intptr_t idx, intptr_t len, const char *file, int32_t line, int32_t check_id) {\n\
-                 \x20\x20\x20\x20if (idx < 0 || idx >= len) { proto_rt_trap(file, line, check_id, \"index %\" PRId64 \" is out of bounds for length %\" PRId64, (int64_t)idx, (int64_t)len); }\n\
+                "static inline void denim_rt_check_bounds(intptr_t idx, intptr_t len, const char *file, int32_t line, int32_t check_id) {\n\
+                 \x20\x20\x20\x20if (idx < 0 || idx >= len) { denim_rt_trap(file, line, check_id, \"index %\" PRId64 \" is out of bounds for length %\" PRId64, (int64_t)idx, (int64_t)len); }\n\
                  }\n",
             );
         }
         RuntimeHelper::CheckSlice => {
             out.push_str(
-                "static inline void proto_rt_check_slice(intptr_t start, intptr_t end, intptr_t len, bool inclusive, const char *file, int32_t line, int32_t check_id) {\n\
+                "static inline void denim_rt_check_slice(intptr_t start, intptr_t end, intptr_t len, bool inclusive, const char *file, int32_t line, int32_t check_id) {\n\
                  \x20\x20\x20\x20if (inclusive) {\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end >= len) { proto_rt_trap(file, line, check_id, \"slice bounds %\" PRId64 \"..=%\" PRId64 \" out of range for length %\" PRId64, (int64_t)start, (int64_t)end, (int64_t)len); }\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end >= len) { denim_rt_trap(file, line, check_id, \"slice bounds %\" PRId64 \"..=%\" PRId64 \" out of range for length %\" PRId64, (int64_t)start, (int64_t)end, (int64_t)len); }\n\
                  \x20\x20\x20\x20} else {\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end > len) { proto_rt_trap(file, line, check_id, \"slice bounds %\" PRId64 \"..%\" PRId64 \" out of range for length %\" PRId64, (int64_t)start, (int64_t)end, (int64_t)len); }\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end > len) { denim_rt_trap(file, line, check_id, \"slice bounds %\" PRId64 \"..%\" PRId64 \" out of range for length %\" PRId64, (int64_t)start, (int64_t)end, (int64_t)len); }\n\
                  \x20\x20\x20\x20}\n\
                  }\n",
             );
         }
         RuntimeHelper::CheckAssert => {
             out.push_str(
-                "static inline void proto_rt_check_assert(bool cond, const char *file, int32_t line, int32_t check_id) {\n\
-                 \x20\x20\x20\x20if (!cond) { proto_rt_trap(file, line, check_id, \"assertion failed\"); }\n\
+                "static inline void denim_rt_check_assert(bool cond, const char *file, int32_t line, int32_t check_id) {\n\
+                 \x20\x20\x20\x20if (!cond) { denim_rt_trap(file, line, check_id, \"assertion failed\"); }\n\
                  }\n",
             );
         }
         RuntimeHelper::CheckBorrowDistinct => {
             out.push_str(
-                "static inline void proto_rt_check_borrow_distinct(intptr_t a_lo, intptr_t a_hi, bool a_incl, intptr_t b_lo, intptr_t b_hi, bool b_incl, const char *file, int32_t line, int32_t check_id) {\n\
+                "static inline void denim_rt_check_borrow_distinct(intptr_t a_lo, intptr_t a_hi, bool a_incl, intptr_t b_lo, intptr_t b_hi, bool b_incl, const char *file, int32_t line, int32_t check_id) {\n\
                  \x20\x20\x20\x20bool a_empty = a_incl ? (a_hi < a_lo) : (a_hi <= a_lo);\n\
                  \x20\x20\x20\x20bool b_empty = b_incl ? (b_hi < b_lo) : (b_hi <= b_lo);\n\
                  \x20\x20\x20\x20bool a_before_b = a_incl ? (a_hi < b_lo) : (a_hi <= b_lo);\n\
                  \x20\x20\x20\x20bool b_before_a = b_incl ? (b_hi < a_lo) : (b_hi <= a_lo);\n\
                  \x20\x20\x20\x20if (!a_empty && !b_empty && !a_before_b && !b_before_a) {\n\
                  \x20\x20\x20\x20\x20\x20\x20\x20if (a_incl && b_incl && a_lo == a_hi && b_lo == b_hi) {\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20proto_rt_trap(file, line, check_id, \"aliasing mutable borrow: indices %\" PRId64 \" and %\" PRId64 \" must be distinct\", (int64_t)a_lo, (int64_t)b_lo);\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"aliasing mutable borrow: indices %\" PRId64 \" and %\" PRId64 \" must be distinct\", (int64_t)a_lo, (int64_t)b_lo);\n\
                  \x20\x20\x20\x20\x20\x20\x20\x20}\n\
                  \x20\x20\x20\x20\x20\x20\x20\x20int64_t ae = (int64_t)a_hi + (a_incl ? 1 : 0);\n\
                  \x20\x20\x20\x20\x20\x20\x20\x20int64_t be = (int64_t)b_hi + (b_incl ? 1 : 0);\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20proto_rt_trap(file, line, check_id, \"aliasing mutable borrow: ranges %\" PRId64 \"..%\" PRId64 \" and %\" PRId64 \"..%\" PRId64 \" overlap\", (int64_t)a_lo, ae, (int64_t)b_lo, be);\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"aliasing mutable borrow: ranges %\" PRId64 \"..%\" PRId64 \" and %\" PRId64 \"..%\" PRId64 \" overlap\", (int64_t)a_lo, ae, (int64_t)b_lo, be);\n\
                  \x20\x20\x20\x20}\n\
                  }\n",
             );
@@ -478,7 +478,7 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             let kname = k.name();
             let _ = writeln!(
                 out,
-                "static inline {cty} proto_rt_rem_{kname}({cty} a, {cty} b) {{\n\
+                "static inline {cty} denim_rt_rem_{kname}({cty} a, {cty} b) {{\n\
                  \x20\x20\x20\x20return (b == ({cty})(-1)) ? ({cty})0 : ({cty})(a % b);\n\
                  }}"
             );
@@ -503,7 +503,7 @@ fn binop_overflow_trap(op: &str, k: IntKind) -> String {
     let (fmt, cast) = int_fmt_cast(k);
     let tname = k.name();
     format!(
-        "proto_rt_trap(file, line, check_id, \"%\" {fmt} \" {sym} %\" {fmt} \" overflows {tname}\", {cast}a, {cast}b)"
+        "denim_rt_trap(file, line, check_id, \"%\" {fmt} \" {sym} %\" {fmt} \" overflows {tname}\", {cast}a, {cast}b)"
     )
 }
 
@@ -514,7 +514,7 @@ fn print_checked_neg_helper(out: &mut String, k: IntKind) {
     let min_s = signed_min_expr(k).unwrap_or("INT32_MIN");
     let tname = k.name();
     let trap = format!(
-        "proto_rt_trap(file, line, check_id, \"-(%\" PRId64 \") overflows {tname}\", (int64_t)a)"
+        "denim_rt_trap(file, line, check_id, \"-(%\" PRId64 \") overflows {tname}\", (int64_t)a)"
     );
     let neg_expr = if k.bit_width() < 32 {
         format!("({ty})((uint32_t)0 - (uint32_t)({uty})a)")
@@ -523,8 +523,8 @@ fn print_checked_neg_helper(out: &mut String, k: IntKind) {
     };
     let _ = write!(
         out,
-        "static inline {ty} proto_rt_check_neg_{suf}({ty} a, const char *file, int32_t line, int32_t check_id) {{\n\
-         #ifdef PROTO_HAS_OVERFLOW_BUILTINS\n\
+        "static inline {ty} denim_rt_check_neg_{suf}({ty} a, const char *file, int32_t line, int32_t check_id) {{\n\
+         #ifdef DENIM_HAS_OVERFLOW_BUILTINS\n\
          \x20\x20\x20\x20{ty} out = 0;\n\
          \x20\x20\x20\x20if (__builtin_sub_overflow(({ty})0, a, &out)) {{ {trap}; }}\n\
          \x20\x20\x20\x20return out;\n\
@@ -542,8 +542,8 @@ fn print_checked_binop_helper(out: &mut String, op: &str, k: IntKind) {
     let trap = binop_overflow_trap(op, k);
     let _ = write!(
         out,
-        "static inline {ty} proto_rt_check_{op}_{suf}({ty} a, {ty} b, const char *file, int32_t line, int32_t check_id) {{\n\
-         #ifdef PROTO_HAS_OVERFLOW_BUILTINS\n\
+        "static inline {ty} denim_rt_check_{op}_{suf}({ty} a, {ty} b, const char *file, int32_t line, int32_t check_id) {{\n\
+         #ifdef DENIM_HAS_OVERFLOW_BUILTINS\n\
          \x20\x20\x20\x20{ty} out = 0;\n\
          \x20\x20\x20\x20if (__builtin_{op}_overflow(a, b, &out)) {{ {trap}; }}\n\
          \x20\x20\x20\x20return out;\n\
@@ -636,16 +636,16 @@ fn print_shift_range_helper(out: &mut String, k: IntKind) {
     if k == IntKind::Int {
         let _ = write!(
             out,
-            "static inline void proto_rt_check_shift_range_{suf}(int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
-             \x20\x20\x20\x20if (b < 0 || b >= (int64_t)(sizeof(intptr_t) * 8)) {{ proto_rt_trap(file, line, check_id, \"shift count %\" PRId64 \" is out of range for {tname} (0..%\" PRId64 \")\", b, (int64_t)(sizeof(intptr_t) * 8)); }}\n\
+            "static inline void denim_rt_check_shift_range_{suf}(int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
+             \x20\x20\x20\x20if (b < 0 || b >= (int64_t)(sizeof(intptr_t) * 8)) {{ denim_rt_trap(file, line, check_id, \"shift count %\" PRId64 \" is out of range for {tname} (0..%\" PRId64 \")\", b, (int64_t)(sizeof(intptr_t) * 8)); }}\n\
              }}\n"
         );
     } else {
         let width = k.bit_width();
         let _ = write!(
             out,
-            "static inline void proto_rt_check_shift_range_{suf}(int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
-             \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ proto_rt_trap(file, line, check_id, \"shift count %\" PRId64 \" is out of range for {tname} (0..{width})\", b); }}\n\
+            "static inline void denim_rt_check_shift_range_{suf}(int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
+             \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ denim_rt_trap(file, line, check_id, \"shift count %\" PRId64 \" is out of range for {tname} (0..{width})\", b); }}\n\
              }}\n"
         );
     }
@@ -658,12 +658,12 @@ fn print_shl_overflow_helper(out: &mut String, k: IntKind) {
     let (fmt, cast) = int_fmt_cast(k);
     let tname = k.name();
     let trap = format!(
-        "proto_rt_trap(file, line, check_id, \"%\" {fmt} \" << %\" PRId64 \" overflows {tname}\", {cast}a, b)"
+        "denim_rt_trap(file, line, check_id, \"%\" {fmt} \" << %\" PRId64 \" overflows {tname}\", {cast}a, b)"
     );
     if k == IntKind::Int {
         let _ = write!(
             out,
-            "static inline void proto_rt_check_shl_overflow_{suf}(intptr_t a, int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
+            "static inline void denim_rt_check_shl_overflow_{suf}(intptr_t a, int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
              \x20\x20\x20\x20uintptr_t ua = (uintptr_t)a;\n\
              \x20\x20\x20\x20uintptr_t limit = (uintptr_t)1 << ((unsigned)(sizeof(intptr_t) * 8 - 1) - (unsigned)b);\n\
              \x20\x20\x20\x20if (a >= 0) {{\n\
@@ -681,7 +681,7 @@ fn print_shl_overflow_helper(out: &mut String, k: IntKind) {
     if k.is_unsigned() {
         let _ = write!(
             out,
-            "static inline void proto_rt_check_shl_overflow_{suf}({ty} a, int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
+            "static inline void denim_rt_check_shl_overflow_{suf}({ty} a, int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
              \x20\x20\x20\x20{ty} res = ({ty})(({promo})a << (unsigned)b);\n\
              \x20\x20\x20\x20if (({ty})(res >> (unsigned)b) != a) {{ {trap}; }}\n\
              }}\n"
@@ -700,7 +700,7 @@ fn print_shl_overflow_helper(out: &mut String, k: IntKind) {
         };
         let _ = write!(
             out,
-            "static inline void proto_rt_check_shl_overflow_{suf}({ty} a, int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
+            "static inline void denim_rt_check_shl_overflow_{suf}({ty} a, int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
              \x20\x20\x20\x20{promo} ua = {ua_init};\n\
              \x20\x20\x20\x20{promo} limit = ({promo})1 << ({max_shift}U - (unsigned)b);\n\
              \x20\x20\x20\x20if (a >= 0) {{\n\
@@ -721,7 +721,7 @@ fn print_check_convert_helper(out: &mut String, from: IntKind, to: IntKind) {
     let (fmt, cast) = int_fmt_cast(from);
     let to_name = to.name();
     let trap = format!(
-        "proto_rt_trap(file, line, check_id, \"integer conversion %\" {fmt} \" is out of range for {to_name}\", {cast}v)"
+        "denim_rt_trap(file, line, check_id, \"integer conversion %\" {fmt} \" is out of range for {to_name}\", {cast}v)"
     );
     let mut checks = String::new();
     for condition in convert_range_conditions(from, to) {
@@ -729,7 +729,7 @@ fn print_check_convert_helper(out: &mut String, from: IntKind, to: IntKind) {
     }
     let _ = write!(
         out,
-        "static inline void proto_rt_check_conv_{from_s}_{to_s}({from_ty} v, const char *file, int32_t line, int32_t check_id) {{\n\
+        "static inline void denim_rt_check_conv_{from_s}_{to_s}({from_ty} v, const char *file, int32_t line, int32_t check_id) {{\n\
          {checks}\
          }}\n"
     );
@@ -749,7 +749,7 @@ fn print_convert_fits_helper(out: &mut String, from: IntKind, to: IntKind) {
     }
     let _ = write!(
         out,
-        "static inline bool proto_rt_int_fits_{from_s}_{to_s}({from_ty} v) {{\n\
+        "static inline bool denim_rt_int_fits_{from_s}_{to_s}({from_ty} v) {{\n\
          {checks}\
          \x20\x20\x20\x20return true;\n\
          }}\n"

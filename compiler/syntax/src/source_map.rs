@@ -13,7 +13,7 @@ pub struct SourceEntry {
     pub end: usize,
 }
 
-/// Concatenates multiple `.pk` files with disjoint byte ranges so downstream compiler
+/// Concatenates multiple `.den` files with disjoint byte ranges so downstream compiler
 /// passes (`sema`, `mir`, `check`, `prove`, `lower`) use plain `Span` offsets while
 /// every diagnostic maps back to its exact file name and 1-based line/column.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,7 +120,7 @@ impl SourceMap {
     }
 
     /// Renders a slice of errors, optionally substituting `first_entry_name` for errors in entry 0
-    /// while keeping every other entry's own file name (such as `std/<pkg>/<pkg>.pk`).
+    /// while keeping every other entry's own file name (such as `std/<pkg>/<pkg>.den`).
     #[must_use]
     pub fn render_errors_with_override(
         &self,

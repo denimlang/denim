@@ -1,5 +1,5 @@
 [package]
-name = "proto-mir"
+name = "denim-mir"
 description = "Lowering to the mid-level IR"
 version.workspace = true
 edition.workspace = true
@@ -7,7 +7,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-proto-sema.workspace = true
+denim-sema.workspace = true
 
 [lints]
 workspace = true

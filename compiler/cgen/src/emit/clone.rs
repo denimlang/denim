@@ -1,7 +1,7 @@
 //! On-demand deep-clone and fallible try-clone runtime helpers.
 
-use proto_mir::MirType;
-use proto_sema::{IntKind, StructId};
+use denim_mir::MirType;
+use denim_sema::{IntKind, StructId};
 
 use crate::c_ast::{CCmpOp, CExpr, CFn, CInit, CStmt, CType, CWrapOp};
 
@@ -10,7 +10,7 @@ use super::{Emitter, field_access, field_access_ptr, zero_expr_for_type};
 
 impl Emitter<'_> {
     pub(super) fn ensure_try_clone_val_helper(&mut self, ty: &MirType) -> String {
-        let fn_name = format!("proto_rt_try_clone_val_{}", self.type_mangle(ty));
+        let fn_name = format!("denim_rt_try_clone_val_{}", self.type_mangle(ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -46,10 +46,10 @@ impl Emitter<'_> {
         fn_name
     }
 
-    /// Emits `bool proto_rt_try_clone_view_to_list_<E>(View<E> src, void *alloc, List<E> *out)`
+    /// Emits `bool denim_rt_try_clone_view_to_list_<E>(View<E> src, void *alloc, List<E> *out)`
     /// (`view.clone()`, `try_clone()`, `clone_in(alloc)` return `[..]T`).
     pub(super) fn ensure_try_clone_view_to_list_helper(&mut self, elem: &MirType) -> String {
-        let fn_name = format!("proto_rt_try_clone_view_to_list_{}", self.type_mangle(elem));
+        let fn_name = format!("denim_rt_try_clone_view_to_list_{}", self.type_mangle(elem));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -98,7 +98,7 @@ impl Emitter<'_> {
                 self.std_helpers
                     .insert(crate::c_ast::StdRuntimeHelper::StrClone);
                 body.push(CStmt::Return(Some(CExpr::Call {
-                    callee: "proto_rt_str_try_clone_in".to_string(),
+                    callee: "denim_rt_str_try_clone_in".to_string(),
                     args: vec![src_id, CExpr::Ident("alloc".to_string()), out_id],
                 })));
             }
@@ -210,7 +210,7 @@ impl Emitter<'_> {
             init: CInit::Expr(CExpr::Cast {
                 ty: rc_ptr_ty,
                 expr: Box::new(CExpr::Call {
-                    callee: "proto_rt_a_alloc".to_string(),
+                    callee: "denim_rt_a_alloc".to_string(),
                     args: vec![alloc_id.clone(), CExpr::SizeOf(rc_ty.clone())],
                 }),
             }),
@@ -236,7 +236,7 @@ impl Emitter<'_> {
             })),
             then_body: vec![
                 CStmt::Expr(CExpr::Call {
-                    callee: "proto_rt_a_free".to_string(),
+                    callee: "denim_rt_a_free".to_string(),
                     args: vec![alloc_id.clone(), rc_id.clone(), CExpr::SizeOf(rc_ty)],
                 }),
                 CStmt::Return(Some(CExpr::BoolLit(false))),
@@ -324,7 +324,7 @@ impl Emitter<'_> {
             init: CInit::Expr(CExpr::Cast {
                 ty: elem_ptr_ty,
                 expr: Box::new(CExpr::Call {
-                    callee: "proto_rt_a_alloc".to_string(),
+                    callee: "denim_rt_a_alloc".to_string(),
                     args: vec![al_id.clone(), alloc_bytes.clone()],
                 }),
             }),
@@ -417,7 +417,7 @@ impl Emitter<'_> {
                 });
             }
             fail_body.push(CStmt::Expr(CExpr::Call {
-                callee: "proto_rt_a_free".to_string(),
+                callee: "denim_rt_a_free".to_string(),
                 args: vec![al_id.clone(), nd_id.clone(), alloc_bytes.clone()],
             }));
             fail_body.push(CStmt::Return(Some(CExpr::BoolLit(false))));
@@ -657,7 +657,7 @@ fn build_resolve_alloc_decl() -> CStmt {
             }),
             then_expr: Box::new(CExpr::Ident("alloc".to_string())),
             else_expr: Box::new(CExpr::Call {
-                callee: "proto_rt_cur_alloc".to_string(),
+                callee: "denim_rt_cur_alloc".to_string(),
                 args: Vec::new(),
             }),
         }),

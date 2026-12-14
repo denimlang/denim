@@ -12,6 +12,10 @@ pub use checker::{
     check_ast, check_package_files, check_workspace, check_workspace_with_options,
     sanitize_pkg_c_prefix,
 };
+pub use denim_syntax::ast::{
+    AssignOp, BinaryOp, FormatAlign, FormatRadix, FormatSpec, ParamMode, UnaryOp, Visibility,
+};
+pub use denim_syntax::{DiagnosticKind, Span};
 pub use diagnostic::{
     SemaError, render_error, render_error_short, render_errors, render_errors_short,
 };
@@ -19,10 +23,6 @@ pub use hir::{
     HirConcept, HirConceptMethod, HirDistinct, HirInstantiation, HirModule, HirTypeParam,
     is_copy_type, is_view_struct, is_view_type, type_needs_drop,
 };
-pub use proto_syntax::ast::{
-    AssignOp, BinaryOp, FormatAlign, FormatRadix, FormatSpec, ParamMode, UnaryOp, Visibility,
-};
-pub use proto_syntax::{DiagnosticKind, Span};
 pub use std_lib::{StdPkg, StdValueIntrinsic};
 pub use types::{
     CapKind, ConceptBound, ConceptId, ConstId, DistinctId, EnumId, FloatKind, FnId, FnParamType,

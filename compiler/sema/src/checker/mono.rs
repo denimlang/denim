@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use proto_syntax::Span;
-use proto_syntax::ast::ParamMode;
+use denim_syntax::Span;
+use denim_syntax::ast::ParamMode;
 
 use crate::diagnostic::SemaError;
 use crate::hir::{

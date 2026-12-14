@@ -1,4 +1,4 @@
-use proto_mir::{MirFn, MirStmt};
+use denim_mir::{MirFn, MirStmt};
 
 pub(crate) fn delete_certified_checks(f: &mut MirFn) {
     for bb in &mut f.blocks {

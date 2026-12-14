@@ -1,8 +1,0 @@
-// trap: 188_m5c_l4_trap_ruled_distinct_op.pk:6
-// trap-contains: rule failed: Port in 1..=65535
-type Port = distinct u16 in 1..=65535
-
-fn main() {
-    p := Port(1) - Port(1)
-    print("{p}")
-}

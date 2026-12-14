@@ -1,4 +1,4 @@
-# proto-lang: stage-0 compiler (working name). See ../notes/plan.md.
+# Denim: stage-0 compiler. See ../notes/plan.md.
 [workspace]
 resolver = "3"
 members = ["compiler/*", "tools/*"]
@@ -12,15 +12,15 @@ publish = false
 # Internal crates, in pipeline order:
 # source -> syntax -> sema -> mir -> check -> prove -> lower -> cgen -> C compiler
 [workspace.dependencies]
-proto-syntax = { path = "compiler/syntax" }
-proto-sema = { path = "compiler/sema" }
-proto-mir = { path = "compiler/mir" }
-proto-check = { path = "compiler/check" }
-proto-certify = { path = "compiler/certify" }
-proto-prove = { path = "compiler/prove" }
-proto-lower = { path = "compiler/lower" }
-proto-cgen = { path = "compiler/cgen" }
-proto-pkg = { path = "compiler/pkg" }
+denim-syntax = { path = "compiler/syntax" }
+denim-sema = { path = "compiler/sema" }
+denim-mir = { path = "compiler/mir" }
+denim-check = { path = "compiler/check" }
+denim-certify = { path = "compiler/certify" }
+denim-prove = { path = "compiler/prove" }
+denim-lower = { path = "compiler/lower" }
+denim-cgen = { path = "compiler/cgen" }
+denim-pkg = { path = "compiler/pkg" }
 toml = "0.8"
 insta = "1"
 
@@ -37,11 +37,11 @@ too_many_lines = "deny"
 debug-assertions = true
 overflow-checks = true
 
-[profile.dev.package.proto-prove]
+[profile.dev.package.denim-prove]
 opt-level = 2
 
-[profile.dev.package.proto-certify]
+[profile.dev.package.denim-certify]
 opt-level = 2
 
-[profile.dev.package.proto-check]
+[profile.dev.package.denim-check]
 opt-level = 2

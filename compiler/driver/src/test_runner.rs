@@ -1,11 +1,11 @@
-//! Implementation of `proto test [path] [filter]`.
+//! Implementation of `denim test [path] [filter]`.
 
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use proto_syntax::SyntaxError;
+use denim_syntax::SyntaxError;
 
 use crate::help;
 use crate::lock;
@@ -62,7 +62,7 @@ fn prepare_test_build_paths(path: &Path, target: &LoadedTarget) -> Result<TestBu
     })
 }
 
-/// `proto test [--short] [-v|--verbose] [path] [filter]`: reads a file or package (defaulting to
+/// `denim test [--short] [-v|--verbose] [path] [filter]`: reads a file or package (defaulting to
 /// the nearest enclosing package) including `[test-deps]`, verifies `package.lock`, creates
 /// `package.lock` if missing, builds and runs matching `test` blocks under `out/build/`,
 /// and refuses stale lockfiles, compile errors, or failing tests.
@@ -80,7 +80,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         None => match find_current_package_root("test") {
             Ok(root) => root,
             Err(e) => {
-                e.print("proto test");
+                e.print("denim test");
                 return ExitCode::from(1);
             }
         },
@@ -89,7 +89,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     let target = match loaded {
         Ok(t) => t,
         Err(e) => {
-            e.print("proto test");
+            e.print("denim test");
             return ExitCode::from(1);
         }
     };
@@ -132,19 +132,19 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         Ok(b) => b,
         Err(msg) => {
             stages.print_only();
-            eprintln!("proto test: {msg}");
+            eprintln!("denim test: {msg}");
             return ExitCode::from(1);
         }
     };
     let (write_res, write_dur) = verbose::measure(|| fs::write(&build.c_path, &c_source));
     if let Err(e) = write_res {
         stages.print_only();
-        eprintln!("proto test: cannot write `{}`: {e}", build.c_path.display());
+        eprintln!("denim test: cannot write `{}`: {e}", build.c_path.display());
         return ExitCode::from(1);
     }
     stages.record_wrote(&build.c_path, lower_dur + write_dur);
     match compile_c_with_clang(
-        "proto test",
+        "denim test",
         &build.c_path,
         &build.obj_path,
         &build.bin_path,
@@ -176,7 +176,7 @@ fn parse_test_args(args: &[String]) -> Result<TestArgs, ExitCode> {
             "-v" | "--verbose" => verbose = true,
             "--profile" => profile = true,
             a if a.starts_with('-') => {
-                eprintln!("proto test: unknown flag `{a}`\n\n  hint: run `proto help test`");
+                eprintln!("denim test: unknown flag `{a}`\n\n  hint: run `denim help test`");
                 return Err(ExitCode::from(2));
             }
             a => positionals.push(a),
@@ -193,7 +193,7 @@ fn parse_test_args(args: &[String]) -> Result<TestArgs, ExitCode> {
         }
         [path, filter] => (Some((*path).to_string()), Some((*filter).to_string())),
         _ => {
-            eprintln!("proto test: too many arguments\n\n  hint: run `proto help test`");
+            eprintln!("denim test: too many arguments\n\n  hint: run `denim help test`");
             return Err(ExitCode::from(2));
         }
     };
@@ -231,20 +231,20 @@ fn compile_tests_to_c(
         let errs: Vec<SyntaxError> = checked
             .errors
             .iter()
-            .map(proto_sema::SemaError::to_syntax_error)
+            .map(denim_sema::SemaError::to_syntax_error)
             .collect();
         return Err(render_test_errors(target, &errs, short_mode));
     }
     let unproved_is_error = target
         .manifest
         .as_ref()
-        .is_some_and(|m| m.checks.unproved == proto_pkg::UnprovedMode::Error);
+        .is_some_and(|m| m.checks.unproved == denim_pkg::UnprovedMode::Error);
     let (mut mir, mir_dur) = verbose::measure(|| {
-        let mut mir = proto_mir::lower_with_options(
+        let mut mir = denim_mir::lower_with_options(
             &target.display_name,
             source,
             &checked.module,
-            proto_mir::LowerOptions {
+            denim_mir::LowerOptions {
                 check_termination: unproved_is_error,
                 check_std_termination: false,
             },
@@ -254,8 +254,8 @@ fn compile_tests_to_c(
         mir
     });
     stages.record_lowered_mir(mir.functions.len(), mir_dur);
-    proto_lower::insert_drops(&mut mir);
-    let (check_errors, lend_dur) = verbose::measure(|| proto_check::check_module(source, &mut mir));
+    denim_lower::insert_drops(&mut mir);
+    let (check_errors, lend_dur) = verbose::measure(|| denim_check::check_module(source, &mut mir));
     stages.record_verified(mir.functions.len(), lend_dur);
     if !check_errors.is_empty() {
         let errs = crate::report::check_errors_to_syntax_errors(source, &mir, &check_errors);
@@ -280,7 +280,7 @@ fn compile_tests_to_c(
         let hints: Vec<SyntaxError> = checked
             .hints
             .iter()
-            .map(proto_sema::SemaError::to_syntax_error)
+            .map(denim_sema::SemaError::to_syntax_error)
             .collect();
         let rendered =
             target
@@ -288,19 +288,19 @@ fn compile_tests_to_c(
                 .render_errors_colored(&hints, short_mode, help::stderr_color());
         eprint!("{}", help::wrap_message_output(&rendered, short_mode, None));
     }
-    let test_opts = proto_lower::LowerOptions {
+    let test_opts = denim_lower::LowerOptions {
         is_test_build: true,
     };
     lock::create_lockfile_if_missing(target, &checked.pkg_reports, true, short_mode);
     let ((c_source, test_names), lower_dur) = verbose::measure(|| {
         if crate::safety_net_enabled() {
-            proto_lower::lower_module_safety_net(&mut mir, test_opts);
+            denim_lower::lower_module_safety_net(&mut mir, test_opts);
         } else {
-            proto_lower::lower_module(&mut mir, test_opts);
+            denim_lower::lower_module(&mut mir, test_opts);
         }
         mir.test_harness = true;
         let test_names = mir.tests.iter().map(|t| t.name.clone()).collect();
-        (proto_cgen::emit_c(&mir), test_names)
+        (denim_cgen::emit_c(&mir), test_names)
     });
     Ok((
         c_source,
@@ -326,7 +326,7 @@ fn run_selected_tests(
         let mut passed = 0usize;
         let mut failed = 0usize;
         let mut trapped = 0usize;
-        let trap_code = i32::from(proto_cgen::TRAP_EXIT_CODE);
+        let trap_code = i32::from(denim_cgen::TRAP_EXIT_CODE);
         for &(idx, name) in selected {
             let out = match Command::new(bin_path)
                 .arg(idx.to_string())
@@ -386,14 +386,14 @@ fn print_failed_test_output(
     let mut err_offset: Option<usize> = None;
     let mut filtered_stderr = String::new();
     for line in stderr_str.lines() {
-        if let Some(rest) = line.strip_prefix("proto-test-err-offset:") {
+        if let Some(rest) = line.strip_prefix("denim-test-err-offset:") {
             err_offset = rest.trim().parse::<usize>().ok();
         } else {
             filtered_stderr.push_str(line);
             filtered_stderr.push('\n');
         }
     }
-    let formatted_stderr = if filtered_stderr.contains("proto-trap-frames: ") {
+    let formatted_stderr = if filtered_stderr.contains("denim-trap-frames: ") {
         trap::format_trap_stderr(bin_path, target, Some(proved), &filtered_stderr)
     } else {
         filtered_stderr

@@ -1,0 +1,14 @@
+// trap: 160_trap_defer_mut_closure_invalidates_bounds.den:10
+// trap-contains: is out of bounds for length
+fn run(f: mut fn()) {
+    f()
+}
+
+fn main() {
+    mut x := 0
+    a := [10, 20, 30]
+    defer print("{a[x]}")
+    defer run(mut () => {
+        x = 9999
+    })
+}

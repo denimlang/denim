@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use proto_sema::hir::{HirBlock, HirFn, HirModule, HirStmtKind};
-use proto_sema::{BinaryOp, CapKind, FnId, IntKind, LocalId, ParamMode, Span, TypeOwner};
+use denim_sema::hir::{HirBlock, HirFn, HirModule, HirStmtKind};
+use denim_sema::{BinaryOp, CapKind, FnId, IntKind, LocalId, ParamMode, Span, TypeOwner};
 
 use crate::ir::{
     BasicBlock, BlockId, CheckFact, CheckKind, IndexContainer, LenContainer, MirEnum, MirFn,
@@ -66,7 +66,7 @@ pub(super) enum ScopeCleanup {
     ElemRulePtrCheck {
         ptr_local: MirLocalId,
         elem_ty: MirType,
-        rule: proto_sema::hir::HirRule,
+        rule: denim_sema::hir::HirRule,
         span: Span,
     },
     LiveEnd(MirLocalId),
@@ -154,9 +154,9 @@ pub(super) struct FnBuilder<'a, 'b> {
     /// trapping; binding `else` uses it so its checks are branches.
     pub(super) bind_else_fail: Option<BlockId>,
     /// Mutable element-pointer locals (`for mut` / `with mut`) and their element rule.
-    pub(super) mut_elem_ptr_rules: HashMap<MirLocalId, (MirType, proto_sema::hir::HirRule)>,
+    pub(super) mut_elem_ptr_rules: HashMap<MirLocalId, (MirType, denim_sema::hir::HirRule)>,
     /// Active element rule when lowering a collection literal directly into a ruled destination.
-    pub(super) active_lit_elem_rule: Option<proto_sema::hir::HirRule>,
+    pub(super) active_lit_elem_rule: Option<denim_sema::hir::HirRule>,
 }
 
 impl<'a, 'b> FnBuilder<'a, 'b> {
@@ -322,15 +322,15 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         }
     }
 
-    pub(super) fn lower_ty(&self, ty: &proto_sema::Type) -> MirType {
+    pub(super) fn lower_ty(&self, ty: &denim_sema::Type) -> MirType {
         lower_type(ty, &self.hir_mod.distincts)
     }
 
     pub(super) fn distinct_rule_for_ty(
         &self,
-        ty: &proto_sema::Type,
-    ) -> Option<(String, proto_sema::hir::HirRule)> {
-        if let proto_sema::Type::Distinct(did) = ty.peel_alias() {
+        ty: &denim_sema::Type,
+    ) -> Option<(String, denim_sema::hir::HirRule)> {
+        if let denim_sema::Type::Distinct(did) = ty.peel_alias() {
             let d = self.hir_mod.distincts.get(did.0)?;
             let rule = d.rule.clone()?;
             return Some((d.name.clone(), rule));
@@ -847,7 +847,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         let is_std = hir_fn.pkg.as_deref().is_some_and(|p| p.starts_with("std_"));
         let hover_point = self.hover_point;
         let return_elem_rule = match &hir_fn.return_rule {
-            Some(proto_sema::hir::HirReturnRule::Elem(r)) => self.lower_fn_elem_rule(r, hir_fn),
+            Some(denim_sema::hir::HirReturnRule::Elem(r)) => self.lower_fn_elem_rule(r, hir_fn),
             _ => self.resolve_nested_mir_elem_rule(None, &hir_fn.return_type, hir_fn),
         };
         let local_map = self.hir_local_map;
@@ -855,7 +855,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         let type_params = collect_fn_type_params(self.hir_mod, hir_fn);
         let mf = MirFn {
             id: hir_fn.id,
-            vis_pub: hir_fn.vis == proto_sema::Visibility::Pub,
+            vis_pub: hir_fn.vis == denim_sema::Visibility::Pub,
             pkg: hir_fn.pkg.clone(),
             name: hir_fn.name.clone(),
             owner: hir_fn.owner,
@@ -1043,7 +1043,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     }
 }
 
-fn collect_fn_type_params(hir_mod: &HirModule, hir_fn: &HirFn) -> Vec<proto_sema::HirTypeParam> {
+fn collect_fn_type_params(hir_mod: &HirModule, hir_fn: &HirFn) -> Vec<denim_sema::HirTypeParam> {
     let mut all_tp_ids = Vec::new();
     if let Some(owner) = hir_fn.owner {
         match owner {

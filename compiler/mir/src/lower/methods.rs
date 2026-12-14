@@ -1,7 +1,7 @@
 //! Lowering built-in methods on lists, ARC refs/weaks, atomics, and locks.
 
-use proto_sema::hir::{HirCallArg, HirExpr, HirFn, HirMethod};
-use proto_sema::{BinaryOp, EnumId, IntKind, Span};
+use denim_sema::hir::{HirCallArg, HirExpr, HirFn, HirMethod};
+use denim_sema::{BinaryOp, EnumId, IntKind, Span};
 
 use crate::ir::{
     CheckFact, CheckKind, IndexContainer, LenContainer, MirStmt, MirType, Operand, PayloadKind,

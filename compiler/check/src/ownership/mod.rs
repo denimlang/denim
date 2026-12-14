@@ -6,7 +6,7 @@ mod verify;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use proto_mir::{
+use denim_mir::{
     BlockId, LoanKind, MirFn, MirLocalId, MirModule, MirStmt, Operand, Place, PlaceBase,
     Projection, Rvalue, Span, Terminator,
 };
@@ -666,7 +666,7 @@ fn is_call_like_stmt(stmt: &MirStmt) -> bool {
 fn drop_stmt_loc(
     source: &str,
     func: &MirFn,
-    bb: &proto_mir::BasicBlock,
+    bb: &denim_mir::BasicBlock,
     stmt_idx: usize,
     place: &Place,
     cur_line: u32,

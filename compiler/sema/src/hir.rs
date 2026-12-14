@@ -1,9 +1,9 @@
-//! Typed high-level IR (HIR) produced by `proto-sema`.
+//! Typed high-level IR (HIR) produced by `denim-sema`.
 
 use std::collections::HashMap;
 
-use proto_syntax::Span;
-use proto_syntax::ast::{AssignOp, BinaryOp, ParamMode, Receiver, UnaryOp, Visibility};
+use denim_syntax::Span;
+use denim_syntax::ast::{AssignOp, BinaryOp, ParamMode, Receiver, UnaryOp, Visibility};
 
 use crate::types::{
     CapKind, ConceptBound, ConceptId, ConstId, DistinctId, EnumId, FloatKind, FnId, GlobalId,
@@ -754,7 +754,7 @@ pub enum HirStringPart {
     Literal(String),
     Expr {
         expr: HirExpr,
-        spec: Option<proto_syntax::ast::FormatSpec>,
+        spec: Option<denim_syntax::ast::FormatSpec>,
         format_fn: Option<FnId>,
     },
     /// Debug interpolation `{expr=}`: prints `<text> = <value>`.

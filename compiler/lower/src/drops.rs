@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use proto_mir::{
+use denim_mir::{
     BlockId, FnId, MirFn, MirLocal, MirLocalId, MirModule, MirStmt, MirType, Operand, ParamMode,
     Place, PlaceBase, Projection, Rvalue, Span, Terminator,
 };

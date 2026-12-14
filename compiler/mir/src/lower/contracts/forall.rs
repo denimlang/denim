@@ -11,8 +11,8 @@
 //! only when every argument is an immutable, non-dirty, non-mutably-lent place
 //! and the index has a dominating bounds-checked read on `xs`.
 
-use proto_sema::hir::{HirExpr, HirExprKind, HirField, HirFn, HirForKind, HirStmt, HirStmtKind};
-use proto_sema::{BinaryOp, FnId, IntKind, LocalId, ParamMode, Span, Type};
+use denim_sema::hir::{HirExpr, HirExprKind, HirField, HirFn, HirForKind, HirStmt, HirStmtKind};
+use denim_sema::{BinaryOp, FnId, IntKind, LocalId, ParamMode, Span, Type};
 
 use crate::ir::{
     AssertOrigin, CheckFact, CheckKind, LenContainer, MirLocalId, MirType, Operand, Place,
@@ -234,7 +234,7 @@ impl FnBuilder<'_, '_> {
     /// on `h` just as `try_register_forall_assert` recognizes `assert(P(...))`.
     pub(in crate::lower) fn try_register_struct_rule_call_forall(
         &mut self,
-        sid: proto_sema::StructId,
+        sid: denim_sema::StructId,
         struct_place: &Place,
         hir_fn: &HirFn,
     ) {
@@ -286,7 +286,7 @@ impl FnBuilder<'_, '_> {
             }
             HirExprKind::Const(cid) => {
                 let c = self.hir_mod.consts.get(cid.0)?;
-                let proto_sema::hir::ConstValue::Int(v) = c.const_val.as_ref()? else {
+                let denim_sema::hir::ConstValue::Int(v) = c.const_val.as_ref()? else {
                     return None;
                 };
                 let k = self.lower_ty(&c.ty).as_int().unwrap_or(IntKind::Int);

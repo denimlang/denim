@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use proto_syntax::ansi;
+use denim_syntax::ansi;
 
 use crate::verbose::StageRecord;
 

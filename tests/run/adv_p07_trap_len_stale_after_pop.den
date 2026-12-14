@@ -1,0 +1,10 @@
+// trap: adv_p07_trap_len_stale_after_pop.den:9
+// trap-contains: is out of bounds for length
+fn main() {
+    mut xs := [..]int{}
+    xs.push(1)
+    xs.push(2)
+    n := xs.len
+    _ := xs.pop() or 0
+    print("{xs[n - 1]}")
+}

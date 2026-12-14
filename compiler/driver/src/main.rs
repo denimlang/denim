@@ -1,4 +1,4 @@
-//! The `proto` command: checks, builds, runs, and reports proofs for proto-lang source files.
+//! The `denim` command: checks, builds, runs, and reports proofs for Denim source files.
 
 mod complete;
 mod definition;
@@ -21,9 +21,9 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use proto_mir::MirModule;
-use proto_prove::{CheckReportEntry, ProofCounts, ProofSummary};
-use proto_syntax::SyntaxError;
+use denim_mir::MirModule;
+use denim_prove::{CheckReportEntry, ProofCounts, ProofSummary};
+use denim_syntax::SyntaxError;
 
 use self::target::{
     LoadedTarget, collect_pkg_src_pk_paths, find_current_package_root, load_target,
@@ -78,7 +78,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// `proto help [command]`: shows help, argument and details of that particular command
+/// `denim help [command]`: shows help, argument and details of that particular command
 fn cmd_help(args: &[String]) -> ExitCode {
     match args {
         [] => {
@@ -94,7 +94,7 @@ fn cmd_help(args: &[String]) -> ExitCode {
             }
         }
         _ => {
-            eprintln!("proto help: too many arguments\n\n  hint: run `proto help`");
+            eprintln!("denim help: too many arguments\n\n  hint: run `denim help`");
             ExitCode::from(2)
         }
     }
@@ -110,7 +110,7 @@ pub(crate) struct CheckOutcome {
     pub(crate) errors: Vec<SyntaxError>,
     pub(crate) hints: Vec<SyntaxError>,
     pub(crate) proved: Option<ProvedModule>,
-    pub(crate) pkg_reports: std::collections::HashMap<String, proto_sema::PackageReport>,
+    pub(crate) pkg_reports: std::collections::HashMap<String, denim_sema::PackageReport>,
 }
 
 pub(crate) enum PipelineError {
@@ -138,7 +138,7 @@ pub(crate) fn collect_post_prove_errors(
     let mut errors = report::collect_contract_error_diags(summary, mir);
     if errors.is_empty() {
         errors =
-            proto_lower::check_alloc_none_ghosts(mir, proto_lower::LowerOptions { is_test_build });
+            denim_lower::check_alloc_none_ghosts(mir, denim_lower::LowerOptions { is_test_build });
     }
     if errors.is_empty() && enforce_unproved && unproved_is_error {
         errors = report::collect_unproved_error_diags(source, summary, mir);
@@ -150,17 +150,17 @@ pub(crate) fn run_sema_checked(
     target: &LoadedTarget,
     is_test_build: bool,
     stages: &mut verbose::StageLog,
-) -> proto_sema::CheckResult {
+) -> denim_sema::CheckResult {
     let source = target.source_map.combined();
     let oom_error = target
         .manifest
         .as_ref()
-        .is_some_and(|m| m.checks.oom == proto_pkg::OomMode::Error);
+        .is_some_and(|m| m.checks.oom == denim_pkg::OomMode::Error);
     let (checked, check_dur) = verbose::measure(|| {
-        proto_sema::check_workspace_with_options(
+        denim_sema::check_workspace_with_options(
             source,
             &target.packages,
-            proto_sema::WorkspaceOptions {
+            denim_sema::WorkspaceOptions {
                 oom_error,
                 is_test_build,
                 std_offsets: target.std_offsets.clone(),
@@ -200,13 +200,13 @@ pub(crate) fn run_check_pipeline(
     let hints: Vec<SyntaxError> = checked
         .hints
         .iter()
-        .map(proto_sema::SemaError::to_syntax_error)
+        .map(denim_sema::SemaError::to_syntax_error)
         .collect();
     if !checked.errors.is_empty() {
         let errors: Vec<SyntaxError> = checked
             .errors
             .iter()
-            .map(proto_sema::SemaError::to_syntax_error)
+            .map(denim_sema::SemaError::to_syntax_error)
             .collect();
         return Ok(CheckOutcome {
             errors,
@@ -218,13 +218,13 @@ pub(crate) fn run_check_pipeline(
     let unproved_is_error = target
         .manifest
         .as_ref()
-        .is_some_and(|m| m.checks.unproved == proto_pkg::UnprovedMode::Error);
+        .is_some_and(|m| m.checks.unproved == denim_pkg::UnprovedMode::Error);
     let (mut mir, mir_dur) = verbose::measure(|| {
-        let mut mir = proto_mir::lower_with_options(
+        let mut mir = denim_mir::lower_with_options(
             &target.display_name,
             source,
             &checked.module,
-            proto_mir::LowerOptions {
+            denim_mir::LowerOptions {
                 check_termination: unproved_is_error,
                 check_std_termination: false,
             },
@@ -233,8 +233,8 @@ pub(crate) fn run_check_pipeline(
         mir
     });
     stages.record_lowered_mir(mir.functions.len(), mir_dur);
-    proto_lower::insert_drops(&mut mir);
-    let (check_errors, lend_dur) = verbose::measure(|| proto_check::check_module(source, &mut mir));
+    denim_lower::insert_drops(&mut mir);
+    let (check_errors, lend_dur) = verbose::measure(|| denim_check::check_module(source, &mut mir));
     stages.record_verified(mir.functions.len(), lend_dur);
     if !check_errors.is_empty() {
         let errors = report::check_errors_to_syntax_errors(source, &mir, &check_errors);
@@ -403,8 +403,8 @@ fn check_and_prove_target_opts(
 }
 
 pub(crate) fn mir_source_files(
-    source_map: &proto_syntax::SourceMap,
-) -> Vec<proto_mir::MirSourceFile> {
+    source_map: &denim_syntax::SourceMap,
+) -> Vec<denim_mir::MirSourceFile> {
     let combined = source_map.combined().as_bytes();
     source_map
         .entries()
@@ -415,7 +415,7 @@ pub(crate) fn mir_source_files(
                 .filter(|&&b| b == b'\n')
                 .count() as u32
                 + 1;
-            proto_mir::MirSourceFile {
+            denim_mir::MirSourceFile {
                 name: entry.name.clone(),
                 start: entry.start,
                 end: entry.end,
@@ -426,19 +426,19 @@ pub(crate) fn mir_source_files(
 }
 
 pub(crate) fn prove_and_certify(
-    mir: &mut proto_mir::MirModule,
+    mir: &mut denim_mir::MirModule,
     need_evidence: bool,
-) -> Result<proto_prove::ProofSummary, String> {
-    let mut store = proto_prove::ProofStore::open_default();
+) -> Result<denim_prove::ProofSummary, String> {
+    let mut store = denim_prove::ProofStore::open_default();
     let (mut summary, mut cert) =
-        proto_prove::prove_module_with_store(mir, &mut store, need_evidence);
-    if std::env::var_os("PROTO_TEST_CORRUPT_CERT").is_some() {
-        proto_certify::corrupt_first_fact(&mut cert);
+        denim_prove::prove_module_with_store(mir, &mut store, need_evidence);
+    if std::env::var_os("DENIM_TEST_CORRUPT_CERT").is_some() {
+        denim_certify::corrupt_first_fact(&mut cert);
     }
-    let cert_report = proto_certify::certify_module(mir, &cert);
+    let cert_report = denim_certify::certify_module(mir, &cert);
     summary.sync_certified(mir);
     summary.assign_check_ids(mir);
-    if cert_report.rejected_checks > 0 && std::env::var_os("PROTO_STRICT_CERTIFY").is_some() {
+    if cert_report.rejected_checks > 0 && std::env::var_os("DENIM_STRICT_CERTIFY").is_some() {
         let details: Vec<String> = cert_report
             .rejections
             .iter()
@@ -454,7 +454,7 @@ pub(crate) fn prove_and_certify(
 }
 
 pub(crate) fn safety_net_enabled() -> bool {
-    std::env::var_os("PROTO_SAFETY_NET").is_some()
+    std::env::var_os("DENIM_SAFETY_NET").is_some()
 }
 
 struct CompiledC {
@@ -477,16 +477,16 @@ fn compile_target_to_c(
             target.display_name
         ));
     }
-    let opts = proto_lower::LowerOptions {
+    let opts = denim_lower::LowerOptions {
         is_test_build: false,
     };
     let (c_source, lower_dur) = verbose::measure(|| {
         if safety_net_enabled() {
-            proto_lower::lower_module_safety_net(&mut proved.mir, opts);
+            denim_lower::lower_module_safety_net(&mut proved.mir, opts);
         } else {
-            proto_lower::lower_module(&mut proved.mir, opts);
+            denim_lower::lower_module(&mut proved.mir, opts);
         }
-        proto_cgen::emit_c(&proved.mir)
+        denim_cgen::emit_c(&proved.mir)
     });
     Ok(CompiledC {
         c_source,
@@ -558,7 +558,7 @@ fn parse_optional_file_args<'a>(
             "-v" | "--verbose" => verbose = true,
             "--profile" => profile = true,
             a if a.starts_with('-') => {
-                eprintln!("{cmd}: unknown flag `{a}`\n\n  hint: run `proto help {help_cmd}`");
+                eprintln!("{cmd}: unknown flag `{a}`\n\n  hint: run `denim help {help_cmd}`");
                 return Err(ExitCode::from(2));
             }
             a if file_arg.is_none() => file_arg = Some(a),
@@ -567,7 +567,7 @@ fn parse_optional_file_args<'a>(
                     eprintln!("{cmd}: unexpected argument `{other}`\n\n  hint: {hint}");
                 } else {
                     eprintln!(
-                        "{cmd}: unexpected argument `{other}`\n\n  hint: run `proto help {help_cmd}`"
+                        "{cmd}: unexpected argument `{other}`\n\n  hint: run `denim help {help_cmd}`"
                     );
                 }
                 return Err(ExitCode::from(2));
@@ -622,11 +622,11 @@ fn parse_check_args<'a>(args: &'a [String]) -> Result<CheckArgs<'a>, ExitCode> {
             "--complete" => {
                 i += 1;
                 let Some(pos_raw) = args.get(i) else {
-                    eprintln!("proto check: `--complete` requires `<line>:<col>`");
+                    eprintln!("denim check: `--complete` requires `<line>:<col>`");
                     return Err(ExitCode::from(2));
                 };
                 let Some(pos) = parse_line_col_pos(pos_raw) else {
-                    eprintln!("proto check: invalid `--complete` position `{pos_raw}`");
+                    eprintln!("denim check: invalid `--complete` position `{pos_raw}`");
                     return Err(ExitCode::from(2));
                 };
                 complete_pos = Some(pos);
@@ -634,11 +634,11 @@ fn parse_check_args<'a>(args: &'a [String]) -> Result<CheckArgs<'a>, ExitCode> {
             "--definition" => {
                 i += 1;
                 let Some(pos_raw) = args.get(i) else {
-                    eprintln!("proto check: `--definition` requires `<line>:<col>`");
+                    eprintln!("denim check: `--definition` requires `<line>:<col>`");
                     return Err(ExitCode::from(2));
                 };
                 let Some(pos) = parse_line_col_pos(pos_raw) else {
-                    eprintln!("proto check: invalid `--definition` position `{pos_raw}`");
+                    eprintln!("denim check: invalid `--definition` position `{pos_raw}`");
                     return Err(ExitCode::from(2));
                 };
                 definition_pos = Some(pos);
@@ -646,23 +646,23 @@ fn parse_check_args<'a>(args: &'a [String]) -> Result<CheckArgs<'a>, ExitCode> {
             "--hover" => {
                 i += 1;
                 let Some(pos_raw) = args.get(i) else {
-                    eprintln!("proto check: `--hover` requires `<line>:<col>`");
+                    eprintln!("denim check: `--hover` requires `<line>:<col>`");
                     return Err(ExitCode::from(2));
                 };
                 let Some(pos) = parse_line_col_pos(pos_raw) else {
-                    eprintln!("proto check: invalid `--hover` position `{pos_raw}`");
+                    eprintln!("denim check: invalid `--hover` position `{pos_raw}`");
                     return Err(ExitCode::from(2));
                 };
                 hover_pos = Some(pos);
             }
             a if a.starts_with('-') => {
-                eprintln!("proto check: unknown flag `{a}`\n\n  hint: run `proto help check`");
+                eprintln!("denim check: unknown flag `{a}`\n\n  hint: run `denim help check`");
                 return Err(ExitCode::from(2));
             }
             a if file_arg.is_none() => file_arg = Some(a),
             other => {
                 eprintln!(
-                    "proto check: unexpected argument `{other}`\n\n  hint: run `proto help check`"
+                    "denim check: unexpected argument `{other}`\n\n  hint: run `denim help check`"
                 );
                 return Err(ExitCode::from(2));
             }
@@ -694,7 +694,7 @@ fn read_stdin_string(cmd: &str) -> Result<String, ExitCode> {
 fn resolve_target_path(cmd: &str, raw_path: Option<&str>) -> Result<PathBuf, ExitCode> {
     match raw_path {
         Some(p) => Ok(PathBuf::from(p)),
-        None => match find_current_package_root(cmd.strip_prefix("proto ").unwrap_or(cmd)) {
+        None => match find_current_package_root(cmd.strip_prefix("denim ").unwrap_or(cmd)) {
             Ok(root) => Ok(root),
             Err(e) => {
                 e.print(cmd);
@@ -708,13 +708,13 @@ fn run_check_complete(parsed: &CheckArgs<'_>, line: usize, col: usize) -> ExitCo
     let path = if parsed.from_stdin && parsed.raw_path.is_none() {
         PathBuf::from("<stdin>")
     } else {
-        match resolve_target_path("proto check", parsed.raw_path) {
+        match resolve_target_path("denim check", parsed.raw_path) {
             Ok(p) => p,
             Err(code) => return code,
         }
     };
     let stdin_src = if parsed.from_stdin {
-        match read_stdin_string("proto check") {
+        match read_stdin_string("denim check") {
             Ok(s) => Some(s),
             Err(code) => return code,
         }
@@ -732,13 +732,13 @@ fn run_check_definition(parsed: &CheckArgs<'_>, line: usize, col: usize) -> Exit
     let path = if parsed.from_stdin && parsed.raw_path.is_none() {
         PathBuf::from("<stdin>")
     } else {
-        match resolve_target_path("proto check", parsed.raw_path) {
+        match resolve_target_path("denim check", parsed.raw_path) {
             Ok(p) => p,
             Err(code) => return code,
         }
     };
     let stdin_src = if parsed.from_stdin {
-        match read_stdin_string("proto check") {
+        match read_stdin_string("denim check") {
             Ok(s) => Some(s),
             Err(code) => return code,
         }
@@ -756,13 +756,13 @@ fn run_check_hover(parsed: &CheckArgs<'_>, line: usize, col: usize) -> ExitCode 
     let path = if parsed.from_stdin && parsed.raw_path.is_none() {
         PathBuf::from("<stdin>")
     } else {
-        match resolve_target_path("proto check", parsed.raw_path) {
+        match resolve_target_path("denim check", parsed.raw_path) {
             Ok(p) => p,
             Err(code) => return code,
         }
     };
     let stdin_src = if parsed.from_stdin {
-        match read_stdin_string("proto check") {
+        match read_stdin_string("denim check") {
             Ok(s) => Some(s),
             Err(code) => return code,
         }
@@ -778,7 +778,7 @@ fn run_check_hover(parsed: &CheckArgs<'_>, line: usize, col: usize) -> ExitCode 
     ExitCode::SUCCESS
 }
 
-/// `proto check [--short] [--json] [--stdin] [path]`: reads a file, package, or stdin,
+/// `denim check [--short] [--json] [--stdin] [path]`: reads a file, package, or stdin,
 /// verifies any existing `package.lock`, creates `package.lock` when missing (not for stdin),
 /// prints proof counts or JSON diagnostics, and refuses stale lockfiles, invalid flags, or compile errors.
 fn cmd_check(args: &[String]) -> ExitCode {
@@ -815,7 +815,7 @@ fn cmd_check(args: &[String]) -> ExitCode {
                     )
                 );
             } else {
-                eprintln!("proto check: cannot read stdin: {e}");
+                eprintln!("denim check: cannot read stdin: {e}");
             }
             return ExitCode::from(1);
         }
@@ -842,7 +842,7 @@ fn cmd_check(args: &[String]) -> ExitCode {
                     json_out::render_load_error_json(top_hint.as_deref(), &e)
                 );
             } else {
-                e.print("proto check");
+                e.print("denim check");
             }
             return ExitCode::from(1);
         }
@@ -930,7 +930,7 @@ fn emit_check_json_result(
     }
 }
 
-fn source_map_line_col(source_map: &proto_syntax::SourceMap, byte_offset: usize) -> (u32, u32) {
+fn source_map_line_col(source_map: &denim_syntax::SourceMap, byte_offset: usize) -> (u32, u32) {
     let entry = source_map.file_for_offset(byte_offset);
     line_col_of(
         source_map.slice_entry(entry),
@@ -986,11 +986,11 @@ fn emit_filtered_report(
         stages.print_only();
         match want_col {
             Some(c) => eprintln!(
-                "proto report: no unproved check at `{}:{want_line}:{c}`",
+                "denim report: no unproved check at `{}:{want_line}:{c}`",
                 target.display_name
             ),
             None => eprintln!(
-                "proto report: no unproved check at `{}:{want_line}`",
+                "denim report: no unproved check at `{}:{want_line}`",
                 target.display_name
             ),
         }
@@ -1022,14 +1022,14 @@ fn resolve_report_target(raw_target: Option<&str>) -> Result<ReportTarget, ExitC
                 filter_loc: None,
             }),
             Err(e) => {
-                e.print("proto report");
+                e.print("denim report");
                 Err(ExitCode::from(1))
             }
         },
     }
 }
 
-/// `proto report [--short] [-v|--verbose] [--profile] [path[:line[:col]]]`: reads a file or
+/// `denim report [--short] [-v|--verbose] [--profile] [path[:line[:col]]]`: reads a file or
 /// package without reading or writing `package.lock`, prints all unproved checks and hints to
 /// stdout, and refuses compile errors or unknown flags.
 fn cmd_report(args: &[String]) -> ExitCode {
@@ -1037,7 +1037,7 @@ fn cmd_report(args: &[String]) -> ExitCode {
         help::print_command_help("report");
         return ExitCode::SUCCESS;
     }
-    let parsed = match parse_optional_file_args("proto report", "report", args, None) {
+    let parsed = match parse_optional_file_args("denim report", "report", args, None) {
         Ok(v) => v,
         Err(code) => return code,
     };
@@ -1049,7 +1049,7 @@ fn cmd_report(args: &[String]) -> ExitCode {
     let target = match loaded {
         Ok(t) => t,
         Err(e) => {
-            e.print("proto report");
+            e.print("denim report");
             return ExitCode::from(1);
         }
     };
@@ -1220,7 +1220,7 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
             "-o" => {
                 let Some(out) = args.get(i + 1) else {
                     eprintln!(
-                        "proto build: missing output path after `-o`\n\n  hint: run `proto help build`"
+                        "denim build: missing output path after `-o`\n\n  hint: run `denim help build`"
                     );
                     return Err(ExitCode::from(2));
                 };
@@ -1230,7 +1230,7 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
             "--emit-c" => {
                 let Some(c_out) = args.get(i + 1) else {
                     eprintln!(
-                        "proto build: missing output path after `--emit-c`\n\n  hint: run `proto help build`"
+                        "denim build: missing output path after `--emit-c`\n\n  hint: run `denim help build`"
                     );
                     return Err(ExitCode::from(2));
                 };
@@ -1238,7 +1238,7 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
                 i += 2;
             }
             a if a.starts_with('-') => {
-                eprintln!("proto build: unknown flag `{a}`\n\n  hint: run `proto help build`");
+                eprintln!("denim build: unknown flag `{a}`\n\n  hint: run `denim help build`");
                 return Err(ExitCode::from(2));
             }
             arg if src_arg.is_none() => {
@@ -1247,7 +1247,7 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
             }
             other => {
                 eprintln!(
-                    "proto build: unexpected argument `{other}`\n\n  hint: run `proto help build`"
+                    "denim build: unexpected argument `{other}`\n\n  hint: run `denim help build`"
                 );
                 return Err(ExitCode::from(2));
             }
@@ -1263,7 +1263,7 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
     })
 }
 
-/// `proto build [--short] [-v|--verbose] [--profile] [-o <path>] [--emit-c <path>] [path]`:
+/// `denim build [--short] [-v|--verbose] [--profile] [-o <path>] [--emit-c <path>] [path]`:
 /// reads a file or package, verifies `package.lock`, writes `package.lock` if missing plus the
 /// native binary (`out/<pkg>` with `out/.gitignore`, or `-o <path>`) and optional `--emit-c` file,
 /// and refuses stale lockfiles or errors.
@@ -1276,7 +1276,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
         Ok(p) => p,
         Err(code) => return code,
     };
-    let path = match resolve_target_path("proto build", parsed.src_arg) {
+    let path = match resolve_target_path("denim build", parsed.src_arg) {
         Ok(p) => p,
         Err(code) => return code,
     };
@@ -1284,7 +1284,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     let target = match loaded {
         Ok(t) => t,
         Err(e) => {
-            e.print("proto build");
+            e.print("denim build");
             return ExitCode::from(1);
         }
     };
@@ -1304,14 +1304,14 @@ fn cmd_build(args: &[String]) -> ExitCode {
         && let Err(e) = prepare_out_dir(dir)
     {
         stages.print_only();
-        eprintln!("proto build: cannot prepare `{}`: {e}", dir.display());
+        eprintln!("denim build: cannot prepare `{}`: {e}", dir.display());
         return ExitCode::from(1);
     }
     if let Some(ref dir) = build_paths.build_dir
         && let Err(e) = fs::create_dir_all(dir)
     {
         stages.print_only();
-        eprintln!("proto build: cannot prepare `{}`: {e}", dir.display());
+        eprintln!("denim build: cannot prepare `{}`: {e}", dir.display());
         return ExitCode::from(1);
     }
 
@@ -1322,7 +1322,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
         marked.push_str(&compiled.c_source);
         if let Err(e) = fs::write(emit_c, &marked) {
             stages.print_only();
-            eprintln!("proto build: cannot write `{}`: {e}", emit_c.display());
+            eprintln!("denim build: cannot write `{}`: {e}", emit_c.display());
             return ExitCode::from(1);
         }
         stages.record_wrote_extra(emit_c);
@@ -1332,14 +1332,14 @@ fn cmd_build(args: &[String]) -> ExitCode {
     if let Err(e) = write_res {
         stages.print_only();
         eprintln!(
-            "proto build: cannot write `{}`: {e}",
+            "denim build: cannot write `{}`: {e}",
             build_paths.c_path.display()
         );
         return ExitCode::from(1);
     }
     stages.record_wrote(&build_paths.c_path, compiled.lower_dur + write_dur);
     match compile_c_with_clang(
-        "proto build",
+        "denim build",
         &build_paths.c_path,
         &build_paths.obj_path,
         &build_paths.out_path,
@@ -1359,7 +1359,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `proto run [--short] [-v|--verbose] [path] [-- args...]`: reads a file or package (defaulting
+/// `denim run [--short] [-v|--verbose] [path] [-- args...]`: reads a file or package (defaulting
 /// to the nearest enclosing package), verifies `package.lock`, writes `package.lock` if missing
 /// and caches the compiled binary under `out/.cache/` (or a temp dir for single files), runs it
 /// with args after `--`, and refuses stale lockfiles, extra args before `--`, or errors.
@@ -1377,7 +1377,7 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let parsed = match parse_optional_file_args(
-        "proto run",
+        "denim run",
         "run",
         &cli_args,
         Some("put program arguments after `--`"),
@@ -1385,7 +1385,7 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
         Ok(v) => v,
         Err(code) => return code,
     };
-    let path = match resolve_target_path("proto run", parsed.raw_path) {
+    let path = match resolve_target_path("denim run", parsed.raw_path) {
         Ok(p) => p,
         Err(code) => return code,
     };
@@ -1393,7 +1393,7 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
     let target = match loaded {
         Ok(t) => t,
         Err(e) => {
-            e.print("proto run");
+            e.print("denim run");
             return ExitCode::from(1);
         }
     };
@@ -1402,7 +1402,7 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
     if parsed.raw_path.is_some()
         && path.is_file()
         && target.root_dir.is_some()
-        && path.file_name().and_then(|s| s.to_str()) != Some("main.pk")
+        && path.file_name().and_then(|s| s.to_str()) != Some("main.den")
     {
         eprintln!(
             "note: `{}` belongs to package `{}`; running package `{}`",
@@ -1425,7 +1425,7 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
         Ok(entry) => entry,
         Err(e) => {
             stages.print_only();
-            eprintln!("proto run: cannot prepare cache directory: {e}");
+            eprintln!("denim run: cannot prepare cache directory: {e}");
             return ExitCode::from(1);
         }
     };
@@ -1475,18 +1475,18 @@ fn execute_cached_binary(
     stages: &mut verbose::StageLog,
 ) -> ExitCode {
     let mut cmd = Command::new(&cache.bin_path);
-    // The runtime puts this in `args[0]` (see `proto_rt_argv_init`). Rust's std
+    // The runtime puts this in `args[0]` (see `denim_rt_argv_init`). Rust's std
     // can set argv[0] directly only on Unix, so we pass it this way everywhere.
     let argv0 = match raw_path {
         Some(p) => run_argv0(p),
         None => Path::new(".").join(&target.display_name),
     };
-    cmd.env("PROTO_RUN_ARGV0", argv0);
+    cmd.env("DENIM_RUN_ARGV0", argv0);
     let trap_path = {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!("proto-trap-{}-{seq}.tmp", std::process::id()))
+        std::env::temp_dir().join(format!("denim-trap-{}-{seq}.tmp", std::process::id()))
     };
     let _ = fs::remove_file(&trap_path);
     let _ = std::io::stdout().flush();
@@ -1505,7 +1505,7 @@ fn execute_cached_binary(
     match run_res {
         Ok(status) => {
             if let Some(raw) = raw_trap
-                && raw.contains("proto-trap-frames: ")
+                && raw.contains("denim-trap-frames: ")
             {
                 let proved = check_and_prove_target(target, short_mode, false, false).ok();
                 let suffix =
@@ -1525,7 +1525,7 @@ fn execute_cached_binary(
         }
         Err(e) => {
             stages.print_only();
-            eprintln!("proto run: failed to execute compiled binary: {e}");
+            eprintln!("denim run: failed to execute compiled binary: {e}");
             ExitCode::from(1)
         }
     }
@@ -1586,9 +1586,9 @@ pub(crate) fn prepare_out_dir(out_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// What a `proto run` program sees as `args[0]`: the name `proto build` gives
+/// What a `denim run` program sees as `args[0]`: the name `denim build` gives
 /// the binary, written the way you would type it in a shell.
-/// `args0.pk` -> `./args0`, `dir/args0.pk` -> `dir/args0`.
+/// `args0.den` -> `./args0`, `dir/args0.den` -> `dir/args0`.
 fn run_argv0(raw_path: &str) -> PathBuf {
     let bin = Path::new(raw_path).with_extension("");
     if bin.parent() == Some(Path::new("")) {
@@ -1646,22 +1646,22 @@ fn build_into_run_cache(
     let obj_path = cache.obj_path();
     let (write_res, write_dur) = verbose::measure(|| fs::write(&c_path, c_source));
     if let Err(e) = write_res {
-        eprintln!("proto run: cannot write `{}`: {e}", c_path.display());
+        eprintln!("denim run: cannot write `{}`: {e}", c_path.display());
         return Err(ExitCode::from(1));
     }
     stages.record_wrote(&c_path, lower_dur + write_dur);
-    let cmds = compile_c_with_clang("proto run", &c_path, &obj_path, &cache.bin_path)?;
+    let cmds = compile_c_with_clang("denim run", &c_path, &obj_path, &cache.bin_path)?;
     stages.record_compiled_all(cmds);
     if let Err(e) = cache.write_stamp(hints) {
-        eprintln!("proto run: cannot update cached binary: {e}");
+        eprintln!("denim run: cannot update cached binary: {e}");
         return Err(ExitCode::from(1));
     }
     Ok(())
 }
 
-/// `proto fmt [--check | --stdin] [paths...]`: reads `.pk` files, packages (defaulting to
-/// the nearest enclosing package), directories of `.pk` files, or stdin. Rewrites changed
-/// `.pk` files in place (or lists them and exits 1 under `--check`, or writes to stdout under
+/// `denim fmt [--check | --stdin] [paths...]`: reads `.den` files, packages (defaulting to
+/// the nearest enclosing package), directories of `.den` files, or stdin. Rewrites changed
+/// `.den` files in place (or lists them and exits 1 under `--check`, or writes to stdout under
 /// `--stdin`) without touching `package.lock`.
 fn cmd_fmt(args: &[String]) -> ExitCode {
     if has_help_flag(args) {
@@ -1676,7 +1676,7 @@ fn cmd_fmt(args: &[String]) -> ExitCode {
             "--check" => check_mode = true,
             "--stdin" => stdin_mode = true,
             a if a.starts_with('-') => {
-                eprintln!("proto fmt: unknown flag `{a}`\n\n  hint: run `proto help fmt`");
+                eprintln!("denim fmt: unknown flag `{a}`\n\n  hint: run `denim help fmt`");
                 return ExitCode::from(2);
             }
             _ => path_args.push(arg.clone()),
@@ -1685,13 +1685,13 @@ fn cmd_fmt(args: &[String]) -> ExitCode {
     if stdin_mode {
         if check_mode || !path_args.is_empty() {
             eprintln!(
-                "proto fmt: `--stdin` does not accept `--check` or file arguments\n\n  hint: run `proto help fmt`"
+                "denim fmt: `--stdin` does not accept `--check` or file arguments\n\n  hint: run `denim help fmt`"
             );
             return ExitCode::from(2);
         }
         return run_fmt_stdin();
     }
-    let files = match collect_fmt_or_fix_paths("proto fmt", &path_args) {
+    let files = match collect_fmt_or_fix_paths("denim fmt", &path_args) {
         Ok(f) => f,
         Err(code) => return code,
     };
@@ -1701,26 +1701,26 @@ fn cmd_fmt(args: &[String]) -> ExitCode {
         let source = match fs::read_to_string(path) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("proto fmt: cannot read `{}`: {e}", path.display());
+                eprintln!("denim fmt: cannot read `{}`: {e}", path.display());
                 had_error = true;
                 continue;
             }
         };
-        match proto_syntax::format_source(&source) {
+        match denim_syntax::format_source(&source) {
             Ok(formatted) => {
                 if formatted != source {
                     if check_mode {
                         println!("{}", target::normalize_display_path(path));
                         would_change = true;
                     } else if let Err(e) = fs::write(path, formatted) {
-                        eprintln!("proto fmt: cannot write `{}`: {e}", path.display());
+                        eprintln!("denim fmt: cannot write `{}`: {e}", path.display());
                         had_error = true;
                     }
                 }
             }
             Err(errors) => {
                 let file_name = target::normalize_display_path(path);
-                let rendered = proto_syntax::render_errors_colored(
+                let rendered = denim_syntax::render_errors_colored(
                     &file_name,
                     &source,
                     &errors,
@@ -1743,17 +1743,17 @@ fn cmd_fmt(args: &[String]) -> ExitCode {
 }
 
 fn run_fmt_stdin() -> ExitCode {
-    let source = match read_stdin_string("proto fmt") {
+    let source = match read_stdin_string("denim fmt") {
         Ok(s) => s,
         Err(code) => return code,
     };
-    match proto_syntax::format_source(&source) {
+    match denim_syntax::format_source(&source) {
         Ok(formatted) => {
             print!("{formatted}");
             ExitCode::SUCCESS
         }
         Err(errors) => {
-            let rendered = proto_syntax::render_errors_colored(
+            let rendered = denim_syntax::render_errors_colored(
                 "<stdin>",
                 &source,
                 &errors,
@@ -1771,7 +1771,7 @@ fn run_fmt_stdin() -> ExitCode {
 
 fn collect_fmt_or_fix_paths(cmd: &str, args: &[String]) -> Result<Vec<PathBuf>, ExitCode> {
     if args.is_empty() {
-        let root = match find_current_package_root(cmd.strip_prefix("proto ").unwrap_or(cmd)) {
+        let root = match find_current_package_root(cmd.strip_prefix("denim ").unwrap_or(cmd)) {
             Ok(r) => r,
             Err(e) => {
                 e.print(cmd);
@@ -1821,13 +1821,13 @@ fn collect_dir_pk_paths(dir: &Path, out: &mut Vec<PathBuf>) {
         }
         if path.is_dir() {
             collect_dir_pk_paths(&path, out);
-        } else if path.extension().and_then(|s| s.to_str()) == Some("pk") {
+        } else if path.extension().and_then(|s| s.to_str()) == Some("den") {
             out.push(path);
         }
     }
 }
 
-/// `proto fix [paths...]`: reads `.pk` files or packages (defaulting to the nearest
+/// `denim fix [paths...]`: reads `.den` files or packages (defaulting to the nearest
 /// enclosing package), applies safe single-line fixes in place and reports edited lines
 /// without touching `package.lock`, and refuses unknown flags or unreadable files.
 fn cmd_fix(args: &[String]) -> ExitCode {
@@ -1837,7 +1837,7 @@ fn cmd_fix(args: &[String]) -> ExitCode {
     }
     for arg in args {
         if arg.starts_with('-') {
-            eprintln!("proto fix: unknown flag `{arg}`\n\n  hint: run `proto help fix`");
+            eprintln!("denim fix: unknown flag `{arg}`\n\n  hint: run `denim help fix`");
             return ExitCode::from(2);
         }
     }
@@ -1845,7 +1845,7 @@ fn cmd_fix(args: &[String]) -> ExitCode {
         let root = match find_current_package_root("fix") {
             Ok(r) => r,
             Err(e) => {
-                e.print("proto fix");
+                e.print("denim fix");
                 return ExitCode::from(1);
             }
         };
@@ -1883,8 +1883,8 @@ fn apply_pkg_syntax_fixes(
         let Ok(original) = fs::read_to_string(disk_path) else {
             continue;
         };
-        let parsed = proto_syntax::parse(&original);
-        let mut fixes: Vec<(proto_syntax::Span, String, String)> = parsed
+        let parsed = denim_syntax::parse(&original);
+        let mut fixes: Vec<(denim_syntax::Span, String, String)> = parsed
             .errors
             .into_iter()
             .filter_map(|e| {
@@ -1900,7 +1900,7 @@ fn apply_pkg_syntax_fixes(
         let (updated, lines) = apply_non_overlapping_fixes(&original, &mut fixes);
         if updated != original {
             if let Err(e) = fs::write(disk_path, &updated) {
-                eprintln!("proto fix: cannot write `{}`: {e}", disk_path.display());
+                eprintln!("denim fix: cannot write `{}`: {e}", disk_path.display());
                 return Err(());
             }
             let label = target::normalize_display_path(disk_path);
@@ -1916,22 +1916,22 @@ fn apply_pkg_syntax_fixes(
 fn collect_safe_fixes_for_checked(
     display_name: &str,
     source: &str,
-    source_files: Option<Vec<proto_mir::MirSourceFile>>,
-    checked: &proto_sema::CheckResult,
-) -> Vec<proto_syntax::Fix> {
-    let mut raw_fixes: Vec<proto_syntax::Fix> = checked
+    source_files: Option<Vec<denim_mir::MirSourceFile>>,
+    checked: &denim_sema::CheckResult,
+) -> Vec<denim_syntax::Fix> {
+    let mut raw_fixes: Vec<denim_syntax::Fix> = checked
         .errors
         .iter()
         .chain(checked.hints.iter())
         .filter_map(|e| e.fix.clone().filter(|f| f.safe))
         .collect();
     if checked.errors.is_empty() {
-        let mut mir = proto_mir::lower(display_name, source, &checked.module);
+        let mut mir = denim_mir::lower(display_name, source, &checked.module);
         if let Some(files) = source_files {
             mir.source_files = files;
         }
-        proto_lower::insert_drops(&mut mir);
-        let check_errors = proto_check::check_module(source, &mut mir);
+        denim_lower::insert_drops(&mut mir);
+        let check_errors = denim_check::check_module(source, &mut mir);
         if !check_errors.is_empty() {
             for err in report::check_errors_to_syntax_errors(source, &mir, &check_errors) {
                 if let Some(f) = err.fix.filter(|f| f.safe) {
@@ -1944,12 +1944,12 @@ fn collect_safe_fixes_for_checked(
 }
 
 fn group_pkg_fixes_by_file(
-    raw_fixes: Vec<proto_syntax::Fix>,
-    source_map: &proto_syntax::SourceMap,
+    raw_fixes: Vec<denim_syntax::Fix>,
+    source_map: &denim_syntax::SourceMap,
     root_entry_start: usize,
     user_file_count: usize,
-) -> std::collections::BTreeMap<usize, Vec<(proto_syntax::Span, String, String)>> {
-    let mut by_file: std::collections::BTreeMap<usize, Vec<(proto_syntax::Span, String, String)>> =
+) -> std::collections::BTreeMap<usize, Vec<(denim_syntax::Span, String, String)>> {
+    let mut by_file: std::collections::BTreeMap<usize, Vec<(denim_syntax::Span, String, String)>> =
         std::collections::BTreeMap::new();
     for f in raw_fixes {
         let Some(sp) = f.span() else {
@@ -1966,7 +1966,7 @@ fn group_pkg_fixes_by_file(
             continue;
         }
         let entry = &source_map.entries()[idx];
-        let local_span = proto_syntax::Span::new(sp.start - entry.start, sp.end - entry.start);
+        let local_span = denim_syntax::Span::new(sp.start - entry.start, sp.end - entry.start);
         let desc = f.description.unwrap_or_else(|| "applied fix".to_string());
         by_file
             .entry(idx - root_entry_start)
@@ -1980,7 +1980,7 @@ fn fix_package_dir(dir: &Path) -> bool {
     let pk_paths = match collect_pkg_src_pk_paths(dir) {
         Ok(p) => p,
         Err(e) => {
-            e.print("proto fix");
+            e.print("denim fix");
             return false;
         }
     };
@@ -1994,18 +1994,18 @@ fn fix_package_dir(dir: &Path) -> bool {
         let target = match load_target(dir, false) {
             Ok(t) => t,
             Err(e) => {
-                e.print("proto fix");
+                e.print("denim fix");
                 return false;
             }
         };
         let oom_error = target
             .manifest
             .as_ref()
-            .is_some_and(|m| m.checks.oom == proto_pkg::OomMode::Error);
-        let checked = proto_sema::check_workspace_with_options(
+            .is_some_and(|m| m.checks.oom == denim_pkg::OomMode::Error);
+        let checked = denim_sema::check_workspace_with_options(
             target.source_map.combined(),
             &target.packages,
-            proto_sema::WorkspaceOptions {
+            denim_sema::WorkspaceOptions {
                 oom_error,
                 is_test_build: false,
                 std_offsets: target.std_offsets.clone(),
@@ -2040,7 +2040,7 @@ fn fix_package_dir(dir: &Path) -> bool {
             let (updated, lines) = apply_non_overlapping_fixes(&original, &mut fixes);
             if updated != original {
                 if let Err(e) = fs::write(disk_path, &updated) {
-                    eprintln!("proto fix: cannot write `{}`: {e}", disk_path.display());
+                    eprintln!("denim fix: cannot write `{}`: {e}", disk_path.display());
                     return false;
                 }
                 let label = target::normalize_display_path(disk_path);
@@ -2065,7 +2065,7 @@ fn fix_single_file(path: &Path) -> bool {
     let original = match fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("proto fix: cannot read `{}`: {e}", path.display());
+            eprintln!("denim fix: cannot read `{}`: {e}", path.display());
             return false;
         }
     };
@@ -2073,9 +2073,9 @@ fn fix_single_file(path: &Path) -> bool {
     let mut current = original.clone();
     let mut applied_lines: Vec<(u32, String)> = Vec::new();
     for _pass in 0..4 {
-        let checked = proto_sema::check(&current);
+        let checked = denim_sema::check(&current);
         let raw_fixes = collect_safe_fixes_for_checked(&label, &current, None, &checked);
-        let mut fixes: Vec<(proto_syntax::Span, String, String)> = raw_fixes
+        let mut fixes: Vec<(denim_syntax::Span, String, String)> = raw_fixes
             .into_iter()
             .filter_map(|f| {
                 let sp = f.span()?;
@@ -2095,7 +2095,7 @@ fn fix_single_file(path: &Path) -> bool {
     }
     if current != original {
         if let Err(e) = fs::write(path, &current) {
-            eprintln!("proto fix: cannot write `{}`: {e}", path.display());
+            eprintln!("denim fix: cannot write `{}`: {e}", path.display());
             return false;
         }
         applied_lines.sort_by_key(|(line, _)| *line);
@@ -2108,11 +2108,11 @@ fn fix_single_file(path: &Path) -> bool {
 
 fn apply_non_overlapping_fixes(
     source: &str,
-    fixes: &mut [(proto_syntax::Span, String, String)],
+    fixes: &mut [(denim_syntax::Span, String, String)],
 ) -> (String, Vec<(u32, String)>) {
     fixes.sort_by_key(|(sp, _, _)| (sp.start, sp.end));
-    let mut selected: Vec<(proto_syntax::Span, String, String)> = Vec::new();
-    let mut last_span: Option<proto_syntax::Span> = None;
+    let mut selected: Vec<(denim_syntax::Span, String, String)> = Vec::new();
+    let mut last_span: Option<denim_syntax::Span> = None;
     for (sp, code, desc) in fixes.iter() {
         let overlaps =
             last_span.is_some_and(|p| sp.start < p.end || (sp.start == p.start && sp.end == p.end));
@@ -2133,7 +2133,7 @@ fn apply_non_overlapping_fixes(
     (updated, applied_lines)
 }
 
-/// Shared C compiler flags for `proto build`, `proto run`, and `proto test`
+/// Shared C compiler flags for `denim build`, `denim run`, and `denim test`
 /// (one build mode: always `-O2 -g`, unproved checks kept).
 pub(crate) const CLANG_BUILD_FLAGS: &[&str] = &[
     "-std=c11",
@@ -2279,13 +2279,13 @@ mod clang_failure_tests {
 
     #[test]
     fn clang_failure_reports_compiler_bug_with_c_path_and_no_pk_location() {
-        let dir = std::env::temp_dir().join(format!("proto_clang_bug_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("denim_clang_bug_test_{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let c_path = dir.join("broken.c");
         let obj_path = dir.join("broken.o");
         fs::write(
             &c_path,
-            "#line 13 \"r2.pk\"\nint main(void) { return missing_sym; }\n",
+            "#line 13 \"r2.den\"\nint main(void) { return missing_sym; }\n",
         )
         .unwrap();
         let out = Command::new("clang")
@@ -2295,12 +2295,15 @@ mod clang_failure_tests {
             .arg("-o")
             .arg(&obj_path)
             .output();
-        let err = format_clang_output_error("proto build", &c_path, out)
+        let err = format_clang_output_error("denim build", &c_path, out)
             .expect_err("expected clang compilation failure");
         let _ = fs::remove_dir_all(&dir);
         assert!(err.contains("generated C did not compile"), "{err}");
         assert!(err.contains("compiler bug"), "{err}");
         assert!(err.contains("broken.c"), "{err}");
-        assert!(!err.contains("r2.pk"), "must not leak .pk location: {err}");
+        assert!(
+            !err.contains("r2.den"),
+            "must not leak .den location: {err}"
+        );
     }
 }

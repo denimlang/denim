@@ -4,7 +4,7 @@ mod summary;
 
 use std::collections::HashSet;
 
-use proto_mir::{
+use denim_mir::{
     CapKind, MirCaptureInit, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, ParamMode,
     Place, PlaceBase, Rvalue, Span, Terminator,
 };

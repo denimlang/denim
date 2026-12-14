@@ -1,9 +1,0 @@
----
-source: compiler/check/src/tests.rs
-expression: rendered
----
-test.pk:8:16: ghost variable `ghost_v` (used only in `assert`) cannot call an impure function
-    8 │ ghost_v := bump(mut x)
-      │            ───────────
-
-  hint: call a pure function to compute the ghost value, or use its result in real code

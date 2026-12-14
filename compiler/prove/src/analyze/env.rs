@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use proto_mir::{
+use denim_mir::{
     CheckFact, MirFn, MirLocalId, MirModule, MirPrintPart, MirStmt, MirType, Operand, Place,
     PlaceBase, Rvalue, Terminator,
 };
-use proto_sema::{EnumId, StructId};
+use denim_sema::{EnumId, StructId};
 
 use crate::domain::FnEnv;
 

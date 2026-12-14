@@ -1,4 +1,4 @@
-use proto_mir::{
+use denim_mir::{
     AssertOrigin, BasicBlock, BinaryOp, BlockId, CheckFact, CheckKind, IndexContainer, IntKind,
     LenContainer, MirElemBoundSpec, MirElemRuleSpec, MirFn, MirLocalId, MirModule, MirRuleCmpOp,
     MirStmt, MirStruct, MirStructBound, MirStructRule, MirType, Operand, ParamMode, Place,
@@ -323,7 +323,7 @@ impl StructBodyBuilder<'_> {
     fn push_field_elem(
         &mut self,
         field_idx: usize,
-        callee: proto_mir::FnId,
+        callee: denim_mir::FnId,
         spec: &MirElemRuleSpec,
         extra_args: &[MirStructBound],
     ) -> Option<()> {

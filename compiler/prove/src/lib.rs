@@ -1,4 +1,4 @@
-//! Layer 1 Prover (`proto-prove`): fast, deterministic, target-independent
+//! Layer 1 Prover (`denim-prove`): fast, deterministic, target-independent
 //! abstract interpretation over MIR (no Z3).
 //!
 //! Proves safety obligations (`MirStmt::Check`) using integer intervals, closed
@@ -18,15 +18,15 @@ mod summary;
 
 use std::collections::{BTreeMap, HashSet};
 
-use proto_certify::linear::{
+use denim_certify::linear::{
     LinearBlockCert, LinearFnCert, LinearModuleCert, LinearSummary, SummaryLookup,
 };
-use proto_mir::{
+use denim_mir::{
     AssertOrigin, CheckFact, CheckKind, MirModule, MirStmt, Span, TemplateCheckKey,
     collect_template_check_keys, int_bound_type_params, int_kind_specializations,
     specialize_fn_for_int_kinds,
 };
-use proto_sema::{FnId, IntKind, TypeParamId};
+use denim_sema::{FnId, IntKind, TypeParamId};
 
 pub use analyze::core_state_at_point;
 pub use domain::{CoreState, Interval, PlaceBaseKey, PlaceKey, Provenance, Sym};
@@ -152,7 +152,7 @@ impl ProofSummary {
     }
 
     /// Returns counts restricted to non-`std` functions reachable from `mir.entry_fn`
-    /// (matching what `proto-cgen` emits), or all non-`std` functions if `entry_fn` is `None`.
+    /// (matching what `denim-cgen` emits), or all non-`std` functions if `entry_fn` is `None`.
     #[must_use]
     pub fn reachable_counts(&self, mir: &MirModule) -> ProofCounts {
         let mut counts = ProofCounts::default();
@@ -217,7 +217,7 @@ impl ProofSummary {
     }
 
     /// Synchronizes `entry.proved` and summary totals with actual `MirStmt::Check.certified`
-    /// flags after `proto_certify::certify_module` has run, so rejected checks are always
+    /// flags after `denim_certify::certify_module` has run, so rejected checks are always
     /// reported as runtime checks.
     pub fn sync_certified(&mut self, mir: &MirModule) {
         let mut idx = 0usize;
@@ -300,13 +300,13 @@ impl ProofSummary {
 
 /// Runs the Layer 1 prover over every function in `mir` in bottom-up SCC order
 /// (private function summaries), marking provably safe `MirStmt::Check`
-/// nodes as `proved = true` in place (`certified` stays `false` until `proto-certify` runs).
+/// nodes as `proved = true` in place (`certified` stays `false` until `denim-certify` runs).
 pub fn prove_module(mir: &mut MirModule) -> ProofSummary {
     prove_module_inner(mir, false, None, true).0
 }
 
 /// Runs the Layer 1 prover over `mir` and returns both the [`ProofSummary`] and
-/// the unverified [`LinearModuleCert`] to be checked by `proto-certify`.
+/// the unverified [`LinearModuleCert`] to be checked by `denim-certify`.
 pub fn prove_module_with_cert(mir: &mut MirModule) -> (ProofSummary, LinearModuleCert) {
     let (summary, _, module_cert) = prove_module_inner(mir, true, None, true);
     (summary, module_cert)
@@ -315,7 +315,7 @@ pub fn prove_module_with_cert(mir: &mut MirModule) -> (ProofSummary, LinearModul
 /// Runs the Layer 1 prover over `mir` backed by `store` (proof store).
 ///
 /// Cached certificates skip prover search only; callers must still pass the returned
-/// [`LinearModuleCert`] to `proto-certify::certify_module`. When `need_evidence` is `false`,
+/// [`LinearModuleCert`] to `denim-certify::certify_module`. When `need_evidence` is `false`,
 /// cache hits also skip Layer 1 evidence gathering for runtime checks.
 pub fn prove_module_with_store(
     mir: &mut MirModule,
@@ -351,14 +351,14 @@ struct ProveState<'a> {
     linear_sums: BTreeMap<usize, LinearSummary>,
     entries_by_fn: Vec<Vec<CheckReportEntry>>,
     fn_certs: BTreeMap<usize, LinearFnCert>,
-    int_specializations: BTreeMap<usize, proto_certify::linear::IntSpecCerts>,
+    int_specializations: BTreeMap<usize, denim_certify::linear::IntSpecCerts>,
     build_certs: bool,
     need_evidence: bool,
 }
 
 fn init_prove_state<'a>(
     mir: &'a MirModule,
-    functions: &[proto_mir::MirFn],
+    functions: &[denim_mir::MirFn],
     static_barriers: Vec<bool>,
     fn_names: Vec<String>,
     build_certs: bool,
@@ -543,7 +543,7 @@ fn collect_final_report_entries(
 
 fn collect_new_needs_for_fn(
     ps: &mut ProveState<'_>,
-    functions: &[proto_mir::MirFn],
+    functions: &[denim_mir::MirFn],
     scc_i: usize,
     idx: usize,
 ) -> Vec<summary::InferredNeed> {
@@ -581,7 +581,7 @@ fn collect_new_needs_for_fn(
 
 fn prove_single_scc_with_inference(
     ps: &mut ProveState<'_>,
-    functions: &mut [proto_mir::MirFn],
+    functions: &mut [denim_mir::MirFn],
     scc_i: usize,
     mut store: Option<&mut ProofStore>,
 ) -> Option<std::time::Duration> {
@@ -603,7 +603,7 @@ fn prove_single_scc_with_inference(
 
 fn prove_cyclic_scc_with_inference(
     ps: &mut ProveState<'_>,
-    functions: &mut [proto_mir::MirFn],
+    functions: &mut [denim_mir::MirFn],
     scc_i: usize,
     mut store: Option<&mut ProofStore>,
 ) -> Option<std::time::Duration> {
@@ -676,7 +676,7 @@ fn prove_cyclic_scc_with_inference(
 
 fn prove_single_scc(
     ps: &mut ProveState<'_>,
-    functions: &mut [proto_mir::MirFn],
+    functions: &mut [denim_mir::MirFn],
     scc_i: usize,
     mut store: Option<&mut ProofStore>,
 ) -> Option<std::time::Duration> {
@@ -775,7 +775,7 @@ fn prove_single_scc(
 
 fn build_single_fn_cert(
     ps: &mut ProveState<'_>,
-    func: &proto_mir::MirFn,
+    func: &denim_mir::MirFn,
     idx: usize,
     has_summary: bool,
     in_states: &[domain::AbsState],
@@ -803,7 +803,7 @@ fn build_single_fn_cert(
 
 fn apply_cached_single_fn(
     ps: &mut ProveState<'_>,
-    functions: &mut [proto_mir::MirFn],
+    functions: &mut [denim_mir::MirFn],
     scc_i: usize,
     idx: usize,
     fc: LinearFnCert,
@@ -845,7 +845,7 @@ fn apply_cached_single_fn(
 
 fn prove_int_template_scc(
     ps: &mut ProveState<'_>,
-    functions: &mut [proto_mir::MirFn],
+    functions: &mut [denim_mir::MirFn],
     scc_i: usize,
     members: &[usize],
 ) -> std::time::Duration {
@@ -898,7 +898,7 @@ fn prove_int_template_scc(
 
 fn prove_cyclic_scc_with_store(
     ps: &mut ProveState<'_>,
-    functions: &mut [proto_mir::MirFn],
+    functions: &mut [denim_mir::MirFn],
     scc_i: usize,
     mut store: Option<&mut ProofStore>,
 ) -> Option<std::time::Duration> {
@@ -973,7 +973,7 @@ fn prove_cyclic_scc_with_store(
 
 fn apply_cached_cyclic_scc(
     ps: &mut ProveState<'_>,
-    functions: &mut [proto_mir::MirFn],
+    functions: &mut [denim_mir::MirFn],
     scc_i: usize,
     members: &[usize],
     certs: Vec<LinearFnCert>,
@@ -1027,7 +1027,7 @@ fn apply_cached_cyclic_scc(
     }
 }
 
-fn ensure_prereq_summaries(ps: &mut ProveState<'_>, functions: &[proto_mir::MirFn], scc_i: usize) {
+fn ensure_prereq_summaries(ps: &mut ProveState<'_>, functions: &[denim_mir::MirFn], scc_i: usize) {
     let mut needed = Vec::new();
     let mut stack = vec![scc_i];
     let mut visited = HashSet::new();
@@ -1091,7 +1091,7 @@ fn ensure_prereq_summaries(ps: &mut ProveState<'_>, functions: &[proto_mir::MirF
 
 fn compute_cyclic_summaries_only(
     mir: &MirModule,
-    functions: &[proto_mir::MirFn],
+    functions: &[denim_mir::MirFn],
     members: &[usize],
     summaries: &mut BTreeMap<usize, FnSummary>,
 ) {
@@ -1130,7 +1130,7 @@ fn compute_cyclic_summaries_only(
 
 fn populate_const_specs(
     mir: &MirModule,
-    func: &proto_mir::MirFn,
+    func: &denim_mir::MirFn,
     summaries: &BTreeMap<usize, FnSummary>,
     specs: &[Vec<(usize, i128)>],
     fn_sum: &mut FnSummary,
@@ -1153,9 +1153,9 @@ fn populate_const_specs(
 
 fn collect_private_const_call_sites(
     mir: &MirModule,
-    functions: &[proto_mir::MirFn],
+    functions: &[denim_mir::MirFn],
 ) -> BTreeMap<usize, Vec<Vec<(usize, i128)>>> {
-    let mut by_id: BTreeMap<usize, &proto_mir::MirFn> = BTreeMap::new();
+    let mut by_id: BTreeMap<usize, &denim_mir::MirFn> = BTreeMap::new();
     for f in functions {
         if !f.vis_pub && !f.is_std && mir.entry_fn != Some(f.id) && !f.blocks.is_empty() {
             by_id.insert(f.id.0, f);
@@ -1169,9 +1169,9 @@ fn collect_private_const_call_sites(
                 match stmt {
                     MirStmt::Assign { place, rvalue, .. } => {
                         if place.projections.is_empty()
-                            && let proto_mir::PlaceBase::Local(lid) = place.base
+                            && let denim_mir::PlaceBase::Local(lid) = place.base
                         {
-                            if let proto_mir::Rvalue::Use(op) = rvalue.as_ref()
+                            if let denim_mir::Rvalue::Use(op) = rvalue.as_ref()
                                 && let Some(v) = eval_const_int_op(mir, op, &local_consts)
                             {
                                 local_consts.insert(lid.0, v);
@@ -1187,7 +1187,7 @@ fn collect_private_const_call_sites(
                             let mut spec = Vec::new();
                             for (i, arg) in args.iter().enumerate() {
                                 if callee_fn.param_modes.get(i)
-                                    == Some(&proto_sema::ParamMode::Read)
+                                    == Some(&denim_sema::ParamMode::Read)
                                     && let Some(v) = eval_const_int_op(mir, arg, &local_consts)
                                 {
                                     spec.push((i, v));
@@ -1202,7 +1202,7 @@ fn collect_private_const_call_sites(
                         }
                         if let Some(d) = dest
                             && d.projections.is_empty()
-                            && let proto_mir::PlaceBase::Local(lid) = d.base
+                            && let denim_mir::PlaceBase::Local(lid) = d.base
                         {
                             local_consts.remove(&lid.0);
                         }
@@ -1219,18 +1219,18 @@ fn collect_private_const_call_sites(
 
 fn eval_const_int_op(
     mir: &MirModule,
-    op: &proto_mir::Operand,
+    op: &denim_mir::Operand,
     local_consts: &BTreeMap<usize, i128>,
 ) -> Option<i128> {
     match op {
-        proto_mir::Operand::ConstInt(v, _) => Some(*v),
-        proto_mir::Operand::ConstRef(cid) => match &mir.consts.get(cid.0)?.init {
-            proto_mir::MirConstInit::Int(v, _) => Some(*v),
+        denim_mir::Operand::ConstInt(v, _) => Some(*v),
+        denim_mir::Operand::ConstRef(cid) => match &mir.consts.get(cid.0)?.init {
+            denim_mir::MirConstInit::Int(v, _) => Some(*v),
             _ => None,
         },
-        proto_mir::Operand::Copy(p) | proto_mir::Operand::Move(p) if p.projections.is_empty() => {
+        denim_mir::Operand::Copy(p) | denim_mir::Operand::Move(p) if p.projections.is_empty() => {
             match p.base {
-                proto_mir::PlaceBase::Local(lid) => local_consts.get(&lid.0).copied(),
+                denim_mir::PlaceBase::Local(lid) => local_consts.get(&lid.0).copied(),
                 _ => None,
             }
         }
@@ -1258,7 +1258,7 @@ fn cert_proves_check(fc: &LinearFnCert, bi: usize, si: usize) -> bool {
     matches!(fc.blocks.get(bi), Some(LinearBlockCert::Dead)) || fc.checks.contains_key(&(bi, si))
 }
 
-fn fn_has_unproved_checks(func: &proto_mir::MirFn, fc: &LinearFnCert) -> bool {
+fn fn_has_unproved_checks(func: &denim_mir::MirFn, fc: &LinearFnCert) -> bool {
     for (bi, bb) in func.blocks.iter().enumerate() {
         for (si, stmt) in bb.stmts.iter().enumerate() {
             if let MirStmt::Check { fact, .. } = stmt
@@ -1273,7 +1273,7 @@ fn fn_has_unproved_checks(func: &proto_mir::MirFn, fc: &LinearFnCert) -> bool {
 }
 
 fn apply_cert_to_fn_without_analysis(
-    func: &mut proto_mir::MirFn,
+    func: &mut denim_mir::MirFn,
     fn_name: &str,
     fc: &LinearFnCert,
 ) -> Vec<CheckReportEntry> {
@@ -1328,7 +1328,7 @@ fn apply_cert_to_fn_without_analysis(
 
 fn prove_int_template_fn(
     ps: &mut ProveState<'_>,
-    func: &mut proto_mir::MirFn,
+    func: &mut denim_mir::MirFn,
     idx: usize,
     int_params: &[(TypeParamId, String)],
 ) {
@@ -1424,7 +1424,7 @@ fn format_int_mapping(
 }
 
 fn populate_copy_check_entries(
-    functions: &mut [proto_mir::MirFn],
+    functions: &mut [denim_mir::MirFn],
     fn_names: &[String],
     entries_by_fn: &mut [Vec<CheckReportEntry>],
 ) {
@@ -1505,7 +1505,7 @@ fn populate_copy_check_entries(
 }
 
 fn sync_fn_and_entries_to_cert(
-    func: &mut proto_mir::MirFn,
+    func: &mut denim_mir::MirFn,
     entries: &mut [CheckReportEntry],
     fc: &LinearFnCert,
 ) {
@@ -1532,7 +1532,7 @@ fn sync_fn_and_entries_to_cert(
 #[allow(clippy::too_many_arguments)]
 fn prove_cyclic_scc(
     mir: &MirModule,
-    functions: &mut [proto_mir::MirFn],
+    functions: &mut [denim_mir::MirFn],
     fn_names: &[String],
     members: &[usize],
     entry_fn: Option<FnId>,
@@ -1641,7 +1641,7 @@ fn borrow_linear_sums(sums: &BTreeMap<usize, LinearSummary>) -> BTreeMap<usize, 
 #[allow(clippy::too_many_arguments)]
 fn build_cyclic_scc_certs(
     mir: &MirModule,
-    functions: &[proto_mir::MirFn],
+    functions: &[denim_mir::MirFn],
     members: &[usize],
     entry_fn: Option<FnId>,
     member_states: &[Vec<domain::AbsState>],

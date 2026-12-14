@@ -13,7 +13,7 @@ mod transfer;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use proto_mir::{
+use denim_mir::{
     AssertOrigin, BlockId, CheckFact, MirFn, MirLocalId, MirModule, MirStmt, Operand, Terminator,
 };
 
@@ -386,7 +386,7 @@ fn collect_unproved_param_needs(
     type ReqCandidate = (
         usize,
         usize,
-        proto_mir::Span,
+        denim_mir::Span,
         u32,
         Option<String>,
         Vec<ParamNeed>,
@@ -413,7 +413,7 @@ fn collect_unproved_param_needs(
                         && let CheckFact::Assert { message, .. } = fact.as_ref()
                     {
                         message.first().and_then(|p| match p {
-                            proto_mir::MirPrintPart::Literal(s) => {
+                            denim_mir::MirPrintPart::Literal(s) => {
                                 Some(s.trim_end_matches(" (").to_string())
                             }
                             _ => None,

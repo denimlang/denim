@@ -11,12 +11,12 @@
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 
-use proto_mir::{
+use denim_mir::{
     AssertOrigin, CallGraphEdges, CheckFact, CheckKind, FormatKind, MirFn, MirLocalId, MirModule,
     MirPrintPart, MirStmt, Operand, ParamMode, Place, PlaceBase, Rvalue, Terminator,
     compute_call_sccs,
 };
-use proto_sema::StdIntrinsic;
+use denim_sema::StdIntrinsic;
 
 use crate::check::check_fact;
 use crate::domain::{AbsState, CoreState, FnEnv, Interval, PlaceBaseKey, PlaceKey, Sym};
@@ -216,7 +216,7 @@ fn cond_discharged_by_assumed(
                     return false;
                 }
                 if let Rvalue::Binary {
-                    op: proto_sema::BinaryOp::And,
+                    op: denim_sema::BinaryOp::And,
                     lhs,
                     rhs,
                     ..

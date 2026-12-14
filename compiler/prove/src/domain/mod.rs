@@ -12,8 +12,8 @@ mod interval;
 
 use std::collections::{BTreeMap, HashSet};
 
-use proto_mir::{MirFn, MirLocalId, MirModule, MirType, Place, PlaceBase, Projection};
-use proto_sema::{IntKind, IntWidth};
+use denim_mir::{MirFn, MirLocalId, MirModule, MirType, Place, PlaceBase, Projection};
+use denim_sema::{IntKind, IntWidth};
 
 pub use abs::{AbsState, BoolFacts, VariantFacts, VariantState};
 pub use core::{CoreState, Provenance};
@@ -92,12 +92,12 @@ impl PayloadVariant {
     }
 
     #[must_use]
-    pub const fn from_payload_kind(kind: proto_mir::PayloadKind) -> Self {
+    pub const fn from_payload_kind(kind: denim_mir::PayloadKind) -> Self {
         match kind {
-            proto_mir::PayloadKind::OptionSome => Self::OptionSome,
-            proto_mir::PayloadKind::ResultOk => Self::ResultOk,
-            proto_mir::PayloadKind::ResultErr => Self::ResultErr,
-            proto_mir::PayloadKind::Enum {
+            denim_mir::PayloadKind::OptionSome => Self::OptionSome,
+            denim_mir::PayloadKind::ResultOk => Self::ResultOk,
+            denim_mir::PayloadKind::ResultErr => Self::ResultErr,
+            denim_mir::PayloadKind::Enum {
                 enum_id,
                 variant_idx,
             } => Self::Enum {

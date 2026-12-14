@@ -1,7 +1,7 @@
 //! Post-check fact assumption (`assume_check_fact`) after a check runs or is proved.
 
-use proto_mir::{CheckFact, Operand};
-use proto_sema::IntKind;
+use denim_mir::{CheckFact, Operand};
+use denim_sema::IntKind;
 
 use crate::domain::{AbsState, CoreState, FnEnv, Interval};
 

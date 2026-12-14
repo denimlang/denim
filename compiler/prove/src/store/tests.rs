@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use proto_certify::linear::{
+use denim_certify::linear::{
     BaseVar, CheckCert, EdgeCert, FactProof, FactRef, LinearBlockCert, LinearFnCert, LinearSummary,
     NeProof, PlacePath, Recipe, ReturnCert, StateAtom, StateFact, StateIneq, StateNe, Step,
     SummaryFact, SummaryIneq, SummaryVar, VarLeaf, WriteEffect,
@@ -22,7 +22,7 @@ static TEST_DIR_SEQ: AtomicUsize = AtomicUsize::new(0);
 fn fresh_store_dir(tag: &str) -> PathBuf {
     let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "proto_proof_store_test_{tag}_{}_{seq}",
+        "denim_proof_store_test_{tag}_{}_{seq}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&dir);
@@ -30,14 +30,14 @@ fn fresh_store_dir(tag: &str) -> PathBuf {
     dir
 }
 
-fn lower_src(src: &str) -> proto_mir::MirModule {
-    let checked = proto_sema::check(src);
+fn lower_src(src: &str) -> denim_mir::MirModule {
+    let checked = denim_sema::check(src);
     assert!(
         checked.errors.is_empty(),
         "sema errors: {:?}",
         checked.errors
     );
-    proto_mir::lower("test.pk", src, &checked.module)
+    denim_mir::lower("test.den", src, &checked.module)
 }
 
 fn dir_cert_files(dir: &std::path::Path) -> Vec<(PathBuf, u64)> {
@@ -239,7 +239,7 @@ fn main() {
     // Cold run: every function misses and is written.
     let mut mir1 = lower_src(src);
     let (mut sum1, cert1) = prove_module_with_store(&mut mir1, &mut store, false);
-    let rep1 = proto_certify::certify_module(&mut mir1, &cert1);
+    let rep1 = denim_certify::certify_module(&mut mir1, &cert1);
     sum1.sync_certified(&mir1);
     assert_eq!(rep1.rejected_checks, 0);
     assert!(sum1.proved_checks > 0);
@@ -251,7 +251,7 @@ fn main() {
     let mut store2 = ProofStore::in_dir(dir.clone(), DEFAULT_MAX_BYTES, "v1");
     let mut mir2 = lower_src(src);
     let (mut sum2, cert2) = prove_module_with_store(&mut mir2, &mut store2, false);
-    let rep2 = proto_certify::certify_module(&mut mir2, &cert2);
+    let rep2 = denim_certify::certify_module(&mut mir2, &cert2);
     sum2.sync_certified(&mir2);
     assert_eq!(rep2.rejected_checks, 0);
     assert_eq!(sum2.total_checks, sum1.total_checks);
@@ -288,7 +288,7 @@ fn main() {
     let mut mir = lower_src(base);
     let (_, cert) = prove_module_with_store(&mut mir, &mut store, false);
     assert_eq!(
-        proto_certify::certify_module(&mut mir, &cert).rejected_checks,
+        denim_certify::certify_module(&mut mir, &cert).rejected_checks,
         0
     );
 
@@ -348,7 +348,7 @@ fn main() {
     let mut mir = lower_src(src);
     let (_, cert) = prove_module_with_store(&mut mir, &mut store, false);
     assert_eq!(
-        proto_certify::certify_module(&mut mir, &cert).rejected_checks,
+        denim_certify::certify_module(&mut mir, &cert).rejected_checks,
         0
     );
 
@@ -382,7 +382,7 @@ fn main() {
         store2.stats().hits > 0,
         "tampered file should be loaded from store"
     );
-    let rep2 = proto_certify::certify_module(&mut mir2, &cert2);
+    let rep2 = denim_certify::certify_module(&mut mir2, &cert2);
     sum2.sync_certified(&mir2);
     assert!(
         rep2.rejected_checks > 0,
@@ -403,7 +403,7 @@ fn main() {
     assert_eq!(store3.stats().hits, 0);
     assert!(store3.stats().writes > 0);
     assert_eq!(
-        proto_certify::certify_module(&mut mir3, &cert3).rejected_checks,
+        denim_certify::certify_module(&mut mir3, &cert3).rejected_checks,
         0
     );
 
@@ -489,7 +489,7 @@ fn main() {
     let mut mir1 = lower_src(src);
     let (_, cert1) = prove_module_with_store(&mut mir1, &mut store1, false);
     assert_eq!(
-        proto_certify::certify_module(&mut mir1, &cert1).rejected_checks,
+        denim_certify::certify_module(&mut mir1, &cert1).rejected_checks,
         0
     );
     assert!(store1.stats().writes >= 4);
@@ -499,7 +499,7 @@ fn main() {
     let mut mir2 = lower_src(src);
     let (sum2, cert2) = prove_module_with_store(&mut mir2, &mut store2, true);
     assert_eq!(
-        proto_certify::certify_module(&mut mir2, &cert2).rejected_checks,
+        denim_certify::certify_module(&mut mir2, &cert2).rejected_checks,
         0
     );
     assert_eq!(store2.stats().misses, 0);
@@ -517,7 +517,7 @@ fn main() {
     let mut store3 = ProofStore::in_dir(dir.clone(), DEFAULT_MAX_BYTES, "v1");
     let mut mir3 = lower_src(&edited);
     let (mut sum3, cert3) = prove_module_with_store(&mut mir3, &mut store3, false);
-    let rep3 = proto_certify::certify_module(&mut mir3, &cert3);
+    let rep3 = denim_certify::certify_module(&mut mir3, &cert3);
     sum3.sync_certified(&mir3);
     assert_eq!(rep3.rejected_checks, 0);
     assert!(store3.stats().hits >= 2, "callees must hit store");
@@ -525,7 +525,7 @@ fn main() {
     let bounds_proved = sum3
         .entries
         .iter()
-        .any(|e| e.fn_name == "caller" && e.kind == proto_mir::CheckKind::Bounds && e.proved);
+        .any(|e| e.fn_name == "caller" && e.kind == denim_mir::CheckKind::Bounds && e.proved);
     assert!(
         bounds_proved,
         "caller must still prove xs[idx] via lazy callee summary"
@@ -555,7 +555,7 @@ fn main() {
     let mut mir1 = lower_src(src);
     let (mut sum1, cert1) = prove_module_with_store(&mut mir1, &mut store1, false);
     assert_eq!(
-        proto_certify::certify_module(&mut mir1, &cert1).rejected_checks,
+        denim_certify::certify_module(&mut mir1, &cert1).rejected_checks,
         0
     );
     sum1.sync_certified(&mir1);
@@ -564,7 +564,7 @@ fn main() {
     let mut mir2 = lower_src(src);
     let (mut sum2, cert2) = prove_module_with_store(&mut mir2, &mut store2, false);
     assert_eq!(
-        proto_certify::certify_module(&mut mir2, &cert2).rejected_checks,
+        denim_certify::certify_module(&mut mir2, &cert2).rejected_checks,
         0
     );
     sum2.sync_certified(&mir2);
@@ -581,7 +581,7 @@ fn proof_store_key_distinguishes_int_width_modes() {
     let mir_portable = lower_src(src);
     let mut mir_pin64 = mir_portable.clone();
     mir_pin64.pin_64_bit = true;
-    mir_pin64.functions[0].int_width = proto_sema::IntWidth::Pin64;
+    mir_pin64.functions[0].int_width = denim_sema::IntWidth::Pin64;
 
     let empty = BTreeMap::new();
     let k_port = super::key::compute_fn_key(

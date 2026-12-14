@@ -1,4 +1,4 @@
-//! Leak-counter self-tests and release-mode codegen omission tests for `proto-cgen`.
+//! Leak-counter self-tests and release-mode codegen omission tests for `denim-cgen`.
 
 use std::fs;
 use std::process::Command;
@@ -18,8 +18,8 @@ fn main() {
     _ := r.get()
 }
 ";
-    let c = compile_m3_to_c("leak_base.pk", src, false);
-    // Sanity check: unmodified generated C exits 0 with zero leaks under -DPROTO_CHECK_LEAKS.
+    let c = compile_m3_to_c("leak_base.den", src, false);
+    // Sanity check: unmodified generated C exits 0 with zero leaks under -DDENIM_CHECK_LEAKS.
     let ok_out = build_and_run_c_mode("leak-clean", &c, true).expect("clang");
     assert!(
         ok_out.status.success(),
@@ -27,11 +27,11 @@ fn main() {
         String::from_utf8_lossy(&ok_out.stderr)
     );
 
-    // Inject ONE intentional unfreed allocation into `proto_fn_main` and verify `-DPROTO_CHECK_LEAKS`
+    // Inject ONE intentional unfreed allocation into `denim_fn_main` and verify `-DDENIM_CHECK_LEAKS`
     // catches it and exits with status 99 + `"leak: 1 allocations still live"`.
     let leaked_c = c.replacen(
-        "proto_fn_main();",
-        "proto_fn_main();\n    { void *leaked = proto_rt_alloc(32); (void)leaked; }",
+        "denim_fn_main();",
+        "denim_fn_main();\n    { void *leaked = denim_rt_alloc(32); (void)leaked; }",
         1,
     );
     assert_ne!(
@@ -44,7 +44,7 @@ fn main() {
     let bin_path = dir.join("leaked");
     fs::write(&c_path, &leaked_c).expect("write C");
 
-    // Compile without ASan leak-abort on exit so our own PROTO_CHECK_LEAKS check runs and reports.
+    // Compile without ASan leak-abort on exit so our own DENIM_CHECK_LEAKS check runs and reports.
     let compile = Command::new("clang")
         .args([
             "-std=c11",
@@ -53,7 +53,7 @@ fn main() {
             "-Werror",
             "-pedantic",
             "-fno-strict-aliasing",
-            "-DPROTO_CHECK_LEAKS",
+            "-DDENIM_CHECK_LEAKS",
         ])
         .arg(&c_path)
         .arg("-o")
@@ -82,7 +82,7 @@ fn main() {
 }
 
 #[test]
-fn release_c_without_proto_check_leaks_has_zero_leak_counter_code() {
+fn release_c_without_denim_check_leaks_has_zero_leak_counter_code() {
     if !clang_available() {
         return;
     }
@@ -94,9 +94,9 @@ fn main() {
     print(\"{xs[0]} {r.get()}\")
 }
 ";
-    let c = compile_m3_to_c("release_no_leaks.pk", src, false);
+    let c = compile_m3_to_c("release_no_leaks.den", src, false);
 
-    // Preprocess WITHOUT `-DPROTO_CHECK_LEAKS` and assert ZERO leak counter symbols/strings remain.
+    // Preprocess WITHOUT `-DDENIM_CHECK_LEAKS` and assert ZERO leak counter symbols/strings remain.
     let dir = CgenTestDir::new("release-pp");
     let c_path = dir.join("prog.c");
     fs::write(&c_path, &c).expect("write C");
@@ -113,15 +113,15 @@ fn main() {
     );
     let preprocessed = String::from_utf8_lossy(&pp.stdout);
     assert!(
-        !preprocessed.contains("proto_rt_live_allocs"),
-        "release C must not contain `proto_rt_live_allocs`"
+        !preprocessed.contains("denim_rt_live_allocs"),
+        "release C must not contain `denim_rt_live_allocs`"
     );
     assert!(
         !preprocessed.contains("allocations still live"),
         "release C must not contain leak exit check"
     );
 
-    // Also compile & run in release mode (without `-DPROTO_CHECK_LEAKS`).
+    // Also compile & run in release mode (without `-DDENIM_CHECK_LEAKS`).
     let out = build_and_run_c_mode("release-no-leaks", &c, false).expect("clang");
     assert!(
         out.status.success(),

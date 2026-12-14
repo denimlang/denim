@@ -1,16 +1,16 @@
-//! File-based test corpus harness for `proto-lang/tests/run/*.pk` and `proto-lang/tests/reject/*.pk`.
+//! File-based test corpus harness for `Denim/tests/run/*.den` and `Denim/tests/reject/*.den`.
 //!
 //! Directive conventions:
-//! - `tests/run/*.pk`:
+//! - `tests/run/*.den`:
 //!   - `// expect: <line>` (one per expected stdout line; exit code must be 0)
 //!   - `// expect-empty` (expects empty stdout and exit code 0)
-//!   - `// trap: <filename.pk>:<line>` (expects non-zero exit, stderr contains `<filename.pk>:<line>`,
+//!   - `// trap: <filename.den>:<line>` (expects non-zero exit, stderr contains `<filename.den>:<line>`,
 //!     and stderr has no ASan/UBSan findings)
 //!   - `// trap-contains: <substring>` (optional extra substring check on trap stderr)
-//! - `tests/reject/*.pk`:
+//! - `tests/reject/*.den`:
 //!   - `// error-line: <1-based line>` (line of the first diagnostic, lowest `span.start`)
 //!   - `// error-contains: <substring>` (substring expected in the rendered first diagnostic)
-//! - Set `PROTO_CORPUS=<text>` to run only corpus files whose filename contains `<text>`.
+//! - Set `DENIM_CORPUS=<text>` to run only corpus files whose filename contains `<text>`.
 
 mod common;
 
@@ -35,7 +35,7 @@ const CLANG_FLAGS: &[&str] = &[
     "-fno-math-errno",
     "-fsanitize=undefined,address",
     "-fno-omit-frame-pointer",
-    "-DPROTO_CHECK_LEAKS",
+    "-DDENIM_CHECK_LEAKS",
 ];
 
 const SANITIZER_MARKERS: &[&str] = &[
@@ -83,7 +83,7 @@ fn collect_pk_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     for entry in entries {
         let entry = entry.map_err(|e| format!("failed to read dir entry: {e}"))?;
         let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) == Some("pk") {
+        if path.extension().and_then(|s| s.to_str()) == Some("den") {
             files.push(path);
         }
     }
@@ -92,7 +92,7 @@ fn collect_pk_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 fn corpus_filter() -> Option<String> {
-    std::env::var("PROTO_CORPUS")
+    std::env::var("DENIM_CORPUS")
         .ok()
         .filter(|value| !value.is_empty())
 }
@@ -264,32 +264,32 @@ fn parse_reject_case(path: PathBuf) -> Result<RejectCase, String> {
     })
 }
 
-/// Compiles a `.pk` source through sema -> MIR -> check -> prove -> certify -> lower -> C11,
+/// Compiles a `.den` source through sema -> MIR -> check -> prove -> certify -> lower -> C11,
 /// returning `(safety_net_c, proved_c, reachable_proof_counts)`.
 /// `safety_net_c` keeps all proved checks AND all `EntryAssume` checks (`elems.rs`, `forall.rs`,
 /// `structs.rs`, parameter/requirement entries) as runtime asserts.
 fn compile_to_c_pair(
     file_name: &str,
     source: &str,
-) -> Result<(String, String, proto_prove::ProofCounts), String> {
-    let checked = proto_sema::check(source);
+) -> Result<(String, String, denim_prove::ProofCounts), String> {
+    let checked = denim_sema::check(source);
     if !checked.errors.is_empty() {
         return Err(format!(
             "sema failed for `{file_name}`:\n{}",
-            proto_sema::render_errors(file_name, source, &checked.errors)
+            denim_sema::render_errors(file_name, source, &checked.errors)
         ));
     }
-    let mut mir = proto_mir::lower(file_name, source, &checked.module);
-    proto_lower::insert_drops(&mut mir);
-    let check_errors = proto_check::check_module(source, &mut mir);
+    let mut mir = denim_mir::lower(file_name, source, &checked.module);
+    denim_lower::insert_drops(&mut mir);
+    let check_errors = denim_check::check_module(source, &mut mir);
     if !check_errors.is_empty() {
         return Err(format!(
             "check failed for `{file_name}`:\n{}",
-            proto_check::render_errors(file_name, source, &check_errors)
+            denim_check::render_errors(file_name, source, &check_errors)
         ));
     }
-    let (mut summary, cert) = proto_prove::prove_module_with_cert(&mut mir);
-    let cert_report = proto_certify::certify_module(&mut mir, &cert);
+    let (mut summary, cert) = denim_prove::prove_module_with_cert(&mut mir);
+    let cert_report = denim_certify::certify_module(&mut mir, &cert);
     if cert_report.rejected_checks > 0 {
         return Err(format!(
             "certify rejected {} check(s) in `{file_name}`: {:?}",
@@ -297,22 +297,22 @@ fn compile_to_c_pair(
         ));
     }
     summary.sync_certified(&mir);
-    let opts = proto_lower::LowerOptions {
+    let opts = denim_lower::LowerOptions {
         is_test_build: false,
     };
-    let ghost_errors = proto_lower::check_alloc_none_ghosts(&mir, opts);
+    let ghost_errors = denim_lower::check_alloc_none_ghosts(&mir, opts);
     if !ghost_errors.is_empty() {
         return Err(format!(
             "post-prove check failed for `{file_name}`:\n{}",
-            proto_syntax::render_errors(file_name, source, &ghost_errors)
+            denim_syntax::render_errors(file_name, source, &ghost_errors)
         ));
     }
     let counts = summary.reachable_counts(&mir);
     let mut mir_safety_net = mir.clone();
-    proto_lower::lower_module_safety_net(&mut mir_safety_net, opts);
-    let c_safety_net = proto_cgen::emit_c(&mir_safety_net);
-    proto_lower::lower_module(&mut mir, opts);
-    let c_proved = proto_cgen::emit_c(&mir);
+    denim_lower::lower_module_safety_net(&mut mir_safety_net, opts);
+    let c_safety_net = denim_cgen::emit_c(&mir_safety_net);
+    denim_lower::lower_module(&mut mir, opts);
+    let c_proved = denim_cgen::emit_c(&mir);
     Ok((c_safety_net, c_proved, counts))
 }
 
@@ -363,7 +363,7 @@ fn check_no_sanitizer_errors(file_name: &str, stderr: &str) -> Result<(), String
     Ok(())
 }
 
-/// Compiles and runs a single `tests/run/*.pk` case against the provided C source and checks its expectation.
+/// Compiles and runs a single `tests/run/*.den` case against the provided C source and checks its expectation.
 /// Returns the output alongside its per-test directory so the caller keeps it on failure and removes it on pass.
 fn run_single_case(
     case: &RunCase,
@@ -417,13 +417,13 @@ fn run_single_case(
             Ok((output, dir))
         }
         RunExpectation::Trap { location, contains } => {
-            if output.status.code() != Some(i32::from(proto_cgen::TRAP_EXIT_CODE)) {
+            if output.status.code() != Some(i32::from(denim_cgen::TRAP_EXIT_CODE)) {
                 return Err(keep_err(
                     &mut dir,
                     format!(
                         "{} [{tag_suffix}]: expected trap exit {} (`{location}`), got {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
                         case.file_name,
-                        proto_cgen::TRAP_EXIT_CODE,
+                        denim_cgen::TRAP_EXIT_CODE,
                         output.status.code()
                     ),
                 ));
@@ -456,7 +456,7 @@ fn run_single_case(
 /// Soundness gate + safety net: runs a test case with proved checks and `EntryAssume` checks kept
 /// as runtime asserts (`safety-net`) and with certified checks deleted (`prover-on`), verifying
 /// identical behavior and zero firing asserts.
-fn run_soundness_gate(case: &RunCase) -> Result<proto_prove::ProofCounts, String> {
+fn run_soundness_gate(case: &RunCase) -> Result<denim_prove::ProofCounts, String> {
     let (c_safety_net, c_proved, counts) = compile_to_c_pair(&case.file_name, &case.source)?;
     let (out_off, mut dir_off) = run_single_case(case, "safety-net", &c_safety_net)?;
     if c_proved != c_safety_net {
@@ -500,10 +500,10 @@ fn run_soundness_gate(case: &RunCase) -> Result<proto_prove::ProofCounts, String
 
 fn find_post_check_reject_error(
     case: &RejectCase,
-    mir: &mut proto_mir::MirModule,
+    mir: &mut denim_mir::MirModule,
 ) -> Result<(usize, String), String> {
-    let (mut summary, cert) = proto_prove::prove_module_with_cert(mir);
-    let cert_report = proto_certify::certify_module(mir, &cert);
+    let (mut summary, cert) = denim_prove::prove_module_with_cert(mir);
+    let cert_report = denim_certify::certify_module(mir, &cert);
     if cert_report.rejected_checks != 0 {
         return Err(format!(
             "{}: certify rejected {} check(s): {:?}",
@@ -517,14 +517,14 @@ fn find_post_check_reject_error(
         .filter(|e| e.statically_refuted || e.pub_missing_req.is_some())
         .min_by_key(|e| e.span.start)
     {
-        let out = Command::new(env!("CARGO_BIN_EXE_proto"))
-            .env("PROTO_PROOF_STORE_DIR", "off")
+        let out = Command::new(env!("CARGO_BIN_EXE_denim"))
+            .env("DENIM_PROOF_STORE_DIR", "off")
             .args(["check", case.path.to_str().expect("utf8 path")])
             .output()
-            .expect("run proto check on contract reject test");
+            .expect("run denim check on contract reject test");
         if out.status.success() {
             return Err(format!(
-                "{}: expected proto check to fail on contract error",
+                "{}: expected denim check to fail on contract error",
                 case.file_name
             ));
         }
@@ -533,9 +533,9 @@ fn find_post_check_reject_error(
             String::from_utf8_lossy(&out.stderr).into_owned(),
         ));
     }
-    let ghost_errors = proto_lower::check_alloc_none_ghosts(
+    let ghost_errors = denim_lower::check_alloc_none_ghosts(
         mir,
-        proto_lower::LowerOptions {
+        denim_lower::LowerOptions {
             is_test_build: false,
         },
     );
@@ -553,7 +553,7 @@ fn find_post_check_reject_error(
         .expect("ghost_errors is non-empty");
     Ok((
         byte_offset_to_line(&case.source, first_err.span.start),
-        proto_syntax::render_errors(
+        denim_syntax::render_errors(
             &case.file_name,
             &case.source,
             std::slice::from_ref(first_err),
@@ -561,9 +561,9 @@ fn find_post_check_reject_error(
     ))
 }
 
-/// Verifies a single `tests/reject/*.pk` case fails compilation at the expected first-error line and phrase.
+/// Verifies a single `tests/reject/*.den` case fails compilation at the expected first-error line and phrase.
 fn check_single_reject_case(case: &RejectCase) -> Result<(), String> {
-    let checked = proto_sema::check(&case.source);
+    let checked = denim_sema::check(&case.source);
     let (actual_line, rendered_first) = if !checked.errors.is_empty() {
         let first_err = checked
             .errors
@@ -572,32 +572,32 @@ fn check_single_reject_case(case: &RejectCase) -> Result<(), String> {
             .expect("errors is non-empty");
         (
             byte_offset_to_line(&case.source, first_err.span.start),
-            proto_sema::render_error(&case.file_name, &case.source, first_err),
+            denim_sema::render_error(&case.file_name, &case.source, first_err),
         )
     } else {
-        let mut mir = proto_mir::lower(&case.file_name, &case.source, &checked.module);
-        proto_lower::insert_drops(&mut mir);
-        let check_errors = proto_check::check_module(&case.source, &mut mir);
+        let mut mir = denim_mir::lower(&case.file_name, &case.source, &checked.module);
+        denim_lower::insert_drops(&mut mir);
+        let check_errors = denim_check::check_module(&case.source, &mut mir);
         if !check_errors.is_empty() {
             let first_err = check_errors
                 .iter()
                 .min_by_key(|e| e.span.start)
                 .expect("check_errors is non-empty");
             let rendered = if first_err.check_fix.is_some() {
-                let out = Command::new(env!("CARGO_BIN_EXE_proto"))
-                    .env("PROTO_PROOF_STORE_DIR", "off")
+                let out = Command::new(env!("CARGO_BIN_EXE_denim"))
+                    .env("DENIM_PROOF_STORE_DIR", "off")
                     .args(["check", case.path.to_str().expect("utf8 path")])
                     .output()
-                    .expect("run proto check on arena reject test");
+                    .expect("run denim check on arena reject test");
                 if out.status.success() {
                     return Err(format!(
-                        "{}: expected proto check to fail on arena error",
+                        "{}: expected denim check to fail on arena error",
                         case.file_name
                     ));
                 }
                 String::from_utf8_lossy(&out.stderr).into_owned()
             } else {
-                proto_check::render_errors(
+                denim_check::render_errors(
                     &case.file_name,
                     &case.source,
                     std::slice::from_ref(first_err),
@@ -636,7 +636,7 @@ fn corpus_run_tests() {
     let dir = corpus_dir("run");
     let filter = corpus_filter();
     let files = filter_pk_files(
-        collect_pk_files(&dir).expect("collect tests/run/*.pk"),
+        collect_pk_files(&dir).expect("collect tests/run/*.den"),
         filter.as_deref(),
     );
     if filter.is_none() {
@@ -717,7 +717,7 @@ fn corpus_reject_tests() {
     let dir = corpus_dir("reject");
     let filter = corpus_filter();
     let files = filter_pk_files(
-        collect_pk_files(&dir).expect("collect tests/reject/*.pk"),
+        collect_pk_files(&dir).expect("collect tests/reject/*.den"),
         filter.as_deref(),
     );
     if filter.is_none() {
@@ -784,11 +784,11 @@ fn contains_compiler_made_name(text: &str) -> Option<&'static str> {
         "global#",
         "__closure_",
         "__global_init_",
-        "proto_fn_",
-        "proto_rt_",
-        "proto_ty_",
-        "proto_c_",
-        "proto_g_",
+        "denim_fn_",
+        "denim_rt_",
+        "denim_ty_",
+        "denim_c_",
+        "denim_g_",
     ]
     .into_iter()
     .find(|&marker| text.contains(marker))
@@ -799,17 +799,17 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
     let filter = corpus_filter();
     let mut violations = Vec::new();
 
-    // 1. Check every `proto report` and `proto report --short` output across `tests/run/*.pk`.
+    // 1. Check every `denim report` and `denim report --short` output across `tests/run/*.den`.
     let run_files =
-        collect_filtered_pk_files("run", filter.as_deref()).expect("collect tests/run/*.pk");
+        collect_filtered_pk_files("run", filter.as_deref()).expect("collect tests/run/*.den");
     for path in &run_files {
         for report_args in [&["report"][..], &["report", "--short"][..]] {
-            let out = Command::new(env!("CARGO_BIN_EXE_proto"))
-                .env("PROTO_PROOF_STORE_DIR", "off")
+            let out = Command::new(env!("CARGO_BIN_EXE_denim"))
+                .env("DENIM_PROOF_STORE_DIR", "off")
                 .args(report_args)
                 .arg(path)
                 .output()
-                .expect("invoke proto report");
+                .expect("invoke denim report");
             let combined = format!(
                 "{}{}",
                 String::from_utf8_lossy(&out.stdout),
@@ -817,7 +817,7 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
             );
             if let Some(marker) = contains_compiler_made_name(&combined) {
                 violations.push(format!(
-                    "{}: `proto {}` leaked compiler-made name `{marker}`:\n{combined}",
+                    "{}: `denim {}` leaked compiler-made name `{marker}`:\n{combined}",
                     path.display(),
                     report_args.join(" ")
                 ));
@@ -825,47 +825,47 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
         }
     }
 
-    // 2. Check every error message across `tests/reject/*.pk`.
+    // 2. Check every error message across `tests/reject/*.den`.
     let reject_files =
-        collect_filtered_pk_files("reject", filter.as_deref()).expect("collect tests/reject/*.pk");
+        collect_filtered_pk_files("reject", filter.as_deref()).expect("collect tests/reject/*.den");
     for path in &reject_files {
         let source = fs::read_to_string(path).expect("read reject file");
         let file_name = path
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("test.pk");
-        let checked = proto_sema::check(&source);
+            .unwrap_or("test.den");
+        let checked = denim_sema::check(&source);
         let (is_check_err, rendered) = if !checked.errors.is_empty() {
             (
                 false,
-                proto_sema::render_errors(file_name, &source, &checked.errors),
+                denim_sema::render_errors(file_name, &source, &checked.errors),
             )
         } else {
-            let mut mir = proto_mir::lower(file_name, &source, &checked.module);
-            proto_lower::insert_drops(&mut mir);
-            let check_errors = proto_check::check_module(&source, &mut mir);
+            let mut mir = denim_mir::lower(file_name, &source, &checked.module);
+            denim_lower::insert_drops(&mut mir);
+            let check_errors = denim_check::check_module(&source, &mut mir);
             if !check_errors.is_empty() {
                 (
                     true,
-                    proto_check::render_errors(file_name, &source, &check_errors),
+                    denim_check::render_errors(file_name, &source, &check_errors),
                 )
             } else {
-                let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
-                let cert_report = proto_certify::certify_module(&mut mir, &cert);
+                let (_, cert) = denim_prove::prove_module_with_cert(&mut mir);
+                let cert_report = denim_certify::certify_module(&mut mir, &cert);
                 assert_eq!(
                     cert_report.rejected_checks, 0,
                     "{file_name}: certify rejected checks: {:?}",
                     cert_report.rejections
                 );
-                let ghost_errors = proto_lower::check_alloc_none_ghosts(
+                let ghost_errors = denim_lower::check_alloc_none_ghosts(
                     &mir,
-                    proto_lower::LowerOptions {
+                    denim_lower::LowerOptions {
                         is_test_build: false,
                     },
                 );
                 (
                     false,
-                    proto_syntax::render_errors(file_name, &source, &ghost_errors),
+                    denim_syntax::render_errors(file_name, &source, &ghost_errors),
                 )
             }
         };
@@ -906,21 +906,21 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
 #[test]
 fn corpus_filter_matches_file_names_only() {
     let paths = vec![
-        PathBuf::from("tests/run/220_const_args.pk"),
-        PathBuf::from("tests/run/221_k3b_convert.pk"),
-        PathBuf::from("tests/reject/332_const_table.pk"),
+        PathBuf::from("tests/run/220_const_args.den"),
+        PathBuf::from("tests/run/221_k3b_convert.den"),
+        PathBuf::from("tests/reject/332_const_table.den"),
     ];
 
     assert_eq!(filter_pk_files(paths.clone(), None), paths);
     assert_eq!(
         filter_pk_files(paths.clone(), Some("k3b")),
-        vec![PathBuf::from("tests/run/221_k3b_convert.pk")]
+        vec![PathBuf::from("tests/run/221_k3b_convert.den")]
     );
     assert_eq!(
         filter_pk_files(paths.clone(), Some("const")),
         vec![
-            PathBuf::from("tests/run/220_const_args.pk"),
-            PathBuf::from("tests/reject/332_const_table.pk"),
+            PathBuf::from("tests/run/220_const_args.den"),
+            PathBuf::from("tests/reject/332_const_table.den"),
         ]
     );
     // Parent directory names must not match.

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use proto_mir::{
+use denim_mir::{
     CheckFact, MirLocalId, MirStmt, MirType, Operand, ParamMode, Place, PlaceBase, Projection,
     Rvalue,
 };
@@ -78,7 +78,7 @@ pub fn transfer_stmt(
             if matches!(
                 rvalue.as_ref(),
                 Rvalue::StdIntrinsic {
-                    kind: proto_sema::StdIntrinsic::OsExit,
+                    kind: denim_sema::StdIntrinsic::OsExit,
                     ..
                 }
             ) {
@@ -171,7 +171,7 @@ fn invalidate_rvalue_side_effects(state: &mut AbsState, rvalue: &Rvalue, env: &F
         }
         Rvalue::Format {
             kind:
-                proto_mir::FormatKind::BuilderWrite {
+                denim_mir::FormatKind::BuilderWrite {
                     builder: Operand::AddrOf(p),
                     ..
                 },

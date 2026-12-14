@@ -16,10 +16,10 @@ const CLANG_SAN_FLAGS: &[&str] = &[
     "-fno-strict-aliasing",
     "-fsanitize=undefined,address",
     "-fno-omit-frame-pointer",
-    "-DPROTO_CHECK_LEAKS",
+    "-DDENIM_CHECK_LEAKS",
 ];
 
-const JSMN_PROTO_MAIN: &str = r#"
+const JSMN_DENIM_MAIN: &str = r#"
 fn kind_code(k: Option[TokenKind]) -> int {
     switch k {
         case None: return 0
@@ -141,7 +141,7 @@ int main(void) {
 }
 "#;
 
-const PUFF_PROTO_MAIN: &str = r#"
+const PUFF_DENIM_MAIN: &str = r#"
 fn err_code(e: PuffError) -> int {
     switch e {
         case PuffError.OutOfInput: return 2
@@ -285,21 +285,21 @@ fn ports_dir(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn run_proto_tests(pk_path: &Path) {
-    let proto = env!("CARGO_BIN_EXE_proto");
+fn run_denim_tests(pk_path: &Path) {
+    let denim = env!("CARGO_BIN_EXE_denim");
     for safety_net in [false, true] {
-        let mut cmd = Command::new(proto);
-        cmd.env("PROTO_PROOF_STORE_DIR", "off")
-            .env("PROTO_STRICT_CERTIFY", "1")
+        let mut cmd = Command::new(denim);
+        cmd.env("DENIM_PROOF_STORE_DIR", "off")
+            .env("DENIM_STRICT_CERTIFY", "1")
             .args(["test", pk_path.to_str().unwrap()]);
         if safety_net {
-            cmd.env("PROTO_SAFETY_NET", "1");
+            cmd.env("DENIM_SAFETY_NET", "1");
         }
-        let out = cmd.output().expect("run proto test");
+        let out = cmd.output().expect("run denim test");
         let mode = if safety_net { "safety-net" } else { "proved" };
         assert!(
             out.status.success(),
-            "proto test ({mode}) failed on {}:\nstdout:\n{}\nstderr:\n{}",
+            "denim test ({mode}) failed on {}:\nstdout:\n{}\nstderr:\n{}",
             pk_path.display(),
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr),
@@ -307,7 +307,7 @@ fn run_proto_tests(pk_path: &Path) {
     }
 }
 
-fn build_and_run_proto_sanitized(
+fn build_and_run_denim_sanitized(
     port_file: &Path,
     main_pk: &str,
     dir: &Path,
@@ -319,17 +319,17 @@ fn build_and_run_proto_sanitized(
     let pkg_toml = format!("[package]\nname = \"{name}_parity\"\nversion = \"0.1.0\"\n");
     fs::write(pkg_dir.join("package.toml"), pkg_toml).expect("write package.toml");
     fs::copy(port_file, src_dir.join(port_file.file_name().unwrap())).expect("copy port file");
-    fs::write(src_dir.join("main.pk"), main_pk).expect("write src/main.pk");
+    fs::write(src_dir.join("main.den"), main_pk).expect("write src/main.den");
 
-    let proto = env!("CARGO_BIN_EXE_proto");
+    let denim = env!("CARGO_BIN_EXE_denim");
     let mut proved_stdout = String::new();
     for safety_net in [false, true] {
         let suffix = if safety_net { "safety_net" } else { "proved" };
-        let c_path = dir.join(format!("{name}_proto_{suffix}.c"));
+        let c_path = dir.join(format!("{name}_denim_{suffix}.c"));
         let dbg_bin = dir.join(format!("{name}_dbg_{suffix}"));
-        let mut cmd = Command::new(proto);
-        cmd.env("PROTO_PROOF_STORE_DIR", "off")
-            .env("PROTO_STRICT_CERTIFY", "1")
+        let mut cmd = Command::new(denim);
+        cmd.env("DENIM_PROOF_STORE_DIR", "off")
+            .env("DENIM_STRICT_CERTIFY", "1")
             .args([
                 "build",
                 pkg_dir.to_str().unwrap(),
@@ -339,21 +339,21 @@ fn build_and_run_proto_sanitized(
                 dbg_bin.to_str().unwrap(),
             ]);
         if safety_net {
-            cmd.env("PROTO_SAFETY_NET", "1");
+            cmd.env("DENIM_SAFETY_NET", "1");
         }
-        let build = cmd.output().expect("proto build --emit-c");
+        let build = cmd.output().expect("denim build --emit-c");
         assert!(
             build.status.success(),
-            "proto build ({suffix}) failed:\n{}",
+            "denim build ({suffix}) failed:\n{}",
             String::from_utf8_lossy(&build.stderr)
         );
 
-        let san_bin = dir.join(format!("{name}_proto_san_{suffix}"));
+        let san_bin = dir.join(format!("{name}_denim_san_{suffix}"));
         let cc = Command::new("clang")
             .args(CLANG_SAN_FLAGS)
             .args([c_path.to_str().unwrap(), "-o", san_bin.to_str().unwrap()])
             .output()
-            .expect("clang proto C");
+            .expect("clang denim C");
         assert!(
             cc.status.success(),
             "clang sanitizer build ({suffix}) failed:\n{}",
@@ -362,10 +362,10 @@ fn build_and_run_proto_sanitized(
 
         let run = Command::new(&san_bin)
             .output()
-            .expect("run sanitized proto");
+            .expect("run sanitized denim");
         assert!(
             run.status.success(),
-            "sanitized proto binary ({suffix}) failed:\nstdout:\n{}\nstderr:\n{}",
+            "sanitized denim binary ({suffix}) failed:\nstdout:\n{}\nstderr:\n{}",
             String::from_utf8_lossy(&run.stdout),
             String::from_utf8_lossy(&run.stderr)
         );
@@ -426,40 +426,40 @@ fn compile_and_run_c_reference(
 #[test]
 fn port_jsmn_tests_sanitizers_and_c_parity() {
     let jsmn_dir = ports_dir("jsmn");
-    let pk_path = jsmn_dir.join("jsmn.pk");
-    run_proto_tests(&pk_path);
+    let pk_path = jsmn_dir.join("jsmn.den");
+    run_denim_tests(&pk_path);
 
     let dir = temp_dir("jsmn");
-    let proto_out = build_and_run_proto_sanitized(&pk_path, JSMN_PROTO_MAIN, &dir, "jsmn");
+    let denim_out = build_and_run_denim_sanitized(&pk_path, JSMN_DENIM_MAIN, &dir, "jsmn");
     let c_out = compile_and_run_c_reference(JSMN_C_REF, &[], &jsmn_dir, &dir, "jsmn");
-    assert_eq!(proto_out, c_out, "jsmn proto output diverged from jsmn.h");
+    assert_eq!(denim_out, c_out, "jsmn denim output diverged from jsmn.h");
 }
 
 #[test]
 fn port_puff_tests_sanitizers_and_c_parity() {
     let puff_dir = ports_dir("puff");
-    let pk_path = puff_dir.join("puff.pk");
-    run_proto_tests(&pk_path);
+    let pk_path = puff_dir.join("puff.den");
+    run_denim_tests(&pk_path);
 
     let dir = temp_dir("puff");
     let puff_c = puff_dir.join("puff.c");
-    let proto_out = build_and_run_proto_sanitized(&pk_path, PUFF_PROTO_MAIN, &dir, "puff");
+    let denim_out = build_and_run_denim_sanitized(&pk_path, PUFF_DENIM_MAIN, &dir, "puff");
     let c_out = compile_and_run_c_reference(PUFF_C_REF, &[&puff_c], &puff_dir, &dir, "puff");
-    assert_eq!(proto_out, c_out, "puff proto output diverged from puff.c");
+    assert_eq!(denim_out, c_out, "puff denim output diverged from puff.c");
 }
 
 #[test]
 fn port_puff_masked_tests_sanitizers_and_c_parity() {
     let puff_dir = ports_dir("puff");
-    let pk_path = puff_dir.join("puff_masked.pk");
-    run_proto_tests(&pk_path);
+    let pk_path = puff_dir.join("puff_masked.den");
+    run_denim_tests(&pk_path);
 
     let dir = temp_dir("puff_masked");
     let puff_c = puff_dir.join("puff.c");
-    let proto_out = build_and_run_proto_sanitized(&pk_path, PUFF_PROTO_MAIN, &dir, "puff_masked");
+    let denim_out = build_and_run_denim_sanitized(&pk_path, PUFF_DENIM_MAIN, &dir, "puff_masked");
     let c_out = compile_and_run_c_reference(PUFF_C_REF, &[&puff_c], &puff_dir, &dir, "puff_masked");
     assert_eq!(
-        proto_out, c_out,
-        "puff_masked proto output diverged from puff.c"
+        denim_out, c_out,
+        "puff_masked denim output diverged from puff.c"
     );
 }

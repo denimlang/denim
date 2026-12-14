@@ -1,7 +1,7 @@
 //! Function call checking, integer conversions, call-site argument modes, and static built-in constructors.
 
-use proto_syntax::Span;
-use proto_syntax::ast::{
+use denim_syntax::Span;
+use denim_syntax::ast::{
     BinaryOp, CallArg, Expr, ExprKind, GenericCallExpr, ParamMode, TypeExpr, TypeKind, UnaryOp,
 };
 
@@ -155,7 +155,7 @@ impl<'a> Checker<'a> {
 
     fn try_check_ident_call(
         &mut self,
-        ident: &proto_syntax::ast::Ident,
+        ident: &denim_syntax::ast::Ident,
         args: &[CallArg],
         span: Span,
         expected: Option<&Type>,
@@ -276,7 +276,7 @@ impl<'a> Checker<'a> {
 
     fn try_check_named_type_conv(
         &mut self,
-        ident: &proto_syntax::ast::Ident,
+        ident: &denim_syntax::ast::Ident,
         args: &[CallArg],
         span: Span,
         is_local: bool,
@@ -797,7 +797,7 @@ impl<'a> Checker<'a> {
     #[allow(clippy::too_many_arguments)]
     fn reparse_index_call(
         &mut self,
-        callee: &proto_syntax::ast::Ident,
+        callee: &denim_syntax::ast::Ident,
         index: Expr,
         idx_end: usize,
         args: &[CallArg],

@@ -20,19 +20,19 @@ pub(super) fn print_ryu_runtime(out: &mut String, need_f64: bool, need_f32: bool
 const RYU_COMMON: &str = r#"
 /* Vendored from github.com/ulfjack/ryu (Copyright 2018 Ulf Adams).
  * Dual-licensed under Apache-2.0 OR Boost Software License 1.0. */
-static inline int32_t proto_rt_ryu_pow5bits(int32_t e) {
+static inline int32_t denim_rt_ryu_pow5bits(int32_t e) {
     return (int32_t)(((((uint32_t)e) * 1217359U) >> 19) + 1U);
 }
 
-static inline uint32_t proto_rt_ryu_log10_pow2(int32_t e) {
+static inline uint32_t denim_rt_ryu_log10_pow2(int32_t e) {
     return (((uint32_t)e) * 78913U) >> 18;
 }
 
-static inline uint32_t proto_rt_ryu_log10_pow5(int32_t e) {
+static inline uint32_t denim_rt_ryu_log10_pow5(int32_t e) {
     return (((uint32_t)e) * 732923U) >> 20;
 }
 
-static size_t proto_rt_ryu_fmt_digits(char *buf, bool sign, uint64_t mant, int32_t exp) {
+static size_t denim_rt_ryu_fmt_digits(char *buf, bool sign, uint64_t mant, int32_t exp) {
     while (mant >= 10ULL && (mant % 10ULL) == 0ULL) {
         mant /= 10ULL;
         exp++;
@@ -97,9 +97,9 @@ static size_t proto_rt_ryu_fmt_digits(char *buf, bool sign, uint64_t mant, int32
 "#;
 
 const RYU_D2S_TABLE: &str = r#"
-#define PROTO_RT_RYU_D_INV_BC 125
-#define PROTO_RT_RYU_D_FWD_BC 125
-static const uint64_t proto_rt_ryu_d_inv_split[342][2] = {
+#define DENIM_RT_RYU_D_INV_BC 125
+#define DENIM_RT_RYU_D_FWD_BC 125
+static const uint64_t denim_rt_ryu_d_inv_split[342][2] = {
   {                    1ULL, 2305843009213693952ULL }, { 11068046444225730970ULL, 1844674407370955161ULL },
   {  5165088340638674453ULL, 1475739525896764129ULL }, {  7821419487252849886ULL, 1180591620717411303ULL },
   {  8824922364862649494ULL, 1888946593147858085ULL }, {  7059937891890119595ULL, 1511157274518286468ULL },
@@ -272,7 +272,7 @@ static const uint64_t proto_rt_ryu_d_inv_split[342][2] = {
   { 10313493231639821582ULL, 1313665730009899186ULL }, {  9122891541139893884ULL, 2101865168015838698ULL },
   { 14677010862395735754ULL, 1681492134412670958ULL }, {   673562245690857633ULL, 1345193707530136767ULL }
 };
-static const uint64_t proto_rt_ryu_d_fwd_split[326][2] = {
+static const uint64_t denim_rt_ryu_d_fwd_split[326][2] = {
   {                    0ULL, 1152921504606846976ULL }, {                    0ULL, 1441151880758558720ULL },
   {                    0ULL, 1801439850948198400ULL }, {                    0ULL, 2251799813685248000ULL },
   {                    0ULL, 1407374883553280000ULL }, {                    0ULL, 1759218604441600000ULL },
@@ -440,11 +440,11 @@ static const uint64_t proto_rt_ryu_d_fwd_split[326][2] = {
 "#;
 
 const RYU_D2S_CODE: &str = r#"
-static inline uint64_t proto_rt_ryu_shr128(uint64_t lo, uint64_t hi, uint32_t dist) {
+static inline uint64_t denim_rt_ryu_shr128(uint64_t lo, uint64_t hi, uint32_t dist) {
     return (hi << (64U - dist)) | (lo >> dist);
 }
 
-static inline uint32_t proto_rt_ryu_pow5_factor64(uint64_t value) {
+static inline uint32_t denim_rt_ryu_pow5_factor64(uint64_t value) {
     const uint64_t m_inv_5 = 14757395258967641293ULL;
     const uint64_t n_div_5 = 3689348814741910323ULL;
     uint32_t count = 0;
@@ -456,34 +456,34 @@ static inline uint32_t proto_rt_ryu_pow5_factor64(uint64_t value) {
     return count;
 }
 
-static inline bool proto_rt_ryu_mul_of_pow5_64(uint64_t value, uint32_t p) {
-    return proto_rt_ryu_pow5_factor64(value) >= p;
+static inline bool denim_rt_ryu_mul_of_pow5_64(uint64_t value, uint32_t p) {
+    return denim_rt_ryu_pow5_factor64(value) >= p;
 }
 
-static inline bool proto_rt_ryu_mul_of_pow2_64(uint64_t value, uint32_t p) {
+static inline bool denim_rt_ryu_mul_of_pow2_64(uint64_t value, uint32_t p) {
     return (value & ((1ULL << p) - 1ULL)) == 0ULL;
 }
 
-static inline uint64_t proto_rt_ryu_mul_shift_all64(
+static inline uint64_t denim_rt_ryu_mul_shift_all64(
     uint64_t m, const uint64_t *mul, int32_t j,
     uint64_t *vp, uint64_t *vm, uint32_t mm_shift) {
     m <<= 1;
     uint64_t tmp = 0;
-    uint64_t lo = proto_rt_umul128(m, mul[0], &tmp);
+    uint64_t lo = denim_rt_umul128(m, mul[0], &tmp);
     uint64_t hi = 0;
-    uint64_t mid = tmp + proto_rt_umul128(m, mul[1], &hi);
+    uint64_t mid = tmp + denim_rt_umul128(m, mul[1], &hi);
     hi += (mid < tmp) ? 1ULL : 0ULL;
 
     uint64_t lo2 = lo + mul[0];
     uint64_t mid2 = mid + mul[1] + ((lo2 < lo) ? 1ULL : 0ULL);
     uint64_t hi2 = hi + ((mid2 < mid) ? 1ULL : 0ULL);
-    *vp = proto_rt_ryu_shr128(mid2, hi2, (uint32_t)(j - 65));
+    *vp = denim_rt_ryu_shr128(mid2, hi2, (uint32_t)(j - 65));
 
     if (mm_shift == 1U) {
         uint64_t lo3 = lo - mul[0];
         uint64_t mid3 = mid - mul[1] - ((lo3 > lo) ? 1ULL : 0ULL);
         uint64_t hi3 = hi - ((mid3 > mid) ? 1ULL : 0ULL);
-        *vm = proto_rt_ryu_shr128(mid3, hi3, (uint32_t)(j - 65));
+        *vm = denim_rt_ryu_shr128(mid3, hi3, (uint32_t)(j - 65));
     } else {
         uint64_t lo3 = lo + lo;
         uint64_t mid3 = mid + mid + ((lo3 < lo) ? 1ULL : 0ULL);
@@ -491,13 +491,13 @@ static inline uint64_t proto_rt_ryu_mul_shift_all64(
         uint64_t lo4 = lo3 - mul[0];
         uint64_t mid4 = mid3 - mul[1] - ((lo4 > lo3) ? 1ULL : 0ULL);
         uint64_t hi4 = hi3 - ((mid4 > mid3) ? 1ULL : 0ULL);
-        *vm = proto_rt_ryu_shr128(mid4, hi4, (uint32_t)(j - 64));
+        *vm = denim_rt_ryu_shr128(mid4, hi4, (uint32_t)(j - 64));
     }
-    return proto_rt_ryu_shr128(mid, hi, (uint32_t)(j - 65));
+    return denim_rt_ryu_shr128(mid, hi, (uint32_t)(j - 65));
 }
 
-static size_t proto_rt_ryu_f64_str(double x, char *buf, bool *is_special) {
-    uint64_t bits = proto_rt_f64_to_bits(x);
+static size_t denim_rt_ryu_f64_str(double x, char *buf, bool *is_special) {
+    uint64_t bits = denim_rt_f64_to_bits(x);
     bool sign = ((bits >> 63) & 1ULL) != 0ULL;
     uint64_t ieee_mant = bits & 0x000FFFFFFFFFFFFFULL;
     uint32_t ieee_exp = (uint32_t)((bits >> 52) & 0x7FFU);
@@ -539,27 +539,27 @@ static size_t proto_rt_ryu_f64_str(double x, char *buf, bool *is_special) {
     int32_t e10 = 0;
     bool vm_tz = false, vr_tz = false;
     if (e2 >= 0) {
-        uint32_t q = proto_rt_ryu_log10_pow2(e2) - (e2 > 3 ? 1U : 0U);
+        uint32_t q = denim_rt_ryu_log10_pow2(e2) - (e2 > 3 ? 1U : 0U);
         e10 = (int32_t)q;
-        int32_t k = PROTO_RT_RYU_D_INV_BC + proto_rt_ryu_pow5bits((int32_t)q) - 1;
+        int32_t k = DENIM_RT_RYU_D_INV_BC + denim_rt_ryu_pow5bits((int32_t)q) - 1;
         int32_t i = -e2 + (int32_t)q + k;
-        vr = proto_rt_ryu_mul_shift_all64(m2, proto_rt_ryu_d_inv_split[q], i, &vp, &vm, mm_shift);
+        vr = denim_rt_ryu_mul_shift_all64(m2, denim_rt_ryu_d_inv_split[q], i, &vp, &vm, mm_shift);
         if (q <= 21U) {
             if ((mv % 5ULL) == 0ULL) {
-                vr_tz = proto_rt_ryu_mul_of_pow5_64(mv, q);
+                vr_tz = denim_rt_ryu_mul_of_pow5_64(mv, q);
             } else if (accept_bounds) {
-                vm_tz = proto_rt_ryu_mul_of_pow5_64(mv - 1ULL - mm_shift, q);
+                vm_tz = denim_rt_ryu_mul_of_pow5_64(mv - 1ULL - mm_shift, q);
             } else {
-                vp -= proto_rt_ryu_mul_of_pow5_64(mv + 2ULL, q) ? 1ULL : 0ULL;
+                vp -= denim_rt_ryu_mul_of_pow5_64(mv + 2ULL, q) ? 1ULL : 0ULL;
             }
         }
     } else {
-        uint32_t q = proto_rt_ryu_log10_pow5(-e2) - (-e2 > 1 ? 1U : 0U);
+        uint32_t q = denim_rt_ryu_log10_pow5(-e2) - (-e2 > 1 ? 1U : 0U);
         e10 = (int32_t)q + e2;
         int32_t i = -e2 - (int32_t)q;
-        int32_t k = proto_rt_ryu_pow5bits(i) - PROTO_RT_RYU_D_FWD_BC;
+        int32_t k = denim_rt_ryu_pow5bits(i) - DENIM_RT_RYU_D_FWD_BC;
         int32_t j = (int32_t)q - k;
-        vr = proto_rt_ryu_mul_shift_all64(m2, proto_rt_ryu_d_fwd_split[i], j, &vp, &vm, mm_shift);
+        vr = denim_rt_ryu_mul_shift_all64(m2, denim_rt_ryu_d_fwd_split[i], j, &vp, &vm, mm_shift);
         if (q <= 1U) {
             vr_tz = true;
             if (accept_bounds) {
@@ -568,7 +568,7 @@ static size_t proto_rt_ryu_f64_str(double x, char *buf, bool *is_special) {
                 --vp;
             }
         } else if (q < 63U) {
-            vr_tz = proto_rt_ryu_mul_of_pow2_64(mv, q);
+            vr_tz = denim_rt_ryu_mul_of_pow2_64(mv, q);
         }
     }
     int32_t removed = 0;
@@ -629,14 +629,14 @@ static size_t proto_rt_ryu_f64_str(double x, char *buf, bool *is_special) {
         }
         output = vr + ((vr == vm || round_up) ? 1ULL : 0ULL);
     }
-    return proto_rt_ryu_fmt_digits(buf, sign, output, e10 + removed);
+    return denim_rt_ryu_fmt_digits(buf, sign, output, e10 + removed);
 }
 "#;
 
 const RYU_F2S_TABLE: &str = r#"
-#define PROTO_RT_RYU_F_INV_BC 59
-#define PROTO_RT_RYU_F_FWD_BC 61
-static const uint64_t proto_rt_ryu_f_inv_split[55] = {
+#define DENIM_RT_RYU_F_INV_BC 59
+#define DENIM_RT_RYU_F_FWD_BC 61
+static const uint64_t denim_rt_ryu_f_inv_split[55] = {
   576460752303423489ULL,  461168601842738791ULL,  368934881474191033ULL,  295147905179352826ULL,
   472236648286964522ULL,  377789318629571618ULL,  302231454903657294ULL,  483570327845851670ULL,
   386856262276681336ULL,  309485009821345069ULL,  495176015714152110ULL,  396140812571321688ULL,
@@ -652,7 +652,7 @@ static const uint64_t proto_rt_ryu_f_inv_split[55] = {
   421249166674228747ULL,  336999333339382998ULL,  539198933343012796ULL,  431359146674410237ULL,
   345087317339528190ULL,  552139707743245103ULL,  441711766194596083ULL
 };
-static const uint64_t proto_rt_ryu_f_fwd_split[47] = {
+static const uint64_t denim_rt_ryu_f_fwd_split[47] = {
   1152921504606846976ULL, 1441151880758558720ULL, 1801439850948198400ULL, 2251799813685248000ULL,
   1407374883553280000ULL, 1759218604441600000ULL, 2199023255552000000ULL, 1374389534720000000ULL,
   1717986918400000000ULL, 2147483648000000000ULL, 1342177280000000000ULL, 1677721600000000000ULL,
@@ -669,7 +669,7 @@ static const uint64_t proto_rt_ryu_f_fwd_split[47] = {
 "#;
 
 const RYU_F2S_CODE: &str = r#"
-static inline uint32_t proto_rt_ryu_pow5_factor32(uint32_t value) {
+static inline uint32_t denim_rt_ryu_pow5_factor32(uint32_t value) {
     uint32_t count = 0;
     for (;;) {
         uint32_t q = value / 5U;
@@ -681,15 +681,15 @@ static inline uint32_t proto_rt_ryu_pow5_factor32(uint32_t value) {
     return count;
 }
 
-static inline bool proto_rt_ryu_mul_of_pow5_32(uint32_t value, uint32_t p) {
-    return proto_rt_ryu_pow5_factor32(value) >= p;
+static inline bool denim_rt_ryu_mul_of_pow5_32(uint32_t value, uint32_t p) {
+    return denim_rt_ryu_pow5_factor32(value) >= p;
 }
 
-static inline bool proto_rt_ryu_mul_of_pow2_32(uint32_t value, uint32_t p) {
+static inline bool denim_rt_ryu_mul_of_pow2_32(uint32_t value, uint32_t p) {
     return (value & ((1U << p) - 1U)) == 0U;
 }
 
-static inline uint32_t proto_rt_ryu_mul_shift32(uint32_t m, uint64_t factor, int32_t shift) {
+static inline uint32_t denim_rt_ryu_mul_shift32(uint32_t m, uint64_t factor, int32_t shift) {
     uint32_t f_lo = (uint32_t)factor;
     uint32_t f_hi = (uint32_t)(factor >> 32);
     uint64_t b0 = (uint64_t)m * f_lo;
@@ -698,8 +698,8 @@ static inline uint32_t proto_rt_ryu_mul_shift32(uint32_t m, uint64_t factor, int
     return (uint32_t)(sum >> (shift - 32));
 }
 
-static size_t proto_rt_ryu_f32_str(float x, char *buf, bool *is_special) {
-    uint32_t bits = proto_rt_f32_to_bits(x);
+static size_t denim_rt_ryu_f32_str(float x, char *buf, bool *is_special) {
+    uint32_t bits = denim_rt_f32_to_bits(x);
     bool sign = ((bits >> 31) & 1U) != 0U;
     uint32_t ieee_mant = bits & 0x007FFFFFU;
     uint32_t ieee_exp = (bits >> 23) & 0xFFU;
@@ -744,38 +744,38 @@ static size_t proto_rt_ryu_f32_str(float x, char *buf, bool *is_special) {
     bool vm_tz = false, vr_tz = false;
     uint8_t last_rem = 0;
     if (e2 >= 0) {
-        uint32_t q = proto_rt_ryu_log10_pow2(e2);
+        uint32_t q = denim_rt_ryu_log10_pow2(e2);
         e10 = (int32_t)q;
-        int32_t k = PROTO_RT_RYU_F_INV_BC + proto_rt_ryu_pow5bits((int32_t)q) - 1;
+        int32_t k = DENIM_RT_RYU_F_INV_BC + denim_rt_ryu_pow5bits((int32_t)q) - 1;
         int32_t i = -e2 + (int32_t)q + k;
-        vr = proto_rt_ryu_mul_shift32(mv, proto_rt_ryu_f_inv_split[q], i);
-        vp = proto_rt_ryu_mul_shift32(mp, proto_rt_ryu_f_inv_split[q], i);
-        vm = proto_rt_ryu_mul_shift32(mm, proto_rt_ryu_f_inv_split[q], i);
+        vr = denim_rt_ryu_mul_shift32(mv, denim_rt_ryu_f_inv_split[q], i);
+        vp = denim_rt_ryu_mul_shift32(mp, denim_rt_ryu_f_inv_split[q], i);
+        vm = denim_rt_ryu_mul_shift32(mm, denim_rt_ryu_f_inv_split[q], i);
         if (q != 0U && (vp - 1U) / 10U <= vm / 10U) {
-            int32_t l = PROTO_RT_RYU_F_INV_BC + proto_rt_ryu_pow5bits((int32_t)(q - 1U)) - 1;
-            last_rem = (uint8_t)(proto_rt_ryu_mul_shift32(mv, proto_rt_ryu_f_inv_split[q - 1U], -e2 + (int32_t)q - 1 + l) % 10U);
+            int32_t l = DENIM_RT_RYU_F_INV_BC + denim_rt_ryu_pow5bits((int32_t)(q - 1U)) - 1;
+            last_rem = (uint8_t)(denim_rt_ryu_mul_shift32(mv, denim_rt_ryu_f_inv_split[q - 1U], -e2 + (int32_t)q - 1 + l) % 10U);
         }
         if (q <= 9U) {
             if ((mv % 5U) == 0U) {
-                vr_tz = proto_rt_ryu_mul_of_pow5_32(mv, q);
+                vr_tz = denim_rt_ryu_mul_of_pow5_32(mv, q);
             } else if (accept_bounds) {
-                vm_tz = proto_rt_ryu_mul_of_pow5_32(mm, q);
+                vm_tz = denim_rt_ryu_mul_of_pow5_32(mm, q);
             } else {
-                vp -= proto_rt_ryu_mul_of_pow5_32(mp, q) ? 1U : 0U;
+                vp -= denim_rt_ryu_mul_of_pow5_32(mp, q) ? 1U : 0U;
             }
         }
     } else {
-        uint32_t q = proto_rt_ryu_log10_pow5(-e2);
+        uint32_t q = denim_rt_ryu_log10_pow5(-e2);
         e10 = (int32_t)q + e2;
         int32_t i = -e2 - (int32_t)q;
-        int32_t k = proto_rt_ryu_pow5bits(i) - PROTO_RT_RYU_F_FWD_BC;
+        int32_t k = denim_rt_ryu_pow5bits(i) - DENIM_RT_RYU_F_FWD_BC;
         int32_t j = (int32_t)q - k;
-        vr = proto_rt_ryu_mul_shift32(mv, proto_rt_ryu_f_fwd_split[i], j);
-        vp = proto_rt_ryu_mul_shift32(mp, proto_rt_ryu_f_fwd_split[i], j);
-        vm = proto_rt_ryu_mul_shift32(mm, proto_rt_ryu_f_fwd_split[i], j);
+        vr = denim_rt_ryu_mul_shift32(mv, denim_rt_ryu_f_fwd_split[i], j);
+        vp = denim_rt_ryu_mul_shift32(mp, denim_rt_ryu_f_fwd_split[i], j);
+        vm = denim_rt_ryu_mul_shift32(mm, denim_rt_ryu_f_fwd_split[i], j);
         if (q != 0U && (vp - 1U) / 10U <= vm / 10U) {
-            int32_t j2 = (int32_t)q - 1 - (proto_rt_ryu_pow5bits(i + 1) - PROTO_RT_RYU_F_FWD_BC);
-            last_rem = (uint8_t)(proto_rt_ryu_mul_shift32(mv, proto_rt_ryu_f_fwd_split[i + 1], j2) % 10U);
+            int32_t j2 = (int32_t)q - 1 - (denim_rt_ryu_pow5bits(i + 1) - DENIM_RT_RYU_F_FWD_BC);
+            last_rem = (uint8_t)(denim_rt_ryu_mul_shift32(mv, denim_rt_ryu_f_fwd_split[i + 1], j2) % 10U);
         }
         if (q <= 1U) {
             vr_tz = true;
@@ -785,7 +785,7 @@ static size_t proto_rt_ryu_f32_str(float x, char *buf, bool *is_special) {
                 --vp;
             }
         } else if (q < 31U) {
-            vr_tz = proto_rt_ryu_mul_of_pow2_32(mv, q - 1U);
+            vr_tz = denim_rt_ryu_mul_of_pow2_32(mv, q - 1U);
         }
     }
     int32_t removed = 0;
@@ -818,6 +818,6 @@ static size_t proto_rt_ryu_f32_str(float x, char *buf, bool *is_special) {
         }
         output = vr + ((vr == vm || last_rem >= 5U) ? 1U : 0U);
     }
-    return proto_rt_ryu_fmt_digits(buf, sign, (uint64_t)output, e10 + removed);
+    return denim_rt_ryu_fmt_digits(buf, sign, (uint64_t)output, e10 + removed);
 }
 "#;

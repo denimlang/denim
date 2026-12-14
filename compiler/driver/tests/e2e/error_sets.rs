@@ -12,7 +12,7 @@ fn m4a_main_result_err_prints_enum_name_to_stderr_and_exits_one() {
 
     let dir = temp_dir("m4a-err");
 
-    let src_path = dir.join("missing.pk");
+    let src_path = dir.join("missing.den");
     let src = "\
 use std.fs
 use std.sim
@@ -25,10 +25,10 @@ fn main() -> Result[void, fs.Error] {
     return Ok()
 }
 ";
-    fs::write(&src_path, src).expect("write missing.pk");
+    fs::write(&src_path, src).expect("write missing.den");
 
     let bin_path = dir.join("missing_bin");
-    let build = crate::common::proto_cmd()
+    let build = crate::common::denim_cmd()
         .args([
             "build",
             src_path.to_str().unwrap(),
@@ -36,10 +36,10 @@ fn main() -> Result[void, fs.Error] {
             bin_path.to_str().unwrap(),
         ])
         .output()
-        .expect("proto build");
+        .expect("denim build");
     assert!(
         build.status.success(),
-        "proto build failed:\n{}",
+        "denim build failed:\n{}",
         String::from_utf8_lossy(&build.stderr)
     );
 
@@ -59,7 +59,7 @@ fn m4d_inferred_error_sets_merge_via_try_and_match_exhaustively() {
         return;
     }
     let dir = temp_dir("errset-merge");
-    let src_path = dir.join("errset.pk");
+    let src_path = dir.join("errset.den");
     fs::write(
         &src_path,
         "\
@@ -93,16 +93,16 @@ fn main() {
 }
 ",
     )
-    .expect("write errset.pk");
+    .expect("write errset.den");
 
-    let run = crate::common::proto_cmd()
+    let run = crate::common::denim_cmd()
         .args(["run", src_path.to_str().unwrap()])
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .output()
-        .expect("proto run");
+        .expect("denim run");
     assert!(
         run.status.success(),
-        "proto run failed:\n{}",
+        "denim run failed:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(
@@ -119,7 +119,7 @@ fn m4d_main_inferred_err_prints_enum_name_and_never_fails_hint() {
     let dir = temp_dir("main-err-hint");
 
     // 1. main() -> Result[void, _] prints `error: fs.Error.NotFound` on Err and exits 1.
-    let err_pk = dir.join("main_err.pk");
+    let err_pk = dir.join("main_err.den");
     fs::write(
         &err_pk,
         "\
@@ -136,12 +136,12 @@ fn main() -> Result[void, _] {
 }
 ",
     )
-    .expect("write main_err.pk");
-    let run = crate::common::proto_cmd()
+    .expect("write main_err.den");
+    let run = crate::common::denim_cmd()
         .args(["run", err_pk.to_str().unwrap()])
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .output()
-        .expect("proto run main_err");
+        .expect("denim run main_err");
     assert_eq!(run.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&run.stderr).contains("error: fs.Error.NotFound"),
@@ -150,7 +150,7 @@ fn main() -> Result[void, _] {
     );
 
     // 2. Body that never fails compiles and emits the non-blocking hint.
-    let hint_pk = dir.join("never_fails.pk");
+    let hint_pk = dir.join("never_fails.den");
     fs::write(
         &hint_pk,
         "\
@@ -162,11 +162,11 @@ fn main() {
 }
 ",
     )
-    .expect("write never_fails.pk");
-    let check = crate::common::proto_cmd()
+    .expect("write never_fails.den");
+    let check = crate::common::denim_cmd()
         .args(["check", hint_pk.to_str().unwrap()])
         .output()
-        .expect("proto check never_fails");
+        .expect("denim check never_fails");
     assert!(
         check.status.success(),
         "never-failing Result[int, _] must still compile:\n{}",
@@ -185,7 +185,7 @@ fn m4d_try_wraps_single_error_and_inferred_set_into_written_enum() {
         return;
     }
     let dir = temp_dir("try-wrap");
-    let src_path = dir.join("wrap.pk");
+    let src_path = dir.join("wrap.den");
     fs::write(
         &src_path,
         "\
@@ -239,16 +239,16 @@ fn main() {
 }
 ",
     )
-    .expect("write wrap.pk");
+    .expect("write wrap.den");
 
-    let run = crate::common::proto_cmd()
+    let run = crate::common::denim_cmd()
         .args(["run", src_path.to_str().unwrap()])
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .output()
-        .expect("proto run wrap");
+        .expect("denim run wrap");
     assert!(
         run.status.success(),
-        "proto run failed:\n{}",
+        "denim run failed:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(

@@ -1,7 +1,7 @@
 //! Target-independent integer intervals (`i128`, unbounded for `int`).
 
-use proto_mir::MirType;
-use proto_sema::IntKind;
+use denim_mir::MirType;
+use denim_sema::IntKind;
 
 /// Closed integer interval `[lo, hi]` over mathematical integers `Z`.
 /// `None` for `lo` represents `-∞`; `None` for `hi` represents `+∞`.

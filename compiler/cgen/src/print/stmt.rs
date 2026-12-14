@@ -132,10 +132,10 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize) {
 
 fn print_leak_check_exit(out: &mut String) {
     out.push_str(
-        "#ifdef PROTO_CHECK_LEAKS\n\
-         \x20\x20\x20\x20if (proto_rt_live_allocs != 0) {\n\
+        "#ifdef DENIM_CHECK_LEAKS\n\
+         \x20\x20\x20\x20if (denim_rt_live_allocs != 0) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20(void)fflush(stdout);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20fprintf(stderr, \"leak: %lld allocations still live\\n\", (long long)proto_rt_live_allocs);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20fprintf(stderr, \"leak: %lld allocations still live\\n\", (long long)denim_rt_live_allocs);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20return 99;\n\
          \x20\x20\x20\x20}\n\
          #endif\n",
@@ -208,11 +208,11 @@ fn print_trap_stmt(
     indent: usize,
 ) {
     push_indent(out, indent);
-    out.push_str("proto_rt_trap(");
+    out.push_str("denim_rt_trap(");
     if use_call_loc {
         let _ = write!(
             out,
-            "proto_call_file, proto_call_line, {check_id}, \"%s\", "
+            "denim_call_file, denim_call_line, {check_id}, \"%s\", "
         );
     } else {
         print_c_string(out, file);
@@ -234,9 +234,9 @@ fn print_trap_fmt_stmt(
     indent: usize,
 ) {
     push_indent(out, indent);
-    out.push_str("proto_rt_trap(");
+    out.push_str("denim_rt_trap(");
     if use_call_loc {
-        let _ = write!(out, "proto_call_file, proto_call_line, {check_id}, ");
+        let _ = write!(out, "denim_call_file, denim_call_line, {check_id}, ");
     } else {
         print_c_string(out, file);
         let _ = write!(out, ", {line}, {check_id}, ");
@@ -319,9 +319,9 @@ fn print_check(out: &mut String, check: &CCheck, check_id: u32) {
             line,
         } => {
             let prefix = match op {
-                CWrapOp::Add => "proto_rt_check_add",
-                CWrapOp::Sub => "proto_rt_check_sub",
-                CWrapOp::Mul => "proto_rt_check_mul",
+                CWrapOp::Add => "denim_rt_check_add",
+                CWrapOp::Sub => "denim_rt_check_sub",
+                CWrapOp::Mul => "denim_rt_check_mul",
             };
             let _ = write!(out, "{prefix}_{}(", c_type_suffix(*kind));
             print_expr(out, lhs);
@@ -335,7 +335,7 @@ fn print_check(out: &mut String, check: &CCheck, check_id: u32) {
             file,
             line,
         } => {
-            let _ = write!(out, "proto_rt_check_neg_{}(", c_type_suffix(*kind));
+            let _ = write!(out, "denim_rt_check_neg_{}(", c_type_suffix(*kind));
             print_expr(out, expr);
             print_check_loc_suffix(out, file, *line, check_id);
         }
@@ -347,9 +347,9 @@ fn print_check(out: &mut String, check: &CCheck, check_id: u32) {
             line,
         } => {
             let prefix = if *is_rem {
-                "proto_rt_check_rem_zero"
+                "denim_rt_check_rem_zero"
             } else {
-                "proto_rt_check_div_zero"
+                "denim_rt_check_div_zero"
             };
             let _ = write!(out, "{prefix}_{}(", c_type_suffix(*kind));
             print_expr(out, divisor);
@@ -362,7 +362,7 @@ fn print_check(out: &mut String, check: &CCheck, check_id: u32) {
             file,
             line,
         } => {
-            let _ = write!(out, "proto_rt_check_div_overflow_{}(", c_type_suffix(*kind));
+            let _ = write!(out, "denim_rt_check_div_overflow_{}(", c_type_suffix(*kind));
             print_expr(out, lhs);
             out.push_str(", ");
             print_expr(out, rhs);
@@ -386,7 +386,7 @@ fn print_bounds_or_assert_check(out: &mut String, check: &CCheck, check_id: u32)
             file,
             line,
         } => {
-            out.push_str("proto_rt_check_bounds(");
+            out.push_str("denim_rt_check_bounds(");
             print_expr(out, index);
             out.push_str(", ");
             print_expr(out, len);
@@ -401,7 +401,7 @@ fn print_bounds_or_assert_check(out: &mut String, check: &CCheck, check_id: u32)
             line,
         } => {
             let inc_flag = if *inclusive { "true" } else { "false" };
-            out.push_str("proto_rt_check_slice(");
+            out.push_str("denim_rt_check_slice(");
             print_expr(out, start);
             out.push_str(", ");
             print_expr(out, end);
@@ -411,7 +411,7 @@ fn print_bounds_or_assert_check(out: &mut String, check: &CCheck, check_id: u32)
             print_check_loc_suffix(out, file, *line, check_id);
         }
         CCheck::Assert { cond, file, line } => {
-            out.push_str("proto_rt_check_assert(");
+            out.push_str("denim_rt_check_assert(");
             print_expr(out, cond);
             print_check_loc_suffix(out, file, *line, check_id);
         }
@@ -425,7 +425,7 @@ fn print_bounds_or_assert_check(out: &mut String, check: &CCheck, check_id: u32)
             file,
             line,
         } => {
-            out.push_str("proto_rt_check_borrow_distinct(");
+            out.push_str("denim_rt_check_borrow_distinct(");
             print_expr(out, a_lo);
             out.push_str(", ");
             print_expr(out, a_hi);
@@ -449,7 +449,7 @@ fn print_shift_or_conv_check(out: &mut String, check: &CCheck, check_id: u32) {
             file,
             line,
         } => {
-            let _ = write!(out, "proto_rt_check_shift_range_{}(", c_type_suffix(*kind));
+            let _ = write!(out, "denim_rt_check_shift_range_{}(", c_type_suffix(*kind));
             print_shift_count_arg(out, shift, *shift_unsigned64);
             print_check_loc_suffix(out, file, *line, check_id);
         }
@@ -461,7 +461,7 @@ fn print_shift_or_conv_check(out: &mut String, check: &CCheck, check_id: u32) {
             file,
             line,
         } => {
-            let _ = write!(out, "proto_rt_check_shl_overflow_{}(", c_type_suffix(*kind));
+            let _ = write!(out, "denim_rt_check_shl_overflow_{}(", c_type_suffix(*kind));
             print_expr(out, lhs);
             out.push_str(", ");
             print_shift_count_arg(out, rhs, *rhs_unsigned64);
@@ -476,7 +476,7 @@ fn print_shift_or_conv_check(out: &mut String, check: &CCheck, check_id: u32) {
         } => {
             let _ = write!(
                 out,
-                "proto_rt_check_conv_{}_{}(",
+                "denim_rt_check_conv_{}_{}(",
                 c_type_suffix(*from),
                 c_type_suffix(*to)
             );

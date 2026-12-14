@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
-use proto_certify::linear::{
+use denim_certify::linear::{
     Affine, BaseVar, CheckCert, EdgeCert, Fact, FactBank, FactProof, Goal, Ineq, LinearBlockCert,
     LinearFnCert, LinearSummary, NeProof, PlacePath, ReturnCert, StateAtom, StateFact, StateIneq,
     StateNe, SummaryFact, SummaryIneq, SummaryLookup, SummaryVar, VarLeaf, WriteEffect, check_goal,
@@ -13,11 +13,11 @@ use proto_certify::linear::{
     summary::{resolve_return_var, verify_write_effects},
     verify::{is_certifiable_check, load_block_bank_for_width},
 };
-use proto_mir::{
+use denim_mir::{
     CheckFact, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, Place, PlaceBase, Rvalue,
     Terminator,
 };
-use proto_sema::IntKind;
+use denim_sema::IntKind;
 
 use crate::analyze::compute_liveness;
 use crate::domain::{
@@ -416,7 +416,7 @@ pub(crate) fn build_linear_fn_cert(
 
     // 2. Houdini worklist over CFG edges until every edge verifies cleanly.
     let mut edges: BTreeMap<(usize, usize), EdgeCert> = BTreeMap::new();
-    let mut unreachable_proofs: BTreeMap<usize, proto_certify::linear::Recipe> = BTreeMap::new();
+    let mut unreachable_proofs: BTreeMap<usize, denim_certify::linear::Recipe> = BTreeMap::new();
     stabilize_cfg_edges(
         func,
         mir,
@@ -494,7 +494,7 @@ fn stabilize_cfg_edges(
     relax_counts: &mut [Vec<u8>],
     entry_edge: &mut EdgeCert,
     edges: &mut BTreeMap<(usize, usize), EdgeCert>,
-    unreachable_proofs: &mut BTreeMap<usize, proto_certify::linear::Recipe>,
+    unreachable_proofs: &mut BTreeMap<usize, denim_certify::linear::Recipe>,
 ) {
     let n = func.blocks.len();
     let preds = build_cfg_preds(func);

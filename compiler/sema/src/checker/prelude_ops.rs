@@ -1,7 +1,7 @@
 //! Enum constructors, prelude `Some`/`Ok`/`Err`, `panic`, `?`, and `or` expressions.
 
-use proto_syntax::Span;
-use proto_syntax::ast::{Block, CallArg, Expr, Ident, OrFallback, ParamMode};
+use denim_syntax::Span;
+use denim_syntax::ast::{Block, CallArg, Expr, Ident, OrFallback, ParamMode};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirOrFallback, HirStringPart, HirTryKind, is_copy_type};
@@ -344,10 +344,10 @@ impl<'a> Checker<'a> {
             && self.is_error_set_enum(errset_eid)
         {
             let mut inner_arg = &arg.value;
-            while let proto_syntax::ast::ExprKind::Group(inner) = &inner_arg.kind {
+            while let denim_syntax::ast::ExprKind::Group(inner) = &inner_arg.kind {
                 inner_arg = inner;
             }
-            if let proto_syntax::ast::ExprKind::ContextVariant {
+            if let denim_syntax::ast::ExprKind::ContextVariant {
                 variant,
                 args: v_args,
             } = &inner_arg.kind

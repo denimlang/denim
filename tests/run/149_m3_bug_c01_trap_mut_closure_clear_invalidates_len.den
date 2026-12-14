@@ -1,0 +1,17 @@
+// trap: 149_m3_bug_c01_trap_mut_closure_clear_invalidates_len.den:15
+// trap-contains: is out of bounds for length
+fn apply(cb: mut fn()) {
+    cb()
+}
+
+fn main() {
+    mut xs := [..]int{}
+    xs.push(42)
+    if xs.len > 0 {
+        apply(mut () => {
+            xs.clear()
+        })
+        // Must keep bounds check and trap even with prover ON.
+        print("{xs[0]}")
+    }
+}

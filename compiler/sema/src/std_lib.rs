@@ -153,45 +153,45 @@ impl StdPkg {
         }
     }
 
-    /// Display file path for diagnostics and traps (`std/<pkg>/<pkg>.pk`).
+    /// Display file path for diagnostics and traps (`std/<pkg>/<pkg>.den`).
     #[must_use]
     pub const fn file_name(self) -> &'static str {
         match self {
-            Self::Core => "std/core/core.pk",
-            Self::Io => "std/io/io.pk",
-            Self::Os => "std/os/os.pk",
-            Self::Fs => "std/fs/fs.pk",
-            Self::Proc => "std/proc/proc.pk",
-            Self::Sim => "std/sim/sim.pk",
-            Self::Mem => "std/mem/mem.pk",
-            Self::Utf8 => "std/utf8/utf8.pk",
-            Self::Strings => "std/strings/strings.pk",
-            Self::Path => "std/path/path.pk",
-            Self::Rand => "std/rand/rand.pk",
-            Self::Fmt => "std/fmt/fmt.pk",
-            Self::Math => "std/math/math.pk",
-            Self::Args => "std/args/args.pk",
+            Self::Core => "std/core/core.den",
+            Self::Io => "std/io/io.den",
+            Self::Os => "std/os/os.den",
+            Self::Fs => "std/fs/fs.den",
+            Self::Proc => "std/proc/proc.den",
+            Self::Sim => "std/sim/sim.den",
+            Self::Mem => "std/mem/mem.den",
+            Self::Utf8 => "std/utf8/utf8.den",
+            Self::Strings => "std/strings/strings.den",
+            Self::Path => "std/path/path.den",
+            Self::Rand => "std/rand/rand.den",
+            Self::Fmt => "std/fmt/fmt.den",
+            Self::Math => "std/math/math.den",
+            Self::Args => "std/args/args.den",
         }
     }
 
-    /// Embedded `.pk` source from `lang/std/<pkg>/<pkg>.pk`.
+    /// Embedded `.den` source from `lang/std/<pkg>/<pkg>.den`.
     #[must_use]
     pub const fn source(self) -> &'static str {
         match self {
-            Self::Core => include_str!("../../../std/core/core.pk"),
-            Self::Io => include_str!("../../../std/io/io.pk"),
-            Self::Os => include_str!("../../../std/os/os.pk"),
-            Self::Fs => include_str!("../../../std/fs/fs.pk"),
-            Self::Proc => include_str!("../../../std/proc/proc.pk"),
-            Self::Sim => include_str!("../../../std/sim/sim.pk"),
-            Self::Mem => include_str!("../../../std/mem/mem.pk"),
-            Self::Utf8 => include_str!("../../../std/utf8/utf8.pk"),
-            Self::Strings => include_str!("../../../std/strings/strings.pk"),
-            Self::Path => include_str!("../../../std/path/path.pk"),
-            Self::Rand => include_str!("../../../std/rand/rand.pk"),
-            Self::Fmt => include_str!("../../../std/fmt/fmt.pk"),
-            Self::Math => include_str!("../../../std/math/math.pk"),
-            Self::Args => include_str!("../../../std/args/args.pk"),
+            Self::Core => include_str!("../../../std/core/core.den"),
+            Self::Io => include_str!("../../../std/io/io.den"),
+            Self::Os => include_str!("../../../std/os/os.den"),
+            Self::Fs => include_str!("../../../std/fs/fs.den"),
+            Self::Proc => include_str!("../../../std/proc/proc.den"),
+            Self::Sim => include_str!("../../../std/sim/sim.den"),
+            Self::Mem => include_str!("../../../std/mem/mem.den"),
+            Self::Utf8 => include_str!("../../../std/utf8/utf8.den"),
+            Self::Strings => include_str!("../../../std/strings/strings.den"),
+            Self::Path => include_str!("../../../std/path/path.den"),
+            Self::Rand => include_str!("../../../std/rand/rand.den"),
+            Self::Fmt => include_str!("../../../std/fmt/fmt.den"),
+            Self::Math => include_str!("../../../std/math/math.den"),
+            Self::Args => include_str!("../../../std/args/args.den"),
         }
     }
 
@@ -201,42 +201,42 @@ impl StdPkg {
     pub const fn sources(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Core => &[(
-                "std/core/core.pk",
-                include_str!("../../../std/core/core.pk"),
+                "std/core/core.den",
+                include_str!("../../../std/core/core.den"),
             )],
-            Self::Io => &[("std/io/io.pk", include_str!("../../../std/io/io.pk"))],
-            Self::Os => &[("std/os/os.pk", include_str!("../../../std/os/os.pk"))],
-            Self::Fs => &[("std/fs/fs.pk", include_str!("../../../std/fs/fs.pk"))],
+            Self::Io => &[("std/io/io.den", include_str!("../../../std/io/io.den"))],
+            Self::Os => &[("std/os/os.den", include_str!("../../../std/os/os.den"))],
+            Self::Fs => &[("std/fs/fs.den", include_str!("../../../std/fs/fs.den"))],
             Self::Proc => &[(
-                "std/proc/proc.pk",
-                include_str!("../../../std/proc/proc.pk"),
+                "std/proc/proc.den",
+                include_str!("../../../std/proc/proc.den"),
             )],
-            Self::Sim => &[("std/sim/sim.pk", include_str!("../../../std/sim/sim.pk"))],
-            Self::Mem => &[("std/mem/mem.pk", include_str!("../../../std/mem/mem.pk"))],
+            Self::Sim => &[("std/sim/sim.den", include_str!("../../../std/sim/sim.den"))],
+            Self::Mem => &[("std/mem/mem.den", include_str!("../../../std/mem/mem.den"))],
             Self::Utf8 => &[(
-                "std/utf8/utf8.pk",
-                include_str!("../../../std/utf8/utf8.pk"),
+                "std/utf8/utf8.den",
+                include_str!("../../../std/utf8/utf8.den"),
             )],
             Self::Strings => &[(
-                "std/strings/strings.pk",
-                include_str!("../../../std/strings/strings.pk"),
+                "std/strings/strings.den",
+                include_str!("../../../std/strings/strings.den"),
             )],
             Self::Path => &[(
-                "std/path/path.pk",
-                include_str!("../../../std/path/path.pk"),
+                "std/path/path.den",
+                include_str!("../../../std/path/path.den"),
             )],
             Self::Rand => &[(
-                "std/rand/rand.pk",
-                include_str!("../../../std/rand/rand.pk"),
+                "std/rand/rand.den",
+                include_str!("../../../std/rand/rand.den"),
             )],
-            Self::Fmt => &[("std/fmt/fmt.pk", include_str!("../../../std/fmt/fmt.pk"))],
+            Self::Fmt => &[("std/fmt/fmt.den", include_str!("../../../std/fmt/fmt.den"))],
             Self::Math => &[(
-                "std/math/math.pk",
-                include_str!("../../../std/math/math.pk"),
+                "std/math/math.den",
+                include_str!("../../../std/math/math.den"),
             )],
             Self::Args => &[(
-                "std/args/args.pk",
-                include_str!("../../../std/args/args.pk"),
+                "std/args/args.den",
+                include_str!("../../../std/args/args.den"),
             )],
         }
     }

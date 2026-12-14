@@ -1,6 +1,6 @@
 //! Value/view/function coercion, writable-view source checks, and place mutability.
 
-use proto_syntax::Span;
+use denim_syntax::Span;
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirField, is_copy_type};

@@ -1,6 +1,6 @@
 //! Type representations and integer widening rules for M1.
 
-use proto_syntax::ast::ParamMode;
+use denim_syntax::ast::ParamMode;
 
 /// Identifier of a user-defined struct within a module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

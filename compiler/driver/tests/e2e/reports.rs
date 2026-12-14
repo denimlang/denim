@@ -1,4 +1,4 @@
-//! `proto report` and prover output: golden reports, excerpts, rule and fix wording.
+//! `denim report` and prover output: golden reports, excerpts, rule and fix wording.
 
 use crate::common::temp_dir;
 use std::fs;
@@ -7,8 +7,8 @@ use std::fs;
 fn golden_report_s13_full_short_and_single_location() {
     let dir = temp_dir("report-golden-s13");
 
-    // Canonical s13.pk report example.
-    let s13_path = dir.join("s13.pk");
+    // Canonical s13.den report example.
+    let s13_path = dir.join("s13.den");
     let s13_src = "\
 fn get(xs: []int, i: int) -> int {
     if i <= xs.len {
@@ -21,13 +21,13 @@ fn main() {
     _ := get(a, 1)
 }
 ";
-    fs::write(&s13_path, s13_src).expect("write s13.pk");
+    fs::write(&s13_path, s13_src).expect("write s13.den");
 
-    let full = crate::common::proto_cmd()
+    let full = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "s13.pk"])
+        .args(["report", "s13.den"])
         .output()
-        .expect("invoke proto report s13.pk");
+        .expect("invoke denim report s13.den");
     assert!(
         full.status.success(),
         "{}",
@@ -36,7 +36,7 @@ fn main() {
     assert_eq!(
         String::from_utf8_lossy(&full.stdout),
         "\n\
-s13.pk:3:16  in get: index could be negative, or equal to length
+s13.den:3:16  in get: index could be negative, or equal to length
     3 │ return xs[i]
       │        ─────
 
@@ -45,16 +45,16 @@ s13.pk:3:16  in get: index could be negative, or equal to length
 
   hint: guard with `if i >= 0 && i < xs.len { ... }`
 
-s13.pk: 1 check, 0 proved, 1 runs at runtime
+s13.den: 1 check, 0 proved, 1 runs at runtime
 
 "
     );
 
-    let short = crate::common::proto_cmd()
+    let short = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "--short", "s13.pk"])
+        .args(["report", "--short", "s13.den"])
         .output()
-        .expect("invoke proto report --short s13.pk");
+        .expect("invoke denim report --short s13.den");
     assert!(
         short.status.success(),
         "{}",
@@ -63,20 +63,20 @@ s13.pk: 1 check, 0 proved, 1 runs at runtime
     assert_eq!(
         String::from_utf8_lossy(&short.stdout),
         "\
-s13.pk: 1 check, 0 proved, 1 runs at runtime
+s13.den: 1 check, 0 proved, 1 runs at runtime
 
   fn get
     3:16  xs[i]   index could be negative, or equal to length
 
-details: proto report s13.pk:3:16
+details: denim report s13.den:3:16
 "
     );
 
-    let single = crate::common::proto_cmd()
+    let single = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "s13.pk:3:16"])
+        .args(["report", "s13.den:3:16"])
         .output()
-        .expect("invoke proto report s13.pk:3:16");
+        .expect("invoke denim report s13.den:3:16");
     assert!(
         single.status.success(),
         "{}",
@@ -85,7 +85,7 @@ details: proto report s13.pk:3:16
     assert_eq!(
         String::from_utf8_lossy(&single.stdout),
         "\n\
-s13.pk:3:16  in get: index could be negative, or equal to length
+s13.den:3:16  in get: index could be negative, or equal to length
     3 │ return xs[i]
       │        ─────
 
@@ -104,7 +104,7 @@ fn golden_report_multi_check_plurals_and_omitted_fix() {
 
     // Multi-check file: plurals (`3 checks`, `3 run at runtime`), multi-fn `--short` grouping,
     // and omitting `fix:` when no obvious single fix exists (unbounded `a + b` overflow).
-    let multi_path = dir.join("multi.pk");
+    let multi_path = dir.join("multi.den");
     let multi_src = "\
 fn add(a: int, b: int) -> int {
     return a + b
@@ -120,13 +120,13 @@ fn main() {
     _ := div(10, 2)
 }
 ";
-    fs::write(&multi_path, multi_src).expect("write multi.pk");
+    fs::write(&multi_path, multi_src).expect("write multi.den");
 
-    let multi_full = crate::common::proto_cmd()
+    let multi_full = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "multi.pk"])
+        .args(["report", "multi.den"])
         .output()
-        .expect("invoke proto report multi.pk");
+        .expect("invoke denim report multi.den");
     assert!(
         multi_full.status.success(),
         "{}",
@@ -134,7 +134,7 @@ fn main() {
     );
     let multi_full_out = String::from_utf8_lossy(&multi_full.stdout);
     assert!(
-        multi_full_out.ends_with("multi.pk: 3 checks, 0 proved, 3 run at runtime\n\n"),
+        multi_full_out.ends_with("multi.den: 3 checks, 0 proved, 3 run at runtime\n\n"),
         "expected plural summary:\n{multi_full_out}"
     );
     assert!(
@@ -143,11 +143,11 @@ fn main() {
     );
 
     // Single-check on `a + b` (line 2:14) must omit `= fix:` (no single obvious fix).
-    let multi_short = crate::common::proto_cmd()
+    let multi_short = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "--short", "multi.pk"])
+        .args(["report", "--short", "multi.den"])
         .output()
-        .expect("invoke proto report --short multi.pk");
+        .expect("invoke denim report --short multi.den");
     assert!(
         multi_short.status.success(),
         "{}",
@@ -157,19 +157,19 @@ fn main() {
     assert!(
         multi_short_out.contains("\n  fn add\n")
             && multi_short_out.contains("\n  fn div\n")
-            && multi_short_out.contains("\ndetails: proto report multi.pk:2:"),
+            && multi_short_out.contains("\ndetails: denim report multi.den:2:"),
         "unexpected multi --short output:\n{multi_short_out}"
     );
 
     let add_loc = multi_short_out
         .lines()
-        .find_map(|l| l.strip_prefix("details: proto report "))
+        .find_map(|l| l.strip_prefix("details: denim report "))
         .expect("details line in --short output");
-    let add_single = crate::common::proto_cmd()
+    let add_single = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["report", add_loc])
         .output()
-        .expect("invoke proto report multi.pk:2:col");
+        .expect("invoke denim report multi.den:2:col");
     assert!(
         add_single.status.success(),
         "{}",
@@ -177,7 +177,7 @@ fn main() {
     );
     let add_single_out = String::from_utf8_lossy(&add_single.stdout);
     assert!(
-        add_single_out.contains("multi.pk:2:12  in add: could overflow int")
+        add_single_out.contains("multi.den:2:12  in add: could overflow int")
             && add_single_out.contains("      missing  a + b fits in int")
             && !add_single_out.contains("fix │")
             && !add_single_out.contains("  hint:"),
@@ -189,7 +189,7 @@ fn main() {
 fn golden_report_never_shows_compiler_temp_names() {
     let dir = temp_dir("report-no-temp");
 
-    let path = dir.join("loop_idx.pk");
+    let path = dir.join("loop_idx.den");
     let src = "\
 fn main() {
     a := [1, 2, 3, 4]
@@ -201,13 +201,13 @@ fn main() {
     }
 }
 ";
-    fs::write(&path, src).expect("write loop_idx.pk");
+    fs::write(&path, src).expect("write loop_idx.den");
 
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "loop_idx.pk"])
+        .args(["report", "loop_idx.den"])
         .output()
-        .expect("invoke proto report loop_idx.pk");
+        .expect("invoke denim report loop_idx.den");
     assert!(
         out.status.success(),
         "{}",
@@ -216,7 +216,7 @@ fn main() {
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "\n\
-loop_idx.pk:7:17  in main: index could be past the end
+loop_idx.den:7:17  in main: index could be past the end
     7 │ print(\"{a[i]}\")
       │         ────
 
@@ -225,7 +225,7 @@ loop_idx.pk:7:17  in main: index could be past the end
 
   hint: guard with `if i < 4 { ... }`
 
-loop_idx.pk: 4 checks, 3 proved, 1 runs at runtime
+loop_idx.den: 4 checks, 3 proved, 1 runs at runtime
 
 "
     );
@@ -235,7 +235,7 @@ loop_idx.pk: 4 checks, 3 proved, 1 runs at runtime
 fn report_names_closures_by_line_not_internal_name() {
     let dir = temp_dir("report-closure-name");
 
-    let path = dir.join("closure_report.pk");
+    let path = dir.join("closure_report.den");
     let src = "\
 fn apply(x: int, f: fn(int) -> int) -> int {
     return f(x)
@@ -246,13 +246,13 @@ fn main() {
     print(\"{r}\")
 }
 ";
-    fs::write(&path, src).expect("write closure_report.pk");
+    fs::write(&path, src).expect("write closure_report.den");
 
-    let short_out = crate::common::proto_cmd()
+    let short_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "--short", "closure_report.pk"])
+        .args(["report", "--short", "closure_report.den"])
         .output()
-        .expect("invoke proto report --short");
+        .expect("invoke denim report --short");
     assert!(
         short_out.status.success(),
         "{}",
@@ -272,11 +272,11 @@ fn main() {
         "closure heading should not have redundant `fn ` prefix:\n{stdout}"
     );
 
-    let full_out = crate::common::proto_cmd()
+    let full_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "closure_report.pk"])
+        .args(["report", "closure_report.den"])
         .output()
-        .expect("invoke proto report");
+        .expect("invoke denim report");
     assert!(full_out.status.success());
     let full_stdout = String::from_utf8_lossy(&full_out.stdout);
     assert!(
@@ -289,7 +289,7 @@ fn main() {
 fn stm14_switch_range_proves_all_checks() {
     let dir = temp_dir("stm14");
 
-    let path = dir.join("digit.pk");
+    let path = dir.join("digit.den");
     let src = "\
 fn lookup_digit(c: u8) -> int {
     table := [0, 10, 20, 30, 40, 50, 60, 70, 80, 90]
@@ -306,13 +306,13 @@ fn main() {
     print(\"{lookup_digit('7')}\")
 }
 ";
-    fs::write(&path, src).expect("write digit.pk");
+    fs::write(&path, src).expect("write digit.den");
 
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "digit.pk"])
+        .args(["check", "digit.den"])
         .output()
-        .expect("invoke proto check digit.pk");
+        .expect("invoke denim check digit.den");
     assert!(
         out.status.success(),
         "{}",
@@ -328,7 +328,7 @@ fn main() {
 #[test]
 fn k1_report_self_field_rule_does_not_duplicate_field_name() {
     let dir = temp_dir("k1-self-field");
-    let src = dir.join("parser.pk");
+    let src = dir.join("parser.den");
     fs::write(
         &src,
         "\
@@ -349,28 +349,28 @@ fn main() {
 }
 ",
     )
-    .expect("write parser.pk");
+    .expect("write parser.den");
 
-    let short = crate::common::proto_cmd()
+    let short = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "--short", "parser.pk"])
+        .args(["report", "--short", "parser.den"])
         .output()
-        .expect("proto report --short parser.pk");
+        .expect("denim report --short parser.den");
     assert!(
         short.status.success(),
-        "proto report --short failed:\n{}",
+        "denim report --short failed:\n{}",
         String::from_utf8_lossy(&short.stderr)
     );
     let short_out = String::from_utf8_lossy(&short.stdout);
     assert_eq!(
         short_out,
         "\
-parser.pk: 2 checks, 1 proved, 1 runs at runtime
+parser.den: 2 checks, 1 proved, 1 runs at runtime
 
   fn Parser.set_depth
     6:5  assert(self.depth >= 0)   rule could fail
 
-details: proto report parser.pk:6:5
+details: denim report parser.den:6:5
 "
     );
 }
@@ -378,7 +378,7 @@ details: proto report parser.pk:6:5
 #[test]
 fn g1_report_hints_are_complete_plain_words_never_dangling_braces() {
     let dir = temp_dir("g1-report-hints");
-    let src = dir.join("guards.pk");
+    let src = dir.join("guards.den");
     fs::write(
         &src,
         "\
@@ -417,16 +417,16 @@ fn main() {
 }
 ",
     )
-    .expect("write guards.pk");
+    .expect("write guards.den");
 
-    let rep = crate::common::proto_cmd()
+    let rep = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "guards.pk"])
+        .args(["report", "guards.den"])
         .output()
-        .expect("proto report guards.pk");
+        .expect("denim report guards.den");
     assert!(
         rep.status.success(),
-        "proto report failed:\n{}",
+        "denim report failed:\n{}",
         String::from_utf8_lossy(&rep.stderr)
     );
     let out = String::from_utf8_lossy(&rep.stdout);
@@ -454,7 +454,7 @@ fn main() {
 fn r3a_report_rules_and_asserts_name_rule_and_show_known_missing() {
     let dir = temp_dir("r3a-report");
 
-    let probe = dir.join("probe.pk");
+    let probe = dir.join("probe.den");
     fs::write(
         &probe,
         "\
@@ -475,28 +475,28 @@ fn main() {
 }
 ",
     )
-    .expect("write probe.pk");
+    .expect("write probe.den");
 
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "probe.pk"])
+        .args(["report", "probe.den"])
         .output()
-        .expect("proto report probe.pk");
+        .expect("denim report probe.den");
     assert!(
         out.status.success(),
-        "proto report failed:\n{}",
+        "denim report failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "\n\
-probe.pk:7:1  in set: rule `lo <= hi` could fail
+probe.den:7:1  in set: rule `lo <= hi` could fail
     7 │ fn set(mut r: R, n: int) {
 
       known    r.lo == n (line 8)
       missing  r.lo <= r.hi
 
-probe.pk: 2 checks, 1 proved, 1 runs at runtime
+probe.den: 2 checks, 1 proved, 1 runs at runtime
 
 "
     );
@@ -507,24 +507,24 @@ fn f5_rule1_trailing_comments_cut_from_shown_lines() {
     let dir = temp_dir("f5-r1");
     // Before: `    let x = 1 // trailing comment` kept the trailing `// ...` in excerpt & fix.
     fs::write(
-        dir.join("r1.pk"),
+        dir.join("r1.den"),
         "fn main() {\n    let x = 1 // trailing comment\n}\n",
     )
-    .expect("write r1.pk");
-    let out = crate::common::proto_cmd()
+    .expect("write r1.den");
+    let out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "r1.pk"])
+        .args(["check", "r1.den"])
         .output()
         .expect("check r1");
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
         "\n\
-r1.pk:2:5: `let` is not a keyword
+r1.den:2:5: `let` is not a keyword
     2 │ let x = 1
       │ ───
   fix │ x := 1
 
-r1.pk: 1 error
+r1.den: 1 error
 
 "
     );
@@ -534,21 +534,21 @@ r1.pk: 1 error
 fn f5_rule2_thin_underline_only_for_partial_line_never_whole_stmt() {
     let dir = temp_dir("f5-r2");
     // Before: whole-statement `1 + 2` drew `^^^^^` under the entire statement.
-    fs::write(dir.join("r2.pk"), "fn main() {\n    1 + 2\n}\n").expect("write r2.pk");
-    let out = crate::common::proto_cmd()
+    fs::write(dir.join("r2.den"), "fn main() {\n    1 + 2\n}\n").expect("write r2.den");
+    let out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "r2.pk"])
+        .args(["check", "r2.den"])
         .output()
         .expect("check r2");
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
         "\n\
-r2.pk:2:5: this value is computed and never used
+r2.den:2:5: this value is computed and never used
     2 │ 1 + 2
 
   hint: bind it with `_ := 1 + 2` or remove it
 
-r2.pk: 1 error
+r2.den: 1 error
 
 "
     );
@@ -559,24 +559,24 @@ fn f5_rule3_no_repeating_label_and_no_missing_restating_assert() {
     let dir = temp_dir("f5-r3");
     // Before: `assert(n > 5)` repeated the expression in a label and emitted `missing │ n > 5`.
     fs::write(
-        dir.join("r3.pk"),
+        dir.join("r3.den"),
         "use std.os\nfn main() {\n    n := os.args().len\n    assert(n > 5)\n}\n",
     )
-    .expect("write r3.pk");
-    let out = crate::common::proto_cmd()
+    .expect("write r3.den");
+    let out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "r3.pk"])
+        .args(["report", "r3.den"])
         .output()
         .expect("report r3");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "\n\
-r3.pk:4:5  in main: assert could fail
+r3.den:4:5  in main: assert could fail
     4 │ assert(n > 5)
 
       known    n >= 0 (line 3), n == os.args().len (line 3)
 
-r3.pk: 1 check, 0 proved, 1 runs at runtime
+r3.den: 1 check, 0 proved, 1 runs at runtime
 
 "
     );
@@ -587,26 +587,26 @@ fn f5_rule4_gutter_only_line_and_fix_facts_indented_below() {
     let dir = temp_dir("f5-r4");
     // Before: `  known │ ...` and `missing │ ...` sat inside the `│` gutter without a blank line.
     fs::write(
-        dir.join("r4.pk"),
+        dir.join("r4.den"),
         "use std.os\nfn main() {\n    i := os.args().len * 1000\n    print(\"{i}\")\n}\n",
     )
-    .expect("write r4.pk");
-    let out = crate::common::proto_cmd()
+    .expect("write r4.den");
+    let out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "r4.pk"])
+        .args(["report", "r4.den"])
         .output()
         .expect("report r4");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "\n\
-r4.pk:3:10  in main: could overflow int
+r4.den:3:10  in main: could overflow int
     3 │ i := os.args().len * 1000
       │      ────────────────────
 
       known    os.args().len >= 0
       missing  os.args().len * 1000 fits in int
 
-r4.pk: 1 check, 0 proved, 1 runs at runtime
+r4.den: 1 check, 0 proved, 1 runs at runtime
 
 "
     );
@@ -617,19 +617,19 @@ fn f5_rule5_plain_fits_in_type_facts_no_numeric_ranges() {
     let dir = temp_dir("f5-r5");
     // Before: `missing │ i >= 0, and i <= 255` and `(-2147483648..=2147483647)` printed raw ranges.
     fs::write(
-        dir.join("r5.pk"),
+        dir.join("r5.den"),
         "fn narrow(x: int) -> u8 {\n    if 0 == 1 { return u8(0) }\n    return u8(x)\n}\nfn main() {\n    print(\"{narrow(1)}\")\n}\n",
     )
-    .expect("write r5.pk");
-    let out = crate::common::proto_cmd()
+    .expect("write r5.den");
+    let out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "r5.pk"])
+        .args(["report", "r5.den"])
         .output()
         .expect("report r5");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "\n\
-r5.pk:3:12  in narrow: could be outside u8
+r5.den:3:12  in narrow: could be outside u8
     3 │ return u8(x)
       │        ─────
 
@@ -637,7 +637,7 @@ r5.pk:3:12  in narrow: could be outside u8
 
   hint: guard with `if x >= 0 && x <= 255 { ... }`
 
-r5.pk: 1 check, 0 proved, 1 runs at runtime
+r5.den: 1 check, 0 proved, 1 runs at runtime
 
 "
     );
@@ -648,7 +648,7 @@ fn f5_rule6_report_headline_names_function_and_two_blank_lines_separate_entries(
     let dir = temp_dir("f5-r6");
     // Before: headline omitted `in main` and only one blank line separated report entries.
     fs::write(
-        dir.join("r6.pk"),
+        dir.join("r6.den"),
         "\
 use std.os
 
@@ -659,16 +659,16 @@ fn main() {
 }
 ",
     )
-    .expect("write r6.pk");
-    let out = crate::common::proto_cmd()
+    .expect("write r6.den");
+    let out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "r6.pk"])
+        .args(["report", "r6.den"])
         .output()
         .expect("report r6");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "\n\
-r6.pk:4:10  in main: could overflow int
+r6.den:4:10  in main: could overflow int
     4 │ i := os.args().len * 1000
       │      ────────────────────
 
@@ -676,7 +676,7 @@ r6.pk:4:10  in main: could overflow int
       missing  os.args().len * 1000 fits in int
 
 
-r6.pk:5:10  in main: could be outside u8
+r6.den:5:10  in main: could be outside u8
     5 │ b := u8(i)
       │      ─────
 
@@ -685,7 +685,7 @@ r6.pk:5:10  in main: could be outside u8
 
   hint: guard with `if i <= 255 { ... }`
 
-r6.pk: 2 checks, 0 proved, 2 run at runtime
+r6.den: 2 checks, 0 proved, 2 run at runtime
 
 "
     );
@@ -696,7 +696,7 @@ fn f5_rule7_excerpt_and_fix_drop_shared_leading_indentation() {
     let dir = temp_dir("f5-r7");
     // Before: deeply indented code showed 12 leading spaces in both the excerpt and `fix │`.
     fs::write(
-        dir.join("r7.pk"),
+        dir.join("r7.den"),
         "\
 fn main() {
     if true {
@@ -708,21 +708,21 @@ fn main() {
 }
 ",
     )
-    .expect("write r7.pk");
-    let out = crate::common::proto_cmd()
+    .expect("write r7.den");
+    let out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "r7.pk"])
+        .args(["check", "r7.den"])
         .output()
         .expect("check r7");
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
         "\n\
-r7.pk:5:13: `x` is fixed and cannot be changed
+r7.den:5:13: `x` is fixed and cannot be changed
     5 │ x = 2
       │ ─ declared without `mut` on line 4
 fix 4 │ mut x := 1
 
-r7.pk: 1 error
+r7.den: 1 error
 
 "
     );
@@ -733,7 +733,7 @@ fn r8_report_known_lines_filtered_and_deduped() {
     let dir = temp_dir("r8-known-report");
 
     fs::write(
-        dir.join("req.pk"),
+        dir.join("req.den"),
         "use std.os\n\
          pub fn get(xs: []int, i: int) -> int {\n\
              assert(i >= 0 && i < xs.len)\n\
@@ -750,42 +750,42 @@ fn r8_report_known_lines_filtered_and_deduped() {
              print(\"{mid(i)}\")\n\
          }\n",
     )
-    .expect("write req.pk");
+    .expect("write req.den");
 
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "req.pk"])
+        .args(["report", "req.den"])
         .output()
-        .expect("proto report req.pk");
+        .expect("denim report req.den");
     assert!(
         out.status.success(),
-        "proto report failed:\n{}",
+        "denim report failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "\n\
-req.pk:9:6  in mid: requirement `i >= 0` could fail
+req.den:9:6  in mid: requirement `i >= 0` could fail
     9 │ v := get(arr[..], i)
       │      ───────────────
 
       missing  i >= 0
 
 
-req.pk:9:6  in mid: requirement `i < xs.len` could fail
+req.den:9:6  in mid: requirement `i < xs.len` could fail
     9 │ v := get(arr[..], i)
       │      ───────────────
 
       known    i >= 0 (line 9), xs.len == 3 (line 9)
       missing  i < xs.len
 
-req.pk: 5 checks, 3 proved, 2 run at runtime
+req.den: 5 checks, 3 proved, 2 run at runtime
 
 "
     );
 
     fs::write(
-        dir.join("bounds.pk"),
+        dir.join("bounds.den"),
         "use std.os\n\
          fn neg_only() -> int {\n\
              xs := [10, 20, 30]\n\
@@ -802,16 +802,16 @@ req.pk: 5 checks, 3 proved, 2 run at runtime
              print(\"{neg_only()} {slice_hi(xs).len}\")\n\
          }\n",
     )
-    .expect("write bounds.pk");
+    .expect("write bounds.den");
 
-    let bounds_out = crate::common::proto_cmd()
+    let bounds_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "bounds.pk"])
+        .args(["report", "bounds.den"])
         .output()
-        .expect("proto report bounds.pk");
+        .expect("denim report bounds.den");
     assert!(
         bounds_out.status.success(),
-        "proto report bounds.pk failed:\n{}",
+        "denim report bounds.den failed:\n{}",
         String::from_utf8_lossy(&bounds_out.stderr)
     );
     let bounds_stdout = String::from_utf8_lossy(&bounds_out.stdout);
@@ -833,7 +833,7 @@ fn r8_report_non_equality_diffs_do_not_restate_equalities() {
     let dir = temp_dir("r8-eq-chain-report");
     // Non-equality diffs must not restate facts through equalities (`c.len == a.len`, `xs.len == ys.len`).
     fs::write(
-        dir.join("eq_chain.pk"),
+        dir.join("eq_chain.den"),
         "use std.os\n\
          fn f(a: []int, i: int) -> int {\n\
              b := a[..]\n\
@@ -856,16 +856,16 @@ fn r8_report_non_equality_diffs_do_not_restate_equalities() {
              print(\"{f(xs[..], os.args().len)} {g(xs[..], ys[..], os.args().len)}\")\n\
          }\n",
     )
-    .expect("write eq_chain.pk");
+    .expect("write eq_chain.den");
 
-    let eq_out = crate::common::proto_cmd()
+    let eq_out = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "eq_chain.pk"])
+        .args(["report", "eq_chain.den"])
         .output()
-        .expect("proto report eq_chain.pk");
+        .expect("denim report eq_chain.den");
     assert!(
         eq_out.status.success(),
-        "proto report eq_chain.pk failed:\n{}",
+        "denim report eq_chain.den failed:\n{}",
         String::from_utf8_lossy(&eq_out.stderr)
     );
     let eq_stdout = String::from_utf8_lossy(&eq_out.stdout);
@@ -883,11 +883,11 @@ fn r8_report_non_equality_diffs_do_not_restate_equalities() {
 }
 
 fn check_unused_hint_cmd(dir: &std::path::Path, args: &[&str]) -> (String, String) {
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .current_dir(dir)
         .args(args)
         .output()
-        .expect("invoke proto command");
+        .expect("invoke denim command");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
@@ -901,7 +901,7 @@ fn check_unused_hint_cmd(dir: &std::path::Path, args: &[&str]) -> (String, Strin
 fn stm08_unused_local_is_hint_across_commands_and_in_report() {
     let dir = temp_dir("stm08-hints");
     fs::write(
-        dir.join("unused.pk"),
+        dir.join("unused.den"),
         "\
 fn parse(ok: bool) -> Result[int, string] {
     if ok { return Ok(1) }
@@ -925,9 +925,9 @@ test \"unused\" {
 }
 ",
     )
-    .expect("write unused.pk");
+    .expect("write unused.den");
 
-    let (_, check_err) = check_unused_hint_cmd(&dir, &["check", "unused.pk"]);
+    let (_, check_err) = check_unused_hint_cmd(&dir, &["check", "unused.den"]);
     assert!(
         check_err.contains("hint: unused local variable `x`")
             && check_err.contains("fix │ _ := 42")
@@ -939,27 +939,27 @@ test \"unused\" {
         "expected unused local hints on check:\n{check_err}"
     );
 
-    let (json_out, _) = check_unused_hint_cmd(&dir, &["check", "--json", "unused.pk"]);
+    let (json_out, _) = check_unused_hint_cmd(&dir, &["check", "--json", "unused.den"]);
     assert!(
         json_out.contains("\"severity\": \"hint\"")
             && json_out.contains("unused local variable `x`"),
         "expected hint in check --json:\n{json_out}"
     );
 
-    let (_, build_err) = check_unused_hint_cmd(&dir, &["build", "unused.pk"]);
+    let (_, build_err) = check_unused_hint_cmd(&dir, &["build", "unused.den"]);
     assert!(build_err.contains("hint: unused local variable `x`"));
 
-    let (run_out, run_err) = check_unused_hint_cmd(&dir, &["run", "unused.pk"]);
+    let (run_out, run_err) = check_unused_hint_cmd(&dir, &["run", "unused.den"]);
     assert_eq!(run_out, "2\n");
     assert!(run_err.contains("hint: unused local variable `x`"));
 
-    let (_, test_err) = check_unused_hint_cmd(&dir, &["test", "unused.pk"]);
+    let (_, test_err) = check_unused_hint_cmd(&dir, &["test", "unused.den"]);
     assert!(
         test_err.contains("hint: unused local variable `t`"),
         "expected test-block hint:\n{test_err}"
     );
 
-    let (rep_out, rep_err) = check_unused_hint_cmd(&dir, &["report", "unused.pk"]);
+    let (rep_out, rep_err) = check_unused_hint_cmd(&dir, &["report", "unused.den"]);
     assert!(
         rep_err.is_empty(),
         "report should list hints on stdout, not stderr:\n{rep_err}"
@@ -971,7 +971,7 @@ test \"unused\" {
         "report must list unused-local hints:\n{rep_out}"
     );
 
-    let (short_out, _) = check_unused_hint_cmd(&dir, &["report", "--short", "unused.pk"]);
+    let (short_out, _) = check_unused_hint_cmd(&dir, &["report", "--short", "unused.den"]);
     assert!(
         short_out.contains("  hints\n") && short_out.contains("unused local variable `x`"),
         "report --short must list hints:\n{short_out}"
@@ -979,15 +979,15 @@ test \"unused\" {
 
     // Ignored `Result` remains a compile error.
     fs::write(
-        dir.join("ignored_res.pk"),
+        dir.join("ignored_res.den"),
         "fn parse() -> Result[int, string] { return Ok(1) }\nfn main() { parse() }\n",
     )
-    .expect("write ignored_res.pk");
-    let bad = crate::common::proto_cmd()
+    .expect("write ignored_res.den");
+    let bad = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "ignored_res.pk"])
+        .args(["check", "ignored_res.den"])
         .output()
-        .expect("check ignored_res.pk");
+        .expect("check ignored_res.den");
     assert!(!bad.status.success(), "ignored Result must still fail");
     assert!(String::from_utf8_lossy(&bad.stderr).contains("this `Result` is ignored"));
 }
@@ -996,15 +996,15 @@ test \"unused\" {
 fn unused_import_and_private_items_render_as_hints_with_fix() {
     let dir = temp_dir("unused-items");
     fs::write(
-        dir.join("unused_items.pk"),
+        dir.join("unused_items.den"),
         "use std.fs\nconst DEAD = 1\nfn helper() -> int { return 1 }\nfn main() {}\n",
     )
-    .expect("write unused_items.pk");
-    let (_, items_err) = check_unused_hint_cmd(&dir, &["check", "unused_items.pk"]);
+    .expect("write unused_items.den");
+    let (_, items_err) = check_unused_hint_cmd(&dir, &["check", "unused_items.den"]);
     assert!(
         items_err.contains(
             "\
-unused_items.pk:1:1: hint: unused import `std.fs`
+unused_items.den:1:1: hint: unused import `std.fs`
     1 │ use std.fs
       │ ──────────
   fix │ delete this line"
@@ -1013,11 +1013,11 @@ unused_items.pk:1:1: hint: unused import `std.fs`
             && items_err.contains("hint: unused function `helper`"),
         "expected unused import/item hints:\n{items_err}"
     );
-    let _ = check_unused_hint_cmd(&dir, &["fix", "unused_items.pk"]);
-    let after_fix = fs::read_to_string(dir.join("unused_items.pk")).expect("read fixed");
+    let _ = check_unused_hint_cmd(&dir, &["fix", "unused_items.den"]);
+    let after_fix = fs::read_to_string(dir.join("unused_items.den")).expect("read fixed");
     assert!(
         !after_fix.contains("use std.fs"),
-        "proto fix should delete unused import:\n{after_fix}"
+        "denim fix should delete unused import:\n{after_fix}"
     );
 }
 
@@ -1075,14 +1075,14 @@ fn main() {
 #[test]
 fn m5e_23_report_keeps_unproved_ghost_and_build_line_counts_walks_under_san() {
     let dir = temp_dir("m5e-23-ghost-walks");
-    let src = dir.join("sort_demo.pk");
-    fs::write(&src, M5E_23_GHOST_WALKS_SRC).expect("write sort_demo.pk");
+    let src = dir.join("sort_demo.den");
+    fs::write(&src, M5E_23_GHOST_WALKS_SRC).expect("write sort_demo.den");
 
-    let full = crate::common::proto_cmd()
+    let full = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "sort_demo.pk"])
+        .args(["report", "sort_demo.den"])
         .output()
-        .expect("proto report sort_demo.pk");
+        .expect("denim report sort_demo.den");
     assert!(
         full.status.success(),
         "{}",
@@ -1096,11 +1096,11 @@ fn m5e_23_report_keeps_unproved_ghost_and_build_line_counts_walks_under_san() {
         "expected unproved ghost + walk count in full report:\n{full_out}"
     );
 
-    let short = crate::common::proto_cmd()
+    let short = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "--short", "sort_demo.pk"])
+        .args(["report", "--short", "sort_demo.den"])
         .output()
-        .expect("proto report --short sort_demo.pk");
+        .expect("denim report --short sort_demo.den");
     assert!(
         short.status.success(),
         "{}",
@@ -1117,27 +1117,27 @@ fn m5e_23_report_keeps_unproved_ghost_and_build_line_counts_walks_under_san() {
     if crate::common::clang_available() {
         let c_path = dir.join("sort_demo.c");
         let bin_path = dir.join("sort_demo");
-        let build = crate::common::proto_cmd()
+        let build = crate::common::denim_cmd()
             .current_dir(&dir)
             .args([
                 "build",
-                "sort_demo.pk",
+                "sort_demo.den",
                 "--emit-c",
                 c_path.to_str().unwrap(),
                 "-o",
                 bin_path.to_str().unwrap(),
             ])
             .output()
-            .expect("proto build sort_demo.pk");
+            .expect("denim build sort_demo.den");
         assert!(
             build.status.success(),
-            "proto build failed:\n{}",
+            "denim build failed:\n{}",
             String::from_utf8_lossy(&build.stderr)
         );
         let build_out = String::from_utf8_lossy(&build.stdout);
         assert!(
-            build_out.starts_with("built sort_demo.pk:") && build_out.contains("(2 walk a list)"),
-            "expected `built sort_demo.pk: ... (2 walk a list)`, got:\n{build_out}"
+            build_out.starts_with("built sort_demo.den:") && build_out.contains("(2 walk a list)"),
+            "expected `built sort_demo.den: ... (2 walk a list)`, got:\n{build_out}"
         );
 
         let san_bin = dir.join("sort_demo_san");
@@ -1184,7 +1184,7 @@ fn m5e_23_multifile_report_short_uses_per_file_lines_and_puff_filters_interval_d
     )
     .expect("write package.toml");
     fs::write(
-        dir.join("src/helper.pk"),
+        dir.join("src/helper.den"),
         "\
 fn pick(xs: []int, i: int) -> int {
     unused := 1
@@ -1193,9 +1193,9 @@ fn pick(xs: []int, i: int) -> int {
 }
 ",
     )
-    .expect("write src/helper.pk");
+    .expect("write src/helper.den");
     fs::write(
-        dir.join("src/main.pk"),
+        dir.join("src/main.den"),
         "\
 use std.os
 
@@ -1206,13 +1206,13 @@ fn main() {
 }
 ",
     )
-    .expect("write src/main.pk");
+    .expect("write src/main.den");
 
-    let short = crate::common::proto_cmd()
+    let short = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["report", "--short", "."])
         .output()
-        .expect("proto report --short .");
+        .expect("denim report --short .");
     assert!(
         short.status.success(),
         "{}",
@@ -1220,18 +1220,18 @@ fn main() {
     );
     let short_out = String::from_utf8_lossy(&short.stdout);
     assert!(
-        short_out.contains("src/helper.pk:4:12")
-            && short_out.contains("src/main.pk:4:10")
-            && short_out.contains("src/helper.pk:2:5")
-            && short_out.contains("details: proto report src/helper.pk:4:12"),
+        short_out.contains("src/helper.den:4:12")
+            && short_out.contains("src/main.den:4:10")
+            && short_out.contains("src/helper.den:2:5")
+            && short_out.contains("details: denim report src/helper.den:4:12"),
         "expected per-file locations in multi-file `--short` report:\n{short_out}"
     );
 
-    let full = crate::common::proto_cmd()
+    let full = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["report", "."])
         .output()
-        .expect("proto report .");
+        .expect("denim report .");
     assert!(
         full.status.success(),
         "{}",
@@ -1239,22 +1239,22 @@ fn main() {
     );
     let full_out = String::from_utf8_lossy(&full.stdout);
     assert!(
-        full_out.contains("helper.pk:4:12  in pick:")
-            && full_out.contains("main.pk:4:10  in main:"),
+        full_out.contains("helper.den:4:12  in pick:")
+            && full_out.contains("main.den:4:10  in main:"),
         "expected per-file headlines in multi-file report:\n{full_out}"
     );
 
-    // Verify `puff.pk:433:13` omits interval-implied Floyd-Warshall diffs (`ndist <= r.hold + 30`).
+    // Verify `puff.den:433:13` omits interval-implied Floyd-Warshall diffs (`ndist <= r.hold + 30`).
     let puff_path = format!(
         "{}:433:13",
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/ports/puff/puff.pk")
+            .join("../../tests/ports/puff/puff.den")
             .display()
     );
-    let puff_rep = crate::common::proto_cmd()
+    let puff_rep = crate::common::denim_cmd()
         .args(["report", &puff_path])
         .output()
-        .expect("proto report puff.pk:433:13");
+        .expect("denim report puff.den:433:13");
     assert!(
         puff_rep.status.success(),
         "{}",
@@ -1265,24 +1265,24 @@ fn main() {
         puff_out.contains("ndist in 1..=30")
             && !puff_out.contains("r.hold")
             && !puff_out.contains("r.input.len"),
-        "expected concise known facts without interval-implied noise on puff.pk:436:\n{puff_out}"
+        "expected concise known facts without interval-implied noise on puff.den:436:\n{puff_out}"
     );
 }
 
 #[test]
 fn reachable_rem_loop_reports_normal_reasons_never_unreachable_and_ports_hold() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src_path = manifest_dir.join("../../tests/run/244_rem_neg_loop_reachable.pk");
+    let src_path = manifest_dir.join("../../tests/run/244_rem_neg_loop_reachable.den");
     let src_str = src_path.to_str().unwrap();
 
     for args in [vec!["report", src_str], vec!["report", "--short", src_str]] {
-        let out = crate::common::proto_cmd()
+        let out = crate::common::denim_cmd()
             .args(&args)
             .output()
-            .expect("proto report 244");
+            .expect("denim report 244");
         assert!(
             out.status.success(),
-            "proto {:?} must pass under PROTO_STRICT_CERTIFY=1:\n{}",
+            "denim {:?} must pass under DENIM_STRICT_CERTIFY=1:\n{}",
             args,
             String::from_utf8_lossy(&out.stderr)
         );
@@ -1298,11 +1298,11 @@ fn reachable_rem_loop_reports_normal_reasons_never_unreachable_and_ports_hold() 
         );
     }
 
-    let jsmn_path = manifest_dir.join("../../tests/ports/jsmn/jsmn.pk");
-    let jsmn = crate::common::proto_cmd()
+    let jsmn_path = manifest_dir.join("../../tests/ports/jsmn/jsmn.den");
+    let jsmn = crate::common::denim_cmd()
         .args(["report", "--short", jsmn_path.to_str().unwrap()])
         .output()
-        .expect("proto report --short jsmn");
+        .expect("denim report --short jsmn");
     assert!(
         jsmn.status.success(),
         "jsmn report failed:\n{}",
@@ -1314,11 +1314,11 @@ fn reachable_rem_loop_reports_normal_reasons_never_unreachable_and_ports_hold() 
         "jsmn proved count must stay 197/197:\n{jsmn_out}"
     );
 
-    let puff_path = manifest_dir.join("../../tests/ports/puff/puff.pk");
-    let puff = crate::common::proto_cmd()
+    let puff_path = manifest_dir.join("../../tests/ports/puff/puff.den");
+    let puff = crate::common::denim_cmd()
         .args(["report", "--short", puff_path.to_str().unwrap()])
         .output()
-        .expect("proto report --short puff");
+        .expect("denim report --short puff");
     assert!(
         puff.status.success(),
         "puff report failed:\n{}",
@@ -1342,21 +1342,21 @@ fn multifile_known_fact_uses_file_local_line() {
     )
     .expect("write package.toml");
     fs::write(
-        pkg.join("src/a.pk"),
+        pkg.join("src/a.den"),
         "// line 1\n// line 2\n// line 3\n// line 4\n// line 5\nfn pad() -> int {\n    return 1\n}\n",
     )
-    .expect("write a.pk");
+    .expect("write a.den");
     fs::write(
-        pkg.join("src/b.pk"),
+        pkg.join("src/b.den"),
         "use std.os\nfn check_it(x: int) {\n    y := x\n    assert(y > 10)\n}\nfn main() {\n    check_it(os.args().len + pad())\n}\n",
     )
-    .expect("write b.pk");
+    .expect("write b.den");
 
-    let json = crate::common::proto_cmd()
+    let json = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["check", "--json", "mf/src/b.pk"])
+        .args(["check", "--json", "mf/src/b.den"])
         .output()
-        .expect("proto check --json mf/src/b.pk");
+        .expect("denim check --json mf/src/b.den");
     assert!(
         json.status.success(),
         "check --json failed:\n{}",
@@ -1368,11 +1368,11 @@ fn multifile_known_fact_uses_file_local_line() {
         "expected file-local line 7 for known fact in check --json:\n{json_out}"
     );
 
-    let rep = crate::common::proto_cmd()
+    let rep = crate::common::denim_cmd()
         .current_dir(&dir)
         .args(["report", "mf"])
         .output()
-        .expect("proto report mf");
+        .expect("denim report mf");
     assert!(
         rep.status.success(),
         "report failed:\n{}",
@@ -1381,7 +1381,7 @@ fn multifile_known_fact_uses_file_local_line() {
     let rep_out = String::from_utf8_lossy(&rep.stdout);
     assert!(
         rep_out.contains("pad() == 1 (line 7)") && !rep_out.contains("line 15"),
-        "expected file-local line 7 for known fact in proto report:\n{rep_out}"
+        "expected file-local line 7 for known fact in denim report:\n{rep_out}"
     );
 }
 
@@ -1400,13 +1400,13 @@ fn main() {
     _ := peek_next(a, 0)
 }
 ";
-    let file = dir.join("taut.pk");
-    fs::write(&file, src).expect("write taut.pk");
-    let rep = crate::common::proto_cmd()
+    let file = dir.join("taut.den");
+    fs::write(&file, src).expect("write taut.den");
+    let rep = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "taut.pk"])
+        .args(["report", "taut.den"])
         .output()
-        .expect("proto report taut.pk");
+        .expect("denim report taut.den");
     assert!(
         rep.status.success(),
         "report failed:\n{}",
@@ -1450,13 +1450,13 @@ fn main() {
     print(\"{r.lo}\")
 }
 ";
-    let file = dir.join("known_call.pk");
-    fs::write(&file, src).expect("write known_call.pk");
-    let rep = crate::common::proto_cmd()
+    let file = dir.join("known_call.den");
+    fs::write(&file, src).expect("write known_call.den");
+    let rep = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "known_call.pk"])
+        .args(["report", "known_call.den"])
         .output()
-        .expect("proto report known_call.pk");
+        .expect("denim report known_call.den");
     assert!(
         rep.status.success(),
         "report failed:\n{}",
@@ -1502,13 +1502,13 @@ fn main() {
     print(\"{n}\")
 }
 ";
-    let file = dir.join("fixed_arr_len.pk");
-    fs::write(&file, src).expect("write fixed_arr_len.pk");
-    let rep = crate::common::proto_cmd()
+    let file = dir.join("fixed_arr_len.den");
+    fs::write(&file, src).expect("write fixed_arr_len.den");
+    let rep = crate::common::denim_cmd()
         .current_dir(&dir)
-        .args(["report", "fixed_arr_len.pk"])
+        .args(["report", "fixed_arr_len.den"])
         .output()
-        .expect("proto report fixed_arr_len.pk");
+        .expect("denim report fixed_arr_len.den");
     assert!(
         rep.status.success(),
         "report failed:\n{}",

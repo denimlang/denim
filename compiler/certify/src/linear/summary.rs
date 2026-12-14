@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use proto_mir::{
+use denim_mir::{
     MirFn, MirModule, MirStmt, MirType, Operand, Place, PlaceBase, Projection, Rvalue,
 };
 
@@ -463,13 +463,13 @@ pub fn resolve_operand_leaf(
         match op {
             Operand::ConstString(s) => return i128::try_from(s.len()).ok().map(Affine::constant),
             Operand::ConstRef(cid) => match &mir.consts.get(cid.0)?.init {
-                proto_mir::MirConstInit::String(s) => {
+                denim_mir::MirConstInit::String(s) => {
                     return i128::try_from(s.len()).ok().map(Affine::constant);
                 }
-                proto_mir::MirConstInit::Array { elems, .. } => {
+                denim_mir::MirConstInit::Array { elems, .. } => {
                     return i128::try_from(elems.len()).ok().map(Affine::constant);
                 }
-                proto_mir::MirConstInit::ArrayZero { len, .. } => {
+                denim_mir::MirConstInit::ArrayZero { len, .. } => {
                     return i128::try_from(*len).ok().map(Affine::constant);
                 }
                 _ => {}
@@ -500,8 +500,8 @@ fn resolve_operand_leaf_snapshot(
             Operand::ConstInt(v, _) => Some(Affine::constant(*v)),
             Operand::ConstBool(b) => Some(Affine::constant(i128::from(*b))),
             Operand::ConstRef(cid) => match &mir.consts.get(cid.0)?.init {
-                proto_mir::MirConstInit::Int(v, _) => Some(Affine::constant(*v)),
-                proto_mir::MirConstInit::Bool(b) => Some(Affine::constant(i128::from(*b))),
+                denim_mir::MirConstInit::Int(v, _) => Some(Affine::constant(*v)),
+                denim_mir::MirConstInit::Bool(b) => Some(Affine::constant(i128::from(*b))),
                 _ => None,
             },
             Operand::Copy(p) | Operand::Move(p) => {
@@ -525,13 +525,13 @@ fn resolve_operand_leaf_snapshot(
         match op {
             Operand::ConstString(s) => return i128::try_from(s.len()).ok().map(Affine::constant),
             Operand::ConstRef(cid) => match &mir.consts.get(cid.0)?.init {
-                proto_mir::MirConstInit::String(s) => {
+                denim_mir::MirConstInit::String(s) => {
                     return i128::try_from(s.len()).ok().map(Affine::constant);
                 }
-                proto_mir::MirConstInit::Array { elems, .. } => {
+                denim_mir::MirConstInit::Array { elems, .. } => {
                     return i128::try_from(elems.len()).ok().map(Affine::constant);
                 }
-                proto_mir::MirConstInit::ArrayZero { len, .. } => {
+                denim_mir::MirConstInit::ArrayZero { len, .. } => {
                     return i128::try_from(*len).ok().map(Affine::constant);
                 }
                 _ => {}

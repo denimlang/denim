@@ -1,15 +1,15 @@
-//! Compiler-backed code completion for `proto check --json --complete <line>:<col>`.
+//! Compiler-backed code completion for `denim check --json --complete <line>:<col>`.
 //!
-//! Uses `proto-syntax`, `proto-sema`, and embedded `StdPkg::ALL` directly so the
-//! editor never maintains a second Proto parser or duplicate standard library table.
+//! Uses `denim-syntax`, `denim-sema`, and embedded `StdPkg::ALL` directly so the
+//! editor never maintains a second Denim parser or duplicate standard library table.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use proto_sema::hir::{HirFn, HirModule};
-use proto_sema::{ParamMode, StdPkg, Type, TypeOwner, Visibility};
-use proto_syntax::ast::{Item, SourceFile, TypeExpr};
+use denim_sema::hir::{HirFn, HirModule};
+use denim_sema::{ParamMode, StdPkg, Type, TypeOwner, Visibility};
+use denim_syntax::ast::{Item, SourceFile, TypeExpr};
 
 use crate::hover::{doc_comment_above, doc_comment_at_span};
 use crate::json_out::push_json_str;
@@ -178,7 +178,7 @@ fn cursor_byte_offset(source: &str, line_1: usize, col_1: usize) -> usize {
 }
 
 /// Blanks the incomplete cursor line with spaces (preserving line numbers and offsets
-/// of every other line) so `proto-syntax` and `proto-sema` parse and type-check cleanly.
+/// of every other line) so `denim-syntax` and `denim-sema` parse and type-check cleanly.
 fn sanitize_for_completion(source: &str, line_1: usize) -> String {
     if line_1 == 0 {
         return source.to_string();
@@ -333,7 +333,7 @@ fn find_manifest_dep_names(path: &Path) -> Vec<String> {
     while let Some(dir) = cur {
         let toml_path = dir.join("package.toml");
         if toml_path.is_file() {
-            if let Ok(m) = proto_pkg::read_manifest(&toml_path) {
+            if let Ok(m) = denim_pkg::read_manifest(&toml_path) {
                 return m.deps.keys().cloned().collect();
             }
             break;
@@ -356,11 +356,11 @@ fn compute_completions(
     let oom_error = target
         .manifest
         .as_ref()
-        .is_some_and(|m| m.checks.oom == proto_pkg::OomMode::Error);
-    let checked = proto_sema::check_workspace_with_options(
+        .is_some_and(|m| m.checks.oom == denim_pkg::OomMode::Error);
+    let checked = denim_sema::check_workspace_with_options(
         source,
         &target.packages,
-        proto_sema::WorkspaceOptions {
+        denim_sema::WorkspaceOptions {
             oom_error,
             is_test_build: false,
             std_offsets: target.std_offsets.clone(),
@@ -380,7 +380,7 @@ fn compute_completions(
         .iter()
         .find(|p| p.is_root)
         .and_then(|p| p.name.as_deref())
-        .map(proto_sema::sanitize_pkg_c_prefix);
+        .map(denim_sema::sanitize_pkg_c_prefix);
     let root_pkg_ref = root_pkg.as_deref();
     let enclosing_fn = find_enclosing_fn(hir, root_pkg_ref, target_offset);
 
@@ -524,7 +524,7 @@ fn complete_dot(
 
 fn complete_std_pkg_members(pkg: StdPkg, prefix: &str) -> Vec<CompletionItem> {
     let src = pkg.source();
-    let parsed = proto_syntax::parse(src);
+    let parsed = denim_syntax::parse(src);
     let origin = format!("std.{}", pkg.name());
     let mut items = collect_pub_ast_members(&parsed.file, &origin, prefix, &|off| {
         doc_comment_above(src, off)
@@ -689,7 +689,7 @@ fn complete_type_static(
             return complete_std_type_static(pkg, type_name, prefix);
         }
         let dep_name = resolve_dep_pkg_name(target, mod_name);
-        let c_pref = proto_sema::sanitize_pkg_c_prefix(dep_name);
+        let c_pref = denim_sema::sanitize_pkg_c_prefix(dep_name);
         return complete_hir_type_static(
             target,
             hir,
@@ -709,7 +709,7 @@ fn complete_std_type_static(
     prefix: &str,
 ) -> Option<Vec<CompletionItem>> {
     let src = pkg.source();
-    let parsed = proto_syntax::parse(src);
+    let parsed = denim_syntax::parse(src);
     let origin = format!("std.{}", pkg.name());
     let mut found = false;
     let mut items = Vec::new();
@@ -882,7 +882,7 @@ fn resolve_expr_type(
         if let Some(imp) = imports.get(lhs) {
             let pkg_c = match imp {
                 ImportedPkg::Std(p) => p.c_prefix().to_string(),
-                ImportedPkg::Dep(d) => proto_sema::sanitize_pkg_c_prefix(d),
+                ImportedPkg::Dep(d) => denim_sema::sanitize_pkg_c_prefix(d),
             };
             if let Some(f) = hir.functions.iter().find(|f| {
                 f.owner.is_none()
@@ -914,7 +914,7 @@ fn resolve_expr_type(
                 TypeOwner::Distinct(id) => Some(Type::Distinct(id)),
                 TypeOwner::BuiltinString => Some(Type::String),
                 TypeOwner::BuiltinBytes => {
-                    Some(Type::View(Box::new(Type::Int(proto_sema::IntKind::U8))))
+                    Some(Type::View(Box::new(Type::Int(denim_sema::IntKind::U8))))
                 }
                 TypeOwner::BuiltinInt(k) => Some(Type::Int(k)),
             };
@@ -1043,7 +1043,7 @@ fn resolve_index_or_slice_type(base_ty: &Type, is_slice: bool) -> Option<Type> {
             if is_slice {
                 Some(Type::String)
             } else {
-                Some(Type::Int(proto_sema::IntKind::U8))
+                Some(Type::Int(denim_sema::IntKind::U8))
             }
         }
         Type::Ref(inner) => resolve_index_or_slice_type(inner, is_slice),
@@ -1078,10 +1078,10 @@ fn find_method_return_type(hir: &HirModule, ty: &Type, method_name: &str) -> Opt
         Type::List(elem) => match method_name {
             "pop" => Some(Type::Option(elem.clone())),
             "clone" | "clone_in" => Some(ty.clone()),
-            "utf8" if *elem.peel_alias() == Type::Int(proto_sema::IntKind::U8) => {
+            "utf8" if *elem.peel_alias() == Type::Int(denim_sema::IntKind::U8) => {
                 find_owner_method_return(hir, TypeOwner::BuiltinBytes, "utf8")
             }
-            "raw_str" if *elem.peel_alias() == Type::Int(proto_sema::IntKind::U8) => {
+            "raw_str" if *elem.peel_alias() == Type::Int(denim_sema::IntKind::U8) => {
                 Some(Type::String)
             }
             _ => None,
@@ -1092,10 +1092,10 @@ fn find_method_return_type(hir: &HirModule, ty: &Type, method_name: &str) -> Opt
             } else {
                 ty.clone()
             }),
-            "utf8" if *elem.peel_alias() == Type::Int(proto_sema::IntKind::U8) => {
+            "utf8" if *elem.peel_alias() == Type::Int(denim_sema::IntKind::U8) => {
                 find_owner_method_return(hir, TypeOwner::BuiltinBytes, "utf8")
             }
-            "raw_str" if *elem.peel_alias() == Type::Int(proto_sema::IntKind::U8) => {
+            "raw_str" if *elem.peel_alias() == Type::Int(denim_sema::IntKind::U8) => {
                 Some(Type::String)
             }
             _ => None,
@@ -1114,7 +1114,7 @@ fn find_method_return_type(hir: &HirModule, ty: &Type, method_name: &str) -> Opt
             }
             "is_nan" | "is_finite" => Some(Type::Bool),
             "to_bits" => Some(Type::Int(k.bits_int_kind())),
-            "checked_int" => Some(Type::Option(Box::new(Type::Int(proto_sema::IntKind::Int)))),
+            "checked_int" => Some(Type::Option(Box::new(Type::Int(denim_sema::IntKind::Int)))),
             _ => None,
         },
         Type::Result { .. } if matches!(method_name, "is_ok" | "is_err") => Some(Type::Bool),
@@ -1246,7 +1246,7 @@ fn collect_value_members_inner(
 
 fn add_struct_members(
     ctx: &DotCtx<'_>,
-    sid: proto_sema::StructId,
+    sid: denim_sema::StructId,
     ty_str: &str,
     prefix: &str,
     items: &mut Vec<CompletionItem>,
@@ -1322,7 +1322,7 @@ fn add_owner_instance_methods(
         TypeOwner::Struct(sid) => hir.structs.get(sid.0).and_then(|s| {
             s.template.as_ref().map(|(tid, args)| {
                 let tps = &hir.structs[tid.0].type_params;
-                let subst: Vec<(proto_sema::TypeParamId, Type)> = tps
+                let subst: Vec<(denim_sema::TypeParamId, Type)> = tps
                     .iter()
                     .zip(args.iter())
                     .map(|(&tp, ty)| (tp, ty.clone()))
@@ -1333,7 +1333,7 @@ fn add_owner_instance_methods(
         TypeOwner::Enum(eid) => hir.enums.get(eid.0).and_then(|e| {
             e.template.as_ref().map(|(tid, args)| {
                 let tps = &hir.enums[tid.0].type_params;
-                let subst: Vec<(proto_sema::TypeParamId, Type)> = tps
+                let subst: Vec<(denim_sema::TypeParamId, Type)> = tps
                     .iter()
                     .zip(args.iter())
                     .map(|(&tp, ty)| (tp, ty.clone()))
@@ -1396,7 +1396,7 @@ fn add_string_members(prefix: &str, items: &mut Vec<CompletionItem>) {
         items,
     );
     let core_src = StdPkg::Core.source();
-    let parsed = proto_syntax::parse(core_src);
+    let parsed = denim_syntax::parse(core_src);
     for item in &parsed.file.items {
         if let Item::Impl(imp) = item
             && imp.target.name == "string"
@@ -1481,7 +1481,7 @@ fn add_seq_members(
             add_clone_members(&arr_ty, prefix, items);
         }
     }
-    if *elem.peel_alias() == Type::Int(proto_sema::IntKind::U8) {
+    if *elem.peel_alias() == Type::Int(denim_sema::IntKind::U8) {
         add_static_list(
             &[
                 (
@@ -1567,10 +1567,10 @@ fn add_list_members(elem_s: &str, prefix: &str, items: &mut Vec<CompletionItem>)
     add_clone_members(&list_ty, prefix, items);
 }
 
-fn add_int_members(kind: proto_sema::IntKind, prefix: &str, items: &mut Vec<CompletionItem>) {
+fn add_int_members(kind: denim_sema::IntKind, prefix: &str, items: &mut Vec<CompletionItem>) {
     let type_name = kind.name();
     let core_src = StdPkg::Core.source();
-    let parsed = proto_syntax::parse(core_src);
+    let parsed = denim_syntax::parse(core_src);
     for item in &parsed.file.items {
         if let Item::Impl(imp) = item
             && imp.target.name == type_name
@@ -1590,7 +1590,7 @@ fn add_int_members(kind: proto_sema::IntKind, prefix: &str, items: &mut Vec<Comp
     }
 }
 
-fn add_float_members(kind: proto_sema::FloatKind, prefix: &str, items: &mut Vec<CompletionItem>) {
+fn add_float_members(kind: denim_sema::FloatKind, prefix: &str, items: &mut Vec<CompletionItem>) {
     let f = kind.name();
     let bits = kind.bits_int_kind().name();
     let entries = [
@@ -2044,7 +2044,7 @@ fn hir_pkg_display_name(target: &LoadedTarget, hir_pkg: Option<&str>) -> Option<
     }
     for pkg in &target.packages {
         if let Some(name) = pkg.name.as_deref()
-            && proto_sema::sanitize_pkg_c_prefix(name) == raw
+            && denim_sema::sanitize_pkg_c_prefix(name) == raw
         {
             return Some(name.to_string());
         }
@@ -2055,7 +2055,7 @@ fn hir_pkg_display_name(target: &LoadedTarget, hir_pkg: Option<&str>) -> Option<
 fn subst_type_for_display(
     ty: &Type,
     hir: &HirModule,
-    subst: &[(proto_sema::TypeParamId, Type)],
+    subst: &[(denim_sema::TypeParamId, Type)],
 ) -> Type {
     match ty {
         Type::TypeParam { id, .. } => subst
@@ -2085,7 +2085,7 @@ fn subst_type_for_display(
             is_mut: *is_mut,
             params: params
                 .iter()
-                .map(|p| proto_sema::FnParamType {
+                .map(|p| denim_sema::FnParamType {
                     mode: p.mode,
                     ty: subst_type_for_display(&p.ty, hir, subst),
                 })
@@ -2136,7 +2136,7 @@ fn format_hir_fn_sig_subst(
     f: &HirFn,
     hir: &HirModule,
     names: &TypeNames,
-    subst: &[(proto_sema::TypeParamId, Type)],
+    subst: &[(denim_sema::TypeParamId, Type)],
 ) -> String {
     let mut parts = Vec::new();
     if let Some(recv) = f.receiver {
@@ -2148,9 +2148,9 @@ fn format_hir_fn_sig_subst(
     }
     for p in &f.params {
         let mode = match p.mode {
-            proto_sema::ParamMode::Read => "",
-            proto_sema::ParamMode::Mut => "mut ",
-            proto_sema::ParamMode::Own => "own ",
+            denim_sema::ParamMode::Read => "",
+            denim_sema::ParamMode::Mut => "mut ",
+            denim_sema::ParamMode::Own => "own ",
         };
         let ty = subst_type_for_display(&p.ty, hir, subst);
         parts.push(format!(
@@ -2183,9 +2183,9 @@ fn format_hir_fn_sig(f: &HirFn, names: &TypeNames) -> String {
     }
     for p in &f.params {
         let mode = match p.mode {
-            proto_sema::ParamMode::Read => "",
-            proto_sema::ParamMode::Mut => "mut ",
-            proto_sema::ParamMode::Own => "own ",
+            denim_sema::ParamMode::Read => "",
+            denim_sema::ParamMode::Mut => "mut ",
+            denim_sema::ParamMode::Own => "own ",
         };
         parts.push(format!(
             "{mode}{}: {}",
@@ -2208,16 +2208,16 @@ fn format_hir_fn_sig(f: &HirFn, names: &TypeNames) -> String {
 
 fn format_ast_fn_sig(
     name: &str,
-    params: &[proto_syntax::ast::Param],
+    params: &[denim_syntax::ast::Param],
     ret: Option<&TypeExpr>,
 ) -> String {
     let ps: Vec<String> = params
         .iter()
         .map(|p| {
             let mode = match p.mode {
-                proto_sema::ParamMode::Read => "",
-                proto_sema::ParamMode::Mut => "mut ",
-                proto_sema::ParamMode::Own => "own ",
+                denim_sema::ParamMode::Read => "",
+                denim_sema::ParamMode::Mut => "mut ",
+                denim_sema::ParamMode::Own => "own ",
             };
             format!("{mode}{}: {}", p.name.name, format_type_expr(&p.ty))
         })
@@ -2229,7 +2229,7 @@ fn format_ast_fn_sig(
 }
 
 fn format_type_expr(ty: &TypeExpr) -> String {
-    use proto_syntax::ast::TypeKind;
+    use denim_syntax::ast::TypeKind;
     match &ty.kind {
         TypeKind::Named(id) => id.name.clone(),
         TypeKind::Qualified(q) => format!("{}.{}", q.pkg.name, q.name.name),

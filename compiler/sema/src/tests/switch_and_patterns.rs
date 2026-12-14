@@ -152,7 +152,7 @@ fn main() {
     assert_eq!(
         hint_local,
         "\
-test.pk:2:5: hint: unused local variable `x`
+test.den:2:5: hint: unused local variable `x`
     2 │ x := 42
       │ ─
   fix │ _ := 42
@@ -170,7 +170,7 @@ fn main() {
     assert_eq!(
         hint_write_only,
         "\
-test.pk:2:9: hint: unused local variable `x`
+test.den:2:9: hint: unused local variable `x`
     2 │ mut x := 1
       │     ─
 
@@ -189,7 +189,7 @@ fn main() {
     assert_eq!(
         hint_for_bind,
         "\
-test.pk:2:9: hint: unused local variable `i`
+test.den:2:9: hint: unused local variable `i`
     2 │ for i in 0..5 {
       │     ─
   fix │ for _ in 0..5 {
@@ -209,7 +209,7 @@ fn f(x: Option[int]) -> int {
     assert_eq!(
         hint_switch_bind,
         "\
-test.pk:3:15: hint: unused local variable `h`
+test.den:3:15: hint: unused local variable `h`
     3 │ case Some(h): 1
       │           ─
   fix │ case Some(_): 1
@@ -229,7 +229,7 @@ fn f(r: Result[int, string]) -> int {
     assert_eq!(
         hint_or_bind,
         "\
-test.pk:2:15: hint: unused local variable `e`
+test.den:2:15: hint: unused local variable `e`
     2 │ v := r or e {
       │           ─
   fix │ v := r or _ {

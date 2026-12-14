@@ -4,12 +4,12 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use proto_pkg::{
+use denim_pkg::{
     AllowCap, Manifest, ManifestError, find_quoted_str, format_dep_line, hash_package_content,
 };
-use proto_sema::{AllowedCaps, IntWidth, PackageInput, StdPkg};
-use proto_syntax::ast::SourceFile;
-use proto_syntax::{SourceMap, Span, SyntaxError};
+use denim_sema::{AllowedCaps, IntWidth, PackageInput, StdPkg};
+use denim_syntax::ast::SourceFile;
+use denim_syntax::{SourceMap, Span, SyntaxError};
 
 /// Metadata collected per package for generating `package.lock`.
 #[derive(Debug, Clone)]
@@ -42,7 +42,7 @@ pub(crate) enum LoadError {
     Structured(Box<StructuredLoadError>),
     /// No `package.toml` found when searching upward from cwd.
     NoPackage { cmd: String },
-    /// Plain CLI / I/O error (printed with `proto <cmd>:` prefix).
+    /// Plain CLI / I/O error (printed with `denim <cmd>:` prefix).
     Message { file: Option<String>, msg: String },
     /// Command-prefixed error with a `fix │` line (rendered in the usual layout).
     FixMessage {
@@ -108,7 +108,7 @@ impl LoadError {
 
 fn format_fix_message(cmd: &str, headline: &str, fix: &str, color: bool) -> String {
     if color {
-        use proto_syntax::ansi;
+        use denim_syntax::ansi;
         format!(
             "\n{cmd}: {}{headline}{}\n  {}fix{} {}│{} {}{fix}{}\n\n",
             ansi::BOLD,
@@ -251,7 +251,7 @@ fn abs_lexical(path: &Path) -> PathBuf {
     }
 }
 
-/// Finds the owning package for a `.pk` file: the nearest ancestor holding
+/// Finds the owning package for a `.den` file: the nearest ancestor holding
 /// `package.toml`, iff `path` sits under that ancestor's `src/` folder.
 /// Returns `(package_root, slash_relative_path_from_root)`.
 fn find_owning_package(path: &Path) -> Option<(PathBuf, String)> {
@@ -271,7 +271,7 @@ fn find_owning_package(path: &Path) -> Option<(PathBuf, String)> {
 }
 
 /// Finds the package root holding the current working directory (nearest ancestor with
-/// `package.toml`). If none exists, returns one diagnostic offering `proto new <name>` or a file path.
+/// `package.toml`). If none exists, returns one diagnostic offering `denim new <name>` or a file path.
 pub(crate) fn find_current_package_root(cmd: &str) -> Result<PathBuf, LoadError> {
     let cwd = std::env::current_dir()
         .map_err(|e| LoadError::msg(format!("cannot read current directory: {e}")))?;
@@ -290,9 +290,9 @@ pub(crate) const NO_PACKAGE_HEADLINE: &str = "no `package.toml` found in this fo
 
 fn format_no_package_toml(cmd: &str, color: bool) -> String {
     if color {
-        use proto_syntax::ansi;
+        use denim_syntax::ansi;
         format!(
-            "\nproto {cmd}: {}{NO_PACKAGE_HEADLINE}{}\n  {}fix{} {}│{} {}proto new <name>{}\n   {}or{} {}│{} {}proto {cmd} <file.pk>{}\n\n",
+            "\nproto {cmd}: {}{NO_PACKAGE_HEADLINE}{}\n  {}fix{} {}│{} {}denim new <name>{}\n   {}or{} {}│{} {}denim {cmd} <file.den>{}\n\n",
             ansi::BOLD,
             ansi::RESET,
             ansi::GREEN,
@@ -310,7 +310,7 @@ fn format_no_package_toml(cmd: &str, color: bool) -> String {
         )
     } else {
         format!(
-            "\nproto {cmd}: {NO_PACKAGE_HEADLINE}\n  fix │ proto new <name>\n   or │ proto {cmd} <file.pk>\n\n"
+            "\nproto {cmd}: {NO_PACKAGE_HEADLINE}\n  fix │ denim new <name>\n   or │ denim {cmd} <file.den>\n\n"
         )
     }
 }
@@ -328,8 +328,8 @@ fn find_enclosing_package_dir(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Validates a package's fixed folders and returns all `src/**/*.pk` paths in deterministic
-/// `/`-separated relative order (used by `proto fmt` and `proto fix`).
+/// Validates a package's fixed folders and returns all `src/**/*.den` paths in deterministic
+/// `/`-separated relative order (used by `denim fmt` and `denim fix`).
 pub(crate) fn collect_pkg_src_pk_paths(dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
     let resolved = find_enclosing_package_dir(dir).unwrap_or_else(|| dir.to_path_buf());
     let dir = resolved.as_path();
@@ -339,7 +339,7 @@ pub(crate) fn collect_pkg_src_pk_paths(dir: &Path) -> Result<Vec<PathBuf>, LoadE
         return Err(LoadError::msg_in_file(
             manifest_label,
             format!(
-                "no `package.toml` found in `{dir_label}` (run `proto new <dir>` to create a package, or pass a single `.pk` file)"
+                "no `package.toml` found in `{dir_label}` (run `denim new <dir>` to create a package, or pass a single `.den` file)"
             ),
         ));
     }
@@ -362,19 +362,19 @@ pub(crate) fn collect_pkg_src_pk_paths(dir: &Path) -> Result<Vec<PathBuf>, LoadE
         let src_label = normalize_display_path(&src_dir);
         return Err(LoadError::msg_in_file(
             src_label.clone(),
-            format!("no `.pk` files found in `{src_label}`"),
+            format!("no `.den` files found in `{src_label}`"),
         ));
     }
     Ok(pk_entries.into_iter().filter_map(|(_, p)| p).collect())
 }
 
-/// Loads `path` as either a single `.pk` file or a fixed-folder package (plus its `[deps]`).
-/// A `.pk` file belongs to the nearest ancestor holding `package.toml` when it sits under `src/`.
+/// Loads `path` as either a single `.den` file or a fixed-folder package (plus its `[deps]`).
+/// A `.den` file belongs to the nearest ancestor holding `package.toml` when it sits under `src/`.
 pub(crate) fn load_target(path: &Path, short_mode: bool) -> Result<LoadedTarget, LoadError> {
     load_target_inner(path, false, short_mode)
 }
 
-/// Loads `path` for `proto test` or `proto update`, also including `[test-deps]` declared in the
+/// Loads `path` for `denim test` or `denim update`, also including `[test-deps]` declared in the
 /// root `package.toml`.
 pub(crate) fn load_target_for_tests(
     path: &Path,
@@ -452,7 +452,7 @@ fn load_single_file_from_source(path: &Path, file_label: String, source: String)
         .file_name()
         .and_then(|s| s.to_str())
         .map_or_else(|| file_label.clone(), ToString::to_string);
-    let parsed = proto_syntax::parse_with_offset(&source, 0);
+    let parsed = denim_syntax::parse_with_offset(&source, 0);
     let cache_fingerprint = source.clone();
     let mut source_map = SourceMap::single(file_label.clone(), source);
     let std_offsets = append_std_files(&mut source_map);
@@ -528,7 +528,7 @@ struct ReadManifest {
 }
 
 struct StdinOverride {
-    /// `/`-separated path relative to package root (e.g. `src/sub/foo.pk`).
+    /// `/`-separated path relative to package root (e.g. `src/sub/foo.den`).
     rel_path: String,
     label: String,
     content: String,
@@ -898,7 +898,7 @@ impl WorkspaceLoader {
                 return Err(LoadError::msg_in_file(
                     manifest_label,
                     format!(
-                        "no `package.toml` found in `{dir_label}` (run `proto new <dir>` to create a package, or pass a single `.pk` file)"
+                        "no `package.toml` found in `{dir_label}` (run `denim new <dir>` to create a package, or pass a single `.den` file)"
                     ),
                 ));
             }
@@ -913,7 +913,7 @@ impl WorkspaceLoader {
                 format!("cannot read `{manifest_label}`: {e}"),
             )
         })?;
-        let m = proto_pkg::parse_manifest(&manifest_label, &raw).map_err(|e| {
+        let m = denim_pkg::parse_manifest(&manifest_label, &raw).map_err(|e| {
             LoadError::structured(
                 manifest_label.clone(),
                 raw.clone(),
@@ -955,7 +955,7 @@ fn load_workspace_from_dir(
     let mut ast_files: Vec<SourceFile> = Vec::with_capacity(user_file_count);
     let mut parse_errors = Vec::new();
     for entry in source_map.entries() {
-        let parsed = proto_syntax::parse_with_offset(source_map.slice_entry(entry), entry.start);
+        let parsed = denim_syntax::parse_with_offset(source_map.slice_entry(entry), entry.start);
         ast_files.push(parsed.file);
         parse_errors.extend(parsed.errors);
     }
@@ -1089,7 +1089,7 @@ fn misplaced_manifest_error(file_path: &Path, folder: &str) -> LoadError {
     }
 }
 
-pub(crate) const EMIT_C_MARKER: &str = "/* Generated by proto --emit-c */\n";
+pub(crate) const EMIT_C_MARKER: &str = "/* Generated by denim --emit-c */\n";
 
 fn is_generated_emit_c_file(path: &Path) -> bool {
     let Ok(mut file) = fs::File::open(path) else {
@@ -1109,7 +1109,7 @@ fn validate_root_files(root: &Path) -> Result<(), LoadError> {
             continue;
         }
         match path.extension().and_then(|e| e.to_str()) {
-            Some("pk") => return Err(misplaced_error(root, &path, "src")),
+            Some("den") => return Err(misplaced_error(root, &path, "src")),
             Some("facts") => return Err(misplaced_error(root, &path, "facts")),
             Some("c") if is_generated_emit_c_file(&path) => {}
             Some("c" | "h") => return Err(misplaced_error(root, &path, "c")),
@@ -1136,7 +1136,7 @@ fn walk_src_dir(
             return Err(misplaced_manifest_error(&path, "src"));
         }
         match path.extension().and_then(|e| e.to_str()) {
-            Some("pk") => {
+            Some("den") => {
                 let rel = path.strip_prefix(root).unwrap_or(&path);
                 out_entries.push((path_to_slash_string(rel), Some(path)));
             }
@@ -1167,7 +1167,7 @@ fn validate_facts_dir(root: &Path, facts_dir: &Path) -> Result<(), LoadError> {
             return Err(misplaced_manifest_error(&path, "facts"));
         }
         match path.extension().and_then(|e| e.to_str()) {
-            Some("pk") => return Err(misplaced_error(root, &path, "src")),
+            Some("den") => return Err(misplaced_error(root, &path, "src")),
             Some("c" | "h") => return Err(misplaced_error(root, &path, "c")),
             _ => {}
         }
@@ -1188,7 +1188,7 @@ fn validate_c_dir(root: &Path, cur: &Path) -> Result<(), LoadError> {
             return Err(misplaced_manifest_error(&path, "c"));
         }
         match path.extension().and_then(|e| e.to_str()) {
-            Some("pk") => return Err(misplaced_error(root, &path, "src")),
+            Some("den") => return Err(misplaced_error(root, &path, "src")),
             Some("facts") => return Err(misplaced_error(root, &path, "facts")),
             _ => {}
         }
@@ -1196,7 +1196,7 @@ fn validate_c_dir(root: &Path, cur: &Path) -> Result<(), LoadError> {
     Ok(())
 }
 
-/// Validates fixed package folders (`src/`, `facts/`, `c/`) and collects `src/**/*.pk` in
+/// Validates fixed package folders (`src/`, `facts/`, `c/`) and collects `src/**/*.den` in
 /// deterministic `/`-separated relative path order.
 fn collect_package_files(
     dir: &Path,
@@ -1230,7 +1230,7 @@ fn collect_package_files(
         let src_label = normalize_display_path(&src_dir);
         return Err(LoadError::msg_in_file(
             src_label.clone(),
-            format!("no `.pk` files found in `{src_label}`"),
+            format!("no `.den` files found in `{src_label}`"),
         ));
     }
 
@@ -1289,9 +1289,9 @@ fn render_manifest_diag(
 ) -> String {
     let color = crate::help::stderr_color();
     let rendered = if short_mode {
-        proto_syntax::render_error_short_colored(file_label, source, diag, color)
+        denim_syntax::render_error_short_colored(file_label, source, diag, color)
     } else {
-        proto_syntax::render_error_colored(file_label, source, diag, color)
+        denim_syntax::render_error_colored(file_label, source, diag, color)
     };
     let closing = crate::help::format_closing_line(file_label, 1, false);
     crate::help::wrap_message_output(&rendered, short_mode, Some(&closing))
@@ -1403,14 +1403,14 @@ fn validate_dep_paths(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proto_syntax::ansi;
+    use denim_syntax::ansi;
 
     #[test]
     fn no_package_toml_colors_fix_and_or_identically() {
         let out = format_no_package_toml("check", true);
         assert!(!out.contains("\x1b[31m") && !out.contains("\x1b[91m"));
         assert!(out.contains(&format!(
-            "  {}fix{} {}│{} {}proto new <name>{}",
+            "  {}fix{} {}│{} {}denim new <name>{}",
             ansi::GREEN,
             ansi::RESET,
             ansi::GREY,
@@ -1419,7 +1419,7 @@ mod tests {
             ansi::RESET
         )));
         assert!(out.contains(&format!(
-            "   {}or{} {}│{} {}proto check <file.pk>{}",
+            "   {}or{} {}│{} {}denim check <file.den>{}",
             ansi::GREEN,
             ansi::RESET,
             ansi::GREY,
@@ -1432,24 +1432,24 @@ mod tests {
     #[test]
     fn misplaced_fix_message_renders_plain_and_colored() {
         let plain = format_fix_message(
-            "proto build",
-            "`extra.pk` belongs in `src/`",
-            "move it to src/extra.pk",
+            "denim build",
+            "`extra.den` belongs in `src/`",
+            "move it to src/extra.den",
             false,
         );
         assert_eq!(
             plain,
-            "\nproto build: `extra.pk` belongs in `src/`\n  fix │ move it to src/extra.pk\n\n"
+            "\nproto build: `extra.den` belongs in `src/`\n  fix │ move it to src/extra.den\n\n"
         );
 
         let colored = format_fix_message(
-            "proto build",
-            "`extra.pk` belongs in `src/`",
-            "move it to src/extra.pk",
+            "denim build",
+            "`extra.den` belongs in `src/`",
+            "move it to src/extra.den",
             true,
         );
         assert!(colored.contains(&format!(
-            "  {}fix{} {}│{} {}move it to src/extra.pk{}",
+            "  {}fix{} {}│{} {}move it to src/extra.den{}",
             ansi::GREEN,
             ansi::RESET,
             ansi::GREY,

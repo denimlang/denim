@@ -1,7 +1,7 @@
 //! Option/Result value lifting and `if`/`switch` arm type joining.
 
-use proto_syntax::Span;
-use proto_syntax::ast::{Expr, ExprKind};
+use denim_syntax::Span;
+use denim_syntax::ast::{Expr, ExprKind};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind};
@@ -103,8 +103,8 @@ pub(super) fn expr_has_top_level_wrapper(expr: &Expr, name: &str) -> bool {
                 || expr_has_top_level_wrapper(&ie.else_expr, name)
         }
         ExprKind::Switch(ref sw) => sw.cases.iter().any(|c| match &c.body {
-            proto_syntax::ast::SwitchCaseBody::Expr(e) => expr_has_top_level_wrapper(e, name),
-            proto_syntax::ast::SwitchCaseBody::Stmts(_) => false,
+            denim_syntax::ast::SwitchCaseBody::Expr(e) => expr_has_top_level_wrapper(e, name),
+            denim_syntax::ast::SwitchCaseBody::Stmts(_) => false,
         }),
         _ => false,
     }
@@ -230,7 +230,7 @@ impl<'a> Checker<'a> {
 
     fn check_pending_err_arm(
         &mut self,
-        args: &[proto_syntax::ast::CallArg],
+        args: &[denim_syntax::ast::CallArg],
         span: Span,
         ctx: &mut FnContext,
     ) -> PendingArm {
@@ -258,7 +258,7 @@ impl<'a> Checker<'a> {
 
     fn check_pending_ok_arm(
         &mut self,
-        args: &[proto_syntax::ast::CallArg],
+        args: &[denim_syntax::ast::CallArg],
         span: Span,
         ctx: &mut FnContext,
     ) -> PendingArm {

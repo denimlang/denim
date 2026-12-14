@@ -1,7 +1,7 @@
 //! Statement type-checking and control-flow reachability analysis.
 
-use proto_syntax::Span;
-use proto_syntax::ast::{
+use denim_syntax::Span;
+use denim_syntax::ast::{
     AssignOp, Block, Expr, ExprKind, ForKind, ForStmt, Ident, IfBind, IfExpr, IfStmt, Stmt,
     StmtKind, WithContextStmt, WithStmt,
 };

@@ -1,7 +1,7 @@
 //! Lowering `switch` statements/expressions and nested pattern tests and bindings.
 
-use proto_sema::hir::{HirFn, HirPattern, HirSwitch, HirSwitchCase};
-use proto_sema::{BinaryOp, IntKind, LocalId};
+use denim_sema::hir::{HirFn, HirPattern, HirSwitch, HirSwitchCase};
+use denim_sema::{BinaryOp, IntKind, LocalId};
 
 use crate::ir::{
     AssertOrigin, BlockId, LoanKind, MirLocalId, MirStmt, MirType, Operand, PayloadKind, Place,
@@ -729,7 +729,7 @@ impl FnBuilder<'_, '_> {
         kind: PayloadKind,
         field_idx: usize,
         bound_place: Place,
-        span: proto_sema::Span,
+        span: denim_sema::Span,
         hir_fn: &HirFn,
     ) {
         let PayloadKind::Enum {

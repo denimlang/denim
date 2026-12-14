@@ -1,17 +1,17 @@
 //! End-to-end tests for f32/f64 literals, conversions, methods, printing, parse_f64, and cross-arch bit parity.
 
-use crate::common::{build_emit_and_run_san, proto_cmd, temp_dir};
+use crate::common::{build_emit_and_run_san, denim_cmd, temp_dir};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 fn assert_check_fails(dir: &Path, name: &str, src: &str, needle: &str, require_fix: bool) {
-    let path = dir.join(format!("{name}.pk"));
+    let path = dir.join(format!("{name}.den"));
     fs::write(&path, src).expect("write reject src");
-    let out = proto_cmd()
+    let out = denim_cmd()
         .args(["check", path.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success(),
@@ -264,8 +264,8 @@ fn main() {
 #[test]
 fn floats_ops_conversions_and_traps_under_san() {
     let dir = temp_dir("floats-ops");
-    let src = dir.join("ops.pk");
-    fs::write(&src, FLOAT_OPS_PROG).expect("write ops.pk");
+    let src = dir.join("ops.den");
+    fs::write(&src, FLOAT_OPS_PROG).expect("write ops.den");
     let (c_text, run, san_run) = build_emit_and_run_san(&src, &dir, "ops");
     assert!(
         run.status.success(),
@@ -300,7 +300,7 @@ fn floats_ops_conversions_and_traps_under_san() {
         ("f32_oob_i8", "x := i8(f32(128.0))\nprint(\"{x}\")"),
     ];
     for (name, body) in trap_cases {
-        let p = dir.join(format!("{name}.pk"));
+        let p = dir.join(format!("{name}.den"));
         fs::write(&p, format!("fn main() {{\n    {body}\n}}\n")).expect("write trap");
         let (_, r, sr) = build_emit_and_run_san(&p, &dir, name);
         assert_eq!(r.status.code(), Some(70), "{name} should trap");
@@ -335,8 +335,8 @@ fn main() {
 #[test]
 fn floats_printing_ryu_fixed_and_on_demand() {
     let dir = temp_dir("floats-print");
-    let src = dir.join("print.pk");
-    fs::write(&src, FLOAT_PRINT_PROG).expect("write print.pk");
+    let src = dir.join("print.den");
+    fs::write(&src, FLOAT_PRINT_PROG).expect("write print.den");
     let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "print");
     assert!(run.status.success());
     assert!(
@@ -358,7 +358,7 @@ fn floats_printing_ryu_fixed_and_on_demand() {
     assert!(lines[4].len() > 320 && lines[4].ends_with(".00000000000000000000"));
 
     // Integer-only program must not emit any float runtime tables.
-    let int_src = dir.join("int_only.pk");
+    let int_src = dir.join("int_only.den");
     let int_c = dir.join("int_only.c");
     let int_bin = dir.join("int_only");
     fs::write(
@@ -366,7 +366,7 @@ fn floats_printing_ryu_fixed_and_on_demand() {
         "fn main() {\n    x := 42\n    print(\"{x}\")\n}\n",
     )
     .expect("write int");
-    let b = proto_cmd()
+    let b = denim_cmd()
         .args([
             "build",
             int_src.to_str().unwrap(),
@@ -380,10 +380,10 @@ fn floats_printing_ryu_fixed_and_on_demand() {
     assert!(b.status.success());
     let c_text = fs::read_to_string(&int_c).expect("read int_only.c");
     for forbidden in [
-        "proto_rt_ryu_",
-        "proto_rt_wuffs_",
-        "proto_rt_hpd",
-        "proto_rt_f64_",
+        "denim_rt_ryu_",
+        "denim_rt_wuffs_",
+        "denim_rt_hpd",
+        "denim_rt_f64_",
     ] {
         assert!(
             !c_text.contains(forbidden),
@@ -530,8 +530,8 @@ fn build_parse_f64_test_prog() -> String {
 #[test]
 fn floats_parse_f64_grammar_roundtrip_and_corpus() {
     let dir = temp_dir("floats-parse");
-    let src = dir.join("parse.pk");
-    fs::write(&src, build_parse_f64_test_prog()).expect("write parse.pk");
+    let src = dir.join("parse.den");
+    fs::write(&src, build_parse_f64_test_prog()).expect("write parse.den");
     let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "parse");
     assert!(
         run.status.success(),
@@ -684,12 +684,12 @@ fn compile_and_compare_same_bits(
 #[test]
 fn floats_same_bits_no_libm_and_cross_arch() {
     let dir = temp_dir("floats-same-bits");
-    let src = dir.join("same_bits.pk");
+    let src = dir.join("same_bits.den");
     let c_out = dir.join("same_bits.c");
     let bin_o2 = dir.join("same_bits_o2");
-    fs::write(&src, SAME_BITS_PROG).expect("write same_bits.pk");
+    fs::write(&src, SAME_BITS_PROG).expect("write same_bits.den");
 
-    let build = proto_cmd()
+    let build = denim_cmd()
         .args([
             "build",
             src.to_str().unwrap(),
@@ -699,10 +699,10 @@ fn floats_same_bits_no_libm_and_cross_arch() {
             bin_o2.to_str().unwrap(),
         ])
         .output()
-        .expect("proto build");
+        .expect("denim build");
     assert!(
         build.status.success(),
-        "proto build failed:\n{}",
+        "denim build failed:\n{}",
         String::from_utf8_lossy(&build.stderr)
     );
     assert_no_libm_symbols(&bin_o2, "clang -O2");
@@ -778,7 +778,7 @@ fn parse_hex_u64(s: string) -> u64 {
     return v
 }
 
-fn is_valid_proto_float_grammar(s: string) -> bool {
+fn is_valid_denim_float_grammar(s: string) -> bool {
     b := []u8(s)
     if b.len == 0 {
         return false
@@ -837,7 +837,7 @@ fn check_file(path: string) -> int {
             if line.len > 31 && b[pos + 4] == 32 && b[pos + 13] == 32 && b[pos + 30] == 32 {
                 hex64 := line[14..30]
                 dec := line[31..line.len]
-                if is_valid_proto_float_grammar(dec) {
+                if is_valid_denim_float_grammar(dec) {
                     want := parse_hex_u64(hex64)
                     res := strings.parse_f64(dec)
                     if want == u64(0x7ff0000000000000) {
@@ -879,12 +879,12 @@ fn main() {
 "#;
 
 #[test]
-#[ignore = "set PROTO_PARSE_FXX_DIR to a downloaded copy of parse-number-fxx-test-data/data"]
+#[ignore = "set DENIM_PARSE_FXX_DIR to a downloaded copy of parse-number-fxx-test-data/data"]
 fn floats_parse_f64_full_corpus_env() {
-    let corpus_dir = std::env::var("PROTO_PARSE_FXX_DIR")
-        .expect("set PROTO_PARSE_FXX_DIR to parse-number-fxx-test-data/data directory");
+    let corpus_dir = std::env::var("DENIM_PARSE_FXX_DIR")
+        .expect("set DENIM_PARSE_FXX_DIR to parse-number-fxx-test-data/data directory");
     let mut files: Vec<String> = fs::read_dir(&corpus_dir)
-        .expect("read PROTO_PARSE_FXX_DIR")
+        .expect("read DENIM_PARSE_FXX_DIR")
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "txt"))
@@ -894,10 +894,10 @@ fn floats_parse_f64_full_corpus_env() {
     assert!(!files.is_empty(), "no .txt files in {corpus_dir}");
 
     let dir = temp_dir("floats-full-corpus");
-    let src = dir.join("runner.pk");
+    let src = dir.join("runner.den");
     let bin = dir.join("runner");
-    fs::write(&src, FULL_CORPUS_RUNNER).expect("write runner.pk");
-    let build = proto_cmd()
+    fs::write(&src, FULL_CORPUS_RUNNER).expect("write runner.den");
+    let build = denim_cmd()
         .args(["build", src.to_str().unwrap(), "-o", bin.to_str().unwrap()])
         .output()
         .expect("build runner");

@@ -389,13 +389,13 @@ pub fn check_pkg_name(name: &str) -> Result<(), PkgNameError> {
             suggestion: format!("my_{name}"),
         });
     }
-    if proto_syntax::TokenKind::keyword_from_str(name).is_some() {
+    if denim_syntax::TokenKind::keyword_from_str(name).is_some() {
         return Err(PkgNameError {
             reason: format!("`{name}` is a keyword"),
             suggestion: format!("{name}_pkg"),
         });
     }
-    if proto_syntax::is_builtin_type_name(name) {
+    if denim_syntax::is_builtin_type_name(name) {
         return Err(PkgNameError {
             reason: format!("`{name}` is a built-in type name"),
             suggestion: format!("{name}_pkg"),
@@ -457,8 +457,8 @@ fn sanitize_pkg_name(name: &str) -> String {
     };
     if candidate == "std" || candidate.starts_with("std_") {
         candidate = format!("my_{candidate}");
-    } else if proto_syntax::TokenKind::keyword_from_str(&candidate).is_some()
-        || proto_syntax::is_builtin_type_name(&candidate)
+    } else if denim_syntax::TokenKind::keyword_from_str(&candidate).is_some()
+        || denim_syntax::is_builtin_type_name(&candidate)
     {
         candidate.push_str("_pkg");
     }

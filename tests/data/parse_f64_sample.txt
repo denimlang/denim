@@ -3,7 +3,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License").
 #
 # Format: <f16_hex> <f32_hex> <f64_hex> <decimal_string>
-# Note: Proto's strings.parse_f64 rejects leading/trailing dots (.5, 5.) and returns
+# Note: Denim's strings.parse_f64 rejects leading/trailing dots (.5, 5.) and returns
 # Err(ParseError.Overflow) when a finite decimal rounds to infinity (f64_hex == 7ff0000000000000).
 #
 # Upstream data/*.txt source files sampled:

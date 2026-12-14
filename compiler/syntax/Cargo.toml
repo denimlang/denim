@@ -1,5 +1,5 @@
 [package]
-name = "proto-syntax"
+name = "denim-syntax"
 description = "Lexer, parser, AST and formatter"
 version.workspace = true
 edition.workspace = true

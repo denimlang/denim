@@ -42,8 +42,8 @@ mod unused;
 
 use std::collections::{HashMap, HashSet};
 
-use proto_syntax::Span;
-use proto_syntax::ast::{SourceFile, Visibility};
+use denim_syntax::Span;
+use denim_syntax::ast::{SourceFile, Visibility};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{
@@ -74,7 +74,7 @@ pub struct CheckResult {
 /// Parses and type-checks `source`, returning a typed HIR module and all errors in line order.
 #[must_use]
 pub fn check(source: &str) -> CheckResult {
-    let parsed = proto_syntax::parse(source);
+    let parsed = denim_syntax::parse(source);
     let mut errors: Vec<SemaError> = parsed.errors.into_iter().map(SemaError::from).collect();
     if !errors.is_empty() {
         errors.sort_by_key(|e| (e.span.start, e.span.end));

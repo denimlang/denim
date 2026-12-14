@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use proto_syntax::ast::BinaryOp;
+use denim_syntax::ast::BinaryOp;
 
 use crate::hir::{ConstValue, HirPattern, HirRule, HirRuleKind};
 use crate::types::{EnumId, IntKind, Type};

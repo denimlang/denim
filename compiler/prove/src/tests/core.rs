@@ -1,6 +1,6 @@
 //! Core Layer 1 prover tests for loops, guards, division, target independence, and post-check narrowing.
 
-use proto_mir::CheckKind;
+use denim_mir::CheckKind;
 
 use super::{checks_in_fn, prove_src};
 
@@ -16,7 +16,7 @@ fn sum_indexed(a: []int) -> int {
     return int(s)
 }
 ";
-    let (_, summary) = prove_src("range_view.pk", src);
+    let (_, summary) = prove_src("range_view.den", src);
     let entries = checks_in_fn(&summary, "sum_indexed");
     // Bounds check on `a[i]` AND step `i + 1` overflow check must both be proved!
     assert!(
@@ -60,7 +60,7 @@ fn count_arr() -> w64 {
     return n
 }
 ";
-    let (_, summary) = prove_src("foreach.pk", src);
+    let (_, summary) = prove_src("foreach.den", src);
     assert!(summary.total_checks >= 4);
     assert_eq!(
         summary.runtime_checks, 0,
@@ -83,7 +83,7 @@ fn loops(a: int, b: int) -> w64 {
     return count
 }
 ";
-    let (_, summary) = prove_src("inc_exc.pk", src);
+    let (_, summary) = prove_src("inc_exc.den", src);
     assert_eq!(summary.total_checks, 2);
     assert_eq!(
         summary.runtime_checks, 0,
@@ -133,7 +133,7 @@ fn get_div_and_index(a: []int, i: int, d: int) -> int {
     return 0
 }
 ";
-    let (_, summary) = prove_src("guards.pk", src);
+    let (_, summary) = prove_src("guards.den", src);
     assert_eq!(
         summary.runtime_checks, 0,
         "expected all guarded checks proved: {:#?}",
@@ -173,7 +173,7 @@ fn unsafe_div(a: int, b: int) -> int {
     return a / b
 }
 ";
-    let (_, summary) = prove_src("div.pk", src);
+    let (_, summary) = prove_src("div.den", src);
 
     // `safe_div`: b > 0 proves BOTH NonZero and DivNoOverflow!
     for e in checks_in_fn(&summary, "safe_div") {
@@ -242,7 +242,7 @@ fn int_conv_post_check_does_not_assume_i32(x: i64) -> i32 {
     return i32(y)
 }
 ";
-    let (_, summary) = prove_src("int_soundness.pk", src);
+    let (_, summary) = prove_src("int_soundness.den", src);
 
     // Unknown `int` -> `i32` MUST NOT be proved (on 64-bit targets, `x` can exceed `i32`).
     let u = checks_in_fn(&summary, "int_to_i32_unknown");
@@ -350,7 +350,7 @@ fn safe_slice(a: []int, n: int) -> int {
     return 0
 }
 ";
-    let (_, summary) = prove_src("patterns.pk", src);
+    let (_, summary) = prove_src("patterns.den", src);
     assert_eq!(
         summary.runtime_checks, 0,
         "expected every check in bsearch/countdown/mod/mask/slice to be proved: {:#?}",
@@ -385,7 +385,7 @@ fn after_fixed_loop() -> int {
     return arr[i - 1]
 }
 ";
-    let (_, summary) = prove_src("reuse_narrow.pk", src);
+    let (_, summary) = prove_src("reuse_narrow.den", src);
 
     // `reuse_bounds`: first `a[i]` unproved, second `a[i]` proved!
     let rb = checks_in_fn(&summary, "reuse_bounds");
@@ -435,7 +435,7 @@ fn literal_mid() -> string {
     return s[1..3]
 }
 ";
-    let (_, summary) = prove_src("string_slice_bounds.pk", src);
+    let (_, summary) = prove_src("string_slice_bounds.den", src);
 
     for fn_name in ["full_slice", "prefix_slice", "suffix_slice", "literal_mid"] {
         let checks = checks_in_fn(&summary, fn_name);
@@ -475,7 +475,7 @@ fn field_list() -> int {
     return bag.items[0] + bag.items[2]
 }
 ";
-    let (_, summary) = prove_src("len_facts.pk", src);
+    let (_, summary) = prove_src("len_facts.den", src);
 
     for name in ["first_byte", "nth_byte", "lit_bytes", "field_list"] {
         let checks = checks_in_fn(&summary, name);

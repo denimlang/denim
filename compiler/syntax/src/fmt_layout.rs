@@ -1,4 +1,4 @@
-//! Indentation and token spacing pass for `proto fmt`.
+//! Indentation and token spacing pass for `denim fmt`.
 
 use std::collections::HashSet;
 

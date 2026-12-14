@@ -1,15 +1,15 @@
-//! Shared test helpers for `proto-prove`.
+//! Shared test helpers for `denim-prove`.
 
 mod core;
 mod soundness;
 mod summaries;
 
-use proto_mir::lower;
-use proto_sema::{check, render_errors};
+use denim_mir::lower;
+use denim_sema::{check, render_errors};
 
 use crate::{ProofSummary, prove_module_with_cert};
 
-pub(super) fn prove_src(file_name: &str, src: &str) -> (proto_mir::MirModule, ProofSummary) {
+pub(super) fn prove_src(file_name: &str, src: &str) -> (denim_mir::MirModule, ProofSummary) {
     let checked = check(src);
     assert!(
         checked.errors.is_empty(),
@@ -18,10 +18,10 @@ pub(super) fn prove_src(file_name: &str, src: &str) -> (proto_mir::MirModule, Pr
     );
     let mut mir = lower(file_name, src, &checked.module);
     let (mut summary, cert) = prove_module_with_cert(&mut mir);
-    let report = proto_certify::certify_module(&mut mir, &cert);
+    let report = denim_certify::certify_module(&mut mir, &cert);
     assert_eq!(
         report.rejected_checks, 0,
-        "proto-certify rejected checks in `{file_name}`: {:?}",
+        "denim-certify rejected checks in `{file_name}`: {:?}",
         report.rejections
     );
     summary.sync_certified(&mir);

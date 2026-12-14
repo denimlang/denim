@@ -3,8 +3,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use proto_mir::lower;
-use proto_sema::{check, render_errors};
+use denim_mir::lower;
+use denim_sema::{check, render_errors};
 
 use crate::emit_c;
 
@@ -25,7 +25,7 @@ fn main() {
 }
 ";
     // Non-test build: `test assert` and ghost `snap` are erased, so it runs and prints `-5`.
-    let c_release = compile_m3_to_c("test_assert_mode.pk", src, false);
+    let c_release = compile_m3_to_c("test_assert_mode.den", src, false);
     if let Some(out) = build_and_run_c_mode("test-assert-release", &c_release, true) {
         assert!(
             out.status.success(),
@@ -36,7 +36,7 @@ fn main() {
     }
 
     // Test build: `test assert` and ghost `snap` remain active, so `-5` traps!
-    let c_test = compile_m3_to_c("test_assert_mode.pk", src, true);
+    let c_test = compile_m3_to_c("test_assert_mode.den", src, true);
     if let Some(out) = build_and_run_c_mode("test-assert-testbuild", &c_test, true) {
         assert!(
             !out.status.success(),
@@ -44,7 +44,7 @@ fn main() {
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("test_assert_mode.pk:3: trap: assertion failed"),
+            stderr.contains("test_assert_mode.den:3: trap: assertion failed"),
             "unexpected stderr:\n{stderr}"
         );
     }
@@ -60,7 +60,7 @@ fn end_to_end_m3_corpus_130_to_159_pass_with_asan_ubsan_and_leak_checks() {
         .expect("read tests/run")
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
-            p.extension().and_then(|s| s.to_str()) == Some("pk")
+            p.extension().and_then(|s| s.to_str()) == Some("den")
                 && p.file_name()
                     .and_then(|s| s.to_str())
                     .and_then(|s| s.split('_').next())
@@ -71,7 +71,7 @@ fn end_to_end_m3_corpus_130_to_159_pass_with_asan_ubsan_and_leak_checks() {
     entries.sort();
     assert!(
         !entries.is_empty(),
-        "expected M3 corpus tests 130_*.pk..159_*.pk in {}",
+        "expected M3 corpus tests 130_*.den..159_*.den in {}",
         run_dir.display()
     );
 
@@ -86,7 +86,7 @@ fn run_m3_corpus_case(path: &std::path::Path) {
         .and_then(|s| s.to_str())
         .expect("file name")
         .to_string();
-    let src = fs::read_to_string(path).expect("read .pk file");
+    let src = fs::read_to_string(path).expect("read .den file");
 
     let mut expected_lines: Vec<String> = Vec::new();
     let mut trap_loc: Option<String> = None;
@@ -103,7 +103,7 @@ fn run_m3_corpus_case(path: &std::path::Path) {
     }
 
     let c = compile_m3_to_c(&file_name, &src, false);
-    let tag = file_name.trim_end_matches(".pk");
+    let tag = file_name.trim_end_matches(".den");
     let out = build_and_run_c_mode(tag, &c, true).expect("clang");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -154,7 +154,7 @@ fn run_m3_corpus_case(path: &std::path::Path) {
 #[test]
 fn end_to_end_m3_for_mut_with_mut_and_mutating_closure_codegen_zero_leaks() {
     // Exercises `for mut` on `[..]int`, `with mut` on `[..]int`, and mutating-capture borrowing
-    // closures directly through `sema -> mir -> prove -> lower -> cgen` with `-DPROTO_CHECK_LEAKS`.
+    // closures directly through `sema -> mir -> prove -> lower -> cgen` with `-DDENIM_CHECK_LEAKS`.
     let src = "\
 fn run_each(xs: []int, f: mut fn(int)) {
     for x in xs {
@@ -188,20 +188,20 @@ fn main() {
     assert!(
         checked.errors.is_empty(),
         "unexpected sema errors:\n{}",
-        render_errors("mut_loans.pk", src, &checked.errors)
+        render_errors("mut_loans.den", src, &checked.errors)
     );
-    let mut mir = lower("mut_loans.pk", src, &checked.module);
-    proto_lower::insert_drops(&mut mir);
-    let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
-    let report = proto_certify::certify_module(&mut mir, &cert);
+    let mut mir = lower("mut_loans.den", src, &checked.module);
+    denim_lower::insert_drops(&mut mir);
+    let (_, cert) = denim_prove::prove_module_with_cert(&mut mir);
+    let report = denim_certify::certify_module(&mut mir, &cert);
     assert_eq!(
         report.rejected_checks, 0,
         "certify rejected checks: {:?}",
         report.rejections
     );
-    proto_lower::lower_module(
+    denim_lower::lower_module(
         &mut mir,
-        proto_lower::LowerOptions {
+        denim_lower::LowerOptions {
             is_test_build: false,
         },
     );
@@ -247,22 +247,22 @@ fn main() {
     assert!(
         checked.errors.is_empty(),
         "unexpected sema errors:\n{}",
-        render_errors("bag_move.pk", src, &checked.errors)
+        render_errors("bag_move.den", src, &checked.errors)
     );
-    let mut mir = lower("bag_move.pk", src, &checked.module);
-    proto_lower::insert_drops(&mut mir);
-    let check_errs = proto_check::check_module(src, &mut mir);
+    let mut mir = lower("bag_move.den", src, &checked.module);
+    denim_lower::insert_drops(&mut mir);
+    let check_errs = denim_check::check_module(src, &mut mir);
     assert!(check_errs.is_empty(), "check errors: {check_errs:?}");
-    let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
-    let report = proto_certify::certify_module(&mut mir, &cert);
+    let (_, cert) = denim_prove::prove_module_with_cert(&mut mir);
+    let report = denim_certify::certify_module(&mut mir, &cert);
     assert_eq!(
         report.rejected_checks, 0,
         "certify rejected checks: {:?}",
         report.rejections
     );
-    proto_lower::lower_module(
+    denim_lower::lower_module(
         &mut mir,
-        proto_lower::LowerOptions {
+        denim_lower::LowerOptions {
             is_test_build: false,
         },
     );
@@ -312,17 +312,17 @@ fn main() {
     print(\"a={a} acc={acc} step={step} sum={sum}\")
 }
 ";
-    let c = compile_m3_to_c("stack_closures.pk", src, false);
+    let c = compile_m3_to_c("stack_closures.den", src, false);
     assert!(
-        !c.contains("proto_rt_alloc"),
+        !c.contains("denim_rt_alloc"),
         "borrowing/mut closures must not allocate on the heap:\n{c}"
     );
     assert!(
-        !c.contains("proto_rt_drop_env_"),
+        !c.contains("denim_rt_drop_env_"),
         "borrowing/mut closures must not emit env drop helpers:\n{c}"
     );
     assert!(
-        !c.contains("proto_rt_drop_fn_"),
+        !c.contains("denim_rt_drop_fn_"),
         "non-escaping borrowing closures must not emit fn drop helpers:\n{c}"
     );
     let Some(out) = build_and_run_c_mode("stack-closures", &c, true) else {

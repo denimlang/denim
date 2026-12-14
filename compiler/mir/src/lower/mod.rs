@@ -17,8 +17,8 @@ mod switch;
 
 use std::collections::HashMap;
 
-use proto_sema::hir::{HirBlock, HirDistinct, HirFn, HirGlobal, HirModule, HirStmt, HirStmtKind};
-use proto_sema::{FnId, LocalId, ParamMode, Span, Type};
+use denim_sema::hir::{HirBlock, HirDistinct, HirFn, HirGlobal, HirModule, HirStmt, HirStmtKind};
+use denim_sema::{FnId, LocalId, ParamMode, Span, Type};
 
 use crate::ir::{
     BlockId, MirConst, MirDistinct, MirEnum, MirEnumVariant, MirField, MirFn, MirFnParamType,
@@ -143,7 +143,7 @@ pub fn lower_single_fn_with_probe(
 fn stub_mir_fn(f: &HirFn, distincts: &[HirDistinct], line_index: &LineIndex) -> MirFn {
     MirFn {
         id: f.id,
-        vis_pub: f.vis == proto_sema::Visibility::Pub,
+        vis_pub: f.vis == denim_sema::Visibility::Pub,
         pkg: f.pkg.clone(),
         name: f.name.clone(),
         owner: f.owner,
@@ -151,7 +151,7 @@ fn stub_mir_fn(f: &HirFn, distincts: &[HirDistinct], line_index: &LineIndex) -> 
         type_params: f
             .type_params
             .iter()
-            .map(|id| proto_sema::HirTypeParam {
+            .map(|id| denim_sema::HirTypeParam {
                 id: *id,
                 name: String::new(),
                 bound: None,
@@ -310,14 +310,14 @@ pub fn lower_with_options(
     }
 }
 
-pub(super) fn pkg_int_width(hir: &HirModule, pkg: Option<&str>) -> proto_sema::IntWidth {
+pub(super) fn pkg_int_width(hir: &HirModule, pkg: Option<&str>) -> denim_sema::IntWidth {
     if let Some(f) = hir.functions.iter().find(|f| f.pkg.as_deref() == pkg) {
         return f.int_width;
     }
     if pkg.is_none() && hir.pin_64_bit {
-        proto_sema::IntWidth::Pin64
+        denim_sema::IntWidth::Pin64
     } else {
-        proto_sema::IntWidth::Portable32Or64
+        denim_sema::IntWidth::Portable32Or64
     }
 }
 

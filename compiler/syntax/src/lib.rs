@@ -1,4 +1,4 @@
-//! Lexer, parser, AST and formatter for proto-lang.
+//! Lexer, parser, AST and formatter for Denim.
 
 pub mod ast;
 pub mod fmt;

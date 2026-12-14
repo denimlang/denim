@@ -1,18 +1,18 @@
-//! Structured JSON output for `proto check --json` (S1 / S4 / Proto LSP).
+//! Structured JSON output for `denim check --json` (S1 / S4 / Denim LSP).
 //!
-//! Shares diagnostic resolution (`proto_syntax::render::resolve_diagnostic`) and
+//! Shares diagnostic resolution (`denim_syntax::render::resolve_diagnostic`) and
 //! check wording (`crate::report`) with the plain-text renderers so there is one
 //! wording everywhere.
 
 use std::fmt::Write as _;
 
-use proto_mir::{CheckKind, MirModule};
-use proto_prove::{CheckReportEntry, ProofSummary};
-use proto_syntax::ast::{Item, SourceFile};
-use proto_syntax::render::{
+use denim_mir::{CheckKind, MirModule};
+use denim_prove::{CheckReportEntry, ProofSummary};
+use denim_syntax::ast::{Item, SourceFile};
+use denim_syntax::render::{
     ResolvedFix, ResolvedFixKind, byte_pos_to_line_col, format_label_with_line, resolve_diagnostic,
 };
-use proto_syntax::{DiagnosticKind, Span, SyntaxError};
+use denim_syntax::{DiagnosticKind, Span, SyntaxError};
 
 use crate::report;
 use crate::target::{LoadError, LoadedTarget, NO_PACKAGE_HEADLINE};
@@ -36,7 +36,7 @@ struct JsonLabel {
     text: String,
 }
 
-/// Renders one `proto check --json` response object covering the whole package
+/// Renders one `denim check --json` response object covering the whole package
 /// (1-based lines, 1-based UTF-8 byte columns).
 pub(crate) fn render_check_json(
     target: &LoadedTarget,
@@ -167,7 +167,7 @@ impl JsonDiagnostic {
     }
 }
 
-/// Renders one `proto check --json` response for a package-level or load-stage failure so
+/// Renders one `denim check --json` response for a package-level or load-stage failure so
 /// editors always receive a valid JSON object on stdout with the error inside `diagnostics`.
 pub(crate) fn render_load_error_json(top_file_hint: Option<&str>, err: &LoadError) -> String {
     let default_file = match err {
@@ -186,13 +186,13 @@ pub(crate) fn render_load_error_json(top_file_hint: Option<&str>, err: &LoadErro
                     kind: ResolvedFixKind::NoteFix,
                     file: Some("package.toml".to_string()),
                     line: 1,
-                    text: Some("proto new <name>".to_string()),
+                    text: Some("denim new <name>".to_string()),
                 },
                 ResolvedFix {
                     kind: ResolvedFixKind::NoteOr,
                     file: Some("package.toml".to_string()),
                     line: 1,
-                    text: Some(format!("proto {cmd} <file.pk>")),
+                    text: Some(format!("denim {cmd} <file.den>")),
                 },
             ];
             JsonDiagnostic::plain_error("package.toml", 1, NO_PACKAGE_HEADLINE, fixes)
@@ -219,7 +219,7 @@ pub(crate) fn render_load_error_json(top_file_hint: Option<&str>, err: &LoadErro
     render_single_diagnostic_json(top_file, &diag)
 }
 
-/// Renders one `proto check --json` response for a single plain error with an optional fix
+/// Renders one `denim check --json` response for a single plain error with an optional fix
 /// (e.g. stale `package.lock` or stdin I/O failure).
 pub(crate) fn render_plain_error_json(
     top_file: &str,
@@ -306,10 +306,10 @@ fn write_diagnostics_json(out: &mut String, target: &LoadedTarget, diagnostics: 
 
 fn collect_json_labels(
     target: &LoadedTarget,
-    primary_entry: &proto_syntax::SourceEntry,
+    primary_entry: &denim_syntax::SourceEntry,
     primary_src: &str,
     raw: &SyntaxError,
-    resolved_labels: &[proto_syntax::render::ResolvedLabel],
+    resolved_labels: &[denim_syntax::render::ResolvedLabel],
 ) -> Vec<JsonLabel> {
     let mut labels = Vec::new();
     for lbl in resolved_labels {

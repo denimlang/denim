@@ -1,0 +1,13 @@
+// trap: 123_trap_two_call_sites_one_oob.den:5
+// trap-contains: is out of bounds for length
+fn get_elem(xs: []int, idx: int) -> int {
+    print("")
+    return xs[idx]
+}
+
+fn main() {
+    arr := [10, 20, 30]
+    first := get_elem(arr, 1)
+    second := get_elem(arr, 5)
+    print("{first} {second}")
+}

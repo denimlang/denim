@@ -5,8 +5,8 @@
 
 use std::collections::HashMap;
 
-use proto_syntax::Span;
-use proto_syntax::ast::{BinaryOp, UnaryOp};
+use denim_syntax::Span;
+use denim_syntax::ast::{BinaryOp, UnaryOp};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{

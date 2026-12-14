@@ -693,7 +693,7 @@ pub enum PrefixBracketKind {
     Array(Box<Expr>),
 }
 
-/// Expression with brackets written on the left of a name, diagnosed by `proto-sema`.
+/// Expression with brackets written on the left of a name, diagnosed by `denim-sema`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrefixBracketExpr {
     pub kind: PrefixBracketKind,

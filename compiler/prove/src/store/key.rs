@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use proto_certify::linear::LinearSummary;
-use proto_mir::{
+use denim_certify::linear::LinearSummary;
+use denim_mir::{
     AssertOrigin, CheckFact, CheckKind, FormatKind, IndexContainer, LenContainer, MirConstInit,
     MirFn, MirModule, MirPrintPart, MirStmt, MirType, Operand, PayloadKind, Place, PlaceBase,
     Projection, Rvalue, Terminator,
 };
-use proto_sema::{
+use denim_sema::{
     BinaryOp, CapKind, ConstId, EnumId, FnId, IntKind, IntWidth, ParamMode, StdIntrinsic, StructId,
     UnaryOp,
 };

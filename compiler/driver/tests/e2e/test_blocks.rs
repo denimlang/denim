@@ -1,4 +1,4 @@
-//! `test` blocks and `proto test`: filtering, test-only dependencies, exit test.
+//! `test` blocks and `denim test`: filtering, test-only dependencies, exit test.
 
 use crate::common::{clang_available, compile_and_run_sanitized, temp_dir};
 use std::fs;
@@ -47,42 +47,42 @@ fn m4d_test_blocks_filter_capture_err_line_and_ignore_in_run() {
         return;
     }
     let dir = temp_dir("test-blocks");
-    let src_path = dir.join("suite.pk");
-    fs::write(&src_path, TEST_SUITE_SRC).expect("write suite.pk");
+    let src_path = dir.join("suite.den");
+    fs::write(&src_path, TEST_SUITE_SRC).expect("write suite.den");
 
-    // 1. proto check succeeds even though `std.fs` and `std.sim` are used only in test blocks.
-    let chk = crate::common::proto_cmd()
+    // 1. denim check succeeds even though `std.fs` and `std.sim` are used only in test blocks.
+    let chk = crate::common::denim_cmd()
         .args(["check", src_path.to_str().unwrap()])
         .output()
-        .expect("proto check");
+        .expect("denim check");
     assert!(
         chk.status.success(),
-        "proto check must allow test-only imports:\n{}",
+        "denim check must allow test-only imports:\n{}",
         String::from_utf8_lossy(&chk.stderr)
     );
 
-    // 2. proto run ignores test blocks (including failing ones) and runs main().
-    let run = crate::common::proto_cmd()
+    // 2. denim run ignores test blocks (including failing ones) and runs main().
+    let run = crate::common::denim_cmd()
         .args(["run", src_path.to_str().unwrap()])
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .output()
-        .expect("proto run");
+        .expect("denim run");
     assert!(
         run.status.success(),
-        "proto run failed:\n{}",
+        "denim run failed:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "main-ran");
 
-    // 3. proto test with substring filter runs only the passing test and hides its stdout.
-    let filtered = crate::common::proto_cmd()
+    // 3. denim test with substring filter runs only the passing test and hides its stdout.
+    let filtered = crate::common::denim_cmd()
         .args(["test", src_path.to_str().unwrap(), "passes"])
         .output()
-        .expect("proto test filtered");
+        .expect("denim test filtered");
     let f_out = String::from_utf8_lossy(&filtered.stdout);
     assert!(
         filtered.status.success(),
-        "filtered proto test failed:\nstdout:\n{f_out}\nstderr:\n{}",
+        "filtered denim test failed:\nstdout:\n{f_out}\nstderr:\n{}",
         String::from_utf8_lossy(&filtered.stderr)
     );
     assert!(f_out.contains("ok   passes silently"), "got:\n{f_out}");
@@ -92,11 +92,11 @@ fn m4d_test_blocks_filter_capture_err_line_and_ignore_in_run() {
         "passing test stdout must stay hidden:\n{f_out}"
     );
 
-    // 4. proto test (all) shows stdout + stderr + exact Err line (line 25) ONLY on failure.
-    let all = crate::common::proto_cmd()
+    // 4. denim test (all) shows stdout + stderr + exact Err line (line 25) ONLY on failure.
+    let all = crate::common::denim_cmd()
         .args(["test", src_path.to_str().unwrap()])
         .output()
-        .expect("proto test all");
+        .expect("denim test all");
     assert_eq!(all.status.code(), Some(1));
     let a_out = String::from_utf8_lossy(&all.stdout);
     assert!(a_out.contains("ok   passes silently"), "got:\n{a_out}");
@@ -141,10 +141,10 @@ fn m4d_test_deps_available_only_in_test_blocks() {
     )
     .expect("write mock package.toml");
     fs::write(
-        mock_dir.join("src/lib.pk"),
+        mock_dir.join("src/lib.den"),
         "pub fn magic() -> int {\n    return 99\n}\n",
     )
-    .expect("write mock/lib.pk");
+    .expect("write mock/lib.den");
 
     fs::write(
         app_dir.join("package.toml"),
@@ -159,7 +159,7 @@ mock = { path = \"../mock\" }
     )
     .expect("write app package.toml");
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "\
 use mock
 
@@ -172,29 +172,29 @@ fn main() {
 }
 ",
     )
-    .expect("write app/src/main.pk");
+    .expect("write app/src/main.den");
 
-    // proto run succeeds (test-only `use mock` is allowed and not unused).
-    let run = crate::common::proto_cmd()
+    // denim run succeeds (test-only `use mock` is allowed and not unused).
+    let run = crate::common::denim_cmd()
         .args(["run", app_dir.to_str().unwrap()])
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .output()
-        .expect("proto run app");
+        .expect("denim run app");
     assert!(
         run.status.success(),
-        "proto run failed:\n{}",
+        "denim run failed:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "app-ok");
 
-    // proto test succeeds using `[test-deps]`.
-    let tst = crate::common::proto_cmd()
+    // denim test succeeds using `[test-deps]`.
+    let tst = crate::common::denim_cmd()
         .args(["test", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto test app");
+        .expect("denim test app");
     assert!(
         tst.status.success(),
-        "proto test failed:\nstdout:\n{}\nstderr:\n{}",
+        "denim test failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&tst.stdout),
         String::from_utf8_lossy(&tst.stderr)
     );
@@ -206,7 +206,7 @@ fn main() {
 
     // Using a `[test-deps]` package inside non-test code must be rejected in BOTH check and test.
     fs::write(
-        app_dir.join("src/main.pk"),
+        app_dir.join("src/main.den"),
         "\
 use mock
 
@@ -215,12 +215,12 @@ fn main() {
 }
 ",
     )
-    .expect("overwrite app/src/main.pk");
+    .expect("overwrite app/src/main.den");
 
-    let chk_bad = crate::common::proto_cmd()
+    let chk_bad = crate::common::denim_cmd()
         .args(["check", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto check bad");
+        .expect("denim check bad");
     assert!(!chk_bad.status.success(), "expected check failure");
     let chk_err = String::from_utf8_lossy(&chk_bad.stderr);
     assert!(
@@ -228,10 +228,10 @@ fn main() {
         "expected test-deps error in check, got:\n{chk_err}"
     );
 
-    let tst_bad = crate::common::proto_cmd()
+    let tst_bad = crate::common::denim_cmd()
         .args(["test", app_dir.to_str().unwrap()])
         .output()
-        .expect("proto test bad");
+        .expect("denim test bad");
     assert!(!tst_bad.status.success(), "expected test failure");
     let tst_err = String::from_utf8_lossy(&tst_bad.stderr);
     assert!(
@@ -241,24 +241,24 @@ fn main() {
 }
 
 #[test]
-fn m4d_exit_test_runs_with_proto_test_proto_run_and_sanitizers() {
+fn m4d_exit_test_runs_with_denim_test_denim_run_and_sanitizers() {
     if !clang_available() {
         return;
     }
     let exit_pk =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/run/m4d_errors_and_tests.pk");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/run/m4d_errors_and_tests.den");
     assert!(exit_pk.is_file(), "missing {}", exit_pk.display());
     let dir = temp_dir("exit-san");
 
-    // 1. Run via `proto test`.
-    let tst = crate::common::proto_cmd()
+    // 1. Run via `denim test`.
+    let tst = crate::common::denim_cmd()
         .args(["test", exit_pk.to_str().unwrap()])
         .output()
-        .expect("proto test exit");
+        .expect("denim test exit");
     let tst_out = String::from_utf8_lossy(&tst.stdout);
     assert!(
         tst.status.success(),
-        "proto test failed:\nstdout:\n{tst_out}\nstderr:\n{}",
+        "denim test failed:\nstdout:\n{tst_out}\nstderr:\n{}",
         String::from_utf8_lossy(&tst.stderr)
     );
     assert!(
@@ -267,28 +267,28 @@ fn m4d_exit_test_runs_with_proto_test_proto_run_and_sanitizers() {
     );
     assert!(tst_out.contains("1 passed, 0 failed"), "got:\n{tst_out}");
 
-    // 2. Run via `proto run`.
-    let run = crate::common::proto_cmd()
+    // 2. Run via `denim run`.
+    let run = crate::common::denim_cmd()
         .args(["run", exit_pk.to_str().unwrap()])
-        .env("PROTO_CACHE_DIR", dir.join("cache"))
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .output()
-        .expect("proto run exit");
+        .expect("denim run exit");
     assert!(
         run.status.success(),
-        "proto run failed:\n{}",
+        "denim run failed:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok=5 one two");
 
     // 3. Compile & run both normal binary and test harness binary under ASan/UBSan + leak check.
-    let src = fs::read_to_string(&exit_pk).expect("read m4d_errors_and_tests.pk");
+    let src = fs::read_to_string(&exit_pk).expect("read m4d_errors_and_tests.den");
     let main_out = compile_and_run_sanitized(&dir, &src, false);
     assert_eq!(main_out, "ok=5 one two");
     let _ = compile_and_run_sanitized(&dir, &src, true);
 }
 
 #[test]
-fn proto_test_honours_unproved_error_in_manifest() {
+fn denim_test_honours_unproved_error_in_manifest() {
     let dir = temp_dir("test_unproved_error");
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::write(
@@ -297,7 +297,7 @@ fn proto_test_honours_unproved_error_in_manifest() {
     )
     .unwrap();
     fs::write(
-        dir.join("src/main.pk"),
+        dir.join("src/main.den"),
         "\
 pub fn parse_digits(s: []u8) -> int in 0..=999999999 {
     assert(s.len <= 10)
@@ -326,13 +326,13 @@ test \"nine digits\" {
 ",
     )
     .unwrap();
-    let out = crate::common::proto_cmd()
+    let out = crate::common::denim_cmd()
         .args(["test", dir.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(
         !out.status.success(),
-        "proto test must reject unproved checks under unproved = \"error\"; stdout:\n{}\nstderr:\n{}",
+        "denim test must reject unproved checks under unproved = \"error\"; stdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
@@ -342,7 +342,7 @@ test \"nine digits\" {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // Positive control: a proved package with `test assert(...)` still passes `proto test`.
+    // Positive control: a proved package with `test assert(...)` still passes `denim test`.
     let ok_dir = temp_dir("test_unproved_error_ok");
     fs::create_dir_all(ok_dir.join("src")).unwrap();
     fs::write(
@@ -351,11 +351,11 @@ test \"nine digits\" {
     )
     .unwrap();
     fs::write(
-        ok_dir.join("src/main.pk"),
+        ok_dir.join("src/main.den"),
         "fn add1(x: int in 0..=10) -> int in 1..=11 { return x + 1 }\nfn main() { print(\"{add1(5)}\") }\ntest \"add1 ok\" { test assert(add1(5) == 6) }\n",
     )
     .unwrap();
-    let ok_out = crate::common::proto_cmd()
+    let ok_out = crate::common::denim_cmd()
         .args(["test", ok_dir.to_str().unwrap()])
         .output()
         .unwrap();

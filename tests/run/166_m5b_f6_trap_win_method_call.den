@@ -1,0 +1,23 @@
+// trap: 166_m5b_f6_trap_win_method_call.den:14
+// trap-contains: rule failed: n in 0..=3
+pub struct Win {
+    pub n: int in 0..=3
+}
+
+impl Win {
+    fn peek(self, xs: [4]int) -> int {
+        return xs[self.n]
+    }
+
+    pub fn bad(mut self, xs: [4]int) -> int {
+        self.n = 1000
+        v := self.peek(xs)
+        self.n = 0
+        return v
+    }
+}
+
+fn main() {
+    mut w := Win{n: 0}
+    print("{w.bad([10, 20, 30, 40])}")
+}

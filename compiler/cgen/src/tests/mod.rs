@@ -1,4 +1,4 @@
-//! Shared C11 compile/run test harness and C emission snapshots for `proto-cgen`.
+//! Shared C11 compile/run test harness and C emission snapshots for `denim-cgen`.
 
 mod leaks;
 mod m1;
@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use proto_mir::lower;
-use proto_sema::{check, render_errors};
+use denim_mir::lower;
+use denim_sema::{check, render_errors};
 
 use crate::emit_c;
 
@@ -25,7 +25,7 @@ fn target_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
-        .expect("proto-lang workspace root")
+        .expect("Denim workspace root")
         .join("target")
 }
 
@@ -100,7 +100,7 @@ pub(super) fn compile_to_c(file_name: &str, src: &str) -> String {
 pub(super) fn compile_to_c_proved(
     file_name: &str,
     src: &str,
-) -> (String, proto_prove::ProofSummary) {
+) -> (String, denim_prove::ProofSummary) {
     let checked = check(src);
     assert!(
         checked.errors.is_empty(),
@@ -108,8 +108,8 @@ pub(super) fn compile_to_c_proved(
         render_errors(file_name, src, &checked.errors)
     );
     let mut mir = lower(file_name, src, &checked.module);
-    let (mut summary, cert) = proto_prove::prove_module_with_cert(&mut mir);
-    let report = proto_certify::certify_module(&mut mir, &cert);
+    let (mut summary, cert) = denim_prove::prove_module_with_cert(&mut mir);
+    let report = denim_certify::certify_module(&mut mir, &cert);
     assert_eq!(
         report.rejected_checks, 0,
         "certify rejected checks in `{file_name}`: {:?}",
@@ -127,20 +127,20 @@ pub(super) fn compile_m3_to_c(file_name: &str, src: &str, is_test_build: bool) -
         render_errors(file_name, src, &checked.errors)
     );
     let mut mir = lower(file_name, src, &checked.module);
-    proto_lower::insert_drops(&mut mir);
-    let check_errs = proto_check::check_module(src, &mut mir);
+    denim_lower::insert_drops(&mut mir);
+    let check_errs = denim_check::check_module(src, &mut mir);
     assert!(
         check_errs.is_empty(),
         "unexpected check errors in `{file_name}`:\n{check_errs:?}"
     );
-    let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
-    let report = proto_certify::certify_module(&mut mir, &cert);
+    let (_, cert) = denim_prove::prove_module_with_cert(&mut mir);
+    let report = denim_certify::certify_module(&mut mir, &cert);
     assert_eq!(
         report.rejected_checks, 0,
         "certify rejected checks in `{file_name}`: {:?}",
         report.rejections
     );
-    proto_lower::lower_module(&mut mir, proto_lower::LowerOptions { is_test_build });
+    denim_lower::lower_module(&mut mir, denim_lower::LowerOptions { is_test_build });
     emit_c(&mir)
 }
 
@@ -216,7 +216,7 @@ pub(super) fn build_and_run_c_mode(tag: &str, c_source: &str, check_leaks: bool)
         "-fno-omit-frame-pointer",
     ]);
     if check_leaks {
-        clang.arg("-DPROTO_CHECK_LEAKS");
+        clang.arg("-DDENIM_CHECK_LEAKS");
     }
     let compile = clang
         .arg(&c_path)
@@ -242,7 +242,7 @@ pub(super) fn build_and_run_c_mode(tag: &str, c_source: &str, check_leaks: bool)
 #[test]
 #[allow(clippy::too_many_lines)]
 fn snapshot_emitted_c_for_m1_sum_program() {
-    let c = compile_to_c("sum.pk", M1_SUM_PROGRAM);
+    let c = compile_to_c("sum.den", M1_SUM_PROGRAM);
     insta::assert_snapshot!(c, @r#"
     #if defined(__linux__) && !defined(_GNU_SOURCE)
     #define _GNU_SOURCE
@@ -272,9 +272,9 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     #endif
     #endif
 
-    _Static_assert(sizeof(intptr_t) == 4 || sizeof(intptr_t) == 8, "proto requires 32-bit or 64-bit int");
+    _Static_assert(sizeof(intptr_t) == 4 || sizeof(intptr_t) == 8, "denim requires 32-bit or 64-bit int");
 
-    static void proto_rt_fputs_escaped(FILE *f, const char *s, size_t n) {
+    static void denim_rt_fputs_escaped(FILE *f, const char *s, size_t n) {
         static const char hex[] = "0123456789abcdef";
         for (size_t i = 0; i < n; i++) {
             unsigned char c = (unsigned char)s[i];
@@ -291,10 +291,10 @@ fn snapshot_emitted_c_for_m1_sum_program() {
             }
         }
     }
-    static _Noreturn void proto_rt_trap(const char *file, int32_t line, int32_t check_id, const char *fmt, ...) {
+    static _Noreturn void denim_rt_trap(const char *file, int32_t line, int32_t check_id, const char *fmt, ...) {
         va_list ap, ap2;
         (void)fflush(stdout);
-        const char *tf_path = getenv("PROTO_TRAP_FILE");
+        const char *tf_path = getenv("DENIM_TRAP_FILE");
         FILE *tf = (tf_path != NULL && tf_path[0] != '\0') ? fopen(tf_path, "w") : NULL;
         fprintf(stderr, "%s:%d: trap: ", file, (int)line);
         if (tf != NULL) { fprintf(tf, "%s:%d: trap: ", file, (int)line); }
@@ -304,27 +304,27 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         int need = vsnprintf(sbuf, sizeof(sbuf), fmt, ap);
         va_end(ap);
         if (need >= 0 && (size_t)need < sizeof(sbuf)) {
-            proto_rt_fputs_escaped(stderr, sbuf, (size_t)need);
-            if (tf != NULL) { proto_rt_fputs_escaped(tf, sbuf, (size_t)need); }
+            denim_rt_fputs_escaped(stderr, sbuf, (size_t)need);
+            if (tf != NULL) { denim_rt_fputs_escaped(tf, sbuf, (size_t)need); }
         } else if (need > 0) {
             char *hbuf = (char *)malloc((size_t)need + 1);
             if (hbuf != NULL) {
                 (void)vsnprintf(hbuf, (size_t)need + 1, fmt, ap2);
-                proto_rt_fputs_escaped(stderr, hbuf, (size_t)need);
-                if (tf != NULL) { proto_rt_fputs_escaped(tf, hbuf, (size_t)need); }
+                denim_rt_fputs_escaped(stderr, hbuf, (size_t)need);
+                if (tf != NULL) { denim_rt_fputs_escaped(tf, hbuf, (size_t)need); }
                 free(hbuf);
             } else {
-                proto_rt_fputs_escaped(stderr, sbuf, sizeof(sbuf) - 1);
-                if (tf != NULL) { proto_rt_fputs_escaped(tf, sbuf, sizeof(sbuf) - 1); }
+                denim_rt_fputs_escaped(stderr, sbuf, sizeof(sbuf) - 1);
+                if (tf != NULL) { denim_rt_fputs_escaped(tf, sbuf, sizeof(sbuf) - 1); }
             }
         }
         va_end(ap2);
         fputc('\n', stderr);
         if (tf != NULL) { fputc('\n', tf); }
-        FILE *meta = (tf != NULL) ? tf : (getenv("PROTO_TRAP_FRAMES") != NULL ? stderr : NULL);
+        FILE *meta = (tf != NULL) ? tf : (getenv("DENIM_TRAP_FRAMES") != NULL ? stderr : NULL);
         if (meta != NULL) {
             if (check_id > 0) {
-                fprintf(meta, "proto-trap-check: %d\n", (int)check_id);
+                fprintf(meta, "denim-trap-check: %d\n", (int)check_id);
             }
     #if defined(__has_include)
     #if __has_include(<execinfo.h>)
@@ -334,13 +334,13 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     #if defined(__APPLE__)
             base = (uintptr_t)_dyld_get_image_header(0);
     #elif __has_include(<dlfcn.h>)
-            static const int proto_rt_anchor = 0;
+            static const int denim_rt_anchor = 0;
             Dl_info info;
-            if (dladdr(&proto_rt_anchor, &info) != 0) {
+            if (dladdr(&denim_rt_anchor, &info) != 0) {
                 base = (uintptr_t)info.dli_fbase;
             }
     #endif
-            fprintf(meta, "proto-trap-frames: 0x%" PRIxPTR, base);
+            fprintf(meta, "denim-trap-frames: 0x%" PRIxPTR, base);
             for (int i = 0; i < n; i++) {
                 fprintf(meta, " 0x%" PRIxPTR, (uintptr_t)frames[i]);
             }
@@ -353,29 +353,29 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         exit(70);
     }
 
-    #if !defined(PROTO_NO_OVERFLOW_BUILTINS) && defined(__has_builtin)
+    #if !defined(DENIM_NO_OVERFLOW_BUILTINS) && defined(__has_builtin)
     #if __has_builtin(__builtin_add_overflow) && __has_builtin(__builtin_sub_overflow) && __has_builtin(__builtin_mul_overflow)
-    #define PROTO_HAS_OVERFLOW_BUILTINS 1
+    #define DENIM_HAS_OVERFLOW_BUILTINS 1
     #endif
     #endif
 
-    static inline intptr_t proto_rt_check_add_int(intptr_t a, intptr_t b, const char *file, int32_t line, int32_t check_id) {
-    #ifdef PROTO_HAS_OVERFLOW_BUILTINS
+    static inline intptr_t denim_rt_check_add_int(intptr_t a, intptr_t b, const char *file, int32_t line, int32_t check_id) {
+    #ifdef DENIM_HAS_OVERFLOW_BUILTINS
         intptr_t out = 0;
-        if (__builtin_add_overflow(a, b, &out)) { proto_rt_trap(file, line, check_id, "%" PRId64 " + %" PRId64 " overflows int", (int64_t)a, (int64_t)b); }
+        if (__builtin_add_overflow(a, b, &out)) { denim_rt_trap(file, line, check_id, "%" PRId64 " + %" PRId64 " overflows int", (int64_t)a, (int64_t)b); }
         return out;
     #else
-        if ((b > 0 && a > INTPTR_MAX - b) || (b < 0 && a < INTPTR_MIN - b)) { proto_rt_trap(file, line, check_id, "%" PRId64 " + %" PRId64 " overflows int", (int64_t)a, (int64_t)b); }
+        if ((b > 0 && a > INTPTR_MAX - b) || (b < 0 && a < INTPTR_MIN - b)) { denim_rt_trap(file, line, check_id, "%" PRId64 " + %" PRId64 " overflows int", (int64_t)a, (int64_t)b); }
         return (intptr_t)((uintptr_t)a + (uintptr_t)b);
     #endif
     }
 
-    static inline void proto_rt_ignore_sigpipe(void) {
+    static inline void denim_rt_ignore_sigpipe(void) {
     #ifdef SIGPIPE
         (void)signal(SIGPIPE, SIG_IGN);
     #endif
     }
-    static inline int proto_rt_write_all(int fd, const void *buf, size_t n, intptr_t *out_n) {
+    static inline int denim_rt_write_all(int fd, const void *buf, size_t n, intptr_t *out_n) {
         const uint8_t *p = (const uint8_t *)buf;
         size_t total = 0;
         while (total < n) {
@@ -394,7 +394,7 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         return 0;
     }
 
-    typedef struct { char data[1024]; } proto_rt_io_buf;
+    typedef struct { char data[1024]; } denim_rt_io_buf;
 
     typedef struct {
         bool to_fd;
@@ -415,27 +415,27 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         bool fallible;
         const char *trap_file;
         int32_t trap_line;
-    } proto_rt_fmt_writer;
-    static inline _Noreturn void proto_rt_die_sigpipe(void) {
+    } denim_rt_fmt_writer;
+    static inline _Noreturn void denim_rt_die_sigpipe(void) {
     #ifdef SIGPIPE
         (void)signal(SIGPIPE, SIG_DFL);
         (void)raise(SIGPIPE);
     #endif
         _exit(141);
     }
-    static inline void proto_rt_fmt_flush(proto_rt_fmt_writer *w) {
+    static inline void denim_rt_fmt_flush(denim_rt_fmt_writer *w) {
         if (!w->to_fd || w->err != 0 || w->slen == 0) { return; }
         intptr_t wrote = 0;
-        int rc = proto_rt_write_all(w->fd, w->sbuf, w->slen, &wrote);
+        int rc = denim_rt_write_all(w->fd, w->sbuf, w->slen, &wrote);
         if (rc != 0) {
-            if (w->is_print && rc == 2) { proto_rt_die_sigpipe(); }
+            if (w->is_print && rc == 2) { denim_rt_die_sigpipe(); }
             w->err = rc;
         }
         w->written += wrote;
         w->slen = 0;
     }
-    static inline proto_rt_fmt_writer proto_rt_fmt_writer_stdout(char *sbuf, size_t scap) {
-        proto_rt_fmt_writer w = {0};
+    static inline denim_rt_fmt_writer denim_rt_fmt_writer_stdout(char *sbuf, size_t scap) {
+        denim_rt_fmt_writer w = {0};
         w.to_fd = true;
         w.is_print = true;
         w.fd = 1;
@@ -443,7 +443,7 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         w.scap = scap;
         return w;
     }
-    static inline void proto_rt_fmt_write_bytes(proto_rt_fmt_writer *w, const char *s, size_t n) {
+    static inline void denim_rt_fmt_write_bytes(denim_rt_fmt_writer *w, const char *s, size_t n) {
         if (n == 0 || w->err != 0 || w->overflow) { return; }
         for (size_t i = 0; i < n; i++) {
             if (s[i] == '\n') { w->col = 0; } else { w->col += 1; }
@@ -457,7 +457,7 @@ fn snapshot_emitted_c_for_m1_sum_program() {
                     w->slen += n;
                     return;
                 }
-                proto_rt_fmt_flush(w);
+                denim_rt_fmt_flush(w);
                 if (w->err != 0) { return; }
                 if (n < w->scap) {
                     memcpy(w->sbuf, s, n);
@@ -466,64 +466,64 @@ fn snapshot_emitted_c_for_m1_sum_program() {
                 }
             }
             intptr_t wrote = 0;
-            int rc = proto_rt_write_all(w->fd, s, n, &wrote);
+            int rc = denim_rt_write_all(w->fd, s, n, &wrote);
             if (rc != 0) {
-                if (w->is_print && rc == 2) { proto_rt_die_sigpipe(); }
+                if (w->is_print && rc == 2) { denim_rt_die_sigpipe(); }
                 w->err = rc;
             }
             w->written += wrote;
             return;
         }
     }
-    static inline void proto_rt_fmt_i64(proto_rt_fmt_writer *w, int64_t v) {
+    static inline void denim_rt_fmt_i64(denim_rt_fmt_writer *w, int64_t v) {
         char tmp[32];
         int n = snprintf(tmp, sizeof(tmp), "%" PRId64, v);
-        if (n > 0) { proto_rt_fmt_write_bytes(w, tmp, (size_t)n); }
+        if (n > 0) { denim_rt_fmt_write_bytes(w, tmp, (size_t)n); }
     }
 
-    static void proto_fn_main(void);
+    static void denim_fn_main(void);
 
-    static void proto_fn_main(void) {
+    static void denim_fn_main(void) {
         intptr_t v_total_0 = 0;
         intptr_t v_i_1 = 0;
         intptr_t _t0 = 0;
         bool _t1 = false;
-        proto_rt_fmt_writer proto_fmt_w_0 = {0};
-        proto_rt_io_buf proto_io_buf = {0};
-    #line 2 "sum.pk"
+        denim_rt_fmt_writer denim_fmt_w_0 = {0};
+        denim_rt_io_buf denim_io_buf = {0};
+    #line 2 "sum.den"
         v_total_0 = 0;
-    #line 3 "sum.pk"
+    #line 3 "sum.den"
         v_i_1 = 0;
-    #line 3 "sum.pk"
+    #line 3 "sum.den"
         _t0 = 10;
     bb1:
-    #line 3 "sum.pk"
+    #line 3 "sum.den"
         _t1 = (v_i_1 < _t0);
-    #line 3 "sum.pk"
+    #line 3 "sum.den"
         if (_t1) { goto bb2; } else { goto bb4; }
     bb2:
-    #line 4 "sum.pk"
-        v_total_0 = proto_rt_check_add_int(v_total_0, v_i_1, "sum.pk", 4, 0);
-    #line 3 "sum.pk"
-        v_i_1 = proto_rt_check_add_int(v_i_1, 1, "sum.pk", 3, 0);
+    #line 4 "sum.den"
+        v_total_0 = denim_rt_check_add_int(v_total_0, v_i_1, "sum.den", 4, 0);
+    #line 3 "sum.den"
+        v_i_1 = denim_rt_check_add_int(v_i_1, 1, "sum.den", 3, 0);
         goto bb1;
     bb4:
-    #line 6 "sum.pk"
-        proto_fmt_w_0 = proto_rt_fmt_writer_stdout(proto_io_buf.data, 1024ULL);
-    #line 6 "sum.pk"
-        proto_rt_fmt_write_bytes((&proto_fmt_w_0), "sum is ", 7ULL);
-    #line 6 "sum.pk"
-        proto_rt_fmt_i64((&proto_fmt_w_0), (int64_t)(v_total_0));
-    #line 6 "sum.pk"
-        proto_rt_fmt_write_bytes((&proto_fmt_w_0), "\n", 1ULL);
-    #line 6 "sum.pk"
-        proto_rt_fmt_flush((&proto_fmt_w_0));
+    #line 6 "sum.den"
+        denim_fmt_w_0 = denim_rt_fmt_writer_stdout(denim_io_buf.data, 1024ULL);
+    #line 6 "sum.den"
+        denim_rt_fmt_write_bytes((&denim_fmt_w_0), "sum is ", 7ULL);
+    #line 6 "sum.den"
+        denim_rt_fmt_i64((&denim_fmt_w_0), (int64_t)(v_total_0));
+    #line 6 "sum.den"
+        denim_rt_fmt_write_bytes((&denim_fmt_w_0), "\n", 1ULL);
+    #line 6 "sum.den"
+        denim_rt_fmt_flush((&denim_fmt_w_0));
         return;
     }
 
     int main(void) {
-        proto_rt_ignore_sigpipe();
-        proto_fn_main();
+        denim_rt_ignore_sigpipe();
+        denim_fn_main();
         return 0;
     }
     "#);

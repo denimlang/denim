@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
-use proto_syntax::Span;
-use proto_syntax::ast::{
+use denim_syntax::Span;
+use denim_syntax::ast::{
     Expr, ExprKind, Ident, IfExpr, PrefixBracketExpr, PrefixBracketKind, StringPart, UnaryOp,
 };
 
@@ -123,7 +123,7 @@ impl<'a> Checker<'a> {
 
     fn check_generic_type_ref_expr(
         &mut self,
-        ty_expr: &proto_syntax::ast::TypeExpr,
+        ty_expr: &denim_syntax::ast::TypeExpr,
         span: Span,
         expected: Option<&Type>,
         ctx: &mut FnContext,
@@ -339,7 +339,7 @@ impl<'a> Checker<'a> {
         is_int: bool,
         is_float: bool,
         is_string: bool,
-        spec: proto_syntax::ast::FormatSpec,
+        spec: denim_syntax::ast::FormatSpec,
     ) {
         if let Some(prec) = spec.precision {
             if !is_float {

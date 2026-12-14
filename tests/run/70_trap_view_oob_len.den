@@ -1,0 +1,12 @@
+// trap: 70_trap_view_oob_len.den:5
+// trap-contains: is out of bounds for length
+fn at(xs: []int, idx: int) -> int {
+    print("")
+    return xs[idx]
+}
+
+fn main() {
+    arr := [10, 20, 30]
+    res := at(arr, arr.len)
+    print("{res}")
+}

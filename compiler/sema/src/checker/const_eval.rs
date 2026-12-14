@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use proto_syntax::Span;
-use proto_syntax::ast::{
+use denim_syntax::Span;
+use denim_syntax::ast::{
     BinaryOp, ConstDecl, Expr, ExprKind, StringPart, TypeExpr, TypeKind, UnaryOp,
 };
 
@@ -265,7 +265,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 ExprKind::PrefixBracket(pb) => {
-                    if let proto_syntax::ast::PrefixBracketKind::Array(len) = &pb.kind {
+                    if let denim_syntax::ast::PrefixBracketKind::Array(len) = &pb.kind {
                         stack.push(len);
                     }
                 }

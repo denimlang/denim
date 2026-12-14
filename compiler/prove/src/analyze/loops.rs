@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use proto_mir::{
+use denim_mir::{
     BinaryOp, BlockId, MirFn, MirLocalId, MirStmt, MirType, Operand, PlaceBase, Rvalue, Terminator,
 };
 
@@ -196,7 +196,7 @@ fn find_mutated_locals(func: &MirFn, blocks: &BTreeSet<BlockId>) -> LoopMutation
                     let is_elem_write = place
                         .projections
                         .iter()
-                        .any(|p| matches!(p, proto_mir::Projection::Index { .. }));
+                        .any(|p| matches!(p, denim_mir::Projection::Index { .. }));
                     if let PlaceBase::Local(id) | PlaceBase::Deref(id) = place.base {
                         val_mutated.insert(id);
                         if !is_elem_write {

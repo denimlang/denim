@@ -1,6 +1,6 @@
 [package]
 name = "codemap"
-description = "Mechanical code map generator and module-doc checker for proto-lang"
+description = "Mechanical code map generator and module-doc checker for Denim"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
