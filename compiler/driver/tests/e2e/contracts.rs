@@ -320,10 +320,11 @@ fn main() {
     .expect("write sorted.pk");
 
     let (san_bin, build_out) = compile_with_sanitizers(&src, &dir, "sorted");
-    // Construction + `break_and_fix` exit + `push_val` exit = 3 checks walking a list (`set_tag` does NOT walk!).
+    // Construction + shared `__check_rule_SortedList` (called by `break_and_fix` and `push_val`,
+    // never by `set_tag`) = 2 checks walking a list.
     assert!(
-        build_out.contains("(3 walk a list)"),
-        "expected `(3 walk a list)` in build output:\n{build_out}"
+        build_out.contains("(2 walk a list)"),
+        "expected `(2 walk a list)` in build output:\n{build_out}"
     );
 
     // 0 args -> pushes 9 after [1, 5] -> sorted, succeeds!
@@ -1699,8 +1700,8 @@ fn loop_invariants_multi_block_if_try_and_conjunct_dropping_under_san() {
     );
     let jsmn_out = String::from_utf8_lossy(&jsmn_rep.stdout);
     assert!(
-        jsmn_out.contains("194 checks, 194 proved, 0 run at runtime"),
-        "expected 194/194 proved in jsmn.pk, got:\n{jsmn_out}"
+        jsmn_out.contains("197 checks, 197 proved, 0 run at runtime"),
+        "expected 197/197 proved in jsmn.pk, got:\n{jsmn_out}"
     );
 }
 
@@ -1860,7 +1861,7 @@ fn assumption_sources_mut_dirty_lent_refusals_and_port_counts_under_san() {
     assert!(jsmn_rep.status.success());
     let jsmn_out = String::from_utf8_lossy(&jsmn_rep.stdout);
     assert!(
-        jsmn_out.contains("194 checks, 194 proved, 0 run at runtime"),
+        jsmn_out.contains("197 checks, 197 proved, 0 run at runtime"),
         "jsmn proof count changed:\n{jsmn_out}"
     );
 
@@ -1875,7 +1876,7 @@ fn assumption_sources_mut_dirty_lent_refusals_and_port_counts_under_san() {
     assert!(puff_rep.status.success());
     let puff_out = String::from_utf8_lossy(&puff_rep.stdout);
     assert!(
-        puff_out.contains("191 checks, 187 proved, 4 run at runtime"),
+        puff_out.contains("201 checks, 197 proved, 4 run at runtime"),
         "puff proof count changed:\n{puff_out}"
     );
 }
@@ -1955,8 +1956,8 @@ fn m5d_19_seven_inferences_and_puff_alias_fix_under_san() {
     assert!(puff_rep.status.success());
     let puff_out = String::from_utf8_lossy(&puff_rep.stdout);
     assert!(
-        puff_out.contains("191 checks, 187 proved, 4 run at runtime"),
-        "expected puff.pk 190/194, got:\n{puff_out}"
+        puff_out.contains("201 checks, 197 proved, 4 run at runtime"),
+        "expected puff.pk 197/201, got:\n{puff_out}"
     );
     assert!(
         !puff_out.contains("fn puff"),
@@ -2115,6 +2116,7 @@ fn m5e_26_safety_net_traps_on_violated_entry_assume_under_san() {
         },
     );
     let mut mir_normal = mir.clone();
+    proto_lower::insert_drops(&mut mir_normal);
     proto_lower::lower_module(
         &mut mir_normal,
         proto_lower::LowerOptions {
@@ -2122,6 +2124,7 @@ fn m5e_26_safety_net_traps_on_violated_entry_assume_under_san() {
         },
     );
     let mut mir_net = mir;
+    proto_lower::insert_drops(&mut mir_net);
     proto_lower::lower_module_safety_net(
         &mut mir_net,
         proto_lower::LowerOptions {
@@ -2254,7 +2257,7 @@ fn struct_rule_checked_when_mut_lend_of_rule_field_ends() {
         ),
         (
             "elem_rule_field",
-            "type CodeLen = int in 0..=15\nstruct Codes { xs: [..]CodeLen }\nfn break_first(mut xs: []int) { if xs.len > 0 { xs[0] = 99 } }\nfn main() {\n    mut c := Codes{ xs: list(1, 2, 3) }\n    mut sub := c.xs[0..c.xs.len]\n    break_first(mut sub)\n    print(\"{c.xs[0]}\")\n}\n".to_string(),
+            "type CodeLen = int in 0..=15\nstruct Codes { xs: [..]CodeLen }\nfn break_first(mut x: int) { x = 99 }\nfn main() {\n    mut c := Codes{ xs: list(1, 2, 3) }\n    mut sub := c.xs[0..c.xs.len]\n    if sub.len > 0 { break_first(mut sub[0]) }\n    print(\"{c.xs[0]}\")\n}\n".to_string(),
             "trap: rule failed:",
         ),
     ];
@@ -2317,4 +2320,681 @@ fn struct_rule_mut_lend_branches_and_non_rule_fields() {
     let non_rule_out = Command::new(&non_rule_bin).output().unwrap();
     assert!(non_rule_out.status.success());
     assert_eq!(String::from_utf8_lossy(&non_rule_out.stdout), "1,99\n");
+}
+
+const BIND_ELSE_RULES_SRC: &str = "\
+type Digit = u8 in 0..=9
+
+struct Range {
+    lo: u8
+    hi: u8 >= lo
+}
+
+struct Wide {
+    lo: u16
+    hi: u16 >= lo
+}
+
+struct Bag {
+    items: [..]u8
+    assert(items.len < 3)
+}
+
+fn make(n: u8) -> [..]u8 {
+    mut xs := [..]u8{}
+    mut i := u8(0)
+    for i < n {
+        xs.push(i)
+        i = i + u8(1)
+    }
+    return xs
+}
+
+fn direct_value(raw: u8) -> u8 {
+    d := Digit(raw) else Digit(0)
+    return u8(d)
+}
+
+fn direct_block(raw: u16) -> u8 {
+    d := u8(raw) else {
+        print(\"narrow failed\")
+        return 255
+    }
+    return d
+}
+
+fn invariant(lo: u8, hi: u8) -> u8 {
+    r := Range { lo: lo, hi: hi } else {
+        print(\"range bad\")
+        return 9
+    }
+    return r.hi
+}
+
+fn field_value(lo: u8, hi: u8) -> u8 {
+    r := Range { lo: lo, hi: hi } else Range { lo: 0, hi: 0 }
+    return r.hi
+}
+
+fn owned(n: u8) -> int {
+    b := Bag { items: make(n) } else {
+        print(\"bag bad\")
+        return 99
+    }
+    return b.items.len
+}
+
+fn proved_field(x: u8) -> u16 {
+    r := Wide { lo: u16(x), hi: u16(x) } else {
+        return 0
+    }
+    return r.hi
+}
+
+fn mutable(raw: u16) -> u8 {
+    mut x := u8(raw) else 7
+    x = u8(3)
+    return x
+}
+
+fn main() {
+    a := int(direct_value(u8(12)))
+    b := int(direct_value(u8(5)))
+    db1 := int(direct_block(u16(300)))
+    db2 := int(direct_block(u16(5)))
+    c := int(invariant(u8(5), u8(1)))
+    d := int(invariant(u8(1), u8(5)))
+    e := int(field_value(u8(5), u8(1)))
+    f := int(field_value(u8(1), u8(5)))
+    g := owned(u8(1))
+    h := owned(u8(9))
+    i := int(proved_field(u8(4)))
+    j := int(mutable(u16(1)))
+    k := int(mutable(u16(300)))
+    print(\"{a} {b} {db1} {db2}\")
+    print(\"{c} {d} {e} {f}\")
+    print(\"{g} {h} {i} {j} {k}\")
+}
+";
+
+#[test]
+fn bind_else_rule_fallbacks_run_under_sanitizers() {
+    let dir = temp_dir("bind-else-rules");
+    let pkg = dir.join("bind_else_rules");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"bind_else_rules\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(pkg.join("src/main.pk"), BIND_ELSE_RULES_SRC).expect("write src/main.pk");
+
+    let checked = proto_cmd()
+        .args(["check", pkg.to_str().unwrap()])
+        .output()
+        .expect("proto check");
+    assert!(
+        checked.status.success(),
+        "binding `else` fallbacks must pass under unproved = \"error\":\n{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+
+    let (_, run, san_run) =
+        build_emit_and_run_san(&pkg.join("src/main.pk"), &dir, "bind_else_rules_bin");
+    let want = "narrow failed\nrange bad\nbag bad\n0 5 255 5\n9 5 0 5\n1 99 4 3 3\n";
+    assert!(
+        run.status.success(),
+        "plain run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), want);
+    assert!(
+        san_run.status.success(),
+        "sanitized run failed:\n{}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout), want);
+}
+
+#[test]
+fn bind_else_struct_literal_leaves_closure_bodies_to_hints() {
+    let dir = temp_dir("bind-else-closure");
+    let closure = dir.join("closure.pk");
+    fs::write(
+        &closure,
+        "\
+struct Holder {
+    f: fn(u16) -> u8
+    assert(true)
+}
+fn make() -> int {
+    h := Holder { f: x => u8(x) } else {
+        return 0
+    }
+    _ := h
+    return 1
+}
+fn main() {
+    a := make()
+    print(\"{a}\")
+}
+",
+    )
+    .expect("write closure.pk");
+    let checked = proto_cmd()
+        .args(["check", closure.to_str().unwrap()])
+        .output()
+        .expect("proto check closure");
+    assert!(
+        checked.status.success(),
+        "an unproved conversion in a closure body is not part of the `else`:\n{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&checked.stderr)
+            .contains("conversion inside an `else` struct literal"),
+        "closure body conversion was wrongly flagged:\n{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+
+    let report = proto_cmd()
+        .args(["report", closure.to_str().unwrap()])
+        .output()
+        .expect("proto report closure");
+    assert!(
+        String::from_utf8_lossy(&report.stdout).contains("could be outside u8"),
+        "the closure body conversion should stay an unproved check:\n{}",
+        String::from_utf8_lossy(&report.stdout)
+    );
+}
+
+#[test]
+fn bind_else_absent_keeps_struct_literal_conversion_as_hint() {
+    let dir = temp_dir("bind-else-hint");
+    let hint = dir.join("hint.pk");
+    fs::write(
+        &hint,
+        "\
+struct Range {
+    lo: u8
+    hi: u8 >= lo
+}
+fn f(w: u16) -> u8 {
+    print(\"\")
+    r := Range { lo: u8(w), hi: 9 }
+    return r.lo
+}
+fn main() {
+    a := int(f(u16(1)))
+    print(\"{a}\")
+}
+",
+    )
+    .expect("write hint.pk");
+    let checked = proto_cmd()
+        .args(["check", hint.to_str().unwrap()])
+        .output()
+        .expect("proto check hint");
+    assert!(
+        checked.status.success(),
+        "without `else` the unproved conversion stays a hint:\n{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let report = proto_cmd()
+        .args(["report", hint.to_str().unwrap()])
+        .output()
+        .expect("proto report hint");
+    let text = String::from_utf8_lossy(&report.stdout);
+    assert!(
+        text.contains("could be outside u8"),
+        "missing hint:\n{text}"
+    );
+    assert!(
+        !text.contains("conversion inside an `else` struct literal"),
+        "non-`else` literal was flagged:\n{text}"
+    );
+}
+
+#[test]
+fn elem_rule_soundness_traps_on_clobber_and_lend_end() {
+    let dir = temp_dir("elem_rule_soundness");
+    let cases = [
+        (
+            "const_mut_copy",
+            "use std.os\n\
+             const U: [4]u8 = [1, 2, 3, 4]\n\
+             fn big() -> u8 { if os.args().len > 0 { return u8(200) } else { return u8(0) } }\n\
+             fn take(need: int in 0..=16) -> int { return need }\n\
+             fn main() {\n\
+                 mut v := U\n\
+                 mut a := [u8(1), u8(2), u8(3), u8(4)]\n\
+                 a[0] = big()\n\
+                 v = a\n\
+                 print(\"{take(int(v[0]))}\")\n\
+             }\n",
+        ),
+        (
+            "for_mut_elem",
+            "use std.os\n\
+             type ExtraBits = u8 in 0..=16\n\
+             fn big() -> u8 { if os.args().len > 0 { return u8(200) } else { return u8(0) } }\n\
+             fn take(need: int in 0..=16) -> int { return need }\n\
+             fn main() {\n\
+                 mut xs := [..]ExtraBits{}\n\
+                 xs.push(ExtraBits(1))\n\
+                 for mut x in xs { x = big() }\n\
+                 print(\"{take(int(xs[0]))}\")\n\
+             }\n",
+        ),
+        (
+            "with_mut_elem",
+            "use std.os\n\
+             type ExtraBits = u8 in 0..=16\n\
+             fn big() -> u8 { if os.args().len > 0 { return u8(200) } else { return u8(0) } }\n\
+             fn take(need: int in 0..=16) -> int { return need }\n\
+             fn main() {\n\
+                 mut xs := [..]ExtraBits{}\n\
+                 xs.push(ExtraBits(1))\n\
+                 with mut x := xs[0] { x = big() }\n\
+                 print(\"{take(int(xs[0]))}\")\n\
+             }\n",
+        ),
+        (
+            "mut_closure_elem",
+            "use std.os\n\
+             type ExtraBits = u8 in 0..=16\n\
+             fn big() -> u8 { if os.args().len > 0 { return u8(200) } else { return u8(0) } }\n\
+             fn take(need: int in 0..=16) -> int { return need }\n\
+             fn main() {\n\
+                 mut xs := [..]ExtraBits{}\n\
+                 xs.push(ExtraBits(1))\n\
+                 mut f := mut () => { xs[0] = big() }\n\
+                 f()\n\
+                 print(\"{take(int(xs[0]))}\")\n\
+             }\n",
+        ),
+        (
+            "field_lend_to_ruled_mut_param",
+            "use std.os\n\
+             type SmallNib = u8 in 0..=15\n\
+             struct NibBag { xs: [..]SmallNib }\n\
+             fn fill(mut xs: [..]SmallNib, v: u8) {\n\
+                 for mut e in xs { e = v }\n\
+             }\n\
+             fn main() {\n\
+                 mut bag := NibBag{ xs: [..]SmallNib{} }\n\
+                 bag.xs.push(SmallNib(1))\n\
+                 v := if os.args().len > 0 then u8(17) else u8(3)\n\
+                 fill(mut bag.xs, v)\n\
+                 print(\"{bag.xs[0]}\")\n\
+             }\n",
+        ),
+        (
+            "nested_for_mut_elem_trap",
+            "use std.os\n\
+             type Nib = u8 in 0..=15\n\
+             fn big() -> u8 { if os.args().len > 0 { return u8(200) } else { return u8(0) } }\n\
+             fn main() {\n\
+                 mut g := [..][..]Nib{}\n\
+                 mut row := [..]Nib{}\n\
+                 row.push(Nib(1))\n\
+                 g.push(own row)\n\
+                 for mut r in g {\n\
+                     for mut e in r {\n\
+                         e = big()\n\
+                     }\n\
+                 }\n\
+                 print(\"{g[0][0]}\")\n\
+             }\n",
+        ),
+    ];
+    for (name, src) in cases {
+        assert_mut_lend_trap(&dir, name, src, "trap: rule failed:");
+    }
+}
+
+#[test]
+fn nested_for_mut_on_ruled_grid_builds_and_runs() {
+    let dir = temp_dir("nested_for_mut_grid");
+    for (name, def_line) in [
+        ("alias", "type Nib = u8 in 0..=15"),
+        ("distinct", "type Nib = distinct u8 in 0..=15"),
+    ] {
+        let pk = dir.join(format!("{name}.pk"));
+        let src = format!(
+            "\
+{def_line}
+fn set_all(mut g: [..][..]Nib) {{
+    for mut row in g {{
+        for mut e in row {{
+            e = Nib(3)
+        }}
+    }}
+}}
+fn main() {{
+    mut g := [..][..]Nib{{}}
+    mut row := [..]Nib{{}}
+    row.push(Nib(1))
+    row.push(Nib(2))
+    g.push(own row)
+    set_all(mut g)
+    print(\"{{u8(g[0][0])}},{{u8(g[0][1])}}\")
+}}
+"
+        );
+        fs::write(&pk, src).expect("write nested grid test");
+        let (_c_text, run, san_run) = build_emit_and_run_san(&pk, &dir, &format!("{name}_bin"));
+        assert!(
+            run.status.success(),
+            "{name} run failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "3,3\n");
+        assert!(
+            san_run.status.success(),
+            "{name} san run failed:\n{}",
+            String::from_utf8_lossy(&san_run.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&san_run.stdout), "3,3\n");
+    }
+}
+
+#[test]
+fn fresh_ruled_list_push_builds_and_runs() {
+    let dir = temp_dir("fresh_ruled_list_push");
+    for (name, def_line) in [
+        ("alias", "type Nib = u8 in 0..=15"),
+        ("distinct", "type Nib = distinct u8 in 0..=15"),
+    ] {
+        let pk = dir.join(format!("{name}.pk"));
+        let src = format!(
+            "\
+{def_line}
+fn main() {{
+    mut g := [..][..]Nib{{}}
+    g.push([..]Nib{{}})
+    g.push(list(Nib(1), Nib(2)))
+    print(\"{{g.len}},{{g[0].len}},{{u8(g[1][0])}},{{u8(g[1][1])}}\")
+}}
+"
+        );
+        fs::write(&pk, src).expect("write fresh ruled list push test");
+        let (_c_text, run, san_run) = build_emit_and_run_san(&pk, &dir, &format!("{name}_bin"));
+        assert!(
+            run.status.success(),
+            "{name} run failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "2,0,1,2\n");
+        assert!(
+            san_run.status.success(),
+            "{name} san run failed:\n{}",
+            String::from_utf8_lossy(&san_run.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&san_run.stdout), "2,0,1,2\n");
+    }
+
+    let trap_src = "\
+use std.os
+type Nib = u8 in 0..=15
+fn big() -> u8 { if os.args().len > 0 { return u8(200) } else { return u8(0) } }
+fn main() {
+    mut g := [..][..]Nib{}
+    g.push(list(Nib(1), big()))
+    print(\"{g[0][1]}\")
+}
+";
+    assert_mut_lend_trap(
+        &dir,
+        "fresh_list_push_trap",
+        trap_src,
+        "trap: rule failed: Nib in 0..=15 (elem = 200)",
+    );
+}
+
+#[test]
+fn append_unruled_list_into_ruled_list_passes_and_traps() {
+    let dir = temp_dir("append_unruled_to_ruled");
+    let pk = dir.join("ok.pk");
+    let ok_src = "\
+type Nib = u8 in 0..=15
+fn main() {
+    mut xs := [..]Nib{}
+    ys := list(u8(1), u8(2))
+    xs.append(ys)
+    xs.append(list(u8(3), u8(4)))
+    print(\"{xs.len},{xs[0]},{xs[1]},{xs[2]},{xs[3]}\")
+}
+";
+    fs::write(&pk, ok_src).expect("write append ok test");
+    let (_c_text, run, san_run) = build_emit_and_run_san(&pk, &dir, "ok_bin");
+    assert!(
+        run.status.success(),
+        "append ok run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "4,1,2,3,4\n");
+    assert!(
+        san_run.status.success(),
+        "append ok san run failed:\n{}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout), "4,1,2,3,4\n");
+
+    let trap_local = "\
+type Nib = u8 in 0..=15
+fn main() {
+    mut xs := [..]Nib{}
+    ys := list(u8(1), u8(200))
+    xs.append(ys)
+    print(\"{xs.len}\")
+}
+";
+    assert_mut_lend_trap(
+        &dir,
+        "append_local_trap",
+        trap_local,
+        "trap: rule failed: Nib in 0..=15 (elem = 200)",
+    );
+
+    let trap_lit = "\
+type Nib = u8 in 0..=15
+fn main() {
+    mut xs := [..]Nib{}
+    xs.append(list(u8(3), u8(200)))
+    print(\"{xs.len}\")
+}
+";
+    assert_mut_lend_trap(
+        &dir,
+        "append_lit_trap",
+        trap_lit,
+        "trap: rule failed: Nib in 0..=15 (elem = 200)",
+    );
+}
+
+#[test]
+fn elem_rule_rejects_unruled_mut_slice_lend_and_rebind() {
+    let dir = temp_dir("elem_rule_reject_lend");
+    let cases = [
+        (
+            "call_list_as_unruled_slice",
+            "type ExtraBits = u8 in 0..=16\n\
+             fn clobber(mut s: []u8) { if s.len > 0 { s[0] = u8(200) } }\n\
+             fn main() {\n\
+                 mut xs := [..]ExtraBits{}\n\
+                 xs.push(ExtraBits(1))\n\
+                 clobber(mut xs)\n\
+             }\n",
+            "[]ExtraBits",
+        ),
+        (
+            "call_subslice_as_unruled_slice",
+            "type CodeLen = int in 0..=15\n\
+             struct Codes { xs: [..]CodeLen }\n\
+             fn break_first(mut xs: []int) { if xs.len > 0 { xs[0] = 99 } }\n\
+             fn main() {\n\
+                 mut c := Codes{ xs: list(1, 2, 3) }\n\
+                 mut sub := c.xs[0..c.xs.len]\n\
+                 break_first(mut sub)\n\
+             }\n",
+            "[]CodeLen",
+        ),
+        (
+            "closure_lends_captured_as_unruled_slice",
+            "type ExtraBits = u8 in 0..=16\n\
+             fn clobber(mut s: []u8) { if s.len > 0 { s[0] = u8(200) } }\n\
+             fn main() {\n\
+                 mut xs := [..]ExtraBits{}\n\
+                 xs.push(ExtraBits(1))\n\
+                 mut f := mut () => { clobber(mut xs) }\n\
+                 f()\n\
+             }\n",
+            "[]ExtraBits",
+        ),
+        (
+            "call_array_slice_expr_as_unruled_slice",
+            "type Nib = u8 in 0..=15\n\
+             fn clob(mut s: []u8) { if s.len > 0 { s[0] = u8(200) } }\n\
+             fn main() {\n\
+                 mut a := [4]Nib{}\n\
+                 clob(mut a[1..3])\n\
+             }\n",
+            "[]Nib",
+        ),
+    ];
+    for (name, src, expected_fix) in cases {
+        let pk = dir.join(format!("{name}.pk"));
+        fs::write(&pk, src).expect("write probe");
+        let out = proto_cmd()
+            .args(["check", pk.to_str().unwrap()])
+            .output()
+            .expect("proto check");
+        assert!(
+            !out.status.success(),
+            "{name}: expected compile error, got success"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("cannot lend ruled") && stderr.contains(expected_fix),
+            "{name}: expected `cannot lend ruled` and `{expected_fix}`, got:\n{stderr}"
+        );
+        assert!(
+            !stderr.contains("cannot assign to this expression"),
+            "{name}: must not also emit `cannot assign to this expression`, got:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn struct_rule_check_fn_static_inline_and_weighted_summary() {
+    let dir = temp_dir("struct-rule-check-fn");
+    let pk = dir.join("weighted.pk");
+    let src = "\
+use std.os
+
+struct Half {
+    a: int >= 0
+    b: int >= 0
+    assert(2 * a <= b)
+}
+
+fn main() {
+    mut h := Half{ a: 1, b: 10 }
+    with mut x := h.a {
+        x = os.args().len
+    }
+    assert(2 * h.a <= h.b)
+    print(\"{h.a},{h.b}\")
+}
+";
+    fs::write(&pk, src).expect("write weighted.pk");
+
+    let report = proto_cmd()
+        .args(["report", pk.to_str().unwrap()])
+        .output()
+        .expect("proto report");
+    assert!(report.status.success());
+    let rep_text = String::from_utf8_lossy(&report.stdout);
+    assert!(
+        !rep_text.contains("weighted.pk:14"),
+        "post-check assert(2 * h.a <= h.b) must be proved via __check_rule_Half summary:\n{rep_text}"
+    );
+
+    let (c_text, run, san_run) = build_emit_and_run_san(&pk, &dir, "weighted_bin");
+    assert!(
+        c_text.contains("static inline void proto_fn___check_rule_Half"),
+        "expected static inline __check_rule_Half in emitted C"
+    );
+    assert!(
+        run.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "1,10\n");
+    assert!(
+        san_run.status.success(),
+        "san run failed:\n{}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout), "1,10\n");
+
+    let bad_args: Vec<&str> = vec!["x"; 6];
+    let bad = Command::new(dir.join("weighted_bin"))
+        .args(&bad_args)
+        .output()
+        .expect("run bad weighted");
+    assert_eq!(bad.status.code(), Some(70));
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("trap: rule failed: 2 * a <= b"),
+        "expected trap in __check_rule_Half, got:\n{}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
+}
+
+#[test]
+fn kcgen_guard_proves_scaled_index_in_bounds() {
+    let dir = temp_dir("kcgen-guard");
+    let pk = dir.join("kcgen_probe.pk");
+    let src = "\
+fn read_entries(b: []u8, off: u32, n: u32) -> u8 {
+    if u64(off) + u64(n) * u64(16) > u64(b.len) {
+        return u8(0)
+    }
+    mut acc := u8(0)
+    for i in 0..int(n) {
+        acc = b[int(off) + i * 16 + 4]
+    }
+    return acc
+}
+
+fn main() {
+    mut buf := [..]u8{}
+    for i in 0..48 {
+        buf.push(u8(i))
+    }
+    v := int(read_entries(buf[..], u32(8), u32(2)))
+    print(\"{v}\")
+}
+";
+    fs::write(&pk, src).expect("write kcgen_probe.pk");
+
+    let report = proto_cmd()
+        .args(["report", pk.to_str().unwrap()])
+        .output()
+        .expect("proto report");
+    assert!(report.status.success());
+    let rep_text = String::from_utf8_lossy(&report.stdout);
+    for line in [6, 7] {
+        assert!(
+            !rep_text.contains(&format!("kcgen_probe.pk:{line}:")),
+            "expected every check on line {line} to be proved after kcgen guard:\n{rep_text}"
+        );
+    }
+
+    let (_, run, san_run) = build_emit_and_run_san(&pk, &dir, "kcgen_probe_bin");
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "28\n");
+    assert!(san_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout), "28\n");
 }

@@ -229,6 +229,64 @@ pub(crate) fn filter_const_specs_to_certified(fn_sum: &mut FnSummary, ls: Option
     rs.const_specs = kept;
 }
 
+fn record_summary_post_ineq(
+    body: &SummaryIneq,
+    intervals: &mut BTreeMap<SummaryVar, Interval>,
+    diffs: &mut BTreeMap<(SummaryVar, SummaryVar), i128>,
+    lin: &mut BTreeMap<Vec<(SummaryVar, i128)>, i128>,
+) {
+    if body.terms.len() == 1
+        && let Some((v, &c)) = body.terms.iter().next()
+    {
+        let iv = if c == 1 {
+            Interval::at_most(body.rhs)
+        } else if c == -1
+            && let Some(lo) = body.rhs.checked_neg()
+        {
+            Interval::at_least(lo)
+        } else {
+            return;
+        };
+        intervals
+            .entry(v.clone())
+            .and_modify(|cur| {
+                if let Some(next) = cur.intersect(iv) {
+                    *cur = next;
+                }
+            })
+            .or_insert(iv);
+    } else if body.terms.len() == 2 {
+        let mut it = body.terms.iter();
+        let (v1, &c1) = it.next().unwrap();
+        let (v2, &c2) = it.next().unwrap();
+        let pair = if c1 == 1 && c2 == -1 {
+            Some((v1.clone(), v2.clone()))
+        } else if c1 == -1 && c2 == 1 {
+            Some((v2.clone(), v1.clone()))
+        } else {
+            None
+        };
+        if let Some(key) = pair {
+            diffs
+                .entry(key)
+                .and_modify(|cur| *cur = (*cur).min(body.rhs))
+                .or_insert(body.rhs);
+        } else {
+            let key: Vec<(SummaryVar, i128)> =
+                body.terms.iter().map(|(v, &c)| (v.clone(), c)).collect();
+            lin.entry(key)
+                .and_modify(|cur| *cur = (*cur).min(body.rhs))
+                .or_insert(body.rhs);
+        }
+    } else if body.terms.len() > 2 {
+        let key: Vec<(SummaryVar, i128)> =
+            body.terms.iter().map(|(v, &c)| (v.clone(), c)).collect();
+        lin.entry(key)
+            .and_modify(|cur| *cur = (*cur).min(body.rhs))
+            .or_insert(body.rhs);
+    }
+}
+
 fn filter_summary_facts_by_post(
     sf: &mut SummaryFacts,
     expected_guards: &[SummaryIneq],
@@ -236,53 +294,17 @@ fn filter_summary_facts_by_post(
 ) {
     let mut cert_intervals: BTreeMap<SummaryVar, Interval> = BTreeMap::new();
     let mut cert_diffs: BTreeMap<(SummaryVar, SummaryVar), i128> = BTreeMap::new();
-    let record_ineq = |body: &SummaryIneq,
-                       intervals: &mut BTreeMap<SummaryVar, Interval>,
-                       diffs: &mut BTreeMap<(SummaryVar, SummaryVar), i128>| {
-        if body.terms.len() == 1
-            && let Some((v, &c)) = body.terms.iter().next()
-        {
-            let iv = if c == 1 {
-                Interval::at_most(body.rhs)
-            } else if c == -1
-                && let Some(lo) = body.rhs.checked_neg()
-            {
-                Interval::at_least(lo)
-            } else {
-                return;
-            };
-            intervals
-                .entry(v.clone())
-                .and_modify(|cur| {
-                    if let Some(next) = cur.intersect(iv) {
-                        *cur = next;
-                    }
-                })
-                .or_insert(iv);
-        } else if body.terms.len() == 2 {
-            let mut it = body.terms.iter();
-            let (v1, &c1) = it.next().unwrap();
-            let (v2, &c2) = it.next().unwrap();
-            let pair = if c1 == 1 && c2 == -1 {
-                Some((v1.clone(), v2.clone()))
-            } else if c1 == -1 && c2 == 1 {
-                Some((v2.clone(), v1.clone()))
-            } else {
-                None
-            };
-            if let Some(key) = pair {
-                diffs
-                    .entry(key)
-                    .and_modify(|cur| *cur = (*cur).min(body.rhs))
-                    .or_insert(body.rhs);
-            }
-        }
-    };
+    let mut cert_lin: BTreeMap<Vec<(SummaryVar, i128)>, i128> = BTreeMap::new();
     for fact in post {
         if fact.guards != expected_guards && !fact.guards.is_empty() {
             continue;
         }
-        record_ineq(&fact.body, &mut cert_intervals, &mut cert_diffs);
+        record_summary_post_ineq(
+            &fact.body,
+            &mut cert_intervals,
+            &mut cert_diffs,
+            &mut cert_lin,
+        );
         if fact.is_eq
             && let Some(neg_rhs) = fact.body.rhs.checked_neg()
         {
@@ -294,7 +316,7 @@ fn filter_summary_facts_by_post(
                 .collect();
             if neg_terms.len() == fact.body.terms.len() {
                 let neg = SummaryIneq::new(neg_terms, neg_rhs);
-                record_ineq(&neg, &mut cert_intervals, &mut cert_diffs);
+                record_summary_post_ineq(&neg, &mut cert_intervals, &mut cert_diffs, &mut cert_lin);
             }
         }
     }
@@ -318,6 +340,17 @@ fn filter_summary_facts_by_post(
         let su = conv_sum_sym(u);
         let sv = conv_sum_sym(v);
         if let Some(&cbound) = cert_diffs.get(&(su, sv)) {
+            *bound = (*bound).max(cbound);
+            true
+        } else {
+            false
+        }
+    });
+    sf.lin_bounds.retain(|terms, bound| {
+        let ineq = SummaryIneq::new(terms.iter().map(|(s, c)| (conv_sum_sym(s), *c)), *bound);
+        let key: Vec<(SummaryVar, i128)> =
+            ineq.terms.iter().map(|(v, &c)| (v.clone(), c)).collect();
+        if let Some(&cbound) = cert_lin.get(&key) {
             *bound = (*bound).max(cbound);
             true
         } else {
@@ -1429,66 +1462,81 @@ fn append_core_expr_and_sum_facts(
         }
     }
     for (sym, edef) in &core.expr_defs {
-        if !sym_needed(sym, needed) {
-            continue;
-        }
-        let Some(bs) = conv_sym(sym) else {
-            continue;
-        };
-        match edef {
-            ExprDef::Sub(a, b) => {
-                if sym_needed(a, needed)
-                    && sym_needed(b, needed)
-                    && let (Some(ba), Some(bb)) = (conv_sym(a), conv_sym(b))
-                {
-                    let body = StateIneq::new([(bs, 1), (ba, -1), (bb, 1)], 0);
-                    insert_fact(out, StateFact::guarded(guards.to_vec(), body, true));
-                }
+        append_expr_def_fact(sym, edef, guards, needed, out);
+    }
+}
+
+fn append_expr_def_fact(
+    sym: &Sym,
+    edef: &ExprDef,
+    guards: &[StateIneq],
+    needed: &HashSet<MirLocalId>,
+    out: &mut BTreeSet<OrdStateFact>,
+) {
+    if !sym_needed(sym, needed) {
+        return;
+    }
+    let Some(bs) = conv_sym(sym) else {
+        return;
+    };
+    match edef {
+        ExprDef::Add(a, b) => {
+            if sym_needed(a, needed)
+                && sym_needed(b, needed)
+                && let (Some(ba), Some(bb)) = (conv_sym(a), conv_sym(b))
+            {
+                let body = StateIneq::new([(bs, 1), (ba, -1), (bb, -1)], 0);
+                insert_fact(out, StateFact::guarded(guards.to_vec(), body, true));
             }
-            ExprDef::DivConst(a, k) if *k > 0 => {
-                if sym_needed(a, needed)
-                    && let Some(ba) = conv_sym(a)
-                {
-                    let mut g_pos = guards.to_vec();
-                    g_pos.push(StateIneq::new([(ba.clone(), -1)], 0));
-                    insert_fact(
-                        out,
-                        StateFact::guarded(
-                            g_pos.clone(),
-                            StateIneq::new([(bs.clone(), *k), (ba.clone(), -1)], 0),
-                            false,
-                        ),
-                    );
-                    insert_fact(
-                        out,
-                        StateFact::guarded(
-                            g_pos,
-                            StateIneq::new([(ba.clone(), 1), (bs.clone(), -*k)], *k - 1),
-                            false,
-                        ),
-                    );
-                    let mut g_neg = guards.to_vec();
-                    g_neg.push(StateIneq::new([(ba.clone(), 1)], 0));
-                    insert_fact(
-                        out,
-                        StateFact::guarded(
-                            g_neg.clone(),
-                            StateIneq::new([(ba.clone(), 1), (bs.clone(), -*k)], 0),
-                            false,
-                        ),
-                    );
-                    insert_fact(
-                        out,
-                        StateFact::guarded(
-                            g_neg,
-                            StateIneq::new([(bs, *k), (ba, -1)], *k - 1),
-                            false,
-                        ),
-                    );
-                }
-            }
-            ExprDef::DivConst(..) => {}
         }
+        ExprDef::Sub(a, b) => {
+            if sym_needed(a, needed)
+                && sym_needed(b, needed)
+                && let (Some(ba), Some(bb)) = (conv_sym(a), conv_sym(b))
+            {
+                let body = StateIneq::new([(bs, 1), (ba, -1), (bb, 1)], 0);
+                insert_fact(out, StateFact::guarded(guards.to_vec(), body, true));
+            }
+        }
+        ExprDef::DivConst(a, k) if *k > 0 => {
+            if sym_needed(a, needed)
+                && let Some(ba) = conv_sym(a)
+            {
+                let mut g_pos = guards.to_vec();
+                g_pos.push(StateIneq::new([(ba.clone(), -1)], 0));
+                insert_fact(
+                    out,
+                    StateFact::guarded(
+                        g_pos.clone(),
+                        StateIneq::new([(bs.clone(), *k), (ba.clone(), -1)], 0),
+                        false,
+                    ),
+                );
+                insert_fact(
+                    out,
+                    StateFact::guarded(
+                        g_pos,
+                        StateIneq::new([(ba.clone(), 1), (bs.clone(), -*k)], *k - 1),
+                        false,
+                    ),
+                );
+                let mut g_neg = guards.to_vec();
+                g_neg.push(StateIneq::new([(ba.clone(), 1)], 0));
+                insert_fact(
+                    out,
+                    StateFact::guarded(
+                        g_neg.clone(),
+                        StateIneq::new([(ba.clone(), 1), (bs.clone(), -*k)], 0),
+                        false,
+                    ),
+                );
+                insert_fact(
+                    out,
+                    StateFact::guarded(g_neg, StateIneq::new([(bs, *k), (ba, -1)], *k - 1), false),
+                );
+            }
+        }
+        ExprDef::DivConst(..) => {}
     }
 }
 
@@ -1960,6 +2008,18 @@ fn step_needed_stmt(
                 collect_op_locals(value, needed);
             }
         }
+        MirStmt::ListInsert {
+            place,
+            index,
+            value,
+            ..
+        } => {
+            if place_base_local(place).is_some_and(|id| needed.contains(&id)) {
+                collect_pl_locals(place, needed);
+                collect_op_locals(index, needed);
+                collect_op_locals(value, needed);
+            }
+        }
         MirStmt::ListTruncate { place, new_len, .. } => {
             if place_base_local(place).is_some_and(|id| needed.contains(&id)) {
                 collect_pl_locals(place, needed);
@@ -1970,6 +2030,12 @@ fn step_needed_stmt(
             if place_base_local(place).is_some_and(|id| needed.contains(&id)) {
                 collect_pl_locals(place, needed);
                 collect_op_locals(cap, needed);
+            }
+        }
+        MirStmt::Swap { a, b, .. } => {
+            if place_base_local(a).is_some_and(|id| needed.contains(&id)) {
+                collect_pl_locals(a, needed);
+                collect_pl_locals(b, needed);
             }
         }
         MirStmt::ListClear { .. }
@@ -2108,6 +2174,16 @@ fn append_summary_facts(sf: &SummaryFacts, guards: &[SummaryIneq], out: &mut Vec
             body: SummaryIneq::new([(su, 1), (sv, -1)], c),
             is_eq: false,
         });
+    }
+    for (terms, &rhs) in &sf.lin_bounds {
+        let body = SummaryIneq::new(terms.iter().map(|(s, c)| (conv_sum_sym(s), *c)), rhs);
+        if !body.terms.is_empty() {
+            out.push(SummaryFact {
+                guards: guards.to_vec(),
+                body,
+                is_eq: false,
+            });
+        }
     }
 }
 

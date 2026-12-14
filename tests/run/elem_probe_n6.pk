@@ -1,0 +1,18 @@
+// trap: elem_probe_n6.pk:15
+// trap-contains: rule failed: Nib in 0..=15
+use std.os
+type Nib = u8 in 0..=15
+const U: [4]Nib = [1, 2, 3, 4]
+fn big() -> u8 {
+    if os.args().len > 0 { return u8(200) }
+    return u8(0)
+}
+fn take(n: int in 0..=15) -> int { return n }
+
+fn main() {
+    mut xs := [..]Nib{}
+    xs.push(Nib(1))
+    mut f := mut () => { xs[0] = big() }
+    f()
+    print("{take(int(xs[0]))}")
+}

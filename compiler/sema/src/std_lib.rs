@@ -1,5 +1,57 @@
 //! Embedded built-in standard library packages (`lang/std/<pkg>/`, M4a).
 
+use crate::types::{CapKind, StdIntrinsic, Type};
+
+/// A compiler-provided value member on a built-in `std.<pkg>` package
+/// (such as `mem.heap` and `mem.none`), shared by sema, completion, hover
+/// and go-to-definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StdValueIntrinsic {
+    pub pkg: StdPkg,
+    pub name: &'static str,
+    pub kind: StdIntrinsic,
+    pub cap: CapKind,
+    pub doc: &'static str,
+}
+
+impl StdValueIntrinsic {
+    /// All compiler-provided value members on built-in `std.<pkg>` packages.
+    pub const ALL: &'static [Self] = &[
+        Self {
+            pkg: StdPkg::Mem,
+            name: "heap",
+            kind: StdIntrinsic::MemHeap,
+            cap: CapKind::Alloc,
+            doc: "The global heap allocator.",
+        },
+        Self {
+            pkg: StdPkg::Mem,
+            name: "none",
+            kind: StdIntrinsic::AllocNone,
+            cap: CapKind::Alloc,
+            doc: "Disallows heap allocation inside a `with Alloc = mem.none` block.",
+        },
+    ];
+
+    /// Looks up a std value intrinsic by its HIR intrinsic kind.
+    #[must_use]
+    pub fn from_kind(kind: StdIntrinsic) -> Option<&'static Self> {
+        Self::ALL.iter().find(|intr| intr.kind == kind)
+    }
+
+    /// Semantic type of this value intrinsic.
+    #[must_use]
+    pub const fn ty(self) -> Type {
+        Type::Cap(self.cap)
+    }
+
+    /// Display name of this value intrinsic's type.
+    #[must_use]
+    pub const fn type_name(self) -> &'static str {
+        self.cap.name()
+    }
+}
+
 /// A built-in `std.<pkg>` package bundled with the compiler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StdPkg {
@@ -15,11 +67,12 @@ pub enum StdPkg {
     Path,
     Rand,
     Fmt,
+    Math,
 }
 
 impl StdPkg {
     /// All built-in standard library packages in fixed order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Core,
         Self::Io,
         Self::Os,
@@ -32,6 +85,7 @@ impl StdPkg {
         Self::Path,
         Self::Rand,
         Self::Fmt,
+        Self::Math,
     ];
 
     /// Looks up a built-in `std.<name>` package by its short name.
@@ -49,6 +103,7 @@ impl StdPkg {
             "path" => Some(Self::Path),
             "rand" => Some(Self::Rand),
             "fmt" => Some(Self::Fmt),
+            "math" => Some(Self::Math),
             _ => None,
         }
     }
@@ -69,6 +124,7 @@ impl StdPkg {
             Self::Path => "path",
             Self::Rand => "rand",
             Self::Fmt => "fmt",
+            Self::Math => "math",
         }
     }
 
@@ -88,6 +144,7 @@ impl StdPkg {
             Self::Path => "std_path",
             Self::Rand => "std_rand",
             Self::Fmt => "std_fmt",
+            Self::Math => "std_math",
         }
     }
 
@@ -107,6 +164,7 @@ impl StdPkg {
             Self::Path => "std/path/path.pk",
             Self::Rand => "std/rand/rand.pk",
             Self::Fmt => "std/fmt/fmt.pk",
+            Self::Math => "std/math/math.pk",
         }
     }
 
@@ -126,6 +184,22 @@ impl StdPkg {
             Self::Path => include_str!("../../../std/path/path.pk"),
             Self::Rand => include_str!("../../../std/rand/rand.pk"),
             Self::Fmt => include_str!("../../../std/fmt/fmt.pk"),
+            Self::Math => include_str!("../../../std/math/math.pk"),
         }
+    }
+
+    /// Compiler-provided value intrinsics exposed on `std.<pkg>` (e.g. `mem.heap`, `mem.none`).
+    pub fn value_intrinsics(self) -> impl Iterator<Item = &'static StdValueIntrinsic> {
+        StdValueIntrinsic::ALL
+            .iter()
+            .filter(move |intr| intr.pkg == self)
+    }
+
+    /// Looks up a compiler-provided value intrinsic by member name on this package.
+    #[must_use]
+    pub fn find_value_intrinsic(self, name: &str) -> Option<&'static StdValueIntrinsic> {
+        StdValueIntrinsic::ALL
+            .iter()
+            .find(|intr| intr.pkg == self && intr.name == name)
     }
 }

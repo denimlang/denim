@@ -8,7 +8,7 @@ use proto_sema::{
     ParamMode, Span, StructId, TypeOwner, TypeParamId,
 };
 
-use super::stmt::{MirStmt, Terminator};
+use super::stmt::{MirStmt, Place, Terminator};
 
 /// Identifier of a basic block within a MIR function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -32,6 +32,8 @@ pub struct MirSourceFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirModule {
     pub file_name: String,
+    /// Combined source text lowered into this module (used for diagnostic and trap snippets).
+    pub source: String,
     /// Per-file byte/line ranges when lowered from a multi-file `SourceMap` (empty for single-file).
     pub source_files: Vec<MirSourceFile>,
     pub structs: Vec<MirStruct>,
@@ -92,6 +94,16 @@ impl MirModule {
             combined_line
         };
         (&f.name, local_line)
+    }
+
+    /// Returns a trimmed single-line source snippet for `span`, or `None` if unavailable or too long.
+    #[must_use]
+    pub fn source_expr(&self, span: Span) -> Option<&str> {
+        let raw = self.source.get(span.start..span.end)?.trim();
+        if raw.is_empty() || raw.contains('\n') || raw.len() > 60 {
+            return None;
+        }
+        Some(raw)
     }
 
     /// Returns `true` if `ty` owns nothing and copies freely,
@@ -227,7 +239,8 @@ impl MirModule {
                             | super::Rvalue::RefTryNew { value: op, .. }
                             | super::Rvalue::LockNew { value: op, .. }
                             | super::Rvalue::LockReplace { value: op, .. }
-                            | super::Rvalue::ListTryPush { value: op, .. } => {
+                            | super::Rvalue::ListTryPush { value: op, .. }
+                            | super::Rvalue::ListTryInsert { value: op, .. } => {
                                 push_op(op, &mut stack, &reachable);
                             }
                             super::Rvalue::ResultOk(Some(op)) => {
@@ -253,6 +266,7 @@ impl MirModule {
                             push_format_part_fns(parts, &mut stack, &reachable);
                         }
                         super::MirStmt::ListPush { value, .. }
+                        | super::MirStmt::ListInsert { value, .. }
                         | super::MirStmt::LockSet { value, .. } => {
                             push_op(value, &mut stack, &reachable);
                         }
@@ -332,18 +346,125 @@ pub struct MirStruct {
     pub is_copy: bool,
     /// Decided by `proto-sema`: true iff this struct owns resources needing drop.
     pub needs_drop: bool,
-    /// Lowered per-field struct-rule check templates (`Local(0)` is the struct placeholder).
-    pub field_rule_checks: Vec<(usize, MirFn)>,
+    /// Synthetic `__check_rule_S` function checking all rules of this struct, if any.
+    pub rule_check_fn: Option<FnId>,
+    /// Ordered list of rules checked by `rule_check_fn`.
+    pub rules: Vec<MirStructRule>,
+    /// Field indices participating in any field rule, field element rule, or struct invariant.
+    pub ruled_fields: Vec<usize>,
+    /// Field indices referenced by another field's rule or by a struct-level invariant.
+    pub cross_ruled_fields: Vec<usize>,
+}
+
+/// Bound operand inside a struct rule (`MirStructRule`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MirStructBound {
+    Int(i128, IntKind),
+    Const(ConstId),
+    Field(usize),
+}
+
+/// One rule checked by a struct's synthetic `__check_rule_S` function, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MirStructRule {
+    FieldCmp {
+        field_idx: usize,
+        op: MirRuleCmpOp,
+        rhs: MirStructBound,
+    },
+    FieldRange {
+        field_idx: usize,
+        lo: MirStructBound,
+        hi: MirStructBound,
+        inclusive: bool,
+    },
+    FieldElem {
+        field_idx: usize,
+        callee: FnId,
+        spec: MirElemRuleSpec,
+        extra_args: Vec<MirStructBound>,
+    },
+    Invariant {
+        head_stmts: Vec<MirStmt>,
+        head_terminator: Option<Terminator>,
+        tail_blocks: Vec<BasicBlock>,
+        continue_block: Option<BlockId>,
+        local_count: usize,
+    },
 }
 
 impl MirStruct {
-    /// Returns the lowered rule-check template for rules touching `field_idx`, if any.
+    /// Returns `true` if `field_idx` participates in any rule or invariant of this struct.
     #[must_use]
-    pub fn field_rule_check(&self, field_idx: usize) -> Option<&MirFn> {
-        self.field_rule_checks
-            .iter()
-            .find_map(|(idx, f)| (*idx == field_idx).then_some(f))
+    pub fn is_ruled_field(&self, field_idx: usize) -> bool {
+        self.ruled_fields.contains(&field_idx)
     }
+
+    /// Returns `true` if `field_idx` affects another field's rule or a struct-level invariant.
+    #[must_use]
+    pub fn is_cross_ruled_field(&self, field_idx: usize) -> bool {
+        self.cross_ruled_fields.contains(&field_idx)
+    }
+}
+
+/// Comparison operator inside a lowered element rule (`MirElemRule::Cmp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MirRuleCmpOp {
+    Eq,
+    NotEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+}
+
+/// Bound operand inside a lowered element rule (`MirElemRule`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MirRuleBound {
+    Int(i128),
+    Local(MirLocalId),
+    SelfField(usize),
+    Place(Place),
+}
+
+/// Canonical element rule carried by a collection local, field, constant, or return.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MirElemRule {
+    Range {
+        lo: MirRuleBound,
+        hi: MirRuleBound,
+        inclusive: bool,
+    },
+    Cmp {
+        op: MirRuleCmpOp,
+        rhs: MirRuleBound,
+    },
+    Nested {
+        depth: u8,
+        inner: Box<MirElemRule>,
+    },
+}
+
+/// Bound operand inside a synthetic element-rule check function (`MirElemRuleSpec`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MirElemBoundSpec {
+    Int(i128),
+    Param(usize),
+}
+
+/// Canonical element rule checked by a synthetic `__check_elem_rule_*` function.
+/// Parameter 0 is the element value; any `Param(k)` bounds are extra read parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum MirElemRuleSpec {
+    Range {
+        lo: MirElemBoundSpec,
+        hi: MirElemBoundSpec,
+        inclusive: bool,
+    },
+    Cmp {
+        op: MirRuleCmpOp,
+        rhs: MirElemBoundSpec,
+    },
 }
 
 /// One field of a MIR struct.
@@ -351,6 +472,7 @@ impl MirStruct {
 pub struct MirField {
     pub name: String,
     pub ty: MirType,
+    pub elem_rule: Option<MirElemRule>,
     /// True if this field's type in the generic template was or contained a type parameter `T`.
     pub enters_type_param: bool,
 }
@@ -362,6 +484,7 @@ pub struct MirConst {
     pub pkg: Option<String>,
     pub name: String,
     pub ty: MirType,
+    pub elem_rule: Option<MirElemRule>,
     pub init: MirConstInit,
 }
 
@@ -627,6 +750,8 @@ pub struct MirFn {
     pub returns_type_param: bool,
     /// True if this function declares an explicit return rule.
     pub has_declared_return_rule: bool,
+    /// Lowered element rule on a returned collection (`-> [..]CodeLen`), if any.
+    pub return_elem_rule: Option<MirElemRule>,
     /// True if this function is part of a built-in `std.*` package.
     pub is_std: bool,
     /// True if this function is a synthesized `test "name" { ... }` body.
@@ -641,6 +766,14 @@ pub struct MirFn {
     pub closure_captures: Vec<MirClosureCapture>,
     /// True if synthesized as a top-level global initializer.
     pub is_global_init: bool,
+    /// If `Some(sid)`, this is the synthetic `__check_rule_S` function for struct `sid`.
+    pub rule_check_struct: Option<StructId>,
+    /// If `Some(spec)`, this is a synthetic `__check_elem_rule_*` function checking one
+    /// element against `spec`.
+    pub rule_check_elem: Option<MirElemRuleSpec>,
+    /// If `Some(spec)`, this is a synthetic `__check_coll_rule_*` function checking every
+    /// element of a collection against `spec`.
+    pub rule_check_coll: Option<MirElemRuleSpec>,
     /// `(entry_bb, after_bb)` regions for `test assert(...)` statements so `proto-lower`
     /// can bypass the entire condition evaluation and its checks in non-test builds.
     pub test_assert_regions: Vec<(BlockId, BlockId)>,
@@ -653,6 +786,14 @@ pub struct MirFn {
 }
 
 impl MirFn {
+    /// Returns `true` if this function is a synthetic struct-rule or element-rule check helper.
+    #[must_use]
+    pub fn is_rule_check_fn(&self) -> bool {
+        self.rule_check_struct.is_some()
+            || self.rule_check_elem.is_some()
+            || self.rule_check_coll.is_some()
+    }
+
     /// Human-readable name for user-facing reports and diagnostics (never `__closure_N`).
     #[must_use]
     pub fn display_name(&self, structs: &[MirStruct], enums: &[MirEnum]) -> String {
@@ -714,6 +855,7 @@ pub struct MirLocal {
     /// Original source expression text for compiler temporaries (used in proof reports
     /// so compiler-made names like `_t6` never leak into user-facing diagnostics).
     pub source_expr: Option<String>,
+    pub elem_rule: Option<MirElemRule>,
     pub decl_span: Span,
     pub decl_line: u32,
 }

@@ -11,7 +11,7 @@ use super::vars::{BaseVar, PlacePath, Var, VarLeaf, deref_mir_type};
 
 pub struct SummaryLookup<'a> {
     pub group: &'a BTreeMap<usize, &'a LinearSummary>,
-    pub certified: &'a BTreeMap<usize, LinearSummary>,
+    pub certified: &'a BTreeMap<usize, &'a LinearSummary>,
 }
 
 impl<'a> SummaryLookup<'a> {
@@ -20,7 +20,7 @@ impl<'a> SummaryLookup<'a> {
         if let Some(&sum) = self.group.get(&fn_id) {
             return Some(sum);
         }
-        self.certified.get(&fn_id)
+        self.certified.get(&fn_id).copied()
     }
 }
 
@@ -198,6 +198,7 @@ fn stmt_respects_writes(
             rvalue_side_effects_allowed(func, rvalue, writes)
         }
         MirStmt::ListPush { place, .. }
+        | MirStmt::ListInsert { place, .. }
         | MirStmt::ListClear { place, .. }
         | MirStmt::ListTruncate { place, .. } => len_write_allowed(func, place, writes),
         MirStmt::Call {
@@ -270,9 +271,9 @@ fn len_write_allowed(func: &MirFn, place: &Place, writes: &[WriteEffect]) -> boo
 
 fn rvalue_side_effects_allowed(func: &MirFn, rvalue: &Rvalue, writes: &[WriteEffect]) -> bool {
     match rvalue {
-        Rvalue::ListPop { place, .. } | Rvalue::ListTryPush { place, .. } => {
-            len_write_allowed(func, place, writes)
-        }
+        Rvalue::ListPop { place, .. }
+        | Rvalue::ListTryPush { place, .. }
+        | Rvalue::ListTryInsert { place, .. } => len_write_allowed(func, place, writes),
         Rvalue::Use(Operand::AddrOf(place))
         | Rvalue::AddrOfPayload { place, .. }
         | Rvalue::RefMakeMut { place, .. }

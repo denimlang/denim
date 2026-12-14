@@ -52,6 +52,12 @@ fn invalidate_opaque_call(
     }
 }
 
+fn set_cur_line(state: &mut AbsState, line: u32) {
+    if let AbsState::Live { core, .. } = state {
+        core.prov.cur_line = line;
+    }
+}
+
 pub fn transfer_stmt(
     state: &mut AbsState,
     stmt: &MirStmt,
@@ -68,9 +74,7 @@ pub fn transfer_stmt(
             line,
             ..
         } => {
-            if let AbsState::Live { core, .. } = state {
-                core.prov.cur_line = *line;
-            }
+            set_cur_line(state, *line);
             if matches!(
                 rvalue.as_ref(),
                 Rvalue::StdIntrinsic {
@@ -85,9 +89,7 @@ pub fn transfer_stmt(
             transfer_assign(state, place, rvalue, env);
         }
         MirStmt::Check { fact, line, .. } => {
-            if let AbsState::Live { core, .. } = state {
-                core.prov.cur_line = *line;
-            }
+            set_cur_line(state, *line);
             // Plain `assert(cond)` is always checked, so refine `state` assuming `cond` holds.
             // `test assert(cond)` is NEVER assumed as a fact (soundness rule).
             if let CheckFact::Assert { cond, is_test, .. } = fact.as_ref() {
@@ -100,8 +102,13 @@ pub fn transfer_stmt(
             assume_check_fact(state, fact, env);
         }
         MirStmt::Call {
-            dest, callee, args, ..
+            dest,
+            callee,
+            args,
+            line,
+            ..
         } => {
+            set_cur_line(state, *line);
             apply_call_summary(state, dest.as_ref(), *callee, args, env, summaries);
             // Plain `fn(...)` arguments cannot change caller locals, so keep all
             // caller facts; for `mut fn(...)` arguments, forget only their captured places.
@@ -114,22 +121,33 @@ pub fn transfer_stmt(
             callee,
             args,
             arg_modes,
+            line,
             ..
         } => {
+            set_cur_line(state, *line);
             invalidate_opaque_call(state, dest.as_ref(), Some(callee), args, arg_modes, env);
         }
         MirStmt::ConceptCall {
             dest,
             args,
             arg_modes,
+            line,
             ..
         } => {
+            set_cur_line(state, *line);
             invalidate_opaque_call(state, dest.as_ref(), None, args, arg_modes, env);
         }
-        MirStmt::ListPush { place, .. }
-        | MirStmt::ListClear { place, .. }
-        | MirStmt::ListTruncate { place, .. } => {
+        MirStmt::ListPush { place, line, .. }
+        | MirStmt::ListInsert { place, line, .. }
+        | MirStmt::ListClear { place, line, .. }
+        | MirStmt::ListTruncate { place, line, .. } => {
+            set_cur_line(state, *line);
             invalidate_write(state, place, env);
+        }
+        MirStmt::Swap { a, b, line, .. } => {
+            set_cur_line(state, *line);
+            invalidate_write(state, a, env);
+            invalidate_write(state, b, env);
         }
         MirStmt::Print { .. }
         | MirStmt::ContextPush { .. }
@@ -146,7 +164,9 @@ pub fn transfer_stmt(
 
 fn invalidate_rvalue_side_effects(state: &mut AbsState, rvalue: &Rvalue, env: &FnEnv<'_>) {
     match rvalue {
-        Rvalue::ListPop { place: lp, .. } | Rvalue::ListTryPush { place: lp, .. } => {
+        Rvalue::ListPop { place: lp, .. }
+        | Rvalue::ListTryPush { place: lp, .. }
+        | Rvalue::ListTryInsert { place: lp, .. } => {
             invalidate_write(state, lp, env);
         }
         Rvalue::Format {

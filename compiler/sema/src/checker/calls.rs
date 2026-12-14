@@ -1027,14 +1027,24 @@ impl<'a> Checker<'a> {
                 &self.distinct_defs,
             );
             if !is_copy && arg.mode != ParamMode::Own && is_named_place_for_own(&elem_expr) {
+                let borrowed = self.expr_is_borrowed_place(&elem_expr, ctx);
                 let mut err = SemaError::new(
-                    format!("`{name}` moves `{arg_text}`, so mark it `own` here"),
+                    if borrowed {
+                        format!("`{name}` moves `{arg_text}`, which is borrowed")
+                    } else {
+                        format!("`{name}` moves `{arg_text}`, so mark it `own` here")
+                    },
                     arg.span,
                 );
-                err = if arg_text.contains('\n') {
-                    err.with_hint(format!("write `own {arg_text}`"))
+                let repl = if borrowed {
+                    format!("{arg_text}.clone()")
                 } else {
-                    err.with_code_fix(arg.span, format!("own {arg_text}"))
+                    format!("own {arg_text}")
+                };
+                err = if arg_text.contains('\n') {
+                    err.with_hint(format!("write `{repl}`"))
+                } else {
+                    err.with_code_fix(arg.span, repl)
                 };
                 self.errors.push(err);
             }
@@ -1119,26 +1129,12 @@ impl<'a> Checker<'a> {
         }
         let arg_repr = self.peel_distinct(&hir_arg.ty).clone();
         if arg_repr != target_repr {
-            let found = self.type_name(&hir_arg.ty);
-            let hint = if let Type::View(to_el) = &target_repr
-                && matches!(
-                    &arg_repr,
-                    Type::List(from_el) | Type::Array { elem: from_el, .. } if from_el == to_el
-                ) {
-                let arg_text = self.slice(arg.value.span);
-                format!("take a read-only view with `{arg_text}[..]`")
-            } else {
-                format!(
-                    "`{target_name}` expects a value with underlying type `{}`",
-                    self.type_name(&target_repr)
-                )
-            };
-            self.errors.push(
-                SemaError::new(
-                    format!("cannot convert `{found}` to `{target_name}`"),
-                    arg.span,
-                )
-                .with_fix(hint),
+            self.report_distinct_conv_type_mismatch(
+                target_name,
+                &target_repr,
+                &arg_repr,
+                arg,
+                &hir_arg,
             );
             return hir_error(span);
         }
@@ -1158,6 +1154,22 @@ impl<'a> Checker<'a> {
                 span,
             };
         }
+        if *target_ty.peel_alias() == Type::String
+            && arg_repr == Type::String
+            && arg.mode != ParamMode::Own
+            && is_named_place_for_own(&hir_arg)
+        {
+            return HirExpr {
+                kind: HirExprKind::Slice {
+                    object: Box::new(hir_arg),
+                    start: None,
+                    end: None,
+                    inclusive: false,
+                },
+                ty: target_ty,
+                span,
+            };
+        }
         if !is_copy_type(
             &hir_arg.ty,
             &self.struct_defs,
@@ -1166,7 +1178,63 @@ impl<'a> Checker<'a> {
         ) && arg.mode != ParamMode::Own
             && is_named_place_for_own(&hir_arg)
         {
+            self.report_distinct_conv_move_error(target_name, arg, &hir_arg, ctx);
+        }
+        HirExpr {
+            kind: HirExprKind::DistinctCast(Box::new(hir_arg)),
+            ty: target_ty,
+            span,
+        }
+    }
+
+    fn report_distinct_conv_type_mismatch(
+        &mut self,
+        target_name: &str,
+        target_repr: &Type,
+        arg_repr: &Type,
+        arg: &CallArg,
+        hir_arg: &HirExpr,
+    ) {
+        let found = self.type_name(&hir_arg.ty);
+        let hint = if let Type::View(to_el) = target_repr
+            && matches!(
+                arg_repr,
+                Type::List(from_el) | Type::Array { elem: from_el, .. } if from_el == to_el
+            ) {
             let arg_text = self.slice(arg.value.span);
+            format!("take a read-only view with `{arg_text}[..]`")
+        } else {
+            format!(
+                "`{target_name}` expects a value with underlying type `{}`",
+                self.type_name(target_repr)
+            )
+        };
+        self.errors.push(
+            SemaError::new(
+                format!("cannot convert `{found}` to `{target_name}`"),
+                arg.span,
+            )
+            .with_fix(hint),
+        );
+    }
+
+    fn report_distinct_conv_move_error(
+        &mut self,
+        target_name: &str,
+        arg: &CallArg,
+        hir_arg: &HirExpr,
+        ctx: &FnContext,
+    ) {
+        let arg_text = self.slice(arg.value.span);
+        if self.expr_is_borrowed_place(hir_arg, ctx) {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{target_name}` moves `{arg_text}`, which is borrowed"),
+                    arg.span,
+                )
+                .with_code_fix(arg.span, format!("{arg_text}.clone()")),
+            );
+        } else {
             self.errors.push(
                 SemaError::new(
                     format!("`{target_name}` moves `{arg_text}`, so write `own`"),
@@ -1174,11 +1242,6 @@ impl<'a> Checker<'a> {
                 )
                 .with_code_fix(arg.span, format!("own {arg_text}")),
             );
-        }
-        HirExpr {
-            kind: HirExprKind::DistinctCast(Box::new(hir_arg)),
-            ty: target_ty,
-            span,
         }
     }
 
@@ -1453,7 +1516,14 @@ impl<'a> Checker<'a> {
                 if !is_string_to_mut_u8_view {
                     self.check_call_arg_mode(callee_name, param, arg, &arg_text);
                     if !raw.ty.is_error() && arg.mutable {
-                        if let Err(err) = self.check_place_mutability(&raw, ctx) {
+                        let place_target = if self.type_is_or_opt_view(&param.ty)
+                            && let HirExprKind::Slice { object, .. } = &raw.kind
+                        {
+                            object.as_ref()
+                        } else {
+                            &raw
+                        };
+                        if let Err(err) = self.check_place_mutability(place_target, ctx) {
                             self.errors.push(*err);
                         } else if self.type_is_or_opt_view(&param.ty)
                             && !self.expr_is_writable_view_source(&raw, ctx)
@@ -1471,7 +1541,13 @@ impl<'a> Checker<'a> {
                         self.mark_capture_mutated(&raw, ctx);
                     }
                 }
-                self.coerce_mut_arg_or_error(raw, &param.ty, Some(callee_name))
+                self.coerce_mut_arg_or_error(
+                    raw,
+                    &param.ty,
+                    param.elem_rule.as_ref(),
+                    Some(callee_name),
+                    ctx,
+                )
             } else {
                 self.check_call_arg_mode(callee_name, param, arg, &arg_text);
                 self.check_non_mut_call_arg_value(callee_name, param, arg, &arg_text, ctx)
@@ -1557,13 +1633,24 @@ impl<'a> Checker<'a> {
             let inner_raw = self.check_expr(&some_args[0].value, None, ctx);
             let is_string_to_mut_u8_view = inner_raw.ty == Type::String
                 && matches!(inner_view_ty.as_ref(), Type::View(el) if **el == Type::Int(IntKind::U8));
+            let place_target = if let HirExprKind::Slice { object, .. } = &inner_raw.kind {
+                object.as_ref()
+            } else {
+                &inner_raw
+            };
             if !is_string_to_mut_u8_view
                 && !inner_raw.ty.is_error()
-                && let Err(err) = self.check_place_mutability(&inner_raw, ctx)
+                && let Err(err) = self.check_place_mutability(place_target, ctx)
             {
                 self.errors.push(*err);
             }
-            let coerced_inner = self.coerce_mut_arg_or_error(inner_raw, inner_view_ty, None);
+            let coerced_inner = self.coerce_mut_arg_or_error(
+                inner_raw,
+                inner_view_ty,
+                param.elem_rule.as_ref(),
+                Some(callee_name),
+                ctx,
+            );
             if !coerced_inner.ty.is_error() {
                 let exp_name = self.type_name(&param.ty);
                 self.emit_redundant_wrapper_hint(
@@ -1697,18 +1784,31 @@ impl<'a> Checker<'a> {
             && is_named_place_for_own(&raw)
             && arg.mode != ParamMode::Own
         {
+            let borrowed = self.expr_is_borrowed_place(&raw, ctx);
             let mut err = SemaError::new(
-                format!(
-                    "`{callee_name}` takes ownership of `{}`, so mark it `own` here",
-                    param.name
-                ),
+                if borrowed {
+                    format!(
+                        "`{callee_name}` takes ownership of `{}`, but `{arg_text}` is borrowed",
+                        param.name
+                    )
+                } else {
+                    format!(
+                        "`{callee_name}` takes ownership of `{}`, so mark it `own` here",
+                        param.name
+                    )
+                },
                 arg.span,
             )
             .with_secondary(param.span, "parameter declared `own` here");
-            err = if arg_text.contains('\n') {
-                err.with_hint(format!("write `own {arg_text}`"))
+            let repl = if borrowed {
+                format!("{arg_text}.clone()")
             } else {
-                err.with_code_fix(arg.span, format!("own {arg_text}"))
+                format!("own {arg_text}")
+            };
+            err = if arg_text.contains('\n') {
+                err.with_hint(format!("write `{repl}`"))
+            } else {
+                err.with_code_fix(arg.span, repl)
             };
             self.errors.push(err);
         }
@@ -1954,6 +2054,26 @@ impl Checker<'_> {
         ty.contains_type_param()
             && !is_view_type(ty, &self.struct_defs, &self.enum_defs, &self.distinct_defs)
             && !contains_fn_or_cap(ty)
+    }
+
+    pub(super) fn expr_is_borrowed_place(&self, expr: &HirExpr, ctx: &FnContext) -> bool {
+        match &expr.kind {
+            HirExprKind::SelfRef => ctx.receiver.is_some_and(|r| r.mode != ParamMode::Own),
+            HirExprKind::Local(lid) => match ctx.local_origins.get(lid.0) {
+                Some(super::context::LocalOrigin::Param) => ctx
+                    .locals
+                    .get(lid.0)
+                    .is_some_and(|l| l.mode != ParamMode::Own),
+                Some(super::context::LocalOrigin::ForMut | super::context::LocalOrigin::Other) => {
+                    true
+                }
+                _ => false,
+            },
+            HirExprKind::Field { object, .. } | HirExprKind::Index { object, .. } => {
+                self.expr_is_borrowed_place(object, ctx)
+            }
+            _ => false,
+        }
     }
 }
 

@@ -21,7 +21,9 @@ use super::ranges::{
     operand_is_stable, same_container_place,
 };
 use super::rule_lend::{PendingRuleCheck, record_ended_mut_loan, record_temp_mut_call_ends};
-use super::{ActiveLoan, FlowState, MoveInfo, MovePath, Pos, clear_moved_if_plain_local};
+use super::{
+    ActiveLoan, FlowState, MoveInfo, MovePath, Pos, clear_moved_on_write, just_dropped_place_path,
+};
 
 pub(super) struct VerifyCtx<'a> {
     pub mir: &'a MirModule,
@@ -96,23 +98,17 @@ pub(super) fn verify_and_step_stmt(
         } => {
             check_call_aliasing_and_uses(ctx, args, arg_spans, arg_modes, pos, span, line);
             if let Some(d) = dest {
-                clear_moved_if_plain_local(ctx.state, d);
+                clear_moved_on_write(ctx.func, ctx.state, d, pos);
             }
         }
-        MirStmt::ListPush { place, value, .. } => {
-            check_place_access(ctx, place, true, pos, span, line);
-            check_operand_use(ctx, value, pos, span, line);
-        }
-        MirStmt::ListClear { place, .. } => {
-            check_place_access(ctx, place, true, pos, span, line);
-        }
-        MirStmt::ListTruncate { place, new_len, .. } => {
-            check_place_access(ctx, place, true, pos, span, line);
-            check_operand_use(ctx, new_len, pos, span, line);
-        }
-        MirStmt::ListReserve { place, cap, .. } => {
-            check_place_access(ctx, place, true, pos, span, line);
-            check_operand_use(ctx, cap, pos, span, line);
+        MirStmt::ListPush { .. }
+        | MirStmt::ListInsert { .. }
+        | MirStmt::ListClear { .. }
+        | MirStmt::ListTruncate { .. }
+        | MirStmt::ListReserve { .. } => verify_list_stmt(ctx, stmt, pos, span, line),
+        MirStmt::Swap { a, b, .. } => {
+            check_place_access(ctx, a, true, pos, span, line);
+            check_place_access(ctx, b, true, pos, span, line);
         }
         MirStmt::AtomicStore { place, value, .. } | MirStmt::LockSet { place, value, .. } => {
             check_place_access(ctx, place, false, pos, span, line);
@@ -139,7 +135,39 @@ pub(super) fn verify_and_step_stmt(
             }
         }
         MirStmt::ContextPush { value, .. } => check_operand_use(ctx, value, pos, span, line),
-        MirStmt::ContextPop { .. } | MirStmt::LiveEnd { .. } | MirStmt::Drop { .. } => {}
+        MirStmt::Drop { place, ty } => verify_drop(ctx, place, ty, pos, span, line),
+        MirStmt::ContextPop { .. } | MirStmt::LiveEnd { .. } => {}
+    }
+}
+
+fn verify_list_stmt(ctx: &mut VerifyCtx<'_>, stmt: &MirStmt, pos: Pos, span: Span, line: u32) {
+    match stmt {
+        MirStmt::ListPush { place, value, .. } => {
+            check_place_access(ctx, place, true, pos, span, line);
+            check_operand_use(ctx, value, pos, span, line);
+        }
+        MirStmt::ListInsert {
+            place,
+            index,
+            value,
+            ..
+        } => {
+            check_place_access(ctx, place, true, pos, span, line);
+            check_operand_use(ctx, index, pos, span, line);
+            check_operand_use(ctx, value, pos, span, line);
+        }
+        MirStmt::ListClear { place, .. } => {
+            check_place_access(ctx, place, true, pos, span, line);
+        }
+        MirStmt::ListTruncate { place, new_len, .. } => {
+            check_place_access(ctx, place, true, pos, span, line);
+            check_operand_use(ctx, new_len, pos, span, line);
+        }
+        MirStmt::ListReserve { place, cap, .. } => {
+            check_place_access(ctx, place, true, pos, span, line);
+            check_operand_use(ctx, cap, pos, span, line);
+        }
+        _ => {}
     }
 }
 
@@ -206,6 +234,7 @@ fn verify_assign(
     check_mut_aggregate_slice_overlap(ctx, place, rvalue, span, line);
     if let Rvalue::ListPop { place: lp, .. }
     | Rvalue::ListTryPush { place: lp, .. }
+    | Rvalue::ListTryInsert { place: lp, .. }
     | Rvalue::ListTryReserve { place: lp, .. } = rvalue
     {
         check_place_access(ctx, lp, true, pos, span, line);
@@ -277,10 +306,110 @@ fn verify_call_dest(ctx: &mut VerifyCtx<'_>, dest: &Place, pos: Pos, span: Span,
         if !ctx.func.locals[id.0].is_temp {
             check_loans_for_access(ctx, dest, true, span, line);
         }
-        ctx.state.moved.retain(|mp, _| mp.local != id);
+        clear_moved_on_write(ctx.func, ctx.state, dest, pos);
+    } else if let Some(dest_path) = just_dropped_place_path(ctx.func, ctx.state, dest, pos)
+        && !ctx
+            .state
+            .moved
+            .keys()
+            .any(|mp| mp != &dest_path && mp.overlaps(&dest_path))
+    {
+        check_loans_for_access(ctx, dest, true, span, line);
+        ctx.state.moved.remove(&dest_path);
     } else {
         check_place_access(ctx, dest, true, pos, span, line);
     }
+}
+
+fn verify_drop(
+    ctx: &mut VerifyCtx<'_>,
+    place: &Place,
+    ty: &MirType,
+    pos: Pos,
+    span: Span,
+    line: u32,
+) {
+    if !drop_place_is_owner(ctx, place, ty) {
+        let name = place_display(ctx.mir, ctx.func, place);
+        push_unique(
+            ctx.errors,
+            ctx.reported,
+            line,
+            format!("drop_non_owner_{name}"),
+            CheckError::new(
+                format!("cannot drop non-owning or view place `{name}`"),
+                span,
+            ),
+        );
+        return;
+    }
+    check_loans_for_access(ctx, place, true, span, line);
+    if let Some(path) = MovePath::from_drop_place(place) {
+        ctx.state
+            .moved
+            .entry(path)
+            .or_insert(MoveInfo { span, line, pos });
+    }
+}
+
+fn drop_place_is_owner(ctx: &VerifyCtx<'_>, place: &Place, ty: &MirType) -> bool {
+    if matches!(ty, MirType::View { .. })
+        || matches!(place.ty, MirType::View { .. })
+        || !ctx.mir.needs_drop(ty)
+    {
+        return false;
+    }
+    let (mut cur_ty, base_owner, base_mut) = match place.base {
+        PlaceBase::Global(_) => return false,
+        PlaceBase::Deref(id) => {
+            let loc = &ctx.func.locals[id.0];
+            let MirType::Ptr(inner) = &loc.ty else {
+                return false;
+            };
+            ((**inner).clone(), true, true)
+        }
+        PlaceBase::Local(id) => {
+            let loc = &ctx.func.locals[id.0];
+            let is_borrowing_cap =
+                !ctx.func.is_own_closure && ctx.func.closure_captures.iter().any(|c| c.local == id);
+            let owner = !(loc.is_param && loc.mode != ParamMode::Own)
+                && !loc.is_borrowed
+                && !loc.is_with_loan
+                && !is_borrowing_cap;
+            (
+                loc.ty.clone(),
+                owner,
+                loc.is_mut || loc.mode == ParamMode::Mut,
+            )
+        }
+    };
+    if place.projections.is_empty() {
+        return base_owner;
+    }
+    let mut via_mut_view = false;
+    for proj in &place.projections {
+        match proj {
+            Projection::RefDeref { .. } => return false,
+            Projection::Field { field_ty, .. } => {
+                cur_ty = field_ty.clone();
+            }
+            Projection::Index { elem_ty, .. } => {
+                match cur_ty {
+                    MirType::View { .. } => {
+                        if base_mut || via_mut_view {
+                            via_mut_view = true;
+                        } else {
+                            return false;
+                        }
+                    }
+                    MirType::String => return false,
+                    _ => {}
+                }
+                cur_ty = elem_ty.clone();
+            }
+        }
+    }
+    via_mut_view || base_owner
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -343,7 +472,7 @@ fn verify_call_indirect(
         }
     }
     if let Some(d) = dest {
-        clear_moved_if_plain_local(ctx.state, d);
+        clear_moved_on_write(ctx.func, ctx.state, d, pos);
     }
     record_temp_mut_call_ends(
         ctx.mir,
@@ -366,6 +495,7 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         | Rvalue::Unary { operand: op, .. }
         | Rvalue::Widen { operand: op, .. }
         | Rvalue::Convert { operand: op, .. }
+        | Rvalue::IntFits { operand: op, .. }
         | Rvalue::OptionSome(op)
         | Rvalue::ResultErr(op)
         | Rvalue::ResultOk(Some(op))
@@ -377,6 +507,10 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         | Rvalue::ListTryPush { value: op, .. }
         | Rvalue::ListTryReserve { cap: op, .. }
         | Rvalue::AtomicAdd { delta: op, .. } => check_operand_use(ctx, op, pos, span, line),
+        Rvalue::ListTryInsert { index, value, .. } => {
+            check_operand_use(ctx, index, pos, span, line);
+            check_operand_use(ctx, value, pos, span, line);
+        }
         Rvalue::Binary { lhs, rhs, .. } | Rvalue::RefSame { lhs, rhs, .. } => {
             check_operand_use(ctx, lhs, pos, span, line);
             check_operand_use(ctx, rhs, pos, span, line);
@@ -712,6 +846,18 @@ fn check_move_local(
         return;
     }
     if loc.is_param && loc.mode != ParamMode::Own {
+        let fix = if ctx.func.name == "format" && loc.name == "self" {
+            if loc.ty == MirType::String {
+                String::from("remove `own` to take a read-only view, or call `self.clone()`")
+            } else {
+                String::from("call `self.clone()` instead")
+            }
+        } else {
+            format!(
+                "mark the parameter `own {}` or call `{}.clone()`",
+                loc.name, loc.name
+            )
+        };
         push_unique(
             ctx.errors,
             ctx.reported,
@@ -722,10 +868,7 @@ fn check_move_local(
                 span,
             )
             .with_secondary(loc.decl_span, "parameter is borrowed (not `own`) here")
-            .with_fix(format!(
-                "mark the parameter `own {}` or call `{}.clone()`",
-                loc.name, loc.name
-            )),
+            .with_fix(fix),
         );
         return;
     }

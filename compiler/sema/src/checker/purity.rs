@@ -126,6 +126,8 @@ impl<'a> Checker<'a> {
             method,
             HirMethod::ListPush
                 | HirMethod::ListTryPush
+                | HirMethod::ListInsert
+                | HirMethod::ListTryInsert
                 | HirMethod::ListAppend
                 | HirMethod::ListTryAppend
                 | HirMethod::ListPop
@@ -133,6 +135,7 @@ impl<'a> Checker<'a> {
                 | HirMethod::ListTruncate
                 | HirMethod::ListReserve
                 | HirMethod::ListTryReserve
+                | HirMethod::ListSwap
                 | HirMethod::RefMakeMut
                 | HirMethod::RefTryMakeMut
                 | HirMethod::AtomicStore
@@ -196,7 +199,8 @@ impl<'a> Checker<'a> {
                 }
             }
             HirExprKind::ResultOk(Some(e)) => self.check_assert_purity(e),
-            HirExprKind::Or { expr, fallback, .. } => {
+            HirExprKind::Or { expr, fallback, .. }
+            | HirExprKind::BindElse { expr, fallback, .. } => {
                 self.check_assert_purity(expr);
                 match &**fallback {
                     HirOrFallback::Default(e) => self.check_assert_purity(e),
@@ -567,7 +571,8 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            HirExprKind::Or { expr, fallback, .. } => {
+            HirExprKind::Or { expr, fallback, .. }
+            | HirExprKind::BindElse { expr, fallback, .. } => {
                 Self::scan_expr_impurity(expr, is_impure, called);
                 match &**fallback {
                     HirOrFallback::Default(e) => Self::scan_expr_impurity(e, is_impure, called),
@@ -733,7 +738,8 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            HirExprKind::Or { expr, fallback, .. } => {
+            HirExprKind::Or { expr, fallback, .. }
+            | HirExprKind::BindElse { expr, fallback, .. } => {
                 self.check_expr_assert_callees(expr, impure);
                 if let HirOrFallback::Default(e) = &**fallback {
                     self.check_expr_assert_callees(e, impure);
@@ -749,6 +755,8 @@ fn is_mutating_builtin_method(method: &HirMethod) -> bool {
         method,
         HirMethod::ListPush
             | HirMethod::ListTryPush
+            | HirMethod::ListInsert
+            | HirMethod::ListTryInsert
             | HirMethod::ListAppend
             | HirMethod::ListTryAppend
             | HirMethod::ListPop
@@ -756,6 +764,7 @@ fn is_mutating_builtin_method(method: &HirMethod) -> bool {
             | HirMethod::ListTruncate
             | HirMethod::ListReserve
             | HirMethod::ListTryReserve
+            | HirMethod::ListSwap
             | HirMethod::RefMakeMut
             | HirMethod::RefTryMakeMut
             | HirMethod::AtomicStore

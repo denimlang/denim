@@ -65,6 +65,7 @@ pub(super) struct ConstInfo {
     pub(super) name: String,
     pub(super) ty: Type,
     pub(super) elem_rule: Option<HirRule>,
+    pub(super) elem_rule_inferred: bool,
     pub(super) const_val: Option<ConstValue>,
     pub(super) span: Span,
 }
@@ -86,6 +87,8 @@ pub(super) struct OuterLocalInfo {
     pub(super) name_span: Span,
     pub(super) origin: LocalOrigin,
     pub(super) rule: Option<HirRule>,
+    pub(super) elem_rule: Option<HirRule>,
+    pub(super) elem_rule_inferred: bool,
 }
 
 pub(super) type PendingConsts<'a, 'b> =
@@ -117,6 +120,7 @@ pub(super) struct FnContext {
     pub(super) local_decl_spans: Vec<Span>,
     pub(super) local_name_spans: Vec<Span>,
     pub(super) local_rules: Vec<Option<HirRule>>,
+    pub(super) local_elem_rule_inferred: Vec<bool>,
     pub(super) scopes: Vec<HashMap<String, LocalId>>,
     pub(super) loop_depth: usize,
     pub(super) defer_depth: usize,
@@ -157,6 +161,7 @@ impl FnContext {
             local_decl_spans: Vec::new(),
             local_name_spans: Vec::new(),
             local_rules: Vec::new(),
+            local_elem_rule_inferred: Vec::new(),
             scopes: vec![HashMap::new()],
             loop_depth: 0,
             defer_depth: 0,
@@ -194,6 +199,12 @@ impl FnContext {
                         } else {
                             self.local_rules.get(lid.0).cloned().flatten()
                         },
+                        elem_rule: loc.elem_rule.clone(),
+                        elem_rule_inferred: self
+                            .local_elem_rule_inferred
+                            .get(lid.0)
+                            .copied()
+                            .unwrap_or(false),
                     },
                 );
             }
@@ -285,6 +296,7 @@ impl FnContext {
         self.local_decl_spans.push(span);
         self.local_name_spans.push(span);
         self.local_rules.push(None);
+        self.local_elem_rule_inferred.push(false);
         if !is_discard && let Some(scope) = self.scopes.last_mut() {
             scope.insert(name, id);
         }
@@ -310,6 +322,7 @@ impl FnContext {
             return Some(self.captures[cap_idx].inner_local);
         }
         let inner_id = LocalId(self.locals.len());
+        let drop_const_rule = info.mutable && info.elem_rule_inferred;
         self.locals.push(HirLocal {
             id: inner_id,
             name: name.to_string(),
@@ -320,7 +333,11 @@ impl FnContext {
                 ParamMode::Read
             },
             ty: info.ty.clone(),
-            elem_rule: None,
+            elem_rule: if drop_const_rule {
+                None
+            } else {
+                info.elem_rule
+            },
             span: info.span,
         });
         self.local_origins.push(info.origin);
@@ -332,6 +349,8 @@ impl FnContext {
         self.local_decl_spans.push(info.span);
         self.local_name_spans.push(info.name_span);
         self.local_rules.push(info.rule);
+        self.local_elem_rule_inferred
+            .push(!drop_const_rule && info.elem_rule_inferred);
         let cap_idx = self.captures.len();
         self.captures.push(HirCapture {
             outer_local: info.outer_local,

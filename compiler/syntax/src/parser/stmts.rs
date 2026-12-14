@@ -1,8 +1,8 @@
 //! Block and statement parsing (`if`, `for`, `defer`, `with`, `assert`, locals, assignments).
 
 use crate::ast::{
-    AssignOp, Block, Expr, ExprKind, ForKind, ForStmt, IfBind, IfBranch, IfStmt, Stmt, StmtKind,
-    WithContextStmt, WithStmt,
+    AssignOp, Block, Expr, ExprKind, ForKind, ForStmt, IfBind, IfBranch, IfStmt, OrFallback, Stmt,
+    StmtKind, WithContextStmt, WithStmt,
 };
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
@@ -156,6 +156,7 @@ impl Parser<'_> {
                 let name = self.expect_ident("a variable name")?;
                 self.advance_span(); // `:=`
                 let value = self.parse_expr_checked(true)?;
+                let value = self.parse_bind_else(value)?;
                 let span = Span::new(name.span.start, value.span.end);
                 Some(Stmt {
                     kind: StmtKind::LocalDecl {
@@ -322,12 +323,41 @@ impl Parser<'_> {
         }
         self.expect(&TokenKind::ColonEq, "`:=`")?;
         let value = self.parse_expr_checked(true)?;
+        let value = self.parse_bind_else(value)?;
         let span = Span::new(kw.start, value.span.end);
         Some(Stmt {
             kind: StmtKind::LocalDecl {
                 mutable: true,
                 name,
                 value,
+            },
+            span,
+        })
+    }
+
+    /// Binding `else` after a declaration's value: `else { ... }` or `else value`.
+    #[inline(never)]
+    fn parse_bind_else(&mut self, value: Expr) -> Option<Expr> {
+        if self.eat_span(&TokenKind::Else).is_none() {
+            return Some(value);
+        }
+        let fallback = if self.at(&TokenKind::LBrace) {
+            OrFallback::Block {
+                binding: None,
+                body: self.parse_block()?,
+            }
+        } else {
+            OrFallback::Default(Box::new(self.parse_expr_checked(true)?))
+        };
+        let end = match &fallback {
+            OrFallback::Default(e) => e.span.end,
+            OrFallback::Block { body, .. } => body.span.end,
+        };
+        let span = Span::new(value.span.start, end);
+        Some(Expr {
+            kind: ExprKind::BindElse {
+                expr: Box::new(value),
+                fallback: Box::new(fallback),
             },
             span,
         })

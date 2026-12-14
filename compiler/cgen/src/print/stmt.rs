@@ -93,23 +93,27 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize) {
         CStmt::Trap {
             file,
             line,
+            use_call_loc,
             check_id,
             message,
-        } => {
-            push_indent(out, indent);
-            out.push_str("proto_rt_trap(");
-            print_c_string(out, file);
-            let _ = write!(out, ", {line}, {check_id}, \"%s\", ");
-            print_c_string(out, message);
-            out.push_str(");\n");
-        }
+        } => print_trap_stmt(out, file, *line, *use_call_loc, *check_id, message, indent),
         CStmt::TrapFmt {
             file,
             line,
+            use_call_loc,
             check_id,
             fmt_parts,
             args,
-        } => print_trap_fmt_stmt(out, file, *line, *check_id, fmt_parts, args, indent),
+        } => print_trap_fmt_stmt(
+            out,
+            file,
+            *line,
+            *use_call_loc,
+            *check_id,
+            fmt_parts,
+            args,
+            indent,
+        ),
         CStmt::VarDecl { name, ty, init } => {
             push_indent(out, indent);
             print_decl(out, name, ty);
@@ -194,10 +198,36 @@ fn print_while_stmt(out: &mut String, cond: &CExpr, body: &[CStmt], indent: usiz
     out.push_str("}\n");
 }
 
+fn print_trap_stmt(
+    out: &mut String,
+    file: &str,
+    line: u32,
+    use_call_loc: bool,
+    check_id: u32,
+    message: &str,
+    indent: usize,
+) {
+    push_indent(out, indent);
+    out.push_str("proto_rt_trap(");
+    if use_call_loc {
+        let _ = write!(
+            out,
+            "proto_call_file, proto_call_line, {check_id}, \"%s\", "
+        );
+    } else {
+        print_c_string(out, file);
+        let _ = write!(out, ", {line}, {check_id}, \"%s\", ");
+    }
+    print_c_string(out, message);
+    out.push_str(");\n");
+}
+
+#[allow(clippy::too_many_arguments)]
 fn print_trap_fmt_stmt(
     out: &mut String,
     file: &str,
     line: u32,
+    use_call_loc: bool,
     check_id: u32,
     fmt_parts: &[CFmtPart],
     args: &[CExpr],
@@ -205,8 +235,12 @@ fn print_trap_fmt_stmt(
 ) {
     push_indent(out, indent);
     out.push_str("proto_rt_trap(");
-    print_c_string(out, file);
-    let _ = write!(out, ", {line}, {check_id}, ");
+    if use_call_loc {
+        let _ = write!(out, "proto_call_file, proto_call_line, {check_id}, ");
+    } else {
+        print_c_string(out, file);
+        let _ = write!(out, ", {line}, {check_id}, ");
+    }
     print_fmt_parts(out, fmt_parts);
     for arg in args {
         out.push_str(", ");

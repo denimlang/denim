@@ -242,6 +242,8 @@ pub struct SummaryFacts {
     pub intervals: BTreeMap<SumSym, Interval>,
     /// Upper difference bounds `u - v <= c`.
     pub diffs: BTreeMap<(SumSym, SumSym), i128>,
+    /// Weighted linear bounds `sum(c_i * s_i) <= rhs`.
+    pub lin_bounds: BTreeMap<Vec<(SumSym, i128)>, i128>,
     /// Constant disequalities `u != c`.
     pub diseqs_const: BTreeSet<(SumSym, i128)>,
 }
@@ -249,7 +251,10 @@ pub struct SummaryFacts {
 impl SummaryFacts {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.intervals.is_empty() && self.diffs.is_empty() && self.diseqs_const.is_empty()
+        self.intervals.is_empty()
+            && self.diffs.is_empty()
+            && self.lin_bounds.is_empty()
+            && self.diseqs_const.is_empty()
     }
 
     #[must_use]
@@ -309,6 +314,13 @@ impl SummaryFacts {
                 out.insert(s.clone());
             }
         }
+        for terms in self.lin_bounds.keys() {
+            for (s, _) in terms {
+                if pred(s) {
+                    out.insert(s.clone());
+                }
+            }
+        }
     }
 
     #[must_use]
@@ -349,6 +361,11 @@ impl SummaryFacts {
                 && out.interval_of(&s, func, module).contains(c)
             {
                 out.diseqs_const.insert((s, c));
+            }
+        }
+        for (terms, &ra) in &self.lin_bounds {
+            if let Some(&rb) = other.lin_bounds.get(terms) {
+                out.lin_bounds.insert(terms.clone(), ra.max(rb));
             }
         }
         out
@@ -501,6 +518,15 @@ pub enum ParamNeed {
     },
 }
 
+/// An inferred parameter need paired with the check location it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InferredNeed {
+    pub need: ParamNeed,
+    pub span: proto_mir::Span,
+    pub line: u32,
+    pub rule_msg: Option<String>,
+}
+
 /// Layer 1 summary of a reachable returning function.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReachableSummary {
@@ -509,7 +535,7 @@ pub struct ReachableSummary {
     pub post_facts: SummaryFacts,
     pub ret_variants: BTreeMap<PayloadVariant, VariantSummary>,
     pub ret_bool: Option<BoolSummary>,
-    pub needs: BTreeSet<ParamNeed>,
+    pub needs: Vec<InferredNeed>,
     pub const_specs: BTreeMap<Vec<(usize, i128)>, FnSummary>,
 }
 
@@ -547,7 +573,7 @@ impl FnSummary {
             post_facts: SummaryFacts::default(),
             ret_variants: BTreeMap::new(),
             ret_bool: None,
-            needs: BTreeSet::new(),
+            needs: Vec::new(),
             const_specs: BTreeMap::new(),
         }))
     }
@@ -593,7 +619,11 @@ impl FnSummary {
                     _ => None,
                 };
                 let mut needs = a.needs.clone();
-                needs.extend(b.needs.iter().cloned());
+                for item in &b.needs {
+                    if !needs.iter().any(|e| e.need == item.need) {
+                        needs.push(item.clone());
+                    }
+                }
                 Self::Reachable(Box::new(ReachableSummary {
                     param_is_mut: a.param_is_mut.clone(),
                     mut_writes,

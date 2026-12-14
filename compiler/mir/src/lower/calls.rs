@@ -38,8 +38,11 @@ impl FnBuilder<'_, '_> {
                 span,
                 line: self.current_line,
             });
-            for op in &lowered_args {
+            for (arg, op) in args.iter().zip(&lowered_args) {
                 if let Operand::AddrOf(p) = op {
+                    if let Some(erule) = self.lent_elem_hir_rule(&arg.value, hir_fn) {
+                        self.emit_elem_rule_check_place(p, &p.ty, &erule, arg.span, hir_fn);
+                    }
                     self.mark_place_write_for_structs(p, span, hir_fn);
                 }
             }
@@ -90,8 +93,11 @@ impl FnBuilder<'_, '_> {
                 span,
                 line: self.current_line,
             });
-            for op in &lowered_args {
+            for (arg, op) in args.iter().zip(&lowered_args) {
                 if let Operand::AddrOf(p) = op {
+                    if let Some(erule) = self.lent_elem_hir_rule(&arg.value, hir_fn) {
+                        self.emit_elem_rule_check_place(p, &p.ty, &erule, arg.span, hir_fn);
+                    }
                     self.mark_place_write_for_structs(p, span, hir_fn);
                 }
             }
@@ -172,8 +178,17 @@ impl FnBuilder<'_, '_> {
                 span,
                 line: self.current_line,
             });
-            for op in &lowered_args {
+            if let Some(Operand::AddrOf(p)) = lowered_args.first() {
+                if let Some(erule) = self.lent_elem_hir_rule(receiver, hir_fn) {
+                    self.emit_elem_rule_check_place(p, &p.ty, &erule, receiver.span, hir_fn);
+                }
+                self.mark_place_write_for_structs(p, span, hir_fn);
+            }
+            for (arg, op) in args.iter().zip(lowered_args.iter().skip(1)) {
                 if let Operand::AddrOf(p) = op {
+                    if let Some(erule) = self.lent_elem_hir_rule(&arg.value, hir_fn) {
+                        self.emit_elem_rule_check_place(p, &p.ty, &erule, arg.span, hir_fn);
+                    }
                     self.mark_place_write_for_structs(p, span, hir_fn);
                 }
             }
@@ -248,8 +263,17 @@ impl FnBuilder<'_, '_> {
                 span,
                 line: self.current_line,
             });
-            for op in &lowered_args {
+            if let Some(Operand::AddrOf(p)) = lowered_args.first() {
+                if let Some(erule) = self.lent_elem_hir_rule(receiver, hir_fn) {
+                    self.emit_elem_rule_check_place(p, &p.ty, &erule, receiver.span, hir_fn);
+                }
+                self.mark_place_write_for_structs(p, span, hir_fn);
+            }
+            for (arg, op) in args.iter().zip(lowered_args.iter().skip(1)) {
                 if let Operand::AddrOf(p) = op {
+                    if let Some(erule) = self.lent_elem_hir_rule(&arg.value, hir_fn) {
+                        self.emit_elem_rule_check_place(p, &p.ty, &erule, arg.span, hir_fn);
+                    }
                     self.mark_place_write_for_structs(p, span, hir_fn);
                 }
             }
@@ -340,8 +364,17 @@ impl FnBuilder<'_, '_> {
             span,
             line: self.current_line,
         });
-        for op in &lowered_args {
+        if let Some(Operand::AddrOf(p)) = lowered_args.first() {
+            if let Some(erule) = self.lent_elem_hir_rule(receiver, hir_fn) {
+                self.emit_elem_rule_check_place(p, &p.ty, &erule, receiver.span, hir_fn);
+            }
+            self.mark_place_write_for_structs(p, span, hir_fn);
+        }
+        for (arg, op) in args.iter().zip(lowered_args.iter().skip(1)) {
             if let Operand::AddrOf(p) = op {
+                if let Some(erule) = self.lent_elem_hir_rule(&arg.value, hir_fn) {
+                    self.emit_elem_rule_check_place(p, &p.ty, &erule, arg.span, hir_fn);
+                }
                 self.mark_place_write_for_structs(p, span, hir_fn);
             }
         }

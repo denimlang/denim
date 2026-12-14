@@ -1007,6 +1007,7 @@ fn mir_local(
         is_borrowed: false,
         decl_depth,
         source_expr: None,
+        elem_rule: None,
         decl_span: proto_mir::Span::new(0, 0),
         decl_line: 1,
     }
@@ -1015,6 +1016,7 @@ fn mir_local(
 fn wrap_single_fn_mir(func: proto_mir::MirFn) -> proto_mir::MirModule {
     proto_mir::MirModule {
         file_name: "raw.pk".to_string(),
+        source: String::new(),
         source_files: Vec::new(),
         structs: Vec::new(),
         enums: vec![proto_mir::MirEnum {
@@ -1088,6 +1090,7 @@ fn build_raw_clone_in_mir(
         return_type: out_ty.clone(),
         returns_type_param: false,
         has_declared_return_rule: false,
+        return_elem_rule: None,
         is_std: false,
         is_test: false,
         locals: vec![
@@ -1112,6 +1115,9 @@ fn build_raw_clone_in_mir(
         is_own_closure: false,
         closure_captures: Vec::new(),
         is_global_init: false,
+        rule_check_struct: None,
+        rule_check_elem: None,
+        rule_check_coll: None,
         test_assert_regions: Vec::new(),
         entry_assume_regions: Vec::new(),
         span: Span::new(0, 10),
@@ -1151,18 +1157,21 @@ fn rejects_raw_mir_clone_in_weak_without_sema() {
         is_copy: false,
         needs_drop: true,
         is_resource: false,
-        field_rule_checks: Vec::new(),
+        rule_check_fn: None,
+        rules: Vec::new(),
+        ruled_fields: Vec::new(),
+        cross_ruled_fields: Vec::new(),
+    };
+
+    let mk_field = |name: &str, ty: MirType| MirField {
+        name: name.to_string(),
+        ty,
+        elem_rule: None,
+        enters_type_param: false,
     };
 
     // 2. Nested `weak` inside `[..]Holder` in raw MIR `TryCloneIn` is rejected.
-    let holder = mk_struct(
-        "Holder",
-        vec![MirField {
-            name: "w".to_string(),
-            ty: weak_int,
-            enters_type_param: false,
-        }],
-    );
+    let holder = mk_struct("Holder", vec![mk_field("w", weak_int)]);
     let list_holder = MirType::List {
         elem: Box::new(MirType::Struct(StructId(0))),
     };
@@ -1177,24 +1186,22 @@ fn rejects_raw_mir_clone_in_weak_without_sema() {
     let node = mk_struct(
         "Node",
         vec![
-            MirField {
-                name: "kids".to_string(),
-                ty: MirType::List {
+            mk_field(
+                "kids",
+                MirType::List {
                     elem: Box::new(MirType::Ref {
                         inner: Box::new(MirType::Struct(StructId(0))),
                     }),
                 },
-                enters_type_param: false,
-            },
-            MirField {
-                name: "parent".to_string(),
-                ty: MirType::Lock {
+            ),
+            mk_field(
+                "parent",
+                MirType::Lock {
                     inner: Box::new(MirType::Option(Box::new(MirType::Weak {
                         inner: Box::new(MirType::Struct(StructId(0))),
                     }))),
                 },
-                enters_type_param: false,
-            },
+            ),
         ],
     );
     let ref_node = MirType::Ref {
@@ -1210,13 +1217,12 @@ fn rejects_raw_mir_clone_in_weak_without_sema() {
     // 4. Positive controls: `ref Clean` (no `weak`) and `string` pass `proto-check`.
     let clean = mk_struct(
         "Clean",
-        vec![MirField {
-            name: "xs".to_string(),
-            ty: MirType::List {
+        vec![mk_field(
+            "xs",
+            MirType::List {
                 elem: Box::new(int_ty),
             },
-            enters_type_param: false,
-        }],
+        )],
     );
     let ref_clean = MirType::Ref {
         inner: Box::new(MirType::Struct(StructId(0))),
@@ -1436,6 +1442,7 @@ fn build_raw_option_view_copy_mir(use_clone_in: bool) -> proto_mir::MirModule {
         return_type: opt_view.clone(),
         returns_type_param: false,
         has_declared_return_rule: false,
+        return_elem_rule: None,
         is_std: false,
         is_test: false,
         locals: vec![
@@ -1481,6 +1488,9 @@ fn build_raw_option_view_copy_mir(use_clone_in: bool) -> proto_mir::MirModule {
         is_own_closure: false,
         closure_captures: Vec::new(),
         is_global_init: false,
+        rule_check_struct: None,
+        rule_check_elem: None,
+        rule_check_coll: None,
         test_assert_regions: Vec::new(),
         entry_assume_regions: Vec::new(),
         span: Span::new(0, 5),
@@ -1904,7 +1914,7 @@ fn mut_lend_of_rule_field_inserts_check_only_for_mut_rule_fields() {
             render_errors("test.pk", src, &errs)
         );
         let main_fn = &mir.functions[mir.entry_fn.expect("main").0];
-        main_fn
+        let inline_checks = main_fn
             .blocks
             .iter()
             .flat_map(|b| b.stmts.iter())
@@ -1921,7 +1931,23 @@ fn mut_lend_of_rule_field_inserts_check_only_for_mut_rule_fields() {
                         )
                 )
             })
-            .count()
+            .count();
+        let rule_fn_calls = main_fn
+            .blocks
+            .iter()
+            .flat_map(|b| b.stmts.iter())
+            .filter(|s| {
+                matches!(
+                    s,
+                    proto_mir::MirStmt::Call { callee, .. }
+                        if mir
+                            .functions
+                            .get(callee.0)
+                            .is_some_and(|f| f.rule_check_struct.is_some())
+                )
+            })
+            .count();
+        inline_checks + rule_fn_calls
     };
 
     let base = "fn ok(xs: []int) -> bool { return xs.len > 0 }\n\
@@ -1959,4 +1985,633 @@ fn touch(mut xs: []int) { if xs.len > 0 { xs[0] = 1 } }\n";
     assert_eq!(count_struct_inv_checks(&ro_rule), 1);
     assert_eq!(count_struct_inv_checks(&mut_non_rule), 1);
     assert_eq!(count_struct_inv_checks(&mut_rule), 2);
+}
+
+#[test]
+fn struct_rule_tampered_mir_missing_check_call_rejected() {
+    let src = "\
+struct Range {
+    lo: int
+    hi: int >= lo
+}
+fn read_range(r: Range) -> int {
+    return r.hi
+}
+fn bump(mut r: Range) -> int {
+    r.lo = 10
+    return read_range(r)
+}
+";
+    let sema = proto_sema::check(src);
+    assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
+    let mut ok_mir = proto_mir::lower("struct_tamper.pk", src, &sema.module);
+    let ok_errs = check_module(src, &mut ok_mir);
+    assert!(ok_errs.is_empty(), "valid MIR should pass: {ok_errs:?}");
+
+    let mut tampered = proto_mir::lower("struct_tamper.pk", src, &sema.module);
+    let rule_fns: std::collections::HashSet<proto_mir::FnId> = tampered
+        .functions
+        .iter()
+        .filter(|f| f.rule_check_struct.is_some())
+        .map(|f| f.id)
+        .collect();
+    assert!(!rule_fns.is_empty(), "expected __check_rule_Range function");
+    for f in &mut tampered.functions {
+        if f.name == "bump" {
+            for bb in &mut f.blocks {
+                bb.stmts.retain(
+                    |s| !matches!(s, MirStmt::Call { callee, .. } if rule_fns.contains(callee)),
+                );
+            }
+        }
+    }
+    let bad_errs = check_module(src, &mut tampered);
+    assert!(
+        bad_errs
+            .iter()
+            .any(|e| e.message.contains("must reach its rule check")),
+        "expected tampered MIR without __check_rule_Range call to be rejected, got: {bad_errs:?}"
+    );
+}
+
+#[test]
+fn elem_rule_tampered_mir_rejected() {
+    let strip_asserts = |mir: &mut proto_mir::MirModule| {
+        for f in &mut mir.functions {
+            for bb in &mut f.blocks {
+                bb.stmts.retain(|s| {
+                    !matches!(
+                        s,
+                        MirStmt::Check {
+                            kind: CheckKind::Assert,
+                            ..
+                        }
+                    )
+                });
+            }
+        }
+    };
+
+    let cases = [
+        (
+            "direct_elem_write",
+            "type Small = u8 in 0..=13\nfn f(mut xs: [..]Small, v: u8) {\n    if xs.len > 0 { xs[0] = v }\n}\n",
+        ),
+        (
+            "list_push",
+            "type Small = u8 in 0..=13\nfn f(mut xs: [..]Small, v: u8) {\n    xs.push(v)\n}\n",
+        ),
+        (
+            "for_mut_lend",
+            "type Small = u8 in 0..=13\nfn f(mut xs: [..]Small) {\n    for mut x in xs { x = u8(2) }\n}\n",
+        ),
+        (
+            "with_mut_lend",
+            "type Small = u8 in 0..=13\nfn f(mut xs: [..]Small) {\n    if xs.len > 0 {\n        with mut x := xs[0] { x = u8(2) }\n    }\n}\n",
+        ),
+        (
+            "mut_arg_lend",
+            "type Small = u8 in 0..=13\nfn bump(mut x: u8) { x = u8(2) }\nfn f(mut xs: [..]Small) {\n    if xs.len > 0 { bump(mut xs[0]) }\n}\n",
+        ),
+    ];
+
+    for (name, src) in cases {
+        let sema = proto_sema::check(src);
+        assert!(
+            sema.errors.is_empty(),
+            "{name}: unexpected sema errors:\n{}",
+            proto_sema::render_errors("test.pk", src, &sema.errors)
+        );
+        let mut ok_mir = proto_mir::lower("test.pk", src, &sema.module);
+        let ok_errs = check_module(src, &mut ok_mir);
+        assert!(
+            ok_errs.is_empty(),
+            "{name}: lowered MIR should pass proto-check, got:\n{}",
+            render_errors("test.pk", src, &ok_errs)
+        );
+
+        let mut tampered = proto_mir::lower("test.pk", src, &sema.module);
+        strip_asserts(&mut tampered);
+        let bad_errs = check_module(src, &mut tampered);
+        assert!(
+            !bad_errs.is_empty(),
+            "{name}: proto-check must reject tampered MIR with stripped element rule check"
+        );
+    }
+}
+
+#[test]
+fn elem_rule_tampered_mir_missing_check_call_rejected() {
+    let src = "\
+type Small = u8 in 0..=13
+fn f(mut xs: [..]Small, v: u8) {
+    if xs.len > 0 { xs[0] = v }
+}
+";
+    let sema = proto_sema::check(src);
+    assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
+    let mut ok_mir = proto_mir::lower("elem_tamper.pk", src, &sema.module);
+    let ok_errs = check_module(src, &mut ok_mir);
+    assert!(ok_errs.is_empty(), "valid MIR should pass: {ok_errs:?}");
+
+    let mut tampered = proto_mir::lower("elem_tamper.pk", src, &sema.module);
+    let rule_fns: std::collections::HashSet<proto_mir::FnId> = tampered
+        .functions
+        .iter()
+        .filter(|f| f.rule_check_elem.is_some())
+        .map(|f| f.id)
+        .collect();
+    assert!(!rule_fns.is_empty(), "expected __check_elem_rule function");
+    for f in &mut tampered.functions {
+        if f.name == "f" {
+            for bb in &mut f.blocks {
+                bb.stmts.retain(
+                    |s| !matches!(s, MirStmt::Call { callee, .. } if rule_fns.contains(callee)),
+                );
+            }
+        }
+    }
+    let bad_errs = check_module(src, &mut tampered);
+    assert!(
+        bad_errs.iter().any(|e| e
+            .message
+            .contains("element rule check missing for write on line 3")),
+        "expected tampered MIR without element-rule check call to name line 3, got: {bad_errs:?}"
+    );
+}
+
+#[test]
+fn elem_rule_tampered_mir_missing_coll_check_call_rejected() {
+    let src = "\
+type Small = u8 in 0..=13
+fn f(mut xs: [..]Small, own raw: [..]u8) {
+    xs = raw
+}
+";
+    let sema = proto_sema::check(src);
+    assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
+    let mut ok_mir = proto_mir::lower("coll_tamper.pk", src, &sema.module);
+    let ok_errs = check_module(src, &mut ok_mir);
+    assert!(ok_errs.is_empty(), "valid MIR should pass: {ok_errs:?}");
+
+    let mut tampered = proto_mir::lower("coll_tamper.pk", src, &sema.module);
+    let coll_fns: std::collections::HashSet<proto_mir::FnId> = tampered
+        .functions
+        .iter()
+        .filter(|f| f.rule_check_coll.is_some())
+        .map(|f| f.id)
+        .collect();
+    assert!(!coll_fns.is_empty(), "expected __check_coll_rule function");
+    for f in &mut tampered.functions {
+        if f.name == "f" {
+            for bb in &mut f.blocks {
+                bb.stmts.retain(
+                    |s| !matches!(s, MirStmt::Call { callee, .. } if coll_fns.contains(callee)),
+                );
+            }
+        }
+    }
+    let bad_errs = check_module(src, &mut tampered);
+    assert!(
+        bad_errs.iter().any(|e| e
+            .message
+            .contains("element rule check missing for write on line 3")),
+        "expected tampered MIR without collection-rule check call to name line 3, got: {bad_errs:?}"
+    );
+}
+
+#[test]
+fn check_fn_tampered_coll_only_checks_first_elem_rejected() {
+    let src = "\
+type Small = u8 in 0..=13
+fn f(mut xs: [..]Small, own raw: [..]u8) {
+    xs = raw
+}
+";
+    let sema = proto_sema::check(src);
+    assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
+    let mut ok_mir = proto_mir::lower("coll_only_first.pk", src, &sema.module);
+    let ok_errs = check_module(src, &mut ok_mir);
+    assert!(ok_errs.is_empty(), "valid MIR should pass: {ok_errs:?}");
+
+    let mut tampered = proto_mir::lower("coll_only_first.pk", src, &sema.module);
+    let coll_fn = tampered
+        .functions
+        .iter_mut()
+        .find(|f| f.rule_check_coll.is_some())
+        .expect("expected __check_coll_rule function");
+    coll_fn.blocks[2].terminator = proto_mir::Terminator::Goto(proto_mir::BlockId(3));
+
+    let bad_errs = check_module(src, &mut tampered);
+    assert!(
+        bad_errs.iter().any(|e| e
+            .message
+            .contains("collection element rule check function body does not match rule")),
+        "expected tampered MIR checking only xs[0] to be rejected, got: {bad_errs:?}"
+    );
+}
+
+#[test]
+fn check_fn_tampered_coll_starts_at_one_rejected() {
+    let src = "\
+type Small = u8 in 0..=13
+fn f(mut xs: [..]Small, own raw: [..]u8) {
+    xs = raw
+}
+";
+    let sema = proto_sema::check(src);
+    assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
+    let mut tampered = proto_mir::lower("coll_start_one.pk", src, &sema.module);
+    let coll_fn = tampered
+        .functions
+        .iter_mut()
+        .find(|f| f.rule_check_coll.is_some())
+        .expect("expected __check_coll_rule function");
+    match &mut coll_fn.blocks[0].stmts[1] {
+        MirStmt::Assign { rvalue, .. } => {
+            **rvalue =
+                proto_mir::Rvalue::Use(proto_mir::Operand::ConstInt(1, proto_mir::IntKind::Int));
+        }
+        other => panic!("expected idx init assign, got {other:?}"),
+    }
+
+    let bad_errs = check_module(src, &mut tampered);
+    assert!(
+        bad_errs.iter().any(|e| e
+            .message
+            .contains("collection element rule check function body does not match rule")),
+        "expected tampered MIR starting loop at 1 to be rejected, got: {bad_errs:?}"
+    );
+}
+
+#[test]
+fn check_fn_tampered_coll_stops_one_early_rejected() {
+    let src = "\
+type Small = u8 in 0..=13
+fn f(mut xs: [..]Small, own raw: [..]u8) {
+    xs = raw
+}
+";
+    let sema = proto_sema::check(src);
+    assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
+    let mut tampered = proto_mir::lower("coll_stop_early.pk", src, &sema.module);
+    let coll_fn = tampered
+        .functions
+        .iter_mut()
+        .find(|f| f.rule_check_coll.is_some())
+        .expect("expected __check_coll_rule function");
+    let len_place = match &coll_fn.blocks[0].stmts[0] {
+        MirStmt::Assign { place, .. } => place.clone(),
+        other => panic!("expected len assign, got {other:?}"),
+    };
+    let int_ty = proto_mir::MirType::Int(proto_mir::IntKind::Int);
+    coll_fn.blocks[0].stmts.insert(
+        1,
+        MirStmt::Assign {
+            place: len_place.clone(),
+            rvalue: Box::new(proto_mir::Rvalue::Binary {
+                op: proto_mir::BinaryOp::Sub,
+                lhs: proto_mir::Operand::Copy(len_place),
+                rhs: proto_mir::Operand::ConstInt(1, proto_mir::IntKind::Int),
+                operand_ty: int_ty.clone(),
+                result_ty: int_ty,
+            }),
+            span: proto_mir::Span::new(0, 0),
+            line: 0,
+        },
+    );
+
+    let bad_errs = check_module(src, &mut tampered);
+    assert!(
+        bad_errs.iter().any(|e| e
+            .message
+            .contains("collection element rule check function body does not match rule")),
+        "expected tampered MIR stopping one early to be rejected, got: {bad_errs:?}"
+    );
+}
+
+#[test]
+fn check_fn_tampered_elem_asserts_other_value_rejected() {
+    let src = "\
+type Small = u8 in 0..=13
+fn f(mut xs: [..]Small, v: u8) {
+    if xs.len > 0 { xs[0] = v }
+}
+";
+    let sema = proto_sema::check(src);
+    assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
+    let mut tampered = proto_mir::lower("elem_other_val.pk", src, &sema.module);
+    let elem_fn = tampered
+        .functions
+        .iter_mut()
+        .find(|f| f.rule_check_elem.is_some())
+        .expect("expected __check_elem_rule function");
+    for stmt in &mut elem_fn.blocks[0].stmts {
+        if let MirStmt::Assign { rvalue, .. } = stmt
+            && let proto_mir::Rvalue::Binary { lhs, .. } = rvalue.as_mut()
+            && matches!(lhs, proto_mir::Operand::Copy(p) if p.base == proto_mir::PlaceBase::Local(proto_mir::MirLocalId(0)))
+        {
+            *lhs = proto_mir::Operand::ConstInt(0, proto_mir::IntKind::U8);
+        }
+    }
+
+    let bad_errs = check_module(src, &mut tampered);
+    assert!(
+        bad_errs.iter().any(|e| e
+            .message
+            .contains("element rule check function body does not match rule")),
+        "expected tampered MIR asserting on another value to be rejected, got: {bad_errs:?}"
+    );
+}
+
+#[test]
+fn check_fn_tampered_struct_drops_one_rule_rejected() {
+    let src = "\
+struct Range {
+    lo: int >= 0
+    hi: int >= lo
+}
+fn make(a: int, b: int) -> Range {
+    return Range{ lo: a, hi: b }
+}
+";
+    let sema = proto_sema::check(src);
+    assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
+    let mut ok_mir = proto_mir::lower("struct_drop_rule.pk", src, &sema.module);
+    let ok_errs = check_module(src, &mut ok_mir);
+    assert!(ok_errs.is_empty(), "valid MIR should pass: {ok_errs:?}");
+
+    let mut tampered = proto_mir::lower("struct_drop_rule.pk", src, &sema.module);
+    let struct_fn = tampered
+        .functions
+        .iter_mut()
+        .find(|f| f.rule_check_struct.is_some())
+        .expect("expected __check_rule_Range function");
+    let before_len = struct_fn.blocks[0].stmts.len();
+    assert!(before_len >= 4, "expected two rules in __check_rule_Range");
+    struct_fn.blocks[0].stmts.truncate(2);
+
+    let bad_errs = check_module(src, &mut tampered);
+    assert!(
+        bad_errs.iter().any(|e| e
+            .message
+            .contains("struct rule check function body does not match rule")),
+        "expected tampered MIR dropping one struct rule to be rejected, got: {bad_errs:?}"
+    );
+}
+
+#[test]
+fn drop_verification_rules_in_check() {
+    use proto_mir::{MirStmt, MirType, Place, PlaceBase};
+    let find_local = |mir: &proto_mir::MirModule, name: &str| {
+        let loc = mir.functions[0]
+            .locals
+            .iter()
+            .find(|l| l.name == name)
+            .unwrap();
+        (loc.id, loc.ty.clone())
+    };
+    let drop_stmt = |id: proto_mir::MirLocalId, ty: MirType| MirStmt::Drop {
+        place: Place::local(id, ty.clone()),
+        ty,
+    };
+
+    // 1. Dropping a borrowed parameter (non-owner) is rejected.
+    let src_param = "fn f(xs: [..]int) -> int { return xs.len }\n";
+    let mut mir = proto_mir::lower(
+        "drop_param.pk",
+        src_param,
+        &proto_sema::check(src_param).module,
+    );
+    let (id, ty) = (
+        proto_mir::MirLocalId(0),
+        mir.functions[0].locals[0].ty.clone(),
+    );
+    mir.functions[0].blocks[0]
+        .stmts
+        .insert(0, drop_stmt(id, ty));
+    let errs = check_module(src_param, &mut mir);
+    assert!(
+        errs.iter().any(|e| e.message.contains("cannot drop")),
+        "{errs:?}"
+    );
+
+    // 2. Dropping a view is rejected.
+    let src_view = "fn f(v: []int) -> int { return v.len }\n";
+    let mut mir = proto_mir::lower(
+        "drop_view.pk",
+        src_view,
+        &proto_sema::check(src_view).module,
+    );
+    let v_ty = mir.functions[0].locals[0].ty.clone();
+    assert!(matches!(v_ty, MirType::View { .. }));
+    mir.functions[0].blocks[0]
+        .stmts
+        .insert(0, drop_stmt(proto_mir::MirLocalId(0), v_ty));
+    let errs = check_module(src_view, &mut mir);
+    assert!(
+        errs.iter().any(|e| e.message.contains("cannot drop")),
+        "{errs:?}"
+    );
+
+    // 3. Dropping while an active loan covers the place is rejected.
+    let src_loan = "fn f() -> int {\n    mut xs := [..]int{}\n    xs.push(1)\n    v := xs[..]\n    return v.len\n}\n";
+    let mut mir = proto_mir::lower(
+        "drop_loan.pk",
+        src_loan,
+        &proto_sema::check(src_loan).module,
+    );
+    let (xs_id, xs_ty) = find_local(&mir, "xs");
+    let (v_id, _) = find_local(&mir, "v");
+    let pos = mir.functions[0].blocks[0]
+        .stmts
+        .iter()
+        .position(
+            |s| matches!(s, MirStmt::Assign { place, .. } if place.base == PlaceBase::Local(v_id)),
+        )
+        .unwrap();
+    mir.functions[0].blocks[0]
+        .stmts
+        .insert(pos + 1, drop_stmt(xs_id, xs_ty));
+    assert!(
+        !check_module(src_loan, &mut mir).is_empty(),
+        "expected drop while lent to be rejected"
+    );
+
+    // 4. Reading after Drop is rejected as use-after-move; dropping twice is allowed.
+    check_drop_move_and_repeat();
+}
+
+fn check_drop_move_and_repeat() {
+    use proto_mir::{MirStmt, Place, PlaceBase};
+    let drop_stmt = |id: proto_mir::MirLocalId, ty: proto_mir::MirType| MirStmt::Drop {
+        place: Place::local(id, ty.clone()),
+        ty,
+    };
+    let find_xs = |mir: &proto_mir::MirModule| {
+        let loc = mir.functions[0]
+            .locals
+            .iter()
+            .find(|l| l.name == "xs")
+            .unwrap();
+        (loc.id, loc.ty.clone())
+    };
+    let src_uam =
+        "fn f() -> int {\n    mut xs := [..]int{}\n    xs.push(1)\n    return xs.len\n}\n";
+    let mut mir = proto_mir::lower("drop_uam.pk", src_uam, &proto_sema::check(src_uam).module);
+    let (xs_id, xs_ty) = find_xs(&mir);
+    let pos = mir.functions[0].blocks[0]
+        .stmts
+        .iter()
+        .position(
+            |s| matches!(s, MirStmt::Assign { place, .. } if place.base == PlaceBase::Local(xs_id)),
+        )
+        .unwrap();
+    mir.functions[0].blocks[0]
+        .stmts
+        .insert(pos + 1, drop_stmt(xs_id, xs_ty));
+    let errs = check_module(src_uam, &mut mir);
+    assert!(errs.iter().any(|e| e.message.contains("moved")), "{errs:?}");
+
+    let src_double = "fn f() {\n    mut xs := [..]int{}\n    xs.push(1)\n    _ := xs.len\n}\n";
+    let mut mir = proto_mir::lower(
+        "drop_twice.pk",
+        src_double,
+        &proto_sema::check(src_double).module,
+    );
+    let (xs_id, xs_ty) = find_xs(&mir);
+    mir.functions[0].blocks[0]
+        .stmts
+        .push(drop_stmt(xs_id, xs_ty.clone()));
+    mir.functions[0].blocks[0]
+        .stmts
+        .push(drop_stmt(xs_id, xs_ty));
+    let errs = check_module(src_double, &mut mir);
+    assert!(
+        errs.is_empty(),
+        "double drop must be allowed, got: {errs:?}"
+    );
+}
+
+#[test]
+fn elem_rule_tampered_if_join_wrong_local_mark_rejected() {
+    let src = "\
+type Nib = u8 in 0..=15
+const U: [4]Nib = [1, 2, 3, 4]
+fn sum(x: [4]Nib) -> int { return int(x[0]) }
+fn f(c: bool, v: u8) -> int {
+    mut a := [4]u8{}
+    a[0] = v
+    return sum(if c then U else a)
+}
+";
+    let sema = proto_sema::check(src);
+    assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
+    let mut ok_mir = proto_mir::lower("if_join.pk", src, &sema.module);
+    let ok_errs = check_module(src, &mut ok_mir);
+    assert!(ok_errs.is_empty(), "valid MIR should pass: {ok_errs:?}");
+
+    let mut tampered = proto_mir::lower("if_join.pk", src, &sema.module);
+    let coll_rule_fns: std::collections::HashSet<proto_mir::FnId> = tampered
+        .functions
+        .iter()
+        .filter(|f| f.rule_check_coll.is_some())
+        .map(|f| f.id)
+        .collect();
+    assert!(!coll_rule_fns.is_empty(), "expected __check_coll_rule fn");
+    let nib_rule = tampered
+        .functions
+        .iter()
+        .find(|f| f.name == "sum")
+        .and_then(|f| f.locals[f.params[0].0].elem_rule.clone())
+        .expect("expected Nib rule on sum param");
+    let f_fn = tampered
+        .functions
+        .iter_mut()
+        .find(|f| f.name == "f")
+        .expect("expected f");
+    for block in &mut f_fn.blocks {
+        block.stmts.retain(
+            |s| !matches!(s, proto_mir::MirStmt::Call { callee, .. } if coll_rule_fns.contains(callee)),
+        );
+    }
+    for local in &mut f_fn.locals {
+        if !local.is_param {
+            local.elem_rule = Some(nib_rule.clone());
+        }
+    }
+    let bad_errs = check_module(src, &mut tampered);
+    assert!(
+        bad_errs
+            .iter()
+            .any(|e| e.message.contains("element rule check missing")),
+        "expected wrong local elem_rule mark to be rejected, got: {bad_errs:?}"
+    );
+}
+
+#[test]
+fn elem_rule_tampered_const_and_return_marks_rejected() {
+    let src = "\
+type Nib = u8 in 0..=15
+const BAD: [4]u8 = [200, 1, 2, 3]
+fn sum(x: [4]Nib) -> int { return int(x[0]) }
+fn make(a: [4]u8) -> [4]Nib { return a }
+fn f() -> int { return sum(BAD) }
+";
+    let sema = proto_sema::check(src);
+    assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
+    let mut ok_mir = proto_mir::lower("const_ret.pk", src, &sema.module);
+    let ok_errs = check_module(src, &mut ok_mir);
+    assert!(ok_errs.is_empty(), "valid MIR should pass: {ok_errs:?}");
+
+    let mut tampered_const = proto_mir::lower("const_ret.pk", src, &sema.module);
+    let coll_rule_fns: std::collections::HashSet<proto_mir::FnId> = tampered_const
+        .functions
+        .iter()
+        .filter(|f| f.rule_check_coll.is_some())
+        .map(|f| f.id)
+        .collect();
+    let nib_rule = tampered_const
+        .functions
+        .iter()
+        .find(|f| f.name == "sum")
+        .and_then(|f| f.locals[f.params[0].0].elem_rule.clone())
+        .expect("expected Nib rule on sum param");
+    tampered_const.consts[0].elem_rule = Some(nib_rule);
+    let f_fn = tampered_const
+        .functions
+        .iter_mut()
+        .find(|f| f.name == "f")
+        .expect("expected f");
+    for block in &mut f_fn.blocks {
+        block.stmts.retain(
+            |s| !matches!(s, proto_mir::MirStmt::Call { callee, .. } if coll_rule_fns.contains(callee)),
+        );
+    }
+    let bad_const = check_module(src, &mut tampered_const);
+    assert!(
+        bad_const
+            .iter()
+            .any(|e| e.message.contains("element rule check missing")),
+        "expected wrong const elem_rule mark to be rejected, got: {bad_const:?}"
+    );
+
+    let mut tampered_ret = proto_mir::lower("const_ret.pk", src, &sema.module);
+    let make_fn = tampered_ret
+        .functions
+        .iter_mut()
+        .find(|f| f.name == "make")
+        .expect("expected make");
+    for block in &mut make_fn.blocks {
+        block.stmts.retain(
+            |s| !matches!(s, proto_mir::MirStmt::Call { callee, .. } if coll_rule_fns.contains(callee)),
+        );
+    }
+    let bad_ret = check_module(src, &mut tampered_ret);
+    assert!(
+        bad_ret
+            .iter()
+            .any(|e| e.message.contains("element rule check missing")),
+        "expected unchecked return into return_elem_rule to be rejected, got: {bad_ret:?}"
+    );
 }

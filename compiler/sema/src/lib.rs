@@ -23,7 +23,7 @@ pub use proto_syntax::ast::{
     AssignOp, BinaryOp, FormatAlign, FormatRadix, FormatSpec, ParamMode, UnaryOp, Visibility,
 };
 pub use proto_syntax::{DiagnosticKind, Span};
-pub use std_lib::StdPkg;
+pub use std_lib::{StdPkg, StdValueIntrinsic};
 pub use types::{
     CapKind, ConceptBound, ConceptId, ConstId, DistinctId, EnumId, FloatKind, FnId, FnParamType,
     GlobalId, IntKind, LocalId, StdIntrinsic, StructId, Type, TypeOwner, TypeParamId,

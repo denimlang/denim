@@ -241,7 +241,11 @@ impl<'a> Checker<'a> {
             );
             ctx.set_name_span(local_id, p.name_span);
             self.record_def(p.name_span, p.name_span);
-            ctx.locals[local_id.0].elem_rule = p.elem_rule.clone();
+            let elem_rule = p
+                .elem_rule
+                .clone()
+                .or_else(|| self.collection_type_elem_rule(&p.ty));
+            ctx.locals[local_id.0].elem_rule = elem_rule.clone();
             ctx.local_rules[local_id.0] = p.rule.clone();
             hir_params.push(HirParam {
                 local_id,
@@ -250,7 +254,7 @@ impl<'a> Checker<'a> {
                 name: p.name.clone(),
                 ty: p.ty.clone(),
                 rule: p.rule.clone(),
-                elem_rule: p.elem_rule.clone(),
+                elem_rule,
                 enters_type_param: p.mode == proto_syntax::ast::ParamMode::Own
                     && p.ty.contains_type_param(),
                 span: p.span,

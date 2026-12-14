@@ -62,6 +62,13 @@ pub(super) enum ScopeCleanup {
         local: MirLocalId,
         end_span: Span,
     },
+    /// Checks `*ptr_local` against `rule` when a `for mut` / `with mut` element lend ends.
+    ElemRulePtrCheck {
+        ptr_local: MirLocalId,
+        elem_ty: MirType,
+        rule: proto_sema::hir::HirRule,
+        span: Span,
+    },
     LiveEnd(MirLocalId),
     LoanEnd(u32),
     ContextPop(CapKind, u32, Option<MirLocalId>, bool),
@@ -89,6 +96,7 @@ pub(super) struct FnBuilder<'a, 'b> {
     pub(super) base_fn_count: usize,
     pub(super) extra_fns: &'b mut Vec<MirFn>,
     pub(super) wrapper_map: &'b mut HashMap<FnId, FnId>,
+    pub(super) elem_rule_fns: &'b mut HashMap<super::contracts::elems::ElemRuleFnKey, FnId>,
     pub(super) next_loan_id: &'b mut u32,
 
     pub(super) locals: Vec<MirLocal>,
@@ -142,6 +150,13 @@ pub(super) struct FnBuilder<'a, 'b> {
     pub(super) track_template_checks: bool,
     pub(super) suppress_template_check_idx: bool,
     pub(super) next_template_check_idx: usize,
+    /// When set, a rule or conversion-range check jumps here on failure instead of
+    /// trapping; binding `else` uses it so its checks are branches.
+    pub(super) bind_else_fail: Option<BlockId>,
+    /// Mutable element-pointer locals (`for mut` / `with mut`) and their element rule.
+    pub(super) mut_elem_ptr_rules: HashMap<MirLocalId, (MirType, proto_sema::hir::HirRule)>,
+    /// Active element rule when lowering a collection literal directly into a ruled destination.
+    pub(super) active_lit_elem_rule: Option<proto_sema::hir::HirRule>,
 }
 
 impl<'a, 'b> FnBuilder<'a, 'b> {
@@ -157,6 +172,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         base_fn_count: usize,
         extra_fns: &'b mut Vec<MirFn>,
         wrapper_map: &'b mut HashMap<FnId, FnId>,
+        elem_rule_fns: &'b mut HashMap<super::contracts::elems::ElemRuleFnKey, FnId>,
         next_loan_id: &'b mut u32,
     ) -> Self {
         let mut builder = Self {
@@ -169,6 +185,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             base_fn_count,
             extra_fns,
             wrapper_map,
+            elem_rule_fns,
             next_loan_id,
             locals: Vec::new(),
             immutable_locals: HashSet::new(),
@@ -209,6 +226,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             track_template_checks: hir_fn.is_generic_template || hir_fn.instantiated_from.is_some(),
             suppress_template_check_idx: false,
             next_template_check_idx: 0,
+            bind_else_fail: None,
+            mut_elem_ptr_rules: HashMap::new(),
+            active_lit_elem_rule: None,
         };
 
         let entry = builder.new_block();
@@ -293,6 +313,12 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             self.param_modes.push(p.mode);
             self.param_enters_type_param.push(p.enters_type_param);
             self.hir_local_map.insert(p.local_id, (id, by_ptr));
+        }
+        for p in &hir_fn.params {
+            if let Some(&(mir_id, _)) = self.hir_local_map.get(&p.local_id) {
+                self.locals[mir_id.0].elem_rule =
+                    self.resolve_nested_mir_elem_rule(p.elem_rule.as_ref(), &p.ty, hir_fn);
+            }
         }
     }
 
@@ -408,6 +434,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             is_borrowed: false,
             decl_depth: self.current_scope_depth(),
             source_expr,
+            elem_rule: None,
             decl_span,
             decl_line,
         });
@@ -539,6 +566,31 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     }
 
     pub(super) fn emit_check(&mut self, kind: CheckKind, span: Span, fact: CheckFact) {
+        if let Some(fail_bb) = self.bind_else_fail {
+            let cond = match &fact {
+                CheckFact::Assert { cond, .. } => Some(cond.clone()),
+                CheckFact::InIntRange { value, from, to } => {
+                    let bool_ty = MirType::Bool;
+                    let tmp = self.alloc_temp(bool_ty.clone());
+                    self.emit_assign(
+                        Place::local(tmp, bool_ty.clone()),
+                        Rvalue::IntFits {
+                            operand: value.clone(),
+                            from: *from,
+                            to: *to,
+                        },
+                    );
+                    Some(Operand::Copy(Place::local(tmp, bool_ty)))
+                }
+                _ => None,
+            };
+            if let Some(cond) = cond {
+                let continue_bb = self.new_block();
+                self.terminate_branch(cond, continue_bb, fail_bb);
+                self.switch_to(continue_bb);
+                return;
+            }
+        }
         let line = self.line_index.line_of(span.start);
         let template_check_idx = if self.track_template_checks && !self.suppress_template_check_idx
         {
@@ -786,6 +838,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
 
         let is_std = hir_fn.pkg.as_deref().is_some_and(|p| p.starts_with("std_"));
         let hover_point = self.hover_point;
+        let return_elem_rule = match &hir_fn.return_rule {
+            Some(proto_sema::hir::HirReturnRule::Elem(r)) => self.lower_fn_elem_rule(r, hir_fn),
+            _ => self.resolve_nested_mir_elem_rule(None, &hir_fn.return_type, hir_fn),
+        };
         let local_map = self.hir_local_map;
         let self_local = self.self_local.map(|(id, by_ptr, _)| (id, by_ptr));
         let mut all_tp_ids = Vec::new();
@@ -827,6 +883,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             return_type: self.return_type,
             returns_type_param: false,
             has_declared_return_rule: hir_fn.return_rule.is_some(),
+            return_elem_rule,
             is_std,
             is_test: false,
             locals: self.locals,
@@ -835,6 +892,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             is_own_closure: false,
             closure_captures: Vec::new(),
             is_global_init: false,
+            rule_check_struct: None,
+            rule_check_elem: None,
+            rule_check_coll: None,
             test_assert_regions: self.test_assert_regions,
             entry_assume_regions: self.entry_assume_regions,
             span: hir_fn.span,
@@ -962,6 +1022,15 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 }
                 ScopeCleanup::WithMakeMutInvariants { local, end_span } => {
                     self.emit_with_make_mut_exit_struct_checks(*local, *end_span, hir_fn);
+                }
+                ScopeCleanup::ElemRulePtrCheck {
+                    ptr_local,
+                    elem_ty,
+                    rule,
+                    span,
+                } => {
+                    let deref_place = Place::deref(*ptr_local, elem_ty.clone());
+                    self.emit_elem_rule_check_place(&deref_place, elem_ty, rule, *span, hir_fn);
                 }
                 ScopeCleanup::LiveEnd(lid) => self.emit(MirStmt::LiveEnd { local: *lid }),
                 ScopeCleanup::LoanEnd(id) => self.emit(MirStmt::LoanEnd(*id)),

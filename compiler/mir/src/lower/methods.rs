@@ -4,8 +4,8 @@ use proto_sema::hir::{HirCallArg, HirExpr, HirFn, HirMethod};
 use proto_sema::{BinaryOp, EnumId, IntKind, Span};
 
 use crate::ir::{
-    IndexContainer, LenContainer, MirStmt, MirType, Operand, PayloadKind, Place, Projection,
-    Rvalue, Terminator,
+    CheckFact, CheckKind, IndexContainer, LenContainer, MirStmt, MirType, Operand, PayloadKind,
+    Place, Projection, Rvalue, Terminator,
 };
 
 use super::FnBuilder;
@@ -41,6 +41,10 @@ impl FnBuilder<'_, '_> {
                     });
                     self.mark_place_write_for_structs(&place, span, hir_fn);
                 }
+                true
+            }
+            HirMethod::ListInsert => {
+                self.lower_list_insert(None, receiver, args, span, hir_fn);
                 true
             }
             HirMethod::ListAppend => {
@@ -90,6 +94,10 @@ impl FnBuilder<'_, '_> {
                 }
                 true
             }
+            HirMethod::ListSwap => {
+                self.lower_swap(receiver, args, span, hir_fn);
+                true
+            }
             HirMethod::AtomicStore => {
                 let place = self.lower_place(receiver, hir_fn);
                 let inner_ty = atomic_inner_ty(&place.ty);
@@ -113,6 +121,54 @@ impl FnBuilder<'_, '_> {
         }
     }
 
+    /// `xs.swap(i, j)`: both indices are bounds-checked before the elements trade places.
+    /// `i == j` is allowed and leaves the container unchanged.
+    fn lower_swap(&mut self, receiver: &HirExpr, args: &[HirCallArg], span: Span, hir_fn: &HirFn) {
+        let base = self.lower_place(receiver, hir_fn);
+        let raw_i = self.lower_expr_operand(&args[0].value, hir_fn);
+        let i = self.snapshot_operand_if_mutable_place(raw_i);
+        let raw_j = self.lower_expr_operand(&args[1].value, hir_fn);
+        let j = self.snapshot_operand_if_mutable_place(raw_j);
+        if self.terminated {
+            return;
+        }
+        let (container, elem_ty) = match &base.ty {
+            MirType::List { elem } => (IndexContainer::List, (**elem).clone()),
+            MirType::View { elem } => (IndexContainer::View, (**elem).clone()),
+            other => unreachable!("swap on non-sequence type {other:?}"),
+        };
+        let mut indexed = Vec::with_capacity(2);
+        for index in [i, j] {
+            let len = self.container_len_operand(&base, container);
+            self.emit_check(
+                CheckKind::Bounds,
+                span,
+                CheckFact::InBounds {
+                    index: index.clone(),
+                    len,
+                },
+            );
+            let mut place = base.clone();
+            place.projections.push(Projection::Index {
+                index,
+                elem_ty: elem_ty.clone(),
+                container,
+            });
+            place.ty = elem_ty.clone();
+            indexed.push(place);
+        }
+        let b = indexed.pop().expect("two indexed places");
+        let a = indexed.pop().expect("two indexed places");
+        self.emit(MirStmt::Swap {
+            a,
+            b,
+            ty: elem_ty,
+            span,
+            line: self.current_line,
+        });
+        self.mark_place_write_for_structs(&base, span, hir_fn);
+    }
+
     fn lower_lock_set(
         &mut self,
         receiver: &HirExpr,
@@ -128,7 +184,7 @@ impl FnBuilder<'_, '_> {
             && self.hir_mod.structs.get(sid.0).is_some_and(|s| s.has_rules)
             && let crate::ir::Operand::Copy(ref vp) | crate::ir::Operand::Move(ref vp) = value
         {
-            self.emit_struct_checks_for_place(sid, vp, None, None, span, hir_fn);
+            self.emit_struct_rule_check_call(sid, vp, span, hir_fn);
         }
         if !self.terminated {
             self.emit(MirStmt::LockSet {
@@ -152,6 +208,7 @@ impl FnBuilder<'_, '_> {
     ) {
         match method {
             HirMethod::ListTryPush
+            | HirMethod::ListTryInsert
             | HirMethod::ListTryAppend
             | HirMethod::ListPop
             | HirMethod::ListTryReserve
@@ -181,10 +238,12 @@ impl FnBuilder<'_, '_> {
                 self.lower_handle_value_method(dest, receiver, method, args, hir_fn);
             }
             HirMethod::ListPush
+            | HirMethod::ListInsert
             | HirMethod::ListAppend
             | HirMethod::ListClear
             | HirMethod::ListTruncate
             | HirMethod::ListReserve
+            | HirMethod::ListSwap
             | HirMethod::AtomicStore
             | HirMethod::LockSet => {
                 let _ = self.lower_builtin_void_method(receiver, method, args, span, hir_fn);
@@ -235,6 +294,9 @@ impl FnBuilder<'_, '_> {
                     );
                     self.mark_place_write_for_structs(&place, self.current_span, hir_fn);
                 }
+            }
+            HirMethod::ListTryInsert => {
+                self.lower_list_insert(Some(dest), receiver, args, self.current_span, hir_fn);
             }
             HirMethod::ListTryAppend => {
                 self.lower_list_try_append(
@@ -412,14 +474,7 @@ impl FnBuilder<'_, '_> {
                     && let crate::ir::Operand::Copy(ref vp) | crate::ir::Operand::Move(ref vp) =
                         value
                 {
-                    self.emit_struct_checks_for_place(
-                        sid,
-                        vp,
-                        None,
-                        None,
-                        self.current_span,
-                        hir_fn,
-                    );
+                    self.emit_struct_rule_check_call(sid, vp, self.current_span, hir_fn);
                 }
                 if !self.terminated {
                     self.emit_assign(
@@ -521,6 +576,77 @@ impl FnBuilder<'_, '_> {
             line: self.current_line,
         });
         (items_place, idx_place, header_bb)
+    }
+
+    fn lower_list_insert(
+        &mut self,
+        dest: Option<Place>,
+        receiver: &HirExpr,
+        args: &[HirCallArg],
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        let place = self.lower_place(receiver, hir_fn);
+        let elem_ty = list_elem_ty(&place.ty);
+        let index = self.lower_expr_operand(&args[0].value, hir_fn);
+        if self.terminated {
+            return;
+        }
+        let val = self.lower_expr_move(&args[1].value, hir_fn);
+        if self.terminated {
+            return;
+        }
+        let int_ty = MirType::Int(IntKind::Int);
+        let len_id = self.alloc_temp(int_ty.clone());
+        let len_place = Place::local(len_id, int_ty);
+        self.emit_assign(
+            len_place.clone(),
+            Rvalue::Len {
+                place: place.clone(),
+                container: LenContainer::List,
+            },
+        );
+        self.emit_check(
+            CheckKind::Bounds,
+            span,
+            CheckFact::SliceInBounds {
+                start: index.clone(),
+                end: index.clone(),
+                len: Operand::Copy(len_place),
+                inclusive: false,
+            },
+        );
+        if !self.terminated
+            && let Some(erule) = self.expr_elem_rule(receiver, hir_fn)
+        {
+            self.emit_elem_rule_check_single(&val, &elem_ty, &erule, span, hir_fn);
+        }
+        if self.terminated {
+            return;
+        }
+        if let Some(dest) = dest {
+            let err_enum = result_err_enum(&dest.ty);
+            self.emit_assign(
+                dest,
+                Rvalue::ListTryInsert {
+                    place: place.clone(),
+                    elem_ty,
+                    index,
+                    value: val,
+                    err_enum,
+                },
+            );
+        } else {
+            self.emit(MirStmt::ListInsert {
+                place: place.clone(),
+                elem_ty,
+                index,
+                value: val,
+                span,
+                line: self.current_line,
+            });
+        }
+        self.mark_place_write_for_structs(&place, span, hir_fn);
     }
 
     fn lower_list_append(&mut self, receiver: &HirExpr, arg: &HirExpr, span: Span, hir_fn: &HirFn) {

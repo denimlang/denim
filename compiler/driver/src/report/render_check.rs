@@ -421,9 +421,23 @@ fn report_assert_check(
                 let rule_text = rest.split(" (").next().unwrap_or(rest).trim();
                 let missing = cmp_missing.unwrap_or_else(|| rule_text.to_string());
                 let known = collect_known_for_operands(&ev.core, &ref_ops, Some(&missing), ctx);
+                let full_reason = if let proto_mir::AssertOrigin::CallerReq {
+                    callee, inferred, ..
+                } = origin
+                    && *inferred
+                {
+                    let callee_name = ctx
+                        .module
+                        .functions
+                        .get(callee.0)
+                        .map_or("callee", |f| f.name.as_str());
+                    format!("{noun} `{missing}` needed by `{callee_name}` could fail")
+                } else {
+                    format!("{noun} `{rule_text}` could fail")
+                };
                 return UnprovedReport {
                     reason: format!("{noun} could fail"),
-                    full_reason: Some(format!("{noun} `{rule_text}` could fail")),
+                    full_reason: Some(full_reason),
                     known,
                     missing: Some(missing),
                     fixes: Vec::new(),
@@ -1007,13 +1021,18 @@ fn fmt_sym_name(sym: &Sym, ctx: &ReportCtx<'_>) -> String {
 
 fn is_hidden_temp_name(name: &str) -> bool {
     name.split(['.', '[', ']', ' ', '(', ')']).any(|part| {
-        part.starts_with("_t") && part.len() > 2 && part[2..].bytes().all(|b| b.is_ascii_digit())
+        (part.starts_with("_t") && part.len() > 2 && part[2..].bytes().all(|b| b.is_ascii_digit()))
+            || (part.starts_with("_lt")
+                && part.len() > 3
+                && part[3..].bytes().all(|b| b.is_ascii_digit()))
     })
 }
 
 fn fmt_operand_report(op: &Operand, ctx: &ReportCtx<'_>) -> (String, bool) {
     let raw = fmt_operand(op, ctx);
-    if is_hidden_temp_name(&raw) || raw.contains("_t") && operand_has_unnamed_temp(op, ctx) {
+    if is_hidden_temp_name(&raw)
+        || (raw.contains("_t") || raw.contains("_lt")) && operand_has_unnamed_temp(op, ctx)
+    {
         ("this value".to_string(), false)
     } else {
         (raw, true)

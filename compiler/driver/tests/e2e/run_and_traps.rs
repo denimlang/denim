@@ -540,7 +540,7 @@ fn trap_binary_run_directly_prints_one_line_only() {
     let bin_path = dir.join("oob_bin");
     fs::write(
         &src_path,
-        "fn at(xs: []int, i: int) -> int {\n    return xs[i]\n}\n\nfn main() {\n    xs := [10, 20, 30]\n    print(\"{at(xs, 8)}\")\n}\n",
+        "fn at(xs: []int, i: int) -> int {\n    if 0 == 1 { return 0 }\n    return xs[i]\n}\n\nfn main() {\n    xs := [10, 20, 30]\n    print(\"{at(xs, 8)}\")\n}\n",
     )
     .expect("write oob.pk");
 
@@ -568,7 +568,7 @@ fn trap_binary_run_directly_prints_one_line_only() {
     );
     assert_eq!(
         stderr.trim(),
-        "oob.pk:2: trap: index 8 is out of bounds for length 3"
+        "oob.pk:3: trap: index 8 is out of bounds for length 3"
     );
 }
 
@@ -648,6 +648,7 @@ fn r7_nested_call_trap_checks_every_frame_line() {
              return xs[i]\n\
          }\n\
          fn mid(i: int) -> int {\n\
+             if 0 == 1 { return 0 }\n\
              arr := [10, 20, 30]\n\
              v := get(arr[..], i)\n\
              return v\n\
@@ -668,16 +669,16 @@ fn r7_nested_call_trap_checks_every_frame_line() {
     let stderr = String::from_utf8_lossy(&run_req.stderr);
     assert!(
         stderr
-            .contains("nested_req.pk:8: trap: requirement failed: i < xs.len (i = 6, xs.len = 3)"),
-        "expected part-2 requirement trap on line 8:\n{stderr}"
+            .contains("nested_req.pk:9: trap: requirement failed: i < xs.len (i = 6, xs.len = 3)"),
+        "expected part-2 requirement trap on line 9:\n{stderr}"
     );
     assert!(
-        stderr.contains("in mid") && stderr.contains("nested_req.pk:8\n"),
+        stderr.contains("in mid") && stderr.contains("nested_req.pk:9\n"),
         "expected `mid` frame on call line 8 (not 9):\n{stderr}"
     );
     assert!(
-        stderr.contains("in main") && stderr.contains("nested_req.pk:13\n"),
-        "expected `main` frame on call line 13:\n{stderr}"
+        stderr.contains("in main") && stderr.contains("nested_req.pk:14\n"),
+        "expected `main` frame on call line 14:\n{stderr}"
     );
     assert!(
         stderr.contains("missing  i < xs.len") && !stderr.contains("missing  i >= 0"),
@@ -1127,6 +1128,7 @@ fn r8_known_lines_trap_exact_text_no_temps_or_duplicates() {
              return xs[i]\n\
          }\n\
          fn mid(i: int) -> int {\n\
+             if 0 == 1 { return 0 }\n\
              arr := [10, 20, 30]\n\
              v := get(arr[..], i)\n\
              return v\n\
@@ -1148,11 +1150,11 @@ fn r8_known_lines_trap_exact_text_no_temps_or_duplicates() {
     assert_eq!(
         stderr,
         "\
-req.pk:8: trap: requirement failed: i < xs.len (i = 6, xs.len = 3)
-  in mid   req.pk:8
-  in main  req.pk:13
-  known    i >= 0 (line 8)
-  known    xs.len == 3 (line 8)
+req.pk:9: trap: requirement failed: i < xs.len (i = 6, xs.len = 3)
+  in mid   req.pk:9
+  in main  req.pk:14
+  known    i >= 0 (line 9)
+  known    xs.len == 3 (line 9)
   missing  i < xs.len
 ",
         "unexpected trap output:\n{stderr}"
@@ -1744,6 +1746,7 @@ fn trap_identifies_exact_check_on_same_line() {
         &two_idx,
         "\
 fn sum(a: []int, i: int, b: []int, j: int) -> int {
+    if 0 == 1 { return 0 }
     return a[i] + b[j]
 }
 fn main() {

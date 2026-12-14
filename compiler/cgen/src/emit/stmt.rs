@@ -145,14 +145,27 @@ impl Emitter<'_> {
             }
             MirStmt::Call {
                 dest, callee, args, ..
-            } => self.emit_call_stmt(f, dest.as_ref(), *callee, args, live_locals, out),
+            } => self.emit_call_stmt(f, dest.as_ref(), *callee, args, cur_line, live_locals, out),
             MirStmt::CallIndirect {
                 dest, callee, args, ..
             } => self.emit_call_indirect_stmt(f, dest.as_ref(), callee, args, live_locals, out),
             MirStmt::ListPush { .. }
+            | MirStmt::ListInsert { .. }
             | MirStmt::ListClear { .. }
             | MirStmt::ListTruncate { .. }
             | MirStmt::ListReserve { .. } => self.emit_list_stmt(f, stmt, cur_line, out),
+            MirStmt::Swap { a, b, ty, .. } => {
+                let helper = self.ensure_swap_helper(ty);
+                let a_expr = self.emit_place(f, a);
+                let b_expr = self.emit_place(f, b);
+                out.push(CStmt::Expr(CExpr::Call {
+                    callee: helper,
+                    args: vec![
+                        CExpr::AddrOf(Box::new(a_expr)),
+                        CExpr::AddrOf(Box::new(b_expr)),
+                    ],
+                }));
+            }
             MirStmt::AtomicStore { place, value, .. } => {
                 let p_expr = self.emit_place(f, place);
                 let v_expr = self.emit_operand(f, value);
@@ -293,6 +306,7 @@ impl Emitter<'_> {
             out.push(CStmt::Trap {
                 file: self.cur_file.clone(),
                 line: effective_line,
+                use_call_loc: false,
                 check_id: 0,
                 message: "index out of bounds for length 0".to_string(),
             });
@@ -396,12 +410,14 @@ impl Emitter<'_> {
             self.needs_trap = true;
             self.needs_stdio_h = true;
             self.needs_stdlib_h = true;
+            let use_call_loc = f.is_rule_check_fn();
             let trap_stmt = if message.len() == 1
                 && let MirPrintPart::Literal(msg) = &message[0]
             {
                 CStmt::Trap {
                     file: self.cur_file.clone(),
                     line,
+                    use_call_loc,
                     check_id,
                     message: msg.clone(),
                 }
@@ -410,6 +426,7 @@ impl Emitter<'_> {
                 CStmt::TrapFmt {
                     file: self.cur_file.clone(),
                     line,
+                    use_call_loc,
                     check_id,
                     fmt_parts,
                     args,
@@ -433,6 +450,7 @@ impl Emitter<'_> {
                 out.push(CStmt::Trap {
                     file: self.cur_file.clone(),
                     line,
+                    use_call_loc: false,
                     check_id,
                     message: msg.clone(),
                 });
@@ -456,6 +474,7 @@ impl Emitter<'_> {
                 out.push(CStmt::TrapFmt {
                     file: self.cur_file.clone(),
                     line,
+                    use_call_loc: false,
                     check_id,
                     fmt_parts,
                     args,
@@ -467,16 +486,18 @@ impl Emitter<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_call_stmt(
         &mut self,
         f: &MirFn,
         dest: Option<&Place>,
         callee: proto_sema::FnId,
         args: &[Operand],
+        cur_line: u32,
         live_locals: &HashSet<MirLocalId>,
         out: &mut Vec<CStmt>,
     ) {
-        let mut c_args = Vec::with_capacity(args.len());
+        let mut c_args = Vec::with_capacity(args.len() + 2);
         for (i, a) in args.iter().enumerate() {
             let pass_const_ptr = self.const_ptr_params[callee.0]
                 .get(i)
@@ -487,6 +508,10 @@ impl Emitter<'_> {
             } else {
                 c_args.push(self.emit_operand(f, a));
             }
+        }
+        if self.mir.functions[callee.0].is_rule_check_fn() {
+            c_args.push(CExpr::StringLit(self.cur_file.clone()));
+            c_args.push(CExpr::IntLit(i128::from(cur_line), IntKind::I32));
         }
         let call = CExpr::Call {
             callee: self.fn_c_names[callee.0].clone(),
@@ -552,6 +577,28 @@ impl Emitter<'_> {
                     callee: helper,
                     args: vec![
                         CExpr::AddrOf(Box::new(p_expr)),
+                        v_expr,
+                        CExpr::StringLit(self.cur_file.clone()),
+                        CExpr::IntLit(i128::from(cur_line), IntKind::I32),
+                    ],
+                }));
+            }
+            MirStmt::ListInsert {
+                place,
+                elem_ty,
+                index,
+                value,
+                ..
+            } => {
+                let helper = self.ensure_list_insert_helper(elem_ty);
+                let p_expr = self.emit_place(f, place);
+                let i_expr = self.emit_operand(f, index);
+                let v_expr = self.emit_operand(f, value);
+                out.push(CStmt::Expr(CExpr::Call {
+                    callee: helper,
+                    args: vec![
+                        CExpr::AddrOf(Box::new(p_expr)),
+                        i_expr,
                         v_expr,
                         CExpr::StringLit(self.cur_file.clone()),
                         CExpr::IntLit(i128::from(cur_line), IntKind::I32),

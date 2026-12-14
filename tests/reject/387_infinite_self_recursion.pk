@@ -1,0 +1,9 @@
+// error-line: 4
+// error-contains: `f` calls itself on every path, so it never returns
+fn f(n: int) -> int {
+    return f(n) + 1
+}
+
+fn main() {
+    print("{f(1)}")
+}

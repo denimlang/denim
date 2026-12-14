@@ -1,0 +1,17 @@
+// error-line: 10
+// error-contains: `format` calls itself on every path, so it never returns
+// error-contains: {self}
+use std.fmt
+
+type Secret = distinct string
+
+impl Secret {
+    fn format(self, mut w: fmt.Writer) {
+        w.write("{self}")
+    }
+}
+
+fn main() {
+    s := Secret("hi")
+    print("{s}")
+}

@@ -300,7 +300,7 @@ fn proto_test_honours_unproved_error_in_manifest() {
         dir.join("src/main.pk"),
         "\
 pub fn parse_digits(s: []u8) -> int in 0..=999999999 {
-    assert(s.len <= 9)
+    assert(s.len <= 10)
     mut n := 0
     for i in 0..s.len {
         c := s[i]
@@ -314,12 +314,12 @@ pub fn parse_digits(s: []u8) -> int in 0..=999999999 {
 }
 fn main() {
     a := \"407\"
-    assert(a.len <= 9)
+    assert(a.len <= 10)
     print(\"v={parse_digits(a)}\")
 }
 test \"nine digits\" {
     s := \"999999999\"
-    assert(s.len <= 9)
+    assert(s.len <= 10)
     n := parse_digits(s)
     test assert(n == 999999999)
 }

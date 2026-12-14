@@ -14,6 +14,7 @@ pub(super) fn rvalue_has_side_effect(rv: &Rvalue) -> bool {
         | Rvalue::TryListLit { .. }
         | Rvalue::ListPop { .. }
         | Rvalue::ListTryPush { .. }
+        | Rvalue::ListTryInsert { .. }
         | Rvalue::ListTryReserve { .. }
         | Rvalue::RefMakeMut { .. }
         | Rvalue::RefTryMakeMut { .. }
@@ -56,6 +57,7 @@ pub(super) fn rvalue_indexes_zero_array(rv: &Rvalue) -> bool {
         | Rvalue::Unary { operand: op, .. }
         | Rvalue::Widen { operand: op, .. }
         | Rvalue::Convert { operand: op, .. }
+        | Rvalue::IntFits { operand: op, .. }
         | Rvalue::OptionSome(op)
         | Rvalue::ResultErr(op)
         | Rvalue::RefNew { value: op, .. }
@@ -90,6 +92,16 @@ pub(super) fn rvalue_indexes_zero_array(rv: &Rvalue) -> bool {
         | Rvalue::TryCloneIn { place, .. } => place_indexes_zero_array(place),
         Rvalue::ListTryPush { place, value, .. } | Rvalue::LockReplace { place, value, .. } => {
             place_indexes_zero_array(place) || operand_indexes_zero_array(value)
+        }
+        Rvalue::ListTryInsert {
+            place,
+            index,
+            value,
+            ..
+        } => {
+            place_indexes_zero_array(place)
+                || operand_indexes_zero_array(index)
+                || operand_indexes_zero_array(value)
         }
         Rvalue::ListTryReserve { place, cap, .. } => {
             place_indexes_zero_array(place) || operand_indexes_zero_array(cap)
@@ -163,6 +175,7 @@ pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<
                         collect_rvalue_fn_refs(rvalue, &reachable, &mut stack);
                     }
                     MirStmt::ListPush { value, .. }
+                    | MirStmt::ListInsert { value, .. }
                     | MirStmt::AtomicStore { value, .. }
                     | MirStmt::LockSet { value, .. } => {
                         collect_operand_fn_refs(value, &reachable, &mut stack);
@@ -241,6 +254,7 @@ fn collect_rvalue_fn_refs(rv: &Rvalue, reachable: &HashSet<FnId>, stack: &mut Ve
         | Rvalue::AtomicNew { value: op, .. }
         | Rvalue::LockNew { value: op, .. }
         | Rvalue::ListTryPush { value: op, .. }
+        | Rvalue::ListTryInsert { value: op, .. }
         | Rvalue::LockReplace { value: op, .. } => {
             collect_operand_fn_refs(op, reachable, stack);
         }
@@ -381,6 +395,16 @@ fn seed_stmt_liveness(
             visit_place(place, live);
             visit_operand(value, live);
         }
+        MirStmt::ListInsert {
+            place,
+            index,
+            value,
+            ..
+        } => {
+            visit_place(place, live);
+            visit_operand(index, live);
+            visit_operand(value, live);
+        }
         MirStmt::ListTruncate { place, new_len, .. } => {
             visit_place(place, live);
             visit_operand(new_len, live);
@@ -388,6 +412,10 @@ fn seed_stmt_liveness(
         MirStmt::ListReserve { place, cap, .. } => {
             visit_place(place, live);
             visit_operand(cap, live);
+        }
+        MirStmt::Swap { a, b, .. } => {
+            visit_place(a, live);
+            visit_place(b, live);
         }
         MirStmt::ListClear { place, .. } | MirStmt::Drop { place, .. } => {
             visit_place(place, live);

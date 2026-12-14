@@ -1,8 +1,11 @@
 #![forbid(unsafe_code)]
 
+mod elem_rules;
 mod ghost;
 mod liveness;
 mod ownership;
+mod rule_check_fns;
+mod struct_rules;
 mod views;
 
 use proto_mir::{FnId, MirLocalId, MirModule, Span};
@@ -137,6 +140,8 @@ pub fn check_module(source: &str, mir: &mut MirModule) -> Vec<CheckError> {
         }
         let flow_info = views::check_fn_views(source, mir, fn_idx, &escape_summaries, &mut errors);
 
+        elem_rules::check_fn_elem_rules(source, mir, fn_idx, &mut errors);
+
         ownership::check_fn_ownership(
             source,
             mir,
@@ -147,6 +152,7 @@ pub fn check_module(source: &str, mir: &mut MirModule) -> Vec<CheckError> {
         );
 
         ghost::check_fn_ghosts(source, mir, fn_idx, &impure_fns, &mut errors);
+        struct_rules::check_fn_struct_rules(source, mir, fn_idx, &mut errors);
     }
 
     errors.sort_by_key(|e| (e.span.start, e.span.end));

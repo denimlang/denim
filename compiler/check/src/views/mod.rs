@@ -126,6 +126,13 @@ fn check_stmt_escapes(
             span: stmt_span,
             line,
             ..
+        }
+        | MirStmt::ListInsert {
+            place,
+            value,
+            span: stmt_span,
+            line,
+            ..
         } => {
             check_list_push_escapes(ctx, place, value, *stmt_span, *line, cur_line);
         }
@@ -284,6 +291,9 @@ fn check_assign_escapes(
         }
         Rvalue::ListTryPush {
             place: lp, value, ..
+        }
+        | Rvalue::ListTryInsert {
+            place: lp, value, ..
         } => {
             let vo = operand_origin(ctx.mir, ctx.func, value, ctx.info);
             let dest_depth = write_dest_depth(ctx.func, lp, &ctx.info.loan_roots);
@@ -356,6 +366,9 @@ fn check_rvalue_rule2(
             ..
         } => check_own_closure_captures(ctx, captures, line),
         Rvalue::ListTryPush {
+            place: lp, value, ..
+        }
+        | Rvalue::ListTryInsert {
             place: lp, value, ..
         } => {
             if operand_origin(ctx.mir, ctx.func, value, ctx.info).is_view {

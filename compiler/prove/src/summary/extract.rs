@@ -13,7 +13,7 @@ use crate::domain::{
 
 use super::effects::{compute_mut_writes, find_mutated_value_params};
 use super::{
-    BoolSummary, FnSummary, MAX_SUMMARY_DIFFS, ParamNeed, ParamWriteEffect, ReachableSummary,
+    BoolSummary, FnSummary, InferredNeed, MAX_SUMMARY_DIFFS, ParamWriteEffect, ReachableSummary,
     SumSym, SummaryFacts, VariantSummary, collect_type_leaves, sum_sym_type_bounds,
 };
 
@@ -22,7 +22,7 @@ struct ReturnExtractCtx<'a> {
     param_is_mut: &'a [bool],
     mut_writes: &'a [ParamWriteEffect],
     mutated_val_params: &'a BTreeSet<MirLocalId>,
-    needs: &'a BTreeSet<ParamNeed>,
+    needs: &'a [InferredNeed],
     env: &'a FnEnv<'a>,
 }
 
@@ -40,7 +40,7 @@ pub fn extract_fn_summary(
     in_states: &[AbsState],
     env: &FnEnv<'_>,
     summaries: &BTreeMap<usize, FnSummary>,
-    needs: BTreeSet<ParamNeed>,
+    needs: Vec<InferredNeed>,
 ) -> FnSummary {
     let mut_writes = compute_mut_writes(func, env.module, summaries);
     let param_is_mut: Vec<bool> = func
@@ -124,7 +124,7 @@ fn extract_return_path_summary(
         post_facts,
         ret_variants: out.ret_variants,
         ret_bool: out.ret_bool,
-        needs: ctx.needs.clone(),
+        needs: ctx.needs.to_vec(),
         const_specs: BTreeMap::new(),
     }))
 }
@@ -422,7 +422,59 @@ fn extract_facts_from_core(
         }
     }
 
+    extract_lin_bounds_from_core(core, sym_map, &mut facts);
+
     facts
+}
+
+fn extract_lin_bounds_from_core(
+    core: &CoreState,
+    sym_map: &BTreeMap<Sym, Vec<SumSym>>,
+    facts: &mut SummaryFacts,
+) {
+    for (terms, &rhs) in &core.lin_bounds {
+        if facts.lin_bounds.len() >= MAX_SUMMARY_DIFFS {
+            break;
+        }
+        let mut mapped_terms: BTreeMap<SumSym, i128> = BTreeMap::new();
+        let mut all_mapped = !terms.is_empty();
+        for (sym, coeff) in terms {
+            let Some(sums) = sym_map.get(sym) else {
+                all_mapped = false;
+                break;
+            };
+            let Some(ssum) = sums
+                .iter()
+                .find(|s| matches!(s, SumSym::ParamPre { .. }))
+                .or_else(|| sums.first())
+            else {
+                all_mapped = false;
+                break;
+            };
+            let next = mapped_terms
+                .get(ssum)
+                .copied()
+                .unwrap_or(0)
+                .checked_add(*coeff);
+            let Some(next) = next else {
+                all_mapped = false;
+                break;
+            };
+            if next == 0 {
+                mapped_terms.remove(ssum);
+            } else {
+                mapped_terms.insert(ssum.clone(), next);
+            }
+        }
+        if all_mapped && !mapped_terms.is_empty() {
+            let key: Vec<(SumSym, i128)> = mapped_terms.into_iter().collect();
+            facts
+                .lin_bounds
+                .entry(key)
+                .and_modify(|cur| *cur = (*cur).min(rhs))
+                .or_insert(rhs);
+        }
+    }
 }
 
 fn insert_tighter_diff(facts: &mut SummaryFacts, u: SumSym, v: SumSym, bound: i128) {

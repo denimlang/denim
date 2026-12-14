@@ -99,12 +99,34 @@ pub fn specialize_fn_for_int_kinds(func: &MirFn, mapping: &[(TypeParamId, IntKin
 
     for loc in &mut out.locals {
         subst_mir_type(&mut loc.ty, mapping);
+        if let Some(ref mut rule) = loc.elem_rule {
+            subst_elem_rule(rule, mapping);
+        }
     }
     subst_mir_type(&mut out.return_type, mapping);
+    if let Some(ref mut rule) = out.return_elem_rule {
+        subst_elem_rule(rule, mapping);
+    }
     for cap in &mut out.closure_captures {
         subst_mir_type(&mut cap.ty, mapping);
     }
     out
+}
+
+fn subst_elem_rule(rule: &mut super::MirElemRule, mapping: &[(TypeParamId, IntKind)]) {
+    let subst_bound = |b: &mut super::MirRuleBound| {
+        if let super::MirRuleBound::Place(p) = b {
+            subst_place(p, mapping);
+        }
+    };
+    match rule {
+        super::MirElemRule::Range { lo, hi, .. } => {
+            subst_bound(lo);
+            subst_bound(hi);
+        }
+        super::MirElemRule::Cmp { rhs, .. } => subst_bound(rhs),
+        super::MirElemRule::Nested { inner, .. } => subst_elem_rule(inner, mapping),
+    }
 }
 
 fn lookup_kind(mapping: &[(TypeParamId, IntKind)], id: TypeParamId) -> Option<IntKind> {
@@ -225,6 +247,12 @@ fn specialize_stmt(stmt: &mut MirStmt, mapping: &[(TypeParamId, IntKind)]) {
             elem_ty,
             value,
             ..
+        }
+        | MirStmt::ListInsert {
+            place,
+            elem_ty,
+            value,
+            ..
         } => {
             if let MirType::TypeParam { id, .. } = elem_ty
                 && let Some(k) = lookup_kind(mapping, *id)
@@ -234,12 +262,20 @@ fn specialize_stmt(stmt: &mut MirStmt, mapping: &[(TypeParamId, IntKind)]) {
             subst_place(place, mapping);
             subst_mir_type(elem_ty, mapping);
             subst_operand(value, mapping);
+            if let MirStmt::ListInsert { index, .. } = stmt {
+                subst_operand(index, mapping);
+            }
         }
         MirStmt::ListClear { place, elem_ty, .. }
         | MirStmt::ListTruncate { place, elem_ty, .. }
         | MirStmt::ListReserve { place, elem_ty, .. } => {
             subst_place(place, mapping);
             subst_mir_type(elem_ty, mapping);
+        }
+        MirStmt::Swap { a, b, ty, .. } => {
+            subst_place(a, mapping);
+            subst_place(b, mapping);
+            subst_mir_type(ty, mapping);
         }
         MirStmt::AtomicStore { place, value, .. } => {
             subst_place(place, mapping);
@@ -310,7 +346,9 @@ fn specialize_rvalue(rv: &mut Rvalue, dest_k: Option<IntKind>, mapping: &[(TypeP
             subst_mir_type(operand_ty, mapping);
             subst_mir_type(result_ty, mapping);
         }
-        Rvalue::Widen { operand, .. } | Rvalue::Convert { operand, .. } => {
+        Rvalue::Widen { operand, .. }
+        | Rvalue::Convert { operand, .. }
+        | Rvalue::IntFits { operand, .. } => {
             subst_operand(operand, mapping);
         }
         Rvalue::ConstFloat { .. } | Rvalue::OptionNone | Rvalue::ResultOk(None) => {}
@@ -379,6 +417,12 @@ fn specialize_rvalue_tail(rv: &mut Rvalue, mapping: &[(TypeParamId, IntKind)]) {
             value,
             ..
         }
+        | Rvalue::ListTryInsert {
+            place,
+            elem_ty,
+            value,
+            ..
+        }
         | Rvalue::ListTryReserve {
             place,
             elem_ty,
@@ -393,6 +437,9 @@ fn specialize_rvalue_tail(rv: &mut Rvalue, mapping: &[(TypeParamId, IntKind)]) {
             subst_place(place, mapping);
             subst_mir_type(elem_ty, mapping);
             subst_operand(value, mapping);
+            if let Rvalue::ListTryInsert { index, .. } = rv {
+                subst_operand(index, mapping);
+            }
         }
         Rvalue::AtomicLoad { place, .. } => subst_place(place, mapping),
         Rvalue::AtomicAdd { place, delta, .. } => {

@@ -1,5 +1,7 @@
 //! Typed high-level IR (HIR) produced by `proto-sema`.
 
+use std::collections::HashMap;
+
 use proto_syntax::Span;
 use proto_syntax::ast::{AssignOp, BinaryOp, ParamMode, Receiver, UnaryOp, Visibility};
 
@@ -55,6 +57,7 @@ pub struct HirModule {
     pub structs: Vec<HirStruct>,
     pub enums: Vec<HirEnum>,
     pub distincts: Vec<HirDistinct>,
+    pub type_alias_rules: HashMap<String, HirRule>,
     pub consts: Vec<HirConst>,
     pub globals: Vec<HirGlobal>,
     pub functions: Vec<HirFn>,
@@ -698,6 +701,13 @@ pub enum HirExprKind {
         expr: Box<HirExpr>,
         fallback: Box<HirOrFallback>,
     },
+    /// Binding `else`: `expr` is a conversion or struct literal whose own rules
+    /// (range, type rule, field rules, struct `assert`s) choose `fallback` instead of
+    /// trapping. The fallback never binds an error.
+    BindElse {
+        expr: Box<HirExpr>,
+        fallback: Box<HirOrFallback>,
+    },
     /// Built-in `print("...")` or `eprint("...")` statement expression.
     Print {
         parts: Vec<HirStringPart>,
@@ -799,6 +809,8 @@ pub enum HirMethod {
     ConceptDispatched(FnId),
     ListPush,
     ListTryPush,
+    ListInsert,
+    ListTryInsert,
     ListAppend,
     ListTryAppend,
     ListPop,
@@ -806,6 +818,8 @@ pub enum HirMethod {
     ListTruncate,
     ListReserve,
     ListTryReserve,
+    /// `xs.swap(i, j)` on a mutable list or view.
+    ListSwap,
     ListClone,
     ListTryClone,
     ResultIsOk,

@@ -1,6 +1,7 @@
-// trap: 123_trap_two_call_sites_one_oob.pk:4
+// trap: 123_trap_two_call_sites_one_oob.pk:5
 // trap-contains: is out of bounds for length
 fn get_elem(xs: []int, idx: int) -> int {
+    print("")
     return xs[idx]
 }
 

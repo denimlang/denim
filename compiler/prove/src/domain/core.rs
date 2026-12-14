@@ -721,41 +721,7 @@ impl CoreState {
                 self.project_two_term_lin(s2, *c2, s1, *c1, rhs, env)
             }
             [(s1, c1), (s2, c2), (s3, c3)] => {
-                let triples = [
-                    (s1, *c1, s2, *c2, s3, *c3),
-                    (s2, *c2, s1, *c1, s3, *c3),
-                    (s3, *c3, s1, *c1, s2, *c2),
-                ];
-                for (x, cx, y, cy, z, cz) in triples {
-                    if cx.abs() != 1 || cy == 0 || cy != -cz {
-                        continue;
-                    }
-                    let (pos, neg, scale) = if cy < 0 { (y, z, cz) } else { (z, y, cy) };
-                    if let Some(d) = self.diff_bound(pos, neg, env)
-                        && let Some(prod) = scale.checked_mul(d)
-                        && let Some(bound) = rhs.checked_add(prod)
-                        && !self.tighten_signed_bound(x, cx, bound, env)
-                    {
-                        return false;
-                    }
-                    if cy.abs() == 1 {
-                        let x_iv = self.interval_of(x, env);
-                        let x_cancel = if cx > 0 {
-                            x_iv.lo.and_then(i128::checked_neg)
-                        } else {
-                            x_iv.hi
-                        };
-                        if let Some(xb) = x_cancel
-                            && let Some(bound) = rhs.checked_add(xb)
-                        {
-                            let (dp, dn) = if cy > 0 { (y, z) } else { (z, y) };
-                            if !self.add_diff(dp.clone(), dn.clone(), bound, env) {
-                                return false;
-                            }
-                        }
-                    }
-                }
-                true
+                self.project_three_term_lin([(s1, *c1), (s2, *c2), (s3, *c3)], rhs, env)
             }
             [_, _, _, _] => {
                 let mut pos = Vec::with_capacity(2);
@@ -788,6 +754,83 @@ impl CoreState {
             }
             _ => true,
         }
+    }
+
+    fn project_three_term_lin(
+        &mut self,
+        terms: [(&Sym, i128); 3],
+        rhs: i128,
+        env: &FnEnv<'_>,
+    ) -> bool {
+        let [(s1, c1), (s2, c2), (s3, c3)] = terms;
+        let triples = [
+            (s1, c1, s2, c2, s3, c3),
+            (s2, c2, s1, c1, s3, c3),
+            (s3, c3, s1, c1, s2, c2),
+        ];
+        for (x, cx, y, cy, z, cz) in triples {
+            if cx > 1 && cy.abs() == 1 && cy == -cz {
+                let (dp, dn) = if cy > 0 { (y, z) } else { (z, y) };
+                if let Some(xlo) = self.interval_of(x, env).lo
+                    && let Some(prod) = cx.checked_mul(xlo)
+                    && let Some(bound) = rhs.checked_sub(prod)
+                    && !self.add_diff(dp.clone(), dn.clone(), bound, env)
+                {
+                    return false;
+                }
+                if let Some(d) = self.diff_bound(dn, dp, env)
+                    && let Some(num) = rhs.checked_add(d)
+                    && !self.tighten_interval(x, Interval::at_most(num.div_euclid(cx)), env)
+                {
+                    return false;
+                }
+                if let (Some(xlo), Some(dplo)) =
+                    (self.interval_of(x, env).lo, self.interval_of(dp, env).lo)
+                    && xlo >= 0
+                    && let Some(extra) = (cx - 1).checked_mul(xlo)
+                    && let Some(bound) = rhs.checked_sub(dplo).and_then(|v| v.checked_sub(extra))
+                    && !self.add_diff(x.clone(), dn.clone(), bound, env)
+                {
+                    return false;
+                }
+                if let (Some(dplo), Some(dnhi)) =
+                    (self.interval_of(dp, env).lo, self.interval_of(dn, env).hi)
+                    && let Some(num) = rhs.checked_sub(dplo).and_then(|v| v.checked_add(dnhi))
+                    && !self.tighten_interval(x, Interval::at_most(num.div_euclid(cx)), env)
+                {
+                    return false;
+                }
+                continue;
+            }
+            if cx.abs() != 1 || cy == 0 || cy != -cz {
+                continue;
+            }
+            let (pos, neg, scale) = if cy < 0 { (y, z, cz) } else { (z, y, cy) };
+            if let Some(d) = self.diff_bound(pos, neg, env)
+                && let Some(prod) = scale.checked_mul(d)
+                && let Some(bound) = rhs.checked_add(prod)
+                && !self.tighten_signed_bound(x, cx, bound, env)
+            {
+                return false;
+            }
+            if cy.abs() == 1 {
+                let x_iv = self.interval_of(x, env);
+                let x_cancel = if cx > 0 {
+                    x_iv.lo.and_then(i128::checked_neg)
+                } else {
+                    x_iv.hi
+                };
+                if let Some(xb) = x_cancel
+                    && let Some(bound) = rhs.checked_add(xb)
+                {
+                    let (dp, dn) = if cy > 0 { (y, z) } else { (z, y) };
+                    if !self.add_diff(dp.clone(), dn.clone(), bound, env) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 
     fn project_two_term_lin(

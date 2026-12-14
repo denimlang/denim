@@ -1,0 +1,7 @@
+// expect: 2
+type Nib = u8 in 0..=15
+fn main() {
+    mut xs := [..]Nib{}
+    xs.append(list(u8(3), u8(4)))
+    print("{xs.len}")
+}

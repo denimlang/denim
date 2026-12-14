@@ -358,19 +358,22 @@ fn tidy_trusted_core_report() {
     let lower_del_lines = count_non_test_rust_lines(&lower_del_path);
     let forall_path = root.join("compiler/mir/src/lower/contracts/forall.rs");
     let elems_path = root.join("compiler/mir/src/lower/contracts/elems.rs");
+    let specialize_path = root.join("compiler/mir/src/ir/specialize.rs");
     let lower_lib_path = root.join("compiler/lower/src/lib.rs");
     let const_eval_path = root.join("compiler/sema/src/checker/const_eval.rs");
     let forall_lines = count_non_test_rust_lines(&forall_path);
     let elems_lines = count_non_test_rust_lines(&elems_path);
+    let specialize_lines = count_non_test_rust_lines(&specialize_path);
     let lower_lib_lines = count_non_test_rust_lines(&lower_lib_path);
     let const_array_rule_lines =
         count_rust_fn_lines(&const_eval_path, "infer_const_int_array_elem_rule");
-    let assume_total = forall_lines + elems_lines + lower_lib_lines + const_array_rule_lines;
+    let assume_total =
+        forall_lines + elems_lines + specialize_lines + lower_lib_lines + const_array_rule_lines;
     let prove_lines = count_non_test_rust_lines(&root.join("compiler/prove/src"));
     let core_total = check_lines + certify_lines + lower_del_lines;
 
     eprintln!(
-        "tidy: trusted core = {core_total} lines (check: {check_lines}, certify: {certify_lines}, lower/delete_checks.rs: {lower_del_lines}); assumption sources = {assume_total} lines (mir/lower/contracts/forall.rs: {forall_lines}, mir/lower/contracts/elems.rs: {elems_lines}, lower/src/lib.rs: {lower_lib_lines}, sema/checker/const_eval.rs::infer_const_int_array_elem_rule: {const_array_rule_lines}); prove (untrusted): {prove_lines} lines"
+        "tidy: trusted core = {core_total} lines (check: {check_lines}, certify: {certify_lines}, lower/delete_checks.rs: {lower_del_lines}); assumption sources = {assume_total} lines (mir/lower/contracts/forall.rs: {forall_lines}, mir/lower/contracts/elems.rs: {elems_lines}, mir/src/ir/specialize.rs: {specialize_lines}, lower/src/lib.rs: {lower_lib_lines}, sema/checker/const_eval.rs::infer_const_int_array_elem_rule: {const_array_rule_lines}); prove (untrusted): {prove_lines} lines"
     );
 
     assert!(check_lines > 0, "expected non-empty compiler/check/src");
@@ -386,6 +389,10 @@ fn tidy_trusted_core_report() {
     assert!(
         elems_lines > 0,
         "expected non-empty compiler/mir/src/lower/contracts/elems.rs"
+    );
+    assert!(
+        specialize_lines > 0,
+        "expected non-empty compiler/mir/src/ir/specialize.rs"
     );
     assert!(
         lower_lib_lines > 0,
@@ -701,6 +708,7 @@ fn check_std_unit(
         })
         .collect();
 
+    proto_lower::insert_drops(&mut mir);
     let check_errs = proto_check::check_module(combined, &mut mir);
     if !check_errs.is_empty() {
         return Err(format!("proto-check errors in std: {check_errs:?}"));

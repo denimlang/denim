@@ -244,12 +244,7 @@ impl<'a> Checker<'a> {
                 | TypeKind::List { elem: elem_ast }
                 | TypeKind::Array { elem: elem_ast, .. },
                 Type::View(elem_ty) | Type::List(elem_ty) | Type::Array { elem: elem_ty, .. },
-            ) => self
-                .extract_value_rule(elem_ast, elem_ty, ctx, "elem")
-                .map(|mut r| {
-                    r.text = retitle_rule_subject(&r.text, "elem");
-                    r
-                }),
+            ) => self.extract_value_rule(elem_ast, elem_ty, ctx, "elem"),
             (TypeKind::Named(ident), _) => self
                 .type_map
                 .get(&ident.name)
@@ -667,26 +662,109 @@ impl<'a> Checker<'a> {
         top_end
     }
 
-    /// Infers the element rule carried by a collection expression (for `[..]CodeLen`, `[]CodeLen`, etc.).
-    pub(super) fn infer_expr_elem_rule(&self, expr: &HirExpr, ctx: &FnContext) -> Option<HirRule> {
-        match &expr.kind {
-            HirExprKind::ListZero { elem_rule, .. } | HirExprKind::ArrayZero { elem_rule, .. } => {
-                elem_rule.as_deref().cloned()
+    pub(super) fn lookup_alias_type_def(&self, alias_name: &str) -> Option<&TypeDefInfo> {
+        if let Some(td) = self.type_map.get(alias_name) {
+            return Some(td);
+        }
+        if let Some((pkg, name)) = alias_name.split_once('.') {
+            if let Some(td) = self.pkg_exports.get(pkg).and_then(|ex| ex.types.get(name)) {
+                return Some(td);
             }
-            HirExprKind::Local(lid) => ctx.locals.get(lid.0).and_then(|l| l.elem_rule.clone()),
+            if let Some(td) = self
+                .compiled_pkg_exports
+                .get(pkg)
+                .and_then(|ex| ex.types.get(name))
+            {
+                return Some(td);
+            }
+        }
+        None
+    }
+
+    pub(super) fn scalar_type_rule(&self, ty: &Type) -> Option<HirRule> {
+        match ty {
+            Type::Alias { name, target } => self
+                .lookup_alias_type_def(name)
+                .and_then(|td| td.rule.clone())
+                .or_else(|| self.scalar_type_rule(target)),
+            Type::Distinct(did) => self
+                .distinct_defs
+                .get(did.0)
+                .and_then(|d| d.rule.clone().or_else(|| self.scalar_type_rule(&d.base_ty))),
+            _ => None,
+        }
+    }
+
+    pub(super) fn collection_type_elem_rule(&self, ty: &Type) -> Option<HirRule> {
+        match ty {
+            Type::Alias { name, target } => self
+                .lookup_alias_type_def(name)
+                .and_then(|td| td.elem_rule.clone())
+                .or_else(|| self.collection_type_elem_rule(target)),
+            Type::Distinct(did) => self.distinct_defs.get(did.0).and_then(|d| {
+                d.elem_rule
+                    .clone()
+                    .or_else(|| self.collection_type_elem_rule(&d.base_ty))
+            }),
+            Type::View(elem) | Type::List(elem) | Type::Array { elem, .. } => {
+                self.scalar_type_rule(elem)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn view_or_opt_type_elem_rule(&self, ty: &Type) -> Option<HirRule> {
+        if let Some(r) = self.collection_type_elem_rule(ty) {
+            return Some(r);
+        }
+        match self.peel_distinct(ty) {
+            Type::Option(inner) => self.collection_type_elem_rule(inner),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_collection_type(&self, ty: &Type) -> bool {
+        matches!(
+            self.peel_distinct(ty),
+            Type::Array { .. } | Type::List(_) | Type::View(_)
+        )
+    }
+
+    pub(super) fn infer_expr_elem_rule_info(
+        &self,
+        expr: &HirExpr,
+        ctx: &FnContext,
+    ) -> Option<(HirRule, bool)> {
+        let direct = match &expr.kind {
+            HirExprKind::ListZero { elem_rule, .. } | HirExprKind::ArrayZero { elem_rule, .. } => {
+                elem_rule.as_deref().cloned().map(|r| (r, false))
+            }
+            HirExprKind::Local(lid) => ctx.locals.get(lid.0).and_then(|l| {
+                let inferred = ctx
+                    .local_elem_rule_inferred
+                    .get(lid.0)
+                    .copied()
+                    .unwrap_or(false);
+                l.elem_rule.clone().map(|r| (r, inferred))
+            }),
             HirExprKind::Const(cid) => self
                 .const_infos
                 .get(cid.0)
-                .and_then(|c| c.elem_rule.clone()),
+                .and_then(|c| c.elem_rule.clone().map(|r| (r, c.elem_rule_inferred))),
             HirExprKind::Field {
                 object,
                 field: HirField::StructField(field_idx),
             } => {
-                if let Type::Struct(struct_id) = object.ty {
+                if let Type::Struct(struct_id) = object.ty.peel_alias() {
                     self.struct_defs
                         .get(struct_id.0)
                         .and_then(|s| s.fields.get(*field_idx))
-                        .and_then(|f| f.elem_rule.clone())
+                        .and_then(|f| {
+                            f.elem_rule
+                                .clone()
+                                .or_else(|| self.collection_type_elem_rule(&f.ty))
+                        })
+                        .map(|r| (r, false))
                 } else {
                     None
                 }
@@ -696,14 +774,123 @@ impl<'a> Checker<'a> {
                 .get(callee.0)
                 .and_then(|s| s.return_rule.as_ref())
             {
-                Some(HirReturnRule::Elem(r)) => Some(r.clone()),
+                Some(HirReturnRule::Elem(r)) => Some((r.clone(), false)),
                 _ => None,
             },
             HirExprKind::ArrayToView(inner)
             | HirExprKind::ListToView(inner)
-            | HirExprKind::Slice { object: inner, .. } => self.infer_expr_elem_rule(inner, ctx),
+            | HirExprKind::OptionSome(inner)
+            | HirExprKind::Slice { object: inner, .. } => {
+                self.infer_expr_elem_rule_info(inner, ctx)
+            }
+            HirExprKind::BindElse {
+                expr: inner,
+                fallback,
+            } => match fallback.as_ref() {
+                crate::hir::HirOrFallback::Block { .. } => {
+                    self.infer_expr_elem_rule_info(inner, ctx)
+                }
+                crate::hir::HirOrFallback::Default(def) => {
+                    match (
+                        self.infer_expr_elem_rule_info(inner, ctx),
+                        self.infer_expr_elem_rule_info(def, ctx),
+                    ) {
+                        (Some((r1, c1)), Some((r2, c2))) if hir_rules_same(&r1, &r2) => {
+                            Some((r1, c1 || c2))
+                        }
+                        _ => None,
+                    }
+                }
+            },
             _ => None,
+        };
+        direct.or_else(|| {
+            self.view_or_opt_type_elem_rule(&expr.ty)
+                .map(|r| (r, false))
+        })
+    }
+
+    /// Infers the element rule carried by a collection expression (for `[..]CodeLen`, `[]CodeLen`, etc.).
+    pub(super) fn infer_expr_elem_rule(&self, expr: &HirExpr, ctx: &FnContext) -> Option<HirRule> {
+        self.infer_expr_elem_rule_info(expr, ctx).map(|(r, _)| r)
+    }
+
+    pub(super) fn binding_elem_rule_from_init(
+        &self,
+        init: &HirExpr,
+        binding_ty: &Type,
+        is_mut: bool,
+        ctx: &FnContext,
+    ) -> (Option<HirRule>, bool) {
+        if !self.is_collection_type(binding_ty) {
+            return (None, false);
         }
+        if let Some((rule, from_const)) = self.infer_expr_elem_rule_info(init, ctx) {
+            if is_mut && from_const {
+                return (self.collection_type_elem_rule(binding_ty), false);
+            }
+            return (Some(rule), from_const);
+        }
+        (self.collection_type_elem_rule(binding_ty), false)
+    }
+}
+
+pub(super) fn hir_rules_same(a: &HirRule, b: &HirRule) -> bool {
+    match (&a.kind, &b.kind) {
+        (
+            HirRuleKind::Range {
+                lo: l1,
+                hi: h1,
+                inclusive: inc1,
+            },
+            HirRuleKind::Range {
+                lo: l2,
+                hi: h2,
+                inclusive: inc2,
+            },
+        ) => inc1 == inc2 && hir_rule_exprs_same(l1, l2) && hir_rule_exprs_same(h1, h2),
+        (HirRuleKind::Cmp { op: op1, rhs: r1 }, HirRuleKind::Cmp { op: op2, rhs: r2 }) => {
+            op1 == op2 && hir_rule_exprs_same(r1, r2)
+        }
+        _ => false,
+    }
+}
+
+fn hir_rule_exprs_same(a: &HirExpr, b: &HirExpr) -> bool {
+    match (&a.kind, &b.kind) {
+        (HirExprKind::IntLit(x), HirExprKind::IntLit(y)) => x == y,
+        (HirExprKind::BoolLit(x), HirExprKind::BoolLit(y)) => x == y,
+        (HirExprKind::Local(x), HirExprKind::Local(y)) => x == y,
+        (HirExprKind::Const(x), HirExprKind::Const(y)) => x == y,
+        (HirExprKind::SelfRef, HirExprKind::SelfRef) => true,
+        (HirExprKind::Widen { expr: inner, .. }, _) => hir_rule_exprs_same(inner, b),
+        (_, HirExprKind::Widen { expr: inner, .. }) => hir_rule_exprs_same(a, inner),
+        (HirExprKind::Unary { op: op1, expr: e1 }, HirExprKind::Unary { op: op2, expr: e2 }) => {
+            op1 == op2 && hir_rule_exprs_same(e1, e2)
+        }
+        (
+            HirExprKind::Binary {
+                op: op1,
+                lhs: l1,
+                rhs: r1,
+            },
+            HirExprKind::Binary {
+                op: op2,
+                lhs: l2,
+                rhs: r2,
+            },
+        ) => op1 == op2 && hir_rule_exprs_same(l1, l2) && hir_rule_exprs_same(r1, r2),
+        (
+            HirExprKind::Field {
+                object: o1,
+                field: f1,
+            },
+            HirExprKind::Field {
+                object: o2,
+                field: f2,
+            },
+        ) => f1 == f2 && hir_rule_exprs_same(o1, o2),
+        _ => a == b,
     }
 }
 

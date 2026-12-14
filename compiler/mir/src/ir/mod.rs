@@ -3,7 +3,6 @@
 mod call_graph;
 mod fmt;
 mod specialize;
-mod splice;
 mod stmt;
 mod types;
 mod walk;
@@ -13,16 +12,14 @@ pub use specialize::{
     TemplateCheckKey, collect_template_check_keys, int_bound_type_params, int_kind_specializations,
     specialize_fn_for_int_kinds,
 };
-pub use splice::{
-    alloc_guard_flag, assign_guard_flag_stmt, splice_guarded_self_check, splice_self_check,
-};
 pub use stmt::{
     AssertOrigin, CheckFact, CheckKind, FormatKind, IndexContainer, LenContainer, LoanKind,
     MirCaptureInit, MirPrintPart, MirStmt, Operand, PayloadKind, Place, PlaceBase, Projection,
     Rvalue, Terminator,
 };
 pub use types::{
-    BasicBlock, BlockId, MirClosureCapture, MirConst, MirConstInit, MirDistinct, MirEnum,
-    MirEnumVariant, MirField, MirFn, MirFnParamType, MirGlobal, MirInstantiation, MirLocal,
-    MirLocalId, MirModule, MirSourceFile, MirStruct, MirTest, MirType,
+    BasicBlock, BlockId, MirClosureCapture, MirConst, MirConstInit, MirDistinct, MirElemBoundSpec,
+    MirElemRule, MirElemRuleSpec, MirEnum, MirEnumVariant, MirField, MirFn, MirFnParamType,
+    MirGlobal, MirInstantiation, MirLocal, MirLocalId, MirModule, MirRuleBound, MirRuleCmpOp,
+    MirSourceFile, MirStruct, MirStructBound, MirStructRule, MirTest, MirType,
 };

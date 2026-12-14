@@ -18,7 +18,9 @@ use proto_syntax::ast::{
 use proto_syntax::render::byte_pos_to_line_col;
 use proto_syntax::{SourceMap, Span, TokenKind};
 
-use crate::definition::{exact_cursor_offset, find_entry_start, lookup_def_entry};
+use crate::definition::{
+    exact_cursor_offset, find_entry_start, find_std_value_intrinsic_at_cursor, lookup_def_entry,
+};
 use crate::json_out::push_json_str;
 use crate::report::collect_hover_known_facts;
 use crate::target::{LoadedTarget, load_target, load_target_with_stdin};
@@ -370,6 +372,25 @@ fn resolve_hover_item(
             info.facts = compute_hover_facts(target, &checked.module, &ft);
         }
         return Some(info);
+    }
+
+    if let Some((expr_span, intr)) =
+        find_std_value_intrinsic_at_cursor(&checked.module, cursor_offset)
+    {
+        let tok_span = Span::new(entry_start + tok.span.start, entry_start + tok.span.end);
+        let range_span = match &tok.kind {
+            TokenKind::Ident(name) if name == intr.name && span_encloses(expr_span, tok_span) => {
+                tok_span
+            }
+            _ => expr_span,
+        };
+        return Some(HoverInfo {
+            code: format!("const {}: {}", intr.name, intr.type_name()),
+            doc: Some(intr.doc.to_string()),
+            package: external_pkg_name(target, file_pkg.as_deref(), Some(intr.pkg.c_prefix())),
+            facts: Vec::new(),
+            range: span_to_hover_range(file_src, entry_start, range_span),
+        });
     }
 
     hover_innermost_expr(

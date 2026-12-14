@@ -393,17 +393,21 @@ impl<'a> Checker<'a> {
         let mut elem_rule = decl
             .ty
             .as_ref()
-            .and_then(|ty_ast| self.extract_elem_rule(ty_ast, &ty, &mut ctx));
+            .and_then(|ty_ast| self.extract_elem_rule(ty_ast, &ty, &mut ctx))
+            .or_else(|| self.collection_type_elem_rule(&final_ty.ty));
+        let mut elem_rule_inferred = false;
         if is_valid_const && self.errors.len() == errors_before {
             if let Some(ref rule) = elem_rule {
                 self.validate_const_elem_rule(&final_ty, rule);
             } else {
                 elem_rule = self.infer_const_int_array_elem_rule(&final_ty, &ty, decl.span);
+                elem_rule_inferred = elem_rule.is_some();
             }
         }
 
         self.const_infos[cid.0].ty = ty.clone();
         self.const_infos[cid.0].elem_rule = elem_rule.clone();
+        self.const_infos[cid.0].elem_rule_inferred = elem_rule_inferred;
         self.const_infos[cid.0].const_val = const_val.clone();
 
         HirConst {

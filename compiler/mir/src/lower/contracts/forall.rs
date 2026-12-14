@@ -230,6 +230,31 @@ impl FnBuilder<'_, '_> {
         true
     }
 
+    /// Recognizes a call to `__check_rule_S(h)` and registers any `forall` invariants of `S`
+    /// on `h` just as `try_register_forall_assert` recognizes `assert(P(...))`.
+    pub(in crate::lower) fn try_register_struct_rule_call_forall(
+        &mut self,
+        sid: proto_sema::StructId,
+        struct_place: &Place,
+        hir_fn: &HirFn,
+    ) {
+        if !struct_place.projections.is_empty() || !self.place_is_safe_for_forall(struct_place) {
+            return;
+        }
+        let PlaceBase::Local(root_id) = struct_place.base else {
+            return;
+        };
+        let sdef = &self.hir_mod.structs[sid.0];
+        let saved_self = self.self_local.clone();
+        self.self_local = Some((root_id, false, MirType::Struct(sid)));
+        for inv in &sdef.invariants {
+            if !inv.is_test {
+                self.try_register_forall_assert(&inv.cond, hir_fn);
+            }
+        }
+        self.self_local = saved_self;
+    }
+
     fn place_is_safe_for_forall(&self, place: &Place) -> bool {
         let PlaceBase::Local(root_id) = place.base else {
             return false;

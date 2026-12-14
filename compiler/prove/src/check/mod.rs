@@ -682,6 +682,67 @@ fn check_add_no_overflow(
     {
         return true;
     }
+    if a.iv.lo.is_some_and(|l| l >= 0)
+        && b.iv.lo.is_some_and(|l| l >= 0)
+        && let (Some(sa), Some(sb)) = (a.sym.as_ref(), b.sym.as_ref())
+        && (weighted_add_bounded_by_valid(core, sa, sb, kind, env)
+            || weighted_add_bounded_by_valid(core, sb, sa, kind, env))
+    {
+        return true;
+    }
+    false
+}
+
+fn weighted_add_bounded_by_valid(
+    core: &CoreState,
+    base_sym: &Sym,
+    scaled_sym: &Sym,
+    kind: IntKind,
+    env: &FnEnv<'_>,
+) -> bool {
+    for (s_terms, &d1) in &core.lin_bounds {
+        let [(s1, c1), (s2, c2)] = s_terms.as_slice() else {
+            continue;
+        };
+        let (w, k) = if s1 == scaled_sym && *c1 == 1 && *c2 < 0 {
+            (s2, -*c2)
+        } else if s2 == scaled_sym && *c2 == 1 && *c1 < 0 {
+            (s1, -*c1)
+        } else {
+            continue;
+        };
+        for (g_terms, &d2) in &core.lin_bounds {
+            let [(g1, gc1), (g2, gc2), (g3, gc3)] = g_terms.as_slice() else {
+                continue;
+            };
+            let triples = [
+                (g1, *gc1, g2, *gc2, g3, *gc3),
+                (g2, *gc2, g1, *gc1, g3, *gc3),
+                (g3, *gc3, g1, *gc1, g2, *gc2),
+            ];
+            for (gw, gcw, gx, gcx, gz, gcz) in triples {
+                if gw != w || gcw != k {
+                    continue;
+                }
+                let (base_ref, z) = if gcx == 1 && gcz == -1 {
+                    (gx, gz)
+                } else if gcx == -1 && gcz == 1 {
+                    (gz, gx)
+                } else {
+                    continue;
+                };
+                if env.is_target_valid_for(z, kind)
+                    && let Some(d0) = core.diff_bound(base_sym, base_ref, env)
+                    && d0
+                        .checked_add(d1)
+                        .and_then(|v| v.checked_add(d2))
+                        .is_some_and(|bound| bound <= 0)
+                {
+                    return true;
+                }
+            }
+        }
+    }
     false
 }
 
@@ -734,9 +795,78 @@ fn check_mul_no_overflow(
     {
         return true;
     }
-    kind.is_signed()
+    if kind.is_signed()
         && ((a.iv.as_exact() == Some(-1) && can_negate_without_overflow(core, b, kind, env))
             || (b.iv.as_exact() == Some(-1) && can_negate_without_overflow(core, a, kind, env)))
+    {
+        return true;
+    }
+    let scaled = if let Some(k) = b.iv.as_exact()
+        && k >= 2
+        && a.iv.lo.is_some_and(|l| l >= 0)
+    {
+        a.sym.as_ref().map(|s| (s, k))
+    } else if let Some(k) = a.iv.as_exact()
+        && k >= 2
+        && b.iv.lo.is_some_and(|l| l >= 0)
+    {
+        b.sym.as_ref().map(|s| (s, k))
+    } else {
+        None
+    };
+    if let Some((sym, k)) = scaled {
+        for (g_terms, &rhs) in &core.lin_bounds {
+            if let [(g1, gc1), (g2, gc2)] = g_terms.as_slice() {
+                let pair = if *gc1 == k && *gc2 == -1 {
+                    Some((g1, g2))
+                } else if *gc2 == k && *gc1 == -1 {
+                    Some((g2, g1))
+                } else {
+                    None
+                };
+                if let Some((gw, dn)) = pair
+                    && env.is_target_valid_for(dn, kind)
+                    && let Some(d) = core.diff_bound(sym, gw, env)
+                    && let Some(kd) = k.checked_mul(d)
+                    && rhs.checked_add(kd).is_some_and(|bound| bound <= 0)
+                {
+                    return true;
+                }
+            }
+            let [(g1, gc1), (g2, gc2), (g3, gc3)] = g_terms.as_slice() else {
+                continue;
+            };
+            let triples = [
+                (g1, *gc1, g2, *gc2, g3, *gc3),
+                (g2, *gc2, g1, *gc1, g3, *gc3),
+                (g3, *gc3, g1, *gc1, g2, *gc2),
+            ];
+            for (gw, gcw, gx, gcx, gz, gcz) in triples {
+                if gcw != k {
+                    continue;
+                }
+                let (dp, dn) = if gcx == 1 && gcz == -1 {
+                    (gx, gz)
+                } else if gcx == -1 && gcz == 1 {
+                    (gz, gx)
+                } else {
+                    continue;
+                };
+                if env.is_target_valid_for(dn, kind)
+                    && let Some(dplo) = core.interval_of(dp, env).lo
+                    && let Some(d) = core.diff_bound(sym, gw, env)
+                    && let Some(kd) = k.checked_mul(d)
+                    && rhs
+                        .checked_sub(dplo)
+                        .and_then(|v| v.checked_add(kd))
+                        .is_some_and(|bound| bound <= 0)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn check_shl_no_overflow(

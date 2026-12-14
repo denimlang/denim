@@ -191,6 +191,7 @@ fn main() {
         render_errors("mut_loans.pk", src, &checked.errors)
     );
     let mut mir = lower("mut_loans.pk", src, &checked.module);
+    proto_lower::insert_drops(&mut mir);
     let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
     let report = proto_certify::certify_module(&mut mir, &cert);
     assert_eq!(
@@ -249,6 +250,7 @@ fn main() {
         render_errors("bag_move.pk", src, &checked.errors)
     );
     let mut mir = lower("bag_move.pk", src, &checked.module);
+    proto_lower::insert_drops(&mut mir);
     let check_errs = proto_check::check_module(src, &mut mir);
     assert!(check_errs.is_empty(), "check errors: {check_errs:?}");
     let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);

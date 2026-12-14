@@ -394,6 +394,7 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
         RuntimeHelper::CheckShiftRange(k) => print_shift_range_helper(out, k),
         RuntimeHelper::CheckShlOverflow(k) => print_shl_overflow_helper(out, k),
         RuntimeHelper::CheckConvert { from, to } => print_check_convert_helper(out, from, to),
+        RuntimeHelper::ConvertFits { from, to } => print_convert_fits_helper(out, from, to),
         RuntimeHelper::CheckBounds => {
             out.push_str(
                 "static inline void proto_rt_check_bounds(intptr_t idx, intptr_t len, const char *file, int32_t line, int32_t check_id) {\n\
@@ -688,50 +689,8 @@ fn print_check_convert_helper(out: &mut String, from: IntKind, to: IntKind) {
         "proto_rt_trap(file, line, check_id, \"integer conversion %\" {fmt} \" is out of range for {to_name}\", {cast}v)"
     );
     let mut checks = String::new();
-    if from == IntKind::Int {
-        if to.is_unsigned() {
-            let _ = writeln!(checks, "    if (v < 0) {{ {trap}; }}");
-        } else if to.min_value() > i64::MIN as i128 {
-            let mut min_lit = String::new();
-            print_int_lit(&mut min_lit, to.min_value(), IntKind::I64);
-            let _ = writeln!(checks, "    if ((int64_t)v < {min_lit}) {{ {trap}; }}");
-        }
-        if to.max_value() < i64::MAX as i128 {
-            let mut max_lit = String::new();
-            print_int_lit(&mut max_lit, to.max_value(), IntKind::I64);
-            let _ = writeln!(checks, "    if ((int64_t)v > {max_lit}) {{ {trap}; }}");
-        }
-    } else if to == IntKind::Int {
-        if from.is_signed() {
-            if from.possible_min_value() < to.min_value() {
-                let _ = writeln!(
-                    checks,
-                    "    if ((int64_t)v < (int64_t)INTPTR_MIN) {{ {trap}; }}"
-                );
-            }
-            if from.possible_max_value() > to.max_value() {
-                let _ = writeln!(
-                    checks,
-                    "    if ((int64_t)v > (int64_t)INTPTR_MAX) {{ {trap}; }}"
-                );
-            }
-        } else if from.possible_max_value() > to.max_value() {
-            let _ = writeln!(
-                checks,
-                "    if ((uint64_t)v > (uint64_t)INTPTR_MAX) {{ {trap}; }}"
-            );
-        }
-    } else {
-        if from.min_value() < to.min_value() {
-            let mut min_lit = String::new();
-            print_int_lit(&mut min_lit, to.min_value(), from);
-            let _ = writeln!(checks, "    if (v < {min_lit}) {{ {trap}; }}");
-        }
-        if from.max_value() > to.max_value() {
-            let mut max_lit = String::new();
-            print_int_lit(&mut max_lit, to.max_value(), from);
-            let _ = writeln!(checks, "    if (v > {max_lit}) {{ {trap}; }}");
-        }
+    for condition in convert_range_conditions(from, to) {
+        let _ = writeln!(checks, "    if ({condition}) {{ {trap}; }}");
     }
     let _ = write!(
         out,
@@ -741,7 +700,70 @@ fn print_check_convert_helper(out: &mut String, from: IntKind, to: IntKind) {
     );
 }
 
-fn int_max_expr(k: IntKind) -> &'static str {
+fn print_convert_fits_helper(out: &mut String, from: IntKind, to: IntKind) {
+    let from_ty = c_int_type(from);
+    let from_s = c_type_suffix(from);
+    let to_s = c_type_suffix(to);
+    let conditions = convert_range_conditions(from, to);
+    let mut checks = String::new();
+    for condition in &conditions {
+        let _ = writeln!(checks, "    if ({condition}) {{ return false; }}");
+    }
+    if conditions.is_empty() {
+        checks.push_str("    (void)v;\n");
+    }
+    let _ = write!(
+        out,
+        "static inline bool proto_rt_int_fits_{from_s}_{to_s}({from_ty} v) {{\n\
+         {checks}\
+         \x20\x20\x20\x20return true;\n\
+         }}\n"
+    );
+}
+
+/// Conditions that are false exactly when `v` of type `from` lies outside `to`'s range.
+fn convert_range_conditions(from: IntKind, to: IntKind) -> Vec<String> {
+    let mut conditions = Vec::new();
+    if from == IntKind::Int {
+        if to.is_unsigned() {
+            conditions.push("v < 0".to_string());
+        } else if to.min_value() > i64::MIN as i128 {
+            let mut min_lit = String::new();
+            print_int_lit(&mut min_lit, to.min_value(), IntKind::I64);
+            conditions.push(format!("(int64_t)v < {min_lit}"));
+        }
+        if to.max_value() < i64::MAX as i128 {
+            let mut max_lit = String::new();
+            print_int_lit(&mut max_lit, to.max_value(), IntKind::I64);
+            conditions.push(format!("(int64_t)v > {max_lit}"));
+        }
+    } else if to == IntKind::Int {
+        if from.is_signed() {
+            if from.possible_min_value() < to.min_value() {
+                conditions.push("(int64_t)v < (int64_t)INTPTR_MIN".to_string());
+            }
+            if from.possible_max_value() > to.max_value() {
+                conditions.push("(int64_t)v > (int64_t)INTPTR_MAX".to_string());
+            }
+        } else if from.possible_max_value() > to.max_value() {
+            conditions.push("(uint64_t)v > (uint64_t)INTPTR_MAX".to_string());
+        }
+    } else {
+        if from.min_value() < to.min_value() {
+            let mut min_lit = String::new();
+            print_int_lit(&mut min_lit, to.min_value(), from);
+            conditions.push(format!("v < {min_lit}"));
+        }
+        if from.max_value() > to.max_value() {
+            let mut max_lit = String::new();
+            print_int_lit(&mut max_lit, to.max_value(), from);
+            conditions.push(format!("v > {max_lit}"));
+        }
+    }
+    conditions
+}
+
+pub(crate) fn int_max_expr(k: IntKind) -> &'static str {
     match k {
         IntKind::I8 => "INT8_MAX",
         IntKind::I16 => "INT16_MAX",
@@ -755,7 +777,7 @@ fn int_max_expr(k: IntKind) -> &'static str {
     }
 }
 
-fn signed_min_expr(k: IntKind) -> Option<&'static str> {
+pub(crate) fn signed_min_expr(k: IntKind) -> Option<&'static str> {
     match k {
         IntKind::I8 => Some("INT8_MIN"),
         IntKind::I16 => Some("INT16_MIN"),

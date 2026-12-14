@@ -223,6 +223,14 @@ pub(crate) fn collect_contract_error_diags(
         } else if entry.statically_refuted {
             diags.push(build_refuted_contract_diag(entry, mir));
         } else if let Some(ref req) = entry.pub_missing_req {
+            let hint = if let Some(ref require_code) = req.require_code {
+                format!(
+                    "add `{require_code}` at the top of `{}`, or check first: `{}`",
+                    entry.fn_name, req.handle_code
+                )
+            } else {
+                format!("check before use: `{}`", req.handle_code)
+            };
             let diag = SyntaxError::new(
                 format!(
                     "`pub fn {}` must require or check `{}`",
@@ -231,10 +239,7 @@ pub(crate) fn collect_contract_error_diags(
                 entry.span,
             )
             .with_label("depends only on unchecked caller parameters")
-            .with_hint(format!(
-                "add `{}` at the top of `{}`, or check first: `{}`",
-                req.require_code, entry.fn_name, req.handle_code
-            ));
+            .with_hint(hint);
             diags.push(diag);
         }
     }
@@ -280,7 +285,11 @@ fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> Syn
             }
             d
         }
-        proto_mir::AssertOrigin::CallerReq { callee, req_span } => {
+        proto_mir::AssertOrigin::CallerReq {
+            callee,
+            req_span,
+            inferred,
+        } => {
             let cname = mir.functions.get(callee.0).map_or_else(
                 || "callee".to_string(),
                 |f| f.display_name_with_distincts(&mir.structs, &mir.enums, &mir.distincts),
@@ -291,8 +300,15 @@ fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> Syn
                 }
                 None => format!("call violates requirement of `{cname}`"),
             };
-            SyntaxError::new(headline, entry.span)
-                .with_secondary(*req_span, "requirement declared here")
+            let sec_label = if *inferred {
+                match mir.source_expr(*req_span) {
+                    Some(expr) => format!("inferred from `{expr}` here"),
+                    None => "inferred from check here".to_string(),
+                }
+            } else {
+                "requirement declared here".to_string()
+            };
+            SyntaxError::new(headline, entry.span).with_secondary(*req_span, sec_label)
         }
         proto_mir::AssertOrigin::StructInvariant {
             struct_id,

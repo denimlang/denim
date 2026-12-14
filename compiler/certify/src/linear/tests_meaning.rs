@@ -22,6 +22,7 @@ use super::vars::{BaseVar, PlacePath, Var, VarLeaf};
 fn empty_mir() -> MirModule {
     MirModule {
         file_name: "test.pk".to_string(),
+        source: String::new(),
         source_files: Vec::new(),
         structs: Vec::new(),
         enums: Vec::new(),
@@ -64,6 +65,7 @@ fn empty_fn(locals: Vec<MirLocal>, param_count: usize) -> MirFn {
         return_type: MirType::Void,
         returns_type_param: false,
         has_declared_return_rule: false,
+        return_elem_rule: None,
         is_std: false,
         is_test: false,
         locals,
@@ -72,6 +74,9 @@ fn empty_fn(locals: Vec<MirLocal>, param_count: usize) -> MirFn {
         is_own_closure: false,
         closure_captures: Vec::new(),
         is_global_init: false,
+        rule_check_struct: None,
+        rule_check_elem: None,
+        rule_check_coll: None,
         test_assert_regions: Vec::new(),
         entry_assume_regions: Vec::new(),
         span: Span::new(0, 0),
@@ -93,6 +98,7 @@ fn local_decl(id: usize, name: &str, ty: MirType) -> MirLocal {
         is_borrowed: false,
         decl_depth: 0,
         source_expr: None,
+        elem_rule: None,
         decl_span: Span::new(0, 0),
         decl_line: 1,
     }
@@ -175,6 +181,7 @@ fn row_01_use_widen_and_struct_copy() {
             MirField {
                 name: "x".to_string(),
                 ty: MirType::Int(IntKind::Int),
+                elem_rule: None,
                 enters_type_param: false,
             },
             MirField {
@@ -182,13 +189,17 @@ fn row_01_use_widen_and_struct_copy() {
                 ty: MirType::View {
                     elem: Box::new(MirType::Int(IntKind::Int)),
                 },
+                elem_rule: None,
                 enters_type_param: false,
             },
         ],
         is_resource: false,
         is_copy: true,
         needs_drop: false,
-        field_rule_checks: Vec::new(),
+        rule_check_fn: None,
+        rules: Vec::new(),
+        ruled_fields: Vec::new(),
+        cross_ruled_fields: Vec::new(),
     });
     let st_ty = MirType::Struct(StructId(0));
     let mut bank = FactBank::new();
@@ -236,6 +247,7 @@ fn row_02_constants_and_strings() {
         pkg: None,
         name: "LIMIT".to_string(),
         ty: MirType::Int(IntKind::Int),
+        elem_rule: None,
         init: MirConstInit::Int(42, IntKind::Int),
     });
     let mut bank = FactBank::new();
@@ -1212,18 +1224,23 @@ fn row_19_struct_lit_sets_each_field() {
             MirField {
                 name: "lo".to_string(),
                 ty: MirType::Int(IntKind::Int),
+                elem_rule: None,
                 enters_type_param: false,
             },
             MirField {
                 name: "hi".to_string(),
                 ty: MirType::Int(IntKind::Int),
+                elem_rule: None,
                 enters_type_param: false,
             },
         ],
         is_resource: false,
         is_copy: true,
         needs_drop: false,
-        field_rule_checks: Vec::new(),
+        rule_check_fn: None,
+        rules: Vec::new(),
+        ruled_fields: Vec::new(),
+        cross_ruled_fields: Vec::new(),
     });
     let mut bank = FactBank::new();
     step_one(
@@ -1266,6 +1283,7 @@ fn row_20_tagged_constructors() {
                 fields: vec![MirField {
                     name: "v".to_string(),
                     ty: MirType::Int(IntKind::Int),
+                    elem_rule: None,
                     enters_type_param: false,
                 }],
             },
@@ -1526,7 +1544,7 @@ fn row_25_call_with_and_without_summary() {
     };
     let empty_g = BTreeMap::new();
     let mut cert_sums = BTreeMap::new();
-    cert_sums.insert(0usize, sum);
+    cert_sums.insert(0usize, &sum);
     let sums = SummaryLookup {
         group: &empty_g,
         certified: &cert_sums,

@@ -7,7 +7,7 @@ use proto_mir::{
     Place, PlaceBase, Projection, Rvalue, Span, Terminator,
 };
 
-pub(crate) fn lower_drops_and_loans(mir: &MirModule, fn_ret_types: &[MirType], f: &mut MirFn) {
+pub(crate) fn insert_drops(mir: &MirModule, fn_ret_types: &[MirType], f: &mut MirFn) {
     let owning_locals = collect_owning_locals(f);
     let non_owning_fn_locals = collect_non_owning_fn_locals(f);
     let bb0_has_preds = bb0_has_predecessors(f);
@@ -23,6 +23,13 @@ pub(crate) fn lower_drops_and_loans(mir: &MirModule, fn_ret_types: &[MirType], f
         definitely_zero_in_bb0,
     };
     lowerer.lower_all_blocks();
+}
+
+pub(crate) fn strip_loans(f: &mut MirFn) {
+    for bb in &mut f.blocks {
+        bb.stmts
+            .retain(|s| !matches!(s, MirStmt::LoanStart { .. } | MirStmt::LoanEnd(_)));
+    }
 }
 
 struct DropLowerer<'a> {
@@ -58,7 +65,7 @@ impl DropLowerer<'_> {
         for stmt in old_stmts {
             match stmt {
                 MirStmt::LoanStart { .. } | MirStmt::LoanEnd(_) => {
-                    // Borrow-checker-only markers are stripped before codegen.
+                    new_stmts.push(stmt);
                 }
                 MirStmt::LiveEnd { local } => {
                     if in_entry_bb {
@@ -183,7 +190,7 @@ impl DropLowerer<'_> {
             // before dropping the old value at `place` (zero UAF on `xs = xs.clone()`,
             // `r = r.clone()`, `x = x`, `a[i] = a[j]`).
             let ty = place.ty.clone();
-            let tmp = alloc_lower_temp(self.f, ty.clone());
+            let tmp = alloc_lower_temp(self.f, ty.clone(), place_root_local(&place));
             let tmp_place = Place::local(tmp, ty.clone());
             new_stmts.push(MirStmt::Assign {
                 place: tmp_place.clone(),
@@ -225,7 +232,7 @@ impl DropLowerer<'_> {
                 )
             {
                 let ty = place.ty.clone();
-                let tmp = alloc_lower_temp(self.f, ty.clone());
+                let tmp = alloc_lower_temp(self.f, ty.clone(), place_root_local(&place));
                 let tmp_place = Place::local(tmp, ty.clone());
                 new_stmts.push(MirStmt::Call {
                     dest: Some(tmp_place.clone()),
@@ -264,7 +271,7 @@ impl DropLowerer<'_> {
             .cloned()
             .unwrap_or(MirType::Void);
         if self.mir.needs_drop(&ret_ty) {
-            let tmp = alloc_lower_temp(self.f, ret_ty.clone());
+            let tmp = alloc_lower_temp(self.f, ret_ty.clone(), None);
             let tmp_place = Place::local(tmp, ret_ty.clone());
             new_stmts.push(MirStmt::Call {
                 dest: Some(tmp_place.clone()),
@@ -318,7 +325,7 @@ impl DropLowerer<'_> {
                 )
             {
                 let ty = place.ty.clone();
-                let tmp = alloc_lower_temp(self.f, ty.clone());
+                let tmp = alloc_lower_temp(self.f, ty.clone(), place_root_local(&place));
                 let tmp_place = Place::local(tmp, ty.clone());
                 new_stmts.push(MirStmt::CallIndirect {
                     dest: Some(tmp_place.clone()),
@@ -353,7 +360,7 @@ impl DropLowerer<'_> {
                 });
             }
         } else if self.mir.needs_drop(&ret_ty) {
-            let tmp = alloc_lower_temp(self.f, ret_ty.clone());
+            let tmp = alloc_lower_temp(self.f, ret_ty.clone(), None);
             let tmp_place = Place::local(tmp, ret_ty.clone());
             new_stmts.push(MirStmt::CallIndirect {
                 dest: Some(tmp_place.clone()),
@@ -447,11 +454,13 @@ fn initial_zero_locals(f: &MirFn, bb0_has_preds: bool) -> HashSet<MirLocalId> {
 fn clear_zero_on_other_stmt(stmt: &MirStmt, zero_set: &mut HashSet<MirLocalId>) {
     match stmt {
         MirStmt::ListPush { place, .. }
+        | MirStmt::ListInsert { place, .. }
         | MirStmt::ListClear { place, .. }
         | MirStmt::ListTruncate { place, .. }
         | MirStmt::ListReserve { place, .. }
         | MirStmt::AtomicStore { place, .. }
         | MirStmt::LockSet { place, .. }
+        | MirStmt::Swap { a: place, .. }
         | MirStmt::Drop { place, .. } => {
             if let PlaceBase::Local(id) | PlaceBase::Deref(id) = place.base {
                 zero_set.remove(&id);
@@ -461,7 +470,17 @@ fn clear_zero_on_other_stmt(stmt: &MirStmt, zero_set: &mut HashSet<MirLocalId>) 
     }
 }
 
-fn alloc_lower_temp(f: &mut MirFn, ty: MirType) -> MirLocalId {
+fn place_root_local(place: &Place) -> Option<MirLocalId> {
+    match place.base {
+        PlaceBase::Local(id) | PlaceBase::Deref(id) => Some(id),
+        PlaceBase::Global(_) => None,
+    }
+}
+
+fn alloc_lower_temp(f: &mut MirFn, ty: MirType, root_local: Option<MirLocalId>) -> MirLocalId {
+    let (decl_line, is_ghost) = root_local
+        .and_then(|rid| f.locals.get(rid.0))
+        .map_or((0, false), |loc| (loc.decl_line, loc.is_ghost));
     let id = MirLocalId(f.locals.len());
     f.locals.push(MirLocal {
         id,
@@ -471,13 +490,14 @@ fn alloc_lower_temp(f: &mut MirFn, ty: MirType) -> MirLocalId {
         is_temp: true,
         is_mut: false,
         mode: ParamMode::Read,
-        is_ghost: false,
+        is_ghost,
         is_with_loan: false,
         is_borrowed: false,
         decl_depth: 0,
         source_expr: None,
+        elem_rule: None,
         decl_span: Span::new(0, 0),
-        decl_line: 0,
+        decl_line,
     });
     id
 }
@@ -669,6 +689,7 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
         | Rvalue::Unary { operand: op, .. }
         | Rvalue::Widen { operand: op, .. }
         | Rvalue::Convert { operand: op, .. }
+        | Rvalue::IntFits { operand: op, .. }
         | Rvalue::OptionSome(op)
         | Rvalue::ResultErr(op)
         | Rvalue::RefNew { value: op, .. }
@@ -704,6 +725,16 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
         | Rvalue::TryCloneIn { place, .. } => place_mentions_local_or_indirection(place, target),
         Rvalue::ListTryPush { place, value, .. } | Rvalue::LockReplace { place, value, .. } => {
             place_mentions_local_or_indirection(place, target)
+                || operand_mentions_local_or_indirection(value, target)
+        }
+        Rvalue::ListTryInsert {
+            place,
+            index,
+            value,
+            ..
+        } => {
+            place_mentions_local_or_indirection(place, target)
+                || operand_mentions_local_or_indirection(index, target)
                 || operand_mentions_local_or_indirection(value, target)
         }
         Rvalue::ListTryReserve { place, cap, .. } => {

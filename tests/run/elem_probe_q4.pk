@@ -1,0 +1,10 @@
+// expect: 3
+type Nib = u8 in 0..=15
+fn main() {
+    mut g := [..][..]Nib{}
+    mut row := [..]Nib{}
+    row.push(Nib(1))
+    g.push(own row)
+    for mut r in g { for mut e in r { e = Nib(3) } }
+    print("{g[0][0]}")
+}

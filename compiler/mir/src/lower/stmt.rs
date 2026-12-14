@@ -78,6 +78,9 @@ impl FnBuilder<'_, '_> {
             self.lower_expr_stmt(value, hir_fn);
             return;
         }
+        let dst_hir_rule = self.resolve_collection_hir_rule(info.elem_rule.as_ref(), &info.ty);
+        let dst_mir_rule =
+            self.resolve_nested_mir_elem_rule(info.elem_rule.as_ref(), &info.ty, hir_fn);
         let mir_id = self.alloc_local_full(
             info.name.clone(),
             ty.clone(),
@@ -89,12 +92,13 @@ impl FnBuilder<'_, '_> {
             None,
             info.span,
         );
+        self.locals[mir_id.0].elem_rule = dst_mir_rule;
         if !info.mutable {
             self.immutable_locals.insert(mir_id);
         }
         self.hir_local_map.insert(local, (mir_id, false));
         let dest = Place::local(mir_id, ty.clone());
-        self.lower_expr_into(value, dest, hir_fn);
+        self.lower_into_collection_dest(value, dest, dst_hir_rule.as_ref(), value.span, hir_fn);
         self.check_hover_probe(info.span);
         if self.is_view_or_opt_view(&ty) {
             let borrowed = self.extract_view_borrow_places(value, hir_fn);
@@ -168,6 +172,14 @@ impl FnBuilder<'_, '_> {
                     let mv = self.operand_for_move(tp);
                     self.emit_assign(place.clone(), Rvalue::Use(mv));
                 }
+            } else if let Some(dst_erule) = self.expr_elem_rule(target, hir_fn) {
+                self.lower_into_collection_dest(
+                    value,
+                    place.clone(),
+                    Some(&dst_erule),
+                    span,
+                    hir_fn,
+                );
             } else {
                 self.lower_expr_into(value, place.clone(), hir_fn);
             }
@@ -458,6 +470,9 @@ impl FnBuilder<'_, '_> {
     ) {
         let info = &hir_fn.locals[binding.0];
         let ty = self.lower_ty(&info.ty);
+        let payload_erule = self.resolve_collection_hir_rule(info.elem_rule.as_ref(), &info.ty);
+        let payload_mir_rule =
+            self.resolve_nested_mir_elem_rule(info.elem_rule.as_ref(), &info.ty, hir_fn);
         let mir_id = if let Some(&(existing, _)) = self.hir_local_map.get(&binding) {
             existing
         } else {
@@ -472,6 +487,7 @@ impl FnBuilder<'_, '_> {
                 None,
                 info.span,
             );
+            self.locals[id.0].elem_rule = payload_mir_rule;
             if !info.mutable {
                 self.immutable_locals.insert(id);
             }
@@ -479,8 +495,9 @@ impl FnBuilder<'_, '_> {
             id
         };
         let move_out = !ty.is_copy(self.structs, self.enums);
+        let dest_place = Place::local(mir_id, ty.clone());
         self.emit_assign(
-            Place::local(mir_id, ty.clone()),
+            dest_place.clone(),
             Rvalue::ReadPayload {
                 place: src_place.clone(),
                 kind: crate::ir::PayloadKind::OptionSome,
@@ -488,6 +505,9 @@ impl FnBuilder<'_, '_> {
                 move_out,
             },
         );
+        if let Some(ref erule) = payload_erule {
+            self.emit_collection_elem_rule_loop(&dest_place, erule, opt_expr.span, hir_fn);
+        }
         self.check_hover_probe(info.span);
         if self.is_view_or_opt_view(&ty) {
             let borrowed = self.extract_view_borrow_places(opt_expr, hir_fn);
@@ -540,6 +560,12 @@ impl FnBuilder<'_, '_> {
             cleanups: Vec::new(),
             depth: self.current_scope_depth().saturating_add(1),
         });
+        let coll_mir_rule = self
+            .resolve_nested_mir_elem_rule(info.elem_rule.as_ref(), &info.ty, hir_fn)
+            .or_else(|| {
+                self.expr_elem_rule(value, hir_fn)
+                    .and_then(|r| self.lower_fn_elem_rule(&r, hir_fn))
+            });
         let mir_id = self.alloc_local_full(
             info.name.clone(),
             mir_ty.clone(),
@@ -555,6 +581,7 @@ impl FnBuilder<'_, '_> {
             None,
             info.span,
         );
+        self.locals[mir_id.0].elem_rule = coll_mir_rule;
         if !mutable {
             self.immutable_locals.insert(mir_id);
         }
@@ -562,7 +589,7 @@ impl FnBuilder<'_, '_> {
         if is_make_mut {
             self.bind_with_make_mut_loan(mir_id, mir_ty, base_ty, value, end_span, hir_fn);
         } else if by_ptr {
-            self.bind_with_mut_loan(mir_id, mir_ty, value, hir_fn);
+            self.bind_with_mut_loan(mir_id, mir_ty, value, end_span, hir_fn);
         } else if is_struct_lit {
             self.bind_with_struct_lit(mir_id, mir_ty, &base_ty, value, hir_fn);
         } else {
@@ -586,8 +613,10 @@ impl FnBuilder<'_, '_> {
         mir_id: MirLocalId,
         mir_ty: MirType,
         value: &HirExpr,
+        end_span: Span,
         hir_fn: &HirFn,
     ) {
+        let elem_lent_rule = self.lent_elem_hir_rule(value, hir_fn);
         let target_place = self.lower_place(value, hir_fn);
         let loan_id = self.fresh_loan_id();
         self.emit(MirStmt::LoanStart {
@@ -600,6 +629,19 @@ impl FnBuilder<'_, '_> {
             line: self.current_line,
         });
         self.push_loan_end(loan_id);
+        if let Some(erule) = elem_lent_rule {
+            let elem_ty = target_place.ty.clone();
+            self.mut_elem_ptr_rules
+                .insert(mir_id, (elem_ty.clone(), erule.clone()));
+            if let Some(scope) = self.defer_scopes.last_mut() {
+                scope.cleanups.push(super::ScopeCleanup::ElemRulePtrCheck {
+                    ptr_local: mir_id,
+                    elem_ty,
+                    rule: erule,
+                    span: end_span,
+                });
+            }
+        }
         self.with_mut_targets.insert(mir_id, target_place.clone());
         self.emit_assign(
             Place::local(mir_id, mir_ty),

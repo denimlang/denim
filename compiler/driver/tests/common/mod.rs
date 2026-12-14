@@ -252,6 +252,7 @@ pub fn compile_and_run_sanitized(dir: &std::path::Path, src: &str, is_test: bool
         checked.errors
     );
     let mut mir = proto_mir::lower("m4d_errors_and_tests.pk", src, &checked.module);
+    proto_lower::insert_drops(&mut mir);
     let check_errs = proto_check::check_module(src, &mut mir);
     assert!(check_errs.is_empty(), "check errors: {check_errs:?}");
     let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);

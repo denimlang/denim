@@ -755,22 +755,27 @@ impl<'a> Checker<'a> {
         let fields: Vec<HirFieldDef> = tmpl
             .fields
             .iter()
-            .map(|f| HirFieldDef {
-                vis: f.vis,
-                name: f.name.clone(),
-                ty: self.substitute_type(&f.ty, &subst, span),
-                rule: f
-                    .rule
-                    .as_ref()
-                    .map(|r| self.substitute_rule(r, &subst, span)),
-                elem_rule: f
+            .map(|f| {
+                let ty = self.substitute_type(&f.ty, &subst, span);
+                let elem_rule = f
                     .elem_rule
                     .as_ref()
-                    .map(|r| self.substitute_rule(r, &subst, span)),
-                rule_deps: f.rule_deps.clone(),
-                read_only_outside: f.read_only_outside,
-                enters_type_param: f.ty.contains_type_param(),
-                span: f.span,
+                    .map(|r| self.substitute_rule(r, &subst, span))
+                    .or_else(|| self.collection_type_elem_rule(&ty));
+                HirFieldDef {
+                    vis: f.vis,
+                    name: f.name.clone(),
+                    ty,
+                    rule: f
+                        .rule
+                        .as_ref()
+                        .map(|r| self.substitute_rule(r, &subst, span)),
+                    elem_rule,
+                    rule_deps: f.rule_deps.clone(),
+                    read_only_outside: f.read_only_outside,
+                    enters_type_param: f.ty.contains_type_param(),
+                    span: f.span,
+                }
             })
             .collect();
         let invariants: Vec<HirStructInvariant> = tmpl

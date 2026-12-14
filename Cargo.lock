@@ -16,7 +16,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "codemap"
-version = "0.0.0"
+version = "0.2.4"
 dependencies = [
  "proc-macro2",
  "syn",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "proto-certify"
-version = "0.0.0"
+version = "0.2.4"
 dependencies = [
  "proto-mir",
  "proto-sema",
@@ -143,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "proto-cgen"
-version = "0.0.0"
+version = "0.2.4"
 dependencies = [
  "insta",
  "proto-certify",
@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "proto-check"
-version = "0.0.0"
+version = "0.2.4"
 dependencies = [
  "insta",
  "proto-certify",
@@ -168,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "proto-driver"
-version = "0.0.0"
+version = "0.2.4"
 dependencies = [
  "insta",
  "proto-certify",
@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "proto-lower"
-version = "0.0.0"
+version = "0.2.4"
 dependencies = [
  "proto-certify",
  "proto-check",
@@ -196,14 +196,14 @@ dependencies = [
 
 [[package]]
 name = "proto-mir"
-version = "0.0.0"
+version = "0.2.4"
 dependencies = [
  "proto-sema",
 ]
 
 [[package]]
 name = "proto-pkg"
-version = "0.0.0"
+version = "0.2.4"
 dependencies = [
  "proto-syntax",
  "toml",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "proto-prove"
-version = "0.0.0"
+version = "0.2.4"
 dependencies = [
  "proto-certify",
  "proto-mir",
@@ -220,14 +220,14 @@ dependencies = [
 
 [[package]]
 name = "proto-sema"
-version = "0.0.0"
+version = "0.2.4"
 dependencies = [
  "proto-syntax",
 ]
 
 [[package]]
 name = "proto-syntax"
-version = "0.0.0"
+version = "0.2.4"
 dependencies = [
  "insta",
 ]

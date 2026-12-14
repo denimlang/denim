@@ -1,0 +1,31 @@
+// expect: 1 6 7
+type ExtraBits = u8 in 0..=16
+
+const U: [4]u8 = [1, 2, 3, 4]
+
+fn take(need: int in 0..=16) -> int {
+    return need
+}
+
+fn bump_ruled(mut s: []ExtraBits) {
+    if s.len > 0 { s[0] = u8(7) }
+}
+
+fn main() {
+    v := U
+    a := take(int(v[0]))
+
+    mut xs := [..]ExtraBits{}
+    xs.push(ExtraBits(1))
+    xs.push(ExtraBits(2))
+    for mut x in xs {
+        x = u8(5)
+    }
+    with mut x := xs[0] {
+        x = u8(6)
+    }
+    b := take(int(xs[0]))
+    bump_ruled(mut xs)
+    c := take(int(xs[0]))
+    print("{a} {b} {c}")
+}

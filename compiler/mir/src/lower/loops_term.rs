@@ -708,13 +708,16 @@ impl FnBuilder<'_, '_> {
                     }
                     HirMethod::ListPush
                     | HirMethod::ListTryPush
+                    | HirMethod::ListInsert
+                    | HirMethod::ListTryInsert
                     | HirMethod::ListAppend
                     | HirMethod::ListTryAppend
                     | HirMethod::ListPop
                     | HirMethod::ListClear
                     | HirMethod::ListTruncate
                     | HirMethod::ListReserve
-                    | HirMethod::ListTryReserve => true,
+                    | HirMethod::ListTryReserve
+                    | HirMethod::ListSwap => true,
                     _ => false,
                 };
                 if recv_mut {

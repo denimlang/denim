@@ -151,7 +151,9 @@ pub fn step_stmt(
             }
         }
         MirStmt::Check { fact, .. } => assume_check_fact(bank, fact, mir),
-        MirStmt::ListPush { place, .. } => step_list_push(bank, place),
+        MirStmt::ListPush { place, .. } | MirStmt::ListInsert { place, .. } => {
+            step_list_push(bank, place)
+        }
         MirStmt::ListClear { place, .. } => step_list_clear(bank, place),
         MirStmt::ListTruncate { place, new_len, .. } => {
             step_list_truncate(bank, place, new_len, mir)
@@ -166,6 +168,7 @@ pub fn step_stmt(
             step_concept_call(bank, dest.as_ref(), args, mir);
         }
         MirStmt::ListReserve { .. }
+        | MirStmt::Swap { .. }
         | MirStmt::AtomicStore { .. }
         | MirStmt::LockSet { .. }
         | MirStmt::LoanStart { .. }
@@ -463,7 +466,9 @@ fn step_assign(bank: &mut FactBank, place: &Place, rvalue: &Rvalue, mir: &MirMod
         | Rvalue::EnumLit { .. } => {
             step_tagged_rvalue(bank, dst_path.as_ref(), &place.ty, rvalue, mir);
         }
-        Rvalue::ListPop { place: src, .. } | Rvalue::ListTryPush { place: src, .. } => {
+        Rvalue::ListPop { place: src, .. }
+        | Rvalue::ListTryPush { place: src, .. }
+        | Rvalue::ListTryInsert { place: src, .. } => {
             if let Some(sp) = PlacePath::from_place(src) {
                 let new_len = bank.bump_var(&BaseVar::place_len(sp));
                 bank.add_var_leaf_bounds(new_len, VarLeaf::Len, &src.ty, mir);

@@ -246,39 +246,36 @@ impl<'a> Checker<'a> {
             }
             HirExprKind::MethodCall {
                 receiver, method, ..
-            } => match method {
-                HirMethod::ListPush => Some("`.push()` allocation".to_string()),
-                HirMethod::ListTryPush => Some("`.try_push()` allocation".to_string()),
-                HirMethod::ListReserve => Some("`.reserve()` allocation".to_string()),
-                HirMethod::ListTryReserve => Some("`.try_reserve()` allocation".to_string()),
-                HirMethod::ListClone => Some("`.clone()` allocation".to_string()),
-                HirMethod::ListTryClone => Some("`.try_clone()` allocation".to_string()),
-                HirMethod::RefMakeMut => Some("`.make_mut()` allocation".to_string()),
-                HirMethod::RefTryMakeMut => Some("`.try_make_mut()` allocation".to_string()),
-                HirMethod::ValueClone
-                | HirMethod::ValueTryClone
-                | HirMethod::CloneIn
-                | HirMethod::TryCloneIn
-                    if matches!(self.peel_distinct(&receiver.ty), Type::View(_))
-                        || !is_copy_type(
-                            &receiver.ty,
-                            &self.struct_defs,
-                            &self.enum_defs,
-                            &self.distinct_defs,
-                        ) =>
-                {
-                    Some("`.clone()` allocation".to_string())
+            } => {
+                if let Some(label) = builtin_method_alloc_label(method) {
+                    return Some(label.to_string());
                 }
-                HirMethod::User(callee) | HirMethod::ConceptDispatched(callee)
-                    if fn_allocs.contains_key(callee) =>
-                {
-                    Some(format!(
-                        "call to allocating method `{}`",
-                        self.fn_sigs[callee.0].name
-                    ))
+                match method {
+                    HirMethod::ValueClone
+                    | HirMethod::ValueTryClone
+                    | HirMethod::CloneIn
+                    | HirMethod::TryCloneIn
+                        if matches!(self.peel_distinct(&receiver.ty), Type::View(_))
+                            || !is_copy_type(
+                                &receiver.ty,
+                                &self.struct_defs,
+                                &self.enum_defs,
+                                &self.distinct_defs,
+                            ) =>
+                    {
+                        Some("`.clone()` allocation".to_string())
+                    }
+                    HirMethod::User(callee) | HirMethod::ConceptDispatched(callee)
+                        if fn_allocs.contains_key(callee) =>
+                    {
+                        Some(format!(
+                            "call to allocating method `{}`",
+                            self.fn_sigs[callee.0].name
+                        ))
+                    }
+                    _ => None,
                 }
-                _ => None,
-            },
+            }
             _ => None,
         }
     }
@@ -465,7 +462,8 @@ impl<'a> Checker<'a> {
         if let HirExprKind::Closure(c) = &expr.kind {
             self.check_block_alloc_none(&c.body, false, ghosts, fn_allocs);
         }
-        if let HirExprKind::Or { fallback, .. } = &expr.kind
+        if let HirExprKind::Or { fallback, .. } | HirExprKind::BindElse { fallback, .. } =
+            &expr.kind
             && let HirOrFallback::Block { body, .. } = fallback.as_ref()
         {
             self.check_block_alloc_none(body, false, ghosts, fn_allocs);
@@ -693,7 +691,7 @@ pub(super) fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a H
                 }
             }
         }
-        HirExprKind::Or { expr: e, fallback } => {
+        HirExprKind::Or { expr: e, fallback } | HirExprKind::BindElse { expr: e, fallback } => {
             f(e);
             if let HirOrFallback::Default(d) = fallback.as_ref() {
                 f(d);
@@ -711,6 +709,22 @@ pub(super) fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a H
             visit_string_parts(parts, f);
         }
         _ => {}
+    }
+}
+
+fn builtin_method_alloc_label(method: &HirMethod) -> Option<&'static str> {
+    match method {
+        HirMethod::ListPush => Some("`.push()` allocation"),
+        HirMethod::ListTryPush => Some("`.try_push()` allocation"),
+        HirMethod::ListInsert => Some("`.insert()` allocation"),
+        HirMethod::ListTryInsert => Some("`.try_insert()` allocation"),
+        HirMethod::ListReserve => Some("`.reserve()` allocation"),
+        HirMethod::ListTryReserve => Some("`.try_reserve()` allocation"),
+        HirMethod::ListClone => Some("`.clone()` allocation"),
+        HirMethod::ListTryClone => Some("`.try_clone()` allocation"),
+        HirMethod::RefMakeMut => Some("`.make_mut()` allocation"),
+        HirMethod::RefTryMakeMut => Some("`.try_make_mut()` allocation"),
+        _ => None,
     }
 }
 

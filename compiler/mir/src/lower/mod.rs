@@ -71,13 +71,14 @@ pub fn lower_single_fn_with_probe(
     let consts: Vec<MirConst> = hir
         .consts
         .iter()
-        .map(|c| lower_const(c, &hir.consts, &hir.distincts))
+        .map(|c| lower_const(c, &hir.consts, &hir.distincts, &hir.type_alias_rules))
         .collect();
     let (fn_sigs, entry_fn) = collect_fn_sigs(hir);
 
     let base_fn_count = hir.functions.len();
     let mut extra_fns: Vec<MirFn> = Vec::new();
     let mut wrapper_map: HashMap<FnId, FnId> = HashMap::new();
+    let mut elem_rule_fns: HashMap<contracts::elems::ElemRuleFnKey, FnId> = HashMap::new();
     let mut next_loan_id: u32 = 1;
 
     let mut hover_point = None;
@@ -100,6 +101,7 @@ pub fn lower_single_fn_with_probe(
                     base_fn_count,
                     &mut extra_fns,
                     &mut wrapper_map,
+                    &mut elem_rule_fns,
                     &mut next_loan_id,
                 );
                 builder.hover_probe = Some(hover_probe);
@@ -117,6 +119,7 @@ pub fn lower_single_fn_with_probe(
 
     let module = MirModule {
         file_name,
+        source: source.to_string(),
         source_files: Vec::new(),
         structs,
         enums,
@@ -169,6 +172,7 @@ fn stub_mir_fn(f: &HirFn, distincts: &[HirDistinct], line_index: &LineIndex) -> 
         return_type: lower_type(&f.return_type, distincts),
         returns_type_param: false,
         has_declared_return_rule: f.return_rule.is_some(),
+        return_elem_rule: None,
         is_std: f.pkg.as_deref().is_some_and(|p| p.starts_with("std_")),
         is_test: false,
         locals: Vec::new(),
@@ -177,6 +181,9 @@ fn stub_mir_fn(f: &HirFn, distincts: &[HirDistinct], line_index: &LineIndex) -> 
         is_own_closure: false,
         closure_captures: Vec::new(),
         is_global_init: false,
+        rule_check_struct: None,
+        rule_check_elem: None,
+        rule_check_coll: None,
         test_assert_regions: Vec::new(),
         entry_assume_regions: Vec::new(),
         span: f.span,
@@ -206,14 +213,29 @@ pub fn lower_with_options(
     let consts: Vec<MirConst> = hir
         .consts
         .iter()
-        .map(|c| lower_const(c, &hir.consts, &hir.distincts))
+        .map(|c| lower_const(c, &hir.consts, &hir.distincts, &hir.type_alias_rules))
         .collect();
     let (fn_sigs, entry_fn) = collect_fn_sigs(hir);
 
     let base_fn_count = hir.functions.len();
     let mut extra_fns: Vec<MirFn> = Vec::new();
     let mut wrapper_map: HashMap<FnId, FnId> = HashMap::new();
+    let mut elem_rule_fns: HashMap<contracts::elems::ElemRuleFnKey, FnId> = HashMap::new();
     let mut next_loan_id: u32 = 1;
+
+    contracts::structs::build_struct_rule_check_fns(
+        hir,
+        source,
+        &mut structs,
+        &enums,
+        &line_index,
+        &fn_sigs,
+        base_fn_count,
+        &mut extra_fns,
+        &mut wrapper_map,
+        &mut elem_rule_fns,
+        &mut next_loan_id,
+    );
 
     let test_fn_ids: std::collections::HashSet<FnId> = hir.tests.iter().map(|t| t.fn_id).collect();
     let mut functions: Vec<MirFn> = hir
@@ -231,6 +253,7 @@ pub fn lower_with_options(
                 base_fn_count,
                 &mut extra_fns,
                 &mut wrapper_map,
+                &mut elem_rule_fns,
                 &mut next_loan_id,
             );
             builder.check_termination = options.check_termination;
@@ -253,23 +276,9 @@ pub fn lower_with_options(
         base_fn_count,
         &mut extra_fns,
         &mut wrapper_map,
+        &mut elem_rule_fns,
         &mut next_loan_id,
     );
-    let field_rule_checks = contracts::structs::build_struct_field_rule_checks(
-        hir,
-        source,
-        &structs,
-        &enums,
-        &line_index,
-        &fn_sigs,
-        base_fn_count,
-        &mut extra_fns,
-        &mut wrapper_map,
-        &mut next_loan_id,
-    );
-    for (st, checks) in structs.iter_mut().zip(field_rule_checks) {
-        st.field_rule_checks = checks;
-    }
     functions.extend(extra_fns);
 
     let tests = hir
@@ -284,6 +293,7 @@ pub fn lower_with_options(
 
     MirModule {
         file_name,
+        source: source.to_string(),
         source_files: Vec::new(),
         structs,
         enums,
@@ -312,13 +322,28 @@ fn lower_structs(hir: &HirModule) -> Vec<MirStruct> {
                 .map(|f| MirField {
                     name: f.name.clone(),
                     ty: lower_type(&f.ty, &hir.distincts),
+                    elem_rule: if s.is_generic_template {
+                        None
+                    } else {
+                        contracts::elems::lower_static_hir_elem_rule(
+                            f.elem_rule.as_ref(),
+                            &f.ty,
+                            &hir.consts,
+                            &hir.distincts,
+                            &hir.type_alias_rules,
+                            Some(&s.fields),
+                        )
+                    },
                     enters_type_param: f.enters_type_param,
                 })
                 .collect(),
             is_resource: s.is_resource,
             is_copy: s.is_copy,
             needs_drop: s.needs_drop,
-            field_rule_checks: Vec::new(),
+            rule_check_fn: None,
+            rules: Vec::new(),
+            ruled_fields: Vec::new(),
+            cross_ruled_fields: Vec::new(),
         })
         .collect()
 }
@@ -343,6 +368,18 @@ fn lower_enums(hir: &HirModule) -> Vec<MirEnum> {
                         .map(|f| MirField {
                             name: f.name.clone(),
                             ty: lower_type(&f.ty, &hir.distincts),
+                            elem_rule: if e.is_generic_template {
+                                None
+                            } else {
+                                contracts::elems::lower_static_hir_elem_rule(
+                                    None,
+                                    &f.ty,
+                                    &hir.consts,
+                                    &hir.distincts,
+                                    &hir.type_alias_rules,
+                                    None,
+                                )
+                            },
                             enters_type_param: f.enters_type_param,
                         })
                         .collect(),
@@ -406,6 +443,7 @@ fn lower_globals(
     base_fn_count: usize,
     extra_fns: &mut Vec<MirFn>,
     wrapper_map: &mut HashMap<FnId, FnId>,
+    elem_rule_fns: &mut HashMap<contracts::elems::ElemRuleFnKey, FnId>,
     next_loan_id: &mut u32,
 ) -> Vec<MirGlobal> {
     let mut globals = Vec::with_capacity(hir.globals.len());
@@ -428,6 +466,7 @@ fn lower_globals(
             return_type: MirType::Void,
             returns_type_param: false,
             has_declared_return_rule: false,
+            return_elem_rule: None,
             is_std: false,
             is_test: false,
             locals: Vec::new(),
@@ -436,6 +475,9 @@ fn lower_globals(
             is_own_closure: false,
             closure_captures: Vec::new(),
             is_global_init: true,
+            rule_check_struct: None,
+            rule_check_elem: None,
+            rule_check_coll: None,
             test_assert_regions: Vec::new(),
             entry_assume_regions: Vec::new(),
             span: g.span,
@@ -453,6 +495,7 @@ fn lower_globals(
             base_fn_count,
             extra_fns,
             wrapper_map,
+            elem_rule_fns,
             next_loan_id,
         );
         extra_fns[slot_idx] = init_fn;
@@ -480,6 +523,7 @@ fn lower_global_init_fn(
     base_fn_count: usize,
     extra_fns: &mut Vec<MirFn>,
     wrapper_map: &mut HashMap<FnId, FnId>,
+    elem_rule_fns: &mut HashMap<contracts::elems::ElemRuleFnKey, FnId>,
     next_loan_id: &mut u32,
 ) -> MirFn {
     let dummy_fn = HirFn {
@@ -519,6 +563,7 @@ fn lower_global_init_fn(
         base_fn_count,
         extra_fns,
         wrapper_map,
+        elem_rule_fns,
         next_loan_id,
     );
     let mut mir_fn = builder.lower_fn(&dummy_fn);

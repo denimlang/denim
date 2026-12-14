@@ -280,6 +280,7 @@ fn compile_to_c_pair(
         ));
     }
     let mut mir = proto_mir::lower(file_name, source, &checked.module);
+    proto_lower::insert_drops(&mut mir);
     let check_errors = proto_check::check_module(source, &mut mir);
     if !check_errors.is_empty() {
         return Err(format!(
@@ -575,6 +576,7 @@ fn check_single_reject_case(case: &RejectCase) -> Result<(), String> {
         )
     } else {
         let mut mir = proto_mir::lower(&case.file_name, &case.source, &checked.module);
+        proto_lower::insert_drops(&mut mir);
         let check_errors = proto_check::check_module(&case.source, &mut mir);
         if !check_errors.is_empty() {
             let first_err = check_errors
@@ -840,6 +842,7 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
             )
         } else {
             let mut mir = proto_mir::lower(file_name, &source, &checked.module);
+            proto_lower::insert_drops(&mut mir);
             let check_errors = proto_check::check_module(&source, &mut mir);
             if !check_errors.is_empty() {
                 (

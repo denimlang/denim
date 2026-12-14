@@ -1,6 +1,7 @@
-// trap: 68_trap_shift_ge_width.pk:4
+// trap: 68_trap_shift_ge_width.pk:5
 // trap-contains: is out of range for
 fn shift_u32(a: u32, n: int) -> u32 {
+    print("")
     return a >> n
 }
 

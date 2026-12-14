@@ -745,6 +745,12 @@ impl<'a> KeyBuilder<'a> {
                 self.hash_int_kind(*from);
                 self.hash_int_kind(*to);
             }
+            Rvalue::IntFits { operand, from, to } => {
+                self.h.write_u8(49);
+                self.hash_operand(operand);
+                self.hash_int_kind(*from);
+                self.hash_int_kind(*to);
+            }
             Rvalue::ArrayToView {
                 place,
                 len,
@@ -1006,8 +1012,31 @@ impl<'a> KeyBuilder<'a> {
         }
     }
 
+    fn hash_list_try_insert(
+        &mut self,
+        place: &Place,
+        elem_ty: &MirType,
+        index: &Operand,
+        value: &Operand,
+        err_enum: EnumId,
+    ) {
+        self.h.write_u8(51);
+        self.hash_place(place);
+        self.hash_type(elem_ty);
+        self.hash_operand(index);
+        self.hash_operand(value);
+        self.note_enum(err_enum);
+    }
+
     fn hash_rvalue_runtime(&mut self, rv: &Rvalue) {
         match rv {
+            Rvalue::ListTryInsert {
+                place,
+                elem_ty,
+                index,
+                value,
+                err_enum,
+            } => self.hash_list_try_insert(place, elem_ty, index, value, *err_enum),
             Rvalue::RefClone { place, inner_ty }
             | Rvalue::RefGet { place, inner_ty }
             | Rvalue::RefMakeMut { place, inner_ty }
@@ -1253,7 +1282,11 @@ impl<'a> KeyBuilder<'a> {
     fn hash_assert_origin(&mut self, origin: &AssertOrigin) {
         let otag = match origin {
             AssertOrigin::Body => 0,
-            AssertOrigin::CallerReq { .. } => 1,
+            AssertOrigin::CallerReq { inferred, .. } => {
+                self.h.write_u8(1);
+                self.h.write_u8(u8::from(*inferred));
+                return;
+            }
             AssertOrigin::EntryAssume => 2,
             AssertOrigin::CalleePromise { .. } => 3,
             AssertOrigin::StructInvariant { .. } => 4,
@@ -1419,6 +1452,25 @@ impl<'a> KeyBuilder<'a> {
             MirStmt::Print { to_stderr, .. } => {
                 self.h.write_u8(17);
                 self.h.write_u8(u8::from(*to_stderr));
+            }
+            MirStmt::Swap { a, b, ty, .. } => {
+                self.h.write_u8(20);
+                self.hash_place(a);
+                self.hash_place(b);
+                self.hash_type(ty);
+            }
+            MirStmt::ListInsert {
+                place,
+                elem_ty,
+                index,
+                value,
+                ..
+            } => {
+                self.h.write_u8(21);
+                self.hash_place(place);
+                self.hash_type(elem_ty);
+                self.hash_operand(index);
+                self.hash_operand(value);
             }
             _ => unreachable!("handled in hash_stmt"),
         }

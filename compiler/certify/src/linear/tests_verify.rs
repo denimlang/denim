@@ -25,6 +25,7 @@ use super::verify::{
 fn empty_mir() -> MirModule {
     MirModule {
         file_name: "test.pk".to_string(),
+        source: String::new(),
         source_files: Vec::new(),
         structs: Vec::new(),
         enums: Vec::new(),
@@ -52,6 +53,7 @@ fn mk_local(id: usize, name: &str, ty: MirType, is_param: bool) -> MirLocal {
         is_borrowed: false,
         decl_depth: 0,
         source_expr: None,
+        elem_rule: None,
         decl_span: Span::new(0, 0),
         decl_line: 1,
     }
@@ -93,6 +95,7 @@ fn mk_fn(
         return_type,
         returns_type_param: false,
         has_declared_return_rule: false,
+        return_elem_rule: None,
         is_std: false,
         is_test: false,
         locals,
@@ -101,6 +104,9 @@ fn mk_fn(
         is_own_closure: false,
         closure_captures: Vec::new(),
         is_global_init: false,
+        rule_check_struct: None,
+        rule_check_elem: None,
+        rule_check_coll: None,
         test_assert_regions: Vec::new(),
         entry_assume_regions: Vec::new(),
         span: Span::new(0, 0),
@@ -1227,18 +1233,23 @@ fn hand_check_4_option_summary_and_write_effect() {
             MirField {
                 name: "pos".to_string(),
                 ty: MirType::Int(IntKind::Int),
+                elem_rule: None,
                 enters_type_param: false,
             },
             MirField {
                 name: "toknext".to_string(),
                 ty: MirType::Int(IntKind::Int),
+                elem_rule: None,
                 enters_type_param: false,
             },
         ],
         is_resource: false,
         is_copy: true,
         needs_drop: false,
-        field_rule_checks: Vec::new(),
+        rule_check_fn: None,
+        rules: Vec::new(),
+        ruled_fields: Vec::new(),
+        cross_ruled_fields: Vec::new(),
     });
     let parser_ty = MirType::Struct(StructId(0));
     let toks_ty = MirType::View {
@@ -2628,4 +2639,131 @@ fn scalar_mut_summary_promises_nothing_leaves_caller_with_no_fact() {
         ),
         "callee with empty postcondition must leave caller with no fact about mutated scalar"
     );
+}
+
+#[test]
+fn const_elem_rule_checked_by_certify() {
+    use proto_mir::{MirConst, MirConstInit, MirElemRule, MirRuleBound, MirRuleCmpOp};
+    use proto_sema::ConstId;
+
+    let int_ty = MirType::Int(IntKind::U8);
+    let arr_ty = MirType::Array {
+        elem: Box::new(int_ty.clone()),
+        len: 2,
+    };
+    let func = mk_fn(
+        0,
+        "f",
+        0,
+        vec![mk_local(0, "x", MirType::Int(IntKind::Int), false)],
+        MirType::Void,
+        vec![mk_block(
+            0,
+            vec![
+                assign(
+                    int_place(0),
+                    Rvalue::Use(Operand::ConstInt(5, IntKind::Int)),
+                ),
+                check_stmt(
+                    CheckKind::DivZero,
+                    CheckFact::NonZero {
+                        divisor: Operand::Copy(int_place(0)),
+                        kind: IntKind::Int,
+                        is_rem: false,
+                    },
+                ),
+            ],
+            Terminator::Return(None),
+        )],
+    );
+
+    let fn_cert = LinearFnCert {
+        blocks: vec![LinearBlockCert::Live(Vec::new())],
+        block_ne: BTreeMap::new(),
+        entry_edge: EdgeCert::live(Vec::new()),
+        edges: BTreeMap::new(),
+        unreachable_proofs: BTreeMap::new(),
+        checks: BTreeMap::from([(
+            (0, 1),
+            CheckCert::choice(
+                1,
+                Recipe::from_steps(vec![Step::Add(vec![(FactRef::Bank(4), -1)])]),
+            ),
+        )]),
+        returns: BTreeMap::new(),
+        summary: None,
+    };
+    let cert = LinearModuleCert {
+        scc_order: vec![vec![0]],
+        functions: BTreeMap::from([(0, fn_cert)]),
+        ..LinearModuleCert::default()
+    };
+
+    let range_rule = MirElemRule::Range {
+        lo: MirRuleBound::Int(0),
+        hi: MirRuleBound::Int(16),
+        inclusive: true,
+    };
+
+    let mut ok_mir = empty_mir();
+    ok_mir.functions.push(func.clone());
+    ok_mir.consts.push(MirConst {
+        id: ConstId(0),
+        pkg: None,
+        name: "GOOD".to_string(),
+        ty: arr_ty.clone(),
+        elem_rule: Some(range_rule.clone()),
+        init: MirConstInit::Array {
+            elem_ty: int_ty.clone(),
+            elems: vec![
+                MirConstInit::Int(0, IntKind::U8),
+                MirConstInit::Int(16, IntKind::U8),
+            ],
+        },
+    });
+    let ok_report = certify_linear_module(&mut ok_mir, &cert);
+    assert_eq!(ok_report.certified_checks, 1);
+    assert_eq!(ok_report.rejected_checks, 0);
+
+    let mut bad_arr = empty_mir();
+    bad_arr.functions.push(func.clone());
+    bad_arr.consts.push(MirConst {
+        id: ConstId(0),
+        pkg: None,
+        name: "BAD".to_string(),
+        ty: arr_ty.clone(),
+        elem_rule: Some(range_rule),
+        init: MirConstInit::Array {
+            elem_ty: int_ty.clone(),
+            elems: vec![
+                MirConstInit::Int(0, IntKind::U8),
+                MirConstInit::Int(200, IntKind::U8),
+            ],
+        },
+    });
+    let bad_arr_report = certify_linear_module(&mut bad_arr, &cert);
+    assert_eq!(bad_arr_report.certified_checks, 0);
+    assert_eq!(bad_arr_report.rejected_checks, 1);
+    assert!(!bad_arr_report.rejections.is_empty());
+
+    let mut bad_zero = empty_mir();
+    bad_zero.functions.push(func);
+    bad_zero.consts.push(MirConst {
+        id: ConstId(0),
+        pkg: None,
+        name: "BAD_ZERO".to_string(),
+        ty: arr_ty,
+        elem_rule: Some(MirElemRule::Cmp {
+            op: MirRuleCmpOp::Gt,
+            rhs: MirRuleBound::Int(0),
+        }),
+        init: MirConstInit::ArrayZero {
+            len: 2,
+            elem_ty: int_ty,
+        },
+    });
+    let bad_zero_report = certify_linear_module(&mut bad_zero, &cert);
+    assert_eq!(bad_zero_report.certified_checks, 0);
+    assert_eq!(bad_zero_report.rejected_checks, 1);
+    assert!(!bad_zero_report.rejections.is_empty());
 }

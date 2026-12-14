@@ -1,0 +1,24 @@
+// trap: 392_trap_for_mut_elem_rule.pk:20
+// trap-contains: rule failed
+use std.os
+
+type ExtraBits = u8 in 0..=16
+
+fn big() -> u8 {
+    if os.args().len > 0 { return u8(200) }
+    return u8(0)
+}
+
+fn take(need: int in 0..=16) -> int {
+    return need
+}
+
+fn main() {
+    mut xs := [..]ExtraBits{}
+    xs.push(ExtraBits(1))
+    xs.push(ExtraBits(2))
+    for mut x in xs {
+        x = big()
+    }
+    print("{take(int(xs[0]))}")
+}

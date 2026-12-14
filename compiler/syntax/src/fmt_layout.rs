@@ -649,6 +649,10 @@ fn collect_compound_expr_braces(source: &str, expr: &Expr, info: &mut BraceInfo)
         ExprKind::Or {
             expr: inner,
             fallback,
+        }
+        | ExprKind::BindElse {
+            expr: inner,
+            fallback,
         } => {
             collect_expr_braces(source, inner, info);
             match fallback.as_ref() {

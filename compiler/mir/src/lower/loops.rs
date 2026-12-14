@@ -495,35 +495,27 @@ impl FnBuilder<'_, '_> {
         self.emit_idx_lt_branch(idx_id, len_id, body_bb, exit_bb);
 
         self.switch_to(body_bb);
-        if let Some(bid) = bind_id {
-            self.emit_for_each_elem_bind(
-                bid,
-                bind_ty,
-                iter_place,
-                idx_id,
-                len_id,
-                elem_ty.clone(),
-                container,
-                mutable,
-                span,
-            );
-            if !iter_is_dirty && let Some(erule) = self.expr_elem_rule(iter, hir_fn) {
-                let ep = if mutable {
-                    Place::deref(bid, elem_ty.clone())
-                } else {
-                    Place::local(bid, elem_ty.clone())
-                };
-                self.emit_elem_rule_assume(Operand::Copy(ep), &elem_ty, &erule, hir_fn);
-            }
-        }
-
-        self.loop_stack.push(LoopTargets {
-            break_bb: exit_bb,
-            continue_bb: step_bb,
-            defer_scope_depth: self.defer_scopes.len(),
-            term_plan: None,
-        });
+        let iter_erule = self.expr_elem_rule(iter, hir_fn);
+        let elem_lend_scope = self.setup_for_each_body_binding(
+            bind_id,
+            bind_ty,
+            iter_place,
+            idx_id,
+            len_id,
+            elem_ty,
+            container,
+            mutable,
+            iter_is_dirty,
+            iter_erule,
+            exit_bb,
+            step_bb,
+            span,
+            hir_fn,
+        );
         self.lower_loop_body_with_invariants(body, header_bb, hir_fn);
+        if elem_lend_scope {
+            self.pop_and_run_scope(hir_fn);
+        }
         self.loop_stack.pop();
         if !self.terminated {
             self.terminate(Terminator::Goto(step_bb));
@@ -538,6 +530,79 @@ impl FnBuilder<'_, '_> {
             extra_for_loans,
             span,
         );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn setup_for_each_body_binding(
+        &mut self,
+        bind_id: Option<MirLocalId>,
+        bind_ty: MirType,
+        iter_place: Place,
+        idx_id: MirLocalId,
+        len_id: MirLocalId,
+        elem_ty: MirType,
+        container: IndexContainer,
+        mutable: bool,
+        iter_is_dirty: bool,
+        iter_erule: Option<proto_sema::hir::HirRule>,
+        exit_bb: BlockId,
+        step_bb: BlockId,
+        span: Span,
+        hir_fn: &HirFn,
+    ) -> bool {
+        let Some(bid) = bind_id else {
+            self.loop_stack.push(LoopTargets {
+                break_bb: exit_bb,
+                continue_bb: step_bb,
+                defer_scope_depth: self.defer_scopes.len(),
+                term_plan: None,
+            });
+            return false;
+        };
+        let elem_loan_id = self.emit_for_each_elem_bind(
+            bid,
+            bind_ty,
+            iter_place,
+            idx_id,
+            len_id,
+            elem_ty.clone(),
+            container,
+            mutable,
+            iter_erule.is_some(),
+            span,
+        );
+        if !iter_is_dirty && let Some(ref erule) = iter_erule {
+            let ep = if mutable {
+                Place::deref(bid, elem_ty.clone())
+            } else {
+                Place::local(bid, elem_ty.clone())
+            };
+            self.emit_elem_rule_assume(Operand::Copy(ep), &elem_ty, erule, hir_fn);
+        }
+        self.loop_stack.push(LoopTargets {
+            break_bb: exit_bb,
+            continue_bb: step_bb,
+            defer_scope_depth: self.defer_scopes.len(),
+            term_plan: None,
+        });
+        if let (Some(elid), Some(erule)) = (elem_loan_id, iter_erule) {
+            self.mut_elem_ptr_rules
+                .insert(bid, (elem_ty.clone(), erule.clone()));
+            self.defer_scopes.push(super::DeferScope {
+                cleanups: vec![
+                    super::ScopeCleanup::LoanEnd(elid),
+                    super::ScopeCleanup::ElemRulePtrCheck {
+                        ptr_local: bid,
+                        elem_ty,
+                        rule: erule,
+                        span,
+                    },
+                ],
+                depth: self.current_scope_depth().saturating_add(1),
+            });
+            return true;
+        }
+        false
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -624,6 +689,9 @@ impl FnBuilder<'_, '_> {
             None,
             info.span,
         );
+        let nested_erule =
+            self.resolve_nested_mir_elem_rule(info.elem_rule.as_ref(), &info.ty, hir_fn);
+        self.locals[id.0].elem_rule = nested_erule;
         if mutable {
             self.container_ptr_locals.insert(id);
         } else {
@@ -682,8 +750,9 @@ impl FnBuilder<'_, '_> {
         elem_ty: MirType,
         container: IndexContainer,
         mutable: bool,
+        has_elem_rule: bool,
         span: Span,
-    ) {
+    ) -> Option<u32> {
         let int_ty = MirType::Int(IntKind::Int);
         let idx_op = Operand::Copy(Place::local(idx_id, int_ty.clone()));
         let len_op = Operand::Copy(Place::local(len_id, int_ty));
@@ -701,12 +770,34 @@ impl FnBuilder<'_, '_> {
             container,
         });
         elem_place.ty = elem_ty;
+        let elem_loan_id = if mutable && has_elem_rule {
+            let lid = self.fresh_loan_id();
+            self.emit(MirStmt::LoanStart {
+                loan_id: lid,
+                holder: bid,
+                target: elem_place.clone(),
+                mutable: true,
+                kind: LoanKind::For,
+                span,
+                line: self.current_line,
+            });
+            Some(lid)
+        } else {
+            None
+        };
         let elem_op = if mutable {
             Operand::AddrOf(elem_place)
         } else {
             Operand::Copy(elem_place)
         };
+        let saved_span = self.current_span;
+        let saved_line = self.current_line;
+        self.current_span = span;
+        self.current_line = self.line_index.line_of(span.start);
         self.emit_assign(Place::local(bid, bind_ty), Rvalue::Use(elem_op));
+        self.current_span = saved_span;
+        self.current_line = saved_line;
+        elem_loan_id
     }
 }
 

@@ -322,6 +322,10 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
         ExprKind::Or {
             expr: inner,
             fallback,
+        }
+        | ExprKind::BindElse {
+            expr: inner,
+            fallback,
         } => {
             collect_expr_edits(source, inner, edits);
             match fallback.as_ref() {

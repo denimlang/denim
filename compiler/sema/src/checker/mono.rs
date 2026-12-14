@@ -181,28 +181,37 @@ impl<'a> Checker<'a> {
         let params: Vec<ParamSig> = tmpl
             .params
             .iter()
-            .map(|p| ParamSig {
-                mutable: p.mutable,
-                mode: p.mode,
-                name: p.name.clone(),
-                ty: self.substitute_type(&p.ty, subst, span),
-                rule: p
-                    .rule
-                    .as_ref()
-                    .map(|r| self.substitute_rule(r, subst, span)),
-                elem_rule: p
+            .map(|p| {
+                let ty = self.substitute_type(&p.ty, subst, span);
+                let elem_rule = p
                     .elem_rule
                     .as_ref()
-                    .map(|r| self.substitute_rule(r, subst, span)),
-                span: p.span,
-                name_span: p.span,
+                    .map(|r| self.substitute_rule(r, subst, span))
+                    .or_else(|| self.collection_type_elem_rule(&ty));
+                ParamSig {
+                    mutable: p.mutable,
+                    mode: p.mode,
+                    name: p.name.clone(),
+                    ty,
+                    rule: p
+                        .rule
+                        .as_ref()
+                        .map(|r| self.substitute_rule(r, subst, span)),
+                    elem_rule,
+                    span: p.span,
+                    name_span: p.span,
+                }
             })
             .collect();
         let return_type = self.substitute_type(&tmpl.return_type, subst, span);
         let return_rule = tmpl
             .return_rule
             .as_ref()
-            .map(|rr| self.substitute_return_rule(rr, subst, span));
+            .map(|rr| self.substitute_return_rule(rr, subst, span))
+            .or_else(|| {
+                self.collection_type_elem_rule(&return_type)
+                    .map(crate::hir::HirReturnRule::Elem)
+            });
         FnSigInfo {
             vis: tmpl.vis,
             pkg: tmpl.pkg.clone(),
@@ -252,22 +261,27 @@ impl<'a> Checker<'a> {
     ) -> Vec<HirParam> {
         params
             .iter()
-            .map(|p| HirParam {
-                local_id: p.local_id,
-                mutable: p.mutable,
-                mode: p.mode,
-                name: p.name.clone(),
-                ty: self.substitute_type(&p.ty, subst, span),
-                rule: p
-                    .rule
-                    .as_ref()
-                    .map(|r| self.substitute_rule(r, subst, span)),
-                elem_rule: p
+            .map(|p| {
+                let ty = self.substitute_type(&p.ty, subst, span);
+                let elem_rule = p
                     .elem_rule
                     .as_ref()
-                    .map(|r| self.substitute_rule(r, subst, span)),
-                enters_type_param: p.mode == ParamMode::Own && p.ty.contains_type_param(),
-                span: p.span,
+                    .map(|r| self.substitute_rule(r, subst, span))
+                    .or_else(|| self.collection_type_elem_rule(&ty));
+                HirParam {
+                    local_id: p.local_id,
+                    mutable: p.mutable,
+                    mode: p.mode,
+                    name: p.name.clone(),
+                    ty: ty.clone(),
+                    rule: p
+                        .rule
+                        .as_ref()
+                        .map(|r| self.substitute_rule(r, subst, span)),
+                    elem_rule,
+                    enters_type_param: p.mode == ParamMode::Own && p.ty.contains_type_param(),
+                    span: p.span,
+                }
             })
             .collect()
     }
@@ -280,17 +294,22 @@ impl<'a> Checker<'a> {
     ) -> Vec<HirLocal> {
         locals
             .iter()
-            .map(|l| HirLocal {
-                id: l.id,
-                name: l.name.clone(),
-                mutable: l.mutable,
-                mode: l.mode,
-                ty: self.substitute_type(&l.ty, subst, span),
-                elem_rule: l
+            .map(|l| {
+                let ty = self.substitute_type(&l.ty, subst, span);
+                let elem_rule = l
                     .elem_rule
                     .as_ref()
-                    .map(|r| self.substitute_rule(r, subst, span)),
-                span: l.span,
+                    .map(|r| self.substitute_rule(r, subst, span))
+                    .or_else(|| self.collection_type_elem_rule(&ty));
+                HirLocal {
+                    id: l.id,
+                    name: l.name.clone(),
+                    mutable: l.mutable,
+                    mode: l.mode,
+                    ty,
+                    elem_rule,
+                    span: l.span,
+                }
             })
             .collect()
     }
@@ -732,7 +751,8 @@ impl<'a> Checker<'a> {
             | HirExprKind::If(_)
             | HirExprKind::Switch(_)
             | HirExprKind::Try { .. }
-            | HirExprKind::Or { .. } => self.mono_expr_tail(expr, subst, depth, root, mctx),
+            | HirExprKind::Or { .. }
+            | HirExprKind::BindElse { .. } => self.mono_expr_tail(expr, subst, depth, root, mctx),
             _ => {}
         }
     }
@@ -786,6 +806,10 @@ impl<'a> Checker<'a> {
                 self.mono_try_kind(kind, subst, span);
             }
             HirExprKind::Or {
+                expr: inner,
+                fallback,
+            }
+            | HirExprKind::BindElse {
                 expr: inner,
                 fallback,
             } => {

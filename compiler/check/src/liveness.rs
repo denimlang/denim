@@ -234,8 +234,22 @@ fn step_stmt_liveness_backward(
             collect_place_locals(place, &mut reads);
             collect_operand_locals(value, &mut reads);
         }
+        MirStmt::ListInsert {
+            place,
+            index,
+            value,
+            ..
+        } => {
+            collect_place_locals(place, &mut reads);
+            collect_operand_locals(index, &mut reads);
+            collect_operand_locals(value, &mut reads);
+        }
         MirStmt::ListClear { place, .. } => {
             collect_place_locals(place, &mut reads);
+        }
+        MirStmt::Swap { a, b, .. } => {
+            collect_place_locals(a, &mut reads);
+            collect_place_locals(b, &mut reads);
         }
         MirStmt::ListTruncate { place, new_len, .. } => {
             collect_place_locals(place, &mut reads);

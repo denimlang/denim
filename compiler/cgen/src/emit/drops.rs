@@ -45,6 +45,47 @@ impl Emitter<'_> {
         fn_name
     }
 
+    /// `xs.swap(i, j)`: trades two values bit for bit; `a == b` is fine.
+    pub(super) fn ensure_swap_helper(&mut self, ty: &MirType) -> String {
+        let fn_name = format!("proto_rt_swap_{}", self.type_mangle(ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let c_ty = self.lower_type(ty);
+        if matches!(c_ty, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_)) {
+            self.needs_stddef_h = true;
+        }
+        let a_deref = CExpr::Deref(Box::new(CExpr::Ident("a".to_string())));
+        let b_deref = CExpr::Deref(Box::new(CExpr::Ident("b".to_string())));
+        let body = vec![
+            CStmt::VarDecl {
+                name: "t".to_string(),
+                ty: c_ty.clone(),
+                init: CInit::Expr(a_deref.clone()),
+            },
+            CStmt::Assign {
+                lhs: a_deref,
+                rhs: b_deref.clone(),
+            },
+            CStmt::Assign {
+                lhs: b_deref,
+                rhs: CExpr::Ident("t".to_string()),
+            },
+        ];
+        let ptr_ty = CType::Ptr(Box::new(c_ty));
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: true,
+            name: fn_name.clone(),
+            params: vec![("a".to_string(), ptr_ty.clone()), ("b".to_string(), ptr_ty)],
+            ret: CType::Void,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
     pub(super) fn ensure_drop_helper(&mut self, ty: &MirType) -> String {
         let fn_name = format!("proto_rt_drop_{}", self.type_mangle(ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {

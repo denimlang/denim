@@ -148,6 +148,8 @@ impl<'a> Checker<'a> {
             );
             inner_ctx.set_name_span(lid, p.name.span);
             self.record_def(p.name.span, p.name.span);
+            let elem_rule = self.collection_type_elem_rule(&pty);
+            inner_ctx.locals[lid.0].elem_rule = elem_rule.clone();
             hir_params.push(HirParam {
                 local_id: lid,
                 mutable: mode.is_mut(),
@@ -155,7 +157,7 @@ impl<'a> Checker<'a> {
                 name: p.name.name.clone(),
                 ty: pty.clone(),
                 rule: None,
-                elem_rule: None,
+                elem_rule,
                 enters_type_param: false,
                 span: p.span,
             });
@@ -300,6 +302,7 @@ impl<'a> Checker<'a> {
             }
             HirExprKind::Field { object, .. }
             | HirExprKind::Index { object, .. }
+            | HirExprKind::Slice { object, .. }
             | HirExprKind::RefDeref(object)
             | HirExprKind::ArrayToView(object)
             | HirExprKind::ListToView(object) => self.mark_capture_mutated(object, ctx),

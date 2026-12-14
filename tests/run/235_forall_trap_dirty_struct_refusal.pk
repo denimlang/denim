@@ -1,5 +1,5 @@
 // Assumption sources: dirty struct must not assume element rules or forall invariants.
-// trap: 235_forall_trap_dirty_struct_refusal.pk:12
+// trap: 235_forall_trap_dirty_struct_refusal.pk:10
 
 struct Bag {
     xs: [2]int >= 0

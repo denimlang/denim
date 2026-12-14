@@ -254,22 +254,36 @@ fn collect_stmt_liveness(
                 collect_operand_locals(a, runtime_live);
             }
         }
+        _ => collect_side_effect_stmt_locals(stmt, runtime_live),
+    }
+}
+
+fn collect_side_effect_stmt_locals(stmt: &MirStmt, runtime_live: &mut HashSet<MirLocalId>) {
+    match stmt {
         MirStmt::ListPush { place, value, .. }
+        | MirStmt::ListInsert { place, value, .. }
+        | MirStmt::ListTruncate {
+            place,
+            new_len: value,
+            ..
+        }
+        | MirStmt::ListReserve {
+            place, cap: value, ..
+        }
         | MirStmt::AtomicStore { place, value, .. }
         | MirStmt::LockSet { place, value, .. } => {
             collect_place_locals(place, runtime_live);
             collect_operand_locals(value, runtime_live);
-        }
-        MirStmt::ListTruncate { place, new_len, .. } => {
-            collect_place_locals(place, runtime_live);
-            collect_operand_locals(new_len, runtime_live);
-        }
-        MirStmt::ListReserve { place, cap, .. } => {
-            collect_place_locals(place, runtime_live);
-            collect_operand_locals(cap, runtime_live);
+            if let MirStmt::ListInsert { index, .. } = stmt {
+                collect_operand_locals(index, runtime_live);
+            }
         }
         MirStmt::ListClear { place, .. } => {
             collect_place_locals(place, runtime_live);
+        }
+        MirStmt::Swap { a, b, .. } => {
+            collect_place_locals(a, runtime_live);
+            collect_place_locals(b, runtime_live);
         }
         MirStmt::Print { parts, .. } => {
             for p in parts {
@@ -279,11 +293,7 @@ fn collect_stmt_liveness(
             }
         }
         MirStmt::ContextPush { value, .. } => collect_operand_locals(value, runtime_live),
-        MirStmt::ContextPop { .. }
-        | MirStmt::LoanStart { .. }
-        | MirStmt::LoanEnd(_)
-        | MirStmt::LiveEnd { .. }
-        | MirStmt::Drop { .. } => {}
+        _ => {}
     }
 }
 

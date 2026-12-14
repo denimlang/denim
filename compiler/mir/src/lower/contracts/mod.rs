@@ -2,7 +2,7 @@
 //! entry assumptions, and function-value requirement wrappers.
 
 mod dirty;
-mod elems;
+pub(in crate::lower) mod elems;
 pub(super) mod forall;
 pub(super) mod structs;
 mod wrappers;
@@ -76,24 +76,14 @@ impl FnBuilder<'_, '_> {
                         result_ty: MirType::Bool,
                     },
                 );
-                let res_id = self.alloc_temp_named(MirType::Bool, cond_name);
-                let rhs_bb = self.new_block();
-                let false_bb = self.new_block();
-                let join_bb = self.new_block();
-                self.terminate_branch(
-                    Operand::Copy(Place::local(c1_id, MirType::Bool)),
-                    rhs_bb,
-                    false_bb,
-                );
-
-                self.switch_to(rhs_bb);
+                let c2_id = self.alloc_temp(MirType::Bool);
                 let hi_op_kind = if *inclusive {
                     BinaryOp::LtEq
                 } else {
                     BinaryOp::Lt
                 };
                 self.emit_assign(
-                    Place::local(res_id, MirType::Bool),
+                    Place::local(c2_id, MirType::Bool),
                     Rvalue::Binary {
                         op: hi_op_kind,
                         lhs: val_op,
@@ -102,16 +92,17 @@ impl FnBuilder<'_, '_> {
                         result_ty: MirType::Bool,
                     },
                 );
-                self.terminate(Terminator::Goto(join_bb));
-
-                self.switch_to(false_bb);
+                let res_id = self.alloc_temp_named(MirType::Bool, cond_name);
                 self.emit_assign(
                     Place::local(res_id, MirType::Bool),
-                    Rvalue::Use(Operand::ConstBool(false)),
+                    Rvalue::Binary {
+                        op: BinaryOp::And,
+                        lhs: Operand::Copy(Place::local(c1_id, MirType::Bool)),
+                        rhs: Operand::Copy(Place::local(c2_id, MirType::Bool)),
+                        operand_ty: MirType::Bool,
+                        result_ty: MirType::Bool,
+                    },
                 );
-                self.terminate(Terminator::Goto(join_bb));
-
-                self.switch_to(join_bb);
                 Operand::Copy(Place::local(res_id, MirType::Bool))
             }
         }
@@ -315,7 +306,7 @@ impl FnBuilder<'_, '_> {
         hir_args: Option<&[HirCallArg]>,
         call_span: Span,
         blame_req_span: bool,
-        caller_hir_fn: &HirFn,
+        _caller_hir_fn: &HirFn,
     ) {
         if !self.fn_has_requirements(callee_id) {
             return;
@@ -369,6 +360,7 @@ impl FnBuilder<'_, '_> {
                     AssertOrigin::CallerReq {
                         callee: callee_id,
                         req_span: rule.span,
+                        inferred: false,
                     },
                     false,
                     false,
@@ -376,15 +368,13 @@ impl FnBuilder<'_, '_> {
                     callee_hir,
                 );
             }
-            // 2. Parameter element rules (`xs: []CodeLen`): skip if direct caller arg already carries same rule.
+            // 2. Parameter element rules (`xs: []CodeLen`): skip only if caller arg is guaranteed to carry same rule.
             if let Some(ref erule) = p.elem_rule {
-                let already_ruled =
-                    hir_args
-                        .and_then(|args| args.get(idx))
-                        .is_some_and(|arg_hir| {
-                            self.expr_elem_rule(&arg_hir.value, caller_hir_fn).as_ref()
-                                == Some(erule)
-                        });
+                let wanted_mir = self.lower_fn_elem_rule(erule, callee_hir);
+                let arg_hir = hir_args.and_then(|args| args.get(idx));
+                let already_ruled = wanted_mir.as_ref().zip(arg_hir).is_some_and(|(w, a)| {
+                    self.expr_has_same_mir_elem_rule_with_map(&a.value, w, &saved_map)
+                });
                 if !already_ruled
                     && let Some(&(mir_id, by_ptr)) = self.hir_local_map.get(&p.local_id)
                 {
@@ -455,6 +445,7 @@ impl FnBuilder<'_, '_> {
                         origin: AssertOrigin::CallerReq {
                             callee: callee_id,
                             req_span: stmt.span,
+                            inferred: false,
                         },
                         check_span,
                         use_part_span: false,
@@ -509,12 +500,26 @@ impl FnBuilder<'_, '_> {
                 continue;
             };
             let base_ty = self.lower_ty(&p.ty);
+            if p.mutable
+                && let Operand::AddrOf(place) = op
+                && place.projections.is_empty()
+                && let PlaceBase::Local(id) = place.base
+            {
+                local_map.insert(p.local_id, (id, false));
+                continue;
+            }
             let ty = if p.mutable {
                 MirType::Ptr(Box::new(base_ty))
             } else {
                 base_ty
             };
             let tmp = self.materialize_op_local(op, ty);
+            if p.mutable
+                && let Operand::AddrOf(place) = op
+                && self.locals[tmp.0].elem_rule.is_none()
+            {
+                self.locals[tmp.0].elem_rule = self.place_mir_elem_rule(place);
+            }
             local_map.insert(p.local_id, (tmp, p.mutable));
         }
         let self_local = if let (Some(owner), Some(recv), Some(rop)) =
@@ -530,13 +535,21 @@ impl FnBuilder<'_, '_> {
                 },
                 TypeOwner::BuiltinInt(k) => MirType::Int(k),
             };
-            let self_ty = if recv.mutable {
-                MirType::Ptr(Box::new(owner_ty.clone()))
+            if recv.mutable
+                && let Operand::AddrOf(place) = rop
+                && place.projections.is_empty()
+                && let PlaceBase::Local(id) = place.base
+            {
+                Some((id, false, owner_ty))
             } else {
-                owner_ty.clone()
-            };
-            let tmp = self.materialize_op_local(rop, self_ty);
-            Some((tmp, recv.mutable, owner_ty))
+                let self_ty = if recv.mutable {
+                    MirType::Ptr(Box::new(owner_ty.clone()))
+                } else {
+                    owner_ty.clone()
+                };
+                let tmp = self.materialize_op_local(rop, self_ty);
+                Some((tmp, recv.mutable, owner_ty))
+            }
         } else {
             None
         };
@@ -668,7 +681,7 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    fn resolve_pure_place(
+    pub(super) fn resolve_pure_place(
         &self,
         expr: &HirExpr,
         hir_fn: &HirFn,
@@ -910,10 +923,10 @@ impl FnBuilder<'_, '_> {
                 }
             }
             HirReturnRule::Elem(rule) => {
-                let already_checked = ret_expr
-                    .and_then(|e| self.expr_elem_rule(e, hir_fn))
-                    .as_ref()
-                    == Some(rule);
+                let wanted_mir = self.lower_fn_elem_rule(rule, hir_fn);
+                let already_checked = wanted_mir.as_ref().is_some_and(|wanted| {
+                    ret_expr.is_some_and(|e| self.expr_has_same_mir_elem_rule(e, wanted))
+                });
                 if !already_checked {
                     let ret_ty = self.return_type.clone();
                     let tmp = self.materialize_op_local(ret_op, ret_ty.clone());

@@ -1,0 +1,6 @@
+// error-line: 4
+// error-contains: binding `else` does not take a conversion from a float
+fn main() {
+    x := int(1.5) else 0
+    print("{x}")
+}

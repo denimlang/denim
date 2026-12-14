@@ -203,8 +203,9 @@ fn find_mutated_locals(func: &MirFn, blocks: &BTreeSet<BlockId>) -> LoopMutation
                             len_mutated.insert(id);
                         }
                     }
-                    if let Rvalue::ListPop { place: lp, .. } | Rvalue::ListTryPush { place: lp, .. } =
-                        rvalue.as_ref()
+                    if let Rvalue::ListPop { place: lp, .. }
+                    | Rvalue::ListTryPush { place: lp, .. }
+                    | Rvalue::ListTryInsert { place: lp, .. } = rvalue.as_ref()
                         && let PlaceBase::Local(id) | PlaceBase::Deref(id) = lp.base
                     {
                         val_mutated.insert(id);
@@ -212,11 +213,17 @@ fn find_mutated_locals(func: &MirFn, blocks: &BTreeSet<BlockId>) -> LoopMutation
                     }
                 }
                 MirStmt::ListPush { place, .. }
+                | MirStmt::ListInsert { place, .. }
                 | MirStmt::ListClear { place, .. }
                 | MirStmt::ListTruncate { place, .. } => {
                     if let PlaceBase::Local(id) | PlaceBase::Deref(id) = place.base {
                         val_mutated.insert(id);
                         len_mutated.insert(id);
+                    }
+                }
+                MirStmt::Swap { a, .. } => {
+                    if let PlaceBase::Local(id) | PlaceBase::Deref(id) = a.base {
+                        val_mutated.insert(id);
                     }
                 }
                 MirStmt::Call { dest, args, .. } | MirStmt::CallIndirect { dest, args, .. } => {

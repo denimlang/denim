@@ -3,7 +3,9 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use proto_sema::StdPkg;
+use proto_sema::hir::{HirExpr, HirExprKind, HirModule};
+use proto_sema::hir_walk::{walk_block_exprs, walk_expr};
+use proto_sema::{StdPkg, StdValueIntrinsic};
 use proto_syntax::Span;
 use proto_syntax::render::byte_pos_to_line_col;
 
@@ -64,8 +66,60 @@ fn resolve_definition(
         },
     );
 
-    let (_, def_span) = lookup_def_entry(&checked.definitions, cursor_offset)?;
-    span_to_definition_loc(&target, path, def_span)
+    if let Some((_, def_span)) = lookup_def_entry(&checked.definitions, cursor_offset) {
+        return span_to_definition_loc(&target, path, def_span);
+    }
+    if let Some((_, intr)) = find_std_value_intrinsic_at_cursor(&checked.module, cursor_offset) {
+        let file = resolve_std_source_file(intr.pkg)?;
+        return Some(DefinitionLoc {
+            file,
+            line: 1,
+            col: 1,
+            end_line: 1,
+            end_col: 1,
+        });
+    }
+    None
+}
+
+pub(crate) fn find_std_value_intrinsic_at_cursor(
+    hir: &HirModule,
+    cursor_offset: usize,
+) -> Option<(Span, &'static StdValueIntrinsic)> {
+    let mut best: Option<(Span, Option<&'static StdValueIntrinsic>)> = None;
+    let mut consider = |expr: &HirExpr| {
+        if !expr.ty.is_error() && expr.span.start <= cursor_offset && cursor_offset < expr.span.end
+        {
+            let len = expr.span.end - expr.span.start;
+            let replace = match best {
+                None => true,
+                Some((prev_span, _)) => len <= prev_span.end - prev_span.start,
+            };
+            if replace {
+                let intr = match &expr.kind {
+                    HirExprKind::StdIntrinsic { kind, .. } => StdValueIntrinsic::from_kind(*kind),
+                    _ => None,
+                };
+                best = Some((expr.span, intr));
+            }
+        }
+    };
+    for f in &hir.functions {
+        if f.body.span.start <= cursor_offset && cursor_offset < f.body.span.end {
+            walk_block_exprs(&f.body, &mut consider);
+        }
+    }
+    for c in &hir.consts {
+        if c.value.span.start <= cursor_offset && cursor_offset < c.value.span.end {
+            walk_expr(&c.value, &mut consider);
+        }
+    }
+    for g in &hir.globals {
+        if g.value.span.start <= cursor_offset && cursor_offset < g.value.span.end {
+            walk_expr(&g.value, &mut consider);
+        }
+    }
+    best.and_then(|(span, intr)| intr.map(|i| (span, i)))
 }
 
 pub(crate) fn exact_cursor_offset(source: &str, line_1: usize, col_1: usize) -> Option<usize> {

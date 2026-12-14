@@ -183,12 +183,14 @@ impl<'a> Checker<'a> {
         }
         match &expr.kind {
             HirExprKind::Closure(c) => self.block_may_stop_on_oom(&c.body, ghosts, stopping),
-            HirExprKind::Or { fallback, .. } => match fallback.as_ref() {
-                HirOrFallback::Block { body, .. } => {
-                    self.block_may_stop_on_oom(body, ghosts, stopping)
+            HirExprKind::Or { fallback, .. } | HirExprKind::BindElse { fallback, .. } => {
+                match fallback.as_ref() {
+                    HirOrFallback::Block { body, .. } => {
+                        self.block_may_stop_on_oom(body, ghosts, stopping)
+                    }
+                    HirOrFallback::Default(_) => false,
                 }
-                HirOrFallback::Default(_) => false,
-            },
+            }
             HirExprKind::Switch(sw) => sw
                 .cases
                 .iter()
@@ -224,6 +226,7 @@ impl<'a> Checker<'a> {
                 receiver, method, ..
             } => match method {
                 HirMethod::ListPush
+                | HirMethod::ListInsert
                 | HirMethod::ListReserve
                 | HirMethod::ListClone
                 | HirMethod::RefMakeMut => true,
@@ -445,7 +448,7 @@ impl<'a> Checker<'a> {
                     pkg_display,
                 );
             }
-            HirExprKind::Or { fallback, .. } => {
+            HirExprKind::Or { fallback, .. } | HirExprKind::BindElse { fallback, .. } => {
                 if let HirOrFallback::Block { body, .. } = fallback.as_ref() {
                     self.check_block_oom(
                         body,
@@ -473,6 +476,44 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn oom_builtin_method_msg(
+        &self,
+        receiver: &HirExpr,
+        method: &HirMethod,
+    ) -> Option<(&'static str, &'static str)> {
+        match method {
+            HirMethod::ListPush => Some((
+                "`.push(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use `.try_push(...)?` instead",
+            )),
+            HirMethod::ListInsert => Some((
+                "`.insert(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use `.try_insert(...)?` instead",
+            )),
+            HirMethod::ListReserve => Some((
+                "`.reserve(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use `.try_reserve(...)?` instead",
+            )),
+            HirMethod::ListClone => Some((
+                "`.clone()` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use `.try_clone()?` instead",
+            )),
+            HirMethod::ValueClone if self.clone_receiver_allocates(receiver) => Some((
+                "`.clone()` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use `.try_clone()?` instead",
+            )),
+            HirMethod::CloneIn if self.clone_receiver_allocates(receiver) => Some((
+                "`.clone_in(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use `.try_clone_in(...)?` instead",
+            )),
+            HirMethod::RefMakeMut => Some((
+                "`.make_mut()` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use `.try_make_mut()?` instead",
+            )),
+            _ => None,
+        }
+    }
+
     fn oom_error_for_expr(
         &self,
         expr: &HirExpr,
@@ -485,45 +526,26 @@ impl<'a> Checker<'a> {
         match &expr.kind {
             HirExprKind::MethodCall {
                 receiver, method, ..
-            } => match method {
-                HirMethod::ListPush => Some(mk(
-                    "`.push(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
-                    "use `.try_push(...)?` instead",
-                )),
-                HirMethod::ListReserve => Some(mk(
-                    "`.reserve(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
-                    "use `.try_reserve(...)?` instead",
-                )),
-                HirMethod::ListClone => Some(mk(
-                    "`.clone()` stops on out-of-memory (`[checks] oom = \"error\"`)",
-                    "use `.try_clone()?` instead",
-                )),
-                HirMethod::ValueClone if self.clone_receiver_allocates(receiver) => Some(mk(
-                    "`.clone()` stops on out-of-memory (`[checks] oom = \"error\"`)",
-                    "use `.try_clone()?` instead",
-                )),
-                HirMethod::CloneIn if self.clone_receiver_allocates(receiver) => Some(mk(
-                    "`.clone_in(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
-                    "use `.try_clone_in(...)?` instead",
-                )),
-                HirMethod::RefMakeMut => Some(mk(
-                    "`.make_mut()` stops on out-of-memory (`[checks] oom = \"error\"`)",
-                    "use `.try_make_mut()?` instead",
-                )),
-                HirMethod::User(callee) | HirMethod::ConceptDispatched(callee)
-                    if stopping.contains(callee) =>
-                {
-                    self.oom_error_for_callee(
-                        *callee,
-                        expr.span,
-                        root_pkg,
-                        stopping,
-                        instantiated,
-                        pkg_display,
-                    )
+            } => {
+                if let Some((op, fix)) = self.oom_builtin_method_msg(receiver, method) {
+                    return Some(mk(op, fix));
                 }
-                _ => None,
-            },
+                match method {
+                    HirMethod::User(callee) | HirMethod::ConceptDispatched(callee)
+                        if stopping.contains(callee) =>
+                    {
+                        self.oom_error_for_callee(
+                            *callee,
+                            expr.span,
+                            root_pkg,
+                            stopping,
+                            instantiated,
+                            pkg_display,
+                        )
+                    }
+                    _ => None,
+                }
+            }
             HirExprKind::Call { callee, .. } if stopping.contains(callee) => self
                 .oom_error_for_callee(
                     *callee,

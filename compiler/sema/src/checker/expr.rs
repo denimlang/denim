@@ -104,6 +104,10 @@ impl<'a> Checker<'a> {
                 expr: inner,
                 fallback,
             } => self.check_or_expr(inner, fallback, expr.span, expected, ctx),
+            ExprKind::BindElse {
+                expr: inner,
+                fallback,
+            } => self.check_bind_else_expr(inner, fallback, expr.span, ctx),
             ExprKind::Ref(inner) => self.check_ref_expr(inner, expr.span, expected, ctx),
             ExprKind::Weak(inner) => self.check_weak_expr(inner, expr.span, expected, ctx),
             ExprKind::Closure(closure) => self.check_closure_expr(closure, expected, ctx),

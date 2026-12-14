@@ -245,7 +245,11 @@ impl<'a> Checker<'a> {
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        let (param_sigs, ret_ty) = self.std_intrinsic_sig(kind, span);
+        let (param_sigs, ret_ty) = if is_int_op_intrinsic(kind) {
+            self.int_op_intrinsic_sig(kind, args, span, ctx)
+        } else {
+            self.std_intrinsic_sig(kind, span)
+        };
         if ret_ty.is_error() {
             return hir_error(span);
         }
@@ -258,6 +262,55 @@ impl<'a> Checker<'a> {
             ty: ret_ty,
             span,
         }
+    }
+
+    /// `__rt_int_sat_*(a, b) -> T` and `__rt_int_checked_*(a, b) -> Option[T]` work on any
+    /// trapping integer `T`, including an `Int`-bound type parameter, so each `std.math`
+    /// helper is written once as `[T: Int]`. `T` is the type of `a`, probed without
+    /// keeping its diagnostics because `check_call_args` checks `a` again.
+    fn int_op_intrinsic_sig(
+        &mut self,
+        kind: StdIntrinsic,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> (Vec<ParamSig>, Type) {
+        let operand_ty = args.first().map(|first| {
+            let saved_errs = self.errors.len();
+            let saved_hints = self.hints.len();
+            let probed = self.check_expr(&first.value, None, ctx);
+            self.errors.truncate(saved_errs);
+            self.hints.truncate(saved_hints);
+            probed.ty
+        });
+        let is_trapping_int = |ty: &Type| match ty.peel_alias() {
+            Type::Int(k) => !k.is_wrapping(),
+            Type::TypeParam { id, .. } => {
+                self.type_param_bound(*id) == Some(crate::types::ConceptBound::Int)
+            }
+            _ => false,
+        };
+        let Some(operand_ty) = operand_ty.filter(is_trapping_int) else {
+            self.errors.push(
+                SemaError::new(
+                    "integer intrinsic expects two values of one trapping integer type",
+                    span,
+                )
+                .with_fix("pass two values of the same `[T: Int]` type"),
+            );
+            return (Vec::new(), Type::Error);
+        };
+        let params = vec![
+            ParamSig::plain(ParamMode::Read, "a", operand_ty.clone(), span),
+            ParamSig::plain(ParamMode::Read, "b", operand_ty.clone(), span),
+        ];
+        let ret_ty = match kind {
+            StdIntrinsic::IntSatAdd | StdIntrinsic::IntSatSub | StdIntrinsic::IntSatMul => {
+                operand_ty
+            }
+            _ => Type::Option(Box::new(operand_ty)),
+        };
+        (params, ret_ty)
     }
 
     fn std_intrinsic_sig(&self, kind: StdIntrinsic, span: Span) -> (Vec<ParamSig>, Type) {
@@ -386,15 +439,6 @@ impl<'a> Checker<'a> {
             StdIntrinsic::BytesIntoStr => {
                 (vec![p("buf", ParamMode::Mut, bytes_list)], Type::String)
             }
-            StdIntrinsic::IntSatAdd | StdIntrinsic::IntSatSub | StdIntrinsic::IntSatMul => {
-                (vec![r("a", int_ty.clone()), r("b", int_ty.clone())], int_ty)
-            }
-            StdIntrinsic::IntCheckedAdd
-            | StdIntrinsic::IntCheckedSub
-            | StdIntrinsic::IntCheckedMul => (
-                vec![r("a", int_ty.clone()), r("b", int_ty.clone())],
-                Type::Option(Box::new(int_ty)),
-            ),
             StdIntrinsic::ParseF64 => {
                 let err_ty = self
                     .enum_map
@@ -480,4 +524,16 @@ pub(super) fn full_line_span(source: &str, span: Span) -> Span {
         line_end += 1;
     }
     Span::new(line_start, line_end)
+}
+
+const fn is_int_op_intrinsic(kind: StdIntrinsic) -> bool {
+    matches!(
+        kind,
+        StdIntrinsic::IntSatAdd
+            | StdIntrinsic::IntSatSub
+            | StdIntrinsic::IntSatMul
+            | StdIntrinsic::IntCheckedAdd
+            | StdIntrinsic::IntCheckedSub
+            | StdIntrinsic::IntCheckedMul
+    )
 }

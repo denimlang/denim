@@ -6,7 +6,9 @@ use proto_mir::{
 };
 use proto_sema::IntKind;
 
-use crate::c_ast::{CBitOp, CCmpOp, CDivOp, CExpr, CFloatOp, CInit, CShiftOp, CType, CWrapOp};
+use crate::c_ast::{
+    CBitOp, CCmpOp, CDivOp, CExpr, CFloatOp, CInit, CShiftOp, CType, CWrapOp, RuntimeHelper,
+};
 
 use super::types::OptionLayout;
 use super::{Emitter, field_access};
@@ -48,6 +50,16 @@ impl Emitter<'_> {
                     }
                 }
             }
+            Rvalue::IntFits { operand, from, to } => {
+                self.helpers.insert(RuntimeHelper::ConvertFits {
+                    from: *from,
+                    to: *to,
+                });
+                CExpr::Call {
+                    callee: format!("proto_rt_int_fits_{}_{}", from.name(), to.name()),
+                    args: vec![self.emit_operand(f, operand)],
+                }
+            }
             Rvalue::ArrayToView { .. }
             | Rvalue::ListToView { .. }
             | Rvalue::ListZero { .. }
@@ -57,6 +69,7 @@ impl Emitter<'_> {
             | Rvalue::ListClone { .. }
             | Rvalue::ListTryClone { .. }
             | Rvalue::ListTryPush { .. }
+            | Rvalue::ListTryInsert { .. }
             | Rvalue::ListTryReserve { .. }
             | Rvalue::Slice { .. }
             | Rvalue::Len { .. } => self.emit_container_rvalue(f, rv, dest_ty, line),
@@ -104,10 +117,9 @@ impl Emitter<'_> {
                 place,
                 kind,
                 field_idx,
-            } => {
-                let payload_expr = self.emit_payload_field(f, place, kind, *field_idx);
-                CExpr::AddrOf(Box::new(payload_expr))
-            }
+            } => CExpr::AddrOf(Box::new(
+                self.emit_payload_field(f, place, kind, *field_idx),
+            )),
         }
     }
 
@@ -381,6 +393,7 @@ impl Emitter<'_> {
             | Rvalue::ListClone { .. }
             | Rvalue::ListTryClone { .. }
             | Rvalue::ListTryPush { .. }
+            | Rvalue::ListTryInsert { .. }
             | Rvalue::ListTryReserve { .. } => self.emit_list_op_rvalue(f, rv, line),
             Rvalue::Slice { .. } => self.emit_slice_rvalue(f, rv, dest_ty),
             Rvalue::Len { place, container } => match container {
@@ -512,6 +525,16 @@ impl Emitter<'_> {
                     ],
                 }
             }
+            Rvalue::ListTryClone { .. }
+            | Rvalue::ListTryPush { .. }
+            | Rvalue::ListTryInsert { .. }
+            | Rvalue::ListTryReserve { .. } => self.emit_list_try_op_rvalue(f, rv, line),
+            _ => unreachable!("only list op rvalues dispatched here"),
+        }
+    }
+
+    fn emit_list_try_op_rvalue(&mut self, f: &MirFn, rv: &Rvalue, line: u32) -> CExpr {
+        match rv {
             Rvalue::ListTryClone {
                 place,
                 elem_ty,
@@ -538,6 +561,22 @@ impl Emitter<'_> {
                     args: vec![CExpr::AddrOf(Box::new(p_expr)), v_expr],
                 }
             }
+            Rvalue::ListTryInsert {
+                place,
+                elem_ty,
+                index,
+                value,
+                err_enum,
+            } => {
+                let helper = self.ensure_list_try_insert_helper(elem_ty, *err_enum);
+                let p_expr = self.emit_place(f, place);
+                let i_expr = self.emit_operand(f, index);
+                let v_expr = self.emit_operand(f, value);
+                CExpr::Call {
+                    callee: helper,
+                    args: vec![CExpr::AddrOf(Box::new(p_expr)), i_expr, v_expr],
+                }
+            }
             Rvalue::ListTryReserve {
                 place,
                 elem_ty,
@@ -557,7 +596,7 @@ impl Emitter<'_> {
                     ],
                 }
             }
-            _ => unreachable!("only list op rvalues dispatched here"),
+            _ => unreachable!("only fallible list op rvalues dispatched here"),
         }
     }
 

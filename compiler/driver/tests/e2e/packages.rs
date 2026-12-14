@@ -248,6 +248,7 @@ fn main() {
     assert!(checked.errors.is_empty(), "{:?}", checked.errors);
 
     let mut mir = proto_mir::lower("my-pkg", sm.combined(), &checked.module);
+    proto_lower::insert_drops(&mut mir);
     let check_errs = proto_check::check_module(sm.combined(), &mut mir);
     assert!(check_errs.is_empty(), "{check_errs:?}");
     let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
@@ -1140,6 +1141,7 @@ fn main() {
     let checked = proto_sema::check_workspace(sm.combined(), &pkgs);
     assert!(checked.errors.is_empty(), "{:?}", checked.errors);
     let mut mir = proto_mir::lower("app", sm.combined(), &checked.module);
+    proto_lower::insert_drops(&mut mir);
     assert!(proto_check::check_module(sm.combined(), &mut mir).is_empty());
     let (_, cert) = proto_prove::prove_module_with_cert(&mut mir);
     let report = proto_certify::certify_module(&mut mir, &cert);

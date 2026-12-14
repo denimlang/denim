@@ -34,7 +34,9 @@ fn compute_allocating_mir_fns(mir: &MirModule) -> HashSet<FnId> {
         for bb in &f.blocks {
             for stmt in &bb.stmts {
                 match stmt {
-                    MirStmt::ListPush { .. } | MirStmt::ListReserve { .. } => {
+                    MirStmt::ListPush { .. }
+                    | MirStmt::ListInsert { .. }
+                    | MirStmt::ListReserve { .. } => {
                         allocs.insert(f.id);
                     }
                     MirStmt::Assign { rvalue, .. } if rvalue.allocates_in_context() => {

@@ -267,17 +267,25 @@ impl<'a> Checker<'a> {
                 || (self.underlying_int_kind(&expr.ty).is_some()
                     && self.underlying_int_kind(expected).is_some()))
         {
-            let needs_own = !is_copy_type(
-                &expr.ty,
-                &self.struct_defs,
-                &self.enum_defs,
-                &self.distinct_defs,
-            ) && matches!(
-                expr.kind,
-                HirExprKind::Local(_) | HirExprKind::SelfRef | HirExprKind::Field { .. }
-            );
+            let is_string_view = *expected.peel_alias() == Type::String
+                && *self.peel_distinct(&expr.ty) == Type::String;
+            let needs_own = !is_string_view
+                && !is_copy_type(
+                    &expr.ty,
+                    &self.struct_defs,
+                    &self.enum_defs,
+                    &self.distinct_defs,
+                )
+                && matches!(
+                    expr.kind,
+                    HirExprKind::Local(_) | HirExprKind::SelfRef | HirExprKind::Field { .. }
+                );
             let arg_hint = if needs_own {
-                format!("own {expr_text}")
+                if matches!(expr.kind, HirExprKind::SelfRef) {
+                    format!("{expr_text}.clone()")
+                } else {
+                    format!("own {expr_text}")
+                }
             } else {
                 expr_text
             };
@@ -345,15 +353,154 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(super) fn ruled_target_type_name(
+        &self,
+        expected_ty: &Type,
+        src_ty: &Type,
+        src_rule: &crate::hir::HirRule,
+    ) -> String {
+        let src_elem = match self.peel_distinct(src_ty) {
+            Type::View(el) | Type::List(el) | Type::Array { elem: el, .. } => Some(el.as_ref()),
+            Type::Option(inner) => match self.peel_distinct(inner) {
+                Type::View(el) | Type::List(el) | Type::Array { elem: el, .. } => Some(el.as_ref()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(el) = src_elem
+            && self.scalar_type_rule(el).is_some()
+        {
+            let el_name = self.type_name(el);
+            return match expected_ty.peel_alias() {
+                Type::View(_) => format!("[]{el_name}"),
+                Type::List(_) => format!("[..]{el_name}"),
+                Type::Array { len, .. } => format!("[{len}]{el_name}"),
+                Type::Option(inner) => match inner.peel_alias() {
+                    Type::View(_) => format!("Option[[]{el_name}]"),
+                    Type::List(_) => format!("Option[[..]{el_name}]"),
+                    Type::Array { len, .. } => format!("Option[[{len}]{el_name}]"),
+                    _ => self.type_name(expected_ty),
+                },
+                _ => self.type_name(expected_ty),
+            };
+        }
+        let rule_tail = src_rule
+            .text
+            .split_once(' ')
+            .map_or(src_rule.text.as_str(), |(_, rest)| rest);
+        match expected_ty.peel_alias() {
+            Type::Option(inner) => format!("Option[{} {rule_tail}]", self.type_name(inner)),
+            _ => format!("{} {rule_tail}", self.type_name(expected_ty)),
+        }
+    }
+
+    pub(super) fn check_mut_collection_lend(
+        &mut self,
+        raw_expr: &HirExpr,
+        expected_ty: &Type,
+        expected_elem_rule: Option<&crate::hir::HirRule>,
+        callee_name: Option<&str>,
+        assign_target_name: Option<&str>,
+        ctx: &FnContext,
+    ) -> bool {
+        let Some((src_rule, _)) = self.infer_expr_elem_rule_info(raw_expr, ctx) else {
+            return true;
+        };
+        if let Some(exp_rule) = expected_elem_rule
+            && super::contracts::hir_rules_same(&src_rule, exp_rule)
+        {
+            return true;
+        }
+        let src_name = if self.view_or_opt_type_elem_rule(&raw_expr.ty).is_some() {
+            self.type_name(&raw_expr.ty)
+        } else {
+            let rule_tail = src_rule
+                .text
+                .split_once(' ')
+                .map_or(src_rule.text.as_str(), |(_, rest)| rest);
+            format!("{} {rule_tail}", self.type_name(&raw_expr.ty))
+        };
+        let ruled_target = self.ruled_target_type_name(expected_ty, &raw_expr.ty, &src_rule);
+        let dst_name = match expected_elem_rule {
+            Some(r) if self.view_or_opt_type_elem_rule(expected_ty).is_none() => {
+                let tail = r
+                    .text
+                    .split_once(' ')
+                    .map_or(r.text.as_str(), |(_, rest)| rest);
+                format!("{} {tail}", self.type_name(expected_ty))
+            }
+            _ => self.type_name(expected_ty),
+        };
+        let (msg, fix) = match (
+            expected_elem_rule.is_some(),
+            callee_name,
+            assign_target_name,
+        ) {
+            (false, Some(callee), _) => (
+                format!(
+                    "cannot lend ruled `{src_name}` as unruled `mut {dst_name}` in call to `{callee}`"
+                ),
+                format!("change `{callee}`'s `mut` parameter to `{ruled_target}`"),
+            ),
+            (false, None, Some(lhs)) => (
+                format!("cannot lend ruled `{src_name}` as unruled `mut {dst_name}`"),
+                format!("change `{lhs}` to `{ruled_target}`"),
+            ),
+            (false, None, None) => (
+                format!("cannot lend ruled `{src_name}` as unruled `mut {dst_name}`"),
+                format!("change the `mut` parameter type to `{ruled_target}`"),
+            ),
+            (true, Some(callee), _) => (
+                format!(
+                    "cannot lend `{src_name}` as `mut {dst_name}` with a different element rule in call to `{callee}`"
+                ),
+                format!("change `{callee}`'s `mut` parameter to `{ruled_target}`"),
+            ),
+            (true, None, Some(lhs)) => (
+                format!(
+                    "cannot lend `{src_name}` as `mut {dst_name}` with a different element rule"
+                ),
+                format!("change `{lhs}` to `{ruled_target}`"),
+            ),
+            (true, None, None) => (
+                format!(
+                    "cannot lend `{src_name}` as `mut {dst_name}` with a different element rule"
+                ),
+                format!("change the `mut` parameter type to `{ruled_target}`"),
+            ),
+        };
+        self.errors
+            .push(SemaError::new(msg, raw_expr.span).with_fix(fix));
+        false
+    }
+
     /// Coercion rules for `mut` call-site arguments: exact type match or `[N]T` -> `[]T`
     /// (never widens an integer in place because mutations write back to the caller's slot).
     pub(super) fn coerce_mut_arg_or_error(
         &mut self,
         expr: HirExpr,
         expected: &Type,
+        expected_elem_rule: Option<&crate::hir::HirRule>,
         callee_name: Option<&str>,
+        ctx: &FnContext,
     ) -> HirExpr {
-        if expr.ty.is_error() || expected.is_error() || expr.ty == *expected {
+        if expr.ty.is_error() || expected.is_error() {
+            return expr;
+        }
+        let eff_rule = expected_elem_rule
+            .cloned()
+            .or_else(|| self.view_or_opt_type_elem_rule(expected));
+        if expr.ty == *expected {
+            if !self.check_mut_collection_lend(
+                &expr,
+                expected,
+                eff_rule.as_ref(),
+                callee_name,
+                None,
+                ctx,
+            ) {
+                return hir_error(expr.span);
+            }
             return expr;
         }
 
@@ -370,8 +517,21 @@ impl<'a> Checker<'a> {
             return hir_error(expr.span);
         }
 
+        let raw_before_coerce = expr.clone();
         let expr = match self.try_coerce_view_or_fn(expr, expected, false) {
-            CoerceOutcome::Handled(coerced) => return coerced,
+            CoerceOutcome::Handled(coerced) => {
+                if !self.check_mut_collection_lend(
+                    &raw_before_coerce,
+                    expected,
+                    eff_rule.as_ref(),
+                    callee_name,
+                    None,
+                    ctx,
+                ) {
+                    return hir_error(raw_before_coerce.span);
+                }
+                return coerced;
+            }
             CoerceOutcome::Unchanged(orig) => orig,
         };
 
@@ -381,7 +541,11 @@ impl<'a> Checker<'a> {
             && (expr.ty == **inner || self.can_assign_or_widen(&expr.ty, inner))
         {
             let span = expr.span;
-            let coerced_inner = self.coerce_mut_arg_or_error(expr, inner, callee_name);
+            let coerced_inner =
+                self.coerce_mut_arg_or_error(expr, inner, eff_rule.as_ref(), callee_name, ctx);
+            if coerced_inner.ty.is_error() {
+                return hir_error(span);
+            }
             return HirExpr {
                 kind: HirExprKind::OptionSome(Box::new(coerced_inner)),
                 ty: expected.clone(),

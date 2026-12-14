@@ -350,6 +350,7 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
         | HirExprKind::MethodCall { .. }
         | HirExprKind::Switch(_)
         | HirExprKind::Or { .. }
+        | HirExprKind::BindElse { .. }
         | HirExprKind::Try { .. }
         | HirExprKind::Print { .. }
         | HirExprKind::StreamWriteFmt { .. }

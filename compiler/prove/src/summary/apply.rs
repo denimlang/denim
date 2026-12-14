@@ -693,5 +693,40 @@ fn apply_summary_facts_to_core(
             return false;
         }
     }
+    for (terms, &rhs) in &facts.lin_bounds {
+        let mut mapped = Vec::with_capacity(terms.len());
+        let mut all_mapped = true;
+        for (ssum, coeff) in terms {
+            if let Some(csym) = sym_map.get(ssum) {
+                let resolved = resolve_call_pre_alias(core, csym);
+                mapped.push((resolved, *coeff));
+            } else {
+                all_mapped = false;
+                break;
+            }
+        }
+        if all_mapped && !mapped.is_empty() {
+            core.add_lin_bound(mapped, rhs);
+            if !core.derive_from_lin_bounds(env) {
+                return false;
+            }
+        }
+    }
     true
+}
+
+fn resolve_call_pre_alias(core: &CoreState, sym: &Sym) -> Sym {
+    if !matches!(sym, Sym::CallPre { .. }) {
+        return sym.clone();
+    }
+    for ((u, v), &d) in &core.diffs {
+        if d == 0
+            && u == sym
+            && !matches!(v, Sym::CallPre { .. })
+            && core.diffs.get(&(v.clone(), u.clone())) == Some(&0)
+        {
+            return v.clone();
+        }
+    }
+    sym.clone()
 }

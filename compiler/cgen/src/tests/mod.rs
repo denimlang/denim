@@ -127,6 +127,7 @@ pub(super) fn compile_m3_to_c(file_name: &str, src: &str, is_test_build: bool) -
         render_errors(file_name, src, &checked.errors)
     );
     let mut mir = lower(file_name, src, &checked.module);
+    proto_lower::insert_drops(&mut mir);
     let check_errs = proto_check::check_module(src, &mut mir);
     assert!(
         check_errs.is_empty(),

@@ -1,9 +1,8 @@
 use std::collections::HashMap;
 
 use proto_mir::{
-    BlockId, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, ParamMode, Place, PlaceBase,
-    Projection, Span, alloc_guard_flag, assign_guard_flag_stmt, splice_guarded_self_check,
-    splice_self_check,
+    BasicBlock, BlockId, MirFn, MirLocal, MirLocalId, MirModule, MirStmt, MirType, Operand,
+    ParamMode, Place, PlaceBase, Projection, Rvalue, Span, Terminator,
 };
 
 use super::borrows::expand_place_borrows;
@@ -15,7 +14,6 @@ pub(super) struct PendingRuleCheck {
     pub stmt_idx: usize,
     pub struct_place: Place,
     pub struct_idx: usize,
-    pub field_idx: usize,
     pub start_pos: Pos,
     pub span: Span,
     pub line: u32,
@@ -25,7 +23,7 @@ pub(super) fn rule_field_targets(
     mir: &MirModule,
     target: &Place,
     place_borrows: &HashMap<MirLocalId, Vec<Place>>,
-) -> Vec<(Place, usize, usize)> {
+) -> Vec<(Place, usize)> {
     let mut places = vec![target.clone()];
     if target.projections.is_empty()
         && matches!(target.base, PlaceBase::Local(_) | PlaceBase::Deref(_))
@@ -45,15 +43,14 @@ pub(super) fn rule_field_targets(
                 && mir
                     .structs
                     .get(struct_id.0)
-                    .and_then(|s| s.field_rule_check(*field_idx))
-                    .is_some()
+                    .is_some_and(|s| s.rule_check_fn.is_some() && s.is_ruled_field(*field_idx))
             {
                 let struct_place = Place {
                     base: p.base,
                     projections: prefix.clone(),
                     ty: MirType::Struct(*struct_id),
                 };
-                per_place.push((struct_place, struct_id.0, *field_idx));
+                per_place.push((struct_place, struct_id.0));
             }
             prefix.push(proj.clone());
         }
@@ -72,13 +69,12 @@ fn active_mut_loan_covers(
     place_borrows: &HashMap<MirLocalId, Vec<Place>>,
     struct_place: &Place,
     struct_idx: usize,
-    field_idx: usize,
 ) -> bool {
     state.loans.values().any(|loan| {
         loan.mutable
             && rule_field_targets(mir, &loan.target, place_borrows)
                 .into_iter()
-                .any(|(sp, sid, fi)| sp == *struct_place && sid == struct_idx && fi == field_idx)
+                .any(|(sp, sid)| sp == *struct_place && sid == struct_idx)
     })
 }
 
@@ -88,7 +84,6 @@ fn push_unique_rule_check(out: &mut Vec<PendingRuleCheck>, item: PendingRuleChec
             && existing.stmt_idx == item.stmt_idx
             && existing.struct_place == item.struct_place
             && existing.struct_idx == item.struct_idx
-            && existing.field_idx == item.field_idx
     });
     if !dup {
         out.push(item);
@@ -110,17 +105,8 @@ pub(super) fn record_ended_mut_loan(
     if !loan.mutable {
         return;
     }
-    for (struct_place, struct_idx, field_idx) in
-        rule_field_targets(mir, &loan.target, place_borrows)
-    {
-        if active_mut_loan_covers(
-            mir,
-            state,
-            place_borrows,
-            &struct_place,
-            struct_idx,
-            field_idx,
-        ) {
+    for (struct_place, struct_idx) in rule_field_targets(mir, &loan.target, place_borrows) {
+        if active_mut_loan_covers(mir, state, place_borrows, &struct_place, struct_idx) {
             continue;
         }
         push_unique_rule_check(
@@ -130,7 +116,6 @@ pub(super) fn record_ended_mut_loan(
                 stmt_idx,
                 struct_place,
                 struct_idx,
-                field_idx,
                 start_pos: loan.start_pos,
                 span,
                 line,
@@ -173,16 +158,8 @@ pub(super) fn record_temp_mut_call_ends(
             continue;
         };
         for bp in borrowed {
-            for (struct_place, struct_idx, field_idx) in rule_field_targets(mir, bp, place_borrows)
-            {
-                if active_mut_loan_covers(
-                    mir,
-                    state,
-                    place_borrows,
-                    &struct_place,
-                    struct_idx,
-                    field_idx,
-                ) {
+            for (struct_place, struct_idx) in rule_field_targets(mir, bp, place_borrows) {
+                if active_mut_loan_covers(mir, state, place_borrows, &struct_place, struct_idx) {
                     continue;
                 }
                 push_unique_rule_check(
@@ -192,7 +169,6 @@ pub(super) fn record_temp_mut_call_ends(
                         stmt_idx: after_stmt_idx,
                         struct_place,
                         struct_idx,
-                        field_idx,
                         start_pos: Pos {
                             bb: BlockId(bb_idx),
                             stmt_idx: after_stmt_idx.saturating_sub(1),
@@ -220,6 +196,86 @@ fn place_has_index(place: &Place) -> bool {
         .projections
         .iter()
         .any(|p| matches!(p, Projection::Index { .. }))
+}
+
+fn alloc_guard_flag(func: &mut MirFn, span: Span, line: u32) -> MirLocalId {
+    let id = MirLocalId(func.locals.len());
+    func.locals.push(MirLocal {
+        id,
+        name: format!("_rf{}", id.0),
+        ty: MirType::Bool,
+        is_param: false,
+        is_temp: true,
+        is_mut: true,
+        mode: ParamMode::Read,
+        is_ghost: false,
+        is_with_loan: false,
+        is_borrowed: false,
+        decl_depth: 0,
+        source_expr: None,
+        elem_rule: None,
+        decl_span: span,
+        decl_line: line,
+    });
+    id
+}
+
+fn assign_guard_flag_stmt(flag_id: MirLocalId, value: bool, span: Span, line: u32) -> MirStmt {
+    MirStmt::Assign {
+        place: Place::local(flag_id, MirType::Bool),
+        rvalue: Box::new(Rvalue::Use(Operand::ConstBool(value))),
+        span,
+        line,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_guarded_rule_call(
+    func: &mut MirFn,
+    bb_idx: usize,
+    stmt_idx: usize,
+    flag_id: MirLocalId,
+    call_stmt: MirStmt,
+    span: Span,
+    line: u32,
+) {
+    let tail_stmts = func.blocks[bb_idx].stmts.split_off(stmt_idx);
+    let orig_term = std::mem::replace(&mut func.blocks[bb_idx].terminator, Terminator::Unreachable);
+    let orig_term_line = func.blocks[bb_idx].term_line;
+    let orig_term_span = func.blocks[bb_idx].term_span;
+    let alloc_holder = func.blocks[bb_idx].alloc_holder;
+    let in_alloc_none = func.blocks[bb_idx].in_alloc_none;
+    let check_bb = BlockId(func.blocks.len());
+    let after_bb = BlockId(func.blocks.len() + 1);
+    func.blocks[bb_idx].terminator = Terminator::Branch {
+        cond: Operand::Copy(Place::local(flag_id, MirType::Bool)),
+        then_bb: check_bb,
+        else_bb: after_bb,
+        line,
+    };
+    func.blocks[bb_idx].term_line = line;
+    func.blocks[bb_idx].term_span = span;
+    func.blocks.push(BasicBlock {
+        id: check_bb,
+        stmts: vec![
+            assign_guard_flag_stmt(flag_id, false, span, line),
+            call_stmt,
+        ],
+        terminator: Terminator::Goto(after_bb),
+        term_line: line,
+        term_span: span,
+        alloc_holder,
+        in_alloc_none,
+    });
+    func.blocks.push(BasicBlock {
+        id: after_bb,
+        stmts: tail_stmts,
+        terminator: orig_term,
+        term_line: orig_term_line,
+        term_span: orig_term_span,
+        alloc_holder,
+        in_alloc_none,
+    });
 }
 
 pub(super) fn apply_pending_edits(
@@ -282,33 +338,24 @@ pub(super) fn apply_pending_edits(
                 func.blocks[bb_idx].stmts.insert(stmt_idx, stmt);
             }
             PendingEdit::RuleCheck { check, guard } => {
-                let Some(template) = structs
-                    .get(check.struct_idx)
-                    .and_then(|s| s.field_rule_check(check.field_idx))
+                let Some(rule_fn) = structs.get(check.struct_idx).and_then(|s| s.rule_check_fn)
                 else {
                     continue;
                 };
+                let call_stmt = MirStmt::Call {
+                    dest: None,
+                    callee: rule_fn,
+                    args: vec![Operand::Copy(check.struct_place)],
+                    arg_spans: vec![check.span],
+                    span: check.span,
+                    line: check.line,
+                };
                 if let Some(flag_id) = guard {
-                    splice_guarded_self_check(
-                        func,
-                        bb_idx,
-                        stmt_idx,
-                        flag_id,
-                        template,
-                        &check.struct_place,
-                        check.span,
-                        check.line,
+                    insert_guarded_rule_call(
+                        func, bb_idx, stmt_idx, flag_id, call_stmt, check.span, check.line,
                     );
                 } else {
-                    splice_self_check(
-                        func,
-                        bb_idx,
-                        stmt_idx,
-                        template,
-                        &check.struct_place,
-                        check.span,
-                        check.line,
-                    );
+                    func.blocks[bb_idx].stmts.insert(stmt_idx, call_stmt);
                 }
             }
         }

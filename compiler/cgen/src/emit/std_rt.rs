@@ -6,6 +6,7 @@ use proto_sema::{FloatKind, IntKind};
 use crate::c_ast::{CCmpOp, CExpr, CFmtPart, CFn, CInit, CStmt, CType, CWrapOp, StdRuntimeHelper};
 
 use super::{Emitter, field_access, field_access_ptr};
+use crate::print::{int_max_expr, signed_min_expr};
 
 impl Emitter<'_> {
     /// Marks the C runtime headers needed when the capability context is emitted.
@@ -611,18 +612,28 @@ impl Emitter<'_> {
         c_args: Vec<CExpr>,
         ret_ty: &MirType,
     ) -> CExpr {
+        // `sat_*` returns `T` and `checked_*` returns `Option[T]`; either way the
+        // operand kind is the integer inside the result type.
+        let operand_kind = match ret_ty {
+            MirType::Int(k) => *k,
+            MirType::Option(inner) => match inner.as_ref() {
+                MirType::Int(k) => *k,
+                other => unreachable!("checked int op on non-integer {other:?}"),
+            },
+            other => unreachable!("int op intrinsic returning {other:?}"),
+        };
         let callee = match kind {
-            StdIntrinsic::IntSatAdd => self.ensure_int_sat_helper("add", "__builtin_add_overflow"),
-            StdIntrinsic::IntSatSub => self.ensure_int_sat_helper("sub", "__builtin_sub_overflow"),
-            StdIntrinsic::IntSatMul => self.ensure_int_sat_helper("mul", "__builtin_mul_overflow"),
+            StdIntrinsic::IntSatAdd => self.ensure_int_sat_helper("add", operand_kind),
+            StdIntrinsic::IntSatSub => self.ensure_int_sat_helper("sub", operand_kind),
+            StdIntrinsic::IntSatMul => self.ensure_int_sat_helper("mul", operand_kind),
             StdIntrinsic::IntCheckedAdd => {
-                self.ensure_int_checked_helper("add", "__builtin_add_overflow", ret_ty)
+                self.ensure_int_checked_helper("add", operand_kind, ret_ty)
             }
             StdIntrinsic::IntCheckedSub => {
-                self.ensure_int_checked_helper("sub", "__builtin_sub_overflow", ret_ty)
+                self.ensure_int_checked_helper("sub", operand_kind, ret_ty)
             }
             StdIntrinsic::IntCheckedMul => {
-                self.ensure_int_checked_helper("mul", "__builtin_mul_overflow", ret_ty)
+                self.ensure_int_checked_helper("mul", operand_kind, ret_ty)
             }
             _ => unreachable!("unexpected int op intrinsic: {kind:?}"),
         };
@@ -632,52 +643,65 @@ impl Emitter<'_> {
         }
     }
 
-    fn ensure_int_sat_helper(&mut self, op_name: &str, builtin: &str) -> String {
-        let fn_name = format!("proto_rt_int_sat_{op_name}");
+    /// `math.sat_add/sub/mul` for one integer kind. `__builtin_*_overflow` computes the
+    /// exact result and reports whether it fits, so no C operation here can overflow.
+    fn ensure_int_sat_helper(&mut self, op_name: &str, kind: IntKind) -> String {
+        let fn_name = format!("proto_rt_int_sat_{op_name}_{}", kind.name());
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
-        let int_ty = self.lower_type(&MirType::Int(IntKind::Int));
+        let int_ty = self.lower_type(&MirType::Int(kind));
         let a_id = CExpr::Ident("a".to_string());
         let b_id = CExpr::Ident("b".to_string());
         let out_id = CExpr::Ident("out".to_string());
-        let zero = CExpr::IntLit(0, IntKind::Int);
-        let pos_cond = match op_name {
-            "add" => CExpr::Cmp {
-                op: CCmpOp::GtEq,
-                lhs: Box::new(b_id.clone()),
-                rhs: Box::new(zero),
-            },
-            "sub" => CExpr::Cmp {
-                op: CCmpOp::Lt,
-                lhs: Box::new(b_id.clone()),
-                rhs: Box::new(zero),
-            },
-            _ => CExpr::Cmp {
-                op: CCmpOp::Eq,
-                lhs: Box::new(CExpr::Cmp {
-                    op: CCmpOp::Lt,
-                    lhs: Box::new(a_id.clone()),
-                    rhs: Box::new(zero.clone()),
-                }),
-                rhs: Box::new(CExpr::Cmp {
-                    op: CCmpOp::Lt,
-                    lhs: Box::new(b_id.clone()),
-                    rhs: Box::new(zero),
-                }),
-            },
+        let max_e = CExpr::Ident(int_max_expr(kind).to_string());
+        // Unsigned results only leave the range upward for add and mul, and downward for
+        // sub, so the clamp is a constant; comparing an unsigned value with 0 would trip
+        // `-Wtype-limits`.
+        let clamp = match signed_min_expr(kind) {
+            None if op_name == "sub" => CExpr::IntLit(0, kind),
+            None => max_e,
+            Some(min_name) => {
+                let zero = CExpr::IntLit(0, kind);
+                let pos_cond = match op_name {
+                    "add" => CExpr::Cmp {
+                        op: CCmpOp::GtEq,
+                        lhs: Box::new(b_id.clone()),
+                        rhs: Box::new(zero),
+                    },
+                    "sub" => CExpr::Cmp {
+                        op: CCmpOp::Lt,
+                        lhs: Box::new(b_id.clone()),
+                        rhs: Box::new(zero),
+                    },
+                    _ => CExpr::Cmp {
+                        op: CCmpOp::Eq,
+                        lhs: Box::new(CExpr::Cmp {
+                            op: CCmpOp::Lt,
+                            lhs: Box::new(a_id.clone()),
+                            rhs: Box::new(zero.clone()),
+                        }),
+                        rhs: Box::new(CExpr::Cmp {
+                            op: CCmpOp::Lt,
+                            lhs: Box::new(b_id.clone()),
+                            rhs: Box::new(zero),
+                        }),
+                    },
+                };
+                CExpr::Ternary {
+                    cond: Box::new(pos_cond),
+                    then_expr: Box::new(max_e),
+                    else_expr: Box::new(CExpr::Ident(min_name.to_string())),
+                }
+            }
         };
         let body = vec![
             CStmt::If {
                 cond: CExpr::Call {
-                    callee: builtin.to_string(),
+                    callee: format!("__builtin_{op_name}_overflow"),
                     args: vec![a_id, b_id, CExpr::AddrOf(Box::new(out_id.clone()))],
                 },
-                then_body: vec![CStmt::Return(Some(CExpr::Ternary {
-                    cond: Box::new(pos_cond),
-                    then_expr: Box::new(CExpr::Ident("INTPTR_MAX".to_string())),
-                    else_expr: Box::new(CExpr::Ident("INTPTR_MIN".to_string())),
-                }))],
+                then_body: vec![CStmt::Return(Some(clamp))],
                 else_body: Vec::new(),
             },
             CStmt::Return(Some(out_id)),
@@ -698,10 +722,12 @@ impl Emitter<'_> {
         fn_name
     }
 
+    /// `math.checked_add/sub/mul` for one integer kind: `None` when the exact result
+    /// does not fit.
     fn ensure_int_checked_helper(
         &mut self,
         op_name: &str,
-        builtin: &str,
+        kind: IntKind,
         ret_ty: &MirType,
     ) -> String {
         let fn_name = format!(
@@ -711,14 +737,14 @@ impl Emitter<'_> {
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
-        let int_ty = self.lower_type(&MirType::Int(IntKind::Int));
+        let int_ty = self.lower_type(&MirType::Int(kind));
         let opt_ty = self.lower_type(ret_ty);
         let res_id = CExpr::Ident("res".to_string());
         let out_id = CExpr::Ident("out".to_string());
         let body = vec![
             CStmt::If {
                 cond: CExpr::BoolNot(Box::new(CExpr::Call {
-                    callee: builtin.to_string(),
+                    callee: format!("__builtin_{op_name}_overflow"),
                     args: vec![
                         CExpr::Ident("a".to_string()),
                         CExpr::Ident("b".to_string()),
@@ -1960,6 +1986,7 @@ fn build_os_vars_wrapper_body(elem_ty: &CType) -> Vec<CStmt> {
     let oom_trap = CStmt::Trap {
         file: "std/os/os.pk".to_string(),
         line: 1,
+        use_call_loc: false,
         check_id: 0,
         message: "out of memory".to_string(),
     };

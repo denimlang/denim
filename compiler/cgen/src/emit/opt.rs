@@ -282,6 +282,16 @@ fn visit_stmt_for_disqualified(stmt: &MirStmt, bad: &mut HashSet<MirLocalId>) {
             mark_place_root(place, bad);
             visit_operand_for_addr(value, bad);
         }
+        MirStmt::ListInsert {
+            place,
+            index,
+            value,
+            ..
+        } => {
+            mark_place_root(place, bad);
+            visit_operand_for_addr(index, bad);
+            visit_operand_for_addr(value, bad);
+        }
         MirStmt::ListTruncate { place, new_len, .. } => {
             mark_place_root(place, bad);
             visit_operand_for_addr(new_len, bad);
@@ -289,6 +299,10 @@ fn visit_stmt_for_disqualified(stmt: &MirStmt, bad: &mut HashSet<MirLocalId>) {
         MirStmt::ListReserve { place, cap, .. } => {
             mark_place_root(place, bad);
             visit_operand_for_addr(cap, bad);
+        }
+        MirStmt::Swap { a, b, .. } => {
+            mark_place_root(a, bad);
+            mark_place_root(b, bad);
         }
         MirStmt::ListClear { place, .. } | MirStmt::Drop { place, .. } => {
             mark_place_root(place, bad);
@@ -335,6 +349,7 @@ fn visit_rvalue_for_disqualified(rv: &Rvalue, bad: &mut HashSet<MirLocalId>) {
         | Rvalue::ListClone { place, .. }
         | Rvalue::ListTryClone { place, .. }
         | Rvalue::ListTryPush { place, .. }
+        | Rvalue::ListTryInsert { place, .. }
         | Rvalue::ListTryReserve { place, .. }
         | Rvalue::RefClone { place, .. }
         | Rvalue::ValueClone { place, .. }
@@ -362,6 +377,7 @@ fn visit_rvalue_for_disqualified(rv: &Rvalue, bad: &mut HashSet<MirLocalId>) {
         | Rvalue::Binary { .. }
         | Rvalue::Widen { .. }
         | Rvalue::Convert { .. }
+        | Rvalue::IntFits { .. }
         | Rvalue::ArrayLit { .. }
         | Rvalue::ArrayZero { .. }
         | Rvalue::StructLit { .. }

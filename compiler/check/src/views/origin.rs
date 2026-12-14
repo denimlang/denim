@@ -423,13 +423,16 @@ fn step_origin_stmt(
 
             if let Rvalue::ListTryPush {
                 place: lp, value, ..
+            }
+            | Rvalue::ListTryInsert {
+                place: lp, value, ..
             } = rvalue.as_ref()
             {
                 let vo = operand_origin(ctx.mir, ctx.func, value, info);
                 changed |= join_place_write_origin(ctx.mir, ctx.func, lp, &vo, info);
             }
         }
-        MirStmt::ListPush { place, value, .. } => {
+        MirStmt::ListPush { place, value, .. } | MirStmt::ListInsert { place, value, .. } => {
             let vo = operand_origin(ctx.mir, ctx.func, value, info);
             changed |= join_place_write_origin(ctx.mir, ctx.func, place, &vo, info);
         }
@@ -1292,10 +1295,12 @@ pub(super) fn rvalue_origin(
         | Rvalue::Binary { .. }
         | Rvalue::Widen { .. }
         | Rvalue::Convert { .. }
+        | Rvalue::IntFits { .. }
         | Rvalue::Len { .. }
         | Rvalue::ArrayZero { .. }
         | Rvalue::ReadTag(_)
         | Rvalue::ListTryPush { .. }
+        | Rvalue::ListTryInsert { .. }
         | Rvalue::ListTryReserve { .. }
         | Rvalue::RefSame { .. }
         | Rvalue::AtomicNew { .. }
@@ -1601,7 +1606,9 @@ fn closure_min_sink(
         for bb in &cf.blocks {
             for stmt in &bb.stmts {
                 let touches_global = match stmt {
-                    MirStmt::Assign { place, .. } | MirStmt::ListPush { place, .. } => {
+                    MirStmt::Assign { place, .. }
+                    | MirStmt::ListPush { place, .. }
+                    | MirStmt::ListInsert { place, .. } => {
                         matches!(place.base, PlaceBase::Global(_)) && !owns_nothing(mir, &place.ty)
                     }
                     MirStmt::LockSet { .. } => true,

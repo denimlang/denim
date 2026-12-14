@@ -1,0 +1,7 @@
+// error-line: 5
+// error-contains: this conversion never fails, so it needs no `else`
+fn main() {
+    x := u16(300)
+    y := w8(x) else 0
+    print("{y}")
+}

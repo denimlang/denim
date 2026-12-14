@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use proto_mir::{
-    AssertOrigin, CheckFact, MirFn, MirModule, MirStmt, TemplateCheckKey, Terminator,
-    collect_template_check_keys, int_bound_type_params, int_kind_specializations,
-    specialize_fn_for_int_kinds,
+    AssertOrigin, CheckFact, MirConstInit, MirElemRule, MirFn, MirModule, MirRuleBound,
+    MirRuleCmpOp, MirStmt, MirType, TemplateCheckKey, Terminator, collect_template_check_keys,
+    int_bound_type_params, int_kind_specializations, specialize_fn_for_int_kinds,
 };
 use proto_sema::{FnId, IntKind, TypeParamId};
 
@@ -103,7 +103,27 @@ struct FnVerdict {
 
 pub fn certify_linear_module(mir: &mut MirModule, cert: &LinearModuleCert) -> LinearCertReport {
     let mut report = LinearCertReport::default();
-    let mut certified_sums: BTreeMap<usize, LinearSummary> = BTreeMap::new();
+    if let Err(reason) = verify_const_elem_rules(mir) {
+        let mut fns = std::mem::take(&mut mir.functions);
+        let empty = FnVerdict {
+            ok_checks: BTreeSet::new(),
+            failure: Some(reason.clone()),
+            summary_ok: false,
+        };
+        for func in &mut fns {
+            apply_verdict(mir, func, &empty, &mut report);
+        }
+        mir.functions = fns;
+        if report.rejections.is_empty() {
+            report.rejections.push(LinearCertRejection {
+                fn_id: FnId(0),
+                fn_name: "<const>".to_string(),
+                reason,
+            });
+        }
+        return report;
+    }
+    let mut certified_sums: BTreeMap<usize, &LinearSummary> = BTreeMap::new();
 
     let fn_count = mir.functions.len();
     let mut seen = vec![false; fn_count];
@@ -142,12 +162,93 @@ pub fn certify_linear_module(mir: &mut MirModule, cert: &LinearModuleCert) -> Li
     report
 }
 
-fn certify_group(
+fn verify_const_elem_rules(mir: &MirModule) -> Result<(), String> {
+    for c in &mir.consts {
+        let Some(rule) = &c.elem_rule else {
+            continue;
+        };
+        match &c.init {
+            MirConstInit::Array { elems, .. } => {
+                for (idx, elem) in elems.iter().enumerate() {
+                    match elem {
+                        MirConstInit::Int(v, _) => {
+                            if !const_int_satisfies_rule(*v, rule) {
+                                return Err(format!(
+                                    "const `{}` element {idx} ({v}) violates element rule",
+                                    c.name
+                                ));
+                            }
+                        }
+                        _ => {
+                            return Err(format!(
+                                "const `{}` element {idx} is not an integer",
+                                c.name
+                            ));
+                        }
+                    }
+                }
+            }
+            MirConstInit::ArrayZero { len, elem_ty } => {
+                if *len > 0 {
+                    if !matches!(elem_ty, MirType::Int(_)) {
+                        return Err(format!(
+                            "const `{}` zero array element is not an integer",
+                            c.name
+                        ));
+                    }
+                    if !const_int_satisfies_rule(0, rule) {
+                        return Err(format!(
+                            "const `{}` zero element violates element rule",
+                            c.name
+                        ));
+                    }
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "const `{}` carries an element rule on a non-array initializer",
+                    c.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn const_int_satisfies_rule(v: i128, rule: &MirElemRule) -> bool {
+    match rule {
+        MirElemRule::Range {
+            lo: MirRuleBound::Int(l),
+            hi: MirRuleBound::Int(h),
+            inclusive,
+        } => {
+            if *inclusive {
+                v >= *l && v <= *h
+            } else {
+                v >= *l && v < *h
+            }
+        }
+        MirElemRule::Cmp {
+            op,
+            rhs: MirRuleBound::Int(r),
+        } => match op {
+            MirRuleCmpOp::Eq => v == *r,
+            MirRuleCmpOp::NotEq => v != *r,
+            MirRuleCmpOp::Lt => v < *r,
+            MirRuleCmpOp::LtEq => v <= *r,
+            MirRuleCmpOp::Gt => v > *r,
+            MirRuleCmpOp::GtEq => v >= *r,
+        },
+        _ => false,
+    }
+}
+
+fn certify_group<'a>(
     mir: &MirModule,
     fns: &mut [MirFn],
     members: &[usize],
-    cert: &LinearModuleCert,
-    certified_sums: &mut BTreeMap<usize, LinearSummary>,
+    cert: &'a LinearModuleCert,
+    certified_sums: &mut BTreeMap<usize, &'a LinearSummary>,
     report: &mut LinearCertReport,
 ) {
     let mut group_sums: BTreeMap<usize, &LinearSummary> = BTreeMap::new();
@@ -195,7 +296,7 @@ fn certify_group(
         }
     } else if all_summaries_ok {
         for (&fn_id, &sum) in &group_sums {
-            certified_sums.insert(fn_id, sum.clone());
+            certified_sums.insert(fn_id, sum);
         }
     }
 

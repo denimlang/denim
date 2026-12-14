@@ -1,0 +1,16 @@
+// error-line: 9
+// error-contains: `string(self)`
+use std.fmt
+
+type Secret = distinct string
+
+impl Secret {
+    fn format(self, mut w: fmt.Writer) {
+        w.write(self)
+    }
+}
+
+fn main() {
+    s := Secret("hi")
+    print("{s}")
+}

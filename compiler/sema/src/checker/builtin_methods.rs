@@ -128,8 +128,8 @@ impl<'a> Checker<'a> {
             "clone_in" | "try_clone_in" => {
                 self.check_generic_clone_method(hir_recv, method, args, span, ctx)
             }
-            "push" | "try_push" | "append" | "try_append" | "pop" | "clear" | "truncate"
-            | "reserve" | "try_reserve" => {
+            "push" | "try_push" | "insert" | "try_insert" | "append" | "try_append" | "pop"
+            | "clear" | "truncate" | "reserve" | "try_reserve" | "swap" => {
                 self.check_list_mut_method(hir_recv, elem_ty, method, args, span, ctx)
             }
             "utf8" | "raw_str" if *elem_ty.peel_alias() == Type::Int(IntKind::U8) => {
@@ -615,7 +615,60 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_list_mut_method(
+    fn list_mut_method_signature(
+        &mut self,
+        elem_ty: Type,
+        method: &Ident,
+        span: Span,
+    ) -> (HirMethod, Vec<ParamSig>, Type) {
+        let int_ty = Type::Int(IntKind::Int);
+        let alloc_result = |this: &mut Self| Type::Result {
+            ok: Box::new(Type::Void),
+            err: Box::new(Type::Enum(this.ensure_alloc_error_enum())),
+        };
+        let own_val = |ty: Type| ParamSig::plain(ParamMode::Own, "value", ty, method.span);
+        let read_int = |name: &str| ParamSig::plain(ParamMode::Read, name, int_ty, method.span);
+        match method.name.as_str() {
+            "push" => (HirMethod::ListPush, vec![own_val(elem_ty)], Type::Void),
+            "try_push" => (
+                HirMethod::ListTryPush,
+                vec![own_val(elem_ty)],
+                alloc_result(self),
+            ),
+            "insert" => (
+                HirMethod::ListInsert,
+                vec![read_int("index"), own_val(elem_ty)],
+                Type::Void,
+            ),
+            "try_insert" => (
+                HirMethod::ListTryInsert,
+                vec![read_int("index"), own_val(elem_ty)],
+                alloc_result(self),
+            ),
+            "append" | "try_append" => self.list_append_signature(elem_ty, method, span),
+            "pop" => (
+                HirMethod::ListPop,
+                Vec::new(),
+                Type::Option(Box::new(elem_ty)),
+            ),
+            "clear" => (HirMethod::ListClear, Vec::new(), Type::Void),
+            "swap" => list_swap_signature(method.span),
+            "truncate" => (
+                HirMethod::ListTruncate,
+                vec![read_int("new_len")],
+                Type::Void,
+            ),
+            "reserve" => (HirMethod::ListReserve, vec![read_int("cap")], Type::Void),
+            "try_reserve" => (
+                HirMethod::ListTryReserve,
+                vec![read_int("cap")],
+                alloc_result(self),
+            ),
+            _ => unreachable!(),
+        }
+    }
+
+    pub(super) fn check_list_mut_method(
         &mut self,
         hir_recv: HirExpr,
         elem_ty: Type,
@@ -628,70 +681,7 @@ impl<'a> Checker<'a> {
             self.errors.push(*err);
         }
         self.mark_capture_mutated(&hir_recv, ctx);
-
-        let int_ty = Type::Int(IntKind::Int);
-        let (hir_method, params, ret_ty) = match method.name.as_str() {
-            "push" => (
-                HirMethod::ListPush,
-                vec![ParamSig::plain(
-                    ParamMode::Own,
-                    "value",
-                    elem_ty,
-                    method.span,
-                )],
-                Type::Void,
-            ),
-            "try_push" => {
-                let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
-                (
-                    HirMethod::ListTryPush,
-                    vec![ParamSig::plain(
-                        ParamMode::Own,
-                        "value",
-                        elem_ty,
-                        method.span,
-                    )],
-                    Type::Result {
-                        ok: Box::new(Type::Void),
-                        err: Box::new(alloc_err),
-                    },
-                )
-            }
-            "append" | "try_append" => self.list_append_signature(elem_ty, method, span),
-            "pop" => (
-                HirMethod::ListPop,
-                Vec::new(),
-                Type::Option(Box::new(elem_ty)),
-            ),
-            "clear" => (HirMethod::ListClear, Vec::new(), Type::Void),
-            "truncate" => (
-                HirMethod::ListTruncate,
-                vec![ParamSig::plain(
-                    ParamMode::Read,
-                    "new_len",
-                    int_ty,
-                    method.span,
-                )],
-                Type::Void,
-            ),
-            "reserve" => (
-                HirMethod::ListReserve,
-                vec![ParamSig::plain(ParamMode::Read, "cap", int_ty, method.span)],
-                Type::Void,
-            ),
-            "try_reserve" => {
-                let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
-                (
-                    HirMethod::ListTryReserve,
-                    vec![ParamSig::plain(ParamMode::Read, "cap", int_ty, method.span)],
-                    Type::Result {
-                        ok: Box::new(Type::Void),
-                        err: Box::new(alloc_err),
-                    },
-                )
-            }
-            _ => unreachable!(),
-        };
+        let (hir_method, params, ret_ty) = self.list_mut_method_signature(elem_ty, method, span);
 
         let err_before = self.errors.len();
         let hir_args = self.check_call_args(&method.name, &params, args, span, ctx);
@@ -1169,4 +1159,17 @@ impl<'a> Checker<'a> {
             }
         }
     }
+}
+
+/// `swap(mut self, i: int, j: int)` on a list or a mutable view.
+fn list_swap_signature(span: Span) -> (HirMethod, Vec<ParamSig>, Type) {
+    let int_ty = Type::Int(IntKind::Int);
+    (
+        HirMethod::ListSwap,
+        vec![
+            ParamSig::plain(ParamMode::Read, "i", int_ty.clone(), span),
+            ParamSig::plain(ParamMode::Read, "j", int_ty, span),
+        ],
+        Type::Void,
+    )
 }

@@ -1,0 +1,7 @@
+// expect: 1
+type Nib = u8 in 0..=15
+fn main() {
+    mut g := [..][..]Nib{}
+    g.push([..]Nib{})
+    print("{g.len}")
+}

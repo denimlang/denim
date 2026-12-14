@@ -1589,6 +1589,7 @@ fn format_spec_runtime_print_built_string_utf8_and_alloc_none() {
 }
 
 const STD_RAND_E2E_SRC: &str = r#"
+use std.math
 use std.mem
 use std.rand
 
@@ -1599,7 +1600,7 @@ enum CheckFail {
 fn target_int_max() -> int {
     mut m := 1
     for _ in 0..70 {
-        m = m.sat_mul(2)
+        m = math.sat_mul(m, 2)
     }
     return m
 }
@@ -1655,7 +1656,7 @@ fn check_rand() -> Result[void, CheckFail] {
 
         // Range bounds at the target's int limits.
         int_max := target_int_max()
-        int_min := 0.sat_sub(int_max).sat_sub(1)
+        int_min := math.sat_sub(math.sat_sub(0, int_max), 1)
         if int_min < int_max {
             mut saw_neg := false
             mut saw_pos := false
@@ -1674,7 +1675,7 @@ fn check_rand() -> Result[void, CheckFail] {
                 return Err(CheckFail.Mismatch)
             }
         }
-        hi_low := int_min.sat_add(2)
+        hi_low := math.sat_add(int_min, 2)
         if int_min < hi_low {
             mut saw_lo0 := false
             mut saw_lo1 := false
@@ -1683,7 +1684,7 @@ fn check_rand() -> Result[void, CheckFail] {
                 if x == int_min {
                     saw_lo0 = true
                 } else {
-                    if x != int_min.sat_add(1) {
+                    if x != math.sat_add(int_min, 1) {
                         return Err(CheckFail.Mismatch)
                     }
                     saw_lo1 = true
@@ -1693,7 +1694,7 @@ fn check_rand() -> Result[void, CheckFail] {
                 return Err(CheckFail.Mismatch)
             }
         }
-        lo_high := int_max.sat_sub(2)
+        lo_high := math.sat_sub(int_max, 2)
         if lo_high < int_max {
             mut saw_hi0 := false
             mut saw_hi1 := false
@@ -1702,7 +1703,7 @@ fn check_rand() -> Result[void, CheckFail] {
                 if x == lo_high {
                     saw_hi0 = true
                 } else {
-                    if x != int_max.sat_sub(1) {
+                    if x != math.sat_sub(int_max, 1) {
                         return Err(CheckFail.Mismatch)
                     }
                     saw_hi1 = true
@@ -1720,11 +1721,11 @@ fn check_rand() -> Result[void, CheckFail] {
         for _ in 0..3000 {
             v := rng.range(0, 3)
             if v == 0 {
-                b0 = b0.sat_add(1)
+                b0 = math.sat_add(b0, 1)
             } else if v == 1 {
-                b1 = b1.sat_add(1)
+                b1 = math.sat_add(b1, 1)
             } else {
-                b2 = b2.sat_add(1)
+                b2 = math.sat_add(b2, 1)
             }
         }
         if b0 < 850 || b0 > 1150 || b1 < 850 || b1 > 1150 || b2 < 850 || b2 > 1150 {
@@ -1809,6 +1810,7 @@ fn std_rand_pcg64_pinned_sequence_range_and_contracts() {
 }
 
 const INT_HELPERS_E2E_SRC: &str = r#"
+use std.math
 use std.mem
 
 enum CheckFail {
@@ -1915,45 +1917,45 @@ fn check_some_u8(v: Option[u8], want: u8) -> Result[void, CheckFail] {
 fn test_int_limits() -> Result[int, CheckFail] {
     mut int_max := 1
     for _ in 0..70 {
-        int_max = int_max.sat_mul(2)
+        int_max = math.sat_mul(int_max, 2)
     }
-    int_min := 0.sat_sub(int_max).sat_sub(1)
+    int_min := math.sat_sub(math.sat_sub(0, int_max), 1)
     check(int_max > 0 && int_min < 0)?
 
     // sat_add / checked_add
-    check(int_max.sat_add(1) == int_max)?
-    check(int_max.sat_add(int_max) == int_max)?
-    check(int_min.sat_add(-1) == int_min)?
-    check(int_min.sat_add(int_min) == int_min)?
-    check_none_int(int_max.checked_add(1))?
-    check_none_int(int_min.checked_add(-1))?
-    check_some_int(int_max.checked_add(int_min), -1)?
-    check_some_int(int_min.checked_add(int_max), -1)?
+    check(math.sat_add(int_max, 1) == int_max)?
+    check(math.sat_add(int_max, int_max) == int_max)?
+    check(math.sat_add(int_min, -1) == int_min)?
+    check(math.sat_add(int_min, int_min) == int_min)?
+    check_none_int(math.checked_add(int_max, 1))?
+    check_none_int(math.checked_add(int_min, -1))?
+    check_some_int(math.checked_add(int_max, int_min), -1)?
+    check_some_int(math.checked_add(int_min, int_max), -1)?
 
     // sat_sub / checked_sub
-    check(int_min.sat_sub(1) == int_min)?
-    check(int_min.sat_sub(int_max) == int_min)?
-    check(int_max.sat_sub(-1) == int_max)?
-    check(int_max.sat_sub(int_min) == int_max)?
-    check_none_int(int_min.checked_sub(1))?
-    check_none_int(int_max.checked_sub(-1))?
-    check_some_int(int_min.checked_sub(int_min), 0)?
-    check_some_int(int_max.checked_sub(int_max), 0)?
+    check(math.sat_sub(int_min, 1) == int_min)?
+    check(math.sat_sub(int_min, int_max) == int_min)?
+    check(math.sat_sub(int_max, -1) == int_max)?
+    check(math.sat_sub(int_max, int_min) == int_max)?
+    check_none_int(math.checked_sub(int_min, 1))?
+    check_none_int(math.checked_sub(int_max, -1))?
+    check_some_int(math.checked_sub(int_min, int_min), 0)?
+    check_some_int(math.checked_sub(int_max, int_max), 0)?
 
     // sat_mul / checked_mul
-    check(int_min.sat_mul(-1) == int_max)?
-    check(int_min.sat_mul(2) == int_min)?
-    check(int_min.sat_mul(-2) == int_max)?
-    check(int_max.sat_mul(2) == int_max)?
-    check(int_max.sat_mul(-2) == int_min)?
-    check(int_min.sat_mul(0) == 0)?
-    check_none_int(int_min.checked_mul(-1))?
-    check_none_int(int_max.checked_mul(2))?
-    check_none_int(int_min.checked_mul(2))?
+    check(math.sat_mul(int_min, -1) == int_max)?
+    check(math.sat_mul(int_min, 2) == int_min)?
+    check(math.sat_mul(int_min, -2) == int_max)?
+    check(math.sat_mul(int_max, 2) == int_max)?
+    check(math.sat_mul(int_max, -2) == int_min)?
+    check(math.sat_mul(int_min, 0) == 0)?
+    check_none_int(math.checked_mul(int_min, -1))?
+    check_none_int(math.checked_mul(int_max, 2))?
+    check_none_int(math.checked_mul(int_min, 2))?
     half := int_max / 2
-    check_some_int(half.checked_mul(2), int_max.sat_sub(1))?
-    check_none_int(half.sat_add(1).checked_mul(2))?
-    check_some_int((-7).checked_mul(-6), 42)?
+    check_some_int(math.checked_mul(half, 2), math.sat_sub(int_max, 1))?
+    check_none_int(math.checked_mul(math.sat_add(half, 1), 2))?
+    check_some_int(math.checked_mul(-7, -6), 42)?
     return Ok(int_max)
 }
 
@@ -1961,49 +1963,49 @@ fn test_fixed_sizes() -> Result[void, CheckFail] {
     // i64
     i64_max := i64(9223372036854775807)
     i64_min := i64(-9223372036854775807) - i64(1)
-    check(i64_max.sat_add(i64(1)) == i64_max)?
-    check(i64_min.sat_add(i64(-1)) == i64_min)?
-    check(i64_min.sat_sub(i64(1)) == i64_min)?
-    check(i64_max.sat_sub(i64(-1)) == i64_max)?
-    check(i64_min.sat_mul(i64(-1)) == i64_max)?
-    check(i64_max.sat_mul(i64(-2)) == i64_min)?
-    check_none_i64(i64_max.checked_add(i64(1)))?
-    check_none_i64(i64_min.checked_sub(i64(1)))?
-    check_none_i64(i64_min.checked_mul(i64(-1)))?
-    check_some_i64(i64(3037000499).checked_mul(i64(3037000499)), i64(9223372030926249001))?
-    check_none_i64(i64(3037000500).checked_mul(i64(3037000500)))?
-    check_some_i64(i64(-3037000499).checked_mul(i64(3037000499)), i64(-9223372030926249001))?
-    check_none_i64(i64(-3037000500).checked_mul(i64(3037000500)))?
-    check_some_i64(i64_min.checked_mul(i64(1)), i64_min)?
+    check(math.sat_add(i64_max, i64(1)) == i64_max)?
+    check(math.sat_add(i64_min, i64(-1)) == i64_min)?
+    check(math.sat_sub(i64_min, i64(1)) == i64_min)?
+    check(math.sat_sub(i64_max, i64(-1)) == i64_max)?
+    check(math.sat_mul(i64_min, i64(-1)) == i64_max)?
+    check(math.sat_mul(i64_max, i64(-2)) == i64_min)?
+    check_none_i64(math.checked_add(i64_max, i64(1)))?
+    check_none_i64(math.checked_sub(i64_min, i64(1)))?
+    check_none_i64(math.checked_mul(i64_min, i64(-1)))?
+    check_some_i64(math.checked_mul(i64(3037000499), i64(3037000499)), i64(9223372030926249001))?
+    check_none_i64(math.checked_mul(i64(3037000500), i64(3037000500)))?
+    check_some_i64(math.checked_mul(i64(-3037000499), i64(3037000499)), i64(-9223372030926249001))?
+    check_none_i64(math.checked_mul(i64(-3037000500), i64(3037000500)))?
+    check_some_i64(math.checked_mul(i64_min, i64(1)), i64_min)?
 
     // u64
     u64_max := u64(w64(0) - w64(1))
-    check(u64_max.sat_add(u64(1)) == u64_max)?
-    check(u64(0).sat_sub(u64(1)) == u64(0))?
-    check(u64_max.sat_mul(u64(2)) == u64_max)?
-    check_none_u64(u64_max.checked_add(u64(1)))?
-    check_none_u64(u64(0).checked_sub(u64(1)))?
-    check_some_u64(u64(4294967295).checked_mul(u64(4294967295)), u64(w64(0xfffffffe00000001)))?
-    check_none_u64(u64(4294967296).checked_mul(u64(4294967296)))?
+    check(math.sat_add(u64_max, u64(1)) == u64_max)?
+    check(math.sat_sub(u64(0), u64(1)) == u64(0))?
+    check(math.sat_mul(u64_max, u64(2)) == u64_max)?
+    check_none_u64(math.checked_add(u64_max, u64(1)))?
+    check_none_u64(math.checked_sub(u64(0), u64(1)))?
+    check_some_u64(math.checked_mul(u64(4294967295), u64(4294967295)), u64(w64(0xfffffffe00000001)))?
+    check_none_u64(math.checked_mul(u64(4294967296), u64(4294967296)))?
 
     // u32
     u32_max := u32(4294967295)
-    check(u32_max.sat_add(u32(1)) == u32_max)?
-    check(u32(0).sat_sub(u32(1)) == u32(0))?
-    check(u32_max.sat_mul(u32(2)) == u32_max)?
-    check_none_u32(u32_max.checked_add(u32(1)))?
-    check_none_u32(u32(0).checked_sub(u32(1)))?
-    check_some_u32(u32(65535).checked_mul(u32(65535)), u32(4294836225))?
-    check_none_u32(u32(65536).checked_mul(u32(65536)))?
+    check(math.sat_add(u32_max, u32(1)) == u32_max)?
+    check(math.sat_sub(u32(0), u32(1)) == u32(0))?
+    check(math.sat_mul(u32_max, u32(2)) == u32_max)?
+    check_none_u32(math.checked_add(u32_max, u32(1)))?
+    check_none_u32(math.checked_sub(u32(0), u32(1)))?
+    check_some_u32(math.checked_mul(u32(65535), u32(65535)), u32(4294836225))?
+    check_none_u32(math.checked_mul(u32(65536), u32(65536)))?
 
     // u8
-    check(u8(255).sat_add(u8(1)) == u8(255))?
-    check(u8(0).sat_sub(u8(1)) == u8(0))?
-    check(u8(20).sat_mul(u8(20)) == u8(255))?
-    check_none_u8(u8(255).checked_add(u8(1)))?
-    check_none_u8(u8(0).checked_sub(u8(1)))?
-    check_some_u8(u8(15).checked_mul(u8(17)), u8(255))?
-    check_none_u8(u8(16).checked_mul(u8(16)))?
+    check(math.sat_add(u8(255), u8(1)) == u8(255))?
+    check(math.sat_sub(u8(0), u8(1)) == u8(0))?
+    check(math.sat_mul(u8(20), u8(20)) == u8(255))?
+    check_none_u8(math.checked_add(u8(255), u8(1)))?
+    check_none_u8(math.checked_sub(u8(0), u8(1)))?
+    check_some_u8(math.checked_mul(u8(15), u8(17)), u8(255))?
+    check_none_u8(math.checked_mul(u8(16), u8(16)))?
     return Ok()
 }
 
@@ -2372,4 +2374,161 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), want);
     assert!(san_run.status.success());
     assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), want);
+}
+
+#[test]
+fn list_insert_and_try_insert_under_san() {
+    let dir = temp_dir("list_insert_ok");
+    let ok_src = dir.join("insert_ok.pk");
+    fs::write(
+        &ok_src,
+        "\
+use std.mem
+
+type Small = u8 in 0..=15
+
+fn main() {
+    mut xs := list(10, 30)
+    xs.insert(1, 20)
+    xs.insert(0, 5)
+    xs.insert(xs.len, 40)
+    assert(xs.len == 5)
+
+    mut ss := list(\"a{1}\", \"c{3}\")
+    ss.insert(1, \"b{2}\")
+    _ := ss.try_insert(0, \"z{0}\")
+
+    lim := mem.Limit.new(0)
+    mut oom_hit := false
+    with Alloc = lim {
+        mut empty := [..]string{}
+        r := empty.try_insert(0, \"drop_me\")
+        switch r {
+            case Ok:
+            case Err(_): oom_hit = true
+        }
+    }
+
+    mut ns := [..]Small{}
+    ns.insert(0, u8(4))
+    _ := ns.try_insert(1, u8(12))
+
+    print(\"{xs[0]},{xs[1]},{xs[2]},{xs[3]},{xs[4]}|{ss[0]},{ss[1]},{ss[2]},{ss[3]}|{oom_hit}|{ns[0]},{ns[1]}\")
+}
+",
+    )
+    .expect("write insert_ok.pk");
+    let (_, run, san_run) = build_emit_and_run_san(&ok_src, &dir, "insert_ok");
+    let want = "5,10,20,30,40|z0,a1,b2,c3|true|4,12";
+    assert!(
+        run.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), want);
+    assert!(
+        san_run.status.success(),
+        "san run failed:\n{}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), want);
+}
+
+#[test]
+fn list_insert_traps_and_rejects() {
+    let dir = temp_dir("list_insert_err");
+
+    let bad_rule_src = dir.join("insert_bad_rule.pk");
+    fs::write(
+        &bad_rule_src,
+        "\
+use std.os
+type Small = u8 in 0..=15
+fn big() -> u8 { if os.args().len > 0 { return u8(200) } else { return u8(1) } }
+fn main() {
+    mut ns := [..]Small{}
+    ns.insert(0, big())
+}
+",
+    )
+    .expect("write insert_bad_rule.pk");
+    let (_, bad_rule_run, bad_rule_san) =
+        build_emit_and_run_san(&bad_rule_src, &dir, "insert_bad_rule");
+    assert_eq!(bad_rule_run.status.code(), Some(70));
+    assert_eq!(bad_rule_san.status.code(), Some(70));
+    assert!(
+        String::from_utf8_lossy(&bad_rule_san.stderr).contains("trap: rule failed:"),
+        "expected elem rule trap on insert, got:\n{}",
+        String::from_utf8_lossy(&bad_rule_san.stderr)
+    );
+
+    let oob_src = dir.join("insert_oob.pk");
+    fs::write(
+        &oob_src,
+        "\
+use std.os
+fn main() {
+    mut xs := list(1, 2)
+    i := os.args().len + 5
+    xs.insert(i, 9)
+}
+",
+    )
+    .expect("write insert_oob.pk");
+    let (_, oob_run, oob_san) = build_emit_and_run_san(&oob_src, &dir, "insert_oob");
+    assert_eq!(oob_run.status.code(), Some(70));
+    assert_eq!(oob_san.status.code(), Some(70));
+
+    let imm_src = dir.join("insert_imm.pk");
+    fs::write(
+        &imm_src,
+        "fn main() {\n    xs := list(1)\n    xs.insert(0, 2)\n}\n",
+    )
+    .expect("write imm");
+    let imm_out = crate::common::proto_cmd()
+        .args(["check", imm_src.to_str().unwrap()])
+        .output()
+        .expect("check imm");
+    assert!(!imm_out.status.success());
+
+    let none_src = dir.join("insert_none.pk");
+    fs::write(
+        &none_src,
+        "use std.mem\nfn main() {\n    mut xs := list(1)\n    with Alloc = mem.none {\n        xs.insert(0, 2)\n    }\n}\n",
+    )
+    .expect("write none");
+    let none_out = crate::common::proto_cmd()
+        .args(["check", none_src.to_str().unwrap()])
+        .output()
+        .expect("check none");
+    assert!(!none_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&none_out.stderr).contains(".insert()"),
+        "expected .insert() alloc_none error, got:\n{}",
+        String::from_utf8_lossy(&none_out.stderr)
+    );
+
+    let oom_pkg = dir.join("oom_pkg");
+    fs::create_dir_all(oom_pkg.join("src")).expect("mkdir oom_pkg");
+    fs::write(
+        oom_pkg.join("package.toml"),
+        "[package]\nname = \"oom_pkg\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        oom_pkg.join("src/main.pk"),
+        "fn main() {\n    mut xs := [..]int{}\n    xs.insert(0, 1)\n}\n",
+    )
+    .expect("write main.pk");
+    let oom_out = crate::common::proto_cmd()
+        .current_dir(&oom_pkg)
+        .args(["check"])
+        .output()
+        .expect("check oom_pkg");
+    assert!(!oom_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&oom_out.stderr).contains(".try_insert(...)?"),
+        "expected .try_insert(...)? fix under oom = error, got:\n{}",
+        String::from_utf8_lossy(&oom_out.stderr)
+    );
 }

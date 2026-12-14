@@ -68,6 +68,7 @@ impl FnBuilder<'_, '_> {
             return_type: MirType::Void,
             returns_type_param: closure.returns_type_param,
             has_declared_return_rule: false,
+            return_elem_rule: None,
             is_std: false,
             is_test: false,
             locals: Vec::new(),
@@ -76,6 +77,9 @@ impl FnBuilder<'_, '_> {
             is_own_closure: closure.is_own,
             closure_captures: Vec::new(),
             is_global_init: false,
+            rule_check_struct: None,
+            rule_check_elem: None,
+            rule_check_coll: None,
             test_assert_regions: Vec::new(),
             entry_assume_regions: Vec::new(),
             span: closure.span,
@@ -155,6 +159,7 @@ impl FnBuilder<'_, '_> {
             self.base_fn_count,
             self.extra_fns,
             self.wrapper_map,
+            self.elem_rule_fns,
             self.next_loan_id,
         );
         cbuilder.check_termination = self.check_termination;
@@ -187,6 +192,13 @@ impl FnBuilder<'_, '_> {
             cbuilder
                 .hir_local_map
                 .insert(cap.inner_local, (mir_cap_id, by_ptr));
+            if let Some(cap_loc) = synthetic_hir.locals.get(cap.inner_local.0) {
+                cbuilder.locals[mir_cap_id.0].elem_rule = cbuilder.resolve_nested_mir_elem_rule(
+                    cap_loc.elem_rule.as_ref(),
+                    &cap.ty,
+                    &synthetic_hir,
+                );
+            }
             if by_ptr && cap.mutable {
                 cbuilder.mut_exit_roots.insert(mir_cap_id);
             }

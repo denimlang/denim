@@ -821,7 +821,9 @@ impl<'a> Checker<'a> {
             );
             return HirPattern::Wildcard;
         }
+        let elem_rule = self.collection_type_elem_rule(&ty);
         let lid = ctx.declare(ident.name.clone(), false, ty, ident.span);
+        ctx.locals[lid.0].elem_rule = elem_rule;
         HirPattern::Binding(lid)
     }
 

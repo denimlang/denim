@@ -32,6 +32,10 @@ impl Parser<'_> {
                 ExprKind::Or {
                     expr: inner,
                     fallback,
+                }
+                | ExprKind::BindElse {
+                    expr: inner,
+                    fallback,
                 } => {
                     if let OrFallback::Default(def) = fallback.as_ref() {
                         stack.push(def);

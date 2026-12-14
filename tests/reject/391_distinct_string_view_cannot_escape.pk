@@ -1,0 +1,12 @@
+// error-line: 7
+// error-contains: borrows `s`
+type Secret = distinct string
+
+fn bad() -> string {
+    s := Secret("hello".clone())
+    return string(s)
+}
+
+fn main() {
+    print(bad())
+}

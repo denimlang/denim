@@ -41,6 +41,7 @@ impl Rvalue {
             | Self::Slice { place, .. }
             | Self::ListPop { place, .. }
             | Self::ListTryPush { place, .. }
+            | Self::ListTryInsert { place, .. }
             | Self::ListTryReserve { place, .. }
             | Self::ListClone { place, .. }
             | Self::ListTryClone { place, .. }
@@ -64,6 +65,7 @@ impl Rvalue {
             | Self::Unary { .. }
             | Self::Widen { .. }
             | Self::Convert { .. }
+            | Self::IntFits { .. }
             | Self::ArrayZero { .. }
             | Self::ArrayLit { .. }
             | Self::ListZero { .. }

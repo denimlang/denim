@@ -1,0 +1,26 @@
+// expect: [hi]
+// expect: hi
+use std.fmt
+use std.mem
+
+type Secret = distinct string
+
+impl Secret {
+    fn format(self, mut w: fmt.Writer) {
+        w.write("[")
+        w.write(string(self))
+        w.write("]")
+    }
+}
+
+fn peek(s: Secret) -> string {
+    return string(s)
+}
+
+fn main() {
+    s := Secret("hi")
+    with Alloc = mem.none {
+        print("{s}")
+        print(peek(s))
+    }
+}

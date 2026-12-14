@@ -1,0 +1,10 @@
+// error-line: 4
+// error-contains: mut
+fn reorder(xs: []int) {
+    xs.swap(0, 1)
+}
+
+fn main() {
+    mut nums := list(1, 2)
+    reorder(nums)
+}

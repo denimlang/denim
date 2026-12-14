@@ -180,7 +180,8 @@ impl<'a> Checker<'a> {
             );
         }
 
-        let inferred_elem_rule = self.infer_expr_elem_rule(&hir_val, ctx);
+        let (inferred_elem_rule, elem_rule_inferred) =
+            self.binding_elem_rule_from_init(&hir_val, &ty, mutable, ctx);
         let local = ctx.declare_with_origin(
             name.name.clone(),
             mutable,
@@ -190,6 +191,7 @@ impl<'a> Checker<'a> {
         );
         self.record_def(name.span, name.span);
         ctx.locals[local.0].elem_rule = inferred_elem_rule;
+        ctx.local_elem_rule_inferred[local.0] = elem_rule_inferred;
         if mutable {
             ctx.set_decl_span(local, Span::new(stmt_span.start, name.span.end));
         }
@@ -239,10 +241,25 @@ impl<'a> Checker<'a> {
         let target_ty = hir_target.ty.clone();
         let target_wants_writable_view = self.type_is_or_opt_view(&target_ty)
             && self.expr_is_writable_view_source(&hir_target, ctx);
+        let mut_view_local = if target_wants_writable_view
+            && let HirExprKind::Local(lid) = hir_target.kind
+            && ctx.locals[lid.0].mutable
+        {
+            Some((
+                ctx.locals[lid.0].name.clone(),
+                ctx.locals[lid.0]
+                    .elem_rule
+                    .clone()
+                    .or_else(|| self.view_or_opt_type_elem_rule(&target_ty)),
+            ))
+        } else {
+            None
+        };
         let hir_val = self.check_assign_rhs(
             op_span,
             &target_ty,
             target_wants_writable_view,
+            mut_view_local.as_ref(),
             op,
             value,
             ctx,
@@ -290,35 +307,65 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_plain_assign_rhs(
+        &mut self,
+        target_ty: &Type,
+        target_wants_writable_view: bool,
+        mut_view_local: Option<&(String, Option<crate::hir::HirRule>)>,
+        value: &Expr,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let v = self.check_expr(value, Some(target_ty), ctx);
+        let raw_v = v.clone();
+        let coerced = self.coerce_or_error(v, target_ty);
+        if target_wants_writable_view && !self.expr_is_writable_view_source(&coerced, ctx) {
+            let fix = if let Some(ref_text) = self.hir_expr_ref_deref_target(&coerced) {
+                format!("use `with mut s := {ref_text}.make_mut() {{ ... }}`")
+            } else {
+                "assign a slice of a `mut` buffer, or use a read-only binding".to_string()
+            };
+            self.errors.push(
+                SemaError::new(
+                    "cannot assign a read-only view to a `mut` view variable",
+                    value.span,
+                )
+                .with_fix(fix),
+            );
+        } else if !coerced.ty.is_error()
+            && let Some((lhs_name, lhs_rule)) = mut_view_local
+            && !self.check_mut_collection_lend(
+                &raw_v,
+                target_ty,
+                lhs_rule.as_ref(),
+                None,
+                Some(lhs_name.as_str()),
+                ctx,
+            )
+        {
+            return hir_error(value.span);
+        }
+        coerced
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn check_assign_rhs(
         &mut self,
         op_span: Span,
         target_ty: &Type,
         target_wants_writable_view: bool,
+        mut_view_local: Option<&(String, Option<crate::hir::HirRule>)>,
         op: AssignOp,
         value: &Expr,
         ctx: &mut FnContext,
     ) -> HirExpr {
         match op {
-            AssignOp::Assign => {
-                let v = self.check_expr(value, Some(target_ty), ctx);
-                let coerced = self.coerce_or_error(v, target_ty);
-                if target_wants_writable_view && !self.expr_is_writable_view_source(&coerced, ctx) {
-                    let fix = if let Some(ref_text) = self.hir_expr_ref_deref_target(&coerced) {
-                        format!("use `with mut s := {ref_text}.make_mut() {{ ... }}`")
-                    } else {
-                        "assign a slice of a `mut` buffer, or use a read-only binding".to_string()
-                    };
-                    self.errors.push(
-                        SemaError::new(
-                            "cannot assign a read-only view to a `mut` view variable",
-                            value.span,
-                        )
-                        .with_fix(fix),
-                    );
-                }
-                coerced
-            }
+            AssignOp::Assign => self.check_plain_assign_rhs(
+                target_ty,
+                target_wants_writable_view,
+                mut_view_local,
+                value,
+                ctx,
+            ),
             AssignOp::ShlAssign | AssignOp::ShrAssign => {
                 let target_int = self.underlying_int_kind(target_ty);
                 if !target_ty.is_error() && target_int.is_none() {
@@ -424,6 +471,10 @@ impl<'a> Checker<'a> {
             w.name.span,
             origin,
         );
+        let (with_erule, with_erule_inferred) =
+            self.binding_elem_rule_from_init(&hir_val, &hir_val.ty, w.mutable, ctx);
+        ctx.locals[local.0].elem_rule = with_erule;
+        ctx.local_elem_rule_inferred[local.0] = with_erule_inferred;
         if w.mutable
             && crate::hir::is_view_type(
                 &hir_val.ty,
@@ -1032,6 +1083,7 @@ impl<'a> Checker<'a> {
                 )),
             );
         }
+        let elem_rule = self.collection_type_elem_rule(&inner_ty);
         let lid = ctx.declare_with_origin(
             bind.name.name.clone(),
             bind.mutable,
@@ -1039,6 +1091,7 @@ impl<'a> Checker<'a> {
             bind.name.span,
             LocalOrigin::LocalDecl,
         );
+        ctx.locals[lid.0].elem_rule = elem_rule;
         self.record_def(bind.name.span, bind.name.span);
         if bind.mutable {
             ctx.set_decl_span(lid, Span::new(stmt_span.start, bind.name.span.end));
@@ -1353,8 +1406,10 @@ impl<'a> Checker<'a> {
                 &self.enum_defs,
                 &self.distinct_defs,
             );
+        let bind_elem_rule = self.collection_type_elem_rule(&elem_ty);
         let local =
             ctx.declare_with_origin(binding.name.clone(), mutable, elem_ty, binding.span, origin);
+        ctx.locals[local.0].elem_rule = bind_elem_rule;
         if is_stored_view {
             ctx.readonly_view_locals.insert(local);
         }

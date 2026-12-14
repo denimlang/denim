@@ -8,7 +8,7 @@ use proto_mir::{
 };
 
 use crate::check::{OperandVal, eval_operand};
-use crate::domain::{AbsState, BoolFacts, CoreState, ExprDef, FnEnv, Interval};
+use crate::domain::{AbsState, BoolFacts, CoreState, ExprDef, FnEnv, Interval, Sym};
 
 pub(super) fn compute_bool_facts(
     core: &CoreState,
@@ -46,6 +46,7 @@ pub(super) fn compute_bool_facts(
             }
             _ => None,
         },
+        Rvalue::IntFits { operand, to, .. } => int_fits_facts(core, operand, *to, env),
         Rvalue::Binary {
             op,
             lhs,
@@ -158,6 +159,47 @@ const fn negate_cmp(op: BinaryOp) -> BinaryOp {
 
 /// Refines a clone of `core` assuming integer comparison `lhs <op> rhs` is true.
 /// Returns `None` if the comparison is provably impossible (`Bottom`).
+fn int_fits_facts(
+    core: &CoreState,
+    operand: &Operand,
+    to: proto_sema::IntKind,
+    env: &FnEnv<'_>,
+) -> Option<BoolFacts> {
+    let value = eval_operand(core, operand, env);
+    if to == proto_sema::IntKind::Int {
+        return Some(BoolFacts {
+            if_true: Some(core.clone()),
+            if_false: Some(core.clone()),
+        });
+    }
+    let target = Interval::range(to.min_value(), to.max_value());
+    if value.iv.intersect(target).is_none() {
+        return Some(BoolFacts {
+            if_true: None,
+            if_false: Some(core.clone()),
+        });
+    }
+    let mut if_true = core.clone();
+    if let Some(sym) = &value.sym
+        && !if_true.tighten_interval(sym, target, env)
+    {
+        return Some(BoolFacts {
+            if_true: None,
+            if_false: Some(core.clone()),
+        });
+    }
+    let always_fits = value.iv.lo.is_some_and(|l| l >= to.min_value())
+        && value.iv.hi.is_some_and(|h| h <= to.max_value());
+    Some(BoolFacts {
+        if_true: Some(if_true),
+        if_false: if always_fits {
+            None
+        } else {
+            Some(core.clone())
+        },
+    })
+}
+
 fn refine_int_cmp(
     core: &CoreState,
     op: BinaryOp,
@@ -285,10 +327,101 @@ fn refine_le(
             core.add_sum_bound(ca, cy, cx, offset);
         }
     }
+    if ok
+        && let Some(sa) = &a.sym
+        && let Some(sb) = &b.sym
+        && let Some(ExprDef::Add(x, y)) = core.expr_defs.get(sa).cloned()
+    {
+        refine_add_le(core, &x, &y, sb, offset, env);
+    }
+    if ok && let (Some(sa), Some(sb)) = (&a.sym, &b.sym) {
+        refine_scaled_le(core, sa, sb, offset, env);
+    }
     if ok {
         ok &= core.derive_from_lin_bounds(env);
     }
     ok
+}
+
+fn refine_scaled_le(core: &mut CoreState, sa: &Sym, sb: &Sym, offset: i128, env: &FnEnv<'_>) {
+    let csa = resolve_non_temp_alias(core, sa, env);
+    let csb = resolve_non_temp_alias(core, sb, env);
+    let lin_snapshot: Vec<(Vec<(Sym, i128)>, i128)> = core
+        .lin_bounds
+        .iter()
+        .map(|(t, &d)| (t.clone(), d))
+        .collect();
+    for (terms, d) in &lin_snapshot {
+        let [(s1, c1), (s2, c2)] = terms.as_slice() else {
+            continue;
+        };
+        // `k*w - sa <= d` and `sa - csb <= offset` => `k*w - csb <= offset + d`.
+        let lower_a = if s1 == sa && *c1 == -1 && *c2 > 1 {
+            Some((s2, *c2))
+        } else if s2 == sa && *c2 == -1 && *c1 > 1 {
+            Some((s1, *c1))
+        } else {
+            None
+        };
+        if let Some((w, k)) = lower_a
+            && w != &csb
+            && let Some(bound) = offset.checked_add(*d)
+        {
+            core.add_lin_bound(vec![(w.clone(), k), (csb.clone(), -1)], bound);
+        }
+        // `sb - k*w <= d` and `csa - sb <= offset` => `csa - k*w <= offset + d`.
+        let upper_b = if s1 == sb && *c1 == 1 && *c2 < -1 {
+            Some((s2, -*c2))
+        } else if s2 == sb && *c2 == 1 && *c1 < -1 {
+            Some((s1, -*c1))
+        } else {
+            None
+        };
+        if let Some((w, k)) = upper_b
+            && w != &csa
+            && let Some(bound) = offset.checked_add(*d)
+        {
+            core.add_lin_bound(vec![(csa.clone(), 1), (w.clone(), -k)], bound);
+        }
+    }
+}
+
+fn refine_add_le(core: &mut CoreState, x: &Sym, y: &Sym, sb: &Sym, offset: i128, env: &FnEnv<'_>) {
+    let cx = resolve_non_temp_alias(core, x, env);
+    let cy = resolve_non_temp_alias(core, y, env);
+    let csb = resolve_non_temp_alias(core, sb, env);
+    core.add_sum_bound(cx.clone(), cy.clone(), csb.clone(), offset);
+    core.add_lin_bound(
+        vec![(cx.clone(), 1), (cy.clone(), 1), (csb.clone(), -1)],
+        offset,
+    );
+    // Substitute `k*w - sym <= d` for either addend (`x` or `y`) to preserve
+    // `other + k*w - csb <= offset + d` across the guard (e.g. `off + 16*n <= b.len`).
+    let lin_snapshot: Vec<(Vec<(Sym, i128)>, i128)> = core
+        .lin_bounds
+        .iter()
+        .map(|(t, &d)| (t.clone(), d))
+        .collect();
+    for (addend, other) in [(x, &cy), (y, &cx)] {
+        for (terms, d) in &lin_snapshot {
+            let [(s1, c1), (s2, c2)] = terms.as_slice() else {
+                continue;
+            };
+            let (w, k) = if s1 == addend && *c1 == -1 && *c2 > 0 {
+                (s2, *c2)
+            } else if s2 == addend && *c2 == -1 && *c1 > 0 {
+                (s1, *c1)
+            } else {
+                continue;
+            };
+            if let Some(bound) = offset.checked_add(*d) {
+                core.add_lin_bound(
+                    vec![(other.clone(), 1), (w.clone(), k), (csb.clone(), -1)],
+                    bound,
+                );
+            }
+        }
+    }
 }
 
 pub(super) fn resolve_non_temp_alias(

@@ -23,14 +23,27 @@ pub struct LowerOptions {
     pub is_test_build: bool,
 }
 
+/// Inserts `MirStmt::Drop` for `LiveEnd`, overwrites, and discarded call returns.
+/// Keeps `LoanStart` / `LoanEnd` markers intact so `proto-check` can verify drops.
+pub fn insert_drops(mir: &mut MirModule) {
+    let mut functions = std::mem::take(&mut mir.functions);
+    let fn_ret_types: Vec<MirType> = functions.iter().map(|f| f.return_type.clone()).collect();
+
+    for f in &mut functions {
+        if f.is_generic_template {
+            continue;
+        }
+        drops::insert_drops(mir, &fn_ret_types, f);
+    }
+
+    mir.functions = functions;
+}
+
 /// Lowers a `MirModule` in place before C code generation:
 /// 1. Erases `test assert(...)` checks in non-test builds.
 /// 2. Erases `is_ghost` locals whose assertions have all been proved or erased.
-/// 3. Converts `MirStmt::LiveEnd` into `MirStmt::Drop` for owning types.
-/// 4. Inserts `MirStmt::Drop` before overwrites of owning places (evaluating self-referential
-///    or aliasing right-hand sides into a fresh temporary first to prevent UAF).
-/// 5. Drops discarded owning return values from calls with `dest: None`.
-/// 6. Strips borrow-checker-only `LoanStart` / `LoanEnd` markers.
+/// 3. Deletes certified checks (unless safety-net mode).
+/// 4. Strips borrow-checker-only `LoanStart` / `LoanEnd` markers.
 pub fn lower_module(mir: &mut MirModule, opts: LowerOptions) {
     lower_module_inner(mir, opts, false);
 }
@@ -42,26 +55,15 @@ pub fn lower_module_safety_net(mir: &mut MirModule, opts: LowerOptions) {
 }
 
 fn lower_module_inner(mir: &mut MirModule, opts: LowerOptions, safety_net: bool) {
-    let mut functions = std::mem::take(&mut mir.functions);
-    let fn_ret_types: Vec<MirType> = functions.iter().map(|f| f.return_type.clone()).collect();
-
-    for f in &mut functions {
+    for f in &mut mir.functions {
         if f.is_generic_template {
             continue;
         }
-        lower_fn(mir, &fn_ret_types, f, opts, safety_net);
+        lower_fn(f, opts, safety_net);
     }
-
-    mir.functions = functions;
 }
 
-fn lower_fn(
-    mir: &MirModule,
-    fn_ret_types: &[MirType],
-    f: &mut MirFn,
-    opts: LowerOptions,
-    safety_net: bool,
-) {
+fn lower_fn(f: &mut MirFn, opts: LowerOptions, safety_net: bool) {
     // 0. Strip prover-only `EntryAssume` checks in normal builds; in safety-net mode,
     //    turn certified checks and `EntryAssume`s into runtime checks so every assumption
     //    is executed on every run.
@@ -84,8 +86,8 @@ fn lower_fn(
         delete_checks::delete_certified_checks(f);
     }
 
-    // 3. Lower `LiveEnd` to `Drop`, insert overwrite/discard drops, and strip loan markers.
-    drops::lower_drops_and_loans(mir, fn_ret_types, f);
+    // 3. Strip borrow-checker-only `LoanStart` / `LoanEnd` markers.
+    drops::strip_loans(f);
 }
 
 fn keep_checks_and_assumes_as_runtime(f: &mut MirFn) {

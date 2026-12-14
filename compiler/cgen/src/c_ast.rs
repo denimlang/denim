@@ -116,6 +116,7 @@ pub enum RuntimeHelper {
     CheckShiftRange(IntKind),
     CheckShlOverflow(IntKind),
     CheckConvert { from: IntKind, to: IntKind },
+    ConvertFits { from: IntKind, to: IntKind },
     CheckBounds,
     CheckSlice,
     CheckAssert,
@@ -258,6 +259,7 @@ pub enum CStmt {
     Trap {
         file: String,
         line: u32,
+        use_call_loc: bool,
         check_id: u32,
         message: String,
     },
@@ -265,6 +267,7 @@ pub enum CStmt {
     TrapFmt {
         file: String,
         line: u32,
+        use_call_loc: bool,
         check_id: u32,
         fmt_parts: Vec<CFmtPart>,
         args: Vec<CExpr>,

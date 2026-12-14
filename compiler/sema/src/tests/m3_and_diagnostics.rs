@@ -900,7 +900,10 @@ impl DeadS {
 }
 enum DeadE { A, B }
 type DeadT = distinct int
-fn dead_fn() -> int { return dead_fn() }
+fn dead_fn(n: int) -> int {
+    if n <= 0 { return 0 }
+    return dead_fn(n - 1)
+}
 fn test_helper() -> int { return 7 }
 
 fn main() {

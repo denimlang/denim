@@ -175,7 +175,7 @@ fn main() {
     );
     let elem_err = String::from_utf8_lossy(&elem_run.stderr);
     assert!(
-        elem_err.contains("rule failed: elem in 0..=15 (elem = 20)"),
+        elem_err.contains("rule failed: CodeLen in 0..=15 (elem = 20)"),
         "unexpected elem rule trap:\n{elem_err}"
     );
 }
@@ -601,5 +601,621 @@ fn main() {
 }
 ",
         "trap: rule failed: n in 0..=3",
+    );
+}
+
+#[test]
+fn private_fn_infers_requirements_proves_chain_and_recursion() {
+    let dir = temp_dir("priv_infer_reqs");
+
+    // 1. Direct call `at(b, off)` in bounds proves under `unproved = "error"` with no `assert`.
+    let pkg_direct = dir.join("direct");
+    fs::create_dir_all(pkg_direct.join("src")).expect("mkdir direct/src");
+    fs::write(
+        pkg_direct.join("package.toml"),
+        "[package]\nname = \"direct\"\nversion = \"0.1.0\"\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    let direct_src = pkg_direct.join("src/main.pk");
+    fs::write(
+        &direct_src,
+        "\
+fn at(b: []u8, off: int) -> u8 {
+    return b[off]
+}
+fn main() {
+    data := [u8(10), u8(20), u8(30)]
+    v := at(data, 1)
+    print(\"{v}\")
+}
+",
+    )
+    .expect("write direct/main.pk");
+    let out = proto_cmd()
+        .args(["check", pkg_direct.to_str().unwrap()])
+        .output()
+        .expect("proto check direct");
+    assert!(
+        out.status.success(),
+        "direct inferred req should prove:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. Two-deep chain (`outer -> mid -> at`) proves under `unproved = "error"`.
+    let pkg_chain = dir.join("chain");
+    fs::create_dir_all(pkg_chain.join("src")).expect("mkdir chain/src");
+    fs::write(
+        pkg_chain.join("package.toml"),
+        "[package]\nname = \"chain\"\nversion = \"0.1.0\"\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    let chain_src = pkg_chain.join("src/main.pk");
+    fs::write(
+        &chain_src,
+        "\
+fn at(b: []u8, off: int) -> u8 {
+    return b[off]
+}
+fn mid(b: []u8, i: int) -> u8 {
+    return at(b, i)
+}
+fn outer(b: []u8, k: int) -> u8 {
+    return mid(b, k)
+}
+fn main() {
+    data := [u8(1), u8(2), u8(3), u8(4)]
+    v := outer(data, 2)
+    print(\"{v}\")
+}
+",
+    )
+    .expect("write chain/main.pk");
+    let out = proto_cmd()
+        .args(["check", pkg_chain.to_str().unwrap()])
+        .output()
+        .expect("proto check chain");
+    assert!(
+        out.status.success(),
+        "two-deep chain should prove:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn private_fn_recursion_and_pub_branch_fix() {
+    let dir = temp_dir("priv_infer_rec_pub");
+
+    // 3. Unguarded recursive `walk(b, i + 1)` compiles and keeps its check at the call.
+    let rec_src = dir.join("rec.pk");
+    fs::write(
+        &rec_src,
+        "\
+fn walk(b: []u8, i: int) -> u8 {
+    v := b[i]
+    if v == 0 { return v }
+    return walk(b, i + 1)
+}
+fn main() {
+    data := [u8(1), u8(0), u8(2)]
+    v := walk(data, 0)
+    print(\"{v}\")
+}
+",
+    )
+    .expect("write rec.pk");
+    let out = proto_cmd()
+        .args(["report", rec_src.to_str().unwrap()])
+        .output()
+        .expect("proto check rec");
+    assert!(
+        out.status.success(),
+        "unguarded recursive walk should compile:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        report.contains(":4:") && report.contains("needed by `walk`"),
+        "expected unproved check at recursive call line 4 naming walk, got:\n{report}"
+    );
+
+    // 4. `pub fn get(b, off, flag)` gets the in-branch fix, not a top assert.
+    let pub_src = dir.join("pub_branch.pk");
+    fs::write(
+        &pub_src,
+        "\
+pub fn get(b: []u8, off: int, flag: bool) -> u8 {
+    if flag { return b[off] }
+    return 0
+}
+fn main() {
+    data := [u8(7), u8(8)]
+    print(\"{get(data, 99, false)}\")
+}
+",
+    )
+    .expect("write pub_branch.pk");
+    let out = proto_cmd()
+        .args(["check", pub_src.to_str().unwrap()])
+        .output()
+        .expect("proto check pub_branch");
+    assert!(
+        !out.status.success(),
+        "pub fn get with unchecked param should still report missing check"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("check before use:"),
+        "expected in-branch check hint, got:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("at the top of `get`"),
+        "must not suggest adding a top assert for conditional check, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn private_fn_inferred_req_traps_at_caller_and_closure_under_asan() {
+    let dir = temp_dir("priv_infer_asan");
+
+    // 1. Out-of-bounds call traps at the caller's line (line 7), naming `at`.
+    let oob_src = dir.join("oob_caller_line.pk");
+    fs::write(
+        &oob_src,
+        "\
+use std.os
+fn at(b: []u8, off: int) -> u8 {
+    return b[off]
+}
+fn main() {
+    data := [u8(10), u8(20)]
+    v := at(data, os.args().len * 5)
+    print(\"{v}\")
+}
+",
+    )
+    .expect("write oob_caller_line.pk");
+    let (oob_bin, _) = compile_with_sanitizers(&oob_src, &dir, "oob_caller_line");
+    let oob_out = Command::new(&oob_bin)
+        .output()
+        .expect("run oob_caller_line");
+    assert_eq!(oob_out.status.code(), Some(70));
+    let oob_err = String::from_utf8_lossy(&oob_out.stderr);
+    assert!(
+        oob_err.contains("oob_caller_line.pk:7")
+            && oob_err.contains("needed by at")
+            && oob_err.contains("inferred from `b[off]` on line 3")
+            && !oob_err.contains("AddressSanitizer"),
+        "expected trap at caller line 7 naming at and origin check without ASan error, got:\n{oob_err}"
+    );
+
+    // 2. Function reached through a closure / function value checks inferred reqs at entry.
+    assert_san_traps(
+        &dir,
+        "closure_fn_val_entry",
+        "\
+use std.os
+fn at(b: []u8, off: int) -> u8 {
+    return b[off]
+}
+fn apply(f: fn([]u8, int) -> u8, b: []u8, off: int) -> u8 {
+    return f(b, off)
+}
+fn main() {
+    data := [u8(10), u8(20)]
+    v := apply(at, data, os.args().len * 5)
+    print(\"{v}\")
+}
+",
+        "needed by at",
+    );
+
+    assert_san_traps(
+        &dir,
+        "closure_lambda_entry",
+        "\
+use std.os
+fn at(b: []u8, off: int) -> u8 {
+    return b[off]
+}
+fn apply(f: fn([]u8, int) -> u8, b: []u8, off: int) -> u8 {
+    return f(b, off)
+}
+fn main() {
+    data := [u8(10), u8(20)]
+    cb := (xs: []u8, idx: int) => at(xs, idx)
+    v := apply(cb, data, os.args().len * 5)
+    print(\"{v}\")
+}
+",
+        "needed by at",
+    );
+}
+
+#[test]
+fn private_fn_inferred_req_order_and_message() {
+    let dir = temp_dir("priv_infer_order_msg");
+
+    // 1. Order: `10 / a` appears before `b[off]`, so calling with runtime `a = 0` and bad `off`
+    //    must trap on `a != 0` inferred from `10 / a`, not on the index check.
+    let order_src = dir.join("order.pk");
+    fs::write(
+        &order_src,
+        "\
+use std.os
+fn f(b: []u8, a: int, off: int) -> int {
+    x := 10 / a
+    return x + int(b[off])
+}
+fn main() {
+    data := [u8(10), u8(20)]
+    a := os.args().len - 1
+    off := os.args().len * 5
+    v := f(data, a, off)
+    print(\"{v}\")
+}
+",
+    )
+    .expect("write order.pk");
+    let (order_bin, _) = compile_with_sanitizers(&order_src, &dir, "order");
+    let order_out = Command::new(&order_bin).output().expect("run order");
+    assert_eq!(order_out.status.code(), Some(70));
+    let order_err = String::from_utf8_lossy(&order_out.stderr);
+    assert!(
+        order_err.contains("order.pk:10")
+            && order_err.contains("a != 0")
+            && order_err.contains("inferred from `10 / a` on line 3")
+            && !order_err.contains("b[off]")
+            && !order_err.contains("data.len")
+            && !order_err.contains("AddressSanitizer"),
+        "expected division requirement trap before index check, got:\n{order_err}"
+    );
+
+    // 2. Compile error points at the originating check (`inferred from \`b[off]\` on line 2`),
+    //    never saying `requirement declared`.
+    let static_src = dir.join("static_oob.pk");
+    fs::write(
+        &static_src,
+        "\
+fn at(b: []u8, off: int) -> u8 {
+    return b[off]
+}
+fn main() {
+    data := [u8(10), u8(20)]
+    v := at(data, 10)
+    print(\"{v}\")
+}
+",
+    )
+    .expect("write static_oob.pk");
+    let chk = proto_cmd()
+        .args(["check", static_src.to_str().unwrap()])
+        .output()
+        .expect("proto check static_oob");
+    assert!(
+        !chk.status.success(),
+        "constant out-of-bounds call should be rejected"
+    );
+    let chk_err = String::from_utf8_lossy(&chk.stderr);
+    assert!(
+        chk_err.contains("inferred from `b[off]` on line 2")
+            && !chk_err.contains("requirement declared"),
+        "expected inferred-from message without 'requirement declared', got:\n{chk_err}"
+    );
+}
+
+#[test]
+fn private_fn_inferred_req_stops_after_non_terminating_call() {
+    let dir = temp_dir("priv_infer_nonterm");
+
+    // 1. Recursive `down` before `b[off]` stops `g` from inferring any requirement:
+    //    constant bad `off` with `n = -1` must not be rejected at compile time.
+    let down_neg_src = dir.join("down_neg.pk");
+    fs::write(
+        &down_neg_src,
+        "\
+fn down(n: int) -> int {
+    if n == 0 { return 0 }
+    return down(n - 1)
+}
+fn g(b: []u8, n: int, off: int) -> u8 {
+    _ := down(n)
+    return b[off]
+}
+fn main() {
+    data := [u8(10), u8(20)]
+    v := g(data, -1, 99)
+    print(\"{v}\")
+}
+",
+    )
+    .expect("write down_neg.pk");
+    let chk = proto_cmd()
+        .args(["check", down_neg_src.to_str().unwrap()])
+        .output()
+        .expect("proto check down_neg");
+    assert!(
+        chk.status.success(),
+        "constant bad off after recursive call must not be rejected at compile time:\n{}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+    let rep = proto_cmd()
+        .args(["report", down_neg_src.to_str().unwrap()])
+        .output()
+        .expect("proto report down_neg");
+    let rep_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&rep.stdout),
+        String::from_utf8_lossy(&rep.stderr)
+    );
+    assert!(
+        rep_text.contains("b[off]") && !rep_text.contains("needed by `g`"),
+        "g must infer no requirement, got report:\n{rep_text}"
+    );
+
+    // 2. Calling `g(data, 0, 99)` compiles and traps inside `g` at `b[off]`, not at caller line.
+    let down_zero_src = dir.join("down_zero.pk");
+    fs::write(
+        &down_zero_src,
+        "\
+fn down(n: int) -> int {
+    if n == 0 { return 0 }
+    return down(n - 1)
+}
+fn g(b: []u8, n: int, off: int) -> u8 {
+    _ := down(n)
+    return b[off]
+}
+fn main() {
+    data := [u8(10), u8(20)]
+    v := g(data, 0, 99)
+    print(\"{v}\")
+}
+",
+    )
+    .expect("write down_zero.pk");
+    let (dz_bin, _) = compile_with_sanitizers(&down_zero_src, &dir, "down_zero");
+    let dz_out = Command::new(&dz_bin).output().expect("run down_zero");
+    assert_eq!(dz_out.status.code(), Some(70));
+    let dz_err = String::from_utf8_lossy(&dz_out.stderr);
+    assert!(
+        dz_err.contains("down_zero.pk:7")
+            && dz_err.contains("is out of bounds for length")
+            && !dz_err.contains("requirement failed")
+            && !dz_err.contains("AddressSanitizer"),
+        "expected trap inside g on line 7 without inferred requirement, got:\n{dz_err}"
+    );
+}
+
+#[test]
+fn private_fn_inferred_req_stops_after_transitive_loop_call() {
+    let dir = temp_dir("priv_infer_loop_call");
+    let loop_call_src = dir.join("loop_call.pk");
+    fs::write(
+        &loop_call_src,
+        "\
+fn spin(n: int) -> int {
+    mut i := 0
+    for i < n { i += 1 }
+    return i
+}
+fn wrap_spin(n: int) -> int {
+    return spin(n)
+}
+fn h(b: []u8, n: int, off: int) -> u8 {
+    _ := wrap_spin(n)
+    return b[off]
+}
+fn main() {
+    data := [u8(10), u8(20)]
+    v := h(data, 0, 99)
+    print(\"{v}\")
+}
+",
+    )
+    .expect("write loop_call.pk");
+    let (lc_bin, _) = compile_with_sanitizers(&loop_call_src, &dir, "loop_call");
+    let lc_out = Command::new(&lc_bin).output().expect("run loop_call");
+    assert_eq!(lc_out.status.code(), Some(70));
+    let lc_err = String::from_utf8_lossy(&lc_out.stderr);
+    assert!(
+        lc_err.contains("loop_call.pk:11")
+            && lc_err.contains("is out of bounds for length")
+            && !lc_err.contains("requirement failed")
+            && !lc_err.contains("AddressSanitizer"),
+        "expected trap inside h on line 11 after transitive loop call, got:\n{lc_err}"
+    );
+}
+
+#[test]
+fn private_fn_inferred_req_blocked_by_staying_check_and_callee() {
+    let dir = temp_dir("priv_infer_staying_check");
+
+    let cases = [
+        (
+            "probe1",
+            "\
+use std.os
+fn f(b: []u8, i: int, off: int) -> int {
+    mut k := i
+    k = k + 1
+    x := 10 / k
+    return x + int(b[off])
+}
+fn main() {
+    data := [u8(10), u8(20)]
+    v := f(data, 0 - os.args().len, os.args().len * 5)
+    print(\"{v}\")
+}
+",
+            "division by zero",
+            "requirement failed",
+        ),
+        (
+            "probe2",
+            "\
+use std.os
+fn h(n: int) -> int {
+    mut k := n
+    k = k + 1
+    return 10 / k
+}
+fn g(b: []u8, n: int, off: int) -> int {
+    x := h(n)
+    return x + int(b[off])
+}
+fn main() {
+    data := [u8(10), u8(20)]
+    v := g(data, 0 - os.args().len, os.args().len * 5)
+    print(\"{v}\")
+}
+",
+            "division by zero",
+            "requirement failed",
+        ),
+        (
+            "staying_call_req",
+            "\
+use std.os
+fn h(a: int) -> int {
+    return 10 / a
+}
+fn g(b: []u8, n: int, off: int) -> int {
+    k := n & 1
+    x := h(k)
+    return x + int(b[off])
+}
+fn main() {
+    data := [u8(10), u8(20)]
+    v := g(data, os.args().len - 1, os.args().len * 5)
+    print(\"{v}\")
+}
+",
+            "needed by h",
+            "needed by g",
+        ),
+    ];
+
+    for (name, code, want, forbid) in cases {
+        let src = dir.join(format!("{name}.pk"));
+        fs::write(&src, code).expect("write probe src");
+        let (bin, _) = compile_with_sanitizers(&src, &dir, name);
+        let out = Command::new(&bin).output().expect("run probe");
+        assert_eq!(out.status.code(), Some(70), "{name} must trap");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains(want)
+                && !err.contains(forbid)
+                && !err.contains("out of bounds")
+                && !err.contains("AddressSanitizer"),
+            "{name}: expected `{want}` without `{forbid}` or OOB/ASan, got:\n{err}"
+        );
+    }
+}
+
+#[test]
+fn private_fn_inferred_req_ordering_cached_proof_store() {
+    let dir = temp_dir("priv_infer_order_cached");
+    let store_dir = dir.join("proof_store");
+    let src_path = dir.join("probe2_cached.pk");
+    fs::write(
+        &src_path,
+        "\
+use std.os
+fn h(n: int) -> int {
+    mut k := n
+    k = k + 1
+    return 10 / k
+}
+fn g(b: []u8, n: int, off: int) -> int {
+    x := h(n)
+    return x + int(b[off])
+}
+fn main() {
+    data := [u8(10), u8(20)]
+    v := g(data, 0 - os.args().len, os.args().len * 5)
+    print(\"{v}\")
+}
+",
+    )
+    .expect("write probe2_cached.pk");
+
+    let proto = env!("CARGO_BIN_EXE_proto");
+    for tag in ["cold", "warm"] {
+        let c_path = dir.join(format!("{tag}.c"));
+        let build = Command::new(proto)
+            .env("PROTO_PROOF_STORE_DIR", &store_dir)
+            .args([
+                "build",
+                "--emit-c",
+                c_path.to_str().unwrap(),
+                src_path.to_str().unwrap(),
+                "-o",
+                dir.join(format!("{tag}.plain")).to_str().unwrap(),
+            ])
+            .output()
+            .expect("proto build with proof store");
+        assert!(
+            build.status.success(),
+            "{tag} build failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        if tag == "cold" {
+            let cert_count = fs::read_dir(&store_dir)
+                .expect("read proof store")
+                .flatten()
+                .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("cert"))
+                .count();
+            assert!(
+                cert_count >= 2,
+                "expected cached certs after cold build, got {cert_count}"
+            );
+        }
+        let san_bin = dir.join(format!("{tag}.san"));
+        let cc = Command::new("clang")
+            .args(CLANG_SAN_FLAGS)
+            .args([
+                "-O1",
+                c_path.to_str().unwrap(),
+                "-o",
+                san_bin.to_str().unwrap(),
+            ])
+            .output()
+            .expect("clang san compile");
+        assert!(
+            cc.status.success(),
+            "{tag} clang failed:\n{}",
+            String::from_utf8_lossy(&cc.stderr)
+        );
+        let run = Command::new(&san_bin).output().expect("run san binary");
+        assert_eq!(run.status.code(), Some(70), "{tag} run must trap");
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            err.contains("division by zero")
+                && !err.contains("requirement failed")
+                && !err.contains("out of bounds")
+                && !err.contains("AddressSanitizer"),
+            "{tag} run must trap with division by zero, got:\n{err}"
+        );
+    }
+
+    // Also exercise the cached `need_evidence = true` path via `proto report`.
+    let rep = Command::new(proto)
+        .env("PROTO_PROOF_STORE_DIR", &store_dir)
+        .args(["report", src_path.to_str().unwrap()])
+        .output()
+        .expect("warm proto report");
+    assert!(rep.status.success());
+    let rep_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&rep.stdout),
+        String::from_utf8_lossy(&rep.stderr)
+    );
+    assert!(
+        rep_text.contains("b[off]") && !rep_text.contains("needed by `g`"),
+        "warm cached report must keep b[off] inside g, got:\n{rep_text}"
     );
 }

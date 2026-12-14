@@ -4,6 +4,7 @@ mod access;
 mod alloc_none;
 mod authority;
 mod binary;
+mod bind_else;
 mod builtin_methods;
 mod calls;
 mod closure;
@@ -82,6 +83,7 @@ pub fn check(source: &str) -> CheckResult {
                 structs: Vec::new(),
                 enums: Vec::new(),
                 distincts: Vec::new(),
+                type_alias_rules: HashMap::new(),
                 consts: Vec::new(),
                 globals: Vec::new(),
                 functions: Vec::new(),

@@ -2,6 +2,7 @@
 
 use proto_sema::hir::{
     ConstValue, HirConst, HirExpr, HirExprKind, HirField, HirFn, HirMethod, HirRule, HirRuleKind,
+    HirSwitch,
 };
 use proto_sema::{BinaryOp, EnumId, IntKind, Span, StructId, Type, UnaryOp};
 
@@ -46,11 +47,7 @@ impl FnBuilder<'_, '_> {
                 self.operand_for_move(p)
             }
             _ => {
-                let ty = self.lower_ty(&expr.ty);
-                let src_name = self.source_expr_for_span(expr.span);
-                let temp = self.alloc_temp_named(ty.clone(), src_name);
-                let dest = Place::local(temp, ty);
-                self.lower_expr_into(expr, dest.clone(), hir_fn);
+                let dest = self.lower_expr_into_temp(expr, hir_fn);
                 self.operand_for_move(dest)
             }
         }
@@ -87,14 +84,45 @@ impl FnBuilder<'_, '_> {
                 Operand::Copy(p)
             }
             _ => {
-                let ty = self.lower_ty(&expr.ty);
-                let src_name = self.source_expr_for_span(expr.span);
-                let temp = self.alloc_temp_named(ty.clone(), src_name);
-                let dest = Place::local(temp, ty);
-                self.lower_expr_into(expr, dest.clone(), hir_fn);
+                let dest = self.lower_expr_into_temp(expr, hir_fn);
                 Operand::Copy(dest)
             }
         }
+    }
+
+    fn lower_expr_into_temp(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Place {
+        let ty = self.lower_ty(&expr.ty);
+        let src_name = self.source_expr_for_span(expr.span);
+        let temp = self.alloc_temp_named(ty.clone(), src_name);
+        let dest = Place::local(temp, ty);
+        let is_fresh_collection = matches!(
+            &expr.kind,
+            HirExprKind::ListZero { .. }
+                | HirExprKind::ArrayZero { .. }
+                | HirExprKind::ListLit {
+                    fallible: false,
+                    ..
+                }
+                | HirExprKind::ArrayLit(_)
+        );
+        if is_fresh_collection {
+            let explicit_rule = match &expr.kind {
+                HirExprKind::ListZero { elem_rule, .. }
+                | HirExprKind::ArrayZero { elem_rule, .. } => elem_rule.as_deref(),
+                _ => None,
+            };
+            let dst_hir_rule = self.resolve_collection_hir_rule(explicit_rule, &expr.ty);
+            self.lower_into_collection_dest(
+                expr,
+                dest.clone(),
+                dst_hir_rule.as_ref(),
+                expr.span,
+                hir_fn,
+            );
+        } else {
+            self.lower_expr_into(expr, dest.clone(), hir_fn);
+        }
+        dest
     }
 
     pub(super) fn lower_expr_into(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
@@ -181,14 +209,7 @@ impl FnBuilder<'_, '_> {
             | HirExprKind::ResultOk(_)
             | HirExprKind::ResultErr(_) => self.lower_aggregate_expr(expr, dest, hir_fn),
             HirExprKind::If(ie) => self.lower_if_expr(ie, dest, hir_fn),
-            HirExprKind::Switch(sw) => {
-                let opt_dest = if dest.ty == MirType::Void {
-                    None
-                } else {
-                    Some(dest)
-                };
-                self.lower_switch(sw, opt_dest, hir_fn);
-            }
+            HirExprKind::Switch(sw) => self.lower_switch_expr(sw, dest, hir_fn),
             HirExprKind::Try { expr: inner, kind } => {
                 self.lower_try_expr(inner, kind, dest, hir_fn)
             }
@@ -196,6 +217,10 @@ impl FnBuilder<'_, '_> {
                 expr: inner,
                 fallback,
             } => self.lower_or_expr(inner, fallback, dest, hir_fn),
+            HirExprKind::BindElse {
+                expr: inner,
+                fallback,
+            } => self.lower_bind_else_expr(inner, fallback, dest, hir_fn),
             HirExprKind::Print { .. }
             | HirExprKind::StreamWriteFmt { .. }
             | HirExprKind::BuilderWriteFmt { .. }
@@ -204,6 +229,15 @@ impl FnBuilder<'_, '_> {
             HirExprKind::Panic { parts } => self.lower_panic_expr(parts, expr.span, hir_fn),
             HirExprKind::Error => {}
         }
+    }
+
+    fn lower_switch_expr(&mut self, sw: &HirSwitch, dest: Place, hir_fn: &HirFn) {
+        let opt_dest = if dest.ty == MirType::Void {
+            None
+        } else {
+            Some(dest)
+        };
+        self.lower_switch(sw, opt_dest, hir_fn);
     }
 
     fn lower_call_like_expr(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
@@ -914,7 +948,23 @@ impl FnBuilder<'_, '_> {
                 to,
             } => self.lower_float_conv_expr(inner, from, to, expr.span, dest, hir_fn),
             HirExprKind::DistinctCast(inner) => {
-                self.lower_expr_into(inner, dest, hir_fn);
+                if let Some((dname, rule)) = self.distinct_rule_for_ty(&expr.ty) {
+                    let operand = self.lower_expr_operand(inner, hir_fn);
+                    if !self.terminated {
+                        let to_ty = self.lower_ty(&expr.ty);
+                        self.assign_and_check_subset_rule(
+                            dest,
+                            Rvalue::Use(operand),
+                            &to_ty,
+                            &dname,
+                            &rule,
+                            expr.span,
+                            hir_fn,
+                        );
+                    }
+                } else {
+                    self.lower_expr_into(inner, dest, hir_fn);
+                }
             }
             HirExprKind::ArrayToView(inner) => {
                 let place = self.lower_as_addressable_place(inner, hir_fn);
@@ -1147,20 +1197,28 @@ impl FnBuilder<'_, '_> {
     }
 
     fn lower_array_lit(&mut self, elems: &[HirExpr], dest: Place, hir_fn: &HirFn) {
+        let lit_elem_rule = self.active_lit_elem_rule.take();
         let elem_ty = match &dest.ty {
             MirType::Array { elem, .. } => (**elem).clone(),
             _ => MirType::Int(IntKind::Int),
         };
         let mut lowered = Vec::with_capacity(elems.len());
         for (i, e) in elems.iter().enumerate() {
-            let op = self.lower_expr_move(e, hir_fn);
+            let raw = self.lower_expr_move(e, hir_fn);
             if self.terminated {
                 return;
             }
-            let op = if elems[i + 1..].iter().any(expr_may_mutate) {
-                self.snapshot_operand_if_mutable_place(op)
+            let op = if let Some(ref erule) = lit_elem_rule {
+                let snap = self.snapshot_operand_if_mutable_place(raw);
+                self.emit_elem_rule_check_single(&snap, &elem_ty, erule, e.span, hir_fn);
+                if self.terminated {
+                    return;
+                }
+                snap
+            } else if elems[i + 1..].iter().any(expr_may_mutate) {
+                self.snapshot_operand_if_mutable_place(raw)
             } else {
-                op
+                raw
             };
             lowered.push(op);
         }
@@ -1174,6 +1232,7 @@ impl FnBuilder<'_, '_> {
     }
 
     fn lower_list_lit(&mut self, elems: &[HirExpr], fallible: bool, dest: Place, hir_fn: &HirFn) {
+        let lit_elem_rule = self.active_lit_elem_rule.take();
         let (elem_ty, err_enum) = match &dest.ty {
             MirType::List { elem } => ((**elem).clone(), None),
             MirType::Result { ok, err } => {
@@ -1191,14 +1250,21 @@ impl FnBuilder<'_, '_> {
         };
         let mut lowered = Vec::with_capacity(elems.len());
         for (i, e) in elems.iter().enumerate() {
-            let op = self.lower_expr_move(e, hir_fn);
+            let raw = self.lower_expr_move(e, hir_fn);
             if self.terminated {
                 return;
             }
-            let op = if elems[i + 1..].iter().any(expr_may_mutate) {
-                self.snapshot_operand_if_mutable_place(op)
+            let op = if let Some(ref erule) = lit_elem_rule {
+                let snap = self.snapshot_operand_if_mutable_place(raw);
+                self.emit_elem_rule_check_single(&snap, &elem_ty, erule, e.span, hir_fn);
+                if self.terminated {
+                    return;
+                }
+                snap
+            } else if elems[i + 1..].iter().any(expr_may_mutate) {
+                self.snapshot_operand_if_mutable_place(raw)
             } else {
-                op
+                raw
             };
             lowered.push(op);
         }
@@ -1225,16 +1291,56 @@ impl FnBuilder<'_, '_> {
         span: Span,
         hir_fn: &HirFn,
     ) {
+        self.lower_struct_lit_value(struct_id, fields, dest.clone(), hir_fn);
+        if !self.terminated {
+            self.emit_struct_checks_for_place(struct_id, &dest, None, Some(fields), span, hir_fn);
+        }
+    }
+
+    pub(super) fn lower_struct_lit_value(
+        &mut self,
+        struct_id: StructId,
+        fields: &[(usize, HirExpr)],
+        dest: Place,
+        hir_fn: &HirFn,
+    ) {
         let mut lowered = Vec::with_capacity(fields.len());
         for (i, (idx, e)) in fields.iter().enumerate() {
-            let op = self.lower_expr_move(e, hir_fn);
-            if self.terminated {
-                return;
-            }
-            let op = if fields[i + 1..].iter().any(|(_, fe)| expr_may_mutate(fe)) {
-                self.snapshot_operand_if_mutable_place(op)
+            let field_mir_rule = self.structs[struct_id.0]
+                .fields
+                .get(*idx)
+                .and_then(|f| f.elem_rule.clone());
+            let field_hir_rule = self
+                .hir_mod
+                .structs
+                .get(struct_id.0)
+                .and_then(|s| s.fields.get(*idx))
+                .and_then(|f| self.resolve_collection_hir_rule(f.elem_rule.as_ref(), &f.ty));
+            let op = if let (Some(_), Some(f_hir_rule)) = (field_mir_rule, field_hir_rule) {
+                let f_ty = self.structs[struct_id.0].fields[*idx].ty.clone();
+                let f_tmp = self.alloc_temp(f_ty.clone());
+                let f_place = Place::local(f_tmp, f_ty);
+                self.lower_into_collection_dest(
+                    e,
+                    f_place.clone(),
+                    Some(&f_hir_rule),
+                    e.span,
+                    hir_fn,
+                );
+                if self.terminated {
+                    return;
+                }
+                self.operand_for_move(f_place)
             } else {
-                op
+                let op = self.lower_expr_move(e, hir_fn);
+                if self.terminated {
+                    return;
+                }
+                if fields[i + 1..].iter().any(|(_, fe)| expr_may_mutate(fe)) {
+                    self.snapshot_operand_if_mutable_place(op)
+                } else {
+                    op
+                }
             };
             lowered.push((*idx, op));
         }
@@ -1260,15 +1366,12 @@ impl FnBuilder<'_, '_> {
             lowered.push((fidx, Operand::Move(tmp_place)));
         }
         self.emit_assign(
-            dest.clone(),
+            dest,
             Rvalue::StructLit {
                 struct_id,
                 fields: lowered,
             },
         );
-        if !self.terminated {
-            self.emit_struct_checks_for_place(struct_id, &dest, None, Some(fields), span, hir_fn);
-        }
     }
 
     fn lower_enum_variant(
@@ -1345,6 +1448,20 @@ impl FnBuilder<'_, '_> {
         if self.terminated {
             return;
         }
+        self.lower_conversion_from_operand(operand, from, to, rule, dest, span, hir_fn);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn lower_conversion_from_operand(
+        &mut self,
+        operand: Operand,
+        from: IntKind,
+        to: IntKind,
+        rule: Option<&(String, HirRule)>,
+        dest: Place,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
         let Some((type_name, rule)) = rule else {
             if from.needs_runtime_conv_check(to) {
                 self.emit_check(
@@ -1436,7 +1553,7 @@ impl FnBuilder<'_, '_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn assign_and_check_subset_rule(
+    pub(super) fn assign_and_check_subset_rule(
         &mut self,
         dest: Place,
         rv: Rvalue,

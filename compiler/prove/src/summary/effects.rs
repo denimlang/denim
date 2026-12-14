@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proto_mir::{
-    CheckFact, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, Place, PlaceBase,
-    Projection, Rvalue,
+    AssertOrigin, BinaryOp, CheckFact, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand,
+    Place, PlaceBase, Projection, Rvalue,
 };
 
 use crate::check::eval_operand;
@@ -29,9 +29,11 @@ pub fn find_mutated_value_params(func: &MirFn, env: &FnEnv<'_>) -> BTreeSet<MirL
             let written = match stmt {
                 MirStmt::Assign { place, .. }
                 | MirStmt::ListPush { place, .. }
+                | MirStmt::ListInsert { place, .. }
                 | MirStmt::ListClear { place, .. }
                 | MirStmt::ListTruncate { place, .. }
                 | MirStmt::ListReserve { place, .. } => Some(place),
+                MirStmt::Swap { a, .. } => Some(a),
                 MirStmt::Call { dest, .. }
                 | MirStmt::CallIndirect { dest, .. }
                 | MirStmt::ConceptCall { dest, .. } => dest.as_ref(),
@@ -253,10 +255,15 @@ pub(super) fn compute_mut_writes(
                     }
                 }
                 MirStmt::ListPush { place, .. }
+                | MirStmt::ListInsert { place, .. }
                 | MirStmt::ListClear { place, .. }
                 | MirStmt::ListTruncate { place, .. }
                 | MirStmt::ListReserve { place, .. } => {
                     record_deref_place_write(&mut effects, place, &param_index_of, module);
+                }
+                MirStmt::Swap { a, b, .. } => {
+                    record_deref_place_write(&mut effects, a, &param_index_of, module);
+                    record_deref_place_write(&mut effects, b, &param_index_of, module);
                 }
                 MirStmt::Check { .. }
                 | MirStmt::Print { .. }
@@ -343,13 +350,19 @@ fn sym_to_param_pre(
     None
 }
 
+fn push_unique_need(out: &mut Vec<ParamNeed>, need: ParamNeed) {
+    if !out.contains(&need) {
+        out.push(need);
+    }
+}
+
 /// Infers parameter-only `ParamNeed`s from an unproved check inside `func`.
 pub fn collect_param_needs_for_check(
     fact: &CheckFact,
     core: &CoreState,
     env: &FnEnv<'_>,
     mutated_val_params: &BTreeSet<MirLocalId>,
-    out: &mut BTreeSet<ParamNeed>,
+    out: &mut Vec<ParamNeed>,
 ) {
     let param_idx_of: BTreeMap<MirLocalId, usize> = env
         .func
@@ -362,72 +375,397 @@ pub fn collect_param_needs_for_check(
 
     match fact {
         CheckFact::InBounds { index, len } => {
-            let idx = eval_operand(core, index, env);
-            let len_v = eval_operand(core, len, env);
-            if let Some(isym) = idx.sym.as_ref().and_then(to_pre) {
-                if !idx.iv.lo.is_some_and(|l| l >= 0) {
-                    out.insert(ParamNeed::LowerBound {
-                        sym: isym.clone(),
-                        min: 0,
-                    });
-                }
-                if let Some(lsym) = len_v.sym.as_ref().and_then(to_pre) {
-                    out.insert(ParamNeed::Diff {
-                        lhs: isym,
-                        rhs: lsym,
-                        bound: -1,
-                    });
-                } else if let Some(l_exact) = len_v.iv.as_exact()
-                    && let Some(max_i) = l_exact.checked_sub(1)
-                {
-                    out.insert(ParamNeed::UpperBound {
-                        sym: isym,
-                        max: max_i,
-                    });
-                }
-            }
+            collect_in_bounds_needs(index, len, core, env, &to_pre, out);
+        }
+        CheckFact::SliceInBounds {
+            start,
+            end,
+            len,
+            inclusive,
+        } => {
+            collect_slice_needs(start, end, len, *inclusive, core, env, &to_pre, out);
         }
         CheckFact::NonZero { divisor, .. } => {
-            let d = eval_operand(core, divisor, env);
-            if let Some(dsym) = d.sym.as_ref().and_then(to_pre) {
-                out.insert(ParamNeed::NonZero { sym: dsym });
+            if let Some((dsym, 0)) = resolve_affine_param(divisor, core, env, &to_pre) {
+                push_unique_need(out, ParamNeed::NonZero { sym: dsym });
             }
         }
         CheckFact::ShiftInRange { kind, shift } => {
             let s = eval_operand(core, shift, env);
-            if let Some(ssym) = s.sym.as_ref().and_then(to_pre) {
-                if !s.iv.lo.is_some_and(|l| l >= 0) {
-                    out.insert(ParamNeed::LowerBound {
-                        sym: ssym.clone(),
-                        min: 0,
-                    });
+            if let Some((ssym, off)) = resolve_affine_param(shift, core, env, &to_pre) {
+                if !s.iv.lo.is_some_and(|l| l >= 0)
+                    && let Some(min) = 0i128.checked_sub(off)
+                {
+                    push_unique_need(
+                        out,
+                        ParamNeed::LowerBound {
+                            sym: ssym.clone(),
+                            min,
+                        },
+                    );
                 }
                 let max_s = i128::from(kind.bit_width()) - 1;
-                if !s.iv.hi.is_some_and(|h| h <= max_s) {
-                    out.insert(ParamNeed::UpperBound {
-                        sym: ssym,
-                        max: max_s,
-                    });
+                if !s.iv.hi.is_some_and(|h| h <= max_s)
+                    && let Some(max) = max_s.checked_sub(off)
+                {
+                    push_unique_need(out, ParamNeed::UpperBound { sym: ssym, max });
                 }
             }
         }
         CheckFact::InIntRange { value, to, .. } if !to.is_wrapping() => {
             let v = eval_operand(core, value, env);
-            if let Some(vsym) = v.sym.as_ref().and_then(to_pre) {
-                if !v.iv.lo.is_some_and(|l| l >= to.min_value()) {
-                    out.insert(ParamNeed::LowerBound {
-                        sym: vsym.clone(),
-                        min: to.min_value(),
-                    });
+            if let Some((vsym, off)) = resolve_affine_param(value, core, env, &to_pre) {
+                if !v.iv.lo.is_some_and(|l| l >= to.min_value())
+                    && let Some(min) = to.min_value().checked_sub(off)
+                {
+                    push_unique_need(
+                        out,
+                        ParamNeed::LowerBound {
+                            sym: vsym.clone(),
+                            min,
+                        },
+                    );
                 }
-                if !v.iv.hi.is_some_and(|h| h <= to.max_value()) {
-                    out.insert(ParamNeed::UpperBound {
-                        sym: vsym,
-                        max: to.max_value(),
-                    });
+                if !v.iv.hi.is_some_and(|h| h <= to.max_value())
+                    && let Some(max) = to.max_value().checked_sub(off)
+                {
+                    push_unique_need(out, ParamNeed::UpperBound { sym: vsym, max });
                 }
+            }
+        }
+        CheckFact::Assert {
+            cond,
+            origin: AssertOrigin::CallerReq { .. },
+            ..
+        } => {
+            collect_caller_req_needs(cond, core, env, &to_pre, out);
+        }
+        CheckFact::Assert {
+            cond,
+            origin: AssertOrigin::StructInvariant { .. },
+            ..
+        } if env.func.rule_check_struct.is_some() => {
+            collect_caller_req_needs(cond, core, env, &to_pre, out);
+        }
+        CheckFact::Assert {
+            cond,
+            origin: AssertOrigin::ElemRule { .. },
+            ..
+        } if env.func.rule_check_elem.is_some() => {
+            collect_caller_req_needs(cond, core, env, &to_pre, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_in_bounds_needs(
+    index: &Operand,
+    len: &Operand,
+    core: &CoreState,
+    env: &FnEnv<'_>,
+    to_pre: &impl Fn(&Sym) -> Option<SumSym>,
+    out: &mut Vec<ParamNeed>,
+) {
+    let idx = eval_operand(core, index, env);
+    let len_v = eval_operand(core, len, env);
+    if let Some((isym, off)) = resolve_affine_param(index, core, env, to_pre) {
+        if !idx.iv.lo.is_some_and(|l| l >= 0)
+            && let Some(min) = 0i128.checked_sub(off)
+        {
+            push_unique_need(
+                out,
+                ParamNeed::LowerBound {
+                    sym: isym.clone(),
+                    min,
+                },
+            );
+        }
+        if let Some((lsym, loff)) = resolve_affine_param(len, core, env, to_pre)
+            && let Some(bound) = loff.checked_sub(off).and_then(|d| d.checked_sub(1))
+        {
+            push_unique_need(
+                out,
+                ParamNeed::Diff {
+                    lhs: isym,
+                    rhs: lsym,
+                    bound,
+                },
+            );
+        } else if let Some(l_exact) = len_v.iv.as_exact()
+            && let Some(max_i) = l_exact.checked_sub(1).and_then(|m| m.checked_sub(off))
+        {
+            push_unique_need(
+                out,
+                ParamNeed::UpperBound {
+                    sym: isym,
+                    max: max_i,
+                },
+            );
+        }
+    } else if let Some(c) = idx.iv.as_exact()
+        && c >= 0
+        && let Some((lsym, loff)) = resolve_affine_param(len, core, env, to_pre)
+        && let Some(min) = c.checked_add(1).and_then(|m| m.checked_sub(loff))
+    {
+        push_unique_need(out, ParamNeed::LowerBound { sym: lsym, min });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_slice_needs(
+    start: &Operand,
+    end: &Operand,
+    len: &Operand,
+    inclusive: bool,
+    core: &CoreState,
+    env: &FnEnv<'_>,
+    to_pre: &impl Fn(&Sym) -> Option<SumSym>,
+    out: &mut Vec<ParamNeed>,
+) {
+    let s_val = eval_operand(core, start, env);
+    let e_val = eval_operand(core, end, env);
+    let l_val = eval_operand(core, len, env);
+    let s_aff = resolve_affine_param(start, core, env, to_pre);
+    let e_aff = resolve_affine_param(end, core, env, to_pre);
+    let l_aff = resolve_affine_param(len, core, env, to_pre);
+    if let Some((ssym, soff)) = s_aff.as_ref()
+        && !s_val.iv.lo.is_some_and(|l| l >= 0)
+        && let Some(min) = 0i128.checked_sub(*soff)
+    {
+        push_unique_need(
+            out,
+            ParamNeed::LowerBound {
+                sym: ssym.clone(),
+                min,
+            },
+        );
+    }
+    emit_le_need(
+        s_aff.as_ref(),
+        s_val.iv.as_exact(),
+        e_aff.as_ref(),
+        e_val.iv.as_exact(),
+        0,
+        out,
+    );
+    let hi_bias = if inclusive { -1 } else { 0 };
+    emit_le_need(
+        e_aff.as_ref(),
+        e_val.iv.as_exact(),
+        l_aff.as_ref(),
+        l_val.iv.as_exact(),
+        hi_bias,
+        out,
+    );
+}
+
+fn collect_caller_req_needs(
+    cond: &Operand,
+    core: &CoreState,
+    env: &FnEnv<'_>,
+    to_pre: &impl Fn(&Sym) -> Option<SumSym>,
+    out: &mut Vec<ParamNeed>,
+) {
+    let (Operand::Copy(p) | Operand::Move(p)) = cond else {
+        return;
+    };
+    if !p.projections.is_empty() {
+        return;
+    }
+    let PlaceBase::Local(cond_lid) = p.base else {
+        return;
+    };
+    let Some((op, lhs, rhs)) = find_unique_binary_def(env.func, cond_lid) else {
+        return;
+    };
+    if op == BinaryOp::And {
+        collect_caller_req_needs(lhs, core, env, to_pre, out);
+        collect_caller_req_needs(rhs, core, env, to_pre, out);
+        return;
+    }
+    let l_val = eval_operand(core, lhs, env);
+    let r_val = eval_operand(core, rhs, env);
+    let l_aff = resolve_affine_param(lhs, core, env, to_pre);
+    let r_aff = resolve_affine_param(rhs, core, env, to_pre);
+    match op {
+        BinaryOp::Eq => {
+            emit_le_need(
+                l_aff.as_ref(),
+                l_val.iv.as_exact(),
+                r_aff.as_ref(),
+                r_val.iv.as_exact(),
+                0,
+                out,
+            );
+            emit_le_need(
+                r_aff.as_ref(),
+                r_val.iv.as_exact(),
+                l_aff.as_ref(),
+                l_val.iv.as_exact(),
+                0,
+                out,
+            );
+        }
+        BinaryOp::Lt => emit_le_need(
+            l_aff.as_ref(),
+            l_val.iv.as_exact(),
+            r_aff.as_ref(),
+            r_val.iv.as_exact(),
+            -1,
+            out,
+        ),
+        BinaryOp::LtEq => emit_le_need(
+            l_aff.as_ref(),
+            l_val.iv.as_exact(),
+            r_aff.as_ref(),
+            r_val.iv.as_exact(),
+            0,
+            out,
+        ),
+        BinaryOp::Gt => emit_le_need(
+            r_aff.as_ref(),
+            r_val.iv.as_exact(),
+            l_aff.as_ref(),
+            l_val.iv.as_exact(),
+            -1,
+            out,
+        ),
+        BinaryOp::GtEq => emit_le_need(
+            r_aff.as_ref(),
+            r_val.iv.as_exact(),
+            l_aff.as_ref(),
+            l_val.iv.as_exact(),
+            0,
+            out,
+        ),
+        BinaryOp::NotEq => {
+            if r_val.iv.as_exact() == Some(0)
+                && let Some((sym, 0)) = l_aff
+            {
+                push_unique_need(out, ParamNeed::NonZero { sym });
+            } else if l_val.iv.as_exact() == Some(0)
+                && let Some((sym, 0)) = r_aff
+            {
+                push_unique_need(out, ParamNeed::NonZero { sym });
             }
         }
         _ => {}
     }
+}
+
+/// Emits a `ParamNeed` for `lhs <= rhs + bias`.
+fn emit_le_need(
+    lhs_aff: Option<&(SumSym, i128)>,
+    lhs_const: Option<i128>,
+    rhs_aff: Option<&(SumSym, i128)>,
+    rhs_const: Option<i128>,
+    bias: i128,
+    out: &mut Vec<ParamNeed>,
+) {
+    match (lhs_aff, lhs_const, rhs_aff, rhs_const) {
+        (Some((lsym, loff)), _, Some((rsym, roff)), _) => {
+            if lsym != rsym
+                && let Some(bound) = roff.checked_add(bias).and_then(|v| v.checked_sub(*loff))
+            {
+                push_unique_need(
+                    out,
+                    ParamNeed::Diff {
+                        lhs: lsym.clone(),
+                        rhs: rsym.clone(),
+                        bound,
+                    },
+                );
+            }
+        }
+        (Some((lsym, loff)), _, None, Some(rc)) => {
+            if let Some(max) = rc.checked_add(bias).and_then(|v| v.checked_sub(*loff)) {
+                push_unique_need(
+                    out,
+                    ParamNeed::UpperBound {
+                        sym: lsym.clone(),
+                        max,
+                    },
+                );
+            }
+        }
+        (None, Some(lc), Some((rsym, roff)), _) => {
+            if let Some(min) = lc.checked_sub(bias).and_then(|v| v.checked_sub(*roff)) {
+                push_unique_need(
+                    out,
+                    ParamNeed::LowerBound {
+                        sym: rsym.clone(),
+                        min,
+                    },
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Resolves `op` to `(SumSym, offset)` representing `sym + offset`.
+fn resolve_affine_param(
+    op: &Operand,
+    core: &CoreState,
+    env: &FnEnv<'_>,
+    to_pre: &impl Fn(&Sym) -> Option<SumSym>,
+) -> Option<(SumSym, i128)> {
+    let v = eval_operand(core, op, env);
+    if let Some(sym) = v.sym.as_ref().and_then(to_pre) {
+        return Some((sym, 0));
+    }
+    let (Operand::Copy(p) | Operand::Move(p)) = op else {
+        return None;
+    };
+    if !p.projections.is_empty() {
+        return None;
+    }
+    let PlaceBase::Local(lid) = p.base else {
+        return None;
+    };
+    let (bop, lhs, rhs) = find_unique_binary_def(env.func, lid)?;
+    match bop {
+        BinaryOp::Add => {
+            let lv = eval_operand(core, lhs, env);
+            let rv = eval_operand(core, rhs, env);
+            if let (Some(sym), Some(c)) = (lv.sym.as_ref().and_then(to_pre), rv.iv.as_exact()) {
+                return Some((sym, c));
+            }
+            if let (Some(c), Some(sym)) = (lv.iv.as_exact(), rv.sym.as_ref().and_then(to_pre)) {
+                return Some((sym, c));
+            }
+            None
+        }
+        BinaryOp::Sub => {
+            let lv = eval_operand(core, lhs, env);
+            let rv = eval_operand(core, rhs, env);
+            if let (Some(sym), Some(c)) = (lv.sym.as_ref().and_then(to_pre), rv.iv.as_exact()) {
+                return c.checked_neg().map(|neg| (sym, neg));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn find_unique_binary_def(func: &MirFn, lid: MirLocalId) -> Option<(BinaryOp, &Operand, &Operand)> {
+    let mut found = None;
+    for bb in &func.blocks {
+        for stmt in &bb.stmts {
+            if let MirStmt::Assign { place, rvalue, .. } = stmt
+                && place.projections.is_empty()
+                && place.base == PlaceBase::Local(lid)
+            {
+                if found.is_some() {
+                    return None;
+                }
+                if let Rvalue::Binary { op, lhs, rhs, .. } = rvalue.as_ref() {
+                    found = Some((*op, lhs, rhs));
+                } else {
+                    return None;
+                }
+            }
+        }
+    }
+    found
 }

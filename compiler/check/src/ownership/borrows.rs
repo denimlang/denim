@@ -177,6 +177,9 @@ fn step_place_borrows_stmt(
             }
             if let Rvalue::ListTryPush {
                 place: lp, value, ..
+            }
+            | Rvalue::ListTryInsert {
+                place: lp, value, ..
             } = rvalue.as_ref()
                 && let Some(dest_id) = root_local_of_place(lp, loan_roots)
             {
@@ -185,7 +188,7 @@ fn step_place_borrows_stmt(
                 changed |= join_borrows_into(dest_id, found, borrows);
             }
         }
-        MirStmt::ListPush { place, value, .. } => {
+        MirStmt::ListPush { place, value, .. } | MirStmt::ListInsert { place, value, .. } => {
             if let Some(dest_id) = root_local_of_place(place, loan_roots) {
                 let mut found = Vec::new();
                 collect_operand_existing_borrows(mir, value, borrows, &mut found);
@@ -396,6 +399,23 @@ pub(super) fn collect_synthetic_view_loans(
     (map, extra_tracked)
 }
 
+fn push_operand_borrows_for_place(
+    mir: &MirModule,
+    place: &Place,
+    value: &Operand,
+    loan_roots: &HashMap<MirLocalId, MirLocalId>,
+    borrows: &HashMap<MirLocalId, Vec<Place>>,
+    out: &mut Vec<(MirLocalId, Place)>,
+) {
+    if let Some(holder) = root_local_of_place(place, loan_roots) {
+        let mut found = Vec::new();
+        collect_operand_existing_borrows(mir, value, borrows, &mut found);
+        for bp in found {
+            out.push((holder, bp));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stmt_synthetic_loan_pairs(
     mir: &MirModule,
@@ -422,24 +442,16 @@ fn stmt_synthetic_loan_pairs(
             }
             if let Rvalue::ListTryPush {
                 place: lp, value, ..
+            }
+            | Rvalue::ListTryInsert {
+                place: lp, value, ..
             } = rvalue.as_ref()
-                && let Some(holder) = root_local_of_place(lp, loan_roots)
             {
-                let mut found = Vec::new();
-                collect_operand_existing_borrows(mir, value, borrows, &mut found);
-                for bp in found {
-                    out.push((holder, bp));
-                }
+                push_operand_borrows_for_place(mir, lp, value, loan_roots, borrows, &mut out);
             }
         }
-        MirStmt::ListPush { place, value, .. } => {
-            if let Some(holder) = root_local_of_place(place, loan_roots) {
-                let mut found = Vec::new();
-                collect_operand_existing_borrows(mir, value, borrows, &mut found);
-                for bp in found {
-                    out.push((holder, bp));
-                }
-            }
+        MirStmt::ListPush { place, value, .. } | MirStmt::ListInsert { place, value, .. } => {
+            push_operand_borrows_for_place(mir, place, value, loan_roots, borrows, &mut out);
         }
         MirStmt::Call {
             dest, callee, args, ..

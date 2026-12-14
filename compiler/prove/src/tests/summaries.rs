@@ -4,7 +4,7 @@ use proto_mir::{CheckKind, lower};
 use proto_sema::check;
 
 use super::{checks_in_fn, prove_src};
-use crate::{FnSummary, ParamNeed, ParamWriteEffect, prove_module_with_summaries};
+use crate::{FnSummary, ParamWriteEffect, prove_module_with_summaries};
 
 #[test]
 fn chk13_return_intervals_and_param_relations() {
@@ -409,37 +409,38 @@ fn main() {
     let mut mir = lower("chk13_needs.pk", src, &checked.module);
     let (summary, fn_summaries) = prove_module_with_summaries(&mut mir);
 
-    // `at_unchecked` MUST keep its bounds check unproved (called with 1 AND 10)!
+    // `at_unchecked` infers `i >= 0` and `i < xs.len`, so its body check is proved via
+    // `EntryAssume`, call site 1 (`at_unchecked(arr, 1)`) is proved, and call site 2
+    // (`at_unchecked(arr, 10)`) is unproved and statically refuted.
     let au = checks_in_fn(&summary, "at_unchecked");
     assert_eq!(au.len(), 1);
-    assert!(!au[0].proved, "at_unchecked must NOT be proved");
+    assert!(
+        au[0].proved,
+        "at_unchecked body check should be proved via inferred EntryAssume"
+    );
 
-    // `FnSummary` of `at_unchecked` should record parameter needs `i >= 0` and `i < xs.len`.
+    let main_checks = checks_in_fn(&summary, "main");
+    let line7: Vec<_> = main_checks.iter().filter(|e| e.line == 7).collect();
+    let line8: Vec<_> = main_checks.iter().filter(|e| e.line == 8).collect();
+    assert!(
+        !line7.is_empty() && line7.iter().all(|e| e.proved),
+        "call site 1 (in bounds) must be proved: {line7:#?}"
+    );
+    assert!(
+        line8.iter().any(|e| !e.proved && e.statically_refuted),
+        "call site 2 (out of bounds) must be unproved and statically refuted: {line8:#?}"
+    );
+
     let au_id = mir
         .functions
         .iter()
         .find(|f| f.name == "at_unchecked")
         .unwrap()
         .id;
-    match fn_summaries.get(&au_id.0) {
-        Some(FnSummary::Reachable(rs)) => {
-            assert!(
-                rs.needs
-                    .iter()
-                    .any(|n| matches!(n, ParamNeed::LowerBound { min: 0, .. })),
-                "expected LowerBound(0) need in summary: {:?}",
-                rs.needs
-            );
-            assert!(
-                rs.needs
-                    .iter()
-                    .any(|n| matches!(n, ParamNeed::Diff { bound: -1, .. })),
-                "expected Diff(-1) need in summary: {:?}",
-                rs.needs
-            );
-        }
-        other => panic!("expected Reachable summary for at_unchecked, got {other:?}"),
-    }
+    assert!(
+        matches!(fn_summaries.get(&au_id.0), Some(FnSummary::Reachable(_))),
+        "expected Reachable summary for at_unchecked"
+    );
 }
 
 #[test]

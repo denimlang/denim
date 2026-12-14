@@ -5,7 +5,7 @@ use proto_mir::{AssertOrigin, CheckFact, CheckKind, MirModule, MirStmt, PlaceBas
 use proto_prove::prove_module_with_cert;
 use proto_sema::{check, render_errors};
 
-use crate::{LowerOptions, lower_module, lower_module_safety_net};
+use crate::{LowerOptions, insert_drops, lower_module, lower_module_safety_net};
 
 fn compile_and_lower(src: &str, run_prove: bool, opts: LowerOptions) -> MirModule {
     let checked = check(src);
@@ -15,6 +15,7 @@ fn compile_and_lower(src: &str, run_prove: bool, opts: LowerOptions) -> MirModul
         render_errors("test.pk", src, &checked.errors)
     );
     let mut mir = lower("test.pk", src, &checked.module);
+    insert_drops(&mut mir);
     let check_errs = check_module(src, &mut mir);
     assert!(
         check_errs.is_empty(),
@@ -367,7 +368,8 @@ fn main() {
     });
     assert!(has_live_end, "MIR must emit LiveEnd for Outer local `o`");
 
-    // 3. Lowering: `MirStmt::Drop` is inserted for `o`.
+    // 3. Drop insertion before `check_module`: `MirStmt::Drop` is inserted for `o`.
+    insert_drops(&mut mir);
     let check_errs = check_module(src, &mut mir);
     assert!(check_errs.is_empty(), "check errors: {check_errs:?}");
     lower_module(
@@ -404,6 +406,7 @@ fn at(xs: [4]int, i: int) -> int {
         render_errors("test.pk", src, &checked.errors)
     );
     let mut mir = lower("test.pk", src, &checked.module);
+    insert_drops(&mut mir);
     let check_errs = check_module(src, &mut mir);
     assert!(check_errs.is_empty(), "check errors: {check_errs:?}");
 
@@ -514,6 +517,7 @@ fn safety_net_keeps_certified_checks_ghosts_and_entry_assumes_as_runtime_asserts
         render_errors("test.pk", src, &checked.errors)
     );
     let mut mir = lower("test.pk", src, &checked.module);
+    insert_drops(&mut mir);
     let check_errs = check_module(src, &mut mir);
     assert!(check_errs.is_empty(), "check errors: {check_errs:?}");
 

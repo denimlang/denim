@@ -17,6 +17,7 @@ fn proto_check_build_and_report_commands() {
     let bin_path = dir.join("sample_bin");
     let src = "\
 fn get_unchecked(a: []int, idx: int) -> int {
+    if a.len == 999999 { return 0 }
     return a[idx]
 }
 
@@ -91,7 +92,7 @@ fn main() {
     let report_stdout = String::from_utf8_lossy(&report_out.stdout);
     assert!(
         report_stdout
-            .contains("sample.pk:2:12  in get_unchecked: index could be negative, or past the end")
+            .contains("sample.pk:3:12  in get_unchecked: index could be negative, or past the end")
             && report_stdout.contains("      missing  idx >= 0, and idx < a.len")
             && report_stdout.contains("sample.pk: 3 checks, 2 proved, 1 runs at runtime"),
         "unexpected proto report output:\n{report_stdout}"
@@ -904,9 +905,27 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
       "line": 14,
       "col": 12,
       "kind": "bounds",
-      "proved": false,
-      "known": ["a.len >= 0"],
-      "missing": "idx >= 0, and idx < a.len"
+      "proved": true,
+      "known": [],
+      "missing": null
+    },
+    {
+      "file": "rich.pk",
+      "line": 18,
+      "col": 10,
+      "kind": "assert",
+      "proved": true,
+      "known": [],
+      "missing": null
+    },
+    {
+      "file": "rich.pk",
+      "line": 18,
+      "col": 10,
+      "kind": "assert",
+      "proved": true,
+      "known": [],
+      "missing": null
     },
     {
       "file": "rich.pk",
@@ -1301,6 +1320,7 @@ fn s4_check_json_unproved_error_context_known_missing_snapshot() {
         strict_dir.join("src/main.pk"),
         "\
 fn get(a: []int, idx: int) -> int {
+    print(\"\")
     return a[idx]
 }
 
@@ -1327,9 +1347,9 @@ fn main() {
         {
           "severity": "error",
           "file": "strict/src/main.pk",
-          "line": 2,
+          "line": 3,
           "col": 12,
-          "end_line": 2,
+          "end_line": 3,
           "end_col": 18,
           "message": "index could be negative, or past the end (`[checks] unproved = \"error\"`)",
           "context": "in get",
@@ -1343,7 +1363,7 @@ fn main() {
       "checks": [
         {
           "file": "strict/src/main.pk",
-          "line": 2,
+          "line": 3,
           "col": 12,
           "kind": "bounds",
           "proved": false,
@@ -1352,8 +1372,8 @@ fn main() {
         }
       ],
       "outline": [
-        {"file": "strict/src/main.pk", "name": "get", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn get(a: []int, idx: int) -> int"},
-        {"file": "strict/src/main.pk", "name": "main", "kind": "fn", "line": 5, "col": 1, "end_line": 8, "signature": "fn main()"}
+        {"file": "strict/src/main.pk", "name": "get", "kind": "fn", "line": 1, "col": 1, "end_line": 4, "signature": "fn get(a: []int, idx: int) -> int"},
+        {"file": "strict/src/main.pk", "name": "main", "kind": "fn", "line": 6, "col": 1, "end_line": 9, "signature": "fn main()"}
       ]
     }
     "#);
@@ -1968,9 +1988,9 @@ fn main() {
     }
     let int_json = query(&base.replace("PLACEHOLDER", "n."), 15, 7);
     assert!(
-        int_json.contains("\"label\":\"checked_add\"")
-            && int_json.contains("\"label\":\"sat_add\""),
-        "int:\n{int_json}"
+        !int_json.contains("\"label\":\"sat_add\"")
+            && !int_json.contains("\"label\":\"checked_add\""),
+        "int must not offer per-type math helpers:\n{int_json}"
     );
     let flt_json = query(&base.replace("PLACEHOLDER", "f."), 15, 7);
     for want in [
@@ -3425,6 +3445,7 @@ fn emit_single_file_c_for_fmt(file_name: &str, source: &str) -> String {
         checked.errors
     );
     let mut mir = proto_mir::lower(file_name, source, &checked.module);
+    proto_lower::insert_drops(&mut mir);
     let check_errs = proto_check::check_module(source, &mut mir);
     assert!(
         check_errs.is_empty(),
@@ -4361,4 +4382,132 @@ fn profile_proof_cache_program_name_and_stage_parity() {
             "-v and --profile stage mismatch on `{cmd}`:\n-v:\n{v_err}\n--profile:\n{p_err}"
         );
     }
+}
+
+#[test]
+fn std_value_intrinsics_shared_across_sema_complete_hover_and_definition() {
+    let dir = temp_dir("std_value_intrinsics");
+    let src = "use std.mem\n\nfn main() {\n    with Alloc = mem.heap {\n    }\n    with Alloc = mem.none {\n    }\n}\n";
+    fs::write(dir.join("main.pk"), src).unwrap();
+
+    // 1. Completion on `mem.` offers both `heap` and `none` with docs, and `mem.n` filters to `none`.
+    let comp = |src: &str, pos: &str| {
+        let out = run_proto_with_stdin(
+            dir.path(),
+            &["check", "--json", "--complete", pos, "--stdin", "main.pk"],
+            src,
+        );
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let comp_json = comp(
+        "use std.mem\nfn main() {\n    with Alloc = mem.\n}\n",
+        "3:22",
+    );
+    for want in [
+        "\"label\":\"heap\",\"kind\":\"const\",\"detail\":\"Alloc · std.mem\"",
+        "\"label\":\"none\",\"kind\":\"const\",\"detail\":\"Alloc · std.mem\"",
+        "\"doc\":\"The global heap allocator.\"",
+        "\"doc\":\"Disallows heap allocation inside a `with Alloc = mem.none` block.\"",
+    ] {
+        assert!(comp_json.contains(want), "missing `{want}`:\n{comp_json}");
+    }
+    let pref_json = comp(
+        "use std.mem\nfn main() {\n    with Alloc = mem.n\n}\n",
+        "3:23",
+    );
+    assert!(
+        pref_json.contains("\"label\":\"none\"") && !pref_json.contains("\"label\":\"heap\""),
+        "prefix `mem.n` should only offer `none`:\n{pref_json}"
+    );
+
+    // 2. Hover on `heap`/`none` shows `const <name>: Alloc`, doc, `std.mem`, and member range.
+    for (line, ident, doc) in [
+        (4, "heap", "The global heap allocator."),
+        (
+            6,
+            "none",
+            "Disallows heap allocation inside a `with Alloc = mem.none` block.",
+        ),
+    ] {
+        let (ql, qc) = find_pos(src, line, ident);
+        let hovered = query_hover(dir.path(), "main.pk", src, ql, qc);
+        assert_hover_contains(
+            &hovered,
+            ident,
+            &[
+                &format!("\"code\": \"const {ident}: Alloc\""),
+                &format!("\"doc\": \"{doc}\""),
+                "\"package\": \"std.mem\"",
+                &format!("\"line\": {line}, \"col\": 22, \"end_line\": {line}, \"end_col\": 26"),
+            ],
+            &[],
+        );
+    }
+    let (ml, mc) = find_pos(src, 4, "mem");
+    let mem_hover = query_hover(dir.path(), "main.pk", src, ml, mc);
+    assert_hover_contains(&mem_hover, "hover mem", &["\"code\": \"use std.mem\""], &[]);
+
+    // 3. Go-to-definition on `heap` and `none` points to `std/mem/mem.pk`.
+    for (line, ident) in [(4, "heap"), (6, "none")] {
+        let (ql, qc) = find_pos(src, line, ident);
+        let out = run_proto_with_stdin(
+            dir.path(),
+            &[
+                "check",
+                "--json",
+                "--definition",
+                &format!("{ql}:{qc}"),
+                "--stdin",
+                "main.pk",
+            ],
+            src,
+        );
+        assert!(out.status.success());
+        let json = String::from_utf8_lossy(&out.stdout);
+        let (file, l, col, _, _) = parse_def_json(&json)
+            .unwrap_or_else(|| panic!("expected definition for `mem.{ident}`:\n{json}"));
+        assert!(
+            file.ends_with("std/mem/mem.pk") && l == 1 && col == 1,
+            "unexpected definition for `mem.{ident}`: {json}"
+        );
+    }
+}
+
+#[test]
+fn alloc_none_retired_completion_and_fix() {
+    let dir = temp_dir("alloc_none_retired");
+
+    // 1. Completion after `Alloc.` no longer offers the retired `none` member.
+    let comp_src = "fn main() {\n    with Alloc = Alloc.\n}\n";
+    let comp_out = run_proto_with_stdin(
+        dir.path(),
+        &[
+            "check",
+            "--json",
+            "--complete",
+            "2:24",
+            "--stdin",
+            "main.pk",
+        ],
+        comp_src,
+    );
+    assert!(comp_out.status.success());
+    let comp_json = String::from_utf8_lossy(&comp_out.stdout);
+    assert!(
+        comp_json.contains("\"items\":[]"),
+        "expected no completions after `Alloc.`, got:\n{comp_json}"
+    );
+
+    // 2. Writing `with Alloc = Alloc.none {` gives the `with Alloc = mem.none {` fix line.
+    let retired_src = "use std.mem\nfn main() {\n    with Alloc = Alloc.none {\n    }\n}\n";
+    let check_out = run_proto_with_stdin(dir.path(), &["check", "--stdin", "main.pk"], retired_src);
+    assert!(!check_out.status.success());
+    let stderr = String::from_utf8_lossy(&check_out.stderr);
+    assert!(
+        stderr.contains("`Alloc.none` has been replaced by `mem.none`")
+            && stderr.contains("fix │ with Alloc = mem.none {")
+            && !stderr.contains("Alloc{...}"),
+        "unexpected diagnostic for `with Alloc = Alloc.none {{`:\n{stderr}"
+    );
 }

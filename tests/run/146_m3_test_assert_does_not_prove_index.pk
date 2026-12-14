@@ -1,7 +1,8 @@
-// trap: 146_m3_test_assert_does_not_prove_index.pk:7
+// trap: 146_m3_test_assert_does_not_prove_index.pk:8
 // trap-contains: is out of bounds for length
 // Soundness test: `test assert` is NEVER a fact for the prover.
 fn read_bad(xs: []int, i: int) -> int {
+    print("")
     test assert(i >= 0 && i < xs.len)
     // Must still trap at runtime even when prover is ON.
     return xs[i]

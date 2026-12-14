@@ -783,37 +783,97 @@ fn compute_int_mul(
     if let Some((src, k)) = scaled_sym
         && k > 0
     {
-        if src == dest_sym {
-            // In-place `code = code * k`: any `y - k * code_old <= d` becomes `y - code_new <= d`.
-            for (terms, &d) in &core.lin_bounds {
-                if let [(s1, c1), (s2, c2)] = terms.as_slice() {
-                    if s2 == src && *c2 == -k && *c1 == 1 && s1 != dest_sym {
-                        out.lower_diffs.push((s1.clone(), d));
-                    } else if s1 == src && *c1 == -k && *c2 == 1 && s2 != dest_sym {
-                        out.lower_diffs.push((s2.clone(), d));
-                    } else if s2 == src && *c2 == k && *c1 == -1 && s1 != dest_sym {
-                        out.upper_diffs.push((s1.clone(), d));
-                    } else if s1 == src && *c1 == k && *c2 == -1 && s2 != dest_sym {
-                        out.upper_diffs.push((s2.clone(), d));
-                    }
+        record_scaled_mul_bounds(core, dest_sym, src, k, env, &mut out);
+    }
+    out
+}
+
+fn record_scaled_mul_bounds(
+    core: &CoreState,
+    dest_sym: &Sym,
+    src: &Sym,
+    k: i128,
+    env: &FnEnv<'_>,
+    out: &mut ComputedInt,
+) {
+    if src == dest_sym {
+        // In-place `code = code * k`: any `y - k * code_old <= d` becomes `y - code_new <= d`.
+        for (terms, &d) in &core.lin_bounds {
+            if let [(s1, c1), (s2, c2)] = terms.as_slice() {
+                if s2 == src && *c2 == -k && *c1 == 1 && s1 != dest_sym {
+                    out.lower_diffs.push((s1.clone(), d));
+                } else if s1 == src && *c1 == -k && *c2 == 1 && s2 != dest_sym {
+                    out.lower_diffs.push((s2.clone(), d));
+                } else if s2 == src && *c2 == k && *c1 == -1 && s1 != dest_sym {
+                    out.upper_diffs.push((s1.clone(), d));
+                } else if s1 == src && *c1 == k && *c2 == -1 && s2 != dest_sym {
+                    out.upper_diffs.push((s2.clone(), d));
                 }
             }
-        } else {
-            // `first = t1 * k`: propagate `t1 - y <= d` (non-temp `y`) into `first - k*y <= k*d`.
-            for ((u, v), &d) in &core.diffs {
-                if u == src
-                    && v != dest_sym
-                    && v.base_local_id()
-                        .is_some_and(|lid| !env.func.locals[lid.0].is_temp)
-                    && let Some(kd) = k.checked_mul(d)
-                {
-                    out.lin_bounds
-                        .push((vec![(dest_sym.clone(), 1), (v.clone(), -k)], kd));
+        }
+        return;
+    }
+    // `dest = src * k`: record direct weighted bounds against non-temp `src`, and
+    // propagate both upper (`src - v <= d` => `dest - k*v <= k*d`) and lower
+    // (`u - src <= d` => `k*u - dest <= k*d`) differences into `lin_bounds`.
+    if src
+        .base_local_id()
+        .is_some_and(|lid| !env.func.locals[lid.0].is_temp)
+    {
+        out.lin_bounds
+            .push((vec![(dest_sym.clone(), 1), (src.clone(), -k)], 0));
+        out.lin_bounds
+            .push((vec![(dest_sym.clone(), -1), (src.clone(), k)], 0));
+        // Combine `dest == k*src` with `k*src - z <= d` => `dest - z <= d`.
+        for (terms, &d) in &core.lin_bounds {
+            if let [(s1, c1), (s2, c2)] = terms.as_slice() {
+                if s1 == src && *c1 == k && *c2 == -1 && s2 != dest_sym {
+                    out.upper_diffs.push((s2.clone(), d));
+                } else if s2 == src && *c2 == k && *c1 == -1 && s1 != dest_sym {
+                    out.upper_diffs.push((s1.clone(), d));
                 }
             }
         }
     }
-    out
+    for ((u, v), &d) in &core.diffs {
+        if u == src
+            && v != dest_sym
+            && v.base_local_id()
+                .is_some_and(|lid| !env.func.locals[lid.0].is_temp)
+            && let Some(kd) = k.checked_mul(d)
+        {
+            out.lin_bounds
+                .push((vec![(dest_sym.clone(), 1), (v.clone(), -k)], kd));
+            for (terms, &d2) in &core.lin_bounds {
+                if let [(s1, c1), (s2, c2)] = terms.as_slice() {
+                    if s1 == v
+                        && *c1 == k
+                        && *c2 == -1
+                        && s2 != dest_sym
+                        && let Some(bound) = kd.checked_add(d2)
+                    {
+                        out.upper_diffs.push((s2.clone(), bound));
+                    } else if s2 == v
+                        && *c2 == k
+                        && *c1 == -1
+                        && s1 != dest_sym
+                        && let Some(bound) = kd.checked_add(d2)
+                    {
+                        out.upper_diffs.push((s1.clone(), bound));
+                    }
+                }
+            }
+        }
+        if v == src
+            && u != dest_sym
+            && u.base_local_id()
+                .is_some_and(|lid| !env.func.locals[lid.0].is_temp)
+            && let Some(kd) = k.checked_mul(d)
+        {
+            out.lin_bounds
+                .push((vec![(dest_sym.clone(), -1), (u.clone(), k)], kd));
+        }
+    }
 }
 
 fn is_const_int_op(op: &Operand, env: &FnEnv<'_>) -> bool {
@@ -889,7 +949,70 @@ fn compute_int_add(
     {
         out.upper_diffs.push((sb.clone(), ahi));
     }
+    if !dest_k.is_wrapping()
+        && let (Some(sa), Some(sb)) = (a.sym.as_ref(), b.sym.as_ref())
+        && sa != dest_sym
+        && sb != dest_sym
+    {
+        out.expr_def = Some(ExprDef::Add(sa.clone(), sb.clone()));
+        derive_add_weighted_upper_diffs(core, dest_sym, sa, sb, env, &mut out.upper_diffs);
+        derive_add_weighted_upper_diffs(core, dest_sym, sb, sa, env, &mut out.upper_diffs);
+    }
     out
+}
+
+fn derive_add_weighted_upper_diffs(
+    core: &CoreState,
+    dest_sym: &Sym,
+    base_sym: &Sym,
+    scaled_sym: &Sym,
+    env: &FnEnv<'_>,
+    upper_diffs: &mut Vec<(Sym, i128)>,
+) {
+    // Combine `scaled_sym - k*w <= d1` and `base_ref + k*w - z <= d2` with `base_sym - base_ref <= d0`
+    // to obtain `dest_sym - z <= d0 + d1 + d2` (e.g. `int(off) + i*16 <= b.len - 16`).
+    for (s_terms, &d1) in &core.lin_bounds {
+        let [(s1, c1), (s2, c2)] = s_terms.as_slice() else {
+            continue;
+        };
+        let (w, k) = if s1 == scaled_sym && *c1 == 1 && *c2 < 0 {
+            (s2, -*c2)
+        } else if s2 == scaled_sym && *c2 == 1 && *c1 < 0 {
+            (s1, -*c1)
+        } else {
+            continue;
+        };
+        for (g_terms, &d2) in &core.lin_bounds {
+            let [(g1, gc1), (g2, gc2), (g3, gc3)] = g_terms.as_slice() else {
+                continue;
+            };
+            let triples = [
+                (g1, *gc1, g2, *gc2, g3, *gc3),
+                (g2, *gc2, g1, *gc1, g3, *gc3),
+                (g3, *gc3, g1, *gc1, g2, *gc2),
+            ];
+            for (gw, gcw, gx, gcx, gz, gcz) in triples {
+                if gw != w || gcw != k {
+                    continue;
+                }
+                let (base_ref, z) = if gcx == 1 && gcz == -1 {
+                    (gx, gz)
+                } else if gcx == -1 && gcz == 1 {
+                    (gz, gx)
+                } else {
+                    continue;
+                };
+                if z == dest_sym {
+                    continue;
+                }
+                if let Some(d0) = core.diff_bound(base_sym, base_ref, env)
+                    && let Some(bound) = d0.checked_add(d1).and_then(|v| v.checked_add(d2))
+                {
+                    upper_diffs.push((z.clone(), bound));
+                }
+            }
+        }
+    }
 }
 
 fn compute_int_sub(

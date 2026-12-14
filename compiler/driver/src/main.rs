@@ -233,6 +233,7 @@ pub(crate) fn run_check_pipeline(
         mir
     });
     stages.record_lowered_mir(mir.functions.len(), mir_dur);
+    proto_lower::insert_drops(&mut mir);
     let (check_errors, lend_dur) = verbose::measure(|| proto_check::check_module(source, &mut mir));
     stages.record_verified(mir.functions.len(), lend_dur);
     if !check_errors.is_empty() {
@@ -2121,8 +2122,8 @@ pub(crate) fn compile_c_with_clang(
     args.push(bin_arg);
     let cmd_str = verbose::format_shell_cmd("clang", &args);
 
-    let (compile_status, dur) = verbose::measure(|| Command::new("clang").args(&args).status());
-    check_clang_status(cmd_name, compile_status)?;
+    let (compile_out, dur) = verbose::measure(|| Command::new("clang").args(&args).output());
+    check_clang_output(cmd_name, c_path, compile_out)?;
     Ok(vec![(cmd_str, dur)])
 }
 
@@ -2163,8 +2164,8 @@ fn compile_c_with_clang_macos_repro(
     push_unique_prefix_map(&mut cc_args, &canon_obj_dir);
     cc_args.extend(["-c".to_string(), c_arg, "-o".to_string(), obj_arg.clone()]);
 
-    let (cc_status, cc_dur) = verbose::measure(|| Command::new("clang").args(&cc_args).status());
-    check_clang_status(cmd_name, cc_status)?;
+    let (cc_out, cc_dur) = verbose::measure(|| Command::new("clang").args(&cc_args).output());
+    check_clang_output(cmd_name, c_path, cc_out)?;
 
     let link_args = vec![
         "-O2".to_string(),
@@ -2175,9 +2176,9 @@ fn compile_c_with_clang_macos_repro(
         "-o".to_string(),
         bin_arg,
     ];
-    let (link_status, link_dur) = verbose::measure(|| {
-        let status = Command::new("clang").args(&link_args).status();
-        if status.as_ref().is_ok_and(std::process::ExitStatus::success) {
+    let (link_out, link_dur) = verbose::measure(|| {
+        let output = Command::new("clang").args(&link_args).output();
+        if output.as_ref().is_ok_and(|o| o.status.success()) {
             let mut dsym_os = bin_path.as_os_str().to_os_string();
             dsym_os.push(".dSYM");
             let dsym_path = PathBuf::from(dsym_os);
@@ -2188,11 +2189,11 @@ fn compile_c_with_clang_macos_repro(
                 .arg(bin_path)
                 .arg("-o")
                 .arg(&dsym_path)
-                .status();
+                .output();
         }
-        status
+        output
     });
-    check_clang_status(cmd_name, link_status)?;
+    check_clang_output(cmd_name, c_path, link_out)?;
 
     Ok(vec![
         (verbose::format_shell_cmd("clang", &cc_args), cc_dur),
@@ -2200,22 +2201,63 @@ fn compile_c_with_clang_macos_repro(
     ])
 }
 
-fn check_clang_status(
+fn format_clang_output_error(
     cmd_name: &str,
-    status: std::io::Result<std::process::ExitStatus>,
+    c_path: &Path,
+    output: std::io::Result<std::process::Output>,
+) -> Result<(), String> {
+    match output {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(_) => Err(format!(
+            "{cmd_name}: the generated C did not compile (this is a compiler bug): {}",
+            target::normalize_display_path(c_path)
+        )),
+        Err(e) => Err(format!("{cmd_name}: failed to invoke `clang`: {e}")),
+    }
+}
+
+fn check_clang_output(
+    cmd_name: &str,
+    c_path: &Path,
+    output: std::io::Result<std::process::Output>,
 ) -> Result<(), ExitCode> {
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        Ok(s) => {
-            eprintln!(
-                "{cmd_name}: clang failed with status {}",
-                s.code().unwrap_or(1)
-            );
+    match format_clang_output_error(cmd_name, c_path, output) {
+        Ok(()) => Ok(()),
+        Err(msg) => {
+            eprintln!("{msg}");
             Err(ExitCode::from(1))
         }
-        Err(e) => {
-            eprintln!("{cmd_name}: failed to invoke `clang`: {e}");
-            Err(ExitCode::from(1))
-        }
+    }
+}
+
+#[cfg(test)]
+mod clang_failure_tests {
+    use super::*;
+
+    #[test]
+    fn clang_failure_reports_compiler_bug_with_c_path_and_no_pk_location() {
+        let dir = std::env::temp_dir().join(format!("proto_clang_bug_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let c_path = dir.join("broken.c");
+        let obj_path = dir.join("broken.o");
+        fs::write(
+            &c_path,
+            "#line 13 \"r2.pk\"\nint main(void) { return missing_sym; }\n",
+        )
+        .unwrap();
+        let out = Command::new("clang")
+            .args(CLANG_BUILD_FLAGS)
+            .arg("-c")
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&obj_path)
+            .output();
+        let err = format_clang_output_error("proto build", &c_path, out)
+            .expect_err("expected clang compilation failure");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(err.contains("generated C did not compile"), "{err}");
+        assert!(err.contains("compiler bug"), "{err}");
+        assert!(err.contains("broken.c"), "{err}");
+        assert!(!err.contains("r2.pk"), "must not leak .pk location: {err}");
     }
 }

@@ -1,6 +1,7 @@
-// trap: 71_trap_slice_end_oob.pk:4
+// trap: 71_trap_slice_end_oob.pk:5
 // trap-contains: out of range for length
 fn take_slice(xs: []int, lo: int, hi: int) -> int {
+    print("")
     sub := xs[lo..hi]
     return sub.len
 }

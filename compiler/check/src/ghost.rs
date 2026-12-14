@@ -367,6 +367,16 @@ fn classify_stmt_uses(
             collect_place_locals(place, real_seeds);
             collect_operand_locals(value, real_seeds);
         }
+        MirStmt::ListInsert {
+            place,
+            index,
+            value,
+            ..
+        } => {
+            collect_place_locals(place, real_seeds);
+            collect_operand_locals(index, real_seeds);
+            collect_operand_locals(value, real_seeds);
+        }
         MirStmt::ListTruncate { place, new_len, .. } => {
             collect_place_locals(place, real_seeds);
             collect_operand_locals(new_len, real_seeds);
@@ -377,6 +387,10 @@ fn classify_stmt_uses(
         }
         MirStmt::ListClear { place, .. } => {
             collect_place_locals(place, real_seeds);
+        }
+        MirStmt::Swap { a, b, .. } => {
+            collect_place_locals(a, real_seeds);
+            collect_place_locals(b, real_seeds);
         }
         MirStmt::Print { parts, .. } => {
             for p in parts {
@@ -454,6 +468,7 @@ fn rvalue_is_impure(rv: &Rvalue) -> bool {
     match rv {
         Rvalue::ListPop { .. }
         | Rvalue::ListTryPush { .. }
+        | Rvalue::ListTryInsert { .. }
         | Rvalue::ListTryReserve { .. }
         | Rvalue::AtomicAdd { .. }
         | Rvalue::LockReplace { .. }

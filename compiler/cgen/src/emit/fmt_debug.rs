@@ -94,6 +94,7 @@ impl Emitter<'_> {
         out.push(CStmt::TrapFmt {
             file: self.cur_file.clone(),
             line,
+            use_call_loc: false,
             check_id,
             fmt_parts: vec![crate::c_ast::CFmtPart::Literal("%s".to_string())],
             args: vec![field_access(CExpr::Ident(buf_var), "data")],

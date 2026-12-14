@@ -1,0 +1,17 @@
+// trap: 388_trap_inferred_req_order.pk:15
+// trap-contains: a != 0
+// trap-contains: inferred from `10 / a` on line 7
+use std.os
+
+fn f(b: []u8, a: int, off: int) -> int {
+    x := 10 / a
+    return x + int(b[off])
+}
+
+fn main() {
+    data := [u8(10), u8(20)]
+    a := os.args().len - 1
+    bad := os.args().len * 5
+    v := f(data, a, bad)
+    print("{v}")
+}

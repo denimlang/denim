@@ -1,0 +1,6 @@
+// error-line: 4
+// error-contains: binding `else` needs a conversion `T(v)` or a struct literal
+fn main() {
+    y := 7 else 0
+    print("{y}")
+}

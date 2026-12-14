@@ -88,6 +88,21 @@ impl MovePath {
         Some(Self { local, fields })
     }
 
+    pub(super) fn from_drop_place(place: &Place) -> Option<Self> {
+        let local = match place.base {
+            PlaceBase::Local(id) | PlaceBase::Deref(id) => id,
+            PlaceBase::Global(_) => return None,
+        };
+        let mut fields = Vec::with_capacity(place.projections.len());
+        for proj in &place.projections {
+            match proj {
+                Projection::Field { field_idx, .. } => fields.push(*field_idx),
+                _ => return None,
+            }
+        }
+        Some(Self { local, fields })
+    }
+
     pub(super) fn overlaps(&self, other: &Self) -> bool {
         self.local == other.local
             && (self.fields.starts_with(&other.fields) || other.fields.starts_with(&self.fields))
@@ -363,7 +378,18 @@ fn verify_block_stmts(
         if l > 0 {
             cur_line = l;
         }
-        let span = exact_stmt_span(source, stmt, cur_line);
+        let (span, use_line) = if let MirStmt::Drop { place, .. } = stmt {
+            drop_stmt_loc(
+                source,
+                func,
+                &func.blocks[bb_idx],
+                stmt_idx,
+                place,
+                cur_line,
+            )
+        } else {
+            (exact_stmt_span(source, stmt, cur_line), cur_line)
+        };
         if !expired.is_empty() {
             let (end_span, end_line) = if prev_line > 0 {
                 (prev_span, prev_line)
@@ -389,16 +415,7 @@ fn verify_block_stmts(
             stmt_idx,
         };
         chk08_scratch.clear();
-        let stmt_is_call = match stmt {
-            MirStmt::Call { .. } | MirStmt::CallIndirect { .. } => true,
-            MirStmt::Assign { rvalue, .. } => {
-                matches!(
-                    rvalue.as_ref(),
-                    Rvalue::ListLit { .. } | Rvalue::TryListLit { .. }
-                )
-            }
-            _ => false,
-        };
+        let stmt_is_call = is_call_like_stmt(stmt);
         let mut ctx = VerifyCtx {
             mir,
             func,
@@ -419,7 +436,7 @@ fn verify_block_stmts(
             skip_loan_holder: None,
             access_range: None,
         };
-        verify_and_step_stmt(&mut ctx, stmt, pos, span, cur_line);
+        verify_and_step_stmt(&mut ctx, stmt, pos, span, use_line);
         insert_synthetic_loans(
             func,
             synthetic_loans,
@@ -557,14 +574,14 @@ fn step_state_only(
     match stmt {
         MirStmt::Assign { place, rvalue, .. } => {
             record_rvalue_moves(mir, func, rvalue, pos, s, *cur_line, state);
-            clear_moved_if_plain_local(state, place);
+            clear_moved_on_write(func, state, place, pos);
         }
         MirStmt::Call { dest, args, .. } => {
             for a in args {
                 record_operand_move(mir, func, a, pos, s, *cur_line, state);
             }
             if let Some(d) = dest {
-                clear_moved_if_plain_local(state, d);
+                clear_moved_on_write(func, state, d, pos);
             }
         }
         MirStmt::CallIndirect {
@@ -575,10 +592,12 @@ fn step_state_only(
                 record_operand_move(mir, func, a, pos, s, *cur_line, state);
             }
             if let Some(d) = dest {
-                clear_moved_if_plain_local(state, d);
+                clear_moved_on_write(func, state, d, pos);
             }
         }
-        MirStmt::ListPush { value, .. } | MirStmt::LockSet { value, .. } => {
+        MirStmt::ListPush { value, .. }
+        | MirStmt::ListInsert { value, .. }
+        | MirStmt::LockSet { value, .. } => {
             record_operand_move(mir, func, value, pos, s, *cur_line, state);
         }
         MirStmt::LoanStart {
@@ -608,15 +627,105 @@ fn step_state_only(
         MirStmt::LoanEnd(id) => {
             state.loans.remove(id);
         }
+        MirStmt::Drop { place, .. } => {
+            if let Some(path) = MovePath::from_drop_place(place) {
+                state.moved.entry(path).or_insert(MoveInfo {
+                    span: s,
+                    line: *cur_line,
+                    pos,
+                });
+            }
+        }
         _ => {}
     }
 }
 
-pub(super) fn clear_moved_if_plain_local(state: &mut FlowState, place: &Place) {
+fn is_call_like_stmt(stmt: &MirStmt) -> bool {
+    match stmt {
+        MirStmt::Call { .. } | MirStmt::CallIndirect { .. } => true,
+        MirStmt::Assign { rvalue, .. } => {
+            matches!(
+                rvalue.as_ref(),
+                Rvalue::ListLit { .. } | Rvalue::TryListLit { .. }
+            )
+        }
+        _ => false,
+    }
+}
+
+fn drop_stmt_loc(
+    source: &str,
+    func: &MirFn,
+    bb: &proto_mir::BasicBlock,
+    stmt_idx: usize,
+    place: &Place,
+    cur_line: u32,
+) -> (Span, u32) {
+    if let Some(MirStmt::Assign {
+        place: next_place,
+        span: ns,
+        line: nl,
+        ..
+    }) = bb.stmts.get(stmt_idx + 1)
+        && next_place == place
+    {
+        let line = if *nl > 0 { *nl } else { cur_line };
+        return (effective_span(source, *ns, line), line);
+    }
+    if bb.term_line > cur_line {
+        return (
+            effective_span(source, bb.term_span, bb.term_line),
+            bb.term_line,
+        );
+    }
+    if func.span.end > 0 {
+        let end = func.span.end.saturating_sub(1);
+        let end_line = line_of_offset(source, end);
+        if end_line >= cur_line {
+            return (Span::new(end, func.span.end), end_line);
+        }
+    }
+    (span_of_line(source, cur_line), cur_line)
+}
+
+pub(super) fn just_dropped_place_path(
+    func: &MirFn,
+    state: &FlowState,
+    place: &Place,
+    pos: Pos,
+) -> Option<MovePath> {
+    if pos.stmt_idx == 0 {
+        return None;
+    }
+    let dest_path = MovePath::from_drop_place(place)?;
+    let prev_pos = Pos {
+        bb: pos.bb,
+        stmt_idx: pos.stmt_idx - 1,
+    };
+    let MirStmt::Drop { place: dp, .. } = &func.blocks[pos.bb.0].stmts[prev_pos.stmt_idx] else {
+        return None;
+    };
+    if MovePath::from_drop_place(dp).as_ref() != Some(&dest_path) {
+        return None;
+    }
+    if state
+        .moved
+        .get(&dest_path)
+        .is_some_and(|info| info.pos == prev_pos)
+    {
+        Some(dest_path)
+    } else {
+        None
+    }
+}
+
+pub(super) fn clear_moved_on_write(func: &MirFn, state: &mut FlowState, place: &Place, pos: Pos) {
     if place.projections.is_empty()
         && let PlaceBase::Local(id) = place.base
     {
         state.moved.retain(|mp, _| mp.local != id);
+    } else if let Some(dest_path) = just_dropped_place_path(func, state, place, pos) {
+        state.moved.remove(&dest_path);
     }
 }
 
@@ -659,7 +768,8 @@ fn record_rvalue_moves(
         | Rvalue::RefTryNew { value: op, .. }
         | Rvalue::LockNew { value: op, .. }
         | Rvalue::LockReplace { value: op, .. }
-        | Rvalue::ListTryPush { value: op, .. } => {
+        | Rvalue::ListTryPush { value: op, .. }
+        | Rvalue::ListTryInsert { value: op, .. } => {
             record_operand_move(mir, func, op, pos, span, line, state);
         }
         Rvalue::StructLit { fields, .. } => {

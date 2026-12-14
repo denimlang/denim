@@ -1,6 +1,7 @@
-// trap: 66_trap_shl_int_overflow.pk:4
+// trap: 66_trap_shl_int_overflow.pk:5
 // trap-contains: overflows
 fn shift_int(a: int, n: int) -> int {
+    print("")
     return a << n
 }
 

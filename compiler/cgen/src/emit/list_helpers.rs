@@ -269,6 +269,133 @@ impl Emitter<'_> {
         fn_name
     }
 
+    pub(super) fn ensure_list_insert_helper(&mut self, elem_ty: &MirType) -> String {
+        let fn_name = format!("proto_rt_list_insert_{}", self.type_mangle(elem_ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        self.needs_trap = true;
+        let list_mir_ty = MirType::List {
+            elem: Box::new(elem_ty.clone()),
+        };
+        let list_c_ty = self.lower_type(&list_mir_ty);
+        let elem_c = self.lower_type(elem_ty);
+        let grow_fn = self.ensure_list_grow_helper(elem_ty);
+        let xs_id = CExpr::Ident("xs".to_string());
+        let len_f = field_access_ptr(xs_id.clone(), "len");
+        let cap_f = field_access_ptr(xs_id.clone(), "cap");
+        let data_f = field_access_ptr(xs_id.clone(), "data");
+        let oom_body = vec![CStmt::Expr(CExpr::Call {
+            callee: "proto_rt_trap".to_string(),
+            args: vec![
+                CExpr::Ident("file".to_string()),
+                CExpr::Ident("line".to_string()),
+                CExpr::IntLit(0, IntKind::I32),
+                CExpr::StringLit("out of memory".to_string()),
+            ],
+        })];
+        let grow_body = build_list_grow_on_full(grow_fn, xs_id, cap_f.clone(), oom_body);
+        let mut body = vec![CStmt::If {
+            cond: CExpr::Cmp {
+                op: CCmpOp::Eq,
+                lhs: Box::new(len_f.clone()),
+                rhs: Box::new(cap_f),
+            },
+            then_body: grow_body,
+            else_body: Vec::new(),
+        }];
+        push_list_shift_and_store(&mut body, &data_f, &len_f);
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![
+                ("xs".to_string(), CType::Ptr(Box::new(list_c_ty))),
+                ("idx".to_string(), CType::Int(IntKind::Int)),
+                ("val".to_string(), elem_c),
+                ("file".to_string(), CType::ConstCharPtr),
+                ("line".to_string(), CType::Int(IntKind::I32)),
+            ],
+            ret: CType::Void,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    pub(super) fn ensure_list_try_insert_helper(
+        &mut self,
+        elem_ty: &MirType,
+        err_enum: EnumId,
+    ) -> String {
+        let fn_name = format!(
+            "proto_rt_list_try_insert_{}_e{}",
+            self.type_mangle(elem_ty),
+            err_enum.0
+        );
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let list_mir_ty = MirType::List {
+            elem: Box::new(elem_ty.clone()),
+        };
+        let list_c_ty = self.lower_type(&list_mir_ty);
+        let elem_c = self.lower_type(elem_ty);
+        let res_mir_ty = MirType::Result {
+            ok: Box::new(MirType::Void),
+            err: Box::new(MirType::Enum(err_enum)),
+        };
+        let res_c_ty = self.lower_type(&res_mir_ty);
+        let grow_fn = self.ensure_list_grow_helper(elem_ty);
+        let xs_id = CExpr::Ident("xs".to_string());
+        let len_f = field_access_ptr(xs_id.clone(), "len");
+        let cap_f = field_access_ptr(xs_id.clone(), "cap");
+        let data_f = field_access_ptr(xs_id.clone(), "data");
+        let mut oom_body = Vec::new();
+        if self.mir.needs_drop(elem_ty) {
+            let elem_drop = self.ensure_drop_helper(elem_ty);
+            oom_body.push(CStmt::Expr(CExpr::Call {
+                callee: elem_drop,
+                args: vec![CExpr::AddrOf(Box::new(CExpr::Ident("val".to_string())))],
+            }));
+        }
+        oom_body.push(CStmt::Return(Some(alloc_err_expr(res_c_ty.clone()))));
+        let grow_body = build_list_grow_on_full(grow_fn, xs_id, cap_f.clone(), oom_body);
+        let mut body = vec![CStmt::If {
+            cond: CExpr::Cmp {
+                op: CCmpOp::Eq,
+                lhs: Box::new(len_f.clone()),
+                rhs: Box::new(cap_f),
+            },
+            then_body: grow_body,
+            else_body: Vec::new(),
+        }];
+        push_list_shift_and_store(&mut body, &data_f, &len_f);
+        body.push(CStmt::Return(Some(CExpr::CompoundLit {
+            ty: res_c_ty.clone(),
+            init: Box::new(CInit::StructFields(vec![(
+                "tag".to_string(),
+                CInit::Expr(CExpr::IntLit(0, IntKind::I32)),
+            )])),
+        })));
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![
+                ("xs".to_string(), CType::Ptr(Box::new(list_c_ty))),
+                ("idx".to_string(), CType::Int(IntKind::Int)),
+                ("val".to_string(), elem_c),
+            ],
+            ret: res_c_ty,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
     pub(super) fn ensure_list_pop_helper(&mut self, elem_ty: &MirType) -> String {
         let fn_name = format!("proto_rt_list_pop_{}", self.type_mangle(elem_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
@@ -1013,6 +1140,61 @@ fn build_list_grow_on_full(
             else_body: Vec::new(),
         },
     ]
+}
+
+fn push_list_shift_and_store(body: &mut Vec<CStmt>, data_f: &CExpr, len_f: &CExpr) {
+    let k_id = CExpr::Ident("k".to_string());
+    let idx_id = CExpr::Ident("idx".to_string());
+    let k_minus_1 = CExpr::WrapArith {
+        op: CWrapOp::Sub,
+        kind: IntKind::Int,
+        lhs: Box::new(k_id.clone()),
+        rhs: Box::new(CExpr::IntLit(1, IntKind::Int)),
+    };
+    body.push(CStmt::VarDecl {
+        name: "k".to_string(),
+        ty: CType::Int(IntKind::Int),
+        init: CInit::Expr(len_f.clone()),
+    });
+    body.push(CStmt::While {
+        cond: CExpr::Cmp {
+            op: CCmpOp::Gt,
+            lhs: Box::new(k_id.clone()),
+            rhs: Box::new(idx_id.clone()),
+        },
+        body: vec![
+            CStmt::Assign {
+                lhs: CExpr::Index {
+                    arr: Box::new(data_f.clone()),
+                    index: Box::new(k_id.clone()),
+                },
+                rhs: CExpr::Index {
+                    arr: Box::new(data_f.clone()),
+                    index: Box::new(k_minus_1.clone()),
+                },
+            },
+            CStmt::Assign {
+                lhs: k_id,
+                rhs: k_minus_1,
+            },
+        ],
+    });
+    body.push(CStmt::Assign {
+        lhs: CExpr::Index {
+            arr: Box::new(data_f.clone()),
+            index: Box::new(idx_id),
+        },
+        rhs: CExpr::Ident("val".to_string()),
+    });
+    body.push(CStmt::Assign {
+        lhs: len_f.clone(),
+        rhs: CExpr::WrapArith {
+            op: CWrapOp::Add,
+            kind: IntKind::Int,
+            lhs: Box::new(len_f.clone()),
+            rhs: Box::new(CExpr::IntLit(1, IntKind::Int)),
+        },
+    });
 }
 
 fn oom_trap_stmt() -> CStmt {

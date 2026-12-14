@@ -139,6 +139,7 @@ impl<'a> Checker<'a> {
 
         // Run cross-package type, purity, allocation, and authority checks once on the full workspace.
         self.check_format_method_restrictions(&all_functions);
+        self.check_unconditional_self_recursion(&all_functions);
         self.check_recursive_types();
         self.check_ref_leak_cycles();
         self.check_storable_container_fields();
@@ -159,6 +160,7 @@ impl<'a> Checker<'a> {
                 structs: self.struct_defs.clone(),
                 enums: self.enum_defs.clone(),
                 distincts: self.distinct_defs.clone(),
+                type_alias_rules: self.collect_type_alias_rules(),
                 consts: all_consts,
                 globals: all_globals,
                 functions: all_functions,
@@ -167,6 +169,29 @@ impl<'a> Checker<'a> {
             },
             pkg_reports,
         )
+    }
+
+    fn collect_type_alias_rules(&self) -> HashMap<String, crate::hir::HirRule> {
+        let mut rules = HashMap::new();
+        for (name, td) in &self.type_map {
+            if let Some(ref rule) = td.rule {
+                rules.insert(name.clone(), rule.clone());
+            }
+        }
+        for (pkg, ex) in self
+            .pkg_exports
+            .iter()
+            .chain(self.compiled_pkg_exports.iter())
+        {
+            for (name, td) in &ex.types {
+                if let Some(ref rule) = td.rule {
+                    rules
+                        .entry(format!("{pkg}.{name}"))
+                        .or_insert_with(|| rule.clone());
+                }
+            }
+        }
+        rules
     }
 
     fn resolve_package_type_defs(

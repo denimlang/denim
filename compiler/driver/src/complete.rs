@@ -529,16 +529,18 @@ fn complete_std_pkg_members(pkg: StdPkg, prefix: &str) -> Vec<CompletionItem> {
     let mut items = collect_pub_ast_members(&parsed.file, &origin, prefix, &|off| {
         doc_comment_above(src, off)
     });
-    if pkg == StdPkg::Mem && matches_prefix("heap", prefix) {
-        items.push(CompletionItem {
-            label: "heap".to_string(),
-            kind: "const",
-            detail: format!("Alloc · {origin}"),
-            doc: None,
-            sort_text: "0_heap".to_string(),
-            snippet: None,
-            replace_start: None,
-        });
+    for intr in pkg.value_intrinsics() {
+        if matches_prefix(intr.name, prefix) {
+            items.push(CompletionItem {
+                label: intr.name.to_string(),
+                kind: "const",
+                detail: format!("{} · {origin}", intr.type_name()),
+                doc: Some(intr.doc.to_string()),
+                sort_text: format!("0_{}", intr.name),
+                snippet: None,
+                replace_start: None,
+            });
+        }
     }
     items
 }
@@ -648,7 +650,6 @@ fn complete_builtin_static(recv: &str, prefix: &str) -> Option<Vec<CompletionIte
         ],
         "Atomic" => &[("new", "fn", "fn new(value: T) -> Atomic[T]")],
         "Lock" => &[("new", "fn", "fn new(own value: T) -> Lock[T]")],
-        "Alloc" => &[("none", "const", "Alloc (disallows heap allocation)")],
         "f64" => &[("from_bits", "fn", "fn from_bits(bits: u64) -> f64")],
         "f32" => &[("from_bits", "fn", "fn from_bits(bits: u32) -> f32")],
         _ => return None,
@@ -1104,10 +1105,7 @@ fn find_method_return_type(hir: &HirModule, ty: &Type, method_name: &str) -> Opt
             _ => find_owner_method_return(hir, TypeOwner::BuiltinString, method_name),
         },
         Type::Int(k) => match method_name {
-            "checked_add" | "checked_sub" | "checked_mul" => {
-                Some(Type::Option(Box::new(Type::Int(*k))))
-            }
-            "sat_add" | "sat_sub" | "sat_mul" | "clone" | "clone_in" => Some(Type::Int(*k)),
+            "clone" | "clone_in" => Some(Type::Int(*k)),
             _ => find_owner_method_return(hir, TypeOwner::BuiltinInt(*k), method_name),
         },
         Type::Float(k) => match method_name {
@@ -1465,68 +1463,15 @@ fn add_seq_members(
 ) {
     let elem_s = elem.display(&names.structs, &names.enums, &names.distincts);
     add_static_list(&[("len", "field", "int")], prefix, items);
+    if matches!(kind, SeqKind::List | SeqKind::View) {
+        add_static_list(
+            &[("swap", "method", "fn swap(mut self, i: int, j: int)")],
+            prefix,
+            items,
+        );
+    }
     match kind {
-        SeqKind::List => {
-            let list_ty = format!("[..]{elem_s}");
-            let entries = [
-                ("cap", "field", "int".to_string()),
-                (
-                    "push",
-                    "method",
-                    format!("fn push(mut self, value: {elem_s})"),
-                ),
-                (
-                    "try_push",
-                    "method",
-                    format!("fn try_push(mut self, value: {elem_s}) -> Result[void, AllocError]"),
-                ),
-                (
-                    "append",
-                    "method",
-                    format!("fn append(mut self, items: []{elem_s})"),
-                ),
-                (
-                    "try_append",
-                    "method",
-                    format!(
-                        "fn try_append(mut self, items: []{elem_s}) -> Result[void, AllocError]"
-                    ),
-                ),
-                (
-                    "pop",
-                    "method",
-                    format!("fn pop(mut self) -> Option[{elem_s}]"),
-                ),
-                ("clear", "method", "fn clear(mut self)".to_string()),
-                (
-                    "truncate",
-                    "method",
-                    "fn truncate(mut self, new_len: int)".to_string(),
-                ),
-                (
-                    "reserve",
-                    "method",
-                    "fn reserve(mut self, cap: int)".to_string(),
-                ),
-                (
-                    "try_reserve",
-                    "method",
-                    "fn try_reserve(mut self, cap: int) -> Result[void, AllocError]".to_string(),
-                ),
-            ];
-            for (label, item_kind, detail) in entries {
-                if matches_prefix(label, prefix) {
-                    items.push(CompletionItem::plain(
-                        label,
-                        item_kind,
-                        detail,
-                        None,
-                        format!("1_{label}"),
-                    ));
-                }
-            }
-            add_clone_members(&list_ty, prefix, items);
-        }
+        SeqKind::List => add_list_members(&elem_s, prefix, items),
         SeqKind::View => {
             let list_ty = format!("[..]{elem_s}");
             add_clone_members(&list_ty, prefix, items);
@@ -1550,6 +1495,76 @@ fn add_seq_members(
             items,
         );
     }
+}
+
+fn add_list_members(elem_s: &str, prefix: &str, items: &mut Vec<CompletionItem>) {
+    let list_ty = format!("[..]{elem_s}");
+    let entries = [
+        ("cap", "field", "int".to_string()),
+        (
+            "push",
+            "method",
+            format!("fn push(mut self, value: {elem_s})"),
+        ),
+        (
+            "try_push",
+            "method",
+            format!("fn try_push(mut self, value: {elem_s}) -> Result[void, AllocError]"),
+        ),
+        (
+            "insert",
+            "method",
+            format!("fn insert(mut self, i: int, value: {elem_s})"),
+        ),
+        (
+            "try_insert",
+            "method",
+            format!("fn try_insert(mut self, i: int, value: {elem_s}) -> Result[void, AllocError]"),
+        ),
+        (
+            "append",
+            "method",
+            format!("fn append(mut self, items: []{elem_s})"),
+        ),
+        (
+            "try_append",
+            "method",
+            format!("fn try_append(mut self, items: []{elem_s}) -> Result[void, AllocError]"),
+        ),
+        (
+            "pop",
+            "method",
+            format!("fn pop(mut self) -> Option[{elem_s}]"),
+        ),
+        ("clear", "method", "fn clear(mut self)".to_string()),
+        (
+            "truncate",
+            "method",
+            "fn truncate(mut self, new_len: int)".to_string(),
+        ),
+        (
+            "reserve",
+            "method",
+            "fn reserve(mut self, cap: int)".to_string(),
+        ),
+        (
+            "try_reserve",
+            "method",
+            "fn try_reserve(mut self, cap: int) -> Result[void, AllocError]".to_string(),
+        ),
+    ];
+    for (label, item_kind, detail) in entries {
+        if matches_prefix(label, prefix) {
+            items.push(CompletionItem::plain(
+                label,
+                item_kind,
+                detail,
+                None,
+                format!("1_{label}"),
+            ));
+        }
+    }
+    add_clone_members(&list_ty, prefix, items);
 }
 
 fn add_int_members(kind: proto_sema::IntKind, prefix: &str, items: &mut Vec<CompletionItem>) {

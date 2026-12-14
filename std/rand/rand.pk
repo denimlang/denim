@@ -1,3 +1,5 @@
+use std.math
+
 struct U128 {
     hi: w64
     lo: w64
@@ -67,26 +69,26 @@ fn add_u64_to_int(base: int, delta: u64) -> int {
     c0 := if c0_u <= mask30 then int(c0_u) else 0
     c1 := if c1_u <= mask30 then int(c1_u) else 0
     c2 := if c2_u <= u64(15) then int(c2_u) else 0
-    mut res := base.sat_add(c0)
+    mut res := math.sat_add(base, c0)
     step30 := 1073741824
     if c1 > 0 {
-        switch c1.checked_mul(step30) {
+        switch math.checked_mul(c1, step30) {
             case Some(v):
-                res = res.sat_add(v)
+                res = math.sat_add(res, v)
             case None:
                 // Only reachable on 32-bit targets where delta < 2^32, so c1 <= 3.
                 for k in 0..4 {
                     if k < c1 {
-                        res = res.sat_add(step30)
+                        res = math.sat_add(res, step30)
                     }
                 }
         }
     }
     if c2 > 0 {
-        if step60 := step30.checked_mul(step30) {
+        if step60 := math.checked_mul(step30, step30) {
             for k in 0..16 {
                 if k < c2 {
-                    res = res.sat_add(step60)
+                    res = math.sat_add(res, step60)
                 }
             }
         }

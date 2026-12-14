@@ -124,7 +124,9 @@ pub fn walk_expr_nodes(expr: &HirExpr, visit: &mut impl FnMut(HirNode<'_>)) {
         }
         HirExprKind::If(ife) => walk_if_expr(ife, visit),
         HirExprKind::Switch(sw) => walk_switch_exprs(sw, visit),
-        HirExprKind::Or { expr: e, fallback } => walk_or_expr(e, fallback, visit),
+        HirExprKind::Or { expr: e, fallback } | HirExprKind::BindElse { expr: e, fallback } => {
+            walk_or_expr(e, fallback, visit)
+        }
         HirExprKind::IntLit(_)
         | HirExprKind::FloatLit { .. }
         | HirExprKind::BoolLit(_)
@@ -614,7 +616,7 @@ fn walk_ast_expr(expr: &Expr, visit: &mut impl FnMut(AstNode<'_>)) {
             walk_ast_expr(&ife.else_expr, visit);
         }
         ExprKind::Switch(sw) => walk_ast_switch(sw, visit),
-        ExprKind::Or { expr: e, fallback } => {
+        ExprKind::Or { expr: e, fallback } | ExprKind::BindElse { expr: e, fallback } => {
             walk_ast_expr(e, visit);
             match fallback.as_ref() {
                 OrFallback::Default(d) => walk_ast_expr(d, visit),

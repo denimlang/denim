@@ -1883,6 +1883,7 @@ fn main() -> Result[void, _] {
 
 const STD_NON_ALLOC_PACKAGE_SRC: &str = r#"
 use std.mem
+use std.math
 use std.path
 use std.strings
 use std.utf8
@@ -1938,8 +1939,8 @@ fn check_strings_non_alloc() -> Result[void, CheckFail] {
         mut split_count := 0
         mut split_bytes := 0
         for part in trimmed.split(",") {
-            split_count = split_count.sat_add(1)
-            split_bytes = split_bytes.sat_add(part.len)
+            split_count = math.sat_add(split_count, 1)
+            split_bytes = math.sat_add(split_bytes, part.len)
         }
         if split_count != 3 || split_bytes != 14 {
             return Err(CheckFail.Mismatch)
@@ -1956,7 +1957,7 @@ fn check_strings_non_alloc() -> Result[void, CheckFail] {
             if line_count == 2 && line != "three" {
                 return Err(CheckFail.Mismatch)
             }
-            line_count = line_count.sat_add(1)
+            line_count = math.sat_add(line_count, 1)
         }
         if line_count != 3 {
             return Err(CheckFail.Mismatch)
@@ -2005,7 +2006,7 @@ fn check_path_non_alloc() -> Result[void, CheckFail] {
             if parts_count == 3 {
                 last_ok = part == "archive.tar.gz"
             }
-            parts_count = parts_count.sat_add(1)
+            parts_count = math.sat_add(parts_count, 1)
         }
         if parts_count != 4 || !last_ok {
             return Err(CheckFail.Mismatch)
@@ -2054,7 +2055,7 @@ fn check_utf8_non_alloc() -> Result[void, CheckFail] {
         mut count := 0
         mut last_cp := u32(0)
         for cp in utf8.runes(good) {
-            count = count.sat_add(1)
+            count = math.sat_add(count, 1)
             last_cp = cp
         }
         if count != 9 || last_cp != u32(0x1f600) {

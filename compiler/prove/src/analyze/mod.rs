@@ -8,6 +8,7 @@ mod int_assign;
 mod invariants;
 mod loops;
 mod pub_req;
+pub(crate) mod qualify;
 mod transfer;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -20,7 +21,7 @@ use crate::CheckReportEntry;
 use crate::check::{check_fact, check_fact_always_fails, collect_unproved_evidence};
 use crate::domain::{AbsState, FnEnv};
 use crate::summary::{
-    FnSummary, ParamNeed, build_entry_state, collect_param_needs_for_check, extract_fn_summary,
+    FnSummary, InferredNeed, ParamNeed, build_entry_state, extract_fn_summary,
     find_mutated_value_params,
 };
 
@@ -81,7 +82,18 @@ pub fn analyze_fn(
     func: &MirFn,
     summaries: &BTreeMap<usize, FnSummary>,
 ) -> (Vec<AbsState>, FnSummary) {
-    analyze_fn_inner(module, func, summaries, &[])
+    // Unknown callees count as blocking when no module-wide table is supplied.
+    analyze_fn_inner(module, func, summaries, &[], &[])
+}
+
+/// Runs Layer 1 abstract interpretation using a precomputed `fn_blocks_req` table.
+pub(crate) fn analyze_fn_with_barriers(
+    module: &MirModule,
+    func: &MirFn,
+    summaries: &BTreeMap<usize, FnSummary>,
+    fn_blocks_req: &[bool],
+) -> (Vec<AbsState>, FnSummary) {
+    analyze_fn_inner(module, func, summaries, &[], fn_blocks_req)
 }
 
 /// Runs Layer 1 abstract interpretation on a private `func` with specific read-only integer
@@ -92,7 +104,7 @@ pub fn analyze_fn_with_const_args(
     summaries: &BTreeMap<usize, FnSummary>,
     const_args: &[(usize, i128)],
 ) -> (Vec<AbsState>, FnSummary) {
-    analyze_fn_inner(module, func, summaries, const_args)
+    analyze_fn_inner(module, func, summaries, const_args, &[])
 }
 
 fn analyze_fn_inner(
@@ -100,6 +112,7 @@ fn analyze_fn_inner(
     func: &MirFn,
     summaries: &BTreeMap<usize, FnSummary>,
     const_args: &[(usize, i128)],
+    fn_blocks_req: &[bool],
 ) -> (Vec<AbsState>, FnSummary) {
     if func.blocks.is_empty() {
         return (Vec::new(), FnSummary::top(func));
@@ -152,7 +165,8 @@ fn analyze_fn_inner(
         );
     }
 
-    let needs = collect_unproved_param_needs(func, &in_states, &env, summaries);
+    let qualifier = qualify::CheckQualifier::build(func, fn_blocks_req);
+    let needs = collect_unproved_param_needs(func, &in_states, &env, summaries, qualifier);
     let fn_summary = extract_fn_summary(func, &in_states, &env, summaries, needs);
     (in_states, fn_summary)
 }
@@ -316,19 +330,77 @@ fn collect_unproved_param_needs(
     in_states: &[AbsState],
     env: &FnEnv<'_>,
     summaries: &BTreeMap<usize, FnSummary>,
-) -> BTreeSet<ParamNeed> {
-    let mutated_val_params = find_mutated_value_params(func, env);
-    let mut needs: BTreeSet<ParamNeed> = BTreeSet::new();
-    for (bb_idx, bb) in func.blocks.iter().enumerate() {
+    qualifier: qualify::CheckQualifier,
+) -> Vec<InferredNeed> {
+    let mut mutated_val_params = find_mutated_value_params(func, env);
+    for &pid in &func.params {
+        if !qualifier.unchanged_params().contains(&pid) {
+            mutated_val_params.insert(pid);
+        }
+    }
+    let mut first_staying_check: Vec<Option<usize>> = vec![None; func.blocks.len()];
+    type ReqCandidate = (
+        usize,
+        usize,
+        proto_mir::Span,
+        u32,
+        Option<String>,
+        Vec<ParamNeed>,
+    );
+    let mut candidates: Vec<ReqCandidate> = Vec::new();
+    for bb_idx in qualify::rpo_blocks(func) {
+        if qualifier.is_test_assert_entry(bb_idx) {
+            continue;
+        }
+        let bb = &func.blocks[bb_idx];
         let mut state = in_states[bb_idx].clone();
-        for stmt in &bb.stmts {
-            if let MirStmt::Check { fact, .. } = stmt
+        for (stmt_idx, stmt) in bb.stmts.iter().enumerate() {
+            if qualify::is_runtime_check(stmt)
+                && let MirStmt::Check {
+                    fact, span, line, ..
+                } = stmt
                 && !check_fact(&state, fact, env)
-                && let AbsState::Live { core, .. } = &state
             {
-                collect_param_needs_for_check(fact, core, env, &mutated_val_params, &mut needs);
+                let promoted = qualifier.stmt_qualifies(bb_idx, stmt_idx).then(|| {
+                    qualify::check_becomes_requirement(func, &state, fact, env, &mutated_val_params)
+                });
+                if let Some(Some(stmt_needs)) = promoted {
+                    let rule_msg = if func.is_rule_check_fn()
+                        && let CheckFact::Assert { message, .. } = fact.as_ref()
+                    {
+                        message.first().and_then(|p| match p {
+                            proto_mir::MirPrintPart::Literal(s) => {
+                                Some(s.trim_end_matches(" (").to_string())
+                            }
+                            _ => None,
+                        })
+                    } else {
+                        None
+                    };
+                    candidates.push((bb_idx, stmt_idx, *span, *line, rule_msg, stmt_needs));
+                } else {
+                    first_staying_check[bb_idx].get_or_insert(stmt_idx);
+                }
             }
             transfer_stmt(&mut state, stmt, env, summaries);
+        }
+    }
+
+    let qualifier = qualifier.with_extra_barriers(func, &first_staying_check);
+    let mut needs: Vec<InferredNeed> = Vec::new();
+    for (bb_idx, stmt_idx, span, line, rule_msg, stmt_needs) in candidates {
+        if !qualifier.stmt_qualifies(bb_idx, stmt_idx) {
+            continue;
+        }
+        for need in stmt_needs {
+            if !needs.iter().any(|existing| existing.need == need) {
+                needs.push(InferredNeed {
+                    need,
+                    span,
+                    line,
+                    rule_msg: rule_msg.clone(),
+                });
+            }
         }
     }
     needs
@@ -384,14 +456,15 @@ fn fact_always_fails(state: &AbsState, fact: &CheckFact, env: &FnEnv<'_>) -> boo
     }
 }
 
-/// Discharges `MirStmt::Check` statements in `func` using verified post-fixpoint `in_states`
-/// and callee `summaries`, marking proved checks in place and returning report entries.
-pub fn discharge_fn(
+/// Discharges `MirStmt::Check` statements in `func` using verified post-fixpoint `in_states`,
+/// callee `summaries`, and precomputed `fn_blocks_req`, marking proved checks in place.
+pub(crate) fn discharge_fn_with_barriers(
     module: &MirModule,
     fn_name: String,
     func: &mut MirFn,
     in_states: &[AbsState],
     summaries: &BTreeMap<usize, FnSummary>,
+    fn_blocks_req: &[bool],
 ) -> Vec<CheckReportEntry> {
     if func.blocks.is_empty() {
         return Vec::new();
@@ -400,6 +473,7 @@ pub fn discharge_fn(
     let env = build_fn_env(module, func);
     let untouched_params = pub_req::compute_untouched_params(func, &env);
     let param_len_temps = pub_req::collect_param_len_temps(func);
+    let qualifier = qualify::CheckQualifier::build(func, fn_blocks_req);
 
     // Phase 3: Discharge checks and collect report entries.
     let mut decisions: Vec<(usize, usize, bool, Option<CheckReportEntry>)> = Vec::new();
@@ -439,7 +513,13 @@ pub fn discharge_fn(
                 let pub_missing_req = if proved || statically_refuted || always_fails {
                     None
                 } else {
-                    pub_req::check_pub_missing_req(func, fact, &untouched_params, &param_len_temps)
+                    pub_req::check_pub_missing_req(
+                        func,
+                        fact,
+                        &untouched_params,
+                        &param_len_temps,
+                        qualifier.stmt_qualifies(bb_idx, stmt_idx),
+                    )
                 };
                 decisions.push((
                     bb_idx,

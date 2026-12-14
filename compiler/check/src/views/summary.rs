@@ -994,6 +994,49 @@ fn summarize_fn(mir: &MirModule, fid: usize, summaries: &[FnEscapeSummary]) -> F
     out
 }
 
+impl SummaryCtx<'_> {
+    fn apply_assign_rvalue_effects(&self, rvalue: &Rvalue, span: Span, out: &mut FnEscapeSummary) {
+        match rvalue {
+            Rvalue::ListTryPush {
+                place: lp, value, ..
+            }
+            | Rvalue::ListTryInsert {
+                place: lp, value, ..
+            } => {
+                let vo = operand_origin(self.mir, self.func, value, self.info);
+                self.record_place_write(lp, &vo, span, out);
+            }
+            Rvalue::RefNew { value, .. }
+            | Rvalue::RefTryNew { value, .. }
+            | Rvalue::LockNew { value, .. }
+            | Rvalue::LockReplace { value, .. } => {
+                let vo = operand_origin(self.mir, self.func, value, self.info);
+                self.mark_view_forbidden(&vo, out);
+                if matches!(rvalue, Rvalue::LockNew { .. } | Rvalue::LockReplace { .. }) {
+                    self.record_write(WriteTarget::Shared, &vo, span, out);
+                }
+            }
+            Rvalue::WeakNew { place: wp, .. } => {
+                let po = place_origin(self.mir, wp, self.info);
+                self.mark_view_forbidden(&po, out);
+            }
+            Rvalue::MakeClosure {
+                is_own: true,
+                captures,
+                ..
+            } => {
+                for c in captures {
+                    let po = place_origin(self.mir, &c.outer_place, self.info);
+                    let oo = operand_origin(self.mir, self.func, &c.operand, self.info);
+                    self.mark_view_forbidden(&po, out);
+                    self.mark_view_forbidden(&oo, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn summarize_stmt(
     ctx: &SummaryCtx<'_>,
     stmt: &MirStmt,
@@ -1011,46 +1054,12 @@ fn summarize_stmt(
                 ctx.mir, ctx.func, rvalue, &place.ty, cur_arena, *span, ctx.info,
             );
             ctx.record_place_write(place, &rv_orig, *span, out);
-            match rvalue.as_ref() {
-                Rvalue::ListTryPush {
-                    place: lp, value, ..
-                } => {
-                    let vo = operand_origin(ctx.mir, ctx.func, value, ctx.info);
-                    ctx.record_place_write(lp, &vo, *span, out);
-                }
-                Rvalue::RefNew { value, .. }
-                | Rvalue::RefTryNew { value, .. }
-                | Rvalue::LockNew { value, .. }
-                | Rvalue::LockReplace { value, .. } => {
-                    let vo = operand_origin(ctx.mir, ctx.func, value, ctx.info);
-                    ctx.mark_view_forbidden(&vo, out);
-                    if matches!(
-                        rvalue.as_ref(),
-                        Rvalue::LockNew { .. } | Rvalue::LockReplace { .. }
-                    ) {
-                        ctx.record_write(WriteTarget::Shared, &vo, *span, out);
-                    }
-                }
-                Rvalue::WeakNew { place: wp, .. } => {
-                    let po = place_origin(ctx.mir, wp, ctx.info);
-                    ctx.mark_view_forbidden(&po, out);
-                }
-                Rvalue::MakeClosure {
-                    is_own: true,
-                    captures,
-                    ..
-                } => {
-                    for c in captures {
-                        let po = place_origin(ctx.mir, &c.outer_place, ctx.info);
-                        let oo = operand_origin(ctx.mir, ctx.func, &c.operand, ctx.info);
-                        ctx.mark_view_forbidden(&po, out);
-                        ctx.mark_view_forbidden(&oo, out);
-                    }
-                }
-                _ => {}
-            }
+            ctx.apply_assign_rvalue_effects(rvalue, *span, out);
         }
         MirStmt::ListPush {
+            place, value, span, ..
+        }
+        | MirStmt::ListInsert {
             place, value, span, ..
         } => {
             let vo = operand_origin(ctx.mir, ctx.func, value, ctx.info);

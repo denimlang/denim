@@ -1,0 +1,14 @@
+// error-line: 13
+// error-contains: cannot lend ruled
+// error-contains: []ExtraBits
+type ExtraBits = u8 in 0..=16
+
+fn clobber(mut s: []u8) {
+    if s.len > 0 { s[0] = u8(200) }
+}
+
+fn main() {
+    mut xs := [..]ExtraBits{}
+    xs.push(ExtraBits(1))
+    clobber(mut xs)
+}

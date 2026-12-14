@@ -1,6 +1,8 @@
 //! Lowering top-level constants and compile-time constant expressions.
 
-use proto_sema::hir::{ConstValue, HirConst, HirDistinct, HirExpr, HirExprKind};
+use std::collections::HashMap;
+
+use proto_sema::hir::{ConstValue, HirConst, HirDistinct, HirExpr, HirExprKind, HirRule};
 use proto_sema::{BinaryOp, FloatKind, IntKind, Type, UnaryOp};
 
 use crate::ir::{MirConst, MirConstInit, MirType};
@@ -11,8 +13,17 @@ pub(super) fn lower_const(
     c: &HirConst,
     all_consts: &[HirConst],
     distincts: &[HirDistinct],
+    alias_rules: &HashMap<String, HirRule>,
 ) -> MirConst {
     let ty = lower_type(&c.ty, distincts);
+    let elem_rule = super::contracts::elems::lower_static_hir_elem_rule(
+        c.elem_rule.as_ref(),
+        &c.ty,
+        all_consts,
+        distincts,
+        alias_rules,
+        None,
+    );
     let init = c
         .const_val
         .as_ref()
@@ -24,11 +35,15 @@ pub(super) fn lower_const(
         pkg: c.pkg.clone(),
         name: c.name.clone(),
         ty,
+        elem_rule,
         init,
     }
 }
 
-fn eval_const_int_mir(expr: &HirExpr, all_consts: &[HirConst]) -> Option<i128> {
+pub(in crate::lower) fn eval_const_int_mir(
+    expr: &HirExpr,
+    all_consts: &[HirConst],
+) -> Option<i128> {
     match &expr.kind {
         HirExprKind::IntLit(v) => Some(*v),
         HirExprKind::Const(cid) => match all_consts.get(cid.0).and_then(|c| c.const_val.as_ref()) {

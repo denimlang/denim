@@ -1,0 +1,9 @@
+// error-line: 4
+// error-contains: binding `else` block must leave with `return`, `break`, `continue`, or `panic`
+fn f(w: u16) -> u8 {
+    y := u8(w) else {
+        print("bad")
+    }
+    return y
+}
+fn main() { print("{int(f(u16(1)))}") }

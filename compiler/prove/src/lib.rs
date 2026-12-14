@@ -11,6 +11,7 @@ mod analyze;
 mod cert;
 mod check;
 mod domain;
+mod infer_reqs;
 mod recipe;
 pub mod store;
 mod summary;
@@ -30,7 +31,7 @@ use proto_sema::{FnId, IntKind, TypeParamId};
 pub use analyze::core_state_at_point;
 pub use domain::{CoreState, Interval, PlaceBaseKey, PlaceKey, Provenance, Sym};
 pub use store::{ProofStore, ProofStoreStats};
-pub use summary::{FnSummary, ParamNeed, ParamWriteEffect, ReachableSummary};
+pub use summary::{FnSummary, InferredNeed, ParamNeed, ParamWriteEffect, ReachableSummary};
 
 /// Aggregated check counts (proved vs runtime, plus expensive list-walking checks).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -46,7 +47,7 @@ pub struct ProofCounts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PubMissingReq {
     pub missing_fact: String,
-    pub require_code: String,
+    pub require_code: Option<String>,
     pub handle_code: String,
 }
 
@@ -331,6 +332,9 @@ struct ProveState<'a> {
     fn_to_scc: BTreeMap<usize, usize>,
     analyzed_sccs: Vec<bool>,
     const_call_sites: BTreeMap<usize, Vec<Vec<(usize, i128)>>>,
+    static_barriers: Vec<bool>,
+    fn_blocks_req: Vec<bool>,
+    inferred_reqs: BTreeMap<usize, Vec<summary::InferredNeed>>,
     summaries: BTreeMap<usize, FnSummary>,
     linear_sums: BTreeMap<usize, LinearSummary>,
     entries_by_fn: Vec<Vec<CheckReportEntry>>,
@@ -340,19 +344,15 @@ struct ProveState<'a> {
     need_evidence: bool,
 }
 
-fn prove_module_inner(
-    mir: &mut MirModule,
+fn init_prove_state<'a>(
+    mir: &'a MirModule,
+    functions: &[proto_mir::MirFn],
+    static_barriers: Vec<bool>,
+    fn_names: Vec<String>,
     build_certs: bool,
-    mut store: Option<&mut ProofStore>,
     need_evidence: bool,
-) -> (ProofSummary, BTreeMap<usize, FnSummary>, LinearModuleCert) {
-    let fn_names: Vec<String> = mir
-        .functions
-        .iter()
-        .map(|f| f.display_name_with_distincts(&mir.structs, &mir.enums, &mir.distincts))
-        .collect();
-    let mut functions = std::mem::take(&mut mir.functions);
-    let sccs = summary::compute_call_sccs(&functions);
+) -> (ProveState<'a>, Vec<Vec<usize>>) {
+    let sccs = summary::compute_call_sccs(functions);
     let scc_order: Vec<Vec<usize>> = sccs.iter().map(|s| s.members.clone()).collect();
     let mut fn_to_scc = BTreeMap::new();
     for (scc_i, scc) in sccs.iter().enumerate() {
@@ -361,14 +361,20 @@ fn prove_module_inner(
         }
     }
     let analyzed_sccs = vec![false; sccs.len()];
-    let const_call_sites = collect_private_const_call_sites(mir, &functions);
-    let mut ps = ProveState {
+    let const_call_sites = collect_private_const_call_sites(mir, functions);
+    // Start every callee as blocking (`true`) until its SCC finishes with no barriers
+    // and no remaining runtime checks; unknown callees count as blocking.
+    let fn_blocks_req = vec![true; functions.len()];
+    let ps = ProveState {
         mir,
         fn_names,
         sccs,
         fn_to_scc,
         analyzed_sccs,
         const_call_sites,
+        static_barriers,
+        fn_blocks_req,
+        inferred_reqs: BTreeMap::new(),
         summaries: BTreeMap::new(),
         linear_sums: BTreeMap::new(),
         entries_by_fn: vec![Vec::new(); functions.len()],
@@ -377,22 +383,57 @@ fn prove_module_inner(
         build_certs,
         need_evidence,
     };
+    (ps, scc_order)
+}
+
+fn prove_module_inner(
+    mir: &mut MirModule,
+    build_certs: bool,
+    mut store: Option<&mut ProofStore>,
+    need_evidence: bool,
+) -> (ProofSummary, BTreeMap<usize, FnSummary>, LinearModuleCert) {
+    let static_barriers = analyze::qualify::compute_barrier_fns(mir);
+    let fn_names: Vec<String> = mir
+        .functions
+        .iter()
+        .map(|f| f.display_name_with_distincts(&mir.structs, &mir.enums, &mir.distincts))
+        .collect();
+    let mut functions = std::mem::take(&mut mir.functions);
+    let (mut ps, scc_order) = init_prove_state(
+        mir,
+        &functions,
+        static_barriers,
+        fn_names,
+        build_certs,
+        need_evidence,
+    );
 
     let mut fn_times: Vec<(String, std::time::Duration)> = Vec::with_capacity(functions.len());
     let mut cached_fns = 0usize;
     let total_fns = functions.len();
     for scc_i in 0..ps.sccs.len() {
         if !ps.sccs[scc_i].is_cyclic {
-            if let Some(elapsed) =
-                prove_single_scc(&mut ps, &mut functions, scc_i, store.as_deref_mut())
-            {
-                let idx = ps.sccs[scc_i].members[0];
+            let idx = ps.sccs[scc_i].members[0];
+            if let Some(elapsed) = prove_single_scc_with_inference(
+                &mut ps,
+                &mut functions,
+                scc_i,
+                store.as_deref_mut(),
+            ) {
                 fn_times.push((ps.fn_names[idx].clone(), elapsed));
             } else {
                 cached_fns += 1;
             }
+            if !ps.static_barriers[idx]
+                && !analyze::qualify::fn_has_remaining_check_or_barrier(
+                    &functions[idx],
+                    &ps.fn_blocks_req,
+                )
+            {
+                ps.fn_blocks_req[idx] = false;
+            }
         } else if let Some(elapsed) =
-            prove_cyclic_scc_with_store(&mut ps, &mut functions, scc_i, store.as_deref_mut())
+            prove_cyclic_scc_with_inference(&mut ps, &mut functions, scc_i, store.as_deref_mut())
         {
             let members = &ps.sccs[scc_i].members;
             let divisor = u32::try_from(members.len().max(1)).unwrap_or(1);
@@ -411,14 +452,13 @@ fn prove_module_inner(
         fn_certs,
         int_specializations,
         fn_names,
+        inferred_reqs,
         ..
     } = ps;
     populate_copy_check_entries(&mut functions, &fn_names, &mut entries_by_fn);
+    infer_reqs::wrap_inferred_fn_refs(mir, &mut functions, &inferred_reqs);
     mir.functions = functions;
-    let mut entries = Vec::new();
-    for fn_entries in entries_by_fn {
-        entries.extend(fn_entries);
-    }
+    let entries = collect_final_report_entries(mir, entries_by_fn);
     let total_checks = entries.iter().filter(|e| !e.report_hidden).count();
     let proved_checks = entries
         .iter()
@@ -448,6 +488,178 @@ fn prove_module_inner(
             int_specializations,
         },
     )
+}
+
+fn collect_final_report_entries(
+    mir: &MirModule,
+    entries_by_fn: Vec<Vec<CheckReportEntry>>,
+) -> Vec<CheckReportEntry> {
+    let mut called_rule_fns: HashSet<FnId> = HashSet::new();
+    for f in &mir.functions {
+        if f.blocks.is_empty() || f.is_generic_template {
+            continue;
+        }
+        for bb in &f.blocks {
+            for stmt in &bb.stmts {
+                if let MirStmt::Call { callee, .. } = stmt
+                    && mir
+                        .functions
+                        .get(callee.0)
+                        .is_some_and(|cf| cf.is_rule_check_fn())
+                {
+                    called_rule_fns.insert(*callee);
+                }
+            }
+        }
+    }
+    let mut entries = Vec::new();
+    for fn_entries in entries_by_fn {
+        for mut entry in fn_entries {
+            if mir
+                .functions
+                .get(entry.fn_id.0)
+                .is_some_and(|f| f.is_rule_check_fn())
+                && (entry.proved || !called_rule_fns.contains(&entry.fn_id))
+            {
+                entry.report_hidden = true;
+            }
+            entries.push(entry);
+        }
+    }
+    entries
+}
+
+fn collect_new_needs_for_fn(
+    ps: &mut ProveState<'_>,
+    functions: &[proto_mir::MirFn],
+    scc_i: usize,
+    idx: usize,
+) -> Vec<summary::InferredNeed> {
+    if !infer_reqs::fn_can_infer_reqs(&functions[idx], ps.mir.entry_fn) {
+        return Vec::new();
+    }
+    if !ps.entries_by_fn[idx].iter().any(|e| !e.proved) {
+        return Vec::new();
+    }
+    let fn_id = functions[idx].id.0;
+    let raw_needs = match ps.summaries.get(&fn_id) {
+        Some(FnSummary::Reachable(r)) if !r.needs.is_empty() => r.needs.clone(),
+        _ => {
+            ensure_prereq_summaries(ps, functions, scc_i);
+            let (_, fn_sum) = analyze::analyze_fn_with_barriers(
+                ps.mir,
+                &functions[idx],
+                &ps.summaries,
+                &ps.fn_blocks_req,
+            );
+            match fn_sum {
+                FnSummary::Reachable(r) => r.needs,
+                FnSummary::Bottom => Vec::new(),
+            }
+        }
+    };
+    let materializable =
+        infer_reqs::filter_materializable_needs(ps.mir, idx, functions, &raw_needs);
+    let already = ps.inferred_reqs.get(&idx);
+    materializable
+        .into_iter()
+        .filter(|n| already.is_none_or(|list| !list.iter().any(|a| a.need == n.need)))
+        .collect()
+}
+
+fn prove_single_scc_with_inference(
+    ps: &mut ProveState<'_>,
+    functions: &mut [proto_mir::MirFn],
+    scc_i: usize,
+    mut store: Option<&mut ProofStore>,
+) -> Option<std::time::Duration> {
+    let mut total_elapsed = prove_single_scc(ps, functions, scc_i, store.as_deref_mut());
+    let idx = ps.sccs[scc_i].members[0];
+    for _ in 0..infer_reqs::MAX_INFER_ROUNDS {
+        let new_needs = collect_new_needs_for_fn(ps, functions, scc_i, idx);
+        if new_needs.is_empty() {
+            break;
+        }
+        infer_reqs::apply_inferred_needs(ps.mir, idx, &new_needs, functions);
+        ps.inferred_reqs.entry(idx).or_default().extend(new_needs);
+        if let Some(dt) = prove_single_scc(ps, functions, scc_i, store.as_deref_mut()) {
+            total_elapsed = Some(total_elapsed.unwrap_or_default() + dt);
+        }
+    }
+    total_elapsed
+}
+
+fn prove_cyclic_scc_with_inference(
+    ps: &mut ProveState<'_>,
+    functions: &mut [proto_mir::MirFn],
+    scc_i: usize,
+    mut store: Option<&mut ProofStore>,
+) -> Option<std::time::Duration> {
+    let mut total_elapsed = prove_cyclic_scc_with_store(ps, functions, scc_i, store.as_deref_mut());
+    let members = ps.sccs[scc_i].members.clone();
+
+    // Round 0: base requirements from the SCC's own checks and lower-SCC calls.
+    let mut r0_applied = false;
+    for &idx in &members {
+        let new_needs = collect_new_needs_for_fn(ps, functions, scc_i, idx);
+        if !new_needs.is_empty() {
+            infer_reqs::apply_inferred_needs(ps.mir, idx, &new_needs, functions);
+            ps.inferred_reqs.entry(idx).or_default().extend(new_needs);
+            r0_applied = true;
+        }
+    }
+    if !r0_applied {
+        return total_elapsed;
+    }
+    if let Some(dt) = prove_cyclic_scc_with_store(ps, functions, scc_i, store.as_deref_mut()) {
+        total_elapsed = Some(total_elapsed.unwrap_or_default() + dt);
+    }
+
+    // Subsequent rounds: propagate intra-SCC call-site requirements up to the round cap.
+    // If the SCC does not settle by the cap, revert to the post-Round-0 snapshot so
+    // oscillating requirements stay as runtime checks at their call sites.
+    let snapshot_fns = functions.to_vec();
+    let snapshot_inferred: BTreeMap<usize, Vec<summary::InferredNeed>> = members
+        .iter()
+        .filter_map(|&idx| ps.inferred_reqs.get(&idx).map(|s| (idx, s.clone())))
+        .collect();
+
+    for round in 1..infer_reqs::MAX_INFER_ROUNDS {
+        let mut pending: Vec<(usize, Vec<summary::InferredNeed>)> = Vec::new();
+        for &idx in &members {
+            let new_needs = collect_new_needs_for_fn(ps, functions, scc_i, idx);
+            if !new_needs.is_empty() {
+                pending.push((idx, new_needs));
+            }
+        }
+        if pending.is_empty() {
+            return total_elapsed;
+        }
+        if round + 1 == infer_reqs::MAX_INFER_ROUNDS {
+            functions.clone_from_slice(&snapshot_fns);
+            for &idx in &members {
+                if let Some(orig) = snapshot_inferred.get(&idx) {
+                    ps.inferred_reqs.insert(idx, orig.clone());
+                } else {
+                    ps.inferred_reqs.remove(&idx);
+                }
+            }
+            if let Some(dt) =
+                prove_cyclic_scc_with_store(ps, functions, scc_i, store.as_deref_mut())
+            {
+                total_elapsed = Some(total_elapsed.unwrap_or_default() + dt);
+            }
+            return total_elapsed;
+        }
+        for (idx, new_needs) in pending {
+            infer_reqs::apply_inferred_needs(ps.mir, idx, &new_needs, functions);
+            ps.inferred_reqs.entry(idx).or_default().extend(new_needs);
+        }
+        if let Some(dt) = prove_cyclic_scc_with_store(ps, functions, scc_i, store.as_deref_mut()) {
+            total_elapsed = Some(total_elapsed.unwrap_or_default() + dt);
+        }
+    }
+    total_elapsed
 }
 
 fn prove_single_scc(
@@ -500,7 +712,12 @@ fn prove_single_scc(
 
     let start = std::time::Instant::now();
     ensure_prereq_summaries(ps, functions, scc_i);
-    let (in_states, mut fn_sum) = analyze::analyze_fn(ps.mir, &functions[idx], &ps.summaries);
+    let (in_states, mut fn_sum) = analyze::analyze_fn_with_barriers(
+        ps.mir,
+        &functions[idx],
+        &ps.summaries,
+        &ps.fn_blocks_req,
+    );
     let spec_states = if entry_fn != Some(functions[idx].id) {
         populate_const_specs(
             ps.mir,
@@ -512,42 +729,28 @@ fn prove_single_scc(
     } else {
         Vec::new()
     };
-    ps.entries_by_fn[idx] = analyze::discharge_fn(
+    ps.entries_by_fn[idx] = analyze::discharge_fn_with_barriers(
         ps.mir,
         ps.fn_names[idx].clone(),
         &mut functions[idx],
         &in_states,
         &ps.summaries,
+        &ps.fn_blocks_req,
     );
     ps.analyzed_sccs[scc_i] = true;
-    let sum_opt = if entry_fn != Some(functions[idx].id) {
+    let has_summary = entry_fn != Some(functions[idx].id);
+    if has_summary {
         ps.summaries.insert(functions[idx].id.0, fn_sum);
-        ps.summaries.get(&functions[idx].id.0)
-    } else {
-        None
-    };
+    }
     if ps.build_certs {
-        let cand = sum_opt.and_then(|s| cert::conv_linear_summary(&functions[idx], s));
-        let empty_group = BTreeMap::new();
-        let lookup = SummaryLookup {
-            group: &empty_group,
-            certified: &ps.linear_sums,
-        };
-        let (fc, _) = cert::build_linear_fn_cert(
-            ps.mir,
+        build_single_fn_cert(
+            ps,
             &functions[idx],
+            idx,
+            has_summary,
             &in_states,
             &spec_states,
-            cand,
-            &lookup,
         );
-        if let Some(ls) = &fc.summary {
-            ps.linear_sums.insert(functions[idx].id.0, ls.clone());
-        }
-        if let Some(fn_sum) = ps.summaries.get_mut(&functions[idx].id.0) {
-            cert::filter_const_specs_to_certified(fn_sum, fc.summary.as_ref());
-        }
-        ps.fn_certs.insert(idx, fc);
     }
     let elapsed = start.elapsed();
     if let (Some(key), Some(s), Some(fc)) = (&store_key, store, ps.fn_certs.get(&idx))
@@ -556,6 +759,34 @@ fn prove_single_scc(
         s.save(key, std::slice::from_ref(fc));
     }
     Some(elapsed)
+}
+
+fn build_single_fn_cert(
+    ps: &mut ProveState<'_>,
+    func: &proto_mir::MirFn,
+    idx: usize,
+    has_summary: bool,
+    in_states: &[domain::AbsState],
+    spec_states: &[cert::ConstSpecStates],
+) {
+    let cand = has_summary
+        .then(|| ps.summaries.get(&func.id.0))
+        .flatten()
+        .and_then(|s| cert::conv_linear_summary(func, s));
+    let empty_group = BTreeMap::new();
+    let cert_refs = borrow_linear_sums(&ps.linear_sums);
+    let lookup = SummaryLookup {
+        group: &empty_group,
+        certified: &cert_refs,
+    };
+    let (fc, _) = cert::build_linear_fn_cert(ps.mir, func, in_states, spec_states, cand, &lookup);
+    if let Some(ls) = &fc.summary {
+        ps.linear_sums.insert(func.id.0, ls.clone());
+    }
+    if let Some(fn_sum) = ps.summaries.get_mut(&func.id.0) {
+        cert::filter_const_specs_to_certified(fn_sum, fc.summary.as_ref());
+    }
+    ps.fn_certs.insert(idx, fc);
 }
 
 fn apply_cached_single_fn(
@@ -571,13 +802,19 @@ fn apply_cached_single_fn(
             apply_cert_to_fn_without_analysis(&mut functions[idx], &ps.fn_names[idx], &fc);
     } else {
         ensure_prereq_summaries(ps, functions, scc_i);
-        let (in_states, fn_sum) = analyze::analyze_fn(ps.mir, &functions[idx], &ps.summaries);
-        let mut entries = analyze::discharge_fn(
+        let (in_states, fn_sum) = analyze::analyze_fn_with_barriers(
+            ps.mir,
+            &functions[idx],
+            &ps.summaries,
+            &ps.fn_blocks_req,
+        );
+        let mut entries = analyze::discharge_fn_with_barriers(
             ps.mir,
             ps.fn_names[idx].clone(),
             &mut functions[idx],
             &in_states,
             &ps.summaries,
+            &ps.fn_blocks_req,
         );
         sync_fn_and_entries_to_cert(&mut functions[idx], &mut entries, &fc);
         ps.entries_by_fn[idx] = entries;
@@ -610,19 +847,26 @@ fn prove_int_template_scc(
         if functions[idx].is_generic_template && !int_params.is_empty() {
             prove_int_template_fn(ps, &mut functions[idx], idx, &int_params);
         } else {
-            let (in_states, _) = analyze::analyze_fn(ps.mir, &functions[idx], &ps.summaries);
-            ps.entries_by_fn[idx] = analyze::discharge_fn(
+            let (in_states, _) = analyze::analyze_fn_with_barriers(
+                ps.mir,
+                &functions[idx],
+                &ps.summaries,
+                &ps.fn_blocks_req,
+            );
+            ps.entries_by_fn[idx] = analyze::discharge_fn_with_barriers(
                 ps.mir,
                 ps.fn_names[idx].clone(),
                 &mut functions[idx],
                 &in_states,
                 &ps.summaries,
+                &ps.fn_blocks_req,
             );
             if ps.build_certs {
                 let empty_group = BTreeMap::new();
+                let cert_refs = borrow_linear_sums(&ps.linear_sums);
                 let lookup = SummaryLookup {
                     group: &empty_group,
-                    certified: &ps.linear_sums,
+                    certified: &cert_refs,
                 };
                 let (fc, _) = cert::build_linear_fn_cert(
                     ps.mir,
@@ -688,6 +932,7 @@ fn prove_cyclic_scc_with_store(
         &members,
         entry_fn,
         ps.build_certs,
+        &ps.fn_blocks_req,
         &mut ps.summaries,
         &mut ps.linear_sums,
         &mut ps.entries_by_fn,
@@ -736,6 +981,7 @@ fn apply_cached_cyclic_scc(
             members,
             ps.mir.entry_fn,
             false,
+            &ps.fn_blocks_req,
             &mut ps.summaries,
             &mut dummy_sums,
             &mut ps.entries_by_fn,
@@ -1081,13 +1327,15 @@ fn prove_int_template_fn(
 
     for mapping in mappings {
         let mut spec_fn = specialize_fn_for_int_kinds(func, &mapping);
-        let (in_states, _) = analyze::analyze_fn(ps.mir, &spec_fn, &ps.summaries);
-        let spec_entries = analyze::discharge_fn(
+        let (in_states, _) =
+            analyze::analyze_fn_with_barriers(ps.mir, &spec_fn, &ps.summaries, &ps.fn_blocks_req);
+        let spec_entries = analyze::discharge_fn_with_barriers(
             ps.mir,
             ps.fn_names[idx].clone(),
             &mut spec_fn,
             &in_states,
             &ps.summaries,
+            &ps.fn_blocks_req,
         );
         let label = format_int_mapping(int_params, &mapping);
         match &mut merged {
@@ -1115,9 +1363,10 @@ fn prove_int_template_fn(
         }
         if ps.build_certs {
             let empty_group = BTreeMap::new();
+            let cert_refs = borrow_linear_sums(&ps.linear_sums);
             let lookup = SummaryLookup {
                 group: &empty_group,
-                certified: &ps.linear_sums,
+                certified: &cert_refs,
             };
             let (fc, _) =
                 cert::build_linear_fn_cert(ps.mir, &spec_fn, &in_states, &[], None, &lookup);
@@ -1276,6 +1525,7 @@ fn prove_cyclic_scc(
     members: &[usize],
     entry_fn: Option<FnId>,
     build_certs: bool,
+    fn_blocks_req: &[bool],
     summaries: &mut BTreeMap<usize, FnSummary>,
     linear_sums: &mut BTreeMap<usize, LinearSummary>,
     entries_by_fn: &mut [Vec<CheckReportEntry>],
@@ -1287,7 +1537,9 @@ fn prove_cyclic_scc(
     }
     let s1: Vec<FnSummary> = members
         .iter()
-        .map(|&idx| analyze::analyze_fn(mir, &functions[idx], summaries).1)
+        .map(|&idx| {
+            analyze::analyze_fn_with_barriers(mir, &functions[idx], summaries, fn_blocks_req).1
+        })
         .collect();
 
     // Pass 2 (evaluate with S_1, then apply 1 round of widening S_w = S_1 ∇ S_2).
@@ -1296,7 +1548,9 @@ fn prove_cyclic_scc(
     }
     let s2: Vec<FnSummary> = members
         .iter()
-        .map(|&idx| analyze::analyze_fn(mir, &functions[idx], summaries).1)
+        .map(|&idx| {
+            analyze::analyze_fn_with_barriers(mir, &functions[idx], summaries, fn_blocks_req).1
+        })
         .collect();
     let sw: Vec<FnSummary> = members
         .iter()
@@ -1310,7 +1564,9 @@ fn prove_cyclic_scc(
     // Pass 3 (inductive post-fixpoint verification: F(S_w) ⊑ S_w for all SCC members).
     let pass3: Vec<(Vec<domain::AbsState>, FnSummary)> = members
         .iter()
-        .map(|&idx| analyze::analyze_fn(mir, &functions[idx], summaries))
+        .map(|&idx| {
+            analyze::analyze_fn_with_barriers(mir, &functions[idx], summaries, fn_blocks_req)
+        })
         .collect();
     let all_verified = members
         .iter()
@@ -1319,12 +1575,13 @@ fn prove_cyclic_scc(
 
     let member_states: Vec<Vec<domain::AbsState>> = if all_verified {
         for (&idx, (in_states, _)) in members.iter().zip(&pass3) {
-            entries_by_fn[idx] = analyze::discharge_fn(
+            entries_by_fn[idx] = analyze::discharge_fn_with_barriers(
                 mir,
                 fn_names[idx].clone(),
                 &mut functions[idx],
                 in_states,
                 summaries,
+                fn_blocks_req,
             );
         }
         pass3.into_iter().map(|(st, _)| st).collect()
@@ -1335,13 +1592,15 @@ fn prove_cyclic_scc(
         }
         let mut states = Vec::with_capacity(members.len());
         for &idx in members {
-            let (in_states, _) = analyze::analyze_fn(mir, &functions[idx], summaries);
-            entries_by_fn[idx] = analyze::discharge_fn(
+            let (in_states, _) =
+                analyze::analyze_fn_with_barriers(mir, &functions[idx], summaries, fn_blocks_req);
+            entries_by_fn[idx] = analyze::discharge_fn_with_barriers(
                 mir,
                 fn_names[idx].clone(),
                 &mut functions[idx],
                 &in_states,
                 summaries,
+                fn_blocks_req,
             );
             states.push(in_states);
         }
@@ -1360,6 +1619,11 @@ fn prove_cyclic_scc(
             fn_certs,
         );
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn borrow_linear_sums(sums: &BTreeMap<usize, LinearSummary>) -> BTreeMap<usize, &LinearSummary> {
+    sums.iter().map(|(&id, s)| (id, s)).collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1388,9 +1652,10 @@ fn build_cyclic_scc_certs(
     loop {
         let group_refs: BTreeMap<usize, &LinearSummary> =
             cand_sums.iter().map(|(&id, s)| (id, s)).collect();
+        let cert_refs = borrow_linear_sums(linear_sums);
         let lookup = SummaryLookup {
             group: &group_refs,
-            certified: linear_sums,
+            certified: &cert_refs,
         };
         let mut built: Vec<(usize, LinearFnCert)> = Vec::with_capacity(members.len());
         let mut all_intact = true;

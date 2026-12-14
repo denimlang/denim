@@ -1,0 +1,7 @@
+// error-line: 4
+// error-contains: this conversion never fails, so it needs no `else`
+fn f(w: u8) -> u16 {
+    y := u16(w) else u16(0)
+    return y
+}
+fn main() { print("{int(f(u8(1)))}") }

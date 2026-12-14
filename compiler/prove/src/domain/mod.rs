@@ -209,6 +209,8 @@ impl Sym {
 /// binary search midpoint `lo + (hi - lo) / 2`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExprDef {
+    /// `sym == a + b` (exact mathematical sum).
+    Add(Sym, Sym),
     /// `sym == a - b` (exact mathematical difference).
     Sub(Sym, Sym),
     /// `sym == a / k` (exact truncating division by constant `k >= 2`).
@@ -219,7 +221,7 @@ impl ExprDef {
     #[must_use]
     pub fn mentions(&self, pred: &impl Fn(&Sym) -> bool) -> bool {
         match self {
-            Self::Sub(a, b) => pred(a) || pred(b),
+            Self::Add(a, b) | Self::Sub(a, b) => pred(a) || pred(b),
             Self::DivConst(a, _) => pred(a),
         }
     }

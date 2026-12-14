@@ -116,7 +116,9 @@ fn collect_stmt_edges(
                 }
             }
         }
-        MirStmt::ListPush { value, .. } | MirStmt::LockSet { value, .. }
+        MirStmt::ListPush { value, .. }
+        | MirStmt::ListInsert { value, .. }
+        | MirStmt::LockSet { value, .. }
             if mode == CallGraphEdges::CallsAndFnRefs =>
         {
             record_op(value, out);

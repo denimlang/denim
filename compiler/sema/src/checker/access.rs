@@ -5,7 +5,8 @@ use proto_syntax::ast::{Expr, ExprKind, Ident};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirField};
-use crate::types::{CapKind, EnumId, FloatKind, IntKind, StdIntrinsic, StructId, Type};
+use crate::std_lib::StdPkg;
+use crate::types::{EnumId, FloatKind, IntKind, StructId, Type};
 
 use super::Checker;
 use super::context::FnContext;
@@ -27,6 +28,23 @@ impl<'a> Checker<'a> {
         }
         if let Some(pkg_expr) = self.try_check_pkg_field_access(object, field, span, ctx) {
             return pkg_expr;
+        }
+        if let ExprKind::Ident(ty_ident) = &object.kind
+            && ty_ident.name == "Alloc"
+            && field.name == "none"
+            && ctx.lookup(&ty_ident.name).is_none()
+            && !ctx.outer_locals.contains_key(&ty_ident.name)
+            && !self.const_map.contains_key(&ty_ident.name)
+            && !self.global_map.contains_key(&ty_ident.name)
+        {
+            self.errors.push(
+                SemaError::new("`Alloc.none` has been replaced by `mem.none`", span).with_safe_fix(
+                    span,
+                    "mem.none",
+                    "replace `Alloc.none` with `mem.none`",
+                ),
+            );
+            return hir_error(span);
         }
 
         let hir_obj = self.check_expr(object, None, ctx);
@@ -163,25 +181,17 @@ impl<'a> Checker<'a> {
             if exports.is_error {
                 return Some(hir_error(span));
             }
-            if pkg_ident.name == "mem" && field.name == "heap" {
-                self.mark_pkg_used_at("mem", pkg_ident.span);
+            if exports.is_std
+                && let Some(std_pkg) = StdPkg::from_name(&pkg_ident.name)
+                && let Some(intr) = std_pkg.find_value_intrinsic(&field.name)
+            {
+                self.mark_pkg_used_at(&pkg_ident.name, pkg_ident.span);
                 return Some(HirExpr {
                     kind: HirExprKind::StdIntrinsic {
-                        kind: StdIntrinsic::MemHeap,
+                        kind: intr.kind,
                         args: Vec::new(),
                     },
-                    ty: Type::Cap(CapKind::Alloc),
-                    span,
-                });
-            }
-            if pkg_ident.name == "mem" && field.name == "none" {
-                self.mark_pkg_used_at("mem", pkg_ident.span);
-                return Some(HirExpr {
-                    kind: HirExprKind::StdIntrinsic {
-                        kind: StdIntrinsic::AllocNone,
-                        args: Vec::new(),
-                    },
-                    ty: Type::Cap(CapKind::Alloc),
+                    ty: intr.ty(),
                     span,
                 });
             }

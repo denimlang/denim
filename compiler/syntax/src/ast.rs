@@ -659,6 +659,13 @@ pub enum ExprKind {
         expr: Box<Expr>,
         fallback: Box<OrFallback>,
     },
+    /// Binding `else`: `x := T(v) else { ... }` or `x := T(v) else value`. Only the parser
+    /// for a local declaration builds it, around the declaration's whole value; the
+    /// fallback never has a binding.
+    BindElse {
+        expr: Box<Expr>,
+        fallback: Box<OrFallback>,
+    },
     /// `ref expr` — allocate an ARC-managed shared reference.
     Ref(Box<Expr>),
     /// `weak expr` — create a weak handle to an existing `ref`.

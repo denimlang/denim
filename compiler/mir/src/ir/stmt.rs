@@ -129,6 +129,12 @@ pub enum Rvalue {
         from: IntKind,
         to: IntKind,
     },
+    /// Whether `operand` lies inside `to`'s range, computed without trapping.
+    IntFits {
+        operand: Operand,
+        from: IntKind,
+        to: IntKind,
+    },
     ArrayToView {
         place: Place,
         len: usize,
@@ -230,6 +236,14 @@ pub enum Rvalue {
     ListTryPush {
         place: Place,
         elem_ty: MirType,
+        value: Operand,
+        err_enum: EnumId,
+    },
+    /// `xs.try_insert(index, val)` -> `Result[void, AllocError]`.
+    ListTryInsert {
+        place: Place,
+        elem_ty: MirType,
+        index: Operand,
         value: Operand,
         err_enum: EnumId,
     },
@@ -424,6 +438,7 @@ impl Rvalue {
             | Self::Unary { operand: op, .. }
             | Self::Widen { operand: op, .. }
             | Self::Convert { operand: op, .. }
+            | Self::IntFits { operand: op, .. }
             | Self::OptionSome(op)
             | Self::ResultErr(op)
             | Self::ResultOk(Some(op))
@@ -442,6 +457,10 @@ impl Rvalue {
             Self::Slice { start, end, .. } => {
                 visit(start);
                 visit(end);
+            }
+            Self::ListTryInsert { index, value, .. } => {
+                visit(index);
+                visit(value);
             }
             Self::ArrayLit { elems, .. }
             | Self::ListLit { elems, .. }
@@ -604,8 +623,12 @@ pub enum AssertOrigin {
     /// Ordinary body `assert(...)` or `test assert(...)`.
     #[default]
     Body,
-    /// Caller requirement checked at a call site (param rule or top `assert`).
-    CallerReq { callee: FnId, req_span: Span },
+    /// Caller requirement checked at a call site (param rule, top `assert`, or inferred).
+    CallerReq {
+        callee: FnId,
+        req_span: Span,
+        inferred: bool,
+    },
     /// Prover-only assumption (function entry req, ruled field/elem read); never emitted at runtime.
     EntryAssume,
     /// Callee promise checked at return/exit (return rule or top `defer assert`).
@@ -847,6 +870,15 @@ pub enum MirStmt {
         span: Span,
         line: u32,
     },
+    /// `xs.insert(index, val)` (traps on OOM).
+    ListInsert {
+        place: Place,
+        elem_ty: MirType,
+        index: Operand,
+        value: Operand,
+        span: Span,
+        line: u32,
+    },
     /// `xs.clear()`.
     ListClear {
         place: Place,
@@ -867,6 +899,15 @@ pub enum MirStmt {
         place: Place,
         elem_ty: MirType,
         cap: Operand,
+        span: Span,
+        line: u32,
+    },
+    /// `xs.swap(i, j)` after both bounds checks: `a` and `b` are indexed places of the
+    /// same container, possibly equal, and trade their bits.
+    Swap {
+        a: Place,
+        b: Place,
+        ty: MirType,
         span: Span,
         line: u32,
     },
@@ -937,9 +978,11 @@ impl MirStmt {
             | Self::CallIndirect { span, line, .. }
             | Self::ConceptCall { span, line, .. }
             | Self::ListPush { span, line, .. }
+            | Self::ListInsert { span, line, .. }
             | Self::ListClear { span, line, .. }
             | Self::ListTruncate { span, line, .. }
             | Self::ListReserve { span, line, .. }
+            | Self::Swap { span, line, .. }
             | Self::AtomicStore { span, line, .. }
             | Self::LockSet { span, line, .. }
             | Self::LoanStart { span, line, .. }

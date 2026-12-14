@@ -1,6 +1,7 @@
-// trap: 69_trap_array_oob_neg.pk:4
+// trap: 69_trap_array_oob_neg.pk:5
 // trap-contains: is out of bounds for length
 fn at(xs: [3]int, idx: int) -> int {
+    print("")
     return xs[idx]
 }
 

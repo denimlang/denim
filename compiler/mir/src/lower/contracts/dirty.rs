@@ -198,16 +198,16 @@ impl FnBuilder<'_, '_> {
             if self.terminated {
                 break;
             }
-            let skip = (rev_idx == 0 && skip_inner_field_rule).then_some(f_idx);
-            self.emit_struct_checks_for_place_inner(
-                sid,
-                &splace,
-                Some(&[f_idx]),
-                skip,
-                None,
-                span,
-                hir_fn,
-            );
+            let st = self.structs.get(sid.0);
+            if rev_idx == 0
+                && skip_inner_field_rule
+                && st.is_some_and(|s| !s.is_cross_ruled_field(f_idx))
+            {
+                continue;
+            }
+            if st.is_some_and(|s| s.is_ruled_field(f_idx)) {
+                self.emit_struct_rule_check_call(sid, &splace, span, hir_fn);
+            }
         }
     }
 
@@ -315,15 +315,10 @@ impl FnBuilder<'_, '_> {
                 if let Some((sid, check_place)) =
                     self.extend_place_with_fields(place, &key.1[p_fields.len()..])
                 {
-                    if self.hir_mod.structs.get(sid.0).is_some_and(|s| s.has_rules) {
-                        self.emit_struct_checks_for_place(
-                            sid,
-                            &check_place,
-                            dirty.as_slice(),
-                            None,
-                            span,
-                            hir_fn,
-                        );
+                    if self.hir_mod.structs.get(sid.0).is_some_and(|s| s.has_rules)
+                        && self.dirty_touches_ruled_field(sid, &dirty)
+                    {
+                        self.emit_struct_rule_check_call(sid, &check_place, span, hir_fn);
                     }
                 } else {
                     self.emit_dirty_entry_check(key.0, &key.1, &dirty, span, hir_fn);
@@ -415,8 +410,20 @@ impl FnBuilder<'_, '_> {
         let Some((sid, place)) = self.build_struct_place_for_prefix(root, prefix) else {
             return;
         };
-        if self.hir_mod.structs.get(sid.0).is_some_and(|s| s.has_rules) {
-            self.emit_struct_checks_for_place(sid, &place, dirty.as_slice(), None, span, hir_fn);
+        if self.hir_mod.structs.get(sid.0).is_some_and(|s| s.has_rules)
+            && self.dirty_touches_ruled_field(sid, dirty)
+        {
+            self.emit_struct_rule_check_call(sid, &place, span, hir_fn);
+        }
+    }
+
+    fn dirty_touches_ruled_field(&self, sid: StructId, dirty: &DirtyFields) -> bool {
+        let Some(st) = self.structs.get(sid.0) else {
+            return false;
+        };
+        match dirty.as_slice() {
+            None => !st.ruled_fields.is_empty(),
+            Some(chs) => chs.iter().any(|&f| st.is_ruled_field(f)),
         }
     }
 
@@ -541,6 +548,8 @@ impl FnBuilder<'_, '_> {
                     method,
                     HirMethod::ListPush
                         | HirMethod::ListTryPush
+                        | HirMethod::ListInsert
+                        | HirMethod::ListTryInsert
                         | HirMethod::ListAppend
                         | HirMethod::ListTryAppend
                         | HirMethod::ListPop
@@ -548,6 +557,7 @@ impl FnBuilder<'_, '_> {
                         | HirMethod::ListTruncate
                         | HirMethod::ListReserve
                         | HirMethod::ListTryReserve
+                        | HirMethod::ListSwap
                         | HirMethod::RefMakeMut
                         | HirMethod::RefTryMakeMut
                         | HirMethod::User(_)

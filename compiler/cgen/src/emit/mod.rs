@@ -263,11 +263,7 @@ impl<'a> Emitter<'a> {
 
         let globals = self.emit_used_consts(reachable_fns.is_some());
 
-        if self
-            .helpers
-            .iter()
-            .any(|h| !matches!(h, RuntimeHelper::SignedRem(_)))
-        {
+        if self.helpers.iter().any(helper_needs_trap) {
             self.needs_trap = true;
         }
         if self.needs_trap {
@@ -338,10 +334,14 @@ impl<'a> Emitter<'a> {
                 };
                 params.push((local_c_name(loc), param_ty));
             }
+            if f.is_rule_check_fn() {
+                params.push(("proto_call_file".to_string(), CType::ConstCharPtr));
+                params.push(("proto_call_line".to_string(), CType::Int(IntKind::I32)));
+            }
             let ret = self.lower_type(&f.return_type);
             prototypes.push(CFnProto {
                 is_static: true,
-                is_inline: false,
+                is_inline: f.is_rule_check_fn(),
                 name: self.fn_c_names[f.id.0].clone(),
                 params,
                 ret,
@@ -772,6 +772,10 @@ impl<'a> Emitter<'a> {
             };
             params.push((local_c_name(loc), param_ty));
         }
+        if f.is_rule_check_fn() {
+            params.push(("proto_call_file".to_string(), CType::ConstCharPtr));
+            params.push(("proto_call_line".to_string(), CType::Int(IntKind::I32)));
+        }
         let ret = self.lower_type(&f.return_type);
 
         let referenced_blocks = collect_referenced_blocks(f);
@@ -791,6 +795,10 @@ impl<'a> Emitter<'a> {
         let mut unused_params = Vec::new();
         if f.is_closure && !uses_env {
             unused_params.push("proto_env".to_string());
+        }
+        if f.is_rule_check_fn() {
+            unused_params.push("proto_call_file".to_string());
+            unused_params.push("proto_call_line".to_string());
         }
         for loc in &f.locals {
             if capture_map.contains_key(&loc.id) {
@@ -844,7 +852,7 @@ impl<'a> Emitter<'a> {
 
         CFn {
             is_static: true,
-            is_inline: false,
+            is_inline: f.is_rule_check_fn(),
             name: self.fn_c_names[f.id.0].clone(),
             params,
             ret,
@@ -949,6 +957,7 @@ impl<'a> Emitter<'a> {
                         body.push(CStmt::Trap {
                             file: self.cur_file.clone(),
                             line: cur_line,
+                            use_call_loc: false,
                             check_id: 0,
                             message: "reached unreachable code".to_string(),
                         });
@@ -1090,6 +1099,13 @@ pub(super) fn local_c_name(loc: &proto_mir::MirLocal) -> String {
     } else {
         format!("v_{}_{}", loc.name, loc.id.0)
     }
+}
+
+fn helper_needs_trap(helper: &RuntimeHelper) -> bool {
+    !matches!(
+        helper,
+        RuntimeHelper::SignedRem(_) | RuntimeHelper::ConvertFits { .. }
+    )
 }
 
 pub(super) fn operand_int_kind(f: &MirFn, op: &Operand) -> Option<IntKind> {

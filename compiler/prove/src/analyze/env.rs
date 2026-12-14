@@ -380,6 +380,16 @@ fn step_liveness_stmt(stmt: &MirStmt, live: &mut HashSet<MirLocalId>) {
             collect_place_locals(place, live);
             collect_operand_locals(value, live);
         }
+        MirStmt::ListInsert {
+            place,
+            index,
+            value,
+            ..
+        } => {
+            collect_place_locals(place, live);
+            collect_operand_locals(index, live);
+            collect_operand_locals(value, live);
+        }
         MirStmt::ListTruncate { place, new_len, .. } => {
             collect_place_locals(place, live);
             collect_operand_locals(new_len, live);
@@ -390,6 +400,10 @@ fn step_liveness_stmt(stmt: &MirStmt, live: &mut HashSet<MirLocalId>) {
         }
         MirStmt::ListClear { place, .. } | MirStmt::Drop { place, .. } => {
             collect_place_locals(place, live);
+        }
+        MirStmt::Swap { a, b, .. } => {
+            collect_place_locals(a, live);
+            collect_place_locals(b, live);
         }
         MirStmt::ContextPush { value, .. } => collect_operand_locals(value, live),
         MirStmt::ContextPop { .. }

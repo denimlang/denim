@@ -73,6 +73,9 @@ impl<'a> Checker<'a> {
             Type::List(elem) => {
                 self.check_list_method_call(hir_recv, *elem, method, args, span, ctx)
             }
+            Type::View(elem) if method.name == "swap" => {
+                self.check_list_mut_method(hir_recv, *elem, method, args, span, ctx)
+            }
             Type::Option(_) => self.check_option_method_call(hir_recv, method, args, span, ctx),
             Type::Result { .. } => self.check_result_method_call(hir_recv, method, args, span, ctx),
             Type::Ref(inner) => {

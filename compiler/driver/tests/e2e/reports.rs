@@ -111,6 +111,7 @@ fn add(a: int, b: int) -> int {
 }
 
 fn div(a: int, b: int) -> int {
+    print(\"\")
     return a / b
 }
 
@@ -382,22 +383,27 @@ fn g1_report_hints_are_complete_plain_words_never_dangling_braces() {
         &src,
         "\
 fn index_check(xs: []int, n: int) -> int {
+    print(\"\")
     return xs[n]
 }
 
 fn div_check(a: int, b: int) -> int {
+    print(\"\")
     return a / b
 }
 
 fn neg_check(x: int) -> int {
+    print(\"\")
     return -x
 }
 
 fn slice_check(xs: []int, a: int, b: int) -> []int {
+    print(\"\")
     return xs[a..b]
 }
 
 fn shift_check(x: int, s: int) -> int {
+    print(\"\")
     return x << s
 }
 
@@ -612,7 +618,7 @@ fn f5_rule5_plain_fits_in_type_facts_no_numeric_ranges() {
     // Before: `missing │ i >= 0, and i <= 255` and `(-2147483648..=2147483647)` printed raw ranges.
     fs::write(
         dir.join("r5.pk"),
-        "fn narrow(x: int) -> u8 {\n    return u8(x)\n}\nfn main() {\n    print(\"{narrow(1)}\")\n}\n",
+        "fn narrow(x: int) -> u8 {\n    if 0 == 1 { return u8(0) }\n    return u8(x)\n}\nfn main() {\n    print(\"{narrow(1)}\")\n}\n",
     )
     .expect("write r5.pk");
     let out = crate::common::proto_cmd()
@@ -623,8 +629,8 @@ fn f5_rule5_plain_fits_in_type_facts_no_numeric_ranges() {
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "\n\
-r5.pk:2:12  in narrow: could be outside u8
-    2 │ return u8(x)
+r5.pk:3:12  in narrow: could be outside u8
+    3 │ return u8(x)
       │        ─────
 
       missing  x fits in u8
@@ -734,6 +740,7 @@ fn r8_report_known_lines_filtered_and_deduped() {
              return xs[i]\n\
          }\n\
          fn mid(i: int) -> int {\n\
+             if 0 == 1 { return 0 }\n\
              arr := [10, 20, 30]\n\
              v := get(arr[..], i)\n\
              return v\n\
@@ -758,18 +765,18 @@ fn r8_report_known_lines_filtered_and_deduped() {
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "\n\
-req.pk:8:6  in mid: requirement `i >= 0` could fail
-    8 │ v := get(arr[..], i)
+req.pk:9:6  in mid: requirement `i >= 0` could fail
+    9 │ v := get(arr[..], i)
       │      ───────────────
 
       missing  i >= 0
 
 
-req.pk:8:6  in mid: requirement `i < xs.len` could fail
-    8 │ v := get(arr[..], i)
+req.pk:9:6  in mid: requirement `i < xs.len` could fail
+    9 │ v := get(arr[..], i)
       │      ───────────────
 
-      known    i >= 0 (line 8), xs.len == 3 (line 8)
+      known    i >= 0 (line 9), xs.len == 3 (line 9)
       missing  i < xs.len
 
 req.pk: 5 checks, 3 proved, 2 run at runtime
@@ -1181,6 +1188,7 @@ fn m5e_23_multifile_report_short_uses_per_file_lines_and_puff_filters_interval_d
         "\
 fn pick(xs: []int, i: int) -> int {
     unused := 1
+    if 0 == 1 { return 0 }
     return xs[i]
 }
 ",
@@ -1212,10 +1220,10 @@ fn main() {
     );
     let short_out = String::from_utf8_lossy(&short.stdout);
     assert!(
-        short_out.contains("src/helper.pk:3:12")
+        short_out.contains("src/helper.pk:4:12")
             && short_out.contains("src/main.pk:4:10")
             && short_out.contains("src/helper.pk:2:5")
-            && short_out.contains("details: proto report src/helper.pk:3:12"),
+            && short_out.contains("details: proto report src/helper.pk:4:12"),
         "expected per-file locations in multi-file `--short` report:\n{short_out}"
     );
 
@@ -1231,7 +1239,7 @@ fn main() {
     );
     let full_out = String::from_utf8_lossy(&full.stdout);
     assert!(
-        full_out.contains("helper.pk:3:12  in pick:")
+        full_out.contains("helper.pk:4:12  in pick:")
             && full_out.contains("main.pk:4:10  in main:"),
         "expected per-file headlines in multi-file report:\n{full_out}"
     );
@@ -1302,8 +1310,8 @@ fn reachable_rem_loop_reports_normal_reasons_never_unreachable_and_ports_hold() 
     );
     let jsmn_out = String::from_utf8_lossy(&jsmn.stdout);
     assert!(
-        jsmn_out.contains("194 checks, 194 proved, 0 run at runtime"),
-        "jsmn proved count must stay 194/194:\n{jsmn_out}"
+        jsmn_out.contains("197 checks, 197 proved, 0 run at runtime"),
+        "jsmn proved count must stay 197/197:\n{jsmn_out}"
     );
 
     let puff_path = manifest_dir.join("../../tests/ports/puff/puff.pk");
@@ -1318,8 +1326,8 @@ fn reachable_rem_loop_reports_normal_reasons_never_unreachable_and_ports_hold() 
     );
     let puff_out = String::from_utf8_lossy(&puff.stdout);
     assert!(
-        puff_out.contains("191 checks, 187 proved, 4 run at runtime (2 walk a list)"),
-        "puff proved count must stay 190/194:\n{puff_out}"
+        puff_out.contains("201 checks, 197 proved, 4 run at runtime (2 walk a list)"),
+        "puff proved count must stay 197/201:\n{puff_out}"
     );
 }
 
@@ -1412,5 +1420,103 @@ fn main() {
     assert!(
         out.contains("i + 1") && out.contains("xs.len"),
         "expected genuine bounds facts in report:\n{out}"
+    );
+}
+
+#[test]
+fn known_line_names_mutating_call_line() {
+    let dir = temp_dir("known-call-line");
+    let src = "\
+use std.os
+
+struct Range {
+    lo: int in 0..=100
+    hi: int >= lo
+}
+
+fn setit(mut x: int) {
+    n := os.args().len
+    if n <= 100 {
+        x = n
+    } else {
+        x = 100
+    }
+}
+
+fn main() {
+    mut r := Range{ lo: 1, hi: 80 }
+    setit(mut r.lo)
+    assert(r.lo < 40)
+    print(\"{r.lo}\")
+}
+";
+    let file = dir.join("known_call.pk");
+    fs::write(&file, src).expect("write known_call.pk");
+    let rep = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["report", "known_call.pk"])
+        .output()
+        .expect("proto report known_call.pk");
+    assert!(
+        rep.status.success(),
+        "report failed:\n{}",
+        String::from_utf8_lossy(&rep.stderr)
+    );
+    let out = String::from_utf8_lossy(&rep.stdout);
+    assert!(
+        out.contains("r.lo in 0..=100 (line 19)"),
+        "expected known fact `r.lo in 0..=100 (line 19)` after setit(mut r.lo) on line 19:\n{out}"
+    );
+    assert!(
+        !out.contains("(line 18)"),
+        "must not cite declaration line 18 for r.lo updated on line 19:\n{out}"
+    );
+}
+
+#[test]
+fn fixed_array_knows_len_across_mut_view_call() {
+    let dir = temp_dir("fixed-array-len");
+    let src = "\
+type Ver = u8 in 1..=2
+
+fn bump(mut dst: []u8, k: int, ver: Ver) -> Result[int, int] {
+    assert(dst.len >= 8)
+    if k < 0 || k > dst.len {
+        return Err(1)
+    }
+    if k > 0 {
+        dst[0] = ver
+    }
+    return k
+}
+
+fn encode(k: int) -> Result[int, int] {
+    mut wire := [256]u8{}
+    end2 := bump(mut wire, k, 1)?
+    s := wire[..end2]
+    return s.len
+}
+
+fn main() {
+    n := encode(10) or 0
+    print(\"{n}\")
+}
+";
+    let file = dir.join("fixed_arr_len.pk");
+    fs::write(&file, src).expect("write fixed_arr_len.pk");
+    let rep = crate::common::proto_cmd()
+        .current_dir(&dir)
+        .args(["report", "fixed_arr_len.pk"])
+        .output()
+        .expect("proto report fixed_arr_len.pk");
+    assert!(
+        rep.status.success(),
+        "report failed:\n{}",
+        String::from_utf8_lossy(&rep.stderr)
+    );
+    let out = String::from_utf8_lossy(&rep.stdout);
+    assert!(
+        out.contains("0 run at runtime"),
+        "expected every check on fixed array [256]u8 to prove:\n{out}"
     );
 }

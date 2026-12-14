@@ -129,6 +129,7 @@ pub(super) fn check_pub_missing_req(
     fact: &CheckFact,
     untouched: &HashSet<MirLocalId>,
     len_temps: &std::collections::HashMap<MirLocalId, (MirLocalId, String)>,
+    qualifies: bool,
 ) -> Option<PubMissingReq> {
     if !func.vis_pub
         || func.is_std
@@ -140,7 +141,7 @@ pub(super) fn check_pub_missing_req(
         return None;
     }
 
-    match fact {
+    let mut req = match fact {
         CheckFact::InBounds { index, len } => {
             check_in_bounds_req(func, index, len, untouched, len_temps)
         }
@@ -157,7 +158,7 @@ pub(super) fn check_pub_missing_req(
             }
             Some(PubMissingReq {
                 missing_fact: format!("{d_str} != 0"),
-                require_code: format!("assert({d_str} != 0)"),
+                require_code: Some(format!("assert({d_str} != 0)")),
                 handle_code: format!("if {d_str} == 0 {{ return ... }}"),
             })
         }
@@ -169,7 +170,7 @@ pub(super) fn check_pub_missing_req(
             let w = kind.bit_width();
             Some(PubMissingReq {
                 missing_fact: format!("{s_str} >= 0 && {s_str} < {w}"),
-                require_code: format!("assert({s_str} >= 0 && {s_str} < {w})"),
+                require_code: Some(format!("assert({s_str} >= 0 && {s_str} < {w})")),
                 handle_code: format!("if {s_str} < 0 || {s_str} >= {w} {{ return ... }}"),
             })
         }
@@ -182,7 +183,7 @@ pub(super) fn check_pub_missing_req(
             let hi = to.max_value();
             Some(PubMissingReq {
                 missing_fact: format!("{v_str} >= {lo} && {v_str} <= {hi}"),
-                require_code: format!("assert({v_str} >= {lo} && {v_str} <= {hi})"),
+                require_code: Some(format!("assert({v_str} >= {lo} && {v_str} <= {hi})")),
                 handle_code: format!("if {v_str} < {lo} || {v_str} > {hi} {{ return ... }}"),
             })
         }
@@ -197,7 +198,11 @@ pub(super) fn check_pub_missing_req(
         | CheckFact::Panic { .. }
         | CheckFact::Assert { .. }
         | CheckFact::DisjointRanges { .. } => None,
+    }?;
+    if !qualifies {
+        req.require_code = None;
     }
+    Some(req)
 }
 
 fn check_in_bounds_req(
@@ -228,7 +233,7 @@ fn check_in_bounds_req(
     };
     Some(PubMissingReq {
         missing_fact: req.clone(),
-        require_code: format!("assert({req})"),
+        require_code: Some(format!("assert({req})")),
         handle_code: format!("if {neg} {{ return ... }}"),
     })
 }
@@ -263,7 +268,7 @@ fn check_slice_req(
     };
     Some(PubMissingReq {
         missing_fact: req.clone(),
-        require_code: format!("assert({req})"),
+        require_code: Some(format!("assert({req})")),
         handle_code: format!("if {neg} {{ return ... }}"),
     })
 }

@@ -1,13 +1,13 @@
 //! Control-flow and error-handling expressions (`if`, `?`, `or`, `panic`).
 
 use proto_sema::hir::{
-    HirBlock, HirExpr, HirFn, HirIfExpr, HirOrFallback, HirStringPart, HirTryKind,
+    HirBlock, HirExpr, HirExprKind, HirFn, HirIfExpr, HirOrFallback, HirStringPart, HirTryKind,
 };
 use proto_sema::{BinaryOp, EnumId, IntKind, LocalId, ParamMode, Span};
 
 use crate::ir::{
-    BlockId, CheckFact, CheckKind, MirLocalId, MirType, Operand, PayloadKind, Place, Rvalue,
-    Terminator,
+    BlockId, CheckFact, CheckKind, MirLocalId, MirStmt, MirType, Operand, PayloadKind, Place,
+    Rvalue, Terminator,
 };
 
 use super::{DeferScope, FnBuilder};
@@ -366,6 +366,147 @@ impl FnBuilder<'_, '_> {
 
         self.switch_to(join_bb);
         Self::merge_dirty_structs(&mut self.dirty_structs, &pre_fail_dirty);
+    }
+
+    /// Binding `else`: the value's own rule checks jump to the fallback instead of trapping.
+    /// On success the value reaches `dest`; on failure an owned struct literal is dropped
+    /// before the fallback runs.
+    pub(super) fn lower_bind_else_expr(
+        &mut self,
+        inner: &HirExpr,
+        fallback: &HirOrFallback,
+        dest: Place,
+        hir_fn: &HirFn,
+    ) {
+        let join_bb = self.new_block();
+        let fail_bb = self.new_block();
+        let pre_fail_dirty = self.dirty_structs.clone();
+
+        let Some(dropped_temp) =
+            self.lower_bind_else_target(inner, dest.clone(), fail_bb, join_bb, hir_fn)
+        else {
+            return;
+        };
+
+        self.switch_to(fail_bb);
+        if let Some(tmp) = dropped_temp {
+            self.emit(MirStmt::LiveEnd { local: tmp });
+        }
+        match fallback {
+            HirOrFallback::Default(value) => {
+                self.lower_expr_into(value, dest, hir_fn);
+                if !self.terminated {
+                    self.terminate(Terminator::Goto(join_bb));
+                }
+            }
+            HirOrFallback::Block { body, .. } => {
+                self.defer_scopes.push(DeferScope {
+                    cleanups: Vec::new(),
+                    depth: self.current_scope_depth().saturating_add(1),
+                });
+                self.lower_block(body, hir_fn);
+                self.pop_and_run_scope(hir_fn);
+                if !self.terminated {
+                    self.terminate(Terminator::Goto(join_bb));
+                }
+            }
+        }
+
+        self.switch_to(join_bb);
+        Self::merge_dirty_structs(&mut self.dirty_structs, &pre_fail_dirty);
+    }
+
+    fn lower_bind_else_target(
+        &mut self,
+        inner: &HirExpr,
+        dest: Place,
+        fail_bb: BlockId,
+        join_bb: BlockId,
+        hir_fn: &HirFn,
+    ) -> Option<Option<MirLocalId>> {
+        match &inner.kind {
+            HirExprKind::StructLit { struct_id, fields } => {
+                let ty = self.lower_ty(&inner.ty);
+                let tmp = self.alloc_temp_no_drop(ty.clone());
+                let place = Place::local(tmp, ty);
+                self.lower_struct_lit_value(*struct_id, fields, place.clone(), hir_fn);
+                if self.terminated {
+                    return None;
+                }
+                let saved = self.bind_else_fail.replace(fail_bb);
+                self.emit_struct_checks_for_place(
+                    *struct_id,
+                    &place,
+                    None,
+                    Some(fields),
+                    inner.span,
+                    hir_fn,
+                );
+                self.bind_else_fail = saved;
+                if !self.terminated {
+                    let value = self.operand_for_move(place);
+                    self.emit_assign(dest, Rvalue::Use(value));
+                    self.terminate(Terminator::Goto(join_bb));
+                }
+                Some(Some(tmp))
+            }
+            HirExprKind::Convert {
+                expr,
+                from,
+                to,
+                rule,
+            } => {
+                let operand = self.lower_expr_operand(expr, hir_fn);
+                if self.terminated {
+                    return None;
+                }
+                let saved = self.bind_else_fail.replace(fail_bb);
+                self.lower_conversion_from_operand(
+                    operand,
+                    *from,
+                    *to,
+                    rule.as_deref(),
+                    dest,
+                    inner.span,
+                    hir_fn,
+                );
+                self.bind_else_fail = saved;
+                if !self.terminated {
+                    self.terminate(Terminator::Goto(join_bb));
+                }
+                Some(None)
+            }
+            _ => {
+                let arg = match &inner.kind {
+                    HirExprKind::DistinctCast(arg) => arg.as_ref(),
+                    _ => inner,
+                };
+                if let Some((dname, rule)) = self.distinct_rule_for_ty(&inner.ty) {
+                    let operand = self.lower_expr_operand(arg, hir_fn);
+                    if self.terminated {
+                        return None;
+                    }
+                    let to_ty = self.lower_ty(&inner.ty);
+                    let saved = self.bind_else_fail.replace(fail_bb);
+                    self.assign_and_check_subset_rule(
+                        dest,
+                        Rvalue::Use(operand),
+                        &to_ty,
+                        &dname,
+                        &rule,
+                        inner.span,
+                        hir_fn,
+                    );
+                    self.bind_else_fail = saved;
+                } else {
+                    self.lower_expr_into(arg, dest, hir_fn);
+                }
+                if !self.terminated {
+                    self.terminate(Terminator::Goto(join_bb));
+                }
+                Some(None)
+            }
+        }
     }
 
     fn lower_or_fallback_block(

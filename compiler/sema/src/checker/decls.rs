@@ -257,6 +257,7 @@ impl<'a> Checker<'a> {
                 name: c.name.name.clone(),
                 ty: Type::Error,
                 elem_rule: None,
+                elem_rule_inferred: false,
                 const_val: None,
                 span: c.name.span,
             });

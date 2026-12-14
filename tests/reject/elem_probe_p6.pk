@@ -1,0 +1,17 @@
+// error-line: 15
+// error-contains: cannot lend ruled
+// error-contains: []Nib
+use std.os
+type Nib = u8 in 0..=15
+fn big() -> u8 {
+    if os.args().len > 0 { return u8(200) }
+    return u8(0)
+}
+fn take(n: int in 0..=15) -> int { return n }
+
+fn clob(mut s: []u8) { if s.len > 0 { s[0] = big() } }
+fn main() {
+    mut a := [4]Nib{}
+    clob(mut a[1..3])
+    print("{take(int(a[1]))}")
+}

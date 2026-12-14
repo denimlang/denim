@@ -1,6 +1,7 @@
-// trap: 74_trap_narrow_i32_to_u8.pk:4
+// trap: 74_trap_narrow_i32_to_u8.pk:5
 // trap-contains: is out of range for
 fn to_u8(x: i32) -> u8 {
+    print("")
     return u8(x)
 }
 
